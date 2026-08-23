@@ -10,6 +10,7 @@
 namespace cyxwiz::installer {
 
 struct InstallerCatalogState {
+    CyxWizInstallerMode mode = CyxWizInstallerMode::Maintenance;
     bool available = false;
     std::string catalog_id;
     std::string message;
@@ -27,6 +28,8 @@ public:
     virtual ~BackendPackInstallerPlatform() = default;
 
     virtual InstallerCatalogState Refresh() = 0;
+    virtual InstallerOperationResult InstallBase(
+        const std::string& pack_id) = 0;
     virtual InstallerOperationResult InstallOrUpdate(
         const std::string& pack_id) = 0;
     virtual InstallerOperationResult DeactivateBackend(
@@ -37,6 +40,11 @@ public:
 std::unique_ptr<BackendPackInstallerPlatform>
 CreateBackendPackInstallerPlatform(
     std::filesystem::path runtime_root,
-    std::filesystem::path executable_directory);
+    std::filesystem::path metadata_root,
+    std::filesystem::path executable_directory,
+    CyxWizInstallScope scope = CyxWizInstallScope::CurrentUser);
+
+std::filesystem::path DefaultCyxWizInstallRoot(
+    CyxWizInstallScope scope);
 
 }  // namespace cyxwiz::installer

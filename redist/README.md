@@ -85,12 +85,18 @@ contains the legacy PATH-mutating batch launcher; activation and the app-level
 bootstrapper are required.
 
 Repair is intentionally split from the minimal launcher. After the Engine
-queues an exact pack Repair and exits, the bootstrapper dispatches the sibling
-`cyxwiz-backend-pack-installer` (`.exe` on Windows). That helper verifies the signed catalog
-and pack, stages an immutable replacement, and qualifies it through the
-isolated route probe before activation. It does not link the backend or
-ArrayFire DLLs, and a failed qualification leaves the pack inactive and the
-request available for retry.
+queues an exact pack Repair and exits, the bootstrapper dispatches the exact
+`cyxwiz-backend-pack-installer` (`.exe` on Windows) from the active signed base.
+That helper verifies the signed catalog and pack, stages an immutable
+replacement, and qualifies it through the isolated route probe before
+activation. It does not link the backend or ArrayFire DLLs, and a failed
+qualification leaves the pack inactive and the request available for retry.
+
+Fresh delivery rechecks and atomically publishes the signed base's stable
+`cyxwiz-runtime-bootstrapper` beside `runtime/` before generation-1 activation.
+Its `--installer` mode resolves the same versioned `cyxwiz-installer` GUI from
+the active base, allowing later platform registration to point at one stable
+launcher without copying the GUI or dependency closure into the product root.
 
 The packaged desktop application also includes `cyxwiz-installer` (`.exe` on
 Windows), a standalone graphical component manager. Recommended, CPU-only,

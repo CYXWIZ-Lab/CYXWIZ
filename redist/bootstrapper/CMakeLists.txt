@@ -4,6 +4,7 @@ if(NOT WIN32)
 endif()
 
 add_library(cyxwiz-runtime-bootstrap STATIC
+    atomic_file_publisher.cpp
     backend_pack_state_service.cpp
     runtime_layout.cpp
 )
@@ -31,10 +32,12 @@ target_link_libraries(cyxwiz-backend-pack-maintenance PUBLIC
 add_library(cyxwiz-backend-pack-service STATIC
     backend_pack_acquisition.cpp
     backend_pack_archive_extractor.cpp
+    base_launcher_publisher.cpp
     backend_pack_hash.cpp
     backend_pack_https_source.cpp
     backend_pack_installer.cpp
     backend_pack_lifecycle_service.cpp
+    backend_pack_metadata_cache.cpp
     backend_pack_metadata_verifier.cpp
     backend_pack_path.cpp
 )

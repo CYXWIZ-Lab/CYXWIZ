@@ -36,16 +36,21 @@ runtime/
   active-runtime.json
 ```
 
-The bootstrapper is installed beside `runtime/`, not inside a versioned base.
-It resolves the selected Engine from `active-runtime.json`; a base archive does
-not contain an independently launchable PATH-mutating script.
-The installer helper is installed beside the bootstrapper. It is a separate
-process that does not link the backend or ArrayFire runtime, so it can replace
-an inactive pack without keeping any pack DLL loaded.
+The stable bootstrapper is installed beside `runtime/` and retained inside the
+signed versioned base as its verified publication source. Fresh base delivery
+rechecks its signed size/hash and atomically publishes it before activating
+`active-runtime.json`. It resolves the selected Engine from that state; a base
+archive does not contain an independently launchable PATH-mutating script.
+The bootstrapper resolves installer/repair executables from the active base so
+the full GUI and helper dependency closure stays versioned instead of being
+duplicated at the product root. The helper remains a separate process that
+does not link the backend or ArrayFire runtime, so it can replace an inactive
+pack without keeping any pack DLL loaded.
 
-The graphical `cyxwiz-installer` component manager is also installed beside
-the bootstrapper (`.exe` on Windows). It owns Recommended, CPU-only, and Custom
-package consent and launches the signed delivery helper with an exact pack ID.
+The graphical `cyxwiz-installer` component manager remains in the signed
+versioned base and is resolved by the stable bootstrapper (`.exe` on Windows).
+It owns Recommended, CPU-only, and Custom package consent and launches the
+same-base signed delivery helper with an exact pack ID.
 It uses a portable ImGui/GLFW shell and a narrow desktop adapter; it must not
 link the CyxWiz compute backend or ArrayFire. Windows uses WinHTTP and
 `CreateProcessW`; Linux and macOS use the same certificate-verifying HTTPS
@@ -54,6 +59,16 @@ same signed catalog, immutable staging, isolated qualification, atomic
 activation, and no-global-environment contract. Recommendation is deliberately
 conservative: an OS with no trusted hardware classification defaults to the
 CPU-only choice instead of guessing an accelerator pack.
+
+A fresh setup may keep its app-bundled trust store and signed catalog under a
+separate absolute metadata root while the customer selects an empty runtime
+destination. The exact helper verifies that source, publishes the parsed trust
+store and verified manifest files into the destination cache with the signed
+catalog published last, and only then stages and qualifies the CPU base.
+Maintenance reads metadata from the installed runtime cache. Current-user
+installation is the least-privilege default; an all-users scope is an explicit
+choice and requires platform authorization. Neither scope changes the global
+loader environment.
 
 The CPU backend is part of the required base and cannot be represented as an
 optional pack. A process resolves exactly one base and at most one pack per
