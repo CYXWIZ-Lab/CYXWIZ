@@ -1,6 +1,6 @@
 ---
 name: lean-software-guardrails
-description: Apply lean software engineering guardrails based on Niklaus Wirth's "A Plea for Lean Software." Use when planning, implementing, reviewing, refactoring, or debugging coding and software engineering projects where complexity, feature creep, bloated dependencies, weak decomposition, extensibility, performance, maintainability, or engineering discipline matter.
+description: Apply lean software engineering guardrails based on Niklaus Wirth's "A Plea for Lean Software." Use when planning, implementing, reviewing, refactoring, or debugging software where complexity, feature creep, bloated dependencies, weak decomposition, oversized files, module boundaries, extensibility, performance, maintainability, engineering discipline, or modern C++ design and safety practices matter.
 ---
 
 # Lean Software Guardrails
@@ -19,22 +19,47 @@ Read [wirth-lean-software.md](references/wirth-lean-software.md) when work
 involves architecture, code review, major refactoring, framework choice, or
 adding functionality.
 
+Read
+[modularity-and-modern-cpp.md](references/modularity-and-modern-cpp.md) before
+changing C++ code or deciding whether to extend, split, or refactor a large
+file. Apply its structural gate before implementation, not only during review.
+
 ## Operating Workflow
 
 1. Identify the essential user or system capability.
-2. Separate essentials from conveniences, compatibility burdens, visual
+2. Inspect the affected structure, dependencies, ownership, and existing file
+   responsibilities before choosing where code belongs.
+3. Separate essentials from conveniences, compatibility burdens, visual
    embellishments, and nice-to-have features.
-3. Prefer the smallest design that solves the essential capability clearly.
-4. Keep extension points narrow and typed. Extend by composing modules, not by
+4. Prefer the smallest design that solves the essential capability clearly.
+5. Keep extension points narrow and typed. Extend by composing modules, not by
    broadening the core.
-5. Move optional behavior outside the core when it can be loaded, configured,
+6. Move optional behavior outside the core when it can be loaded, configured,
    or composed only when needed.
-6. Challenge abstractions that cannot be explained through concrete data,
+7. Challenge abstractions that cannot be explained through concrete data,
    operations, and module boundaries.
-7. Review for avoidable complexity before optimizing for speed, novelty, or
+8. Refuse incidental growth in an already oversized or incohesive file. Add a
+   cohesive module with a narrow interface, or first make the smallest safe
+   extraction that creates the needed boundary.
+9. Review for avoidable complexity before optimizing for speed, novelty, or
    completeness.
-8. Validate with tests, examples, and readable code paths that prove the
+10. Validate with tests, examples, and readable code paths that prove the
    simpler design is sufficient.
+
+## Structural Change Gate
+
+Before adding a new responsibility to an existing file:
+
+1. State the file's current responsibility in one sentence.
+2. Decide whether the new behavior shares its invariant, lifecycle, and
+   reasons to change.
+3. Inspect size, dependency fan-in/fan-out, change frequency, and testability.
+4. Choose one outcome: extend the cohesive file, extract a cohesive component,
+   refactor a confused boundary first, or reject unnecessary behavior.
+
+Treat file size as a warning signal, not a design goal. Do not split code into
+arbitrary fragments merely to reduce line counts. Conversely, do not append
+new behavior to a large file just because adding code there is convenient.
 
 ## Guardrail Checklist
 
@@ -46,6 +71,10 @@ Before making or approving a change, ask:
   integration instead of core logic?
 - Can types, schemas, or tests enforce the boundary?
 - Does a new abstraction remove real duplication or merely rename complexity?
+- Does this add a second responsibility or another reason for the file to
+  change?
+- Can the changed behavior be tested through a narrow interface without
+  constructing unrelated state?
 - Is the implementation larger because it compensates for unclear design?
 - Can one capable engineer understand the changed area without tribal
   knowledge?
@@ -56,7 +85,10 @@ Before making or approving a change, ask:
 Prefer:
 
 - small modules with explicit imports, exports, ownership, and invariants;
+- one clear responsibility and one primary reason to change per source unit;
 - strong typing or clear runtime validation at module boundaries;
+- RAII, explicit ownership, const-correctness, and value semantics in C++;
+- self-contained headers and minimal public interfaces;
 - straightforward data structures before framework-heavy machinery;
 - iterative refinement: design, implement, inspect, simplify, then polish;
 - tests that prove behavior without overconstraining implementation;
@@ -65,6 +97,8 @@ Prefer:
 Avoid:
 
 - monoliths where every optional feature is permanently loaded;
+- catch-all files, generic `utils` dumping grounds, and circular dependencies;
+- raw owning pointers, manual resource cleanup, and hidden lifetime contracts;
 - feature accumulation as a proxy for product quality;
 - compatibility layers that preserve old concepts while duplicating them;
 - broad hooks that expose internals or weaken invariants;
@@ -77,6 +111,10 @@ Lead with concrete risks:
 
 - `Complexity`: unnecessary features, abstractions, dependencies, or states.
 - `Core bloat`: logic that should be optional or modular.
+- `Large-file growth`: a new responsibility added to an oversized or
+  incohesive source unit.
+- `C++ safety`: unclear ownership, lifetime, error, conversion, concurrency, or
+  portability behavior.
 - `Weak boundary`: unclear ownership, typing, validation, or API contracts.
 - `Missed simplification`: a smaller design that preserves the goal.
 - `Validation gap`: missing tests or examples for the intended behavior.
