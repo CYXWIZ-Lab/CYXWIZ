@@ -3875,6 +3875,7 @@ int main() {
             "ImageDataset",
             "AudioDataset",
             "TextDataset",
+            "SparseFeatureDataset",
         };
         for (const auto& capability :
              cyxwiz::GetPipelineMaterializerStorageBackendCapabilities()) {
@@ -3922,7 +3923,7 @@ int main() {
               "exactly one materializer storage backend should be supported today");
         Check(materializer_storage_backends.size() ==
                   expected_materializer_storage_backends.size(),
-              "materializer storage scope should pin Arrow plus four pass-through domains");
+              "materializer storage scope should pin Arrow plus five pass-through domains");
     }
 
     for (const auto& capability : cyxwiz::GetPipelineOperatorRuntimeCapabilities()) {

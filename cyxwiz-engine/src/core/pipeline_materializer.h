@@ -23,6 +23,7 @@ enum class PipelineMaterializerSourceKind {
     ImageDataset,
     AudioDataset,
     TextDataset,
+    SparseFeatureDataset,
 };
 
 enum class MaterializationFailureKind {
@@ -63,6 +64,11 @@ struct MaterializeResult {
     std::string effective_dataset_name;
     int operators_applied = 0;
     PipelineMaterializerSourceKind source_kind =
+        PipelineMaterializerSourceKind::Unknown;
+    // Typed identity of the effective registry artifact. Today this matches
+    // source_kind for pass-through and is ArrowTable after dense operator
+    // materialization. Sparse vectorizer emission will set it explicitly.
+    PipelineMaterializerSourceKind effective_kind =
         PipelineMaterializerSourceKind::Unknown;
     bool skipped_unsupported_source = false;
     std::string unsupported_source_reason;

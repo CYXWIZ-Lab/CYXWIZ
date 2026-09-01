@@ -1069,10 +1069,10 @@ const std::vector<PipelineUnsupportedTrainingNodeCapability>&
 GetPipelineUnsupportedSequentialModelLayerCapabilities() {
     static const std::vector<PipelineUnsupportedTrainingNodeCapability> capabilities = {
         {gui::NodeType::Conv1D,
-         "has a native CPU backend primitive and direct SequentialModel adapter but is not supported by ModelBuilder and has no production ArrayFire execution contract",
+         "has an ArrayFire-first backend primitive with tested multi-channel/multi-batch layout, padding/stride, residency, declared dilation fallback behavior, and a direct SequentialModel adapter, but is not supported by ModelBuilder and has no multi-batch Studio training workflow",
          PipelineBackendPrimitiveEvidence::ProvenNodePrimitive},
         {gui::NodeType::Conv2D,
-         "has a backend primitive and direct SequentialModel adapter but is not supported by ModelBuilder; its native CPU forward/backward formulas do not establish a production ArrayFire execution contract",
+         "has an ArrayFire-first backend primitive with tested multi-channel/multi-batch layout, padding/stride, residency, and declared fallback behavior plus a direct SequentialModel adapter, but is not supported by ModelBuilder and has no multi-batch Studio training workflow",
          PipelineBackendPrimitiveEvidence::ProvenNodePrimitive},
         {gui::NodeType::Conv3D,
          "has no backend layer, GraphCompiler extraction, ModelBuilder module, or SequentialModel execution path",
@@ -1417,6 +1417,10 @@ GetPipelineMaterializerStorageBackendCapabilities() {
          PipelineMaterializerStorageSupport::None,
          false,
          "PipelineMaterializer only applies Arrow-table operators; text datasets use domain batchers"},
+        {PipelineStorageBackend::SparseFeatureDataset,
+         PipelineMaterializerStorageSupport::None,
+         false,
+         "PipelineMaterializer does not apply table operators to an already materialized sparse CSR artifact"},
     };
     return capabilities;
 }
@@ -1527,6 +1531,8 @@ const char* PipelineStorageBackendName(PipelineStorageBackend backend) {
         return "AudioDataset";
     case PipelineStorageBackend::TextDataset:
         return "TextDataset";
+    case PipelineStorageBackend::SparseFeatureDataset:
+        return "SparseFeatureDataset";
     case PipelineStorageBackend::Unknown:
         return "Unknown";
     }

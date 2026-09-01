@@ -29,6 +29,8 @@ PipelineStorageBackend ToStorageBackend(PipelineMaterializerSourceKind kind) {
         return PipelineStorageBackend::AudioDataset;
     case PipelineMaterializerSourceKind::TextDataset:
         return PipelineStorageBackend::TextDataset;
+    case PipelineMaterializerSourceKind::SparseFeatureDataset:
+        return PipelineStorageBackend::SparseFeatureDataset;
     case PipelineMaterializerSourceKind::Unknown:
         return PipelineStorageBackend::Unknown;
     }
@@ -254,6 +256,8 @@ const char* PipelineMaterializerSourceKindName(
         return "AudioDataset";
     case PipelineMaterializerSourceKind::TextDataset:
         return "TextDataset";
+    case PipelineMaterializerSourceKind::SparseFeatureDataset:
+        return "SparseFeatureDataset";
     case PipelineMaterializerSourceKind::Unknown:
         return "Unknown";
     }
@@ -291,6 +295,9 @@ PipelineMaterializerSourceKind ResolvePipelineMaterializerSourceKind(
     }
     if (registry.IsTextDataset(source_dataset_name)) {
         return PipelineMaterializerSourceKind::TextDataset;
+    }
+    if (registry.IsSparseFeatureDataset(source_dataset_name)) {
+        return PipelineMaterializerSourceKind::SparseFeatureDataset;
     }
     return PipelineMaterializerSourceKind::Unknown;
 }
@@ -337,6 +344,7 @@ MaterializeResult PipelineMaterializer::Materialize(
 
     result.source_kind = ResolvePipelineMaterializerSourceKind(
         registry, source_dataset_name);
+    result.effective_kind = result.source_kind;
 
     const auto backend_support =
         ResolvePipelineMaterializerStorageBackendSupport(
@@ -471,6 +479,8 @@ MaterializeResult PipelineMaterializer::Materialize(
                             return result;
                         }
                         result.effective_dataset_name = materialized_name;
+                        result.effective_kind =
+                            PipelineMaterializerSourceKind::ArrowTable;
                         result.operators_applied =
                             validation.manifest.operators_applied;
                         result.cache_status = MaterializationCacheStatus::Hit;
@@ -593,6 +603,7 @@ MaterializeResult PipelineMaterializer::Materialize(
     }
 
     result.effective_dataset_name = materialized_name;
+    result.effective_kind = PipelineMaterializerSourceKind::ArrowTable;
 
     if (cache_enabled) {
         std::filesystem::path artifact_path;
