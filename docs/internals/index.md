@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-27
 related:
   - architecture/overview.md
   - code-layout.md
@@ -50,6 +50,8 @@ parts are.
   incremental builds.
 - [Tests and checks](testing.md): what exists, how to run all of it, the
   source and docs checks, CI.
+- [Test index](test-index.md): every test by feature area, what it checks
+  and whether ctest runs it.
 - [The parity oracle](parity-oracle.md): the comparison with PyTorch,
   scikit-learn and SciPy, and how to add a case.
 

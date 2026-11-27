@@ -7,8 +7,9 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-27
 related:
+  - test-index.md
   - parity-oracle.md
   - build-from-source.md
   - coding-standards.md
@@ -41,6 +42,10 @@ Screens are tested through their presentation models: a plain C++ model
 and a `test_*_presentation` executable checks it without ImGui. See
 [Add a panel](add-a-panel.md).
 
+Every test, grouped by feature area with one line on what it checks, is in
+the [Test index](test-index.md). Look there for the tests that cover a
+feature before you change it.
+
 ## Run the tests
 
 Build with `-DCYXWIZ_BUILD_TESTS=ON` (the default), then from the build
@@ -54,7 +59,8 @@ On Linux and macOS drop `-C Debug`. Labels select a group, for example
 `ctest -L oracle` for the oracle tests.
 
 **ctest does not run every test.** Each Engine test is its own executable,
-and only part of them are registered with `add_test`. After a change to
+and only part of them are registered with `add_test`; the
+[Test index](test-index.md) marks which ones ctest skips. After a change to
 shared code, run every built `test_*` executable directly as well:
 
 ```powershell
@@ -72,7 +78,36 @@ A few executables take arguments that ctest passes (for example
 `test_transformer_dropout` takes a device and an output file); run those
 through ctest.
 
-Other suites:
+### Server node tests
+
+The server node and its tests build with the Engine when
+`CYXWIZ_BUILD_SERVER_NODE` and `CYXWIZ_BUILD_TESTS` are on (both are the
+default). ctest runs them under these names:
+
+| ctest name | Program | What it checks |
+| --- | --- | --- |
+| `P2PServiceTests` | `test_job_execution_service` | The node's job service: remote jobs, their progress stream, and a reservation that ends on the node's own deadline when the Engine disconnects |
+| `SecurityTests` | `test_security` | API keys, rate limits, audit logging and TLS settings |
+| `test_cloud_dataset_fetcher` | same | Fetching a dataset file from CyxCloud through a fake gateway: only a whole, verified file is accepted |
+| `test_sign_in_presentation` | same | The sign-in screen's words and states |
+| `test_allocation_device_type` | same | A lent GPU registers with the runtime that drives it, not as CUDA for every GPU |
+| `test_grpc_listen` | same | A second daemon cannot listen on a gRPC port another daemon owns |
+| `test_secret_file` | same | The P2P secret comes from a file; a missing, empty or other-readable file is refused |
+| `test_daemon_client_reconnect` | same | The GUI finds its daemon again after the daemon restarts, or when the daemon starts after the GUI |
+| `test_node_job_route` | same | A job trains on the device the process chose, on every thread |
+| `ONNXLoaderTests` | `test_onnx_loader` | ONNX models load and their inputs and outputs are read; registered only when ONNX support is found |
+
+```powershell
+ctest --test-dir build -C Debug --output-on-failure -R "P2PServiceTests|SecurityTests|ONNXLoaderTests|test_cloud_dataset_fetcher|test_sign_in_presentation|test_allocation_device_type|test_grpc_listen|test_secret_file|test_daemon_client_reconnect|test_node_job_route"
+```
+
+`test_cyxwiz_loader_extension` (a model package that uses extension nodes
+the manifest does not list is refused) is built but not registered; run it
+directly from `buildin`. To try the job service by hand, start
+`standalone_p2p_server` in one terminal and run
+`mock_engine_client localhost:50052 my_job` in another.
+
+### Other suites
 
 ```bash
 python -m unittest redist.tests.test_package_release   # release packaging, one module at a time
@@ -107,6 +142,7 @@ end, the physical device and any fallback reason.
 | `scripts/docs/docs_drift.py` | by hand | Commits since each area's docs were last checked (`docs/sync.yaml`) |
 | `scripts/docs/generate_extension_reference.py --check` | ctest `extension_docs_reference` | The generated Python and SDK reference out of date with the code |
 | `scripts/docs/check_extension_docs.py` | ctest `extension_docs_samples` | Plugin and Python-node guide samples that no longer match their source |
+| `scripts/docs/generate_test_index.py --check` | ctest `test_index_docs` | The [Test index](test-index.md) out of date with the tests and the CMake files; run the script without `--check` to rewrite it |
 
 ## Continuous integration
 
@@ -138,9 +174,13 @@ machines with `scripts/oracle/nightly_oracle.py`
 - A new node needs a workflow it is tested in, or the node contract gates
   fail ([Add a node](add-a-node.md)).
 - Register the executable with `add_test` so ctest runs it.
+- Start the source with a comment that says what the test checks. The
+  [Test index](test-index.md) shows its first sentence; regenerate the
+  index with `python scripts/docs/generate_test_index.py`.
 
 ## Related
 
+- [Test index](test-index.md)
 - [The parity oracle](parity-oracle.md)
 - [Build from source](build-from-source.md)
 - [Coding standards](coding-standards.md)
