@@ -6,9 +6,11 @@ This directory contains public sample inputs and integration examples. Examples 
 
 - `c_api_example.c` — basic C API lifecycle and tensor operations.
 - `cyx/` and `cyx_tests/` — scripting examples and focused script checks.
+- `cyxcloud/` — store and fetch files in CyxCloud with the `cyxcloud` CLI and over HTTP (mock data).
 - `cyxgraph/` — saved graph examples and contract fixtures.
 - `data/` — small redistributable input samples used by examples and the Engine build.
 - `python/` and `python_tests/` — Python API examples and parity checks.
+- `server-node/` — a server node settings file and a small graph for a first remote training job.
 - `plugins/` — plugin host examples.
 
 Build CyxWiz first using the [installation guide](../INSTALL.md). Examples that use optional Python, ONNX, GPU, or plugin features require those capabilities to be enabled and verified in the build.

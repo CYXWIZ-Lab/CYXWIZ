@@ -56,6 +56,7 @@ flowchart LR
 
 ## Pages
 
+- [Server node quick start](quick-start.md): lend a machine and train a first graph on it
 - [Build and install a server node](install.md)
 - [Run a server node](run-a-server-node.md)
 - [Sign in to a server node](sign-in.md)

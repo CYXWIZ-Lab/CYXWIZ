@@ -35,6 +35,8 @@ checked against its hash when it is read back.
 
 | You want to | Use | Page |
 | --- | --- | --- |
+| Store and fetch files: website Drive, CLI, HTTP API | Drive, `cyxcloud`, curl | [Use CyxCloud](use-cyxcloud.md) |
+| Decide whether CyxCloud fits | | [Why CyxCloud](why-cyxcloud.md) |
 | Train from a dataset in CyxCloud | The Engine: Data Input > **CyxCloud**, or the Cloud Browser | [Train from a CyxCloud dataset](../../distributed-training/cloud-datasets.md) |
 | Upload, list, download or share datasets from a terminal | The `cyxcloud` CLI | [The cyxcloud CLI](cli.md) |
 | Lend disk space | A storage node (`cyxcloud node init`, `start`) | [Run a storage node](storage-node.md) |

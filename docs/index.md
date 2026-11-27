@@ -75,6 +75,9 @@ computer.
 | [Scripting](user-guide/scripting/index.md) | The Script Editor, Python console, Variable Explorer, notebooks, the Python environment |
 | [Extend CyxWiz](sdk/index.md) | Your own nodes in Python or C++, the plugin SDK and the pycyxwiz reference |
 | [Server node and CyxCloud](server-and-cloud/index.md) | Run a server node, CyxCloud storage, server addresses, ports and security |
+| [Server node quick start](server-and-cloud/server-node/quick-start.md) | Lend a machine and run a first remote training job on it |
+| [Use CyxCloud](server-and-cloud/cyxcloud/use-cyxcloud.md) | Store datasets from the website Drive, the `cyxcloud` CLI or over HTTP |
+| [Why CyxCloud](server-and-cloud/cyxcloud/why-cyxcloud.md) | How CyxCloud differs from other storage services, and when not to use it yet |
 | [Remote training](distributed-training/index.md) | Remote jobs today, how data reaches the node, and their limits |
 
 ## Look things up
