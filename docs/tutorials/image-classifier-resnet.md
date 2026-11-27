@@ -34,8 +34,8 @@ mid-range GPU, much longer on a CPU. For more than two classes see
 ## 1. Open the graph and point it at your images
 
 1. Open `examples/cyxgraph/cats_dogs_resnet_scratch.cyxgraph` from the
-   Asset Browser or **File > Open**. The canvas shows six named groups,
-   one per row.
+   Asset Browser or **Load...** on the Studio bar's graph button. The
+   canvas shows six named groups, one per row.
 2. Double-click **Cats_Dogs Data**. The example saves no path: pick your
    image folder.
 3. Under **Labels from**, choose **Class folders** (`root/cat/*.jpg`,

@@ -40,7 +40,10 @@ The sidebar on the left of `cyxwiz-server-gui`:
 
 ## Settings tabs
 
-**General**: **Node Name** and **Region**, shown in the Engine's node list.
+**General**: **Node Name** and **Region**, kept in the settings file. The
+node does not send them yet: the Engine's node list shows every node as
+"CyxWiz-Node-" and the first 8 characters of its id, with the region
+"unknown". Tell nodes apart by their device and memory.
 
 **Network**:
 

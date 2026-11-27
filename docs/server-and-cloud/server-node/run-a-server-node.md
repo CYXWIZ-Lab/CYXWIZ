@@ -61,9 +61,8 @@ listed for others to reserve.
    .\cyxwiz-server-daemon.exe --server=https://cloud.example.com --p2p-secret-file=p2p.secret
    ```
 
-   It logs the address of each service it opens and ends with
-   "Server Daemon is ready!", then "not connected - waiting for user
-   allocation".
+   It logs the address of each service it opens, then "not connected -
+   waiting for user allocation", and ends with "Server Daemon is ready!".
 3. Start the GUI in a second window: `.\cyxwiz-server-gui.exe`.
 4. In the GUI, sign in with your CyxWiz account. See [Sign in](sign-in.md).
 5. On the **Allocation** page, choose the devices, memory and cores to lend

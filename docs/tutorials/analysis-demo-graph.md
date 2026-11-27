@@ -36,7 +36,7 @@ planted outliers.
 
 ## 2. Open the graph
 
-1. Choose **File > Open** and open
+1. On the Studio bar, click the graph's button, choose **Load...** and open
    `examples/cyxgraph/analysis/customer_segments_analysis.cyxgraph`. The
    Data Input's path is relative, so it finds the CSV beside the graph.
 2. Press **F** to fit the graph in view.
