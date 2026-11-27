@@ -71,7 +71,32 @@ The rail groups the pages under four headings.
 Installed plugins can add their own sections at the end of the **General**,
 **Script Editor**, **Python** and **Simulation** pages.
 
-For the **Devices** page, see also [GPU providers](../concepts/gpu-providers.md).
+For the **Devices** page, see [Devices](devices.md) and
+[GPU providers](../concepts/gpu-providers.md).
+
+## The Appearance page
+
+Every choice applies at once and is kept for every project.
+
+- **Theme** ("Applies to the whole Engine and every project"): a grid of
+  theme cards in groups (**CyxWiz**, **IDE**, **Vibrant**, **CyxOS**,
+  **Retro terminal**), 19 in all. Click a card to apply it; the current one
+  has a tick and an outline. **Theme Editor...**, at the right of the
+  heading, closes Preferences and opens the
+  [Theme Editor](theme-editor.md).
+- **Text**:
+  - **Interface text size** (menus, panels and dialogs): **Small 13 px**,
+    **Default 15 px**, **Large 17 px**, **Extra large 20 px**.
+  - **Code text size** (Script Editor, Python REPL, Logs, Commands and
+    terminals): **14 px**, **16 px** (the default), **20 px**, **24 px**.
+- **Layout**:
+  - **Tool sidebar**: **Left** or **Right**, the column of panel icons.
+  - **Node icons**: the icon pack on the canvas's nodes: **Font Awesome
+    (default)**, **Tabler Icons**, **Remix Icon**, **Lucide Icons**,
+    **Iconoir**, **Phosphor Icons**. Also **View > Node Icon Pack**.
+- **Preview**: a sample Studio bar, log lines and Python code drawn in the
+  chosen theme and both text sizes. It sits beside the settings when the
+  dialog is wide, under them otherwise. Its buttons do nothing.
 
 ## Search the pages
 

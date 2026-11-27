@@ -106,9 +106,14 @@ gives one row per node type.
 
 ### Kinds of link
 
-Most links are `TensorFlow`, the data path between layers. A skip
-connection is `ResidualSkip` or `DenseSkip`. The other kinds are
-`AttentionFlow`, `GradientFlow`, `ParameterFlow` and `LossFlow`.
+Every link in a graph is `TensorFlow`, the data path between nodes, both
+for links you draw and for links read from a `.cyxgraph` file. The
+language also knows `ResidualSkip`, `DenseSkip`, `AttentionFlow`,
+`GradientFlow`, `ParameterFlow` and `LossFlow`, but no link has those kinds
+today, so a pattern that asks for one (such as the example **Find residual
+connections**) finds nothing. A skip connection is a link into an **Add**
+or **Concatenate** node; find one with, for example,
+`MATCH (a)-[]->(m:Add) RETURN a.name, m.name`.
 
 ## Examples
 

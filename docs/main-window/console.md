@@ -1,18 +1,19 @@
 ---
 title: Console and logs
-description: The Console panel's Logs and Commands sessions, the log levels and categories, the log files and recording Debug messages.
+description: The Console panel's sessions (Logs, Commands, Agent LLM, the local shells), log levels and categories, log export and the log files.
 type: reference
 area: general
 audience: user
 status: experimental
 since: 1.0.8
 owner: main-window
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-27
 related:
   - status-bar.md
   - ../user-guide/scripting/python-console.md
   - ../troubleshooting/crash-dumps-and-logs.md
   - ../reference/error-messages.md
+  - ../security/untrusted-files-and-plugins.md
 redirect_from:
   - ../usage/console_logs.md
 ---
@@ -21,7 +22,30 @@ The **Console** (bottom dock) holds sessions as tabs. **Logs** lists what
 the Engine logs, newest last; **Commands** answers questions about the
 logs, the devices and training; the **Python REPL** is described in
 [Use the Python console](../user-guide/scripting/python-console.md).
-**+** opens another session.
+
+## Sessions
+
+**+** at the right of the tab bar (**New Console session**) opens the
+**New Console Session** list:
+
+| Session | Needs a project | Tabs | What it is |
+| --- | --- | --- | --- |
+| **Python REPL** | Yes | One | Python, see [Use the Python console](../user-guide/scripting/python-console.md) |
+| **Agent LLM** | Yes | One | Questions to an assistant plugin, see [Agent LLM](#agent-llm) |
+| **Commands** | No | One | See [Searching from Commands](#searching-from-commands) |
+| **Logs** | No | One | The Engine's log; open when the Engine starts |
+| **PowerShell**, **Git Bash**, **Command Prompt** (Windows); **Shell** (Linux, macOS) | Yes | Any number, numbered (**PowerShell 1**, **PowerShell 2**) | A terminal in the project folder, see [Local shells](#local-shells) |
+
+- Without an open project, the project sessions are greyed out: "Open a
+  project to create this session."
+- Picking a one-tab session that is already open brings its tab to the
+  front.
+- A dot on a tab means new output in a session you are not looking at; a
+  red number counts its new errors.
+- The **x** on a tab closes the session. With none left the bar says **No
+  active session**.
+- Closing the project, or opening another, closes its Python REPL, Agent
+  LLM and shell sessions.
 
 ## The log files
 
@@ -92,6 +116,41 @@ list keeps its height), under it otherwise. They show:
 
 Esc or **Close** closes them.
 
+## The Actions menu
+
+**Actions** on the Logs toolbar holds:
+
+- **Copy selected row** (Ctrl+C) and **Copy filtered rows** (the rows
+  shown, up to 1,000);
+- **Export...**, see [Export the logs](#export-the-logs);
+- **Clear view** hides the rows so far without deleting them; **Show
+  retained** brings them back; **Reset filters** clears the search, the
+  levels, the field and structured filters and the selection;
+- **Open log file** and **Show log file in folder** (`engine_log.txt`).
+
+## Export the logs
+
+**Actions > Export...** freezes the rows that match the current filters
+and opens **Export runtime logs**. Its first lines say how many rows are
+shown and matched, and the filter.
+
+- **Filtered rows** or **Selected row** (the row selected when you opened
+  the dialog; greyed out when none was).
+- **JSON Lines** (`.jsonl`, the default) or **Readable text** (`.txt`).
+- **Redaction**: **Secrets**, **Paths**, **Dataset names**, **Query text**
+  and **Python/package output**, all ticked when the dialog opens. A ticked
+  kind is replaced by a marker such as `[REDACTED_PATH]` or
+  `[REDACTED_DATASET]`. **Shareable preset** ticks them all; **Raw preset**
+  clears them all, and the dialog warns that the file may then contain
+  credentials, local paths, dataset names, queries or Python output.
+- **Preview**: one row as **Original** and **Exported**.
+
+**Save export...** asks where to save (the project's `exports` folder,
+`runtime_logs_<number>.jsonl` or `.txt`) and writes the file as a
+[background task](background-tasks.md). Logs then says "Exported n runtime-log event(s) to ..."
+with **Show in folder** and **Dismiss**. **Cancel** closes the dialog. The
+file stays on your computer until you share it.
+
 ## Searching from Commands
 
 Open a **Commands** session with **+** and type `show logs ...`, for
@@ -129,9 +188,17 @@ only), at once and for the next starts. It applies to every project and is
 saved in the Engine settings (`engine_config.json`,
 `observability.record_debug_logs`).
 
+## Agent LLM and the local shells
+
+The **Agent LLM** session and the PowerShell, Git Bash and Command Prompt
+sessions have their own page: [Agent LLM and local shells](agent-llm-and-shells.md).
+
 ## Related
 
 - [Status bar](status-bar.md)
 - [Use the Python console](../user-guide/scripting/python-console.md)
 - [Crash dumps and logs](../troubleshooting/crash-dumps-and-logs.md)
 - [Error messages](../reference/error-messages.md)
+- [Background tasks](background-tasks.md)
+- [Agent LLM and local shells](agent-llm-and-shells.md)
+- [What CyxWiz sends over the network](../about/privacy.md)

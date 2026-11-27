@@ -7,13 +7,13 @@ audience: user
 status: stable
 since: 1.0.7
 owner: scripting
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-27
 related:
+  - open-and-save-scripts.md
+  - edit-code.md
+  - find-and-replace.md
   - debug-a-script.md
   - notebooks.md
-  - python-console.md
-  - variable-explorer.md
-  - ../../main-window/preferences.md
 ---
 
 Use this when you want to write Python that runs inside the Engine: load
@@ -38,13 +38,8 @@ canvas; open it from **View > Panels > Script Editor** if it is closed.
 3. Select **Create and open**. The script opens in a new tab.
 
 To open an existing file, choose **Open Script...** (Ctrl+O) or
-double-click it in the Asset Browser. The editor opens `.py`, `.pyw`,
-`.cyx` and `.ipynb` files as scripts or notebooks; it also opens other text
-files for editing, without the run buttons. The **+** at the end of the tab
-strip opens an empty `Untitled` tab.
-
-A file over 4 MB opens read-only in pages of 512 lines; the status bar says
-**Large file, read only** with the lines shown.
+double-click it in the Asset Browser. Tabs, saving, closing and large files
+are in [Open, save and close scripts](open-and-save-scripts.md).
 
 ## Run a script
 
@@ -85,49 +80,41 @@ it starts training.
 
 Both run in the same namespace as the whole script, so a variable one run
 makes is there for the next. They are in the **Run** menu, and in the
-**...** menu when the panel is narrow.
+**···** menu at the right of the tabs when the panel is narrow.
 
 ## Edit faster
 
-- **Completion**: Ctrl+Space, or type; Enter or Tab inserts. With the list
-  open, Ctrl+Space shows or hides the details.
-- **Signature**: Ctrl+Shift+Space, and on its own when you type `(` or `,`.
-- **Go to definition**: F12 or Ctrl+click.
-- **Problems**: pyflakes checks the file as you type. The count in the status
-  bar opens the **Problems** list; click a row to go to the line.
-- **Find** (Ctrl+F) and **Replace** (Ctrl+H) in the file; **Find in Files**
-  (Ctrl+Shift+F) across the project.
-- **Several cursors**: Alt+click, Ctrl+Alt+Up / Down, Ctrl+Shift+L (every
-  occurrence of the word).
-- **Fold**: Ctrl+Shift+[ and Ctrl+Shift+].
+- Completion (Ctrl+Space), signatures, go to definition (F12), problems,
+  several cursors, the right-click menu, **Edit > Lines**, comments and
+  **Go to Line**: see [Edit code in the Script Editor](edit-code.md).
+- Find (Ctrl+F) and replace (Ctrl+H) in the file, and **Find in Files**
+  (Ctrl+Shift+F) and **Replace in Files** (Ctrl+Shift+H) across a folder:
+  see [Find and replace in scripts](find-and-replace.md).
 
-Completion, signatures, definitions and problems come from Jedi and pyflakes
-bundled with the Engine; they run in the background and need Python
-running. Every key is listed in [Keyboard shortcuts](../../reference/shortcuts.md).
+Every key is listed in [Keyboard shortcuts](../../reference/shortcuts.md).
 
 ## The status bar
 
 From left to right: the state (**Ready**, **Running**, **Debugging: paused**),
-**Modified** or **Saved**, the cursor position (**Ln, Col**), and at the
-right **Spaces**, the encoding (**UTF-8** or **UTF-8 with BOM**), the line
-endings (**LF** or **CRLF**), the Python in use, the problem count and
-**Sandbox on** or **Sandbox off**. Click **Spaces**, the encoding or the line
-endings to change them for this file.
+**Modified** or **Saved**, the cursor position (**Ln, Col**) and the number
+of lines, and at the right **Spaces**, the encoding (**UTF-8** or **UTF-8
+with BOM**), the line endings (**LF** or **CRLF**), the Python in use, the
+problem count and **Sandbox on** or **Sandbox off**. Click **Spaces**, the
+encoding or the line endings to change them for this file; the new encoding
+and line endings are written on the next save.
+
+In a narrow editor (under about 620 pixels wide) the right side keeps the
+Python and the problem count, and the rest moves into **···**: the number
+of lines, the **Spaces** submenu, **Byte-order mark** and **CRLF line
+endings** (ticked when on; select to switch), and the sandbox state. When
+even that does not fit, the Python line moves into **···** too.
 
 ## Save
 
-- **Save** (Ctrl+S) and **Save As** (Ctrl+Shift+S) in the editor's **File**
-  menu, or the main **File** menu when the editor has the focus. **File >
-  Save All** (Ctrl+Alt+S) saves every open script and the graph.
-- The file is written as one step (a crash during the write does not leave
-  half a file), as UTF-8, with the line endings it had.
-- **Preferences > Script Editor** sets the tab size, whitespace, minimap,
-  word wrap, line endings of new files, trimming and the final newline. See
-  [Preferences](../../usage/preferences.md#script-editor).
-
-If the file changes on disk while you have unsaved edits, the editor keeps
-your edits and asks: **Reload from disk**, **Keep my edits**, or open the
-version on disk in a read-only tab. Without unsaved edits it reloads.
+Press **Ctrl+S** with the editor focused, or choose **File > Save** in the
+editor's menu. **Save As**, **Save All**, the empty-script warning, closing
+tabs and files changed on disk are in
+[Open, save and close scripts](open-and-save-scripts.md).
 
 ## Make a node from a script
 
@@ -145,6 +132,9 @@ scripts you trust.
 
 ## Related
 
+- [Open, save and close scripts](open-and-save-scripts.md)
+- [Edit code in the Script Editor](edit-code.md)
+- [Find and replace in scripts](find-and-replace.md)
 - [Debug a script](debug-a-script.md)
 - [Notebooks](notebooks.md)
 - [Use the Python console](python-console.md)

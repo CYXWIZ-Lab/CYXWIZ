@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: evaluation
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-27
 related:
   - plotting.md
   - plot-types.md
@@ -36,7 +36,7 @@ plt.show()
 
 | Where the code runs | Where the figure goes |
 | --- | --- |
-| Script Editor (**F5**) | The **Plot Output** window, which opens by itself if it was closed and keeps every figure of the session |
+| Script Editor (**F5**) | The **Plot Output** window, which keeps every figure of the session and opens by itself if it was closed (while **View > Show each new plot** is on) |
 | Notebook cell | Under the cell. **Open in window** under it shows the image in Plot Output (zoom, pan, save). |
 | Console (Python REPL) | Plot Output, also before any script has run |
 
@@ -57,7 +57,21 @@ supported and stop the cell with a syntax error.
 | Copy, save as PNG, close, clear all | Act on the figure or the list |
 | **All** / **Figures** / **Python plots** | Choose what the list shows |
 
-Right-click a figure for Copy, **Save as PNG...** and Close.
+Right-click a figure, or its row in the list, for **Copy to Clipboard**,
+**Save as PNG...** and **Close**; a `cyxwiz` plot's row offers **Show
+window** and **Close**.
+
+The window's own **View** menu holds:
+
+- **Show the list**: shows or hides the list of figures and plots at the
+  left. The list shows when there is more than one figure, or any plot
+  made with `cyxwiz`.
+- **Show each new plot**: when ticked (the default), a new figure or plot
+  opens Plot Output if it is closed. Each new figure is selected either
+  way.
+- **Clear All**: removes every figure and plot from the list, and closes
+  the Plot windows the `cyxwiz` module opened. Greyed out when the list is
+  empty.
 
 ## Open Engine Plot windows with `import cyxwiz`
 

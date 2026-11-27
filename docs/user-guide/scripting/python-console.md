@@ -33,7 +33,8 @@ round.
    command.").
 
 The Console's other sessions (**Logs**, **Commands**, **Agent LLM** and the
-local shells) are described in [Console and logs](../../main-window/console.md).
+local shells) are described in [Console and logs](../../main-window/console.md)
+and [Agent LLM and local shells](../../main-window/agent-llm-and-shells.md).
 
 ## Run code
 

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-27
 related:
   - sql-workbench.md
   - prepare.md
@@ -37,6 +37,22 @@ step runs exactly like any [SQL step](sql-workbench.md). Data Studio's
    (or a random 1,000, or all rows), and the rows after each operation show.
 5. Optional: add **Add checks** as the last operation.
 6. Select **Run step** (Ctrl+Enter) to run on all rows, then save the step.
+
+## Add a guided step after another step
+
+To change a step's result without touching its SQL, put a guided step after
+it:
+
+1. On the canvas, right-click the SQL step and choose **Add a guided step
+   after**, or select it and press **Add a guided step after** in
+   Properties.
+2. A new SQL step named after the old one, *&lt;name&gt; (guided)*, is added
+   right after it and selected. The nodes after it move right, and whatever
+   read the old step's result now reads the new step. Inside a Preparation
+   Recipe the new step joins the recipe.
+3. The new step has no operations yet, so it passes the rows through
+   unchanged. Open it in the SQL Workbench and add operations as in
+   [Steps](#steps).
 
 ## Operations
 

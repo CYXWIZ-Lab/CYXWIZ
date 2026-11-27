@@ -59,7 +59,8 @@ open project and your account at the right end.
   Script Editor.
 - **Save** (Ctrl+S) saves the project settings and layout, every open
   script, and the graph (asking for a name the first time). **Save As...**
-  (Ctrl+Shift+S) copies the project under a new name. **Save All**
+  (Ctrl+Shift+S) copies the project under a new name, see
+  [Save Project As](#save-project-as). **Save All**
   (Ctrl+Alt+S) saves every open script and the graph. **Auto Save** (a
   check item) saves open scripts and a saved graph every 60 seconds; an
   untitled graph waits until you save it once.
@@ -74,6 +75,22 @@ open project and your account at the right end.
 **Save**, **Save As...**, **Close Project**, **Show Project Folder** and
 **Restart** need an open project. Greyed out, they say "Open or create a
 project first."
+
+### Save Project As
+
+**File > Save As...** saves the project settings, then opens **Save
+Project As** ("Save a copy of the project with a new name"):
+
+- **New Project Name:** starts as the project's name with `_copy`.
+- **Location:** starts as the folder that holds the project; **Browse...**
+  picks another.
+- **Will create:** shows the new project folder.
+
+**Save** copies the whole project folder there, writes a project file under
+the new name, and switches the Engine to the copy: the original stays as it
+was. **Save** is greyed out while a field is empty. When the folder already
+exists the copy is not made and the dialog stays open; the reason is only
+in the log. **Cancel** closes the dialog.
 
 ## Edit
 
@@ -201,15 +218,22 @@ in the Script Editor), **Stop Script** (Shift+F5 in the Script Editor),
 When the open graph has simulation nodes, the menu starts with **Graph
 run: <graph name>** and **Run Sim** (or **Resume**), **Pause**, **Step
 Once**, **Stop**, **Clear Traces**. Each loaded simulation plugin adds its
-own commands under its name. **Simulation Monitor** shows or hides that
-panel. See [Graph simulation](../user-guide/simulation/graph-simulation.md).
+own commands under its name; with none loaded, a grey line says **No
+simulation plugin loaded. Add one in the Plugin Manager.** **Simulation
+Monitor** shows or hides that panel. See [Graph simulation](../user-guide/simulation/graph-simulation.md).
 
 ## Apps
 
-Plugin panels by category (check items show or hide them), **Loaded
-plugins** (a plugin with nodes shows them in the Nodes panel), **Python
-node bundles** (with their node count and approval), and **Plugin
-Manager**. **No plugins loaded** when there are none. See
+- Plugin panels by category (check items show or hide them).
+- **Loaded plugins**: every loaded plugin. A plugin that adds nodes shows
+  them in the Nodes panel; any other opens the Plugin Manager.
+- **Python node bundles**, with their node count and approval.
+- Plugin commands that name a menu the Engine does not have (a plugin's
+  own menu name) sit here, under that name as a grey header. Commands that
+  name **Simulation** go into the Simulation menu.
+- **Plugin Manager**.
+
+**No plugins loaded** when there are none. See
 [Your own nodes](../usage/extension_nodes.md).
 
 ## Help
@@ -242,6 +266,8 @@ Manager**. **No plugins loaded** when there are none. See
   - signed in, your initials, your name and your plan. Hover for your
     email. The menu has **Account Settings...**, **Servers...**
     (**Preferences > Servers**) and **Sign out**.
+
+  Both dialogs are described in [Your account](account.md).
 
 Of the menu commands, only **Deploy > Connect to Server...** and **Deploy >
 Deploy to Server Node...** ask you to sign in. Building and training graphs

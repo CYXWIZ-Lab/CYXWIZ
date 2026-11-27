@@ -45,7 +45,12 @@ The token is stored on your computer in `session.json`:
 | Plugin | When | Contacts | Sends |
 | --- | --- | --- | --- |
 | MuJoCo | You download a model from the model list | GitHub (`api.github.com`, `raw.githubusercontent.com`) | Requests for the model's files, with the user agent `CyxWiz-Engine/1.0` |
-| Assistant | You ask it a question | A model runtime on this computer only (`localhost` or `127.0.0.1`; other addresses are refused) | Your question and the context it gathered |
+| Assistant (not in the release packages; only in a build from source with the assistant plugin turned on) | You ask it a question in the Console's **Agent LLM** session | A model runtime on this computer only (`localhost` or `127.0.0.1`; other addresses are refused) | Your question and the context it gathered |
+
+When you send a command in **Agent LLM**, the Engine hands a snapshot of the
+workspace (the project folder, the open graph's path, the selected node,
+and the Studio Debugger and training context) to every loaded plugin, not
+only to the assistant.
 
 A plugin you install yourself can do what its code does; see
 [Plugins, Python nodes and opened files](../security/untrusted-files-and-plugins.md).

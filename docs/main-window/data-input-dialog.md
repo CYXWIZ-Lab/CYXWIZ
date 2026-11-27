@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-27
 related:
   - node-dialogs.md
   - data-input-formats.md
@@ -71,6 +71,27 @@ in order, and the load says so.
 
 Training, validation and test roles come from the graph's Data Split, not
 from this node.
+
+### Sequence columns for token tagging
+
+With **Token tagging**, the Source tab shows **Sequence columns**. The file
+has one row per sentence, and each column holds space-separated values, one
+per token.
+
+| Field | What it sets |
+| --- | --- |
+| **Token column** | Required. The words; word ids come from it. |
+| **POS column (optional)** | Part-of-speech ids, for a POS Embedding on a Concatenate's Input 2. Without it, a word + POS Concatenate does not compile. |
+| **Tag column** | Required. The per-token labels (BIO tags). It replaces the label column. |
+| **Sentence id column (optional)** | Groups rows into sentences; without it each row is one sentence. |
+| **Max sequence length** | Longer sentences are cut; `0` uses the longest in the data. |
+| **Create attention mask** | Batches also carry a mask that marks the real tokens, not the padding. On at first. |
+
+When the file has columns with the usual names (`tokens`, `pos_tags`,
+`ner_tags`, `sentence_id` and similar) that differ from the chosen ones, a
+*Suggestion:* line names them; **Use** fills them in. A column that is not
+in the file is marked in red. The vocabularies for words, POS and tags are
+built from the data when training reads it.
 
 ### Class names of an image folder
 

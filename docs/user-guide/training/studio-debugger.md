@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-27
 related:
   - layer-capture.md
   - inspect-layers.md
@@ -111,6 +111,27 @@ store. **Full size** (the expand button beside it) gives the debugger the
 whole width: it hides the side panels (Asset Browser, Nodes, Patterns,
 Properties, Info) while the debugger is shown. Select it again, switch to
 another tab or close the debugger, and the panels come back.
+
+To ask about one node, right-click it on the canvas and choose **Explain in
+Studio Debugger**. The debugger opens, runs **Preflight** on the graph (your
+chosen mode stays as it was) and then shows what it found for that node.
+While another debugger run is active the item only opens the debugger.
+
+## Debugger options
+
+The gear button at the right of the debugger's toolbar (*Debugger options*)
+opens:
+
+| Group | Option | What it does |
+| --- | --- | --- |
+| DATA | **Rebuild prepared data on the next run** | The next run prepares the dataset again (TF-IDF, encoders, ...) instead of reusing the copy it shares with Train. Applies to one run. |
+| VIEW | **Show trace timeline** | Shows or hides the trace timeline under the run. |
+| VIEW | **Wide inspector** | Widens the inspector on the right. |
+| VIEW | **Reset pane sizes** | Puts the inspector and the timeline back to their first sizes and hides the timeline. |
+| TRACE CAPTURE | **Persist training trace to disk** | Writes the training trace to disk while training runs, so a crash leaves evidence. |
+| TRACE CAPTURE | **Write every N events** | How often it writes (at least 1). Lower gives better crash evidence; higher writes less. |
+| TRACE CAPTURE | **Keep recent events** | How many recent trace events stay in memory, 20 to 5,000. |
+| SESSION | **Clear current session** | Clears the run shown in the debugger. Greyed while a run is active. |
 
 ## If something goes wrong
 

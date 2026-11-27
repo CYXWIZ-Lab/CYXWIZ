@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: scripting
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-27
 related:
   - script-editor.md
   - cyx-documents.md
@@ -71,17 +71,25 @@ here**, **Duplicate**, **Split at cursor**, **Merge with the cell below**,
 - **Run All** runs every code cell in order; **Run Above** runs the cells
   from the top through the selected one; **Run Below** the selected cell and
   every cell after it.
-- A running cell reads **Running**, the ones waiting **Queued**. After an
-  error, the cells after it say "Not run: Run All stopped after the error in
-  [n]".
+- A running cell reads **Running**, the ones waiting **Queued**.
 - **Interrupt** stops the running cell at its next Python line; queued
   cells are not run.
+- The cells skipped after an error or an **Interrupt** say "Not run: Run
+  All stopped after the error in [n]." or "Not run: Run All was interrupted
+  in [n].", with a **Run from here** link that runs that cell and every
+  cell after it.
 - **Debug cell** at the right of the tab strip debugs the selected cell. See
   [Debug a script](debug-a-script.md).
 
 Each code cell's output shows under it: printed text, the value of its last
 expression (`Out[n]`), tables (with **Open in Table Viewer**), figures and
-errors (with **Show full traceback**).
+errors (with **Show full traceback**). Text output over 400 lines shows its
+first 200 and last 50 lines, with a "**... lines not shown. Show all**"
+link between them.
+
+A folded cell (C) shows its first line and a "**... lines folded**" link;
+click it to unfold. A folded output (O) shows "**Output hidden (n)
+Show**"; click it to show the output again.
 
 ## The kernel
 

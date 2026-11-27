@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-27
 related:
   - data-input-dialog.md
   - node-dialogs.md
@@ -58,9 +58,14 @@ loads one numeric dataset as a table.
 2. With **Data** chosen above it, click the dataset to load. With
    **Labels**, click the dataset of class labels (optional). The paths are
    also in **Data path** and **Label path (optional)**, to type.
-3. **Preview** shows the selected rows, a page at a time. Apply stays
+3. **Preview** reads one page of the chosen dataset into the preview
+   table; the stop button beside it cancels a slow read. Apply stays
    unavailable until a dataset is chosen ("Choose the dataset to load in
    the HDF5 hierarchy").
+4. Optional: page through it. **Rows/page** sets 20 (the default), 50, 100
+   or 200 rows; the arrows read the previous or next rows (*Rows 1-20 of
+   480*) and the previous or next 32 columns (*Data columns 1-8 of 8*).
+   Hover an arrow for its name.
 
 What loads:
 

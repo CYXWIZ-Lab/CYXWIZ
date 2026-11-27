@@ -45,7 +45,7 @@ flowchart TB
 
 | Part | Where | What it does | Page |
 | --- | --- | --- | --- |
-| Menu bar | Top | Twelve menus, the open project and your account | [Menus](menus.md) |
+| Menu bar | Top | Twelve menus, the open project and your account | [Menus](menus.md), [Your account](account.md) |
 | Dock area | Middle | Holds the panels, as tabs and split areas | [Layouts and docking](layouts-and-docking.md) |
 | CyxWiz Studio | Centre | The graph canvas where you build a model, with the Studio bar on top | [The Studio bar](toolbar.md), [Graph editor](../user-guide/graph-editor/index.md) |
 | Tool sidebar | Right edge (or left) | One icon per panel; click to show or hide it | [The tool sidebar](#the-tool-sidebar) |
@@ -60,9 +60,9 @@ panels like this:
 | --- | --- |
 | Left (about 15 % of the width) | **Asset Browser**, **Nodes**, **Pattern Browser** |
 | Centre left | **CyxWiz Studio**, **Script Editor** |
-| Centre right | **Data Studio**, with **Table Viewer**, **Annotation Editor**, [**Query Console**](query-console.md), **Plot Output**, **Cloud Browser**, **Dataset Manager** and **Plugin Manager** as tabs when you open them |
+| Centre right | **Data Studio**, with **Table Viewer**, **Annotation Editor**, [**Query Console**](query-console.md), **Plot Output**, **Cloud Browser**, **Dataset Manager** and [**Plugin Manager**](plugin-manager.md) as tabs when you open them |
 | Right | **Properties**, and **Info** below it |
-| Bottom left | **Console** and **Viewport**, with **Variable Explorer**, **Background Tasks**, **Jobs** and **P2P Training** as tabs when you open them |
+| Bottom left | [**Console**](console.md) and [**Viewport**](viewport.md), with **Variable Explorer**, [**Background Tasks**](background-tasks.md), **Jobs** and **P2P Training** as tabs when you open them |
 | Bottom right | **Training Dashboard**, **Studio Debugger**, **Simulation Monitor** |
 
 Shown at first: CyxWiz Studio, Properties, Nodes, Info, Asset Browser,
@@ -137,4 +137,6 @@ saving** or **Keep working**.
 
 - [The start page](start-page.md)
 - [Editing values](editing-values.md): how fields, steps and pickers work
+- [Preferences](preferences.md) and its [Devices](devices.md) page
+- [Interactive tutorials](interactive-tutorials.md)
 - [Keyboard shortcuts](../reference/shortcuts.md)

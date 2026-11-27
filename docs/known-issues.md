@@ -174,6 +174,18 @@ limits of a feature are described on the feature's page.
 - **What to do:** label with **Rectangle** or **Polygon**.
 - **Status:** open.
 
+## Interactive tutorials
+
+### The Training Basics tutorial names the wrong menu and key
+
+- **Affects:** **Help > Interactive Tutorials**, **Training Basics**.
+- **What happens:** the data step says **Dataset > Import Dataset**; the
+  menu is **Data > Import Dataset**. The last step says to press Ctrl+T;
+  training starts with **F5** (**Train > Start Training**). Steps that
+  point at the graph canvas highlight nothing.
+- **What to do:** use **Data > Import Dataset** and **F5**.
+- **Status:** open.
+
 ## Model Serving
 
 ### Model Serving cannot load a model

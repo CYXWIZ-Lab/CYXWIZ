@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-27
 related:
   - ../user-guide/data-studio/query.md
   - ../user-guide/data-studio/sql-workbench.md
@@ -30,7 +30,7 @@ behaves the same in all four.
 | **Open dataset** (or **Open a loaded dataset...** when nothing is open) | The first rows of a dataset a Data Input loaded (10,000 by default); the dataset itself stays where its Data Input put it. |
 | The **Asset Browser**: double-click a table file, or right-click it and select **Open in Table Viewer** | A file a Data Input loaded opens as that dataset. Any other opens its first 200,000 rows, read from the file in a task (**Background Tasks** and the viewer show it; Cancel takes effect once the file is read, before its rows are converted), and nothing is registered. Files over 1 GB are refused with a note; a Data Input reads them from disk. |
 | **Open in Table Viewer** in Data Studio's Query tab, the SQL Workbench and an SQL step's Properties (input, output preview, checks) | The table. An output larger than 200,000 rows opens its first 200,000 and says so in the tab name. |
-| **View data** on a Python value in the Variable Explorer | The value. The tab shows where it comes from, **Read again**, and for arrays with more than two axes which slice is shown (Up / Down step the first index). The read runs on the Python worker and is listed in Background Tasks as *Read <name> from Python*; **Save as CSV** is listed as *Save <name> as CSV*. A Python call cannot be stopped part way, so neither has Cancel. |
+| **View data** on a Python value in the Variable Explorer | The value. The tab shows where it comes from, **Read again**, and for arrays with more than two axes which slice is shown (Up / Down step the first index). A value read with a row limit says *Showing the first N of M rows. Sorting and stats use these rows.*; **Read all rows** reads it again with no limit. The read runs on the Python worker and is listed in Background Tasks as *Read <name> from Python*; **Save as CSV** is listed as *Save <name> as CSV*. A Python call cannot be stopped part way, so neither has Cancel. |
 | A notebook or script that shows a table | The table. |
 
 Each table opens in its own tab and comes to the front. Opening the same
@@ -90,18 +90,30 @@ or the query's rows (Query).
 
 | Control | What it does |
 | --- | --- |
-| Open dataset | Another loaded dataset, in a new tab: click it, set the rows, **Open** (or double-click it). |
+| Open dataset | Another loaded dataset, in a new tab. Click it in the list (each shows its rows, columns and where it is held), set **Rows to open** (1 to 1,000,000; 10,000 at first), then press **Open**, or double-click it. Only those first rows are read; the dataset stays where its Data Input loaded it. **Cancel** closes the list. |
 | Stats | The Stats sidebar: the selected column's rows, missing, distinct, empty texts; numbers add min, max, mean, std, quartiles and a histogram (**Plot** opens it in the Plot window); text adds its most common values. Computed in the background (in Background Tasks as *Profile <name>*), again after an edit. It is the same profile as Data Studio's [Profile tab](../user-guide/data-studio/profile.md): a tab showing a whole loaded dataset, unedited, is profiled exactly as Data Studio profiles it, and the answers either one saved serve the other (MNIST: 62 s the first time, 1.3 s for the other). A tab with part of a dataset, a result or an edited table is profiled on its own rows. |
 | Data Bars | A bar in each number cell, its length the value within the column's range. |
 | Line # | The row-number column. |
 | Rows per page | 10 to 1,000 (100). Past one page the pager is under the grid: first, previous, page, next, last, and which rows are shown. |
-| Filter (funnel) | Type and press Enter: matching cells are highlighted. Not case sensitive, any part of a cell (Find sets both). |
+| Filter (funnel) | Type and press Enter: matching cells are highlighted. Not case sensitive, any part of a cell (Find sets both). While a filter is set, **x** (*Clear filter*) beside **Hide** clears it. |
 | Hide | Only the rows with a matching cell; sorting keeps them. No match shows "No row contains ..." under the grid. |
 | Lock | How many data columns stay frozen at the left. |
 | Find | A window over the same filter (its text is the toolbar's): **Case sensitive**, **Whole cell**, how many cells in how many rows match, **Clear**. The count is worked out only while Find is open. |
 | Save | Writes an edited table back to its file (CSV, TSV / TXT, HDF5); Ctrl+S. Not for a Python value: export it instead. |
 | Export | **CSV**, **TSV**, **JSON** or **Parquet** to a file you pick, or **Copy as CSV**. **Only the shown rows** writes the grid's rows in its order (sorted, filtered); **Column names first** applies to CSV and TSV. The writing is a task (*Export <table> to <file>*, *Copy <table> as CSV*); the status bar says when it is done and what was written. |
 | X | Closes the tab. |
+
+## Status bar
+
+The line under the grid shows, for the tab in front:
+
+- the table's size, *n rows x m cols*;
+- the selected cell, *Cell: Row r, Col c*, or *No cell selected*;
+- a memory estimate, in KB or MB, counted as 8 bytes per cell;
+- the last message, for example what an export wrote or why an open failed
+  (in the error colour when it failed).
+
+A tab whose table could not be read shows *Failed to load table* instead.
 
 ## Editing cells
 

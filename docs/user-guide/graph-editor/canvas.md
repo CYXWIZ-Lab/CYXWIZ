@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-24
+last_reviewed: 2026-11-27
 related:
   - find-and-add-nodes.md
   - connect-nodes.md
@@ -102,6 +102,24 @@ its run state (Executing..., Completed, Error or Pending...).
 - To empty the canvas, click the graph name on the Studio bar and choose
   **Clear the canvas...**. The question names how many nodes and links go;
   **Ctrl+Z** brings them back.
+
+## The node menu
+
+Right-click a node to open its menu. The first line, greyed, is the node's
+name: it tells you which node the menu acts on, and is not a command.
+
+| Item | What it does |
+| --- | --- |
+| **Set Description...** | A note shown with the node; see [Organise a graph](groups-frames-and-names.md) |
+| **Rename...** | Renames the node on the canvas |
+| **Duplicate** (Ctrl+D) | Copies this node only |
+| **Delete** | Removes the node and its links |
+| **Configure...** | Selects the node and opens its dialog (a Plot or Dashboard node: its window), or shows it in **Properties** |
+| **Add a guided step after** | SQL Query nodes only; see [Guided steps](../data-studio/guided-steps.md) |
+| **Explain in Studio Debugger** | Opens the Studio Debugger on this node; see [Studio Debugger](../training/studio-debugger.md) |
+| **Remove from Group** | Only for a node in a group: takes it out of the group |
+
+Right-click empty canvas for the canvas menu (add nodes, **Actions**).
 
 ## Undo and redo
 

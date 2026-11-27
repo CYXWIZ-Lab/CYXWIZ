@@ -51,8 +51,14 @@ flowchart LR
 
 Write and run code:
 
-- [Write and run scripts](script-editor.md): new scripts, the editor, run,
-  run a selection or a section, save, completion and problems.
+- [Write and run scripts](script-editor.md): new scripts, run, run a
+  selection or a section, the status bar.
+- [Open, save and close scripts](open-and-save-scripts.md): tabs, saving,
+  closing with unsaved changes, files changed on disk.
+- [Edit code in the Script Editor](edit-code.md): the right-click menu,
+  line and case commands, comments, Go to Line, breadcrumbs, completion.
+- [Find and replace in scripts](find-and-replace.md): the find bar, Find
+  in Files and Replace in Files.
 - [Debug a script](debug-a-script.md): breakpoints, stepping, watches, the
   call stack.
 - [Notebooks](notebooks.md): cells, the kernel, outputs, figures, the keys.

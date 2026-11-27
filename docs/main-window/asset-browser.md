@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: main-window
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-27
 related:
   - table-viewer.md
   - data-input-dialog.md
@@ -20,6 +20,19 @@ The **Asset Browser** (left dock) shows the open project's folders and
 files as a tree. The **Search...** field above the tree filters it by name,
 ignoring case, and opens every folder that holds a match. Click a file to
 preview it in the pane under the tree.
+
+## Toolbar
+
+The buttons above the search field, from the left (hover one for its name):
+
+| Button | What it does |
+| --- | --- |
+| Refresh | Reads the project folder again (F5) |
+| **New Folder** | Opens **New Folder** (see [Dialogs](#dialogs)) |
+| **Expand All** / **Collapse All** | Opens or closes every folder in the tree |
+| **Show hidden files** / **Hide hidden files** (eye) | Shows or hides files and folders whose name starts with a dot, and reads the tree again |
+| **Show the file preview** / **Hide the file preview** (columns) | Shows or hides the preview pane under the tree |
+| **Sort by** (`Name`, `Date`, `Size`, `Type`) | Sorts every folder: by name, newest first, largest first, or by kind of file then name. Folders always come before files. |
 
 ## Double-click
 
@@ -89,6 +102,24 @@ The **New file** dialog:
 
 Drag a file or folder onto a folder to move it there. When the name is
 already taken there, the moved item gets `_1`, `_2`, ... added to its name.
+
+## Dialogs
+
+| Dialog | Opens from | What it holds |
+| --- | --- | --- |
+| **Rename Asset** | **Rename**, or F2 | *Rename: &lt;name&gt;*, a field with the current name, **Rename** and **Cancel** |
+| **Delete Asset** | **Delete**, or Del | The name (or, for several items, how many and the first five names), *This action cannot be undone*, **Delete** and **Cancel**. **Delete** removes the files and folders from the disk, folders with everything in them. |
+| **New Folder** | **New > Folder...**, or the toolbar button | *Create a new folder*, a name field, **Create** and **Cancel**. The folder goes in the folder you right-clicked (a file's own folder for a file), otherwise in the project folder. |
+| **No Project Open** | **New Folder** with no project open | *Cannot create a new folder without an open project.* and **OK**. Create or open a project first. |
+
+## JSON previews
+
+Where a JSON file shows as a tree (for example in **Quick Preview**),
+right-click a key or value:
+
+- **Copy Value** copies it: a text value as plain text, anything else as
+  indented JSON;
+- **Copy as JSON** copies it as indented JSON, a text value with its quotes.
 
 ## Shortcuts
 

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: evaluation
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-27
 related:
   - test-results.md
   - threshold-and-calibration.md
@@ -77,6 +77,30 @@ see [Checkpoints, early stopping and resume](../training/checkpoints-and-early-s
   (the same file as **Export JSON...** in Results > Test).
 - **Train > Test > Compare Test Results...** opens Results > Test on
   **Comparison**: the latest test beside the one before.
+
+## Keep or clear the latest test
+
+Testing again replaces the latest test. To keep one:
+
+1. In **Results > Test**, with the latest test showing, click **Keep as
+   node...**. It is greyed, with the reason, until a test has run, a
+   project is open and a graph is open.
+2. The **Keep this test as a node** dialog opens. Type a **Name** (the
+   graph's name and *test* to start with). The dialog shows how many test
+   rows it saves and where: `results/tests/<name>_<date>_<time>.parquet` in
+   the project.
+3. Click **Keep**, or **Cancel**.
+
+The Engine saves the rows as a snapshot (testing again does not change it),
+and adds a **Data Input** reading that file and a **Test Evaluation** node
+after it. A note under the view says what was kept; **Ctrl+Z** on the canvas
+removes the two nodes, and the file stays. See
+[Keep a test as a node](test-results.md#keep-a-test-as-a-node).
+
+To forget the latest test, click **Clear** under the view. **Clear the
+latest test?** asks first: *The latest test and the one before it are
+cleared from Results.* Kept tests stay, and the `test_predictions` table
+stays until the next test. Click **Clear** to confirm, or **Cancel**.
 
 ## How far one test can be trusted
 

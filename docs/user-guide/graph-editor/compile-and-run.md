@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-24
+last_reviewed: 2026-11-27
 related:
   - fix-missing-values.md
   - connect-nodes.md
@@ -86,7 +86,28 @@ The same window explains a stop, titled **Cannot start training**,
 **Cannot run Local Debug** or **Cannot load the checkpoint**, with the
 reason ("Training did not start: ...") and "Nothing was trained and nothing
 changed in the graph." Missing values in the data are explained in this
-window too; see [Fix missing values before training](fix-missing-values.md).
+window too, one card per input; see
+[Fix missing values before training](fix-missing-values.md). While a card is
+open the footer offers **Fix and train** instead of **Train**: it adds the
+recommended steps for every open group of every card (fill the feature
+columns, or drop their rows when they cannot be filled, and drop the rows
+without a label), then trains. Hover it for what it will do. It is greyed,
+with the reason, when an input's missing values cannot be fixed by a step
+(for example a Validation or Test input read from its own file).
+
+### Operation errors
+
+A command that cannot run opens a small window with a red title saying what
+failed and a message saying why and what to do. **Copy** copies the title and
+the message; **Close** (or Escape) closes it. Examples:
+
+| Title | When |
+| --- | --- |
+| **No optimizer in this graph** | **Train > Optimizer Settings...** on a graph with no optimizer node |
+| **No test results** | Exporting a test report before any test ran |
+| **Cannot run test** | **Run Test** with no trained or loaded model, while another run is active, or after the graph changed |
+| **Cannot load checkpoint** | Loading a checkpoint while a run is active, on an empty canvas, or into a graph that does not compile or does not match |
+| **Cannot** + the project command | **New Project**, **Open Project** or **Close Project** while the graph trains, tests or runs |
 
 Hover a link next to a broken node on the canvas to read **&lt;node&gt;: will
 not compile** and the message.

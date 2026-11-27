@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-27
 related:
   - guided-steps.md
   - prepare.md
@@ -62,6 +62,17 @@ step, use Data Studio's [Query tab](query.md) instead.
   **Compare with saved** shows the draft beside the step's saved query
   (**Changes only** or **Whole query**). **Reset to saved** goes back.
   Ctrl+Z undoes any of these.
+- **Stop** on the toolbar stops the query that is running (a run, a check,
+  a part, a count or a plan). It is greyed when nothing runs. **Messages**
+  says *Stopped.*, and the query is kept in **History** as stopped.
+
+The status bar under the editor names the limits and keys (*DuckDB,
+read-only, no file access*, *Results must be flat columns*, *Ctrl+Enter
+run*, *Ctrl+Shift+Enter run selection*). At the right it shows the cursor
+(*Ln*, *Col*), the number of lines, *not split into parts* (in the warning
+colour) when the query has no `WITH` parts, and the last check: *Syntax OK*,
+*Error on line n* or *Error (no line given)*, in the caution colour for an
+error.
 
 ## Side tabs
 
@@ -84,8 +95,9 @@ step, use Data Studio's [Query tab](query.md) instead.
 
 ## See how the query runs
 
-**Explain (estimate)** shows how DuckDB will run the query, without running
-it. **Run with timing** runs it with `EXPLAIN ANALYZE` on the same inputs as
+**Explain plan** on the toolbar, or **Explain (estimate)** in the **Plan**
+tab, shows how DuckDB will run the query, without running it; the toolbar
+button also brings the **Plan** tab to the front. **Run with timing** runs it with `EXPLAIN ANALYZE` on the same inputs as
 Run step and shows where the time goes.
 
 - **Tree**: the operators in the order rows flow, each with its query part,
@@ -98,7 +110,8 @@ After a timed run, summary cards give the time in operators, the rows out,
 the operator count, the slowest operator and its share, and how many
 estimates were more than 100x off. Operators taking 10% or more of the time
 are marked. **Copy plan** copies DuckDB's text plan; **Export plan** writes
-the JSON plan.
+the JSON plan. While DuckDB plans or times the query, **Stop** in the **Plan** tab
+stops it.
 
 ## The step in Properties
 

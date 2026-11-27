@@ -73,6 +73,11 @@ Four cards:
 
 The meters turn amber from 70 % and red from 90 %.
 
+Under the cards: **Free unused memory** and **Clear caches...** (the same
+as the menu items, described next) and the **Open the run profiler** link,
+which opens **Studio Debugger > Runtime** like **Performance Profiler**
+(see [The Runtime Timeline](#the-runtime-timeline)).
+
 ## Free Unused Memory
 
 Returns the device memory the Engine keeps for reuse to the driver, asks

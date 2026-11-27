@@ -184,7 +184,15 @@ plugin with `cyxwiz-plugin-check`.
 - **Info** lists its bundle or plugin, approval and code hash.
 - A graph whose node is missing on this computer shows it as **Not
   installed**, keeps its settings and pins, and does not train until the
-  bundle or plugin is installed.
+  bundle or plugin is installed. Select the node: **Properties** shows a
+  **Not installed** card saying what to do. For a Python bundle node,
+  **Open nodes folder** opens the project's `nodes` folder (your user nodes
+  folder when no project is open), creating it if needed: put the bundle
+  there. For a plugin node, **Open Plugin Manager** opens the
+  [Plugin Manager](../main-window/plugin-manager.md), where you load the
+  plugin. **Details** gives the type id, saved version, saved pins and the
+  code `CW-X-0601`. Under the card, the settings and pins saved with the
+  graph are listed; they cannot be edited until the extension is loaded.
 
 ## Saving and exporting
 

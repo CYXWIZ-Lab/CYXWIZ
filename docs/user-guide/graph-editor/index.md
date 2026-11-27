@@ -58,6 +58,8 @@ flowchart LR
   modes, and what Train does first.
 - [Fix missing values before training](fix-missing-values.md)
 - [Organise a graph with groups, frames, notes and names](groups-frames-and-names.md)
+- [Fold nodes into subgraphs and Preparation Recipes](subgraphs-and-recipes.md):
+  create, expand and collapse a subgraph, and make it a recipe.
 
 ## The panels you use here
 

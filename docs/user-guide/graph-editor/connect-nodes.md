@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-24
+last_reviewed: 2026-11-27
 related:
   - canvas.md
   - find-and-add-nodes.md
@@ -93,6 +93,25 @@ On the canvas a pin's colour shows the node's state, not its type:
 To see what a pin carries, hover it, or select the node and read the
 **Inputs** and **Outputs** in the **Info** panel, where each type has its
 own colour.
+
+### Link colours
+
+A data link's colour follows the last compile and run, like the pins:
+
+| Link | Means |
+| --- | --- |
+| Faint neutral colour | Not compiled yet. |
+| Caution colour (orange in the default theme) | The node at either end failed to compile. |
+| Faint green | Compiled. |
+| Solid green | Trained. |
+| Pulsing between the warning and success colours | Training is running. |
+| Pulsing in the running colour, then green | **Execute Pipeline** is passing data along it, then has passed it. |
+
+Links you draw are always data links. A graph file can mark a link as
+another kind; such a link keeps its kind's colour, taken from the theme's
+chart colours in this order: attention (1), dense skip (2), residual
+skip (3), parameter (4), gradient (5), loss (6). The kind changes only the
+colour, not what the link carries.
 
 Hover a link next to a node that will not compile to read
 **&lt;node&gt;: will not compile** and the compiler's message.

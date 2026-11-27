@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: scripting
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-27
 related:
   - python-console.md
   - notebooks.md
@@ -51,10 +51,28 @@ default).
 
 ## When it reads
 
-The view reads the values when a run finishes, when the view opens, and when
-you select **Refresh**. It never polls. While code runs, the header says
-"Running... values from before the run", and Refresh waits until the run
-ends. Before Python starts it says "Python has not started yet."
+The view reads the values when a run finishes, when the view opens, when a
+debug run pauses, and when you select **Refresh** or change **Show modules,
+functions and classes**. It never polls.
+
+The status line next to the scope pill says where the values stand:
+
+| Status | Meaning |
+| --- | --- |
+| Python has not started | Nothing has run yet. The list says "Python has not started yet." until a script, a cell or a Console command runs. |
+| Running... values from before the run | Code is running. The list keeps the last values; **Refresh** is greyed out and the view reads again when the run ends. |
+| Reading... | The view is reading the values. |
+| Read after the run finished · 14:02:31 | When and why the list was last read (also "on opening", "on Refresh", "while paused"). |
+
+A dot before a name marks a value that changed in the last run; the footer
+then says "changed in the last run". The footer also counts the variables
+and the memory of arrays and tables, and at the right gives the hint
+"Double-click or Enter: view data · right-click: more". For a few seconds
+after an action the hint is replaced by its result, such as "Copied the
+value of df." or "A run is active; delete when it finishes."
+
+A list or dict with many items shows the first 200 under its arrow, then
+"+ n more (the first 200 are shown)".
 
 ## Act on a value
 
