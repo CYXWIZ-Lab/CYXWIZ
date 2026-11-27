@@ -149,6 +149,31 @@ limits of a feature are described on the feature's page.
   [What each framework writes](concepts/model-formats.md#what-each-framework-writes).
 - **Status:** open.
 
+## Cloud datasets and labelling
+
+### The Cloud Browser cannot upload or download
+
+- **Affects:** the Cloud Browser and the Dataset Manager (**Cloud
+  Manager**).
+- **What happens:** **Upload** does nothing, and a public dataset's
+  **Download to CyxCloud** and **View Official Page** do nothing. The
+  Dataset Manager shows "No dataset selected": the Cloud Browser does not
+  open a dataset in it. Listing your datasets and choosing one to train on
+  work.
+- **What to do:** upload with the `cyxcloud` command line
+  (`cyxcloud dataset put`), see
+  [Use CyxCloud](server-and-cloud/cyxcloud/use-cyxcloud.md).
+- **Status:** open.
+
+### The Annotation Editor's brush and point marks are not saved
+
+- **Affects:** the Annotation Editor's **Brush Paint/Erase** and **Point
+  Marker** tools.
+- **What happens:** rectangles and polygons are saved as labels; brush
+  strokes and point marks are drawn but not kept.
+- **What to do:** label with **Rectangle** or **Polygon**.
+- **Status:** open.
+
 ## Model Serving
 
 ### Model Serving cannot load a model

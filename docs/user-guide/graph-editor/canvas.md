@@ -38,7 +38,8 @@ An empty canvas shows **Start a graph** with three buttons:
   for a name.
 
 The example button appears only when the Engine finds the `examples/cyxgraph`
-folder, which release packages and source checkouts both include. If you
+folder. Source checkouts and packages built from the current code include
+it; the 1.0.7 release packages do not. If you
 started the Engine from somewhere else, the hint still mentions example
 graphs but the button is missing; open an example with **File** or the
 start page instead.

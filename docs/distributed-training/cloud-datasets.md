@@ -18,7 +18,8 @@ redirect_from:
 ---
 
 Use this when your project is on your computer but its dataset lives in
-CyxCloud (uploaded with the Cloud Browser or `cyxcloud dataset put`). A Data
+CyxCloud (uploaded with `cyxcloud dataset put`; the Cloud Browser's
+**Upload** does not work yet). A Data
 Input then names a file in a CyxCloud dataset instead of a file on disk, and
 the node you train on streams that file from the gateway. Nothing is
 downloaded to your computer.

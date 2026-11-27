@@ -28,7 +28,7 @@ source code.
 | You sign in (Account) | The sign-in address in your server settings | Your email and password, once, to `/auth/login`. The password is not saved. |
 | You stay signed in | The same address | Every 5 minutes the Engine checks the token's expiry on your computer. When less than 2 hours remain it sends the token to `/auth/refresh` for a new one. |
 | You open the server settings in **Preferences** | The server address shown there | A request to each CyxWiz service at that address, to say whether it answers. |
-| You open the Cloud Browser or the cloud dataset manager while signed in, or load a cloud dataset in Data Input | The CyxCloud gateway | Your sign-in token, then the listings, uploads and downloads you ask for. |
+| You open the Cloud Browser or the cloud dataset manager while signed in, or load a cloud dataset in Data Input | The CyxCloud gateway | Your sign-in token, then the dataset listings you ask for and the files of a dataset you load or train on. |
 | You use **Server Connection**, reserve a node or train remotely | The central server, then the reserved server node | Your sign-in token and the reservation; the job (the graph and its settings) and its dataset to the node, or the dataset to CyxCloud. Metrics and the trained model come back. |
 | You deploy a model to a server | The central server and the deployment server you choose | The deployment request: the model and the settings you chose. |
 | You run `pip install` in the console or Python settings | The Python package index pip is set to use | What pip sends. |

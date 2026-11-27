@@ -38,8 +38,8 @@ licence of the Engine and the Server Node. See the
 **Alpha**: the current release stage. Only the latest release gets fixes.
 See [Support and versioning](about/support-and-versioning.md).
 
-**Annotation Editor**: a panel for drawing segmentation and box labels on
-images.
+**Annotation Editor**: a panel for drawing box and polygon labels on
+images. Its brush and point tools do not save their marks yet.
 
 **Apache License 2.0**: the licence of the CyxWiz **Plugin SDK**, so
 plugins may use any licence.
@@ -233,8 +233,9 @@ validate and read results. See [Data Studio](user-guide/data-studio/index.md).
 **Dataset Input**: a node that reads a dataset Data Studio already holds,
 without owning it.
 
-**Dataset Manager**: the panel for your CyxCloud datasets. Its menu name is
-**Cloud Manager**.
+**Dataset Manager**: a panel for one CyxCloud dataset. Its menu name is
+**Cloud Manager**. In this version the Cloud Browser does not open a
+dataset in it, so it shows "No dataset selected".
 
 **Debug messages**: detailed log lines, recorded unless **Record Debug
 messages** is off in **Preferences > General**.
@@ -487,8 +488,8 @@ matching types. See [Connect nodes](user-guide/graph-editor/connect-nodes.md).
 **Plugin**: a library that adds nodes, data formats, panels or analyses to
 the Engine. See [Your own nodes](usage/extension_nodes.md).
 
-**Plugin Manager**: the panel to install, approve and remove plugins and
-bundles (**Apps > Plugin Manager**).
+**Plugin Manager**: the panel to install, enable, disable and unload
+plugins, which also lists the Python node bundles (**Apps > Plugin Manager**).
 
 **Plugin SDK**: the headers, libraries and CMake files to build plugins.
 See [SDK contents](sdk/sdk-contents.md).
