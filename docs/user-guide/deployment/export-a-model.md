@@ -82,6 +82,21 @@ weights-only file has no graph, so **Open its graph** stays off and says
 why. To start a graph from a weights file instead, see
 [Start from pretrained weights](../training/start-from-pretrained-weights.md).
 
+## Convert between a file and a folder
+
+Older Engines saved a `.cyxmodel` package as a folder. **Deploy > Convert
+Model** turns one layout into the other:
+
+- **Binary to Directory...**: pick a `.cyxmodel` file, then the folder to
+  write into. The Engine writes a `<name>.cyxmodel` folder there.
+- **Directory to Binary...**: pick a `.cyxmodel` folder, then where to save
+  the file.
+
+The result is written to the [Console](../../main-window/console.md) log,
+not shown in a dialog: "Successfully converted ..." or "Conversion failed:"
+with the reason. A file that is not a package, or a folder that is not a
+package folder, is refused with a log line and nothing is written.
+
 ## ONNX and GGUF
 
 - **Export**: the released packages are built without the ONNX exporter.

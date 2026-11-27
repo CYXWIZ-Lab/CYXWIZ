@@ -61,8 +61,9 @@ and `shape`.
 The node has loaders for CyxWiz models (`.cyxmodel`), ONNX, GGUF and, when
 it was built with LibTorch, TorchScript. A CyxWiz model that uses
 an extension node (a C++ plugin node or a Python node) is not loaded: the
-log says "the Server Node cannot run extension nodes yet". Serve such a
-model from the Engine (**Deploy > Model Serving**).
+log says "the Server Node cannot run extension nodes yet". The Engine's
+**Deploy > Model Serving** cannot serve one either today; see
+[Known issues](../../known-issues.md#model-serving-cannot-load-a-model).
 
 ## Related
 

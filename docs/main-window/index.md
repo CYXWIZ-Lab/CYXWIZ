@@ -60,7 +60,7 @@ panels like this:
 | --- | --- |
 | Left (about 15 % of the width) | **Asset Browser**, **Nodes**, **Pattern Browser** |
 | Centre left | **CyxWiz Studio**, **Script Editor** |
-| Centre right | **Data Studio**, with **Table Viewer**, **Annotation Editor**, **Query Console**, **Plot Output**, **Cloud Browser**, **Dataset Manager** and **Plugin Manager** as tabs when you open them |
+| Centre right | **Data Studio**, with **Table Viewer**, **Annotation Editor**, [**Query Console**](query-console.md), **Plot Output**, **Cloud Browser**, **Dataset Manager** and **Plugin Manager** as tabs when you open them |
 | Right | **Properties**, and **Info** below it |
 | Bottom left | **Console** and **Viewport**, with **Variable Explorer**, **Background Tasks**, **Jobs** and **P2P Training** as tabs when you open them |
 | Bottom right | **Training Dashboard**, **Studio Debugger**, **Simulation Monitor** |
@@ -114,7 +114,11 @@ default. The icons are grouped: **Workspace**, **Data**, **Training**,
 **View > Command Palette...** (Ctrl+P, or the sidebar's bottom icon) lists
 every menu command with its shortcut and menu path. Type to filter by name,
 path or key; **Up** and **Down** move, **Enter** runs the command, **Esc**
-closes the palette.
+or a click outside closes the palette. The list holds every command of the
+menu bar's menus and of the account menu at its right end, with the same
+names, keys and rules as the menus: a command you cannot use now is grey,
+and hovering it says why; a planned one is marked **(planned)** and does
+nothing.
 
 Matching ignores case, and the letters you type only need to appear in
 order, so a command's initials find it. A name that starts with your text

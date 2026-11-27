@@ -149,6 +149,35 @@ limits of a feature are described on the feature's page.
   [What each framework writes](concepts/model-formats.md#what-each-framework-writes).
 - **Status:** open.
 
+## Model Serving
+
+### Model Serving cannot load a model
+
+- **Affects:** **Deploy > Model Serving**.
+- **What happens:** the window always shows **No model loaded** and
+  "(Load a model first)", and nothing in it or elsewhere gives it one, so
+  **Start Server** stays greyed out.
+- **What to do:** export the trained model with **File > Export Model**
+  ([Export a model](user-guide/deployment/export-a-model.md)) and serve
+  the package from a server node
+  ([HTTP API](server-and-cloud/server-node/http-api.md)). A model with
+  extension nodes cannot be served there yet.
+- **Status:** open.
+
+## Query Console
+
+### A path of any length follows only one link
+
+- **Affects:** the [Query Console](main-window/query-console.md), queries
+  with `-[*]->` or `-[*1..3]->`, including the example **Find input to
+  output path**.
+- **What happens:** the length is read but ignored, so the pattern matches
+  only two nodes joined by one link. `MATCH (a:DataInput)-[*]->(b:Output)`
+  finds nothing in a graph with layers between its input and its output.
+- **What to do:** write the path one link at a time, for example
+  `(a)-[]->(b)-[]->(c)`.
+- **Status:** open.
+
 ## Report a new issue
 
 Open an issue with:

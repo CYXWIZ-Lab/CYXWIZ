@@ -184,10 +184,16 @@ in the Script Editor), **Stop Script** (Shift+F5 in the Script Editor),
 
 - **Connect to Server...** and **Deploy to Server Node...** need you to be
   signed in; signed out, **Login Required** asks you to sign in first.
-- **Model Serving** serves the trained model on this computer.
+  **Connect to Server...** reserves a node for remote training: see
+  [Run a remote job](../distributed-training/run-a-remote-job.md).
+- **Model Serving** opens the Model Serving window. In this version it has
+  no way to load a model, so **Start Server** stays greyed out; see
+  [Known issues](../known-issues.md#model-serving-cannot-load-a-model).
 - **Export Model** (the same submenu as in File).
 - **Convert Model**: **Binary to Directory...**, **Directory to
-  Binary...**.
+  Binary...**, between a `.cyxmodel` file and the folder layout older
+  Engines wrote. See
+  [Convert between a file and a folder](../user-guide/deployment/export-a-model.md#convert-between-a-file-and-a-folder).
 - **Quantize** (INT8, INT4, FP16) is planned.
 
 ## Simulation
