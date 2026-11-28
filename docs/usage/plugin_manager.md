@@ -50,7 +50,8 @@ add-on verified*. In a narrow window the two parts go one under the other.
   them. A signed add-on: its pack, what the check read (*15 files, 8.7 MB, in
   42 ms*), what it is signed with, the CPU Engine it is built for, its folder
   and that the Engine loaded a checked copy of it. A developer plugin: its
-  folder. A click on a value copies it.
+  folder, and that the Engine loaded a copy of it from its plugin cache. A
+  click on a value copies it.
 - **Actions**: **Open the plugin folder**, **Copy its id**, and
   **Unload...**, which first says what goes (its windows close; graphs with
   its nodes cannot run until it is loaded again) and asks *Keep it* or
@@ -74,7 +75,7 @@ add-on is not loaded and gets its own card, before the plugins:
 - **Repair add-on...** opens the CyxWiz Installer with the add-on selected
   for repair. The installer applies the repair once this Engine is closed. In
   a development build, which has no installer, the button is off and says
-  why.
+  why. If the installer does not start, the card says so under its buttons.
 - **Open Installed packs** opens **Preferences > Devices**, where
   **Installed packs** lists the add-on as **Damaged**.
 - **Details** lists the pack, how many files differ (*1 of 15 files differs
@@ -102,9 +103,10 @@ the Engine asks when the plugin first starts:
 
 On the card, each permission that needs an answer has **Allowed**,
 **Denied** and **Ask again** (asks at the next start). Answers are kept per
-plugin version in `%APPDATA%\cyxwiz\plugin_permissions.json`
+plugin version in `%APPDATA%\CyxWiz\plugin_permissions.json`
 (`~/.cyxwiz/` elsewhere). A change takes effect the next time the plugin
-starts (Disable, then Enable).
+starts (Disable, then Enable). While the plugin's request is open, its
+answers on the card are read-only: answer in the request.
 
 ## Installing a plugin
 

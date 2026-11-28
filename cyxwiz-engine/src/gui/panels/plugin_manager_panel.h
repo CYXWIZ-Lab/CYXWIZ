@@ -43,7 +43,8 @@ private:
     void RenderPluginCard(const plugin::LoadedPlugin& plugin, const PluginCardFacts& facts);
     // An installed add-on the Engine did not load: why, and Repair.
     void RenderRefusedCard(const plugin::PackRefusal& refusal);
-    void RenderPermissions(const plugin::LoadedPlugin& plugin);
+    // `awaiting_answer`: its permission request is open, so the answers are read-only here.
+    void RenderPermissions(const plugin::LoadedPlugin& plugin, bool awaiting_answer);
     void RenderInstallDialog();
     void StartInstall();
 
@@ -67,6 +68,7 @@ private:
     std::set<std::string> open_permissions_;  // cards whose Permissions part is open
     std::set<std::string> open_details_;      // cards whose Details are open, by card key
     std::string scroll_to_;               // ShowPlugin's card, scrolled to once
+    std::map<std::string, std::string> repair_problem_;  // refused card key -> why Repair did not start
 
     // Which plugins load when the Engine starts, read on open and after each change.
     cyxwiz::PluginStartupList startup_list_;

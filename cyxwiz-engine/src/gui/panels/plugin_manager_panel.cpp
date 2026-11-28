@@ -33,7 +33,10 @@ constexpr const char* kInstallTitle = "Install a plugin###InstallPluginDialog";
 bool ContainsCI(const std::string& haystack, const std::string& needle) {
     if (needle.empty()) return true;
     auto it = std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end(),
-                          [](char a, char b) { return std::tolower(a) == std::tolower(b); });
+                          [](char a, char b) {
+                              return std::tolower(static_cast<unsigned char>(a)) ==
+                                     std::tolower(static_cast<unsigned char>(b));
+                          });
     return it != haystack.end();
 }
 
@@ -395,6 +398,19 @@ void PluginManagerPanel::Render() {
         ImGui::PopTextWrapPos();
     }
 
+    // A card's open parts, its Unload question and a Repair problem go when
+    // its plugin or refused add-on is no longer listed.
+    {
+        std::set<std::string> keys;
+        for (const auto* p : plugins) keys.insert(p->manifest.id);
+        for (const auto& refusal : refusals) keys.insert(RefusedKey(refusal));
+        const auto listed = [&keys](const std::string& key) { return keys.count(key) > 0; };
+        if (!unload_asked_.empty() && !listed(unload_asked_)) unload_asked_.clear();
+        std::erase_if(open_permissions_, [&](const std::string& k) { return !listed(k); });
+        std::erase_if(open_details_, [&](const std::string& k) { return !listed(k); });
+        std::erase_if(repair_problem_, [&](const auto& entry) { return !listed(entry.first); });
+    }
+
     // Unloads after the list is drawn: the cards hold pointers into it
     for (const auto& id : deferred_unloads_) {
         mgr.UnloadPlugin(id);
@@ -561,7 +577,7 @@ void PluginManagerPanel::RenderPluginCard(const plugin::LoadedPlugin& p, const P
         }
     }
 
-    if (perms_open && !perms.empty()) RenderPermissions(p);
+    if (perms_open && !perms.empty()) RenderPermissions(p, facts.awaiting_answer);
     if (details_open && !trust.details.empty()) RenderTrustDetails(trust);
 
     ui::EndCard();
@@ -596,10 +612,17 @@ void PluginManagerPanel::RenderRefusedCard(const plugin::PackRefusal& refusal) {
     if (ui::PrimaryButton(kRepair, installer.found,
                           "The CyxWiz Installer is part of an installed Engine; it is not in this build",
                           ui::ButtonSize::Small)) {
-        if (core::WindowManager::LaunchExecutable(
-                installer.program, {"--runtime-root", installer.runtime_root, "--select", refusal.pack_id})) {
+        std::vector<std::string> args = {"--runtime-root", installer.runtime_root};
+        if (!refusal.pack_id.empty()) {
+            args.push_back("--select");
+            args.push_back(refusal.pack_id);
+        }
+        if (core::WindowManager::LaunchExecutable(installer.program, args)) {
+            repair_problem_.erase(key);
             spdlog::info("Opened the CyxWiz Installer to repair add-on {}", refusal.title);
         } else {
+            repair_problem_[key] = "The CyxWiz Installer did not start (" + installer.program +
+                                   "). Start it from the Start menu and repair the add-on there.";
             spdlog::warn("The CyxWiz Installer did not start to repair add-on {}: {}", refusal.title,
                          installer.program);
         }
@@ -618,19 +641,31 @@ void PluginManagerPanel::RenderRefusedCard(const plugin::PackRefusal& refusal) {
         }
         if (details_open) RenderTrustDetails(trust);
     }
+    if (const auto problem = repair_problem_.find(key); problem != repair_problem_.end()) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(t.caution, "%s", problem->second.c_str());
+        ImGui::PopTextWrapPos();
+    }
 
     ui::EndCard();
     ImGui::PopID();
 }
 
-void PluginManagerPanel::RenderPermissions(const plugin::LoadedPlugin& p) {
+void PluginManagerPanel::RenderPermissions(const plugin::LoadedPlugin& p, bool awaiting_answer) {
     const ui::Tokens& t = ui::CurrentTokens();
     std::vector<plugin::PluginPermission> perms;
     const std::vector<PluginPermissionFacts> facts = PermissionFactsOf(p, &perms);
-    const std::vector<PluginPermissionRow> rows = PluginPermissionRows(facts);
+    std::vector<PluginPermissionRow> rows = PluginPermissionRows(facts);
+    // Its request is open: the answer is given there (a switch here would be
+    // overwritten by it)
+    if (awaiting_answer)
+        for (PluginPermissionRow& row : rows) row.can_change = false;
     ImGui::Spacing();
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(t.text_dim, "What it asked for when it started, and your answer (kept for this version).");
+    ImGui::TextColored(t.text_dim, "%s",
+                       awaiting_answer ? "It is asking for these now: answer in its request."
+                                       : "What it asked for when it started, and your answer (kept for this "
+                                         "version).");
     ImGui::PopTextWrapPos();
     static const char* const kAnswers[] = {"Allowed", "Denied", "Ask again"};
     // The answer column: the switch when an answer can change, else the widest answer's text
