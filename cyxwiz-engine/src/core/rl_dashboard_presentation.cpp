@@ -1,5 +1,7 @@
 #include "rl_dashboard_presentation.h"
 
+#include "rl_playback_presentation.h"
+
 #include <algorithm>
 #include <cstdio>
 
@@ -45,7 +47,21 @@ std::string Small(double v) {
     return Fixed(v, 4);
 }
 
+// "0.0123", "1.23e+03": printf's %g with this many digits
+std::string General(double v, int digits) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.*g", digits, v);
+    return buf;
+}
+
 bool HasTarget(const RunFacts& f) { return std::isfinite(f.target); }
+
+// A SAC, TD3 or DQN report's losses: the last one that averaged gradient steps
+const Update* LastLearning(const RunFacts& f) {
+    for (auto it = f.updates.rbegin(); it != f.updates.rend(); ++it)
+        if (it->averaged > 0) return &*it;
+    return nullptr;
+}
 
 const Update* Last(const RunFacts& f) { return f.updates.empty() ? nullptr : &f.updates.back(); }
 
@@ -141,9 +157,9 @@ Header BuildHeader(const RunFacts& f) {
     switch (h.state) {
     case State::NoRun:
         h.pill = "No run yet";
-        h.hint = "Train an RL graph (Environment, Policy Head, Value Head, PPO) on the canvas, or report metrics from "
-                 "a script with pycyxwiz.rl_update_metric. Examples: File > Open, examples/cyxgraph/rl (CartPole needs "
-                 "nothing else).";
+        h.hint = "Train an RL graph (Environment, Policy Head, then Value Head and PPO, or Q Head and SAC or TD3; or "
+                 "Environment, Q Head and DQN) on the canvas, or report metrics from a script with "
+                 "pycyxwiz.rl_update_metric. Examples: File > Open, examples/cyxgraph/rl (CartPole needs nothing else).";
         return h;
     case State::FromScript: {
         h.pill = f.script_recent ? "Reporting" : "From a script";
@@ -167,6 +183,10 @@ Header BuildHeader(const RunFacts& f) {
     if (ended) {
         h.beside = of_total;
         if (last) h.beside += " in " + Duration(TrainingSeconds(f.updates));
+    } else if (f.off_policy) {
+        const OffPolicySettings& o = *f.off_policy;
+        h.beside = rl_playback::OffPolicyProgress(std::llround(steps), f.total_steps, last ? last->gradient_steps : 0,
+                                                  o.learning_starts, o.td3 ? o.policy_delay : 1);
     } else if (last) {
         h.beside = "Update " + Thousands(last->update) + kDot + of_total;
     } else {
@@ -178,7 +198,7 @@ Header BuildHeader(const RunFacts& f) {
     h.progress = h.state == State::ReachedTarget || h.state == State::RanAllSteps ? 1.0 : fraction;
     h.progress_tone = ended ? h.pill_tone : Tone::Info;
 
-    h.run_line = "PPO on " + f.environment + kTimes + std::to_string(f.copies);
+    h.run_line = f.learner + " on " + f.environment + kTimes + std::to_string(f.copies);
     if (HasTarget(f)) h.run_line += kDot + std::string("stops early at a mean return of ") + Short(f.target) +
                                     " over the last 100 episodes";
 
@@ -194,10 +214,14 @@ Header BuildHeader(const RunFacts& f) {
 
     // How it ended
     const auto ret = [&]() { return last && std::isfinite(last->mean_return) ? Fixed(last->mean_return, 1) : std::string(); };
+    // Where the run was: "update 121", a SAC, TD3 or DQN run "step 30,000"
+    const auto at = [&]() {
+        return f.off_policy ? "step " + Thousands(last->steps) : "update " + Thousands(last->update);
+    };
     switch (h.state) {
     case State::ReachedTarget:
         h.result = "Reached its target: mean return " + ret() + " over the last 100 episodes (target " + Short(f.target) +
-                   ") at update " + Thousands(last->update) + "; it stopped there.";
+                   ") at " + at() + "; it stopped there.";
         h.result_tone = Tone::Good;
         break;
     case State::RanAllSteps:
@@ -208,7 +232,7 @@ Header BuildHeader(const RunFacts& f) {
         h.result_tone = Tone::Plain;
         break;
     case State::Stopped:
-        h.result = last ? "Stopped at update " + Thousands(last->update) + ", " + of_total + "."
+        h.result = last ? "Stopped at " + at() + ", " + of_total + "."
                         : (f.end_message.empty() ? std::string("Stopped") : f.end_message) + ", before its first update.";
         h.result_tone = Tone::Caution;
         break;
@@ -223,7 +247,12 @@ Header BuildHeader(const RunFacts& f) {
     // Run details: the codes behind the lines above
     if (f.device.valid) h.details.push_back({"Device", rl_device::DeviceRoute(f.device)});
     if (!f.compute_path.empty()) h.details.push_back({"Computes as", f.compute_path});
-    if (last && last->steps > 0) {
+    if (last && last->steps > 0 && f.off_policy) {
+        // A report every so many steps; the gradient steps per environment step
+        h.details.push_back({"Reports", "every " + Thousands(f.updates.front().steps) + " steps"});
+        h.details.push_back({"Updates", Thousands(static_cast<double>(last->gradient_steps)) + " so far" + kDot +
+                                            Short(f.off_policy->updates_per_step) + " per environment step"});
+    } else if (last && last->steps > 0) {
         const long long per_update = std::llround(f.updates.front().steps);
         std::string each = Thousands(static_cast<double>(per_update)) + " steps each";
         if (f.copies > 1 && per_update % f.copies == 0)
@@ -281,7 +310,9 @@ std::vector<Card> BuildCards(const RunFacts& f) {
         const size_t back = i >= 10 ? i - 10 : 0;
         if (back < i && std::isfinite(f.updates[back].mean_return)) {
             const double change = last->mean_return - f.updates[back].mean_return;
-            ret.change = Fixed(std::abs(change), 1) + " since update " + Thousands(f.updates[back].update);
+            ret.change = Fixed(std::abs(change), 1) +
+                         (f.off_policy ? " since step " + Thousands(f.updates[back].steps)
+                                       : " since update " + Thousands(f.updates[back].update));
             ret.direction = change > 0 ? 1 : change < 0 ? -1 : 0;
             ret.change_tone = change >= 0 ? Tone::Good : Tone::Caution;
         }
@@ -299,6 +330,60 @@ std::vector<Card> BuildCards(const RunFacts& f) {
     length.line2 = "mean of the last 100 episodes";
     if (last && std::isfinite(last->mean_length)) length.value = Fixed(last->mean_length, 1);
 
+    // A SAC, TD3 or DQN run (approved boards 2): its losses and exploration,
+    // the replay buffer, then the length, the speed and the time
+    std::vector<Card> learner;
+    if (f.off_policy) {
+        const OffPolicySettings& o = *f.off_policy;
+        const Update* learning = LastLearning(f);
+        const long long averaged = learning ? learning->averaged : 0;
+        const auto value = [&](double v, int digits) {
+            return learning && std::isfinite(v) ? General(v, digits) : std::string(kDash);
+        };
+        if (o.dqn) {  // its loss, epsilon and the chosen actions' Q
+            Card loss{"##kpi_loss", "Loss", value(learning ? learning->critic_loss : NAN, 4)};
+            loss.series = 13;
+            loss.line2 = rl_playback::DqnLossDetail(averaged, o.learning_starts);
+            const auto eps = rl_playback::DqnExplorationCard(
+                last && std::isfinite(last->exploration_rate) ? static_cast<float>(last->exploration_rate) : 0.0f,
+                o.exploration_initial_eps, o.exploration_final_eps, o.exploration_fraction, f.total_steps);
+            Card exploration{"##kpi_epsilon", "Exploration", eps.value};
+            exploration.series = 14;
+            exploration.line2 = eps.detail;
+            Card q{"##kpi_q", "Mean Q", value(learning ? learning->mean_q : NAN, 4)};
+            q.series = 12;
+            q.line2 = "of the chosen actions";
+            learner = {loss, exploration, q};
+        } else {
+            Card critic{"##kpi_critic", "Critic loss", value(learning ? learning->critic_loss : NAN, 4)};
+            critic.series = 9;
+            critic.line2 = rl_playback::CriticDetail(averaged, o.learning_starts);
+            Card actor{"##kpi_actor", "Actor loss", value(learning ? learning->actor_loss : NAN, 4)};
+            actor.series = 10;
+            if (learning && std::isfinite(learning->mean_q)) actor.line2 = "mean Q " + General(learning->mean_q, 4);
+            learner = {critic, actor};
+            if (o.td3) {
+                const auto noise = rl_playback::Td3ExplorationCard(o.action_noise, o.action_noise_std,
+                                                                   o.target_policy_noise, o.target_noise_clip);
+                Card exploration{"##kpi_noise", "Exploration", noise.value};
+                exploration.line2 = noise.detail;
+                learner.push_back(exploration);
+            } else {
+                Card alpha{"##kpi_alpha", "Entropy weight",
+                           last && std::isfinite(last->ent_coef) ? General(last->ent_coef, 3) : std::string(kDash)};
+                alpha.series = 11;
+                alpha.line2 = rl_playback::SacEntropyDetail(o.ent_coef_auto, o.ent_coef_start, o.target_entropy);
+                learner.push_back(alpha);
+            }
+        }
+        const auto buffer = last ? rl_playback::ReplayBufferCard(last->buffer_size, last->buffer_capacity,
+                                                                 last->buffer_bytes, o.memory_place)
+                                 : rl_playback::CardText{kDash, "fills from the first step"};
+        Card replay{"##kpi_buffer", "Replay buffer", buffer.value};
+        replay.line2 = buffer.detail;
+        learner.push_back(replay);
+    }
+
     // Time: the updates' own time (not the time paused or waiting)
     Card time{"##kpi_time", ended ? "Total time" : "Time", kDash};
     time.tooltip = "The time the updates took; time paused or waiting for the GPU is left out.";
@@ -308,8 +393,9 @@ std::vector<Card> BuildCards(const RunFacts& f) {
         const double average = seconds > 0 ? last->steps / seconds : 0.0;
         if (ended) {
             time.line2 = Thousands(average) + " steps/s on average";
-            time.line3 = Thousands(static_cast<double>(f.updates.size())) + " updates of " +
-                         Thousands(f.updates.front().steps) + " steps";
+            time.line3 = Thousands(static_cast<double>(f.updates.size())) +
+                         (f.off_policy ? " reports of " : " updates of ") + Thousands(f.updates.front().steps) +
+                         " steps";
         } else {
             time.line2 = Thousands(last->steps_per_second) + " steps/s now, " + Thousands(average) + " on average";
             const double left = static_cast<double>(f.total_steps) - last->steps;
@@ -321,6 +407,18 @@ std::vector<Card> BuildCards(const RunFacts& f) {
         }
     } else {
         time.line2 = "no update yet";
+    }
+
+    if (f.off_policy) {
+        // Speed: steps a second now and the gradient steps each
+        Card speed{"##kpi_speed", "Speed", last ? Thousands(last->steps_per_second) : std::string(kDash)};
+        speed.line2 = rl_playback::OffPolicySpeedDetail(f.off_policy->updates_per_step);
+        cards = {ret};
+        cards.insert(cards.end(), learner.begin(), learner.end());
+        cards.push_back(length);
+        cards.push_back(speed);
+        cards.push_back(time);
+        return cards;
     }
 
     Card updates{"##kpi_updates", "Updates", kDash};
@@ -340,7 +438,35 @@ std::vector<Card> BuildCards(const RunFacts& f) {
     return cards;
 }
 
-std::string UpdatesCsv(std::span<const Update> updates) {
+std::string UpdatesCsv(std::span<const Update> updates, bool off_policy) {
+    const auto put = [](std::string& out, double v) {
+        out += ',';
+        if (!std::isfinite(v)) return;
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%.8g", v);
+        out += buf;
+    };
+    if (off_policy) {
+        std::string out =
+            "report,steps,gradient_steps,mean_return,mean_episode_length,critic_loss,actor_loss,mean_q,ent_coef,"
+            "exploration_rate,buffer_size,steps_per_second,reached_target\n";
+        for (const Update& u : updates) {
+            out += std::to_string(u.update);
+            put(out, u.steps);
+            put(out, static_cast<double>(u.gradient_steps));
+            put(out, u.mean_return);
+            put(out, u.mean_length);
+            put(out, u.critic_loss);
+            put(out, u.actor_loss);
+            put(out, u.mean_q);
+            put(out, u.ent_coef);
+            put(out, u.exploration_rate);
+            put(out, static_cast<double>(u.buffer_size));
+            put(out, u.steps_per_second);
+            out += u.reached_target ? ",1\n" : ",0\n";
+        }
+        return out;
+    }
     std::string out =
         "update,steps,mean_return,mean_episode_length,policy_loss,value_loss,entropy,approx_kl,clip_fraction,"
         "explained_variance,action_std,steps_per_second,reached_target\n";

@@ -8,7 +8,9 @@ target/
 .vs/
 .vscode/
 *.user
-.claude
+# Claude Code settings stay local; the project skills are shared with every agent
+.claude/*
+!.claude/skills/
 CLAUDE.md
 
 # CMake
@@ -20,6 +22,7 @@ cmake_install.cmake
 !cmake/*.cmake
 !cmake/sdk/*.cmake
 !tests/smoke/run_oneapi_operation_matrix.cmake
+!vcpkg-ports/**/*.cmake
 
 # Compiled files
 *.o
@@ -64,6 +67,19 @@ __pycache__/
 *.pyo
 venv/
 .env
+
+# Local configuration. Private details (lab machines, their addresses, remote
+# logins, personal folders, keys) live only in these files, never in tracked ones.
+# scripts/check_private_details.py reads its patterns from
+# config/private-patterns.local.txt.
+.env.*
+!.env.example
+*.local.json
+*.local.yaml
+*.local.yml
+*.local.txt
+*.local.env
+config/local/
 
 # Logs
 *.log

@@ -10,12 +10,17 @@
 #include "../ui_buttons.h"
 #include "../ui_widgets.h"
 #include "../python_bundle_ui.h"
+#include "../../core/user_folders.h"
+#include "../../core/window_manager.h"
 #include "../../extension/python/python_node_provider.h"
+#include "backend_pack_platform.h"
 #include <imgui.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <filesystem>
 
 namespace cyxwiz {
@@ -59,6 +64,139 @@ ImVec4 ToneColour(PluginTone tone) {
         case PluginTone::Off: return t.text_dim;
     }
     return t.text_dim;
+}
+
+ImVec4 TrustColour(PluginTrustTone tone) {
+    const ui::Tokens& t = ui::CurrentTokens();
+    switch (tone) {
+        case PluginTrustTone::Verified: return t.success;
+        case PluginTrustTone::Failed: return t.error;
+        case PluginTrustTone::Muted: break;
+    }
+    return t.text_dim;
+}
+
+const char* TrustIcon(PluginTrustTone tone) {
+    switch (tone) {
+        case PluginTrustTone::Verified: return ICON_FA_SHIELD_HALVED;
+        case PluginTrustTone::Failed: return ICON_FA_TRIANGLE_EXCLAMATION;
+        case PluginTrustTone::Muted: break;
+    }
+    return ICON_FA_CODE;
+}
+
+// The key of a refused add-on's card: its plugin id may also be a loaded
+// developer plugin's (a build of the same plugin installed from a folder).
+std::string RefusedKey(const plugin::PackRefusal& refusal) {
+    return "refused:" + refusal.plugin_id;
+}
+
+// A folder as the card shows it: from the install (runtime\plugins\...) or the
+// Engine's folder (plugins\examples\...) when inside one, else in full.
+std::string ShownFolder(const std::filesystem::path& folder) {
+    std::error_code ec;
+    auto absolute = std::filesystem::absolute(folder, ec).lexically_normal();
+    std::vector<std::filesystem::path> bases;
+    if (const auto runtime = core::InstalledRuntimeRoot(); !runtime.empty())
+        bases.push_back(runtime.parent_path());
+    bases.push_back(std::filesystem::path(core::WindowManager::GetExecutablePath()).parent_path());
+    for (const auto& base : bases) {
+        auto relative = absolute.lexically_relative(std::filesystem::absolute(base, ec).lexically_normal());
+        if (!relative.empty() && *relative.begin() != "..") return relative.make_preferred().string();
+    }
+    return absolute.make_preferred().string();
+}
+
+std::string ClockTime(std::chrono::system_clock::time_point when) {
+    if (when == std::chrono::system_clock::time_point{}) return {};
+    const std::time_t time = std::chrono::system_clock::to_time_t(when);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &time);
+#else
+    localtime_r(&time, &local);
+#endif
+    char text[16];
+    std::strftime(text, sizeof(text), "%H:%M", &local);
+    return text;
+}
+
+PluginTrustFacts TrustFacts(const plugin::LoadedPlugin& p) {
+    PluginTrustFacts facts;
+    facts.folder = ShownFolder(p.plugin_dir);
+    if (p.origin != plugin::LoadedPlugin::Origin::SignedPack) return facts;
+    facts.kind = PluginTrustKind::SignedAddOn;
+    facts.package_version = p.package_version;
+    facts.pack_id = p.pack_id;
+    for (const auto& pack : plugin::PluginManager::Instance().GetPackPlugins())
+        if (pack.plugin_id == p.manifest.id) facts.companion_base_id = pack.companion_base_id;
+    facts.files_checked = p.pack_files_checked;
+    facts.bytes_checked = p.pack_bytes_checked;
+    facts.check_ms = p.pack_check_ms;
+    facts.checked_at = ClockTime(p.pack_checked_at);
+    facts.at_start = p.pack_checked_at_start;
+    return facts;
+}
+
+PluginTrustFacts TrustFacts(const plugin::PackRefusal& refusal) {
+    PluginTrustFacts facts;
+    facts.kind = PluginTrustKind::RefusedAddOn;
+    facts.package_version = refusal.package_version;
+    facts.pack_id = refusal.pack_id;
+    facts.folder = ShownFolder(refusal.directory);
+    facts.reason = refusal.reason;
+    facts.detail = refusal.detail;
+    facts.files_listed = refusal.files_listed;
+    facts.issues = refusal.issues;
+    facts.checked_at = ClockTime(refusal.checked_at);
+    facts.at_start = refusal.at_start;
+    return facts;
+}
+
+// A card's first line: the state dot, the name, a muted note, and the state
+// in words at the right (on the next line when the window is too narrow).
+void RenderCardHeader(const ImVec4& tone, const std::string& name, const std::string& note,
+                      const std::string& state_word) {
+    const ui::Tokens& t = ui::CurrentTokens();
+    ImGui::TextColored(tone, ICON_FA_CIRCLE);
+    ImGui::SameLine();
+    ImGui::TextUnformatted(name.c_str());
+    if (!note.empty()) {
+        ImGui::SameLine();
+        ImGui::TextColored(t.text_dim, "%s", note.c_str());
+    }
+    ui::SameLineRight(ImGui::CalcTextSize(state_word.c_str()).x);
+    ImGui::TextColored(tone, "%s", state_word.c_str());
+}
+
+// The trust line under a card's first line: icon and words in the tone, the
+// note muted beside them when it fits, else under them (a folder breaks
+// anywhere, so a long one is never cut off).
+void RenderTrustLine(const PluginTrustView& view) {
+    const ui::Tokens& t = ui::CurrentTokens();
+    const ImVec4 colour = TrustColour(view.tone);
+    ImGui::TextColored(colour, "%s", TrustIcon(view.tone));
+    ImGui::SameLine();
+    ImGui::TextColored(colour, "%s", view.line.c_str());
+    if (view.note.empty()) return;
+    const std::string beside = "\xC2\xB7 " + view.note;
+    ImGui::SameLine();
+    if (ImGui::CalcTextSize(beside.c_str()).x <= ImGui::GetContentRegionAvail().x) {
+        ImGui::TextColored(t.text_dim, "%s", beside.c_str());
+    } else {
+        ImGui::NewLine();
+        ui::TextWrapAnywhere(view.note, t.text_dim);
+    }
+}
+
+// Details: the trust line's key/value pairs, two pairs per line, as on a
+// Python node bundle's card. A click on a value copies it.
+void RenderTrustDetails(const PluginTrustView& view) {
+    std::vector<ui::KeyValue> rows;
+    rows.reserve(view.details.size());
+    for (const auto& [key, value] : view.details) rows.push_back({key, value});
+    ImGui::Spacing();
+    ui::KeyValueTable("##trust_details", rows, 2, true);
 }
 
 constexpr plugin::PluginPermission kAllPermissions[] = {
@@ -106,15 +244,61 @@ void PluginManagerPanel::ShowPlugin(const std::string& plugin_id) {
     search_buf_[0] = '\0';  // a filter must not hide the card asked for
 }
 
-const PluginContribution& PluginManagerPanel::ContributionOf(const std::string& plugin_id) {
+// ============================================================================
+// What the cards read from outside the plugin list
+// ============================================================================
+
+void PluginManagerPanel::ExpireReadFacts() {
     const auto now = std::chrono::steady_clock::now();
-    if (now - contributions_read_at_ > std::chrono::seconds(1)) {
-        contributions_.clear();
-        contributions_read_at_ = now;
+    if (now - facts_read_at_ > std::chrono::seconds(1)) {
+        ForgetReadFacts();
+        facts_read_at_ = now;
     }
+}
+
+void PluginManagerPanel::ForgetReadFacts() {
+    contributions_.clear();
+    trust_.clear();
+    repair_installer_.reset();
+}
+
+const PluginContribution& PluginManagerPanel::ContributionOf(const std::string& plugin_id) {
+    ExpireReadFacts();
     auto it = contributions_.find(plugin_id);
     if (it == contributions_.end()) it = contributions_.emplace(plugin_id, plugin::DescribeContribution(plugin_id)).first;
     return it->second;
+}
+
+const PluginTrustView& PluginManagerPanel::TrustOf(const plugin::LoadedPlugin& p) {
+    ExpireReadFacts();
+    auto it = trust_.find(p.manifest.id);
+    if (it == trust_.end()) it = trust_.emplace(p.manifest.id, PluginTrustLine(TrustFacts(p))).first;
+    return it->second;
+}
+
+const PluginTrustView& PluginManagerPanel::TrustOf(const std::string& card_key, const plugin::PackRefusal& refusal) {
+    ExpireReadFacts();
+    auto it = trust_.find(card_key);
+    if (it == trust_.end()) it = trust_.emplace(card_key, PluginTrustLine(TrustFacts(refusal))).first;
+    return it->second;
+}
+
+// The CyxWiz Installer beside this Engine, when the Engine runs from an
+// installation (started by the bootstrapper or directly).
+const PluginManagerPanel::RepairInstaller& PluginManagerPanel::InstallerForRepair() {
+    ExpireReadFacts();
+    if (!repair_installer_) {
+        RepairInstaller installer;
+        std::filesystem::path program = core::WindowManager::GetExecutablePath();
+        program.replace_filename(std::string(runtime::CurrentInstallerManagerExecutableName()));
+        const std::filesystem::path runtime_root = core::InstalledRuntimeRoot();
+        std::error_code ec;
+        installer.program = program.string();
+        installer.runtime_root = runtime_root.string();
+        installer.found = !runtime_root.empty() && std::filesystem::is_regular_file(program, ec);
+        repair_installer_ = std::move(installer);
+    }
+    return *repair_installer_;
 }
 
 void PluginManagerPanel::Render() {
@@ -127,40 +311,68 @@ void PluginManagerPanel::Render() {
     }
     const ui::Tokens& t = ui::CurrentTokens();
     auto& mgr = plugin::PluginManager::Instance();
-    const auto plugins = mgr.GetAllPlugins();
+    const auto all_plugins = mgr.GetAllPlugins();
+    const auto refusals = mgr.GetPackRefusals();
     if (!startup_list_read_) ReloadStartupList();
 
+    std::vector<const plugin::LoadedPlugin*> plugins;
     std::vector<PluginCardFacts> facts;
-    facts.reserve(plugins.size());
-    for (const auto* p : plugins) {
+    plugins.reserve(all_plugins.size());
+    facts.reserve(all_plugins.size());
+    size_t verified_add_ons = 0;
+    for (const auto* p : all_plugins) {
+        if (!p) continue;
         PluginCardFacts f;
-        if (p) {
-            f.id = p->manifest.id;
-            f.name = p->manifest.name;
-            f.state = RunStateOf(p->state);
-            f.error = p->error_message;
-            f.awaiting_answer = p->state == plugin::PluginState::Loaded && mgr.IsAwaitingPermission(p->manifest.id);
-        }
+        f.id = p->manifest.id;
+        f.name = p->manifest.name;
+        f.state = RunStateOf(p->state);
+        f.error = p->error_message;
+        f.awaiting_answer = p->state == plugin::PluginState::Loaded && mgr.IsAwaitingPermission(p->manifest.id);
+        if (p->origin == plugin::LoadedPlugin::Origin::SignedPack) ++verified_add_ons;
+        plugins.push_back(p);
         facts.push_back(f);
     }
 
     RenderToolbar();
-    const std::string footer = PluginFooter(facts);
-    const float footer_h = ImGui::GetTextLineHeightWithSpacing() * 2.0f;
+
+    // The status line under the list: its lines side by side when they fit,
+    // else one under the other, each wrapped, so a narrow window cuts nothing.
+    const std::vector<std::string> summary = PluginListSummary(facts, refusals.size(), verified_add_ons);
+    const float summary_gap = ImGui::GetStyle().ItemSpacing.x * 4.0f;
+    const float summary_room = ImGui::GetContentRegionAvail().x;
+    float summary_w = 0.0f;
+    for (size_t i = 0; i < summary.size(); ++i)
+        summary_w += (i > 0 ? summary_gap : 0.0f) + ImGui::CalcTextSize(summary[i].c_str()).x;
+    const bool summary_on_one_line = summary_w <= summary_room;
+    float summary_h = ImGui::GetTextLineHeight();
+    if (!summary_on_one_line) {
+        summary_h = 0.0f;
+        for (size_t i = 0; i < summary.size(); ++i)
+            summary_h += (i > 0 ? ImGui::GetStyle().ItemSpacing.y : 0.0f) +
+                         ImGui::CalcTextSize(summary[i].c_str(), nullptr, false, summary_room).y;
+    }
+    const float footer_h = summary_h + ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+
     if (ImGui::BeginChild("##plugin_list", ImVec2(0, -footer_h), ImGuiChildFlags_None)) {
         const std::string filter(search_buf_);
         ImGui::TextColored(t.text_dim, "Plugins");
         size_t shown = 0;
+        // Installed add-ons the Engine refused come first: they need the user.
+        for (const auto& refusal : refusals) {
+            if (!filter.empty() && !ContainsCI(refusal.title, filter) && !ContainsCI(refusal.plugin_id, filter))
+                continue;
+            ++shown;
+            RenderRefusedCard(refusal);
+        }
         for (const size_t i : PluginCardOrder(facts)) {
             const auto* p = plugins[i];
-            if (!p) continue;
             if (!filter.empty() && !ContainsCI(p->manifest.name, filter) && !ContainsCI(p->manifest.id, filter) &&
                 !ContainsCI(p->manifest.author, filter) && !ContainsCI(p->manifest.description, filter))
                 continue;
             ++shown;
             RenderPluginCard(*p, facts[i]);
         }
-        if (plugins.empty()) {
+        if (plugins.empty() && refusals.empty()) {
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextColored(t.text_dim, "No plugins loaded. Install... adds one from its folder; Refresh looks in "
                                            "the plugin folders again.");
@@ -172,7 +384,16 @@ void PluginManagerPanel::Render() {
         python_ui::RenderBundleSection(filter);
     }
     ImGui::EndChild();
-    ImGui::TextColored(t.text_dim, "%s", footer.c_str());
+    if (summary_on_one_line) {
+        for (size_t i = 0; i < summary.size(); ++i) {
+            if (i > 0) ImGui::SameLine(0.0f, summary_gap);
+            ImGui::TextColored(t.text_dim, "%s", summary[i].c_str());
+        }
+    } else {
+        ImGui::PushTextWrapPos(0.0f);
+        for (const std::string& line : summary) ImGui::TextColored(t.text_dim, "%s", line.c_str());
+        ImGui::PopTextWrapPos();
+    }
 
     // Unloads after the list is drawn: the cards hold pointers into it
     for (const auto& id : deferred_unloads_) {
@@ -182,7 +403,7 @@ void PluginManagerPanel::Render() {
     }
     if (!deferred_unloads_.empty()) {
         ReloadStartupList();
-        contributions_.clear();
+        ForgetReadFacts();
     }
     deferred_unloads_.clear();
 
@@ -211,7 +432,7 @@ void PluginManagerPanel::RenderToolbar() {
         mgr.InitializeAll();
         plugin::RecordLoadedPlugins(mgr);
         ReloadStartupList();
-        contributions_.clear();
+        ForgetReadFacts();
         if (auto* bundles = python_ui::Provider()) bundles->Rescan();  // Python node bundles too
         spdlog::info("PluginManagerPanel: Refreshed plugin list");
     }
@@ -235,8 +456,10 @@ void PluginManagerPanel::RenderPluginCard(const plugin::LoadedPlugin& p, const P
     auto& mgr = plugin::PluginManager::Instance();
     const std::string plugin_id = p.manifest.id;  // copied: an action below may change the plugin
     const PluginCardView view = DescribePluginCard(facts);
-    // A copy: the main action below clears the cache this would point into
+    // Copies: the main action below clears the cache these would point into
     const PluginContribution contribution = ContributionOf(plugin_id);
+    const PluginTrustView trust = TrustOf(p);
+    const bool signed_add_on = p.origin == plugin::LoadedPlugin::Origin::SignedPack;
 
     ImGui::PushID(plugin_id.c_str());
     if (scroll_to_ == plugin_id) {
@@ -246,15 +469,11 @@ void PluginManagerPanel::RenderPluginCard(const plugin::LoadedPlugin& p, const P
     ui::BeginCard(plugin_id.c_str());
 
     // Header: state dot, name, version and author; the state word at the right
-    ImGui::TextColored(ToneColour(view.tone), ICON_FA_CIRCLE);
-    ImGui::SameLine();
-    ImGui::TextUnformatted(p.manifest.name.c_str());
-    ImGui::SameLine();
     std::string by = "v" + p.manifest.version.ToString();
     if (!p.manifest.author.empty()) by += " \xC2\xB7 " + p.manifest.author;
-    ImGui::TextColored(t.text_dim, "%s", by.c_str());
-    ui::SameLineRight(ImGui::CalcTextSize(view.state_word.c_str()).x);
-    ImGui::TextColored(ToneColour(view.tone), "%s", view.state_word.c_str());
+    RenderCardHeader(ToneColour(view.tone), p.manifest.name, by, view.state_word);
+    // Where it comes from: a signed add-on that was checked, or a developer plugin
+    RenderTrustLine(trust);
 
     ImGui::PushTextWrapPos(0.0f);
     if (!p.manifest.description.empty()) ImGui::TextColored(t.text_dim, "%s", p.manifest.description.c_str());
@@ -264,7 +483,9 @@ void PluginManagerPanel::RenderPluginCard(const plugin::LoadedPlugin& p, const P
     if (!adds.empty()) ImGui::TextColored(t.accent_text, "%s", adds.c_str());
     ImGui::PopTextWrapPos();
 
-    bool at_startup = PluginLoadsAtStartup(startup_list_, plugin_id);
+    // An installed add-on loads at every start until the user turns it off,
+    // also before it is in the startup list.
+    bool at_startup = PluginLoadsAtStartup(startup_list_, plugin_id, signed_add_on);
     if (ImGui::Checkbox("Load when the Engine starts", &at_startup)) {
         plugin::SetLoadAtStartup(plugin_id, p.plugin_dir.generic_string(), at_startup);
         ReloadStartupList();
@@ -273,7 +494,9 @@ void PluginManagerPanel::RenderPluginCard(const plugin::LoadedPlugin& p, const P
     ImGui::TextColored(t.text_dim, "%s", PluginStartupNote(at_startup, contribution).c_str());
     ImGui::PopTextWrapPos();
 
-    // The main action for its state, the Permissions link, the Actions menu
+    // The main action for its state, the Permissions and Details links, the
+    // Actions menu. Each goes on this line only when it fits (a narrow window
+    // wraps the row, it never clips a button).
     bool drew = false;
     if (view.action != PluginAction::None && ui::SecondaryButton(view.action_label.c_str())) {
         switch (view.action) {
@@ -288,17 +511,27 @@ void PluginManagerPanel::RenderPluginCard(const plugin::LoadedPlugin& p, const P
                 break;
             case PluginAction::None: break;
         }
-        contributions_.clear();
+        ForgetReadFacts();
     }
     drew = view.action != PluginAction::None;
     const std::vector<PluginPermissionFacts> perms = PermissionFactsOf(p);
     const bool perms_open = open_permissions_.count(plugin_id) > 0;
     if (!perms.empty()) {
-        if (drew) ImGui::SameLine();
         const std::string link = perms_open ? std::string("Hide permissions") : PluginPermissionsLink(perms);
+        if (drew) ui::NextInRow(link.c_str(), ui::ButtonSize::Small, true);
         if (ui::LinkButton(link.c_str())) {
             if (perms_open) open_permissions_.erase(plugin_id);
             else open_permissions_.insert(plugin_id);
+        }
+        drew = true;
+    }
+    const bool details_open = open_details_.count(plugin_id) > 0;
+    if (!trust.details.empty()) {
+        const char* link = details_open ? "Hide" : "Details";
+        if (drew) ui::NextInRow(link, ui::ButtonSize::Small, true);
+        if (ui::LinkButton(link)) {
+            if (details_open) open_details_.erase(plugin_id);
+            else open_details_.insert(plugin_id);
         }
         drew = true;
     }
@@ -324,10 +557,67 @@ void PluginManagerPanel::RenderPluginCard(const plugin::LoadedPlugin& p, const P
             deferred_unloads_.push_back(plugin_id);
             unload_asked_.clear();
             open_permissions_.erase(plugin_id);
+            open_details_.erase(plugin_id);
         }
     }
 
     if (perms_open && !perms.empty()) RenderPermissions(p);
+    if (details_open && !trust.details.empty()) RenderTrustDetails(trust);
+
+    ui::EndCard();
+    ImGui::PopID();
+}
+
+// ============================================================================
+// A refused add-on's card
+// ============================================================================
+
+void PluginManagerPanel::RenderRefusedCard(const plugin::PackRefusal& refusal) {
+    const ui::Tokens& t = ui::CurrentTokens();
+    const std::string key = RefusedKey(refusal);
+    // Copies: the caches they come from are read again once a second
+    const PluginTrustView trust = TrustOf(key, refusal);
+    const RepairInstaller installer = InstallerForRepair();
+
+    ImGui::PushID(key.c_str());
+    ui::BeginCard(key.c_str());
+
+    RenderCardHeader(TrustColour(trust.tone), refusal.title, refusal.plugin_id, "Not loaded");
+    RenderTrustLine(trust);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(trust.body.c_str());
+    ImGui::TextColored(t.caution, "%s", trust.hint.c_str());
+    ImGui::PopTextWrapPos();
+
+    // Repair opens the CyxWiz Installer with this add-on ticked for repair,
+    // the same action as its card in Installed packs.
+    const char* kRepair = "Repair add-on...";
+    const char* kInstalledPacks = "Open Installed packs";
+    if (ui::PrimaryButton(kRepair, installer.found,
+                          "The CyxWiz Installer is part of an installed Engine; it is not in this build",
+                          ui::ButtonSize::Small)) {
+        if (core::WindowManager::LaunchExecutable(
+                installer.program, {"--runtime-root", installer.runtime_root, "--select", refusal.pack_id})) {
+            spdlog::info("Opened the CyxWiz Installer to repair add-on {}", refusal.title);
+        } else {
+            spdlog::warn("The CyxWiz Installer did not start to repair add-on {}: {}", refusal.title,
+                         installer.program);
+        }
+    }
+    if (installer.found) ui::Tooltip("Opens the CyxWiz Installer with this add-on selected for repair.");
+    ui::NextInRow(kInstalledPacks, ui::ButtonSize::Small);
+    if (ui::SecondaryButton(kInstalledPacks, static_cast<bool>(open_installed_packs_))) open_installed_packs_();
+    ui::Tooltip("Opens Preferences > Devices, where Installed packs lists the add-ons");
+    const bool details_open = open_details_.count(key) > 0;
+    if (!trust.details.empty()) {
+        const char* link = details_open ? "Hide" : "Details";
+        ui::NextInRow(link, ui::ButtonSize::Small, true);
+        if (ui::LinkButton(link)) {
+            if (details_open) open_details_.erase(key);
+            else open_details_.insert(key);
+        }
+        if (details_open) RenderTrustDetails(trust);
+    }
 
     ui::EndCard();
     ImGui::PopID();
@@ -462,7 +752,7 @@ void PluginManagerPanel::StartInstall() {
             auto& mgr = plugin::PluginManager::Instance();
             plugin::RecordLoadedPlugins(mgr);
             ReloadStartupList();
-            contributions_.clear();
+            ForgetReadFacts();
             const bool initialized = mgr.InitializePlugin(plugin_id);
             const auto* loaded = mgr.GetLoadedPlugin(plugin_id);
             if (!initialized && mgr.GetPluginState(plugin_id) != plugin::PluginState::Loaded) {

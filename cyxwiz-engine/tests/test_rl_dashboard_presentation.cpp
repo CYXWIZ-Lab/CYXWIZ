@@ -352,6 +352,102 @@ void CheckTimeAndCsv() {
     Check(TrainingSeconds(u) > 0.3999 && TrainingSeconds(u) < 0.4001, "training seconds: each update's steps at its speed");
 }
 
+// A SAC, TD3 or DQN run: reports by step, the learner's own cards
+void CheckOffPolicy() {
+    // Two reports of 1,000 steps: random steps until 1,500, then 500 updates
+    std::vector<Update> reports(2);
+    reports[0].update = 1;
+    reports[0].steps = 1000;
+    reports[0].steps_per_second = 500;
+    reports[0].ent_coef = 1.0;
+    reports[0].buffer_size = 1000;
+    reports[0].buffer_capacity = 4000;
+    reports[0].buffer_bytes = 4000000;
+    reports[1] = reports[0];
+    reports[1].update = 2;
+    reports[1].steps = 2000;
+    reports[1].mean_return = reports[1].mean_length = 42.0;
+    reports[1].gradient_steps = reports[1].averaged = 500;
+    reports[1].critic_loss = 0.125;
+    reports[1].actor_loss = -3.5;
+    reports[1].mean_q = 3.25;
+    reports[1].ent_coef = 0.5;
+    reports[1].buffer_size = 2000;
+
+    RunFacts f;
+    f.ppo = true;
+    f.learner = "SAC";
+    OffPolicySettings o;
+    o.learning_starts = 1500;
+    o.target_entropy = -1.0f;
+    o.memory_place = "the GPU";
+    f.off_policy = o;
+    f.environment = "InvertedPendulum-v5";
+    f.total_steps = 4000;
+    f.target = NAN;
+    f.running = true;
+    f.device = Cpu();
+    f.updates = reports;
+
+    const Header h = BuildHeader(f);
+    Same(h.run_line, "SAC on InvertedPendulum-v5 \xC3\x97 1", "off-policy: the learner in the run line");
+    Same(h.beside, "2,000 of 4,000 steps" + kDot + "500 updates" + kDot + "learning started at 1,500 (random steps before)",
+         "off-policy: steps, updates and the random steps beside the pill");
+    std::vector<Card> cards = BuildCards(f);
+    std::string ids;
+    for (const auto& c : cards) ids += c.id + " ";
+    Same(ids, "##kpi_return ##kpi_critic ##kpi_actor ##kpi_alpha ##kpi_buffer ##kpi_length ##kpi_speed ##kpi_time ",
+         "SAC: its cards in order");
+    if (const Card* critic = FindCard(cards, "##kpi_critic")) {
+        Same(critic->value, "0.125", "SAC: critic loss");
+        Same(critic->line2, "both Q networks, last 500 updates", "SAC: what the critic loss averages");
+    }
+    if (const Card* actor = FindCard(cards, "##kpi_actor")) Same(actor->line2, "mean Q 3.25", "SAC: mean Q");
+    if (const Card* alpha = FindCard(cards, "##kpi_alpha")) {
+        Same(alpha->value, "0.5", "SAC: the last entropy weight");
+        Same(alpha->line2, "learned (started at 1) \xC2\xB7 target -1", "SAC: entropy weight detail");
+    }
+    if (const Card* buffer = FindCard(cards, "##kpi_buffer")) Same(buffer->value, "50 %", "replay buffer: share held");
+    if (const Card* speed = FindCard(cards, "##kpi_speed"))
+        Same(speed->line2, "steps a second (one update each)", "off-policy: speed detail");
+
+    // Before learning starts: no loss yet, the critic card says when it starts
+    RunFacts early = f;
+    const std::vector<Update> first(reports.begin(), reports.begin() + 1);
+    early.updates = first;
+    cards = BuildCards(early);
+    if (const Card* critic = FindCard(cards, "##kpi_critic")) {
+        Same(critic->value, "\xE2\x80\x94", "before learning: no critic loss");
+        Same(critic->line2, "learning starts at 1,500", "before learning: when it starts");
+    }
+
+    // TD3: Exploration in place of the entropy weight
+    RunFacts td3 = f;
+    td3.learner = "TD3";
+    td3.off_policy->td3 = true;
+    cards = BuildCards(td3);
+    Check(FindCard(cards, "##kpi_noise") && !FindCard(cards, "##kpi_alpha"), "TD3: exploration, no entropy weight");
+
+    // DQN: loss, exploration and mean Q of the chosen actions
+    RunFacts dqn = f;
+    dqn.learner = "DQN";
+    dqn.off_policy->dqn = true;
+    cards = BuildCards(dqn);
+    ids.clear();
+    for (const auto& c : cards) ids += c.id + " ";
+    Same(ids, "##kpi_return ##kpi_loss ##kpi_epsilon ##kpi_q ##kpi_buffer ##kpi_length ##kpi_speed ##kpi_time ",
+         "DQN: its cards in order");
+    if (const Card* loss = FindCard(cards, "##kpi_loss")) Same(loss->line2, "Huber, last 500 updates", "DQN: loss detail");
+
+    // Stopped: by its step, not an update
+    RunFacts stopped = f;
+    stopped.running = false;
+    stopped.end = End::Stopped;
+    Same(BuildHeader(stopped).result, "Stopped at step 2,000, 2,000 of 4,000 steps.", "off-policy: stopped at its step");
+
+    Same(UpdatesCsv(reports, true).substr(0, 39), "report,steps,gradient_steps,mean_return", "off-policy: CSV columns");
+}
+
 }  // namespace
 
 int main() {
@@ -360,6 +456,7 @@ int main() {
     CheckWhileRunning();
     CheckScriptAndEmpty();
     CheckTimeAndCsv();
+    CheckOffPolicy();
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return EXIT_FAILURE;

@@ -57,7 +57,7 @@ The template's `plugin.json`:
 | `capabilities` | `ProvidesTensorNodes`. Shown only; the Engine finds your nodes through `QueryInterface`, whatever this says |
 | `permissions` | `Training`, as the template has. Nothing checks it for trainable nodes today. `FileSystem`, `Network`, `SystemCommands` and `Python` make the Engine ask the user (section 4) |
 | `platforms` | The library path per platform, relative to the folder |
-| `signature` | Leave it out. Only plugins signed with CyxWiz's own key pass; a value that does not verify refuses the load. Unsigned plugins load, with a warning in the log |
+| `signature` | Leave it out. Only plugins signed with CyxWiz's own key pass; a value that does not verify refuses the load. Unsigned plugins load, with a warning in the log; the Plugin Manager card says *Developer plugin, not signed* |
 
 All fields are in the [API reference](plugin-api-reference.md#3-pluginjson).
 
@@ -166,6 +166,9 @@ The SDK ships no spdlog, ImGui, JSON or ArrayFire. Log through the context
 - **Windows:** the Engine loads your DLL's own dependencies from the folder
   of your DLL (`bin/`), the Engine's folder and the Windows system folders.
   `PATH` is not searched. Copy every DLL your plugin needs into `bin/`.
+  In a signed add-on, those DLLs are files of its signed package: the
+  Engine loads each by its full path before your DLL, and nothing else in
+  `bin/` can load.
 - **Linux, macOS:** the system loader uses your library's run path. Copy the
   libraries into `bin/` and set the run path to it:
   `set_target_properties(my_nodes PROPERTIES BUILD_RPATH "$ORIGIN")` on
@@ -505,7 +508,7 @@ directly, so your plugin must be built the way the Engine was.
 compiler that builds your plugin, for example
 
 ```
-sdk=0.2;api=1.3;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=none
+sdk=0.2;api=1.4;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=none
 ```
 
 The Engine loads your library, then compares the fingerprint with its own
@@ -515,7 +518,7 @@ global constructors (and `DllMain` on Windows): keep them trivial.
 | Item | Must match | Values |
 |---|---|---|
 | `sdk` | The CyxWiz SDK major and minor version | `0.2` |
-| `api` | Same major; your minor not newer than the Engine's | `1.2` |
+| `api` | Same major; your minor not newer than the Engine's | `1.4` |
 | `compiler` | Compiler family and major version | `msvc-19` (every Visual Studio from 2015 to 2026), `gcc-11`, `clang-16`. clang-cl reports `clang-N`, MinGW `gcc-N`: both differ from a Visual Studio Engine |
 | `stdlib` | The C++ standard library | `msvc-stl`, `libstdc++`, `libc++` |
 | `build` | `debug` with the debug Visual C++ runtime (`_DEBUG`) or `_GLIBCXX_DEBUG`, otherwise `release` | The Engine is `release` |
@@ -564,8 +567,9 @@ What the fingerprint cannot see:
 ### Logs
 
 `ctx.LogInfo` and the other log calls write to the Engine's **Console** and
-to `engine_log.txt` in the Engine's folder (`runtime/base/<base>/`), prefixed
-with `[Plugin:<your id>]`. The load reasons, refused nodes and permission
+to `engine_log.txt` in your logs folder (**Help > Open Logs Folder**; see
+[Where the Engine keeps your files](../usage/user_files.md)), prefixed with
+`[Plugin:<your id>]`. The load reasons, refused nodes and permission
 decisions are there too.
 
 ### Debugging (Windows)
@@ -606,7 +610,8 @@ debugger: it needs the runtime libraries the launcher sets up.
   minor version or compiler (the fingerprint refuses the old build). Name
   the CyxWiz version you built against in your release notes.
 - Leave `signature` out: only CyxWiz's own key can sign. Unsigned plugins
-  load.
+  load, as developer plugins. Add-ons installed by the CyxWiz Installer are
+  signed packs instead, checked file by file before they load.
 - Raise `version` for each release. A plugin with `FileSystem`, `Network`,
   `SystemCommands` or `Python` asks the user to approve them again for each
   new version.

@@ -14,10 +14,12 @@ To write your own nodes in Python or C++, see
 | [The CyxWiz Studio bar](studio_toolbar.md) | The bar at the top of the canvas |
 | [Windows of their own](windows.md) | Moving the big windows out of the main window |
 | [Preferences](preferences.md) | How the Engine starts (start page or the last project), recent projects kept, asking before closing |
+| [Add-ons](addons.md) | Optional features such as Simulation (MuJoCo): install, update and uninstall from the installer or the Engine |
 | [Theme Editor](theme_editor.md) | Every colour the Engine draws, the accent, and saving your own theme |
 | [Asset Browser](asset_browser.md) | The project's folders and files, previews, new files |
 | [Properties](properties.md) | The Properties panel for the selected node |
 | [Console and logs](console_logs.md) | Logs, the Python REPL and commands |
+| [Where the Engine keeps your files](user_files.md) | Settings, layout, logs and caches per platform; the Engine's own folder is never written |
 
 ## Building a graph
 
@@ -64,7 +66,7 @@ To write your own nodes in Python or C++, see
 | [Signal processing](signal_processing.md) | Explore > Signal: spectrum, spectrogram, filters, wavelets |
 | [Text](text.md) | Explore > Text: words, TF-IDF terms, VADER sentiment, tokens, word vectors and the word map |
 | [Linear algebra](linear_algebra.md) | Tools > Linear Algebra (matrices typed, pasted or from tables; into the graph), the PCA, Truncated SVD, Whitening, Linear Solve and Linear Projection nodes |
-| [Plugin Manager](plugin_manager.md) | Every plugin and Python node bundle: its state and why, Start / Disable / Enable, Load when the Engine starts, its permissions and your answers, Install, Unload |
+| [Plugin Manager](plugin_manager.md) | Every plugin and Python node bundle: its state and why, where it comes from (signed add-on or developer plugin), Start / Disable / Enable, Load when the Engine starts, its permissions and your answers, Install, Unload; an add-on the Engine refused, with Repair |
 | [Interactive Tutorials](tutorials.md) | Help > Interactive Tutorials: the three tutorials, Resume, Reset progress, the step card beside its window |
 | [Background Tasks](background_tasks.md) | The work running off the screen (loads, profiles, caches, training launches), the finished tasks and the last training run in one line; Cancel all |
 | [Monitoring and diagnostics](monitoring.md) | Tools > Monitoring: the Monitor window (system, the Engine's memory over time, loaded data, frame times), Clear Caches, Free Unused Memory; Tools > Diagnostics: the frame-rate and Python command logs, the frame overlay |

@@ -16,6 +16,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace cyxwiz {
 
@@ -30,16 +31,25 @@ public:
     // The fused form of `model` on the active device, or null with the
     // reason: not a Dense/activation chain (another layer, a layer without
     // bias, two activations in a row), outside the provider's limits (at most
-    // 8 layers, inputs up to 1024, layers up to 256 units), or no provider
+    // 8 layers, inputs up to 1024, layers up to 512 units), or no provider
     // serves it on this device.
     static std::unique_ptr<FusedMlp> For(SequentialModel& model, std::string& why);
 
     // Y [rows, outputs] for X [rows, inputs]. `keep` keeps what Backward
-    // needs. Throws std::runtime_error when the provider fails.
+    // needs. Each call goes through DispatchNeuralProviderOp (the run's
+    // dispatch observer sees it, layer "fused MLP"). Throws
+    // std::runtime_error when the call did not run (the provider failed or
+    // declined it): the caller then runs the model's layers. Under the Fail
+    // provider policy (a Strict run) a failure throws NeuralProviderRouteError
+    // instead, which the caller lets through.
     Tensor Forward(const Tensor& x, bool keep);
     // The parameters' gradients for dY [rows, outputs] after a kept
     // Forward, each summed over the rows. Throws as Forward does.
     std::map<std::string, Tensor> Backward(const Tensor& dy);
+    // The input's gradient dX [rows, inputs] for dY after a kept Forward,
+    // without the parameters' (SAC's actor loss reaches the action through
+    // the critics' input). Throws as Forward does.
+    Tensor InputGradient(const Tensor& dy);
 
     // Two networks over the same X in one launch forward and two backward
     // for both (PPO's policy and value networks): the same results as each
@@ -49,13 +59,23 @@ public:
     // After a kept ForwardPair of the same two
     static std::pair<Gradients, Gradients> BackwardPair(FusedMlp& first, const Tensor& dy_first, FusedMlp& second,
                                                         const Tensor& dy_second);
+    // Each one's InputGradient, in one launch (SAC's twin critics)
+    static std::pair<Tensor, Tensor> InputGradientPair(FusedMlp& first, const Tensor& dy_first, FusedMlp& second,
+                                                       const Tensor& dy_second);
 
-    // The provider that runs it ("cyxwiz.nvidia-cublas-cell")
+    // The provider For found to run it ("cyxwiz.nvidia-cublas-cell"). Each
+    // call asks the dispatch again; with two providers on one platform a
+    // forward and its backward could run on different ones (the kept forward
+    // follows the request contract, so either can read it).
     std::string ProviderId() const;
 
 private:
     struct Impl;
     explicit FusedMlp(std::unique_ptr<Impl> impl);
+    // The backward's outputs: the parameters' gradients or the input's
+    std::vector<Tensor> RunBackward(const Tensor& dy, bool parameters);
+    static std::vector<Tensor> RunBackwardPair(FusedMlp& first, const Tensor& dy_first, FusedMlp& second,
+                                               const Tensor& dy_second, bool parameters);
     std::unique_ptr<Impl> impl_;
 };
 

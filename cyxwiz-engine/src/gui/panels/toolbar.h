@@ -372,6 +372,11 @@ private:
     void RenderSearchPreferences();
     void RenderShortcutsPreferences();   // Preferences > Shortcuts (toolbar_shortcuts_tab.cpp)
     bool RenderBackendManagerSection(bool training_active);
+    // Installed packs > Add-ons: the add-on cards (toolbar_backend_addons.cpp).
+    void RenderBackendAddOns(const std::vector<BackendPackManagerRecord>& records,
+                             const std::filesystem::path& installer,
+                             const std::filesystem::path& runtime_root,
+                             bool installer_available);
     // Compute devices: one card per physical device (tofix119 C).
     struct ComputeDeviceCardsContext {
         bool training_active = false;
@@ -650,6 +655,11 @@ private:
     std::shared_ptr<runtime::BackendPackLifecycleService>
         backend_pack_lifecycle_service_;
     std::vector<BackendPackManagerRecord> backend_pack_catalog_records_;
+    // Bumped by each read of the records; an add-on file check of an older
+    // read is dropped when it ends.
+    std::uint64_t addon_file_check_generation_ = 0;
+    // Lives with this panel: a file check that ends after it is gone is dropped.
+    std::shared_ptr<int> addon_file_check_owner_ = std::make_shared<int>(0);
     bool backend_pack_catalog_loaded_ = false;
     bool backend_pack_catalog_available_ = false;
     std::string backend_pack_catalog_message_;

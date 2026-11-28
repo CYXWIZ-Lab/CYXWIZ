@@ -1,4 +1,5 @@
 #include "backend_pack_manager_model.h"
+#include "addon_identity.h"
 
 #include <algorithm>
 #include <iomanip>
@@ -14,6 +15,14 @@ bool CatalogAllowsConsent(BackendPackCatalogSupport support) {
          support == BackendPackCatalogSupport::Diagnostic;
 }
 
+// Plugin packs are delivered only when the signed catalog supports them (no
+// diagnostic add-ons); compute packs may also be diagnostic.
+bool CatalogAllowsConsent(const BackendPackManagerRecord &record) {
+  return record.pack_kind == BackendPackRecordKind::Plugin
+             ? record.catalog_support == BackendPackCatalogSupport::Supported
+             : CatalogAllowsConsent(record.catalog_support);
+}
+
 bool CompatibilityAllowsConsent(const BackendPackManagerRecord &record) {
   return record.compatibility.has_value() &&
          record.compatibility->eligibility !=
@@ -24,6 +33,50 @@ bool CompatibilityAllowsConsent(const BackendPackManagerRecord &record) {
 
 BackendPackActionDecision Disabled(std::string reason) {
   return {false, std::move(reason)};
+}
+
+bool IsPluginRecord(const BackendPackManagerRecord &record) {
+  return record.pack_kind == BackendPackRecordKind::Plugin;
+}
+
+std::string AddOnCount(std::size_t count) {
+  return std::to_string(count) + (count == 1 ? " add-on" : " add-ons");
+}
+
+// What a base update does to the installed add-ons it keeps: they are
+// reinstalled for the new base.
+std::string KeptAddOnNote(std::size_t kept) {
+  if (kept == 0)
+    return {};
+  return ". " + std::to_string(kept) + " installed add-on" +
+         (kept == 1 ? " is" : "s are") +
+         " reinstalled for the new base, so you keep " +
+         (kept == 1 ? "it" : "them");
+}
+
+// The add-ons a base update loses: they have no pack for the new base yet.
+std::string LostAddOnWarning(std::size_t lost) {
+  if (lost == 0)
+    return {};
+  const char *object = lost == 1 ? "it" : "them";
+  return std::to_string(lost) + " installed add-on" +
+         (lost == 1 ? " has" : "s have") +
+         " no version for the new CPU Engine yet. The Engine stops loading " +
+         object + " until one is published; you can uninstall " + object +
+         " under Add-ons.";
+}
+
+// The plan updates the CPU base only in Maintenance: a fresh install
+// installs it and recovery changes nothing.
+bool ModeUpdatesBase(CyxWizInstallerMode mode) {
+  return mode == CyxWizInstallerMode::Maintenance;
+}
+
+// A CPU base update the installer can deliver from verified metadata.
+bool IsDeliverableBase(const BackendPackManagerRecord &record) {
+  return !record.pack_id.empty() &&
+         record.catalog_support == BackendPackCatalogSupport::Supported &&
+         record.delivery_metadata_available;
 }
 
 BackendPackActionDecision
@@ -41,6 +94,12 @@ CheckOperationBoundary(BackendPackAction action,
 }
 
 } // namespace
+
+bool IsDamagedAddOn(const BackendPackManagerRecord &record) {
+  return record.pack_kind == BackendPackRecordKind::Plugin && record.installed &&
+         !record.installed_for_other_base && record.files_checked &&
+         (!record.file_issues.empty() || !record.files_error.empty());
+}
 
 BackendPackActionDecision
 EvaluateBackendPackAction(BackendPackAction action,
@@ -170,7 +229,9 @@ BackendPackInstallerSelection ResolveBackendPackInstallerSelection(
   std::set<std::string> selected;
   if (choice == BackendPackInstallChoice::Recommended) {
     for (const auto &record : catalog_records) {
-      if (record.backend != "cpu" && IsBackendPackRecommended(record) &&
+      // Add-ons are never part of a profile: the user ticks them.
+      if (record.backend != "cpu" && !IsPluginRecord(record) &&
+          IsBackendPackRecommended(record) &&
           record.catalog_support == BackendPackCatalogSupport::Supported &&
           CompatibilityAllowsConsent(record) && !record.pack_id.empty()) {
         selected.insert(record.pack_id);
@@ -193,7 +254,7 @@ BackendPackInstallerSelection ResolveBackendPackInstallerSelection(
                        return candidate.pack_id == pack_id;
                      });
     if (record == catalog_records.end() || record->backend == "cpu" ||
-        !CatalogAllowsConsent(record->catalog_support) ||
+        !CatalogAllowsConsent(*record) ||
         !CompatibilityAllowsConsent(*record)) {
       result.message = "Custom selection contains a pack not authorized by the "
                        "signed catalog";
@@ -221,7 +282,7 @@ bool HasSelectableCustomBackendPack(
 bool IsBackendPackSelectableForInstaller(
     const BackendPackManagerRecord &record) {
   return record.backend != "cpu" && record.delivery_metadata_available &&
-         CatalogAllowsConsent(record.catalog_support) &&
+         CatalogAllowsConsent(record) &&
          CompatibilityAllowsConsent(record);
 }
 
@@ -229,6 +290,38 @@ bool IsBackendPackRecommended(const BackendPackManagerRecord &record) {
   return record.compatibility.has_value() &&
          record.compatibility->install_recommendation ==
              runtime::BackendPackInstallRecommendation::Recommended;
+}
+
+const BackendPackManagerRecord *
+FindBaseUpdate(const std::vector<BackendPackManagerRecord> &records,
+               CyxWizInstallerMode mode) {
+  if (!ModeUpdatesBase(mode))
+    return nullptr;
+  const BackendPackManagerRecord *base = nullptr;
+  for (const auto &record : records) {
+    if (record.backend != "cpu" || !record.update_available)
+      continue;
+    if (base != nullptr)
+      return nullptr;
+    base = &record;
+  }
+  return base && IsDeliverableBase(*base) ? base : nullptr;
+}
+
+const BackendPackManagerRecord *
+FindAddOnPackForBase(const std::vector<BackendPackManagerRecord> &records,
+                     const std::string &plugin_id,
+                     const std::string &base_pack_id) {
+  const auto match = std::find_if(
+      records.begin(), records.end(), [&](const auto &candidate) {
+        return IsPluginRecord(candidate) && candidate.plugin_id == plugin_id &&
+               !candidate.pack_id.empty() && !base_pack_id.empty() &&
+               candidate.companion_base_id == base_pack_id &&
+               candidate.catalog_support ==
+                   BackendPackCatalogSupport::Supported &&
+               candidate.delivery_metadata_available;
+      });
+  return match == records.end() ? nullptr : &*match;
 }
 
 BackendPackInstallerPlan BuildBackendPackInstallerPlan(
@@ -269,7 +362,7 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
     plan.install_base = true;
     plan.base_pack_id = base->pack_id;
     plan.download_size_bytes = base->download_size_bytes;
-  } else {
+  } else if (ModeUpdatesBase(mode)) {
     for (const auto &record : catalog_records) {
       if (record.backend != "cpu" || !record.update_available)
         continue;
@@ -281,9 +374,7 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
       base = &record;
     }
     if (base) {
-      if (base->pack_id.empty() ||
-          base->catalog_support != BackendPackCatalogSupport::Supported ||
-          !base->delivery_metadata_available) {
+      if (!IsDeliverableBase(*base)) {
         plan.message = "The available CyxWiz Engine update is not "
                        "deliverable from verified metadata";
         return plan;
@@ -310,15 +401,22 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
         catalog_records.begin(), catalog_records.end(),
         [&](const auto &candidate) { return candidate.pack_id == pack_id; });
     if (record == catalog_records.end() || record->backend == "cpu" ||
-        !CatalogAllowsConsent(record->catalog_support) ||
+        !CatalogAllowsConsent(*record) ||
         !CompatibilityAllowsConsent(*record) ||
         !record->delivery_metadata_available) {
       plan.message =
           "A selected pack is not deliverable from the signed catalog";
       return plan;
     }
-    if (base && (record->runtime_set_id != base->runtime_set_id ||
-                 record->companion_base_id != base->pack_id)) {
+    if (base && IsPluginRecord(*record) &&
+        record->companion_base_id != base->pack_id) {
+      plan.message = "A selected add-on is built for another CyxWiz Engine "
+                     "release";
+      return plan;
+    }
+    if (base && !IsPluginRecord(*record) &&
+        (record->runtime_set_id != base->runtime_set_id ||
+         record->companion_base_id != base->pack_id)) {
       plan.message = "A selected backend pack does not belong to the required "
                      "CPU base runtime set";
       return plan;
@@ -330,7 +428,8 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
       return plan;
     }
     if (record->installed && record->active && !record->update_available) {
-      continue;
+      if (!IsDamagedAddOn(*record)) continue;
+      plan.repair_plugin_pack_ids.push_back(record->pack_id);
     }
     if (record->download_size_bytes >
         std::numeric_limits<std::uint64_t>::max() - plan.download_size_bytes) {
@@ -338,15 +437,56 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
       return plan;
     }
     plan.download_size_bytes += record->download_size_bytes;
-    plan.pack_ids.push_back(record->pack_id);
+    (IsPluginRecord(*record) ? plan.plugin_pack_ids : plan.pack_ids)
+        .push_back(record->pack_id);
+  }
+  // The Engine loads an add-on only on the base it was built for: a base
+  // update queues the new base's pack of every installed add-on, so the user
+  // keeps it. One with no such pack is counted for the warning.
+  std::size_t kept_add_ons = 0;
+  std::size_t lost_add_ons = 0;
+  if (plan.update_base) {
+    std::set<std::string> installed_add_ons;
+    for (const auto &record : catalog_records) {
+      if (IsPluginRecord(record) && record.installed &&
+          !record.plugin_id.empty()) {
+        installed_add_ons.insert(record.plugin_id);
+      }
+    }
+    for (const auto &plugin_id : installed_add_ons) {
+      const auto *match =
+          FindAddOnPackForBase(catalog_records, plugin_id, base->pack_id);
+      if (!match) {
+        ++lost_add_ons;
+        continue;
+      }
+      ++kept_add_ons;
+      if (std::find(plan.plugin_pack_ids.begin(), plan.plugin_pack_ids.end(),
+                    match->pack_id) != plan.plugin_pack_ids.end()) {
+        continue;
+      }
+      if (match->download_size_bytes >
+          std::numeric_limits<std::uint64_t>::max() -
+              plan.download_size_bytes) {
+        plan.message = "Selected pack download size is too large";
+        return plan;
+      }
+      plan.download_size_bytes += match->download_size_bytes;
+      plan.plugin_pack_ids.push_back(match->pack_id);
+    }
   }
   plan.valid = true;
+  const std::string add_ons =
+      plan.plugin_pack_ids.empty()
+          ? std::string{}
+          : " and " + AddOnCount(plan.plugin_pack_ids.size());
   if (plan.install_base) {
     plan.message = "Install the required CyxWiz Engine/CPU base";
     if (!plan.pack_ids.empty()) {
       plan.message += " and " + std::to_string(plan.pack_ids.size()) +
                       " signed optional backend pack(s)";
     }
+    plan.message += add_ons;
     plan.message += "; every compute route requires local verification";
   } else if (plan.update_base) {
     plan.message = "Update the signed CyxWiz Engine/CPU base";
@@ -354,19 +494,44 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
       plan.message += " and " + std::to_string(plan.pack_ids.size()) +
                       " compatible backend pack(s)";
     }
+    plan.message += add_ons;
     plan.message += "; the new base activates CPU-only before optional packs";
+    plan.message += KeptAddOnNote(kept_add_ons);
+    plan.warning = LostAddOnWarning(lost_add_ons);
   } else if (!plan.deactivate_backends.empty()) {
     plan.message = std::to_string(plan.deactivate_backends.size()) +
                    " optional backend route(s) will be deactivated; package "
                    "files will be kept";
   } else if (selection.deactivate_optional_backends) {
     plan.message = "CPU base is already the only active compute route";
-  } else if (plan.pack_ids.empty()) {
+  } else if (plan.pack_ids.empty() && plan.plugin_pack_ids.empty()) {
     plan.message = "No optional backend-pack download is required";
+  } else if (plan.pack_ids.empty() &&
+             plan.repair_plugin_pack_ids.size() == plan.plugin_pack_ids.size()) {
+    // Only damaged add-ons ticked: they are repaired.
+    const auto record = std::find_if(
+        catalog_records.begin(), catalog_records.end(), [&](const auto &item) {
+          return item.pack_id == plan.repair_plugin_pack_ids.front();
+        });
+    plan.message =
+        plan.repair_plugin_pack_ids.size() == 1 && record != catalog_records.end()
+            ? "Repair the " + AddOnTitle(record->plugin_id) +
+                  " add-on from its signed package"
+            : "Repair " + AddOnCount(plan.repair_plugin_pack_ids.size()) +
+                  " from their signed packages";
+    plan.message += "; the CPU Engine and compute packs are unchanged";
+  } else if (plan.pack_ids.empty()) {
+    plan.message = AddOnCount(plan.plugin_pack_ids.size()) +
+                   " will be downloaded and installed; no device check is "
+                   "needed";
   } else {
     plan.message =
         std::to_string(plan.pack_ids.size()) +
         " signed backend pack(s) will be downloaded and locally qualified";
+    if (!plan.plugin_pack_ids.empty()) {
+      plan.message += ", and " + AddOnCount(plan.plugin_pack_ids.size()) +
+                      " installed";
+    }
   }
   return plan;
 }
@@ -376,7 +541,9 @@ std::vector<std::string> OptionalPacksForThisComputer(
     const std::vector<std::string> &selected_pack_ids) {
   std::vector<std::string> backends;
   for (const auto &record : records) {
-    if (record.backend == "cpu" || record.installed || !record.compatibility) continue;
+    if (record.backend == "cpu" || IsPluginRecord(record) || record.installed ||
+        !record.compatibility)
+      continue;
     if (record.compatibility->eligibility != runtime::BackendPackEligibility::Compatible ||
         !record.compatibility->recommendation_target_eligible) {
       continue;
@@ -390,6 +557,22 @@ std::vector<std::string> OptionalPacksForThisComputer(
     }
   }
   return backends;
+}
+
+std::string BackendPackCatalogSummary(
+    const std::string &catalog_id,
+    const std::vector<BackendPackManagerRecord> &records) {
+  const auto optional_packs = std::count_if(
+      records.begin(), records.end(), [](const auto &record) {
+        return record.backend != "cpu" && !IsPluginRecord(record);
+      });
+  const auto add_ons =
+      static_cast<std::size_t>(std::count_if(records.begin(), records.end(),
+                                             IsPluginRecord));
+  return "Signed catalog " + catalog_id + " verified; " +
+         std::to_string(optional_packs) + " optional pack(s)" +
+         (add_ons > 0 ? " and " + AddOnCount(add_ons) : std::string{}) +
+         " for this computer.";
 }
 
 std::filesystem::path ParseInstallLocationText(std::string_view text) {

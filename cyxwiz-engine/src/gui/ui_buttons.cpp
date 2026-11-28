@@ -4,6 +4,7 @@
 #include <imgui.h>
 #include <algorithm>
 #include <cfloat>
+#include <vector>
 #include <imgui_internal.h>
 
 namespace cyxwiz::ui {
@@ -16,6 +17,16 @@ ImVec4 kPrimary, kPrimaryHover, kPrimaryActive;
 ImVec4 kSecondary, kSecondaryHover, kSecondaryActive, kText, kLink, kLinkHover;
 ImVec4 kDanger, kDangerHover, kChipBg, kChipText, kChipTextHover;
 
+// The surface a button sits on: a child window's own opaque fill (a card on
+// bg_panel or bg_raised), else the window's. A fill one step off the window
+// is the card's own tone on a lighter card, and the button disappears.
+ImVec4 Surface(const Tokens& t) {
+    const ImGuiWindow* window = ImGui::GetCurrentWindowRead();
+    const ImVec4 child = ImGui::GetStyleColorVec4(ImGuiCol_ChildBg);
+    if (window && (window->Flags & ImGuiWindowFlags_ChildWindow) && child.w > 0.99f) return child;
+    return t.bg_window;
+}
+
 void RefreshColors() {
     const Tokens& t = CurrentTokens();
     const ImVec4 ink = t.light ? ImVec4(0, 0, 0, 1) : ImVec4(1, 1, 1, 1);
@@ -24,11 +35,18 @@ void RefreshColors() {
     kPrimaryActive = t.accent_active;
     // No outlines on buttons (owner rule 2026-10-01): a secondary button is the
     // theme's Button fill (a step off the window, ButtonFills; the Theme
-    // Editor's Buttons rows change it), stronger on hover.
-    const ImGuiStyle& style = ImGui::GetStyle();
-    kSecondary = WithAlpha(style.Colors[ImGuiCol_Button], 1.0f);
-    kSecondaryHover = WithAlpha(style.Colors[ImGuiCol_ButtonHovered], 1.0f);
-    kSecondaryActive = WithAlpha(style.Colors[ImGuiCol_ButtonActive], 1.0f);
+    // Editor's Buttons rows change it), stronger on hover. On a card with its
+    // own fill it is the same step off the card, so it stands off the card.
+    const ImVec4 surface = Surface(t);
+    const bool on_card = surface.x != t.bg_window.x || surface.y != t.bg_window.y || surface.z != t.bg_window.z;
+    if (on_card) {
+        ButtonFills(surface, &kSecondary, &kSecondaryHover, &kSecondaryActive);
+    } else {
+        const ImGuiStyle& style = ImGui::GetStyle();
+        kSecondary = WithAlpha(style.Colors[ImGuiCol_Button], 1.0f);
+        kSecondaryHover = WithAlpha(style.Colors[ImGuiCol_ButtonHovered], 1.0f);
+        kSecondaryActive = WithAlpha(style.Colors[ImGuiCol_ButtonActive], 1.0f);
+    }
     kText = t.text_bright;
     kLink = t.accent_text;
     kLinkHover = t.light ? t.accent : Mix(t.accent_text, ink, 0.35f);
@@ -276,47 +294,68 @@ bool ChipButton(const char* label, unsigned int swatch) {
     return clicked;
 }
 
-bool SegmentedControl(const char* id, const char* const* labels, int count, int* selected) {
+bool SegmentedControl(const char* id, const char* const* labels, int count, int* selected, float room) {
     RefreshColors();
     ImGui::PushID(id);
     const float height = ImGui::GetFrameHeight();
     const ImVec2 start = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     bool changed = false;
-    // One tinted track; the chosen segment is filled. No outlines or dividers.
-    float total = 0.0f;
-    for (int i = 0; i < count; ++i) total += ImGui::CalcTextSize(labels[i], nullptr, true).x + 24.0f;
-    dl->AddRectFilled(start, ImVec2(start.x + total, start.y + height), ImGui::GetColorU32(kSecondary), kRounding);
+    // One tinted track a row; the chosen segment is filled. No outlines or
+    // dividers. Segments that do not fit the space left flow onto another row,
+    // so nothing is cut off at a narrow cell's edge.
+    const float avail = room > 0.0f ? room : ImGui::GetContentRegionAvail().x;
+    const size_t n = static_cast<size_t>(std::max(count, 0));
+    std::vector<float> widths(n);
+    std::vector<int> row_of(n);
+    std::vector<float> row_width(1, 0.0f);
+    for (size_t i = 0; i < n; ++i) {
+        widths[i] = ImGui::CalcTextSize(labels[i], nullptr, true).x + 24.0f;
+        if (avail > 0.0f && row_width.back() > 0.0f && row_width.back() + widths[i] > avail) row_width.push_back(0.0f);
+        row_of[i] = static_cast<int>(row_width.size()) - 1;
+        row_width.back() += widths[i];
+    }
+    const float row_step = height + ImGui::GetStyle().ItemSpacing.y;
+    for (size_t r = 0; r < row_width.size(); ++r) {
+        const float y = start.y + row_step * static_cast<float>(r);
+        dl->AddRectFilled(ImVec2(start.x, y), ImVec2(start.x + row_width[r], y + height), ImGui::GetColorU32(kSecondary),
+                          kRounding);
+    }
     float x = start.x;
-    for (int i = 0; i < count; ++i) {
-        const float width = ImGui::CalcTextSize(labels[i], nullptr, true).x + 24.0f;
-        ImGui::SetCursorScreenPos(ImVec2(x, start.y));
-        ImGui::PushID(i);
-        if (ImGui::InvisibleButton("##segment", ImVec2(width, height)) && *selected != i) {
-            *selected = i;
+    for (size_t i = 0; i < n; ++i) {
+        const bool row_first = i == 0 || row_of[i] != row_of[i - 1];
+        const bool row_last = i + 1 == n || row_of[i + 1] != row_of[i];
+        if (row_first) x = start.x;
+        const float y = start.y + row_step * static_cast<float>(row_of[i]);
+        const float width = widths[i];
+        ImGui::SetCursorScreenPos(ImVec2(x, y));
+        ImGui::PushID(static_cast<int>(i));
+        if (ImGui::InvisibleButton("##segment", ImVec2(width, height)) && *selected != static_cast<int>(i)) {
+            *selected = static_cast<int>(i);
             changed = true;
         }
         const bool hovered = ImGui::IsItemHovered();
         ImGui::PopID();
-        const bool on = *selected == i;
-        const ImVec2 min(x, start.y);
-        const ImVec2 max(x + width, start.y + height);
+        const bool on = *selected == static_cast<int>(i);
+        const ImVec2 min(x, y);
+        const ImVec2 max(x + width, y + height);
         ImDrawFlags corners = ImDrawFlags_RoundCornersNone;
-        if (i == 0) corners |= ImDrawFlags_RoundCornersLeft;
-        if (i == count - 1) corners |= ImDrawFlags_RoundCornersRight;
+        if (row_first) corners |= ImDrawFlags_RoundCornersLeft;
+        if (row_last) corners |= ImDrawFlags_RoundCornersRight;
         if (on || hovered) {
             const ImVec4 fill = on ? ImVec4(kPrimary.x, kPrimary.y, kPrimary.z, 0.85f) : kSecondaryHover;
             dl->AddRectFilled(min, max, ImGui::GetColorU32(fill), kRounding, corners);
         }
         const ImVec2 text = ImGui::CalcTextSize(labels[i], nullptr, true);
-        dl->AddText(ImVec2(x + (width - text.x) * 0.5f, start.y + (height - text.y) * 0.5f),
+        dl->AddText(ImVec2(x + (width - text.x) * 0.5f, y + (height - text.y) * 0.5f),
                     ImGui::GetColorU32(on ? ImVec4(1, 1, 1, 1) : kText), labels[i],
                     ImGui::FindRenderedTextEnd(labels[i]));
         if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         x += width;
     }
     ImGui::SetCursorScreenPos(start);
-    ImGui::Dummy(ImVec2(x - start.x, height));
+    const float widest = *std::max_element(row_width.begin(), row_width.end());
+    ImGui::Dummy(ImVec2(widest, row_step * static_cast<float>(row_width.size() - 1) + height));
     ImGui::PopID();
     return changed;
 }
@@ -409,6 +448,13 @@ float ButtonWidth(const char* label, ButtonSize size) {
 
 float ButtonHeight(ButtonSize size) {
     return ImGui::GetTextLineHeight() + Padding(size).y * 2.0f;
+}
+
+void NextInRow(const char* label, ButtonSize size, bool link) {
+    const float width = link ? ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f
+                             : ButtonWidth(label, size);
+    ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x < width) ImGui::NewLine();
 }
 
 bool RunTab(const char* id, const char* label, const char* sub, const ImVec4& dot, bool active) {

@@ -5,6 +5,7 @@
 #include "registries/plugin_data_loader_registry.h"
 #include "registries/plugin_panel_registry.h"
 #include "../core/extension_node_registry.h"
+#include "../core/user_folders.h"
 
 #include <spdlog/spdlog.h>
 
@@ -16,14 +17,7 @@
 namespace cyxwiz::plugin {
 
 std::filesystem::path PluginStartupListPath() {
-#ifdef _WIN32
-    if (auto* appdata = std::getenv("APPDATA"))
-        return std::filesystem::path(appdata) / "cyxwiz" / "plugin_startup.json";
-#else
-    if (auto* home = std::getenv("HOME"))
-        return std::filesystem::path(home) / ".cyxwiz" / "plugin_startup.json";
-#endif
-    return "plugin_startup.json";
+    return UserFile(UserConfigDir(), "plugin_startup.json");
 }
 
 PluginStartupList ReadPluginStartupList() {
@@ -71,15 +65,18 @@ void SetLoadAtStartup(const std::string& plugin_id, const std::string& folder, b
     WritePluginStartupList(list);
 }
 
-bool LoadsAtStartup(const std::string& plugin_id) {
-    return PluginLoadsAtStartup(ReadPluginStartupList(), plugin_id);
-}
-
 size_t LoadStartupPlugins(PluginManager& manager) {
     size_t loaded = 0;
     std::vector<PluginStartupEntry> packs;
-    for (const auto& [id, folder] : manager.GetPackPlugins()) packs.push_back({id, folder.generic_string(), true});
+    for (const auto& pack : manager.GetPackPlugins())
+        packs.push_back({pack.plugin_id, pack.directory.generic_string(), true});
     const auto entries = PluginsToLoadAtStartup(ReadPluginStartupList(), packs);
+    // An add-on checked now reads "verified at start" / "check failed at start".
+    struct StartupLoading {
+        PluginManager& manager;
+        explicit StartupLoading(PluginManager& m) : manager(m) { manager.SetStartupLoading(true); }
+        ~StartupLoading() { manager.SetStartupLoading(false); }
+    } startup_loading(manager);
     for (const auto& entry : entries) {
         if (manager.GetLoadedPlugin(entry.id)) continue;
         if (!std::filesystem::exists(std::filesystem::path(entry.folder) / "plugin.json")) {

@@ -600,6 +600,33 @@ generator with torch 2.10 (the Engine's python-embed has it). The same test
 checks OrthogonalWeights (torch.nn.init.orthogonal_'s contract: W W^T or
 W^T W is gain^2 I, one seed one matrix), which the PPO networks start from.
 
+SAC (cyxwiz/rl/sac.h; TOFIX216 S2) writes its gradients by hand too: the
+pieces of Stable-Baselines3 2.7's SAC.train between the networks.
+`sac_pytorch_parity` (test_computation_truth_sac.cpp, fixture from
+generate_sac_fixtures.py, which feeds fixed noise to SB3's own
+SquashedDiagGaussianDistribution and copies SAC.train's losses) matches the
+squashed actions, log pi and the gradients to the actor's mean and log std
+(through the [-20, 2] clamp, near tanh saturation, each upstream gradient
+alone and both together), the critics' target, the critic, actor and
+entropy-weight losses and their gradients (ties in the minimum go to the
+first critic, as torch.min over a dimension does), polyak_update, and the
+seeded noise and random actions. One trap the fixture avoids on purpose: at
+the low clamp (std 2e-9) torch's float32 gradient to the mean cancels two
+terms of about noise / std and keeps only rounding, so that element's noise
+is 0. Passed on CPU, CUDA and OpenCL (2026-11-14).
+
+The whole SAC gradient step (core/rl/sac_trainer SacLearner, TOFIX216 S3) is
+checked against a real Stable-Baselines3 SAC: generate_sac_step_fixture.py
+builds a tiny SAC (3 observations, 2 actions, one hidden layer of 8),
+pins its replay buffer's sample and torch's Normal.rsample to recorded batches
+and noise, runs SAC.train(gradient_steps=3) and keeps the weights before and
+after, the target weights, log alpha and the logged losses
+(fixtures/sac_step_sb3.json). test_sac_trainer replays the same three steps
+and ends with SB3's weights to 2e-6 (Adam moves a weight about 3e-4 a step,
+so a wrong gradient sign, size or order shows), which checks SB3's order: the
+entropy weight first, the critics, the actor against the updated critics,
+then Polyak.
+
 Gradient clipping by the global norm has three implementations: the host
 clip (ClipGradientsByGlobalNorm, the optimizer nodes' Gradient clip norm),
 the device clip (ClipGradientsByGlobalNormOnDevice, PPO's per-tensor path)
@@ -631,6 +658,18 @@ cyxwiz-engine/resources/rl_reference/ppo_sb3_curves.json, which the RL
 Training Dashboard draws under a run of the same environment and settings. On 2026-11-09 SB3 reached CartPole's 475 at 59,648 /
 64,256 / 72,192 steps and InvertedPendulum's 950 at 120,832 / 135,168 /
 161,792; the Engine's trainer reached them at 69,376 and 122,880.
+
+generate_sac_sb3_curves.py does the same for SAC (SB3's SAC on the Engine's
+environments, a row every 1,000 steps: mean return of the last 100, critic and
+actor loss, entropy weight; null before SB3 logs a value) into
+cyxwiz-engine/resources/rl_reference/sac_sb3_curves.json: InvertedPendulum at
+the SAC node's defaults (SB3's), HalfCheetah at RL Zoo's settings (learning
+starts at 10,000). Both generators share sb3_curve_files.py (read, merge,
+write). On 2026-11-18/19 SB3 reached InvertedPendulum's 950 at 105,625 /
+107,585 / 108,679 steps and ended HalfCheetah's 1,000,000 steps at 9,779 /
+10,747 / 7,845; the Engine's SAC (cyxwiz-rl-stability-gate --sac, CUDA)
+reached 950 at 105,000 / 105,000 / 102,000 and ended HalfCheetah at 9,663 /
+8,348 / 11,099.
 
 Each `LRScheduler` also exports/imports a typed, transactional state envelope.
 The scheduler tests resume every PyTorch LR sequence from a midpoint and reject

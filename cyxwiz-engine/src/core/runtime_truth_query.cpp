@@ -468,6 +468,14 @@ RuntimeBackendPackTruth ReadBackendPackTruth() {
     std::vector<BackendPackManagerRecord> records;
     if (catalog_available) {
         records = BuildBackendPackCatalogRecords(catalog, active);
+        // Compute truth lists compute packs only; add-ons have no route.
+        records.erase(
+            std::remove_if(records.begin(), records.end(),
+                           [](const BackendPackManagerRecord& record) {
+                               return record.pack_kind ==
+                                      BackendPackRecordKind::Plugin;
+                           }),
+            records.end());
         for (auto& record : records) {
             if (record.installed && !record.active &&
                 record.pack_id != record.installed_pack_id) {
@@ -521,7 +529,7 @@ public:
             return MakeTrainingTruth(
                 TrainingTraceCollector::Instance().Snapshot(), true, &metrics);
         }
-        // A run outside the training manager (PPO) writes the trace; another
+        // A run outside the training manager (PPO, SAC) writes the trace; another
         // holder of the device (Run Test) is not a training
         if (rl::RLTrainingRun::AnyActive()) {
             return MakeTrainingTruth(
@@ -540,7 +548,7 @@ public:
             return MakeTrainingTruth(
                 TrainingTraceCollector::Instance().Snapshot(), true, &metrics);
         }
-        if (rl::RLTrainingRun::AnyActive()) {  // a PPO run
+        if (rl::RLTrainingRun::AnyActive()) {  // an RL run
             return MakeTrainingTruth(
                 TrainingTraceCollector::Instance().Snapshot(), true, nullptr);
         }

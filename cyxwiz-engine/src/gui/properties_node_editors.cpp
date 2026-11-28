@@ -6,6 +6,7 @@
 // properties_rows so it carries its truth chip and the shared look.
 #include "properties_node_editors.h"
 #include "node_editor.h"
+#include "../core/rl/replay_buffer.h"
 #include "../core/rl_graph_presentation.h"
 #include "../plugin/builtin/classic_control_environments.h"
 #include "../plugin/plugin_manager.h"
@@ -16,9 +17,12 @@
 #include "ui_buttons.h"
 #include "ui_widgets.h"
 #include "ui_tokens.h"
+#include <cyxwiz/device.h>
 #include <imgui.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
+#include <optional>
+#include <utility>
 #include <chrono>
 #include <map>
 #include <cfloat>
@@ -31,6 +35,31 @@
 
 namespace gui::properties_node_editors {
 namespace {
+
+struct TrainingDeviceMemory {
+    std::string name;
+    uint64_t bytes = 0;  // 0: not known
+};
+
+// The device a run trains on (Preferences > Devices), its name and memory:
+// asked once per choice, since a device query is too slow for every frame
+TrainingDeviceMemory SelectedTrainingDeviceMemory() {
+    static std::optional<std::pair<cyxwiz::DeviceType, int>> asked;
+    static TrainingDeviceMemory known;
+    const auto selected = cyxwiz::Device::GetProcessDevice();
+    if (!selected) return {};
+    const auto key = std::make_pair(selected->type, selected->device_id);
+    if (asked != key) {
+        asked = key;
+        known = {};
+        const cyxwiz::DeviceInfo info = cyxwiz::Device(key.first, key.second).GetInfo();
+        if (info.memory_total_known && info.memory_total > 0) {
+            known.name = info.name;
+            known.bytes = info.memory_total;
+        }
+    }
+    return known;
+}
 
 std::string ParamOr(const MLNode& node,
                     const char* key,
@@ -430,6 +459,16 @@ void RenderRlNodeFacts(MLNode& node, RenderNodePropertiesContext context) {
         FactRows(cyxwiz::rl_graph::ValueHeadFacts(cyxwiz::rl_graph::UpstreamUnits(nodes, links, node.id)));
         return;
     }
+    if (node.type == NodeType::QHead) {
+        // The actions SAC's and TD3's Q networks take; the choices DQN's gives a value each
+        const NodeType learner = cyxwiz::rl_graph::LearnerFed(nodes, links, node.id);
+        const bool dqn = learner == NodeType::DQN;
+        const size_t actions = !known || env.info.discrete_actions != dqn
+                                   ? 0
+                                   : static_cast<size_t>(std::max(dqn ? env.info.action_count : env.info.action_size, 0));
+        FactRows(cyxwiz::rl_graph::QHeadFacts(cyxwiz::rl_graph::UpstreamUnits(nodes, links, node.id), actions, learner));
+        return;
+    }
     if (!known) {
         properties_rows::Note(env_node ? "Its Environment is not offered by a loaded plugin."
                                        : "Connect it from an Environment's Observation through layers to see what "
@@ -437,39 +476,98 @@ void RenderRlNodeFacts(MLNode& node, RenderNodePropertiesContext context) {
         return;
     }
     if (node.type == NodeType::PolicyHead) {
-        FactRows(cyxwiz::rl_graph::PolicyHeadFacts(env.info, cyxwiz::rl_graph::UpstreamUnits(nodes, links, node.id)));
+        // As the learner it feeds makes it (SAC: a squashed Gaussian; TD3: a tanh action)
+        FactRows(cyxwiz::rl_graph::PolicyHeadFacts(env.info, cyxwiz::rl_graph::UpstreamUnits(nodes, links, node.id),
+                                                   cyxwiz::rl_graph::LearnerFed(nodes, links, node.id)));
         return;
     }
-    // PPO: its trained policy (TOFIX195 S5): play, save, load
-    const cyxwiz::ui::Tokens& tokens = cyxwiz::ui::CurrentTokens();
-    properties_rows::Label("Trained policy", false, "The policy of the last run, or one loaded from a .cyxmodel");
-    properties_rows::Value(editor.RLPolicyLine(), editor.HasRLPolicy() ? tokens.text : tokens.text_dim);
-    properties_rows::Status("");
-    properties_rows::Label("");
-    std::string why;
-    const char* load = "Load policy...";
-    if (editor.HasRLPolicy()) {
-        if (cyxwiz::ui::PrimaryButton(ICON_FA_PLAY " Play", true, nullptr, cyxwiz::ui::ButtonSize::Small)) {
-            if (!editor.PlayRLPolicy(why)) spdlog::error("Play policy: {}", why);
+    const bool sac = node.type == NodeType::SAC;
+    const bool td3 = node.type == NodeType::TD3;
+    const bool dqn = node.type == NodeType::DQN;
+    if (sac || td3 || dqn) {
+        // SAC, TD3, DQN: what the replay buffer takes on the training device
+        // (TOFIX216); DQN keeps each step's choice as one value
+        const bool fits_learner = env.info.discrete_actions == dqn;
+        long long buffer = 0;
+        try {
+            buffer = std::stoll(ParamOr(node, "buffer_size", "1000000"));
+        } catch (...) {
+            buffer = 0;
         }
-        ImGui::SameLine();
-        if (cyxwiz::ui::SecondaryButton("Save...")) editor.SaveRLPolicy(why);
-        // Load goes under them when the cell is narrow
-        // (the cursor is at the start of the next line: its x plus the room is the cell's right edge)
-        const float load_w = cyxwiz::ui::ButtonWidth(load, cyxwiz::ui::ButtonSize::Small);
-        const float cell_right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-        if (cell_right - (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x) >= load_w) ImGui::SameLine();
+        if (buffer > 0 && fits_learner) {
+            const uint64_t bytes =
+                cyxwiz::rl::ReplayBuffer::BytesFor(buffer, static_cast<size_t>(std::max(env.info.observation_size, 0)),
+                                                   dqn ? 1 : static_cast<size_t>(std::max(env.info.action_size, 0)));
+            const TrainingDeviceMemory device = SelectedTrainingDeviceMemory();
+            const auto fit = cyxwiz::rl_graph::ReplayFitText(bytes, device.name, device.bytes);
+            FactRows({{"Replay buffer", fit.text}});
+            if (!fit.advice.empty()) properties_rows::Note(fit.advice.c_str());
+        }
+        if (sac && !env.info.discrete_actions && ParamOr(node, "target_entropy_mode", "auto") != "typed")
+            FactRows({{"Target entropy", cyxwiz::rl_graph::AutoTargetEntropyText(
+                                             static_cast<size_t>(std::max(env.info.action_size, 0)))}});
+        if (td3 && !env.info.discrete_actions)
+            FactRows({{"Exploration", cyxwiz::rl_graph::ExplorationNoiseText(
+                                          ParamOr(node, "action_noise", "normal") != "none",
+                                          ParamOr(node, "action_noise_std", "0.1"))}});
+        if (dqn && fits_learner) {
+            const auto number = [&node](const char* key, const char* fallback) {
+                try {
+                    return std::stod(ParamOr(node, key, fallback));
+                } catch (...) {
+                    return std::nan("");
+                }
+            };
+            FactRows({{"Exploration", cyxwiz::rl_graph::ExplorationScheduleText(
+                                          static_cast<float>(number("exploration_initial_eps", "1.0")),
+                                          static_cast<float>(number("exploration_final_eps", "0.05")),
+                                          static_cast<float>(number("exploration_fraction", "0.1")),
+                                          static_cast<int64_t>(std::max(number("total_timesteps", "1000000"), 0.0)))}});
+        }
+        if (!fits_learner)
+            properties_rows::Note(sac   ? "SAC learns continuous actions; this environment has a choice of actions: "
+                                          "train it with PPO or DQN."
+                                  : td3 ? "TD3 learns continuous actions; this environment has a choice of actions: "
+                                          "train it with PPO or DQN."
+                                        : "DQN chooses among actions; this environment has continuous actions: train "
+                                          "it with SAC, TD3 or PPO.");
     }
-    if (cyxwiz::ui::SecondaryButton(load)) editor.ChooseRLPolicyForGraph(why);
-    properties_rows::Status("");
-    if (!editor.RLPolicyMessage().empty()) properties_rows::Note(editor.RLPolicyMessage().c_str());
+    // Its trained policy (TOFIX195 S5; SAC's since TOFIX216 S4, TD3's since U4, DQN's since V4): play,
+    // save, load
+    const cyxwiz::ui::Tokens& tokens = cyxwiz::ui::CurrentTokens();
+    {
+        properties_rows::Label("Trained policy", false, "The policy of the last run, or one loaded from a .cyxmodel");
+        properties_rows::Value(editor.RLPolicyLine(), editor.HasRLPolicy() ? tokens.text : tokens.text_dim);
+        properties_rows::Status("");
+        properties_rows::Label("");
+        std::string why;
+        const char* load = "Load policy...";
+        if (editor.HasRLPolicy()) {
+            if (cyxwiz::ui::PrimaryButton(ICON_FA_PLAY " Play", true, nullptr, cyxwiz::ui::ButtonSize::Small)) {
+                if (!editor.PlayRLPolicy(why)) spdlog::error("Play policy: {}", why);
+            }
+            ImGui::SameLine();
+            if (cyxwiz::ui::SecondaryButton("Save...")) editor.SaveRLPolicy(why);
+            // Load goes under them when the cell is narrow
+            // (the cursor is at the start of the next line: its x plus the room is the cell's right edge)
+            const float load_w = cyxwiz::ui::ButtonWidth(load, cyxwiz::ui::ButtonSize::Small);
+            const float cell_right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+            if (cell_right - (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x) >= load_w) ImGui::SameLine();
+        }
+        if (cyxwiz::ui::SecondaryButton(load)) editor.ChooseRLPolicyForGraph(why);
+        properties_rows::Status("");
+        if (!editor.RLPolicyMessage().empty()) properties_rows::Note(editor.RLPolicyMessage().c_str());
+    }
 
-    // PPO: the tuned settings for its environment
-    const auto preset = cyxwiz::rl_graph::TunedPpoSettings(env.info.id);
+    // The tuned settings for its environment
+    const auto preset = sac   ? cyxwiz::rl_graph::TunedSacSettings(env.info.id)
+                        : td3 ? cyxwiz::rl_graph::TunedTd3Settings(env.info.id)
+                        : dqn ? cyxwiz::rl_graph::TunedDqnSettings(env.info.id)
+                              : cyxwiz::rl_graph::TunedPpoSettings(env.info.id);
     if (!preset) return;
     properties_rows::Label("Tuned for", false, "Load tuned settings for this environment");
     if (cyxwiz::ui::SecondaryButton(env.info.id.c_str())) {
-        for (const auto& [k, v] : preset->ppo) node.parameters[k] = v;
+        for (const auto& [k, v] : preset->learner) node.parameters[k] = v;
         if (MLNode* e = editor.GetNodeForConfiguration(env_node->id))
             for (const auto& [k, v] : preset->environment) e->parameters[k] = v;
         for (const auto& l : links) {
@@ -666,6 +764,7 @@ void RenderNodeProperties(MLNode& node, RenderNodePropertiesContext context) {
             break;
 
         case NodeType::ValueHead:
+        case NodeType::QHead:
             RenderRlNodeFacts(node, context);
             break;
 

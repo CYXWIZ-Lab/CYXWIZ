@@ -1,16 +1,23 @@
 # Plugin Manager
 
-**Apps > Plugin Manager** lists every C++ plugin the Engine has loaded and
-every Python node bundle it found, one card each. **Apps > Loaded plugins >
-a plugin** with no nodes opens it on that plugin's card (one with nodes opens
-the Nodes panel on them). Data Studio > Explore > Plugins and a graph with a
-missing extension node also open it.
+**Apps > Plugin Manager** lists every C++ plugin the Engine has loaded, every
+installed add-on it refused to load, and every Python node bundle it found,
+one card each. **Apps > Loaded plugins > a plugin** with no nodes opens it on
+that plugin's card (one with nodes opens the Nodes panel on them). Data
+Studio > Explore > Plugins and a graph with a missing extension node also
+open it.
 
 At the top: a search box (name, id, author, description; it filters the
-bundles too), **Refresh** (looks in the plugin folders again and starts what
-is not running) and **Install...**. The plugins are in name order, so a card
-keeps its place when another plugin loads or goes. The footer counts every
-state, e.g. *3 plugins: 1 active, 1 waiting, 1 failed*.
+bundles too, and a refused add-on by name and id), **Refresh** (looks in the
+plugin folders again and starts what is not running) and **Install...**. An
+add-on the Engine refused comes first. The plugins follow in name order, so a
+card keeps its place when another plugin loads or goes.
+
+The status line under the list counts the plugins in every state that has
+one, e.g. *3 plugins: 1 active, 1 waiting, 1 failed*. A refused add-on counts
+as *not loaded (check failed)*: *2 plugins: 1 active, 1 not loaded (check
+failed)*. When an installed add-on passed its check, the line adds *1 signed
+add-on verified*. In a narrow window the two parts go one under the other.
 
 ## A plugin's card
 
@@ -24,16 +31,58 @@ state, e.g. *3 plugins: 1 active, 1 waiting, 1 failed*.
   | Failed | It could not start; the card says why | Try again |
   | Disabled | You turned it off; its nodes and windows are hidden | Enable |
 
+- **Where it comes from**, on the line under its name:
+
+  | Line | What it means |
+  | --- | --- |
+  | *Signed add-on, verified at start* (green), then its package version | An installed [add-on](addons.md). Every file matched its signed package before the Engine loaded it |
+  | *Signed add-on, verified when it loaded* | The same, for an add-on loaded after the Engine started |
+  | *Developer plugin, not signed* (muted), then *loaded from* its folder | A plugin from a plugin folder or from **Install...**, loaded as built. Nothing checks its files |
+
 - Its description, then why it is in that state (nothing when Active), then
   what it adds (*Adds: 2 windows, 3 simulation nodes ...*).
 - **Load when the Engine starts**, and what that means for its nodes and
-  windows after a restart.
+  windows after a restart. An installed add-on loads at every start, so its
+  box is ticked until you clear it.
 - **Permissions (2 allowed)** opens the permissions it asks for, each with
-  your answer (below).
+  your answer (below). **Hide permissions** closes them.
+- **Details** opens the facts behind the line under its name; **Hide** closes
+  them. A signed add-on: its pack, what the check read (*15 files, 8.7 MB, in
+  42 ms*), what it is signed with, the CPU Engine it is built for, its folder
+  and that the Engine loaded a checked copy of it. A developer plugin: its
+  folder. A click on a value copies it.
 - **Actions**: **Open the plugin folder**, **Copy its id**, and
   **Unload...**, which first says what goes (its windows close; graphs with
   its nodes cannot run until it is loaded again) and asks *Keep it* or
   *Unload*.
+
+In a narrow window the buttons of a card go onto another line; none is cut
+off.
+
+## An add-on the Engine refused
+
+Before the Engine loads an installed add-on it checks every file against the
+add-on's signed package. When a file was changed, removed or added, the
+add-on is not loaded and gets its own card, before the plugins:
+
+- Its name and id, **Not loaded** at the right, and *Signed add-on, check
+  failed at start* (red) with its package version (*check failed when it
+  loaded* when the check ran after the Engine started).
+- What happened, naming the file (*bin\mujoco.dll does not match its signed
+  package, so the Engine did not load this add-on. Graphs that use its nodes
+  show them as not installed.*), then what to do.
+- **Repair add-on...** opens the CyxWiz Installer with the add-on selected
+  for repair. The installer applies the repair once this Engine is closed. In
+  a development build, which has no installer, the button is off and says
+  why.
+- **Open Installed packs** opens **Preferences > Devices**, where
+  **Installed packs** lists the add-on as **Damaged**.
+- **Details** lists the pack, how many files differ (*1 of 15 files differs
+  from the signed list*), each file with its problem (missing, its size
+  differs, same size and different contents, could not be read, not in the
+  signed list), when it was checked and its folder.
+
+[Add-ons](addons.md) has the repair steps.
 
 ## Permissions
 
@@ -71,6 +120,9 @@ that holds the plugin's `plugin.json`, then **Install** (or Enter).
   before loading starts.
 - When some of the plugin's nodes were refused, the dialog says how many and
   why, and stays open; otherwise it closes and the card appears.
+
+An add-on is not installed here: the CyxWiz Installer installs it
+([Add-ons](addons.md)).
 
 To build a plugin see [Extension nodes](extension_nodes.md) and the SDK's
 quick start.

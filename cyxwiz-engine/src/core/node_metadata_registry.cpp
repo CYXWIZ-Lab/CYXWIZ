@@ -1,4 +1,5 @@
 #include "node_metadata_registry.h"
+#include "user_folders.h"
 #include "frozen_layers.h"
 #include "data_convert_formats.h"
 #include "pipeline_runtime_capabilities.h"
@@ -9,6 +10,7 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <string_view>
 #include <utility>
 #include <spdlog/spdlog.h>
@@ -330,9 +332,9 @@ void NodeMetadataRegistry::Initialize() {
     spdlog::debug("NodeMetadataRegistry: Initializing node metadata...");
     InitializeBuiltinNodes();
 
-    // Load template nodes from JSON files
-    // Try to find templates in resources directory relative to executable
-    std::filesystem::path templates_path = "resources/node_templates";
+    // Load template nodes from JSON files: resources/ beside the executable
+    // (never the working folder, which a script run moves).
+    const std::filesystem::path templates_path = core::ExecutableDirectory() / "resources" / "node_templates";
     if (std::filesystem::exists(templates_path)) {
         LoadTemplates(templates_path.string());
     }
@@ -806,11 +808,12 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
     }
 
     // The RL graph's nodes: compiled by GraphCompiler's RL branch and trained
-    // by the Engine's PPO (TOFIX195 S4.3)
+    // by the Engine's PPO (TOFIX195 S4.3), SAC (TOFIX216 S4), TD3 (TOFIX216 TD3 U4) or DQN (DQN V4)
     const std::string rl_reason =
-        "GraphCompiler compiles the RL graph and the Engine's PPO (core/rl) trains it on the environment's "
-        "copies; PipelineExecutor and the supervised trainer do not run it.";
-    for (NodeType node_type : {NodeType::RLEnvironment, NodeType::PolicyHead, NodeType::ValueHead, NodeType::PPO}) {
+        "GraphCompiler compiles the RL graph and the Engine's PPO, SAC, TD3 or DQN (core/rl) trains it on the "
+        "environment's copies; PipelineExecutor and the supervised trainer do not run it.";
+    for (NodeType node_type : {NodeType::RLEnvironment, NodeType::PolicyHead, NodeType::ValueHead, NodeType::PPO,
+                               NodeType::QHead, NodeType::SAC, NodeType::TD3, NodeType::DQN}) {
         auto it = metadata_.find(node_type);
         if (it == metadata_.end()) continue;
         apply_workflow_lane_guidance(node_type, "reinforcement_learning", rl_reason.c_str());
@@ -1234,7 +1237,6 @@ void NodeMetadataRegistry::InitializeCatalogPreviewNodes() {
         {NodeType::ImageFolderDataset, NodeCategory::DataSources, "Image Folder Dataset", {"image", "folder", "dataset"}},
         {NodeType::MNISTDataset, NodeCategory::DataSources, "MNIST Dataset", {"mnist", "dataset"}},
         {NodeType::CIFAR10Dataset, NodeCategory::DataSources, "CIFAR-10 Dataset", {"cifar", "dataset"}},
-        {NodeType::HuggingFaceDataset, NodeCategory::DataSources, "Hugging Face Dataset", {"huggingface", "dataset", "hub"}},
         {NodeType::KaggleDataset, NodeCategory::DataSources, "Kaggle Dataset", {"kaggle", "dataset"}},
         {NodeType::PluginCustom, NodeCategory::Plugin, "Custom Plugin Node", {"plugin", "custom", "extension"}},
     };
@@ -4657,6 +4659,66 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
 // =============================================================================
 // RL Nodes
 // =============================================================================
+namespace {
+
+// What the off-policy learners' (SAC, TD3, DQN) shared settings differ in
+struct OffPolicyParameterDefaults {
+    const char* target_return;
+    const char* seeds;         // what the seed draws besides the copies, the weights and the minibatches
+    const char* random_steps;  // what the random steps first take
+    const char* batch_size;
+    const char* learning_rate;
+    const char* learning_rate_description;
+};
+
+// Their Run and Replay buffer settings and the first updates, Total steps to Discount
+std::vector<ParameterDefinition> OffPolicyRunParameters(const OffPolicyParameterDefaults& d) {
+    return {{"total_timesteps", "int", "1000000",
+             "Environment steps to train for, over all copies (total_timesteps)", {}, "1-1000000000", "Total steps",
+             "Run", true},
+            {"stop_at_return", "bool", "false", "Stop early once the last 100 episodes average the target", {}, "",
+             "Stop at a mean return", "Run"},
+            {"target_return", "float", d.target_return, "Mean return of the last 100 episodes that stops the run", {},
+             "", "Target return", "Run"},
+            {"seed", "int", "1",
+             std::string("Seeds the copies, the network weights, ") + d.seeds + " and the minibatches (seed)", {},
+             "0-2147483647", "Seed", "Run"},
+            {"buffer_size", "int", "1000000", "Steps the replay buffer keeps on the training device (buffer_size)", {},
+             "1-100000000", "Buffer size", "Replay buffer", true},
+            {"learning_starts", "int", "100",
+             std::string("Steps of ") + d.random_steps + " before learning starts (learning_starts)", {},
+             "0-1000000000", "Random steps first", "Replay buffer", true},
+            {"batch_size", "int", d.batch_size, "Steps in one minibatch drawn from the buffer (batch_size)", {},
+             "1-1000000", "Batch size", "Updates", true},
+            {"learning_rate", "float", d.learning_rate, d.learning_rate_description, {}, "", "Learning rate", "Updates",
+             true},
+            {"gamma", "float", "0.99", "Discount of future rewards (gamma)", {}, "0-1", "Discount", "Updates"}};
+}
+
+// How often they train: Train every (its default) and Gradient steps
+std::vector<ParameterDefinition> OffPolicyTrainParameters(const char* train_freq) {
+    return {{"train_freq", "int", train_freq, "Environment steps between updates (train_freq)", {}, "1-1000000",
+             "Train every", "Updates"},
+            {"gradient_steps", "int", "1", "Gradient steps each time it trains (gradient_steps)", {}, "1-1000000",
+             "Gradient steps", "Updates"}};
+}
+
+// Their last setting: the observation statistics
+ParameterDefinition NormalizeObservationsParameter() {
+    return {"normalize_observations", "bool", "false",
+            "Running mean and variance of the observations, as VecNormalize (norm_obs)", {}, "", "Observations",
+            "Normalise"};
+}
+
+// The parts, in order, as one list
+std::vector<ParameterDefinition> Joined(std::initializer_list<std::vector<ParameterDefinition>> parts) {
+    std::vector<ParameterDefinition> out;
+    for (const auto& part : parts) out.insert(out.end(), part.begin(), part.end());
+    return out;
+}
+
+}  // namespace
+
 void NodeMetadataRegistry::InitializeRLNodes() {
     // TOFIX195 S4.3: a PPO graph is Environment -> ordinary layers -> Policy
     // Head / Value Head -> PPO, trained by the Engine (core/rl/ppo_trainer).
@@ -4664,14 +4726,16 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         {"environment", "gym", "gymnasium", "rl", "reinforcement", "mujoco", "cartpole"}, 0, false,
         "N copies of an environment to train in",
         "Picks an environment from the ones the Engine and the loaded plugins offer (CartPole-v1 is built in; "
-        "the MuJoCo Simulation plugin adds InvertedPendulum-v5 and HalfCheetah-v5) and steps several copies "
-        "side by side. Its observation feeds the policy and value layers; its Environment pin goes to PPO. "
+        "the Simulation (MuJoCo) plugin adds InvertedPendulum-v5 and HalfCheetah-v5) and steps several copies "
+        "side by side. Its observation feeds the policy and value (or Q) layers; its Environment pin goes to the "
+        "learner, PPO, SAC, TD3 or DQN. "
         "The environment's own settings come from its plugin.",
         "Environment -> Dense -> Tanh -> Dense -> Tanh -> Policy Head -> PPO",
         {},
         {{"Observation", PinType::Tensor, true,
           "What each copy observes, [copies, observation size]: connect it to the first policy and value layers."},
-         {"Environment", PinType::Environment, true, "The copies themselves: connect it to PPO's Environment."}},
+         {"Environment", PinType::Environment, true,
+          "The copies themselves: connect it to the Environment of PPO, SAC, TD3 or DQN."}},
         {{"environment", "string", "cyxwiz.builtin:CartPole-v1",
           "The environment, as <provider>:<id> (the built-in ones are cyxwiz.builtin)", {}, "",
           "Environment", "Environment", true},
@@ -4684,11 +4748,13 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         "Ends the policy layers: the output layer and the action distribution",
         "Adds the output layer sized from the environment: one logit per choice (categorical) for discrete "
         "actions, one mean per action (Gaussian, with one learned log standard deviation per action) for "
-        "continuous ones. Its weights start orthogonal with gain 0.01, as Stable-Baselines3 does. Do not put "
-        "a Softmax before it.",
+        "continuous ones. Its weights start orthogonal with gain 0.01, as Stable-Baselines3 does. Under SAC it "
+        "is a Gaussian squashed by tanh: a mean and a log standard deviation per action, both from the state; "
+        "under TD3 a deterministic action, tanh of one output per action (Log std at start is PPO's only). Do "
+        "not put a Softmax before it.",
         "Environment -> Dense -> Tanh -> Dense -> Tanh -> Policy Head -> PPO",
         {{"Features", PinType::Tensor, true, "The last policy layer's output (reached from the Environment's Observation)."}},
-        {{"Policy", PinType::Tensor, true, "The policy: connect it to PPO's Policy."}},
+        {{"Policy", PinType::Tensor, true, "The policy: connect it to the Policy of PPO, SAC or TD3."}},
         {{"log_std_init", "float", "0.0",
           "Starting log standard deviation of every action (continuous actions only)", {}, "",
           "Log std at start", "Gaussian"}},
@@ -4751,6 +4817,145 @@ void NodeMetadataRegistry::InitializeRLNodes() {
          {"normalize_rewards", "bool", "false",
           "Rewards scaled by the running deviation of the return, as VecNormalize (norm_reward)", {}, "", "Rewards",
           "Normalise"}},
+        NodeImplementationStatus::Implemented});
+
+    // TOFIX216: a SAC graph is Environment -> ordinary layers -> Policy Head /
+    // Q Head -> SAC, trained by the Engine's SAC (core/rl/sac_trainer).
+    RegisterNode({NodeType::QHead, NodeCategory::RL, "Q Head", ICON_FA_SCALE_BALANCED,
+        {"q", "critic", "head", "rl", "sac", "td3", "dqn", "twin"}, 0, false,
+        "Ends the Q layers: the value of an action in a state",
+        "Adds the output layer that estimates the return of taking an action in a state. Under SAC or TD3 it has "
+        "one output: the action joins the first Q layer's input (observation and action side by side), and the "
+        "learner builds two Q networks of this shape plus a slowly following target copy of each, as "
+        "Stable-Baselines3 does. Under DQN it has one output per choice of action, from the observation alone, "
+        "and DQN keeps a target copy of it.",
+        "Environment -> Dense -> ReLU -> Dense -> ReLU -> Q Head -> SAC, TD3 or DQN",
+        {{"Features", PinType::Tensor, true, "The last Q layer's output (reached from the Environment's Observation)."}},
+        {{"Q", PinType::Tensor, true, "The Q estimate: connect it to the Q of SAC, TD3 or DQN."}},
+        {},
+        NodeImplementationStatus::Implemented});
+
+    ParameterDefinition ent_coef_mode{"ent_coef_mode", "enum", "learned",
+        "Learned: the entropy weight is tuned toward the target entropy (ent_coef=\"auto\"); Fixed: it stays at "
+        "Weight", {"learned", "fixed"}, "", "Entropy weight", "Exploration (entropy)"};
+    ent_coef_mode.enum_labels = {"Learned", "Fixed"};
+    ParameterDefinition target_entropy_mode{"target_entropy_mode", "enum", "auto",
+        "Minus the actions (target_entropy=\"auto\"), or a number you type", {"auto", "typed"}, "",
+        "Target entropy", "Exploration (entropy)"};
+    target_entropy_mode.enum_labels = {"Minus the actions", "Typed"};
+    RegisterNode({NodeType::SAC, NodeCategory::RL, "SAC", ICON_FA_ARROWS_ROTATE,
+        {"sac", "soft", "actor", "critic", "off-policy", "replay", "reinforcement", "rl", "training"}, 0, false,
+        "Soft Actor-Critic: trains the policy and twin Q networks from a replay buffer",
+        "Stable-Baselines3's SAC for continuous actions: keeps the last steps in a replay buffer on the training "
+        "device, and after the random steps first updates the twin Q networks, the policy (a tanh-squashed "
+        "Gaussian) and the entropy weight from minibatches drawn from it, with Polyak-averaged target Q networks. "
+        "The defaults are SB3's; Tuned for loads RL Zoo's values for the environment.",
+        "Environment -> ... -> Policy Head / Q Head -> SAC",
+        {{"Policy", PinType::Tensor, true, "From the Policy Head."},
+         {"Environment", PinType::Environment, true, "From the Environment's Environment pin."},
+         {"Q", PinType::Tensor, true, "From the Q Head."}},
+        {{"Trained policy", PinType::Parameters, true, "The trained policy and Q networks."}},
+        Joined({OffPolicyRunParameters({"4000", "the actions", "uniform random actions", "256", "0.0003",
+                                        "Adam's learning rate for the policy, the Q networks and the entropy weight "
+                                        "(learning_rate)"}),
+                {{"tau", "float", "0.005", "How far the target Q networks move toward the Q networks each time (tau)",
+                  {}, "0-1", "Target update", "Updates"}},
+                OffPolicyTrainParameters("1"),
+                {{"target_update_interval", "int", "1",
+                  "Gradient steps between target updates (target_update_interval)", {}, "1-1000000", "Target every",
+                  "Updates"},
+                 ent_coef_mode,
+                 {"ent_coef", "float", "1.0",
+                  "The entropy weight's start when learned, else its fixed value (ent_coef)", {}, "", "Weight",
+                  "Exploration (entropy)"},
+                 target_entropy_mode,
+                 {"target_entropy", "float", "-1",
+                  "The entropy the learned weight aims for, when typed (target_entropy)", {}, "", "Target",
+                  "Exploration (entropy)"},
+                 NormalizeObservationsParameter()}}),
+        NodeImplementationStatus::Implemented});
+
+    // TOFIX216 TD3: the same graph shape as SAC's, a deterministic actor,
+    // trained by the Engine's TD3 (core/rl/td3_trainer).
+    ParameterDefinition action_noise{"action_noise", "enum", "normal",
+        "Gaussian: noise of Noise std added to the policy's actions after the random steps (NormalActionNoise, as "
+        "RL Zoo trains TD3); None: the policy's own actions (Stable-Baselines3's default)",
+        {"normal", "none"}, "", "Action noise", "Exploration (noise)"};
+    action_noise.enum_labels = {"Gaussian", "None"};
+    RegisterNode({NodeType::TD3, NodeCategory::RL, "TD3", ICON_FA_ARROWS_ROTATE,
+        {"td3", "twin", "delayed", "ddpg", "actor", "critic", "off-policy", "replay", "reinforcement", "rl",
+         "training"}, 0, false,
+        "Twin Delayed DDPG: trains a deterministic policy and twin Q networks from a replay buffer",
+        "Stable-Baselines3's TD3 for continuous actions: keeps the last steps in a replay buffer on the training "
+        "device, and after the random steps updates the twin Q networks every step and the policy (a tanh "
+        "action) every Policy every steps from minibatches drawn from it, with Polyak-averaged target networks "
+        "and smoothed target actions. It explores with Gaussian noise on its actions. The defaults are SB3's "
+        "except the noise (RL Zoo's 0.1); Tuned for loads RL Zoo's values for the environment.",
+        "Environment -> ... -> Policy Head / Q Head -> TD3",
+        {{"Policy", PinType::Tensor, true, "From the Policy Head."},
+         {"Environment", PinType::Environment, true, "From the Environment's Environment pin."},
+         {"Q", PinType::Tensor, true, "From the Q Head."}},
+        {{"Trained policy", PinType::Parameters, true, "The trained policy and Q networks."}},
+        Joined({OffPolicyRunParameters({"4000", "the noise", "uniform random actions", "256", "0.001",
+                                        "Adam's learning rate for the policy and the Q networks (learning_rate)"}),
+                {{"tau", "float", "0.005",
+                  "How far the target policy and Q networks move toward theirs at each policy update (tau)", {}, "0-1",
+                  "Target update", "Updates"}},
+                OffPolicyTrainParameters("1"),
+                {{"policy_delay", "int", "2",
+                  "Q network updates for each policy update; the targets move with the policy (policy_delay)", {},
+                  "1-1000000", "Policy every", "Updates"},
+                 action_noise,
+                 {"action_noise_std", "float", "0.1",
+                  "The noise's standard deviation, on the actions scaled to [-1, 1] (NormalActionNoise sigma)", {}, "",
+                  "Noise std", "Exploration (noise)"},
+                 {"target_policy_noise", "float", "0.2",
+                  "Noise on the target policy's actions when the Q targets are computed (target_policy_noise)", {},
+                  "", "Noise", "Target smoothing"},
+                 {"target_noise_clip", "float", "0.5", "That noise clipped to plus or minus this (target_noise_clip)",
+                  {}, "", "Clipped at", "Target smoothing"},
+                 NormalizeObservationsParameter()}}),
+        NodeImplementationStatus::Implemented});
+
+    // TOFIX216 DQN: a Q Head and the Environment, no Policy Head (the policy is
+    // the greedy choice), trained by the Engine's DQN (core/rl/dqn_trainer).
+    RegisterNode({NodeType::DQN, NodeCategory::RL, "DQN", ICON_FA_ARROWS_ROTATE,
+        {"dqn", "deep q-network", "q-learning", "epsilon", "greedy", "off-policy", "replay", "reinforcement", "rl",
+         "training"}, 0, false,
+        "Deep Q-Network: trains a Q network over a choice of actions from a replay buffer",
+        "Stable-Baselines3's DQN for environments with a choice of actions: keeps the last steps in a replay buffer "
+        "on the training device and, after the random steps, updates the Q network every Train every steps from "
+        "minibatches drawn from it toward the best target Q of the next state (Huber loss, the gradients' norm "
+        "clipped), moving a target network to it every Target every steps. The policy picks the choice with the "
+        "highest Q value; while training it picks at random a share of the time (epsilon), falling from Start to "
+        "End over the first part of the run. The defaults are SB3's; Tuned for loads RL Zoo's values for the "
+        "environment.",
+        "Environment -> ... -> Q Head -> DQN",
+        {{"Q", PinType::Tensor, true, "From the Q Head."},
+         {"Environment", PinType::Environment, true, "From the Environment's Environment pin."}},
+        {{"Trained policy", PinType::Parameters, true, "The trained Q network."}},
+        Joined({OffPolicyRunParameters({"475", "the exploration", "random choices", "32", "0.0001",
+                                        "Adam's learning rate for the Q network (learning_rate)"}),
+                OffPolicyTrainParameters("4"),
+                {{"target_update_interval", "int", "10000",
+                  "Environment steps between updates of the target network (target_update_interval)", {},
+                  "1-1000000000", "Target every", "Updates"},
+                 {"tau", "float", "1.0",
+                  "How far the target network moves toward the Q network at each target update: 1 copies it (tau)",
+                  {}, "0-1", "Target update", "Updates"},
+                 {"max_grad_norm", "float", "10",
+                  "The gradients' overall norm is clipped to this before each step (max_grad_norm)", {}, "",
+                  "Max gradient norm", "Updates"},
+                 {"exploration_initial_eps", "float", "1.0",
+                  "Share of random choices at the start (exploration_initial_eps)", {}, "0-1", "Start",
+                  "Exploration (epsilon)"},
+                 {"exploration_final_eps", "float", "0.05",
+                  "Share of random choices once it has fallen (exploration_final_eps)", {}, "0-1", "End",
+                  "Exploration (epsilon)"},
+                 {"exploration_fraction", "float", "0.1",
+                  "Share of the run over which the random choices fall from Start to End (exploration_fraction)", {},
+                  "0-1", "Over", "Exploration (epsilon)"},
+                 NormalizeObservationsParameter()}}),
         NodeImplementationStatus::Implemented});
 }
 

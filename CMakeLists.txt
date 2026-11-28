@@ -17,6 +17,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Add custom cmake modules path (for FindONNXRuntime, etc.)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(CyxWizWindowsResources)
+include(CyxWizTestScratchUserFolders)
 include(CyxWizHttplib)
 
 # Build options
@@ -58,6 +59,22 @@ elseif(APPLE)
 elseif(UNIX)
     set(CYXWIZ_PLATFORM "Linux")
     add_compile_definitions(CYXWIZ_PLATFORM_LINUX)
+    # Keep our static spdlog and fmt out of every dynamic symbol table.
+    # ArrayFire's backends carry their own spdlog with default visibility; an
+    # executable that exports ours (it does, because libcyxwiz-backend.so
+    # defines the same symbols) makes ld.so bind ArrayFire's calls to our
+    # copy, a different version, and the first device query aborts with
+    # "free(): invalid pointer". Each library and plugin then keeps its own
+    # spdlog and fmt (on Windows they share vcpkg's spdlog.dll); the Engine
+    # hands its logger to the backend (cyxwiz::UseHostLogger) so the
+    # backend's lines still reach the Engine's log.
+    # FFTW likewise: ArrayFire's CPU backend calls fftw_* from its own FFTW,
+    # and our static copy (audio processing) must not take those calls.
+    # Only archives whose state no library of ours shares across a library
+    # boundary are listed, not ALL: protobuf, for one, is shared between the
+    # Engine and the backend today, and splitting it would need its own check.
+    add_link_options(
+        "LINKER:--exclude-libs,libspdlog.a:libspdlogd.a:libfmt.a:libfmtd.a:libfftw3.a:libfftw3f.a:libfftw3l.a:libfftw3_threads.a:libfftw3f_threads.a:libfftw3l_threads.a")
 endif()
 
 message(STATUS "Building CyxWiz for ${CYXWIZ_PLATFORM}")
@@ -155,6 +172,7 @@ if(CYXWIZ_BUILD_INSTALLER_ONLY)
             COMMAND test_installer_verification_summary
         )
     endif()
+    cyxwiz_scratch_user_folders_for_tests()
 
     message(STATUS "Configured standalone CyxWiz installer targets")
     return()
@@ -581,3 +599,6 @@ message(STATUS "  GGUF/llama.cpp: ${CYXWIZ_HAS_GGUF}")
 message(STATUS "  PyTorch/LibTorch: ${CYXWIZ_HAS_PYTORCH}")
 message(STATUS "==========================================")
 message(STATUS "")
+
+# The smoke test executables of this folder use a scratch user folder too.
+cyxwiz_scratch_user_folders_for_tests()

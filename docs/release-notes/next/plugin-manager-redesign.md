@@ -1,0 +1,5 @@
+kind: changed
+area: extending
+page: usage/plugin_manager.md
+
+The Plugin Manager is redesigned. Plugins and Python node bundles share one card. A card says its state in words and why (Active, Not started, Waiting for another plugin or for your answer to its permission request, Failed with the reason, Disabled), where the plugin comes from (*Signed add-on, verified at start* or *Developer plugin, not signed*, with **Details**), and what it adds. It has one main button for its state, a **Permissions** link whose answers you can change (Allowed, Denied, Ask again), and **Actions** (Open the plugin folder, Copy its id, **Unload...**, which says what goes and asks first). An installed add-on the Engine refused comes first as **Not loaded**, with **Repair add-on...** and **Open Installed packs**. The status line under the list counts every state that has a plugin, the add-ons the check refused and the signed add-ons verified. **Install...** keeps its dialog: a problem or a partial install shows under the path you typed. A card's buttons wrap in a narrow window instead of being cut off.

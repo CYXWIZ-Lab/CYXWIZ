@@ -1,10 +1,12 @@
 #include "pipeline_executor.h"
+#include "user_folders.h"
 #include "column_list.h"
 #include "dataset_lineage.h"
 #include "sha256_digest.h"
 #include "hashing_output_stream.h"
 #include <cyxwiz/device.h>
 #include <cyxwiz/model_evaluation.h>
+#include <cyxwiz/portable_regex.h>
 #include <cyxwiz/utilities.h>
 #include "project_data_path.h"
 #include "sql_transform.h"
@@ -1823,7 +1825,7 @@ bool BuildRegexOptions(const std::string& flags,
             continue;
         }
         if (flag == 'm' || flag == 'M') {
-            options |= std::regex::multiline;  // ^ and $ at every line (C++17)
+            options |= cyxwiz::portable::RegexMultiline();  // ^ and $ at every line
             continue;
         }
         error = "RegexTester: unsupported regex flag '" + std::string(1, flag) + "'";
@@ -2035,9 +2037,7 @@ std::filesystem::path DefaultExportDirectory(
 
     std::error_code ec;
     auto temp = std::filesystem::temp_directory_path(ec);
-    return ec
-        ? std::filesystem::path(".") / "cyxwiz" / "exports"
-        : temp / "cyxwiz" / "exports";
+    return ec ? RequireNoProjectRunDir("exports") : temp / "cyxwiz" / "exports";
 }
 
 // A relative output path resolves against the project folder when the node's
@@ -3469,8 +3469,9 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
            << '-' << std::setfill('0') << std::setw(3)
            << milliseconds.count();
 
+    // No project open: the user's no-project folder, never the working folder.
     const std::filesystem::path artifact_root = artifact_root_.empty()
-        ? std::filesystem::current_path() / "artifacts"
+        ? RequireNoProjectRunDir("artifacts")
         : std::filesystem::path(artifact_root_);
 
     const auto node_slug = [](const Node& node, const std::string& fallback) {

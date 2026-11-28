@@ -15,11 +15,12 @@
 
 namespace cyxwiz::rl_dashboard {
 
-// One PPO update as the dashboard keeps it (rl::PpoUpdateMetrics' figures).
+// One PPO update as the dashboard keeps it (rl::PpoUpdateMetrics' figures),
+// or one report of a SAC, TD3 or DQN run (rl::OffPolicyUpdateMetrics').
 // NaN where the update has no value (no episode finished yet, a discrete
-// action space's action std).
+// action space's action std, a report without a gradient step).
 struct Update {
-    int update = 0;
+    int update = 0;    // PPO: the update; SAC, TD3, DQN: the report
     double steps = 0;  // environment steps so far
     double mean_return = NAN;
     double mean_length = NAN;
@@ -32,6 +33,43 @@ struct Update {
     double action_std = NAN;
     double steps_per_second = 0;
     bool reached_target = false;
+
+    // A SAC, TD3 or DQN report: the gradient steps so far, and how many of
+    // them the losses average (those since the last report; 0: none, the
+    // losses are NaN)
+    long long gradient_steps = 0;
+    long long averaged = 0;
+    double critic_loss = NAN;  // both Q networks (DQN: its Huber loss)
+    double actor_loss = NAN;
+    double mean_q = NAN;            // the critics' value of the actor's actions (DQN: of the chosen ones)
+    double ent_coef = NAN;          // SAC: the entropy weight
+    double exploration_rate = NAN;  // DQN: the share of random choices now
+    long long buffer_size = 0;
+    long long buffer_capacity = 0;
+    unsigned long long buffer_bytes = 0;  // the whole table on the device
+};
+
+// A SAC, TD3 or DQN run's settings the header and the cards show
+struct OffPolicySettings {
+    bool td3 = false;
+    bool dqn = false;
+    long long learning_starts = 0;  // random actions before
+    double updates_per_step = 1.0;  // gradient steps per environment step
+    // SAC's entropy weight
+    bool ent_coef_auto = true;
+    float ent_coef_start = 1.0f;
+    float target_entropy = 0.0f;
+    // TD3's exploration and policy delay
+    bool action_noise = true;
+    float action_noise_std = 0.1f;
+    float target_policy_noise = 0.2f;
+    float target_noise_clip = 0.5f;
+    int policy_delay = 1;
+    // DQN's epsilon schedule
+    float exploration_initial_eps = 1.0f;
+    float exploration_final_eps = 0.05f;
+    float exploration_fraction = 0.1f;
+    std::string memory_place;  // where the replay buffer lives: "the GPU"; empty: the device
 };
 
 enum class State {
@@ -53,8 +91,11 @@ enum class Tone { Good, Caution, Error, Info, Plain, Faint };
 enum class End { None, Finished, Stopped, Failed };
 
 struct RunFacts {
-    // The Engine's PPO run (absent: a script's values, or nothing)
+    // The Engine's run (absent: a script's values, or nothing): PPO, or a
+    // SAC, TD3 or DQN run when off_policy is set
     bool ppo = false;
+    std::string learner = "PPO";  // "PPO", "SAC", "TD3", "DQN"
+    std::optional<OffPolicySettings> off_policy;
     std::string environment;  // "CartPole-v1"
     int copies = 1;
     long long total_steps = 0;
@@ -104,8 +145,10 @@ struct Header {
 };
 Header BuildHeader(const RunFacts& facts);
 
-// One figure card. series: the dot's colour (0 return, 1 length, 2 policy
-// loss; -1 the info tone).
+// One figure card. series: the dot's colour, the chart's registration order
+// on the panel (0 return, 1 length, 2 policy loss; 9 critic loss, 10 actor
+// loss, 11 entropy weight, 12 mean Q, 13 loss, 14 exploration rate; -1 the
+// info tone).
 struct Card {
     std::string id, label, value, tooltip;
     int series = -1;
@@ -123,7 +166,9 @@ double TrainingSeconds(std::span<const Update> updates);
 std::string Duration(double seconds);
 
 // Every update, one row each: steps, the returns, the losses, speed. Empty
-// cells where an update has no value.
-std::string UpdatesCsv(std::span<const Update> updates);
+// cells where an update has no value. off_policy: a SAC, TD3 or DQN run's
+// reports, with their own columns (gradient steps, the Q and actor losses,
+// mean Q, entropy weight, exploration, replay buffer).
+std::string UpdatesCsv(std::span<const Update> updates, bool off_policy = false);
 
 }  // namespace cyxwiz::rl_dashboard

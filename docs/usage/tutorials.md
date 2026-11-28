@@ -33,4 +33,5 @@ you are on.
 - You move on by pressing Next: the tutorial does not watch what you do.
 
 Progress is kept in your settings folder, `%APPDATA%\CyxWiz\tutorial_progress.json`
-(`~/.cyxwiz/` elsewhere).
+(`~/.cyxwiz/` elsewhere); a development build keeps it in its build folder
+([Where the Engine keeps your files](user_files.md)).

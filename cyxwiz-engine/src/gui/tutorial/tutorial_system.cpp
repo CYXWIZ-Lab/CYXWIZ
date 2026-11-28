@@ -3,7 +3,7 @@
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
-#include "../../core/engine_config.h"
+#include "../../core/user_folders.h"
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <spdlog/spdlog.h>
@@ -22,9 +22,8 @@ namespace {
 constexpr const char* kResetTitle = "Reset tutorial progress?";
 constexpr float kCardWidth = 380.0f;
 
-std::filesystem::path ProgressPath() {
-    return core::EngineConfig::Instance().GetUserConfigDir() / "tutorial_progress.json";
-}
+// An installed Engine: the user's settings folder; a development build: its build folder.
+std::filesystem::path ProgressPath() { return core::CurrentRunFileLocations().tutorial_progress; }
 
 }  // namespace
 
@@ -280,6 +279,10 @@ void TutorialSystem::ResetProgress() {
 
 void TutorialSystem::SaveProgress() {
     const auto path = ProgressPath();
+    if (path.empty()) {
+        spdlog::debug("Tutorial progress not saved: no user folder is known");
+        return;
+    }
     try {
         std::error_code ec;
         std::filesystem::create_directories(path.parent_path(), ec);

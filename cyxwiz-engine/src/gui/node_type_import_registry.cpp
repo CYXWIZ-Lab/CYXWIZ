@@ -258,6 +258,10 @@ constexpr auto kNodeTypeImportNames = std::to_array<NodeTypeImportName>({
         {"PolicyHead", NodeType::PolicyHead},
         {"ValueHead", NodeType::ValueHead},
         {"PPO", NodeType::PPO},
+        {"QHead", NodeType::QHead},
+        {"SAC", NodeType::SAC},
+        {"TD3", NodeType::TD3},
+        {"DQN", NodeType::DQN},
 });
 
 } // namespace

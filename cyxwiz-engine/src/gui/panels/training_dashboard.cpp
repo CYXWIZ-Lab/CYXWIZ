@@ -82,6 +82,15 @@ TrainingDashboardPanel::TrainingDashboardPanel() : Panel("RL Training Dashboard"
     RegisterCustomPlot("approx_kl", "Approx KL");
     RegisterCustomPlot("clip_fraction", "Clip fraction");
     RegisterCustomPlot("action_std", "Action std");
+    // A SAC or TD3 run's (TOFIX216 S4, TD3 U4); the entropy weight is SAC's;
+    // DQN's loss and exploration rate (DQN V4). The cards' dots follow this
+    // order (rl_dashboard::Card::series).
+    RegisterCustomPlot("critic_loss", "Critic loss");
+    RegisterCustomPlot("actor_loss", "Actor loss");
+    RegisterCustomPlot("ent_coef", "Entropy weight");
+    RegisterCustomPlot("mean_q", "Mean Q");
+    RegisterCustomPlot("loss", "Loss");
+    RegisterCustomPlot("exploration_rate", "Exploration rate");
 }
 
 void TrainingDashboardPanel::RegisterCustomPlot(const std::string& name, const std::string& display_name) {
@@ -97,12 +106,12 @@ void TrainingDashboardPanel::Push(const std::string& name, double value, double 
     auto it = metrics_.find(name);
     if (it == metrics_.end()) return;
     auto& m = it->second;
-    // a script's value after a PPO run's starts the series by report again
+    // a script's value after an Engine run's starts the series by report again
     if (std::isnan(steps) && !m.steps.empty()) {
         m.history.clear();
         m.steps.clear();
     }
-    // and a PPO run's value after a script's starts a series by steps: the two
+    // and an Engine run's value after a script's starts a series by steps: the two
     // lists stay the same length
     if (!std::isnan(steps) && m.steps.size() != m.history.size()) {
         m.history.clear();
@@ -120,7 +129,7 @@ void TrainingDashboardPanel::Push(const std::string& name, double value, double 
 }
 
 void TrainingDashboardPanel::UpdateCustomMetric(const std::string& name, float value) {
-    // A script's values: a PPO run's figures give way to them
+    // A script's values: an Engine run's figures give way to them
     if (run_ && !Running()) ResetRLMetrics();
     Push(name, static_cast<double>(value), std::nan(""));
     last_script_value_ = std::chrono::steady_clock::now();
@@ -138,15 +147,17 @@ void TrainingDashboardPanel::ResetRLMetrics() {
     waiting_.clear();
     device_note_.clear();
     compute_path_.clear();
+    memory_place_.clear();
     updates_.clear();
     last_update_.reset();
+    last_report_.reset();
     end_ = rd::End::None;
     end_message_.clear();
     export_note_.clear();
     last_script_value_ = {};
 }
 
-void TrainingDashboardPanel::BeginPpoRun(PpoRunInfo info, PpoRunControls controls) {
+void TrainingDashboardPanel::BeginRun(RunInfo info, RunControls controls) {
     ResetRLMetrics();
     run_ = std::move(info);
     controls_ = std::move(controls);
@@ -156,7 +167,7 @@ void TrainingDashboardPanel::BeginPpoRun(PpoRunInfo info, PpoRunControls control
     watch_every_ = config.WatchTrainingEvery();
 }
 
-void TrainingDashboardPanel::SetPpoDevice(const rl_device::RunDevice& device, std::string note) {
+void TrainingDashboardPanel::SetRunDevice(const rl_device::RunDevice& device, std::string note) {
     device_ = device;
     device_note_ = std::move(note);
     waiting_.clear();
@@ -195,7 +206,49 @@ void TrainingDashboardPanel::AddPpoUpdate(const rl::PpoUpdateMetrics& m) {
     last_update_ = m;
 }
 
-void TrainingDashboardPanel::EndPpoRun(rd::End end, const std::string& message) {
+void TrainingDashboardPanel::AddOffPolicyReport(const rl::OffPolicyUpdateMetrics& m) {
+    const double steps = static_cast<double>(m.timesteps);
+    if (!std::isnan(m.mean_episode_return)) {
+        Push("episode_reward", m.mean_episode_return, steps);
+        Push("episode_length", m.mean_episode_length, steps);
+    }
+    // The losses average the gradient steps since the last report (none
+    // before learning starts); the loss cards say how many the last loss averaged
+    const long long since = m.updates - (last_report_ ? last_report_->updates : 0);
+    const bool dqn = run_ && run_->dqn;
+    const bool td3 = run_ && run_->td3;
+    if (since > 0) {
+        Push(dqn ? "loss" : "critic_loss", m.critic_loss, steps);
+        if (!dqn) Push("actor_loss", m.actor_loss, steps);
+        Push("mean_q", m.mean_q, steps);
+    }
+    if (dqn) Push("exploration_rate", m.exploration_rate, steps);
+    else if (!td3) Push("ent_coef", m.ent_coef, steps);
+
+    rd::Update u;
+    u.update = m.report;
+    u.steps = steps;
+    u.mean_return = m.mean_episode_return;
+    u.mean_length = m.mean_episode_length;
+    u.steps_per_second = m.steps_per_second;
+    u.reached_target = m.reached_target;
+    u.gradient_steps = static_cast<long long>(m.updates);
+    u.averaged = since > 0 ? since : 0;
+    if (since > 0) {
+        u.critic_loss = m.critic_loss;
+        if (!dqn) u.actor_loss = m.actor_loss;
+        u.mean_q = m.mean_q;
+    }
+    if (dqn) u.exploration_rate = m.exploration_rate;
+    else if (!td3) u.ent_coef = m.ent_coef;
+    u.buffer_size = static_cast<long long>(m.buffer_size);
+    u.buffer_capacity = static_cast<long long>(m.buffer_capacity);
+    u.buffer_bytes = static_cast<unsigned long long>(m.buffer_bytes);
+    updates_.push_back(u);
+    last_report_ = m;
+}
+
+void TrainingDashboardPanel::EndRun(rd::End end, const std::string& message) {
     end_ = end;
     end_message_ = message;
     waiting_.clear();
@@ -211,6 +264,27 @@ rd::RunFacts TrainingDashboardPanel::Facts() const {
     rd::RunFacts f;
     if (run_) {
         f.ppo = true;
+        f.learner = run_->learner;
+        if (run_->off_policy) {
+            rd::OffPolicySettings o;
+            o.td3 = run_->td3;
+            o.dqn = run_->dqn;
+            o.learning_starts = run_->learning_starts;
+            o.updates_per_step = run_->updates_per_step;
+            o.ent_coef_auto = run_->ent_coef_auto;
+            o.ent_coef_start = run_->ent_coef_start;
+            o.target_entropy = run_->target_entropy;
+            o.action_noise = run_->action_noise;
+            o.action_noise_std = run_->action_noise_std;
+            o.target_policy_noise = run_->target_policy_noise;
+            o.target_noise_clip = run_->target_noise_clip;
+            o.policy_delay = run_->policy_delay;
+            o.exploration_initial_eps = run_->exploration_initial_eps;
+            o.exploration_final_eps = run_->exploration_final_eps;
+            o.exploration_fraction = run_->exploration_fraction;
+            o.memory_place = memory_place_;
+            f.off_policy = o;
+        }
         f.environment = run_->environment;
         f.copies = run_->copies;
         f.total_steps = run_->total_timesteps;
@@ -309,7 +383,9 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
         }
         buttons.Next(ui::ButtonWidth(stop_label, ui::ButtonSize::Small));
         if (ui::DangerButton(stop_label) && controls_.stop) controls_.stop();
-        ui::Tooltip("Stops after the update in progress; the policy so far stays to play or save.");
+        ui::Tooltip(run_ && run_->off_policy
+                        ? "Stops after the step in progress; the policy so far stays to play or save."
+                        : "Stops after the update in progress; the policy so far stays to play or save.");
     }
     if (policy) {
         buttons.Next(ui::ButtonWidth(play_label, ui::ButtonSize::Small));
@@ -322,7 +398,10 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
     if (ImGui::BeginPopup("##rl_actions")) {
         if (ImGui::MenuItem(ICON_FA_FILE_EXPORT " Export updates (CSV)...", nullptr, false, !updates_.empty()))
             pending_export_ = true;
-        ui::Tooltip(updates_.empty() ? "No PPO update yet. A script's values are in each chart's Export."
+        const bool off_policy = run_ && run_->off_policy;
+        ui::Tooltip(updates_.empty() ? "No update or report yet. A script's values are in each chart's Export."
+                    : off_policy     ? "Every report's figures: steps, gradient steps, returns, losses, mean Q, "
+                                       "entropy weight or exploration, replay buffer, speed. Asks where to save."
                                      : "Every update's figures: steps, returns, losses, entropy, KL, clip fraction, "
                                        "speed. Asks where to save.");
         ImGui::Separator();
@@ -391,9 +470,12 @@ void TrainingDashboardPanel::RenderCards(const std::vector<rd::Card>& cards) {
     // The environment's own figures (a curriculum's difficulty, falls) on a row of their own
     std::vector<Shown> environment;
     if (Running() || end_ != rd::End::None) {
-        if (last_update_) {
-            for (size_t i = 0; i < last_update_->environment_stats.size(); ++i) {
-                const auto& s = last_update_->environment_stats[i];
+        const auto* stats = last_report_ && run_ && run_->off_policy ? &last_report_->environment_stats
+                            : last_update_                           ? &last_update_->environment_stats
+                                                                     : nullptr;
+        if (stats) {
+            for (size_t i = 0; i < stats->size(); ++i) {
+                const auto& s = (*stats)[i];
                 environment.push_back({"##rl_env_" + std::to_string(i), s.label, s.value, {}, {}, s.note, {}, t.info,
                                        t.text_dim, t.text_dim, t.text});
             }
@@ -436,15 +518,22 @@ void TrainingDashboardPanel::RenderWatch() {
     }
     ui::SegmentedControl("##watch_progress", pb::kWatchChoices, pb::kWatchChoiceCount, &watch_);
     if (watch_ == 1) {
+        // An off-policy run (SAC, TD3, DQN) copies its policy network at a report (every report_every steps)
+        const bool off_policy = run_ && run_->off_policy;
+        const std::string every_tip =
+            off_policy ? "Reports between two copies of the " + std::string(run_->dqn ? "Q network" : "actor") +
+                             " (a report every " + plot::Thousands(static_cast<long long>(run_->report_every)) +
+                             " steps)"
+                       : std::string("Updates between two copies of the networks");
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(t.text_dim, "Take the networks every");
         ImGui::SameLine();
-        ui::NumberField("##watch_every", &watch_every_, 1, 1000, 1, 60.0f, "Updates between two copies of the networks");
+        ui::NumberField("##watch_every", &watch_every_, 1, 1000, 1, 60.0f, every_tip.c_str());
         ImGui::SameLine();
-        ImGui::TextColored(t.text_dim, "updates");
+        ImGui::TextColored(t.text_dim, "%s", off_policy ? "reports" : "updates");
         ImGui::SameLine();
         if (ui::SecondaryButton("Now") && controls_.watch_now) controls_.watch_now();
-        ui::Tooltip("Take the networks at the next update");
+        ui::Tooltip(off_policy ? "Take the networks at the next report" : "Take the networks at the next update");
         // What the preview plays: which networks, its episodes, how it plays
         if (ImGui::BeginTable("##watch_facts", 2, ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("##l", ImGuiTableColumnFlags_WidthFixed);
@@ -473,10 +562,15 @@ void TrainingDashboardPanel::RenderCharts() {
     if (chart_tab_ == 0) {
         names = {"episode_reward", "episode_length"};
     } else {
-        // Every diagnostic with values, in registration order
+        // Every diagnostic with values, the learner's main loss first (even
+        // before its first value), the rest in registration order
+        const char* main_loss = run_ && run_->dqn          ? "loss"
+                                : run_ && run_->off_policy ? "critic_loss"
+                                                           : "policy_loss";
+        names = {main_loss};
         for (const auto& name : order_)
-            if (name != "episode_reward" && name != "episode_length" &&
-                (!metrics_[name].history.empty() || name == "policy_loss"))
+            if (name != "episode_reward" && name != "episode_length" && name != main_loss &&
+                !metrics_[name].history.empty())
                 names.push_back(name);
     }
     const bool wide = ImGui::GetContentRegionAvail().x >= 900.0f;
@@ -497,10 +591,10 @@ void TrainingDashboardPanel::RenderMetric(const std::string& name, float height)
     auto& m = metrics_[name];
     const bool by_steps = !m.steps.empty() && m.steps.size() == m.history.size();
     const bool reference = by_steps && name == "episode_reward" && run_ && run_->reference;
-    // A PPO run reports the mean return of the last 100 episodes; a script, each episode's reward
+    // An Engine run reports the mean return of the last 100 episodes; a script, each episode's reward
     const std::string label = name == "episode_reward" && run_ ? std::string("Mean return") : m.display_name;
     if (m.dirty) {
-        // The value by report number, or by environment step for a PPO run
+        // The value by report number, or by environment step for an Engine run
         // (with the SB3 reference of the same settings under the return).
         plot::PlotSpec spec;
         spec.kind = plot::Kind::Line;
@@ -563,7 +657,7 @@ void TrainingDashboardPanel::RunPendingExport() {
     if (!pending_export_) return;
     pending_export_ = false;
     if (updates_.empty()) return;
-    const std::string csv = rd::UpdatesCsv(updates_);
+    const std::string csv = rd::UpdatesCsv(updates_, run_ && run_->off_policy);
     const std::string root = ProjectManager::Instance().GetProjectRoot();
     const std::string folder = root.empty() ? std::string() : (std::filesystem::path(root) / "exports").string();
     const auto path = FileDialogs::SaveFile("Export updates", {{"CSV Files", "csv"}, {"All Files", "*"}},

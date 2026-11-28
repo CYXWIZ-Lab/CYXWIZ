@@ -7,7 +7,13 @@
 // the run, plays CartPole with its best actions, saves to a .cyxmodel and
 // loads back acting the same; a graph whose layers differ is refused. With a
 // MuJoCo plugin folder as the argument, a short InvertedPendulum run with
-// normalised observations saves and loads the same way (continuous actions).
+// normalised observations saves and loads the same way (continuous actions),
+// and so does a SAC run of the SAC pattern (TOFIX216 S4): its reports, its
+// replay buffer, a live preview of its actor, Stop, its five networks and
+// entropy weight saved and loaded, playback, ghost and Stress test. The DQN
+// pattern trains the built-in CartPole-v1 the same way (TOFIX216 DQN V4): its
+// reports and epsilon, a preview of its Q network, its Q network and target
+// saved and loaded, greedy and epsilon-greedy choices, a ghost.
 // The device (TOFIX206): every run takes the route chosen the Engine's way
 // (the pending selection + the next-run policy, here the ArrayFire CPU), and
 // reports it; Strict refuses a route that cannot start, Compatibility falls
@@ -17,6 +23,7 @@
 
 #include "../src/core/execution_device_preferences.h"
 #include "../src/core/graph_compiler.h"
+#include "../src/core/formats/cyxmodel_format.h"
 #include "../src/core/training_trace_collector.h"
 #include <cyxwiz/neural_provider.h>
 #include "../src/core/rl/policy_playback.h"
@@ -36,6 +43,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <random>
 #include <string>
@@ -46,6 +54,8 @@ namespace {
 int failures = 0;
 
 void Check(bool ok, const std::string& what);
+void CheckSac(const rl_graph_test::Graph& ppo_graph);
+void CheckTd3(const rl_graph_test::Graph& ppo_graph);
 
 // The route for the next run, chosen as Preferences > Devices chooses it
 void SelectRoute(cyxwiz::DeviceType type, int device_id, cyxwiz::ExecutionPolicy policy) {
@@ -140,8 +150,10 @@ void CheckSaveAndLoad(cyxwiz::rl::TrainedPolicy& trained, const std::string& fil
         Check(cyxwiz::rl::PolicyActions(trained, obs, 32, false, 9) == cyxwiz::rl::PolicyActions(*loaded, obs, 32, false, 9),
               "and the same sampled actions for the same seed");
         Check(loaded->config.environment_key == trained.config.environment_key, "it names the same environment");
-        Check(loaded->updates.size() == trained.updates.size() && loaded->steps == trained.steps,
-              "its PPO updates and steps come back");
+        Check(loaded->updates.size() == trained.updates.size() &&
+                  loaded->reports.size() == trained.reports.size() && loaded->steps == trained.steps &&
+                  loaded->IsSac() == trained.IsSac(),
+              "its learner, its PPO updates or SAC reports, and its steps come back");
         bool same_optimizers = loaded->optimizers.size() == trained.optimizers.size();
         for (const auto& [key, state] : trained.optimizers) {
             const auto it = loaded->optimizers.find(key);
@@ -221,7 +233,7 @@ void CheckCartPole() {
     rl_graph_test::Ids id{};
     auto g = rl_graph_test::Pattern(id);
     const auto preset = cyxwiz::rl_graph::TunedPpoSettings("CartPole-v1");
-    for (const auto& [k, v] : preset->ppo) g.At(id.ppo).parameters[k] = v;
+    for (const auto& [k, v] : preset->learner) g.At(id.ppo).parameters[k] = v;
     for (const auto& [k, v] : preset->environment) g.At(id.env).parameters[k] = v;
     g.At(id.ppo).parameters["total_timesteps"] = "200000";
     const auto config = Compile(g);
@@ -235,8 +247,8 @@ void CheckCartPole() {
     Check(cyxwiz::FusedNetworksExpected(*config, cyxwiz::DeviceType::CUDA, 0) == cuda_provider,
           "CartPole's 64-64 networks are expected fused on CUDA exactly when a provider serves CUDA");
     auto wide = *config;
-    wide.policy_layers.front().units = 300;
-    Check(!cyxwiz::FusedNetworksExpected(wide, cyxwiz::DeviceType::CUDA, 0), "a 300-unit layer is not expected fused");
+    wide.policy_layers.front().units = 600;  // the kernels take up to 512 units
+    Check(!cyxwiz::FusedNetworksExpected(wide, cyxwiz::DeviceType::CUDA, 0), "a 600-unit layer is not expected fused");
     if (cuda_provider) {
         auto mixed = *config;  // two LeakyReLU slopes in one network: FusedMlp refuses them
         for (auto& layer : mixed.policy_layers)
@@ -392,6 +404,7 @@ void CheckWatchInView(const std::shared_ptr<const cyxwiz::RLTrainingConfiguratio
 void CheckStressRun(const std::shared_ptr<cyxwiz::rl::TrainedPolicy>& policy) {
     using namespace cyxwiz::rl;
     Check(SupportsStress(policy->config.environment), "a MuJoCo task takes the stress test's settings");
+    Check(SupportsStressKind(policy->config.environment, StressKind::Thrown), "and the thrown objects'");
     StressTestSpec spec;
     spec.kind = StressKind::Kicks;
     spec.levels = 2;
@@ -464,8 +477,237 @@ void CheckContinuous(const std::filesystem::path& plugin) {
         auto longer = std::make_shared<cyxwiz::RLTrainingConfiguration>(*config);
         longer->ppo.total_timesteps = 2560;  // long enough to watch a few updates
         CheckWatchInView(longer);
+        CheckSac(g);
+        CheckTd3(g);
     }
     manager.UnloadPlugin("com.cyxwiz.simulation.mujoco");
+}
+
+std::vector<cyxwiz::rl::OffPolicyUpdateMetrics> WaitSac(cyxwiz::rl::RLTrainingRun& run, double seconds) {
+    std::vector<cyxwiz::rl::OffPolicyUpdateMetrics> all;
+    const auto start = std::chrono::steady_clock::now();
+    while (run.Active() &&
+           std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < seconds) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        for (const auto& m : run.TakeOffPolicyReports()) all.push_back(m);
+    }
+    for (const auto& m : run.TakeOffPolicyReports()) all.push_back(m);
+    return all;
+}
+
+// Two tensors the same: type, shape and every byte (the weights are float64
+// on ArrayFire's CPU backend)
+bool SameTensor(const cyxwiz::Tensor& a, const cyxwiz::Tensor& b) {
+    return a.GetDataType() == b.GetDataType() && a.Shape() == b.Shape() && a.NumBytes() == b.NumBytes() &&
+           std::memcmp(a.ReadData(), b.ReadData(), a.NumBytes()) == 0;
+}
+
+// Every parameter of two networks the same
+bool SameParameters(cyxwiz::IExecutableModel& a, cyxwiz::IExecutableModel& b) {
+    const auto pa = a.GetParameters(), pb = b.GetParameters();
+    if (pa.size() != pb.size()) return false;
+    for (const auto& [name, t] : pa) {
+        const auto it = pb.find(name);
+        if (it == pb.end() || !SameTensor(t, it->second)) return false;
+    }
+    return true;
+}
+
+// The SAC pattern on InvertedPendulum (the MuJoCo plugin loaded), trained the
+// Engine's way (TOFIX216 S4)
+void CheckSac(const rl_graph_test::Graph& ppo_graph) {
+    rl_graph_test::Ids id{};
+    auto g = rl_graph_test::Pattern(id, 64, gui::NodeType::ReLU, gui::NodeType::SAC);
+    g.At(id.env).parameters["environment"] = "com.cyxwiz.simulation.mujoco:InvertedPendulum-v5";
+    g.At(id.env).parameters["copies"] = "1";
+    auto& sac = g.At(id.ppo).parameters;
+    sac["total_timesteps"] = "3000";
+    sac["learning_starts"] = "500";
+    sac["buffer_size"] = "2000";  // smaller than the run: the ring wraps
+    sac["batch_size"] = "64";
+    const auto config = Compile(g);
+    if (!config) return;
+    Check(config->algorithm == cyxwiz::RLAlgorithm::SAC, "the SAC pattern compiles to SAC");
+    auto run_config = std::make_shared<cyxwiz::RLTrainingConfiguration>(*config);
+    run_config->sac.report_every = 500;
+    std::string error;
+    cyxwiz::rl::RLTrainingRun run;
+    SelectCpu();
+    run.SetWatch(cyxwiz::rl::RLTrainingRun::Watch::Preview, 1);
+    Check(run.Start(run_config, rl_graph_test::Json(g), error), "the SAC run starts: " + error);
+    const auto reports = WaitSac(run, 600.0);
+    Check(run.GetState() == cyxwiz::rl::RLTrainingRun::State::Finished, "the SAC run finishes: " + run.Message());
+    Check(run.TakeUpdates().empty(), "a SAC run reports no PPO updates");
+    Check(reports.size() == 6 && reports.back().timesteps == 3000 && reports.back().report == 6,
+          "a report every 500 steps to the end: " + std::to_string(reports.size()));
+    if (!reports.empty()) {
+        const auto& last = reports.back();
+        Check(!reports.front().learning && last.learning && last.updates == 2500,
+              "random steps first, then a gradient step a step: " + std::to_string(last.updates));
+        Check(last.buffer_size == 2000 && last.buffer_capacity == 2000 &&
+                  last.buffer_bytes == cyxwiz::rl::ReplayBuffer::BytesFor(2000, 4, 1),
+              "the replay buffer fills to its size");
+        Check(std::isfinite(last.critic_loss) && std::isfinite(last.actor_loss) && last.ent_coef > 0.0f &&
+                  last.ent_coef < 1.0f,
+              "the losses are numbers and the learned entropy weight has fallen");
+        bool falls = false;
+        for (const auto& stat : last.environment_stats) falls = falls || stat.label == "Falls";
+        Check(falls, "the environment's Falls reaches the SAC reports");
+    }
+    const auto preview = run.PreviewPolicy();
+    Check(preview && preview->IsSac() && preview->policy && !preview->q1, "the live preview holds a copy of the actor");
+    const auto trained = run.Trained();
+    Check(trained && trained->IsSac() && trained->policy && trained->q1 && trained->q2 && trained->q1_target &&
+              trained->q2_target && trained->log_ent_coef.NumElements() == 1 && !trained->value,
+          "the run keeps the actor, the twin critics, their targets and log alpha");
+    if (!trained) return;
+    Check(trained->reports.size() == reports.size() && trained->steps == 3000 && trained->optimizers.size() == 4,
+          "with its reports, steps and the four optimizers (actor, q1, q2, entropy)");
+    const auto& info = trained->config.environment;
+    const auto obs = SampleObservations(16, 4);
+    const auto sampled = cyxwiz::rl::PolicyActions(*trained, obs, 16, false, 3);
+    const auto best = cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 0);
+    bool bounded = sampled.size() == 16 && best.size() == 16;
+    for (const float a : sampled) bounded = bounded && a >= info.action_low[0] && a <= info.action_high[0];
+    for (const float a : best) bounded = bounded && a >= info.action_low[0] && a <= info.action_high[0];
+    Check(bounded, "SAC's actions are scaled into the bounds");
+    Check(best == cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 99) && sampled != best,
+          "its best actions are deterministic, its sampled ones are not");
+    CheckSaveAndLoad(*trained, "cyxwiz_rl_sac_policy_test.cyxmodel");
+    {
+        const auto path = std::filesystem::temp_directory_path() / "cyxwiz_rl_sac_networks_test.cyxmodel";
+        Check(cyxwiz::rl::SaveTrainedPolicy(*trained, path, error), "the SAC policy saves: " + error);
+        // The package names its learner (Open Model File reads it)
+        const cyxwiz::ProbeResult probe = cyxwiz::formats::CyxModelFormat().Probe(path.string());
+        const auto algorithm = probe.custom_metadata.find("rl_algorithm");
+        Check(probe.has_rl_policy && algorithm != probe.custom_metadata.end() && algorithm->second == "SAC",
+              "the SAC package names SAC as its learner");
+        auto loaded = cyxwiz::rl::LoadTrainedPolicy(path, error);
+        // Both live on the CPU route the run trained on: read them there, whatever this thread is on
+        const cyxwiz::rl::PolicyDeviceScope on_its_device(*trained);
+        Check(loaded && loaded->IsSac() && SameParameters(*loaded->q1, *trained->q1) &&
+                  SameParameters(*loaded->q2_target, *trained->q2_target) &&
+                  SameTensor(loaded->log_ent_coef, trained->log_ent_coef),
+              "the critics, targets and entropy weight load back as saved: " + error);
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+    }
+    std::printf("SAC: saved and loaded; the policy against a PPO graph\n");
+    // A SAC policy does not fit a PPO graph of the same task
+    Check(cyxwiz::rl::PolicyMismatch(*trained, *config).empty(), "the SAC policy fits its own graph");
+    cyxwiz::GraphCompiler compiler;
+    const auto ppo = compiler.Compile(ppo_graph.nodes, ppo_graph.links, true);
+    Check(ppo.rl != nullptr, "the PPO pattern compiles: " + ppo.error_message);
+    if (ppo.rl)
+        Check(cyxwiz::rl::PolicyMismatch(*trained, *ppo.rl).find("trained by SAC") != std::string::npos,
+              "a PPO graph refuses the SAC policy: " + cyxwiz::rl::PolicyMismatch(*trained, *ppo.rl));
+    std::printf("SAC: the Stress test\n");
+    CheckStressRun(trained);
+    std::printf("SAC: a ghost beside the policy\n");
+    CheckGhostPlayback(trained, true);
+    std::printf("SAC: Stop\n");
+
+    // Stop: the run says where it stopped, and keeps what it trained
+    auto longer = std::make_shared<cyxwiz::RLTrainingConfiguration>(*run_config);
+    longer->sac.total_timesteps = 1000000;
+    cyxwiz::rl::RLTrainingRun stopped;
+    SelectCpu();
+    Check(stopped.Start(longer, rl_graph_test::Json(g), error), "a long SAC run starts: " + error);
+    std::vector<cyxwiz::rl::OffPolicyUpdateMetrics> seen;
+    const auto start = std::chrono::steady_clock::now();
+    while (stopped.Active() && std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < 300.0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        for (const auto& m : stopped.TakeOffPolicyReports()) seen.push_back(m);
+        if (!seen.empty() && seen.back().updates > 0) break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    stopped.Stop();
+    for (const auto& m : WaitSac(stopped, 60.0)) seen.push_back(m);
+    Check(stopped.GetState() == cyxwiz::rl::RLTrainingRun::State::Stopped, "Stop ends the SAC run: " + stopped.Message());
+    const auto kept = stopped.Trained();
+    Check(kept && !seen.empty() && kept->steps == seen.back().timesteps && seen.back().timesteps % 500 != 0,
+          "a stopped SAC run reports where it stopped and keeps its policy");
+}
+
+// The TD3 pattern on InvertedPendulum (the MuJoCo plugin loaded), trained the
+// Engine's way (TOFIX216 TD3 U4)
+void CheckTd3(const rl_graph_test::Graph& ppo_graph) {
+    rl_graph_test::Ids id{};
+    auto g = rl_graph_test::Pattern(id, 64, gui::NodeType::ReLU, gui::NodeType::TD3);
+    g.At(id.env).parameters["environment"] = "com.cyxwiz.simulation.mujoco:InvertedPendulum-v5";
+    g.At(id.env).parameters["copies"] = "1";
+    auto& td3 = g.At(id.ppo).parameters;
+    td3["total_timesteps"] = "3000";
+    td3["learning_starts"] = "500";
+    td3["buffer_size"] = "2000";
+    td3["batch_size"] = "64";
+    const auto config = Compile(g);
+    if (!config) return;
+    Check(config->algorithm == cyxwiz::RLAlgorithm::TD3, "the TD3 pattern compiles to TD3");
+    auto run_config = std::make_shared<cyxwiz::RLTrainingConfiguration>(*config);
+    run_config->td3.report_every = 500;
+    std::string error;
+    cyxwiz::rl::RLTrainingRun run;
+    SelectCpu();
+    run.SetWatch(cyxwiz::rl::RLTrainingRun::Watch::Preview, 1);
+    Check(run.Start(run_config, rl_graph_test::Json(g), error), "the TD3 run starts: " + error);
+    const auto reports = WaitSac(run, 600.0);
+    Check(run.GetState() == cyxwiz::rl::RLTrainingRun::State::Finished, "the TD3 run finishes: " + run.Message());
+    Check(run.TakeUpdates().empty(), "a TD3 run reports no PPO updates");
+    Check(reports.size() == 6 && reports.back().timesteps == 3000, "a report every 500 steps to the end");
+    if (!reports.empty()) {
+        const auto& last = reports.back();
+        Check(last.learning && last.updates == 2500 && last.buffer_size == 2000,
+              "random steps first, then a gradient step a step, the buffer full");
+        Check(std::isfinite(last.critic_loss) && std::isfinite(last.actor_loss) && last.ent_coef == 0.0f,
+              "the losses are numbers; no entropy weight");
+    }
+    const auto preview = run.PreviewPolicy();
+    Check(preview && preview->IsTd3() && preview->policy && !preview->q1, "the live preview holds a copy of the actor");
+    const auto trained = run.Trained();
+    Check(trained && trained->IsTd3() && trained->policy && trained->actor_target && trained->q1 && trained->q2 &&
+              trained->q1_target && trained->q2_target && !trained->value && trained->log_ent_coef.Shape().empty(),
+          "the run keeps the actor and its target, the twin critics and their targets");
+    if (!trained) return;
+    Check(trained->reports.size() == reports.size() && trained->steps == 3000 && trained->optimizers.size() == 3,
+          "with its reports, steps and the three optimizers (actor, q1, q2)");
+    const auto& info = trained->config.environment;
+    const auto obs = SampleObservations(16, 4);
+    const auto sampled = cyxwiz::rl::PolicyActions(*trained, obs, 16, false, 3);
+    const auto best = cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 0);
+    bool bounded = sampled.size() == 16 && best.size() == 16;
+    for (const float a : sampled) bounded = bounded && a >= info.action_low[0] && a <= info.action_high[0];
+    for (const float a : best) bounded = bounded && a >= info.action_low[0] && a <= info.action_high[0];
+    Check(bounded, "TD3's actions are scaled into the bounds");
+    Check(best == cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 99) && sampled != best,
+          "its own actions are deterministic, with its exploration noise they are not");
+    CheckSaveAndLoad(*trained, "cyxwiz_rl_td3_policy_test.cyxmodel");
+    {
+        const auto path = std::filesystem::temp_directory_path() / "cyxwiz_rl_td3_networks_test.cyxmodel";
+        Check(cyxwiz::rl::SaveTrainedPolicy(*trained, path, error), "the TD3 policy saves: " + error);
+        const cyxwiz::ProbeResult probe = cyxwiz::formats::CyxModelFormat().Probe(path.string());
+        const auto algorithm = probe.custom_metadata.find("rl_algorithm");
+        Check(probe.has_rl_policy && algorithm != probe.custom_metadata.end() && algorithm->second == "TD3",
+              "the TD3 package names TD3 as its learner");
+        auto loaded = cyxwiz::rl::LoadTrainedPolicy(path, error);
+        const cyxwiz::rl::PolicyDeviceScope on_its_device(*trained);
+        Check(loaded && loaded->IsTd3() && SameParameters(*loaded->actor_target, *trained->actor_target) &&
+                  SameParameters(*loaded->q1, *trained->q1) && SameParameters(*loaded->q2_target, *trained->q2_target),
+              "the target actor, the critics and their targets load back as saved: " + error);
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+    }
+    Check(cyxwiz::rl::PolicyMismatch(*trained, *config).empty(), "the TD3 policy fits its own graph");
+    cyxwiz::GraphCompiler compiler;
+    const auto ppo = compiler.Compile(ppo_graph.nodes, ppo_graph.links, true);
+    Check(ppo.rl != nullptr, "the PPO pattern compiles: " + ppo.error_message);
+    if (ppo.rl)
+        Check(cyxwiz::rl::PolicyMismatch(*trained, *ppo.rl).find("trained by TD3") != std::string::npos,
+              "a PPO graph refuses the TD3 policy: " + cyxwiz::rl::PolicyMismatch(*trained, *ppo.rl));
+    std::printf("TD3: the Stress test\n");
+    CheckStressRun(trained);
+    std::printf("TD3: a ghost beside the policy\n");
+    CheckGhostPlayback(trained, true);
 }
 
 void CheckStopAndFailure() {
@@ -587,6 +829,107 @@ void CheckGpuPolicy() {
     std::filesystem::remove(path, ignored);
 }
 
+// DQN on the built-in CartPole-v1 (no plugin needed)
+void CheckDqn() {
+    rl_graph_test::Ids id{};
+    auto g = rl_graph_test::DqnPattern(id);
+    g.At(id.env).parameters["copies"] = "1";
+    auto& dqn = g.At(id.ppo).parameters;
+    dqn["total_timesteps"] = "3000";
+    dqn["learning_starts"] = "500";
+    dqn["buffer_size"] = "2000";
+    dqn["batch_size"] = "32";
+    dqn["target_update_interval"] = "200";
+    dqn["exploration_final_eps"] = "0.5";  // sampled choices differ from the greedy ones often enough to see
+    dqn["exploration_fraction"] = "0.5";   // still falling at the first report (step 500)
+    const auto config = Compile(g);
+    if (!config) return;
+    Check(config->algorithm == cyxwiz::RLAlgorithm::DQN, "the DQN pattern compiles to DQN");
+    auto run_config = std::make_shared<cyxwiz::RLTrainingConfiguration>(*config);
+    run_config->dqn.report_every = 500;
+    std::string error;
+    cyxwiz::rl::RLTrainingRun run;
+    SelectCpu();
+    run.SetWatch(cyxwiz::rl::RLTrainingRun::Watch::Preview, 1);
+    Check(run.Start(run_config, rl_graph_test::Json(g), error), "the DQN run starts: " + error);
+    const auto reports = WaitSac(run, 600.0);
+    Check(run.GetState() == cyxwiz::rl::RLTrainingRun::State::Finished, "the DQN run finishes: " + run.Message());
+    Check(run.TakeUpdates().empty(), "a DQN run reports no PPO updates");
+    Check(reports.size() == 6 && reports.back().timesteps == 3000, "a report every 500 steps to the end");
+    if (!reports.empty()) {
+        const auto& last = reports.back();
+        Check(last.learning && last.updates == (3000 - 500) / 4 && last.buffer_size == 2000,
+              "random choices first, then a gradient step every 4 steps, the buffer full");
+        Check(std::isfinite(last.critic_loss) && std::isfinite(last.mean_q) && last.actor_loss == 0.0f &&
+                  last.ent_coef == 0.0f,
+              "the loss and mean Q are numbers; no actor or entropy weight");
+        Check(reports.front().exploration_rate > last.exploration_rate && last.exploration_rate == 0.5f,
+              "epsilon falls to its end: " + std::to_string(reports.front().exploration_rate) + " -> " +
+                  std::to_string(last.exploration_rate));
+    }
+    const auto preview = run.PreviewPolicy();
+    Check(preview && preview->IsDqn() && preview->policy && !preview->q_target,
+          "the live preview holds a copy of the Q network");
+    const auto trained = run.Trained();
+    Check(trained && trained->IsDqn() && trained->policy && trained->q_target && !trained->value && !trained->q1 &&
+              !trained->actor_target,
+          "the run keeps the Q network and its target");
+    if (!trained) return;
+    Check(trained->reports.size() == reports.size() && trained->steps == 3000 && trained->optimizers.size() == 1 &&
+              trained->optimizers.count("q"),
+          "with its reports, steps and its one optimizer");
+    const auto obs = SampleObservations(16, 4);
+    const auto best = cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 0);
+    bool choices = best.size() == 16;
+    for (const float a : best) choices = choices && (a == 0.0f || a == 1.0f);
+    bool any_random = false;
+    for (uint64_t seed = 1; seed <= 8; ++seed) {
+        const auto sampled = cyxwiz::rl::PolicyActions(*trained, obs, 16, false, seed);
+        for (const float a : sampled) choices = choices && sampled.size() == 16 && (a == 0.0f || a == 1.0f);
+        any_random = any_random || sampled != best;
+    }
+    Check(choices, "DQN's actions are choices 0 or 1");
+    Check(best == cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 99) && any_random,
+          "the greedy choices are deterministic; epsilon-greedy ones are not always them");
+    CheckSaveAndLoad(*trained, "cyxwiz_rl_dqn_policy_test.cyxmodel");
+    {
+        const auto path = std::filesystem::temp_directory_path() / "cyxwiz_rl_dqn_networks_test.cyxmodel";
+        Check(cyxwiz::rl::SaveTrainedPolicy(*trained, path, error), "the DQN policy saves: " + error);
+        const cyxwiz::ProbeResult probe = cyxwiz::formats::CyxModelFormat().Probe(path.string());
+        const auto algorithm = probe.custom_metadata.find("rl_algorithm");
+        Check(probe.has_rl_policy && algorithm != probe.custom_metadata.end() && algorithm->second == "DQN",
+              "the DQN package names DQN as its learner");
+        auto loaded = cyxwiz::rl::LoadTrainedPolicy(path, error);
+        const cyxwiz::rl::PolicyDeviceScope on_its_device(*trained);
+        Check(loaded && loaded->IsDqn() && SameParameters(*loaded->policy, *trained->policy) &&
+                  SameParameters(*loaded->q_target, *trained->q_target) &&
+                  loaded->reports.back().exploration_rate == trained->reports.back().exploration_rate,
+              "the Q network, its target and the reports' epsilon load back as saved: " + error);
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+    }
+    Check(cyxwiz::rl::PolicyMismatch(*trained, *config).empty(), "the DQN policy fits its own graph");
+    {
+        rl_graph_test::Ids wider_id{};
+        auto wider = rl_graph_test::DqnPattern(wider_id, 128);
+        const auto other = Compile(wider);
+        if (other)
+            Check(cyxwiz::rl::PolicyMismatch(*trained, *other).find("64-64 Q layers; this graph has 128-128") !=
+                      std::string::npos,
+                  "a DQN graph of other layers refuses it: " + cyxwiz::rl::PolicyMismatch(*trained, *other));
+    }
+    rl_graph_test::Ids ppo_id{};
+    const auto ppo_graph = rl_graph_test::Pattern(ppo_id);
+    cyxwiz::GraphCompiler compiler;
+    const auto ppo = compiler.Compile(ppo_graph.nodes, ppo_graph.links, true);
+    Check(ppo.rl != nullptr, "the PPO pattern compiles: " + ppo.error_message);
+    if (ppo.rl)
+        Check(cyxwiz::rl::PolicyMismatch(*trained, *ppo.rl).find("trained by DQN") != std::string::npos,
+              "a PPO graph refuses the DQN policy: " + cyxwiz::rl::PolicyMismatch(*trained, *ppo.rl));
+    std::printf("DQN: a ghost beside the policy\n");
+    CheckGhostPlayback(trained, false);  // the built-in CartPole has no view: numbers only
+}
+
 }  // namespace
 
 // The stress test's conditions (board 6): its settings over the policy's own,
@@ -604,6 +947,20 @@ void CheckStressTestConditions() {
     Check(kicks["grounds"].empty() && kicks["push_every"] == "1.5" && kicks["push_speed"] == "2",
           "kicks: no ground, a push every 1.5 s of up to 4 m/s times the difficulty");
     Check(StressSettings(own, StressKind::Kicks, 0.0)["push_every"] == "0", "kicks at 0: none");
+    // Thrown objects (TOFIX216 T3): a throw every 1.5 s of up to 5 kg at up to 10 m/s times the difficulty
+    auto thrown = StressSettings(own, StressKind::Thrown, 0.5);
+    Check(thrown["grounds"].empty() && thrown["push_every"] == "0" && thrown["throw_every"] == "1.5" &&
+              thrown["throw_object"] == "any" && thrown["throw_mass_from"] == "2.5" && thrown["throw_mass_to"] == "2.5" &&
+              thrown["throw_speed_from"] == "5" && thrown["throw_speed_to"] == "5" && thrown["throw_size_to"] == "0.2",
+          "thrown objects: no ground, a throw every 1.5 s, 2.5 kg at 5 m/s at difficulty 0.5");
+    Check(StressSettings(own, StressKind::Thrown, 0.0)["throw_every"] == "0", "thrown objects at 0: none");
+    auto trained_with_throws = own;
+    trained_with_throws["throw_every"] = "2";
+    Check(StressSettings(trained_with_throws, StressKind::Steps, 0.5)["throw_every"] == "0" &&
+              !StressSettings(own, StressKind::Steps, 0.5).count("throw_every"),
+          "a policy trained with throws is tested on the disturbance only; one without keeps no throw key");
+    Check(std::string(StressKindName(StressKind::Thrown)) == "Thrown objects" && kStressKindCount == 6,
+          "six disturbances, the last Thrown objects");
     StressTestSpec spec;
     spec.levels = 5;
     Check(StressDifficulty(spec, 0) == 0.0 && StressDifficulty(spec, 4) == 1.0 && StressDifficulty(spec, 1) == 0.25,
@@ -622,6 +979,8 @@ void CheckStressTestConditions() {
 }
 
 int main(int argc, char** argv) {
+    // Unbuffered: what ran last stays in a redirected log if the run crashes
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     cyxwiz::SetRLEnvironmentLookup([](const std::string& key, const std::map<std::string, std::string>&,
                                       cyxwiz::plugin::PluginEnvironmentInfo& info, std::string&) {
         cyxwiz::plugin::PluginEnvironmentRegistry::Environment e;
@@ -639,6 +998,7 @@ int main(int argc, char** argv) {
     CheckDevice();
     CheckStopAndFailure();
     CheckCartPole();
+    CheckDqn();
     CheckGpuPolicy();
     if (argc > 1) CheckContinuous(std::filesystem::absolute(argv[1]));
     if (failures == 0) std::printf("test_rl_graph_training: all checks passed\n");

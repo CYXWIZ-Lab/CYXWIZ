@@ -1,6 +1,7 @@
 #include "cyxwiz/fused_mlp.h"
 
 #include "cyxwiz/neural_provider.h"
+#include "cyxwiz/neural_provider_dispatch.h"
 #include "cyxwiz/sequential.h"
 
 #include <algorithm>
@@ -13,7 +14,7 @@ namespace cyxwiz {
 
 struct FusedMlp::Impl {
     SequentialModel* model = nullptr;
-    std::shared_ptr<INeuralNetworkProvider> provider;
+    std::string provider_id;                 // the provider the probe found, for the compute path
     NeuralOpRequest request;                 // the chain; batch set per call
     std::vector<std::string> weight_names;   // "layer<i>.weight", per Dense layer
     std::vector<std::string> bias_names;
@@ -54,6 +55,31 @@ void AddSecondNetwork(NeuralOpRequest& r, const NeuralOpRequest& second) {
     std::copy(std::begin(second.mlp_activations), std::end(second.mlp_activations), std::begin(r.mlp2_activations));
     r.mlp2_negative_slope = second.mlp_negative_slope;
     r.mlp2_elu_alpha = second.mlp_elu_alpha;
+}
+
+// One fused call through the provider dispatch (TOFIX233 B), so the run's
+// observer sees it and its failure policy applies (a Strict run stops with
+// NeuralProviderRouteError). Throws runtime_error when it did not run: the
+// trainer then runs the network's layers.
+std::vector<Tensor> RunFused(const NeuralOpRequest& r, const std::vector<const Tensor*>& inputs,
+                             const std::vector<std::vector<size_t>>& shapes, const char* what) {
+    std::vector<Tensor> outputs;
+    NeuralOpStatus status;
+    bool asked = false;
+    const bool ran = DispatchNeuralProviderOp(r, "fused MLP", [&](INeuralNetworkProvider& provider) {
+        asked = true;
+        status = ExecuteNeuralOpOnDevice(provider, r, inputs, shapes, outputs);
+        return status;
+    });
+    if (ran) return outputs;
+    std::string why = status.detail;
+    if (!asked) {  // declined: the serving provider's own reason (a row limit, say)
+        const auto serving = NeuralProviderRegistry::Instance().ListServing(r.target);
+        why = serving.empty() ? std::string("no neural provider serves ") + NeuralDevicePlatformName(r.target.platform)
+                              : std::string(serving.front()->ProviderId()) + " declined it: " +
+                                    serving.front()->QueryCapability(r).detail;
+    }
+    throw std::runtime_error(std::string("FusedMlp ") + what + ": " + why);
 }
 
 }  // namespace
@@ -135,17 +161,19 @@ std::unique_ptr<FusedMlp> FusedMlp::For(SequentialModel& model, std::string& why
     }
     r.mlp_layers = layers;
     for (size_t l = 0; l < layers; ++l) impl->z_width += r.mlp_widths[l + 1];
-    impl->provider = NeuralProviderRegistry::Instance().FindSupporting(r);
-    if (!impl->provider) {
+    // A probe, not a run: the calls themselves go through the dispatch
+    const auto provider = NeuralProviderRegistry::Instance().FindSupporting(r);
+    if (!provider) {
         why = std::string("no neural provider runs this network on ") + NeuralDevicePlatformName(r.target.platform);
         return nullptr;
     }
     NeuralOpRequest backward = r;
     backward.op = NeuralOp::MlpBackward;
-    if (!impl->provider->QueryCapability(backward).supported) {
-        why = std::string(impl->provider->ProviderId()) + " has no mlp_backward for this network";
+    if (!provider->QueryCapability(backward).supported) {
+        why = std::string(provider->ProviderId()) + " has no mlp_backward for this network";
         return nullptr;
     }
+    impl->provider_id = provider->ProviderId();
     return std::unique_ptr<FusedMlp>(new FusedMlp(std::move(impl)));
 }
 
@@ -166,9 +194,7 @@ Tensor FusedMlp::Forward(const Tensor& x, bool keep) {
     }
     std::vector<std::vector<size_t>> shapes{{r.batch, r.mlp_widths[r.mlp_layers]}};
     if (keep) shapes.push_back({r.batch, m.z_width});
-    std::vector<Tensor> outputs;
-    const NeuralOpStatus status = ExecuteNeuralOpOnDevice(*m.provider, r, inputs, shapes, outputs);
-    if (!status.ok) throw std::runtime_error("FusedMlp forward: " + status.detail);
+    std::vector<Tensor> outputs = RunFused(r, inputs, shapes, "forward");
     m.kept = keep;
     m.kept_with = nullptr;
     if (keep) {
@@ -185,7 +211,7 @@ std::pair<Tensor, Tensor> FusedMlp::ForwardPair(FusedMlp& first, FusedMlp& secon
     if (shape.size() != 2 || shape[1] != a.request.mlp_widths[0] || shape[1] != b.request.mlp_widths[0])
         throw std::runtime_error("FusedMlp: the input must be [rows, " + std::to_string(a.request.mlp_widths[0]) +
                                  "] for both networks");
-    if (a.provider != b.provider) throw std::runtime_error("FusedMlp: the two networks run on different providers");
+    if (a.provider_id != b.provider_id) throw std::runtime_error("FusedMlp: the two networks run on different providers");
     NeuralOpRequest r = a.request;
     r.op = NeuralOp::MlpForward;
     r.batch = shape[0];
@@ -208,9 +234,7 @@ std::pair<Tensor, Tensor> FusedMlp::ForwardPair(FusedMlp& first, FusedMlp& secon
         shapes.push_back({r.batch, a.z_width});
         shapes.push_back({r.batch, b.z_width});
     }
-    std::vector<Tensor> outputs;
-    const NeuralOpStatus status = ExecuteNeuralOpOnDevice(*a.provider, r, inputs, shapes, outputs);
-    if (!status.ok) throw std::runtime_error("FusedMlp forward (two networks): " + status.detail);
+    std::vector<Tensor> outputs = RunFused(r, inputs, shapes, "forward (two networks)");
     a.kept = b.kept = keep;
     a.kept_with = keep ? &b : nullptr;
     b.kept_with = keep ? &a : nullptr;
@@ -222,13 +246,15 @@ std::pair<Tensor, Tensor> FusedMlp::ForwardPair(FusedMlp& first, FusedMlp& secon
     return {std::move(outputs[0]), std::move(outputs[1])};
 }
 
-std::map<std::string, Tensor> FusedMlp::Backward(const Tensor& dy) {
+std::vector<Tensor> FusedMlp::RunBackward(const Tensor& dy, bool parameters) {
     Impl& m = *impl_;
     if (!m.kept) throw std::runtime_error("FusedMlp: Backward needs a Forward with keep");
     NeuralOpRequest r = m.request;
     r.op = NeuralOp::MlpBackward;
     r.batch = m.x.Shape()[0];
     r.training = true;
+    r.mlp_parameter_gradients = parameters;
+    r.mlp_input_gradient = !parameters;
     if (dy.Shape() != std::vector<size_t>{r.batch, r.mlp_widths[r.mlp_layers]})
         throw std::runtime_error("FusedMlp: dY must be [rows, outputs] of the kept Forward");
     const auto params = m.model->GetParameters();
@@ -237,23 +263,32 @@ std::map<std::string, Tensor> FusedMlp::Backward(const Tensor& dy) {
     inputs.push_back(&m.z);
     inputs.push_back(&dy);
     std::vector<std::vector<size_t>> shapes;
-    for (size_t l = 0; l < r.mlp_layers; ++l) {
-        shapes.push_back(m.weight_shapes[l]);
-        shapes.push_back(m.bias_shapes[l]);
+    if (parameters) {
+        for (size_t l = 0; l < r.mlp_layers; ++l) {
+            shapes.push_back(m.weight_shapes[l]);
+            shapes.push_back(m.bias_shapes[l]);
+        }
+    } else {
+        shapes.push_back({r.batch, r.mlp_widths[0]});
     }
-    std::vector<Tensor> outputs;
-    const NeuralOpStatus status = ExecuteNeuralOpOnDevice(*m.provider, r, inputs, shapes, outputs);
-    if (!status.ok) throw std::runtime_error("FusedMlp backward: " + status.detail);
+    return RunFused(r, inputs, shapes, "backward");
+}
+
+std::map<std::string, Tensor> FusedMlp::Backward(const Tensor& dy) {
+    auto outputs = RunBackward(dy, true);
+    const Impl& m = *impl_;
     std::map<std::string, Tensor> grads;
-    for (size_t l = 0; l < r.mlp_layers; ++l) {
+    for (size_t l = 0; l < m.request.mlp_layers; ++l) {
         grads[m.weight_names[l]] = std::move(outputs[2 * l]);
         grads[m.bias_names[l]] = std::move(outputs[2 * l + 1]);
     }
     return grads;
 }
 
-std::pair<FusedMlp::Gradients, FusedMlp::Gradients> FusedMlp::BackwardPair(FusedMlp& first, const Tensor& dy_first,
-                                                                            FusedMlp& second, const Tensor& dy_second) {
+Tensor FusedMlp::InputGradient(const Tensor& dy) { return std::move(RunBackward(dy, false).front()); }
+
+std::vector<Tensor> FusedMlp::RunBackwardPair(FusedMlp& first, const Tensor& dy_first, FusedMlp& second,
+                                              const Tensor& dy_second, bool parameters) {
     Impl& a = *first.impl_;
     Impl& b = *second.impl_;
     if (!a.kept || !b.kept || a.kept_with != &b || b.kept_with != &a)
@@ -262,6 +297,8 @@ std::pair<FusedMlp::Gradients, FusedMlp::Gradients> FusedMlp::BackwardPair(Fused
     r.op = NeuralOp::MlpBackward;
     r.batch = a.x.Shape()[0];
     r.training = true;
+    r.mlp_parameter_gradients = parameters;
+    r.mlp_input_gradient = !parameters;
     AddSecondNetwork(r, b.request);
     if (dy_first.Shape() != std::vector<size_t>{r.batch, a.request.mlp_widths[a.request.mlp_layers]} ||
         dy_second.Shape() != std::vector<size_t>{r.batch, b.request.mlp_widths[b.request.mlp_layers]})
@@ -276,14 +313,23 @@ std::pair<FusedMlp::Gradients, FusedMlp::Gradients> FusedMlp::BackwardPair(Fused
     inputs.push_back(&b.z);
     inputs.push_back(&dy_second);
     std::vector<std::vector<size_t>> shapes;
-    for (const Impl* m : {&a, &b})
-        for (size_t l = 0; l < m->request.mlp_layers; ++l) {
-            shapes.push_back(m->weight_shapes[l]);
-            shapes.push_back(m->bias_shapes[l]);
-        }
-    std::vector<Tensor> outputs;
-    const NeuralOpStatus status = ExecuteNeuralOpOnDevice(*a.provider, r, inputs, shapes, outputs);
-    if (!status.ok) throw std::runtime_error("FusedMlp backward (two networks): " + status.detail);
+    if (parameters) {
+        for (const Impl* m : {&a, &b})
+            for (size_t l = 0; l < m->request.mlp_layers; ++l) {
+                shapes.push_back(m->weight_shapes[l]);
+                shapes.push_back(m->bias_shapes[l]);
+            }
+    } else {
+        shapes.assign(2, {r.batch, r.mlp_widths[0]});
+    }
+    return RunFused(r, inputs, shapes, "backward (two networks)");
+}
+
+std::pair<FusedMlp::Gradients, FusedMlp::Gradients> FusedMlp::BackwardPair(FusedMlp& first, const Tensor& dy_first,
+                                                                            FusedMlp& second, const Tensor& dy_second) {
+    auto outputs = RunBackwardPair(first, dy_first, second, dy_second, true);
+    const Impl& a = *first.impl_;
+    const Impl& b = *second.impl_;
     std::pair<Gradients, Gradients> grads;
     size_t o = 0;
     for (size_t l = 0; l < a.request.mlp_layers; ++l, o += 2) {
@@ -297,6 +343,12 @@ std::pair<FusedMlp::Gradients, FusedMlp::Gradients> FusedMlp::BackwardPair(Fused
     return grads;
 }
 
-std::string FusedMlp::ProviderId() const { return impl_->provider->ProviderId(); }
+std::pair<Tensor, Tensor> FusedMlp::InputGradientPair(FusedMlp& first, const Tensor& dy_first, FusedMlp& second,
+                                                      const Tensor& dy_second) {
+    auto outputs = RunBackwardPair(first, dy_first, second, dy_second, false);
+    return {std::move(outputs[0]), std::move(outputs[1])};
+}
+
+std::string FusedMlp::ProviderId() const { return impl_->provider_id; }
 
 }  // namespace cyxwiz

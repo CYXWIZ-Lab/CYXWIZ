@@ -19,11 +19,20 @@ private Data Studio tickets (`tofix*/track*`).
   bar shows *N tasks running* once (its width now fits the text).
 - **Plugin Manager, redesigned.** Plugins and Python node bundles share one
   card. Each card says its state and why: a plugin waiting for another one
-  now says so (it only offered Initialize before), a failure says why. One
-  main button for the state (Disable, Start, Try again, Enable); **Actions**
+  now says so (it only offered Initialize before), a failure says why. Under
+  its name a card says where the plugin comes from, *Signed add-on, verified
+  at start* or *Developer plugin, not signed*, and **Details** lists the
+  facts behind it (the pack, what the check read, the folder). One main
+  button for the state (Disable, Start, Try again, Enable); **Actions**
   holds Open the plugin folder, Copy its id and **Unload...**, which says
-  what goes and asks first. Cards are in name order and keep their place.
-  The footer counts every state. **Apps > a plugin** with no nodes opens its card.
+  what goes and asks first. An installed add-on the Engine refused comes
+  first, as **Not loaded**, with **Repair add-on...** and **Open Installed
+  packs**; the plugins follow in name order and keep their place. The status
+  line under the list counts every state that has a plugin (it left out
+  loaded ones), the add-ons the check refused and the signed add-ons
+  verified. A card's buttons wrap in a narrow window instead of being cut
+  off. **Apps > a plugin** with no nodes opens its card. See
+  [Plugin Manager](usage/plugin_manager.md).
 - **Plugin permissions you can see and change.** A card's **Permissions**
   lists what the plugin asked for and your answer; the ones that need an
   answer can be set to Allowed, Denied or Ask again. The request when a
@@ -42,9 +51,47 @@ private Data Studio tickets (`tofix*/track*`).
   (F5 trains, the Data menu, the 12 menus). The list shows each description,
   **Resume** for a tutorial closed before its end and **Reset progress...**;
   while the step card has the focus, Esc closes the tutorial and the arrow
-  keys step. Progress is now kept in your
-  settings folder (`%APPDATA%\CyxWiz\tutorial_progress.json`); progress saved
-  next to the program before is not read.
+  keys step. Progress is kept with your settings (see the user files entry
+  below); progress saved next to the program before is not read.
+- **Installed add-ons are checked against their signed package before they
+  load.** The Engine loaded an add-on's files (Simulation (MuJoCo)) without
+  comparing them with anything signed, so a damaged or changed library loaded,
+  and the Plugin Manager called every plugin unsigned. Now every file of an
+  installed add-on (none missing or added, each one's size and SHA-256) and
+  the library copies the Engine loads (held against changes until loaded) are
+  checked first. A damaged add-on is not loaded: the log names the file, the
+  Plugin Manager shows it as **Not loaded** with **Repair add-on...**, and its
+  card in **Preferences > Installed packs** and in the CyxWiz Installer reads
+  **Damaged**; ticked, the installer repairs it from its signed package
+  (**Review & repair**). Plugin Manager cards say *Signed add-on, verified at
+  start* or *Developer plugin, not signed*, and the add-on is called
+  **Simulation (MuJoCo)** there too. See [Add-ons](usage/addons.md).
+- **The installed Engine no longer writes into its own folder.** Its log,
+  layout (`imgui.ini`), tutorial state, Python bytecode and MuJoCo's warnings
+  were written into the installed base folder, where an update or a rollback
+  lost them and an installation for all users could not write them at all
+  (the Engine then ran with no log file and forgot its layout). The log is
+  now in your logs folder (`%LOCALAPPDATA%\CyxWiz\Engine\logs` on Windows,
+  `~/Library/Logs/CyxWiz` on macOS, `~/.local/state/cyxwiz/engine/logs` on
+  Linux), the layout and tutorial state with your settings, Python bytecode
+  (also of the Pythons the Engine starts: the Python check, new environments,
+  pip) in your cache folder, and MuJoCo's warnings in the Engine log and the
+  Console (each kind once, with the number of repeats when the add-on
+  unloads; no more `MUJOCO_LOG.TXT`). Runs with no project open keep their
+  artifacts, checkpoints and prepared data in `no-project/` of your cache
+  folder. The config is only your own `engine_config.json`: none beside the
+  Engine is read, and no `engine_config.template.json` is written. A
+  development build keeps its log and layout in its build folder. The
+  CyxCloud dataset cache moves from `.cyxwiz/cloud_cache` in your home folder
+  to `cloud/` in your cache folder (it is filled again when needed). Your layout
+  starts from the default once after this update. See
+  [Where the Engine keeps your files](usage/user_files.md).
+- **Closing while a node is being made asks first, then waits.** A Check
+  or Create still running in Make a Python node or Create node from script
+  is listed in the close dialog under **Making a node**. Close waits for
+  it, with the window still drawn ("Closing when the node step
+  finishes..."), and **Keep working** takes the close back. Before, the
+  Engine closed straight into an unexplained wait.
 - **The Pattern Browser, redesigned.** Category chips that wrap (they ran off
   the panel's edge), with counts and a new Reinforcement learning category
   (PPO was filed under Custom); search across every category; a card per
@@ -641,6 +688,70 @@ private Data Studio tickets (`tofix*/track*`).
 
 ### Added
 
+- **Thrown objects in training and the Stress test.** A MuJoCo task's
+  Environment node gains **Throw every**, **Object** (Ball, Box, Capsule,
+  Cylinder or Any) and Size, Mass and Speed ranges under Robustness
+  (training): each copy throws objects at the robot at its own random times,
+  from any side, aimed where the robot will be, so a policy learns to stay
+  up under them. Policy Playback's Stress test has **Thrown objects** again
+  (a throw every 1.5 s of up to 5 kg at up to 10 m/s times the difficulty).
+  A choice row that does not fit a narrow panel now wraps instead of
+  cutting off its last options.
+- **SAC (Soft Actor-Critic) trains policies from the canvas.** A second RL
+  learner beside PPO, for continuous actions: the **SAC (MLP 256-256)**
+  pattern (Environment, actor layers to a Policy Head, Q layers to the new
+  **Q Head**, the **SAC** node) trains with Stable-Baselines3's SAC from a
+  replay buffer on the training device, its settings SB3's with **Tuned
+  for HalfCheetah-v5** loading RL Zoo's. The dashboard shows critic and
+  actor loss, the entropy weight and the replay buffer, with SB3's
+  recorded curve under the reward; the trained policy plays, saves and
+  loads as PPO's does, and Code Gen writes it as an SB3 SAC script. On an
+  NVIDIA GPU with the CUDA GPU pack the actor, both Q networks and their
+  targets run as fused kernels. Checked against SB3 on three seeds:
+  InvertedPendulum reaches a mean return of 950 at about 105,000 steps
+  (SB3 105,600-108,700) and HalfCheetah ends 1,000,000 steps at
+  8,300-11,100 (SB3 7,800-10,700), about twice PPO's. Examples:
+  `examples/cyxgraph/rl/sac_inverted_pendulum.cyxgraph` and
+  `sac_half_cheetah.cyxgraph`. **Preferences > Simulation > Replay buffer
+  size** sets a new SAC node's buffer. See `docs/usage/rl_training.md`.
+- **TD3 (Twin Delayed DDPG) trains policies from the canvas.** A third RL
+  learner, for continuous actions: the **TD3 (MLP 400-300)** pattern has
+  the same shape as SAC's with the new **TD3** node, which trains with
+  Stable-Baselines3's TD3 (two Q networks, a delayed policy update, target
+  smoothing) and explores with Gaussian noise of 0.1 or none; **Tuned for
+  HalfCheetah-v5** loads RL Zoo's settings. The dashboard shows critic and
+  actor loss, the exploration noise and the replay buffer, with SB3's
+  recorded curve under the reward; the policy plays, saves and loads as
+  SAC's does, and Code Gen writes an SB3 TD3 script. The GPU's fused
+  kernels now take layers of up to 512 units, so TD3's 400-300 networks
+  run fused as well. Checked against SB3 on three seeds: InvertedPendulum
+  reaches 950 at 101,000-121,000 steps (SB3 109,000-123,100) and
+  HalfCheetah ends 1,000,000 steps at 8,900-9,800 (SB3 over six seeds
+  7,700-10,400; the Engine's mean 98.7 % of SB3's).
+  Examples: `examples/cyxgraph/rl/td3_inverted_pendulum.cyxgraph` and
+  `td3_half_cheetah.cyxgraph`. See `docs/usage/rl_training.md`.
+- **DQN (Deep Q-Network) trains policies from the canvas.** A fourth RL
+  learner, for a choice of actions: the **DQN (MLP 64-64)** pattern is an
+  Environment, Q layers ending in a **Q Head** (one value per choice under
+  DQN) and the new **DQN** node, which trains with Stable-Baselines3's DQN
+  (a target network, Huber loss, the gradients' norm clipped,
+  epsilon-greedy exploration falling over the first part of the run);
+  **Tuned for CartPole-v1** loads RL Zoo's settings. The dashboard shows the
+  loss, the exploration rate, the chosen actions' mean Q and the replay
+  buffer, with SB3's recorded curve under the reward when the settings and
+  layers match; the policy plays the highest-Q choice, saves and loads, and
+  Code Gen writes an SB3 DQN script. Checked against SB3: four gradient
+  steps and two target updates match to 6e-8, and over 8 seeds on CartPole
+  the Engine's mean return over the second half of the run is SB3's (CUDA
+  154.4, CPU 165.5, SB3 154.6). Example:
+  `examples/cyxgraph/rl/dqn_cartpole.cyxgraph`. See `docs/usage/rl_training.md`.
+- **The SB3 reference curve needs the same layers too.** The dashboard drew
+  a recorded Stable-Baselines3 curve under any run with the same settings;
+  it now also needs the networks' layer widths to be the recorded ones (RL
+  Zoo's 256-256 for CartPole's DQN, for example).
+- **Fixed: a two-choice setting turned into a dropdown once changed.** The
+  reset button beside a changed value took the room the toggle needed; the
+  toggle now stays a toggle, flowing onto two lines in a narrow panel.
 - **Make a Python node.** **Nodes > Make a Python node...** (also in the
   Studio toolbar's More menu) writes a node in Python from a form: pick the
   kind (Activation, Layer or Loss, which fixes the pins), name it, add
@@ -897,6 +1008,28 @@ private Data Studio tickets (`tofix*/track*`).
 - The OpenCL provider is verified on NVIDIA and on Intel integrated
   graphics (UHD 630). When a machine has several OpenCL GPUs, the run's
   selected device decides which one serves it.
+
+### Removed
+
+- **The Wallet panel.** It is gone from View > Panels, the account menu and
+  the default layout. It showed made-up balances; paying for compute is not
+  done with crypto.
+- **Token prices and stakes in the node lists.** Connect to Server and
+  Deploy show a node's hourly price without a token name and no longer show
+  a staked amount. The Engine no longer reads escrow accounts or lamport
+  amounts from a reservation.
+- **Deploy > Publish to Marketplace.** The planned item is gone; models are
+  not published to a marketplace.
+- **The Hugging Face Dataset node and script template.** The node was a
+  preview that could not run; the `huggingface_datasets.cyx` script template
+  no longer ships. A saved graph with that node does not load and names the
+  node to remove; load the data with a Data Input node instead.
+- **Server Node: Marketplace, Pool Mining and Wallet.** The three sidebar
+  pages, the wallet address in the status bar, the Models page's Marketplace
+  tab and the unused Solana wallet code are gone, as are the
+  `pool_mining` and `wallet` sections of `server_config.yaml` (an old
+  file with them still loads; the sections are ignored). Earnings no longer
+  carry a token name.
 
 ### Fixed
 

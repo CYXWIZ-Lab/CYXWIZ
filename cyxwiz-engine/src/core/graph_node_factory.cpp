@@ -1023,7 +1023,11 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::RLEnvironment:
         case NodeType::PolicyHead:
         case NodeType::ValueHead:
-        case NodeType::PPO: {
+        case NodeType::PPO:
+        case NodeType::QHead:  // TOFIX216
+        case NodeType::SAC:
+        case NodeType::TD3:
+        case NodeType::DQN: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }
@@ -1437,22 +1441,6 @@ MLNode CreateGraphNode(NodeType type,
             node.parameters["split"] = "train";                // train, test
             node.parameters["path"] = "";                      // Cache directory (default: ~/.cyxwiz/datasets)
             node.parameters["download"] = "true";              // Auto-download if missing
-            break;
-        }
-
-        case NodeType::HuggingFaceDataset: {
-            // HuggingFaceDataset - Load dataset from HuggingFace Hub
-            NodePin dataset_out;
-            dataset_out.id = next_pin_id_++;
-            dataset_out.type = PinType::Dataset;
-            dataset_out.name = "Dataset";
-            dataset_out.is_input = false;
-            node.outputs.push_back(dataset_out);
-
-            node.parameters["dataset_id"] = "";                // HuggingFace dataset ID (e.g., "imdb", "squad")
-            node.parameters["split"] = "train";                // train, test, validation
-            node.parameters["subset"] = "";                    // Dataset subset/config (optional)
-            node.parameters["streaming"] = "false";            // Enable streaming for large datasets
             break;
         }
 

@@ -3,6 +3,8 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 
 namespace cyxwiz {
 
@@ -13,6 +15,12 @@ constexpr int kStartupListVersion = 1;
 std::string Count(size_t n, const char* one, const char* many) {
     return std::to_string(n) + " " + (n == 1 ? one : many);
 }
+
+void Detail(std::vector<std::pair<std::string, std::string>>& details, const char* key, std::string value) {
+    if (!value.empty()) details.emplace_back(key, std::move(value));
+}
+
+constexpr const char* kSignedWith = "A pack key in this install's trust file";
 
 PluginStartupEntry* Find(PluginStartupList& list, const std::string& id) {
     for (auto& entry : list.entries) {
@@ -74,11 +82,11 @@ void SetPluginLoadAtStartup(PluginStartupList& list, const std::string& id, bool
     if (auto* entry = Find(list, id)) entry->load_at_startup = on;
 }
 
-bool PluginLoadsAtStartup(const PluginStartupList& list, const std::string& id) {
+bool PluginLoadsAtStartup(const PluginStartupList& list, const std::string& id, bool installed_add_on) {
     for (const auto& entry : list.entries) {
         if (entry.id == id) return entry.load_at_startup;
     }
-    return false;
+    return installed_add_on;
 }
 
 std::vector<PluginStartupEntry> PluginsToLoadAtStartup(
@@ -239,8 +247,9 @@ std::vector<size_t> PluginCardOrder(const std::vector<PluginCardFacts>& cards) {
     return order;
 }
 
-std::string PluginFooter(const std::vector<PluginCardFacts>& cards) {
-    if (cards.empty()) return "No plugins";
+std::vector<std::string> PluginListSummary(const std::vector<PluginCardFacts>& cards, std::size_t refused_add_ons,
+                                           std::size_t verified_add_ons) {
+    if (cards.empty() && refused_add_ons == 0) return {"No plugins"};
     size_t active = 0, not_started = 0, waiting = 0, failed = 0, disabled = 0, unloaded = 0;
     for (const PluginCardFacts& c : cards) {
         const PluginCardView v = DescribePluginCard(c);
@@ -251,7 +260,8 @@ std::string PluginFooter(const std::vector<PluginCardFacts>& cards) {
         else if (v.state_word == "Disabled") ++disabled;
         else ++unloaded;
     }
-    std::string text = Count(cards.size(), "plugin", "plugins") + ":";
+    // A refused add-on is a plugin of the list too: it has a card
+    std::string text = Count(cards.size() + refused_add_ons, "plugin", "plugins") + ":";
     bool first = true;
     const auto add = [&](size_t n, const char* word) {
         if (n == 0) return;
@@ -262,9 +272,14 @@ std::string PluginFooter(const std::vector<PluginCardFacts>& cards) {
     add(not_started, "not started");
     add(waiting, "waiting");
     add(failed, "failed");
+    add(refused_add_ons, "not loaded (check failed)");
     add(disabled, "disabled");
     add(unloaded, "unloaded");
-    return text;
+    std::vector<std::string> lines{text};
+    if (verified_add_ons > 0) {
+        lines.push_back(Count(verified_add_ons, "signed add-on", "signed add-ons") + " verified");
+    }
+    return lines;
 }
 
 std::vector<PluginPermissionRow> PluginPermissionRows(const std::vector<PluginPermissionFacts>& permissions) {
@@ -311,6 +326,105 @@ std::string PluginUnloadQuestion(const std::string& name, const PluginContributi
     if (c.dataset_formats > 0) text += " Data Inputs that read its formats stop loading.";
     if (c.analytics > 0) text += " Its analytics leave Explore > Plugins.";
     return text;
+}
+
+// ---- Where a plugin comes from, and whether it was checked
+
+std::string FormatPackBytes(std::uint64_t bytes) {
+    char text[32];
+    if (bytes >= 1000ull * 1000ull) {
+        std::snprintf(text, sizeof(text), "%.1f MB", static_cast<double>(bytes) / 1e6);
+    } else {
+        std::snprintf(text, sizeof(text), "%.0f KB", std::ceil(static_cast<double>(bytes) / 1e3));
+    }
+    return text;
+}
+
+std::string PackFileProblemText(plugin::PackFileProblem problem) {
+    switch (problem) {
+        case plugin::PackFileProblem::Missing: return "missing";
+        case plugin::PackFileProblem::SizeDiffers: return "its size differs from the signed list";
+        case plugin::PackFileProblem::ContentDiffers: return "same size, different contents";
+        case plugin::PackFileProblem::Unreadable: return "could not be read";
+        case plugin::PackFileProblem::NotListed: return "not in the signed list";
+    }
+    return "differs";
+}
+
+PluginTrustView PluginTrustLine(const PluginTrustFacts& facts) {
+    PluginTrustView view;
+    const std::string version =
+        facts.package_version.empty() ? std::string{} : "package version " + facts.package_version;
+    switch (facts.kind) {
+        case PluginTrustKind::Developer:
+            view.line = "Developer plugin, not signed";
+            view.note = facts.folder.empty() ? std::string{} : "loaded from " + facts.folder;
+            view.tone = PluginTrustTone::Muted;
+            Detail(view.details, "Folder", facts.folder);
+            Detail(view.details, "Loaded from", "a copy in the Engine's plugin cache");
+            return view;
+        case PluginTrustKind::SignedAddOn: {
+            view.line = facts.at_start ? "Signed add-on, verified at start" : "Signed add-on, verified when it loaded";
+            view.note = version;
+            view.tone = PluginTrustTone::Verified;
+            Detail(view.details, "Pack", facts.pack_id);
+            std::string checked;
+            if (facts.files_checked > 0) {
+                checked = Count(facts.files_checked, "file", "files") + ", " + FormatPackBytes(facts.bytes_checked) +
+                          ", in " + std::to_string(static_cast<long long>(std::llround(facts.check_ms))) + " ms";
+            }
+            Detail(view.details, "Checked", checked);
+            Detail(view.details, "Signed with", kSignedWith);
+            Detail(view.details, "Built for",
+                   facts.companion_base_id.empty() ? std::string{} : "CPU Engine " + facts.companion_base_id);
+            Detail(view.details, "Folder", facts.folder);
+            Detail(view.details, "Loaded from", "a checked copy in the Engine's plugin cache");
+            return view;
+        }
+        case PluginTrustKind::RefusedAddOn:
+            break;
+    }
+    view.line = facts.at_start ? "Signed add-on, check failed at start" : "Signed add-on, check failed when it loaded";
+    view.note = version;
+    view.tone = PluginTrustTone::Failed;
+    std::string reason = facts.reason.empty() ? std::string("its files differ from its signed package") : facts.reason;
+    // A sentence starts with a capital; a file name keeps its spelling.
+    if (reason.rfind("its ", 0) == 0) reason[0] = 'I';
+    view.body = reason +
+                ", so the Engine did not load this add-on. Graphs that use its nodes show them as not installed.";
+    view.hint = "Repair it to put the signed files back: the installer applies the repair once this Engine is "
+                "closed. It also opens from Preferences > Devices > Installed packs.";
+    Detail(view.details, "Pack", facts.pack_id);
+    std::size_t differing = 0;
+    std::size_t unlisted = 0;
+    for (const auto& issue : facts.issues) {
+        (issue.problem == plugin::PackFileProblem::NotListed ? unlisted : differing) += 1;
+    }
+    std::string check;
+    if (facts.files_listed == 0) {
+        check = "its signed package record could not be verified";
+    } else if (differing > 0) {
+        check = std::to_string(differing) + " of " + Count(facts.files_listed, "file", "files") +
+                (differing == 1 ? " differs" : " differ") + " from the signed list";
+    }
+    if (unlisted > 0) {
+        if (!check.empty()) check += "; ";
+        check += Count(unlisted, "file", "files") + (unlisted == 1 ? " is" : " are") + " not in the signed list";
+    }
+    Detail(view.details, "Check", check);
+    std::string files;
+    for (const auto& issue : facts.issues) {
+        if (!files.empty()) files += "\n";
+        files += plugin::PackDisplayPath(issue.path) + ": " + PackFileProblemText(issue.problem);
+    }
+    Detail(view.details, facts.issues.size() > 1 ? "Files" : "File", files);
+    Detail(view.details, "Why", facts.detail);
+    Detail(view.details, "Checked",
+           facts.checked_at.empty() ? std::string{}
+                                    : (facts.at_start ? "at this start, " : "when it loaded, ") + facts.checked_at);
+    Detail(view.details, "Folder", facts.folder);
+    Detail(view.details, "Signed with", facts.files_listed == 0 ? std::string{} : kSignedWith);
+    return view;
 }
 
 }  // namespace cyxwiz
