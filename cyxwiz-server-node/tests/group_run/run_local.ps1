@@ -1,7 +1,7 @@
 # Runs a whole training group on this PC: the coordinator and N group workers
 # (group_worker_tool), on the ArrayFire CPU route.
 #
-#   python make_job.py <job folder> <workers> '<node type numbers as JSON>'
+#   python make_job.py <job folder> <workers>
 #   .\run_local.ps1 -JobDir <job folder> -Coordinator <cyxwiz-coordinator.exe> -Tool <group_worker_tool.exe>
 #
 # -Scenario plain     every worker runs to the end of the job

@@ -1,7 +1,7 @@
 // A group worker on its own, without the rest of the daemon: for running a
 // whole group on one machine (several of these against one coordinator).
 //
-//   group_worker_tool --coordinator=127.0.0.1:50061 --ticket-file=PATH [--cpu] [--slow-ms=N]
+//   group_worker_tool --coordinator=127.0.0.1:50061 --ticket-file=PATH [--cpu]
 //
 // --cpu trains on the ArrayFire CPU route with test route evidence, so the
 // tool needs no verified device. Without it the machine's saved compute

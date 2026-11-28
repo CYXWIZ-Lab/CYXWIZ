@@ -1,7 +1,9 @@
 # Distributed training
 
-Status: designed, not built yet. This page is the public summary; the work is
-tracked internally.
+Status: the first phase is built and runs between our own machines (a lab
+experiment, not yet in the product). This page is the public summary; the work
+is tracked internally. Running a node in a group:
+`cyxwiz-server-node/docs/usage/group-training.md`.
 
 ## What it is
 
