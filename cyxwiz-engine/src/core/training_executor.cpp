@@ -1322,7 +1322,9 @@ void TrainingExecutor::Train(
     std::filesystem::path checkpoint_root = config_.checkpoint_dir.empty()
         ? (std::filesystem::current_path() / ".cyxwiz" / "checkpoints")
         : std::filesystem::path(config_.checkpoint_dir);
-    checkpoint_root /= last_run ? last_run->run_id : "training-run";
+    // Every run has a folder of its own; the rounds of a group session share
+    // one (a round saves no checkpoint, and a folder per round piles up).
+    checkpoint_root /= round_run_ ? std::string("group-rounds") : (last_run ? last_run->run_id : std::string("training-run"));
     checkpoint_manager = std::make_unique<CheckpointManager>(checkpoint_root.string());
 
     // Warm start (TOFIX143): a new run that begins from another run's weights.

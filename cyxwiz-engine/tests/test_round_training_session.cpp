@@ -232,6 +232,7 @@ int main() {
     const int hidden = round.at("layers").at(0).at("out").get<int>();
     const std::string graph = Graph(hidden);
 
+    const auto test_started = fs::file_time_type::clock::now();
     const fs::path work = fs::temp_directory_path() / "cyxwiz_round_training_session_test";
     std::error_code ec;
     fs::remove_all(work, ec);
@@ -538,6 +539,21 @@ int main() {
         Check(three.outcome.samples == 6 && three.outcome.rows_done == std::vector<uint64_t>({4, 2}),
               "a round over two parts trains their 6 windows");
         Check(three.outcome.delta != one.outcome.delta, "other rows give another update");
+    }
+
+    // Rounds share one checkpoint folder: they do not leave one behind each.
+    {
+        size_t round_folders = 0;
+        for (const auto& base : {fs::current_path() / ".cyxwiz" / "checkpoints", fs::current_path() / "checkpoints"}) {
+            if (!fs::exists(base, ec)) continue;
+            for (const auto& entry : fs::recursive_directory_iterator(base, ec)) {
+                if (entry.is_directory() && entry.path().filename().string().rfind("train-", 0) == 0 &&
+                    fs::last_write_time(entry.path(), ec) > test_started) {
+                    ++round_folders;
+                }
+            }
+        }
+        Check(round_folders == 0, "rounds made no checkpoint folder of their own (" + std::to_string(round_folders) + ")");
     }
 
     fs::remove_all(work, ec);
