@@ -68,8 +68,6 @@ cyxwiz::TrainingRecipe GraphTrainingRecipe(cyxwiz::DataRegistry& registry,
 GraphTrainingDispatch MakeEngineGraphTrainingDispatch(cyxwiz::DataRegistry& registry, cyxwiz::TrainingManager& tm) {
     return [&registry, &tm](
         cyxwiz::TrainingConfiguration dispatch_config,
-        const std::string& /*dataset_name*/,
-        const std::string& /*label_column*/,
         int epochs,
         int batch_size,
         std::weak_ptr<cyxwiz::TrainingPlotPanel> plot_panel,

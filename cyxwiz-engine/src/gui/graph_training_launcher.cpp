@@ -126,8 +126,6 @@ bool DispatchTrainingOnMainThread(
     cyxwiz::LambdaTask& task,
     GraphTrainingDispatch dispatch,
     cyxwiz::TrainingConfiguration config,
-    const std::string& dataset_name,
-    const std::string& label_column,
     int epochs,
     int batch_size,
     std::weak_ptr<cyxwiz::TrainingPlotPanel> plot_panel,
@@ -143,8 +141,6 @@ bool DispatchTrainingOnMainThread(
     cyxwiz::AsyncTaskManager::Instance().PostToMainThread(
         [dispatch = std::move(dispatch),
          config_ptr,
-         dataset_name,
-         label_column,
          epochs,
          batch_size,
          plot_panel,
@@ -159,8 +155,6 @@ bool DispatchTrainingOnMainThread(
                 }
                 const bool started = dispatch(
                     std::move(*config_ptr),
-                    dataset_name,
-                    label_column,
                     epochs,
                     batch_size,
                     plot_panel,
@@ -1032,8 +1026,6 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                     task,
                     std::move(dispatch),
                     std::move(config),
-                    effective_dataset_name,
-                    effective_label_column,
                     epochs,
                     batch_size,
                     plot_panel,

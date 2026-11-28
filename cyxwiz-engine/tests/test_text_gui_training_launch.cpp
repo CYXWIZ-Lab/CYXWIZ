@@ -1317,8 +1317,6 @@ int main(int argc, char** argv) {
         std::weak_ptr<cyxwiz::TrainingPlotPanel>{},
         [](bool) {},
         [](cyxwiz::TrainingConfiguration,
-           const std::string&,
-           const std::string&,
            int,
            int,
            std::weak_ptr<cyxwiz::TrainingPlotPanel>,
@@ -1341,17 +1339,16 @@ int main(int argc, char** argv) {
     const auto prepared_key = cyxwiz::ComputePreparedDataKey(nodes, training_links, 2, registry, "");
 
     auto dispatch = [&](cyxwiz::TrainingConfiguration dispatch_config,
-                        const std::string& dataset_name,
-                        const std::string& label_column,
                         int epochs,
                         int batch_size,
                         std::weak_ptr<cyxwiz::TrainingPlotPanel>,
                         std::function<void(bool)> callback) {
         dispatch_called.store(true);
+        // The dispatch reads the dataset and its label from the configuration.
+        const std::string dataset_name = dispatch_config.dataset_name;
+        const std::string label_column = dispatch_config.dataset_roles.train.label_column;
         Check(dataset_name == prepared_dataset,
-              "dispatch should receive the prepared dataset");
-        Check(dispatch_config.dataset_name == prepared_dataset,
-              "config dataset name should match the prepared dataset");
+              "dispatch should receive the prepared dataset in the configuration");
         Check(label_column == "y", "dispatch should receive runtime y label");
         Check(dispatch_config.target.primary_column == "y",
               "materialization should reconcile the canonical target column to y");
@@ -1507,23 +1504,21 @@ int main(int argc, char** argv) {
     std::atomic<bool> sparse_dispatch_finished{false};
     auto sparse_dispatch = [&](
         cyxwiz::TrainingConfiguration dispatch_config,
-        const std::string& dataset_name,
-        const std::string& label_column,
         int,
         int batch_size,
         std::weak_ptr<cyxwiz::TrainingPlotPanel>,
         std::function<void(bool)> callback) {
-        Check(dataset_name == sparse_dataset &&
-                  dispatch_config.dataset_name == sparse_dataset,
+        // The dispatch reads the dataset and its label from the configuration.
+        const std::string dataset_name = dispatch_config.dataset_name;
+        const std::string label_column = dispatch_config.dataset_roles.train.label_column;
+        Check(dataset_name == sparse_dataset,
               "sparse dispatch must use the prepared dataset identity");
         auto dataset = registry.GetSparseFeatureDataset(dataset_name);
         Check(dataset != nullptr &&
                   !registry.IsArrowDataset(dataset_name),
               "sparse dispatch must resolve typed CSR without a dense table");
         Check(label_column == dataset->GetLabelName() &&
-                  dispatch_config.target.primary_column == label_column &&
-                  dispatch_config.dataset_roles.train.label_column ==
-                      label_column,
+                  dispatch_config.target.primary_column == label_column,
               "sparse dispatch must reconcile the runtime label truth");
         Check(dispatch_config.input_size ==
                   static_cast<size_t>(dataset->GetNumFeatures()) &&
@@ -1651,8 +1646,6 @@ int main(int argc, char** argv) {
     std::atomic<bool> sequence_dispatch_called{false};
     auto sequence_dispatch = [&](
         cyxwiz::TrainingConfiguration dispatch_config,
-        const std::string&,
-        const std::string&,
         int,
         int,
         std::weak_ptr<cyxwiz::TrainingPlotPanel>,
@@ -1702,7 +1695,7 @@ int main(int argc, char** argv) {
         causal_launch_config.sequence_batch.max_sequence_length = 5;
         std::atomic<bool> dispatched{false};
         auto causal_dispatch = [&](cyxwiz::TrainingConfiguration received,
-                            const std::string&, const std::string&, int, int,
+                            int, int,
                             std::weak_ptr<cyxwiz::TrainingPlotPanel>,
                             std::function<void(bool)>) {
             Check(received.sequence_batch.create_causal_lm_targets,
@@ -1747,13 +1740,14 @@ int main(int argc, char** argv) {
     std::atomic<bool> saved_ners_start_callback{false};
     std::atomic<bool> saved_ners_finish_callback{false};
     auto saved_ners_dispatch = [&](cyxwiz::TrainingConfiguration dispatch_config,
-                                  const std::string& materialized_dataset_name,
-                                  const std::string& label_column,
                                   int epochs,
                                   int batch_size,
                                   std::weak_ptr<cyxwiz::TrainingPlotPanel>,
                                   std::function<void(bool)> callback) {
         saved_ners_dispatch_called.store(true);
+        // The dispatch reads the dataset and its label from the configuration.
+        const std::string materialized_dataset_name = dispatch_config.dataset_name;
+        const std::string label_column = dispatch_config.dataset_roles.train.label_column;
         Check(materialized_dataset_name == kSavedNerDatasetName,
               "saved NER launch should use registered dataset name");
         Check(label_column.empty(),
@@ -1952,18 +1946,14 @@ int main(int argc, char** argv) {
     legacy_text_config.dataset_name = kScopeTextDatasetName;
     std::atomic<bool> legacy_text_dispatch_called{false};
     auto legacy_text_dispatch = [&](cyxwiz::TrainingConfiguration dispatch_config,
-                                    const std::string& dataset_name,
-                                    const std::string& label_column,
                                     int epochs,
                                     int batch_size,
                                     std::weak_ptr<cyxwiz::TrainingPlotPanel>,
                                     std::function<void(bool)> callback) {
         legacy_text_dispatch_called.store(true);
         Check(dispatch_config.dataset_name == kScopeTextDatasetName,
-              "legacy text config should keep original dataset");
-        Check(dataset_name == kScopeTextDatasetName,
               "legacy text dispatch should receive original dataset");
-        Check(label_column == "label",
+        Check(dispatch_config.dataset_roles.train.label_column == "label",
               "legacy text dispatch should keep configured label column");
         Check(epochs == 1, "legacy text epochs should match config");
         Check(batch_size == 2, "legacy text batch size should match config");

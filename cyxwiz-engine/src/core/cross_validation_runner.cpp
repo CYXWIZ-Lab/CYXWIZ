@@ -3,6 +3,7 @@
 #include "arrow_dataset.h"
 #include "arrow_number.h"
 #include "label_vocabulary.h"
+#include "run_resolver.h"
 #include "test_dataset_selection.h"
 #include "test_executor.h"
 #include "training_batcher_setup.h"
@@ -223,13 +224,21 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
             fold.save_best_checkpoint = false;
             fold.checkpoint_dir = scratch.string();
             fold.epochs = epochs;
-            ResolvedTabularDatasets data;
-            data.train_arrow = train_data;
-            data.dev_arrow = val_data;
-            auto built = BuildResolvedTabularTrainingBatchers(fold, data, batch_size);
-            if (!built.ok()) return fail("fold " + std::to_string(k + 1) + ": " + built.error_message);
-
-            TrainingExecutor executor(fold, TakeResolvedExternalBatchers(std::move(built.batchers)));
+            fold.dataset_name = kTrainName;
+            // The fold's run is made as every run is (run_resolver.h): its two
+            // tables are a supplied Training and Validation dataset.
+            RunDatasets tables;
+            tables.arrow = [&train_data, &val_data](const std::string& name) -> std::shared_ptr<ArrowDataset> {
+                if (name == kTrainName) return train_data;
+                if (name == kValidationName) return val_data;
+                return nullptr;
+            };
+            const TrainingRecipe recipe = ResolveRun(fold, tables);
+            std::string made_error = recipe.error;
+            const std::unique_ptr<TrainingExecutor> made =
+                recipe ? recipe.make(fold, batch_size, made_error) : nullptr;
+            if (!made) return fail("fold " + std::to_string(k + 1) + ": " + made_error);
+            TrainingExecutor& executor = *made;
             bool cancelled = false;
             CrossValidationProgress progress{run_number, runs, k + 1, settings.folds, share, 0, epochs, result.regression};
             if (callbacks.on_progress) callbacks.on_progress(progress);

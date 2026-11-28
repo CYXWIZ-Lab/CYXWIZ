@@ -3699,13 +3699,11 @@ std::string MainWindow::StartLearningRateRangeTest(const cyxwiz::LearningRateRan
     // epoch at least per step, the test ends itself.
     auto engine = MakeEngineGraphTrainingDispatch(cyxwiz::DataRegistry::Instance(), cyxwiz::TrainingManager::Instance());
     ::gui::GraphTrainingDispatch dispatch =
-        [engine = std::move(engine), settings](cyxwiz::TrainingConfiguration config, const std::string& dataset_name,
-                                               const std::string& label_column, int, int batch_size,
+        [engine = std::move(engine), settings](cyxwiz::TrainingConfiguration config, int, int batch_size,
                                                std::weak_ptr<cyxwiz::TrainingPlotPanel>, std::function<void(bool)> done) {
             config.learning_rate_range = settings;
             config.learning_rate_range.enabled = true;
-            return engine(std::move(config), dataset_name, label_column, std::max(1, settings.steps), batch_size, {},
-                          std::move(done));
+            return engine(std::move(config), std::max(1, settings.steps), batch_size, {}, std::move(done));
         };
     marked_launch_ = MarkedLaunch{"Learning rate range test", std::move(dispatch), [this](const std::string& why) {
                                       if (model_panel_) model_panel_->RangeLaunchEnded(why);
@@ -3732,11 +3730,13 @@ std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
 // task that reports into the view.
 ::gui::GraphTrainingDispatch MainWindow::MakeFoldsDispatch(const FoldsLaunch& launch) {
     const std::weak_ptr<int> lifetime = test_callback_lifetime_;
-    return [this, launch, lifetime](cyxwiz::TrainingConfiguration config, const std::string& dataset_name,
-                                    const std::string& label_column, int epochs, int batch_size,
+    return [this, launch, lifetime](cyxwiz::TrainingConfiguration config, int epochs, int batch_size,
                                     std::weak_ptr<cyxwiz::TrainingPlotPanel>, std::function<void(bool)>) -> bool {
         if (cyxwiz::TrainingManager::Instance().IsTrainingActive())
             throw std::runtime_error("Train is running; run this again when it has finished.");
+        // The launcher wrote the prepared table and its label into the configuration.
+        const std::string dataset_name = config.dataset_name;
+        const std::string label_column = config.dataset_roles.train.label_column;
         const auto dataset = cyxwiz::DataRegistry::Instance().GetArrowDataset(dataset_name);
         if (!dataset)
             throw std::runtime_error("Cross-validation reads the prepared table from memory, and '" + dataset_name +
@@ -3813,8 +3813,7 @@ void MainWindow::StartTrialsFromGraph(SearchRunner runner, std::vector<MLNode> n
                                                             std::function<void(const std::string&)> not_started) {
     return [nodes = std::move(nodes), links = std::move(links), begin = std::move(begin),
             not_started = std::move(not_started)](
-               cyxwiz::TrainingConfiguration config, const std::string& /*dataset_name*/,
-               const std::string& /*label_column*/, int epochs, int batch_size,
+               cyxwiz::TrainingConfiguration config, int epochs, int batch_size,
                std::weak_ptr<cyxwiz::TrainingPlotPanel>, std::function<void(bool)>) -> bool {
         if (cyxwiz::TrainingManager::Instance().IsTrainingActive()) {
             not_started("Not started: Train is running; start again when it has finished.");

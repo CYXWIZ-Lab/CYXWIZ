@@ -258,9 +258,9 @@ void CheckCausalExternalRoleLaunch(cyxwiz::DataRegistry& registry) {
     std::vector<gui::MLNode> nodes={MakeRoleDataInputNode(10,"Train",train),MakeRoleDataInputNode(11,"Dev",dev)};
     for(auto& node:nodes) node.parameters["label_column"]="";
     std::atomic<bool> prepared{false};
-    auto dispatch=[&](cyxwiz::TrainingConfiguration actual,const std::string& name,const std::string&,
+    auto dispatch=[&](cyxwiz::TrainingConfiguration actual,
         int,int batch,std::weak_ptr<cyxwiz::TrainingPlotPanel>,std::function<void(bool)>) {
-        auto built=cyxwiz::BuildSequenceBatcherFromArrowDataset(registry.GetArrowDataset(name),actual,batch,
+        auto built=cyxwiz::BuildSequenceBatcherFromArrowDataset(registry.GetArrowDataset(actual.dataset_name),actual,batch,
             registry.GetArrowDataset(actual.dataset_roles.dev.dataset_name));
         if(!built.success()) throw std::runtime_error(built.error_message);
         Check(built.batcher->GetNumSamples()==2,"two training windows reach the batcher");
@@ -401,7 +401,7 @@ void CheckMissingValuesFoundByTheLaunchTask(cyxwiz::DataRegistry& registry) {
     bool on_main_thread = false;
     auto result = gui::StartGraphTrainingFromCompiledConfig(
         nodes, {}, std::move(config), registry, {}, [&](bool active) { if (!active) ended.store(true); },
-        [&](cyxwiz::TrainingConfiguration, const std::string&, const std::string&, int, int,
+        [&](cyxwiz::TrainingConfiguration, int, int,
             std::weak_ptr<cyxwiz::TrainingPlotPanel>, std::function<void(bool)>) {
             dispatched.store(true);
             return true;
@@ -444,7 +444,7 @@ void CheckMissingValuesFoundByTheLaunchTask(cyxwiz::DataRegistry& registry) {
     bare_config.dataset_roles.test = {};
     auto bare = gui::StartGraphTrainingFromCompiledConfig(
         nodes, {}, std::move(bare_config), registry, {}, [&](bool active) { if (!active) released.store(true); },
-        [&](cyxwiz::TrainingConfiguration, const std::string&, const std::string&, int, int,
+        [&](cyxwiz::TrainingConfiguration, int, int,
             std::weak_ptr<cyxwiz::TrainingPlotPanel>, std::function<void(bool)>) {
             dispatched.store(true);
             return true;
@@ -514,8 +514,6 @@ int main() {
         std::weak_ptr<cyxwiz::TrainingPlotPanel>{},
         [](bool) {},
         [&](cyxwiz::TrainingConfiguration,
-            const std::string&,
-            const std::string&,
             int,
             int,
             std::weak_ptr<cyxwiz::TrainingPlotPanel>,
@@ -547,8 +545,6 @@ int main() {
             std::weak_ptr<cyxwiz::TrainingPlotPanel>{},
             [](bool) {},
             [&](cyxwiz::TrainingConfiguration,
-                const std::string&,
-                const std::string&,
                 int,
                 int,
                 std::weak_ptr<cyxwiz::TrainingPlotPanel>,
@@ -587,8 +583,6 @@ int main() {
             std::weak_ptr<cyxwiz::TrainingPlotPanel>{},
             [](bool) {},
             [&](cyxwiz::TrainingConfiguration,
-                const std::string&,
-                const std::string&,
                 int,
                 int,
                 std::weak_ptr<cyxwiz::TrainingPlotPanel>,
@@ -626,8 +620,6 @@ int main() {
             std::weak_ptr<cyxwiz::TrainingPlotPanel>{},
             [](bool) {},
             [&](cyxwiz::TrainingConfiguration,
-                const std::string&,
-                const std::string&,
                 int,
                 int,
                 std::weak_ptr<cyxwiz::TrainingPlotPanel>,
@@ -669,8 +661,6 @@ int main() {
             }
         },
         [&](cyxwiz::TrainingConfiguration,
-            const std::string&,
-            const std::string&,
             int,
             int,
             std::weak_ptr<cyxwiz::TrainingPlotPanel>,

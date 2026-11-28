@@ -104,6 +104,30 @@ int main() {
     auto& registry = cyxwiz::DataRegistry::Instance();
     auto table = ReadParquet(parquet);
     Check(table != nullptr && registry.RegisterArrowTable(table, dataset) != nullptr, "dataset applied");
+
+    // The Engine's own store (TOFIX242 2.3b): raw text keeps its table under
+    // the same name, yet Train refuses it as raw text instead of training the
+    // table; the same kind of table under a plain name trains as a table.
+    {
+        const std::string text_name = "raw_reviews";
+        Check(table != nullptr && registry.RegisterArrowTable(table, text_name) != nullptr, "the text's table applied");
+        cyxwiz::DataRegistry::TextDatasetEntry text_entry;
+        text_entry.source_path = "reviews.csv";
+        registry.RegisterTextDataset(text_name, text_entry);
+        cyxwiz::TrainingConfiguration probe;
+        probe.dataset_name = text_name;
+        const auto refused = gui::GraphTrainingRecipe(registry, probe);
+        Check(!refused && refused.error.find("cannot train as raw text") != std::string::npos,
+              "a raw text dataset is refused even with a table under its name: " + refused.error);
+        probe.dataset_name = dataset;
+        const auto table_recipe = gui::GraphTrainingRecipe(registry, probe);
+        Check(static_cast<bool>(table_recipe) && table_recipe.task_name == "Training Model (Arrow)",
+              "the same kind of table under a plain name trains as a table: " + table_recipe.task_name +
+                  table_recipe.error);
+        registry.UnregisterTextDataset(text_name);
+        registry.UnregisterTabularDataset(text_name);
+    }
+
     cyxwiz::GraphCompilerDatasetHooks hooks;
     hooks.is_dataset_registered = [&registry](const std::string& name) {
         return registry.GetArrowDataset(name) != nullptr;
@@ -149,7 +173,7 @@ int main() {
     {
         std::atomic<bool> done{false};
         const auto launch = launch_with(
-            [&](cyxwiz::TrainingConfiguration config, const std::string&, const std::string&, int, int,
+            [&](cyxwiz::TrainingConfiguration config, int, int,
                 std::weak_ptr<cyxwiz::TrainingPlotPanel>, std::function<void(bool)>) {
                 setup.recipe = gui::GraphTrainingRecipe(registry, config);
                 setup.launched = std::move(config);
