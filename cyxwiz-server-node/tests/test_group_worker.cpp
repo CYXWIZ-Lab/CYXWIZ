@@ -8,6 +8,7 @@
 #include <training_group.grpc.pb.h>
 
 #include "group_worker.h"
+#include "fake_cloud_gateway.h"
 
 #include "core/execution_device_preferences.h"
 #include "core/sha256_digest.h"
@@ -20,7 +21,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <chrono>
@@ -216,7 +220,18 @@ public:
             lease->set_rows(4);
             lease = header->add_leases();
             lease->mutable_chunk()->set_chunk_id(1);
-            lease->mutable_chunk()->set_local_path(second_part_);
+            if (cloud_gateway.empty()) {
+                lease->mutable_chunk()->set_local_path(second_part_);
+            } else {
+                // The second part from CyxCloud, with the hash the job expects.
+                auto* source = lease->mutable_chunk()->mutable_source();
+                source->set_dataset_name("tiny_causal_lm_tokens");
+                source->set_gateway_address(cloud_gateway);
+                source->set_file_id("part-1");
+                source->set_access_token("good-token");
+                source->set_file_name("part_1.parquet");
+                lease->mutable_chunk()->set_sha256(cloud_sha256);
+            }
             lease->set_rows(2);
         }
         writer->Write(first);
@@ -263,6 +278,8 @@ public:
     std::vector<ReceivedUpdate> updates;
     std::vector<wire::LeaveRequest> leaves;
     std::string remove_worker;
+    std::string cloud_gateway;  // when set, rounds 2 on lease the second part from CyxCloud
+    std::string cloud_sha256;
     std::atomic<bool> hold_next_round{false};
 
 private:
@@ -295,7 +312,15 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
     REQUIRE(cyxwiz::test::WriteTokenWindows(root, first, 0, 8));
     REQUIRE(cyxwiz::test::WriteTokenWindows(root, second, 8, 2));
 
-    ScriptedCoordinator coordinator(cyxwiz::test::LoadTokenWindowGraph(root).dump(), first.string(), second.string(), 2);
+    // Parts fetched from CyxCloud go under the node's data folder.
+    const fs::path node_data = work / "node_data";
+#ifdef _WIN32
+    _putenv_s("CYXWIZ_NODE_DATA_DIR", node_data.string().c_str());
+#else
+    setenv("CYXWIZ_NODE_DATA_DIR", node_data.string().c_str(), 1);
+#endif
+    ScriptedCoordinator coordinator(cyxwiz::test::LoadTokenWindowGraph(root).dump(), first.string(), second.string(),
+                                    3);
     int port = 0;
     grpc::ServerBuilder builder;
     builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
@@ -312,7 +337,7 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
         REQUIRE(status.state == cyxwiz::servernode::GroupWorkerState::Finished);
         CHECK(status.text == "completed: the script is over");
         CHECK(status.group_id == "scripted-group");
-        CHECK(status.rounds_joined == 2);
+        CHECK(status.rounds_joined == 3);
         CHECK(status.updates_refused == 0);
         // The link as the coordinator measured it.
         CHECK(status.up_mbit == 12.5);
@@ -343,8 +368,8 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
         CHECK(coordinator.initial_header.sha256() == Sha256Of(coordinator.initial_state));
         CHECK(coordinator.initial_header.layout_hash() == description.layout_hash());
 
-        REQUIRE(coordinator.updates.size() == 2);
-        for (size_t index = 0; index < 2; ++index) {
+        REQUIRE(coordinator.updates.size() == 3);
+        for (size_t index = 0; index < 3; ++index) {
             const ReceivedUpdate& update = coordinator.updates[index];
             INFO("round " << index + 1);
             CHECK(update.header.round() == index + 1);
@@ -397,6 +422,51 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
         const auto status = worker.Status();
         CHECK(status.state == cyxwiz::servernode::GroupWorkerState::Failed);
         CHECK(status.text == "The group did not take this node: this ticket is not one of the group's");
+    }
+
+    SECTION("a part from CyxCloud is fetched once, checked, kept for later rounds and removed at the end") {
+        std::ifstream in(second, std::ios::binary);
+        const std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        cyxwiz::server_node::test::FakeGateway gateway;
+        gateway.service.content = content;
+        gateway.service.chunk_size = 4096;
+        {
+            std::lock_guard<std::mutex> lock(coordinator.mutex);
+            coordinator.cloud_gateway = gateway.address();
+            coordinator.cloud_sha256 = Sha256Of(content);
+        }
+        cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
+        worker.Run();
+        const auto status = worker.Status();
+        INFO(status.text);
+        REQUIRE(status.state == cyxwiz::servernode::GroupWorkerState::Finished);
+        CHECK(status.rounds_joined == 3);
+        CHECK(status.parts_fetched == 1);
+        CHECK(status.bytes_fetched == content.size());
+        CHECK(gateway.service.requests == 1);  // rounds 2 and 3 both lease it
+        std::lock_guard<std::mutex> lock(coordinator.mutex);
+        REQUIRE(coordinator.updates.size() == 3);
+        CHECK(coordinator.updates[1].header.samples() == 6);
+        CHECK(coordinator.updates[2].header.samples() == 6);
+        CHECK_FALSE(fs::exists(node_data / "groups" / "scripted-group"));
+    }
+
+    SECTION("a part from CyxCloud that is not the file the job names ends the worker") {
+        cyxwiz::server_node::test::FakeGateway gateway;
+        gateway.service.content = "not the part";
+        {
+            std::lock_guard<std::mutex> lock(coordinator.mutex);
+            coordinator.cloud_gateway = gateway.address();
+            coordinator.cloud_sha256 = std::string(64, '0');
+        }
+        cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
+        worker.Run();
+        const auto status = worker.Status();
+        CHECK(status.state == cyxwiz::servernode::GroupWorkerState::Failed);
+        CHECK(status.text.find("SHA-256 differs") != std::string::npos);
+        std::lock_guard<std::mutex> lock(coordinator.mutex);
+        REQUIRE(coordinator.leaves.size() == 1);
+        CHECK(coordinator.leaves[0].reason() == wire::LeaveRequest::REASON_DATA_ERROR);
     }
 
     SECTION("Stop ends a worker that waits for a coordinator that is not there") {

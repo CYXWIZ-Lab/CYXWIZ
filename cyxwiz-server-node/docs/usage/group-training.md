@@ -14,9 +14,14 @@ Being placed in a group by the CyxWiz platform is not built yet.
 - The coordinator's address (`HOST:PORT`, default port 50061), from whoever
   runs the group.
 - This node's ticket for the group, in a file only you can read.
-- The job's data parts at the paths the coordinator hands out. For now a
-  group worker reads parts from a path (a shared folder, or the same path on
-  every machine); it does not fetch them from CyxCloud yet.
+- The job's data parts. The coordinator names each one either as a file in
+  CyxCloud, which the node fetches through the front door (for example
+  `https://192.168.1.180`) with the job's access token, or as a path on the
+  node. A relative path is read from the node's working folder, so each
+  machine can keep the parts in its own place. Parts from CyxCloud are kept in
+  the node's data folder (`CYXWIZ_NODE_DATA_DIR`, under `groups\<group>`)
+  while the node is in the group, fetched once each, checked against the
+  hash the job gives, and deleted when the node leaves the group.
 - A verified compute device, as for any training job (`--doctor`).
 
 ## Start
@@ -42,6 +47,7 @@ ends". When the group ends the node serves as before.
 | `joined group ... as worker N` | The ticket was accepted. |
 | `model built (... values exchanged, layout ...); warm-up ...` | The model is built on this node's device and a few steps were timed. The coordinator works out this node's speed from that. |
 | `link to the coordinator: up ... Mbit/s, down ... Mbit/s, round trip ... ms` | The coordinator measured this node's connection (it sends and receives 8 MiB each way, timed on its side). |
+| `data part N fetched from CyxCloud (B bytes)` | A part this node had not fetched before; later rounds reuse it. |
 | `round R: S steps, N samples, loss L, update sent in T s` | One round done and its update accepted. |
 | `round R: the update was not taken: ...` | The coordinator refused the update, with the reason. The node goes on with the next round. |
 | `Group finished: ...` | The job ended (completed, or a limit was reached). |
@@ -78,6 +84,7 @@ reproduced; the log says so.
 | `Group ticket: ...` | The ticket file is missing, empty, or readable by others. |
 | `The group did not take this node: this ticket is not one of the group's` | The ticket is not in the coordinator's job, or has a line end or space the job's copy does not. |
 | `The group did not take this node: this node built another model than the group's` | This node has another graph or another node version than the group's first node. |
-| `data part N is not a path this node can read` | The coordinator handed out a CyxCloud part; group workers read paths only for now. |
+| `data part N from CyxCloud is not the file the job names (its SHA-256 differs)` | The file in CyxCloud is not the one the job was made for. Make the job file again from the current parts. |
+| A CyxCloud error naming the gateway (token, file, unreachable) | The access token in the job has expired or does not cover the file, or the node cannot reach the front door. Check with the CyxCloud CLI from the node. |
 | `the leased file could not be read: ...` | The path does not exist on this machine. Use a share every node can reach at the same path. |
 | `round_device_changed` | The node's compute device was changed while it was in a group. Restart the node; it joins again and goes on. |

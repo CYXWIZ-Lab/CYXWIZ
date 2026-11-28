@@ -477,6 +477,7 @@ if(CYXWIZ_BUILD_TESTS)
     add_executable(test_group_worker
         tests/test_group_worker.cpp
         src/group_worker.cpp
+        src/cloud_dataset_fetcher.cpp
     )
     target_include_directories(test_group_worker PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -506,6 +507,7 @@ if(CYXWIZ_BUILD_TESTS)
     add_executable(group_worker_tool
         tests/group_worker_tool.cpp
         src/group_worker.cpp
+        src/cloud_dataset_fetcher.cpp
         src/core/secret_file.cpp
     )
     target_include_directories(group_worker_tool PRIVATE

@@ -11,6 +11,8 @@
 #include "core/round_training_session.h"
 #include "core/round_update_codec.h"
 #include "core/sha256_digest.h"
+#include "cloud_dataset_fetcher.h"
+#include "node_data_dir.h"
 #include "node_group_state.h"
 #include "node_job_route.h"
 
@@ -19,6 +21,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -94,14 +98,9 @@ bool TrainingInputName(const std::string& graph_json, std::string& name, std::st
     return true;
 }
 
-bool LocalPath(const pb::ChunkGrant& chunk, std::string& path, std::string& error) {
-    if (!chunk.has_local_path() || chunk.local_path().empty()) {
-        error = "data part " + std::to_string(chunk.chunk_id()) + " is not a path this node can read; parts from CyxCloud "
-                "are not fetched by a group worker yet";
-        return false;
-    }
-    path = chunk.local_path();
-    return true;
+// Where a group's data parts are kept on this node while it is in the group.
+std::filesystem::path GroupDataDir(const std::string& group_id) {
+    return NodeDataRoot() / "groups" / server_node::SafeCloudFileName(group_id.empty() ? "group" : group_id);
 }
 
 }  // namespace
@@ -195,7 +194,7 @@ public:
         worker_.Set(GroupWorkerState::BuildingModel);
         std::string error;
         std::string sample_path;
-        if (!TrainingInputName(job_.model_definition(), dataset_name_, error) || !LocalPath(job_.sample(), sample_path, error)) {
+        if (!TrainingInputName(job_.model_definition(), dataset_name_, error) || !PartFile(job_.sample(), sample_path, error)) {
             return Fail(pb::LeaveRequest::REASON_DATA_ERROR, error);
         }
         GraphTrainingJobRequest request;
@@ -445,7 +444,7 @@ public:
         std::string error;
         for (const pb::RowLease& lease : header.leases()) {
             std::string path;
-            if (!LocalPath(lease.chunk(), path, error)) return Fail(pb::LeaveRequest::REASON_DATA_ERROR, error);
+            if (!PartFile(lease.chunk(), path, error)) return Fail(pb::LeaveRequest::REASON_DATA_ERROR, error);
             data.leases.push_back({path, lease.row_offset(), lease.rows()});
         }
         // Stop training in time for the update to arrive: the last upload's
@@ -619,7 +618,64 @@ private:
 
     size_t PieceBytes() const { return std::clamp<size_t>(settings_.piece_bytes(), 64 * 1024, 2 * 1024 * 1024); }
 
+    // A data part as a file on this node: its path, or the part fetched from
+    // CyxCloud into the group's folder (once; later rounds reuse it).
+    bool PartFile(const pb::ChunkGrant& chunk, std::string& path, std::string& error) {
+        if (chunk.has_local_path() && !chunk.local_path().empty()) {
+            path = chunk.local_path();
+            return true;
+        }
+        if (!chunk.has_source()) {
+            error = "data part " + std::to_string(chunk.chunk_id()) + " names no file";
+            return false;
+        }
+        if (const auto known = fetched_.find(chunk.chunk_id()); known != fetched_.end()) {
+            path = known->second;
+            return true;
+        }
+        // One folder per part: the fetcher names the file after the dataset.
+        const std::filesystem::path folder = GroupDataDir(job_.group_id()) / ("part_" + std::to_string(chunk.chunk_id()));
+        server_node::CloudDatasetFetcher fetcher(folder);
+        {
+            std::lock_guard<std::mutex> lock(worker_.mutex_);
+            worker_.cancel_fetch_ = [&fetcher] { fetcher.Cancel(); };
+        }
+        std::filesystem::path file;
+        const bool fetched = fetcher.Fetch(chunk.source(), file, error);
+        {
+            std::lock_guard<std::mutex> lock(worker_.mutex_);
+            worker_.cancel_fetch_ = nullptr;
+        }
+        if (!fetched) return false;
+        if (!chunk.sha256().empty()) {
+            std::string digest;
+            if (!Sha256File(file, digest, error)) return false;
+            if (digest != chunk.sha256()) {
+                error = "data part " + std::to_string(chunk.chunk_id()) + " from CyxCloud is not the file the job names "
+                        "(its SHA-256 differs)";
+                std::error_code ignored;
+                std::filesystem::remove(file, ignored);
+                return false;
+            }
+        }
+        worker_.Update([&](GroupWorkerStatus& status) {
+            ++status.parts_fetched;
+            status.bytes_fetched += fetcher.bytes_received();
+        });
+        spdlog::info("Group worker: data part {} fetched from CyxCloud ({} bytes)", chunk.chunk_id(), fetcher.bytes_received());
+        path = file.string();
+        fetched_[chunk.chunk_id()] = path;
+        return true;
+    }
+
+public:
+    // The group's data parts on this node, removed when the worker is done.
+    std::filesystem::path DataDir() const { return GroupDataDir(job_.group_id()); }
+    bool HasJob() const { return joined_once_; }
+
+private:
     GroupWorker& worker_;
+    std::map<uint32_t, std::string> fetched_;
     std::unique_ptr<pb::TrainingGroupService::Stub> stub_;
     std::unique_ptr<RoundTrainingSession> session_;
     pb::GroupJobSpec job_;
@@ -652,6 +708,7 @@ void GroupWorker::Stop() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (active_call_) active_call_->TryCancel();
+        if (cancel_fetch_) cancel_fetch_();
     }
     if (thread_.joinable()) thread_.join();
 }
@@ -706,6 +763,11 @@ void GroupWorker::Run() {
         session.Abort(error.what());
     } catch (...) {
         session.Abort("an unknown error");
+    }
+    // The parts fetched for the group go with it.
+    if (session.HasJob()) {
+        std::error_code ignored;
+        std::filesystem::remove_all(session.DataDir(), ignored);
     }
     const GroupWorkerStatus status = Status();
     spdlog::info("Group worker: {}{}{}", GroupWorkerStateName(status.state), status.text.empty() ? "" : ": ", status.text);

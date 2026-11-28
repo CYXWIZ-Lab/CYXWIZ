@@ -65,6 +65,8 @@ struct GroupWorkerStatus {
     double last_loss = 0.0;
     uint64_t rounds_joined = 0;
     uint64_t updates_refused = 0;
+    uint64_t parts_fetched = 0;  // data parts downloaded from CyxCloud
+    uint64_t bytes_fetched = 0;
     uint64_t state_values = 0;   // values exchanged each round
     // The link as the coordinator measured it (0 until measured).
     double up_mbit = 0.0;
@@ -105,6 +107,7 @@ private:
     mutable std::mutex mutex_;
     GroupWorkerStatus status_;
     grpc::ClientContext* active_call_ = nullptr;  // cancelled by Stop
+    std::function<void()> cancel_fetch_;           // likewise, a CyxCloud download
     friend class Session;
 };
 
