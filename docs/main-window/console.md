@@ -31,10 +31,10 @@ logs, the devices and training; the **Python REPL** is described in
 | Session | Needs a project | Tabs | What it is |
 | --- | --- | --- | --- |
 | **Python REPL** | Yes | One | Python, see [Use the Python console](../user-guide/scripting/python-console.md) |
-| **Agent LLM** | Yes | One | Questions to an assistant plugin, see [Agent LLM](#agent-llm) |
+| **Agent LLM** | Yes | One | Questions to an assistant plugin, see [Agent LLM](agent-llm-and-shells.md#agent-llm) |
 | **Commands** | No | One | See [Searching from Commands](#searching-from-commands) |
 | **Logs** | No | One | The Engine's log; open when the Engine starts |
-| **PowerShell**, **Git Bash**, **Command Prompt** (Windows); **Shell** (Linux, macOS) | Yes | Any number, numbered (**PowerShell 1**, **PowerShell 2**) | A terminal in the project folder, see [Local shells](#local-shells) |
+| **PowerShell**, **Git Bash**, **Command Prompt** (Windows); **Shell** (Linux, macOS) | Yes | Any number, numbered (**PowerShell 1**, **PowerShell 2**) | A terminal in the project folder, see [Local shells](agent-llm-and-shells.md#local-shells) |
 
 - Without an open project, the project sessions are greyed out: "Open a
   project to create this session."
