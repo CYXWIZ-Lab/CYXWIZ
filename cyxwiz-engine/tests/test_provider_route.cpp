@@ -853,9 +853,15 @@ void TestStrictPathPlan() {
           "provider_disabled: " + (entry ? entry->path_reason : std::string("no entry")));
     const std::string refusal = plan.StrictBlockerSummary();
     Check(!plan.IsStrictlyExecutable(), "Strict + path refuses a CUDA run whose provider is turned off");
-    Check(Contains(refusal, "recurrent") && Contains(refusal, "cyxwiz.nvidia-cublas-cell") && Contains(refusal, "CUDA") &&
-              Contains(refusal, "provider_disabled") && Contains(refusal, "CYXWIZ_DISABLE_NEURAL_PROVIDERS"),
-          "the refusal names the family, the expected path, the reason and what to do: " + refusal);
+    // Plain words for the person: the part, the path it should take, where it
+    // would run, why and what to do. No family name, provider id or reason code.
+    Check(refusal == "The recurrent layer LSTM should run on the NVIDIA provider on CUDA, but would run on ArrayFire: "
+                     "Neural providers turned off. Unset CYXWIZ_DISABLE_NEURAL_PROVIDERS and start again to use them.",
+          "the refusal in plain words: " + refusal);
+    // The ids and the reason code are beside it, for the log
+    Check(plan.StrictBlockerCodeSummary() ==
+              "LSTM family=recurrent expected=cyxwiz.nvidia-cublas-cell planned=arrayfire reason=provider_disabled",
+          "the refusal's codes: " + plan.StrictBlockerCodeSummary());
     Check(entry && entry->physical_device == "pci:test:0000:01:00.0" && entry->runtime_device == "cuda:0",
           "the entry carries the physical and the runtime-local device identity: " +
               (entry ? entry->runtime_device : std::string()));
@@ -881,8 +887,12 @@ void TestStrictPathPlan() {
                   record.policy == "strict",
               "one deviation, judged against the requested device, and worth a warning");
         const std::string line = cyxwiz::ComputePathRecordLine(record);
-        Check(Contains(line, "off the expected path on CUDA") && Contains(line, "provider_disabled"),
-              "the outcome line says so: " + line);
+        Check(line == "Compute path off the expected path on CUDA (1 of 1 provider parts): LSTM: expected the NVIDIA "
+                      "provider, planned ArrayFire, ran ArrayFire: Neural providers turned off. Unset CYXWIZ_DISABLE_NEURAL_PROVIDERS and start again to use them.",
+              "the outcome line says so in plain words: " + line);
+        Check(cyxwiz::ComputePathRecordDeviationCodes(record) ==
+                  "LSTM: expected cyxwiz.nvidia-cublas-cell, planned ArrayFire, ran ArrayFire: provider_disabled: Neural providers turned off. Unset CYXWIZ_DISABLE_NEURAL_PROVIDERS and start again to use them.",
+              "and its ids and code are in the record's row text: " + cyxwiz::ComputePathRecordDeviationCodes(record));
         // The ArrayFire-only families are in the record too, as expected
         const auto loss = std::find_if(record.rows.begin(), record.rows.end(),
                                        [](const cyxwiz::ComputePathRecordRow& r) { return r.family == "loss"; });
@@ -923,7 +933,9 @@ void TestStrictPathPlan() {
         plan = cyxwiz::BuildExecutionPlacementPlan(config, context);
         entry = LstmEntry(plan);
         Check(entry && entry->expected_path == "cyxwiz.nvidia-cublas-cell" && entry->planned_path == "arrayfire" &&
-                  entry->path_reason == "backend_unavailable" && Contains(entry->path_detail, "arrayfire_cpu"),
+                  entry->path_reason == "backend_unavailable" &&
+                  entry->path_detail ==
+                      "The chosen device failed its check and the run recovered on the CPU (device check failed).",
               "a run that fell back to the CPU cannot pass by meeting the CPU's expectations: " +
                   (entry ? entry->path_reason + " " + entry->path_detail : std::string()));
         const auto record = cyxwiz::JoinComputePathRecord(plan, {}, context, true);
@@ -977,18 +989,29 @@ void TestRLPlan() {
               part(plan, "environment")->status == cyxwiz::ExecutionPlacementStatus::DeclaredHostBoundary,
           "the environment is a declared host boundary");
     Check(!plan.fingerprint.empty() && !plan.summary.empty(), "the RL plan has a fingerprint and a summary");
-    Check(plan.strict_blockers.size() == 5 && Contains(plan.StrictBlockerSummary(), "fused_mlp") &&
-              Contains(plan.StrictBlockerSummary(), "provider_disabled"),
-          "Strict + path refuses the PPO run on CUDA with providers off, part by part: " + plan.StrictBlockerSummary());
+    Check(plan.strict_blockers.size() == 5 &&
+              plan.strict_blockers[0] == "The networks should run on the NVIDIA provider on CUDA, but would run on "
+                                         "ArrayFire: Neural providers turned off. Unset CYXWIZ_DISABLE_NEURAL_PROVIDERS and start again to use them." &&
+              Contains(plan.strict_blockers[1], "The Adam step should run on the NVIDIA provider on CUDA") &&
+              Contains(plan.strict_blockers[2], "PPO's sampling should run on") &&
+              Contains(plan.strict_blockers[3], "PPO's loss should run on") &&
+              Contains(plan.strict_blockers[4], "PPO's advantages (GAE) should run on"),
+          "Strict + path refuses the PPO run on CUDA with providers off, part by part, in plain words: " +
+              plan.StrictBlockerSummary());
+    Check(!Contains(plan.StrictBlockerSummary(), "fused_mlp") && !Contains(plan.StrictBlockerSummary(), "provider_disabled") &&
+              !Contains(plan.StrictBlockerSummary(), "cyxwiz."),
+          "no family name, reason code or provider id in the refusal");
+    Check(Contains(plan.StrictBlockerCodeSummary(), "networks family=fused_mlp expected=cyxwiz.nvidia-cublas-cell") &&
+              Contains(plan.StrictBlockerCodeSummary(), "reason=provider_disabled"),
+          "they are in its codes: " + plan.StrictBlockerCodeSummary());
     plan = cyxwiz::BuildRLExecutionPlacementPlan(config, DeviceContext("arrayfire_cuda", ExecutionPolicy::Strict));
     Check(plan.IsStrictlyExecutable(), "the same PPO run starts under Strict: " + plan.StrictBlockerSummary());
     {
         // Its record's line names the five parts once: they left their path the same way
         const auto context = DeviceContext("arrayfire_cuda", ExecutionPolicy::Strict);
         const std::string line = cyxwiz::ComputePathRecordLine(cyxwiz::JoinComputePathRecord(plan, {}, context, true));
-        Check(Contains(line, "(5 of 5 provider parts): networks, Adam, PPO sample, PPO loss, PPO GAE: expected "
-                             "cyxwiz.nvidia-cublas-cell, planned ArrayFire, ran ArrayFire") &&
-                  line.find("provider_disabled") == line.rfind("provider_disabled"),
+        Check(line == "Compute path off the expected path on CUDA (5 of 5 provider parts): networks, Adam, PPO sample, "
+                      "PPO loss, PPO GAE: expected the NVIDIA provider, planned ArrayFire, ran ArrayFire: Neural providers turned off. Unset CYXWIZ_DISABLE_NEURAL_PROVIDERS and start again to use them.",
               "parts off their path for one reason share one entry of the line: " + line);
     }
     plan = cyxwiz::BuildRLExecutionPlacementPlan(config, DeviceContext("arrayfire_cpu", ExecutionPolicy::StrictPath));
@@ -999,6 +1022,80 @@ void TestRLPlan() {
               part(plan, "networks")->expected_path_status == "planned" &&
               part(plan, "networks")->expected_path == "arrayfire",
           "on OpenCL the fused kernels are planned: ArrayFire is today's expected path");
+
+    // Networks that are not a chain of Dense layers and fused activations
+    // (here a Layer Norm) are outside the fused family: a graph's Dense
+    // layers, expected on ArrayFire, so no deviation and no refusal for them.
+    // The other parts are still judged.
+    {
+        auto with_norm = config;
+        cyxwiz::CompiledLayer norm;
+        norm.type = gui::NodeType::LayerNorm;
+        with_norm.policy_layers.insert(with_norm.policy_layers.begin() + 2, norm);
+        plan = cyxwiz::BuildRLExecutionPlacementPlan(with_norm, DeviceContext("arrayfire_cuda", ExecutionPolicy::StrictPath));
+        const auto* networks = part(plan, "networks");
+        Check(networks && networks->compute_family == "dense_matmul" && networks->expected_path == "arrayfire" &&
+                  networks->planned_path == "arrayfire" && networks->path_reason.empty() &&
+                  !cyxwiz::IsStrictPathBlocker(*networks),
+              "networks that are not a fusable chain are a graph's Dense layers: ArrayFire, no deviation");
+        Check(plan.strict_blockers.size() == 4, "the other four parts are still refused with providers off");
+        // What the run reports for them carries the same family, so the record does not call it a deviation
+        cyxwiz::FusedMlp::Refusal not_fusable;
+        not_fusable.text = "LayerNorm is not a Dense layer or a fused activation";
+        const cyxwiz::rl::NetworkRoute route = cyxwiz::rl::ArrayFireNetworkRoute(not_fusable, "policy network");
+        const cyxwiz::ComputePathPart ran = cyxwiz::rl::NetworksPart(route);
+        const auto context = DeviceContext("arrayfire_cuda", ExecutionPolicy::Strict);
+        const auto record = cyxwiz::JoinComputePathRecord(
+            cyxwiz::BuildRLExecutionPlacementPlan(with_norm, context), {ran}, context, true);
+        const auto row = std::find_if(record.rows.begin(), record.rows.end(),
+                                      [](const cyxwiz::ComputePathRecordRow& r) { return r.what == "networks"; });
+        Check(route.not_a_chain && ran.family == "dense_matmul" && row != record.rows.end() && !row->deviation &&
+                  row->ran == "arrayfire" && row->expected == "arrayfire",
+              "and the run's record agrees");
+        // A real chain the provider is missing for stays the fused family's, off its path
+        cyxwiz::FusedMlp::Refusal missing;
+        missing.no_provider = true;
+        missing.reason = "provider_disabled";
+        Check(!cyxwiz::rl::ArrayFireNetworkRoute(missing).not_a_chain &&
+                  cyxwiz::rl::NetworksPart(cyxwiz::rl::ArrayFireNetworkRoute(missing)).family == "fused_mlp",
+              "a chain whose provider is missing is still the fused family's");
+    }
+
+    // The joint Adam step is planned with the count the trainers check their
+    // own step against (rl/joint_adam_steps.h). SAC's critics step holds the
+    // entropy weight when it is learned: with seven hidden Dense layers a
+    // Q network has 16 tensors, so the step is 33 with it (over the
+    // provider's 32) and 32 without.
+    {
+        auto sac = config;
+        sac.algorithm = cyxwiz::RLAlgorithm::SAC;
+        sac.q_layers.clear();
+        for (int i = 0; i < 7; ++i) {
+            cyxwiz::CompiledLayer dense;
+            dense.type = gui::NodeType::Dense;
+            dense.units = 64;
+            sac.q_layers.push_back(dense);
+            cyxwiz::CompiledLayer relu;
+            relu.type = gui::NodeType::ReLU;
+            sac.q_layers.push_back(relu);
+        }
+        sac.sac.ent_coef_auto = true;
+        Check(cyxwiz::rl_placement_detail::JointAdamTensors(sac) == 33, "SAC's critics step counts the entropy weight: 33");
+        sac.sac.ent_coef_auto = false;
+        Check(cyxwiz::rl_placement_detail::JointAdamTensors(sac) == 32, "and 32 without it");
+        Check(cyxwiz::rl::SacCriticsAdamTensors(16, true) == 33 && cyxwiz::rl::Td3CriticsAdamTensors(16) == 32 &&
+                  cyxwiz::rl::DqnAdamTensors(16) == 16 && cyxwiz::rl::ActorAdamTensors(6) == 6 &&
+                  cyxwiz::rl::PpoAdamTensors(6, 6, true) == 13 && cyxwiz::rl::PpoAdamTensors(6, 6, false) == 12,
+              "the joint step of each learner");
+        auto td3 = sac;
+        td3.algorithm = cyxwiz::RLAlgorithm::TD3;
+        auto dqn = sac;
+        dqn.algorithm = cyxwiz::RLAlgorithm::DQN;
+        Check(cyxwiz::rl_placement_detail::JointAdamTensors(td3) == 32 &&
+                  cyxwiz::rl_placement_detail::JointAdamTensors(dqn) == 16 &&
+                  cyxwiz::rl_placement_detail::JointAdamTensors(config) == 13,
+              "TD3's critics, DQN's network, PPO's policy, value and log std");
+    }
 
     // An off-policy learner: networks and Adam, and its replay buffer
     auto sac = config;
@@ -1074,12 +1171,178 @@ void TestMidRunDecline() {
     const auto kept = cyxwiz::JoinComputePathRecord(plan, {met}, context, true);
     Check(kept.Deviations() == 0 && cyxwiz::ComputePathRecordViolations(kept).empty() &&
               Contains(cyxwiz::ComputePathRecordLine(kept), "as expected") &&
-              Contains(cyxwiz::ComputePathRecordLine(kept), "LSTM on cyxwiz.test-cpu-stub"),
+              cyxwiz::ComputePathRecordLine(kept) ==
+                  "Compute path as expected on the CPU: LSTM on the provider cyxwiz.test-cpu-stub.",
           "a run on its expected path: " + cyxwiz::ComputePathRecordLine(kept));
     // Before the run ends, a part that has not run yet is not judged
     const auto early = cyxwiz::JoinComputePathRecord(plan, {}, context, false);
     Check(early.Deviations() == 0 && early.rows[0].ran.empty(), "a part that has not run yet is not a deviation");
     cyxwiz::NeuralProviderRegistry::Instance().UnregisterForTesting("cyxwiz.test-cpu-stub");
+}
+
+// A part that ran and that the plan has no row for is in the record too: a
+// layer the plan could not class before the run still asks its provider at
+// run time, and a decline there must reach the record and fail a gate.
+void TestUnplannedPart() {
+    using cyxwiz::ExecutionPolicy;
+    const auto context = DeviceContext("arrayfire_cuda", ExecutionPolicy::StrictPath);
+    cyxwiz::ExecutionPlacementPlan plan;  // no fused_attention entry
+    cyxwiz::ComputePathPart part;
+    part.family = "fused_attention";
+    part.what = "MultiHeadAttention";
+    part.provider_id = "cyxwiz.nvidia-cublas-cell";
+    part.ran = 10;
+    part.declined = 2;
+    part.mixed = true;
+    part.reason = "nvidia_provider_unsupported_contract";
+    part.detail = "attention head_dim must be 1..128";
+    const auto record = cyxwiz::JoinComputePathRecord(plan, {part}, context, true);
+    Check(record.rows.size() == 1 && record.rows[0].family == "fused_attention" &&
+              record.rows[0].expected == "cyxwiz.nvidia-cublas-cell" && record.rows[0].status == "shipped" &&
+              record.rows[0].planned.empty() && record.rows[0].declined == 2 && record.rows[0].deviation &&
+              record.rows[0].required,
+          "a tally part with no plan row becomes a row, judged against the registry of record");
+    Check(cyxwiz::ComputePathRecordViolations(record).size() == 1 && record.OffExpectedPath(),
+          "so its mid-run decline fails a Strict + path gate");
+    const std::string line = cyxwiz::ComputePathRecordLine(record);
+    Check(line == "Compute path off the expected path on CUDA (1 of 1 provider parts): MultiHeadAttention: expected the "
+                  "NVIDIA provider, planned at run time, ran the NVIDIA provider, some calls on ArrayFire (10 provider "
+                  "calls, 2 declined): attention head_dim must be 1..128",
+          "its line: " + line);
+    // An op of a family ArrayFire is expected for on the device is a row and no deviation
+    const auto cpu_context = DeviceContext("arrayfire_cpu", ExecutionPolicy::StrictPath);
+    cyxwiz::ComputePathPart not_served;
+    not_served.family = "fused_attention";
+    not_served.what = "MultiHeadAttention";
+    not_served.not_served = 1;
+    const auto on_cpu = cyxwiz::JoinComputePathRecord(plan, {not_served}, cpu_context, true);
+    Check(on_cpu.rows.size() == 1 && on_cpu.rows[0].expected == "arrayfire" && !on_cpu.rows[0].deviation &&
+              cyxwiz::ComputePathRecordViolations(on_cpu).empty(),
+          "on the CPU the same part is expected on ArrayFire");
+
+    // An attention layer whose shapes are not known before the run keeps the
+    // fused family, with nothing planned: no pre-run blocker, judged at the end
+    cyxwiz::TrainingConfiguration config;
+    config.batch_size = 2;
+    cyxwiz::CompiledLayer attention;
+    attention.node_id = 41;
+    attention.name = "Attention";
+    attention.type = gui::NodeType::MultiHeadAttention;  // input_shape left empty: not known
+    config.layers.push_back(attention);
+    cyxwiz::BackendPlacementEntry placement;
+    placement.node_id = attention.node_id;
+    placement.node_name = attention.name;
+    placement.node_type = "MultiHeadAttention";
+    placement.status = cyxwiz::BackendPlacementStatus::Gpu;
+    placement.reason_code = cyxwiz::BackendPlacementReason::ArrayFireTensorOpCapable;
+    config.backend_placements.push_back(placement);
+    cyxwiz::SetNeuralProvidersDisabledForTesting(true);
+    auto built = cyxwiz::BuildExecutionPlacementPlan(config, context);
+    const auto found = std::find_if(built.entries.begin(), built.entries.end(),
+                                    [](const cyxwiz::BackendPlacementEntry& e) { return e.node_id == 41; });
+    Check(found != built.entries.end() && found->compute_family == "fused_attention" && found->planned_path.empty() &&
+              found->expected_path == "cyxwiz.nvidia-cublas-cell" && built.IsStrictlyExecutable(),
+          "attention with unknown shapes: the fused family, nothing planned, no pre-run blocker: " +
+              built.StrictBlockerSummary());
+    // The same rule for a layer that reaches the plan without a compiler placement (the model-forward loop)
+    cyxwiz::TrainingConfiguration bare = LstmConfig();
+    bare.backend_placements.clear();
+    bare.layers[0].input_shape.clear();  // shapes not known
+    built = cyxwiz::BuildExecutionPlacementPlan(bare, context);
+    const auto* lstm = LstmEntry(built);
+    Check(lstm && lstm->compute_family == "recurrent" && lstm->planned_path.empty() && built.IsStrictlyExecutable(),
+          "an LSTM with unknown shapes and no compiler placement is no pre-run blocker either: " +
+              built.StrictBlockerSummary());
+    bare = LstmConfig();
+    bare.backend_placements.clear();  // shapes known, providers off: planned on ArrayFire, a blocker
+    built = cyxwiz::BuildExecutionPlacementPlan(bare, context);
+    lstm = LstmEntry(built);
+    Check(lstm && lstm->planned_path == "arrayfire" && lstm->path_reason == "provider_disabled" &&
+              !built.IsStrictlyExecutable(),
+          "with its shapes known it is judged before the run, as a layer the compiler placed");
+    cyxwiz::SetNeuralProvidersDisabledForTesting(false);
+
+    // Another provider than the expected one is not the expected path: the
+    // refusal says which provider was found
+    cyxwiz::BackendPlacementEntry other;
+    other.node_name = "LSTM";
+    other.compute_family = "recurrent";
+    other.expected_path = "cyxwiz.nvidia-cublas-cell";
+    other.expected_path_status = "shipped";
+    other.planned_path = "vendor.other-provider";
+    Check(cyxwiz::IsStrictPathBlocker(other) &&
+              cyxwiz::StrictPathBlockerText(other, cyxwiz::DeviceType::CUDA) ==
+                  "The recurrent layer LSTM should run on the NVIDIA provider on CUDA, but would run on another provider "
+                  "(vendor.other-provider): only the provider this Engine ships for the device is its expected path.",
+          "another provider ahead of the expected one: " +
+              cyxwiz::StrictPathBlockerText(other, cyxwiz::DeviceType::CUDA));
+}
+
+// With the NVIDIA provider there: the plan asks the joint Adam step with the
+// count the trainer's step has. SAC's critics step at the provider's limit of
+// 32 tensors is over it once the entropy weight is learned.
+void TestAdamBoundaryPlan() {
+    using cyxwiz::ExecutionPolicy;
+    if (cyxwiz::NeuralProviderRegistry::Instance().ListServing({cyxwiz::DeviceType::CUDA, 0}).empty()) {
+        std::cout << "joint Adam boundary against the provider not checked: no provider serves CUDA here\n";
+        return;
+    }
+    auto sac = PpoPlanConfig();
+    sac.algorithm = cyxwiz::RLAlgorithm::SAC;
+    sac.q_layers.clear();
+    for (int i = 0; i < 7; ++i) {
+        cyxwiz::CompiledLayer dense;
+        dense.type = gui::NodeType::Dense;
+        dense.units = 64;
+        sac.q_layers.push_back(dense);
+        cyxwiz::CompiledLayer relu;
+        relu.type = gui::NodeType::ReLU;
+        sac.q_layers.push_back(relu);
+    }
+    const auto adam = [](const cyxwiz::ExecutionPlacementPlan& plan) {
+        const auto it = std::find_if(plan.entries.begin(), plan.entries.end(),
+                                     [](const cyxwiz::BackendPlacementEntry& e) { return e.node_name == "Adam"; });
+        return it == plan.entries.end() ? nullptr : &*it;
+    };
+    const auto context = DeviceContext("arrayfire_cuda", ExecutionPolicy::StrictPath);
+    sac.sac.ent_coef_auto = false;
+    auto plan = cyxwiz::BuildRLExecutionPlacementPlan(sac, context);
+    Check(adam(plan) && adam(plan)->planned_path == "cyxwiz.nvidia-cublas-cell",
+          "32 tensors: the plan places the joint Adam step on the provider");
+    sac.sac.ent_coef_auto = true;
+    plan = cyxwiz::BuildRLExecutionPlacementPlan(sac, context);
+    Check(adam(plan) && adam(plan)->planned_path == "arrayfire" &&
+              adam(plan)->path_reason == "nvidia_provider_unsupported_contract",
+          "33 tensors with the learned entropy weight: the plan knows the provider declines, as the run would find");
+    const std::string refusal = plan.StrictBlockerSummary();
+    Check(Contains(refusal, "The Adam step should run on the NVIDIA provider on CUDA, but would run on ArrayFire: The "
+                            "NVIDIA provider does not take it: adam_step takes 1 to 32 tensors."),
+          "and Strict + path refuses it before the run, in plain words: " + refusal);
+}
+
+// A run's trace says the run was strict for both strict levels: its
+// residency verdict, kept in the trace and shown in the Studio Debugger
+void TestTraceVerdict() {
+    using cyxwiz::ExecutionPolicy;
+    auto& trace = cyxwiz::TrainingTraceCollector::Instance();
+    const std::pair<ExecutionPolicy, const char*> expected[] = {
+        {ExecutionPolicy::Compatibility, "compatibility_completed"},
+        {ExecutionPolicy::Strict, "strict_arrayfire_declared_boundaries"},
+        {ExecutionPolicy::StrictPath, "strict_arrayfire_declared_boundaries"}};
+    for (const auto& [policy, verdict] : expected) {
+        trace.StartRun(std::string("policy-verdict-") + cyxwiz::ExecutionPolicyName(policy));
+        auto context = CpuContext();
+        context.execution_policy = policy;
+        context.activation_succeeded = true;
+        context.execution_validated = true;
+        trace.RecordExecutionDeviceContext(context);
+        trace.RecordTerminalEvent("completed", "completed_all_epochs", 1, 0.1f, 0.9f);
+        trace.FinishRun("completed");
+        const auto summary = trace.Snapshot();
+        Check(summary.execution_policy == cyxwiz::ExecutionPolicyName(policy) && summary.residency_verdict == verdict,
+              std::string("a ") + cyxwiz::ExecutionPolicyName(policy) + " run's verdict is " + verdict + ", not " +
+                  summary.residency_verdict + " (" + summary.residency_reason + ")");
+    }
 }
 
 // The three levels of the one policy, and how the saved file reads to an older Engine
@@ -1117,13 +1380,25 @@ int main() {
     TestPlacement();
     TestDispatch();
     TestNotServed();
-    TestRunTarget();
+    {
+        // TestRunTarget's stub serves the CPU and its checks are about a
+        // thread on the CPU: it runs there whatever device the test was given
+        const af::Backend backend = af::getActiveBackend();
+        const int device = af::getDevice();
+        af::setBackend(AF_BACKEND_CPU);
+        TestRunTarget();
+        af::setBackend(backend);
+        af::setDevice(device);
+    }
     TestLayer();
     TestAdamPartLatched();
     TestTrace();
     TestStrictPathPlan();
     TestRLPlan();
     TestMidRunDecline();
+    TestUnplannedPart();
+    TestAdamBoundaryPlan();
+    TestTraceVerdict();
     TestPolicyLevels();
     if (g_failures > 0) {
         std::cerr << g_failures << " check(s) failed\n";

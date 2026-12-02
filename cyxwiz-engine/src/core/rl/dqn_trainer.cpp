@@ -1,5 +1,7 @@
 #include "dqn_trainer.h"
 
+#include "joint_adam_steps.h"
+
 #include <cyxwiz/fused_mlp.h>
 #include <cyxwiz/rl/dqn.h>
 
@@ -102,7 +104,8 @@ DqnStepLosses DqnLearner::Step(const ReplayBuffer::Batch& batch) {
         }
     }
     if (!done) p = PassLayers(batch);
-    StepOffPolicyOptimizers({{optimizer_.get(), networks_.q.get(), nullptr, &p.grads}}, adam_, "DQN",
+    if (adam_tensors_ == 0) adam_tensors_ = DqnAdamTensors(networks_.q->GetParameters().size());
+    StepOffPolicyOptimizers({{optimizer_.get(), networks_.q.get(), nullptr, &p.grads}}, adam_, "DQN", adam_tensors_,
                             config_.max_grad_norm);
     return p.losses;
 }

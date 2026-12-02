@@ -187,7 +187,8 @@ static bool NeuralProvidersDisabledByEnvironment();
 // on the device family. A Planned entry is not an offer, and a device family
 // without rows (Metal, Vulkan) has none.
 bool NeuralProviderOfferedFor(DeviceType platform, NeuralOp op) {
-    const DeclaredComputePath* entry = FindDeclaredComputePath(NeuralOpFamily(op), platform);
+    const auto family = NeuralOpFamily(op);
+    const DeclaredComputePath* entry = family ? FindDeclaredComputePath(*family, platform) : nullptr;
     return entry != nullptr && ComputePathRunsOnProvider(*entry);
 }
 

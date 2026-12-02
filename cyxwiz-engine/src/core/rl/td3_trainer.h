@@ -98,6 +98,8 @@ private:
     std::unique_ptr<FusedMlp> actor_fused_, actor_target_fused_, q1_fused_, q2_fused_, q1_target_fused_,
         q2_target_fused_;
     AdamRoute adam_;
+    // The tensors of its two joint Adam steps (joint_adam_steps.h), from its networks, set at the first step
+    size_t critics_adam_tensors_ = 0, actor_adam_tensors_ = 0;
     NetworkRoute network_route_;
     int64_t updates_ = 0;  // gradient steps taken (SB3's _n_updates)
     // Sums since the last report, on the device

@@ -114,10 +114,10 @@ const GpuOperationFamily kEveryFamily[] = {
     GpuOperationFamily::PpoGae,             GpuOperationFamily::DeviceProbe,
 };
 
-// Every provider op, in the enum's order (PpoGae is its last value)
+// Every provider op, in the enum's order (kNeuralOpCount of them)
 std::vector<cyxwiz::NeuralOp> EveryNeuralOp() {
     std::vector<cyxwiz::NeuralOp> ops;
-    for (int i = 0; i <= static_cast<int>(cyxwiz::NeuralOp::PpoGae); ++i) ops.push_back(static_cast<cyxwiz::NeuralOp>(i));
+    for (int i = 0; i < cyxwiz::kNeuralOpCount; ++i) ops.push_back(static_cast<cyxwiz::NeuralOp>(i));
     return ops;
 }
 
@@ -285,9 +285,18 @@ TEST_CASE("The registry of record says which path each family takes per device",
 TEST_CASE("Every provider op belongs to a family of the registry of record", "[gpu_execution][neural_provider]") {
     using namespace cyxwiz;
 
+    // The count covers the enum: every op in it has a name, and the value one
+    // past it has none (an op appended without raising kNeuralOpCount has one)
+    const std::string no_name = NeuralOpName(static_cast<NeuralOp>(kNeuralOpCount + 1000));
+    for (const NeuralOp op : EveryNeuralOp()) CHECK(std::string(NeuralOpName(op)) != no_name);
+    CHECK(std::string(NeuralOpName(static_cast<NeuralOp>(kNeuralOpCount))) == no_name);
+    // and an op the build does not know has no family: it is never classed as another's
+    CHECK(!NeuralOpFamily(static_cast<NeuralOp>(kNeuralOpCount)).has_value());
+
     for (const NeuralOp op : EveryNeuralOp()) {
         INFO(NeuralOpName(op));
-        const GpuOperationFamily family = NeuralOpFamily(op);
+        REQUIRE(NeuralOpFamily(op).has_value());
+        const GpuOperationFamily family = *NeuralOpFamily(op);
         const std::vector<NeuralOp> ops = NeuralOpsOfFamily(family);
         CHECK(std::find(ops.begin(), ops.end(), op) != ops.end());
         for (const auto device : kDeviceFamilies) CHECK(FindDeclaredComputePath(family, device) != nullptr);
@@ -317,7 +326,8 @@ TEST_CASE("Every op a registered provider accepts has an entry naming it", "[gpu
         if (id.rfind("cyxwiz.", 0) != 0) continue;  // another test's stub
         const DeviceType device = provider->Platform();
         for (const NeuralOp op : EveryNeuralOp()) {
-            const GpuOperationFamily family = NeuralOpFamily(op);
+            REQUIRE(NeuralOpFamily(op).has_value());
+            const GpuOperationFamily family = *NeuralOpFamily(op);
             const DeclaredComputePath* entry = FindDeclaredComputePath(family, device);
             REQUIRE(entry != nullptr);
             // The family's reference request, from whichever device family declares one
@@ -416,4 +426,35 @@ TEST_CASE("Shipped entries of the registry of record are served by their provide
             CHECK(supported);
         }
     }
+}
+
+// The dispatch tally keys its entries by op, device family and layer, and
+// counts every outcome; the same op of one layer on two device families, and
+// of two layers on one, are separate entries.
+TEST_CASE("The dispatch tally counts per op, device family and layer", "[gpu_execution][neural_provider]") {
+    using namespace cyxwiz;
+
+    const NeuralDispatchTally tally;
+    const auto never = [](INeuralNetworkProvider&) { return NeuralOpStatus{}; };
+    // No provider serves Metal: each of these is reported once as not served
+    NeuralOpRequest lstm = RecurrentProviderRequest(NeuralOp::LstmForward, {DeviceType::METAL, 0}, {2, 4, 3, 5, 1});
+    NeuralOpRequest gru = RecurrentProviderRequest(NeuralOp::GruForward, {DeviceType::METAL, 0}, {2, 4, 3, 5, 1});
+    for (int call = 0; call < 3; ++call) {
+        CHECK(!DispatchNeuralProviderOp(lstm, "LSTM", never));
+        CHECK(!DispatchNeuralProviderOp(gru, "GRU", never));
+        CHECK(!DispatchNeuralProviderOp(lstm, "Encoder LSTM", never));
+    }
+    REQUIRE(tally.Entries().size() == 3);
+    for (const auto& entry : tally.Entries()) {
+        CHECK(entry.not_served == 1);
+        CHECK(entry.ran == 0);
+        CHECK(entry.platform == DeviceType::METAL);
+        CHECK(entry.device == NeuralDevicePlatformName(DeviceType::METAL));
+        CHECK(entry.op == NeuralOpName(entry.op_code));
+        CHECK(entry.reason == BackendFallbackReasonName(BackendFallbackReason::ProviderNotOffered));
+    }
+    const NeuralDispatchTally::Entry* found = tally.Find("Encoder LSTM", NeuralOp::LstmForward, DeviceType::METAL);
+    REQUIRE(found != nullptr);
+    CHECK(found->op_code == NeuralOp::LstmForward);
+    CHECK(tally.Find("LSTM", NeuralOp::LstmForward, DeviceType::CUDA) == nullptr);
 }

@@ -93,6 +93,7 @@ private:
     // Both fused, or neither
     std::unique_ptr<FusedMlp> q_fused_, q_target_fused_;
     AdamRoute adam_;
+    size_t adam_tensors_ = 0;  // of its joint Adam step (joint_adam_steps.h), from its network, set at the first step
     NetworkRoute network_route_;
     float epsilon_ = 0.0f;        // the share of random choices now (SB3's exploration_rate: 0 before the first step)
     int64_t updates_ = 0;         // gradient steps taken (SB3's _n_updates)

@@ -205,8 +205,11 @@ struct OffPolicyUpdate {
     std::map<std::string, Tensor>* parameters;  // these, updated in place
     std::map<std::string, Tensor>* gradients;
 };
+// planned_tensors: the count joint_adam_steps.h gives for this step, from the
+// learner's real networks; the step's own tensor count is checked against it
+// (NoteJointAdamStep), so the placement plan and the run ask the same question.
 void StepOffPolicyOptimizers(const std::vector<OffPolicyUpdate>& updates, AdamRoute& adam, const char* learner,
-                              float max_grad_norm = 0.0f);
+                              size_t planned_tensors, float max_grad_norm = 0.0f);
 
 // ---- The trainer around a learner
 

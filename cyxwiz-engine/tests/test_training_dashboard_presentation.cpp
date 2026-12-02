@@ -314,6 +314,12 @@ int main() {
           "fallback: " + head.where);
     fb.route = td::Route{"arrayfire_cuda", "arrayfire_cuda", 0, "GeForce GTX 1050 Ti", "strict", false};
     Check(td::BuildHeader(done, fb).where == "Ran on CUDA (GeForce GTX 1050 Ti) \xC2\xB7 strict policy", "a GPU run");
+    // The third level is named too (it was dropped: only the two older names were known)
+    fb.route = td::Route{"arrayfire_cuda", "arrayfire_cuda", 0, "GeForce GTX 1050 Ti", "strict_path", false};
+    Check(td::BuildHeader(done, fb).where == "Ran on CUDA (GeForce GTX 1050 Ti) \xC2\xB7 strict + path policy",
+          "a Strict + path run: " + td::BuildHeader(done, fb).where);
+    fb.route = td::Route{"arrayfire_cuda", "arrayfire_cuda", 0, "GeForce GTX 1050 Ti", "", false};
+    Check(td::BuildHeader(done, fb).where == "Ran on CUDA (GeForce GTX 1050 Ti)", "no policy recorded: none named");
 
     // Nothing yet; a checkpoint loaded for testing.
     td::RunFacts none;

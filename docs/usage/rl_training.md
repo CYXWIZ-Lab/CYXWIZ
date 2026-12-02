@@ -223,11 +223,13 @@ there too: on the CPU, in the computer's memory):
 - **Strict + path**: Strict residency, and the run is refused before its first
   step when its networks, its Adam step or one of PPO's steps would not run on
   the provider expected on the device (on CUDA: the NVIDIA provider). The
-  message names each part, the expected path, the reason and what to do:
-  "The run was refused before it started (policy Strict + path): networks:
-  fused_mlp is expected on cyxwiz.nvidia-cublas-cell on CUDA and is placed on
-  ArrayFire (provider_not_installed): NVIDIA provider not installed. Install
-  the CUDA GPU pack." On the CPU it asks nothing more than Strict residency.
+  message says for each part where it should run, where it would run, why and
+  what to do: "The run was refused before it started (policy Strict + path):
+  The networks should run on the NVIDIA provider on CUDA, but would run on
+  ArrayFire: NVIDIA provider not installed. Install the CUDA GPU pack." On the
+  CPU it asks nothing more than Strict residency. Networks that are not a
+  chain of Dense layers and activations (with a Layer Norm or a Dropout) run
+  on ArrayFire by design and are not refused.
 - **Compatibility**: if the chosen device fails its check, the run trains on
   the CPU and says so (the dashboard's "Runs on" line turns to the caution
   colour and names the device that failed; the note under it gives the reason).

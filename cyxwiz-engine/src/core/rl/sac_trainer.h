@@ -109,7 +109,7 @@ private:
     ActorPass ActorLayers(const ReplayBuffer::Batch& batch, const CriticPass& c, const Tensor& noise_pi,
                           const Tensor& alpha);
     // One Adam step of each network's (and the entropy weight's) parameters
-    void StepOptimizers(const std::vector<OffPolicyUpdate>& updates);
+    void StepOptimizers(const std::vector<OffPolicyUpdate>& updates, size_t planned_tensors);
 
     SacNetworks networks_;
     size_t observation_size_;
@@ -124,6 +124,8 @@ private:
     // All five fused, or none
     std::unique_ptr<FusedMlp> actor_fused_, q1_fused_, q2_fused_, q1_target_fused_, q2_target_fused_;
     AdamRoute adam_;
+    // The tensors of its two joint Adam steps (joint_adam_steps.h), from its networks, set at the first step
+    size_t critics_adam_tensors_ = 0, actor_adam_tensors_ = 0;
     NetworkRoute network_route_;
     // Sums since the last report, on the device
     Tensor critic_sum_, actor_sum_, alpha_sum_, alpha_loss_sum_, q_sum_;

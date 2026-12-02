@@ -103,8 +103,11 @@ void PolyakUpdate(IExecutableModel& network, IExecutableModel& target, float tau
 float FirstValue(const Tensor& t) { return Host(t).at(0); }
 
 void StepOffPolicyOptimizers(const std::vector<OffPolicyUpdate>& updates, AdamRoute& adam, const char* learner,
-                              float max_grad_norm) {
+                              size_t planned_tensors, float max_grad_norm) {
     if (adam.together) {
+        size_t tensors = 0;
+        for (const OffPolicyUpdate& u : updates) tensors += u.gradients ? u.gradients->size() : 0;
+        NoteJointAdamStep(learner, tensors, planned_tensors);
         std::vector<std::map<std::string, Tensor>> params(updates.size());
         std::vector<AdamOptimizer::Group> groups;
         bool plain_adam = true;

@@ -64,6 +64,11 @@ struct NetworkRoute {
     // empty for every other cause (the network's shape, a failed call, a
     // device family no provider is offered for)
     std::string missing_provider;
+    // The networks are not a chain of Dense layers and fused activations (a
+    // Layer Norm, a Dropout, another model form): they are outside the fused
+    // small-network family by its own definition, so ArrayFire is their
+    // designed path, not a deviation from the provider's.
+    bool not_a_chain = false;
 };
 NetworkRoute FusedNetworkRoute(const FusedMlp& fused);
 // which: the network the refusal is about ("policy"), named when the cause is
@@ -101,6 +106,14 @@ struct AdamRoute {
 // has been asked for yet: nothing is known.
 // A joint step whose provider call failed is provider_latched.
 std::optional<ComputePathPart> AdamPart(const NeuralDispatchTally& tally, DeviceType device, const AdamRoute& adam);
+// A learner tells the joint Adam step it really makes (`actual` tensors with a
+// gradient) beside the count the shared definition gives for it
+// (joint_adam_steps.h, which the run's placement plan asks the registry
+// with). A difference is logged once per learner as a warning and counted:
+// the plan and the run would then ask the provider different questions.
+void NoteJointAdamStep(const char* learner, size_t actual, size_t planned);
+// Test-only: how many joint Adam steps differed from their planned count in this process.
+long long JointAdamStepMismatchesForTesting();
 // A part whose provider this run's latch turned off after a failure: ArrayFire
 // from then on, reason provider_latched, the failure and "turned off for this
 // run after a provider failure" in its detail.

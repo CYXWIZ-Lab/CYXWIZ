@@ -106,14 +106,18 @@ inline const char* LayerTypeName(gui::NodeType type) {
     }
 }
 
+// Whether a layer makes a provider request with its compiled shapes
+// (provider_placement.h): it does; it would, and its shapes are not known
+// before the run; or it never does (its configuration has no fused form).
+enum class LayerProviderAsk { Asks, ShapesUnknown, Never };
+
 // The operation family of the registry of record a layer belongs to
 // (cyxwiz/gpu_execution_modes.h); none for a layer no family is audited for.
-// asks_provider: the layer makes a provider request with its compiled shapes
-// (provider_placement.h). Attention that makes none is one of the other
-// attention forms, which ArrayFire runs by design; a recurrent layer or a
-// Conv2D whose shapes are not known before the run keeps its family, and the
-// run's record judges it.
-inline std::optional<cyxwiz::GpuOperationFamily> OperationFamilyOfLayer(gui::NodeType type, bool asks_provider) {
+// Attention that never asks is one of the other attention forms, which
+// ArrayFire runs by design. A layer whose shapes are not known before the run
+// (attention, a recurrent layer, a Conv2D) keeps its provider family: it asks
+// its provider at run time, and the run's record judges it.
+inline std::optional<cyxwiz::GpuOperationFamily> OperationFamilyOfLayer(gui::NodeType type, LayerProviderAsk ask) {
     using F = cyxwiz::GpuOperationFamily;
     switch (type) {
         case gui::NodeType::LSTM:
@@ -124,7 +128,7 @@ inline std::optional<cyxwiz::GpuOperationFamily> OperationFamilyOfLayer(gui::Nod
             return F::Convolution2d;
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::TransformerDecoder:
-            return asks_provider ? F::FusedAttention : F::AttentionNormalization;
+            return ask == LayerProviderAsk::Never ? F::AttentionNormalization : F::FusedAttention;
         case gui::NodeType::Dense:
             return F::DenseMatmul;
         case gui::NodeType::Embedding:

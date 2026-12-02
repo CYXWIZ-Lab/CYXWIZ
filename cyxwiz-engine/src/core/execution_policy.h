@@ -100,8 +100,9 @@ inline bool RecordedExecutionPolicyIsStrict(const std::string& name) {
     return policy && IsStrictExecutionPolicy(*policy);
 }
 
-// What each level does, in the words Preferences > Devices shows under the
-// control and in each choice's hover.
+// What each level does: the one text for it. Preferences > Devices shows the
+// chosen level's under the control, and all three, each after its label, in
+// the control's one hover.
 inline const char* ExecutionPolicyDescription(ExecutionPolicy policy) {
     switch (policy) {
         case ExecutionPolicy::Strict:

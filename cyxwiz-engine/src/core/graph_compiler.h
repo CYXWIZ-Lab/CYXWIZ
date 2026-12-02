@@ -312,6 +312,23 @@ inline constexpr const char* ExtensionModuleCode =
     "extension_module_code";
 } // namespace BackendPlacementReason
 
+// Whether a compute path (an entry's expected or planned path, a record's
+// ran path) is a provider: its id, as against "arrayfire", "host" and "none".
+// The one predicate for it.
+inline bool IsProviderComputePath(const std::string& path) {
+    return !path.empty() && path != "arrayfire" && path != "host" && path != "none";
+}
+
+// A provider in the words a person reads first ("the NVIDIA provider"); its
+// id stays in the details, the log and the record. A provider this Engine
+// does not ship (a plugin's) is named by its id.
+inline std::string ComputeProviderDisplayName(const std::string& provider_id) {
+    if (provider_id == "cyxwiz.nvidia-cublas-cell") return "the NVIDIA provider";
+    if (provider_id == "cyxwiz.opencl-cell") return "the OpenCL provider";
+    if (provider_id == "cyxwiz.oneapi-sycl-attention") return "the oneAPI provider";
+    return "the provider " + provider_id;
+}
+
 struct BackendPlacementEntry {
     int node_id = -1;
     std::string node_name;
@@ -347,7 +364,8 @@ struct BackendPlacementEntry {
     std::string expected_path_status;  // "shipped", "experimental" or "planned"
     std::string planned_path;          // a provider id, "arrayfire", "host"; "" when the run decides
     // Why the planned path is not the expected one: a BackendFallbackReason
-    // name, and its words with what to do. Empty when it is the expected one.
+    // name, and its plain words with what to do (no ids or codes: a person
+    // reads them first). Empty when it is the expected one.
     std::string path_reason;
     std::string path_detail;
     // Execution-plan entries: the device's physical identity (its

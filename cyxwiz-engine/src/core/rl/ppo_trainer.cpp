@@ -1,5 +1,7 @@
 #include "ppo_trainer.h"
 
+#include "joint_adam_steps.h"
+
 #include "../optimizer_step.h"
 #include "rl_common.h"
 
@@ -422,6 +424,10 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                         std::vector<AdamOptimizer::Group> groups{{policy_adam, &policy_params, &policy_grads},
                                                                  {value_adam, &value_params, &value_grads}};
                         if (!discrete) groups.push_back({log_std_adam, &log_std_params, &log_std_grads});
+                        // The step it makes against the count the placement plan asks with
+                        NoteJointAdamStep("PPO",
+                                          policy_grads.size() + value_grads.size() + (discrete ? 0 : log_std_grads.size()),
+                                          PpoAdamTensors(policy_params.size(), value_params.size(), !discrete));
                         std::string why;
                         if (AdamOptimizer::StepTogether(groups, config_.max_grad_norm, why)) {
                             policy_->SetParameters(policy_params);

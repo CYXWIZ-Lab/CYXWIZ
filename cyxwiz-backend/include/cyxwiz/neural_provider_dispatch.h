@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -92,9 +93,11 @@ CYXWIZ_API NeuralOpRequest AttentionProviderRequest(NeuralOp op, const NeuralDev
 // declared in gpu_execution_modes.h (kDeclaredComputePaths). These tie that
 // table to the provider interface.
 
-// The operation family a provider op belongs to: every NeuralOp has one, and
-// the family has an entry for every device family.
-CYXWIZ_API GpuOperationFamily NeuralOpFamily(NeuralOp op);
+// The operation family a provider op belongs to: every NeuralOp below
+// kNeuralOpCount has one, and the family has an entry for every device
+// family. No value for anything else (an op appended without a family): it is
+// never classed as another family's.
+CYXWIZ_API std::optional<GpuOperationFamily> NeuralOpFamily(NeuralOp op);
 // The provider ops of a family, forward before backward; empty for a family
 // no provider op exists for (a graph's Dense layers, the losses, ...).
 CYXWIZ_API std::vector<NeuralOp> NeuralOpsOfFamily(GpuOperationFamily family);
@@ -142,6 +145,10 @@ struct NeuralDispatchEvent {
     NeuralDispatchOutcome outcome = NeuralDispatchOutcome::Ran;
     std::string reason;  // BackendFallbackReasonName, for every outcome but Ran
     std::string detail;
+    // The same op and device family as values, for an observer that counts
+    // per call without comparing the strings above (NeuralDispatchTally).
+    NeuralOp op_code = NeuralOp::DeviceProbe;
+    DeviceType platform = DeviceType::CPU;
 };
 
 // Called on the thread that dispatches (as the host-sync observer is).
@@ -193,7 +200,12 @@ CYXWIZ_API NeuralProviderFailurePolicy CurrentNeuralProviderFailurePolicy();
 // Why it is kept beside the Engine's trace collector, which counts the same
 // events (training_trace_collector's provider groups): both are fed by the
 // one event stream of DispatchNeuralProviderOp, so they cannot disagree on
-// what ran; they are two views of it for two readers. The tally is the
+// what ran; they are two views of it for two readers.
+//
+// Its cost per dispatch is small and allocates nothing for an op it has seen:
+// entries are keyed by (op, device family, layer name), the entry of the last
+// call is tried first, and a known entry's strings are written only when they
+// change (a call that ran writes none). The tally is the
 // backend's: synchronous, of one thread and one scope, readable while the
 // run goes (a trainer's compute path each report) and present where there is
 // no trace at all (backend and plugin code, tests, a run whose trace is not
@@ -214,6 +226,9 @@ public:
         uint64_t not_served = 0;  // reports, not calls: NotServed is reported once per scope
         std::string reason;       // of the last outcome that was not Ran
         std::string detail;
+        // `op` and `device` as values: what the tally keys its entries by
+        NeuralOp op_code = NeuralOp::DeviceProbe;
+        DeviceType platform = DeviceType::CPU;
     };
 
     NeuralDispatchTally();

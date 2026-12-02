@@ -77,6 +77,8 @@ NeuralDispatchEvent MakeEvent(const NeuralOpRequest& request, const char* layer,
     event.layer = layer ? layer : "";
     event.device = NeuralDevicePlatformName(request.target.platform);
     event.outcome = outcome;
+    event.op_code = request.op;
+    event.platform = request.target.platform;
     return event;
 }
 
@@ -222,7 +224,12 @@ NeuralOpRequest AttentionProviderRequest(NeuralOp op, const NeuralDeviceTarget& 
     return request;
 }
 
-GpuOperationFamily NeuralOpFamily(NeuralOp op) {
+// A new NeuralOp raises kNeuralOpCount (neural_provider.h): this then stops
+// the build until the op has a case below and an entry in the registry of
+// record (gpu_execution_modes.h).
+static_assert(kNeuralOpCount == 17, "a NeuralOp was added: give it a family in NeuralOpFamily and its entries");
+
+std::optional<GpuOperationFamily> NeuralOpFamily(NeuralOp op) {
     switch (op) {
         case NeuralOp::RnnForward:
         case NeuralOp::RnnBackward:
@@ -251,7 +258,7 @@ GpuOperationFamily NeuralOpFamily(NeuralOp op) {
         case NeuralOp::PpoGae:
             return GpuOperationFamily::PpoGae;
     }
-    return GpuOperationFamily::DeviceProbe;
+    return std::nullopt;  // not an op this build knows: never another family's
 }
 
 std::vector<NeuralOp> NeuralOpsOfFamily(GpuOperationFamily family) {
@@ -455,18 +462,40 @@ struct NeuralDispatchTally::Impl {
     Impl* outer = nullptr;  // the tally this one is nested in
     NeuralDispatchObserver previous = nullptr;
 
+    size_t last = 0;  // the entry of the last call: a run repeats a few ops
+
+    static bool Is(const Entry& entry, const NeuralDispatchEvent& event) {
+        return entry.op_code == event.op_code && entry.platform == event.platform && entry.layer == event.layer;
+    }
+
+    // Per dispatch, so kept small: two value compares and one short string
+    // compare for the entry of the last call (else a scan of a handful of
+    // entries), and no allocation for a known entry whose strings are the same.
     void Record(const NeuralDispatchEvent& event) {
         Entry* entry = nullptr;
-        for (auto& known : entries)
-            if (known.op == event.op && known.layer == event.layer && known.device == event.device) entry = &known;
+        if (last < entries.size() && Is(entries[last], event)) {
+            entry = &entries[last];
+        } else {
+            for (size_t i = 0; i < entries.size(); ++i) {
+                if (Is(entries[i], event)) {
+                    entry = &entries[i];
+                    last = i;
+                    break;
+                }
+            }
+        }
         if (!entry) {
             entries.emplace_back();
+            last = entries.size() - 1;
             entry = &entries.back();
             entry->layer = event.layer;
             entry->op = event.op;
             entry->device = event.device;
+            entry->op_code = event.op_code;
+            entry->platform = event.platform;
         }
-        if (!event.provider_id.empty() || event.outcome == NeuralDispatchOutcome::NotServed)
+        if ((!event.provider_id.empty() || event.outcome == NeuralDispatchOutcome::NotServed) &&
+            entry->provider_id != event.provider_id)
             entry->provider_id = event.provider_id;
         switch (event.outcome) {
             case NeuralDispatchOutcome::Ran: ++entry->ran; return;
@@ -474,8 +503,8 @@ struct NeuralDispatchTally::Impl {
             case NeuralDispatchOutcome::Failed: ++entry->failed; break;
             case NeuralDispatchOutcome::NotServed: ++entry->not_served; break;
         }
-        entry->reason = event.reason;
-        entry->detail = event.detail;
+        if (entry->reason != event.reason) entry->reason = event.reason;
+        if (entry->detail != event.detail) entry->detail = event.detail;
     }
 };
 

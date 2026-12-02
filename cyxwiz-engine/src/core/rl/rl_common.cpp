@@ -6,6 +6,12 @@
 
 #include "../training_trace_collector.h"
 
+#include <spdlog/spdlog.h>
+
+#include <atomic>
+#include <mutex>
+#include <set>
+
 namespace cyxwiz::rl {
 
 PolicyRunScopes::PolicyRunScopes(DeviceType device_type, int device_id, ExecutionPolicy policy,
@@ -14,6 +20,24 @@ PolicyRunScopes::PolicyRunScopes(DeviceType device_type, int device_id, Executio
       observer_(observer),
       failure_policy_(IsStrictExecutionPolicy(policy) ? NeuralProviderFailurePolicy::Fail
                                                       : NeuralProviderFailurePolicy::FallBack) {}
+
+namespace {
+std::atomic<long long> g_joint_adam_mismatches{0};
+}  // namespace
+
+void NoteJointAdamStep(const char* learner, size_t actual, size_t planned) {
+    if (actual == planned) return;
+    ++g_joint_adam_mismatches;
+    static std::mutex mutex;
+    static std::set<std::string> said;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!said.insert(learner ? learner : "").second) return;
+    spdlog::warn("{}: its joint Adam step has {} tensors and the placement plan counts {} (joint_adam_steps.h): "
+                 "the plan may accept a step the provider declines, or the reverse",
+                 learner ? learner : "learner", actual, planned);
+}
+
+long long JointAdamStepMismatchesForTesting() { return g_joint_adam_mismatches.load(); }
 
 std::unique_ptr<FusedMlp> FuseNetwork(IExecutableModel& model, FusedMlp::Refusal& refusal) {
     SequentialModel* sequential = model.AsSequentialModel();
@@ -38,6 +62,8 @@ NetworkRoute ArrayFireNetworkRoute(const FusedMlp::Refusal& refusal, const std::
     // A missing provider is the same for every network; another reason is one network's own
     route.detail = refusal.no_provider || which.empty() ? refusal.text : which + ": " + refusal.text;
     if (refusal.no_provider && refusal.absence.fixable) route.missing_provider = refusal.absence.Sentence();
+    // Refused before any provider was asked (no reason code): the network itself is not a fusable chain
+    route.not_a_chain = !refusal.no_provider && refusal.reason.empty();
     route.text = route.detail.empty() ? std::string("ArrayFire operations") : "ArrayFire operations (" + route.detail + ")";
     return route;
 }
@@ -66,7 +92,8 @@ void MarkProviderLatched(ComputePathPart& part) {
 ComputePathPart NetworksPart(const NetworkRoute& route) {
     ComputePathPart part;
     part.what = "networks";
-    part.family = GpuOperationFamilyName(GpuOperationFamily::FusedMlp);
+    part.family = GpuOperationFamilyName(route.not_a_chain ? GpuOperationFamily::DenseMatmul
+                                                           : GpuOperationFamily::FusedMlp);
     part.provider_id = route.provider_id;
     part.reason = route.reason;
     part.detail = route.detail;
@@ -93,7 +120,7 @@ ComputePathPart DispatchedPart(const char* what, const NeuralDispatchTally& tall
                                DeviceType device, const std::string& unasked) {
     ComputePathPart part;
     part.what = what;
-    part.family = GpuOperationFamilyName(NeuralOpFamily(op));
+    if (const auto family = NeuralOpFamily(op)) part.family = GpuOperationFamilyName(*family);
     const NeuralDispatchTally::Entry* entry = tally.Find(layer, op, device);
     if (!entry) {
         part.detail = unasked;

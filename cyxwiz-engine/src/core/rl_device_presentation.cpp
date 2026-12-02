@@ -25,14 +25,6 @@ std::string PolicyWord(const std::string& policy) {
 
 }  // namespace
 
-std::string BackendWord(const std::string& backend) {
-    if (backend == "arrayfire_cpu") return "CPU";
-    if (backend == "arrayfire_cuda") return "CUDA";
-    if (backend == "arrayfire_opencl") return "OpenCL";
-    if (backend == "arrayfire_oneapi") return "oneAPI";
-    return backend;
-}
-
 std::string DeviceRoute(const RunDevice& d) {
     if (!d.valid) return {};
     const std::string route =

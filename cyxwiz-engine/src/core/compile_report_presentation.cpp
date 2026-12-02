@@ -78,12 +78,6 @@ std::string Engine(const BackendPlacementEntry& p) {
     return expected;
 }
 
-// The registry of record expects a provider for the entry's family on the device
-bool ExpectsProvider(const BackendPlacementEntry& p) {
-    return !p.expected_path.empty() && p.expected_path != "arrayfire" && p.expected_path != "host" &&
-           p.expected_path != "none";
-}
-
 std::string Why(const BackendPlacementEntry& p) {
     using namespace BackendPlacementReason;
     std::string why;
@@ -106,8 +100,9 @@ std::string Why(const BackendPlacementEntry& p) {
         why += (why.empty() ? "" : " ") + p.suggested_action;
     // The registry of record expects a provider here and the layer is placed
     // on something else: what each policy does about it
-    if (ExpectsProvider(p) && !p.planned_path.empty() && p.planned_path != p.expected_path) {
-        why += (why.empty() ? "" : " ") + ("The expected path on this device is " + p.expected_path);
+    if (IsProviderComputePath(p.expected_path) && !p.planned_path.empty() && p.planned_path != p.expected_path) {
+        why += (why.empty() ? "" : " ") +
+               ("The expected path on this device is " + ComputeProviderDisplayName(p.expected_path));
         why += p.expected_path_status == "shipped"
                    ? ": a Compatibility or Strict run goes on on ArrayFire, and a Strict + path run is refused."
                    : " (experimental: no policy requires it).";

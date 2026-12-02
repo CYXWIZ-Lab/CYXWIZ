@@ -196,6 +196,13 @@ constexpr GpuExecutionMode DeclaredGpuExecutionMode(
 // provider, or ArrayFire as an explicit decision), the request it is promised
 // for, how far the promise goes, and the evidence behind it.
 //
+// The entry names THE expected provider. Another provider that serves the same
+// device family and takes the request (a plugin's, a test's) is not the
+// expected path: the run's record shows it as a deviation and a Strict + path
+// run is refused, naming the provider that was found. A provider becomes an
+// expected path only by its own entry here, with its parity test and its
+// benchmark.
+//
 // Rules (kept by the [gpu_execution] tests and by the docs check):
 //  - an entry is filled from what the provider's QueryCapability answers, not
 //    from intent: for every Shipped and Experimental provider entry the

@@ -241,11 +241,11 @@ You read the record in one line:
 
 A run on its expected path reads:
 
-> Compute path as expected on CUDA: networks, Adam, PPO sample, PPO loss, PPO GAE on cyxwiz.nvidia-cublas-cell.
+> Compute path as expected on CUDA: networks, Adam, PPO sample, PPO loss, PPO GAE on the NVIDIA provider.
 
 and one that left it:
 
-> Compute path off the expected path on CUDA (5 of 5 provider parts): networks, Adam, PPO sample, PPO loss, PPO GAE: expected cyxwiz.nvidia-cublas-cell, planned ArrayFire, ran ArrayFire (0 provider calls, not served): provider_not_installed: NVIDIA provider not installed. Install the CUDA GPU pack.
+> Compute path off the expected path on CUDA (5 of 5 provider parts): networks, Adam, PPO sample, PPO loss, PPO GAE: expected the NVIDIA provider, planned ArrayFire, ran ArrayFire (0 provider calls, not served): NVIDIA provider not installed. Install the CUDA GPU pack.
 
 The expected path is judged against the device you chose. A run that asked
 for CUDA and recovered on the CPU (Compatibility) is still compared with
@@ -259,23 +259,51 @@ What the execution policy does about a part off its expected path:
 | **Strict residency** | The run starts: it is on its device. | The same. A provider that fails stops the run. |
 | **Strict + path** | The run is refused when a part whose expected path is a provider that ships (today: the NVIDIA provider on CUDA) is not planned on it. | A provider that fails stops the run. A request the provider declines does not: it is counted, and the record shows it at the end. |
 
-A refused run names the part, its operation family, the expected path, the
-reason and what to do:
+A refused run says, in plain words, which part it is, the path it should
+take, where it would run instead, why, and what to do:
 
-> placement_preflight_failed: LSTM: recurrent is expected on cyxwiz.nvidia-cublas-cell on CUDA and is placed on ArrayFire (provider_not_installed): NVIDIA provider not installed. Install the CUDA GPU pack.
+> placement_preflight_failed: The recurrent layer LSTM should run on the NVIDIA provider on CUDA, but would run on ArrayFire: NVIDIA provider not installed. Install the CUDA GPU pack.
 
 For a reinforcement learning run the message starts "The run was refused
-before it started (policy Strict + path):".
+before it started (policy Strict + path):" and names each part the same way
+("The networks should run on the NVIDIA provider on CUDA, but would run on
+ArrayFire: ...", "The Adam step should run on ...").
+
+The lines you read first use plain names. The provider's id
+(`cyxwiz.nvidia-cublas-cell`), the operation family and the reason code
+(`provider_not_installed`) are kept beside them: in the Console (a second
+line after the refusal or the outcome line), in Compile's placement details
+and in the saved record.
+
+The expected path is one named provider. When another provider that serves
+the device takes the layer first (a plugin's), the run is not on its
+expected path: the record shows it, and Strict + path refuses the run and
+names the provider it found ("... but would run on another provider
+(<its id>): only the provider this Engine ships for the device is its
+expected path."). Use Strict residency or Compatibility to run with it.
 
 Strict + path is for benchmarks and tests: it makes sure a measurement taken
 on a GPU is a measurement of the provider's path, not of ArrayFire alone.
 On the CPU, and on OpenCL and oneAPI (whose providers are experimental),
-Strict + path requires nothing more than Strict residency. A network the
-provider does not take (a layer wider than its limit, a layer it has no
-kernel for) is refused the same way, with the provider's own reason: use
-Strict residency or Compatibility for such a run.
+Strict + path requires nothing more than Strict residency.
+
+What counts as a part that should run on the provider:
+
+- A layer the provider declines for its size or its settings (a
+  reinforcement learning network wider than the provider's limit, a joint
+  Adam step over more than 32 tensors) is refused, with the provider's own
+  reason: use Strict residency or Compatibility for such a run.
+- Reinforcement learning networks that are not a chain of Dense layers and
+  activations (with a Layer Norm or a Dropout) are not a provider's part:
+  they run on ArrayFire by design, under every policy, and are not refused.
+- A layer whose shapes are only known during the run is not judged before
+  it: the run starts, and its record says at the end whether the layer ran
+  on the provider.
 
 Choose the policy in **Preferences > Devices > Execution Policy > Next runs**.
+An Engine older than 1.0.8 reads Strict + path as Strict residency, and when
+it saves a device or policy choice of its own the level is dropped from the
+saved file: it is Strict residency from then on.
 
 ## One training run per GPU
 

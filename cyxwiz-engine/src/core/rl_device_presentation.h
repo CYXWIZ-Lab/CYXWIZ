@@ -20,13 +20,28 @@ struct RunDevice {
     std::string effective_backend;  // "arrayfire_cpu"
     int effective_device_id = 0;
     std::string device_name;        // "GeForce GTX 1050 Ti"
-    std::string policy;             // "strict" or "compatibility"
+    std::string policy;             // ExecutionPolicyName: "compatibility", "strict", "strict_path"
     bool fallback = false;          // Compatibility fell back to the CPU
     std::string error;              // why it fell back
 };
 
-// "arrayfire_cuda" -> "CUDA"; CPU, OpenCL, oneAPI; unknown names as given
-std::string BackendWord(const std::string& backend);
+// The one word for a device family: "arrayfire_cuda", "cuda" or "cuda:0" ->
+// "CUDA"; CPU, OpenCL, oneAPI; unknown names as given. Inline: the placement
+// plan and the compute path record (headers) use it too.
+inline std::string BackendWord(const std::string& backend) {
+    std::string name = backend.substr(0, backend.find(':'));
+    if (name.rfind("arrayfire_", 0) == 0) name = name.substr(10);
+    if (name == "cpu") return "CPU";
+    if (name == "cuda") return "CUDA";
+    if (name == "opencl") return "OpenCL";
+    if (name == "oneapi") return "oneAPI";
+    return backend;
+}
+// The same after "on": "the CPU", "CUDA", "OpenCL", "oneAPI"
+inline std::string BackendPhrase(const std::string& backend) {
+    const std::string word = BackendWord(backend);
+    return word == "CPU" ? "the CPU" : word;
+}
 
 // The full route and policy ("arrayfire_cpu device 0 · Intel · policy
 // Compatibility"), or the fallback's reason; empty before preflight
@@ -65,9 +80,12 @@ struct NetworkForecast {
     // or no provider is offered for them on this device family
     std::string why;
     // Not fused, for the run's placement record: the reason's name
-    // (BackendFallbackReasonName) and its words with what to do
+    // (BackendFallbackReasonName) and its plain words with what to do
     std::string reason;
     std::string detail;
+    // The networks are not a chain of Dense layers and fused activations:
+    // outside the fused small-network family, so ArrayFire is their designed path
+    bool not_a_chain = false;
 };
 // Compile's Info line when the chosen route is a GPU (backend_word "CUDA"):
 // the path the networks will take and its reason, with what to do when a

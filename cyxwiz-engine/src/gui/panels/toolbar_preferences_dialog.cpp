@@ -773,12 +773,16 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                        : selected_policy == cyxwiz::ExecutionPolicy::Strict ? 1 : 0;
                     const bool policy_clicked =
                         ui::SegmentedControl("##execution_policy", kPolicies, 3, &policy_index);
-                    ui::Tooltip(
-                        "Compatibility: a run may finish on ArrayFire's CPU backend when the selected GPU is not "
-                        "verified.\n"
-                        "Strict residency: a run stays on the selected device, and a provider that fails stops it.\n"
-                        "Strict + path: Strict, and a run is refused before it starts when a part that should run "
-                        "on a GPU provider would run on ArrayFire instead. For benchmarks and tests.");
+                    // One hover for the whole control: each level with what it
+                    // does, in the words of ExecutionPolicyDescription
+                    static const std::string kPolicyHover = [] {
+                        std::string text;
+                        for (int i = 0; i < 3; ++i)
+                            text += std::string(i ? "\n\n" : "") + kPolicies[i] + ": " +
+                                    cyxwiz::ExecutionPolicyDescription(kPolicyOfIndex[i]);
+                        return text;
+                    }();
+                    ui::Tooltip(kPolicyHover.c_str());
                     if (training_active) {
                         ImGui::EndDisabled();
                     }

@@ -1,5 +1,7 @@
 #include "td3_trainer.h"
 
+#include "joint_adam_steps.h"
+
 #include <cyxwiz/fused_mlp.h>
 #include <cyxwiz/rl/sac.h>
 #include <cyxwiz/rl/td3.h>
@@ -178,9 +180,13 @@ Td3StepLosses Td3Learner::Step(const ReplayBuffer::Batch& batch, const Tensor& n
     }
     if (!done) c = CriticsLayers(batch, noise);
     losses.critic_loss = c.loss;
+    if (critics_adam_tensors_ == 0) {
+        critics_adam_tensors_ = Td3CriticsAdamTensors(n.q1->GetParameters().size());
+        actor_adam_tensors_ = ActorAdamTensors(n.actor->GetParameters().size());
+    }
     StepOffPolicyOptimizers({{q1_optimizer_.get(), n.q1.get(), nullptr, &c.q1_grads},
                              {q2_optimizer_.get(), n.q2.get(), nullptr, &c.q2_grads}},
-                            adam_, "TD3");
+                            adam_, "TD3", critics_adam_tensors_);
 
     // ---- Every policy_delay-th step: the actor against the updated Q network
     // 1, then every target (SB3's order)
@@ -196,7 +202,8 @@ Td3StepLosses Td3Learner::Step(const ReplayBuffer::Batch& batch, const Tensor& n
         }
     }
     if (!done) p = ActorLayers(batch);
-    StepOffPolicyOptimizers({{actor_optimizer_.get(), n.actor.get(), nullptr, &p.grads}}, adam_, "TD3");
+    StepOffPolicyOptimizers({{actor_optimizer_.get(), n.actor.get(), nullptr, &p.grads}}, adam_, "TD3",
+                            actor_adam_tensors_);
     PolyakUpdate(*n.q1, *n.q1_target, config_.tau);
     PolyakUpdate(*n.q2, *n.q2_target, config_.tau);
     PolyakUpdate(*n.actor, *n.actor_target, config_.tau);

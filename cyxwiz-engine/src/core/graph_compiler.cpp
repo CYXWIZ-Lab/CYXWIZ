@@ -2127,7 +2127,8 @@ void AddBackendPlacementReports(TrainingConfiguration& config) {
                     backend_placement::BuildArrayFireTensorPlacement(layer);
                 // Conv2D and attention ask a provider at run time too.
                 ApplyProviderPlacement(placement, layer.type, compile_target,
-                                       ProviderRequestsForLayer(config, layer_index, compile_target));
+                                       ProviderRequestsForLayer(config, layer_index, compile_target),
+                                       LayerProviderShapesKnown(config, layer_index));
                 config.backend_placements.push_back(placement);
                 if (placement.status == BackendPlacementStatus::Cpu) {
                     AddIssue(config, IssueLevel::Warning,
@@ -2189,7 +2190,8 @@ void AddBackendPlacementReports(TrainingConfiguration& config) {
                 "the native provider verdict below applies per branch.";
         }
         ApplyProviderPlacement(placement, layer.type, compile_target,
-                               ProviderRequestsForLayer(config, layer_index, compile_target));
+                               ProviderRequestsForLayer(config, layer_index, compile_target),
+                               LayerProviderShapesKnown(config, layer_index));
         config.backend_placements.push_back(placement);
     }
 

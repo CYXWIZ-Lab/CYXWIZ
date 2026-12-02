@@ -616,7 +616,8 @@ void PopulateRunLevelTraceSummary(TrainingTraceSummary& summary) {
             "Run did not complete successfully.";
         return;
     }
-    if (summary.execution_policy == "strict" &&
+    // Strict and Strict + path: both keep the run on its device
+    if (RecordedExecutionPolicyIsStrict(summary.execution_policy) &&
         summary.execution_platform == "arrayfire") {
         summary.residency_verdict =
             "strict_arrayfire_declared_boundaries";

@@ -485,6 +485,9 @@ void RLTrainingRun::Run() {
             const std::string blockers = plan.StrictBlockerSummary();
             TrainingTraceCollector::Instance().RecordRuntimeWarning(std::string(learner) + ".PlacementPreflight",
                                                                     "placement_preflight_failed: " + blockers);
+            // The ids and reason codes behind the plain words
+            if (!plan.strict_blocker_codes.empty())
+                spdlog::error("{}: placement_preflight_failed: {}", learner, plan.StrictBlockerCodeSummary());
             return fail(std::string("The run was refused before it started (policy ") + ExecutionPolicyWord(policy) +
                         "): " + blockers);
         }
@@ -537,6 +540,8 @@ void RLTrainingRun::Run() {
             const bool off_path = record.OffExpectedPath();
             if (off_path) spdlog::warn("{}: {}", learner, line);
             else spdlog::info("{}: {}", learner, line);
+            // The ids and reason codes behind the plain line
+            if (record.Deviations() > 0) spdlog::info("{}: compute path record: {}", learner, ComputePathRecordDeviationCodes(record));
             TrainingTraceCollector::Instance().RecordComputePathRecord(std::string(learner) + ".ComputePathRecord",
                                                                        line, off_path);
             if (trained) trained->compute_path_json = ComputePathRecordJson(record).dump();

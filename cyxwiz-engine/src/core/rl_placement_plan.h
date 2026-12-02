@@ -11,6 +11,7 @@
 // the run's record joins the plan with what ran (compute_path_record.h).
 
 #include "execution_placement_plan.h"
+#include "rl/joint_adam_steps.h"
 #include "rl_graph_compile.h"
 
 #include <algorithm>
@@ -21,27 +22,30 @@ namespace cyxwiz {
 
 namespace rl_placement_detail {
 
-inline size_t DenseLayers(const std::vector<CompiledLayer>& layers) {
-    return static_cast<size_t>(std::count_if(layers.begin(), layers.end(), [](const CompiledLayer& layer) {
-        return layer.type == gui::NodeType::Dense;
-    }));
+// The parameter tensors of a network built from `layers` and its output
+// layer: a weight and a bias per Dense layer and for the head, and for each
+// Layer Norm
+inline size_t ParameterTensors(const std::vector<CompiledLayer>& layers) {
+    size_t tensors = 2;  // the head's output layer
+    for (const CompiledLayer& layer : layers)
+        if (layer.type == gui::NodeType::Dense || layer.type == gui::NodeType::LayerNorm) tensors += 2;
+    return tensors;
 }
 
-// The tensors of the largest joint Adam step of a run: a weight and a bias
-// per Dense layer and head of the networks that step together (PPO: the
-// policy, the value network and the log standard deviations; SAC and TD3: the
-// two critics, or the actor; DQN: the Q network)
+// The tensors of the largest joint Adam step of a run, with the counts each
+// trainer checks its own step against (rl/joint_adam_steps.h)
 inline size_t JointAdamTensors(const RLTrainingConfiguration& c) {
-    const size_t policy = 2 * (DenseLayers(c.policy_layers) + 1);
-    const size_t value = 2 * (DenseLayers(c.value_layers) + 1);
-    const size_t q = 2 * (DenseLayers(c.q_layers) + 1);
+    const size_t policy = ParameterTensors(c.policy_layers);
+    const size_t value = ParameterTensors(c.value_layers);
+    const size_t q = ParameterTensors(c.q_layers);
     switch (c.algorithm) {
-        case RLAlgorithm::DQN: return q;
+        case RLAlgorithm::DQN: return rl::DqnAdamTensors(q);
         case RLAlgorithm::SAC:
-        case RLAlgorithm::TD3: return std::max(policy, 2 * q);
+            return std::max(rl::SacCriticsAdamTensors(q, c.sac.ent_coef_auto), rl::ActorAdamTensors(policy));
+        case RLAlgorithm::TD3: return std::max(rl::Td3CriticsAdamTensors(q), rl::ActorAdamTensors(policy));
         case RLAlgorithm::PPO: break;
     }
-    return policy + value + (c.environment.discrete_actions ? 0 : 1);
+    return rl::PpoAdamTensors(policy, value, !c.environment.discrete_actions);
 }
 
 }  // namespace rl_placement_detail
@@ -95,9 +99,15 @@ inline ExecutionPlacementPlan BuildRLExecutionPlacementPlan(const RLTrainingConf
                  selection.reason, selection.detail);
     };
 
-    // The networks: fused whole on a provider, or layer by layer on ArrayFire
+    // The networks: fused whole on a provider, or layer by layer on ArrayFire.
+    // Networks that are not a chain of Dense layers and fused activations are
+    // not of the fused small-network family: they are a graph's Dense layers,
+    // whose expected path is ArrayFire, so they are no deviation and no
+    // Strict + path blocker. A chain the provider declines (its size, its
+    // contract) stays the fused family's, off its expected path.
     const rl_device::NetworkForecast networks = ForecastRLNetworks(c, bound.platform, bound.device_id);
-    add_part("networks", "RL." + learner + ".Networks", GpuOperationFamily::FusedMlp,
+    add_part("networks", "RL." + learner + ".Networks",
+             networks.not_a_chain ? GpuOperationFamily::DenseMatmul : GpuOperationFamily::FusedMlp,
              networks.fused ? networks.provider_id : std::string(), networks.reason, networks.detail);
 
     // The optimizers: one joint Adam step, or each optimizer tensor by tensor

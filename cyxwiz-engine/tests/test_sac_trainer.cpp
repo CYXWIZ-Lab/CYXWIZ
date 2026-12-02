@@ -486,7 +486,7 @@ void CheckAdamRefusedBeforeDispatch() {
     rl::AdamRoute adam;
     rl::StepOffPolicyOptimizers({{fast.get(), nullptr, &fast_params, &fast_grads},
                                  {slow.get(), nullptr, &slow_params, &slow_grads}},
-                                adam, "SAC");
+                                adam, "SAC", 2);  // two tensors in this hand-made step
     Check(!adam.together && adam.why == "the optimizers' hyperparameters differ",
           "a joint step with two learning rates is refused, with why: " + adam.why);
     Check(Host(fast_params.at("w"))[0] < 0.0f && Host(slow_params.at("w"))[0] < 0.0f,
@@ -516,6 +516,12 @@ int main(int argc, char** argv) {
         if (argc > 1) CheckPendulum(std::filesystem::absolute(argv[1]));
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
+    }
+    // Every joint Adam step the learner made had the tensor count the placement plan asks with
+    if (cyxwiz::rl::JointAdamStepMismatchesForTesting() != 0) {
+        std::printf("FAIL: %lld joint Adam steps differ from the count in rl/joint_adam_steps.h\n",
+                    cyxwiz::rl::JointAdamStepMismatchesForTesting());
+        ++failures;
     }
     if (failures == 0) std::printf("test_sac_trainer: all checks passed\n");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

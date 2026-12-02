@@ -933,6 +933,10 @@ void TrainingExecutor::Train(
         TrainingTraceCollector::Instance().RecordRuntimeWarning(
             "TrainingExecutor.PlacementPreflight", reason);
         spdlog::error("TrainingExecutor: {}", reason);
+        // The ids and reason codes behind a Strict + path refusal's plain words
+        if (!execution_placement_plan.strict_blocker_codes.empty())
+            spdlog::error("TrainingExecutor: placement_preflight_failed: {}",
+                          execution_placement_plan.StrictBlockerCodeSummary());
         fail_run(reason);
         return;
     }
@@ -1974,6 +1978,9 @@ void TrainingExecutor::Train(
         const bool off_path = record.OffExpectedPath();
         if (off_path) spdlog::warn("TrainingExecutor: {}", line);
         else spdlog::info("TrainingExecutor: {}", line);
+        // The ids and reason codes behind the plain line
+        if (record.Deviations() > 0)
+            spdlog::info("TrainingExecutor: compute path record: {}", ComputePathRecordDeviationCodes(record));
         TrainingTraceCollector::Instance().RecordComputePathRecord("TrainingExecutor.ComputePathRecord", line, off_path);
         UpdateMetrics([&](TrainingMetrics& m) {
             m.compute_path = line;

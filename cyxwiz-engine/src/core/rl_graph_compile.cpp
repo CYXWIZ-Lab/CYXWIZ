@@ -6,6 +6,7 @@
 #include <cyxwiz/neural_provider.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <mutex>
 #include <set>
@@ -188,7 +189,9 @@ rl_device::NetworkForecast ForecastRLNetworks(const RLTrainingConfiguration& con
             const NeuralCapability capability = serving.front()->QueryCapability(r);
             forecast.why = std::string(serving.front()->ProviderId()) + " declined " + what + ": " + capability.detail;
             forecast.reason = BackendFallbackReasonName(capability.reason);
-            forecast.detail = forecast.why;
+            std::string who = ComputeProviderDisplayName(serving.front()->ProviderId());
+            if (!who.empty()) who[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(who[0])));
+            forecast.detail = who + " does not take " + what + ": " + capability.detail + ".";
         }
         return forecast;
     };
@@ -231,8 +234,7 @@ rl_device::NetworkForecast ForecastRLNetworks(const RLTrainingConfiguration& con
         if (!MlpChain(*n.layers, n.inputs, n.outputs, r.mlp_layers, r.mlp_widths, r.mlp_activations,
                       r.mlp_negative_slope, r.mlp_elu_alpha)) {
             forecast.why = "a network is not a chain of Dense layers and fused activations";
-            forecast.reason = BackendFallbackReasonName(BackendFallbackReason::UnsupportedOperation);
-            forecast.detail = forecast.why;
+            forecast.not_a_chain = true;
             return forecast;
         }
         const auto provider = registry.FindSupporting(r);

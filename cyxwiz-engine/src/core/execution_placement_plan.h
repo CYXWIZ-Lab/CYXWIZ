@@ -4,6 +4,7 @@
 #include "execution_device_context.h"
 #include "graph_compiler.h"
 #include "provider_placement.h"
+#include "rl_device_presentation.h"
 
 #include <cstdint>
 #include <iomanip>
@@ -29,7 +30,11 @@ struct ExecutionPlacementPlan {
     std::string fingerprint;
     std::string summary;
     std::vector<std::string> fatal_blockers;
+    // What keeps a Strict run from starting, in the words the run's failure
+    // shows. A Strict + path blocker is plain words (StrictPathBlockerText);
+    // its ids and reason code are in strict_blocker_codes, for the log.
     std::vector<std::string> strict_blockers;
+    std::vector<std::string> strict_blocker_codes;
 
     bool IsExecutable() const { return fatal_blockers.empty(); }
     bool IsStrictlyExecutable() const { return strict_blockers.empty(); }
@@ -41,6 +46,11 @@ struct ExecutionPlacementPlan {
             }
             out << fatal_blockers[i];
         }
+        return out.str();
+    }
+    std::string StrictBlockerCodeSummary() const {
+        std::ostringstream out;
+        for (size_t i = 0; i < strict_blocker_codes.size(); ++i) out << (i > 0 ? "; " : "") << strict_blocker_codes[i];
         return out.str();
     }
     std::string StrictBlockerSummary() const {
@@ -191,15 +201,18 @@ inline void AddStrictPlacementBlocker(ExecutionPlacementPlan& plan,
         placement.status + "(" + placement.reason_code + ")");
 }
 
-// "arrayfire_cuda" / "cuda" -> "CUDA", for a line a person reads
-inline std::string ComputeDeviceWord(DeviceType platform) {
-    switch (platform) {
-        case DeviceType::CUDA: return "CUDA";
-        case DeviceType::OPENCL: return "OpenCL";
-        case DeviceType::ONEAPI: return "oneAPI";
-        case DeviceType::CPU: return "the CPU";
-        default: return NeuralDevicePlatformName(platform);
-    }
+// A part of a run as the subject of a sentence: an RL part by what it is, a
+// graph's layer by its name and kind.
+inline std::string ComputePartSubject(const std::string& family, const std::string& name) {
+    if (family == GpuOperationFamilyName(GpuOperationFamily::FusedMlp)) return "The networks";
+    if (family == GpuOperationFamilyName(GpuOperationFamily::JointAdam)) return "The Adam step";
+    if (family == GpuOperationFamilyName(GpuOperationFamily::PpoSample)) return "PPO's sampling";
+    if (family == GpuOperationFamilyName(GpuOperationFamily::PpoLoss)) return "PPO's loss";
+    if (family == GpuOperationFamilyName(GpuOperationFamily::PpoGae)) return "PPO's advantages (GAE)";
+    if (family == GpuOperationFamilyName(GpuOperationFamily::Recurrent)) return "The recurrent layer " + name;
+    if (family == GpuOperationFamilyName(GpuOperationFamily::Convolution2d)) return "The Conv2D layer " + name;
+    if (family == GpuOperationFamilyName(GpuOperationFamily::FusedAttention)) return "The attention layer " + name;
+    return name;
 }
 
 // The device a run was asked to train on, as a provider target: the route
@@ -223,17 +236,32 @@ inline bool IsStrictPathBlocker(const BackendPlacementEntry& placement) {
            !placement.planned_path.empty() && placement.planned_path != placement.expected_path;
 }
 
-// The refusal of one part, with its family, the expected path, the reason
-// and what to do:
-// "lstm_1: recurrent is expected on cyxwiz.nvidia-cublas-cell on CUDA and is
-//  placed on ArrayFire (provider_disabled): Neural providers turned off. ..."
+// The refusal of one part in plain words: what it is, the path it should
+// take, where it would run instead, why and what to do.
+// "The networks should run on the NVIDIA provider on CUDA, but would run on
+//  ArrayFire: Neural providers turned off. Unset CYXWIZ_DISABLE_NEURAL_PROVIDERS
+//  and start again to use them."
+// Another provider than the expected one is no expected path (the registry of
+// record names one provider per family and device family): the refusal says
+// which provider was found.
 inline std::string StrictPathBlockerText(const BackendPlacementEntry& placement, DeviceType requested) {
-    std::string text = placement.node_name + ": " + placement.compute_family + " is expected on " +
-                       placement.expected_path + " on " + ComputeDeviceWord(requested) + " and is placed on " +
-                       (placement.planned_path == "arrayfire" ? std::string("ArrayFire") : placement.planned_path);
-    if (!placement.path_reason.empty()) text += " (" + placement.path_reason + ")";
-    if (!placement.path_detail.empty()) text += ": " + placement.path_detail;
-    return text;
+    std::string text = ComputePartSubject(placement.compute_family, placement.node_name) + " should run on " +
+                       ComputeProviderDisplayName(placement.expected_path) + " on " +
+                       rl_device::BackendPhrase(NeuralDevicePlatformName(requested)) + ", but would run on ";
+    if (IsProviderComputePath(placement.planned_path)) {
+        return text + "another provider (" + placement.planned_path +
+               "): only the provider this Engine ships for the device is its expected path.";
+    }
+    text += "ArrayFire";
+    return placement.path_detail.empty() ? text + "." : text + ": " + placement.path_detail;
+}
+
+// The same blocker with its ids and its reason code, for the log:
+// "networks family=fused_mlp expected=cyxwiz.nvidia-cublas-cell planned=arrayfire reason=provider_disabled"
+inline std::string StrictPathBlockerCode(const BackendPlacementEntry& placement) {
+    return placement.node_name + " family=" + placement.compute_family + " expected=" + placement.expected_path +
+           " planned=" + placement.planned_path +
+           (placement.path_reason.empty() ? std::string() : " reason=" + placement.path_reason);
 }
 
 // Strict + path (one more Strict placement blocker): every part whose
@@ -242,7 +270,9 @@ inline void AddStrictPathBlockers(ExecutionPlacementPlan& plan, const ExecutionD
     if (!RequiresExpectedComputePath(context.execution_policy)) return;
     const DeviceType requested = RequestedNeuralTargetOfExecutionContext(context).platform;
     for (const auto& placement : plan.entries) {
-        if (IsStrictPathBlocker(placement)) plan.strict_blockers.push_back(StrictPathBlockerText(placement, requested));
+        if (!IsStrictPathBlocker(placement)) continue;
+        plan.strict_blockers.push_back(StrictPathBlockerText(placement, requested));
+        plan.strict_blocker_codes.push_back(StrictPathBlockerCode(placement));
     }
 }
 
@@ -257,9 +287,9 @@ inline void FinishExecutionPlacementPlan(ExecutionPlacementPlan& plan, const Exe
         if (context.selection_fallback_applied && !placement.planned_path.empty() &&
             placement.planned_path != placement.expected_path) {
             placement.path_reason = BackendFallbackReasonName(BackendFallbackReason::BackendUnavailable);
-            placement.path_detail = "the run recovered on " + context.effective_backend + " device " +
-                                    std::to_string(context.effective_device_id) +
-                                    (context.error.empty() ? std::string() : ": " + context.error);
+            placement.path_detail = "The chosen device failed its check and the run recovered on " +
+                                    rl_device::BackendPhrase(context.effective_backend) +
+                                    (context.error.empty() ? std::string(".") : " (" + context.error + ").");
         }
         placement.physical_device = context.physical_fingerprint;
         if (placement.runtime_device.empty()) placement.runtime_device = runtime_device;
@@ -417,7 +447,7 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
         placement.path_detail.clear();
         if (layer_index) {
             StampLayerComputePath(placement, config.layers[*layer_index].type, requested_platform, provider_requests,
-                                  provider);
+                                  provider, LayerProviderShapesKnown(config, *layer_index));
         } else if (placement.reason_code == BackendPlacementReason::GraphRuntimeArrayFire) {
             StampComputePath(placement, GpuOperationFamily::GraphTensorOp, requested_platform, "arrayfire");
         }
@@ -504,8 +534,18 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
             "model_forward_arrayfire",
             backend,
             "Model forward is assigned to the selected ArrayFire backend."));
-        if (const auto family = backend_placement::OperationFamilyOfLayer(layer.type, false)) {
-            StampComputePath(plan.entries.back(), *family, requested_platform, "arrayfire");
+        // The same rule as a layer the compiler placed (StampLayerComputePath):
+        // what the registry answers for its requests, and nothing planned
+        // for a layer whose shapes are not known before the run
+        {
+            const std::vector<NeuralOpRequest> layer_requests = ProviderRequestsForLayer(config, i, bound_target);
+            const LayerProviderSelection layer_provider = SelectLayerProvider(layer_requests);
+            StampLayerComputePath(plan.entries.back(), layer.type, requested_platform, layer_requests, layer_provider,
+                                  LayerProviderShapesKnown(config, i));
+            if (layer_provider.provider) {
+                plan.entries.back().runtime_device =
+                    NeuralProviderRuntimeDevice(layer_provider.provider.get(), bound_target);
+            }
         }
     }
 

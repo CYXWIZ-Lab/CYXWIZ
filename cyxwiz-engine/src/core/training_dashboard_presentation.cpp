@@ -1,5 +1,9 @@
 #include "training_dashboard_presentation.h"
 
+#include "execution_policy.h"
+
+#include <cctype>
+
 #include "rl_device_presentation.h"
 #include "training_progress_estimate.h"
 
@@ -494,7 +498,12 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
             out.where = std::string(running ? "Runs on " : "Ran on ") + Place(r);
             if (r.fallback && !r.requested_backend.empty())
                 out.where += " (the chosen " + rl_device::BackendWord(r.requested_backend) + " device failed its check)";
-            if (r.policy == "compatibility" || r.policy == "strict") out.where += kDot + r.policy + " policy";
+            // "compatibility policy", "strict policy", "strict + path policy"
+            if (const auto policy = ParseExecutionPolicy(r.policy)) {
+                std::string word = ExecutionPolicyWord(*policy);
+                for (auto& ch : word) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                out.where += kDot + word + " policy";
+            }
             out.where_tooltip = r.effective_backend + " device " + std::to_string(r.effective_device_id) +
                                 (r.device_name.empty() ? "" : kDot + r.device_name);
             if (!r.requested_backend.empty() && r.requested_backend != r.effective_backend)

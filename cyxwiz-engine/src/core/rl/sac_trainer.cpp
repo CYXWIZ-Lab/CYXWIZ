@@ -1,5 +1,7 @@
 #include "sac_trainer.h"
 
+#include "joint_adam_steps.h"
+
 #include <cyxwiz/fused_mlp.h>
 #include <cyxwiz/rl/sac.h>
 
@@ -202,13 +204,13 @@ SacLearner::ActorPass SacLearner::ActorLayers(const ReplayBuffer::Batch& batch, 
     return p;
 }
 
-void SacLearner::StepOptimizers(const std::vector<OffPolicyUpdate>& updates) {
+void SacLearner::StepOptimizers(const std::vector<OffPolicyUpdate>& updates, size_t planned_tensors) {
     // The entropy weight goes as a loose tensor and comes back the same way
     std::map<std::string, Tensor> ent{{"log_ent_coef", log_ent_coef_}};
     std::vector<OffPolicyUpdate> all = updates;
     for (auto& u : all)
         if (!u.model) u.parameters = &ent;
-    StepOffPolicyOptimizers(all, adam_, "SAC");
+    StepOffPolicyOptimizers(all, adam_, "SAC", planned_tensors);
     log_ent_coef_ = ent.at("log_ent_coef");
 }
 
@@ -250,7 +252,11 @@ SacStepLosses SacLearner::Step(const ReplayBuffer::Batch& batch, const Tensor& n
     }
     updates.push_back({q1_optimizer_.get(), n.q1.get(), nullptr, &c.q1_grads});
     updates.push_back({q2_optimizer_.get(), n.q2.get(), nullptr, &c.q2_grads});
-    StepOptimizers(updates);
+    if (critics_adam_tensors_ == 0) {
+        critics_adam_tensors_ = SacCriticsAdamTensors(n.q1->GetParameters().size(), config_.ent_coef_auto);
+        actor_adam_tensors_ = ActorAdamTensors(n.actor->GetParameters().size());
+    }
+    StepOptimizers(updates, critics_adam_tensors_);
 
     // ---- The actor against the updated critics
     ActorPass p;
@@ -266,7 +272,7 @@ SacStepLosses SacLearner::Step(const ReplayBuffer::Batch& batch, const Tensor& n
     if (!done) p = ActorLayers(batch, c, noise_pi, alpha);
     losses.actor_loss = p.loss;
     losses.mean_q = p.mean_q;
-    StepOptimizers({{actor_optimizer_.get(), n.actor.get(), nullptr, &p.grads}});
+    StepOptimizers({{actor_optimizer_.get(), n.actor.get(), nullptr, &p.grads}}, actor_adam_tensors_);
 
     if (update_targets) {
         PolyakUpdate(*n.q1, *n.q1_target, config_.tau);

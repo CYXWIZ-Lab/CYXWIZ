@@ -59,6 +59,15 @@ enum class NeuralOp {
     PpoGae,
 };
 
+// How many provider ops there are: one past the last value of NeuralOp. A
+// constant beside the enum, not a sentinel value in it, so plugins that
+// switch over NeuralOp see no new case. When an op is appended, raise this
+// with it: NeuralOpFamily (neural_provider_dispatch.h) must then give the op
+// a family and gpu_execution_modes.h an entry, or the [gpu_execution] tests
+// fail (an op past the count with a name, or an op in the count without a
+// family).
+inline constexpr int kNeuralOpCount = static_cast<int>(NeuralOp::PpoGae) + 1;
+
 CYXWIZ_API const char* NeuralOpName(NeuralOp op);
 
 enum class NeuralActivation {

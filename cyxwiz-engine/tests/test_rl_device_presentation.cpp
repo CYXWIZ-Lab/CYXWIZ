@@ -122,6 +122,11 @@ void CheckAdvice() {
     // The policy's third level in the device line
     RunDevice strict_path = Cuda();
     strict_path.policy = "strict_path";
+    // One word helper for every spelling of a device family
+    Check(BackendWord("cuda") == "CUDA" && BackendWord("cuda:0") == "CUDA" && BackendWord("arrayfire_cpu") == "CPU" &&
+              BackendPhrase("cpu:0") == "the CPU" && BackendPhrase("arrayfire_opencl") == "OpenCL" &&
+              BackendPhrase("oneapi") == "oneAPI",
+          "the device word and its phrase after 'on'");
     Check(DeviceRoute(strict_path).find("policy Strict + path") != std::string::npos,
           "the device line names Strict + path: " + DeviceRoute(strict_path));
 

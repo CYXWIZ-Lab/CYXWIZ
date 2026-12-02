@@ -11,12 +11,18 @@
 // tally (NeuralDispatchTally, the backend's view of the one event stream the
 // trace collector also counts), joined here with the plan.
 //
+// Two forms of words. What a person reads first (the dashboards' row, the
+// log's outcome line) is plain: display names, no reason codes. The ids and
+// the codes are in the record's data, in the row texts a gate or a log prints
+// beside the line, and in the Compile report's details.
+//
 // Pure data in and out (no ImGui, no ArrayFire).
 
 #include "compute_path_part.h"
 #include "execution_device_context.h"
 #include "execution_placement_plan.h"
 #include "execution_policy.h"
+#include "rl_device_presentation.h"
 
 #include <cyxwiz/backend_fallback_reason.h>
 #include <cyxwiz/gpu_execution_modes.h>
@@ -47,8 +53,8 @@ struct ComputePathRecordRow {
     uint64_t declined = 0;
     uint64_t failed = 0;
     uint64_t not_served = 0;
-    std::string reason;    // why it did not (all) run on the expected path
-    std::string detail;
+    std::string reason;    // why it did not (all) run on the expected path: the reason's code
+    std::string detail;    // the same in words
     // The expected path is a provider and the part was not planned on it or
     // did not wholly run on it. `required`: the expectation is shipped, so a
     // Strict + path run requires it.
@@ -91,24 +97,14 @@ struct ComputePathRecord {
 
 namespace compute_path_detail {
 
-inline std::string PathWord(const std::string& path) {
+// A path in words. plain: a provider by its display name ("the NVIDIA
+// provider"); else by its id, as the record's data names it.
+inline std::string PathWord(const std::string& path, bool plain) {
     if (path == "arrayfire") return "ArrayFire";
     if (path == "host") return "the host";
     if (path.empty()) return "not known yet";
-    return path;
+    return plain ? ComputeProviderDisplayName(path) : path;
 }
-
-// "arrayfire_cuda" / "cuda" -> "CUDA"
-inline std::string DeviceWord(const std::string& device) {
-    const std::string name = device.substr(0, device.find(':'));
-    if (name == "cuda" || name == "arrayfire_cuda") return "CUDA";
-    if (name == "opencl" || name == "arrayfire_opencl") return "OpenCL";
-    if (name == "oneapi" || name == "arrayfire_oneapi") return "oneAPI";
-    if (name == "cpu" || name == "arrayfire_cpu") return "the CPU";
-    return name;
-}
-
-inline bool IsProviderPath(const std::string& path) { return IsProviderComputePath(path); }
 
 inline void AppendName(std::string& names, const std::string& name) {
     if (name.empty()) return;
@@ -118,25 +114,29 @@ inline void AppendName(std::string& names, const std::string& name) {
     names += (names.empty() ? "" : ", ") + name;
 }
 
+// The registry of record's entry of a family named as the record names it
+inline const DeclaredComputePath* FindDeclaredComputePathByName(const std::string& family, DeviceType device) {
+    for (size_t i = 0; i < kDeclaredComputePathCount; ++i) {
+        if (kDeclaredComputePaths[i].device == device && family == GpuOperationFamilyName(kDeclaredComputePaths[i].family))
+            return &kDeclaredComputePaths[i];
+    }
+    return nullptr;
+}
+
 }  // namespace compute_path_detail
 
 // What a run's dispatch tally counted on `device`, as one part per operation
 // family: a model graph's layers of a family share their dispatch name
-// ("LSTM"), so the family is the finest grain the counts have.
+// ("LSTM"), so the family is the finest grain the counts have. An op with no
+// family (one this build does not know) is left out.
 inline std::vector<ComputePathPart> ComputePathPartsFromTally(const std::vector<NeuralDispatchTally::Entry>& entries,
                                                               DeviceType device) {
     std::vector<ComputePathPart> parts;
-    const std::string platform = NeuralDevicePlatformName(device);
     for (const auto& entry : entries) {
-        if (entry.device != platform) continue;
-        std::string family;
-        for (int op = 0; op <= static_cast<int>(NeuralOp::PpoGae); ++op) {
-            if (entry.op == NeuralOpName(static_cast<NeuralOp>(op))) {
-                family = GpuOperationFamilyName(NeuralOpFamily(static_cast<NeuralOp>(op)));
-                break;
-            }
-        }
-        if (family.empty()) continue;
+        if (entry.platform != device) continue;
+        const auto op_family = NeuralOpFamily(entry.op_code);
+        if (!op_family) continue;
+        const std::string family = GpuOperationFamilyName(*op_family);
         auto part = std::find_if(parts.begin(), parts.end(),
                                  [&family](const ComputePathPart& p) { return p.family == family; });
         if (part == parts.end()) {
@@ -163,10 +163,14 @@ inline std::vector<ComputePathPart> ComputePathPartsFromTally(const std::vector<
 // (a learner's compute parts, or ComputePathPartsFromTally). `ended`: the run
 // is over, so a provider part that never ran is a deviation; before that it
 // is "not known yet".
+//
+// A part that ran and that the plan has no row for is a row too, with nothing
+// planned: a layer the plan could not class before the run (its shapes were
+// not known) still asks its provider at run time, and what it did there (a
+// decline, a failure) must not be lost.
 inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& plan,
                                                const std::vector<ComputePathPart>& parts,
                                                const ExecutionDeviceContext& context, bool ended) {
-    using compute_path_detail::IsProviderPath;
     ComputePathRecord record;
     record.policy = context.ExecutionPolicyName();
     const NeuralDeviceTarget requested = RequestedNeuralTargetOfExecutionContext(context);
@@ -176,7 +180,7 @@ inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& pla
     record.ended = ended;
 
     for (const auto& entry : plan.entries) {
-        if (record.runtime_device.empty() || IsProviderPath(entry.planned_path)) {
+        if (record.runtime_device.empty() || IsProviderComputePath(entry.planned_path)) {
             // A provider entry carries the provider's own numbering too
             if (!entry.runtime_device.empty()) record.runtime_device = entry.runtime_device;
         }
@@ -190,12 +194,13 @@ inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& pla
             row->expected = entry.expected_path;
             row->status = entry.expected_path_status;
             row->planned = entry.planned_path;
-            row->required = IsProviderPath(entry.expected_path) &&
+            row->required = IsProviderComputePath(entry.expected_path) &&
                             entry.expected_path_status == ComputePathStatusName(ComputePathStatus::Shipped);
         } else if (row->planned != entry.planned_path) {
             // Some of the family's layers on the provider, some not: the
             // family as a whole is not on the expected path
-            if (IsProviderPath(row->planned) && !IsProviderPath(entry.planned_path)) row->planned = entry.planned_path;
+            if (IsProviderComputePath(row->planned) && !IsProviderComputePath(entry.planned_path))
+                row->planned = entry.planned_path;
         }
         compute_path_detail::AppendName(row->what, entry.node_name);
         if (row->planned_reason.empty() && !entry.path_reason.empty()) {
@@ -203,13 +208,30 @@ inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& pla
             row->planned_detail = entry.path_detail;
         }
     }
+    // What ran with no row in the plan: judged against the registry of record too
+    for (const auto& part : parts) {
+        if (part.family.empty()) continue;
+        const bool planned = std::any_of(record.rows.begin(), record.rows.end(),
+                                         [&part](const ComputePathRecordRow& r) { return r.family == part.family; });
+        if (planned) continue;
+        const DeclaredComputePath* expected =
+            compute_path_detail::FindDeclaredComputePathByName(part.family, requested.platform);
+        ComputePathRecordRow row;
+        row.family = part.family;
+        row.what = part.what;
+        row.expected = expected ? DeclaredComputePathName(*expected) : "arrayfire";
+        row.status = ComputePathStatusName(expected ? expected->status : ComputePathStatus::Shipped);
+        row.required = IsProviderComputePath(row.expected) &&
+                       row.status == ComputePathStatusName(ComputePathStatus::Shipped);
+        record.rows.push_back(std::move(row));
+    }
 
     for (auto& row : record.rows) {
         const auto part = std::find_if(parts.begin(), parts.end(),
                                        [&row](const ComputePathPart& p) { return p.family == row.family; });
-        const bool expects_provider = IsProviderPath(row.expected);
+        const bool expects_provider = IsProviderComputePath(row.expected);
         if (part != parts.end()) {
-            if (!part->what.empty() && row.what.find(',') == std::string::npos && row.what.empty()) row.what = part->what;
+            if (row.what.empty()) row.what = part->what;
             row.counted = true;
             row.ran_count = part->ran;
             row.declined = part->declined;
@@ -219,7 +241,7 @@ inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& pla
             row.ran = part->provider_id.empty() ? std::string("arrayfire") : part->provider_id;
             row.reason = part->reason;
             row.detail = part->detail;
-        } else if (!expects_provider && !IsProviderPath(row.planned)) {
+        } else if (!expects_provider && !IsProviderComputePath(row.planned)) {
             // No provider is asked for the family: it runs where it is placed
             row.ran = row.planned;
         } else if (ended) {
@@ -232,7 +254,7 @@ inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& pla
         const bool planned_off = !row.planned.empty() && row.planned != row.expected;
         const bool ran_off = !row.ran.empty() && (row.ran != row.expected || row.mixed);
         row.deviation = expects_provider && (planned_off || ran_off);
-        if (row.deviation && row.reason.empty() && row.ran == "arrayfire" && !row.counted)
+        if (row.deviation && row.reason.empty() && row.detail.empty() && row.ran == "arrayfire" && !row.counted)
             row.detail = "the provider was never asked";
     }
     if (record.runtime_device.empty()) {
@@ -243,14 +265,18 @@ inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& pla
     return record;
 }
 
-// What a part of the record says after its name:
-// "expected cyxwiz.nvidia-cublas-cell, planned ArrayFire, ran ArrayFire (0 provider calls, not served): provider_disabled: ..."
-inline std::string ComputePathRecordRowTail(const ComputePathRecordRow& row) {
+// What a part of the record says after its name.
+// plain (a person's first reading): "expected the NVIDIA provider, planned
+//   ArrayFire, ran ArrayFire (0 provider calls, not served): Neural providers
+//   turned off. Unset CYXWIZ_DISABLE_NEURAL_PROVIDERS and start again to use them."
+// not plain (a log's or a gate's detail): the provider's id, and the reason's
+//   code before its words.
+inline std::string ComputePathRecordRowTail(const ComputePathRecordRow& row, bool plain) {
     using compute_path_detail::PathWord;
-    std::string text = "expected " + PathWord(row.expected);
+    std::string text = "expected " + PathWord(row.expected, plain);
     if (row.status == ComputePathStatusName(ComputePathStatus::Experimental)) text += " (experimental)";
-    text += ", planned " + (row.planned.empty() ? std::string("at run time") : PathWord(row.planned));
-    text += ", ran " + PathWord(row.ran);
+    text += ", planned " + (row.planned.empty() ? std::string("at run time") : PathWord(row.planned, plain));
+    text += ", ran " + PathWord(row.ran, plain);
     if (row.mixed) text += ", some calls on ArrayFire";
     if (row.counted) {
         text += " (" + std::to_string(row.ran_count) + " provider calls";
@@ -260,35 +286,40 @@ inline std::string ComputePathRecordRowTail(const ComputePathRecordRow& row) {
         text += ")";
     }
     if (row.deviation || row.declined + row.failed > 0) {
-        std::string why = row.reason;
+        std::string why = plain ? std::string() : row.reason;
         if (!row.detail.empty() && row.detail != row.reason) why += (why.empty() ? "" : ": ") + row.detail;
+        if (why.empty()) why = row.reason;  // no words for it: the code is better than nothing
         if (!why.empty()) text += ": " + why;
     }
     return text;
 }
 
-// One part of the record in words: "<part>: <ComputePathRecordRowTail>"
+// One part of the record with its ids and codes, for a log or a gate:
+// "networks: expected cyxwiz.nvidia-cublas-cell, planned arrayfire ...: provider_disabled: ..."
 inline std::string ComputePathRecordRowText(const ComputePathRecordRow& row) {
-    return (row.what.empty() ? row.family : row.what) + ": " + ComputePathRecordRowTail(row);
+    return (row.what.empty() ? row.family : row.what) + ": " + ComputePathRecordRowTail(row, false);
 }
 
-// The record's outcome in one line, for the log and the dashboards:
-//   "Compute path as expected on CUDA: networks, Adam on cyxwiz.nvidia-cublas-cell."
-//   "Compute path off the expected path on CUDA (1 of 5 parts): networks: expected ..., ran ArrayFire (...)"
+// The record's outcome in one line of plain words, for the dashboards and the
+// log:
+//   "Compute path as expected on CUDA: networks, Adam on the NVIDIA provider."
+//   "Compute path off the expected path on CUDA (5 of 5 provider parts): networks, Adam, PPO sample, PPO loss,
+//    PPO GAE: expected the NVIDIA provider, planned ArrayFire, ran ArrayFire (0 provider calls, not served):
+//    Neural providers turned off. Unset CYXWIZ_DISABLE_NEURAL_PROVIDERS and start again to use them."
 inline std::string ComputePathRecordLine(const ComputePathRecord& record) {
-    using compute_path_detail::IsProviderPath;
     using compute_path_detail::PathWord;
     if (record.rows.empty()) return {};
-    const std::string device = compute_path_detail::DeviceWord(record.requested_device);
+    const std::string device = rl_device::BackendPhrase(record.requested_device);
     size_t provider_rows = 0;
-    for (const auto& row : record.rows) provider_rows += IsProviderPath(row.expected) || IsProviderPath(row.ran);
+    for (const auto& row : record.rows)
+        provider_rows += IsProviderComputePath(row.expected) || IsProviderComputePath(row.ran);
     if (record.Deviations() == 0) {
         if (provider_rows == 0) return "Compute path as expected on " + device + ": ArrayFire runs every part.";
         // Parts by the provider that runs them
         std::vector<std::pair<std::string, std::string>> by_provider;
         size_t pending = 0;
         for (const auto& row : record.rows) {
-            if (!IsProviderPath(row.expected)) continue;
+            if (!IsProviderComputePath(row.expected)) continue;
             if (row.ran.empty()) {
                 ++pending;
                 continue;
@@ -303,7 +334,7 @@ inline std::string ComputePathRecordLine(const ComputePathRecord& record) {
         }
         std::string text = "Compute path as expected on " + device + ":";
         for (size_t i = 0; i < by_provider.size(); ++i)
-            text += std::string(i ? ";" : "") + " " + by_provider[i].second + " on " + by_provider[i].first;
+            text += std::string(i ? ";" : "") + " " + by_provider[i].second + " on " + PathWord(by_provider[i].first, true);
         if (by_provider.empty()) text += " planned on its providers";
         if (pending > 0 && !by_provider.empty()) text += "; " + std::to_string(pending) + " not run yet";
         const uint64_t off = record.CallsOffThePath();
@@ -323,7 +354,7 @@ inline std::string ComputePathRecordLine(const ComputePathRecord& record) {
     std::vector<std::pair<std::string, std::string>> by_tail;  // names, tail
     for (const auto& row : record.rows) {
         if (!row.deviation) continue;
-        const std::string tail = ComputePathRecordRowTail(row);
+        const std::string tail = ComputePathRecordRowTail(row, true);
         auto known = std::find_if(by_tail.begin(), by_tail.end(), [&tail](const auto& p) { return p.second == tail; });
         if (known == by_tail.end()) {
             by_tail.emplace_back(std::string(), tail);
@@ -333,6 +364,15 @@ inline std::string ComputePathRecordLine(const ComputePathRecord& record) {
     }
     for (size_t i = 0; i < by_tail.size(); ++i)
         text += std::string(i ? "; " : " ") + by_tail[i].first + ": " + by_tail[i].second;
+    return text;
+}
+
+// The deviating parts with their ids and codes, in one line, for the log
+// beside the plain line: "networks: expected cyxwiz.nvidia-cublas-cell, ...: provider_disabled: ...; Adam: ..."
+inline std::string ComputePathRecordDeviationCodes(const ComputePathRecord& record) {
+    std::string text;
+    for (const auto& row : record.rows)
+        if (row.deviation) text += (text.empty() ? "" : "; ") + ComputePathRecordRowText(row);
     return text;
 }
 
@@ -370,16 +410,15 @@ inline nlohmann::json ComputePathRecordJson(const ComputePathRecord& record) {
 
 // A Strict + path run is judged at its end by its record: a required part
 // (a shipped expectation) that was not planned on, or did not wholly run on,
-// its provider. Each as ComputePathRecordRowText; empty when the run kept to
-// the expected path. A gate or a test fails on any of them.
+// its provider, or that had a provider call declined, failed or not served.
+// Each as ComputePathRecordRowText; empty when the run kept to the expected
+// path. A gate or a test fails on any of them.
 inline std::vector<std::string> ComputePathRecordViolations(const ComputePathRecord& record) {
     std::vector<std::string> violations;
     for (const auto& row : record.rows) {
-        if (row.deviation && row.required) {
+        if (!row.required) continue;
+        if (row.deviation || row.declined + row.failed + row.not_served > 0)
             violations.push_back(ComputePathRecordRowText(row));
-        } else if (row.required && row.declined + row.failed + row.not_served > 0) {
-            violations.push_back(ComputePathRecordRowText(row));
-        }
     }
     return violations;
 }

@@ -345,6 +345,12 @@ int main(int argc, char** argv) {
     CheckCartPole();
     CheckFallbackMidRun();
     if (argc > 1) CheckPendulum(std::filesystem::absolute(argv[1]));
+    // Every joint Adam step the learner made had the tensor count the placement plan asks with
+    if (cyxwiz::rl::JointAdamStepMismatchesForTesting() != 0) {
+        std::printf("FAIL: %lld joint Adam steps differ from the count in rl/joint_adam_steps.h\n",
+                    cyxwiz::rl::JointAdamStepMismatchesForTesting());
+        ++failures;
+    }
     if (failures == 0) std::printf("test_ppo_trainer: all checks passed\n");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
