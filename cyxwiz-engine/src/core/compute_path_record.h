@@ -55,6 +55,9 @@ struct ComputePathRecordRow {
     uint64_t not_served = 0;
     std::string reason;    // why it did not (all) run on the expected path: the reason's code
     std::string detail;    // the same in words
+    // The part did no work in this run (ComputePathPart::idle): `ran` stays
+    // empty and the row is no deviation; `detail` says why it did not run.
+    bool idle = false;
     // The expected path is a provider and the part was not planned on it or
     // did not wholly run on it. `required`: the expectation is shipped, so a
     // Strict + path run requires it.
@@ -164,6 +167,9 @@ inline std::vector<ComputePathPart> ComputePathPartsFromTally(const std::vector<
 // is over, so a provider part that never ran is a deviation; before that it
 // is "not known yet".
 //
+// A part marked idle did no work in the run (a learner that ended before its
+// first optimizer step): its row keeps `ran` empty and is no deviation.
+//
 // A part that ran and that the plan has no row for is a row too, with nothing
 // planned: a layer the plan could not class before the run (its shapes were
 // not known) still asks its provider at run time, and what it did there (a
@@ -210,7 +216,7 @@ inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& pla
     }
     // What ran with no row in the plan: judged against the registry of record too
     for (const auto& part : parts) {
-        if (part.family.empty()) continue;
+        if (part.family.empty() || part.idle) continue;
         const bool planned = std::any_of(record.rows.begin(), record.rows.end(),
                                          [&part](const ComputePathRecordRow& r) { return r.family == part.family; });
         if (planned) continue;
@@ -230,7 +236,12 @@ inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& pla
         const auto part = std::find_if(parts.begin(), parts.end(),
                                        [&row](const ComputePathPart& p) { return p.family == row.family; });
         const bool expects_provider = IsProviderComputePath(row.expected);
-        if (part != parts.end()) {
+        if (part != parts.end() && part->idle) {
+            // It did no work: neither path ran, so there is nothing to judge
+            if (row.what.empty()) row.what = part->what;
+            row.idle = true;
+            row.detail = part->detail;
+        } else if (part != parts.end()) {
             if (row.what.empty()) row.what = part->what;
             row.counted = true;
             row.ran_count = part->ran;
@@ -247,7 +258,7 @@ inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& pla
         } else if (ended) {
             row.ran = "arrayfire";  // a provider part the run never dispatched
         }
-        if (row.reason.empty() && (row.ran != row.expected || row.mixed)) {
+        if (!row.idle && row.reason.empty() && (row.ran != row.expected || row.mixed)) {
             row.reason = row.planned_reason;
             row.detail = row.planned_detail;
         }
@@ -276,6 +287,7 @@ inline std::string ComputePathRecordRowTail(const ComputePathRecordRow& row, boo
     std::string text = "expected " + PathWord(row.expected, plain);
     if (row.status == ComputePathStatusName(ComputePathStatus::Experimental)) text += " (experimental)";
     text += ", planned " + (row.planned.empty() ? std::string("at run time") : PathWord(row.planned, plain));
+    if (row.idle) return text + ", did not run" + (row.detail.empty() ? std::string() : " (" + row.detail + ")");
     text += ", ran " + PathWord(row.ran, plain);
     if (row.mixed) text += ", some calls on ArrayFire";
     if (row.counted) {
@@ -318,8 +330,14 @@ inline std::string ComputePathRecordLine(const ComputePathRecord& record) {
         // Parts by the provider that runs them
         std::vector<std::pair<std::string, std::string>> by_provider;
         size_t pending = 0;
+        std::string idle;  // "Adam did not run (no optimizer step was made)"
         for (const auto& row : record.rows) {
             if (!IsProviderComputePath(row.expected)) continue;
+            if (row.idle) {
+                idle += (idle.empty() ? "" : "; ") + (row.what.empty() ? row.family : row.what) + " did not run" +
+                        (row.detail.empty() ? std::string() : " (" + row.detail + ")");
+                continue;
+            }
             if (row.ran.empty()) {
                 ++pending;
                 continue;
@@ -335,8 +353,9 @@ inline std::string ComputePathRecordLine(const ComputePathRecord& record) {
         std::string text = "Compute path as expected on " + device + ":";
         for (size_t i = 0; i < by_provider.size(); ++i)
             text += std::string(i ? ";" : "") + " " + by_provider[i].second + " on " + PathWord(by_provider[i].first, true);
-        if (by_provider.empty()) text += " planned on its providers";
+        if (by_provider.empty() && (pending > 0 || idle.empty())) text += " planned on its providers";
         if (pending > 0 && !by_provider.empty()) text += "; " + std::to_string(pending) + " not run yet";
+        if (!idle.empty()) text += (by_provider.empty() && pending == 0 ? " " : "; ") + idle;
         const uint64_t off = record.CallsOffThePath();
         if (off > 0) text += " (" + std::to_string(off) + " provider calls declined, failed or not served)";
         return text + ".";
@@ -395,7 +414,8 @@ inline nlohmann::json ComputePathRecordJson(const ComputePathRecord& record) {
                         {"reason", row.reason},
                         {"detail", row.detail},
                         {"deviation", row.deviation},
-                        {"required", row.required}});
+                        {"required", row.required},
+                        {"idle", row.idle}});
     }
     return {{"policy", record.policy},
             {"requested_device", record.requested_device},

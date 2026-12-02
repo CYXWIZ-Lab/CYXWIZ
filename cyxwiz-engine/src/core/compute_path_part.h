@@ -27,6 +27,10 @@ struct ComputePathPart {
     uint64_t declined = 0;
     uint64_t failed = 0;
     uint64_t not_served = 0;
+    // The part did no work in this run (a learner that ended before its first
+    // optimizer step): neither its provider nor ArrayFire ran it, so the
+    // record does not judge it. `detail` says why in words.
+    bool idle = false;
 };
 
 }  // namespace cyxwiz

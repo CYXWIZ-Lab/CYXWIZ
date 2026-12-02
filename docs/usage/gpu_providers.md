@@ -247,6 +247,11 @@ and one that left it:
 
 > Compute path off the expected path on CUDA (5 of 5 provider parts): networks, Adam, PPO sample, PPO loss, PPO GAE: expected the NVIDIA provider, planned ArrayFire, ran ArrayFire (0 provider calls, not served): NVIDIA provider not installed. Install the CUDA GPU pack.
 
+A part that did no work in the run is not judged: a SAC, TD3 or DQN run
+stopped before learning starts makes no optimizer step, and its record reads
+
+> Compute path as expected on CUDA: networks on the NVIDIA provider; Adam did not run (no optimizer step was made).
+
 The expected path is judged against the device you chose. A run that asked
 for CUDA and recovered on the CPU (Compatibility) is still compared with
 CUDA's expected paths, and its record says it ran on the CPU.

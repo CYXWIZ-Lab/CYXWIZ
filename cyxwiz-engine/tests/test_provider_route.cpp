@@ -1177,6 +1177,29 @@ void TestMidRunDecline() {
     // Before the run ends, a part that has not run yet is not judged
     const auto early = cyxwiz::JoinComputePathRecord(plan, {}, context, false);
     Check(early.Deviations() == 0 && early.rows[0].ran.empty(), "a part that has not run yet is not a deviation");
+    // A part that did no work in a run that ended (a learner stopped before
+    // its first optimizer step): neither path ran. It is not "ran on
+    // ArrayFire", no deviation and no violation, and the line says so.
+    cyxwiz::ComputePathPart idle;
+    idle.family = "recurrent";
+    idle.what = "LSTM";
+    idle.idle = true;
+    idle.detail = "no step was made";
+    const auto unused = cyxwiz::JoinComputePathRecord(plan, {idle}, context, true);
+    Check(unused.Deviations() == 0 && cyxwiz::ComputePathRecordViolations(unused).empty() &&
+              unused.rows[0].idle && unused.rows[0].ran.empty() && !unused.rows[0].counted,
+          "a part that did no work in an ended run is not judged");
+    Check(cyxwiz::ComputePathRecordLine(unused) ==
+              "Compute path as expected on the CPU: LSTM did not run (no step was made).",
+          "and the line says it did not run: " + cyxwiz::ComputePathRecordLine(unused));
+    Check(cyxwiz::ComputePathRecordJson(unused)["parts"][0]["idle"] == true &&
+              Contains(cyxwiz::ComputePathRecordRowText(unused.rows[0]), "did not run (no step was made)"),
+          "its row and the saved record say so too: " + cyxwiz::ComputePathRecordRowText(unused.rows[0]));
+    // The same run with no part at all for the row is still a deviation: a
+    // planned provider part that never asked its provider
+    const auto silent = cyxwiz::JoinComputePathRecord(plan, {}, context, true);
+    Check(silent.Deviations() == 1 && silent.rows[0].ran == "arrayfire" && !silent.rows[0].idle,
+          "a planned provider part with no report at the end stays a deviation");
     cyxwiz::NeuralProviderRegistry::Instance().UnregisterForTesting("cyxwiz.test-cpu-stub");
 }
 

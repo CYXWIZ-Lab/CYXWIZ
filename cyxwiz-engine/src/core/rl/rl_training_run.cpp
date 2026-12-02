@@ -8,10 +8,12 @@
 #include "algorithms/arrayfire_backend_utils.h"
 
 #include <cyxwiz/device.h>
+#include <cyxwiz/gpu_execution_modes.h>
 #include <cyxwiz/neural_provider_dispatch.h>
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 
@@ -533,6 +535,21 @@ void RLTrainingRun::Run() {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 parts = last_parts_;
+            }
+            // A learner leaves its Adam part out until an optimizer step was
+            // asked. A run that reported and ended before its first step (SAC,
+            // TD3 and DQN stopped before learning starts) made none: neither
+            // path ran, which is not "ran on ArrayFire".
+            const std::string adam_family = GpuOperationFamilyName(GpuOperationFamily::JointAdam);
+            if (!parts.empty() && std::none_of(parts.begin(), parts.end(), [&adam_family](const ComputePathPart& p) {
+                    return p.family == adam_family;
+                })) {
+                ComputePathPart adam;
+                adam.what = "Adam";
+                adam.family = adam_family;
+                adam.idle = true;
+                adam.detail = "no optimizer step was made";
+                parts.push_back(std::move(adam));
             }
             if (!parts.empty()) FollowComputeRecord(parts, true);
             const ComputePathRecord record = ComputeRecord();
