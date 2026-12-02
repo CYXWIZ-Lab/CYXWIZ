@@ -45,8 +45,11 @@ static TrainingConfiguration Config() {
     cfg.sequence_batch.create_attention_mask=true; cfg.sequence_batch.max_sequence_length=3;
     cfg.sequence_batch.token_column="token_ids"; cfg.shuffle=false;
     // Every window trains unless a check sets shares: without a Data Split the
-    // shares cut Train, Validation and Test (TOFIX242 2.1e)
+    // shares cut Train, Validation and Test (TOFIX242 2.1e). The split's own
+    // Shuffle is off (2.3c): a check that cuts does so in file order unless
+    // it turns the Shuffle on (the batch shuffle, cfg.shuffle, has no say).
     cfg.train_ratio=1.0f; cfg.val_ratio=0.0f; cfg.test_ratio=0.0f;
+    cfg.dataset_roles.policy.shuffle=false;
     return cfg;
 }
 
@@ -250,20 +253,41 @@ void CheckSequenceSplitIsShared() {
     const std::vector<int8_t> partitions = {documents[0], documents[0], documents[0], documents[1]};
     auto cfg = Config();
     cfg.sequence_batch.sentence_id_column = "document_id";
-    cfg.has_data_split = true; cfg.shuffle = true; cfg.split_seed = static_cast<int>(seed);
+    // The split's own Shuffle on, the batches in order: the Data Loader's
+    // shuffle has no say in the split (2.3c; it once decided it).
+    cfg.has_data_split = true; cfg.dataset_roles.policy.shuffle = true; cfg.shuffle = false;
+    cfg.split_seed = static_cast<int>(seed);
     cfg.train_ratio = 0.5f; cfg.val_ratio = 0.0f; cfg.test_ratio = 0.5f;
     auto split = BuildSequenceBatcherFromArrowDataset(std::make_shared<ArrowDataset>(all, "split"), cfg, 1);
     INFO(split.error_message); REQUIRE(split.success());
     REQUIRE(part_rows(*split.batcher, BatcherPhase::Train) == expected_rows(partitions, 0));
     REQUIRE(part_rows(*split.batcher, BatcherPhase::Test) == expected_rows(partitions, 2));
-    // No Data Split, by document: Train the first half (A), Validation the rest (B)
+    // The Shuffle off with shuffled batches: the file-order cut (A Train, B Test)
+    cfg.dataset_roles.policy.shuffle = false; cfg.shuffle = true;
+    auto cut = BuildSequenceBatcherFromArrowDataset(std::make_shared<ArrowDataset>(all, "cut"), cfg, 1);
+    INFO(cut.error_message); REQUIRE(cut.success());
+    REQUIRE(part_rows(*cut.batcher, BatcherPhase::Train) == expected_rows({0, 0, 0, 2}, 0));
+    REQUIRE(part_rows(*cut.batcher, BatcherPhase::Test) == expected_rows({0, 0, 0, 2}, 2));
+    // No Data Split, by document: the same rule over the run's shares (2.3c;
+    // it was a two-way cut in file order). In file order: A Train, B Validation
     auto unsplit_cfg = Config();
     unsplit_cfg.sequence_batch.sentence_id_column = "document_id";
-    unsplit_cfg.train_ratio = 0.5f;
+    unsplit_cfg.train_ratio = 0.5f; unsplit_cfg.val_ratio = 0.5f;
     auto unsplit = BuildSequenceBatcherFromArrowDataset(std::make_shared<ArrowDataset>(all, "unsplit"), unsplit_cfg, 1);
     REQUIRE(unsplit.success());
     REQUIRE(part_rows(*unsplit.batcher, BatcherPhase::Train) == expected_rows({0, 0, 0, 1}, 0));
     REQUIRE(part_rows(*unsplit.batcher, BatcherPhase::Val) == expected_rows({0, 0, 0, 1}, 1));
+    // ... and with the split's Shuffle on (its default), the seeded draw
+    uint32_t unsplit_seed = 1;
+    while (AssignSplitPartitions(2, {}, 0.5f, 0.5f, 0.0f, true, unsplit_seed) == std::vector<int8_t>{0, 1}) ++unsplit_seed;
+    const auto drawn = AssignSplitPartitions(2, {}, 0.5f, 0.5f, 0.0f, true, unsplit_seed);
+    unsplit_cfg.dataset_roles.policy.shuffle = true; unsplit_cfg.split_seed = static_cast<int>(unsplit_seed);
+    auto unsplit_drawn =
+        BuildSequenceBatcherFromArrowDataset(std::make_shared<ArrowDataset>(all, "unsplit_drawn"), unsplit_cfg, 1);
+    REQUIRE(unsplit_drawn.success());
+    const std::vector<int8_t> drawn_rows = {drawn[0], drawn[0], drawn[0], drawn[1]};
+    REQUIRE(part_rows(*unsplit_drawn.batcher, BatcherPhase::Train) == expected_rows(drawn_rows, 0));
+    REQUIRE(part_rows(*unsplit_drawn.batcher, BatcherPhase::Val) == expected_rows(drawn_rows, 1));
     // Without a document column a cut would split a document: every window
     // trains and there is no validation part
     auto whole_cfg = Config();

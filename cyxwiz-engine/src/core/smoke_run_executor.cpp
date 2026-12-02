@@ -7,7 +7,7 @@
 #include "debug_batch_inspector.h"
 #include "debug_numerics.h"
 #include "error_codes.h"
-#include "label_column_resolver.h"
+#include "graph_training_prep.h"
 #include "metric_learning_sampling.h"
 #include "model_builder.h"
 #include "training_input_preparation.h"
@@ -239,10 +239,15 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
                 return result;
             }
 
-            const int label_idx =
-                FindCommonLabelColumnIndex(arrow_dataset->GetSchema());
-            if (label_idx < 0) {
-                result.summary = "The prepared text table has no label column.";
+            // The label Train reads from the prepared table: the graph's own,
+            // or the column a step wrote it out to (graph_training_prep.h);
+            // never a column picked by its name.
+            const RuntimeLabelColumn runtime_label = ResolveRuntimeLabelColumn(
+                prepared.dataset, config.dataset_roles.train.label_column, config, &nodes);
+            if (!runtime_label.error.empty() || runtime_label.column.empty()) {
+                result.summary = !runtime_label.error.empty()
+                    ? runtime_label.error
+                    : "The prepared text table has no label column: pick a Label column on the Data Input.";
                 result.issues.push_back({
                     IssueLevel::Error, -1, "ArrowDataset", result.summary,
                     errors::Data::RequiredLabelColumnMissing
@@ -250,8 +255,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
                 return result;
             }
 
-            const std::string label_column =
-                arrow_dataset->GetSchema()->field(label_idx)->name();
+            const std::string& label_column = runtime_label.column;
             if (auto text = TextLabelColumn(arrow_dataset->GetArrowTable(), label_column)) {
                 arrow_dataset = WithEncodedLabels(arrow_dataset, label_column, BuildLabelVocabulary({text}));
             }

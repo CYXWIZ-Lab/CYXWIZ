@@ -537,6 +537,7 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
             trained.test_ratio = metadata->split.test;
             trained.stratified = metadata->split.stratified;
             trained.split_seed = metadata->split.seed;
+            trained.dataset_roles.policy.shuffle = metadata->split.shuffle;
             trained.image_excluded_files = metadata->split.excluded_files;
         }
     }

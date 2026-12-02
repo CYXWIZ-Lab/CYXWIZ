@@ -386,29 +386,25 @@ void FinalizeResolvedPartitionContract(TrainingConfiguration& config) {
         policy.stratified &&
         partitions.train.storage_kind ==
             DatasetStorageKind::DiskBackedParquet;
+    // policy.shuffle is the Data Split's own Shuffle as compiled (on without a
+    // Data Split), and the one place the split builders read it from. It is
+    // off where no row is drawn: every role supplied, or a time series (cut
+    // in time order).
     if (all_roles_external) {
         policy.method = PartitionSplitMethod::None;
         policy.shuffle = false;
     } else if (parquet_stratified_fallback) {
-        // ParquetArrowBatcher currently derives roles through deterministic
-        // row-group slicing. Keep the requested config intact for its runtime
-        // diagnostic, but record the policy that will actually execute.
+        // Recorded as a random split for a training set kept on disk; the
+        // split's Shuffle stays as set.
         policy.method = PartitionSplitMethod::Random;
-        policy.shuffle = false;
         policy.stratified = false;
     } else if (config.is_time_series) {
         policy.method = PartitionSplitMethod::TimeOrdered;
         policy.shuffle = false;
     } else if (policy.stratified) {
         policy.method = PartitionSplitMethod::Stratified;
-        // The existing stratified partitioner currently shares Data Loader's
-        // shuffle flag. Phase 2 will move this setting fully into SplitPolicy.
-        policy.shuffle = config.shuffle;
     } else {
         policy.method = PartitionSplitMethod::Random;
-        // Ratio slicing is deterministic and contiguous when no stratified
-        // partition column is generated.
-        policy.shuffle = false;
     }
 
     auto& manifest = partitions.manifest;
@@ -4726,8 +4722,13 @@ TrainingConfiguration GraphCompiler::Compile(
             tabular_schema = parquet_dataset->GetSchema();
         }
 
-        const int resolved_label_index = ResolveLabelColumnIndex(
-            tabular_schema, requested_label_col);
+        // The label is the column the user chose. No choice ("(none)" in the
+        // Data Input, saved as an empty label_column) is no label: a column is
+        // never picked by its name (it once was, so an unlabelled table with a
+        // measurement `y` trained to predict `y` and lost it as an input).
+        const int resolved_label_index = tabular_schema && !requested_label_col.empty()
+            ? tabular_schema->GetFieldIndex(requested_label_col)
+            : -1;
         const std::string resolved_label_col = resolved_label_index >= 0
             ? tabular_schema->field(resolved_label_index)->name()
             : std::string{};
@@ -4828,24 +4829,20 @@ TrainingConfiguration GraphCompiler::Compile(
                              ? errors::Data::RequiredLabelColumnMissing
                              : "");
             }
-        } else if (requested_label_col.empty() &&
-                   !resolved_label_col.empty()) {
-            AddIssue(config, IssueLevel::Info,
-                     "Auto-resolved label column '" + resolved_label_col +
-                         "' from the registered dataset schema",
-                     dataset_node->id, dataset_node->name);
         } else if (requested_label_col.empty() && !labels_from_structure &&
                    config.target.required_by_objective &&
                    !config.target.IsResolved()) {
+            // A loss needs a target and the graph names none: the fix is the
+            // user's choice, never a column picked by its name. Without a
+            // table to read here (not loaded, or data that is not a table)
+            // it only warns.
             const IssueLevel level = tabular_schema
                 ? IssueLevel::Error
                 : IssueLevel::Warning;
             AddIssue(config, level,
-                     tabular_schema
-                         ? "No label column selected and no common label name "
-                           "was found in the registered dataset schema"
-                         : "No label column selected - apply the Data Input "
-                           "node so the compiler can inspect its schema",
+                     "The loss needs a label and '" + dataset_node->name +
+                         "' has none: pick a Label column on the Data Input, or on the Data Split "
+                         "(its Label column wins)",
                      dataset_node->id, dataset_node->name,
                      tabular_schema
                          ? errors::Data::RequiredLabelColumnMissing
@@ -4967,6 +4964,11 @@ TrainingConfiguration GraphCompiler::Compile(
             if (split_node->parameters.count("stratified"))
                 config.stratified =
                     IsTruthyParameterValue(split_node->parameters.at("stratified"));
+            // The split's own Shuffle (SplitPolicy::shuffle): the Data
+            // Loader's shuffle orders the batches and no longer decides this.
+            if (split_node->parameters.count("shuffle"))
+                config.dataset_roles.policy.shuffle =
+                    IsTruthyParameterValue(split_node->parameters.at("shuffle"));
         } catch (const std::exception& e) {
             spdlog::warn("GraphCompiler: DataSplit param parse error ({}) - using defaults", e.what());
         }
@@ -4991,11 +4993,16 @@ TrainingConfiguration GraphCompiler::Compile(
             config.dataset_roles.test.IsSupplied());
     }
     if (config.has_data_split) {
-        CYXWIZ_BUILDER_INFO("GraphCompiler: DataSplit node found - train={:.2f}, val={:.2f}, test={:.2f}, seed={}, stratified={}",
+        CYXWIZ_BUILDER_INFO("GraphCompiler: DataSplit node found - train={:.2f}, val={:.2f}, test={:.2f}, seed={}, stratified={}, shuffle={}",
                      config.train_ratio, config.val_ratio, config.test_ratio,
-                     config.split_seed, config.stratified);
+                     config.split_seed, config.stratified, config.dataset_roles.policy.shuffle);
     } else {
-        CYXWIZ_BUILDER_INFO("GraphCompiler: No DataSplit node - using defaults (train=0.80, val=0.10, test=0.10)");
+        // No Data Split: the same seeded rule at the default shares, shuffled
+        // (the rows once kept their file order, so a file sorted by class
+        // validated on one class).
+        CYXWIZ_BUILDER_INFO("GraphCompiler: No DataSplit node - using defaults (train={:.2f}, val={:.2f}, test={:.2f}, "
+                            "seed={}, shuffled)",
+                     config.train_ratio, config.val_ratio, config.test_ratio, config.split_seed);
     }
 
     // Extract training-loop config from DataLoader node if present.
@@ -6959,8 +6966,9 @@ void CompileImageSplit(TrainingConfiguration& config, const std::vector<gui::MLN
     const gui::MLNode* split_node = FindNodeById(nodes, config.data_split_node_id);
     const int node_id = split_node ? split_node->id : -1;
     const std::string node_name = split_node ? split_node->name : std::string();
+    const bool shuffled = config.dataset_roles.policy.shuffle;
     const SampleSplitSettings split{config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
-                                    static_cast<uint32_t>(config.split_seed)};
+                                    static_cast<uint32_t>(config.split_seed), shuffled};
     const auto counts = GraphImageSplit(config.dataset_name, split, config.image_excluded_files);
     if (!counts || !counts->known) return;
     config.image_split = *counts;
@@ -6995,7 +7003,8 @@ void CompileImageSplit(TrainingConfiguration& config, const std::vector<gui::MLN
     AddIssue(config, IssueLevel::Info,
              "Images: " + CountText(counts->parts[0]) + " train · " + CountText(val) +
                  " validation · " + CountText(test) + " test, " +
-                 (config.stratified ? "by class" : "one shuffle") + " (seed " + seed + ").",
+                 (shuffled ? std::string(config.stratified ? "by class" : "one shuffle") + " (seed " + seed + ")."
+                           : std::string(config.stratified ? "by class, in file order." : "in file order.")),
              node_id, node_name);
 
     // A class too small for a part's share: that part has none of it. The

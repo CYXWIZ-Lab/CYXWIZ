@@ -215,8 +215,16 @@ GraphTrainingJobResult PrepareGraphJob(const GraphTrainingJobRequest& request, P
         if (!is_input(dataset_name)) {
             return Fail(TrainingFailureKind::DataError, "the training dataset '" + dataset_name + "' is not a loaded input");
         }
-        std::string label_column = FindGraphLabelColumn(graph.nodes, dataset_name, config.data_source_node_id);
-        label_column = ResolveRuntimeArrowLabelColumn(dataset_name, label_column);
+        // The compiled label (the Data Split's Label column, else the Data
+        // Input's), as the Engine's launcher takes it; a table that lacks it
+        // refuses the job (no other column stands in).
+        const std::string requested_label = !config.dataset_roles.train.label_column.empty()
+            ? config.dataset_roles.train.label_column
+            : FindGraphLabelColumn(graph.nodes, dataset_name, config.data_source_node_id);
+        const RuntimeLabelColumn runtime_label =
+            ResolveRuntimeLabelColumn(dataset_name, requested_label, config, &graph.nodes);
+        if (!runtime_label.error.empty()) return Fail(TrainingFailureKind::DataError, runtime_label.error);
+        const std::string& label_column = runtime_label.column;
         ReconcileRuntimeDatasetTarget(config, label_column, dataset_name);
         ReconcileRuntimeTabularFeatureWidth(dataset_name, label_column, config);
 

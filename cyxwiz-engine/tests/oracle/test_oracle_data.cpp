@@ -977,6 +977,9 @@ void RunUnshuffledSplit(const json& fixture) {
     cyxwiz::GraphCompiler compiler;
     cyxwiz::TrainingConfiguration config = compiler.Compile(named.nodes, named.links, true);
     config.has_data_split = true;
+    // The split's own Shuffle off (the Data Split's setting; it once followed
+    // the Data Loader's shuffle below).
+    config.dataset_roles.policy.shuffle = false;
     config.shuffle = false;
     config.stratified = false;
     config.train_ratio = 0.7f;

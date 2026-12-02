@@ -164,6 +164,11 @@ void AddConfig(Report& r, const ConfigFacts& c) {
                                         (c.has_split ? (c.split_node.empty() ? std::string(" (from the Data Split)")
                                                                              : " (from " + c.split_node + ")")
                                                      : std::string(" (default: the graph has no Data Split)")));
+    data.rows.emplace_back("Split order",
+                           c.split_in_time_order
+                               ? std::string("in time order")
+                               : c.split_shuffled ? "shuffled, seed " + std::to_string(c.split_seed)
+                                                  : std::string("in file order (the Data Split's Shuffle is off)"));
     r.config.push_back(std::move(data));
 
     ConfigGroup loop{c.has_loader ? (c.loader_node.empty() ? std::string("Training loop (from the Data Loader)")

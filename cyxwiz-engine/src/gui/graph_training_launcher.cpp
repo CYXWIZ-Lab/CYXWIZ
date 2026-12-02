@@ -287,12 +287,6 @@ void ApplyLegacyOptimizerLoopParams(
 // Preparation lives in core/graph_training_prep (shared with Server Nodes);
 // these keep the launcher's call sites. The registry argument is the one the
 // catalog is installed over (DataRegistry).
-std::string ResolveRuntimeArrowLabelColumn(
-    cyxwiz::DataRegistry&, const std::string& dataset_name, const std::string& requested_label) {
-    return cyxwiz::ResolveRuntimeArrowLabelColumn(dataset_name, requested_label);
-}
-
-
 void ReconcileRuntimeTabularFeatureWidth(
     cyxwiz::DataRegistry&, const std::string& dataset_name, const std::string& label_column,
     cyxwiz::TrainingConfiguration& config) {
@@ -378,6 +372,7 @@ std::optional<MissingValuesBlock> CountMissingTrainingValues(cyxwiz::DataRegistr
 // of an in-memory table.
 std::vector<MissingValuesBlock> FindMissingTrainingValues(cyxwiz::DataRegistry& registry,
                                                           const cyxwiz::TrainingConfiguration& config,
+                                                          const std::vector<MLNode>& nodes,
                                                           const std::string& train_table,
                                                           const std::string& label_column) {
     std::vector<MissingValuesBlock> blocks;
@@ -385,7 +380,9 @@ std::vector<MissingValuesBlock> FindMissingTrainingValues(cyxwiz::DataRegistry& 
     if (!train_table.empty()) {
         const std::string requested =
             !config.target.primary_column.empty() ? config.target.primary_column : label_column;
-        const std::string label = ResolveRuntimeArrowLabelColumn(registry, train_table, requested);
+        // The label as training will read it. A label the table lacks is
+        // refused where the run's label is resolved; here it counts no label.
+        const std::string label = cyxwiz::ResolveRuntimeLabelColumn(train_table, requested, config, &nodes).column;
         if (auto block = CountMissingTrainingValues(registry, train_table, cyxwiz::TrainingTargetColumns(config, label),
                                                     config.excluded_feature_columns)) {
             block->role = "Train";
@@ -651,8 +648,15 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
         ? config.dataset_roles.train.label_column
         : FindLabelColumn(nodes, dataset_name, config.data_source_node_id);
     if (!config.training_data_needs_pipeline_run) {
-        label_column = ResolveRuntimeArrowLabelColumn(
-            registry, dataset_name, label_column);
+        // A label the loaded table lacks stops the launch, naming it: no
+        // other column stands in for it.
+        auto runtime_label = cyxwiz::ResolveRuntimeLabelColumn(dataset_name, label_column, config, &nodes);
+        if (!runtime_label.error.empty()) {
+            SetBlockedStatus(result, "Label column not found", runtime_label.error);
+            spdlog::error(result.error_message);
+            return result;
+        }
+        label_column = std::move(runtime_label.column);
         cyxwiz::ReconcileRuntimeDatasetTarget(config, label_column, dataset_name);
     }
     // With preprocessing nodes the input width is known only after the data
@@ -834,7 +838,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                 const std::string train_table = use_canvas ? prepared_dataset
                                                 : !config.training_data_needs_pipeline_run ? dataset_name
                                                                                             : std::string();
-                auto blocks = FindMissingTrainingValues(registry, config, train_table, label_column);
+                auto blocks = FindMissingTrainingValues(registry, config, nodes, train_table, label_column);
                 if (task.ShouldStop()) {
                     not_started();
                     return;
@@ -932,23 +936,14 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                         panel.SetMaterializationComplete(prepared_dataset, 0, prepared_origin);
                     });
                 effective_dataset_name = prepared_dataset;
-                effective_label_column = ResolveRuntimeArrowLabelColumn(
-                    registry, effective_dataset_name, effective_label_column);
-                // The label a SQL / Rename step was to make (TOFIX178 S0-e):
-                // missing from the result, training stops with its columns.
-                if (config.target.origin == cyxwiz::TargetOrigin::DatasetColumn && !effective_label_column.empty()) {
-                    std::shared_ptr<arrow::Schema> schema;
-                    if (const auto memory = registry.GetArrowDataset(effective_dataset_name)) schema = memory->GetSchema();
-                    else if (const auto disk = registry.GetParquetBackedDataset(effective_dataset_name)) schema = disk->GetSchema();
-                    if (schema && !schema->GetFieldByName(effective_label_column)) {
-                        std::string columns;
-                        for (const auto& field : schema->fields())
-                            columns += (columns.empty() ? "" : ", ") + field->name();
-                        throw std::runtime_error("The label column '" + effective_label_column +
-                                                 "' is not in the data the steps before the Data Split made "
-                                                 "(columns: " + columns + ")");
-                    }
-                }
+                // The label on the data the steps before the Data Split made
+                // (TOFIX178 S0-e): the column the graph names, or the one a
+                // step declares it wrote the label to. Missing from the
+                // result, training stops with its columns.
+                auto runtime_label = cyxwiz::ResolveRuntimeLabelColumn(effective_dataset_name,
+                                                                       effective_label_column, config, &nodes);
+                if (!runtime_label.error.empty()) throw std::runtime_error(runtime_label.error);
+                effective_label_column = std::move(runtime_label.column);
                 cyxwiz::ReconcileRuntimeDatasetTarget(
                     config, effective_label_column, effective_dataset_name);
             } else {

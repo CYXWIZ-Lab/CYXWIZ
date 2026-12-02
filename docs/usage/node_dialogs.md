@@ -179,6 +179,26 @@ flat folder and a labels CSV), a folder of audio as audio (labels, sample
 rate, length), a folder of text files as text. Training, validation and
 test roles come from the graph's Data Split, not from this node.
 
+**The label column is the one you pick.** **(none)** means the table has no
+label: every numeric column is an input. A column named label, labels,
+class, target or y is offered beside the picker (*'class' looks like the
+label*, **Use it**), but nothing takes a column by its name for you:
+
+- A graph with a loss needs a label. With **(none)** it does not compile,
+  and the error names the fix: pick a Label column on the Data Input, or on
+  the Data Split (its Label column wins, for a label a step before it makes
+  or renames).
+- A graph with no loss (clustering, statistics, a preview) needs no label.
+- When the picked column is not in the table training reads (a step renamed
+  or removed it, or another file was loaded under the same name), the run
+  does not start and the message names the column and the table's columns.
+  No other column stands in for it.
+- A step that takes the label as its own **Label column** and builds a new
+  table (Text Tokenizer, Count / TF-IDF Vectorizer, the projection steps)
+  writes it out as `y`; training reads it there.
+- A Validation or Test input with **(none)** is read by the training
+  input's label column.
+
 ## Text Tokenizer
 
 The tabs are named by what you decide:
@@ -204,9 +224,17 @@ Help for each field is the hover text on its label.
 
 A bar shows the three parts with their rows from the graph's data (*train 80%
 about 42,145, val 5,268, test 5,268*), above the Train / Validation / Test
-sliders and their sum (Apply scales them to 1.00). **Seed** sets the
-shuffled order the parts are cut from; **Stratified** keeps each class's
-share in every part. *From the graph* names the dataset and its samples, with
+sliders and their sum (Apply scales them to 1.00). **Shuffle** (on by
+default) shuffles the rows before they are cut into the three parts, and
+**Seed** sets that shuffled order: the same seed gives the same parts. With
+Shuffle off the rows are cut in file order (Train first, then Validation,
+then Test); a time series is always cut in time order. This is the split's
+own setting: the Data Loader's Shuffle only orders the batches of each
+epoch and never moves a row from one part to another. **Stratified** keeps
+each class's share in every part. A graph without a Data Split is split by
+the same rule at 80 / 10 / 10 with seed 42, shuffled. A split that cannot
+be made (a stratified split over a label with empty cells, for example)
+stops the run with the reason. *From the graph* names the dataset and its samples, with
 **Refresh from graph**; **Details** holds the resolved manifest (origins,
 schemas, policy, source ids, leakage checks). An old graph using Data
 Boundary v1 shows a caution and **Migrate graph to Dataset v2**.

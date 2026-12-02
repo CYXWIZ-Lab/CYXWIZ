@@ -748,6 +748,7 @@ private:
     float test_ratio_ = 0.1f;
     int seed_ = 42;
     bool stratified_ = true;
+    bool shuffle_ = true;  // the split's own Shuffle (not the Data Loader's batch shuffle)
     bool resolution_attempted_ = false;
     cyxwiz::ResolvedDatasetPartitions resolved_partitions_;
     std::string resolution_status_;

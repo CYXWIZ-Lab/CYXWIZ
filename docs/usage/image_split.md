@@ -8,6 +8,10 @@ validation and test, the same way it splits a table:
 - **Stratified** (on by default) splits each class on its own, so every part
   keeps the classes in the same shares as the whole set. Off, the whole set
   is shuffled once and cut.
+- **Shuffle** (on by default) draws the images into the parts by the seed.
+  Off, they fill Train, then Validation, then Test in the dataset's order
+  (each class on its own when stratified). It is the split's own setting,
+  not the Data Loader's Shuffle.
 - **Seed** picks which images go to which part. The same seed gives the same
   parts in every run, on every machine. It is not the Data Loader's seed:
   changing the batch order (the loader's seed) never moves an image from one

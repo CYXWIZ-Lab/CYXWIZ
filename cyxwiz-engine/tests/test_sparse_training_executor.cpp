@@ -60,6 +60,7 @@ cyxwiz::TrainingConfiguration MakeConfig(
     config.batch_size = 2;
     config.epochs = 1;
     config.shuffle = false;
+    config.dataset_roles.policy.shuffle = false;  // the split in file order (it once followed config.shuffle)
     config.has_data_split = true;
     config.train_ratio = 0.5f;
     config.val_ratio = 0.25f;

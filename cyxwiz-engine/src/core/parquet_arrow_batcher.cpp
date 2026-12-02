@@ -107,26 +107,15 @@ void ParquetArrowBatcher::InitializeColumns() {
     label_col_idx_ = -1;
     label_col_indices_.clear();
 
-    label_col_idx_ = ResolveLabelColumnIndex(schema, label_column_);
-    if (!label_column_.empty() && label_col_idx_ < 0) {
-        spdlog::warn("ParquetArrowBatcher: explicit label column '{}' not found; "
-                     "falling back to common label-name auto-detection",
-                     label_column_);
-        label_col_idx_ = FindCommonLabelColumnIndex(schema);
-        if (label_col_idx_ >= 0) {
-            spdlog::info("ParquetArrowBatcher: auto-detected fallback label "
-                         "column at index {} ('{}')",
-                         label_col_idx_, schema->field(label_col_idx_)->name());
+    // The label is the column the caller names; no name is no label. A named
+    // column the file lacks is refused: this batcher once took a column with
+    // a label-like name, then the last column, in its place.
+    if (!label_column_.empty()) {
+        label_col_idx_ = schema->GetFieldIndex(label_column_);
+        if (label_col_idx_ < 0) {
+            throw std::invalid_argument("ParquetArrowBatcher: label column '" + label_column_ +
+                                        "' is not in the table (columns: " + ColumnNamesOf(*schema) + ")");
         }
-    }
-
-    // Legacy fallback for schemas without a conventional label name. The
-    // compiler now blocks this ambiguity for supervised graph launches, but
-    // direct batcher callers retain the historical last-column behavior.
-    if (label_col_idx_ < 0 && num_cols > 1) {
-        label_col_idx_ = num_cols - 1;
-        spdlog::info("ParquetArrowBatcher: auto-detected label column at index {} ('{}')",
-                     label_col_idx_, schema->field(label_col_idx_)->name());
     }
     if (label_col_idx_ >= 0) {
         label_col_indices_.push_back(label_col_idx_);
@@ -331,41 +320,36 @@ bool AppendLabelClasses(const arrow::Array& chunk, const LabelVocabulary* vocabu
     }
 }
 
+// A split over the file's rows with nothing assigned yet: each row group's
+// first row, and one bucket per row.
+std::shared_ptr<ParquetRowSplit> UnassignedRowSplit(const ParquetBackedDataset& dataset) {
+    auto split = std::make_shared<ParquetRowSplit>();
+    int64_t rows = 0;
+    for (int g = 0; g < dataset.GetNumRowGroups(); ++g) {
+        split->group_offset.push_back(rows);
+        rows += dataset.GetRowGroupSize(g);
+    }
+    split->bucket.resize(static_cast<size_t>(rows));
+    return split;
+}
+
 }  // namespace
 
 std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedDataset& dataset,
                                                             const std::string& stratify_column,
                                                             const std::array<double, 3>& ratios,
-                                                            bool shuffle, bool shared_rule, uint32_t seed,
+                                                            bool shuffle, uint32_t seed,
                                                             std::string& error) {
-    auto split = std::make_shared<ParquetRowSplit>();
+    auto split = UnassignedRowSplit(dataset);
     const int groups = dataset.GetNumRowGroups();
-    int64_t rows = 0;
-    for (int g = 0; g < groups; ++g) {
-        split->group_offset.push_back(rows);
-        rows += dataset.GetRowGroupSize(g);
-    }
-    split->bucket.resize(static_cast<size_t>(rows));
+    const auto rows = static_cast<int64_t>(split->bucket.size());
 
-    if (stratify_column.empty() && shared_rule) {
+    if (stratify_column.empty()) {
         // The shared split rule (split_partitioning.h), one class.
         SplitAssigner assigner({static_cast<uint64_t>(rows)}, static_cast<float>(ratios[0]),
                                static_cast<float>(ratios[1]), static_cast<float>(ratios[2]), shuffle, seed);
         for (int64_t row = 0; row < rows; ++row) {
             const auto bucket = static_cast<uint8_t>(assigner.Next(0));
-            split->bucket[static_cast<size_t>(row)] = bucket;
-            ++split->counts[bucket];
-        }
-        return split;
-    }
-    if (stratify_column.empty()) {
-        // ArrowDatasetBatcher's slices, row by row.
-        const auto train = static_cast<int64_t>(rows * std::clamp(ratios[0], 0.0, 1.0));
-        const auto val = ratios[1] > 0.0 ? static_cast<int64_t>(rows * std::clamp(ratios[1], 0.0, 1.0))
-                                         : rows - train;
-        const auto val_end = std::min(rows, train + std::max<int64_t>(0, val));
-        for (int64_t row = 0; row < rows; ++row) {
-            const uint8_t bucket = row < train ? 0 : row < val_end ? 1 : 2;
             split->bucket[static_cast<size_t>(row)] = bucket;
             ++split->counts[bucket];
         }
@@ -404,6 +388,42 @@ std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedD
             const auto bucket = static_cast<uint8_t>(assigner.Next(class_of[i]));
             split->bucket[static_cast<size_t>(offset) + i] = bucket;
             ++split->counts[bucket];
+        }
+    }
+    return split;
+}
+
+std::shared_ptr<const ParquetRowSplit> ParquetRowSplitFromPartition(const ParquetBackedDataset& dataset,
+                                                                    std::string& error) {
+    auto split = UnassignedRowSplit(dataset);
+    const std::string column_name = kSplitPartitionColumn;
+    for (int g = 0; g < dataset.GetNumRowGroups(); ++g) {
+        const auto column = dataset.ReadRowGroupColumn(g, column_name);
+        if (!column) {
+            error = "could not read the rows' partition column '" + column_name + "'";
+            return nullptr;
+        }
+        auto row = static_cast<size_t>(split->group_offset[static_cast<size_t>(g)]);
+        for (const auto& chunk : column->chunks()) {
+            if (chunk->type_id() != arrow::Type::INT8) {
+                error = "the rows' partition column '" + column_name + "' is " + chunk->type()->ToString() +
+                        ", not int8";
+                return nullptr;
+            }
+            const auto& values = static_cast<const arrow::Int8Array&>(*chunk);
+            for (int64_t i = 0; i < values.length(); ++i, ++row) {
+                // A row without a mark is a Train row, as in memory (PartitionValues).
+                const int part = values.IsNull(i) ? 0 : static_cast<int>(values.Value(i));
+                if (part < 0 || part > 2 || row >= split->bucket.size()) {
+                    error = part < 0 || part > 2
+                                ? "a row's partition in '" + column_name + "' is " + std::to_string(part) +
+                                      ", not 0 (train), 1 (validation) or 2 (test)"
+                                : "the partition column '" + column_name + "' holds more rows than the file";
+                    return nullptr;
+                }
+                split->bucket[row] = static_cast<uint8_t>(part);
+                ++split->counts[static_cast<size_t>(part)];
+            }
         }
     }
     return split;

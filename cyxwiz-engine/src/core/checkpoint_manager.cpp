@@ -415,6 +415,7 @@ bool CheckpointManager::SaveMetadata(const fs::path& dir, const CheckpointMetada
                                {"test", metadata.split.test},
                                {"stratified", metadata.split.stratified},
                                {"seed", metadata.split.seed},
+                               {"shuffle", metadata.split.shuffle},
                                {"excluded_files", metadata.split.excluded_files}};
 
         // Save history arrays
@@ -487,6 +488,7 @@ std::optional<CheckpointMetadata> CheckpointManager::LoadMetadata(const fs::path
             metadata.split.test = s.value("test", 0.1f);
             metadata.split.stratified = s.value("stratified", false);
             metadata.split.seed = s.value("seed", 42);
+            metadata.split.shuffle = s.value("shuffle", true);
             if (s.contains("excluded_files") && s["excluded_files"].is_array())
                 metadata.split.excluded_files = s["excluded_files"].get<std::vector<std::string>>();
         }

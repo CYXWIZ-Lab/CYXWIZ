@@ -220,13 +220,15 @@ cyxwiz::TrainingConfiguration MakePosFusedSequenceTrainingConfig(
     compiled.epochs = 1;
     compiled.shuffle = false;
     compiled.drop_last = false;
-    // Without a Data Split, Train the first 2 of the 3 sentences and, with no
-    // validation share, Validation the rest (TOFIX242 2.1e): this smoke once
-    // trained on every row with validation reading the same rows.
+    // Without a Data Split, Train the first 2 of the 3 sentences and
+    // Validation the third (TOFIX242 2.1e): this smoke once trained on every
+    // row with validation reading the same rows. The shared split rule over
+    // the run's shares, in file order (2.3c: the split's own Shuffle off).
     compiled.has_data_split = false;
     compiled.train_ratio = 0.67f;
-    compiled.val_ratio = 0.0f;
+    compiled.val_ratio = 0.33f;
     compiled.test_ratio = 0.0f;
+    compiled.dataset_roles.policy.shuffle = false;
     compiled.num_workers = 0;
     compiled.prefetch_factor = 0;
     compiled.log_interval = 1;

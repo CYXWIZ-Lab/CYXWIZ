@@ -88,7 +88,13 @@ cyxwiz::TrainingConfiguration MakeTrainingConfig(
     config.loss_type = gui::NodeType::CrossEntropyLoss;
     config.optimizer_type = gui::NodeType::Adam;
     config.learning_rate = 0.001f;
+    // Train the first three quarters, Validation the rest, in file order (the
+    // cut a run without a Data Split once got; it is now the seeded rule at
+    // its three shares, so the cut is asked for).
     config.train_ratio = 0.75f;
+    config.val_ratio = 0.25f;
+    config.test_ratio = 0.0f;
+    config.dataset_roles.policy.shuffle = false;
     config.shuffle = false;
     config.num_workers = 0;
     config.save_best_checkpoint = false;

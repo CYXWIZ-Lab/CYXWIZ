@@ -133,6 +133,22 @@ void CheckFailedCompile() {
               Contains(r.config[0].rows[1].second, "not loaded yet"),
           "Data group says the dataset is not loaded yet");
     Check(r.config[0].rows[2].second == "train 0.8, validation 0.1, test 0.1 (from Split 80/10/10)", "split row");
+    // The split's own order, apart from the batch order in the loop group:
+    // shuffled by its seed unless the Data Split's Shuffle is off.
+    Check(r.config[0].rows.size() == 4 && r.config[0].rows[3].first == "Split order" &&
+              r.config[0].rows[3].second == "shuffled, seed 42",
+          "split order row");
+    {
+        auto in_order = SentimentNotLoaded();
+        in_order.config.split_shuffled = false;
+        const Report report = BuildReport(in_order);
+        Check(report.config[0].rows[3].second == "in file order (the Data Split's Shuffle is off)" &&
+                  Contains(report.config[1].rows[0].second, "shuffled"),
+              "an unshuffled split with shuffled batches: " + report.config[0].rows[3].second);
+        auto series = SentimentNotLoaded();
+        series.config.split_in_time_order = true;
+        Check(BuildReport(series).config[0].rows[3].second == "in time order", "a time series is cut in time order");
+    }
     Check(r.config[1].title == "Training loop (from DataLoader)" &&
               r.config[1].rows[0].second == "batch size 64, shuffled, keep the last short batch",
           "loop group");

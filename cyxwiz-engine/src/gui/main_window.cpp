@@ -5775,6 +5775,9 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         facts.train_ratio = config.train_ratio;
         facts.val_ratio = config.val_ratio;
         facts.test_ratio = config.test_ratio;
+        facts.split_shuffled = config.dataset_roles.policy.shuffle;
+        facts.split_in_time_order = config.is_time_series;
+        facts.split_seed = config.split_seed;
         facts.has_loader = config.has_data_loader;
         facts.batch_size = static_cast<int>(config.batch_size);
         facts.epochs = static_cast<int>(config.epochs);
@@ -6002,7 +6005,9 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
         const auto& trained = *active_model_info.evaluation_config;
         if (trained.train_ratio != config.train_ratio || trained.val_ratio != config.val_ratio ||
             trained.test_ratio != config.test_ratio || trained.stratified != config.stratified ||
-            trained.split_seed != config.split_seed || trained.image_excluded_files != config.image_excluded_files)
+            trained.split_seed != config.split_seed ||
+            trained.dataset_roles.policy.shuffle != config.dataset_roles.policy.shuffle ||
+            trained.image_excluded_files != config.image_excluded_files)
             spdlog::warn("Run Test: the Data Split changed since the model trained; testing the test part of the "
                          "split it trained with ({:.2f} / {:.2f} / {:.2f}, seed {})", trained.train_ratio, trained.val_ratio,
                          trained.test_ratio, trained.split_seed);
@@ -6011,6 +6016,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
         config.test_ratio = trained.test_ratio;
         config.stratified = trained.stratified;
         config.split_seed = trained.split_seed;
+        config.dataset_roles.policy.shuffle = trained.dataset_roles.policy.shuffle;
         config.image_excluded_files = trained.image_excluded_files;
     }
     // The threshold / calibration kept with the model (Results > Test).

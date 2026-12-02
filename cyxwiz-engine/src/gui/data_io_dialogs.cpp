@@ -1608,6 +1608,7 @@ DataSplitDialog::DataSplitDialog(MLNode* node)
         ReadFloatParam(node_->parameters, "test_ratio", test_ratio_);
         ReadIntParam(node_->parameters, "seed", seed_);
         ReadBoolParam(node_->parameters, "stratified", stratified_);
+        ReadBoolParam(node_->parameters, "shuffle", shuffle_);
     }
 }
 
@@ -1629,6 +1630,7 @@ void DataSplitDialog::Apply() {
     node_->parameters["test_ratio"] = std::to_string(test_ratio_);
     node_->parameters["seed"] = std::to_string(seed_);
     node_->parameters["stratified"] = stratified_ ? "true" : "false";
+    node_->parameters["shuffle"] = shuffle_ ? "true" : "false";
     char buf[128];
     snprintf(buf, sizeof(buf), "%.0f/%.0f/%.0f",
              train_ratio_ * 100.0f, val_ratio_ * 100.0f, test_ratio_ * 100.0f);
@@ -1646,11 +1648,13 @@ void DataSplitDialog::Reset() {
     test_ratio_ = 0.1f;
     seed_ = 42;
     stratified_ = true;
+    shuffle_ = true;
     ReadFloatParam(original_params_, "train_ratio", train_ratio_);
     ReadFloatParam(original_params_, "val_ratio", val_ratio_);
     ReadFloatParam(original_params_, "test_ratio", test_ratio_);
     ReadIntParam(original_params_, "seed", seed_);
     ReadBoolParam(original_params_, "stratified", stratified_);
+    ReadBoolParam(original_params_, "shuffle", shuffle_);
     resolution_attempted_ = false;
     has_changes_ = false;
 }
@@ -1757,6 +1761,11 @@ void DataSplitDialog::RenderContent() {
     if (ImGui::InputInt("##seed", &seed_)) has_changes_ = true;
     ImGui::SameLine();
     ImGui::TextDisabled("the shuffled order the parts are cut from");
+    if (ImGui::Checkbox("Shuffle the rows before splitting them (seeded)", &shuffle_)) has_changes_ = true;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Shuffle the rows before splitting them into training, validation and test (seeded).\n"
+                          "Off: the rows are cut in file order. Time series are always cut in time order.\n"
+                          "The Data Loader's Shuffle orders the batches; it does not change the split.");
     if (ImGui::Checkbox("Stratified: keep each class's share in every part (not for text sequences)", &stratified_)) has_changes_ = true;
 
     ImGui::Spacing();
@@ -1798,9 +1807,10 @@ void DataSplitDialog::RenderContent() {
                     cyxwiz::PartitionCompatibilityName(manifest.test_compatibility));
         ImGui::TextDisabled("Validation: %s", manifest.dev_resolution_reason.c_str());
         ImGui::TextDisabled("Test: %s", manifest.test_resolution_reason.c_str());
-        ImGui::Text("Policy: %s, seed %d, stratified %s, manifest %s",
+        ImGui::Text("Policy: %s, seed %d, shuffled %s, stratified %s, manifest %s",
                     cyxwiz::PartitionSplitMethodName(manifest.split_method), manifest.seed,
-                    manifest.stratified ? "yes" : "no", short_id(manifest.manifest_fingerprint).c_str());
+                    manifest.shuffle ? "yes" : "no", manifest.stratified ? "yes" : "no",
+                    short_id(manifest.manifest_fingerprint).c_str());
         ImGui::Text("Source ids: train %s, validation %s, test %s, feature schema %s",
                     short_id(manifest.training_source_fingerprint).c_str(),
                     short_id(manifest.validation_source_fingerprint).c_str(),

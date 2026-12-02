@@ -87,6 +87,9 @@ struct TrainingInputSizeResolution {
     size_t input_size = 0;
     bool used_compiled_override = false;
     bool has_separate_label_column = false;
+    // The run names a label column the table does not have: the run is
+    // refused (no other column is read as the label, none as an input for it).
+    bool label_column_missing{false};
 };
 
 struct ResolvedTabularBatcherBuildResult {
@@ -112,7 +115,8 @@ struct ResolvedTabularDatasets {
 
 // The model's input width: the numeric feature columns the batcher reads
 // (every numeric column but the label and the run's own "__" columns, such
-// as the rows' partition); a time series keeps the compiler's width.
+// as the rows' partition); a time series keeps the compiler's width. The
+// label is `label_column` and nothing else: empty is no label.
 TrainingInputSizeResolution ResolveTabularTrainingInputSize(
     const TrainingConfiguration& config,
     const std::shared_ptr<arrow::Schema>& schema,
@@ -130,9 +134,18 @@ bool IsBalancedClassWeightRequest(const TrainingConfiguration& config);
 // nothing when balanced is not requested.
 void ResolveBalancedClassWeights(TrainingConfiguration& config, const IBatcher* train);
 
+// The Train, Validation and Test batchers of a table. Its rows are split by
+// the shared rule (split_partitioning.h) over the run's three shares, with or
+// without a Data Split, shuffled by the split's own Shuffle
+// (config.dataset_roles.policy.shuffle; the Data Loader's shuffle orders the
+// batches only); a table or file the pipeline run marked keeps its marks, and
+// a time series its own split's. The label is `label_column` (the target's
+// primary column when set): empty is no label, never a column picked by name.
 // A text label column is encoded to class indices first, over `vocabulary`
 // when given (shared by separately supplied partitions), else over the
-// dataset's own column; throws std::runtime_error when that fails.
+// dataset's own column. Throws (std::runtime_error, std::invalid_argument)
+// with the reason when the labels cannot be encoded, the label column is not
+// in the table, or the split cannot be made.
 TrainingBatcherSet BuildArrowTrainingBatchers(
     const TrainingConfiguration& config,
     std::shared_ptr<ArrowDataset> dataset,

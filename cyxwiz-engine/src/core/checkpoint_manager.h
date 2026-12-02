@@ -27,6 +27,8 @@ struct CheckpointDataSplit {
     bool stratified = false;
     int seed = 42;
     std::vector<std::string> excluded_files;  // images a Quality node left out
+    // The Data Split's own Shuffle (on in checkpoints that did not record it).
+    bool shuffle{true};
 };
 
 struct CheckpointMetadata {

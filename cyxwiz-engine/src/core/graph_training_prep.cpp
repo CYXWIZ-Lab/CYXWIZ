@@ -100,52 +100,82 @@ std::string FindGraphLabelColumn(
     return {};
 }
 
-std::string ResolveRuntimeArrowLabelColumn(
+namespace {
+
+// The name the steps that take the label as their `label_col` write it out
+// under (Text Tokenizer, Count / TF-IDF Vectorizer, the projection steps).
+constexpr const char* kStepLabelOutputColumn = "y";
+
+// A step of the graph takes `label` as its label column.
+bool AStepTakesLabel(const std::vector<MLNode>* nodes, const std::string& label) {
+    if (!nodes || label.empty()) return false;
+    for (const auto& node : *nodes) {
+        const auto taken = node.parameters.find("label_col");
+        if (taken != node.parameters.end() && taken->second == label) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+RuntimeLabelColumn ResolveRuntimeLabelColumn(
     const std::string& dataset_name,
-    const std::string& requested_label) {
+    const std::string& requested_label,
+    const cyxwiz::TrainingConfiguration& config,
+    const std::vector<MLNode>* nodes) {
     if (auto sparse_ds = GraphSparseDataset(dataset_name)) {
         if (!requested_label.empty() &&
             requested_label == sparse_ds->GetLabelName()) {
-            return requested_label;
+            return {requested_label, {}};
         }
-        return sparse_ds->GetLabels()
-            ? sparse_ds->GetLabelName()
-            : requested_label;
+        return {sparse_ds->GetLabels() ? sparse_ds->GetLabelName() : requested_label, {}};
     }
     auto arrow_ds = GraphArrowDataset(dataset_name);
     auto parquet_ds = GraphParquetDataset(dataset_name);
     auto schema = arrow_ds ? arrow_ds->GetSchema()
         : parquet_ds ? parquet_ds->GetSchema()
         : nullptr;
-    if (!schema) return requested_label;
+    if (!schema) return {requested_label, {}};
 
-    if (!requested_label.empty() &&
-        schema->GetFieldByName(requested_label) != nullptr) {
-        return requested_label;
-    }
+    const auto has = [&schema](const std::string& column) {
+        return !column.empty() && schema->GetFieldByName(column) != nullptr;
+    };
+    if (has(requested_label)) return {requested_label, {}};
 
-    const int fallback_idx = cyxwiz::FindCommonLabelColumnIndex(schema);
-    if (fallback_idx < 0) {
-        return requested_label;
+    // A target the graph makes is read under the name its step declares.
+    if (config.target.IsGeneratedByGraph()) {
+        return {has(config.target.primary_column) ? config.target.primary_column : requested_label, {}};
     }
+    // A step that took the label wrote it out as `y`.
+    if (has(kStepLabelOutputColumn) && AStepTakesLabel(nodes, requested_label)) {
+        spdlog::info("Training reads the label '{}' as '{}' from '{}': a step before the Data Split wrote it out "
+                     "under that name",
+                     requested_label, kStepLabelOutputColumn, dataset_name);
+        return {kStepLabelOutputColumn, {}};
+    }
+    if (requested_label.empty()) return {};
 
-    const std::string resolved = schema->field(fallback_idx)->name();
-    if (resolved != requested_label) {
-        spdlog::info("StartTrainingFromGraph: resolved tabular label column "
-                     "'{}' -> '{}' for materialized dataset '{}'",
-                     requested_label.empty() ? "<auto>" : requested_label,
-                     resolved,
-                     dataset_name);
+    // The table lacks the label the graph names. It is never replaced by
+    // another column (training once took the first column named label, class,
+    // target, y, digit or category, so a renamed `price` trained on
+    // `category`).
+    if (config.target.origin == cyxwiz::TargetOrigin::DatasetColumn && config.target.required_by_objective) {
+        return {{}, "The label column '" + requested_label + "' is not in '" + dataset_name + "' (columns: " +
+                        cyxwiz::ColumnNamesOf(*schema) + "). Pick the Label column on the Data Input, or on the "
+                        "Data Split when a step before it makes or renames the label."};
     }
-    return resolved;
+    spdlog::warn("Training: the label column '{}' is not in '{}'; no loss needs it, so the run reads no label",
+                 requested_label, dataset_name);
+    return {};
 }
 
 void ReconcileRuntimeDatasetTarget(
     cyxwiz::TrainingConfiguration& config,
     const std::string& resolved_label,
     const std::string& dataset_name) {
-    if (resolved_label.empty() ||
-        config.target.origin != cyxwiz::TargetOrigin::DatasetColumn ||
+    // An empty label is a run that reads no label column (no loss needs the
+    // one the graph named): the target then names no column either.
+    if (config.target.origin != cyxwiz::TargetOrigin::DatasetColumn ||
         config.target.primary_column == resolved_label) {
         return;
     }
@@ -154,9 +184,9 @@ void ReconcileRuntimeDatasetTarget(
         "StartTrainingFromGraph: reconciled runtime target column '{}' -> "
         "'{}' for dataset '{}'",
         config.target.primary_column.empty()
-            ? "<auto>"
+            ? "<none>"
             : config.target.primary_column,
-        resolved_label,
+        resolved_label.empty() ? "<none>" : resolved_label,
         dataset_name);
     config.target.primary_column = resolved_label;
 }
@@ -188,8 +218,7 @@ void ReconcileRuntimeTabularFeatureWidth(
                    GraphParquetDataset(dataset_name)) {
         schema = parquet_ds->GetSchema();
     }
-    const int label_index = cyxwiz::ResolveLabelColumnIndex(
-        schema, label_column);
+    const int label_index = schema && !label_column.empty() ? schema->GetFieldIndex(label_column) : -1;
     if (label_index < 0) return;
 
     const size_t feature_count = cyxwiz::CountNumericBatchFeatureColumns(
@@ -261,15 +290,13 @@ bool IsInternalRoleColumn(const std::string& name) {
     return name.rfind("__", 0) == 0;
 }
 
+// A role's label field: the column it names, null when it names none or the
+// table lacks it (no other column stands in for it).
 std::shared_ptr<arrow::Field> ResolveRoleLabelField(
     const std::shared_ptr<arrow::Schema>& schema,
     const std::string& requested_label) {
-    if (!schema) return nullptr;
-    if (!requested_label.empty()) {
-        return schema->GetFieldByName(requested_label);
-    }
-    const int fallback_idx = cyxwiz::FindCommonLabelColumnIndex(schema);
-    return fallback_idx >= 0 ? schema->field(fallback_idx) : nullptr;
+    if (!schema || requested_label.empty()) return nullptr;
+    return schema->GetFieldByName(requested_label);
 }
 
 std::vector<std::shared_ptr<arrow::Field>> RoleFeatureFields(
@@ -664,31 +691,32 @@ bool ValidateSuppliedRoleSchema(
         return false;
     }
 
+    // A label a role names must be in its table; a run without a label (no
+    // loss) compares the feature columns only.
     auto train_label = ResolveRoleLabelField(train_schema, train_role.label_column);
-    if (!train_label) {
+    if (!train_role.label_column.empty() && !train_label) {
         SetBlockedStatus(
             launch_result,
             "Training dataset label unavailable",
             "Training dataset '" + train_role.dataset_name +
-                "' does not contain label column '" +
-                (train_role.label_column.empty() ? "<auto>" : train_role.label_column) +
-                "'.");
+                "' does not contain label column '" + train_role.label_column + "'.");
         return false;
     }
 
     auto role_label = ResolveRoleLabelField(role_schema, role.label_column);
-    if (!role_label) {
+    if (!role.label_column.empty() && !role_label) {
         SetBlockedStatus(
             launch_result,
             std::string(role_name) + " dataset label unavailable",
             "Supplied " + std::string(role_name) + " dataset '" +
-                role.dataset_name + "' does not contain label column '" +
-                (role.label_column.empty() ? "<auto>" : role.label_column) +
-                "'.");
+                role.dataset_name + "' does not contain label column '" + role.label_column +
+                "'. Pick its Label column on its Data Input.");
         return false;
     }
+    const std::string train_label_name = train_label ? train_label->name() : std::string();
+    const std::string role_label_name = role_label ? role_label->name() : std::string();
 
-    if (!train_label->type()->Equals(role_label->type())) {
+    if (train_label && role_label && !train_label->type()->Equals(role_label->type())) {
         SetBlockedStatus(
             launch_result,
             std::string(role_name) + " dataset label mismatch",
@@ -700,10 +728,8 @@ bool ValidateSuppliedRoleSchema(
         return false;
     }
 
-    const auto train_features =
-        RoleFeatureFields(train_schema, train_label->name());
-    const auto role_features =
-        RoleFeatureFields(role_schema, role_label->name());
+    const auto train_features = RoleFeatureFields(train_schema, train_label_name);
+    const auto role_features = RoleFeatureFields(role_schema, role_label_name);
     if (train_features.size() != role_features.size()) {
         SetBlockedStatus(
             launch_result,
@@ -776,6 +802,12 @@ bool ValidateSuppliedRolePreflight(
     const cyxwiz::TrainingConfiguration& config,
     LaunchBlock& launch_result) {
     MarkJoinedSuppliedRoles(roles);
+    // A supplied Validation / Test input with no Label column of its own is
+    // read by the training input's label column: its rows must hold the
+    // training input's columns (checked below).
+    for (auto* role : {&roles.dev, &roles.test}) {
+        if (role->IsSupplied() && role->label_column.empty()) role->label_column = roles.train.label_column;
+    }
     auto& manifest = roles.manifest;
     if (config.sequence_batch.enabled) {
         // Sequence inputs own token/tag/POS contracts, not numeric feature/label

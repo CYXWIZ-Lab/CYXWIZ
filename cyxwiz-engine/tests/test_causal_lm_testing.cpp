@@ -126,6 +126,7 @@ int main(int argc, char** argv) {
             config.has_data_split=true; config.train_ratio=fixture.at("train_ratio");
             config.val_ratio=fixture.at("val_ratio"); config.test_ratio=fixture.at("test_ratio");
             config.shuffle=false; config.drop_last=false; config.strict_execution=true;
+            config.dataset_roles.policy.shuffle=false;  // the split in file order (it once followed config.shuffle)
             config.loss_type=gui::NodeType::CrossEntropyLoss;
             config.loss_params["ignore_index"]="-100"; config.loss_params["reduction"]="mean";
             for(const auto& entry:fixture.at("layers")) {
@@ -178,6 +179,7 @@ int main(int argc, char** argv) {
         config.has_data_split=true;
         config.train_ratio=.6f; config.val_ratio=.2f; config.test_ratio=.2f;
         config.shuffle=false; config.drop_last=false;
+        config.dataset_roles.policy.shuffle=false;  // the split in file order (it once followed config.shuffle)
         config.loss_type=gui::NodeType::CrossEntropyLoss;
         config.loss_params["ignore_index"]="-100";
         config.loss_params["reduction"]="mean";

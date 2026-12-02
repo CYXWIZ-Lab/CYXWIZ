@@ -181,6 +181,7 @@ cyxwiz::TrainingConfiguration CompileGraph() {
     config.train_ratio = 0.75f;
     config.val_ratio = 0.125f;
     config.test_ratio = 0.125f;  // a test part a range test leaves alone
+    config.dataset_roles.policy.shuffle = false;  // the split in file order (it once followed config.shuffle)
     config.shuffle = false;
     config.num_workers = 0;
     config.log_interval = 0;

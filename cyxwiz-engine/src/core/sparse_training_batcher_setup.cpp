@@ -129,21 +129,24 @@ TrainingBatcherSet BuildSparseTrainingBatchers(
     ValidateSparseTrainingContract(config, *dataset);
 
     TrainingBatcherSet result;
-    const float effective_val_ratio =
-        config.has_data_split ? config.val_ratio : 0.0f;
+    // The shared split rule over the run's three shares, with or without a
+    // Data Split, as a table splits (training_batcher_setup.cpp): shuffled by
+    // the split's own Shuffle, not by the Data Loader's (`shuffle` below,
+    // the batch order). It once applied only with a Data Split and batch
+    // shuffling on; otherwise the rows were cut in file order.
     const auto make = [&](bool shuffle, bool is_training,
                           BatcherPhase phase,
                           bool balance) {
         return std::make_unique<SparseFeatureDatasetBatcher>(
             dataset, static_cast<size_t>(batch_size), shuffle,
-            config.train_ratio, is_training, phase, effective_val_ratio,
+            config.train_ratio, is_training, phase, config.val_ratio,
             static_cast<uint32_t>(config.dataloader_seed),
             balance, config.balance_mode, config.balance_target,
             static_cast<uint32_t>(std::max(0, config.balance_seed)),
             MaterializationMemoryContext{}, config.stratified, false, true,
-            SparseSplitRule{config.has_data_split && config.shuffle, config.shuffle,
+            SparseSplitRule{true, config.dataset_roles.policy.shuffle,
                             static_cast<uint32_t>(std::max(0, config.split_seed)),
-                            config.has_data_split ? config.test_ratio : 0.0f});
+                            config.test_ratio});
     };
     const bool continuous_target = UsesContinuousTargetMetrics(config);
     result.sparse_train = make(

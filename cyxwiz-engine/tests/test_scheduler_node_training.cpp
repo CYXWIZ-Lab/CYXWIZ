@@ -191,6 +191,7 @@ cyxwiz::TrainingConfiguration CompileValid(const Graph& graph, const std::string
     config.train_ratio = 0.5f;
     config.val_ratio = 0.5f;
     config.test_ratio = 0.0f;
+    config.dataset_roles.policy.shuffle = false;  // the split in file order (it once followed config.shuffle)
     config.shuffle = false;
     config.num_workers = 0;
     config.save_best_checkpoint = false;

@@ -11,6 +11,7 @@
 #include "../core/arrow_dataset.h"
 #include "../core/data_registry.h"
 #include "../core/image_index.h"
+#include "../core/label_column_resolver.h"
 #include "../core/normalize_statistics.h"
 
 #include <arrow/api.h>
@@ -415,11 +416,10 @@ void DataInputDialog::RenderLabelColumn() {
         has_changes_ = true;
     }
     if (label_column_idx_ < 0) {
-        // A column named like a label: offer it.
+        // A column named like a label: offer it. Only an offer: "(none)" is
+        // no label, and nothing else picks a column by its name.
         for (int i = 0; i < static_cast<int>(available_columns_.size()); ++i) {
-            std::string lower = available_columns_[static_cast<size_t>(i)];
-            std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-            if (lower == "label" || lower == "labels" || lower == "class" || lower == "target" || lower == "y") {
+            if (cyxwiz::LooksLikeLabelColumnName(available_columns_[static_cast<size_t>(i)])) {
                 ImGui::SameLine();
                 const std::string& name = available_columns_[static_cast<size_t>(i)];
                 ImGui::TextColored(t.text_dim, "'%s' looks like the label", name.c_str());
@@ -434,7 +434,10 @@ void DataInputDialog::RenderLabelColumn() {
             }
         }
     }
-    ImGui::TextColored(t.text_dim, "Every other column is an input feature.");
+    ImGui::TextColored(t.text_dim, "%s",
+                       label_column_idx_ < 0
+                           ? "No label: every column is an input feature. A graph with a loss needs a label column."
+                           : "Every other column is an input feature.");
 }
 
 void DataInputDialog::RenderTextColumns() {

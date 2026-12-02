@@ -18,29 +18,33 @@ namespace cyxwiz {
 
 // Which split each row of a table on disk belongs to (0 train, 1 validation,
 // 2 test), one byte per row in file order (TOFIX154), by the in-memory
-// split's rules: unstratified, contiguous slices in file order
-// (ArrowDatasetBatcher); stratified, each class's CountsFor share
-// (split_partitioning.h) in file order, or drawn by `seed` when shuffled.
+// split's rule (split_partitioning.h): each class's share (one class when not
+// stratified), in file order or drawn by `seed` when the split shuffles.
 struct ParquetRowSplit {
     std::vector<uint8_t> bucket;        // per row, file order
     std::vector<int64_t> group_offset;  // first row of each row group
     std::array<size_t, 3> counts{};     // rows per split
 };
 
-// ratios: train, validation, test. With `shared_rule` (a Data Split) the
-// rows split by the shared rule (split_partitioning.h), in file order or a
-// seeded draw when shuffle, one class or, stratified, each class: two passes
-// over the column a row group at a time, one to count each class, one to give
-// each row a split from what its class still needs. Without it (no Data
-// Split) the batchers' two-way slices: Train is the first floor(rows * train)
-// rows, Validation the next floor(rows * validation) (every other row when its
-// ratio is 0), Test the rest. Null with `error` set when the column cannot be
-// read.
+// ratios: train, validation, test. The rows split by the shared rule
+// (split_partitioning.h), in file order or a seeded draw when `shuffle` (the
+// split's own Shuffle, not the Data Loader's), one class or, stratified, each
+// class: two passes over the column a row group at a time, one to count each
+// class, one to give each row a split from what its class still needs. Null
+// with `error` set when the column cannot be read.
 std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedDataset& dataset,
                                                             const std::string& stratify_column,
                                                             const std::array<double, 3>& ratios,
-                                                            bool shuffle, bool shared_rule, uint32_t seed,
+                                                            bool shuffle, uint32_t seed,
                                                             std::string& error);
+
+// The split of a file the pipeline run marked: each row's partition as its
+// "__partition__" column holds it (split_partitioning.h; the steps before the
+// Data Split learned from those Train rows), read once, a row group at a
+// time. Null with `error` set when the column cannot be read or holds
+// something other than 0, 1 or 2.
+std::shared_ptr<const ParquetRowSplit> ParquetRowSplitFromPartition(const ParquetBackedDataset& dataset,
+                                                                    std::string& error);
 
 /**
  * ParquetArrowBatcher - Training batcher for disk-backed Parquet datasets.

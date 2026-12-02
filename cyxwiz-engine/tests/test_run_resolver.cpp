@@ -77,6 +77,7 @@ cyxwiz::TrainingConfiguration MakeConfig(const std::string& dataset) {
     config.val_ratio = 0.0f;
     config.test_ratio = 0.25f;
     config.has_data_split = true;
+    config.dataset_roles.policy.shuffle = false;  // the split in file order (it once followed config.shuffle)
     config.shuffle = false;
     config.num_workers = 0;
     config.prefetch_factor = 0;
@@ -204,6 +205,33 @@ int main() {
             Check(Makes(recipe, config, error, &inputs), "the recipe builds a run " + error);
             Check(inputs == 2, "the label column is kept out of the inputs: " + std::to_string(inputs));
             Check(cyxwiz::ResolveRun(config, job).task_name == recipe.task_name, "the job resolves it the same");
+        }
+
+        std::cout << "a label column the table lacks\n";
+        {
+            // The run names a label the table does not have (renamed since
+            // the graph compiled): the run is not made, and the reason names
+            // the column. It was made anyway, with a warning in the log and
+            // every column counted as an input.
+            for (const char* dataset : {"train", "on_disk"}) {
+                auto config = MakeConfig(dataset);
+                config.target.primary_column = "price";
+                config.dataset_roles.train.label_column = "price";
+                const auto recipe = cyxwiz::ResolveRun(config, engine);
+                Check(static_cast<bool>(recipe), "resolved " + recipe.error);
+                Check(!Makes(recipe, config, error) && error.find("'price'") != std::string::npos &&
+                          error.find("x0, x1, label") != std::string::npos,
+                      std::string(dataset) + ": a label column the table lacks refuses the run by name: " + error);
+            }
+            // No label named is no label: the three numeric columns are
+            // inputs (the `label` column was once taken by its name).
+            auto unlabelled = MakeConfig("train");
+            unlabelled.target.primary_column.clear();
+            unlabelled.dataset_roles.train.label_column.clear();
+            size_t inputs = 0;
+            const bool made = Makes(cyxwiz::ResolveRun(unlabelled, engine), unlabelled, error, &inputs);
+            Check(made && inputs == 3,
+                  "no label named: every numeric column is an input: " + std::to_string(inputs) + " " + error);
         }
 
         std::cout << "a supplied validation dataset\n";

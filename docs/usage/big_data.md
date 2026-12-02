@@ -96,12 +96,15 @@ A Data Input kept on disk can feed training:
 
 - **A table on disk** trains a row group at a time, with the Data Split
   made row by row by the same rule as in memory, so the same rows land in
-  Train, Validation and Test either way: when the Data Loader shuffles, each
-  row's share is drawn by the Split's seed (each class's shares with
-  **Stratified**, the whole table's without), like scikit-learn's
-  `train_test_split`; without shuffling each class (or the table) fills
-  Train, then Validation, then Test in file order. Without a Data Split,
-  Train is the first rows and Validation the rest. The draw is the same on
+  Train, Validation and Test either way: with the Split's **Shuffle** on (its
+  default), each row's share is drawn by the Split's seed (each class's
+  shares with **Stratified**, the whole table's without), like scikit-learn's
+  `train_test_split`; with it off each class (or the table) fills Train, then
+  Validation, then Test in file order. The Data Loader's shuffle orders the
+  batches and has no say in the split. Without a Data Split the rows are
+  split by the same rule at 80 / 10 / 10 with seed 42, shuffled. A file that
+  carries the data steps' marks (a prepared result kept on disk, see below)
+  keeps them, as a table in memory does. The draw is the same on
   Windows, Linux and macOS. The split takes one byte of memory per row (100 MB for 100
   million rows). **Class balancing** in the Data Loader works on disk with
   the same modes and targets as in memory (oversample, undersample, weighted

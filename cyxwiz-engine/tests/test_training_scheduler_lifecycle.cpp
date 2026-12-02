@@ -88,7 +88,13 @@ cyxwiz::TrainingConfiguration MakeConfig(
     config.loss_type = gui::NodeType::CrossEntropyLoss;
     config.optimizer_type = gui::NodeType::SGD;
     config.learning_rate = 0.08f;
+    // Train the first two thirds, Validation the rest, in file order (the cut
+    // a run without a Data Split once got; it is now the seeded rule at its
+    // three shares, so the cut is asked for).
     config.train_ratio = 0.67f;
+    config.val_ratio = 0.33f;
+    config.test_ratio = 0.0f;
+    config.dataset_roles.policy.shuffle = false;
     config.shuffle = false;
     config.num_workers = 0;
     config.batch_size = 2;
@@ -340,7 +346,10 @@ void TestPlateauSkipsEmptyValidationPartition(
     const std::shared_ptr<cyxwiz::ArrowDataset>& dataset,
     const std::filesystem::path& work_dir) {
     auto config = MakeConfig(work_dir / "empty-validation-checkpoints");
+    // Every row trains: no validation share (the shares are normalised, so a
+    // validation share left beside train 1.0 would still take rows).
     config.train_ratio = 1.0f;
+    config.val_ratio = 0.0f;
     config.validation_freq = 1;
     cyxwiz::TrainingExecutor executor(config, dataset, "label");
     std::string error;

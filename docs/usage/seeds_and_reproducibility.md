@@ -8,18 +8,27 @@ OpenCL devices.
 
 | Seed | Where you set it | What it draws |
 | --- | --- | --- |
-| Data Split seed | Data Split node | Which rows go to Train, Validation and Test |
+| Data Split seed | Data Split node (42 in a graph without one) | Which rows go to Train, Validation and Test, when the split shuffles |
 | DataLoader seed | DataLoader node (`seed`, `balance_seed`) | Batch order each epoch; under- and oversampling; the weighted sampler; image and audio augmentation |
 | Model seed | DataLoader node (`model_seed`) | Weight initialisation, dropout masks and noise layers |
 | Cross-validation seed | Results > Cross-validation | Fold membership (k-fold and stratified) and learning-curve subsets |
 | Tool seeds | Explore tabs (Groups, Text), Tools > Utilities > Random, word embeddings, k-means, GMM, Random Forest, hyperparameter search, text generation | Each tool's own sample or start |
 
+The split shuffles by its own setting, the Data Split's **Shuffle** (on by
+default): on, the rows are drawn into the three parts by the Data Split seed;
+off, they are cut in file order. The Data Loader's shuffle orders the batches
+of each epoch by the DataLoader seed and never changes which rows are in a
+part, so batch shuffling can be turned off to debug without the split moving.
+A graph without a Data Split is split by the same rule at 80 / 10 / 10 with
+seed 42, shuffled; it is not the last rows of the file. A time series is cut
+in time order, whatever the setting.
+
 Text sequences (token tagging and causal-LM windows) split by the same rule as
-tables: with a Data Split, its shares, seed and shuffle decide each sequence's
-part (a sentence or document id keeps its rows together); without one, Train
-is the first share of the sequences, Validation the next and Test the rest.
-Causal-LM windows without a document column all train, with no validation
-part, since a cut could put one document in two parts.
+tables: the shares, the split's seed and its Shuffle decide each sequence's
+part (a sentence or document id keeps its rows together), with or without a
+Data Split. Causal-LM windows without a document column and without a Data
+Split all train, with no validation part, since a cut could put one document
+in two parts.
 **Stratified** does not apply to sequences (a sequence has no one class), and
 a warning says so.
 

@@ -56,7 +56,8 @@ std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageD
 }
 
 SampleSplitSettings ImageSplitOf(const TrainingConfiguration& run) {
-    return {run.train_ratio, run.val_ratio, run.test_ratio, run.stratified, static_cast<uint32_t>(run.split_seed)};
+    return {run.train_ratio, run.val_ratio, run.test_ratio, run.stratified, static_cast<uint32_t>(run.split_seed),
+            run.dataset_roles.policy.shuffle};
 }
 
 ExternalTestSource MakeImageTestSource(const std::string& dataset_name, const DataRegistry::ImageDatasetEntry& entry,

@@ -13,8 +13,9 @@ namespace cyxwiz {
 // the first data step, so the steps that learn from the data (scalers,
 // vectorizers, encoders) learn from the Train rows only, and training reads
 // the same partition. The shared split rule (split_partitioning.h) with the
-// compiler's values: the Split's shares, seed, stratified and Label Column
-// (else the Data Input's), and the Data Loader's shuffle. Supplied
+// compiler's values: the Split's shares, seed, stratified, its own Shuffle
+// (not the Data Loader's, which orders the batches) and Label Column (else
+// the Data Input's). Supplied
 // Validation / Test inputs (Data Inputs on the Split's pins 1 and 2,
 // TOFIX178 S0-g4) are run too: their rows join the training input's rows
 // with partition 1 / 2, so the Training branch's steps (fitted on the Train

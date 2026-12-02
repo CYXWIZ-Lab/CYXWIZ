@@ -92,6 +92,7 @@ cyxwiz::TrainingConfiguration MakeConfig(
     config.val_ratio = 1.0f / 3.0f;
     config.test_ratio = 0.0f;
     config.has_data_split = true;
+    config.dataset_roles.policy.shuffle = false;  // the split in file order (it once followed config.shuffle)
     config.shuffle = false;
     config.num_workers = 0;
     config.prefetch_factor = 0;

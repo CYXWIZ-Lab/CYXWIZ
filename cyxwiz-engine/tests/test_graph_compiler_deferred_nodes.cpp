@@ -251,6 +251,37 @@ void CheckLabelMadeBySteps(const gui::MLNode& source,
 // A Weight column weighs no rows yet (TOFIX242 2.1g): Compile warns, on the
 // Data Input, naming the column; an ID column (also kept out) is not warned.
 // Its own function: main's frame is near the stack limit.
+// No layer guesses a label by a column's name (TOFIX242 2.3c, Q8 / Q12).
+// `unlabelled`: a Data Input whose Label column is "(none)" (an empty
+// label_column) over a table with a `class` column. With a loss on the graph
+// the compile stops and names the fix (it once took `class`, with a note);
+// with no loss nothing needs a label, and none is taken. Its own function:
+// main's frame is near the stack limit.
+void CheckNoLabelIsNoLabel(const gui::MLNode& unlabelled, const gui::MLNode& dense, const gui::MLNode& loss,
+                           const gui::MLNode& optimizer, const std::vector<gui::NodeLink>& links) {
+    cyxwiz::GraphCompiler compiler;
+    auto config = compiler.Compile({unlabelled, dense, loss, optimizer}, links, true);
+    Check(!config.is_valid && HasIssueCode(config, cyxwiz::errors::Data::RequiredLabelColumnMissing),
+          "a loss with Label (none) is a compile error, though the table has a `class` column");
+    Check(config.dataset_roles.train.label_column.empty() &&
+              config.target.origin != cyxwiz::TargetOrigin::DatasetColumn && config.target.primary_column.empty(),
+          "the `class` column is not taken as the label: '" + config.dataset_roles.train.label_column + "'");
+    Check(HasIssueText(config, cyxwiz::IssueLevel::Error, "pick a Label column on the Data Input") &&
+              HasIssueText(config, cyxwiz::IssueLevel::Error, "Data Split"),
+          "the error names the fix: a Label column on the Data Input or the Data Split");
+    Check(!HasIssueText(config, "Auto-resolved label column"), "no label is resolved by its name");
+
+    // The same input with no loss: nothing needs a label.
+    const std::vector<gui::NodeLink> to_dense = {links.front()};
+    const auto no_loss = compiler.Compile({unlabelled, dense}, to_dense, true);
+    Check(!no_loss.target.required_by_objective &&
+              !HasIssueCode(no_loss, cyxwiz::errors::Data::RequiredLabelColumnMissing),
+          "without a loss, Label (none) is not an error");
+    Check(no_loss.dataset_roles.train.label_column.empty() && no_loss.target.primary_column.empty() &&
+              !HasIssueText(no_loss, "Auto-resolved label column"),
+          "without a loss the graph has no label: '" + no_loss.dataset_roles.train.label_column + "'");
+}
+
 void CheckWeightColumnWarned(const gui::MLNode& source, const std::vector<gui::MLNode>& to_model,
                              const std::vector<gui::NodeLink>& links) {
     cyxwiz::GraphCompiler compiler;
@@ -2341,18 +2372,21 @@ int main() {
     auto schema_data = data;
     schema_data.parameters["dataset_name"] = "compiler_schema_contract";
     schema_data.parameters["file_category"] = "tabular";
+    // Label "(none)": no label, never the `class` column by its name.
     schema_data.parameters["label_column"] = "";
+    CheckNoLabelIsNoLabel(schema_data, binary_dense, binary_loss, optimizer, links);
+    // The chosen label compiles.
+    schema_data.parameters["label_column"] = "class";
     nodes = {schema_data, binary_dense, binary_loss, optimizer};
     config = compiler.Compile(nodes, links, true);
     Check(config.is_valid,
-          "a registered tabular schema with a conventional label should compile");
+          "a registered tabular schema with its label chosen should compile");
     Check(config.input_size == 2 && config.input_shape == std::vector<size_t>{2},
           "compiler input width must match the two numeric batch features");
-    Check(config.dataset_roles.train.label_column == "class",
-          "compiler should auto-resolve the tabular class label");
-    Check(!HasIssueText(config, cyxwiz::IssueLevel::Warning,
-                        "No label column selected"),
-          "an auto-resolved schema label should not emit the missing-label warning");
+    Check(config.dataset_roles.train.label_column == "class" && config.target.primary_column == "class",
+          "the compiled label is the chosen `class` column");
+    Check(!HasIssueText(config, "Auto-resolved label column"),
+          "a chosen label is not reported as resolved by its name");
     CheckWeightColumnWarned(schema_data, {binary_dense, binary_loss, optimizer}, links);
 
     auto generated_target_table = arrow::Table::Make(
@@ -2953,6 +2987,8 @@ int main() {
     auto parquet_stratified_data = data;
     parquet_stratified_data.parameters["dataset_name"] =
         parquet_contract_name;
+    // The table's label is chosen (no column is taken by its name).
+    parquet_stratified_data.parameters["label_column"] = "class";
     nodes = {parquet_stratified_data, stratified_split, balanced_loader,
              dense, weighted_loss, optimizer};
     config = compiler.Compile(nodes, links, true);

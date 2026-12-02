@@ -462,7 +462,9 @@ struct TrainingConfiguration {
     TargetContract target;              // Objective target provenance
     RegressionTargetTransform regression_target_transform;
 
-    // DataSplit configuration (from DataSplit node, or defaults if absent)
+    // DataSplit configuration (from DataSplit node, or defaults if absent:
+    // a graph without one is split by the same seeded rule at these shares).
+    // The split's own Shuffle is dataset_roles.policy.shuffle.
     float train_ratio = 0.8f;
     float val_ratio = 0.1f;
     float test_ratio = 0.1f;
@@ -480,7 +482,7 @@ struct TrainingConfiguration {
     // epochs lives here too — DataLoader owns all training-loop hyperparams.
     int batch_size = 32;
     int epochs = 10;
-    bool shuffle = true;
+    bool shuffle = true;                // the batch order each epoch; never the split
     bool drop_last = false;
     int num_workers = 0;                // forwarded to supported batchers
     int prefetch_factor = 0;            // bounded async batch queue depth; 0 disables prefetch

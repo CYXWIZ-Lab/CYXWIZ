@@ -3,6 +3,8 @@
 #include "../src/core/split_partitioning.h"
 #include "../src/core/classification_decision.h"
 #include "../src/core/data_budget.h"
+#include "../src/core/graph_compiler_dataset_hooks.h"
+#include "../src/core/graph_training_prep.h"
 #include "../src/core/label_vocabulary.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/parquet_backed_dataset.h"
@@ -263,10 +265,18 @@ std::shared_ptr<cyxwiz::ArrowDataset> MakeMultiGroupTimeSeriesDataset() {
         table, "batcher_setup_ts_multi");
 }
 
+// Train the first three quarters of the rows, Validation the rest, in file
+// order: the split's own Shuffle is off (SplitPolicy::shuffle), and so is the
+// Data Loader's batch shuffle. These checks once got that cut from "no Data
+// Split": such a run is now split by the seeded rule at its three shares
+// (TestSplitShuffleIsItsOwnSetting), so the cut is asked for here.
 cyxwiz::TrainingConfiguration MakeConfig() {
     cyxwiz::TrainingConfiguration config;
     config.output_size = 2;
     config.train_ratio = 0.75f;
+    config.val_ratio = 0.25f;
+    config.test_ratio = 0.0f;
+    config.dataset_roles.policy.shuffle = false;
     config.shuffle = false;
     config.num_workers = 0;
     return config;
@@ -318,6 +328,10 @@ cyxwiz::TrainingConfiguration MakeMultiStepTimeSeriesConfig() {
 cyxwiz::TrainingConfiguration MakeTrainingLoopConfig(
     const std::filesystem::path& checkpoint_dir) {
     auto config = MakeConfig();
+    // Four of the six rows train and two validate, in memory (the shared
+    // split rule) and on disk (whole row groups of two) alike.
+    config.train_ratio = 2.0f / 3.0f;
+    config.val_ratio = 1.0f / 3.0f;
     config.input_size = 2;
     config.input_shape = {2};
     config.output_size = 2;
@@ -594,7 +608,7 @@ void CheckOneSplitRule(const std::shared_ptr<arrow::Table>& table, const cyxwiz:
     for (const bool stratified : {true, false}) {
         const std::string kind = stratified ? "stratified" : "unstratified";
         std::string error;
-        auto disk = cyxwiz::BuildParquetRowSplit(dataset, stratified ? "label" : "", {0.8, 0.1, 0.1}, true, true, 17, error);
+        auto disk = cyxwiz::BuildParquetRowSplit(dataset, stratified ? "label" : "", {0.8, 0.1, 0.1}, true, 17, error);
         Check(disk != nullptr, kind + " shuffled row split builds: " + error);
         auto memory = cyxwiz::AddSplitPartitionColumn(
             table, cyxwiz::SplitPartitionOptions{"label", 0.8f, 0.1f, 0.1f, true, 17, stratified, "split rule test"});
@@ -643,7 +657,7 @@ void TestParquetRowSplit(const std::filesystem::path& work_dir) {
 
     std::string error;
     // Stratified, unshuffled: each class in file order (the in-memory rows).
-    auto split = cyxwiz::BuildParquetRowSplit(*dataset, "label", {0.8, 0.1, 0.1}, false, true, 17, error);
+    auto split = cyxwiz::BuildParquetRowSplit(*dataset, "label", {0.8, 0.1, 0.1}, false, 17, error);
     Check(split != nullptr, "row split builds: " + error);
     bool ordered = true;
     for (int i = 0; i < kRows; ++i) {
@@ -654,7 +668,7 @@ void TestParquetRowSplit(const std::filesystem::path& work_dir) {
     Check(ordered, "unshuffled, each class fills train, validation, test in file order");
     // Shuffled: CountsFor's sizes per class (floor train, floor val, the
     // rest test), drawn by the seed.
-    auto shuffled = cyxwiz::BuildParquetRowSplit(*dataset, "label", {0.8, 0.1, 0.1}, true, true, 17, error);
+    auto shuffled = cyxwiz::BuildParquetRowSplit(*dataset, "label", {0.8, 0.1, 0.1}, true, 17, error);
     Check(shuffled != nullptr, "shuffled row split builds: " + error);
     std::array<std::array<int, 3>, 2> per_class{};
     for (int i = 0; i < kRows; ++i) ++per_class[labels[i]][shuffled->bucket[i]];
@@ -662,17 +676,17 @@ void TestParquetRowSplit(const std::filesystem::path& work_dir) {
     Check(per_class[1] == std::array<int, 3>{240, 30, 30}, "class 1 splits 240 / 30 / 30");
     Check(shuffled->counts == std::array<size_t, 3>{800, 100, 100}, "split totals 800 / 100 / 100");
     Check(shuffled->bucket != split->bucket, "a shuffled split draws other rows than file order");
-    auto again = cyxwiz::BuildParquetRowSplit(*dataset, "label", {0.8, 0.1, 0.1}, true, true, 17, error);
+    auto again = cyxwiz::BuildParquetRowSplit(*dataset, "label", {0.8, 0.1, 0.1}, true, 17, error);
     Check(again && again->bucket == shuffled->bucket, "the same seed draws the same rows");
-    auto other = cyxwiz::BuildParquetRowSplit(*dataset, "label", {0.8, 0.1, 0.1}, true, true, 18, error);
+    auto other = cyxwiz::BuildParquetRowSplit(*dataset, "label", {0.8, 0.1, 0.1}, true, 18, error);
     Check(other && other->bucket != shuffled->bucket, "another seed draws other rows");
     // Unstratified, unshuffled: the shared rule in file order, contiguous slices.
-    auto plain = cyxwiz::BuildParquetRowSplit(*dataset, "", {0.8, 0.1, 0.1}, false, true, 17, error);
+    auto plain = cyxwiz::BuildParquetRowSplit(*dataset, "", {0.8, 0.1, 0.1}, false, 17, error);
     bool contiguous = plain != nullptr;
     for (int i = 0; contiguous && i < kRows; ++i) contiguous = plain->bucket[i] == (i < 800 ? 0 : i < 900 ? 1 : 2);
     Check(contiguous, "unstratified, unshuffled: rows 0-799 train, 800-899 validation, 900-999 test");
     CheckOneSplitRule(table, *dataset);
-    Check(!cyxwiz::BuildParquetRowSplit(*dataset, "missing", {0.8, 0.1, 0.1}, false, true, 17, error) &&
+    Check(!cyxwiz::BuildParquetRowSplit(*dataset, "missing", {0.8, 0.1, 0.1}, false, 17, error) &&
               error.find("missing") != std::string::npos,
           "a missing column is refused with its name");
 
@@ -776,6 +790,328 @@ void CheckBalancedEpochReplays(const std::string& kind, const std::function<cyxw
     Check(RowsOfEpoch(*resumed, 9004) != replayed, kind + ": the next epoch draws other rows");
 }
 
+// The source rows a batcher serves in one pass, ascending.
+std::vector<int64_t> SourceRowsOf(cyxwiz::IBatcher* batcher) {
+    std::vector<int64_t> rows;
+    if (!batcher) return rows;
+    batcher->Reset();
+    while (!batcher->IsEpochComplete()) {
+        const auto batch = batcher->GetNextBatch();
+        if (!batch.IsValid()) break;
+        rows.insert(rows.end(), batch.row_ids.begin(), batch.row_ids.end());
+    }
+    std::sort(rows.begin(), rows.end());
+    return rows;
+}
+
+// The rows a partition vector gives one part (0 train, 1 validation, 2 test), ascending.
+std::vector<int64_t> RowsOfPart(const std::vector<int8_t>& partitions, int8_t part) {
+    std::vector<int64_t> rows;
+    for (size_t row = 0; row < partitions.size(); ++row)
+        if (partitions[row] == part) rows.push_back(static_cast<int64_t>(row));
+    return rows;
+}
+
+// The split is its own setting, and never a silent fallback (TOFIX242 2.3c;
+// TRN-11, TRN-12). 1,000 rows sorted by class (700 of class 0, then 300 of
+// class 1), in memory and in a file of 10 row groups:
+// - without a Data Split the rows are split by the seeded rule at the default
+//   shares (they were cut in file order, two ways: validation was the last
+//   200 rows, one class);
+// - the Data Split's own Shuffle (SplitPolicy::shuffle) decides between the
+//   seeded draw and the file-order cut, whatever the Data Loader's batch
+//   shuffle says (the batch shuffle once decided it);
+// - a split that cannot be made stops the build with the reason (it went on
+//   with slices in file order);
+// - a file the pipeline run marked keeps its marks, as a table in memory
+//   does (the marks were ignored on disk).
+void TestSplitShuffleIsItsOwnSetting(const std::filesystem::path& work_dir) {
+    constexpr int kRows = 1000;
+    std::vector<float> ids, noise;
+    std::vector<int32_t> labels;
+    std::vector<int8_t> marks;
+    for (int i = 0; i < kRows; ++i) {
+        ids.push_back(static_cast<float>(i));
+        noise.push_back(static_cast<float>(i % 7));
+        labels.push_back(i < 700 ? 0 : 1);
+        // Marks no ratio rule would give: every fifth row validation, the next one test.
+        marks.push_back(static_cast<int8_t>(i % 5 == 3 ? 1 : i % 5 == 4 ? 2 : 0));
+    }
+    const auto schema = arrow::schema({arrow::field("x0", arrow::float32()), arrow::field("x1", arrow::float32()),
+                                       arrow::field("label", arrow::int32())});
+    const auto table = arrow::Table::Make(
+        schema, {FinishFloatArray(ids), FinishFloatArray(noise), FinishIntArray(labels)}, kRows);
+    const auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "split_setting");
+    const auto path = work_dir / "cyxwiz_split_setting.parquet";
+    const auto marked_path = work_dir / "cyxwiz_split_setting_marked.parquet";
+    WriteParquetWithRowGroupSize(*dataset, path.string(), 100);
+    auto on_disk = cyxwiz::ParquetBackedDataset::Open(path.string(), "split_setting_disk");
+    Check(on_disk && on_disk->GetNumRowGroups() == 10, "the split fixture has 10 row groups");
+
+    const auto in_order = cyxwiz::AssignSplitPartitions(kRows, {}, 0.8f, 0.1f, 0.1f, false, 42);
+    const auto drawn = cyxwiz::AssignSplitPartitions(kRows, {}, 0.8f, 0.1f, 0.1f, true, 42);
+    const auto redrawn = cyxwiz::AssignSplitPartitions(kRows, {}, 0.8f, 0.1f, 0.1f, true, 43);
+    Check(RowsOfPart(in_order, 1).front() == 800 && RowsOfPart(in_order, 2).front() == 900 && drawn != in_order &&
+              redrawn != drawn,
+          "the fixture's file-order cut is rows 800-899 and 900-999; the seeds draw other rows");
+    {
+        const auto validation = RowsOfPart(drawn, 1);
+        const auto class_one =
+            std::count_if(validation.begin(), validation.end(), [](int64_t row) { return row >= 700; });
+        Check(validation.size() == 100 && class_one > 0 && class_one < 100,
+              "the seeded draw's validation rows hold both classes of the sorted file (" +
+                  std::to_string(class_one) + " of class 1)");
+    }
+
+    // Each part's rows, in memory and on disk, against the rule's own answer.
+    const auto check_split = [&](const cyxwiz::TrainingConfiguration& config, const std::vector<int8_t>& expected,
+                                 const std::string& what) {
+        auto memory = cyxwiz::BuildArrowTrainingBatchers(config, dataset, "label", /*batch_size=*/64);
+        auto disk = cyxwiz::BuildParquetTrainingBatchers(config, on_disk, "label", /*batch_size=*/64);
+        const std::array<cyxwiz::IBatcher*, 3> memory_parts{memory.train, memory.val, memory.test};
+        const std::array<cyxwiz::IBatcher*, 3> disk_parts{disk.train, disk.val, disk.test};
+        const char* names[3] = {"train", "validation", "test"};
+        for (size_t part = 0; part < 3; ++part) {
+            const auto rows = RowsOfPart(expected, static_cast<int8_t>(part));
+            Check(SourceRowsOf(memory_parts[part]) == rows, what + ": the " + names[part] + " rows in memory");
+            Check(SourceRowsOf(disk_parts[part]) == rows, what + ": the " + names[part] + " rows on disk");
+        }
+    };
+
+    // No Data Split, as the compiler leaves the configuration: the default
+    // shares, the split shuffled by its seed.
+    cyxwiz::TrainingConfiguration unsplit;
+    unsplit.output_size = 2;
+    unsplit.num_workers = 0;
+    unsplit.shuffle = false;  // the batch order: it has no say in the split
+    Check(!unsplit.has_data_split && unsplit.dataset_roles.policy.shuffle && unsplit.train_ratio == 0.8f &&
+              unsplit.val_ratio == 0.1f && unsplit.test_ratio == 0.1f && unsplit.split_seed == 42,
+          "a configuration without a Data Split: 0.8 / 0.1 / 0.1, seed 42, the split shuffled");
+    check_split(unsplit, drawn, "no Data Split is the seeded split at the default shares, not the last rows");
+    check_split(unsplit, drawn, "the same seed splits the same rows again");
+    auto reseeded = unsplit;
+    reseeded.split_seed = 43;
+    check_split(reseeded, redrawn, "another split seed draws other rows");
+    auto batches_shuffled = unsplit;
+    batches_shuffled.shuffle = true;
+    check_split(batches_shuffled, drawn, "the Data Loader's shuffle does not change the split");
+
+    // A Data Split: its own Shuffle decides, not the batch shuffle.
+    auto cut = unsplit;
+    cut.has_data_split = true;
+    cut.dataset_roles.policy.shuffle = false;
+    cut.shuffle = true;
+    check_split(cut, in_order, "Data Split Shuffle off with shuffled batches is the file-order cut");
+    auto split_shuffled = unsplit;
+    split_shuffled.has_data_split = true;
+    split_shuffled.dataset_roles.policy.shuffle = true;
+    split_shuffled.shuffle = false;
+    check_split(split_shuffled, drawn, "Data Split Shuffle on with batches in order is the seeded draw");
+
+    // Sparse features follow the same setting (6 rows at 4 / 1 / 1).
+    {
+        const float train = 2.0f / 3.0f, share = 1.0f / 6.0f;
+        const auto file_order = cyxwiz::AssignSplitPartitions(6, {}, train, share, share, false, 0);
+        uint32_t seed = 1;
+        while (cyxwiz::AssignSplitPartitions(6, {}, train, share, share, true, seed) == file_order) ++seed;
+        const auto expected = cyxwiz::AssignSplitPartitions(6, {}, train, share, share, true, seed);
+        auto sparse_config = MakeConfig();
+        sparse_config.has_data_split = true;
+        sparse_config.train_ratio = train;
+        sparse_config.val_ratio = share;
+        sparse_config.test_ratio = share;
+        sparse_config.split_seed = static_cast<int>(seed);
+        sparse_config.dataset_roles.policy.shuffle = true;
+        sparse_config.shuffle = false;
+        auto drawn_sparse =
+            cyxwiz::BuildSparseTrainingBatchers(sparse_config, MakeSparseDataset("sparse_split_drawn"), 2);
+        Check(SourceRowsOf(drawn_sparse.train) == RowsOfPart(expected, 0) &&
+                  SourceRowsOf(drawn_sparse.val) == RowsOfPart(expected, 1) &&
+                  SourceRowsOf(drawn_sparse.test) == RowsOfPart(expected, 2),
+              "sparse: Data Split Shuffle on with batches in order is the seeded draw");
+        sparse_config.dataset_roles.policy.shuffle = false;
+        sparse_config.shuffle = true;
+        auto cut_sparse = cyxwiz::BuildSparseTrainingBatchers(sparse_config, MakeSparseDataset("sparse_split_cut"), 2);
+        Check(SourceRowsOf(cut_sparse.train) == RowsOfPart(file_order, 0) &&
+                  SourceRowsOf(cut_sparse.val) == RowsOfPart(file_order, 1) &&
+                  SourceRowsOf(cut_sparse.test) == RowsOfPart(file_order, 2),
+              "sparse: Data Split Shuffle off with shuffled batches is the file-order cut");
+    }
+
+    // A split that cannot be made stops the build with the reason: a
+    // stratified split over a label with an empty cell.
+    {
+        arrow::Int32Builder with_null;
+        Check(with_null.AppendValues({0, 1, 0, 1, 0}).ok() && with_null.AppendNull().ok(), "null label append");
+        std::shared_ptr<arrow::Array> null_labels;
+        Check(with_null.Finish(&null_labels).ok(), "null label finish");
+        const auto holed = std::make_shared<cyxwiz::ArrowDataset>(
+            arrow::Table::Make(schema,
+                               {FinishFloatArray({1, 2, 3, 4, 5, 6}), FinishFloatArray({1, 2, 3, 4, 5, 6}), null_labels}, 6),
+            "split_setting_null_label");
+        auto stratified = unsplit;
+        stratified.has_data_split = true;
+        stratified.stratified = true;
+        std::string refusal;
+        try {
+            (void)cyxwiz::BuildArrowTrainingBatchers(stratified, holed, "label", /*batch_size=*/2);
+        } catch (const std::exception& e) {
+            refusal = e.what();
+        }
+        Check(refusal.find("split could not be prepared") != std::string::npos &&
+                  refusal.find("non-null labels") != std::string::npos,
+              "a split that cannot be made fails the build with the reason, not a file-order fallback: " + refusal);
+        // Through the resolved roles the reason is the build's error.
+        stratified.dataset_roles.train = {"split_setting_null_label", "label", 1, true};
+        stratified.dataset_roles.policy.stratified = true;
+        cyxwiz::ResolvedTabularDatasets roles;
+        roles.train_arrow = holed;
+        const auto resolved = cyxwiz::BuildResolvedTabularTrainingBatchers(stratified, roles, /*batch_size=*/2);
+        Check(!resolved.ok() && resolved.error_message.find("split could not be prepared") != std::string::npos,
+              "the resolved roles report a split that cannot be made: " + resolved.error_message);
+    }
+
+    // A file the pipeline run marked keeps its marks, as the table in memory does.
+    {
+        const auto marked_table = arrow::Table::Make(
+            arrow::schema({arrow::field("x0", arrow::float32()), arrow::field("x1", arrow::float32()),
+                           arrow::field("label", arrow::int32()),
+                           arrow::field(cyxwiz::kSplitPartitionColumn, arrow::int8())}),
+            {FinishFloatArray(ids), FinishFloatArray(noise), FinishIntArray(labels), FinishInt8Array(marks)}, kRows);
+        const auto marked = std::make_shared<cyxwiz::ArrowDataset>(marked_table, "split_setting_marked");
+        WriteParquetWithRowGroupSize(*marked, marked_path.string(), 100);
+        auto marked_disk = cyxwiz::ParquetBackedDataset::Open(marked_path.string(), "split_setting_marked_disk");
+        Check(marked_disk != nullptr, "the marked fixture opens");
+        auto memory = cyxwiz::BuildArrowTrainingBatchers(unsplit, marked, "label", /*batch_size=*/64);
+        auto disk = cyxwiz::BuildParquetTrainingBatchers(unsplit, marked_disk, "label", /*batch_size=*/64);
+        Check(disk.num_train_samples == 600 && disk.num_val_samples == 200 && disk.num_test_samples == 200,
+              "a marked file's parts are its marks' (600 / 200 / 200), not a new split: " +
+                  std::to_string(disk.num_train_samples) + " / " + std::to_string(disk.num_val_samples) + " / " +
+                  std::to_string(disk.num_test_samples));
+        Check(SourceRowsOf(disk.train) == RowsOfPart(marks, 0) && SourceRowsOf(disk.val) == RowsOfPart(marks, 1) &&
+                  SourceRowsOf(disk.test) == RowsOfPart(marks, 2),
+              "a marked file on disk serves each part's marked rows");
+        Check(SourceRowsOf(memory.train) == SourceRowsOf(disk.train) && SourceRowsOf(memory.val) == SourceRowsOf(disk.val) &&
+                  SourceRowsOf(memory.test) == SourceRowsOf(disk.test),
+              "a marked table splits alike in memory and on disk");
+        disk.val->Reset();
+        const auto batch = disk.val->GetNextBatch();
+        Check(batch.IsValid() && batch.data.Shape()[1] == 2, "the partition column is not a feature");
+        std::string error;
+        const auto read = cyxwiz::ParquetRowSplitFromPartition(*marked_disk, error);
+        Check(read && read->counts == std::array<size_t, 3>{600, 200, 200} && read->bucket[3] == 1 &&
+                  read->bucket[4] == 2 && read->bucket[5] == 0,
+              "the marks are read once into the row split: " + error);
+        Check(!cyxwiz::ParquetRowSplitFromPartition(*on_disk, error) &&
+                  error.find(cyxwiz::kSplitPartitionColumn) != std::string::npos,
+              "a file without marks has no marked split: " + error);
+    }
+
+    // The label is the column the run names, and no other (TRN-10): a column
+    // the table lacks is refused by name (the `label` column was once read in
+    // its place), and no name is no label (the `label` column was once taken
+    // by its name, so it left the features).
+    {
+        const auto in_file_order = MakeConfig();
+        std::string refusal;
+        try {
+            (void)cyxwiz::BuildParquetTrainingBatchers(in_file_order, on_disk, "price", /*batch_size=*/64);
+        } catch (const std::exception& e) {
+            refusal = e.what();
+        }
+        Check(refusal.find("'price'") != std::string::npos && refusal.find("x0, x1, label") != std::string::npos,
+              "a label column the file lacks is refused with its name and the file's columns: " + refusal);
+        auto unlabelled = cyxwiz::BuildArrowTrainingBatchers(in_file_order, dataset, "", /*batch_size=*/64);
+        auto unlabelled_disk = cyxwiz::BuildParquetTrainingBatchers(in_file_order, on_disk, "", /*batch_size=*/64);
+        const auto first = unlabelled.train->GetNextBatch();
+        const auto first_disk = unlabelled_disk.train->GetNextBatch();
+        Check(first.IsValid() && first.data.Shape()[1] == 3 && first_disk.IsValid() && first_disk.data.Shape()[1] == 3,
+              "with no label named, every numeric column is a feature, `label` among them");
+        const auto missing = cyxwiz::ResolveTabularTrainingInputSize(in_file_order, schema, "price");
+        const auto none = cyxwiz::ResolveTabularTrainingInputSize(in_file_order, schema, "");
+        Check(missing.label_column_missing && !missing.has_separate_label_column,
+              "a label the table lacks is reported missing, not silently dropped");
+        Check(!none.label_column_missing && !none.has_separate_label_column && none.input_size == 3,
+              "no label: every numeric column is an input");
+    }
+
+    std::error_code ignored;  // the batchers above may still map the files
+    std::filesystem::remove(path, ignored);
+    std::filesystem::remove(marked_path, ignored);
+}
+
+// The label a run reads from its run-time table (graph_training_prep.h;
+// TOFIX242 2.3c, TRN-10, Q8): the column the graph names, or the one a step
+// declares it wrote the target to; never another column picked by its name.
+// The table here lost its `price` label (a step renamed it `cost`) and holds
+// a `category` and a `y` column: the run once trained on `category`, the
+// first column with a label-like name.
+void TestRuntimeLabelIsNeverGuessed() {
+    const std::string name = "runtime_label_renamed";
+    const auto table = arrow::Table::Make(
+        arrow::schema({arrow::field("x0", arrow::float32()), arrow::field("category", arrow::int32()),
+                       arrow::field("cost", arrow::float32()), arrow::field("y", arrow::int32())}),
+        {FinishFloatArray({1.0f, 2.0f, 3.0f, 4.0f}), FinishIntArray({0, 1, 0, 1}),
+         FinishFloatArray({9.0f, 8.0f, 7.0f, 6.0f}), FinishIntArray({1, 0, 1, 0})},
+        4);
+    const auto renamed = std::make_shared<cyxwiz::ArrowDataset>(table, name);
+    const cyxwiz::GraphDatasetCatalog host = cyxwiz::GetGraphDatasetCatalog();
+    cyxwiz::GraphDatasetCatalog catalog;
+    catalog.arrow_dataset = [&](const std::string& asked) -> std::shared_ptr<cyxwiz::ArrowDataset> {
+        return asked == name ? renamed : nullptr;
+    };
+    cyxwiz::SetGraphDatasetCatalog(catalog);
+
+    // A loss needs the label, a column of the dataset.
+    cyxwiz::TrainingConfiguration supervised;
+    supervised.target.required_by_objective = true;
+    supervised.target.origin = cyxwiz::TargetOrigin::DatasetColumn;
+    supervised.target.primary_column = "price";
+
+    auto label = cyxwiz::ResolveRuntimeLabelColumn(name, "price", supervised, nullptr);
+    Check(label.column.empty() && label.error.find("'price'") != std::string::npos &&
+              label.error.find("x0, category, cost, y") != std::string::npos,
+          "a label the run-time table lacks refuses the run, naming it and the table's columns: '" + label.column +
+              "' " + label.error);
+    label = cyxwiz::ResolveRuntimeLabelColumn(name, "cost", supervised, nullptr);
+    Check(label.column == "cost" && label.error.empty(), "the label the graph names is read when the table has it");
+
+    // No label named is no label, though the table has `category` and `y`.
+    cyxwiz::TrainingConfiguration unsupervised;
+    label = cyxwiz::ResolveRuntimeLabelColumn(name, "", unsupervised, nullptr);
+    Check(label.column.empty() && label.error.empty(), "no label named reads no label: '" + label.column + "'");
+    // No loss needs the missing label: the run reads no label, and is not refused.
+    label = cyxwiz::ResolveRuntimeLabelColumn(name, "price", unsupervised, nullptr);
+    Check(label.column.empty() && label.error.empty(),
+          "a missing label no loss needs is no label, not another column: '" + label.column + "' " + label.error);
+
+    // Declared producers: a step that took the label as its label_col wrote it
+    // out as `y`; a target the graph makes is read under its step's name.
+    gui::MLNode step{};
+    step.parameters["label_col"] = "price";
+    const std::vector<gui::MLNode> with_step{step};
+    label = cyxwiz::ResolveRuntimeLabelColumn(name, "price", supervised, &with_step);
+    Check(label.column == "y" && label.error.empty(),
+          "a step that took the label wrote it out as `y`: '" + label.column + "' " + label.error);
+    gui::MLNode other_step{};
+    other_step.parameters["label_col"] = "quantity";
+    const std::vector<gui::MLNode> with_other_step{other_step};
+    label = cyxwiz::ResolveRuntimeLabelColumn(name, "price", supervised, &with_other_step);
+    Check(label.column.empty() && !label.error.empty(), "a step that took another column does not declare the label");
+    cyxwiz::TrainingConfiguration series;
+    series.target.required_by_objective = true;
+    series.target.origin = cyxwiz::TargetOrigin::GraphGenerated;
+    series.target.primary_column = "y";
+    label = cyxwiz::ResolveRuntimeLabelColumn(name, "price", series, nullptr);
+    Check(label.column == "y" && label.error.empty(), "a target the graph makes is read under its step's name");
+
+    // The compiled target follows the label the run reads.
+    cyxwiz::ReconcileRuntimeDatasetTarget(supervised, "cost", name);
+    Check(supervised.target.primary_column == "cost", "the target column is the run-time label");
+
+    cyxwiz::SetGraphDatasetCatalog(host);
+}
+
 // A file on disk sorted by class gives mixed batches (TOFIX242 2.1d, TAB-05):
 // 40 row groups of 50 rows, each one class (group g holds class g % 4). Rows
 // drawn from a window of 4 groups: few batches hold one class; read a group at
@@ -812,6 +1148,7 @@ void TestParquetShuffleWindow(const std::filesystem::path& work_dir) {
     config.output_size = 4;
     config.shuffle = true;
     config.has_data_split = true;
+    config.dataset_roles.policy.shuffle = true;  // the split's own Shuffle (it once followed config.shuffle)
     config.train_ratio = 0.9f;
     config.val_ratio = 0.1f;
     config.test_ratio = 0.0f;
@@ -980,7 +1317,8 @@ void TestTextLabels(const std::filesystem::path& work_dir) {
 
     auto config = MakeConfig();
     config.output_size = 3;
-    config.train_ratio = 1.0f;
+    config.train_ratio = 1.0f;  // every row trains
+    config.val_ratio = 0.0f;
     const std::vector<size_t> expected = {2, 3, 3};  // delta, east, north
 
     auto arrow_set = cyxwiz::BuildArrowTrainingBatchers(config, dataset, "segment", /*batch_size=*/3);
@@ -1340,6 +1678,7 @@ int main(int argc, char** argv) {
         sparse_replay.test_ratio = 1.0f / 6.0f;
         sparse_replay.stratified = true;  // Train holds both classes, so the sampler draws
         sparse_replay.split_seed = 5;
+        sparse_replay.dataset_roles.policy.shuffle = true;  // a shuffled split, as when it followed config.shuffle
         sparse_replay.shuffle = true;
         sparse_replay.balance_classes = true;
         sparse_replay.balance_mode = "weighted_sampler";
@@ -1360,18 +1699,21 @@ int main(int argc, char** argv) {
     stale_target_config.target.value_kind = cyxwiz::TargetValueKind::Categorical;
     stale_target_config.target.primary_column = "status";
     stale_target_config.target.width = 1;
-    auto stale_target_batchers = cyxwiz::BuildArrowTrainingBatchers(
-        stale_target_config,
-        MakeStratifiedDataset(),
-        "label",
-        /*batch_size=*/4);
-    Check(stale_target_batchers.num_train_samples == 16,
-          "runtime label fallback should keep class balancing enabled when "
-          "the compiled target name is stale");
-    auto stale_target_counts = CountOneHotLabels(
-        *stale_target_batchers.train, 2, "stale target balanced train");
-    Check(stale_target_counts == std::vector<size_t>({8, 8}),
-          "runtime label fallback should balance using the effective label column");
+    // The compiled target names a column the table does not have (`status`,
+    // renamed or removed since): the build is refused with its name. It once
+    // went on with the table's `label` column, taken by its name (TRN-10).
+    {
+        std::string refusal;
+        try {
+            (void)cyxwiz::BuildArrowTrainingBatchers(stale_target_config, MakeStratifiedDataset(), "label",
+                                                     /*batch_size=*/4);
+        } catch (const std::exception& e) {
+            refusal = e.what();
+        }
+        Check(refusal.find("'status'") != std::string::npos && refusal.find("x0, x1, label") != std::string::npos,
+              "a target column the table lacks is refused with its name and the table's columns, not replaced "
+              "by `label`: " + refusal);
+    }
 
     auto weighted_sampler_config = MakeConfig();
     weighted_sampler_config.train_ratio = 0.75f;
@@ -1420,6 +1762,7 @@ int main(int argc, char** argv) {
     wide_sampler_config.test_ratio = 0.1f;
     wide_sampler_config.has_data_split = true;
     wide_sampler_config.stratified = true;
+    wide_sampler_config.dataset_roles.policy.shuffle = true;  // a shuffled split, as when it followed config.shuffle
     wide_sampler_config.shuffle = true;
     wide_sampler_config.split_seed = 42;
     wide_sampler_config.balance_classes = true;
@@ -2113,8 +2456,12 @@ int main(int argc, char** argv) {
     Check(multi_parquet_dataset != nullptr, "multi-row-group Parquet dataset should open");
     Check(multi_parquet_dataset->GetNumRowGroups() == 3,
           "tabular Parquet test fixture should have three row groups");
+    // Train the first two row groups (4 of the 6 rows), Validation the third.
+    auto multi_parquet_config = MakeConfig();
+    multi_parquet_config.train_ratio = 2.0f / 3.0f;
+    multi_parquet_config.val_ratio = 1.0f / 3.0f;
     auto multi_parquet_batchers = cyxwiz::BuildParquetTrainingBatchers(
-        MakeConfig(),
+        multi_parquet_config,
         multi_parquet_dataset,
         "label",
         /*batch_size=*/3);
@@ -2245,6 +2592,8 @@ int main(int argc, char** argv) {
     TestLabelClassCount();
     TestSplitCountsAcrossClasses();
     TestParquetRowSplit(fs::temp_directory_path());
+    TestSplitShuffleIsItsOwnSetting(fs::temp_directory_path());
+    TestRuntimeLabelIsNeverGuessed();
     TestParquetClassBalancing(fs::temp_directory_path());
     TestParquetShuffleWindow(fs::temp_directory_path());
     std::error_code ignored_error;  // the file stays when it is still mapped

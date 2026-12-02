@@ -215,7 +215,15 @@ cyxwiz::TrainingConfiguration MakeConfig(const std::filesystem::path& checkpoint
     config.loss_type = gui::NodeType::CrossEntropyLoss;
     config.optimizer_type = gui::NodeType::SGD;
     config.learning_rate = 0.01f;
+    // Train the first two thirds of the rows, Validation the rest, in file
+    // order: the split's own Shuffle off (SplitPolicy::shuffle), as the batch
+    // shuffle below. These runs once got that cut from "no Data Split"; such
+    // a run is now split by the seeded rule at its three shares, so the cut is
+    // asked for here.
     config.train_ratio = 0.67f;
+    config.val_ratio = 0.33f;
+    config.test_ratio = 0.0f;
+    config.dataset_roles.policy.shuffle = false;
     config.shuffle = false;
     config.num_workers = 0;
     config.batch_size = 2;

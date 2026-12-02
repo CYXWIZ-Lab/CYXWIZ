@@ -1,6 +1,7 @@
 #include "training_recipe.h"
 
 #include "arrow_dataset.h"
+#include "label_column_resolver.h"
 #include "parquet_backed_dataset.h"
 #include "training_batcher_setup.h"
 #include "worker_defaults.h"
@@ -24,11 +25,21 @@ void NormalizeTrainingNumWorkers(TrainingConfiguration& config) {
     }
 }
 
-// The model's input width from the table: every column but the label (and
-// the compiler's own width for time-series windows).
-void ResolveTableInputSize(TrainingConfiguration& config, const std::shared_ptr<arrow::Schema>& schema,
-                           const std::string& label_column, size_t rows, size_t columns, const char* kind) {
+// The model's input width from the table: every numeric column but the label
+// (and the compiler's own width for time-series windows); with no label
+// named, every numeric column. False with `error` when the run names a label
+// the table does not have: the run is not made (it once went on with every
+// column, the missing label's stand-in among them, counted as an input).
+bool ResolveTableInputSize(TrainingConfiguration& config, const std::shared_ptr<arrow::Schema>& schema,
+                           const std::string& label_column, size_t rows, size_t columns, const char* kind,
+                           std::string& error) {
     const auto input_resolution = ResolveTabularTrainingInputSize(config, schema, label_column);
+    if (input_resolution.label_column_missing) {
+        error = "the label column '" + label_column + "' is not in the " + kind + " dataset" +
+                (schema ? " (columns: " + ColumnNamesOf(*schema) + ")" : std::string()) +
+                "; pick the Label column on the Data Input or the Data Split";
+        return false;
+    }
     config.input_size = input_resolution.input_size;
     if (input_resolution.used_compiled_override) {
         spdlog::info("TrainingRecipe: {} dataset has {} rows, {} cols, input_size={} (from GraphCompiler's "
@@ -37,9 +48,10 @@ void ResolveTableInputSize(TrainingConfiguration& config, const std::shared_ptr<
         spdlog::info("TrainingRecipe: {} dataset has {} rows, {} cols, input_size={} (label '{}')", kind, rows,
                      columns, config.input_size, label_column);
     } else {
-        spdlog::warn("TrainingRecipe: {} dataset has no label column '{}' ({} cols, input_size={})", kind,
-                     label_column, columns, config.input_size);
+        spdlog::info("TrainingRecipe: {} dataset has {} rows, {} cols, input_size={} (no label column)", kind, rows,
+                     columns, config.input_size);
     }
+    return true;
 }
 
 }  // namespace
@@ -67,9 +79,11 @@ TrainingRecipe ArrowTrainingRecipe(std::shared_ptr<ArrowDataset> dataset, std::s
     if (!dataset) return FailedTrainingRecipe("the Arrow dataset is missing");
     return MakeTrainingRecipe(
         "Training Model (Arrow)", "Training from Arrow Dataset",
-        [dataset, label_column](TrainingConfiguration config, int, std::string&) {
-            ResolveTableInputSize(config, dataset->GetSchema(), label_column, dataset->GetNumRows(),
-                                  dataset->GetNumColumns(), "Arrow");
+        [dataset, label_column](TrainingConfiguration config, int,
+                                std::string& error) -> std::unique_ptr<TrainingExecutor> {
+            if (!ResolveTableInputSize(config, dataset->GetSchema(), label_column, dataset->GetNumRows(),
+                                       dataset->GetNumColumns(), "Arrow", error))
+                return nullptr;
             return std::make_unique<TrainingExecutor>(std::move(config), dataset, label_column);
         });
 }
@@ -78,10 +92,12 @@ TrainingRecipe ParquetTrainingRecipe(std::shared_ptr<ParquetBackedDataset> datas
     if (!dataset) return FailedTrainingRecipe("the Parquet dataset is missing");
     return MakeTrainingRecipe(
         "Training Model (Parquet)", "Training from Parquet-backed Dataset",
-        [dataset, label_column](TrainingConfiguration config, int, std::string&) {
+        [dataset, label_column](TrainingConfiguration config, int,
+                                std::string& error) -> std::unique_ptr<TrainingExecutor> {
             // Column counts come from the cached schema: metadata, not a disk read.
-            ResolveTableInputSize(config, dataset->GetSchema(), label_column, dataset->GetNumRows(),
-                                  dataset->GetNumColumns(), "Parquet");
+            if (!ResolveTableInputSize(config, dataset->GetSchema(), label_column, dataset->GetNumRows(),
+                                       dataset->GetNumColumns(), "Parquet", error))
+                return nullptr;
             return std::make_unique<TrainingExecutor>(std::move(config), dataset, label_column);
         });
 }

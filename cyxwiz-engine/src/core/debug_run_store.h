@@ -72,6 +72,9 @@ struct DebugReplayCompiledConfigSummary {
     float val_ratio = 0.0f;
     float test_ratio = 0.0f;
     bool stratified = false;
+    // The Data Split's own Shuffle (`shuffle` above is the batch order). On
+    // in records made before it was kept.
+    bool split_shuffle{true};
     std::string loss;
     std::string optimizer;
     float learning_rate = 0.0f;

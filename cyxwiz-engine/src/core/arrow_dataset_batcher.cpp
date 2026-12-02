@@ -304,48 +304,15 @@ void ArrowDatasetBatcher::InitializeColumns() {
     label_col_idx_ = -1;
     label_col_indices_.clear();
 
-    // First pass: find explicit label column or auto-detect
-    for (int i = 0; i < schema->num_fields(); ++i) {
-        auto field = schema->field(i);
-        std::string name = field->name();
-
-        // Check for explicit match
-        if (!label_column_.empty() && name == label_column_) {
-            label_col_idx_ = i;
-            spdlog::info("ArrowDatasetBatcher: Found explicit label column '{}' at index {}", name, i);
-        }
-        // Auto-detect common label names if no explicit label given
-        else if (label_column_.empty() && label_col_idx_ < 0) {
-            if (IsCommonLabelColumnName(name)) {
-                label_col_idx_ = i;
-                spdlog::info("ArrowDatasetBatcher: Auto-detected label column '{}' at index {}", name, i);
-            }
-        }
-    }
-    if (!label_column_.empty() && label_col_idx_ < 0) {
-        spdlog::warn("ArrowDatasetBatcher: explicit label column '{}' not found; "
-                     "falling back to common label-name auto-detection",
-                     label_column_);
-        label_col_idx_ = FindCommonLabelColumnIndex(schema);
-        if (label_col_idx_ >= 0) {
-            spdlog::info("ArrowDatasetBatcher: Auto-detected fallback label "
-                         "column '{}' at index {}",
-                         schema->field(label_col_idx_)->name(), label_col_idx_);
-        }
-    }
-
-    // Keep the stored label contract aligned with the column that will
-    // actually be read. Class balancing and later target reads must not keep
-    // using a stale pre-materialization name after fallback selected `y`.
-    if (label_col_idx_ >= 0) {
-        const std::string& effective_label =
-            schema->field(label_col_idx_)->name();
-        if (label_column_ != effective_label) {
-            spdlog::info(
-                "ArrowDatasetBatcher: effective label column '{}' -> '{}'",
-                label_column_.empty() ? "<auto>" : label_column_,
-                effective_label);
-            label_column_ = effective_label;
+    // The label is the column the caller names; no name is no label. A named
+    // column the table lacks is refused: this batcher once read a column with
+    // a label-like name (label, class, target, y ...) in its place, and took
+    // one by such a name when none was asked for.
+    if (!label_column_.empty()) {
+        label_col_idx_ = schema->GetFieldIndex(label_column_);
+        if (label_col_idx_ < 0) {
+            throw std::invalid_argument("ArrowDatasetBatcher: label column '" + label_column_ +
+                                        "' is not in the table (columns: " + ColumnNamesOf(*schema) + ")");
         }
     }
 

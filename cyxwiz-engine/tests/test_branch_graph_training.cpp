@@ -621,6 +621,7 @@ void CheckGraphTrainingKeepsBestCheckpoint() {
     config.early_stopping_patience = 1;
     config.save_best_checkpoint = true;
     config.checkpoint_dir = dir.string();
+    config.dataset_roles.policy.shuffle = false;  // the split in file order (it once followed config.shuffle)
     config.shuffle = false;
     config.num_workers = 0;
     config.log_interval = 0;

@@ -399,7 +399,7 @@ void AudioDatasetBatcher::SetFlatten(bool flatten) {
 
 SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config) {
     return {config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
-            static_cast<uint32_t>(config.split_seed)};
+            static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle};
 }
 
 std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(const DataRegistry::AudioDatasetEntry& entry,

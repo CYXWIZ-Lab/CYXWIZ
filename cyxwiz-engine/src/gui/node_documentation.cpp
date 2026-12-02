@@ -1740,9 +1740,14 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"val_ratio", "Fraction for validation when derived from Train (e.g., 0.1)"},
             {"test_ratio", "Fraction for test when derived from Train (e.g., 0.1)"},
             {"stratified", "Preserve class distribution when labels allow (not for text sequences)"},
-            {"seed", "Deterministic split seed"}
+            {"shuffle", "Shuffle the rows before splitting them (seeded); off cuts them in file order. "
+                        "Time series are always cut in time order"},
+            {"seed", "Deterministic split seed"},
+            {"label_column", "Label column when a step before the split makes or renames it; empty uses the Data Input's"}
         },
         {
+            "The Data Loader's Shuffle orders the batches; it does not change which rows are in each part",
+            "A label is never guessed from a column's name: a graph with a loss needs a Label column here or on the Data Input",
             "External Dev/Test sources are preserved by role resolution",
             "Do not build separate Val/Test model branches from legacy pins"
         },

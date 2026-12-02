@@ -65,13 +65,22 @@ CrossValidationScores ScoresFrom(const TestingMetrics& m) {
 
 // The graph's test rows: what the Engine's own test batcher reads from the
 // table under the graph's split (none when the graph has no test share or a
-// separate Test input).
+// separate Test input). False with `error` when the split cannot be made.
 bool GraphTestRows(const TrainingConfiguration& config, const std::shared_ptr<ArrowDataset>& dataset,
                    const std::string& label_column, int batch_size, std::vector<char>& is_test, std::string& error) {
-    if (config.dataset_roles.test.IsSupplied() || !config.has_data_split || config.test_ratio <= 0.0f) return true;
+    // A graph without a Data Split has a test share too (the default shares,
+    // by the shared split rule); a time series only from its own split.
+    const bool splits = config.has_data_split || !config.is_time_series;
+    if (config.dataset_roles.test.IsSupplied() || !splits || config.test_ratio <= 0.0f) return true;
     TrainingConfiguration split = config;
     split.prefetch_factor = 0;
-    TrainingBatcherSet batchers = BuildArrowTrainingBatchers(split, dataset, label_column, batch_size);
+    TrainingBatcherSet batchers;
+    try {
+        batchers = BuildArrowTrainingBatchers(split, dataset, label_column, batch_size);
+    } catch (const std::exception& e) {
+        error = std::string("the graph's test rows could not be read: ") + e.what();
+        return false;
+    }
     if (!batchers.test || batchers.test->GetNumSamples() == 0) return true;
     batchers.test->Reset();
     while (!batchers.test->IsEpochComplete()) {

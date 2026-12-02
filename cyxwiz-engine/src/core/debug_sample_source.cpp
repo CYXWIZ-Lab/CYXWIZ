@@ -101,7 +101,12 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
     std::string label = config.dataset_roles.train.label_column;
     if (label.empty() && request.nodes)
         label = FindGraphLabelColumn(*request.nodes, config.dataset_name, config.data_source_node_id);
-    label = ResolveRuntimeArrowLabelColumn(dataset, label);
+    const RuntimeLabelColumn runtime_label = ResolveRuntimeLabelColumn(dataset, label, config, request.nodes);
+    if (!runtime_label.error.empty()) {
+        sample.unavailable = runtime_label.error;
+        return sample;
+    }
+    label = runtime_label.column;
     ReconcileRuntimeDatasetTarget(config, label, dataset);
     ReconcileRuntimeTabularFeatureWidth(dataset, label, config);
     TrainingBatcherSet set;

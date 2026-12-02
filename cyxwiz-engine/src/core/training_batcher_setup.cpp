@@ -131,25 +131,27 @@ std::string FormatFloatVector(const std::vector<float>& values) {
     return out.str();
 }
 
-// A Data Split with no Validation share and a Test share, sliced in row
-// order. The batchers give Validation every row after Train when its share is
-// 0 (their two-way rule), so that slice is the Test holdout and the Test
-// slice is empty: the caller swaps the two.
-// The shared split rule (split_partitioning.h, TOFIX178 S0-g1) marks each
-// row's partition for every Data Split: a stratified one, one that shuffles (a
-// seeded shuffle over its three shares, like scikit-learn's
-// train_test_split), and one that does not (contiguous slices in row order,
-// with the rule's largest-remainder counts). Without a Data Split, or for time
-// series, the rows keep the contiguous two-way slices. An unshuffled Data
-// Split once took the batchers' floor slicing instead, so 53 rows at
-// 0.7 / 0.15 / 0.15 split 37 / 7 / 9 there and 37 / 8 / 8 when a pipeline run
-// had marked them (TOFIX228 1.6, the level 3 oracle).
-bool UsesSharedSplitRule(const TrainingConfiguration& config) {
-    return !config.is_time_series && (config.stratified || config.has_data_split);
-}
-
-bool HoldoutIsTestOnly(const TrainingConfiguration& config) {
-    return config.has_data_split && config.val_ratio <= 0.0f && config.test_ratio > 0.0f;
+// The split of every table that is not a time series: the shared split rule
+// (split_partitioning.h, TOFIX178 S0-g1) marks each row's partition over the
+// run's three shares, with or without a Data Split (without one: the default
+// shares, shuffled). The split's own Shuffle (SplitPolicy::shuffle, the Data
+// Split's setting) decides between a seeded draw, like scikit-learn's
+// train_test_split, and contiguous slices in file order with the rule's
+// largest-remainder counts; stratified, each class by itself. The Data
+// Loader's shuffle orders the batches and has no say in the split (it once
+// had: with it off, or without a Data Split, validation was the last rows of
+// the file, one class of a file sorted by class; TRN-11). A time series is cut
+// in time order by its own split's marks.
+SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, const std::string& label_column,
+                                         const char* log_context) {
+    return SplitPartitionOptions{label_column,
+                                 config.train_ratio,
+                                 config.val_ratio,
+                                 config.test_ratio,
+                                 config.dataset_roles.policy.shuffle,
+                                 static_cast<uint32_t>(std::max(0, config.split_seed)),
+                                 config.stratified,
+                                 log_context};
 }
 
 } // namespace
@@ -169,11 +171,15 @@ TrainingInputSizeResolution ResolveTabularTrainingInputSize(
     if (config.is_time_series) {
         return {config.input_size, true, true};
     }
-    const int label_index = ResolveLabelColumnIndex(schema, label_column);
-    if (label_index >= 0) {
-        return {CountNumericBatchFeatureColumns(schema, label_index, {}, config.excluded_feature_columns), false, true};
-    }
-    return {CountNumericBatchFeatureColumns(schema, -1, {}, config.excluded_feature_columns), false, false};
+    // No label named: every numeric column is an input. A label the table
+    // lacks is not counted as an input in its place: the caller refuses the
+    // run (`label_column_missing`).
+    const int label_index = schema && !label_column.empty() ? schema->GetFieldIndex(label_column) : -1;
+    TrainingInputSizeResolution resolution;
+    resolution.input_size = CountNumericBatchFeatureColumns(schema, label_index, {}, config.excluded_feature_columns);
+    resolution.has_separate_label_column = label_index >= 0;
+    resolution.label_column_missing = !label_column.empty() && label_index < 0;
+    return resolution;
 }
 
 bool IsBalancedClassWeightRequest(const TrainingConfiguration& config) {
@@ -267,57 +273,49 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
     }
 
     spdlog::info("TrainingExecutor: Using Arrow dataset for training "
-                 "(batch_size={}, shuffle={}, train_ratio={:.2f}, time_series={}, num_workers={}, prefetch_factor={}, seed={})",
-                 batch_size, config.shuffle, config.train_ratio,
+                 "(batch_size={}, shuffle={}, split_shuffle={}, train_ratio={:.2f}, time_series={}, num_workers={}, "
+                 "prefetch_factor={}, seed={})",
+                 batch_size, config.shuffle, config.dataset_roles.policy.shuffle, config.train_ratio,
                  config.is_time_series, num_workers, config.prefetch_factor,
                  config.dataloader_seed);
 
-    // A table the pipeline run marked (TOFIX178 S0-g2) keeps its partition:
-    // the steps learned from those Train rows.
-    const bool marked = dataset && dataset->GetArrowTable() &&
-        dataset->GetArrowTable()->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0;
-    std::string partition_col = config.is_time_series || marked
-        ? kSplitPartitionColumn : "";
-    auto effective_dataset = dataset;
-    if (!marked && UsesSharedSplitRule(config)) {
-        auto partitioned = AddSplitPartitionColumn(
-            dataset ? dataset->GetArrowTable() : nullptr,
-            SplitPartitionOptions{
-                label_column,
-                config.train_ratio,
-                config.val_ratio,
-                config.test_ratio,
-                config.shuffle,
-                static_cast<uint32_t>(std::max(0, config.split_seed)),
-                config.stratified,
-                "TrainingExecutor Arrow"});
-        if (partitioned.ok()) {
-            effective_dataset = std::make_shared<ArrowDataset>(
-                partitioned.ValueOrDie(),
-                dataset ? dataset->GetName() + "_stratified_split"
-                        : "stratified_split");
-            partition_col = kSplitPartitionColumn;
-        } else {
-            spdlog::warn("TrainingExecutor: stratified Arrow DataSplit "
-                         "could not be prepared ({}); falling back to "
-                         "global train/validation/test slicing",
-                         partitioned.status().ToString());
-        }
-    }
     const bool continuous_target = UsesContinuousTargetMetrics(config);
     const std::string effective_label =
         !config.target.primary_column.empty()
             ? config.target.primary_column
             : (config.is_time_series ? "y" : label_column);
-    const float effective_val_ratio =
-        !partition_col.empty() ? 0.0f :
-        (config.has_data_split ? config.val_ratio : 0.0f);
+
+    // Every batcher reads its rows by their partition. A table the pipeline
+    // run marked (TOFIX178 S0-g2) keeps its partition: the steps learned from
+    // those Train rows. A time series is marked by its own split. Every other
+    // table is marked here by the shared split rule; a split that cannot be
+    // made stops the build with the reason (it once went on with slices in
+    // file order, so a stratified, shuffled request trained unstratified and
+    // unshuffled; TRN-12).
+    const bool marked = dataset && dataset->GetArrowTable() &&
+        dataset->GetArrowTable()->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0;
+    const std::string partition_col = kSplitPartitionColumn;
+    auto effective_dataset = dataset;
+    if (!marked && !config.is_time_series) {
+        auto partitioned = AddSplitPartitionColumn(
+            dataset ? dataset->GetArrowTable() : nullptr,
+            SharedSplitOptions(config, label_column, "TrainingExecutor Arrow"));
+        if (!partitioned.ok()) {
+            throw std::runtime_error("the training, validation and test split could not be prepared: " +
+                                     partitioned.status().message());
+        }
+        effective_dataset = std::make_shared<ArrowDataset>(
+            partitioned.ValueOrDie(), dataset->GetName() + "_split");
+    }
+    // The partition decides each batcher's rows; the batchers' own ratio
+    // slices are not used (validation share 0).
+    constexpr float kNoRatioSlices = 0.0f;
 
     result.arrow_train = std::make_unique<ArrowDatasetBatcher>(
         effective_dataset, effective_label, batch_size,
         config.shuffle, config.train_ratio, true,
         partition_col, /*partition_value=*/0, num_workers,
-        BatcherPhase::Train, effective_val_ratio,
+        BatcherPhase::Train, kNoRatioSlices,
         static_cast<uint32_t>(config.dataloader_seed),
         config.balance_classes && !continuous_target,
         config.balance_mode,
@@ -327,13 +325,13 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
         effective_dataset, effective_label, batch_size,
         false, config.train_ratio, false,
         partition_col, /*partition_value=*/1, num_workers,
-        BatcherPhase::Val, effective_val_ratio,
+        BatcherPhase::Val, kNoRatioSlices,
         static_cast<uint32_t>(config.dataloader_seed));
     result.arrow_test = std::make_unique<ArrowDatasetBatcher>(
         effective_dataset, effective_label, batch_size,
         false, config.train_ratio, false,
         partition_col, /*partition_value=*/2, num_workers,
-        BatcherPhase::Test, effective_val_ratio,
+        BatcherPhase::Test, kNoRatioSlices,
         static_cast<uint32_t>(config.dataloader_seed));
     // The Data Input's roles keep ID, Group, Weight and Ignore columns out of
     // the features (TOFIX129 D7a G1), in every split alike.
@@ -346,9 +344,6 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
     }
     for (auto* batcher : {result.arrow_train.get(), result.arrow_val.get(), result.arrow_test.get()})
         ApplyRoleTargetTransform(config, effective_label, *batcher);
-
-    // A stratified or time-series split marks each row's partition instead.
-    if (partition_col.empty() && HoldoutIsTestOnly(config)) std::swap(result.arrow_val, result.arrow_test);
 
     result.num_train_samples = result.arrow_train->GetNumSamples();
     result.num_val_samples = result.arrow_val->GetNumSamples();
@@ -399,8 +394,9 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
     }
 
     spdlog::info("TrainingExecutor: Using Parquet-backed dataset for training "
-                 "(batch_size={}, shuffle={}, train_ratio={:.2f}, time_series={}, num_workers={}, prefetch_factor={}, seed={})",
-                 batch_size, config.shuffle, config.train_ratio,
+                 "(batch_size={}, shuffle={}, split_shuffle={}, train_ratio={:.2f}, time_series={}, num_workers={}, "
+                 "prefetch_factor={}, seed={})",
+                 batch_size, config.shuffle, config.dataset_roles.policy.shuffle, config.train_ratio,
                  config.is_time_series, num_workers, config.prefetch_factor,
                  config.dataloader_seed);
 
@@ -411,54 +407,62 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
         !config.target.primary_column.empty()
             ? config.target.primary_column
             : (config.is_time_series ? "y" : label_column);
-    const float effective_val_ratio =
-        config.has_data_split ? config.val_ratio : 0.0f;
+    // The row split below decides each batcher's rows (a time series: its
+    // partition column); the batchers' own ratio slices are not used.
+    constexpr float kNoRatioSlices = 0.0f;
 
     result.parquet_train = std::make_unique<ParquetArrowBatcher>(
         dataset, effective_label, batch_size,
         config.shuffle, config.train_ratio, true,
         partition_col, /*partition_value=*/0, num_workers,
-        BatcherPhase::Train, effective_val_ratio,
+        BatcherPhase::Train, kNoRatioSlices,
         static_cast<uint32_t>(config.dataloader_seed), vocabulary);
     result.parquet_val = std::make_unique<ParquetArrowBatcher>(
         dataset, effective_label, batch_size,
         false, config.train_ratio, false,
         partition_col, /*partition_value=*/1, num_workers,
-        BatcherPhase::Val, effective_val_ratio,
+        BatcherPhase::Val, kNoRatioSlices,
         static_cast<uint32_t>(config.dataloader_seed), vocabulary);
     result.parquet_test = std::make_unique<ParquetArrowBatcher>(
         dataset, effective_label, batch_size,
         false, config.train_ratio, false,
         partition_col, /*partition_value=*/2, num_workers,
-        BatcherPhase::Test, effective_val_ratio,
+        BatcherPhase::Test, kNoRatioSlices,
         static_cast<uint32_t>(config.dataloader_seed), vocabulary);
     result.parquet_train->ExcludeFeatureColumns(config.excluded_feature_columns);
     result.parquet_val->ExcludeFeatureColumns(config.excluded_feature_columns);
     result.parquet_test->ExcludeFeatureColumns(config.excluded_feature_columns);
 
-    // A row-level split (TOFIX154), by the in-memory path's rules: its
-    // contiguous slices, or with a stratified Data Split each class's share
-    // (ratios and seed as BuildArrowTrainingBatchers passes them). One byte
-    // per row. Time series keep their partition column; all-Train needs none.
-    if (partition_col.empty() && dataset && config.train_ratio < 1.0f) {
+    // A row-level split (TOFIX154), one byte per row, by the in-memory path's
+    // rules. A file the pipeline run marked (TOFIX178 S0-g2) keeps its
+    // partition, as a marked table in memory does: the steps learned from
+    // those Train rows (the marks were once ignored on disk, and the rows
+    // split again by another rule). Every other file is split by the shared
+    // rule with the ratios, seed and Shuffle BuildArrowTrainingBatchers
+    // passes; all-Train needs no split. A time series keeps its partition
+    // column. A split that cannot be made stops the build with the reason.
+    const auto schema = dataset ? dataset->GetSchema() : nullptr;
+    const bool marked = schema && schema->GetFieldIndex(kSplitPartitionColumn) >= 0;
+    if (partition_col.empty() && dataset && (marked || config.train_ratio < 1.0f)) {
         const bool stratified = config.stratified && !continuous_target;
-        const std::string stratify = stratified ? class_label : std::string();
-        const bool shared_rule = stratified || UsesSharedSplitRule(config);
-        const std::array<double, 3> shares = shared_rule
-            ? std::array<double, 3>{config.train_ratio, config.val_ratio, config.test_ratio}
-            : std::array<double, 3>{config.train_ratio, effective_val_ratio, 0.0};
-        {
-            std::string split_error;
-            auto split = BuildParquetRowSplit(*dataset, stratify, shares, config.shuffle, shared_rule,
-                                              static_cast<uint32_t>(std::max(0, config.split_seed)), split_error);
-            if (!split) throw std::runtime_error("Parquet split: " + split_error);
-            spdlog::info("TrainingExecutor: Parquet row split{} train={} val={} test={} ({} in memory)",
-                         stratify.empty() ? "" : " stratified by '" + stratify + "'", split->counts[0],
-                         split->counts[1], split->counts[2], FormatDataBytes(split->bucket.size()));
-            result.parquet_train->SetRowSplit(split);
-            result.parquet_val->SetRowSplit(split);
-            result.parquet_test->SetRowSplit(split);
+        const std::string stratify = !marked && stratified ? class_label : std::string();
+        std::string split_error;
+        const auto split = marked
+            ? ParquetRowSplitFromPartition(*dataset, split_error)
+            : BuildParquetRowSplit(*dataset, stratify,
+                                   std::array<double, 3>{config.train_ratio, config.val_ratio, config.test_ratio},
+                                   config.dataset_roles.policy.shuffle,
+                                   static_cast<uint32_t>(std::max(0, config.split_seed)), split_error);
+        if (!split) {
+            throw std::runtime_error("the training, validation and test split could not be prepared: " + split_error);
         }
+        spdlog::info("TrainingExecutor: Parquet row split{} train={} val={} test={} ({} in memory)",
+                     marked ? " as the data steps marked the rows"
+                            : stratify.empty() ? "" : " stratified by '" + stratify + "'",
+                     split->counts[0], split->counts[1], split->counts[2], FormatDataBytes(split->bucket.size()));
+        result.parquet_train->SetRowSplit(split);
+        result.parquet_val->SetRowSplit(split);
+        result.parquet_test->SetRowSplit(split);
     }
     // After the split: balancing counts the train split's classes (TOFIX157 A3).
     if (config.balance_classes && !continuous_target)
@@ -470,11 +474,6 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
     }
     for (auto* batcher : {result.parquet_train.get(), result.parquet_val.get(), result.parquet_test.get()})
         ApplyRoleTargetTransform(config, effective_label, *batcher);
-
-    // A stratified split gives every share its rows; a time series has its partitions.
-    if (partition_col.empty() && !(config.stratified && !continuous_target) && !UsesSharedSplitRule(config) &&
-        HoldoutIsTestOnly(config))
-        std::swap(result.parquet_val, result.parquet_test);
 
     result.num_train_samples = result.parquet_train->GetNumSamples();
     result.num_val_samples = result.parquet_val->GetNumSamples();
@@ -574,19 +573,27 @@ ResolvedTabularBatcherBuildResult BuildResolvedTabularTrainingBatchers(
         add_parquet(datasets.test_parquet, partitions.test.label_column);
         if (!columns.empty()) vocabulary = std::make_shared<const LabelVocabulary>(BuildLabelVocabulary(columns));
     }
-    result.batchers = datasets.train_arrow
-        ? BuildArrowTrainingBatchers(
-              assembly_config,
-              datasets.train_arrow,
-              partitions.train.label_column,
-              batch_size,
-              vocabulary)
-        : BuildParquetTrainingBatchers(
-              assembly_config,
-              datasets.train_parquet,
-              partitions.train.label_column,
-              batch_size,
-              vocabulary);
+    // The split's Shuffle is partitions.policy.shuffle itself: the builders
+    // read it there. A split or a label that cannot be read fails the build
+    // with the reason.
+    try {
+        result.batchers = datasets.train_arrow
+            ? BuildArrowTrainingBatchers(
+                  assembly_config,
+                  datasets.train_arrow,
+                  partitions.train.label_column,
+                  batch_size,
+                  vocabulary)
+            : BuildParquetTrainingBatchers(
+                  assembly_config,
+                  datasets.train_parquet,
+                  partitions.train.label_column,
+                  batch_size,
+                  vocabulary);
+    } catch (const std::exception& error) {
+        result.error_message = error.what();
+        return result;
+    }
 
     if (external_dev && !partitions.test.IsSupplied()) {
         result.batchers.arrow_test = std::move(result.batchers.arrow_val);

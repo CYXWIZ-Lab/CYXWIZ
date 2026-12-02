@@ -19,6 +19,7 @@ struct Input {
     float train = 0.8f, val = 0.1f, test = 0.1f;
     bool stratified = true;
     int seed = 42;
+    bool shuffle{true};  // the Data Split's own Shuffle; off, the images are cut in file order
 };
 
 struct PartCard {

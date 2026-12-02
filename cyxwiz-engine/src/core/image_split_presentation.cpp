@@ -22,8 +22,10 @@ View Build(const Input& in) {
     View v;
     const auto& split = in.split;
     v.subtitle = in.dataset + " \xC2\xB7 images \xC2\xB7 " + Ratio(in.train) + " / " + Ratio(in.val) + " / " +
-                 Ratio(in.test) + ", " + (in.stratified ? "stratified" : "one shuffle") + ", seed " +
-                 std::to_string(in.seed);
+                 Ratio(in.test) + ", " +
+                 (in.shuffle ? std::string(in.stratified ? "stratified" : "one shuffle") + ", seed " +
+                                   std::to_string(in.seed)
+                             : std::string(in.stratified ? "stratified, in file order" : "in file order"));
 
     // Each part: the training images' share, or a wired dataset whole.
     const char* names[3] = {"Train", "Validation", "Test"};

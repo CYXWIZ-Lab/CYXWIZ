@@ -1389,6 +1389,7 @@ void TrainingExecutor::Train(
     split.test = config_.test_ratio;
     split.stratified = config_.stratified;
     split.seed = config_.split_seed;
+    split.shuffle = config_.dataset_roles.policy.shuffle;
     split.excluded_files = config_.image_excluded_files;
     checkpoint_manager->SetDataSplit(std::move(split));
 
