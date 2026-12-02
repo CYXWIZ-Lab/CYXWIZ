@@ -236,7 +236,7 @@ reason, in the words of [When a provider is missing](#when-a-provider-is-missing
 You read the record in one line:
 
 - **RL Training Dashboard**: **Run details > Expected path**.
-- **Training Dashboard** (a model graph): **Run details > Where it ran > Compute path**,
+- **Training Dashboard** (a model graph): **Run details > Where it ran > Expected path**,
   when the run has ended.
 - **Console**, once when the run ends: information when the run kept to its
   expected path, a warning when a part left it.
@@ -267,18 +267,18 @@ What the execution policy does about a part off its expected path:
 | Policy | Before the run | During the run |
 |---|---|---|
 | **Compatibility** (the default) | The run starts. | The record shows the part and why. |
-| **Strict residency** | The run starts: it is on its device. | The same. A provider that fails stops the run. |
+| **Strict** | The run starts: it is on its device. | The same. A provider that fails stops the run. |
 | **Strict + path** | The run is refused when a part whose expected path is a provider that ships (today: the NVIDIA provider on CUDA) is not planned on it. | A provider that fails stops the run. A request the provider declines does not: it is counted, and the record shows it at the end. |
 
 A refused run says, in plain words, which part it is, the path it should
 take, where it would run instead, why, and what to do:
 
-> placement_preflight_failed: The recurrent layer LSTM should run on the NVIDIA provider on CUDA, but would run on ArrayFire: NVIDIA provider not installed. Install the CUDA GPU pack.
+> The run was refused before it started (policy Strict + path): The recurrent layer LSTM should run on the NVIDIA provider on CUDA, but would run on ArrayFire: NVIDIA provider not installed. Install the CUDA GPU pack.
 
-For a reinforcement learning run the message starts "The run was refused
-before it started (policy Strict + path):" and names each part the same way
-("The networks should run on the NVIDIA provider on CUDA, but would run on
-ArrayFire: ...", "The Adam step should run on ...").
+Parts that are off their path for the same cause are named together, in one
+sentence. A PPO run on CUDA without the provider reads:
+
+> The run was refused before it started (policy Strict + path): The networks, the Adam step, PPO's sampling, PPO's loss and PPO's advantages (GAE) should run on the NVIDIA provider on CUDA, but would run on ArrayFire: NVIDIA provider not installed. Install the CUDA GPU pack.
 
 The lines you read first use plain names. The provider's id
 (`cyxwiz.nvidia-cublas-cell`), the operation family and the reason code
@@ -291,19 +291,19 @@ the device takes the layer first (a plugin's), the run is not on its
 expected path: the record shows it, and Strict + path refuses the run and
 names the provider it found ("... but would run on another provider
 (<its id>): only the provider this Engine ships for the device is its
-expected path."). Use Strict residency or Compatibility to run with it.
+expected path."). Use Strict or Compatibility to run with it.
 
 Strict + path is for benchmarks and tests: it makes sure a measurement taken
 on a GPU is a measurement of the provider's path, not of ArrayFire alone.
 On the CPU, and on OpenCL and oneAPI (whose providers are experimental),
-Strict + path requires nothing more than Strict residency.
+Strict + path requires nothing more than Strict.
 
 What counts as a part that should run on the provider:
 
 - A layer the provider declines for its size or its settings (a
   reinforcement learning network wider than the provider's limit, a joint
   Adam step over more than 32 tensors) is refused, with the provider's own
-  reason: use Strict residency or Compatibility for such a run.
+  reason: use Strict or Compatibility for such a run.
 - Reinforcement learning networks that are not a chain of Dense layers and
   activations (with a Layer Norm or a Dropout) are not a provider's part:
   they run on ArrayFire by design, under every policy, and are not refused.
@@ -312,9 +312,9 @@ What counts as a part that should run on the provider:
   on the provider.
 
 Choose the policy in **Preferences > Devices > Execution Policy > Next runs**.
-An Engine older than 1.0.8 reads Strict + path as Strict residency, and when
-it saves a device or policy choice of its own the level is dropped from the
-saved file: it is Strict residency from then on.
+An Engine older than 1.0.8 reads Strict + path as Strict (it calls it Strict
+residency), and when it saves a device or policy choice of its own the level
+is dropped from the saved file: it is Strict from then on.
 
 ## One training run per GPU
 
@@ -345,7 +345,7 @@ instead, and the Console says why:
 > choose ArrayFire OpenCL on this GPU in Preferences > Devices (faster than
 > the CPU)
 
-With the execution policy **Strict residency** or **Strict + path** in
+With the execution policy **Strict** or **Strict + path** in
 Preferences the run does not start and shows the same reason.
 
 ArrayFire OpenCL runs Conv2D on the same NVIDIA GPU without the provider;

@@ -765,7 +765,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                         ImGui::BeginDisabled();
                     }
                     // One setting, three levels, in the order of the enum
-                    static const char* const kPolicies[] = {"Compatibility", "Strict residency", "Strict + path"};
+                    static const char* const kPolicies[] = {"Compatibility", "Strict", "Strict + path"};
                     static const cyxwiz::ExecutionPolicy kPolicyOfIndex[] = {
                         cyxwiz::ExecutionPolicy::Compatibility, cyxwiz::ExecutionPolicy::Strict,
                         cyxwiz::ExecutionPolicy::StrictPath};
@@ -1200,7 +1200,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                       "blocks production selection. The previous "
                                       "selection remains unchanged."
                                     : "This exact route failed its retained isolated "
-                                      "verification. Strict residency rejects it before model "
+                                      "verification. The Strict policies reject it before model "
                                       "construction. The current selection remains "
                                       "unchanged.");
                             ImGui::Spacing();

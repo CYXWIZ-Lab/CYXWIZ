@@ -219,15 +219,17 @@ PPO, SAC, TD3 and DQN train on the device chosen in **Preferences > Devices**, t
 and the same policy as any other training run (the replay buffer lives
 there too: on the CPU, in the computer's memory):
 
-- **Strict residency**: the chosen device must start, or the run stops with the reason.
-- **Strict + path**: Strict residency, and the run is refused before its first
+- **Strict**: the chosen device must start, or the run stops with the reason.
+- **Strict + path**: Strict, and the run is refused before its first
   step when its networks, its Adam step or one of PPO's steps would not run on
   the provider expected on the device (on CUDA: the NVIDIA provider). The
-  message says for each part where it should run, where it would run, why and
-  what to do: "The run was refused before it started (policy Strict + path):
-  The networks should run on the NVIDIA provider on CUDA, but would run on
-  ArrayFire: NVIDIA provider not installed. Install the CUDA GPU pack." On the
-  CPU it asks nothing more than Strict residency. Networks that are not a
+  message names the parts, where they should run, where they would run, why
+  and what to do, in one sentence for the parts that share a cause: "The run
+  was refused before it started (policy Strict + path): The networks, the Adam
+  step, PPO's sampling, PPO's loss and PPO's advantages (GAE) should run on the
+  NVIDIA provider on CUDA, but would run on ArrayFire: NVIDIA provider not
+  installed. Install the CUDA GPU pack." On the CPU it asks nothing more than
+  Strict. Networks that are not a
   chain of Dense layers and activations (with a Layer Norm or a Dropout) run
   on ArrayFire by design and are not refused.
 - **Compatibility**: if the chosen device fails its check, the run trains on
@@ -243,7 +245,7 @@ was expected, what was planned and what ran. See
 
 The policy also decides what happens when a GPU provider's kernel fails
 during the run (the fused networks, the joint Adam step, PPO's sampling, loss
-and advantage kernels): under Strict residency and Strict + path the run
+and advantage kernels): under Strict and Strict + path the run
 stops and names the provider,
 the operation and the part that failed; under Compatibility that part goes on
 with ArrayFire operations on the same device and the run's trace records the

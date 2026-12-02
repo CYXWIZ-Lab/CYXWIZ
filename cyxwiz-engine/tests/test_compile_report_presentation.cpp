@@ -120,7 +120,7 @@ void CheckFailedCompile() {
           "placement sentence: " + r.placement_sentence);
     const auto& lstm = r.placements[1];
     Check(lstm.layer == "LSTM (last state, placement-probed)" && lstm.runs_on == "GPU" &&
-              lstm.engine == "native provider cyxwiz.nvidia-cublas-cell" &&
+              lstm.engine == "NVIDIA provider" &&
               Contains(lstm.why, "native provider is installed and selected"),
           "LSTM row in plain words: " + lstm.why);
     // What a provider failure does depends on the policy; the row says it for

@@ -556,7 +556,7 @@ void CheckComputePathEndToEnd(const cyxwiz::TrainingConfiguration& config, const
     if (provider_required) {
         Check(refused.terminal_status == "failed" &&
                   refused.terminal_reason ==
-                      "placement_preflight_failed: The recurrent layer " + layer +
+                      "The run was refused before it started (policy Strict + path): The recurrent layer " + layer +
                           " should run on the NVIDIA provider on CUDA, but would run on ArrayFire: " + off,
               "Strict + path with providers off is refused before it starts, in plain words: " + refused.terminal_reason);
         Check(refused.current_epoch == 0 && refused.loss_history.empty(), "and trains nothing");

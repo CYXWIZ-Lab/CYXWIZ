@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <sstream>
+#include <string_view>
 
 namespace cyxwiz::compile_report {
 
@@ -69,10 +70,18 @@ Tone RunsOnTone(const std::string& status) {
     return Tone::Warning;  // CPU, mixed, at risk: worth a look
 }
 
-// The engine a layer runs on, in words: "ArrayFire", "native provider X".
+// The engine a layer runs on, in words: "ArrayFire", "NVIDIA provider". A
+// provider's id stays in the row's details (Expected backend, Expected path).
 std::string Engine(const BackendPlacementEntry& p) {
     const std::string& expected = p.expected_backend;
-    if (expected.rfind("native provider ", 0) == 0) return expected;
+    static constexpr std::string_view kProvider = "native provider ";
+    if (expected.rfind(kProvider, 0) == 0) {
+        // "the NVIDIA provider" -> "NVIDIA provider"; a plugin's: "Provider <id>"
+        std::string name = ComputeProviderDisplayName(expected.substr(kProvider.size()));
+        if (name.rfind("the ", 0) == 0) name.erase(0, 4);
+        if (!name.empty() && name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
+        return name;
+    }
     if (expected.find("ArrayFire") != std::string::npos) return "ArrayFire";
     if (expected == BackendPlacementStatus::Unknown || expected.empty()) return "";
     return expected;

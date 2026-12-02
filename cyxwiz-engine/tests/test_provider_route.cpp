@@ -998,6 +998,13 @@ void TestRLPlan() {
               Contains(plan.strict_blockers[4], "PPO's advantages (GAE) should run on"),
           "Strict + path refuses the PPO run on CUDA with providers off, part by part, in plain words: " +
               plan.StrictBlockerSummary());
+    // The refusal says the five parts that share one cause in one sentence;
+    // strict_blockers keeps one entry per part (above)
+    Check(plan.StrictBlockerSummary() ==
+              "The networks, the Adam step, PPO's sampling, PPO's loss and PPO's advantages (GAE) should run on the "
+              "NVIDIA provider on CUDA, but would run on ArrayFire: Neural providers turned off. Unset "
+              "CYXWIZ_DISABLE_NEURAL_PROVIDERS and start again to use them.",
+          "one sentence for the parts that share a cause: " + plan.StrictBlockerSummary());
     Check(!Contains(plan.StrictBlockerSummary(), "fused_mlp") && !Contains(plan.StrictBlockerSummary(), "provider_disabled") &&
               !Contains(plan.StrictBlockerSummary(), "cyxwiz."),
           "no family name, reason code or provider id in the refusal");
@@ -1392,6 +1399,34 @@ void TestPolicyLevels() {
 
 }  // namespace
 
+// The refusal's summary groups the Strict + path parts by their cause, keeps
+// the parts' order, and leaves another Strict blocker as it is
+void TestStrictPathRefusalGroupsParts() {
+    cyxwiz::ExecutionPlacementPlan plan;
+    const auto add = [&plan](const std::string& subject, const std::string& cause) {
+        plan.strict_path_parts.push_back({plan.strict_blockers.size(), subject, cause});
+        plan.strict_blockers.push_back(subject + " " + cause);
+    };
+    const std::string off = "should run on the NVIDIA provider on CUDA, but would run on ArrayFire: Off. Turn it on.";
+    const std::string wide =
+        "should run on the NVIDIA provider on CUDA, but would run on ArrayFire: The NVIDIA provider does not take it.";
+    add("The networks", off);
+    add("The Adam step", wide);
+    plan.strict_blockers.push_back("Dense:Dense=cpu(backend_internal_error)");
+    add("PPO's loss", off);
+    Check(plan.strict_blockers.size() == 4, "one blocker per part, kept as data");
+    Check(plan.StrictBlockerSummary() == "The networks and PPO's loss " + off + "; The Adam step " + wide +
+                                             "; Dense:Dense=cpu(backend_internal_error)",
+          "parts that share a cause are one sentence: " + plan.StrictBlockerSummary());
+    cyxwiz::ExecutionPlacementPlan one;
+    one.strict_path_parts.push_back({0, "The recurrent layer LSTM", off});
+    one.strict_blockers.push_back("The recurrent layer LSTM " + off);
+    Check(one.StrictBlockerSummary() == "The recurrent layer LSTM " + off, "a single part reads as before");
+    Check(cyxwiz::ExecutionPlacementPlan::JoinStrictPathSubjects({"The networks", "The Adam step", "PPO's loss"}) ==
+              "The networks, the Adam step and PPO's loss",
+          "three parts in a list");
+}
+
 int main() {
     if (!cyxwiz::test::BeginOracleTest("test_provider_route")) return 1;
     // With no device asked for, run where the stub provider serves (the
@@ -1417,6 +1452,7 @@ int main() {
     TestAdamPartLatched();
     TestTrace();
     TestStrictPathPlan();
+    TestStrictPathRefusalGroupsParts();
     TestRLPlan();
     TestMidRunDecline();
     TestUnplannedPart();

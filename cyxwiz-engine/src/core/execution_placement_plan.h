@@ -6,6 +6,7 @@
 #include "provider_placement.h"
 #include "rl_device_presentation.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <iomanip>
 #include <optional>
@@ -35,6 +36,16 @@ struct ExecutionPlacementPlan {
     // its ids and reason code are in strict_blocker_codes, for the log.
     std::vector<std::string> strict_blockers;
     std::vector<std::string> strict_blocker_codes;
+    // A Strict + path blocker's sentence in two halves, the part ("The
+    // networks") and the rest ("should run on ... : <why>. <what to do>"), so
+    // the summary says the parts that share one cause in one sentence.
+    // `blocker` is its index in strict_blockers.
+    struct StrictPathPart {
+        size_t blocker = 0;
+        std::string subject;
+        std::string cause;
+    };
+    std::vector<StrictPathPart> strict_path_parts;
 
     bool IsExecutable() const { return fatal_blockers.empty(); }
     bool IsStrictlyExecutable() const { return strict_blockers.empty(); }
@@ -53,15 +64,44 @@ struct ExecutionPlacementPlan {
         for (size_t i = 0; i < strict_blocker_codes.size(); ++i) out << (i > 0 ? "; " : "") << strict_blocker_codes[i];
         return out.str();
     }
+    // The blockers in the words a refusal shows. Strict + path parts that share
+    // one cause are one sentence: "The networks, the Adam step and PPO's loss
+    // should run on the NVIDIA provider on CUDA, but would run on ArrayFire:
+    // <why>. <what to do>"; strict_blockers keeps one entry per part.
     std::string StrictBlockerSummary() const {
         std::ostringstream out;
+        std::vector<bool> said(strict_blockers.size(), false);
+        bool first = true;
         for (size_t i = 0; i < strict_blockers.size(); ++i) {
-            if (i > 0) {
-                out << "; ";
+            if (said[i]) continue;
+            std::string text = strict_blockers[i];
+            const auto part = std::find_if(strict_path_parts.begin(), strict_path_parts.end(),
+                                           [i](const StrictPathPart& p) { return p.blocker == i; });
+            if (part != strict_path_parts.end()) {
+                std::vector<std::string> subjects;
+                for (const auto& other : strict_path_parts) {
+                    if (other.cause != part->cause || other.blocker >= said.size() || said[other.blocker]) continue;
+                    said[other.blocker] = true;
+                    subjects.push_back(other.subject);
+                }
+                text = JoinStrictPathSubjects(subjects) + " " + part->cause;
             }
-            out << strict_blockers[i];
+            out << (first ? "" : "; ") << text;
+            first = false;
         }
         return out.str();
+    }
+
+    // "The networks", "The Adam step", "PPO's loss" -> "The networks, the Adam
+    // step and PPO's loss"
+    static std::string JoinStrictPathSubjects(const std::vector<std::string>& subjects) {
+        std::string text;
+        for (size_t i = 0; i < subjects.size(); ++i) {
+            std::string subject = subjects[i];
+            if (i > 0 && subject.rfind("The ", 0) == 0) subject[0] = 't';
+            text += (i == 0 ? "" : (i + 1 == subjects.size() ? " and " : ", ")) + subject;
+        }
+        return text;
     }
 };
 
@@ -244,9 +284,11 @@ inline bool IsStrictPathBlocker(const BackendPlacementEntry& placement) {
 // Another provider than the expected one is no expected path (the registry of
 // record names one provider per family and device family): the refusal says
 // which provider was found.
-inline std::string StrictPathBlockerText(const BackendPlacementEntry& placement, DeviceType requested) {
-    std::string text = ComputePartSubject(placement.compute_family, placement.node_name) + " should run on " +
-                       ComputeProviderDisplayName(placement.expected_path) + " on " +
+// Its second half, the cause: "should run on ..., but would run on ArrayFire:
+// <why>. <what to do>". Parts with the same cause are said together
+// (ExecutionPlacementPlan::StrictBlockerSummary).
+inline std::string StrictPathBlockerCause(const BackendPlacementEntry& placement, DeviceType requested) {
+    std::string text = "should run on " + ComputeProviderDisplayName(placement.expected_path) + " on " +
                        rl_device::BackendPhrase(NeuralDevicePlatformName(requested)) + ", but would run on ";
     if (IsProviderComputePath(placement.planned_path)) {
         return text + "another provider (" + placement.planned_path +
@@ -254,6 +296,11 @@ inline std::string StrictPathBlockerText(const BackendPlacementEntry& placement,
     }
     text += "ArrayFire";
     return placement.path_detail.empty() ? text + "." : text + ": " + placement.path_detail;
+}
+
+inline std::string StrictPathBlockerText(const BackendPlacementEntry& placement, DeviceType requested) {
+    return ComputePartSubject(placement.compute_family, placement.node_name) + " " +
+           StrictPathBlockerCause(placement, requested);
 }
 
 // The same blocker with its ids and its reason code, for the log:
@@ -271,6 +318,9 @@ inline void AddStrictPathBlockers(ExecutionPlacementPlan& plan, const ExecutionD
     const DeviceType requested = RequestedNeuralTargetOfExecutionContext(context).platform;
     for (const auto& placement : plan.entries) {
         if (!IsStrictPathBlocker(placement)) continue;
+        plan.strict_path_parts.push_back({plan.strict_blockers.size(),
+                                          ComputePartSubject(placement.compute_family, placement.node_name),
+                                          StrictPathBlockerCause(placement, requested)});
         plan.strict_blockers.push_back(StrictPathBlockerText(placement, requested));
         plan.strict_blocker_codes.push_back(StrictPathBlockerCode(placement));
     }

@@ -4528,7 +4528,7 @@ void TestStrictPlacementPreflightRejectsKnownNativeCpuStage(
     Check(failed_metrics.is_complete &&
               failed_metrics.terminal_status == "failed" &&
               failed_metrics.terminal_reason.find(
-                  "placement_preflight_failed") != std::string::npos,
+                  "The run was refused before it started (policy Strict): ") == 0,
           "strict placement preflight should close metrics with its reason");
     Check(failed_metrics.current_epoch == 0 &&
               failed_metrics.last_executed_epoch == 0 &&
@@ -4552,7 +4552,7 @@ void TestStrictPlacementPreflightRejectsKnownNativeCpuStage(
         }
     }
     for (const auto& event : trace.recent_events) {
-        if (event.terminal_reason.find("placement_preflight_failed") !=
+        if (event.terminal_reason.find("The run was refused before it started") !=
                 std::string::npos) {
             saw_preflight_terminal = true;
         }

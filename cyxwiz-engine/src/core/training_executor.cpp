@@ -927,17 +927,18 @@ void TrainingExecutor::Train(
 
     if (config_.strict_execution &&
         !execution_placement_plan.IsStrictlyExecutable()) {
-        const std::string reason =
-            "placement_preflight_failed: " +
-            execution_placement_plan.StrictBlockerSummary();
+        const std::string blockers = execution_placement_plan.StrictBlockerSummary();
+        // The trace keeps the code; the run's failure, what a person reads
+        // first, is plain words, as a reinforcement learning run's refusal is
         TrainingTraceCollector::Instance().RecordRuntimeWarning(
-            "TrainingExecutor.PlacementPreflight", reason);
-        spdlog::error("TrainingExecutor: {}", reason);
+            "TrainingExecutor.PlacementPreflight", "placement_preflight_failed: " + blockers);
+        spdlog::error("TrainingExecutor: placement_preflight_failed: {}", blockers);
         // The ids and reason codes behind a Strict + path refusal's plain words
         if (!execution_placement_plan.strict_blocker_codes.empty())
             spdlog::error("TrainingExecutor: placement_preflight_failed: {}",
                           execution_placement_plan.StrictBlockerCodeSummary());
-        fail_run(reason);
+        fail_run(std::string("The run was refused before it started (policy ") +
+                 ExecutionPolicyWord(execution_policy_value) + "): " + blockers);
         return;
     }
 
