@@ -15,10 +15,21 @@
 //     CYXWIZ_EXPECT_PATH=oneapi    cyxwiz.oneapi-sycl-attention
 //     CYXWIZ_EXPECT_PATH=<id>      any provider id, as given
 //
+// Set to `registry`, the path required is the registry of record's
+// (cyxwiz/gpu_execution_modes.h), as a Strict + path run requires it: on the
+// device the test runs on, every part whose entry is a shipped provider must
+// have run wholly on that provider, with no call declined, failed or not
+// served. Where the registry expects ArrayFire (the CPU; a device family
+// whose provider is experimental or planned) nothing more is required, so the
+// same setting is right on every device of a lab run:
+//
+//     CYXWIZ_EXPECT_PATH=registry
+//
 // It is read beside CYXWIZ_TEST_ARRAYFIRE_BACKEND (test_device_selection.h),
 // which chooses the device; this one says what must run there. Read by
 // test_ppo_trainer, test_fused_ppo and cyxwiz-rl-stability-gate.
 
+#include <cyxwiz/gpu_execution_modes.h>
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/neural_provider_dispatch.h>
 
@@ -33,7 +44,8 @@ namespace cyxwiz::test {
 struct ExpectedComputePath {
     bool set = false;
     std::string name;         // the variable's value
-    std::string provider_id;  // the provider every RL op must have run on
+    std::string provider_id;  // the provider every RL op must have run on; empty with `registry`
+    bool registry = false;    // "registry": the registry of record's shipped entries, as Strict + path
 };
 
 inline ExpectedComputePath ReadExpectedComputePath() {
@@ -42,6 +54,13 @@ inline ExpectedComputePath ReadExpectedComputePath() {
     if (value == nullptr || value[0] == '\0') return expected;
     expected.set = true;
     expected.name = value;
+    if (expected.name == "registry") {
+        expected.registry = true;
+        std::printf("expected path: the registry of record's shipped entries on the test's device, as under "
+                    "Strict + path (CYXWIZ_EXPECT_PATH=registry)\n");
+        std::fflush(stdout);
+        return expected;
+    }
     if (expected.name == "nvidia") expected.provider_id = "cyxwiz.nvidia-cublas-cell";
     else if (expected.name == "opencl") expected.provider_id = "cyxwiz.opencl-cell";
     else if (expected.name == "oneapi") expected.provider_id = "cyxwiz.oneapi-sycl-attention";
@@ -50,6 +69,50 @@ inline ExpectedComputePath ReadExpectedComputePath() {
                 expected.name.c_str());
     std::fflush(stdout);
     return expected;
+}
+
+// The provider a family must run on, on `device`, under `expected`: the named
+// provider; with `registry`, the registry of record's shipped provider for the
+// family on that device family, or "" when it requires none there.
+inline std::string RequiredProvider(const ExpectedComputePath& expected, GpuOperationFamily family, DeviceType device) {
+    if (!expected.set) return {};
+    if (!expected.registry) return expected.provider_id;
+    const DeclaredComputePath* entry = FindDeclaredComputePath(family, device);
+    if (!entry || !ComputePathRunsOnProvider(*entry) || entry->status != ComputePathStatus::Shipped) return {};
+    return entry->provider_id;
+}
+
+// CYXWIZ_EXPECT_PATH=registry: the parts of a run's compute path that the
+// registry of record requires on a provider on `device` and that did not run
+// wholly there, or had a call declined, failed or not served (the mid-run
+// decline rule: a gate or a test fails when any occurred). A part is found by
+// its family (ComputePathPart::family); one with no family is not judged.
+template <class Part>
+std::vector<std::string> RegistryPathViolations(const std::vector<Part>& parts, DeviceType device) {
+    std::vector<std::string> violations;
+    if (parts.empty()) violations.push_back("the run reported no compute path");
+    for (const auto& part : parts) {
+        const DeclaredComputePath* entry = nullptr;
+        for (size_t i = 0; i < kDeclaredComputePathCount; ++i) {
+            if (kDeclaredComputePaths[i].device == device &&
+                part.family == GpuOperationFamilyName(kDeclaredComputePaths[i].family)) {
+                entry = &kDeclaredComputePaths[i];
+                break;
+            }
+        }
+        if (!entry || !ComputePathRunsOnProvider(*entry) || entry->status != ComputePathStatus::Shipped) continue;
+        const unsigned long long off = part.declined + part.failed + part.not_served;
+        if (part.provider_id == entry->provider_id && !part.mixed && off == 0) continue;
+        std::string where = part.provider_id.empty() ? std::string("ArrayFire")
+                                                     : part.mixed ? part.provider_id + ", some calls on ArrayFire"
+                                                                  : part.provider_id;
+        std::string why = part.detail;
+        if (!part.reason.empty()) why = part.reason + (why.empty() ? "" : ": " + why);
+        if (off > 0) why += (why.empty() ? "" : "; ") + std::to_string(off) + " provider calls declined, failed or not served";
+        violations.push_back(part.what + ": expected " + entry->provider_id + ", ran " + where +
+                             (why.empty() ? std::string() : " (" + why + ")"));
+    }
+    return violations;
 }
 
 // The parts of a run's compute path (rl::ComputePathPart: its networks, its

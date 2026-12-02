@@ -38,10 +38,16 @@
 // PPO's recorded target for the same task, and a note says so.
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl|cpu picks the device (default
 // CPU). The run takes it the Engine's way (TOFIX206): the pending device
-// selection and a Strict session execution policy, as Preferences > Devices sets them,
-// over routes certified the installer's way; the report records the device
-// the run actually trained on. CYXWIZ_GATE_NO_PROVIDERS=1 turns the neural
-// providers off (the networks run as ArrayFire operations) for comparisons;
+// selection and a Strict + path session execution policy, as Preferences >
+// Devices sets them, over routes certified the installer's way; the report
+// records the device the run actually trained on. Under Strict + path a run
+// whose parts would not take the compute path the registry of record expects
+// on the device (a CUDA run without the NVIDIA provider) is refused before it
+// starts, and the gate FAILS at the end when the run's record shows a part off
+// its expected path or a provider call declined ("compute_record" in the
+// report, printed as "record:"). CYXWIZ_GATE_NO_PROVIDERS=1 turns the neural
+// providers off (the networks run as ArrayFire operations) for comparisons:
+// that run is Strict, not Strict + path, and its record shows the deviation;
 // CYXWIZ_GATE_STEPS=<n> caps the run at n steps for measurements.
 // CYXWIZ_EXPECT_PATH=nvidia|opencl|oneapi|<provider id> requires the path the
 // gate measures (computation_truth/expected_compute_path.h): the run FAILS,
@@ -116,8 +122,13 @@ bool SelectRequestedRoute() {
     cyxwiz::test::InstallQualifiedRouteSnapshot();
     cyxwiz::ClearPendingExecutionDeviceSelection();
     cyxwiz::SetPendingExecutionDeviceSelection(type, id);
+    // A gate measures a path: Strict + path. With the providers turned off on
+    // purpose (CYXWIZ_GATE_NO_PROVIDERS=1, the ArrayFire side of a comparison)
+    // the run is a Strict one: its record then shows the deviation.
+    const char* off = std::getenv("CYXWIZ_GATE_NO_PROVIDERS");
     cyxwiz::ClearSessionExecutionPolicy();
-    cyxwiz::SetSessionExecutionPolicy(cyxwiz::ExecutionPolicy::Strict);
+    cyxwiz::SetSessionExecutionPolicy(off && off[0] == '1' ? cyxwiz::ExecutionPolicy::Strict
+                                                           : cyxwiz::ExecutionPolicy::StrictPath);
     return true;
 }
 
@@ -420,7 +431,9 @@ int main(int argc, char** argv) {
             {"device", device},
             {"compute_path", compute_path},
             {"compute_parts", parts_json()},
-            {"expected_path", expected.set ? nlohmann::json(expected.provider_id) : nlohmann::json(nullptr)},
+            {"compute_record", cyxwiz::ComputePathRecordJson(run.ComputeRecord())},
+            {"expected_path", expected.set ? nlohmann::json(expected.registry ? expected.name : expected.provider_id)
+                                           : nlohmann::json(nullptr)},
             {"outcome", outcome},
             {"reached_target_at", reached < 0 ? nlohmann::json(nullptr) : nlohmann::json(reached)},
             {"final_mean_return", Number(last_return)},
@@ -494,10 +507,33 @@ int main(int argc, char** argv) {
                 task.c_str(), seed.c_str(), run.Message().c_str(), target, reached, last_return, steps, seconds);
     // CYXWIZ_EXPECT_PATH: a run that took another path than the one the gate
     // measures is a failed run, whatever its returns
-    const std::vector<std::string> violations =
-        expected.set ? cyxwiz::test::ComputePathViolations(compute_parts, expected.provider_id)
-                     : std::vector<std::string>{};
-    const bool on_path = cyxwiz::test::ReportComputePathViolations(expected, violations, "cyxwiz-rl-stability-gate");
+    std::vector<std::string> violations = expected.set && !expected.registry
+                                              ? cyxwiz::test::ComputePathViolations(compute_parts, expected.provider_id)
+                                              : std::vector<std::string>{};
+    // The run's record: what was expected, planned and ran, part by part. A
+    // Strict + path run is judged by it at its end: a part off its expected
+    // path, or a provider call that was declined, fails the gate.
+    const cyxwiz::ComputePathRecord record = run.ComputeRecord();
+    std::printf("record (policy %s, requested %s, ran on %s%s): %s\n", record.policy.c_str(),
+                record.requested_device.c_str(), record.runtime_device.c_str(),
+                record.physical_device.empty() ? "" : (", " + record.physical_device).c_str(),
+                cyxwiz::ComputePathRecordLine(record).c_str());
+    for (const auto& row : record.rows)
+        if (row.counted || row.deviation || row.expected != "arrayfire")
+            std::printf("  %s\n", cyxwiz::ComputePathRecordRowText(row).c_str());
+    std::fflush(stdout);
+    const bool path_required = record.policy == cyxwiz::ExecutionPolicyName(cyxwiz::ExecutionPolicy::StrictPath) ||
+                               expected.registry;
+    if (path_required && finished) {
+        for (const auto& violation : cyxwiz::ComputePathRecordViolations(record)) {
+            std::fprintf(stderr, "FAIL: cyxwiz-rl-stability-gate: Strict + path, but %s\n", violation.c_str());
+            violations.push_back(violation);
+        }
+    }
+    const bool on_path = expected.set && !expected.registry
+                             ? cyxwiz::test::ReportComputePathViolations(expected, violations, "cyxwiz-rl-stability-gate") &&
+                                   violations.empty()
+                             : violations.empty();
     write(on_path ? run.Message() : "Wrong compute path: " + violations.front());
     if (from_plugin) manager.UnloadPlugin(plugin_id);
     return finished && on_path ? EXIT_SUCCESS : EXIT_FAILURE;

@@ -12,8 +12,10 @@
 //
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl|cpu picks the device.
 
+#include "../src/core/compute_path_record.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/rl/ppo_trainer.h"
+#include "../src/core/rl_placement_plan.h"
 #include "../src/plugin/plugin_manager.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
 #include "algorithms/arrayfire_backend_utils.h"
@@ -28,6 +30,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -114,6 +117,33 @@ Outcome Train(const std::string& key, int copies, rl::PpoConfig config, float ta
     return outcome;
 }
 
+// CYXWIZ_EXPECT_PATH=registry: the CartPole run as a Strict + path run of the
+// Engine. Its placement plan is built for the test's device before training
+// (a plan with a Strict blocker is a refused run: the test fails with the
+// refusal), and after training the plan is joined with what ran: the record
+// must show no part off its expected path and no declined call.
+RLTrainingConfiguration CartPolePlanConfig(const rl::PpoConfig& ppo, int copies) {
+    RLTrainingConfiguration c;
+    c.algorithm = RLAlgorithm::PPO;
+    c.copies = copies;
+    c.observation_size = 4;
+    c.policy_outputs = 2;
+    c.environment.discrete_actions = true;
+    c.ppo = ppo;
+    for (auto* layers : {&c.policy_layers, &c.value_layers}) {  // the test's Mlp: 64 tanh, 64 tanh
+        for (int i = 0; i < 2; ++i) {
+            CompiledLayer dense;
+            dense.type = gui::NodeType::Dense;
+            dense.units = 64;
+            layers->push_back(dense);
+            CompiledLayer tanh;
+            tanh.type = gui::NodeType::Tanh;
+            layers->push_back(tanh);
+        }
+    }
+    return c;
+}
+
 // RL Zoo's tuned CartPole-v1 PPO (lr and clip constant instead of linear)
 rl::PpoConfig CartPoleConfig(uint64_t seed) {
     rl::PpoConfig config;
@@ -131,8 +161,22 @@ rl::PpoConfig CartPoleConfig(uint64_t seed) {
 
 void CheckCartPole() {
     const std::string key = "cyxwiz.builtin:CartPole-v1";
+    // Strict + path (CYXWIZ_EXPECT_PATH=registry): the run's plan, and its preflight
+    const ExecutionDeviceContext context = CaptureCurrentExecutionDeviceContext(ExecutionPolicy::StrictPath);
+    ExecutionPlacementPlan plan;
+    if (g_expected.registry) {
+        plan = BuildRLExecutionPlacementPlan(CartPolePlanConfig(CartPoleConfig(1), 8), context);
+        Check(plan.IsStrictlyExecutable(),
+              "Strict + path refuses the run before it starts: " + plan.StrictBlockerSummary());
+        if (!plan.IsStrictlyExecutable()) return;  // a refused run trains nothing
+    }
     const auto start = std::chrono::steady_clock::now();
-    const auto outcome = Train(key, 8, CartPoleConfig(1), 475.0f, 1);
+    const auto outcome = [&]() {
+        // Under Strict + path a provider failure stops the run
+        std::optional<ScopedNeuralProviderFailurePolicy> strict;
+        if (g_expected.registry) strict.emplace(NeuralProviderFailurePolicy::Fail);
+        return Train(key, 8, CartPoleConfig(1), 475.0f, 1);
+    }();
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     Check(outcome.ok, "CartPole trains: " + outcome.error);
     const bool reached = !outcome.updates.empty() && outcome.updates.back().reached_target &&
@@ -153,10 +197,27 @@ void CheckCartPole() {
                   path.find("PPO loss") != std::string::npos && path.find("PPO GAE") != std::string::npos,
               "and says so in words: " + path);
         // CYXWIZ_EXPECT_PATH: each of them on the named provider, or the test fails
-        if (g_expected.set)
+        if (g_expected.set && !g_expected.registry)
             Check(cyxwiz::test::ReportComputePathViolations(
                       g_expected, cyxwiz::test::ComputePathViolations(parts, g_expected.provider_id), "CartPole-v1"),
                   "every RL op ran on " + g_expected.provider_id);
+        // CYXWIZ_EXPECT_PATH=registry: the run's record, judged as a Strict +
+        // path run is at its end
+        if (g_expected.registry) {
+            const ComputePathRecord record = JoinComputePathRecord(plan, parts, context, true);
+            std::printf("record (%s on %s): %s\n", record.policy.c_str(), record.requested_device.c_str(),
+                        ComputePathRecordLine(record).c_str());
+            for (const auto& row : record.rows)
+                if (row.counted || row.deviation) std::printf("  %s\n", ComputePathRecordRowText(row).c_str());
+            Check(record.policy == "strict_path" && record.rows.size() >= 5,
+                  "the record is a Strict + path run's, with the networks, Adam and PPO's three ops");
+            Check(cyxwiz::test::ReportComputePathViolations(g_expected, ComputePathRecordViolations(record), "CartPole-v1"),
+                  "the record shows no part off its expected path and no declined call");
+            Check(cyxwiz::test::ReportComputePathViolations(
+                      g_expected, cyxwiz::test::RegistryPathViolations(parts, NeuralTargetOfExecutionContext(context).platform),
+                      "CartPole-v1"),
+                  "every part the registry of record requires on a provider ran there");
+        }
     }
     if (!outcome.updates.empty())
         std::printf("CartPole-v1: mean return %.1f after %lld steps (%d updates, %.0f s)\n",
@@ -203,9 +264,13 @@ void CheckFallbackMidRun() {
         Check(!provider_on_cuda, "a CUDA run with a provider installed uses the fused kernels: " +
                                      (outcome.updates.empty() ? outcome.error : outcome.updates.front().compute_path));
         // CYXWIZ_EXPECT_PATH: the fused kernels were required, so there is something to check
-        Check(!g_expected.set, "CYXWIZ_EXPECT_PATH=" + g_expected.name + ", but the run does not use the fused kernels: " +
+        const bool fused_required =
+            !cyxwiz::test::RequiredProvider(g_expected, GpuOperationFamily::FusedMlp,
+                                            CaptureCurrentNeuralDeviceTarget().platform)
+                 .empty();
+        Check(!fused_required, "CYXWIZ_EXPECT_PATH=" + g_expected.name + ", but the run does not use the fused kernels: " +
                                    (outcome.updates.empty() ? outcome.error : outcome.updates.front().compute_path));
-        if (!provider_on_cuda && !g_expected.set)
+        if (!provider_on_cuda && !fused_required)
             std::printf("mid-run provider failure not checked: the run does not use the fused kernels here\n");
         return;
     }

@@ -269,11 +269,16 @@ int main() {
     const cyxwiz::NeuralDispatchTally tally;
     const bool served = ProviderServes(cyxwiz::NeuralOp::PpoLoss, true) && ProviderServes(cyxwiz::NeuralOp::PpoLoss, false) &&
                         ProviderServes(cyxwiz::NeuralOp::PpoSample, true) && ProviderServes(cyxwiz::NeuralOp::PpoGae, true);
+    // The provider PPO's kernels must run on here: the one named, or with
+    // CYXWIZ_EXPECT_PATH=registry the registry of record's shipped provider
+    // for them on this device ("" where it requires none: the CPU, OpenCL)
+    const std::string required = cyxwiz::test::RequiredProvider(expected, cyxwiz::GpuOperationFamily::PpoLoss,
+                                                                cyxwiz::CaptureCurrentNeuralDeviceTarget().platform);
     if (!served) {
-        if (expected.set) {
+        if (!required.empty()) {
             // A required path that did not run is a failure, not a skip
             cyxwiz::test::ReportComputePathViolations(
-                expected, cyxwiz::test::DispatchViolations(tally, expected.provider_id, ppo_ops), "test_fused_ppo");
+                expected, cyxwiz::test::DispatchViolations(tally, required, ppo_ops), "test_fused_ppo");
             return EXIT_FAILURE;
         }
         std::printf("no provider runs PPO's kernels on this device: nothing to compare\n");
@@ -289,10 +294,12 @@ int main() {
     CompareGae(512, 1);
     CompareGae(7, 33);
     CheckSampleStep();
-    if (expected.set &&
+    if (!required.empty() &&
         !cyxwiz::test::ReportComputePathViolations(
-            expected, cyxwiz::test::DispatchViolations(tally, expected.provider_id, ppo_ops), "test_fused_ppo"))
+            expected, cyxwiz::test::DispatchViolations(tally, required, ppo_ops), "test_fused_ppo"))
         ++failures;
+    if (!required.empty() && failures == 0)
+        std::printf("compute path: PPO loss, PPO sample, PPO GAE ran on %s, as required\n", required.c_str());
     if (failures == 0) std::printf("test_fused_ppo: all checks passed\n");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
