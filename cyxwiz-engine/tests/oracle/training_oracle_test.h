@@ -80,8 +80,10 @@ inline std::string TrainingDeviceProblem() {
         std::string policy;
         for (const auto& [key, value] : event.details)
             if (key == "execution_policy") policy = value;
-        if (policy != ExecutionPolicyName(ExecutionPolicy::Strict))
-            return run + " ran with the " + (policy.empty() ? std::string("unknown") : policy) + " policy, not strict";
+        // Strict or Strict + path: both fail instead of falling back
+        if (!RecordedExecutionPolicyIsStrict(policy))
+            return run + " ran with the " + (policy.empty() ? std::string("unknown") : policy) +
+                   " policy, not a strict one";
     }
     if (runs == 0) return "no training run bound a device";
     std::printf("training device: every run (%zu) on %s %d, strict\n", runs, backend.c_str(), device.id);
