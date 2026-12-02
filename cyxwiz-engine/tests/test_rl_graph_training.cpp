@@ -142,6 +142,13 @@ void CheckSaveAndLoad(cyxwiz::rl::TrainedPolicy& trained, const std::string& fil
     Check(loaded != nullptr, "the policy loads: " + error);
     Check(loaded == nullptr || (loaded->device_type == cyxwiz::DeviceType::CPU && loaded->device_id == 0),
           "the loaded policy acts on the chosen device");
+    // Its provenance: the compute path record of the run that trained it comes back as saved
+    if (loaded && !trained.compute_path_json.empty()) {
+        const auto before = nlohmann::json::parse(trained.compute_path_json, nullptr, false);
+        const auto after = nlohmann::json::parse(loaded->compute_path_json, nullptr, false);
+        Check(!before.is_discarded() && !after.is_discarded() && before == after,
+              "the saved policy keeps its run's compute path record");
+    }
     if (loaded) {
         const size_t width = trained.config.observation_size;
         const auto obs = SampleObservations(32, width);
@@ -277,6 +284,27 @@ void CheckCartPole() {
     for (const auto& event : cyxwiz::TrainingTraceCollector::Instance().Snapshot().recent_events)
         path_traced |= event.stage == "PPO.ComputePath" && !updates.empty() && event.message == updates.back().compute_path;
     Check(path_traced, "the run's trace records how it computes");
+    // The run's record: its plan joined with what ran, in its trace's summary
+    // and with the trained policy
+    {
+        const cyxwiz::ComputePathRecord record = run.ComputeRecord();
+        const std::string line = cyxwiz::ComputePathRecordLine(record);
+        bool has_networks = false, has_ppo_loss = false;
+        for (const auto& row : record.rows) {
+            has_networks |= row.family == "fused_mlp" && row.what == "networks" && !row.expected.empty() && !row.ran.empty();
+            has_ppo_loss |= row.family == "ppo_loss" && !row.ran.empty();
+        }
+        Check(record.ended && has_networks && has_ppo_loss && record.rows.size() == 5,
+              "the run's record lists its networks, Adam and PPO's ops with what was expected and what ran: " + line);
+        Check(!record.requested_device.empty() && !record.runtime_device.empty() && !record.policy.empty(),
+              "with the requested and the runtime device and the policy");
+        Check(cyxwiz::TrainingTraceCollector::Instance().Snapshot().compute_path_summary == line && !line.empty(),
+              "the trace's summary holds the record's line: " + line);
+        const auto policy = run.Trained();
+        const auto saved = policy ? nlohmann::json::parse(policy->compute_path_json, nullptr, false) : nlohmann::json();
+        Check(policy && saved.is_object() && saved.value("summary", "") == line && saved["parts"].size() == 5,
+              "the trained policy carries the record as its provenance");
+    }
     Check(!updates.empty() && updates.back().reached_target && updates.back().mean_episode_return >= 475.0f,
           "the graph's PPO reaches CartPole's 475 and stops there");
     if (!updates.empty())
