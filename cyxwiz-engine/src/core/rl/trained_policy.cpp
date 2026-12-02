@@ -669,6 +669,10 @@ bool SaveTrainedPolicy(const TrainedPolicy& p, const std::filesystem::path& path
             {"mean_return", std::isfinite(p.mean_return) ? json(p.mean_return) : json(nullptr)},
             {"networks", networks},
         };
+        if (!p.compute_path_json.empty()) {
+            const json record = json::parse(p.compute_path_json, nullptr, false);
+            if (!record.is_discarded()) policy_json["compute_path"] = record;
+        }
         if (p.normalizer) {
             const auto& s = p.normalizer->Settings();
             const auto& stats = p.normalizer->ObservationStats();
@@ -873,6 +877,8 @@ std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& pa
         if (!OptimizerStates(optimizer_files, out->optimizers, error)) return nullptr;
         for (const auto& u : pj.value("updates", json::array())) out->updates.push_back(UpdateFromJson(u));
         for (const auto& r : pj.value("reports", json::array())) out->reports.push_back(ReportFromJson(r));
+        if (pj.contains("compute_path") && pj["compute_path"].is_object())
+            out->compute_path_json = pj["compute_path"].dump();
         out->steps = pj.value("steps", int64_t{0});
         out->mean_return = pj.contains("mean_return") && pj["mean_return"].is_number()
                                ? pj["mean_return"].get<float>()

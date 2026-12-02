@@ -240,8 +240,8 @@ void TestExecutor::Test(
         // instead of changing its route (TOFIX232).
         const ScopedNeuralDispatchObserver provider_observer(&RecordNeuralDispatchForActiveTrace);
         const ScopedNeuralProviderFailurePolicy provider_policy(
-            policy == ExecutionPolicy::Strict ? NeuralProviderFailurePolicy::Fail
-                                              : NeuralProviderFailurePolicy::FallBack);
+            IsStrictExecutionPolicy(policy) ? NeuralProviderFailurePolicy::Fail
+                                            : NeuralProviderFailurePolicy::FallBack);
         spdlog::info(
             "TestExecutor: model device activated; owner={}:{} effective={}:{} "
             "device='{}' execution_policy={} selection_fallback=false",

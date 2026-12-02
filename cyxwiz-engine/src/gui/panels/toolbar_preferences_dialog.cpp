@@ -740,8 +740,8 @@ void ToolbarPanel::RenderPreferencesDialog() {
                     if (has_run_bound_device &&
                         !active_run_trace.execution_policy.empty()) {
                         const bool run_is_strict =
-                            active_run_trace.execution_policy ==
-                            "strict";
+                            cyxwiz::RecordedExecutionPolicyIsStrict(
+                                active_run_trace.execution_policy);
                         ImGui::TextDisabled(
                             training_active ? "Current run" : "Last run");
                         ImGui::SameLine(130.0f);
@@ -764,23 +764,28 @@ void ToolbarPanel::RenderPreferencesDialog() {
                     if (training_active) {
                         ImGui::BeginDisabled();
                     }
-                    static const char* const kPolicies[] = {"Compatibility", "Strict residency"};
-                    int policy_index = selected_policy == cyxwiz::ExecutionPolicy::Strict ? 1 : 0;
+                    // One setting, three levels, in the order of the enum
+                    static const char* const kPolicies[] = {"Compatibility", "Strict residency", "Strict + path"};
+                    static const cyxwiz::ExecutionPolicy kPolicyOfIndex[] = {
+                        cyxwiz::ExecutionPolicy::Compatibility, cyxwiz::ExecutionPolicy::Strict,
+                        cyxwiz::ExecutionPolicy::StrictPath};
+                    int policy_index = selected_policy == cyxwiz::ExecutionPolicy::StrictPath ? 2
+                                       : selected_policy == cyxwiz::ExecutionPolicy::Strict ? 1 : 0;
                     const bool policy_clicked =
-                        ui::SegmentedControl("##execution_policy", kPolicies, 2, &policy_index);
-                    const bool compatibility_clicked = policy_clicked && policy_index == 0;
-                    const bool strict_clicked = policy_clicked && policy_index == 1;
+                        ui::SegmentedControl("##execution_policy", kPolicies, 3, &policy_index);
+                    ui::Tooltip(
+                        "Compatibility: a run may finish on ArrayFire's CPU backend when the selected GPU is not "
+                        "verified.\n"
+                        "Strict residency: a run stays on the selected device, and a provider that fails stops it.\n"
+                        "Strict + path: Strict, and a run is refused before it starts when a part that should run "
+                        "on a GPU provider would run on ArrayFire instead. For benchmarks and tests.");
                     if (training_active) {
                         ImGui::EndDisabled();
                     }
-                    ImGui::TextDisabled(
-                        "%s",
-                        selected_policy == cyxwiz::ExecutionPolicy::Strict
-                            ? "Stays on the selected device: no ArrayFire CPU recovery, and the run is refused "
-                              "before training if any stage is not placed on the device."
-                            : "May finish on ArrayFire's CPU backend when the selected GPU is not verified, runs "
-                              "stages the placement plan does not put on the device, and dumps the first "
-                              "batch's debug samples.");
+                    // Wrapped at the pane edge: the description never runs past it
+                    ImGui::PushTextWrapPos(0.0f);
+                    ImGui::TextDisabled("%s", cyxwiz::ExecutionPolicyDescription(selected_policy));
+                    ImGui::PopTextWrapPos();
                     const auto persist_policy = [&](auto policy,
                                                     const char* description) {
                         std::string persistence_error;
@@ -800,14 +805,11 @@ void ToolbarPanel::RenderPreferencesDialog() {
                         spdlog::info("Saved {} as the machine default",
                                      description);
                     };
-                    if (!training_active && compatibility_clicked) {
-                        persist_policy(
-                            cyxwiz::ExecutionPolicy::Compatibility,
-                            "compatibility execution policy");
-                    } else if (!training_active && strict_clicked) {
-                        persist_policy(
-                            cyxwiz::ExecutionPolicy::Strict,
-                            "strict execution policy");
+                    if (!training_active && policy_clicked) {
+                        const cyxwiz::ExecutionPolicy chosen = kPolicyOfIndex[policy_index];
+                        const std::string description =
+                            std::string(cyxwiz::ExecutionPolicyWord(chosen)) + " execution policy";
+                        persist_policy(chosen, description.c_str());
                     }
 
                     ImGui::Spacing();

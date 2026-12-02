@@ -64,12 +64,20 @@ struct NetworkForecast {
     // provider declines these networks, the networks are not a fusable chain,
     // or no provider is offered for them on this device family
     std::string why;
+    // Not fused, for the run's placement record: the reason's name
+    // (BackendFallbackReasonName) and its words with what to do
+    std::string reason;
+    std::string detail;
 };
 // Compile's Info line when the chosen route is a GPU (backend_word "CUDA"):
 // the path the networks will take and its reason, with what to do when a
 // provider is missing, and the small-network advice when the networks are
 // small and the cause is not a missing provider. Empty on the CPU.
+// path_required: the chosen policy is Strict + path and the networks'
+// expected path on this device is a shipped provider; when they would not run
+// on it, the line says the run will be refused.
 std::string CompileAdvice(const std::string& backend_word, const std::vector<int>& policy_units,
-                          const std::vector<int>& value_units, const NetworkForecast& forecast);
+                          const std::vector<int>& value_units, const NetworkForecast& forecast,
+                          bool path_required = false);
 
 }  // namespace cyxwiz::rl_device

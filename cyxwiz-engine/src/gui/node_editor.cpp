@@ -4555,15 +4555,21 @@ void NodeEditor::PollRLTraining() {
         rl_dashboard_->SetRunComputePath(path);
         if (rl_run_device_.valid && config) rl_dashboard_->SetRunNote(note());
     };
+    // The run's record against its expected path follows its updates
+    const auto follow_record = [&]() {
+        rl_dashboard_->SetRunComputeRecord(cyxwiz::ComputePathRecordLine(rl_run_->ComputeRecord()));
+    };
     for (const auto& m : rl_run_->TakeUpdates()) {
         rl_dashboard_->AddPpoUpdate(m);
         follow_path(m.compute_path, m.missing_provider);
+        follow_record();
         rl_status_ = "PPO update " + std::to_string(m.update) + " \xC2\xB7 " +
                      cyxwiz::plot::Thousands(static_cast<long long>(m.timesteps)) + " steps" + rl_device_suffix_;
     }
     for (const auto& m : rl_run_->TakeOffPolicyReports()) {
         rl_dashboard_->AddOffPolicyReport(m);
         follow_path(m.compute_path, m.missing_provider);
+        follow_record();
         rl_status_ = learner + " " + cyxwiz::plot::Thousands(static_cast<long long>(m.timesteps)) + " steps" +
                      rl_device_suffix_;
     }
@@ -4575,6 +4581,7 @@ void NodeEditor::PollRLTraining() {
     const auto state = rl_run_->GetState();
     // A run that ended before it had a device (stopped while it waited for the GPU) no longer waits
     if (!rl_device_shown_) rl_device_tooltip_.clear();
+    follow_record();  // the run's final record
     using RunState = cyxwiz::rl::RLTrainingRun::State;
     rl_dashboard_->EndRun(state == RunState::Failed    ? cyxwiz::rl_dashboard::End::Failed
                           : state == RunState::Stopped ? cyxwiz::rl_dashboard::End::Stopped

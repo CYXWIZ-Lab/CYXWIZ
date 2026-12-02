@@ -128,6 +128,10 @@ struct TrainingMetrics {
     bool is_complete = false;
     std::string status_message;
     std::string waiting_for_gpu;  // why, while the run waits for another run's GPU (else empty)
+    // The run's compute path record in one line, once the run has ended
+    // (compute_path_record.h), and whether a part left its expected path
+    std::string compute_path;
+    bool compute_path_off_expected = false;
     std::string terminal_status;
     std::string terminal_reason;
     // A run refused for missing values: the columns and counts, so the

@@ -108,6 +108,22 @@ void CheckAdvice() {
               CompileAdvice("CPU", {64, 64}, {64, 64}, no_provider).empty(),
           "nothing on the CPU: ArrayFire is the designed path there");
     Check(CompileAdvice("", {64, 64}, {64, 64}, no_provider).empty(), "nothing before the route is known");
+    // Strict + path, where the networks are expected on a shipped provider:
+    // the line says the run will be refused (and gives no small-network advice)
+    const std::string required = CompileAdvice("CUDA", {64, 64}, {64, 64}, no_provider, true);
+    Check(required.find("The policy Strict + path refuses this run until the networks run on the provider.") !=
+              std::string::npos &&
+              required.find("Small networks") == std::string::npos,
+          "Compile, Strict + path without the provider: " + required);
+    const std::string wide_required = CompileAdvice("CUDA", {768, 768}, {768, 768}, declined, true);
+    Check(wide_required.find("Strict + path refuses this run") != std::string::npos,
+          "Compile, Strict + path with networks the provider declines: " + wide_required);
+    Check(CompileAdvice("CUDA", {64, 64}, {64, 64}, fused, true) == on_provider, "a fused run reads the same under Strict + path");
+    // The policy's third level in the device line
+    RunDevice strict_path = Cuda();
+    strict_path.policy = "strict_path";
+    Check(DeviceRoute(strict_path).find("policy Strict + path") != std::string::npos,
+          "the device line names Strict + path: " + DeviceRoute(strict_path));
 
     // The dashboard: the same causes, told apart the same way
     const std::string layer_path = "ArrayFire operations (No provider is offered for this on OpenCL)";

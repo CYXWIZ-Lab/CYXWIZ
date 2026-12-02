@@ -2917,7 +2917,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "single-direction LSTM on ArrayFire (the selected device), or on the "
         "native neural provider when one serves the run's device. When none "
         "does, Compile says why and what to do (for example: install the CUDA "
-        "GPU pack).", "",
+        "GPU pack). Under the Strict + path policy a run on CUDA is refused "
+        "before it starts when the provider would not run this layer.", "",
         {{"Input", PinType::Tensor, true,
           "Sequence tensor [batch, sequence, features]; features is derived as input_size."}},
         {{"Output", PinType::Tensor, true,
@@ -2946,7 +2947,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "single-direction GRU on ArrayFire (the selected device), or on the "
         "native neural provider when one serves the run's device. When none "
         "does, Compile says why and what to do (for example: install the CUDA "
-        "GPU pack).", "",
+        "GPU pack). Under the Strict + path policy a run on CUDA is refused "
+        "before it starts when the provider would not run this layer.", "",
         {{"Input", PinType::Tensor, true,
           "Sequence tensor [batch, sequence, features]; features is derived as input_size."}},
         {{"Output", PinType::Tensor, true,
@@ -2975,7 +2977,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "bidirectional, on ArrayFire (the selected device) or the native "
         "neural provider (CUDA/OpenCL). When no provider serves the device, "
         "Compile says why and what to do (for example: install the CUDA GPU "
-        "pack).", "",
+        "pack). Under the Strict + path policy a run on CUDA is refused "
+        "before it starts when the provider would not run this layer.", "",
         {{"Input", PinType::Tensor, true,
           "Sequence tensor [batch, sequence, features]; features is derived as input_size."}},
         {{"Output", PinType::Tensor, true,

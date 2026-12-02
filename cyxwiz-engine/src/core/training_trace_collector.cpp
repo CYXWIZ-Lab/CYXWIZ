@@ -676,6 +676,8 @@ void TrainingTraceCollector::StartRun(const std::string& run_id) {
     host_upload_groups_.clear();
     provider_dispatch_count_ = 0;
     provider_groups_.clear();
+    compute_path_summary_.clear();
+    compute_path_off_expected_ = false;
     stage_timings_.clear();
     declared_output_boundary_count_ = 0;
     events_since_write_ = 0;
@@ -1100,6 +1102,18 @@ void TrainingTraceCollector::RecordExecutionDeviceContext(
     MaybePersistLocked(true);
 }
 
+void TrainingTraceCollector::RecordComputePathRecord(const std::string& stage, const std::string& line,
+                                                     bool off_expected_path) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (run_id_.empty() || line.empty()) return;
+        if (line == compute_path_summary_ && off_expected_path == compute_path_off_expected_) return;
+        compute_path_summary_ = line;
+        compute_path_off_expected_ = off_expected_path;
+    }
+    RecordRuntimeEvent(stage, line, off_expected_path ? "warning" : "ok");
+}
+
 void TrainingTraceCollector::RecordPlacementPlan(
     const std::string& fingerprint,
     uint64_t entry_count,
@@ -1462,6 +1476,8 @@ TrainingTraceSummary TrainingTraceCollector::Snapshot() const {
             placement_plan_event_.placement_entry_count;
         summary.placement_summary = placement_plan_event_.placement_summary;
     }
+    summary.compute_path_summary = compute_path_summary_;
+    summary.compute_path_off_expected = compute_path_off_expected_;
     summary.declared_output_boundary_count =
         declared_output_boundary_count_;
     if (has_execution_context_event_) {
@@ -1673,6 +1689,8 @@ std::optional<TrainingTraceSummary> TrainingTraceCollector::LoadLastTrace() {
         summary.placement_entry_count =
             j.value("placement_entry_count", uint64_t{0});
         summary.placement_summary = j.value("placement_summary", "");
+        summary.compute_path_summary = j.value("compute_path_summary", "");
+        summary.compute_path_off_expected = j.value("compute_path_off_expected", false);
         summary.execution_platform = j.value("execution_platform", "");
         summary.requested_backend = j.value("requested_backend", "");
         summary.requested_device_id = j.value("requested_device_id", 0);
@@ -1856,6 +1874,8 @@ void TrainingTraceCollector::WriteLocked() const {
             summary.placement_summary =
                 placement_plan_event_.placement_summary;
         }
+        summary.compute_path_summary = compute_path_summary_;
+        summary.compute_path_off_expected = compute_path_off_expected_;
         summary.declared_output_boundary_count =
             declared_output_boundary_count_;
         if (has_execution_context_event_) {
@@ -1960,6 +1980,8 @@ void TrainingTraceCollector::WriteLocked() const {
         j["placement_fingerprint"] = summary.placement_fingerprint;
         j["placement_entry_count"] = summary.placement_entry_count;
         j["placement_summary"] = summary.placement_summary;
+        j["compute_path_summary"] = summary.compute_path_summary;
+        j["compute_path_off_expected"] = summary.compute_path_off_expected;
         j["residency_verdict"] = summary.residency_verdict;
         j["residency_reason"] = summary.residency_reason;
         if (WriteJsonFileAtomically(CurrentTracePath(), j)) {

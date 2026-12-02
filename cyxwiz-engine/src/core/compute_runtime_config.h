@@ -18,6 +18,14 @@ struct PreferredComputeRoute {
 
 struct ComputeRuntimeConfig {
     // 2: default_execution_policy (compatibility / strict), TOFIX140 F9.
+    // Still 2 with the third level, Strict + path: the file says
+    // "default_execution_policy": "strict" (the nearest level an older Engine
+    // knows) and "execution_policy_level": "strict_path" (the exact one). An
+    // older Engine reads Strict and ignores the key it does not know; had the
+    // new name been written into default_execution_policy, it would have
+    // refused the whole file (its saved device too) and every later save.
+    // When an older Engine saves a choice it writes the file without the key,
+    // and the level is Strict from then on.
     int schema = 2;
     std::optional<PreferredComputeRoute> preferred_route;
     ExecutionPolicy default_execution_policy =

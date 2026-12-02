@@ -745,8 +745,7 @@ inline ExecutionDeviceContext PrepareExecutionDeviceForRun(
     bool selection_fallback_applied = false;
 
     if (!requested_activation.success) {
-        if (execution_policy ==
-            ExecutionPolicy::Strict) {
+        if (IsStrictExecutionPolicy(execution_policy)) {
             throw std::runtime_error(
                 "Requested ArrayFire device preflight failed: " +
                 FormatActivationFailure(requested_activation));

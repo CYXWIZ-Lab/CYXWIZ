@@ -109,6 +109,18 @@ ComputeRuntimeConfigLoadResult LoadComputeRuntimeConfig(
             throw std::runtime_error("unknown default_execution_policy");
         }
         config.default_execution_policy = *policy;
+        // The exact level, where it is one an older Engine does not know: it
+        // counts only beside the level it is written as for older readers. A
+        // name this build does not know either is left alone (a later level).
+        if (document.contains("execution_policy_level") &&
+            document.at("execution_policy_level").is_string()) {
+            const auto level = ParseExecutionPolicy(
+                document.at("execution_policy_level").get<std::string>());
+            if (level.has_value() &&
+                OlderReaderExecutionPolicy(*level) == *policy) {
+                config.default_execution_policy = *level;
+            }
+        }
 
         if (document.contains("preferred_route") &&
             !document.at("preferred_route").is_null()) {
@@ -168,10 +180,16 @@ bool SaveComputeRuntimeConfigAtomic(
         return false;
     }
 
+    const ExecutionPolicy older_reader_policy =
+        OlderReaderExecutionPolicy(config.default_execution_policy);
     nlohmann::json document = {
         {"schema", config.schema},
         {"default_execution_policy",
-         ExecutionPolicyName(config.default_execution_policy)}};
+         ExecutionPolicyName(older_reader_policy)}};
+    if (older_reader_policy != config.default_execution_policy) {
+        document["execution_policy_level"] =
+            ExecutionPolicyName(config.default_execution_policy);
+    }
     if (config.preferred_route.has_value()) {
         const auto& route = *config.preferred_route;
         document["preferred_route"] = {

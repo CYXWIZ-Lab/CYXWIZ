@@ -103,6 +103,7 @@ std::string CheckpointManager::SaveCheckpoint(
     metadata.tokenizer_sha256 = provenance_.tokenizer_sha256;
     metadata.context = provenance_.context;
     metadata.initialized_from = provenance_.initialized_from;
+    metadata.compute_path_json = provenance_.compute_path_json;
     metadata.split = provenance_.split;
 
     // Add timestamp
@@ -409,6 +410,10 @@ bool CheckpointManager::SaveMetadata(const fs::path& dir, const CheckpointMetada
         if (metadata.context > 0) j["context"] = metadata.context;
         if (!metadata.initialized_from.empty()) j["initialized_from"] = metadata.initialized_from;
         if (!metadata.decision_json.empty()) j["decision"] = json::parse(metadata.decision_json);
+        if (!metadata.compute_path_json.empty()) {
+            const json record = json::parse(metadata.compute_path_json, nullptr, false);
+            if (!record.is_discarded()) j["compute_path"] = record;
+        }
         if (metadata.split.known)
             j["data_split"] = {{"train", metadata.split.train},
                                {"val", metadata.split.val},
@@ -479,6 +484,8 @@ std::optional<CheckpointMetadata> CheckpointManager::LoadMetadata(const fs::path
         metadata.context = j.value("context", 0);
         metadata.initialized_from = j.value("initialized_from", "");
         if (j.contains("decision") && j["decision"].is_object()) metadata.decision_json = j["decision"].dump();
+        if (j.contains("compute_path") && j["compute_path"].is_object())
+            metadata.compute_path_json = j["compute_path"].dump();
         if (j.contains("data_split") && j["data_split"].is_object()) {
             const auto& s = j["data_split"];
             metadata.split.known = true;

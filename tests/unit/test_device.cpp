@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -701,6 +702,67 @@ TEST_CASE("Machine compute runtime configuration persists atomically",
     CHECK(replaced.config.default_execution_policy ==
           cyxwiz::ExecutionPolicy::Strict);
     CHECK_FALSE(replaced.config.preferred_route.has_value());
+
+    // The third level, Strict + path, keeps the schema: the file names the
+    // nearest level an older Engine knows (strict) and the exact one beside
+    // it, so an older Engine reads Strict and still reads the saved device.
+    REQUIRE(cyxwiz::UpdatePreferredComputeRouteAtomic(
+        path, {cyxwiz::DeviceType::CUDA, 0, "uuid:nvidia"}, error));
+    REQUIRE(cyxwiz::UpdateDefaultExecutionPolicyAtomic(
+        path, cyxwiz::ExecutionPolicy::StrictPath, error));
+    const auto strict_path = cyxwiz::LoadComputeRuntimeConfig(path);
+    REQUIRE(strict_path.loaded);
+    CHECK(strict_path.config.default_execution_policy ==
+          cyxwiz::ExecutionPolicy::StrictPath);
+    REQUIRE(strict_path.config.preferred_route.has_value());
+    CHECK(strict_path.config.preferred_route->type == cyxwiz::DeviceType::CUDA);
+    {
+        std::ifstream written(path, std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(written)),
+                               std::istreambuf_iterator<char>());
+        // What an older reader parses, and the key it ignores
+        CHECK(text.find("\"default_execution_policy\": \"strict\"") != std::string::npos);
+        CHECK(text.find("\"execution_policy_level\": \"strict_path\"") != std::string::npos);
+        CHECK(text.find("\"schema\": 2") != std::string::npos);
+    }
+    // An older Engine saving a choice writes the file without the key: Strict from then on
+    {
+        std::ofstream older_save(path, std::ios::binary | std::ios::trunc);
+        older_save << R"({"schema": 2, "default_execution_policy": "strict"})";
+    }
+    CHECK(cyxwiz::LoadComputeRuntimeConfig(path).config.default_execution_policy ==
+          cyxwiz::ExecutionPolicy::Strict);
+    // The exact level counts only beside the level it stands for
+    {
+        std::ofstream mixed(path, std::ios::binary | std::ios::trunc);
+        mixed << R"({"schema": 2, "default_execution_policy": "compatibility",
+                     "execution_policy_level": "strict_path"})";
+    }
+    const auto mixed_file = cyxwiz::LoadComputeRuntimeConfig(path);
+    REQUIRE(mixed_file.loaded);
+    CHECK(mixed_file.config.default_execution_policy ==
+          cyxwiz::ExecutionPolicy::Compatibility);
+    // A level this build does not know either is left alone
+    {
+        std::ofstream later(path, std::ios::binary | std::ios::trunc);
+        later << R"({"schema": 2, "default_execution_policy": "strict",
+                     "execution_policy_level": "a_later_level"})";
+    }
+    const auto later_file = cyxwiz::LoadComputeRuntimeConfig(path);
+    REQUIRE(later_file.loaded);
+    CHECK(later_file.config.default_execution_policy ==
+          cyxwiz::ExecutionPolicy::Strict);
+    // Leaving Strict + path removes the key
+    REQUIRE(cyxwiz::UpdateDefaultExecutionPolicyAtomic(
+        path, cyxwiz::ExecutionPolicy::StrictPath, error));
+    REQUIRE(cyxwiz::UpdateDefaultExecutionPolicyAtomic(
+        path, cyxwiz::ExecutionPolicy::Compatibility, error));
+    {
+        std::ifstream written(path, std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(written)),
+                               std::istreambuf_iterator<char>());
+        CHECK(text.find("execution_policy_level") == std::string::npos);
+    }
 
     // A newer schema is refused and protected like a corrupt file.
     {

@@ -476,7 +476,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                     ops.push_back(std::move(part));
                 }
                 metrics.compute_path = FormatComputePath(network_route_, ops);
-                metrics.compute_parts = ComputePathParts(network_route_, ops);
+                metrics.compute_parts = ComputePathParts(network_route_, ops, tally, device);
                 metrics.missing_provider = network_route_.missing_provider;
             }
             if (minibatches > 0) {  // the minibatches' mean, and the last one's loss

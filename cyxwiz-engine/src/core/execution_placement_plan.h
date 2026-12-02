@@ -84,6 +84,14 @@ inline std::string FingerprintPlacementEntries(
         HashExecutionPlacementField(
             hash, placement.observation_probe_outcome);
         HashExecutionPlacementField(hash, placement.observation_probe_scope);
+        // The compute path standard: an entry with a family, only (an entry
+        // without one hashes as it did before the standard)
+        if (!placement.compute_family.empty()) {
+            HashExecutionPlacementField(hash, placement.compute_family);
+            HashExecutionPlacementField(hash, placement.expected_path);
+            HashExecutionPlacementField(hash, placement.planned_path);
+            HashExecutionPlacementField(hash, placement.path_reason);
+        }
     }
 
     std::ostringstream out;
@@ -181,6 +189,84 @@ inline void AddStrictPlacementBlocker(ExecutionPlacementPlan& plan,
     plan.strict_blockers.push_back(
         placement.node_name + ":" + placement.node_type + "=" +
         placement.status + "(" + placement.reason_code + ")");
+}
+
+// "arrayfire_cuda" / "cuda" -> "CUDA", for a line a person reads
+inline std::string ComputeDeviceWord(DeviceType platform) {
+    switch (platform) {
+        case DeviceType::CUDA: return "CUDA";
+        case DeviceType::OPENCL: return "OpenCL";
+        case DeviceType::ONEAPI: return "oneAPI";
+        case DeviceType::CPU: return "the CPU";
+        default: return NeuralDevicePlatformName(platform);
+    }
+}
+
+// The device a run was asked to train on, as a provider target: the route
+// the expected compute path is judged against.
+inline NeuralDeviceTarget RequestedNeuralTargetOfExecutionContext(const ExecutionDeviceContext& context) {
+    NeuralDeviceTarget target;
+    target.device_id = context.requested_device_id;
+    if (context.requested_backend == "arrayfire_cuda") target.platform = DeviceType::CUDA;
+    else if (context.requested_backend == "arrayfire_opencl") target.platform = DeviceType::OPENCL;
+    else if (context.requested_backend == "arrayfire_oneapi") target.platform = DeviceType::ONEAPI;
+    else target.platform = DeviceType::CPU;
+    return target;
+}
+
+// Whether a placement keeps a Strict + path run from starting: its expected
+// path is a shipped provider and it is placed on something else. An entry the
+// run decides (no planned path yet) is judged by the run's record.
+inline bool IsStrictPathBlocker(const BackendPlacementEntry& placement) {
+    return IsProviderComputePath(placement.expected_path) &&
+           placement.expected_path_status == ComputePathStatusName(ComputePathStatus::Shipped) &&
+           !placement.planned_path.empty() && placement.planned_path != placement.expected_path;
+}
+
+// The refusal of one part, with its family, the expected path, the reason
+// and what to do:
+// "lstm_1: recurrent is expected on cyxwiz.nvidia-cublas-cell on CUDA and is
+//  placed on ArrayFire (provider_disabled): Neural providers turned off. ..."
+inline std::string StrictPathBlockerText(const BackendPlacementEntry& placement, DeviceType requested) {
+    std::string text = placement.node_name + ": " + placement.compute_family + " is expected on " +
+                       placement.expected_path + " on " + ComputeDeviceWord(requested) + " and is placed on " +
+                       (placement.planned_path == "arrayfire" ? std::string("ArrayFire") : placement.planned_path);
+    if (!placement.path_reason.empty()) text += " (" + placement.path_reason + ")";
+    if (!placement.path_detail.empty()) text += ": " + placement.path_detail;
+    return text;
+}
+
+// Strict + path (one more Strict placement blocker): every part whose
+// expected path is a shipped provider must be placed on it.
+inline void AddStrictPathBlockers(ExecutionPlacementPlan& plan, const ExecutionDeviceContext& context) {
+    if (!RequiresExpectedComputePath(context.execution_policy)) return;
+    const DeviceType requested = RequestedNeuralTargetOfExecutionContext(context).platform;
+    for (const auto& placement : plan.entries) {
+        if (IsStrictPathBlocker(placement)) plan.strict_blockers.push_back(StrictPathBlockerText(placement, requested));
+    }
+}
+
+// A plan's last step, for every kind of run: where a run recovered on another
+// device than it was asked for, that is why its parts are off their expected
+// path; each entry gets the device identities; the Strict + path blockers are
+// added; the plan is fingerprinted and summarised.
+inline void FinishExecutionPlacementPlan(ExecutionPlacementPlan& plan, const ExecutionDeviceContext& context) {
+    const NeuralDeviceTarget bound = NeuralTargetOfExecutionContext(context);
+    const std::string runtime_device = NeuralProviderRuntimeDevice(nullptr, bound);
+    for (auto& placement : plan.entries) {
+        if (context.selection_fallback_applied && !placement.planned_path.empty() &&
+            placement.planned_path != placement.expected_path) {
+            placement.path_reason = BackendFallbackReasonName(BackendFallbackReason::BackendUnavailable);
+            placement.path_detail = "the run recovered on " + context.effective_backend + " device " +
+                                    std::to_string(context.effective_device_id) +
+                                    (context.error.empty() ? std::string() : ": " + context.error);
+        }
+        placement.physical_device = context.physical_fingerprint;
+        if (placement.runtime_device.empty()) placement.runtime_device = runtime_device;
+    }
+    AddStrictPathBlockers(plan, context);
+    plan.fingerprint = FingerprintPlacementEntries(plan.entries);
+    plan.summary = SummarizePlacementEntries(plan.entries);
 }
 
 inline void AddFatalPlacementBlocker(ExecutionPlacementPlan& plan,
@@ -309,6 +395,8 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
         config.backend_placements.size() + config.layers.size() + 9);
 
     const NeuralDeviceTarget bound_target = NeuralTargetOfExecutionContext(context);
+    // The expected compute path is judged against the device the run was asked for
+    const DeviceType requested_platform = RequestedNeuralTargetOfExecutionContext(context).platform;
     for (const auto& compiler_placement : config.backend_placements) {
         auto placement = compiler_placement;
         const auto layer_index = CompiledLayerIndexOfPlacement(config, placement);
@@ -317,9 +405,25 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
         }
         // The Compile report asked the providers about the device active at
         // compile time; the bound device decides here.
-        const LayerProviderSelection provider = layer_index
-            ? SelectLayerProvider(ProviderRequestsForLayer(config, *layer_index, bound_target))
-            : LayerProviderSelection{};
+        const std::vector<NeuralOpRequest> provider_requests =
+            layer_index ? ProviderRequestsForLayer(config, *layer_index, bound_target) : std::vector<NeuralOpRequest>{};
+        const LayerProviderSelection provider = SelectLayerProvider(provider_requests);
+        // The Compile report stamped the path for its own device: the bound device decides here
+        placement.compute_family.clear();
+        placement.expected_path.clear();
+        placement.expected_path_status.clear();
+        placement.planned_path.clear();
+        placement.path_reason.clear();
+        placement.path_detail.clear();
+        if (layer_index) {
+            StampLayerComputePath(placement, config.layers[*layer_index].type, requested_platform, provider_requests,
+                                  provider);
+        } else if (placement.reason_code == BackendPlacementReason::GraphRuntimeArrayFire) {
+            StampComputePath(placement, GpuOperationFamily::GraphTensorOp, requested_platform, "arrayfire");
+        }
+        if (provider.provider) {
+            placement.runtime_device = NeuralProviderRuntimeDevice(provider.provider.get(), bound_target);
+        }
         if (placement.reason_code == BackendPlacementReason::NativeProviderSelected) {
             placement.reason_code = BackendPlacementReason::ArrayFireTensorOpCapable;
             placement.status = BackendPlacementStatus::Gpu;
@@ -400,6 +504,9 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
             "model_forward_arrayfire",
             backend,
             "Model forward is assigned to the selected ArrayFire backend."));
+        if (const auto family = backend_placement::OperationFamilyOfLayer(layer.type, false)) {
+            StampComputePath(plan.entries.back(), *family, requested_platform, "arrayfire");
+        }
     }
 
     const int loss_node_id = config.loss_node_id >= 0 ? config.loss_node_id : -3001;
@@ -429,6 +536,9 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
                 ? "Loss computation is assigned to the selected ArrayFire backend."
                 : "TrainingExecutor has no configured loss implementation for "
                   "this node type."));
+        if (supported_loss) {
+            StampComputePath(plan.entries.back(), GpuOperationFamily::Loss, requested_platform, "arrayfire");
+        }
     }
 
     const bool supported_metrics =
@@ -528,6 +638,9 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
             ? "Parameter updates run on the selected ArrayFire backend."
             : "TrainingExecutor has no optimizer implementation for this "
               "node type."));
+    if (supported_optimizer) {
+        StampComputePath(plan.entries.back(), GpuOperationFamily::Optimizer, requested_platform, "arrayfire");
+    }
     AppendExecutionPlacement(plan, MakeExecutionPlacementEntry(
         -3008,
         "loss_scalar_readback",
@@ -538,8 +651,7 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
         "host_scalar",
         "One scalar loss value is read back for reporting."));
 
-    plan.fingerprint = FingerprintPlacementEntries(plan.entries);
-    plan.summary = SummarizePlacementEntries(plan.entries);
+    FinishExecutionPlacementPlan(plan, context);
     return plan;
 }
 

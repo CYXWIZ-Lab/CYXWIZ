@@ -16,6 +16,11 @@ changes for you.
 | Attention on oneAPI | `cyxwiz.oneapi-sycl-attention` |
 | PPO's networks (Dense + activations, up to 256 units), its sampling, loss, GAE and Adam on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` |
 
+The full table, per device family, with the request each path is promised
+for and its limits, is [What runs on my hardware](compute_paths_by_device.md).
+The Engine keeps that table itself and checks every run against it: see
+[Strict + path and the expected path](#strict--path-and-the-expected-path).
+
 A provider is optional. When the one for your device is not there, the run
 still trains, on ArrayFire alone, and the Engine says so with the reason and
 what to do: see [When a provider is missing](#when-a-provider-is-missing).
@@ -193,8 +198,10 @@ Reinforcement learning runs (PPO, SAC, TD3, DQN) count their provider kernels
 in the trace the same way, named `fused MLP` (the policy, value and Q
 networks), `Adam` (the joint optimizer step) and `PPO` (sampling, the loss,
 the advantages), and a Strict run stops at a provider failure in the same
-words. Two things differ: an RL run declares no placement before its first
-batch (it asks the provider as it goes), and under Compatibility a fused
+words. An RL run declares its placement before its first step too: its
+networks, its Adam step and, for PPO, its sampling, loss and advantages each
+have an entry in the run's placement plan. One thing differs: under
+Compatibility a fused
 network, the joint Adam step or a PPO kernel whose provider failed stays on
 ArrayFire for the rest of that run. The next run asks the provider again: a
 failure in one run never changes the path of a later one. The compute path
@@ -208,6 +215,67 @@ failure stops the playback or the stress test with the same message instead
 of moving it to ArrayFire. Under Compatibility they go on on ArrayFire. The
 RL Training Dashboard's preview of a running training is never counted in
 that training's trace.
+
+## Strict + path and the expected path
+
+For each kind of operation on each device family the Engine has an **expected
+path**: a provider, or ArrayFire. [What runs on my hardware](compute_paths_by_device.md)
+lists them. Every run is compared with it, under every policy, and the result
+is the run's **compute path record**: for each part of the run, the path that
+was expected on the device you chose, the path the run planned before its
+first batch, and the path that ran, with the number of provider calls and how
+many were declined or failed. A part that left its expected path has a
+reason, in the words of [When a provider is missing](#when-a-provider-is-missing).
+
+You read the record in one line:
+
+- **RL Training Dashboard**: **Run details > Expected path**.
+- **Training Dashboard** (a model graph): **Run details > Where it ran > Compute path**,
+  when the run has ended.
+- **Console**, once when the run ends: information when the run kept to its
+  expected path, a warning when a part left it.
+- **Compile**, per layer: the row's details give **Operation family**,
+  **Expected path**, **Planned path** and, when they differ, **Path reason**.
+- A saved checkpoint (`metadata.json`, `compute_path`) and a saved policy
+  (`compute_path`) keep the record of the run that made them.
+
+A run on its expected path reads:
+
+> Compute path as expected on CUDA: networks, Adam, PPO sample, PPO loss, PPO GAE on cyxwiz.nvidia-cublas-cell.
+
+and one that left it:
+
+> Compute path off the expected path on CUDA (5 of 5 provider parts): networks, Adam, PPO sample, PPO loss, PPO GAE: expected cyxwiz.nvidia-cublas-cell, planned ArrayFire, ran ArrayFire (0 provider calls, not served): provider_not_installed: NVIDIA provider not installed. Install the CUDA GPU pack.
+
+The expected path is judged against the device you chose. A run that asked
+for CUDA and recovered on the CPU (Compatibility) is still compared with
+CUDA's expected paths, and its record says it ran on the CPU.
+
+What the execution policy does about a part off its expected path:
+
+| Policy | Before the run | During the run |
+|---|---|---|
+| **Compatibility** (the default) | The run starts. | The record shows the part and why. |
+| **Strict residency** | The run starts: it is on its device. | The same. A provider that fails stops the run. |
+| **Strict + path** | The run is refused when a part whose expected path is a provider that ships (today: the NVIDIA provider on CUDA) is not planned on it. | A provider that fails stops the run. A request the provider declines does not: it is counted, and the record shows it at the end. |
+
+A refused run names the part, its operation family, the expected path, the
+reason and what to do:
+
+> placement_preflight_failed: LSTM: recurrent is expected on cyxwiz.nvidia-cublas-cell on CUDA and is placed on ArrayFire (provider_not_installed): NVIDIA provider not installed. Install the CUDA GPU pack.
+
+For a reinforcement learning run the message starts "The run was refused
+before it started (policy Strict + path):".
+
+Strict + path is for benchmarks and tests: it makes sure a measurement taken
+on a GPU is a measurement of the provider's path, not of ArrayFire alone.
+On the CPU, and on OpenCL and oneAPI (whose providers are experimental),
+Strict + path requires nothing more than Strict residency. A network the
+provider does not take (a layer wider than its limit, a layer it has no
+kernel for) is refused the same way, with the provider's own reason: use
+Strict residency or Compatibility for such a run.
+
+Choose the policy in **Preferences > Devices > Execution Policy > Next runs**.
 
 ## One training run per GPU
 
@@ -238,7 +306,7 @@ instead, and the Console says why:
 > choose ArrayFire OpenCL on this GPU in Preferences > Devices (faster than
 > the CPU)
 
-With the execution policy **Strict (stays on the selected device)** in
+With the execution policy **Strict residency** or **Strict + path** in
 Preferences the run does not start and shows the same reason.
 
 ArrayFire OpenCL runs Conv2D on the same NVIDIA GPU without the provider;

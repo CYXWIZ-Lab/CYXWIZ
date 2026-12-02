@@ -8,6 +8,7 @@
 #include <string>
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace cyxwiz::backend_placement {
 
@@ -102,6 +103,68 @@ inline const char* LayerTypeName(gui::NodeType type) {
         case gui::NodeType::TensorDot: return "TensorDot";
         case gui::NodeType::TensorBatchMatMul: return "TensorBatchMatMul";
         default: return "Layer";
+    }
+}
+
+// The operation family of the registry of record a layer belongs to
+// (cyxwiz/gpu_execution_modes.h); none for a layer no family is audited for.
+// asks_provider: the layer makes a provider request with its compiled shapes
+// (provider_placement.h). Attention that makes none is one of the other
+// attention forms, which ArrayFire runs by design; a recurrent layer or a
+// Conv2D whose shapes are not known before the run keeps its family, and the
+// run's record judges it.
+inline std::optional<cyxwiz::GpuOperationFamily> OperationFamilyOfLayer(gui::NodeType type, bool asks_provider) {
+    using F = cyxwiz::GpuOperationFamily;
+    switch (type) {
+        case gui::NodeType::LSTM:
+        case gui::NodeType::GRU:
+        case gui::NodeType::RNN:
+            return F::Recurrent;
+        case gui::NodeType::Conv2D:
+            return F::Convolution2d;
+        case gui::NodeType::MultiHeadAttention:
+        case gui::NodeType::TransformerDecoder:
+            return asks_provider ? F::FusedAttention : F::AttentionNormalization;
+        case gui::NodeType::Dense:
+            return F::DenseMatmul;
+        case gui::NodeType::Embedding:
+            return F::EmbeddingIndexing;
+        case gui::NodeType::BatchNorm:
+        case gui::NodeType::LayerNorm:
+        case gui::NodeType::GroupNorm:
+        case gui::NodeType::InstanceNorm:
+        case gui::NodeType::CrossAttention:
+        case gui::NodeType::LinearAttention:
+        case gui::NodeType::TransformerEncoder:
+        case gui::NodeType::PositionalEncoding:
+            return F::AttentionNormalization;
+        case gui::NodeType::Conv1D:
+        case gui::NodeType::Conv3D:
+        case gui::NodeType::DepthwiseConv2D:
+        case gui::NodeType::ConvTranspose2D:
+        case gui::NodeType::MaxPool2D:
+        case gui::NodeType::AvgPool2D:
+        case gui::NodeType::GlobalMaxPool:
+        case gui::NodeType::GlobalAvgPool:
+        case gui::NodeType::AdaptiveAvgPool:
+            return F::ConvolutionPooling;
+        case gui::NodeType::ReLU:
+        case gui::NodeType::LeakyReLU:
+        case gui::NodeType::ELU:
+        case gui::NodeType::SELU:
+        case gui::NodeType::PReLU:
+        case gui::NodeType::GELU:
+        case gui::NodeType::Swish:
+        case gui::NodeType::Mish:
+        case gui::NodeType::Hardswish:
+        case gui::NodeType::Hardsigmoid:
+        case gui::NodeType::ReLU6:
+        case gui::NodeType::Sigmoid:
+        case gui::NodeType::Tanh:
+        case gui::NodeType::Softmax:
+            return F::Activation;
+        default:
+            return std::nullopt;
     }
 }
 

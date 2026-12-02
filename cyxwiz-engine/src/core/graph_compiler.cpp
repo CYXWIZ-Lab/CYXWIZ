@@ -2126,7 +2126,8 @@ void AddBackendPlacementReports(TrainingConfiguration& config) {
                 auto placement =
                     backend_placement::BuildArrayFireTensorPlacement(layer);
                 // Conv2D and attention ask a provider at run time too.
-                ApplyProviderPlacement(placement, ProviderRequestsForLayer(config, layer_index, compile_target));
+                ApplyProviderPlacement(placement, layer.type, compile_target,
+                                       ProviderRequestsForLayer(config, layer_index, compile_target));
                 config.backend_placements.push_back(placement);
                 if (placement.status == BackendPlacementStatus::Cpu) {
                     AddIssue(config, IssueLevel::Warning,
@@ -2187,7 +2188,8 @@ void AddBackendPlacementReports(TrainingConfiguration& config) {
                 " Bidirectional runs as split forward/reverse branches; "
                 "the native provider verdict below applies per branch.";
         }
-        ApplyProviderPlacement(placement, ProviderRequestsForLayer(config, layer_index, compile_target));
+        ApplyProviderPlacement(placement, layer.type, compile_target,
+                               ProviderRequestsForLayer(config, layer_index, compile_target));
         config.backend_placements.push_back(placement);
     }
 

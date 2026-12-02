@@ -123,11 +123,12 @@ void CheckFailedCompile() {
               lstm.engine == "native provider cyxwiz.nvidia-cublas-cell" &&
               Contains(lstm.why, "native provider is installed and selected"),
           "LSTM row in plain words: " + lstm.why);
-    // What a provider failure does depends on the policy; the row says both
-    // (a Strict run stops: it does not continue on ArrayFire)
+    // What a provider failure does depends on the policy; the row says it for
+    // all three levels (a Strict or Strict + path run stops: it does not
+    // continue on ArrayFire)
     Check(lstm.why == "A native provider is installed and selected. If the provider fails, a Compatibility run continues "
-                      "on ArrayFire and a Strict run stops.",
-          "the provider row is true under both policies: " + lstm.why);
+                      "on ArrayFire and a Strict or Strict + path run stops.",
+          "the provider row is true under every policy: " + lstm.why);
     Check(!Contains(lstm.why, "ArrayFire runs it if the provider fails"), "the old sentence, wrong under Strict, is gone");
     Check(r.placements[0].engine == "ArrayFire" && r.placements[0].why == "ArrayFire tensor operations on the selected device.",
           "ArrayFire row");

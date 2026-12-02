@@ -7,9 +7,11 @@
 // runs on ArrayFire CPU and never meets a real provider.
 
 #include "../../cyxwiz-backend/src/core/device_enumeration_count.h"
+#include "../src/core/compute_path_record.h"
 #include "../src/core/execution_device_preferences.h"
 #include "../src/core/execution_placement_plan.h"
 #include "../src/core/provider_placement.h"
+#include "../src/core/rl_placement_plan.h"
 #include "../src/core/rl/rl_common.h"
 #include "../src/core/training_trace_collector.h"
 #include "../src/gui/loaders/data_loader.h"
@@ -21,6 +23,9 @@
 
 #include <arrayfire.h>
 
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -816,6 +821,289 @@ void TestTrace() {
     Check(said_designed == 0, "the designed ArrayFire path of the CPU is not an event");
 }
 
+// ---- The compute path standard: expected path, Strict + path, the record ----
+
+cyxwiz::ExecutionDeviceContext DeviceContext(const std::string& backend, cyxwiz::ExecutionPolicy policy) {
+    cyxwiz::ExecutionDeviceContext context = CpuContext();
+    context.requested_backend = backend;
+    context.effective_backend = backend;
+    context.physical_fingerprint = "pci:test:0000:01:00.0";
+    context.execution_policy = policy;
+    return context;
+}
+
+bool Contains(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+// A model graph's plan against the registry of record. With the providers
+// turned off, a CUDA run is refused before it starts under Strict + path,
+// naming the family, the expected path, the reason (provider_disabled) and
+// what to do; the same run starts under Strict and under Compatibility, with
+// the deviation in its record. Plan level: no CUDA device is needed.
+void TestStrictPathPlan() {
+    using cyxwiz::ExecutionPolicy;
+    const auto config = LstmConfig();
+    cyxwiz::SetNeuralProvidersDisabledForTesting(true);
+
+    auto plan = cyxwiz::BuildExecutionPlacementPlan(config, DeviceContext("arrayfire_cuda", ExecutionPolicy::StrictPath));
+    const auto* entry = LstmEntry(plan);
+    Check(entry && entry->compute_family == "recurrent" && entry->expected_path == "cyxwiz.nvidia-cublas-cell" &&
+              entry->expected_path_status == "shipped" && entry->planned_path == "arrayfire" &&
+              entry->path_reason == "provider_disabled",
+          "an LSTM on CUDA expects the NVIDIA provider; with providers off it is planned on ArrayFire, reason "
+          "provider_disabled: " + (entry ? entry->path_reason : std::string("no entry")));
+    const std::string refusal = plan.StrictBlockerSummary();
+    Check(!plan.IsStrictlyExecutable(), "Strict + path refuses a CUDA run whose provider is turned off");
+    Check(Contains(refusal, "recurrent") && Contains(refusal, "cyxwiz.nvidia-cublas-cell") && Contains(refusal, "CUDA") &&
+              Contains(refusal, "provider_disabled") && Contains(refusal, "CYXWIZ_DISABLE_NEURAL_PROVIDERS"),
+          "the refusal names the family, the expected path, the reason and what to do: " + refusal);
+    Check(entry && entry->physical_device == "pci:test:0000:01:00.0" && entry->runtime_device == "cuda:0",
+          "the entry carries the physical and the runtime-local device identity: " +
+              (entry ? entry->runtime_device : std::string()));
+
+    plan = cyxwiz::BuildExecutionPlacementPlan(config, DeviceContext("arrayfire_cuda", ExecutionPolicy::Strict));
+    entry = LstmEntry(plan);
+    Check(plan.IsStrictlyExecutable(), "the same run starts under Strict: " + plan.StrictBlockerSummary());
+    Check(entry && entry->path_reason == "provider_disabled", "and its plan still says why it is off the expected path");
+    plan = cyxwiz::BuildExecutionPlacementPlan(config, DeviceContext("arrayfire_cuda", ExecutionPolicy::Compatibility));
+    Check(plan.IsStrictlyExecutable() && plan.IsExecutable(), "and under Compatibility");
+
+    // The record of that Strict run: expected, planned, and (nothing dispatched) what ran
+    {
+        const auto context = DeviceContext("arrayfire_cuda", ExecutionPolicy::Strict);
+        const auto strict_plan = cyxwiz::BuildExecutionPlacementPlan(config, context);
+        const auto record = cyxwiz::JoinComputePathRecord(strict_plan, {}, context, true);
+        const auto row = std::find_if(record.rows.begin(), record.rows.end(),
+                                      [](const cyxwiz::ComputePathRecordRow& r) { return r.family == "recurrent"; });
+        Check(row != record.rows.end() && row->expected == "cyxwiz.nvidia-cublas-cell" && row->planned == "arrayfire" &&
+                  row->ran == "arrayfire" && row->deviation && row->required && row->reason == "provider_disabled",
+              "the record says what was expected, planned and ran, with the reason");
+        Check(record.Deviations() == 1 && record.OffExpectedPath() && record.requested_device == "cuda:0" &&
+                  record.policy == "strict",
+              "one deviation, judged against the requested device, and worth a warning");
+        const std::string line = cyxwiz::ComputePathRecordLine(record);
+        Check(Contains(line, "off the expected path on CUDA") && Contains(line, "provider_disabled"),
+              "the outcome line says so: " + line);
+        // The ArrayFire-only families are in the record too, as expected
+        const auto loss = std::find_if(record.rows.begin(), record.rows.end(),
+                                       [](const cyxwiz::ComputePathRecordRow& r) { return r.family == "loss"; });
+        Check(loss != record.rows.end() && loss->expected == "arrayfire" && loss->ran == "arrayfire" && !loss->deviation,
+              "the loss is expected on ArrayFire and runs there");
+    }
+
+    // Where no shipped provider is expected, Strict + path adds nothing: the
+    // CPU (no provider by design) and OpenCL (its provider is experimental)
+    plan = cyxwiz::BuildExecutionPlacementPlan(config, DeviceContext("arrayfire_cpu", ExecutionPolicy::StrictPath));
+    entry = LstmEntry(plan);
+    Check(plan.IsStrictlyExecutable() && entry && entry->expected_path == "arrayfire" && entry->path_reason.empty(),
+          "on the CPU ArrayFire is the expected path: " + plan.StrictBlockerSummary());
+    plan = cyxwiz::BuildExecutionPlacementPlan(config, DeviceContext("arrayfire_opencl", ExecutionPolicy::StrictPath));
+    entry = LstmEntry(plan);
+    Check(plan.IsStrictlyExecutable() && entry && entry->expected_path == "cyxwiz.opencl-cell" &&
+              entry->expected_path_status == "experimental" && entry->path_reason == "provider_disabled",
+          "an experimental provider is shown, never required: " + plan.StrictBlockerSummary());
+
+    // A part off an experimental provider's path is in the record, as
+    // information: no released package carries that provider
+    {
+        const auto context = DeviceContext("arrayfire_opencl", ExecutionPolicy::Compatibility);
+        const auto record = cyxwiz::JoinComputePathRecord(cyxwiz::BuildExecutionPlacementPlan(config, context), {},
+                                                          context, true);
+        const std::string line = cyxwiz::ComputePathRecordLine(record);
+        Check(record.Deviations() == 1 && !record.OffExpectedPath() && cyxwiz::ComputePathRecordViolations(record).empty() &&
+                  Contains(line, "without its experimental provider") && Contains(line, "(experimental)"),
+              "an unused experimental provider is said, without a warning: " + line);
+    }
+
+    // A CUDA request that recovered on the CPU is still judged as a CUDA run
+    {
+        auto context = DeviceContext("arrayfire_cuda", ExecutionPolicy::Compatibility);
+        context.effective_backend = "arrayfire_cpu";
+        context.selection_fallback_applied = true;
+        context.error = "device check failed";
+        plan = cyxwiz::BuildExecutionPlacementPlan(config, context);
+        entry = LstmEntry(plan);
+        Check(entry && entry->expected_path == "cyxwiz.nvidia-cublas-cell" && entry->planned_path == "arrayfire" &&
+                  entry->path_reason == "backend_unavailable" && Contains(entry->path_detail, "arrayfire_cpu"),
+              "a run that fell back to the CPU cannot pass by meeting the CPU's expectations: " +
+                  (entry ? entry->path_reason + " " + entry->path_detail : std::string()));
+        const auto record = cyxwiz::JoinComputePathRecord(plan, {}, context, true);
+        Check(record.requested_device == "cuda:0" && record.runtime_device == "cpu:0" && record.Deviations() == 1,
+              "its record is judged against cuda and says it ran on the cpu");
+    }
+    cyxwiz::SetNeuralProvidersDisabledForTesting(false);
+}
+
+// The same for a reinforcement learning run, which now has a placement plan
+cyxwiz::RLTrainingConfiguration PpoPlanConfig() {
+    cyxwiz::RLTrainingConfiguration c;
+    c.algorithm = cyxwiz::RLAlgorithm::PPO;
+    c.copies = 8;
+    c.observation_size = 17;
+    c.policy_outputs = 6;
+    c.environment.discrete_actions = false;
+    for (auto* layers : {&c.policy_layers, &c.value_layers}) {
+        for (int i = 0; i < 2; ++i) {
+            cyxwiz::CompiledLayer dense;
+            dense.type = gui::NodeType::Dense;
+            dense.units = 64;
+            layers->push_back(dense);
+            cyxwiz::CompiledLayer tanh;
+            tanh.type = gui::NodeType::Tanh;
+            layers->push_back(tanh);
+        }
+    }
+    return c;
+}
+
+void TestRLPlan() {
+    using cyxwiz::ExecutionPolicy;
+    const auto config = PpoPlanConfig();
+    const auto part = [](const cyxwiz::ExecutionPlacementPlan& plan, const std::string& name) {
+        const auto it = std::find_if(plan.entries.begin(), plan.entries.end(),
+                                     [&name](const cyxwiz::BackendPlacementEntry& e) { return e.node_name == name; });
+        return it == plan.entries.end() ? nullptr : &*it;
+    };
+    cyxwiz::SetNeuralProvidersDisabledForTesting(true);
+    auto plan = cyxwiz::BuildRLExecutionPlacementPlan(config, DeviceContext("arrayfire_cuda", ExecutionPolicy::StrictPath));
+    const char* names[] = {"networks", "Adam", "PPO sample", "PPO loss", "PPO GAE"};
+    const char* families[] = {"fused_mlp", "joint_adam", "ppo_sample", "ppo_loss", "ppo_gae"};
+    for (int i = 0; i < 5; ++i) {
+        const auto* entry = part(plan, names[i]);
+        Check(entry && entry->compute_family == families[i] && entry->expected_path == "cyxwiz.nvidia-cublas-cell" &&
+                  entry->planned_path == "arrayfire" && entry->path_reason == "provider_disabled",
+              std::string("the PPO plan has ") + names[i] + " with its family, expected path and reason");
+    }
+    Check(part(plan, "environment") != nullptr &&
+              part(plan, "environment")->status == cyxwiz::ExecutionPlacementStatus::DeclaredHostBoundary,
+          "the environment is a declared host boundary");
+    Check(!plan.fingerprint.empty() && !plan.summary.empty(), "the RL plan has a fingerprint and a summary");
+    Check(plan.strict_blockers.size() == 5 && Contains(plan.StrictBlockerSummary(), "fused_mlp") &&
+              Contains(plan.StrictBlockerSummary(), "provider_disabled"),
+          "Strict + path refuses the PPO run on CUDA with providers off, part by part: " + plan.StrictBlockerSummary());
+    plan = cyxwiz::BuildRLExecutionPlacementPlan(config, DeviceContext("arrayfire_cuda", ExecutionPolicy::Strict));
+    Check(plan.IsStrictlyExecutable(), "the same PPO run starts under Strict: " + plan.StrictBlockerSummary());
+    {
+        // Its record's line names the five parts once: they left their path the same way
+        const auto context = DeviceContext("arrayfire_cuda", ExecutionPolicy::Strict);
+        const std::string line = cyxwiz::ComputePathRecordLine(cyxwiz::JoinComputePathRecord(plan, {}, context, true));
+        Check(Contains(line, "(5 of 5 provider parts): networks, Adam, PPO sample, PPO loss, PPO GAE: expected "
+                             "cyxwiz.nvidia-cublas-cell, planned ArrayFire, ran ArrayFire") &&
+                  line.find("provider_disabled") == line.rfind("provider_disabled"),
+              "parts off their path for one reason share one entry of the line: " + line);
+    }
+    plan = cyxwiz::BuildRLExecutionPlacementPlan(config, DeviceContext("arrayfire_cpu", ExecutionPolicy::StrictPath));
+    Check(plan.IsStrictlyExecutable() && part(plan, "networks") && part(plan, "networks")->expected_path == "arrayfire",
+          "on the CPU the PPO run's expected path is ArrayFire");
+    plan = cyxwiz::BuildRLExecutionPlacementPlan(config, DeviceContext("arrayfire_opencl", ExecutionPolicy::StrictPath));
+    Check(plan.IsStrictlyExecutable() && part(plan, "networks") &&
+              part(plan, "networks")->expected_path_status == "planned" &&
+              part(plan, "networks")->expected_path == "arrayfire",
+          "on OpenCL the fused kernels are planned: ArrayFire is today's expected path");
+
+    // An off-policy learner: networks and Adam, and its replay buffer
+    auto sac = config;
+    sac.algorithm = cyxwiz::RLAlgorithm::SAC;
+    sac.q_layers = sac.value_layers;
+    plan = cyxwiz::BuildRLExecutionPlacementPlan(sac, DeviceContext("arrayfire_cuda", ExecutionPolicy::StrictPath));
+    Check(plan.strict_blockers.size() == 2 && part(plan, "replay buffer") && !part(plan, "PPO loss"),
+          "a SAC plan has its networks, its Adam step and its replay buffer: " + plan.StrictBlockerSummary());
+    cyxwiz::SetNeuralProvidersDisabledForTesting(false);
+}
+
+// The mid-run decline rule: a provider that declines a request does not stop
+// a Strict (or Strict + path) run; the decline is counted, the record marks
+// the part a deviation, and a gate or a test fails on it at the end.
+void TestMidRunDecline() {
+    const cyxwiz::NeuralDeviceTarget cpu{cyxwiz::DeviceType::CPU, 0};
+    auto stub = RegisterStub(StubMode::DeclineBackward);
+    const cyxwiz::ScopedNeuralProviderFailurePolicy strict(cyxwiz::NeuralProviderFailurePolicy::Fail);
+    const cyxwiz::NeuralDispatchTally tally;
+    const auto forward = cyxwiz::RecurrentProviderRequest(cyxwiz::NeuralOp::LstmForward, cpu,
+                                                          {kBatch, kSeq, kInput, kHidden, 1});
+    const auto backward = cyxwiz::RecurrentProviderRequest(cyxwiz::NeuralOp::LstmBackward, cpu,
+                                                           {kBatch, kSeq, kInput, kHidden, 1});
+    const auto ok = [](cyxwiz::INeuralNetworkProvider&) {
+        cyxwiz::NeuralOpStatus status;
+        status.ok = true;
+        return status;
+    };
+    bool threw = false;
+    int ran = 0, declined = 0;
+    try {
+        for (int batch = 0; batch < 3; ++batch) {
+            ran += cyxwiz::DispatchNeuralProviderOp(forward, "LSTM", ok) ? 1 : 0;
+            declined += cyxwiz::DispatchNeuralProviderOp(backward, "LSTM", ok) ? 0 : 1;
+        }
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    Check(!threw && ran == 3 && declined == 3, "a declined request does not stop a run whose provider failures do");
+
+    // The plan placed the layer on the provider (a shipped expectation); the run's tally says what ran
+    cyxwiz::ExecutionPlacementPlan plan;
+    cyxwiz::BackendPlacementEntry entry;
+    entry.node_name = "LSTM";
+    entry.compute_family = "recurrent";
+    entry.expected_path = "cyxwiz.test-cpu-stub";
+    entry.expected_path_status = "shipped";
+    entry.planned_path = "cyxwiz.test-cpu-stub";
+    plan.entries.push_back(entry);
+    auto context = CpuContext();
+    context.execution_policy = cyxwiz::ExecutionPolicy::StrictPath;
+    const auto parts = cyxwiz::ComputePathPartsFromTally(tally.Entries(), cyxwiz::DeviceType::CPU);
+    Check(parts.size() == 1 && parts[0].family == "recurrent" && parts[0].ran == 3 && parts[0].declined == 3 &&
+              parts[0].mixed && parts[0].provider_id == "cyxwiz.test-cpu-stub",
+          "the tally's counts become one part per family");
+    const auto record = cyxwiz::JoinComputePathRecord(plan, parts, context, true);
+    Check(record.rows.size() == 1 && record.rows[0].ran_count == 3 && record.rows[0].declined == 3 &&
+              record.rows[0].deviation && record.rows[0].required && record.policy == "strict_path",
+          "the record carries the decline with its counts as a deviation");
+    const auto violations = cyxwiz::ComputePathRecordViolations(record);
+    Check(violations.size() == 1 && Contains(violations[0], "3 declined") && Contains(violations[0], "some calls on ArrayFire"),
+          "a gate or a test fails on it at the end: " + (violations.empty() ? std::string("none") : violations[0]));
+    const nlohmann::json saved = cyxwiz::ComputePathRecordJson(record);
+    Check(saved["required_deviations"] == 1 && saved["parts"][0]["declined"] == 3 && saved["policy"] == "strict_path",
+          "and the saved record says the same");
+
+    // A run that kept to its path: no deviation, no violation, and the line says so
+    cyxwiz::ComputePathPart met;
+    met.family = "recurrent";
+    met.what = "LSTM";
+    met.provider_id = "cyxwiz.test-cpu-stub";
+    met.ran = 6;
+    const auto kept = cyxwiz::JoinComputePathRecord(plan, {met}, context, true);
+    Check(kept.Deviations() == 0 && cyxwiz::ComputePathRecordViolations(kept).empty() &&
+              Contains(cyxwiz::ComputePathRecordLine(kept), "as expected") &&
+              Contains(cyxwiz::ComputePathRecordLine(kept), "LSTM on cyxwiz.test-cpu-stub"),
+          "a run on its expected path: " + cyxwiz::ComputePathRecordLine(kept));
+    // Before the run ends, a part that has not run yet is not judged
+    const auto early = cyxwiz::JoinComputePathRecord(plan, {}, context, false);
+    Check(early.Deviations() == 0 && early.rows[0].ran.empty(), "a part that has not run yet is not a deviation");
+    cyxwiz::NeuralProviderRegistry::Instance().UnregisterForTesting("cyxwiz.test-cpu-stub");
+}
+
+// The three levels of the one policy, and how the saved file reads to an older Engine
+void TestPolicyLevels() {
+    using cyxwiz::ExecutionPolicy;
+    Check(!cyxwiz::IsStrictExecutionPolicy(ExecutionPolicy::Compatibility) &&
+              cyxwiz::IsStrictExecutionPolicy(ExecutionPolicy::Strict) &&
+              cyxwiz::IsStrictExecutionPolicy(ExecutionPolicy::StrictPath),
+          "Strict + path keeps what Strict keeps");
+    Check(!cyxwiz::RequiresExpectedComputePath(ExecutionPolicy::Strict) &&
+              cyxwiz::RequiresExpectedComputePath(ExecutionPolicy::StrictPath),
+          "only Strict + path requires the expected path");
+    Check(std::string(cyxwiz::ExecutionPolicyName(ExecutionPolicy::StrictPath)) == "strict_path" &&
+              cyxwiz::ParseExecutionPolicy("strict_path") == ExecutionPolicy::StrictPath &&
+              std::string(cyxwiz::ExecutionPolicyWord(ExecutionPolicy::StrictPath)) == "Strict + path",
+          "its saved name and its word");
+    Check(cyxwiz::OlderReaderExecutionPolicy(ExecutionPolicy::StrictPath) == ExecutionPolicy::Strict &&
+              cyxwiz::OlderReaderExecutionPolicy(ExecutionPolicy::Compatibility) == ExecutionPolicy::Compatibility,
+          "an older reader is given Strict for Strict + path");
+    Check(cyxwiz::RecordedExecutionPolicyIsStrict("strict_path") && cyxwiz::RecordedExecutionPolicyIsStrict("strict") &&
+              !cyxwiz::RecordedExecutionPolicyIsStrict("compatibility") && !cyxwiz::RecordedExecutionPolicyIsStrict(""),
+          "a recorded run policy reads as strict for both strict levels");
+}
+
 }  // namespace
 
 int main() {
@@ -833,6 +1121,10 @@ int main() {
     TestLayer();
     TestAdamPartLatched();
     TestTrace();
+    TestStrictPathPlan();
+    TestRLPlan();
+    TestMidRunDecline();
+    TestPolicyLevels();
     if (g_failures > 0) {
         std::cerr << g_failures << " check(s) failed\n";
         return 1;

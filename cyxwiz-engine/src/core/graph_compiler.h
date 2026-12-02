@@ -337,6 +337,25 @@ struct BackendPlacementEntry {
     // (cyxwiz/gpu_execution_modes.h); empty when the node has no audited
     // family yet.
     std::string declared_execution_mode;
+    // The compute path standard. The operation family of the registry of
+    // record this entry belongs to (GpuOperationFamilyName; empty when it has
+    // none), the path the registry expects for it on the device family the
+    // run was ASKED for, and the path this entry is placed on. A CUDA request
+    // that recovered on the CPU is still judged as a CUDA run.
+    std::string compute_family;
+    std::string expected_path;         // a provider id, "arrayfire" or "host"
+    std::string expected_path_status;  // "shipped", "experimental" or "planned"
+    std::string planned_path;          // a provider id, "arrayfire", "host"; "" when the run decides
+    // Why the planned path is not the expected one: a BackendFallbackReason
+    // name, and its words with what to do. Empty when it is the expected one.
+    std::string path_reason;
+    std::string path_detail;
+    // Execution-plan entries: the device's physical identity (its
+    // fingerprint; empty when unknown) and the device as the runtime that
+    // computes the entry numbers it ("cuda:0"; for the OpenCL provider's own
+    // GPU list, "opencl:1, provider GPU 0").
+    std::string physical_device;
+    std::string runtime_device;
 
     bool NeedsUserAttention() const {
         return status == BackendPlacementStatus::Cpu ||

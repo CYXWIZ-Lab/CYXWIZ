@@ -230,7 +230,7 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
                 std::vector<ComputePathPart> ops;
                 if (const auto adam = AdamPart(tally, device, learner.Adam())) ops.push_back(*adam);
                 metrics.compute_path = FormatComputePath(learner.Route(), ops);
-                metrics.compute_parts = ComputePathParts(learner.Route(), ops);
+                metrics.compute_parts = ComputePathParts(learner.Route(), ops, tally, device);
                 metrics.missing_provider = learner.Route().missing_provider;
             }
             if (recent.empty()) {

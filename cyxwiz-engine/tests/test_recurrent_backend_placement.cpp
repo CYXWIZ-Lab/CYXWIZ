@@ -323,7 +323,7 @@ void TestNativeProviderSelectionPlacement() {
     request.input = 8;
     request.hidden = 7777;
     request.layers = 3;
-    cyxwiz::ApplyProviderPlacement(placement, {request});
+    cyxwiz::ApplyProviderPlacement(placement, gui::NodeType::LSTM, request.target, {request});
 
     Check(placement.status == cyxwiz::BackendPlacementStatus::Gpu,
           "provider-supported tuple should place as gpu");
@@ -347,7 +347,16 @@ void TestNativeProviderSelectionPlacement() {
     opencl_placement.explanation = "base explanation.";
     auto opencl_request = request;
     opencl_request.target = {cyxwiz::DeviceType::OPENCL, 0};
-    cyxwiz::ApplyProviderPlacement(opencl_placement, {opencl_request});
+    cyxwiz::ApplyProviderPlacement(opencl_placement, gui::NodeType::LSTM, opencl_request.target, {opencl_request});
+    // The registry of record's expectation for the layer's family on each device family
+    Check(placement.compute_family == "recurrent" && placement.expected_path == "cyxwiz.nvidia-cublas-cell" &&
+              placement.expected_path_status == "shipped" && placement.planned_path == "cyxwiz.test-stub",
+          "a recurrent layer on CUDA expects the NVIDIA provider (shipped) and records what it is placed on");
+    Check(opencl_placement.compute_family == "recurrent" && opencl_placement.expected_path == "cyxwiz.opencl-cell" &&
+              opencl_placement.expected_path_status == "experimental" && opencl_placement.planned_path == "arrayfire" &&
+              !opencl_placement.path_reason.empty(),
+          "on OpenCL it expects the OpenCL provider (experimental); off it, the entry says why: " +
+              opencl_placement.path_reason);
     Check(opencl_placement.status == cyxwiz::BackendPlacementStatus::Cpu,
           "opencl-targeted run must not be placed on a cuda provider");
     Check(opencl_placement.reason_code == "base_reason",

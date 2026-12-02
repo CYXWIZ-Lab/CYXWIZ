@@ -25,6 +25,7 @@
 #include <cyxwiz/utilities.h>
 #include "execution_device_context.h"
 #include "execution_device_preferences.h"
+#include "compute_path_record.h"
 #include "execution_placement_plan.h"
 #include "training_trace_collector.h"
 #include "backend_placement_capabilities.h"
@@ -314,21 +315,12 @@ std::string ModelUnsupportedOnRoute(const TrainingConfiguration& config, DeviceT
         return layer.type == gui::NodeType::Conv2D;
     });
     if (!has_conv2d) return {};
-    NeuralOpRequest request;
-    request.op = NeuralOp::Conv2dForward;
-    request.target = {DeviceType::CUDA, device_id};
-    request.device_resident = true;
-    request.dtype = DataType::Float32;
-    request.batch = 1;
-    request.input = 3;
-    request.hidden = 8;
-    request.conv_height = 32;
-    request.conv_width = 32;
-    request.conv_kernel = 3;
-    request.conv_stride = 1;
-    request.conv_padding = 1;
-    request.conv_bias = true;
-    if (NeuralProviderRegistry::Instance().FindSupporting(request)) return {};
+    // The registry of record's reference request for Conv2D on CUDA: the
+    // shape the provider's path is promised for
+    const DeclaredComputePath* conv2d = FindDeclaredComputePath(GpuOperationFamily::Convolution2d, DeviceType::CUDA);
+    const std::vector<NeuralOpRequest> reference =
+        conv2d ? ReferenceProviderRequests(*conv2d, {DeviceType::CUDA, device_id}) : std::vector<NeuralOpRequest>{};
+    if (!reference.empty() && NeuralProviderRegistry::Instance().FindSupporting(reference.front())) return {};
     return "Conv2D cannot run on ArrayFire CUDA here: ArrayFire cannot compile its CUDA convolution "
            "kernel and the NVIDIA provider (cyxwiz.nvidia-cublas-cell) is not installed. Install the CUDA GPU "
            "pack, or choose ArrayFire OpenCL on this GPU in Preferences > Devices (faster than the CPU)";
@@ -764,7 +756,7 @@ void TrainingExecutor::Train(
     // The run's device follows the same flow for every kind of run (run_execution_device)
     const ExecutionPolicy execution_policy_value =
         ResolveRunExecutionPolicy(config_.strict_execution, "TrainingExecutor");
-    config_.strict_execution = execution_policy_value == ExecutionPolicy::Strict;
+    config_.strict_execution = IsStrictExecutionPolicy(execution_policy_value);
 
     CrashRunRecorder::Instance().StartTrainingRun(
         config_,
@@ -905,6 +897,17 @@ void TrainingExecutor::Train(
     const ScopedNeuralDispatchObserver provider_observer(&RecordNeuralDispatchForActiveTrace);
     const ScopedNeuralProviderFailurePolicy provider_policy(
         config_.strict_execution ? NeuralProviderFailurePolicy::Fail : NeuralProviderFailurePolicy::FallBack);
+    // What this run's provider calls did, per layer kind and op, for the
+    // run's compute path record; the trace's observer above still sees every
+    // call. The record joins the plan with these counts: what was expected,
+    // what was planned and what ran, per operation family.
+    const NeuralDispatchTally compute_tally;
+    const DeviceType bound_platform = NeuralTargetOfExecutionContext(execution_context).platform;
+    const auto compute_record = [&](bool ended) {
+        return JoinComputePathRecord(execution_placement_plan,
+                                     ComputePathPartsFromTally(compute_tally.Entries(), bound_platform),
+                                     execution_context, ended);
+    };
     training_trace.RecordRuntimeEvent(
         "TrainingDevicePolicy",
         std::string("Execution policy: ") +
@@ -1785,6 +1788,8 @@ void TrainingExecutor::Train(
                 best_val_loss = current.val_loss;
                 epochs_without_improvement = 0;
                 if (checkpoint_manager && save_best_checkpoint) {
+                    // The checkpoint's provenance: how the run computed up to here
+                    checkpoint_manager->SetComputePath(ComputePathRecordJson(compute_record(false)).dump());
                     // Any model: a checkpoint holds its parameter map (a graph
                     // with branches too, TOFIX157).
                     if (checkpoint_manager->SaveBestModel(
@@ -1960,6 +1965,21 @@ void TrainingExecutor::Train(
             m.status_message = "Training complete";
         }
     });
+    // The run's compute path record: one outcome line, information when the
+    // run kept to its expected path and a warning when a part left it. A
+    // Strict + path run that a provider declined mid-run is judged here.
+    {
+        const ComputePathRecord record = compute_record(true);
+        const std::string line = ComputePathRecordLine(record);
+        const bool off_path = record.OffExpectedPath();
+        if (off_path) spdlog::warn("TrainingExecutor: {}", line);
+        else spdlog::info("TrainingExecutor: {}", line);
+        TrainingTraceCollector::Instance().RecordComputePathRecord("TrainingExecutor.ComputePathRecord", line, off_path);
+        UpdateMetrics([&](TrainingMetrics& m) {
+            m.compute_path = line;
+            m.compute_path_off_expected = off_path;
+        });
+    }
     final_metrics = GetMetrics();
     TrainingTraceCollector::Instance().RecordTerminalEvent(
         terminal_status,

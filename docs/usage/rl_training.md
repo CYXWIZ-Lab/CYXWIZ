@@ -220,13 +220,29 @@ and the same policy as any other training run (the replay buffer lives
 there too: on the CPU, in the computer's memory):
 
 - **Strict residency**: the chosen device must start, or the run stops with the reason.
+- **Strict + path**: Strict residency, and the run is refused before its first
+  step when its networks, its Adam step or one of PPO's steps would not run on
+  the provider expected on the device (on CUDA: the NVIDIA provider). The
+  message names each part, the expected path, the reason and what to do:
+  "The run was refused before it started (policy Strict + path): networks:
+  fused_mlp is expected on cyxwiz.nvidia-cublas-cell on CUDA and is placed on
+  ArrayFire (provider_not_installed): NVIDIA provider not installed. Install
+  the CUDA GPU pack." On the CPU it asks nothing more than Strict residency.
 - **Compatibility**: if the chosen device fails its check, the run trains on
   the CPU and says so (the dashboard's "Runs on" line turns to the caution
   colour and names the device that failed; the note under it gives the reason).
 
+Before its first step a run plans where each of its parts computes (its
+placement plan, as a model graph's run has one) and compares the plan with
+the path expected on the device. **Run details > Expected path** on the RL
+Training Dashboard shows the result in one line, and follows the run: what
+was expected, what was planned and what ran. See
+[Strict + path and the expected path](gpu_providers.md#strict--path-and-the-expected-path).
+
 The policy also decides what happens when a GPU provider's kernel fails
 during the run (the fused networks, the joint Adam step, PPO's sampling, loss
-and advantage kernels): under Strict the run stops and names the provider,
+and advantage kernels): under Strict residency and Strict + path the run
+stops and names the provider,
 the operation and the part that failed; under Compatibility that part goes on
 with ArrayFire operations on the same device and the run's trace records the
 failure (for the networks, **Run details** also says how they now compute).

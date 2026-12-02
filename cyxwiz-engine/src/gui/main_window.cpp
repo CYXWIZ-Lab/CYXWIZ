@@ -53,6 +53,7 @@
 #include "../core/compute_runtime_paths.h"
 #include "../core/user_folders.h"
 #include "../core/execution_device_preferences.h"
+#include <cyxwiz/gpu_execution_modes.h>
 #include "../core/keyboard_shortcuts.h"
 #include "../extension/python/python_node_factory.h"
 #include "../extension/python/python_node_provider.h"
@@ -5690,11 +5691,19 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
                 issue.message = route.message;
                 compile_result_issues_.push_back(std::move(issue));
             }
+            // Strict + path, where the networks' expected path on the route is a shipped provider
+            const cyxwiz::DeclaredComputePath* networks_path =
+                cyxwiz::FindDeclaredComputePath(cyxwiz::GpuOperationFamily::FusedMlp, route.type);
+            const bool path_required =
+                cyxwiz::RequiresExpectedComputePath(
+                    cyxwiz::GetSessionExecutionPolicy().value_or(cyxwiz::ExecutionPolicy::Compatibility)) &&
+                networks_path && cyxwiz::ComputePathRunsOnProvider(*networks_path) &&
+                networks_path->status == cyxwiz::ComputePathStatus::Shipped;
             const std::string advice = route.route_available
                 ? cyxwiz::rl_device::CompileAdvice(
                       cyxwiz::rl_device::BackendWord(cyxwiz::ExecutionDeviceSelectionBackendName(route.type)),
                       first_units, second_units,
-                      cyxwiz::ForecastRLNetworks(*config.rl, route.type, route.device_id))
+                      cyxwiz::ForecastRLNetworks(*config.rl, route.type, route.device_id), path_required)
                 : std::string();
             if (!advice.empty()) {
                 cyxwiz::ValidationIssue issue;

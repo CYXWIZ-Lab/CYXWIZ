@@ -78,15 +78,21 @@ std::string Engine(const BackendPlacementEntry& p) {
     return expected;
 }
 
+// The registry of record expects a provider for the entry's family on the device
+bool ExpectsProvider(const BackendPlacementEntry& p) {
+    return !p.expected_path.empty() && p.expected_path != "arrayfire" && p.expected_path != "host" &&
+           p.expected_path != "none";
+}
+
 std::string Why(const BackendPlacementEntry& p) {
     using namespace BackendPlacementReason;
     std::string why;
     if (p.reason_code == ArrayFireTensorOpCapable) why = "ArrayFire tensor operations on the selected device.";
     else if (p.reason_code == GraphRuntimeArrayFire) why = "An ArrayFire graph operation on the selected device.";
     else if (p.reason_code == NativeProviderSelected)
-        // True under both policies: Compile does not know which the run will use
+        // True under every policy: Compile does not know which the run will use
         why = "A native provider is installed and selected. If the provider fails, a Compatibility run continues on "
-              "ArrayFire and a Strict run stops.";
+              "ArrayFire and a Strict or Strict + path run stops.";
     else if (p.reason_code == BackendCapabilityUnclassified) why = "No placement rule exists for this layer yet.";
     else if (p.reason_code == TimeDistributedSequenceWrapper)
         why = "Runs inside a time-distributed wrapper on the sequence path.";
@@ -98,6 +104,14 @@ std::string Why(const BackendPlacementEntry& p) {
         why += (why.empty() ? "" : " ") + ("No native provider runs it: " + p.missing_provider);
     if (p.NeedsUserAttention() && !p.suggested_action.empty() && p.suggested_action != "No action needed.")
         why += (why.empty() ? "" : " ") + p.suggested_action;
+    // The registry of record expects a provider here and the layer is placed
+    // on something else: what each policy does about it
+    if (ExpectsProvider(p) && !p.planned_path.empty() && p.planned_path != p.expected_path) {
+        why += (why.empty() ? "" : " ") + ("The expected path on this device is " + p.expected_path);
+        why += p.expected_path_status == "shipped"
+                   ? ": a Compatibility or Strict run goes on on ArrayFire, and a Strict + path run is refused."
+                   : " (experimental: no policy requires it).";
+    }
     return why;
 }
 
@@ -114,6 +128,15 @@ std::vector<std::pair<std::string, std::string>> PlacementDetails(const BackendP
     add("Explanation", p.explanation);
     add("Suggested action", p.suggested_action);
     add("Execution mode", p.declared_execution_mode);
+    // The compute path standard: expected (the registry of record), planned, and why they differ
+    add("Operation family", p.compute_family);
+    if (!p.expected_path.empty())
+        add("Expected path", p.expected_path + (p.expected_path_status.empty() ? "" : " (" + p.expected_path_status + ")"));
+    if (!p.compute_family.empty()) add("Planned path", p.planned_path.empty() ? "decided at run time" : p.planned_path);
+    add("Path reason", p.path_reason);
+    add("Path detail", p.path_detail);
+    add("Physical device", p.physical_device);
+    add("Runtime device", p.runtime_device);
     add("Observed device", p.observation_device);
     add("Observed dtype", p.observation_dtype);
     add("Probe outcome", p.observation_probe_outcome);

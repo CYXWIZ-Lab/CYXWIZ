@@ -1,5 +1,7 @@
 #include "rl_device_presentation.h"
 
+#include "execution_policy.h"
+
 #include <algorithm>
 
 namespace cyxwiz::rl_device {
@@ -17,7 +19,8 @@ std::string Join(const std::vector<int>& units) {
 }
 
 std::string PolicyWord(const std::string& policy) {
-    return policy == "strict" ? "Strict" : policy == "compatibility" ? "Compatibility" : policy;
+    const auto parsed = ParseExecutionPolicy(policy);
+    return parsed ? std::string(ExecutionPolicyWord(*parsed)) : policy;
 }
 
 }  // namespace
@@ -68,19 +71,24 @@ std::string MissingProviderLine(const std::string& backend_word, const std::stri
 }  // namespace
 
 std::string CompileAdvice(const std::string& backend_word, const std::vector<int>& policy_units,
-                          const std::vector<int>& value_units, const NetworkForecast& forecast) {
+                          const std::vector<int>& value_units, const NetworkForecast& forecast, bool path_required) {
     if (backend_word.empty() || backend_word == "CPU") return {};
     const std::string chosen = " Training uses " + backend_word + ", as chosen in Preferences > Devices.";
     if (forecast.fused)
         return "The networks run as fused small-network kernels on " + forecast.provider_id + "." + chosen;
+    // Under Strict + path such a run does not start
+    const std::string refused =
+        path_required ? " The policy Strict + path refuses this run until the networks run on the provider."
+                      : std::string();
     // A missing provider is the cause and has its own remedy: the
     // small-network advice would name the wrong one
-    if (!forecast.missing_provider.empty()) return MissingProviderLine(backend_word, forecast.missing_provider) + chosen;
+    if (!forecast.missing_provider.empty())
+        return MissingProviderLine(backend_word, forecast.missing_provider) + chosen + refused;
     std::string text = "The networks run as ArrayFire operations on " + backend_word +
                        (forecast.why.empty() ? std::string() : ": " + forecast.why) + ".";
-    if (SmallNetworks(policy_units, value_units))
+    if (SmallNetworks(policy_units, value_units) && !path_required)
         text += " Small networks (" + Widths(policy_units, value_units) + ") " + kDriverReason;
-    return text + chosen;
+    return text + chosen + refused;
 }
 
 std::string DashboardNote(const RunDevice& d, const std::vector<int>& policy_units,

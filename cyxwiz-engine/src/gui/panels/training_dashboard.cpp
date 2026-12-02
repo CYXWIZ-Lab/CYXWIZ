@@ -147,6 +147,7 @@ void TrainingDashboardPanel::ResetRLMetrics() {
     waiting_.clear();
     device_note_.clear();
     compute_path_.clear();
+    compute_record_.clear();
     memory_place_.clear();
     updates_.clear();
     last_update_.reset();
@@ -299,6 +300,7 @@ rd::RunFacts TrainingDashboardPanel::Facts() const {
         f.has_policy = !f.running && controls_.has_policy && controls_.has_policy();
         f.device = device_;
         f.compute_path = compute_path_;
+        f.compute_record = compute_record_;
         f.device_note = device_note_;
         if (run_->reference) {
             f.reference_label = run_->reference->label;

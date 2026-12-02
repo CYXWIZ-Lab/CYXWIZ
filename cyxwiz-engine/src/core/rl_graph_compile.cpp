@@ -182,14 +182,21 @@ rl_device::NetworkForecast ForecastRLNetworks(const RLTrainingConfiguration& con
             const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(r.target.platform, r.op);
             if (absence.fixable) forecast.missing_provider = absence.Sentence();
             else forecast.why = absence.name;
+            forecast.reason = BackendFallbackReasonName(absence.reason);
+            forecast.detail = absence.Sentence();
         } else {
-            forecast.why = std::string(serving.front()->ProviderId()) + " declined " + what + ": " +
-                           serving.front()->QueryCapability(r).detail;
+            const NeuralCapability capability = serving.front()->QueryCapability(r);
+            forecast.why = std::string(serving.front()->ProviderId()) + " declined " + what + ": " + capability.detail;
+            forecast.reason = BackendFallbackReasonName(capability.reason);
+            forecast.detail = forecast.why;
         }
         return forecast;
     };
     if (platform == DeviceType::CPU) {
-        forecast.why = WhyNoNeuralProviderServes(platform, NeuralOp::MlpForward).name;
+        const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(platform, NeuralOp::MlpForward);
+        forecast.why = absence.name;
+        forecast.reason = BackendFallbackReasonName(absence.reason);
+        forecast.detail = absence.Sentence();
         return forecast;
     }
     const bool sac = config.algorithm == RLAlgorithm::SAC;
@@ -224,6 +231,8 @@ rl_device::NetworkForecast ForecastRLNetworks(const RLTrainingConfiguration& con
         if (!MlpChain(*n.layers, n.inputs, n.outputs, r.mlp_layers, r.mlp_widths, r.mlp_activations,
                       r.mlp_negative_slope, r.mlp_elu_alpha)) {
             forecast.why = "a network is not a chain of Dense layers and fused activations";
+            forecast.reason = BackendFallbackReasonName(BackendFallbackReason::UnsupportedOperation);
+            forecast.detail = forecast.why;
             return forecast;
         }
         const auto provider = registry.FindSupporting(r);

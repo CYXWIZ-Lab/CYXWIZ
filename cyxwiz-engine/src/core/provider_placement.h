@@ -6,6 +6,7 @@
 // registry is asked for the device given (the run's bound device for the
 // executable plan, the active device for the Compile report).
 
+#include "backend_placement_capabilities.h"
 #include "execution_device_context.h"
 #include "graph_compiler.h"
 #include "recurrent_configuration_policy.h"
@@ -13,6 +14,7 @@
 #include "spatial_sequential_head.h"
 #include "transformer_configuration_policy.h"
 
+#include <cyxwiz/gpu_execution_modes.h>
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/neural_provider_dispatch.h>
 
@@ -194,6 +196,11 @@ struct LayerProviderSelection {
     // "<name>. <fix>" when no provider serves the device and one can be
     // supplied ("NVIDIA provider not installed. Install the CUDA GPU pack.")
     std::string missing_provider;
+    // Why no provider runs the layer, for the placement record: the reason's
+    // name (BackendFallbackReasonName) and its words with what to do. Empty
+    // when a provider runs it or the layer asks none.
+    std::string reason;
+    std::string detail;
 };
 
 inline LayerProviderSelection SelectLayerProvider(const std::vector<NeuralOpRequest>& requests) {
@@ -206,6 +213,8 @@ inline LayerProviderSelection SelectLayerProvider(const std::vector<NeuralOpRequ
         // No provider serves the device family: the reason (not built, not
         // installed, another ABI, turned off), with what to do about it
         const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(target.platform, requests.front().op);
+        selection.reason = BackendFallbackReasonName(absence.reason);
+        selection.detail = absence.Sentence();
         if (absence.fixable) {
             selection.missing_provider = absence.Sentence();
             selection.note = std::string(" No native provider serves the run's device (") +
@@ -222,6 +231,9 @@ inline LayerProviderSelection SelectLayerProvider(const std::vector<NeuralOpRequ
             const auto capability = serving.front()->QueryCapability(request);
             selection.note = std::string(" Native provider (") + serving.front()->ProviderId() + ") declined " +
                              NeuralOpName(request.op) + ": " + capability.detail + ".";
+            selection.reason = BackendFallbackReasonName(capability.reason);
+            selection.detail = std::string(serving.front()->ProviderId()) + " declined " + NeuralOpName(request.op) +
+                               ": " + capability.detail;
             return selection;
         }
         if (!chosen) chosen = provider;
@@ -233,13 +245,58 @@ inline LayerProviderSelection SelectLayerProvider(const std::vector<NeuralOpRequ
     return selection;
 }
 
+// Whether `path` (an entry's expected, planned or ran path) is a provider id
+inline bool IsProviderComputePath(const std::string& path) {
+    return !path.empty() && path != "arrayfire" && path != "host" && path != "none";
+}
+
+// Stamps the compute path standard's fields on a placement entry: the
+// family, the path the registry of record expects for it on `requested` (the
+// device family the run was asked for), the path it is placed on, and, when
+// the two differ, why.
+inline void StampComputePath(BackendPlacementEntry& placement, GpuOperationFamily family, DeviceType requested,
+                             const std::string& planned_path, const std::string& reason = {},
+                             const std::string& detail = {}) {
+    placement.compute_family = GpuOperationFamilyName(family);
+    const DeclaredComputePath* expected = FindDeclaredComputePath(family, requested);
+    placement.expected_path = expected ? DeclaredComputePathName(*expected) : "arrayfire";
+    placement.expected_path_status = ComputePathStatusName(expected ? expected->status : ComputePathStatus::Shipped);
+    placement.planned_path = planned_path;
+    placement.path_reason.clear();
+    placement.path_detail.clear();
+    if (!planned_path.empty() && planned_path != placement.expected_path) {
+        placement.path_reason = reason;
+        placement.path_detail = detail;
+    }
+}
+
+// The same for a layer and what the registry answered for it. A layer of a
+// provider-served family that could make no request (its shapes are not
+// known before the run) is left for the run to decide.
+inline void StampLayerComputePath(BackendPlacementEntry& placement, gui::NodeType type, DeviceType requested,
+                                  const std::vector<NeuralOpRequest>& requests,
+                                  const LayerProviderSelection& selection) {
+    const auto family = backend_placement::OperationFamilyOfLayer(type, !requests.empty());
+    if (!family) return;
+    const DeclaredComputePath* expected = FindDeclaredComputePath(*family, requested);
+    const bool expects_provider = expected && ComputePathRunsOnProvider(*expected);
+    std::string planned = "arrayfire";
+    if (selection.provider) planned = selection.provider->ProviderId();
+    else if (requests.empty() && expects_provider) planned.clear();
+    StampComputePath(placement, *family, requested, planned, selection.reason, selection.detail);
+}
+
 // The Compile report's entry: names the provider when one serves every
 // request of the layer; otherwise records why not. A provider failure runs
 // the layer's ArrayFire path in a Compatibility run and stops a Strict run.
-inline void ApplyProviderPlacement(BackendPlacementEntry& placement, const std::vector<NeuralOpRequest>& requests) {
+// type, target: the layer and the device the report is for, for the entry's
+// expected compute path.
+inline void ApplyProviderPlacement(BackendPlacementEntry& placement, gui::NodeType type,
+                                   const NeuralDeviceTarget& target, const std::vector<NeuralOpRequest>& requests) {
     const LayerProviderSelection selection = SelectLayerProvider(requests);
     placement.explanation += selection.note;
     placement.missing_provider = selection.missing_provider;
+    StampLayerComputePath(placement, type, target.platform, requests, selection);
     if (!selection.provider) return;
     placement.expected_backend = std::string("native provider ") + selection.provider->ProviderId();
     placement.fallback_backend = "ArrayFire";

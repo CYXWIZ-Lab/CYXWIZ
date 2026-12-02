@@ -12,8 +12,8 @@ PolicyRunScopes::PolicyRunScopes(DeviceType device_type, int device_id, Executio
                                  NeuralDispatchObserver observer)
     : target_(NeuralDeviceTarget{device_type, device_id}),
       observer_(observer),
-      failure_policy_(policy == ExecutionPolicy::Strict ? NeuralProviderFailurePolicy::Fail
-                                                        : NeuralProviderFailurePolicy::FallBack) {}
+      failure_policy_(IsStrictExecutionPolicy(policy) ? NeuralProviderFailurePolicy::Fail
+                                                      : NeuralProviderFailurePolicy::FallBack) {}
 
 std::unique_ptr<FusedMlp> FuseNetwork(IExecutableModel& model, FusedMlp::Refusal& refusal) {
     SequentialModel* sequential = model.AsSequentialModel();
@@ -66,6 +66,7 @@ void MarkProviderLatched(ComputePathPart& part) {
 ComputePathPart NetworksPart(const NetworkRoute& route) {
     ComputePathPart part;
     part.what = "networks";
+    part.family = GpuOperationFamilyName(GpuOperationFamily::FusedMlp);
     part.provider_id = route.provider_id;
     part.reason = route.reason;
     part.detail = route.detail;
@@ -73,15 +74,35 @@ ComputePathPart NetworksPart(const NetworkRoute& route) {
     return part;
 }
 
+ComputePathPart NetworksPart(const NetworkRoute& route, const NeuralDispatchTally& tally, DeviceType device) {
+    ComputePathPart part = NetworksPart(route);
+    for (const NeuralOp op : {NeuralOp::MlpForward, NeuralOp::MlpBackward}) {
+        const NeuralDispatchTally::Entry* entry = tally.Find("fused MLP", op, device);
+        if (!entry) continue;
+        part.ran += entry->ran;
+        part.declined += entry->declined;
+        part.failed += entry->failed;
+        part.not_served += entry->not_served;
+    }
+    // On the fused kernels, with calls a provider declined, failed or did not serve
+    part.mixed = !part.provider_id.empty() && part.declined + part.failed + part.not_served > 0;
+    return part;
+}
+
 ComputePathPart DispatchedPart(const char* what, const NeuralDispatchTally& tally, const char* layer, NeuralOp op,
                                DeviceType device, const std::string& unasked) {
     ComputePathPart part;
     part.what = what;
+    part.family = GpuOperationFamilyName(NeuralOpFamily(op));
     const NeuralDispatchTally::Entry* entry = tally.Find(layer, op, device);
     if (!entry) {
         part.detail = unasked;
         return part;
     }
+    part.ran = entry->ran;
+    part.declined = entry->declined;
+    part.failed = entry->failed;
+    part.not_served = entry->not_served;
     const uint64_t elsewhere = entry->declined + entry->failed + entry->not_served;
     if (entry->ran > 0) {
         part.provider_id = entry->provider_id;
@@ -137,8 +158,9 @@ std::string FormatComputePath(const NetworkRoute& route, const std::vector<Compu
     return text;
 }
 
-std::vector<ComputePathPart> ComputePathParts(const NetworkRoute& route, const std::vector<ComputePathPart>& ops) {
-    std::vector<ComputePathPart> parts{NetworksPart(route)};
+std::vector<ComputePathPart> ComputePathParts(const NetworkRoute& route, const std::vector<ComputePathPart>& ops,
+                                              const NeuralDispatchTally& tally, DeviceType device) {
+    std::vector<ComputePathPart> parts{NetworksPart(route, tally, device)};
     parts.insert(parts.end(), ops.begin(), ops.end());
     return parts;
 }

@@ -133,6 +133,33 @@ way.
 - **Python console > Commands kept**: how many commands, each with its
   output, the Python console keeps (100 to 10,000; 500 by default).
 
+## Devices
+
+**Execution Policy > Next runs** chooses how far a training run may stray
+from the device you chose. It is one setting with three levels, saved for
+this computer and used by every later run (a model graph's Train, Run Test,
+reinforcement learning, policy playback), also by the Server Node on the same
+computer:
+
+| Level | What it does |
+|---|---|
+| **Compatibility** (the default) | A run may finish on ArrayFire's CPU backend when the selected GPU is not verified. It runs stages the placement plan does not put on the device, and dumps the first batch's debug samples. |
+| **Strict residency** | A run stays on the selected device: no ArrayFire CPU recovery, and it is refused before training if any stage is not placed on the device. A provider that fails stops the run. |
+| **Strict + path** | Strict residency, and the run must take the compute path expected on the device: it is refused before training when a part that should run on a GPU provider would run on ArrayFire instead, with the reason and what to do. For benchmarks and tests. A request the provider declines during the run does not stop it; the run's compute path says so at the end. |
+
+Hover the control for a one-line summary of each level; the line under it
+describes the level that is chosen. The control is disabled while a run
+trains. **Current run** (or **Last run**) above it shows the policy that run
+used.
+
+See [Strict + path and the expected path](gpu_providers.md#strict--path-and-the-expected-path)
+for what a run's expected path is, and
+[What runs on my hardware](compute_paths_by_device.md) for the table.
+
+An Engine older than 1.0.8 reads Strict + path as Strict residency. When it
+saves a device or policy choice of its own, the level becomes Strict
+residency.
+
 ## Training
 
 - **Fine-tuning > A frozen BatchNorm**: what a new BatchNorm node's "When

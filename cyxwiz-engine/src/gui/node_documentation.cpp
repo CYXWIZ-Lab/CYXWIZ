@@ -703,7 +703,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         {
             "Trains on ArrayFire on the run's device (the CPU included), or on a native provider where one serves it: "
             "CUDA, or an OpenCL GPU for hidden sizes of 16 and more",
-            "The placement audit shows which path was selected for the run"
+            "The placement audit shows which path was selected for the run, and the path expected on the device",
+            "Under the Strict + path policy a run on CUDA is refused before it starts when the provider would not run it"
         },
         "Recurrent"
     };

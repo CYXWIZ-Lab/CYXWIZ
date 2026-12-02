@@ -4,6 +4,7 @@
 // random draws, the fused-kernel form of a small network, and the words for
 // how a run computes (its compute path). GUI-free.
 
+#include "../compute_path_part.h"
 #include "../executable_model.h"
 #include "../execution_policy.h"
 
@@ -71,16 +72,13 @@ NetworkRoute ArrayFireNetworkRoute(const FusedMlp::Refusal& refusal, const std::
 // A fused call failed mid-run: ArrayFire from then on (provider_latched)
 NetworkRoute FailedNetworkRoute(const std::exception& e);
 
-// One part of a run's compute path: its networks, its Adam step, a PPO op.
-struct ComputePathPart {
-    std::string what;                     // "networks", "Adam", "PPO sample"
-    std::string provider_id;              // the provider that runs it; empty: ArrayFire
-    bool mixed = false;                   // the provider runs it, and some calls ran on ArrayFire
-    std::string reason;                   // why ArrayFire (BackendFallbackReasonName), where a code exists
-    std::string detail;                   // why ArrayFire, in words
-    std::string arrayfire = "ArrayFire";  // how it runs there ("ArrayFire, per tensor")
-};
+// One part of a run's compute path: its networks, its Adam step, a PPO op
+// (compute_path_part.h: a model graph's run reports the same parts).
+using ComputePathPart = cyxwiz::ComputePathPart;
+// The networks' part. With the run's tally, also what the dispatch counted
+// for the fused kernels on `device` (the forward and the backward together).
 ComputePathPart NetworksPart(const NetworkRoute& route);
+ComputePathPart NetworksPart(const NetworkRoute& route, const NeuralDispatchTally& tally, DeviceType device);
 // The part of an op that goes through the provider dispatch, from what the
 // run's tally counted on the run's device family: the provider when every
 // call ran there, ArrayFire with the last reason when none did, both when
@@ -112,8 +110,9 @@ void MarkProviderLatched(ComputePathPart& part);
 // starts with the networks' text, so a path on the fused kernels starts with
 // "fused". A reason the networks already gave is not repeated.
 std::string FormatComputePath(const NetworkRoute& route, const std::vector<ComputePathPart>& ops);
-// The networks' part first, then the ops
-std::vector<ComputePathPart> ComputePathParts(const NetworkRoute& route, const std::vector<ComputePathPart>& ops);
+// The networks' part first (with what the tally counted for it), then the ops
+std::vector<ComputePathPart> ComputePathParts(const NetworkRoute& route, const std::vector<ComputePathPart>& ops,
+                                              const NeuralDispatchTally& tally, DeviceType device);
 
 // Call first in a handler that falls back from the fused kernels: a Strict
 // run's NeuralProviderRouteError is not a failure to fall back from, so it is

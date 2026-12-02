@@ -185,6 +185,11 @@ struct TrainingTraceSummary {
     std::string placement_fingerprint;
     uint64_t placement_entry_count = 0;
     std::string placement_summary;
+    // The run's compute path record in one line (compute_path_record.h): what
+    // was expected, planned and ran, and whether a part left its expected
+    // path. Empty when the run recorded none.
+    std::string compute_path_summary;
+    bool compute_path_off_expected = false;
     std::string execution_platform;
     std::string requested_backend;
     int requested_device_id = 0;
@@ -302,6 +307,11 @@ public:
                              uint64_t entry_count,
                              const std::string& placement_summary,
                              const std::string& message);
+    // The run's compute path record, as its one outcome line: kept in the
+    // run's summary, and added to its events as `stage` (information, or a
+    // warning when a part left its expected path). A later call replaces the
+    // line; the event is added only when the line changed.
+    void RecordComputePathRecord(const std::string& stage, const std::string& line, bool off_expected_path);
     void RecordTaskProgress(uint64_t task_id,
                             const std::string& task_name,
                             const std::string& task_stage,
@@ -394,6 +404,8 @@ private:
     std::map<std::string, TrainingTraceHostSyncGroup> host_upload_groups_;
     uint64_t provider_dispatch_count_ = 0;
     std::map<std::string, TrainingTraceHostSyncGroup> provider_groups_;
+    std::string compute_path_summary_;
+    bool compute_path_off_expected_ = false;
     std::map<std::string, TrainingTraceStageTiming> stage_timings_;
     uint64_t declared_output_boundary_count_ = 0;
     TrainingTraceSettings settings_;

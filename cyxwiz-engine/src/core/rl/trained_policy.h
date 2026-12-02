@@ -60,6 +60,11 @@ struct TrainedPolicy {
     bool IsTd3() const { return config.algorithm == RLAlgorithm::TD3; }
     bool IsDqn() const { return config.algorithm == RLAlgorithm::DQN; }
     bool IsOffPolicy() const { return cyxwiz::IsOffPolicy(config.algorithm); }
+    // The run's compute path record as JSON (compute_path_record.h): per part,
+    // the path expected on the device, the path planned and what ran. Kept
+    // with the saved policy as its provenance; empty when not recorded (a
+    // policy saved before the record existed).
+    std::string compute_path_json;
     // Steps trained and the last mean return of 100 episodes
     int64_t steps = 0;
     float mean_return = std::numeric_limits<float>::quiet_NaN();
