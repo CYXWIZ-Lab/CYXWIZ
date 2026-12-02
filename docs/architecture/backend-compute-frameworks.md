@@ -103,6 +103,24 @@ imports the system's OpenCL ICD loader, which the GPU driver installs.
   them where the modules are looked for: on the library search path (the
   oneAPI GPU pack's `runtime/`), then beside `cyxwiz-backend`.
 
+## Which pack carries which module
+
+`redist/scripts/package_release.py` reads the registry of record
+(`kDeclaredComputePaths`, through `scripts/docs/generate_compute_paths.py`)
+for the GPU pack it builds: every provider of a row of the pack's device
+family that runs on a provider goes into the pack's `runtime/` when the build
+made its module. A provider of a **shipped** row that the build did not make
+fails the pack (today the NVIDIA module in the CUDA pack); one of an
+**experimental** row is printed in the pack summary (`[PROVIDER] opencl pack:
+cyxwiz.opencl-cell (experimental) not carried: ...`) and the pack goes
+without it. The only hand-kept piece is the map from a provider id to its
+module file (`PROVIDER_MODULES`); a provider the registry names that is not in
+it fails packaging. The CPU base never carries a provider module or the oneAPI
+kernels; the full package puts them beside ArrayFire's libraries, as the
+packs do. The release workflow that makes the packs (`cpu-base-native.yml`)
+builds the NVIDIA module; it does not build the OpenCL module or the oneAPI
+kernels (both experimental), so its OpenCL and oneAPI packs go without them.
+
 ## Building with the providers, and saying which path ran
 
 Every provider option is OFF by default, so a plain configure builds none of
@@ -144,8 +162,10 @@ set the root.
 **The registry of record.** `cyxwiz/gpu_execution_modes.h` declares, for each
 operation family on each device family, the expected path (a provider id, or
 ArrayFire as an explicit decision), the reference request the path is
-promised for, a status (`shipped`: in released packages; `experimental`: in
-developer builds only; `planned`: decided, and ArrayFire today) and its
+promised for, a status (`shipped`: in released packages, and a pack of that
+device family fails to package without its provider; `experimental`: in
+developer builds and packs made from them, never required; `planned`:
+decided, and ArrayFire today) and its
 evidence (the parity test and the benchmark record). The rule: no provider
 operation without an entry, a parity test and a benchmark. Tests in
 `cyxwiz-tests` (`[gpu_execution]`) keep it true: every `NeuralOp` belongs to

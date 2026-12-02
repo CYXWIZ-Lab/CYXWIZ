@@ -15,6 +15,7 @@ from unittest import mock
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "package_release.py"
+REGISTRY_OF_RECORD = Path(__file__).resolve().parents[2] / "cyxwiz-backend" / "include" / "cyxwiz" / "gpu_execution_modes.h"
 SPEC = importlib.util.spec_from_file_location("package_release", SCRIPT)
 assert SPEC and SPEC.loader
 package_release = importlib.util.module_from_spec(SPEC)
@@ -115,6 +116,9 @@ class PackageReleaseTests(unittest.TestCase):
             "#define CYXWIZ_VERSION_PATCH 3\n",
             encoding="ascii",
         )
+
+        # The registry of record: which provider modules a GPU pack carries
+        shutil.copy2(REGISTRY_OF_RECORD, include / "gpu_execution_modes.h")
 
         # The plugin SDK comes from `cmake --install --component plugin_sdk`
         # of a real build; here a minimal SDK stands in for it.
@@ -1053,16 +1057,102 @@ class PackageReleaseTests(unittest.TestCase):
         self.assertEqual(b"provider", (stage / "runtime" / "cyxwiz-nvidia-provider.dll").read_bytes())
 
     def test_cuda_pack_without_the_nvidia_provider_module_fails(self) -> None:
+        # The registry of record ships the NVIDIA provider on CUDA
         with self.assertRaisesRegex(package_release.PackageError, "CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER=ON"):
             package_release.build_package(self.cuda_pack_args(), self.script)
 
-    def test_minimal_leaves_the_nvidia_provider_module_to_the_cuda_pack(self) -> None:
-        (self.root / "build" / "bin" / "Release" / "cyxwiz-nvidia-provider.dll").write_bytes(b"provider")
+    def opencl_pack_args(self):
+        return self.args("pack", "--backend", "opencl", "--arrayfire-dir", str(self.create_arrayfire(opencl=True)))
+
+    def oneapi_pack_args(self):
+        return self.args(
+            "pack", "--backend", "oneapi", "--arrayfire-dir", str(self.create_arrayfire(oneapi=True)),
+            "--intel-runtime-license-dir", str(self.create_runtime_licenses()),
+        )
+
+    def test_opencl_pack_carries_the_opencl_provider_module_when_built(self) -> None:
+        # A module of its own since the compute path standard's S3
+        (self.root / "build" / "bin" / "Release" / "cyxwiz-opencl-provider.dll").write_bytes(b"opencl provider")
+
+        with mock.patch("builtins.print") as printed:
+            stage, _archive = package_release.build_package(self.opencl_pack_args(), self.script)
+
+        self.assertEqual(b"opencl provider", (stage / "runtime" / "cyxwiz-opencl-provider.dll").read_bytes())
+        self.assertFalse((stage / "runtime" / "cyxwiz-nvidia-provider.dll").exists())
+        lines = [call.args[0] for call in printed.call_args_list]
+        self.assertIn(
+            "[PROVIDER] opencl pack: cyxwiz.opencl-cell (experimental) from cyxwiz-opencl-provider.dll", lines
+        )
+
+    def test_opencl_pack_without_its_experimental_provider_says_so(self) -> None:
+        # Its registry rows are experimental: the pack goes without it, and says so
+        with mock.patch("builtins.print") as printed:
+            stage, _archive = package_release.build_package(self.opencl_pack_args(), self.script)
+
+        self.assertTrue((stage / "runtime" / "afopencl.dll").is_file())
+        self.assertFalse((stage / "runtime" / "cyxwiz-opencl-provider.dll").exists())
+        lines = [call.args[0] for call in printed.call_args_list]
+        self.assertTrue(
+            any(line.startswith("[PROVIDER] opencl pack: cyxwiz.opencl-cell (experimental) not carried: this build "
+                                "did not make cyxwiz-opencl-provider") for line in lines),
+            lines,
+        )
+
+    def test_oneapi_pack_carries_the_oneapi_kernels_when_built(self) -> None:
+        (self.root / "build" / "bin" / "Release" / "cyxwiz-oneapi-kernels.dll").write_bytes(b"kernels")
+
+        stage, _archive = package_release.build_package(self.oneapi_pack_args(), self.script)
+
+        self.assertTrue((stage / "runtime" / "afoneapi.dll").is_file())
+        self.assertEqual(b"kernels", (stage / "runtime" / "cyxwiz-oneapi-kernels.dll").read_bytes())
+
+    def test_a_shipped_registry_row_makes_its_module_required(self) -> None:
+        # The rule is read from the registry of record, not from a list: make
+        # one OpenCL row shipped and the OpenCL pack must carry the module
+        header = self.root / "cyxwiz-backend" / "include" / "cyxwiz" / "gpu_execution_modes.h"
+        text = header.read_text(encoding="utf-8")
+        row = "CYXWIZ_COMPUTE_PATH(Recurrent, OPENCL, NativeProvider, Opencl, Experimental,"
+        self.assertIn(row, text)
+        header.write_text(text.replace(row, row.replace("Experimental", "Shipped")), encoding="utf-8")
+
+        with self.assertRaisesRegex(
+            package_release.PackageError,
+            "ships it on OPENCL, so the opencl pack must carry it; configure the build with "
+            "-DCYXWIZ_ENABLE_OPENCL_DNN_PROVIDER=ON",
+        ):
+            package_release.build_package(self.opencl_pack_args(), self.script)
+
+    def test_a_provider_without_a_known_module_fails_packaging(self) -> None:
+        header = self.root / "cyxwiz-backend" / "include" / "cyxwiz" / "gpu_execution_modes.h"
+        text = header.read_text(encoding="utf-8")
+        constant = 'Opencl = "cyxwiz.opencl-cell";'
+        self.assertIn(constant, text)
+        header.write_text(text.replace(constant, 'Opencl = "cyxwiz.another-cell";'), encoding="utf-8")
+
+        with self.assertRaisesRegex(package_release.PackageError, "cyxwiz.another-cell.*PROVIDER_MODULES"):
+            package_release.build_package(self.opencl_pack_args(), self.script)
+
+    def test_pack_providers_follow_the_registry_of_record(self) -> None:
+        # The real registry: NVIDIA shipped on CUDA; OpenCL and oneAPI experimental
+        providers = {
+            backend: [(entry.provider, entry.status) for entry in package_release.pack_providers(self.root, backend)]
+            for backend in ("cuda", "opencl", "oneapi", "cpu")
+        }
+        self.assertEqual([("cyxwiz.nvidia-cublas-cell", "Shipped")], providers["cuda"])
+        self.assertEqual([("cyxwiz.opencl-cell", "Experimental")], providers["opencl"])
+        self.assertEqual([("cyxwiz.oneapi-sycl-attention", "Experimental")], providers["oneapi"])
+        self.assertEqual([], providers["cpu"])
+
+    def test_minimal_leaves_every_provider_module_to_its_pack(self) -> None:
+        build = self.root / "build" / "bin" / "Release"
+        for name in ("cyxwiz-nvidia-provider.dll", "cyxwiz-opencl-provider.dll", "cyxwiz-oneapi-kernels.dll"):
+            (build / name).write_bytes(b"provider")
 
         stage, _archive = package_release.build_package(self.args("minimal"), self.script)
 
         self.assertTrue((stage / "cyxwiz-backend.dll").is_file())
-        self.assertFalse((stage / "cyxwiz-nvidia-provider.dll").exists())
+        for name in ("cyxwiz-nvidia-provider.dll", "cyxwiz-opencl-provider.dll", "cyxwiz-oneapi-kernels.dll"):
+            self.assertFalse((stage / name).exists(), name)
 
     def test_pack_profile_requires_one_optional_backend(self) -> None:
         args = self.args("pack", "--arrayfire-dir", str(self.create_arrayfire()))
