@@ -9,10 +9,35 @@
 
 #include <cyxwiz/neural_provider.h>
 
+#include <filesystem>
 #include <memory>
 #include <string>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace {
+
+// Whether a provider module is in this test program's folder, where a build
+// puts it beside the backend (`stem`: "cyxwiz-opencl-provider").
+bool ProviderModuleBesideTests(const std::string& stem) {
+#ifdef _WIN32
+    wchar_t path[MAX_PATH];
+    const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) return true;  // unknown: assume it is there
+    return std::filesystem::exists(std::filesystem::path(path).parent_path() / (stem + ".dll"));
+#else
+    (void)stem;
+    return true;
+#endif
+}
 
 // Canonical unsupported probe: attention is the next op family on the
 // track68 roadmap and no provider claims it yet (RNN, LSTM and GRU are the
@@ -264,12 +289,38 @@ TEST_CASE("An absent neural provider has a reason",
         facts.nvidia_module = ModuleState::Present;
         CHECK(Reason(DeviceType::CUDA, NeuralOp::MlpForward, facts) == BackendFallbackReason::NvidiaProviderUnavailable);
     }
-    SECTION("OpenCL is compiled into the backend: built or not, never 'not installed'") {
+    SECTION("OpenCL is a module too: built is judged by the define only when no module is found") {
         Facts facts;
         CHECK(Reason(DeviceType::OPENCL, NeuralOp::LstmForward, facts) == BackendFallbackReason::ProviderNotBuilt);
+        // The build made the module and it is not there (moved away, or the
+        // OpenCL GPU pack is not installed)
         facts.opencl_built = true;
+        CHECK(Reason(DeviceType::OPENCL, NeuralOp::LstmForward, facts) == BackendFallbackReason::ProviderNotInstalled);
+        CHECK(Reason(DeviceType::OPENCL, NeuralOp::AttentionForward, facts) ==
+              BackendFallbackReason::ProviderNotInstalled);
+        facts.opencl_module = ModuleState::WrongAbi;
+        CHECK(Reason(DeviceType::OPENCL, NeuralOp::GruBackward, facts) == BackendFallbackReason::ProviderAbiMismatch);
+        facts.opencl_built = false;
+        CHECK(Reason(DeviceType::OPENCL, NeuralOp::GruBackward, facts) == BackendFallbackReason::ProviderAbiMismatch);
+        // The module loaded and registered nothing: it found no OpenCL GPU
+        facts.opencl_module = ModuleState::Present;
         CHECK(Reason(DeviceType::OPENCL, NeuralOp::LstmForward, facts) ==
               BackendFallbackReason::OpenclProviderUnavailable);
+        // The NVIDIA module's state says nothing about OpenCL, and the reverse
+        Facts nvidia_only;
+        nvidia_only.nvidia_built = true;
+        nvidia_only.nvidia_module = ModuleState::Present;
+        CHECK(Reason(DeviceType::OPENCL, NeuralOp::LstmForward, nvidia_only) == BackendFallbackReason::ProviderNotBuilt);
+        Facts opencl_only;
+        opencl_only.opencl_built = true;
+        opencl_only.opencl_module = ModuleState::Present;
+        CHECK(Reason(DeviceType::CUDA, NeuralOp::LstmForward, opencl_only) == BackendFallbackReason::ProviderNotBuilt);
+        // In plain words, with what to do
+        Facts moved_away;
+        moved_away.opencl_built = true;
+        CHECK(cyxwiz::DescribeNeuralProviderAbsence(Reason(DeviceType::OPENCL, NeuralOp::LstmForward, moved_away),
+                                                    DeviceType::OPENCL)
+                  .Sentence() == "OpenCL provider not installed. Install the OpenCL GPU pack.");
     }
     SECTION("oneAPI: its kernel library is absent, or of another version") {
         Facts facts;
@@ -358,6 +409,12 @@ TEST_CASE("An absence reason has a name and one sentence saying what to do",
           "This build has no NVIDIA provider: install the CUDA GPU pack, or build with the gpu-dev preset.");
     CHECK(DescribeNeuralProviderAbsence(BackendFallbackReason::ProviderNotBuilt, DeviceType::OPENCL).fix ==
           "This build has no OpenCL provider: build with the gpu-dev preset.");
+    const auto opencl_missing = DescribeNeuralProviderAbsence(BackendFallbackReason::ProviderNotInstalled, DeviceType::OPENCL);
+    CHECK(opencl_missing.name == "OpenCL provider not installed");
+    CHECK(opencl_missing.fix == "Install the OpenCL GPU pack.");
+    const auto opencl_other = DescribeNeuralProviderAbsence(BackendFallbackReason::ProviderAbiMismatch, DeviceType::OPENCL);
+    CHECK(opencl_other.name == "OpenCL provider from another Engine version");
+    CHECK(opencl_other.fix == "Install the OpenCL GPU pack of this Engine version.");
 
     const auto mismatch = DescribeNeuralProviderAbsence(BackendFallbackReason::ProviderAbiMismatch, DeviceType::CUDA);
     CHECK(mismatch.name == "NVIDIA provider from another Engine version");
@@ -437,14 +494,34 @@ TEST_CASE("The registry says why no provider serves a device in this process",
     if (registry.ListServing({DeviceType::OPENCL, 0}).empty()) {
         const auto reason = WhyNoNeuralProviderServes(DeviceType::OPENCL, NeuralOp::LstmForward).reason;
 #ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
-        CHECK(reason == BackendFallbackReason::OpenclProviderUnavailable);
+        // The build made the module: beside the backend it found no OpenCL
+        // GPU; moved away, it is not installed
+        CHECK((reason == BackendFallbackReason::OpenclProviderUnavailable ||
+               reason == BackendFallbackReason::ProviderAbiMismatch ||
+               reason == BackendFallbackReason::ProviderNotInstalled));
 #else
-        CHECK(reason == BackendFallbackReason::ProviderNotBuilt);
+        CHECK((reason == BackendFallbackReason::ProviderNotBuilt ||
+               reason == BackendFallbackReason::ProviderAbiMismatch ||
+               reason == BackendFallbackReason::OpenclProviderUnavailable));
 #endif
     }
 #ifndef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER
     CHECK(WhyNoNeuralProviderServes(DeviceType::ONEAPI, NeuralOp::AttentionForward).reason ==
           BackendFallbackReason::ProviderNotBuilt);
+#endif
+#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
+    // The OpenCL provider is a module: moved away from the build, the backend
+    // still loads, no provider serves OpenCL, and a recurrent or attention
+    // request there is "not installed", in plain words
+    if (!ProviderModuleBesideTests("cyxwiz-opencl-provider")) {
+        CHECK(registry.ListServing({DeviceType::OPENCL, 0}).empty());
+        for (const NeuralOp op : {NeuralOp::LstmForward, NeuralOp::GruBackward, NeuralOp::AttentionForward}) {
+            const auto absence = WhyNoNeuralProviderServes(DeviceType::OPENCL, op);
+            CHECK(absence.reason == BackendFallbackReason::ProviderNotInstalled);
+            CHECK(absence.Sentence() == "OpenCL provider not installed. Install the OpenCL GPU pack.");
+        }
+        CHECK(cyxwiz::OpenclProviderRetentionFloorHidden() == 16);
+    }
 #endif
 }
 

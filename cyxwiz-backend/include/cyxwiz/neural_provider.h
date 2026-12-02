@@ -428,7 +428,8 @@ CYXWIZ_API void SetNeuralProvidersDisabledForTesting(bool disabled);
 CYXWIZ_API bool NeuralProvidersDisabledForTesting();
 
 // The run-time interface of a provider module (cyxwiz-nvidia-provider,
-// TOFIX178 1.0(c)): it exports cyxwiz_<name>_abi() returning this number and
+// TOFIX178 1.0(c); cyxwiz-opencl-provider, TOFIX116 S3): it exports
+// cyxwiz_<name>_abi() returning this number and
 // cyxwiz_<name>_register(NeuralProviderRegistry*). A module with another
 // number is not loaded. Raise it when the provider interface changes.
 // 2: the small-MLP, Adam and PPO ops (MlpForward/Backward, AdamStep,
@@ -456,9 +457,12 @@ CYXWIZ_API bool NvidiaProviderDeviceMemoryForTesting(size_t& free_bytes,
 // OpenclProviderBelowRetentionFloor so they stay on the portable path. The
 // tenant measured 0.82x of native CPU at hidden=8 and 2.4x at hidden=16;
 // the CUDA tenant has no floor because it is never slower (GRU ruling).
+// The value is the OpenCL provider module's; 16 while the module is not
+// loaded.
 CYXWIZ_API size_t OpenclProviderRetentionFloorHidden();
 // Test-only: override the floor (0 disables it) so small-tuple parity tests
-// keep exercising the provider math. Never set in production code.
+// keep exercising the provider math; no effect while the module is not
+// loaded. Never set in production code.
 CYXWIZ_API void SetOpenclProviderRetentionFloorForTesting(size_t hidden_floor);
 #endif
 
@@ -493,8 +497,9 @@ CYXWIZ_API bool NeuralProviderOfferedFor(DeviceType platform, NeuralOp op);
 //    when this build made the module (CYXWIZ_HAS_NVIDIA_DNN_PROVIDER), else
 //    provider_not_built. A module that is found is used whatever the build
 //    flag says, so "built" is judged by the define only when none is found;
-//  - OpenCL: compiled out: provider_not_built; compiled in and no OpenCL GPU
-//    was found: opencl_provider_unavailable;
+//  - OpenCL: the same as NVIDIA, for its module (cyxwiz-opencl-provider,
+//    CYXWIZ_HAS_OPENCL_DNN_PROVIDER), with opencl_provider_unavailable when it
+//    loaded and found no OpenCL GPU;
 //  - oneAPI: compiled out: provider_not_built; the kernel library is absent:
 //    provider_not_installed; it has another ABI: provider_abi_mismatch.
 // Meant for the case where ListServing is empty; when a provider does serve

@@ -363,11 +363,11 @@ void TestNativeProviderSelectionPlacement() {
           "opencl-targeted run must keep its portable placement reason");
     Check(opencl_placement.expected_backend == "CPU",
           "opencl-targeted run must keep its portable expected backend");
-    // Either no tenant serves OpenCL (mismatch note) or the OpenCL tenant
-    // is registered and declines the fixture tuple itself; both are
-    // explained, and neither selects the CUDA stub.
-    Check(opencl_placement.explanation.find("do not serve the run's target "
-                                            "device (opencl)") !=
+    // Either no tenant serves OpenCL (the OpenCL provider module is not
+    // there: the note says why) or the OpenCL tenant is registered and
+    // declines the fixture tuple itself; both are explained, and neither
+    // selects the CUDA stub.
+    Check(opencl_placement.explanation.find("No native provider serves the run's device (opencl") !=
                   std::string::npos ||
               opencl_placement.explanation.find(
                   "Native provider (cyxwiz.opencl-cell) declined") !=

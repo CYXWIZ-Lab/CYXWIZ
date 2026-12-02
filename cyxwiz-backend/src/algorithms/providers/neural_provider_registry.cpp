@@ -3,7 +3,9 @@
 #include "cyxwiz/gpu_execution_modes.h"
 #include "cyxwiz/neural_provider_dispatch.h"
 #include "neural_provider_absence.h"
+#include "neural_provider_modules.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <filesystem>
@@ -37,140 +39,249 @@ void SetNeuralProvidersDisabledForTesting(bool disabled) {
 
 bool NeuralProvidersDisabledForTesting() { return g_neural_providers_disabled_for_testing.load(); }
 
-// The NVIDIA provider is a module of its own (cyxwiz-nvidia-provider,
-// TOFIX178 1.0(c)), loaded at first use: installed with the CUDA GPU pack,
-// or next to the backend in a build. Absent, NVIDIA devices use the
-// portable path.
+// The provider modules (neural_provider_modules.h): cyxwiz-nvidia-provider
+// (TOFIX178 1.0(c)) and cyxwiz-opencl-provider (TOFIX116 S3), each loaded at
+// the registry's first use: installed with its GPU pack, or beside the backend
+// in a build. Absent, their devices use the portable path.
+namespace provider_modules {
+
 namespace {
 
+struct ModuleSpec {
+    Module module;
+    DeviceType platform;
+    const char* word;  // "NVIDIA": "NVIDIA neural provider module ..."
 #if defined(_WIN32)
-constexpr const wchar_t* kNvidiaProviderModule = L"cyxwiz-nvidia-provider.dll";
+    const wchar_t* file;
 #else
-constexpr const char* kNvidiaProviderModule = "libcyxwiz-nvidia-provider.so";
+    const char* file;
+#endif
+    const char* abi_symbol;
+    const char* register_symbol;
+    bool built;        // CYXWIZ_HAS_*_DNN_PROVIDER: this build made the module
+    bool route_built;  // the build has the device family's ArrayFire route
+};
+
+#ifdef CYXWIZ_HAS_NVIDIA_DNN_PROVIDER
+constexpr bool kNvidiaBuilt = true;
+#else
+constexpr bool kNvidiaBuilt = false;
+#endif
+#ifdef CYXWIZ_ENABLE_CUDA
+constexpr bool kCudaRoute = true;
+#else
+constexpr bool kCudaRoute = false;
+#endif
+#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
+constexpr bool kOpenclBuilt = true;
+#else
+constexpr bool kOpenclBuilt = false;
+#endif
+#ifdef CYXWIZ_ENABLE_OPENCL
+constexpr bool kOpenclRoute = true;
+#else
+constexpr bool kOpenclRoute = false;
 #endif
 
-struct NvidiaProviderModule {
+#if defined(_WIN32)
+#define CYXWIZ_PROVIDER_MODULE_FILE(stem) L"" stem ".dll"
+#else
+#define CYXWIZ_PROVIDER_MODULE_FILE(stem) "lib" stem ".so"
+#endif
+
+constexpr ModuleSpec kModules[] = {
+    {Module::Nvidia, DeviceType::CUDA, "NVIDIA", CYXWIZ_PROVIDER_MODULE_FILE("cyxwiz-nvidia-provider"),
+     "cyxwiz_nvidia_provider_abi", "cyxwiz_nvidia_provider_register", kNvidiaBuilt, kCudaRoute},
+    {Module::Opencl, DeviceType::OPENCL, "OpenCL", CYXWIZ_PROVIDER_MODULE_FILE("cyxwiz-opencl-provider"),
+     "cyxwiz_opencl_provider_abi", "cyxwiz_opencl_provider_register", kOpenclBuilt, kOpenclRoute},
+};
+
+#undef CYXWIZ_PROVIDER_MODULE_FILE
+
+const ModuleSpec& Spec(Module module) {
+    for (const auto& spec : kModules)
+        if (spec.module == module) return spec;
+    return kModules[0];
+}
+
+struct LoadedModule {
+    void* handle = nullptr;
     void (*register_fn)(NeuralProviderRegistry*) = nullptr;
-    bool (*device_memory_fn)(size_t*, size_t*) = nullptr;
-    // What the one load attempt of the process found (the reason an NVIDIA
-    // device has no provider: WhyNoNeuralProviderServes)
+    // What the one load attempt of the process found (the reason a device
+    // of the module's family has no provider: WhyNoNeuralProviderServes)
     provider_absence::ModuleState state = provider_absence::ModuleState::NotFound;
 };
 
-void* NvidiaProviderSymbol(void* module, const char* name) {
+void* SymbolOf(void* handle, const char* name) {
 #if defined(_WIN32)
-    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(module), name));
+    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(handle), name));
 #else
-    return dlsym(module, name);
+    return dlsym(handle, name);
 #endif
 }
 
-// The module next to this backend library (a build's bin folder).
-#if defined(_WIN32)
-std::filesystem::path BesideBackend() {
-    HMODULE self = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            reinterpret_cast<LPCWSTR>(&BesideBackend), &self))
-        return {};
-    wchar_t path[MAX_PATH];
-    const DWORD length = GetModuleFileNameW(self, path, MAX_PATH);
-    if (length == 0 || length == MAX_PATH) return {};
-    return std::filesystem::path(path).parent_path() / kNvidiaProviderModule;
-}
-#else
-std::filesystem::path BesideBackend() {
-    Dl_info info{};
-    if (dladdr(reinterpret_cast<void*>(&BesideBackend), &info) == 0 || !info.dli_fname) return {};
-    return std::filesystem::path(info.dli_fname).parent_path() / kNvidiaProviderModule;
-}
-#endif
+std::string FileName(const ModuleSpec& spec) { return std::filesystem::path(spec.file).string(); }
 
-const NvidiaProviderModule& LoadNvidiaProviderModule() {
-    static const NvidiaProviderModule module = [] {
-        NvidiaProviderModule loaded;
-        void* handle = nullptr;
-        std::string where;
-        const std::filesystem::path beside = BesideBackend();
+LoadedModule Load(const ModuleSpec& spec) {
+    LoadedModule loaded;
+    void* handle = nullptr;
+    std::string where;
+    const std::filesystem::path backend_dir = BackendDirectory();
+    const std::filesystem::path beside = backend_dir.empty() ? std::filesystem::path() : backend_dir / spec.file;
+    std::error_code ec;
 #if defined(_WIN32)
-        // The runtime's DLL folders (the GPU packs), then the backend's own.
-        handle = LoadLibraryW(kNvidiaProviderModule);
-        if (!handle && !beside.empty() && std::filesystem::exists(beside))
-            handle = LoadLibraryExW(beside.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-        if (handle) {
-            wchar_t path[MAX_PATH];
-            const DWORD length = GetModuleFileNameW(static_cast<HMODULE>(handle), path, MAX_PATH);
-            where = length > 0 && length < MAX_PATH ? std::filesystem::path(path).string() : "cyxwiz-nvidia-provider.dll";
-        }
+    // The runtime's DLL folders (the GPU packs), then the backend's own.
+    handle = LoadLibraryW(spec.file);
+    if (!handle && !beside.empty() && std::filesystem::exists(beside, ec))
+        handle = LoadLibraryExW(beside.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (handle) {
+        wchar_t path[MAX_PATH];
+        const DWORD length = GetModuleFileNameW(static_cast<HMODULE>(handle), path, MAX_PATH);
+        where = length > 0 && length < MAX_PATH ? std::filesystem::path(path).string() : FileName(spec);
+    }
 #else
-        handle = dlopen(kNvidiaProviderModule, RTLD_NOW | RTLD_LOCAL);
-        if (!handle && !beside.empty() && std::filesystem::exists(beside))
-            handle = dlopen(beside.c_str(), RTLD_NOW | RTLD_LOCAL);
-        if (handle) where = kNvidiaProviderModule;
+    handle = dlopen(spec.file, RTLD_NOW | RTLD_LOCAL);
+    if (!handle && !beside.empty() && std::filesystem::exists(beside, ec))
+        handle = dlopen(beside.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (handle) where = spec.file;
 #endif
-        if (!handle) {
-            // Once per process (this is the one load attempt). Info where the
-            // build has an ArrayFire CUDA route, so a CUDA run on ArrayFire
-            // alone is explained in the log; Debug in a build without one,
-            // where no NVIDIA provider could ever be used.
-            const std::string name = beside.empty() ? std::string("cyxwiz-nvidia-provider") : beside.filename().string();
-#ifdef CYXWIZ_HAS_NVIDIA_DNN_PROVIDER
-            const BackendFallbackReason reason = BackendFallbackReason::ProviderNotInstalled;
-#else
-            const BackendFallbackReason reason = BackendFallbackReason::ProviderNotBuilt;
-#endif
-            const NeuralProviderAbsence absence = DescribeNeuralProviderAbsence(reason, DeviceType::CUDA);
-#ifdef CYXWIZ_ENABLE_CUDA
-            spdlog::info("NVIDIA neural provider module not found ({}): NVIDIA devices run on ArrayFire alone "
-                         "(reason={}). {}",
-                         name, BackendFallbackReasonName(reason), absence.fix);
-#else
-            spdlog::debug("NVIDIA neural provider module not found ({}): this build has no CUDA route (reason={})",
-                          name, BackendFallbackReasonName(reason));
-#endif
-            return loaded;
+    if (!handle) {
+        // Once per process (this is the one load attempt). Info where the
+        // build has the device family's ArrayFire route, so a run there on
+        // ArrayFire alone is explained in the log; Debug in a build without
+        // it, where the provider could never be used.
+        const BackendFallbackReason reason =
+            spec.built ? BackendFallbackReason::ProviderNotInstalled : BackendFallbackReason::ProviderNotBuilt;
+        if (spec.route_built) {
+            spdlog::info("{} neural provider module not found ({}): {} devices run on ArrayFire alone (reason={}). {}",
+                         spec.word, FileName(spec), spec.word, BackendFallbackReasonName(reason),
+                         DescribeNeuralProviderAbsence(reason, spec.platform).fix);
+        } else {
+            spdlog::debug("{} neural provider module not found ({}): this build has no {} route (reason={})",
+                          spec.word, FileName(spec), NeuralDevicePlatformName(spec.platform),
+                          BackendFallbackReasonName(reason));
         }
-        const auto abi = reinterpret_cast<int (*)()>(NvidiaProviderSymbol(handle, "cyxwiz_nvidia_provider_abi"));
-        const auto register_fn = reinterpret_cast<void (*)(NeuralProviderRegistry*)>(
-            NvidiaProviderSymbol(handle, "cyxwiz_nvidia_provider_register"));
-        if (!abi || !register_fn) {
-            loaded.state = provider_absence::ModuleState::WrongAbi;
-            spdlog::warn("NVIDIA neural provider module {} lacks its entry points; not used (reason={})", where,
-                         BackendFallbackReasonName(BackendFallbackReason::ProviderAbiMismatch));
-            return loaded;
-        }
-        if (abi() != CYXWIZ_NEURAL_PROVIDER_MODULE_ABI) {
-            loaded.state = provider_absence::ModuleState::WrongAbi;
-            spdlog::warn("NVIDIA neural provider module {} has ABI {}, this Engine needs {}; not used (reason={}). {}",
-                         where, abi(), CYXWIZ_NEURAL_PROVIDER_MODULE_ABI,
-                         BackendFallbackReasonName(BackendFallbackReason::ProviderAbiMismatch),
-                         DescribeNeuralProviderAbsence(BackendFallbackReason::ProviderAbiMismatch, DeviceType::CUDA).fix);
-            return loaded;
-        }
-        // The module stays loaded for the process: its provider lives in
-        // the registry until exit.
-        loaded.state = provider_absence::ModuleState::Present;
-        loaded.register_fn = register_fn;
-        loaded.device_memory_fn = reinterpret_cast<bool (*)(size_t*, size_t*)>(
-            NvidiaProviderSymbol(handle, "cyxwiz_nvidia_provider_device_memory"));
-        spdlog::info("NVIDIA neural provider module loaded: {}", where);
         return loaded;
-    }();
-    return module;
+    }
+    loaded.handle = handle;
+    const auto abi = reinterpret_cast<int (*)()>(SymbolOf(handle, spec.abi_symbol));
+    const auto register_fn =
+        reinterpret_cast<void (*)(NeuralProviderRegistry*)>(SymbolOf(handle, spec.register_symbol));
+    if (!abi || !register_fn) {
+        loaded.state = provider_absence::ModuleState::WrongAbi;
+        spdlog::warn("{} neural provider module {} lacks its entry points; not used (reason={})", spec.word, where,
+                     BackendFallbackReasonName(BackendFallbackReason::ProviderAbiMismatch));
+        return loaded;
+    }
+    if (abi() != CYXWIZ_NEURAL_PROVIDER_MODULE_ABI) {
+        loaded.state = provider_absence::ModuleState::WrongAbi;
+        spdlog::warn("{} neural provider module {} has ABI {}, this Engine needs {}; not used (reason={}). {}",
+                     spec.word, where, abi(), CYXWIZ_NEURAL_PROVIDER_MODULE_ABI,
+                     BackendFallbackReasonName(BackendFallbackReason::ProviderAbiMismatch),
+                     DescribeNeuralProviderAbsence(BackendFallbackReason::ProviderAbiMismatch, spec.platform).fix);
+        return loaded;
+    }
+    // The module stays loaded for the process: its provider lives in the
+    // registry until exit.
+    loaded.state = provider_absence::ModuleState::Present;
+    loaded.register_fn = register_fn;
+    spdlog::info("{} neural provider module loaded: {}", spec.word, where);
+    return loaded;
+}
+
+// The one load attempt of each module in the process, made at its first use.
+const LoadedModule& Loaded(Module module) {
+    if (module == Module::Nvidia) {
+        static const LoadedModule nvidia = Load(Spec(Module::Nvidia));
+        return nvidia;
+    }
+    static const LoadedModule opencl = Load(Spec(Module::Opencl));
+    return opencl;
 }
 
 }  // namespace
 
+provider_absence::ModuleState State(Module module) { return Loaded(module).state; }
+
+void* Symbol(Module module, const char* name) {
+    const LoadedModule& loaded = Loaded(module);
+    return loaded.state == provider_absence::ModuleState::Present ? SymbolOf(loaded.handle, name) : nullptr;
+}
+
+void Register(Module module, NeuralProviderRegistry& registry) {
+    if (const auto& loaded = Loaded(module); loaded.register_fn) loaded.register_fn(&registry);
+}
+
+std::filesystem::path BackendDirectory() {
+#if defined(_WIN32)
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&BackendDirectory), &self))
+        return {};
+    wchar_t path[MAX_PATH];
+    const DWORD length = GetModuleFileNameW(self, path, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) return {};
+    return std::filesystem::path(path).parent_path();
+#else
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<void*>(&BackendDirectory), &info) == 0 || !info.dli_fname) return {};
+    return std::filesystem::path(info.dli_fname).parent_path();
+#endif
+}
+
+std::filesystem::path Locate(const char* file_name) {
+    std::error_code ec;
+#if defined(_WIN32)
+    // The order LoadLibrary searches by name: the Engine's folder, the system
+    // folders, then PATH (where the bootstrapper puts the GPU packs' runtime
+    // folders).
+    const std::wstring name = std::filesystem::path(file_name).wstring();
+    wchar_t found[MAX_PATH];
+    const DWORD length = SearchPathW(nullptr, name.c_str(), nullptr, MAX_PATH, found, nullptr);
+    if (length > 0 && length < MAX_PATH) return std::filesystem::path(found);
+#else
+#if defined(__APPLE__)
+    const char* search = std::getenv("DYLD_LIBRARY_PATH");
+#else
+    const char* search = std::getenv("LD_LIBRARY_PATH");
+#endif
+    const std::string folders = search ? search : "";
+    for (size_t start = 0; start <= folders.size();) {
+        const size_t end = std::min(folders.find(':', start), folders.size());
+        const std::filesystem::path folder = folders.substr(start, end - start);
+        if (!folder.empty() && std::filesystem::exists(folder / file_name, ec)) return folder / file_name;
+        start = end + 1;
+    }
+#endif
+    const std::filesystem::path beside = BackendDirectory();
+    if (!beside.empty() && std::filesystem::exists(beside / file_name, ec)) return beside / file_name;
+    return {};
+}
+
+}  // namespace provider_modules
+
 #ifdef CYXWIZ_HAS_NVIDIA_DNN_PROVIDER
 bool NvidiaProviderDeviceMemoryForTesting(size_t& free_bytes, size_t& total_bytes) {
     free_bytes = total_bytes = 0;
-    const auto& module = LoadNvidiaProviderModule();
-    return module.device_memory_fn && module.device_memory_fn(&free_bytes, &total_bytes);
+    const auto device_memory = reinterpret_cast<provider_modules::NvidiaDeviceMemoryFn>(
+        provider_modules::Symbol(provider_modules::Module::Nvidia, provider_modules::kNvidiaDeviceMemory));
+    return device_memory && device_memory(&free_bytes, &total_bytes);
 }
 #endif
 #ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
-// Defined in opencl_cell_provider.cpp; registers when an OpenCL GPU device
-// is enumerated. Tenant #2 of the device-keyed dispatch.
-void RegisterOpenclCellNeuralProvider(NeuralProviderRegistry& registry);
+// The floor is the OpenCL module's (its policy): read and set there; the
+// default when the module is not loaded.
+size_t OpenclProviderRetentionFloorHidden() {
+    const auto floor = reinterpret_cast<provider_modules::OpenclRetentionFloorFn>(
+        provider_modules::Symbol(provider_modules::Module::Opencl, provider_modules::kOpenclRetentionFloor));
+    return floor ? floor() : provider_modules::kOpenclRetentionFloorHiddenDefault;
+}
+
+void SetOpenclProviderRetentionFloorForTesting(size_t hidden_floor) {
+    const auto set_floor = reinterpret_cast<provider_modules::OpenclSetRetentionFloorFn>(
+        provider_modules::Symbol(provider_modules::Module::Opencl, provider_modules::kOpenclSetRetentionFloor));
+    if (set_floor) set_floor(hidden_floor);
+}
 #endif
 #ifdef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER
 // Defined in oneapi_sycl_provider.cpp; registers when the SYCL kernel
@@ -236,19 +347,19 @@ NeuralProviderAbsence DescribeNeuralProviderAbsence(BackendFallbackReason reason
                                : "This build has no " + provider + " provider: build with the gpu-dev preset.";
         break;
     case R::ProviderNotInstalled:
+        // The NVIDIA and OpenCL providers come with their GPU packs
         absence.name = oneapi ? std::string("oneAPI kernel library not installed") : provider + " provider not installed";
-        absence.fix = cuda     ? "Install the CUDA GPU pack."
-                      : oneapi ? "Put cyxwiz-oneapi-kernels beside the Engine's backend library (a gpu-dev build "
-                                 "makes it), then restart the Engine."
-                               : "Reinstall the Engine: its " + provider + " provider is missing.";
+        absence.fix = oneapi ? std::string("Put cyxwiz-oneapi-kernels beside the Engine's backend library (a gpu-dev "
+                                           "build makes it), then restart the Engine.")
+                             : "Install the " + std::string(cuda ? "CUDA" : provider) + " GPU pack.";
         break;
     case R::ProviderAbiMismatch:
         absence.name = (oneapi ? std::string("oneAPI kernel library") : provider + " provider") +
                        " from another Engine version";
-        absence.fix = cuda     ? "Install the CUDA GPU pack of this Engine version."
-                      : oneapi ? "Rebuild or reinstall cyxwiz-oneapi-kernels for this Engine version, then restart "
-                                 "the Engine."
-                               : "Reinstall the " + provider + " provider of this Engine version.";
+        absence.fix = oneapi ? std::string("Rebuild or reinstall cyxwiz-oneapi-kernels for this Engine version, then "
+                                           "restart the Engine.")
+                             : "Install the " + std::string(cuda ? "CUDA" : provider) +
+                                   " GPU pack of this Engine version.";
         break;
     case R::ProviderDisabled:
         absence.name = "Neural providers turned off";
@@ -298,7 +409,10 @@ NeuralProviderAbsence WhyNoNeuralProviderServes(DeviceType platform, NeuralOp op
     if (platform == DeviceType::ONEAPI) facts.oneapi_kernels = OneapiKernelLibraryState();
 #endif
     // The one load attempt of the process, made here if nothing asked before
-    if (platform == DeviceType::CUDA && !facts.disabled) facts.nvidia_module = LoadNvidiaProviderModule().state;
+    if (platform == DeviceType::CUDA && !facts.disabled)
+        facts.nvidia_module = provider_modules::State(provider_modules::Module::Nvidia);
+    if (platform == DeviceType::OPENCL && !facts.disabled)
+        facts.opencl_module = provider_modules::State(provider_modules::Module::Opencl);
     return DescribeNeuralProviderAbsence(provider_absence::Reason(platform, op, facts), platform);
 }
 
@@ -413,10 +527,8 @@ NeuralProviderRegistry& NeuralProviderRegistry::Instance() {
     static NeuralProviderRegistry registry;
     static std::once_flag built_ins_registered;
     std::call_once(built_ins_registered, [] {
-        if (const auto& nvidia = LoadNvidiaProviderModule(); nvidia.register_fn) nvidia.register_fn(&registry);
-#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
-        RegisterOpenclCellNeuralProvider(registry);
-#endif
+        provider_modules::Register(provider_modules::Module::Nvidia, registry);
+        provider_modules::Register(provider_modules::Module::Opencl, registry);
 #ifdef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER
         RegisterOneapiSyclNeuralProvider(registry);
 #endif

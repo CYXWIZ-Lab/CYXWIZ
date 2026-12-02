@@ -19,6 +19,7 @@
 #include "cyxwiz/neural_provider.h"
 
 #include "neural_provider_absence.h"
+#include "neural_provider_modules.h"
 #include "oneapi_kernel_library_check.h"
 
 #include "../../../oneapi/cyxwiz_oneapi_kernels.h"
@@ -59,25 +60,6 @@ constexpr const char* kKernelLibrary = "cyxwiz-oneapi-kernels.dll";
 constexpr const char* kKernelLibrary = "libcyxwiz-oneapi-kernels.so";
 #endif
 
-// Directory of the module holding this code (the backend library).
-std::filesystem::path BackendDirectory() {
-#ifdef _WIN32
-    HMODULE module = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            reinterpret_cast<LPCWSTR>(&BackendDirectory), &module)) {
-        return {};
-    }
-    wchar_t path[MAX_PATH] = {};
-    const DWORD length = GetModuleFileNameW(module, path, MAX_PATH);
-    if (length == 0 || length >= MAX_PATH) return {};
-    return std::filesystem::path(path).parent_path();
-#else
-    Dl_info info{};
-    if (dladdr(reinterpret_cast<void*>(&BackendDirectory), &info) == 0 || !info.dli_fname) return {};
-    return std::filesystem::path(info.dli_fname).parent_path();
-#endif
-}
-
 bool ArrayFireOneapiLoaded() { return detail::IsLibraryLoaded("afoneapi"); }
 
 // How the process found the kernel library: not checked yet (Present until a
@@ -103,7 +85,7 @@ namespace {
 // for the process).
 class KernelLibrary {
 public:
-    // installed: the library beside the backend, whose verdict the absence
+    // installed: the installed library (provider_modules::Locate), whose verdict the absence
     // reason reports (OneapiKernelLibraryState); false for a check of another file.
     explicit KernelLibrary(std::filesystem::path path, bool installed = true)
         : path_(std::move(path)), installed_(installed) {}
@@ -430,17 +412,17 @@ BackendFallbackReason CheckOneapiKernelLibraryForTesting(const std::string& path
 // How the process found the kernel library, for the reason a oneAPI device
 // has no provider (WhyNoNeuralProviderServes)
 provider_absence::ModuleState OneapiKernelLibraryState() {
-    std::error_code ec;
-    if (!std::filesystem::exists(BackendDirectory() / kKernelLibrary, ec)) return provider_absence::ModuleState::NotFound;
+    if (provider_modules::Locate(kKernelLibrary).empty()) return provider_absence::ModuleState::NotFound;
     return g_kernel_state.load();
 }
 
 void RegisterOneapiSyclNeuralProvider(NeuralProviderRegistry& registry) {
-    const std::filesystem::path library = BackendDirectory() / kKernelLibrary;
-    std::error_code ec;
-    if (!std::filesystem::exists(library, ec)) {
+    // Where the provider modules are looked for: the library search path (the
+    // oneAPI GPU pack's runtime folder), then beside the backend
+    const std::filesystem::path library = provider_modules::Locate(kKernelLibrary);
+    if (library.empty()) {
         spdlog::info("oneAPI neural provider not registered (reason={}): {} is not installed. {}",
-                     BackendFallbackReasonName(BackendFallbackReason::ProviderNotInstalled), library.string(),
+                     BackendFallbackReasonName(BackendFallbackReason::ProviderNotInstalled), kKernelLibrary,
                      DescribeNeuralProviderAbsence(BackendFallbackReason::ProviderNotInstalled, DeviceType::ONEAPI).fix);
         return;
     }

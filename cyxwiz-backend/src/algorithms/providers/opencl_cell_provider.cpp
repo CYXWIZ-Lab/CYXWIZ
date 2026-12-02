@@ -43,6 +43,7 @@
 #include <spdlog/spdlog.h>
 
 #include "../../core/loaded_library.h"
+#include "neural_provider_modules.h"
 #include "opencl_device_match.h"
 
 #include <algorithm>
@@ -64,9 +65,10 @@ constexpr const char* kProviderId = "cyxwiz.opencl-cell";
 constexpr const char* kProviderSemver = "0.4.0-retention-floor";
 // Owner ruling 2026-09-23 (track68): below this hidden size the tenant is
 // slower than native CPU (0.82x at hidden=8; 2.4x at hidden=16), so it
-// declines and the layer keeps the portable path. Test-overridable only.
-constexpr size_t kDefaultRetentionFloorHidden = 16;
-std::atomic<size_t> g_retention_floor_hidden{kDefaultRetentionFloorHidden};
+// declines and the layer keeps the portable path. Test-overridable only
+// (SetOpenclProviderRetentionFloorForTesting, through the module's entry
+// point).
+std::atomic<size_t> g_retention_floor_hidden{provider_modules::kOpenclRetentionFloorHiddenDefault};
 
 // Row-major float kernels. Layout conventions match the CUDA provider and
 // the CPU references: x is [batch, seq, features], the row index of the
@@ -2082,23 +2084,6 @@ private:
 
 } // namespace
 
-size_t OpenclProviderRetentionFloorHidden() {
-    return g_retention_floor_hidden.load();
-}
-
-void SetOpenclProviderRetentionFloorForTesting(size_t hidden_floor) {
-    g_retention_floor_hidden.store(hidden_floor);
-}
-
-// For NeuralProviderRuntimeDevice (neural_provider_dispatch.cpp)
-bool OpenclCellProviderGpuIndex(const INeuralNetworkProvider& provider, const NeuralDeviceTarget& target, int& index,
-                                std::string& why) {
-    const auto* opencl = dynamic_cast<const OpenclCellProvider*>(&provider);
-    if (!opencl) return false;
-    index = opencl->GpuIndexFor(target, why);
-    return index >= 0;
-}
-
 void RegisterOpenclCellNeuralProvider(NeuralProviderRegistry& registry) {
     const OpenclRuntimeProbe probe = ProbeOpenclRuntime();
     if (!probe.ok) {
@@ -2114,5 +2099,48 @@ void RegisterOpenclCellNeuralProvider(NeuralProviderRegistry& registry) {
 }
 
 } // namespace cyxwiz
+
+// The module's entry points (cyxwiz-opencl-provider, TOFIX116 S3): the backend
+// loads this library at run time and calls them; see
+// neural_provider_modules.h and the module table in neural_provider_registry.cpp.
+#if defined(_WIN32)
+#define CYXWIZ_OPENCL_PROVIDER_EXPORT extern "C" __declspec(dllexport)
+#else
+#define CYXWIZ_OPENCL_PROVIDER_EXPORT extern "C" __attribute__((visibility("default")))
+#endif
+
+CYXWIZ_OPENCL_PROVIDER_EXPORT int cyxwiz_opencl_provider_abi() { return CYXWIZ_NEURAL_PROVIDER_MODULE_ABI; }
+
+CYXWIZ_OPENCL_PROVIDER_EXPORT void cyxwiz_opencl_provider_register(cyxwiz::NeuralProviderRegistry* registry) {
+    if (registry) cyxwiz::RegisterOpenclCellNeuralProvider(*registry);
+}
+
+// For NeuralProviderRuntimeDevice (neural_provider_dispatch.cpp): the index,
+// in the provider's own list of GPUs, of ArrayFire's OpenCL device
+// `target->device_id`; false, with why, when `provider` is not this module's
+// provider or it has no GPU for it.
+CYXWIZ_OPENCL_PROVIDER_EXPORT bool cyxwiz_opencl_provider_gpu_index(const cyxwiz::INeuralNetworkProvider* provider,
+                                                                   const cyxwiz::NeuralDeviceTarget* target,
+                                                                   int* index, char* why, size_t why_size) {
+    if (why && why_size > 0) why[0] = '\0';
+    const auto* opencl = dynamic_cast<const cyxwiz::OpenclCellProvider*>(provider);
+    if (!opencl || !target || !index) return false;
+    std::string reason;
+    *index = opencl->GpuIndexFor(*target, reason);
+    if (why && why_size > 0 && !reason.empty()) {
+        const size_t n = std::min(reason.size(), why_size - 1);
+        std::memcpy(why, reason.data(), n);
+        why[n] = '\0';
+    }
+    return *index >= 0;
+}
+
+CYXWIZ_OPENCL_PROVIDER_EXPORT size_t cyxwiz_opencl_provider_retention_floor() {
+    return cyxwiz::g_retention_floor_hidden.load();
+}
+
+CYXWIZ_OPENCL_PROVIDER_EXPORT void cyxwiz_opencl_provider_set_retention_floor(size_t hidden_floor) {
+    cyxwiz::g_retention_floor_hidden.store(hidden_floor);
+}
 
 #endif // CYXWIZ_HAS_OPENCL_DNN_PROVIDER

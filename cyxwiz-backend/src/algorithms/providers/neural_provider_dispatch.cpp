@@ -1,4 +1,5 @@
 #include "cyxwiz/neural_provider_dispatch.h"
+#include "neural_provider_modules.h"
 
 
 #include <spdlog/spdlog.h>
@@ -410,29 +411,21 @@ std::vector<NeuralOpRequest> ReferenceProviderRequests(const DeclaredComputePath
     return requests;
 }
 
-#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
-// Defined in opencl_cell_provider.cpp: the index, in the OpenCL provider's own
-// list of GPUs, of ArrayFire's OpenCL device `target.device_id`; false, with
-// why, when `provider` is not the OpenCL provider or it has no GPU for it.
-bool OpenclCellProviderGpuIndex(const INeuralNetworkProvider& provider, const NeuralDeviceTarget& target, int& index,
-                                std::string& why);
-#endif
-
 std::string NeuralProviderRuntimeDevice(const INeuralNetworkProvider* provider, const NeuralDeviceTarget& target) {
     std::string device =
         std::string(NeuralDevicePlatformName(target.platform)) + ":" + std::to_string(target.device_id);
-#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
+    // The OpenCL provider keeps its own list of GPUs: its index for
+    // ArrayFire's device, from the OpenCL module (cyxwiz-opencl-provider)
     if (provider && provider->Platform() == DeviceType::OPENCL && target.platform == DeviceType::OPENCL) {
+        const auto gpu_index = reinterpret_cast<provider_modules::OpenclGpuIndexFn>(
+            provider_modules::Symbol(provider_modules::Module::Opencl, provider_modules::kOpenclGpuIndex));
         int index = -1;
-        std::string why;
-        if (OpenclCellProviderGpuIndex(*provider, target, index, why))
+        char why[512] = {};
+        if (gpu_index && gpu_index(provider, &target, &index, why, sizeof(why)))
             device += ", provider GPU " + std::to_string(index);
-        else if (!why.empty())
-            device += ", no provider GPU (" + why + ")";
+        else if (gpu_index && why[0] != '\0')
+            device += ", no provider GPU (" + std::string(why) + ")";
     }
-#else
-    (void)provider;
-#endif
     return device;
 }
 

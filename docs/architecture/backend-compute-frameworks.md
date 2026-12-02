@@ -15,8 +15,8 @@ and are selected per run by the device the run targets:
 | --- | --- | --- |
 | ArrayFire | every layer, loss, optimizer and normalisation on every device, the CPU included (the CPU route is ArrayFire's CPU backend; there is no native CPU path) | default for everything, and whatever no provider runs |
 | `cyxwiz.nvidia-cublas-cell` | recurrent training (RNN/LSTM/GRU, stacked, bidirectional), Conv2D forward / backward, attention, and for RL the fused small networks (Dense + activations), PPO's sampling, loss and GAE and the joint Adam step, on CUDA | run targets a CUDA device and the `cyxwiz-nvidia-provider` module is installed |
-| `cyxwiz.opencl-cell` | recurrent training and attention on OpenCL GPUs | run targets an OpenCL GPU; recurrent hidden >= 16 |
-| `cyxwiz.oneapi-sycl-attention` | attention on oneAPI | run targets a oneAPI device and `cyxwiz-oneapi-kernels` of this version is installed |
+| `cyxwiz.opencl-cell` | recurrent training and attention on OpenCL GPUs | run targets an OpenCL GPU and the `cyxwiz-opencl-provider` module is installed; recurrent hidden >= 16 |
+| `cyxwiz.oneapi-sycl-attention` | attention on oneAPI | run targets a oneAPI device and `cyxwiz-oneapi-kernels` of this version is installed (on the library path, as a GPU pack's `runtime/` is, or beside `cyxwiz-backend`) |
 
 **LibTorch is not a backend compute framework of the engine.** It is the
 numerical oracle for parity tests: `test_computation_truth_transformer_primitives`
@@ -76,6 +76,33 @@ convolution), with NVIDIA cuBLAS for the matrix multiplies.
 - `CYXWIZ_DISABLE_NEURAL_PROVIDERS=1` hides every provider for a process (the
   portable path everywhere), for diagnosis and tests.
 
+## The OpenCL provider (`cyxwiz.opencl-cell`) and the oneAPI kernels
+
+The OpenCL provider is a module of its own too, `cyxwiz-opencl-provider`
+(`.dll` / `.so`), built with `CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER=ON` and an
+OpenCL SDK (headers and the `OpenCL` import library; the vcpkg port `opencl`
+or a GPU toolkit's). `cyxwiz-backend` imports no OpenCL library: the module
+imports the system's OpenCL ICD loader, which the GPU driver installs.
+
+- **One loader for both modules.** The registry loads each module once per
+  process, at its first use, from a two-row table
+  (`neural_provider_registry.cpp`, `neural_provider_modules.h`): by name,
+  then from beside the backend. The OpenCL module exports
+  `cyxwiz_opencl_provider_abi` (the same `CYXWIZ_NEURAL_PROVIDER_MODULE_ABI`),
+  `cyxwiz_opencl_provider_register`, and optional entry points for its own
+  GPU index of ArrayFire's device (the runtime-local device in the placement
+  record) and its retention floor (`OpenclProviderRetentionFloorHidden`
+  reads it through the module; 16 while the module is not loaded). The
+  absence reasons are the NVIDIA module's: `provider_not_installed` ("OpenCL
+  provider not installed. Install the OpenCL GPU pack.") when this build made
+  the module and it is not there, `provider_not_built`,
+  `provider_abi_mismatch`, and `opencl_provider_unavailable` when it loaded
+  and found no OpenCL GPU.
+- **The oneAPI kernels** (`cyxwiz-oneapi-kernels`, built with the Intel DPC++
+  compiler) are loaded by the oneAPI provider in the backend. It looks for
+  them where the modules are looked for: on the library search path (the
+  oneAPI GPU pack's `runtime/`), then beside `cyxwiz-backend`.
+
 ## Building with the providers, and saying which path ran
 
 Every provider option is OFF by default, so a plain configure builds none of
@@ -87,7 +114,7 @@ makes and why one is missing:
 
 ```text
 -- Neural providers (optional accelerators; ArrayFire runs whatever they do not):
---   OpenCL (cyxwiz.opencl-cell): built (OpenCL 3.0, compiled into cyxwiz-backend)
+--   OpenCL (cyxwiz.opencl-cell): built (OpenCL 3.0, module cyxwiz-opencl-provider)
 --   oneAPI (cyxwiz.oneapi-sycl-attention): not built (no DPC++ compiler root is set; set -DCYXWIZ_ONEAPI_COMPILER_ROOT=<the folder that holds bin/icx and the environment script, for example <oneAPI>/compiler/latest>, or set CMPLR_ROOT (or ONEAPI_ROOT) in the environment, as oneAPI's setvars script does)
 --   NVIDIA (cyxwiz.nvidia-cublas-cell): built (CUDA Toolkit 12.6.20, module cyxwiz-nvidia-provider)
 ```

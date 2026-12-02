@@ -76,8 +76,14 @@ a run computes, with one sentence saying what to do:
 | `provider_not_offered` | No provider is offered for this on OpenCL (or oneAPI, the CPU) | Nothing: ArrayFire runs it by design. |
 
 The OpenCL and oneAPI providers have the same reasons in their own words
-("OpenCL provider not built", "oneAPI kernel library not installed", "oneAPI
-kernel library from another Engine version").
+("OpenCL provider not installed. Install the OpenCL GPU pack.", "OpenCL
+provider not built", "oneAPI kernel library not installed", "oneAPI kernel
+library from another Engine version"). The OpenCL provider is a module of its
+own, like the NVIDIA one (`cyxwiz-opencl-provider`): it comes with the OpenCL
+GPU pack when the pack was made from a build that has it. The released OpenCL
+GPU pack does not carry it yet (the provider is experimental), so in a
+released Engine an OpenCL run reads "OpenCL provider not built" and runs on
+ArrayFire.
 
 The oneAPI kernel library (`cyxwiz-oneapi-kernels`) is loaded and its version
 checked once per Engine start, the first time anything asks for a neural
@@ -98,8 +104,8 @@ Where you read it:
 - **RL Training Dashboard**: **Run details > Computes as**, and the note
   under the header.
 - **Console**, once per Engine start: "NVIDIA neural provider module not
-  found ...", and once per run for each operation that runs on ArrayFire for
-  that reason.
+  found ..." (or "OpenCL neural provider module not found ..."), and once per
+  run for each operation that runs on ArrayFire for that reason.
 - **Studio Debugger, Runtime**: an event `NeuralProvider.NotServed` for each
   such operation, once per run. It is information, not a warning: nothing is
   wrong with the results.
