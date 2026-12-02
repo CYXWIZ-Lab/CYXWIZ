@@ -298,6 +298,13 @@ add_test(NAME ModelBuilderUpsamplingContracts COMMAND test_model_builder_upsampl
 # The configure's provider table keeps every "why" whole (no row split on | or ;)
 add_test(NAME CMakeProviderTable
          COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_SOURCE_DIR}/cmake/CyxWizProviderTableTest.cmake")
+# The page "What runs on my hardware" is what the registry of record gives
+# (cyxwiz/gpu_execution_modes.h): the table cannot change without its page.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_EXECUTABLE)
+    add_test(NAME compute_paths_docs
+             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/docs/generate_compute_paths.py" --check)
+endif()
 
 # ONNX Export Tests (conditional on ONNX export support)
 if(CYXWIZ_HAS_ONNX_EXPORT)

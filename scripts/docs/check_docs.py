@@ -8,6 +8,8 @@ Runs offline and changes nothing. Exit code 1 when an error is found.
 - Pages in the new tree (see docs/README.md) must have complete, valid front matter.
 - Every relative link and image in docs/ must point to a file that exists (anchors are not checked yet).
 - Published pages must not contain internal ticket numbers, Windows drive paths or IPv4 addresses.
+- The generated page "What runs on my hardware" must match the registry of record it is generated from
+  (scripts/docs/generate_compute_paths.py --check; it reads a header, no build is needed).
 Pages still in the old folders (usage/, extending/, architecture/, research/) are link-checked only.
 """
 from __future__ import annotations
@@ -17,6 +19,9 @@ import re
 import sys
 from datetime import date
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import generate_compute_paths  # noqa: E402  (beside this file)
 
 NEW_TREE = {
     "install", "tutorials", "user-guide", "main-window", "concepts", "reference", "sdk",
@@ -140,6 +145,9 @@ def main() -> int:
     pages = sorted(docs.rglob("*.md"))
     for path in pages:
         check_page(path, path.relative_to(docs), docs, errors)
+    # Generated pages against their source (only for this repository's own docs folder)
+    if docs == generate_compute_paths.PAGE.resolve().parents[1]:
+        errors.extend(generate_compute_paths.check())
     for line in errors:
         print(line)
     new_pages = sum(1 for p in pages if in_new_tree(p.relative_to(docs)))
