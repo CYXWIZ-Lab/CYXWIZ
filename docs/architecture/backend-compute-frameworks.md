@@ -123,7 +123,12 @@ evidence (the parity test and the benchmark record). The rule: no provider
 operation without an entry, a parity test and a benchmark. Tests in
 `cyxwiz-tests` (`[gpu_execution]`) keep it true: every `NeuralOp` belongs to
 a family with an entry, and for every shipped entry the registered provider
-answers `supported` to the reference request.
+answers `supported` to the reference request. A new provider operation
+raises `kNeuralOpCount` (beside the `NeuralOp` enum); a `static_assert` then
+stops the build until `NeuralOpFamily` gives it a family, and an operation
+with no family is never classed as another's. The entry names one provider:
+another provider that serves the same device family is not the expected
+path.
 [What runs on my hardware](../usage/compute_paths_by_device.md) is generated
 from the table by `scripts/docs/generate_compute_paths.py`, and
 `scripts/docs/check_docs.py` fails when the two differ.
@@ -173,7 +178,11 @@ is absent, `test_ppo_trainer` builds the run's placement plan and asserts its
 record, and the gate tool (which runs under Strict + path) fails when its
 record shows a part off its expected path or a declined provider call. On a
 device where the registry expects ArrayFire it requires nothing, so one
-setting serves every machine of a lab run.
+setting serves every machine of a lab run. A build with the NVIDIA provider
+(the `gpu-dev` build) registers ctest `RegistryShippedEntriesServed` (label
+`compute_path`), which runs the registry check with the switch set: there a
+shipped entry whose provider is absent on a device family the machine has
+fails the build's tests instead of being skipped.
 `CYXWIZ_EXPECT_PATH=nvidia|opencl|oneapi|<provider id>`
 names the provider every reinforcement-learning operation must have run on.
 With it set, `test_ppo_trainer`, `test_fused_ppo` and

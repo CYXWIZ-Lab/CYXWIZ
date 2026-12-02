@@ -298,6 +298,20 @@ add_test(NAME ModelBuilderUpsamplingContracts COMMAND test_model_builder_upsampl
 # The configure's provider table keeps every "why" whole (no row split on | or ;)
 add_test(NAME CMakeProviderTable
          COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_SOURCE_DIR}/cmake/CyxWizProviderTableTest.cmake")
+# The registry of record against the providers of a build that has them (the
+# gpu-dev build): with CYXWIZ_EXPECT_PATH=registry a shipped entry whose
+# provider is absent on a device family this machine has is a failure, not a
+# skip. Registered only where the NVIDIA provider is built: the shipped entries
+# are its. On a machine with no NVIDIA GPU the entries are skipped with a line
+# each (there is nothing to ask).
+if(CYXWIZ_ENABLE_CUDA AND CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER)
+    add_test(NAME RegistryShippedEntriesServed
+             COMMAND cyxwiz-tests "Shipped entries of the registry of record are served by their provider"
+             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    set_tests_properties(RegistryShippedEntriesServed PROPERTIES
+        ENVIRONMENT "CYXWIZ_EXPECT_PATH=registry"
+        LABELS "gpu;compute_path")
+endif()
 # The page "What runs on my hardware" is what the registry of record gives
 # (cyxwiz/gpu_execution_modes.h): the table cannot change without its page.
 find_package(Python3 COMPONENTS Interpreter QUIET)
