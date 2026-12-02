@@ -11,6 +11,7 @@
 //    provider failure stop the run instead of falling back to ArrayFire.
 
 #include "api_export.h"
+#include "gpu_execution_modes.h"
 #include "neural_provider.h"
 
 #include <cstdint>
@@ -85,6 +86,34 @@ struct AttentionProviderShape {
 };
 CYXWIZ_API NeuralOpRequest AttentionProviderRequest(NeuralOp op, const NeuralDeviceTarget& target,
                                                     const AttentionProviderShape& shape);
+
+// ---- The registry of record and the provider ops -----------------------------
+// The expected compute path of each operation family on each device family is
+// declared in gpu_execution_modes.h (kDeclaredComputePaths). These tie that
+// table to the provider interface.
+
+// The operation family a provider op belongs to: every NeuralOp has one, and
+// the family has an entry for every device family.
+CYXWIZ_API GpuOperationFamily NeuralOpFamily(NeuralOp op);
+// The provider ops of a family, forward before backward; empty for a family
+// no provider op exists for (a graph's Dense layers, the losses, ...).
+CYXWIZ_API std::vector<NeuralOp> NeuralOpsOfFamily(GpuOperationFamily family);
+// The provider requests of an entry's reference request on `target`, one per
+// op of its family, built as the layers and the learners build theirs:
+// device-resident Float32 for attention, Conv2D, the fused MLP (two hidden
+// tanh layers and a plain output layer), the joint Adam step and PPO's ops
+// (a continuous policy); host-staged for the recurrent ops (RNN with tanh).
+// Empty when the entry has no reference request or its family no provider op.
+CYXWIZ_API std::vector<NeuralOpRequest> ReferenceProviderRequests(const DeclaredComputePath& entry,
+                                                                  const NeuralDeviceTarget& target);
+// The device a provider computes on for a run on `target`, as that provider's
+// own runtime numbers it. ArrayFire's backend and device ("cuda:0") for a
+// provider that works in ArrayFire's context; for the OpenCL provider's
+// recurrent ops, which run on the provider's own list of OpenCL GPUs, also
+// that list's index ("opencl:1, provider GPU 0"), or why it has none. With no
+// provider: ArrayFire's backend and device.
+CYXWIZ_API std::string NeuralProviderRuntimeDevice(const INeuralNetworkProvider* provider,
+                                                   const NeuralDeviceTarget& target);
 
 // ---- Dispatch, its observer and its failure policy --------------------------
 

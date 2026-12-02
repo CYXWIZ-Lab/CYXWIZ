@@ -470,6 +470,8 @@ struct NeuralProviderAbsence {
 // Whether any provider implements `op` for a device family, in any build:
 // every op on CUDA, recurrent layers and attention on OpenCL, attention on
 // oneAPI, nothing on the CPU. It says what exists, not what is installed.
+// Read from the registry of record (gpu_execution_modes.h): the op's family
+// has a shipped or experimental provider entry on that device family.
 CYXWIZ_API bool NeuralProviderOfferedFor(DeviceType platform, NeuralOp op);
 
 // Why no registered provider serves `platform` for `op` in this process,

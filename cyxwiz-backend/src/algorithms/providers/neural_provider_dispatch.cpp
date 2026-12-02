@@ -4,6 +4,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <mutex>
 #include <utility>
@@ -219,6 +220,213 @@ NeuralOpRequest AttentionProviderRequest(NeuralOp op, const NeuralDeviceTarget& 
         request.dropout_seed = shape.dropout_seed;
     }
     return request;
+}
+
+GpuOperationFamily NeuralOpFamily(NeuralOp op) {
+    switch (op) {
+        case NeuralOp::RnnForward:
+        case NeuralOp::RnnBackward:
+        case NeuralOp::LstmForward:
+        case NeuralOp::LstmBackward:
+        case NeuralOp::GruForward:
+        case NeuralOp::GruBackward:
+            return GpuOperationFamily::Recurrent;
+        case NeuralOp::AttentionForward:
+        case NeuralOp::AttentionBackward:
+            return GpuOperationFamily::FusedAttention;
+        case NeuralOp::DeviceProbe:
+            return GpuOperationFamily::DeviceProbe;
+        case NeuralOp::Conv2dForward:
+        case NeuralOp::Conv2dBackward:
+            return GpuOperationFamily::Convolution2d;
+        case NeuralOp::MlpForward:
+        case NeuralOp::MlpBackward:
+            return GpuOperationFamily::FusedMlp;
+        case NeuralOp::AdamStep:
+            return GpuOperationFamily::JointAdam;
+        case NeuralOp::PpoSample:
+            return GpuOperationFamily::PpoSample;
+        case NeuralOp::PpoLoss:
+            return GpuOperationFamily::PpoLoss;
+        case NeuralOp::PpoGae:
+            return GpuOperationFamily::PpoGae;
+    }
+    return GpuOperationFamily::DeviceProbe;
+}
+
+std::vector<NeuralOp> NeuralOpsOfFamily(GpuOperationFamily family) {
+    switch (family) {
+        case GpuOperationFamily::Recurrent:
+            return {NeuralOp::RnnForward,  NeuralOp::RnnBackward, NeuralOp::LstmForward,
+                    NeuralOp::LstmBackward, NeuralOp::GruForward,  NeuralOp::GruBackward};
+        case GpuOperationFamily::FusedAttention:
+            return {NeuralOp::AttentionForward, NeuralOp::AttentionBackward};
+        case GpuOperationFamily::Convolution2d:
+            return {NeuralOp::Conv2dForward, NeuralOp::Conv2dBackward};
+        case GpuOperationFamily::FusedMlp:
+            return {NeuralOp::MlpForward, NeuralOp::MlpBackward};
+        case GpuOperationFamily::JointAdam:
+            return {NeuralOp::AdamStep};
+        case GpuOperationFamily::PpoSample:
+            return {NeuralOp::PpoSample};
+        case GpuOperationFamily::PpoLoss:
+            return {NeuralOp::PpoLoss};
+        case GpuOperationFamily::PpoGae:
+            return {NeuralOp::PpoGae};
+        case GpuOperationFamily::DeviceProbe:
+            return {NeuralOp::DeviceProbe};
+        default:
+            return {};
+    }
+}
+
+std::vector<NeuralOpRequest> ReferenceProviderRequests(const DeclaredComputePath& entry,
+                                                       const NeuralDeviceTarget& target) {
+    const GpuReferenceRequest& ref = entry.reference;
+    std::vector<NeuralOpRequest> requests;
+    // A device-resident Float32 request of `op`, as the device-resident callers start theirs
+    const auto resident = [&target](NeuralOp op) {
+        NeuralOpRequest r;
+        r.op = op;
+        r.target = target;
+        r.device_resident = true;
+        r.dtype = DataType::Float32;
+        return r;
+    };
+    switch (entry.family) {
+        case GpuOperationFamily::Recurrent: {
+            if (ref.hidden == 0) break;
+            RecurrentProviderShape shape;
+            shape.batch = ref.batch;
+            shape.seq = ref.seq;
+            shape.input = ref.input;
+            shape.hidden = ref.hidden;
+            shape.layers = std::max(1u, ref.layers);
+            for (const NeuralOp op : NeuralOpsOfFamily(entry.family)) {
+                const bool rnn = op == NeuralOp::RnnForward || op == NeuralOp::RnnBackward;
+                shape.activation = rnn ? NeuralActivation::Tanh : NeuralActivation::None;
+                requests.push_back(RecurrentProviderRequest(op, target, shape));
+            }
+            break;
+        }
+        case GpuOperationFamily::FusedAttention: {
+            if (ref.heads == 0 || ref.head_dim == 0) break;
+            AttentionProviderShape shape;
+            shape.batch = ref.batch;
+            shape.seq = ref.seq;
+            shape.kv_seq = ref.seq;
+            shape.heads = ref.heads;
+            shape.kv_heads = ref.heads;
+            shape.head_dim = ref.head_dim;
+            shape.softmax_scale = 1.0f / std::sqrt(static_cast<float>(ref.head_dim));
+            shape.training = true;
+            requests.push_back(AttentionProviderRequest(NeuralOp::AttentionForward, target, shape));
+            requests.push_back(AttentionProviderRequest(NeuralOp::AttentionBackward, target, shape));
+            break;
+        }
+        case GpuOperationFamily::Convolution2d: {
+            if (ref.kernel == 0) break;
+            Conv2dProviderShape shape;
+            shape.batch = ref.batch;
+            shape.height = ref.height;
+            shape.width = ref.width;
+            shape.in_channels = ref.input;
+            shape.out_channels = ref.hidden;
+            shape.kernel = ref.kernel;
+            shape.stride = 1;
+            shape.padding = ref.kernel / 2;
+            shape.bias = true;
+            requests.push_back(Conv2dProviderRequest(NeuralOp::Conv2dForward, target, shape));
+            requests.push_back(Conv2dProviderRequest(NeuralOp::Conv2dBackward, target, shape));
+            break;
+        }
+        case GpuOperationFamily::FusedMlp: {
+            if (ref.layers == 0 || ref.layers + 1 > NeuralOpRequest::kMaxMlpLayers) break;
+            NeuralOpRequest forward = resident(NeuralOp::MlpForward);
+            forward.batch = 1;  // one row, as a rollout step asks; the backward takes the minibatch
+            forward.mlp_layers = ref.layers + 1;
+            forward.mlp_widths[0] = ref.input;
+            for (unsigned l = 0; l < ref.layers; ++l) {
+                forward.mlp_widths[l + 1] = ref.hidden;
+                forward.mlp_activations[l] = NeuralActivation::Tanh;
+            }
+            forward.mlp_widths[ref.layers + 1] = ref.output;
+            forward.mlp_activations[ref.layers] = NeuralActivation::None;
+            NeuralOpRequest backward = forward;
+            backward.op = NeuralOp::MlpBackward;
+            backward.batch = ref.batch;
+            backward.training = true;
+            requests.push_back(forward);
+            requests.push_back(backward);
+            break;
+        }
+        case GpuOperationFamily::JointAdam: {
+            if (ref.tensors == 0) break;
+            NeuralOpRequest r = resident(NeuralOp::AdamStep);
+            r.adam_tensors = ref.tensors;
+            r.adam_learning_rate = 3e-4f;
+            // The bias corrections of the first step, as StepTogether computes them
+            r.adam_bias_correction1 = 1.0f - r.adam_beta1;
+            r.adam_bias_correction2 = 1.0f - r.adam_beta2;
+            requests.push_back(r);
+            break;
+        }
+        case GpuOperationFamily::PpoSample:
+        case GpuOperationFamily::PpoLoss: {
+            if (ref.output == 0) break;
+            NeuralOpRequest r =
+                resident(entry.family == GpuOperationFamily::PpoSample ? NeuralOp::PpoSample : NeuralOp::PpoLoss);
+            r.batch = ref.batch;
+            r.ppo_discrete = false;
+            r.ppo_width = ref.output;
+            requests.push_back(r);
+            break;
+        }
+        case GpuOperationFamily::PpoGae: {
+            if (ref.steps == 0) break;
+            NeuralOpRequest r = resident(NeuralOp::PpoGae);
+            r.batch = ref.batch;
+            r.ppo_steps = ref.steps;
+            requests.push_back(r);
+            break;
+        }
+        case GpuOperationFamily::DeviceProbe: {
+            if (ref.elements == 0) break;
+            NeuralOpRequest r = resident(NeuralOp::DeviceProbe);
+            r.elements = ref.elements;
+            requests.push_back(r);
+            break;
+        }
+        default:
+            break;
+    }
+    return requests;
+}
+
+#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
+// Defined in opencl_cell_provider.cpp: the index, in the OpenCL provider's own
+// list of GPUs, of ArrayFire's OpenCL device `target.device_id`; false, with
+// why, when `provider` is not the OpenCL provider or it has no GPU for it.
+bool OpenclCellProviderGpuIndex(const INeuralNetworkProvider& provider, const NeuralDeviceTarget& target, int& index,
+                                std::string& why);
+#endif
+
+std::string NeuralProviderRuntimeDevice(const INeuralNetworkProvider* provider, const NeuralDeviceTarget& target) {
+    std::string device =
+        std::string(NeuralDevicePlatformName(target.platform)) + ":" + std::to_string(target.device_id);
+#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
+    if (provider && provider->Platform() == DeviceType::OPENCL && target.platform == DeviceType::OPENCL) {
+        int index = -1;
+        std::string why;
+        if (OpenclCellProviderGpuIndex(*provider, target, index, why))
+            device += ", provider GPU " + std::to_string(index);
+        else if (!why.empty())
+            device += ", no provider GPU (" + why + ")";
+    }
+#else
+    (void)provider;
+#endif
+    return device;
 }
 
 const char* NeuralDispatchOutcomeName(NeuralDispatchOutcome outcome) {

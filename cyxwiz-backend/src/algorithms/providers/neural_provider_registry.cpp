@@ -1,5 +1,7 @@
 #include "cyxwiz/neural_provider.h"
 
+#include "cyxwiz/gpu_execution_modes.h"
+#include "cyxwiz/neural_provider_dispatch.h"
 #include "neural_provider_absence.h"
 
 #include <atomic>
@@ -180,30 +182,13 @@ provider_absence::ModuleState OneapiKernelLibraryState();
 
 static bool NeuralProvidersDisabledByEnvironment();
 
+// Read from the registry of record (gpu_execution_modes.h): a provider is
+// offered where the op's family has a Shipped or Experimental provider entry
+// on the device family. A Planned entry is not an offer, and a device family
+// without rows (Metal, Vulkan) has none.
 bool NeuralProviderOfferedFor(DeviceType platform, NeuralOp op) {
-    switch (platform) {
-    case DeviceType::CUDA:
-        return true;  // the NVIDIA provider implements every op
-    case DeviceType::OPENCL:
-        switch (op) {
-        case NeuralOp::RnnForward:
-        case NeuralOp::RnnBackward:
-        case NeuralOp::LstmForward:
-        case NeuralOp::LstmBackward:
-        case NeuralOp::GruForward:
-        case NeuralOp::GruBackward:
-        case NeuralOp::AttentionForward:
-        case NeuralOp::AttentionBackward:
-        case NeuralOp::DeviceProbe:
-            return true;
-        default:
-            return false;
-        }
-    case DeviceType::ONEAPI:
-        return op == NeuralOp::AttentionForward || op == NeuralOp::AttentionBackward || op == NeuralOp::DeviceProbe;
-    default:
-        return false;  // no provider serves the CPU, Metal or Vulkan
-    }
+    const DeclaredComputePath* entry = FindDeclaredComputePath(NeuralOpFamily(op), platform);
+    return entry != nullptr && ComputePathRunsOnProvider(*entry);
 }
 
 namespace {

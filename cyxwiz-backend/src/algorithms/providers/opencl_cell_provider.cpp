@@ -1074,6 +1074,11 @@ public:
         }
     }
 
+    // The index, in this provider's own GPU list, of ArrayFire's OpenCL
+    // device `target.device_id` (the recurrent ops run there); -1 with why.
+    // For the run's placement record (NeuralProviderRuntimeDevice).
+    int GpuIndexFor(const NeuralDeviceTarget& target, std::string& why) const { return ProbeIndexFor(target, why); }
+
     const char* ProviderId() const override { return kProviderId; }
     DeviceType Platform() const override { return DeviceType::OPENCL; }
 
@@ -2083,6 +2088,15 @@ size_t OpenclProviderRetentionFloorHidden() {
 
 void SetOpenclProviderRetentionFloorForTesting(size_t hidden_floor) {
     g_retention_floor_hidden.store(hidden_floor);
+}
+
+// For NeuralProviderRuntimeDevice (neural_provider_dispatch.cpp)
+bool OpenclCellProviderGpuIndex(const INeuralNetworkProvider& provider, const NeuralDeviceTarget& target, int& index,
+                                std::string& why) {
+    const auto* opencl = dynamic_cast<const OpenclCellProvider*>(&provider);
+    if (!opencl) return false;
+    index = opencl->GpuIndexFor(target, why);
+    return index >= 0;
 }
 
 void RegisterOpenclCellNeuralProvider(NeuralProviderRegistry& registry) {
