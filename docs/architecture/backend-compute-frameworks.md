@@ -88,7 +88,7 @@ makes and why one is missing:
 ```text
 -- Neural providers (optional accelerators; ArrayFire runs whatever they do not):
 --   OpenCL (cyxwiz.opencl-cell): built (OpenCL 3.0, compiled into cyxwiz-backend)
---   oneAPI (cyxwiz.oneapi-sycl-attention): not built (no DPC++ compiler under CYXWIZ_ONEAPI_COMPILER_ROOT='')
+--   oneAPI (cyxwiz.oneapi-sycl-attention): not built (no DPC++ compiler root is set; set -DCYXWIZ_ONEAPI_COMPILER_ROOT=<the folder that holds bin/icx and the environment script, for example <oneAPI>/compiler/latest>, or set CMPLR_ROOT (or ONEAPI_ROOT) in the environment, as oneAPI's setvars script does)
 --   NVIDIA (cyxwiz.nvidia-cublas-cell): built (CUDA Toolkit 12.6.20, module cyxwiz-nvidia-provider)
 ```
 
@@ -105,9 +105,44 @@ cmake --preset gpu-dev
 cmake --build --preset gpu-dev --parallel 4
 ```
 
-The oneAPI provider needs the DPC++ compiler: set
-`CYXWIZ_ONEAPI_COMPILER_ROOT`, or `CMPLR_ROOT` / `ONEAPI_ROOT` in the
-environment.
+The oneAPI provider needs the DPC++ compiler. Give the configure its root
+with `-DCYXWIZ_ONEAPI_COMPILER_ROOT=<folder>` (the folder that holds `bin/icx`
+and the environment script). When that variable is empty, the configure reads
+`CMPLR_ROOT`, then `ONEAPI_ROOT` (with `/compiler/latest`), from the
+environment at every configure, so a build folder first configured without
+them picks the compiler up once they are set (oneAPI's `setvars` script sets
+both). When no compiler is found, the warning and the table row say how to
+set the root.
+
+**The registry of record.** `cyxwiz/gpu_execution_modes.h` declares, for each
+operation family on each device family, the expected path (a provider id, or
+ArrayFire as an explicit decision), the reference request the path is
+promised for, a status (`shipped`: in released packages; `experimental`: in
+developer builds only; `planned`: decided, and ArrayFire today) and its
+evidence (the parity test and the benchmark record). The rule: no provider
+operation without an entry, a parity test and a benchmark. Tests in
+`cyxwiz-tests` (`[gpu_execution]`) keep it true: every `NeuralOp` belongs to
+a family with an entry, and for every shipped entry the registered provider
+answers `supported` to the reference request.
+[What runs on my hardware](../usage/compute_paths_by_device.md) is generated
+from the table by `scripts/docs/generate_compute_paths.py`, and
+`scripts/docs/check_docs.py` fails when the two differ.
+
+**The placement record.** Every run builds a placement plan
+(`ExecutionPlacementPlan`; a reinforcement learning run builds one too), and
+each entry carries its operation family, the expected path for the device the
+run was asked for, the path it is placed on, the reason when they differ
+(`BackendFallbackReason`) and the device's physical and runtime-local
+identity. At the end of the run the plan is joined with the run's dispatch
+counts (`NeuralDispatchTally`) into the compute path record
+(`compute_path_record.h`): expected, planned and ran, per family.
+
+**The policy** is one setting with three levels (`execution_policy.h`):
+Compatibility, Strict and Strict + path. Strict + path adds one Strict
+placement blocker to the run's preflight: an entry whose expected path is a
+shipped provider and that is placed on something else. A provider that
+declines a request mid-run does not stop the run; the decline is counted and
+the record is judged at the end.
 
 **At run time** an absent provider has a reason from the one taxonomy
 (`cyxwiz/backend_fallback_reason.h`): `provider_not_built`,
@@ -131,7 +166,15 @@ runs the operation where its data is. Compile's placement report asks about
 the route chosen in Preferences > Devices (`RequestedRouteNeuralTarget`).
 
 **In tests**, the device is not the compute path: a comparison of results
-passes on either. `CYXWIZ_EXPECT_PATH=nvidia|opencl|oneapi|<provider id>`
+passes on either. `CYXWIZ_EXPECT_PATH=registry` requires the registry of
+record's path on the device the test runs on, as a Strict + path run does:
+the provider tests fail instead of skipping when a shipped entry's provider
+is absent, `test_ppo_trainer` builds the run's placement plan and asserts its
+record, and the gate tool (which runs under Strict + path) fails when its
+record shows a part off its expected path or a declined provider call. On a
+device where the registry expects ArrayFire it requires nothing, so one
+setting serves every machine of a lab run.
+`CYXWIZ_EXPECT_PATH=nvidia|opencl|oneapi|<provider id>`
 names the provider every reinforcement-learning operation must have run on.
 With it set, `test_ppo_trainer`, `test_fused_ppo` and
 `cyxwiz-rl-stability-gate` fail, naming the operation and the reason,

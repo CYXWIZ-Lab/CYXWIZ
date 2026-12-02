@@ -25,6 +25,32 @@ function(cyxwiz_record_provider name state why)
     set_property(GLOBAL PROPERTY CYXWIZ_PROVIDER_TABLE_COUNT "${count}")
 endfunction()
 
+# cyxwiz_resolve_oneapi_compiler_root(<out> <given>)
+# The Intel DPC++ compiler root a configure uses for the oneAPI provider:
+# <given> (CYXWIZ_ONEAPI_COMPILER_ROOT) when it is set; when it is empty, the
+# environment's CMPLR_ROOT, then its ONEAPI_ROOT with /compiler/latest (what
+# oneAPI's setvars script sets). Empty when none of them is set. Read at every
+# configure, so an empty cached root follows the environment.
+function(cyxwiz_resolve_oneapi_compiler_root out given)
+    set(root "${given}")
+    if(root STREQUAL "" AND NOT "$ENV{CMPLR_ROOT}" STREQUAL "")
+        set(root "$ENV{CMPLR_ROOT}")
+    endif()
+    if(root STREQUAL "" AND NOT "$ENV{ONEAPI_ROOT}" STREQUAL "")
+        set(root "$ENV{ONEAPI_ROOT}/compiler/latest")
+    endif()
+    if(NOT root STREQUAL "")
+        file(TO_CMAKE_PATH "${root}" root)
+        string(REGEX REPLACE "/+$" "" root "${root}")
+    endif()
+    set(${out} "${root}" PARENT_SCOPE)
+endfunction()
+
+# How to give the configure the DPC++ compiler root, for the warning and the
+# table row when it was not found.
+set(CYXWIZ_ONEAPI_ROOT_HINT
+    "set -DCYXWIZ_ONEAPI_COMPILER_ROOT=<the folder that holds bin/icx and the environment script, for example <oneAPI>/compiler/latest>, or set CMPLR_ROOT (or ONEAPI_ROOT) in the environment, as oneAPI's setvars script does")
+
 function(cyxwiz_print_provider_table)
     get_property(count GLOBAL PROPERTY CYXWIZ_PROVIDER_TABLE_COUNT)
     message(STATUS "Neural providers (optional accelerators; ArrayFire runs whatever they do not):")

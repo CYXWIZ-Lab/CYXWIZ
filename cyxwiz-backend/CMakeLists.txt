@@ -499,28 +499,27 @@ endif()
 option(CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER
        "Enable the optional oneAPI (SYCL) neural-network provider" OFF)
 if(CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER)
-    set(_cyxwiz_oneapi_default "")
-    if(DEFINED ENV{CMPLR_ROOT})
-        set(_cyxwiz_oneapi_default "$ENV{CMPLR_ROOT}")
-    elseif(DEFINED ENV{ONEAPI_ROOT})
-        set(_cyxwiz_oneapi_default "$ENV{ONEAPI_ROOT}/compiler/latest")
-    endif()
-    set(CYXWIZ_ONEAPI_COMPILER_ROOT "${_cyxwiz_oneapi_default}" CACHE PATH
-        "Intel oneAPI DPC++ compiler root (holds bin/icx and the env script), e.g. D:/Intel/oneAPI/2025.1")
+    # The compiler root: this variable when it is set; when it is empty, the
+    # environment's CMPLR_ROOT, then ONEAPI_ROOT/compiler/latest, read at every
+    # configure (cyxwiz_resolve_oneapi_compiler_root). A root cached empty by
+    # an earlier configure therefore follows the environment once it is set.
+    set(CYXWIZ_ONEAPI_COMPILER_ROOT "" CACHE PATH
+        "Intel oneAPI DPC++ compiler root (holds bin/icx and the env script), e.g. D:/Intel/oneAPI/2025.1. Empty: CMPLR_ROOT, then ONEAPI_ROOT/compiler/latest, from the environment")
+    cyxwiz_resolve_oneapi_compiler_root(_cyxwiz_oneapi_root "${CYXWIZ_ONEAPI_COMPILER_ROOT}")
     if(WIN32)
-        set(_cyxwiz_icx "${CYXWIZ_ONEAPI_COMPILER_ROOT}/bin/icx.exe")
-        set(_cyxwiz_oneapi_env "${CYXWIZ_ONEAPI_COMPILER_ROOT}/oneapi-vars.bat")
+        set(_cyxwiz_icx "${_cyxwiz_oneapi_root}/bin/icx.exe")
+        set(_cyxwiz_oneapi_env "${_cyxwiz_oneapi_root}/oneapi-vars.bat")
         if(NOT EXISTS "${_cyxwiz_oneapi_env}")
-            set(_cyxwiz_oneapi_env "${CYXWIZ_ONEAPI_COMPILER_ROOT}/env/vars.bat")
+            set(_cyxwiz_oneapi_env "${_cyxwiz_oneapi_root}/env/vars.bat")
         endif()
         set(_cyxwiz_oneapi_kernels_name "cyxwiz-oneapi-kernels.dll")
     else()
-        set(_cyxwiz_icx "${CYXWIZ_ONEAPI_COMPILER_ROOT}/bin/icpx")
-        set(_cyxwiz_oneapi_env "${CYXWIZ_ONEAPI_COMPILER_ROOT}/env/vars.sh")
+        set(_cyxwiz_icx "${_cyxwiz_oneapi_root}/bin/icpx")
+        set(_cyxwiz_oneapi_env "${_cyxwiz_oneapi_root}/env/vars.sh")
         set(_cyxwiz_oneapi_kernels_name "libcyxwiz-oneapi-kernels.so")
     endif()
-    if(EXISTS "${_cyxwiz_icx}" AND EXISTS "${_cyxwiz_oneapi_env}")
-        message(STATUS "oneAPI DNN provider enabled (DPC++ at ${CYXWIZ_ONEAPI_COMPILER_ROOT})")
+    if(NOT _cyxwiz_oneapi_root STREQUAL "" AND EXISTS "${_cyxwiz_icx}" AND EXISTS "${_cyxwiz_oneapi_env}")
+        message(STATUS "oneAPI DNN provider enabled (DPC++ at ${_cyxwiz_oneapi_root})")
         set(_cyxwiz_oneapi_src "${CMAKE_CURRENT_SOURCE_DIR}/oneapi/cyxwiz_oneapi_kernels.cpp")
         set(_cyxwiz_oneapi_hdr "${CMAKE_CURRENT_SOURCE_DIR}/oneapi/cyxwiz_oneapi_kernels.h")
         set(_cyxwiz_oneapi_out_dir "${CMAKE_CURRENT_BINARY_DIR}/oneapi")
@@ -570,15 +569,19 @@ if(CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER)
             CYXWIZ_HAS_ONEAPI_DNN_PROVIDER)
         set(CYXWIZ_HAS_ONEAPI_DNN_PROVIDER TRUE)
         cyxwiz_record_provider("oneAPI (cyxwiz.oneapi-sycl-attention)" BUILT
-            "DPC++ at ${CYXWIZ_ONEAPI_COMPILER_ROOT}, kernels in ${_cyxwiz_oneapi_kernels_name}")
+            "DPC++ at ${_cyxwiz_oneapi_root}, kernels in ${_cyxwiz_oneapi_kernels_name}")
     else()
+        if(_cyxwiz_oneapi_root STREQUAL "")
+            set(_cyxwiz_oneapi_why "no DPC++ compiler root is set")
+        else()
+            set(_cyxwiz_oneapi_why "no DPC++ compiler under '${_cyxwiz_oneapi_root}' (looked for ${_cyxwiz_icx} and its environment script)")
+        endif()
         message(WARNING
-            "CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER=ON but the DPC++ compiler was not "
-            "found under CYXWIZ_ONEAPI_COMPILER_ROOT='${CYXWIZ_ONEAPI_COMPILER_ROOT}' "
-            "- provider disabled")
+            "CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER=ON but ${_cyxwiz_oneapi_why}: the oneAPI "
+            "provider is not built. To build it, ${CYXWIZ_ONEAPI_ROOT_HINT}.")
         set(CYXWIZ_HAS_ONEAPI_DNN_PROVIDER FALSE)
         cyxwiz_record_provider("oneAPI (cyxwiz.oneapi-sycl-attention)" NOT_BUILT
-            "no DPC++ compiler under CYXWIZ_ONEAPI_COMPILER_ROOT='${CYXWIZ_ONEAPI_COMPILER_ROOT}'")
+            "${_cyxwiz_oneapi_why}; ${CYXWIZ_ONEAPI_ROOT_HINT}")
     endif()
 else()
     cyxwiz_record_provider("oneAPI (cyxwiz.oneapi-sycl-attention)" NOT_BUILT
