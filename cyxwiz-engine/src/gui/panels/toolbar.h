@@ -234,6 +234,8 @@ public:
     void SetOpenServingCallback(std::function<void()> cb) { open_serving_callback_ = cb; }
     // Apps > a loaded plugin: show its nodes in the Node Browser (TOFIX125).
     void SetShowPluginNodesCallback(std::function<void(const std::string&)> cb) { show_plugin_nodes_callback_ = std::move(cb); }
+    // Apps > Plugin Manager, or Apps > a plugin with no nodes (its id; empty for the window alone)
+    void SetShowPluginManagerCallback(std::function<void(const std::string&)> cb) { show_plugin_manager_callback_ = std::move(cb); }
 
     // Clustering callbacks (Phase 6A)
     void SetOpenKMeansCallback(std::function<void()> cb) { open_kmeans_callback_ = cb; }
@@ -370,6 +372,11 @@ private:
     void RenderSearchPreferences();
     void RenderShortcutsPreferences();   // Preferences > Shortcuts (toolbar_shortcuts_tab.cpp)
     bool RenderBackendManagerSection(bool training_active);
+    // Installed packs > Add-ons: the add-on cards (toolbar_backend_addons.cpp).
+    void RenderBackendAddOns(const std::vector<BackendPackManagerRecord>& records,
+                             const std::filesystem::path& installer,
+                             const std::filesystem::path& runtime_root,
+                             bool installer_available);
     // Compute devices: one card per physical device (tofix119 C).
     struct ComputeDeviceCardsContext {
         bool training_active = false;
@@ -648,6 +655,11 @@ private:
     std::shared_ptr<runtime::BackendPackLifecycleService>
         backend_pack_lifecycle_service_;
     std::vector<BackendPackManagerRecord> backend_pack_catalog_records_;
+    // Bumped by each read of the records; an add-on file check of an older
+    // read is dropped when it ends.
+    std::uint64_t addon_file_check_generation_ = 0;
+    // Lives with this panel: a file check that ends after it is gone is dropped.
+    std::shared_ptr<int> addon_file_check_owner_ = std::make_shared<int>(0);
     bool backend_pack_catalog_loaded_ = false;
     bool backend_pack_catalog_available_ = false;
     std::string backend_pack_catalog_message_;
@@ -701,6 +713,7 @@ private:
     std::function<void()> open_nas_callback_;
     std::function<void()> open_serving_callback_;
     std::function<void(const std::string&)> show_plugin_nodes_callback_;
+    std::function<void(const std::string&)> show_plugin_manager_callback_;
 
     // Clustering callbacks (Phase 6A)
     std::function<void()> open_kmeans_callback_;

@@ -111,9 +111,15 @@ int main() {
     Check(TrainState(t).enabled && TrainState(t).tooltip == "Train (F5)", "a current pass: plain tooltip");
     TrainInputs rl;
     rl.train_available = rl.graph_valid = rl.rl_graph = true;
+    rl.rl_learner = "PPO";
     train = TrainState(rl);
     Check(train.enabled && !Has(train.tooltip, "Local Debug") && Has(train.tooltip, "PPO trains the policy"),
           "an RL graph's Train tooltip says PPO trains it: " + train.tooltip);
+    rl.rl_learner = "SAC";
+    Check(Has(TrainState(rl).tooltip, "SAC trains the policy"), "a SAC graph's tooltip names SAC");
+    rl.rl_learner.clear();
+    Check(Has(TrainState(rl).tooltip, "The learner node trains the policy"),
+          "a graph without its learner yet names none");
 
     // The run's line, full and shortened.
     Check(TrainingRunText(3, 10, false, false, false) == "Epoch 3 / 10" &&
@@ -128,6 +134,13 @@ int main() {
     Check(CompactRunText("PPO update 196" + dot + "50,176 steps" + dot + "CUDA") == "Update 196" &&
               CompactRunText("PPO waiting for the GPU") == "Waiting" && CompactRunText("Epoch 3 / 5") == "Epoch 3 / 5",
           "a PPO line shortened to its state");
+    Check(CompactRunText("SAC 212,000 steps" + dot + "CUDA") == "212,000 steps" &&
+              CompactRunText("SAC waiting for the GPU") == "Waiting" && CompactRunText("SAC starting") == "Starting",
+          "a SAC line shortened to its state");
+    Check(CompactRunText("TD3 waiting for the GPU") == "Waiting" && CompactRunText("TD3 starting") == "Starting" &&
+              CompactRunText("DQN 21,000 steps" + dot + "CUDA") == "21,000 steps" &&
+              CompactRunText("DQN waiting for the GPU") == "Waiting",
+          "TD3 and DQN lines shortened to their state");
 
     // The Code menu: the framework on the bar only in Code Gen; elsewhere the
     // menu names it.

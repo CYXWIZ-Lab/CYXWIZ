@@ -5,7 +5,7 @@ CyxWiz documentation: `docs/known-issues.md` in the source repository
 (https://github.com/CYXWIZ-Lab/CYXWIZ/blob/HEAD/docs/known-issues.md). This file ships with every
 release package, next to `LICENSE`, so the short list below is here when you are offline.
 
-Last updated: 2026-11-25.
+Last updated: 2026-12-03.
 
 ## GPU runtimes
 
@@ -27,6 +27,13 @@ Last updated: 2026-11-25.
 
 - **Right-to-left text is joined only in the dashboard and plots.** Read Arabic values in a
   dashboard or plot; Hebrew letters show as "?". The data itself is unchanged.
+
+## Tools
+
+- **Regular expressions: `^` and `$` may match at every line on Windows without Multiline** (Windows
+  builds made with Visual Studio 2022, MSVC toolset 14.44 or older). Affects Tools > Utilities > Regex
+  Tester, the Regex Tester node and `pycyxwiz.utilities`. To match only the start or end of the whole
+  text, do not rely on `^` / `$`, or use Python's `re` without `re.M`.
 
 ## Reporting a new issue
 

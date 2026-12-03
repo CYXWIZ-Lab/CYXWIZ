@@ -1,78 +1,78 @@
 ---
 title: Background tasks
-description: The Background Tasks panel lists the Engine's running and recent background work, with progress, duration, Cancel and the last training run.
+description: The Background Tasks panel lists the Engine's running and finished background work, with progress, duration, Cancel and the last training run.
 type: reference
 area: general
 audience: user
 status: experimental
 since: 1.0.8
 owner: main-window
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-03
 related:
   - status-bar.md
   - console.md
   - viewport.md
   - ../concepts/compute-back-ends.md
-redirect_from: []
+redirect_from:
+  - ../usage/background_tasks.md
 ---
 
-Long work runs in the background so the window keeps answering: loading a
-dataset, a pipeline run, a Studio Debugger run, a log export.
-The **Background Tasks** panel lists that work.
+Long work runs off the screen's thread so the Engine stays responsive:
+loading a dataset, profiling, sorting a big table, building a cache, a
+pipeline run, a Studio Debugger run, a training launch. **Background Tasks**
+lists that work while it runs and keeps the last tasks that finished.
 
 ## Open it
 
-- **View > Panels > Tasks**, or **Tasks** in the tool sidebar.
-- Click the task indicator at the right end of the
+- **Background Tasks** (hourglass) in the tool sidebar.
+- **View > Panels > Training > Background Tasks**.
+- Click **N tasks running** at the right end of the
   [status bar](status-bar.md#tasks). It shows only while a task runs: a
   spinner and the number of running tasks. Hover it for each task's
-  progress ("Click to view all tasks").
+  progress ("Click to open Background Tasks").
 
-The panel opens as a tab in the bottom-left dock area, beside the Console.
+Other windows that start such work say "Background Tasks shows it".
 
-## The last training run
+## What it shows
 
-When a training run has been recorded (in this session, or the last one
-saved from an earlier session), the top of the panel shows **Current Training Run** (while it runs) or **Last Training
-Run**:
-
-| Line | Shows |
-| --- | --- |
-| **Status** | The run's state, for example `running` |
-| **Requested** | The compute back end the run asked for, or **not recorded** |
-| **Effective** | The back end it ran on, with the device name |
-| **Policy** | The execution policy of the run |
-| **Placement** | A short fingerprint of where each layer ran, and the number of entries |
-| **Residency** | Whether the data stayed on the device, or **not recorded** |
-| **Transfers** | Copies between the computer and the device: events and known bytes |
-| **Syncs** | Waits for the device: events and known bytes |
+- **The summary** at the top: how many tasks run and how many finished ones
+  the Engine holds (it keeps the last 100 of this session), for example
+  *1 running, 2 finished*.
+- **The last training run**, in one line: its outcome (*finished*, *stopped
+  early*, *cancelled*, *failed*, or *Training now*), where it ran (*on CUDA,
+  NVIDIA GeForce GTX 1050 Ti*) and when it ended. **Open in Training
+  Dashboard** opens that window; the run's placement, residency, transfers
+  and synchronisations are under **Run details > Where it ran** there. A run
+  saved as running while nothing trains in this Engine reads *no end
+  recorded* (it ended without a record, or runs in another Engine).
+- **Running**: the tasks in the order they were started (a task waiting for
+  a worker is listed in its place). Each shows its name, its latest
+  message, a progress bar with the percentage and the time so far, and a
+  cancel button when the task can stop. A task that waits for a worker says
+  *waiting to start*. With nothing running the list says so.
+- **Finished**: the last 20, newest first, each with its message, how long
+  it took (*took 12.6 s*, *cancelled after 2.5 s*) and the time it ended. A
+  failed task says why in the failure colour. When the Engine holds more
+  than 20, the heading says *last 20 of 57*.
 
 See [Compute back ends](../concepts/compute-back-ends.md) for what the
-back end, the policy and residency mean.
+back end, the policy and residency of a run mean.
 
-## The task list
+## Controls
 
-- **Cancel All** asks every running or waiting task to stop.
-- **Show Completed** (on by default) also lists the tasks that have ended.
+| Control | What it does |
+| --- | --- |
+| **Show finished** | Shows or hides the finished list for this session. Hidden, the window says how many are hidden. Your default is in **Preferences > Tools > Background Tasks**. |
+| **Cancel all** | Asks every task that can stop to stop. Off, with the reason on hover, when nothing running can be cancelled. |
+| **x** on a row | Cancels that one task (hover: *Cancel <task>*). |
+| **Open in Training Dashboard** | Opens the Training Dashboard (its Run details show where the run ran). |
 
-The panel shows the ten most recent tasks: first **Active Tasks**, then,
-with **Show Completed** on, **Recent Tasks**. With none it says **No
-active tasks**. Each task shows:
-
-- an icon for its state: waiting (clock), running (spinner), completed
-  (tick), failed or cancelled (cross);
-- its name and its latest status message;
-- while it runs, a progress bar and a percentage;
-- **Duration:** in milliseconds, seconds, or minutes and seconds;
-- **x** (Cancel task) on a running or waiting task that can be cancelled;
-- for a failed task, **Error:** and the reason.
-
-A task stops at the next point where it checks for a cancel, so it can take
-a moment to end. A task that cannot be cancelled has no **x**, and **Cancel
-All** does not stop it.
+Cancelling is cooperative: a task stops at its next check, so it can take a
+moment to end. A task that cannot be cancelled has no **x**, and **Cancel
+all** does not stop it.
 
 ## Related
 
 - [Status bar](status-bar.md)
+- [Training Dashboard](training-dashboard.md)
 - [Console and logs](console.md)
-- [Viewport](viewport.md)

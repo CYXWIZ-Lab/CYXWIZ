@@ -1,6 +1,7 @@
 #include "ppo_trainer.h"
 
 #include "../optimizer_step.h"
+#include "rl_common.h"
 
 #include <cyxwiz/layers/linear.h>
 #include <cyxwiz/optimizers/adam.h>
@@ -22,21 +23,6 @@
 namespace cyxwiz::rl {
 
 namespace {
-
-// SplitMix64 for the trainer's own draws (sample seeds, minibatch order)
-class Random {
-public:
-    explicit Random(uint64_t seed) : state_(seed) {}
-    uint64_t Next() {
-        uint64_t z = (state_ += 0x9E3779B97F4A7C15ull);
-        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-        return z ^ (z >> 31);
-    }
-
-private:
-    uint64_t state_;
-};
 
 std::vector<float> Host(const Tensor& t) {
     const float* data = t.ReadData<float>();
@@ -87,7 +73,7 @@ void InitializeLikeStableBaselines3(IExecutableModel& model, float output_gain) 
     model.SetParameters(params);
 }
 
-PpoTrainer::PpoTrainer(PpoEnvironment environment, std::unique_ptr<IExecutableModel> policy,
+PpoTrainer::PpoTrainer(TrainingEnvironment environment, std::unique_ptr<IExecutableModel> policy,
                        std::unique_ptr<IExecutableModel> value, PpoConfig config)
     : environment_(std::move(environment)), policy_(std::move(policy)), value_(std::move(value)),
       config_(std::move(config)) {
@@ -164,7 +150,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
     const size_t policy_outputs = discrete ? static_cast<size_t>(info.action_count) : act_size;
     const size_t steps = static_cast<size_t>(config_.n_steps);
     const size_t rollout = steps * n;
-    Random random(config_.seed ^ 0x5DEECE66Dull);
+    SplitMix64 random(config_.seed ^ 0x5DEECE66Dull);
 
     std::vector<float> obs(n * obs_size), final_obs(n * obs_size), rewards(n), env_actions(n * act_size);
     std::vector<uint8_t> terminated(n), truncated(n);
@@ -188,17 +174,9 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
     // few launches per forward and backward instead of several per layer
     // (TOFIX206 3.2). Otherwise, or when a fused call fails, the layers run
     // as ArrayFire operations.
-    const auto fuse = [](IExecutableModel& model, std::string& why) -> std::unique_ptr<FusedMlp> {
-        SequentialModel* sequential = model.AsSequentialModel();
-        if (!sequential) {
-            why = "not a sequential network";
-            return nullptr;
-        }
-        return FusedMlp::For(*sequential, why);
-    };
     std::string policy_why, value_why;
-    policy_fused_ = fuse(*policy_, policy_why);
-    value_fused_ = fuse(*value_, value_why);
+    policy_fused_ = FuseNetwork(*policy_, policy_why);
+    value_fused_ = FuseNetwork(*value_, value_why);
     if (policy_fused_ && value_fused_) {
         network_path_ = "fused small-network kernels (" + policy_fused_->ProviderId() + ")";
     } else {
@@ -213,6 +191,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
             try {
                 return fused->Forward(x, keep);
             } catch (const std::exception& e) {
+                RethrowProviderRouteError(e);
                 spdlog::warn("PPO: the fused network failed ({}); ArrayFire operations from now on", e.what());
                 fused.reset();  // this network only: its forward and backward stay on one path
                 network_path_ = std::string("ArrayFire operations (the fused kernels failed: ") + e.what() + ")";
@@ -235,6 +214,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
             try {
                 return fused->Backward(grad);
             } catch (const std::exception& e) {
+                RethrowProviderRouteError(e);
                 spdlog::warn("PPO: the fused network failed ({}); ArrayFire operations from now on", e.what());
                 fused.reset();
                 network_path_ = std::string("ArrayFire operations (the fused kernels failed: ") + e.what() + ")";
@@ -250,6 +230,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
     // its own launches (and its own fallback) from then on.
     bool pair_ok = true;
     const auto unpair = [&pair_ok](const std::exception& e) {
+        RethrowProviderRouteError(e);
         spdlog::warn("PPO: the two networks in one launch failed ({}); one network per launch from now on", e.what());
         pair_ok = false;
     };

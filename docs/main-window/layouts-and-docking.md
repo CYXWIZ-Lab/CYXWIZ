@@ -46,7 +46,9 @@ The default arrangement is described in
 - **View > Layout > Reset to Default** rebuilds the default layout: the
   default panels only, and every window of its own docked back.
 
-The layout is kept in `imgui.ini`, in the folder the Engine starts in. It
+The layout is kept in `imgui.ini`, in your settings folder (a development
+build keeps it in its build folder; see
+[Where the Engine keeps your files](../reference/user-files.md)). It
 is the same for every project: opening another project does not change
 where panels are. Closing a project rebuilds the default layout.
 
@@ -103,7 +105,8 @@ inside the main window.
 ### Between sessions
 
 Where each window is (inside, or outside at which position and size) is
-kept with the layout in `imgui.ini`. A window that was outside opens
+kept with the layout in `imgui.ini`, next to the dock layout, in your
+settings folder. A window that was outside opens
 outside again next time, at the same place.
 
 ## Which window comes to the front

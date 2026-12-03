@@ -90,8 +90,7 @@ runs.
 The GUI hands your sign-in to the daemon when you press **Apply**. Sign-ins
 last 24 hours; the daemon renews its own copy at the sign-in service when
 less than 2 hours remain, so a node can run for days. If renewal fails after
-the sign-in has expired, sign in again in the GUI. There is no wallet
-sign-in.
+the sign-in has expired, sign in again in the GUI.
 
 ## Where it is kept
 

@@ -134,11 +134,21 @@ The compiler reports each problem on the node, with the shapes involved:
 
 - **Export Model** writes a branched graph as a CyxWiz package or weights
   only; see [Export a trained model](../deployment/export-a-model.md).
-- **Code**: the PyCyxWiz export writes the branches, the merges and
-  **Split**. The PyTorch export writes the branches and the merges but not
-  **Split**: export a graph with a Split as PyCyxWiz. TensorFlow and Keras
-  write a straight chain, so a branched graph does not export to them. See
+- **Code**: the PyTorch and PyCyxWiz exports write the branches, the
+  merges and **Split**. PyTorch writes a Split as `torch.split` and gives
+  each output to the layer it is linked to. It does so for a graph with one
+  Data Input and no word + part-of-speech fusion, and refuses a Split
+  elsewhere. It also refuses a Split of image data (a feature map, flattened
+  or not): torch keeps channels first, so the parts would differ.
+- TensorFlow and Keras write a straight chain of layers only. They refuse a
+  branched graph and name the node where it branches; a Plot or a statistics
+  node beside the model does not count. Export such a graph to PyTorch. See
   [What each framework writes](../../concepts/model-formats.md#what-each-framework-writes).
+
+Example: `examples/cyxgraph/branching/blobs_split_heads_classifier.cyxgraph`
+splits a shared Dense layer's 16 outputs into 6 and 10 for two heads, then
+concatenates them before the classifier: 356 parameters, the same in the
+Engine and in its PyTorch export.
 
 ## Related
 

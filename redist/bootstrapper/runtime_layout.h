@@ -58,6 +58,20 @@ struct ActiveRuntime {
     std::vector<std::filesystem::path> dll_directories;
 };
 
+// True when `executable` sits in an installed base, <root>/runtime/base/<id>/.
+// The Engine's ownership check and its user-folder choice both ask this, so
+// they never disagree about what an installed run is.
+bool IsInstalledBaseExecutable(const std::filesystem::path& executable);
+// The installed runtime a program of an installed base runs in: the
+// bootstrapper's CYXWIZ_ACTIVE_RUNTIME_ROOT (`environment_runtime`) when it
+// is given, else <root>/runtime when `executable` (or a module of the
+// program) sits in <root>/runtime/base/<id>/ (a direct launch, a shortcut);
+// empty for a development build. One answer for the ownership check, the
+// Engine's add-on set-up and the Python environment host.
+std::filesystem::path InstalledRuntimeRoot(
+    const std::filesystem::path& executable,
+    const std::filesystem::path& environment_runtime);
+
 bool ResolveActiveRuntime(
     const std::filesystem::path& runtime_root,
     ActiveRuntime& output,
@@ -76,7 +90,8 @@ bool ResolveRuntimeState(
     ActiveRuntime& output,
     std::string& error);
 
-// A missing file is an empty state (no plugin pack was ever activated).
+// A missing file is an empty state (no plugin pack was ever activated). On
+// failure `output` is empty too: a damaged file never reads as partly installed.
 bool LoadActivePluginsState(
     const std::filesystem::path& path,
     ActivePluginsState& output,

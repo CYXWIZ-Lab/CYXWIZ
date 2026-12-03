@@ -7,8 +7,12 @@
 // each loads again when the Engine starts. It is stored as JSON next to the
 // plugin permissions (plugin_startup_store.h). Pure data in, data out.
 
+#include "../plugin/plugin_pack.h"
+
 #include <cstddef>
+#include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -33,7 +37,9 @@ void RecordPluginLoaded(PluginStartupList& list, const std::string& id, const st
 // The user unloaded it: it no longer loads at startup.
 void RecordPluginRemoved(PluginStartupList& list, const std::string& id);
 void SetPluginLoadAtStartup(PluginStartupList& list, const std::string& id, bool on);
-bool PluginLoadsAtStartup(const PluginStartupList& list, const std::string& id);
+// A listed plugin keeps the user's choice. One not listed loads at startup
+// only when it is an installed add-on (PluginsToLoadAtStartup loads those).
+bool PluginLoadsAtStartup(const PluginStartupList& list, const std::string& id, bool installed_add_on = false);
 // The plugins to load when the Engine starts. `pack_plugins` are the plugin
 // packs active in the installed runtime (id and their current folder): a listed
 // one loads from that folder, whatever folder was recorded (a pack update moves
@@ -61,5 +67,113 @@ std::string PluginStartupNote(bool on, const PluginContribution& contribution);
 std::string PluginAddsLine(const PluginContribution& contribution);
 // The Apps menu entry's note: "2 nodes", "2 windows, 5 nodes", "1 format, 1 analytic".
 std::string PluginMenuDetail(const PluginContribution& contribution);
+
+// ---- The Plugin Manager card (TOFIX129 C6, approved mockup "Plugin Manager")
+
+enum class PluginRunState { Loaded, Running, Failed, Disabled, Unloaded };
+
+struct PluginCardFacts {
+    std::string id;
+    std::string name;
+    PluginRunState state = PluginRunState::Loaded;
+    std::string error;          // the manager's message: why it failed, or "waits for X, which ..."
+    bool awaiting_answer = false;  // a permission request for it is open or queued
+};
+
+enum class PluginTone { Good, Waiting, Problem, Off };
+enum class PluginAction { None, Disable, Start, TryAgain, Enable };
+
+struct PluginCardView {
+    std::string state_word;  // "Active", "Not started", "Waiting", "Failed", "Disabled", "Unloaded"
+    PluginTone tone = PluginTone::Off;
+    std::string reason;      // the sentence under the description; empty when Active
+    PluginAction action = PluginAction::None;
+    std::string action_label;
+};
+
+PluginCardView DescribePluginCard(const PluginCardFacts& facts);
+
+// The list in name order (case-insensitive, then id), so a card keeps its
+// place when another plugin loads or unloads.
+std::vector<size_t> PluginCardOrder(const std::vector<PluginCardFacts>& cards);
+
+// The Plugin Manager's status line, under the list. Its first line counts the
+// loaded plugins and the add-ons the check refused, every state that has
+// one, in a fixed order: "1 plugin: 1 active", "3 plugins: 1 active, 1
+// waiting, 1 failed", "2 plugins: 1 active, 1 not loaded (check failed)";
+// "No plugins" for none. A second line, "1 signed add-on verified", when any
+// loaded plugin is an installed add-on that passed its check.
+std::vector<std::string> PluginListSummary(const std::vector<PluginCardFacts>& cards,
+                                           std::size_t refused_add_ons = 0, std::size_t verified_add_ons = 0);
+
+// What a plugin asked for and what the user answered.
+enum class PermissionAnswer { NotAsked, Allowed, Denied };
+
+struct PluginPermissionFacts {
+    std::string name;          // "Training Hooks"
+    std::string description;   // "Hook into the training pipeline"
+    bool needs_answer = false; // a dangerous permission: the user decides
+    PermissionAnswer answer = PermissionAnswer::NotAsked;
+};
+
+struct PluginPermissionRow {
+    std::string name;
+    std::string description;
+    std::string answer;  // "Allowed", "Denied", "Not asked yet", "Allowed (low risk, not asked)"
+    bool can_change = false;
+};
+
+std::vector<PluginPermissionRow> PluginPermissionRows(const std::vector<PluginPermissionFacts>& permissions);
+// The card's link: "Permissions (2 allowed)", "Permissions (1 allowed, 1 denied)"; empty when it asks for none.
+std::string PluginPermissionsLink(const std::vector<PluginPermissionFacts>& permissions);
+
+// The Unload confirmation: what closes and what stops working.
+std::string PluginUnloadQuestion(const std::string& name, const PluginContribution& contribution);
+
+// ---- Where a plugin comes from, and whether it was checked (the Plugin
+// Manager's trust line, approved mockup of 2026-11-25) ----
+
+enum class PluginTrustKind {
+    Developer,     // a folder from a search path or Install...: loaded as built
+    SignedAddOn,   // an installed add-on, checked against its signed inventory
+    RefusedAddOn   // an installed add-on the check refused: not loaded
+};
+
+enum class PluginTrustTone { Verified, Failed, Muted };
+
+struct PluginTrustFacts {
+    PluginTrustKind kind = PluginTrustKind::Developer;
+    std::string package_version;
+    std::string pack_id;
+    std::string companion_base_id;
+    std::string folder;              // as shown: relative to the Engine or the runtime where it can be
+    std::size_t files_checked = 0;   // a signed add-on: what its check read
+    std::uint64_t bytes_checked = 0;
+    double check_ms = 0.0;
+    std::string checked_at;          // "14:02"
+    bool at_start = true;            // checked while the Engine started (else Refresh, Install...)
+    // A refused add-on
+    std::string reason;              // "bin\mujoco.dll does not match its signed package"
+    std::string detail;              // the check's own words (a metadata refusal)
+    std::size_t files_listed = 0;    // files in its signed inventory; 0 when its metadata was refused
+    std::vector<plugin::PackFileIssue> issues;
+};
+
+struct PluginTrustView {
+    std::string line;    // "Signed add-on, verified at start"
+    std::string note;    // "package version 2", "loaded from plugins\examples\activation_nodes"
+    PluginTrustTone tone = PluginTrustTone::Muted;
+    std::string body;    // a refused add-on: what happened
+    std::string hint;    // a refused add-on: what to do
+    std::vector<std::pair<std::string, std::string>> details;  // empty values skipped
+};
+
+PluginTrustView PluginTrustLine(const PluginTrustFacts& facts);
+
+// "8.7 MB", "512 KB"
+std::string FormatPackBytes(std::uint64_t bytes);
+
+// One file's problem in words: "same size, different contents".
+std::string PackFileProblemText(plugin::PackFileProblem problem);
 
 }  // namespace cyxwiz

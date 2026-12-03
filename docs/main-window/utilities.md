@@ -155,7 +155,8 @@ Type a pattern and the text, then **Test** (or Enter):
 - **Ignore case** makes letters match either case.
 - **Multiline** makes `^` and `$` match at every line instead of only at the
   start and end of the text: `^\w+` finds 1 match without it, and the first
-  word of every line with it.
+  word of every line with it. Windows builds made with Visual Studio 2022
+  match at every line either way; see [Known issues](../known-issues.md#tools).
 
 The table lists each match with its line, column, its position in characters
 (as Python's `re` counts them) and its groups. **Copy matches** copies them.

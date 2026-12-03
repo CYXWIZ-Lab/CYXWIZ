@@ -1,3 +1,4 @@
+#include "../src/core/user_folders.h"
 #include "../src/core/sequence_arrow_batcher.h"
 #include "../src/core/node_executors/text_tokenizer_operator.h"
 #include <arrow/util/key_value_metadata.h>
@@ -210,7 +211,7 @@ bool HasActiveTaskNamed(const std::string& name) {
 
 std::string LatestFailedTaskError() {
     for (const auto& task :
-         cyxwiz::AsyncTaskManager::Instance().GetRecentTasks(10)) {
+         cyxwiz::AsyncTaskManager::Instance().GetFinishedTasks(10)) {
         if (task.state == cyxwiz::TaskState::Failed) {
             return task.error_message;
         }
@@ -429,7 +430,7 @@ void CheckMissingValuesFoundByTheLaunchTask(cyxwiz::DataRegistry& registry) {
     WaitFor([&] { return ended.load(); }, std::chrono::milliseconds(500));
     Check(!dispatched.load() && !ended.load(), "nothing is dispatched, and the canvas is not told a run ended");
     const auto last_launch_state = [] {
-        for (const auto& task : cyxwiz::AsyncTaskManager::Instance().GetRecentTasks(10))
+        for (const auto& task : cyxwiz::AsyncTaskManager::Instance().GetFinishedTasks(10))
             if (task.name == "Prepare graph training") return task.state;
         return cyxwiz::TaskState::Pending;
     };
@@ -470,8 +471,8 @@ int main() {
               project_root / "cache" / "materialized" / "key",
           "active-project cache entries should live under cache/materialized");
     const auto standalone_cache = gui::GraphMaterializationCacheConfig();
-    Check(standalone_cache.cache_root.filename() == ".cyxwiz",
-          "standalone graph cache should retain the runtime-local fallback");
+    Check(standalone_cache.cache_root == cyxwiz::NoProjectRunDir("prepared"),
+          "with no project open the graph cache is the user's no-project prepared folder");
 
     auto& registry = cyxwiz::DataRegistry::Instance();
     registry.UnregisterTabularDataset(kDatasetName);

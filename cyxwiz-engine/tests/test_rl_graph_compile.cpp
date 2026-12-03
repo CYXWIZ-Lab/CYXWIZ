@@ -5,17 +5,30 @@
 // reached, a minibatch larger than the rollout, a Softmax before the Policy
 // Head, data nodes mixed in, the wrong Environment pin, a layer the networks
 // cannot use). Also the Properties presentation (facts, heads, presets) and
-// the SB3 reference lookup of the RL Training Dashboard.
+// the SB3 reference lookup of the RL Training Dashboard. SAC (TOFIX216): the
+// same shape with a Q Head, its settings, its refusals (a choice of actions,
+// a batch larger than the buffer, a Q branch not starting with a Dense, two
+// learners) and its presentation (Q Head facts, replay memory, the preset).
+// The shipped examples (examples/cyxgraph/rl) open as File > Open opens a
+// pattern file and compile; the SAC ones to the stability gate's settings,
+// with their recorded SB3 reference.
 
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/pipeline_runtime_capabilities.h"
 #include "../src/core/rl_graph_compile.h"
 #include "../src/core/rl_graph_presentation.h"
-#include "../src/core/rl/ppo_reference.h"
+#include "../src/core/rl/replay_buffer.h"
+#include "../src/core/rl/rl_reference.h"
+#include "../src/gui/node_type_import_registry.h"
 #include "rl_graph_test_support.h"
 
+#include <cyxwiz/neural_provider.h>
+
+#include <filesystem>
 #include <fstream>
+#include <limits>
+#include <map>
 #include <sstream>
 
 #include <cstdio>
@@ -50,6 +63,13 @@ std::string Issues(const cyxwiz::TrainingConfiguration& config) {
     return all;
 }
 
+std::string ReadText(const char* path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
 cyxwiz::plugin::PluginEnvironmentInfo CartPole() {
     cyxwiz::plugin::PluginEnvironmentInfo info;
     info.id = "CartPole-v1";
@@ -72,6 +92,18 @@ cyxwiz::plugin::PluginEnvironmentInfo Pendulum() {
     info.action_high = {3.0f};
     info.max_episode_steps = 1000;
     info.step_seconds = 0.04;
+    return info;
+}
+
+cyxwiz::plugin::PluginEnvironmentInfo Cheetah() {
+    cyxwiz::plugin::PluginEnvironmentInfo info;
+    info.id = "HalfCheetah-v5";
+    info.observation_size = 17;
+    info.action_size = 6;
+    info.action_low.assign(6, -1.0f);
+    info.action_high.assign(6, 1.0f);
+    info.max_episode_steps = 1000;
+    info.step_seconds = 0.05;
     return info;
 }
 
@@ -102,7 +134,7 @@ void CheckValid() {
     Check(rl.ppo.n_steps == 2048 && rl.ppo.batch_size == 64 && rl.ppo.n_epochs == 10 && rl.ppo.gamma == 0.99f &&
               rl.ppo.loss.clip_range == 0.2f && !rl.ppo.normalize_observations && std::isnan(rl.ppo.target_return),
           "PPO's defaults are Stable-Baselines3's");
-    Check(rl.ppo_node_id == id.ppo && rl.policy_head_node_id == id.phead && rl.value_head_node_id == id.vhead &&
+    Check(rl.learner_node_id == id.ppo && rl.policy_head_node_id == id.phead && rl.value_head_node_id == id.vhead &&
               rl.environment_node_id == id.env,
           "the node ids are kept");
 
@@ -110,7 +142,7 @@ void CheckValid() {
     const auto preset = cyxwiz::rl_graph::TunedPpoSettings("CartPole-v1");
     Check(preset.has_value(), "CartPole-v1 has tuned settings");
     if (!preset) return;
-    for (const auto& [k, v] : preset->ppo) g.At(id.ppo).parameters[k] = v;
+    for (const auto& [k, v] : preset->learner) g.At(id.ppo).parameters[k] = v;
     for (const auto& [k, v] : preset->environment) g.At(id.env).parameters[k] = v;
     g.At(id.env).parameters[std::string(cyxwiz::rl_graph::kSettingPrefix) + "max_episode_steps"] = "300";
     const auto tuned = Compile(g);
@@ -182,7 +214,7 @@ void CheckErrors() {
         g.Link(id.v1, conv);
         g.Link(conv, id.va1);
         const auto config = Compile(g);
-        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error, "cannot be in a policy or value network"),
+        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error, "cannot be in a policy, value or Q network"),
               "a Conv2D in the value network is refused:" + Issues(config));
     }
     {
@@ -234,7 +266,7 @@ void CheckPresentation() {
     Check(UpstreamUnits(g.nodes, g.links, id.phead) == 64 && UpstreamUnits(g.nodes, g.links, id.vhead) == 64,
           "the heads see 64 features");
     Check(TunedPpoSettings("HalfCheetah-v5").has_value() &&
-              TunedPpoSettings("HalfCheetah-v5")->ppo.at("normalize_observations") == "true" &&
+              TunedPpoSettings("HalfCheetah-v5")->learner.at("normalize_observations") == "true" &&
               TunedPpoSettings("HalfCheetah-v5")->policy_head.at("log_std_init") == "-2" &&
               TunedPpoSettings("InvertedPendulum-v5").has_value() && !TunedPpoSettings("Nope-v0").has_value(),
           "tuned settings for the three gate tasks only");
@@ -242,10 +274,8 @@ void CheckPresentation() {
 
 // The recorded Stable-Baselines3 curves the dashboard draws under a run of the same settings
 void CheckReference() {
-    std::ifstream in(CYXWIZ_PPO_REFERENCE_FILE, std::ios::binary);
-    std::ostringstream text;
-    text << in.rdbuf();
-    Check(!text.str().empty(), "the recorded SB3 curves are readable");
+    const std::string text = ReadText(CYXWIZ_PPO_REFERENCE_FILE);
+    Check(!text.empty(), "the recorded SB3 curves are readable");
     cyxwiz::rl::PpoConfig cartpole;  // test_ppo_trainer's RL Zoo settings
     cartpole.n_steps = 32;
     cartpole.batch_size = 256;
@@ -253,7 +283,7 @@ void CheckReference() {
     cartpole.learning_rate = 1e-3f;
     cartpole.gamma = 0.98f;
     cartpole.gae_lambda = 0.8f;
-    const auto ref = cyxwiz::rl::FindPpoReference(text.str(), "CartPole-v1", 8, cartpole);
+    const auto ref = cyxwiz::rl::FindPpoReference(text, "CartPole-v1", 8, cartpole);
     Check(ref.has_value() && ref->seeds.size() == 3 && ref->label.find("3 seeds") != std::string::npos,
           "CartPole's reference: 3 seeds");
     if (ref) {
@@ -263,11 +293,11 @@ void CheckReference() {
     }
     auto other = cartpole;
     other.n_steps = 64;
-    Check(!cyxwiz::rl::FindPpoReference(text.str(), "CartPole-v1", 8, other).has_value() &&
-              !cyxwiz::rl::FindPpoReference(text.str(), "CartPole-v1", 4, cartpole).has_value(),
+    Check(!cyxwiz::rl::FindPpoReference(text, "CartPole-v1", 8, other).has_value() &&
+              !cyxwiz::rl::FindPpoReference(text, "CartPole-v1", 4, cartpole).has_value(),
           "other settings or copies have no reference");
     cartpole.normalize_observations = true;
-    Check(!cyxwiz::rl::FindPpoReference(text.str(), "CartPole-v1", 8, cartpole).has_value(),
+    Check(!cyxwiz::rl::FindPpoReference(text, "CartPole-v1", 8, cartpole).has_value(),
           "normalised observations have no reference");
 
     // HalfCheetah's reference normalises (VecNormalize), as its tuned settings do
@@ -283,11 +313,737 @@ void CheckReference() {
     cheetah.loss.vf_coef = 0.58096f;
     cheetah.max_grad_norm = 0.8f;
     cheetah.normalize_observations = cheetah.normalize_rewards = true;
-    Check(cyxwiz::rl::FindPpoReference(text.str(), "HalfCheetah-v5", 1, cheetah).has_value(),
+    Check(cyxwiz::rl::FindPpoReference(text, "HalfCheetah-v5", 1, cheetah).has_value(),
           "HalfCheetah's normalised run has its normalised reference");
     cheetah.normalize_rewards = false;
-    Check(!cyxwiz::rl::FindPpoReference(text.str(), "HalfCheetah-v5", 1, cheetah).has_value(),
+    Check(!cyxwiz::rl::FindPpoReference(text, "HalfCheetah-v5", 1, cheetah).has_value(),
           "a run normalising only the observations has none");
+}
+
+// The SAC reference matches SB3's SAC defaults for the keys a recorded task
+// leaves out (generate_sac_sb3_curves.py's layout)
+void CheckSacReference() {
+    const std::string text = R"({"versions": {"stable_baselines3": "2.7.1"},
+        "columns": ["time/total_timesteps", "rollout/ep_rew_mean", "train/critic_loss", "train/actor_loss",
+                    "train/ent_coef"],
+        "tasks": [
+          {"id": "InvertedPendulum-v5", "copies": 1, "sac": {},
+           "runs": [{"seed": 1, "updates": [[1000, 10.0, 0.5, -5.0, 0.8], [2000, 30.0, 0.4, -9.0, 0.6]]},
+                    {"seed": 2, "updates": [[1000, 20.0, 0.5, -5.0, 0.8], [2000, null, 0.4, -9.0, 0.6]]}]},
+          {"id": "HalfCheetah-v5", "copies": 1, "sac": {"learning_starts": 10000},
+           "runs": [{"seed": 1, "updates": [[11000, -280.0, 1.0, -20.0, 0.5]]}]}]})";
+    cyxwiz::rl::SacConfig defaults;  // the SAC node's: SB3's
+    const auto pendulum = cyxwiz::rl::FindSacReference(text, "InvertedPendulum-v5", 1, defaults);
+    Check(pendulum && pendulum->seeds.size() == 2 && pendulum->label == "SB3 2.7.1, 2 seeds",
+          "SAC: the pendulum's reference at SB3's defaults, 2 seeds");
+    if (pendulum) {
+        Check(pendulum->At(1000.0) == 15.0, "SAC: the seeds' mean at 1,000 steps");
+        Check(!pendulum->At(2000.0).has_value(), "SAC: a seed without a return there leaves no mean");
+    }
+    Check(!cyxwiz::rl::FindSacReference(text, "HalfCheetah-v5", 1, defaults).has_value(),
+          "SAC: HalfCheetah's reference starts learning at 10,000, not the default 100");
+    auto cheetah = defaults;
+    cheetah.learning_starts = 10000;
+    Check(cyxwiz::rl::FindSacReference(text, "HalfCheetah-v5", 1, cheetah).has_value(),
+          "SAC: RL Zoo's HalfCheetah settings have its reference");
+    auto other = defaults;
+    other.ent_coef_auto = false;
+    Check(!cyxwiz::rl::FindSacReference(text, "InvertedPendulum-v5", 1, other).has_value(),
+          "SAC: a fixed entropy weight has no reference");
+    other = defaults;
+    other.buffer_size = 50000;
+    Check(!cyxwiz::rl::FindSacReference(text, "InvertedPendulum-v5", 1, other).has_value(),
+          "SAC: another replay buffer size has no reference");
+    Check(!cyxwiz::rl::FindSacReference(text, "InvertedPendulum-v5", 2, defaults).has_value(),
+          "SAC: other copies have no reference");
+
+    // The recorded runs are on the environment's defaults
+    cyxwiz::plugin::PluginEnvironmentInfo env;
+    cyxwiz::plugin::PluginEnvironmentSetting throws;
+    throws.key = "throw_every";
+    throws.default_value = "0";
+    cyxwiz::plugin::PluginEnvironmentSetting ground;
+    ground.key = "grounds";
+    ground.default_value = "";
+    env.settings = {throws, ground};
+    Check(cyxwiz::rl::DefaultEnvironmentSettings(env, {}) &&
+              cyxwiz::rl::DefaultEnvironmentSettings(env, {{"throw_every", "0.0"}, {"grounds", ""}}),
+          "no settings, or the defaults (0.0 as 0), are the recorded environment");
+    Check(!cyxwiz::rl::DefaultEnvironmentSettings(env, {{"throw_every", "1"}}) &&
+              !cyxwiz::rl::DefaultEnvironmentSettings(env, {{"grounds", "rough"}}) &&
+              !cyxwiz::rl::DefaultEnvironmentSettings(env, {{"unknown", "0"}}),
+          "throws, a ground or an undeclared key are not (the dashboard draws no reference)");
+
+    // The recorded file: the pendulum at the SAC node's defaults, HalfCheetah at RL Zoo's settings
+    const std::string recorded = ReadText(CYXWIZ_SAC_REFERENCE_FILE);
+    Check(!recorded.empty(), "SAC: the recorded SB3 curves are readable");
+    const auto pendulum_file = cyxwiz::rl::FindSacReference(recorded, "InvertedPendulum-v5", 1, defaults);
+    Check(pendulum_file && pendulum_file->seeds.size() == 3, "SAC: the pendulum's recorded reference, 3 seeds");
+    if (pendulum_file) {
+        const auto at = pendulum_file->At(120000.0);
+        Check(at && *at > 900.0 && *at <= 1000.0, "SAC: the pendulum's seeds' mean near 120,000 steps is above 900");
+    }
+    const auto cheetah_file = cyxwiz::rl::FindSacReference(recorded, "HalfCheetah-v5", 1, cheetah);
+    Check(cheetah_file && cheetah_file->seeds.size() == 3, "SAC: HalfCheetah's recorded reference, 3 seeds");
+    if (cheetah_file) {
+        const auto at = cheetah_file->At(1000000.0);
+        Check(at && *at > 5000.0, "SAC: HalfCheetah's seeds' mean at 1,000,000 steps is above 5,000");
+    }
+}
+
+// TD3's reference (TOFIX216 TD3 U5): the recorded runs' settings, their
+// Gaussian noise included, must be the node's
+void CheckTd3Reference() {
+    const std::string text = R"({"versions": {"stable_baselines3": "2.7.1"},
+        "columns": ["time/total_timesteps", "rollout/ep_rew_mean", "train/critic_loss", "train/actor_loss"],
+        "tasks": [
+          {"id": "InvertedPendulum-v5", "copies": 1, "td3": {"noise_std": 0.1},
+           "runs": [{"seed": 1, "updates": [[1000, 10.0, 0.5, -5.0], [2000, 30.0, 0.4, -9.0]]},
+                    {"seed": 2, "updates": [[1000, 20.0, 0.5, -5.0], [2000, 50.0, 0.4, -9.0]]}]},
+          {"id": "HalfCheetah-v5", "copies": 1, "td3": {"learning_starts": 10000, "noise_std": 0.1},
+           "runs": [{"seed": 1, "updates": [[11000, -280.0, 1.0, -20.0]]}]}]})";
+    cyxwiz::rl::Td3Config defaults;  // the TD3 node's: SB3's, with RL Zoo's noise 0.1
+    const auto pendulum = cyxwiz::rl::FindTd3Reference(text, "InvertedPendulum-v5", 1, defaults);
+    Check(pendulum && pendulum->seeds.size() == 2 && pendulum->At(2000.0) == 40.0,
+          "TD3: the pendulum's reference at the node's defaults, the seeds' mean");
+    auto cheetah = defaults;
+    cheetah.learning_starts = 10000;
+    Check(!cyxwiz::rl::FindTd3Reference(text, "HalfCheetah-v5", 1, defaults).has_value() &&
+              cyxwiz::rl::FindTd3Reference(text, "HalfCheetah-v5", 1, cheetah).has_value(),
+          "TD3: HalfCheetah's reference is RL Zoo's settings'");
+    auto quiet = defaults;
+    quiet.action_noise = false;
+    auto louder = defaults;
+    louder.action_noise_std = 0.2f;
+    auto delayed = defaults;
+    delayed.policy_delay = 3;
+    Check(!cyxwiz::rl::FindTd3Reference(text, "InvertedPendulum-v5", 1, quiet).has_value() &&
+              !cyxwiz::rl::FindTd3Reference(text, "InvertedPendulum-v5", 1, louder).has_value() &&
+              !cyxwiz::rl::FindTd3Reference(text, "InvertedPendulum-v5", 1, delayed).has_value(),
+          "TD3: no noise, other noise or another policy delay has no reference");
+
+    // The recorded file: the pendulum at the TD3 node's defaults, HalfCheetah at RL Zoo's settings
+    const std::string recorded = ReadText(CYXWIZ_TD3_REFERENCE_FILE);
+    Check(!recorded.empty(), "TD3: the recorded SB3 curves are readable");
+    const auto pendulum_file = cyxwiz::rl::FindTd3Reference(recorded, "InvertedPendulum-v5", 1, defaults);
+    Check(pendulum_file && pendulum_file->seeds.size() == 3, "TD3: the pendulum's recorded reference, 3 seeds");
+    if (pendulum_file) {
+        const auto at = pendulum_file->At(130000.0);
+        Check(at && *at > 900.0 && *at <= 1000.0, "TD3: the pendulum's seeds' mean near 130,000 steps is above 900");
+    }
+    const auto cheetah_file = cyxwiz::rl::FindTd3Reference(recorded, "HalfCheetah-v5", 1, cheetah);
+    Check(cheetah_file && cheetah_file->seeds.size() == 6, "TD3: HalfCheetah's recorded reference, 6 seeds");
+    if (cheetah_file) {
+        const auto at = cheetah_file->At(1000000.0);
+        Check(at && *at > 5000.0, "TD3: HalfCheetah's seeds' mean at 1,000,000 steps is above 5,000");
+    }
+}
+
+// DQN's reference (TOFIX216 DQN V5): the recorded runs' settings must be the
+// node's as Tuned for CartPole-v1 sets them
+void CheckDqnReference() {
+    const std::string text = R"({"versions": {"stable_baselines3": "2.7.1"},
+        "columns": ["time/total_timesteps", "rollout/ep_rew_mean", "train/loss", "rollout/exploration_rate"],
+        "tasks": [
+          {"id": "CartPole-v1", "copies": 1,
+           "dqn": {"learning_rate": 0.0023, "batch_size": 64, "buffer_size": 100000, "learning_starts": 1000,
+                   "gamma": 0.99, "target_update_interval": 10, "train_freq": 256, "gradient_steps": 128,
+                   "exploration_fraction": 0.16, "exploration_final_eps": 0.04, "net_arch": [256, 256]},
+           "runs": [{"seed": 1, "updates": [[1000, 20.0, 0.1, 0.9], [2000, 30.0, 0.2, 0.8]]},
+                    {"seed": 2, "updates": [[1000, 22.0, 0.1, 0.9], [2000, 34.0, 0.2, 0.8]]}]}]})";
+    Ids id{};
+    Graph g = DqnPattern(id, 256);
+    const auto preset = cyxwiz::rl_graph::TunedDqnSettings("CartPole-v1");
+    if (preset)
+        for (const auto& [k, v] : preset->learner) g.At(id.ppo).parameters[k] = v;
+    const auto config = Compile(g);
+    Check(config.rl != nullptr, "the tuned DQN graph compiles:" + Issues(config));
+    if (!config.rl) return;
+    const auto tuned = config.rl->dqn;
+    const auto found = cyxwiz::rl::FindDqnReference(text, "CartPole-v1", 1, tuned);
+    Check(found && found->seeds.size() == 2 && found->At(2000.0) == 32.0,
+          "DQN: CartPole's reference at the Tuned for settings, the seeds' mean");
+    Check(!cyxwiz::rl::FindDqnReference(text, "CartPole-v1", 1, cyxwiz::rl::DqnConfig{}).has_value() &&
+              !cyxwiz::rl::FindDqnReference(text, "CartPole-v1", 2, tuned).has_value(),
+          "DQN: SB3's defaults or two copies have no reference");
+    auto other_end = tuned;
+    other_end.exploration_final_eps = 0.05f;
+    auto other_target = tuned;
+    other_target.target_update_interval = 100;
+    Check(!cyxwiz::rl::FindDqnReference(text, "CartPole-v1", 1, other_end).has_value() &&
+              !cyxwiz::rl::FindDqnReference(text, "CartPole-v1", 1, other_target).has_value(),
+          "DQN: another epsilon end or target interval has no reference");
+
+    // The recorded file: CartPole at the Tuned for settings, SB3's three seeds
+    const std::string recorded = ReadText(CYXWIZ_DQN_REFERENCE_FILE);
+    Check(!recorded.empty(), "DQN: the recorded SB3 curves are readable");
+    const auto cartpole = cyxwiz::rl::FindDqnReference(recorded, "CartPole-v1", 1, tuned);
+    Check(cartpole && cartpole->seeds.size() == 3, "DQN: CartPole's recorded reference, 3 seeds");
+    if (cartpole) {
+        const auto at = cartpole->At(40000.0);
+        Check(at && *at > 100.0 && *at < 500.0, "DQN: the seeds' mean at 40,000 steps is between 100 and 500");
+        // Recorded with Q layers of 256 and 256: the tuned 256-256 graph has it, the pattern's 64-64 does not
+        Check(cartpole->layers == std::vector<int>({256, 256}) && cyxwiz::rl::SameLayers(*cartpole, *config.rl),
+              "DQN: the reference's layers are the tuned graph's");
+        Graph narrow = DqnPattern(id, 64);
+        if (preset)
+            for (const auto& [k, v] : preset->learner) narrow.At(id.ppo).parameters[k] = v;
+        const auto narrow_config = Compile(narrow);
+        Check(narrow_config.rl && !cyxwiz::rl::SameLayers(*cartpole, *narrow_config.rl),
+              "DQN: a 64-64 graph gets no 256-256 reference");
+    }
+}
+
+// A pattern-format graph file (a "template" of nodes by string id and links
+// by pin index), built as the editor's LoadPatternAsGraph builds it
+bool LoadExample(const std::filesystem::path& path, Graph& g, std::string& error) {
+    std::ifstream in(path, std::ios::binary);
+    nlohmann::json doc;
+    try {
+        in >> doc;
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
+    std::map<std::string, int> ids;
+    for (const auto& n : doc.at("template").at("nodes")) {
+        const auto type = gui::ResolveNodeTypeImportName(n.at("type").get<std::string>());
+        if (!type) {
+            error = "unknown node type " + n.at("type").get<std::string>();
+            return false;
+        }
+        const int id = g.Add(*type, n.value("name", n.at("type").get<std::string>()));
+        ids[n.at("id").get<std::string>()] = id;
+        if (n.contains("params"))
+            for (const auto& [k, v] : n.at("params").items()) g.At(id).parameters[k] = v.get<std::string>();
+        // The MuJoCo plugin is not loaded here: its tasks resolve to the test's facts
+        const std::string mujoco = "com.cyxwiz.simulation.mujoco:";
+        const auto environment = g.At(id).parameters.find("environment");
+        if (*type == NodeType::RLEnvironment && environment != g.At(id).parameters.end() &&
+            environment->second.rfind(mujoco, 0) == 0)
+            environment->second = "test.continuous:" + environment->second.substr(mujoco.size());
+    }
+    for (const auto& l : doc.at("template").at("links")) {
+        const auto from = ids.find(l.at("from").get<std::string>());
+        const auto to = ids.find(l.at("to").get<std::string>());
+        if (from == ids.end() || to == ids.end()) {
+            error = "a link to a node the graph does not have";
+            return false;
+        }
+        g.Link(from->second, to->second, l.value("from_pin", 0), l.value("to_pin", 0));
+    }
+    return true;
+}
+
+void CheckExamples() {
+    int sac_examples = 0;
+    int td3_examples = 0;
+    int dqn_examples = 0;
+    const std::string sac_reference = ReadText(CYXWIZ_SAC_REFERENCE_FILE);
+    const std::string td3_reference = ReadText(CYXWIZ_TD3_REFERENCE_FILE);
+    const std::string dqn_reference = ReadText(CYXWIZ_DQN_REFERENCE_FILE);
+    for (const auto& entry : std::filesystem::directory_iterator(CYXWIZ_RL_EXAMPLES_DIR)) {
+        if (entry.path().extension() != ".cyxgraph") continue;
+        const std::string name = entry.path().filename().string();
+        Graph g;
+        std::string error;
+        Check(LoadExample(entry.path(), g, error), name + " loads: " + error);
+        const auto config = Compile(g);
+        Check(config.is_valid && config.rl, name + " compiles:" + Issues(config));
+        if (!config.rl) continue;
+        const auto& rl = *config.rl;
+        if (rl.algorithm == cyxwiz::RLAlgorithm::DQN) {
+            ++dqn_examples;
+            const auto& d = rl.dqn;
+            // The gate's runs: one copy, RL Zoo's CartPole settings and Q layers of 256 and 256 with ReLU
+            Check(rl.copies == 1 && rl.q_layers.size() == 4 && rl.q_layers[0].units == 256 &&
+                      rl.q_layers[2].units == 256 && rl.q_layers[1].type == NodeType::ReLU && rl.policy_layers.empty(),
+                  name + ": one copy, Q layers of 256 and 256 with ReLU");
+            Check(rl.environment.id == "CartPole-v1" && d.total_timesteps == 50000 && d.learning_starts == 1000 &&
+                      d.train_freq == 256 && d.gradient_steps == 128 && d.target_update_interval == 10,
+                  name + ": RL Zoo's CartPole settings, 50,000 steps");
+            const auto ref = cyxwiz::rl::FindDqnReference(dqn_reference, rl.environment.id, rl.copies, d);
+            Check(ref && ref->seeds.size() == 3 && cyxwiz::rl::SameLayers(*ref, rl),
+                  name + " has the recorded SB3 reference on the dashboard, with its layers");
+            continue;
+        }
+        if (rl.algorithm == cyxwiz::RLAlgorithm::TD3) {
+            ++td3_examples;
+            const auto& t = rl.td3;
+            // The gate's runs: one copy, 400-300 ReLU, Gaussian noise of 0.1, InvertedPendulum at the
+            // defaults to 950 within 150,000 steps, HalfCheetah at RL Zoo's
+            Check(rl.copies == 1 && rl.policy_layers.size() == 4 && rl.q_layers.size() == 4 &&
+                      rl.policy_layers[0].units == 400 && rl.policy_layers[2].units == 300 &&
+                      rl.policy_layers[1].type == NodeType::ReLU && t.action_noise && t.action_noise_std == 0.1f,
+                  name + ": one copy, layers of 400 and 300 with ReLU, noise 0.1");
+            if (rl.environment.id == "InvertedPendulum-v5")
+                Check(t.total_timesteps == 150000 && t.target_return == 950.0f && t.learning_starts == 100,
+                      name + ": the defaults, stopping at 950 within 150,000 steps");
+            else
+                Check(rl.environment.id == "HalfCheetah-v5" && t.total_timesteps == 1000000 &&
+                          t.learning_starts == 10000 && std::isnan(t.target_return),
+                      name + ": RL Zoo's HalfCheetah settings, all 1,000,000 steps");
+            const auto ref = cyxwiz::rl::FindTd3Reference(td3_reference, rl.environment.id, rl.copies, t);
+            const size_t seeds = rl.environment.id == "HalfCheetah-v5" ? 6 : 3;  // HalfCheetah's six SB3 seeds
+            Check(ref && ref->seeds.size() == seeds, name + " has the recorded SB3 reference on the dashboard");
+            continue;
+        }
+        if (rl.algorithm != cyxwiz::RLAlgorithm::SAC) continue;
+        ++sac_examples;
+        const auto& c = rl.sac;
+        // The stability gate's runs: one copy, 256-256 ReLU, InvertedPendulum
+        // at the defaults to 950 within 150,000 steps, HalfCheetah at RL Zoo's
+        Check(rl.copies == 1 && rl.policy_layers.size() == 4 && rl.q_layers.size() == 4 &&
+                  rl.policy_layers[1].type == NodeType::ReLU,
+              name + ": one copy, two layers of 256 with ReLU");
+        if (rl.environment.id == "InvertedPendulum-v5")
+            Check(c.total_timesteps == 150000 && c.target_return == 950.0f && c.learning_starts == 100,
+                  name + ": the defaults, stopping at 950 within 150,000 steps");
+        else
+            Check(rl.environment.id == "HalfCheetah-v5" && c.total_timesteps == 1000000 &&
+                      c.learning_starts == 10000 && std::isnan(c.target_return),
+                  name + ": RL Zoo's HalfCheetah settings, all 1,000,000 steps");
+        const auto ref = cyxwiz::rl::FindSacReference(sac_reference, rl.environment.id, rl.copies, c);
+        Check(ref && ref->seeds.size() == 3, name + " has the recorded SB3 reference on the dashboard");
+    }
+    Check(sac_examples == 2 && td3_examples == 2 && dqn_examples == 1,
+          "the two SAC, the two TD3 and the DQN examples are checked");
+}
+
+void CheckSac() {
+    using namespace cyxwiz::rl_graph;
+    const std::string pendulum_key = "test.continuous:InvertedPendulum-v5";
+    Ids id{};
+    {
+        Graph g = Pattern(id, 256, NodeType::ReLU, NodeType::SAC);
+        g.At(id.env).parameters["environment"] = pendulum_key;
+        g.At(id.env).parameters["copies"] = "1";
+        Check(cyxwiz::HasTrainingGraphStructure(g.nodes), "the toolbar lets Train start a SAC graph");
+        const auto config = Compile(g);
+        Check(config.is_valid && config.rl, "the SAC pattern compiles:" + Issues(config));
+        if (!config.rl) return;
+        const auto& rl = *config.rl;
+        const std::vector<NodeType> mlp = {NodeType::Dense, NodeType::ReLU, NodeType::Dense, NodeType::ReLU};
+        std::vector<NodeType> q;
+        for (const auto& l : rl.q_layers) q.push_back(l.type);
+        Check(rl.algorithm == cyxwiz::RLAlgorithm::SAC && q == mlp && rl.value_layers.empty() &&
+                  rl.policy_layers.size() == 4 && rl.policy_outputs == 1,
+              "SAC: a policy chain, a Q chain, no value chain, 1 action");
+        Check(rl.learner_node_id == id.ppo && rl.q_head_node_id == id.vhead && rl.value_head_node_id == -1,
+              "the SAC and Q Head ids are kept");
+        const auto& c = rl.sac;
+        Check(c.total_timesteps == 1000000 && c.buffer_size == 1000000 && c.learning_starts == 100 &&
+                  c.batch_size == 256 && c.learning_rate == 3e-4f && c.gamma == 0.99f && c.tau == 0.005f &&
+                  c.train_freq == 1 && c.gradient_steps == 1 && c.target_update_interval == 1 && c.ent_coef_auto &&
+                  c.ent_coef == 1.0f && c.target_entropy_auto && c.target_entropy == -1.0f &&
+                  !c.normalize_observations && std::isnan(c.target_return),
+              "SAC's defaults are Stable-Baselines3's, the target entropy minus the actions");
+        // The actor and the Q chain on [observation | action], at SAC's batch
+        Check(!cyxwiz::FusedNetworksExpected(rl, cyxwiz::DeviceType::CPU, 0), "SAC: no fused kernels on the CPU");
+        const bool cuda_provider =
+            !cyxwiz::NeuralProviderRegistry::Instance().ListServing({cyxwiz::DeviceType::CUDA, 0}).empty();
+        Check(cyxwiz::FusedNetworksExpected(rl, cyxwiz::DeviceType::CUDA, 0) == cuda_provider,
+              "SAC's actor and Q networks are expected fused on CUDA exactly when a provider serves CUDA");
+        if (cuda_provider) {
+            auto huge = rl;  // a batch past the backward's rows
+            huge.sac.batch_size = 70000;
+            Check(!cyxwiz::FusedNetworksExpected(huge, cyxwiz::DeviceType::CUDA, 0),
+                  "a SAC batch past the backward's 65,536 rows is not expected fused");
+        }
+
+        g.At(id.ppo).parameters["ent_coef_mode"] = "fixed";
+        g.At(id.ppo).parameters["ent_coef"] = "0.2";
+        g.At(id.ppo).parameters["target_entropy_mode"] = "typed";
+        g.At(id.ppo).parameters["target_entropy"] = "-3";
+        g.At(id.ppo).parameters["stop_at_return"] = "true";
+        g.At(id.ppo).parameters["target_return"] = "950";
+        const auto fixed = Compile(g);
+        Check(fixed.rl && !fixed.rl->sac.ent_coef_auto && fixed.rl->sac.ent_coef == 0.2f &&
+                  !fixed.rl->sac.target_entropy_auto && fixed.rl->sac.target_entropy == -3.0f &&
+                  fixed.rl->sac.target_return == 950.0f,
+              "a fixed entropy weight, a typed target entropy and a target return are read");
+    }
+    {
+        Graph g = Pattern(id, 256, NodeType::ReLU, NodeType::SAC);  // CartPole: a choice of actions
+        const auto config = Compile(g);
+        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error, "SAC learns continuous actions"),
+              "SAC on a choice of actions is refused:" + Issues(config));
+    }
+    {
+        Graph g = Pattern(id, 256, NodeType::ReLU, NodeType::SAC);
+        g.At(id.env).parameters["environment"] = pendulum_key;
+        g.Unlink(id.vhead, id.ppo);
+        g.Unlink(id.va2, id.vhead);
+        const int value = g.Add(NodeType::ValueHead, "Value Head");
+        g.Link(id.va2, value);
+        g.Link(value, id.ppo, 0, 2);
+        const auto config = Compile(g);
+        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error, "Connect a Q Head to SAC's Q"),
+              "a Value Head into SAC's Q is refused:" + Issues(config));
+    }
+    {
+        Graph g = Pattern(id, 256, NodeType::ReLU, NodeType::SAC);
+        g.At(id.env).parameters["environment"] = pendulum_key;
+        g.At(id.ppo).parameters["buffer_size"] = "100";
+        const auto config = Compile(g);
+        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error,
+                                           "Batch size 256 is larger than the replay buffer (100 steps)"),
+              "a batch larger than the buffer is refused:" + Issues(config));
+    }
+    {
+        Graph g = Pattern(id, 256, NodeType::ReLU, NodeType::SAC);
+        g.At(id.env).parameters["environment"] = pendulum_key;
+        g.Unlink(id.env, id.v1);
+        const int norm = g.Add(NodeType::LayerNorm, "Layer Norm");
+        g.Link(id.env, norm);
+        g.Link(norm, id.v1);
+        const auto config = Compile(g);
+        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error, "Start the Q layers with a Dense"),
+              "a Q branch not starting with a Dense is refused:" + Issues(config));
+    }
+    {
+        Graph g = Pattern(id, 256, NodeType::ReLU, NodeType::SAC);
+        g.At(id.env).parameters["environment"] = pendulum_key;
+        g.At(id.ppo).parameters["tau"] = "0";
+        g.At(id.ppo).parameters["learning_starts"] = "-5";
+        const auto config = Compile(g);
+        Check(!config.is_valid &&
+                  HasIssue(config, cyxwiz::IssueLevel::Error,
+                           "The discount and the target update must each be in (0, 1]") &&
+                  HasIssue(config, cyxwiz::IssueLevel::Error, "the random steps first at least 0"),
+              "a target update of 0 and negative random steps are refused:" + Issues(config));
+    }
+    {
+        Graph g = Pattern(id, 256, NodeType::ReLU, NodeType::SAC);
+        g.At(id.env).parameters["environment"] = pendulum_key;
+        g.Add(NodeType::PPO, "PPO");
+        const auto config = Compile(g);
+        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error, "keep one PPO, SAC, TD3 or DQN node"),
+              "two learners are refused:" + Issues(config));
+    }
+
+    // Presentation
+    const auto q = QHeadFacts(256, 6);
+    Check(q.size() == 3 && q[0].value == "256 -> 1 (added)" && q[1].value.find("6 values") != std::string::npos,
+          "the Q Head adds 256 -> 1 and takes the 6 actions at the first Q layer");
+    const auto squashed = PolicyHeadFacts(Pendulum(), 256, NodeType::SAC);
+    Check(squashed.size() == 3 && squashed[0].value == "Gaussian squashed by tanh, 1 action" &&
+              squashed[1].value == "256 -> 1 mean and 256 -> 1 log std (added)",
+          "a SAC Policy Head adds a mean and a log std per action");
+    Check(ReplayMemoryText(cyxwiz::rl::ReplayBuffer::BytesFor(1000000, 17, 6)) == "about 168 MB" &&
+              ReplayMemoryText(cyxwiz::rl::ReplayBuffer::BytesFor(10000000, 17, 6)) == "about 1.7 GB" &&
+              cyxwiz::rl::ReplayBuffer::BytesFor(0, 17, 6) == 0,
+          "HalfCheetah's replay buffer of 1M steps is about 168 MB");
+    {
+        const uint64_t gpu = 4294967296ull;  // a 4 GiB card
+        const auto fits =
+            ReplayFitText(cyxwiz::rl::ReplayBuffer::BytesFor(1000000, 17, 6), "NVIDIA GeForce GTX 1050 Ti", gpu);
+        Check(fits.text == "about 168 MB, 4 % of the NVIDIA GeForce GTX 1050 Ti's 4.3 GB" && fits.advice.empty(),
+              "the buffer against the device's memory");
+        const auto tight = ReplayFitText(cyxwiz::rl::ReplayBuffer::BytesFor(20000000, 17, 6), "GPU", gpu);
+        Check(tight.text == "about 3.4 GB, 78 % of the GPU's 4.3 GB" && !tight.advice.empty(),
+              "a buffer that leaves the networks little room says so");
+        const auto over = ReplayFitText(cyxwiz::rl::ReplayBuffer::BytesFor(30000000, 17, 6), "", gpu);
+        Check(over.text == "about 5 GB, more than the training device's 4.3 GB" &&
+                  over.advice == "The replay buffer does not fit the training device: lower Buffer size.",
+              "a buffer the device cannot hold");
+        Check(ReplayFitText(1000, "x", 0).text == "about 1 MB on the training device" &&
+                  ReplayFitText(1000, "x", 0).advice.empty(),
+              "the device's memory not known");
+    }
+    Check(AutoTargetEntropyText(6) == "-6 (minus the 6 actions)" &&
+              AutoTargetEntropyText(1) == "-1 (minus the 1 action)",
+          "the automatic target entropy reads as minus the actions");
+    const auto preset = TunedSacSettings("HalfCheetah-v5");
+    Check(preset && preset->learner.at("learning_starts") == "10000" && preset->environment.at("copies") == "1" &&
+              !TunedSacSettings("InvertedPendulum-v5") && !TunedSacSettings("CartPole-v1"),
+          "SAC is tuned for HalfCheetah only (RL Zoo)");
+    if (preset) {
+        Graph g = Pattern(id, 256, NodeType::ReLU, NodeType::SAC);
+        g.At(id.env).parameters["environment"] = pendulum_key;
+        for (const auto& [k, v] : preset->learner) g.At(id.ppo).parameters[k] = v;
+        const auto config = Compile(g);
+        Check(config.rl && config.rl->sac.learning_starts == 10000 && config.rl->sac.buffer_size == 1000000,
+              "the HalfCheetah preset's values compile:" + Issues(config));
+    }
+}
+
+// TD3 (TOFIX216 TD3 U1): the node compiles to a Td3Config with SB3's names
+// and defaults (RL Zoo's noise), the Q branch as SAC's, and its refusals
+void CheckTd3() {
+    using namespace cyxwiz::rl_graph;
+    const std::string pendulum_key = "test.continuous:InvertedPendulum-v5";
+    Ids id{};
+    {
+        Graph g = Pattern(id, 256, NodeType::ReLU, NodeType::TD3);
+        g.At(id.env).parameters["environment"] = pendulum_key;
+        Check(cyxwiz::HasTrainingGraphStructure(g.nodes), "the toolbar sees a TD3 graph as a training graph");
+        const auto config = Compile(g);
+        Check(config.is_valid && config.rl, "the TD3 graph compiles:" + Issues(config));
+        if (!config.rl) return;
+        const auto& rl = *config.rl;
+        Check(rl.algorithm == cyxwiz::RLAlgorithm::TD3 && rl.q_layers.size() == 4 && rl.value_layers.empty() &&
+                  rl.policy_layers.size() == 4 && rl.policy_outputs == 1 && rl.learner_node_id == id.ppo &&
+                  rl.q_head_node_id == id.vhead,
+              "TD3: a policy chain, a Q chain, no value chain, 1 action");
+        Check(std::string(cyxwiz::RLAlgorithmName(rl.algorithm)) == "TD3" && cyxwiz::UsesTwinQ(rl.algorithm) &&
+                  !cyxwiz::UsesTwinQ(cyxwiz::RLAlgorithm::PPO),
+              "TD3 is named and trains Q networks");
+        const auto& c = rl.td3;
+        Check(c.total_timesteps == 1000000 && c.buffer_size == 1000000 && c.learning_starts == 100 &&
+                  c.batch_size == 256 && c.learning_rate == 1e-3f && c.gamma == 0.99f && c.tau == 0.005f &&
+                  c.train_freq == 1 && c.gradient_steps == 1 && c.policy_delay == 2 && c.action_noise &&
+                  c.action_noise_std == 0.1f && c.target_policy_noise == 0.2f && c.target_noise_clip == 0.5f &&
+                  !c.normalize_observations && std::isnan(c.target_return),
+              "TD3's defaults are Stable-Baselines3's, with RL Zoo's Gaussian noise 0.1");
+        Check(!cyxwiz::FusedNetworksExpected(rl, cyxwiz::DeviceType::CPU, 0), "TD3: no fused kernels on the CPU");
+        const bool cuda_provider =
+            !cyxwiz::NeuralProviderRegistry::Instance().ListServing({cyxwiz::DeviceType::CUDA, 0}).empty();
+        Check(cyxwiz::FusedNetworksExpected(rl, cyxwiz::DeviceType::CUDA, 0) == cuda_provider,
+              "TD3's 256-unit actor and Q networks are expected fused on CUDA exactly when a provider serves CUDA");
+
+        g.At(id.ppo).parameters["action_noise"] = "none";
+        g.At(id.ppo).parameters["action_noise_std"] = "0";  // moot without noise
+        g.At(id.ppo).parameters["policy_delay"] = "3";
+        g.At(id.ppo).parameters["target_policy_noise"] = "0.1";
+        g.At(id.ppo).parameters["target_noise_clip"] = "0.3";
+        g.At(id.ppo).parameters["stop_at_return"] = "true";
+        g.At(id.ppo).parameters["target_return"] = "950";
+        const auto typed = Compile(g);
+        Check(typed.rl && !typed.rl->td3.action_noise && typed.rl->td3.policy_delay == 3 &&
+                  typed.rl->td3.target_policy_noise == 0.1f && typed.rl->td3.target_noise_clip == 0.3f &&
+                  typed.rl->td3.target_return == 950.0f,
+              "no noise, a policy delay, the target smoothing and a target return are read:" + Issues(typed));
+    }
+    {
+        Graph g = Pattern(id, 256, NodeType::ReLU, NodeType::TD3);  // CartPole: a choice of actions
+        const auto config = Compile(g);
+        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error, "TD3 learns continuous actions"),
+              "TD3 on a choice of actions is refused:" + Issues(config));
+    }
+    for (const NodeType learner : {NodeType::SAC, NodeType::TD3}) {
+        Graph g = Pattern(id, 64, NodeType::ReLU, learner);
+        g.At(id.env).parameters["environment"] = "test.unbounded:Pendulum";
+        const auto config = Compile(g);
+        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error, "needs bounded actions"),
+              "an environment without action bounds is refused at Compile, as Train refuses it:" + Issues(config));
+    }
+    {
+        Graph g = Pattern(id, 256, NodeType::ReLU, NodeType::TD3);
+        g.At(id.env).parameters["environment"] = pendulum_key;
+        g.Unlink(id.vhead, id.ppo);
+        g.Unlink(id.va2, id.vhead);
+        const int value = g.Add(NodeType::ValueHead, "Value Head");
+        g.Link(id.va2, value);
+        g.Link(value, id.ppo, 0, 2);
+        const auto config = Compile(g);
+        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error, "Connect a Q Head to TD3's Q"),
+              "a Value Head into TD3's Q is refused:" + Issues(config));
+    }
+    {
+        Graph g = Pattern(id, 256, NodeType::ReLU, NodeType::TD3);
+        g.At(id.env).parameters["environment"] = pendulum_key;
+        g.At(id.ppo).parameters["policy_delay"] = "0";
+        g.At(id.ppo).parameters["action_noise_std"] = "0";
+        g.At(id.ppo).parameters["buffer_size"] = "100";
+        const auto config = Compile(g);
+        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error, "policy every must each be at least 1") &&
+                  HasIssue(config, cyxwiz::IssueLevel::Error, "The noise std must be above 0") &&
+                  HasIssue(config, cyxwiz::IssueLevel::Error,
+                           "Batch size 256 is larger than the replay buffer (100 steps)"),
+              "a policy delay of 0, Gaussian noise of std 0 and a batch past the buffer are refused:" + Issues(config));
+    }
+    {
+        Graph g = Pattern(id, 256, NodeType::ReLU, NodeType::TD3);
+        g.At(id.env).parameters["environment"] = pendulum_key;
+        g.Add(NodeType::SAC, "SAC");
+        const auto config = Compile(g);
+        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error, "keep one PPO, SAC, TD3 or DQN node"),
+              "TD3 beside SAC is refused:" + Issues(config));
+    }
+
+    // Presentation
+    {
+        Graph g = Pattern(id, 300, NodeType::ReLU, NodeType::TD3);
+        Check(LearnerFed(g.nodes, g.links, id.phead) == NodeType::TD3 &&
+                  LearnerFed(g.nodes, g.links, id.vhead) == NodeType::TD3 &&
+                  LearnerFed(g.nodes, g.links, id.p1) == NodeType::Unknown,
+              "the heads know they feed TD3");
+    }
+    const auto action = PolicyHeadFacts(Pendulum(), 300, NodeType::TD3);
+    Check(action.size() == 4 &&
+              action[0].value == "deterministic: tanh of the layer, 1 action, scaled to the action bounds" &&
+              action[1].value == "300 -> 1 action (added)",
+          "a TD3 Policy Head adds one tanh action per action");
+    const auto q = QHeadFacts(300, 6, NodeType::TD3);
+    Check(q.size() == 4 && q[2].value == "2 Q networks and a target copy of each (built by TD3)" &&
+              q[3].label == "Policy",
+          "the Q Head under TD3 says the policy learns from Q network 1");
+    Check(ExplorationNoiseText(true, "0.1") == "Gaussian noise, std 0.1 of the action range, after the random steps" &&
+              ExplorationNoiseText(false, "0.1") == "None: the policy's own actions after the random steps",
+          "TD3's exploration reads as its noise");
+    const auto preset = TunedTd3Settings("HalfCheetah-v5");
+    Check(preset && preset->learner.at("learning_starts") == "10000" && preset->learner.at("action_noise_std") == "0.1" &&
+              preset->learner.at("learning_rate") == "0.001" && preset->environment.at("copies") == "1" &&
+              !TunedTd3Settings("InvertedPendulum-v5") && !TunedTd3Settings("CartPole-v1"),
+          "TD3 is tuned for HalfCheetah only (RL Zoo's mujoco defaults)");
+    if (preset) {
+        Graph g = Pattern(id, 400, NodeType::ReLU, NodeType::TD3);
+        g.At(id.env).parameters["environment"] = pendulum_key;
+        for (const auto& [k, v] : preset->learner) g.At(id.ppo).parameters[k] = v;
+        const auto config = Compile(g);
+        Check(config.rl && config.rl->td3.learning_starts == 10000 && config.rl->td3.action_noise,
+              "the HalfCheetah preset's values compile:" + Issues(config));
+        if (config.rl) {
+            const bool cuda_provider =
+                !cyxwiz::NeuralProviderRegistry::Instance().ListServing({cyxwiz::DeviceType::CUDA, 0}).empty();
+            Check(cyxwiz::FusedNetworksExpected(*config.rl, cyxwiz::DeviceType::CUDA, 0) == cuda_provider,
+                  "RL Zoo's 400-unit TD3 networks are expected fused on CUDA exactly when a provider serves CUDA");
+        }
+    }
+    Check(gui::ResolveNodeTypeImportName("TD3") == NodeType::TD3, "a saved graph names the node TD3");
+}
+
+// DQN (TOFIX216 DQN V1): a Q Head and the Environment into DQN, one Q value
+// per choice, SB3's settings and defaults
+void CheckDqn() {
+    using namespace cyxwiz::rl_graph;
+    const std::string pendulum_key = "test.continuous:InvertedPendulum-v5";
+    Ids id{};
+    {
+        Graph g = DqnPattern(id);  // CartPole: 2 choices
+        Check(cyxwiz::HasTrainingGraphStructure(g.nodes), "the toolbar sees a DQN graph as a training graph");
+        const auto config = Compile(g);
+        Check(config.is_valid && config.rl, "the DQN pattern compiles:" + Issues(config));
+        if (!config.rl) return;
+        const auto& rl = *config.rl;
+        Check(rl.algorithm == cyxwiz::RLAlgorithm::DQN && rl.q_layers.size() == 4 && rl.policy_layers.empty() &&
+                  rl.value_layers.empty() && rl.policy_outputs == 2 && rl.learner_node_id == id.ppo &&
+                  rl.q_head_node_id == id.vhead && rl.policy_head_node_id == -1,
+              "DQN: a Q chain only, one value for each of the 2 choices");
+        Check(std::string(cyxwiz::RLAlgorithmName(rl.algorithm)) == "DQN" && !cyxwiz::UsesTwinQ(rl.algorithm) &&
+                  cyxwiz::IsOffPolicy(rl.algorithm) && cyxwiz::IsOffPolicy(cyxwiz::RLAlgorithm::TD3) &&
+                  !cyxwiz::IsOffPolicy(cyxwiz::RLAlgorithm::PPO) && cyxwiz::RLSeed(rl) == 1,
+              "DQN is named, off-policy, without twin Q networks");
+        const auto& c = rl.dqn;
+        Check(c.total_timesteps == 1000000 && c.buffer_size == 1000000 && c.learning_starts == 100 &&
+                  c.batch_size == 32 && c.learning_rate == 1e-4f && c.gamma == 0.99f && c.tau == 1.0f &&
+                  c.train_freq == 4 && c.gradient_steps == 1 && c.target_update_interval == 10000 &&
+                  c.exploration_fraction == 0.1f && c.exploration_initial_eps == 1.0f &&
+                  c.exploration_final_eps == 0.05f && c.max_grad_norm == 10.0f && !c.normalize_observations &&
+                  std::isnan(c.target_return),
+              "DQN's defaults are Stable-Baselines3's");
+        const auto [first, second] = cyxwiz::RLNetworkUnits(rl);
+        Check(first == std::vector<int>{64, 64} && second == first, "DQN's networks for the device notes: Q and target");
+        Check(!cyxwiz::FusedNetworksExpected(rl, cyxwiz::DeviceType::CPU, 0), "DQN: no fused kernels on the CPU");
+        const bool cuda_provider =
+            !cyxwiz::NeuralProviderRegistry::Instance().ListServing({cyxwiz::DeviceType::CUDA, 0}).empty();
+        Check(cyxwiz::FusedNetworksExpected(rl, cyxwiz::DeviceType::CUDA, 0) == cuda_provider,
+              "DQN's Q network is expected fused on CUDA exactly when a provider serves CUDA");
+
+        g.At(id.ppo).parameters["exploration_fraction"] = "0.16";
+        g.At(id.ppo).parameters["exploration_final_eps"] = "0.04";
+        g.At(id.ppo).parameters["target_update_interval"] = "10";
+        g.At(id.ppo).parameters["max_grad_norm"] = "5";
+        g.At(id.ppo).parameters["tau"] = "0.5";
+        g.At(id.ppo).parameters["stop_at_return"] = "true";
+        const auto typed = Compile(g);
+        Check(typed.rl && typed.rl->dqn.exploration_fraction == 0.16f && typed.rl->dqn.exploration_final_eps == 0.04f &&
+                  typed.rl->dqn.target_update_interval == 10 && typed.rl->dqn.max_grad_norm == 5.0f &&
+                  typed.rl->dqn.tau == 0.5f && typed.rl->dqn.target_return == 475.0f,
+              "the exploration, the target, the clip and the target return 475 are read:" + Issues(typed));
+    }
+    {
+        Graph g = DqnPattern(id);
+        g.At(id.env).parameters["environment"] = pendulum_key;
+        const auto config = Compile(g);
+        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error,
+                                           "DQN chooses among actions, and InvertedPendulum-v5 has continuous actions"),
+              "DQN on continuous actions is refused:" + Issues(config));
+    }
+    {
+        Graph g = Pattern(id, 64, NodeType::ReLU, NodeType::SAC);  // CartPole
+        const auto config = Compile(g);
+        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error, "train it with PPO or DQN"),
+              "SAC on a choice of actions points to PPO or DQN:" + Issues(config));
+    }
+    {
+        Graph g = DqnPattern(id);
+        g.Unlink(id.vhead, id.ppo);
+        g.Unlink(id.va2, id.vhead);
+        const int policy = g.Add(NodeType::PolicyHead, "Policy Head");
+        g.Link(id.va2, policy);
+        g.Link(policy, id.ppo, 0, 0);
+        const auto config = Compile(g);
+        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error, "Connect a Q Head to DQN's Q"),
+              "a Policy Head into DQN's Q is refused:" + Issues(config));
+    }
+    {
+        Graph g = DqnPattern(id);  // a Q network may start with any allowed layer: no action joins it
+        g.Unlink(id.env, id.v1);
+        const int norm = g.Add(NodeType::LayerNorm, "Layer Norm");
+        g.Link(id.env, norm);
+        g.Link(norm, id.v1);
+        const auto config = Compile(g);
+        Check(config.is_valid, "DQN's Q layers may start with a Layer Norm:" + Issues(config));
+    }
+    {
+        Graph g = DqnPattern(id);
+        g.At(id.ppo).parameters["target_update_interval"] = "0";
+        g.At(id.ppo).parameters["exploration_final_eps"] = "1.5";
+        g.At(id.ppo).parameters["max_grad_norm"] = "0";
+        g.At(id.ppo).parameters["buffer_size"] = "10";
+        const auto config = Compile(g);
+        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error, "target every must each be at least 1") &&
+                  HasIssue(config, cyxwiz::IssueLevel::Error, "must each be from 0 to 1") &&
+                  HasIssue(config, cyxwiz::IssueLevel::Error, "largest gradient norm must each be above 0") &&
+                  HasIssue(config, cyxwiz::IssueLevel::Error,
+                           "Batch size 32 is larger than the replay buffer (10 steps)"),
+              "a target interval of 0, an end above 1, a clip of 0 and a batch past the buffer are refused:" +
+                  Issues(config));
+    }
+    {
+        Graph g = DqnPattern(id);
+        g.Add(NodeType::PPO, "PPO");
+        const auto config = Compile(g);
+        Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error, "keep one PPO, SAC, TD3 or DQN node"),
+              "DQN beside PPO is refused:" + Issues(config));
+    }
+
+    // Presentation
+    {
+        Graph g = DqnPattern(id, 256);
+        Check(LearnerFed(g.nodes, g.links, id.vhead) == NodeType::DQN, "the Q Head knows it feeds DQN");
+    }
+    const auto q = QHeadFacts(256, 2, NodeType::DQN);
+    Check(q.size() == 3 &&
+              q[0].value == "256 -> 2 (added): one Q value per choice of action, from the observation alone" &&
+              q[1].value == "1 Q network and a target copy (built by DQN; it moves at each Target every)",
+          "the Q Head under DQN gives one value per choice");
+    Check(ExplorationScheduleText(1.0f, 0.04f, 0.16f, 50000) ==
+                  "random 100 % of the time at first, down to 4 % after 8,000 steps (16 %)" &&
+              ExplorationScheduleText(1.0f, 0.05f, 0.1f, 1000000) ==
+                  "random 100 % of the time at first, down to 5 % after 100,000 steps (10 %)" &&
+              ExplorationScheduleText(1.0f, 0.025f, 0.1f, 0) ==
+                  "random 100 % of the time at first, down to 2.5 % after 10 % of the run" &&
+              ExplorationScheduleText(0.1f, 0.1f, 0.5f, 1000) == "random 10 % of the time" &&
+              ExplorationScheduleText(1.0f, 0.05f, 0.0f, 1000) == "random 5 % of the time",
+          "DQN's exploration reads as its epsilon schedule");
+    const auto preset = TunedDqnSettings("CartPole-v1");
+    Check(preset && preset->learner.at("total_timesteps") == "50000" && preset->learner.at("learning_rate") == "0.0023" &&
+              preset->learner.at("train_freq") == "256" && preset->learner.at("gradient_steps") == "128" &&
+              preset->learner.at("exploration_final_eps") == "0.04" && preset->environment.at("copies") == "1" &&
+              !TunedDqnSettings("HalfCheetah-v5"),
+          "DQN is tuned for CartPole (RL Zoo's)");
+    if (preset) {
+        Graph g = DqnPattern(id, 256);
+        for (const auto& [k, v] : preset->learner) g.At(id.ppo).parameters[k] = v;
+        const auto config = Compile(g);
+        Check(config.rl && config.rl->dqn.total_timesteps == 50000 && config.rl->dqn.batch_size == 64 &&
+                  config.rl->dqn.target_update_interval == 10 && config.rl->dqn.target_return == 475.0f,
+              "the CartPole preset's values compile:" + Issues(config));
+    }
+    Check(gui::ResolveNodeTypeImportName("DQN") == NodeType::DQN, "a saved graph names the node DQN");
 }
 
 }  // namespace
@@ -295,6 +1051,19 @@ void CheckReference() {
 int main() {
     cyxwiz::SetRLEnvironmentLookup([](const std::string& key, const std::map<std::string, std::string>&,
                                       cyxwiz::plugin::PluginEnvironmentInfo& info, std::string&) {
+        if (key == "test.continuous:InvertedPendulum-v5") {
+            info = Pendulum();
+            return true;
+        }
+        if (key == "test.continuous:HalfCheetah-v5") {
+            info = Cheetah();
+            return true;
+        }
+        if (key == "test.unbounded:Pendulum") {  // an actuator without a control range
+            info = Pendulum();
+            info.action_high = {std::numeric_limits<float>::infinity()};
+            return true;
+        }
         if (key != "cyxwiz.builtin:CartPole-v1") return false;
         info = CartPole();
         return true;
@@ -303,6 +1072,13 @@ int main() {
     CheckErrors();
     CheckPresentation();
     CheckReference();
+    CheckSacReference();
+    CheckTd3Reference();
+    CheckDqnReference();
+    CheckSac();
+    CheckTd3();
+    CheckDqn();
+    CheckExamples();
     if (failures == 0) std::printf("test_rl_graph_compile: all checks passed\n");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

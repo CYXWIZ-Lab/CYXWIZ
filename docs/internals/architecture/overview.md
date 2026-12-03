@@ -163,7 +163,7 @@ flowchart LR
   registers so they can be released.
 - **TrainingManager** owns at most one training run; **TrainingExecutor**
   runs it on its own thread.
-- **AsyncTaskManager** is the worker pool behind Task View. See
+- **AsyncTaskManager** is the worker pool behind Background Tasks. See
   [Threading](threading.md).
 
 How a graph runs is explained for users in
@@ -192,7 +192,7 @@ sequenceDiagram
     MW->>GC: Compile again for the run's configuration
     MW->>DR: resolve the datasets, run the data steps before the split
     MW->>TM: StartTrainingRecipe(recipe, config, epochs, batch size)
-    TM->>TX: start the training thread (and a Task View entry)
+    TM->>TX: start the training thread (and a Background Tasks entry)
     loop every epoch and batch
       TX->>TX: GPU lease, batcher, forward, loss, backward, optimizer step
       TX-->>TD: metrics (polled on the UI thread)
@@ -210,8 +210,8 @@ runs never share one GPU; the second waits.
 ## Start-up and shut-down
 
 At start (`main.cpp`), the Engine takes the packaged-runtime lock, sets the
-library search path to the active runtime, opens `engine_log.txt` (the last
-five launches are kept), loads the route-qualification evidence, initialises
+library search path to the active runtime, opens `engine_log.txt` in the user's logs folder (`core/user_folders`; the
+last five launches are kept), loads the route-qualification evidence, initialises
 the backend with ArrayFire's back-end discovery limited to the active
 runtime, applies the saved device choice, lists the devices, then creates
 `CyxWizApp`. The plugin search paths are set next (`plugins/` beside the

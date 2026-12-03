@@ -152,7 +152,8 @@ void PolicyPlaybackPanel::Render() {
     const auto policy = playback_.Policy();
     if (!policy) {
         ImGui::TextColored(t.text_dim, "No policy is playing. Train an RL graph, or load a saved policy: "
-                                       "the PPO node's Properties, the dashboard after a run, or File > Open Model File.");
+                                       "the learner node's (PPO, SAC, TD3, DQN) Properties, the dashboard after a "
+                                       "run, or File > Open Model File.");
         ImGui::End();
         return;
     }
@@ -285,8 +286,8 @@ void PolicyPlaybackPanel::RenderPlay(const std::shared_ptr<rl::TrainedPolicy>& p
     ImGui::SameLine(label_w + ImGui::GetCursorStartPos().x);
     if (ui::SegmentedControl("##playback_actions", kActions, 2, &actions)) playback_.SetBest(actions == 0);
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Best: the policy's most likely action (argmax, or the Gaussian mean). "
-                          "Sampled: drawn as in training.");
+        ImGui::SetTooltip("Best: the policy's most likely action (argmax, the Gaussian mean, or DQN's highest Q "
+                          "value). Sampled: drawn as in training (DQN: a random choice at its last epsilon).");
     int speed = static_cast<int>(playback_.Speed());
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(t.text_dim, "Speed");
@@ -429,7 +430,7 @@ void PolicyPlaybackPanel::RenderStressTest(const std::shared_ptr<rl::TrainedPoli
     ImGui::TextColored(t.text_dim,
                        "Plays N episodes at each difficulty of one disturbance, with the policy's best actions, and "
                        "compares it with a second saved policy. Each level has its own seed, so both policies meet the "
-                       "same grounds and the same pushes.");
+                       "same grounds, pushes and throws.");
     ImGui::PopTextWrapPos();
     ImGui::Spacing();
 
@@ -448,7 +449,8 @@ void PolicyPlaybackPanel::RenderStressTest(const std::shared_ptr<rl::TrainedPoli
     label("Disturbance");
     ui::SegmentedControl("##stress_kind", rl::StressKindNames(), rl::kStressKindCount, &stress_kind_);
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("A ground at the level's difficulty, or pushes every 1.5 s of up to 4 m/s times the difficulty");
+        ImGui::SetTooltip("A ground at the level's difficulty; pushes every 1.5 s of up to 4 m/s; or a throw every "
+                          "1.5 s of up to 5 kg at up to 10 m/s (Thrown objects), times the difficulty");
     label("Levels");
     ui::NumberField("##stress_levels", &stress_levels_, 2, 21, 1, 60.0f, "Difficulty 0 to 1 in this many levels");
     ImGui::SameLine();

@@ -89,6 +89,31 @@ what it does:
   - When the graph cannot become code, both are greyed out with the reason
     ("The canvas is empty. Add a node first.", "Graph must have at least
     one Output node.").
+  - A graph the framework cannot express is written as a script that stops
+    at its first line with the reason: a graph with no model layers (a data
+    or analysis pipeline such as PCA, K-Means or a portfolio solver; run it
+    in the Studio), a reinforcement-learning graph that does not compile,
+    or, in PyTorch, a graph with a layer the export cannot write yet (an
+    Upsample, for example), named in the reason. TensorFlow and Keras write
+    a straight chain of layers only, so they refuse a graph that branches (a
+    Split, a merge such as Add or Concatenate, or a layer two layers read)
+    and name the node where it branches: export it to PyTorch. PyTorch
+    writes branches, merges and Split in a graph with one Data Input (see
+    [Split and merge branches](../user-guide/graph-editor/branched-graphs.md#export-a-branched-graph)).
+  - A pool is written as the Engine sizes it: a Max or Avg Pool's stride is
+    its window when not set, and a Global Avg or Max Pool is one value per
+    channel on a feature map, or the mean or maximum over time on a
+    sequence.
+  - PyTorch and PyCyxWiz code take a layer's input width from the graph: a
+    recurrent layer, or a LayerNorm set to `AUTO`, reads the width of what
+    feeds it (an Embedding, Dense, recurrent, attention or transformer
+    layer, through Dropout, activations and normalization, or a Data Input
+    or Reshape shape of rows or steps). When the data sets that width (a
+    time-series window, for example), PyTorch's LayerNorm is a
+    `LazyLayerNorm` that reads it on the first forward pass, as
+    `nn.LazyLinear` does for Dense. PyCyxWiz has no lazy LayerNorm and stops
+    with that reason. A recurrent layer then uses its own `input_size`, or
+    512, so set `input_size` to the number of features.
   - A line under the bar says what was written where, for example
     "Generated 118 lines of PyTorch code into Script Editor tab
     mnist_mlp_pytorch.py · 14:32". **Hide** removes it.

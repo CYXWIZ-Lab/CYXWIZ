@@ -505,7 +505,7 @@ public:
     // Several steps in one run (Data Studio Validate's "Run checks").
     bool ExecuteDataPipelineThrough(const std::vector<int>& node_ids, bool with_checks, bool include_step = true);
     bool IsDataPipelineRunning() const { return pipeline_execution_active_; }
-    // The Task View task of the latest data run (0: none), for a dialog that
+    // The Background Tasks task of the latest data run (0: none), for a dialog that
     // shows its progress or stops it.
     uint64_t GetDataPipelineTaskId() const { return pipeline_task_id_; }
 
@@ -593,8 +593,9 @@ public:
     // export harness). Empty with a log line when the graph cannot be sorted.
     std::string GenerateCodeText(cyxwiz::CodeFramework framework);
 
-    // Load pattern template format as graph (converts string IDs to int, resolves parameters)
-    bool LoadPatternAsGraph(const nlohmann::json& j);
+    // Opens a pattern template file as a new graph, through the pattern
+    // library's instantiation (as the Pattern Browser inserts it).
+    bool LoadPatternAsGraph(const std::string& filepath);
 
     // Legacy Data Input/Split/Loader graphs retain their original pin layout
     // until the user explicitly requests this migration.
@@ -1560,7 +1561,7 @@ private:
     int rl_watch_mode_ = 0;
     int rl_watch_every_ = 20;
     bool rl_run_reported_ = true;  // its end is on the dashboard
-    std::string rl_status_ = "PPO starting";  // the toolbar's line while it runs
+    std::string rl_status_ = "PPO starting";  // the toolbar's line while it runs ("SAC ..." for SAC)
     cyxwiz::rl_device::RunDevice rl_run_device_;  // the run's device, once its preflight is done
     std::string rl_compute_path_;                  // how the run computes, as its updates report it
     std::string rl_device_suffix_;   // " · CPU" once the run's device is known
@@ -1639,8 +1640,12 @@ public:
     // Loads a saved policy to play (Open Model File).
     bool LoadRLPolicy(const std::string& path, std::string& error);
     // A file dialog, then the policy, which must fit the open graph
-    // (the PPO node's Load policy...).
+    // (the learner node's Load policy...).
     bool ChooseRLPolicyForGraph(std::string& error);
+
+private:
+    // Keeps a loaded policy as the one to play and save, and says so
+    void KeepLoadedRLPolicy(std::unique_ptr<cyxwiz::rl::TrainedPolicy> policy, const std::string& path);
 };
 
 } // namespace gui

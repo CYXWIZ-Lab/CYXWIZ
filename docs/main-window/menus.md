@@ -249,7 +249,8 @@ Monitor** shows or hides that panel. See [Graph simulation](../user-guide/simula
   (greyed out when it is not there).
 - **Report Issue...** opens the GitHub issues page.
 - **Open Logs Folder** shows `engine_log.txt` in the file manager, to
-  attach to a bug report.
+  attach to a bug report. It is in your logs folder (see
+  [Where the Engine keeps your files](../reference/user-files.md)).
 - **Check for Updates... (planned)**.
 - **About CyxWiz...**: version, build, compute device, Python and licence,
   with **Copy details**.

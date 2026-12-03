@@ -50,6 +50,7 @@ endif()
 
 add_library(cyxwiz-backend-pack-maintenance STATIC
     backend_pack_maintenance_request.cpp
+    backend_pack_removal_target.cpp
     backend_pack_remover.cpp
 )
 target_include_directories(cyxwiz-backend-pack-maintenance PUBLIC
@@ -62,6 +63,7 @@ target_link_libraries(cyxwiz-backend-pack-maintenance PUBLIC
 add_library(cyxwiz-backend-pack-service STATIC
     backend_pack_update_policy.cpp
     backend_pack_installed_metadata.cpp
+    backend_pack_installed_files.cpp
     backend_pack_acquisition.cpp
     backend_pack_archive_extractor.cpp
     backend_pack_compatibility.cpp
@@ -403,6 +405,7 @@ if(CYXWIZ_BUILD_TESTS)
     )
     add_dependencies(test_runtime_bootstrapper
         cyxwiz-runtime-bootstrapper
+        cyxwiz-cli
         test_runtime_bootstrapper_child
     )
     add_test(NAME runtime_bootstrapper_contract COMMAND test_runtime_bootstrapper)
@@ -556,6 +559,10 @@ if(CYXWIZ_BUILD_TESTS)
         LibArchive::LibArchive
         OpenSSL::Crypto
     )
+    if(WIN32)
+        # The unreadable-folder check denies listing a folder (aclapi).
+        target_link_libraries(test_backend_pack_lifecycle_service PRIVATE advapi32)
+    endif()
     set_target_properties(test_backend_pack_lifecycle_service PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
@@ -608,4 +615,9 @@ if(CYXWIZ_BUILD_TESTS)
         NAME installer_setup_embedded_trust_contract
         COMMAND test_installer_setup_embedded_trust
     )
+endif()
+
+# Test executables of this folder use a scratch user folder (cmake/CyxWizTestScratchUserFolders.cmake).
+if(COMMAND cyxwiz_scratch_user_folders_for_tests)
+    cyxwiz_scratch_user_folders_for_tests()
 endif()

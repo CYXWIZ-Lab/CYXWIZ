@@ -235,7 +235,8 @@ NodeEditor::NodeEditor()
         // The run's preview first (it plays the run's networks in its own copy)
         if (rl_watch_ && owned(rl_watch_->EnvironmentKey())) rl_watch_->Stop();
         if (rl_run_ && rl_run_->Active() && rl_run_->Config() && owned(rl_run_->Config()->environment_key)) {
-            spdlog::info("PPO stopped: its environment's plugin {} is stopping", plugin_id);
+            spdlog::info("{} stopped: its environment's plugin {} is stopping",
+                         cyxwiz::RLAlgorithmName(rl_run_->Config()->algorithm), plugin_id);
             rl_run_->StopAndWait();
         }
         // Its playback and its stress test (each steps its own copies)
@@ -1022,22 +1023,53 @@ void NodeEditor::RenderEmptyCanvas() {
         starter_graphs_found_ = true;
     }
     const st::EmptyCanvas text;
-    // Two small windows of their own in the canvas centre: the words take no
-    // input (a node dropped on them, a right-click or the wheel reach the
-    // canvas, as the hint says), only the row of buttons below them does.
+    // Two overlays of the canvas, in its centre, drawn and clipped with it (a
+    // window of its own was drawn over windows floating above the Studio). The
+    // words take no input (a node dropped on them, a right-click or the wheel
+    // reach the canvas, as the hint says); only the buttons below them do.
+    // Both are sized here, so they are centred in the frame they first show.
+    const ImGuiStyle& style = ImGui::GetStyle();
     const float centre_x = canvas_origin_.x + canvas_size_.x * 0.5f;
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
-                                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground |
+                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav |
                                    ImGuiWindowFlags_NoMove;
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ::gui::NextWindowFollowsCurrent();
-    ImGui::SetNextWindowPos(ImVec2(centre_x, canvas_origin_.y + canvas_size_.y * 0.40f), ImGuiCond_Always,
-                            ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowBgAlpha(0.0f);
-    float words_bottom = canvas_origin_.y + canvas_size_.y * 0.45f;
-    if (ImGui::Begin("##EmptyCanvas", nullptr, flags | ImGuiWindowFlags_NoInputs)) {
-        const float wrap = std::min(canvas_size_.x - 48.0f, ImGui::GetFontSize() * 26.0f);
+
+    const float wrap = std::min(canvas_size_.x - 48.0f, ImGui::GetFontSize() * 26.0f);
+    const float words_w = wrap + style.WindowPadding.x * 2.0f;
+    const float words_h = style.WindowPadding.y * 2.0f + style.ItemSpacing.y * 2.0f +
+                          ImGui::CalcTextSize(text.title, nullptr, false, wrap).y +
+                          ImGui::CalcTextSize(text.hint, nullptr, false, wrap).y;
+
+    const char* search = ICON_FA_MAGNIFYING_GLASS " Search nodes";
+    const char* panel = ICON_FA_CUBES " Open the Nodes panel";
+    const char* example = ICON_FA_DIAGRAM_PROJECT " Open an example graph " ICON_FA_CHEVRON_DOWN;
+    std::vector<const char*> labels{search};
+    if (open_nodes_panel_callback_) labels.push_back(panel);
+    if (!starter_graphs_.empty()) labels.push_back(example);
+    float row_w = 0.0f;
+    float widest = 0.0f;
+    for (const char* label : labels) {
+        const float w = ui::ButtonWidth(label, ui::ButtonSize::Small);
+        row_w += w;
+        widest = std::max(widest, w);
+    }
+    row_w += style.ItemSpacing.x * static_cast<float>(labels.size() - 1);
+    // One row when it fits the canvas, else one button per line, centred
+    const bool one_row = row_w + style.WindowPadding.x * 2.0f <= canvas_size_.x - 24.0f;
+    const float rows = one_row ? 1.0f : static_cast<float>(labels.size());
+    const float actions_w = (one_row ? row_w : widest) + style.WindowPadding.x * 2.0f;
+    const float actions_h = rows * ui::ButtonHeight(ui::ButtonSize::Small) + (rows - 1.0f) * style.ItemSpacing.y +
+                            style.WindowPadding.y * 2.0f;
+
+    // Shown whole or not at all: never cut by the canvas edges or the footer
+    const float room_h = canvas_size_.y - kCanvasFooterHeight - 16.0f;
+    if (words_h + actions_h > room_h || std::max(words_w, actions_w) > canvas_size_.x - 16.0f) return;
+    const float top = canvas_origin_.y + 8.0f;
+    const float words_y = std::clamp(canvas_origin_.y + canvas_size_.y * 0.40f - words_h * 0.5f, top,
+                                     top + room_h - words_h - actions_h);
+
+    if (::gui::BeginCanvasOverlay("##EmptyCanvas", centre_x - words_w * 0.5f, words_y, words_w, words_h,
+                                  flags | ImGuiWindowFlags_NoInputs, true)) {
         const auto centred = [wrap](const char* line, const ImVec4& colour) {
             const float w = std::min(ImGui::CalcTextSize(line).x, wrap);
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (wrap - w) * 0.5f));
@@ -1048,29 +1080,32 @@ void NodeEditor::RenderEmptyCanvas() {
         ImGui::Dummy(ImVec2(wrap, 0.0f));
         centred(text.title, t.text_bright);
         centred(text.hint, t.text_dim);
-        words_bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
     }
-    ImGui::End();
+    ::gui::EndCanvasOverlay();
 
-    ::gui::NextWindowFollowsCurrent();
-    ImGui::SetNextWindowPos(ImVec2(centre_x, words_bottom), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
-    ImGui::SetNextWindowBgAlpha(0.0f);
-    if (ImGui::Begin("##EmptyCanvasActions", nullptr, flags)) {
-        const char* search = ICON_FA_MAGNIFYING_GLASS " Search nodes";
-        const char* panel = ICON_FA_CUBES " Open the Nodes panel";
-        const char* example = ICON_FA_DIAGRAM_PROJECT " Open an example graph " ICON_FA_CHEVRON_DOWN;
+    // Before each button: beside the last one, or centred on a line of its own
+    const auto place = [&](const char* label, bool first) {
+        if (one_row) {
+            if (!first) ImGui::SameLine();
+            return;
+        }
+        ImGui::SetCursorPosX(style.WindowPadding.x + (widest - ui::ButtonWidth(label, ui::ButtonSize::Small)) * 0.5f);
+    };
+    if (::gui::BeginCanvasOverlay("##EmptyCanvasActions", centre_x - actions_w * 0.5f, words_y + words_h, actions_w,
+                                  actions_h, flags, true)) {
+        place(search, true);
         if (ui::SecondaryButton(search)) {
             node_add_search_.just_activated = true;
             node_add_search_.is_active = true;
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("The box at the top right of the canvas: type a node's name");
         if (open_nodes_panel_callback_) {
-            ImGui::SameLine();
+            place(panel, false);
             if (ui::SecondaryButton(panel)) open_nodes_panel_callback_();
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Drag a node from it onto the canvas");
         }
         if (!starter_graphs_.empty()) {
-            ImGui::SameLine();
+            place(example, false);
             if (ui::SecondaryButton(example)) ImGui::OpenPopup("##example_graphs");
             if (ImGui::BeginPopup("##example_graphs")) {
                 for (const auto& starter : starter_graphs_) {
@@ -1082,8 +1117,7 @@ void NodeEditor::RenderEmptyCanvas() {
             }
         }
     }
-    ImGui::End();
-    ImGui::PopStyleVar();
+    ::gui::EndCanvasOverlay();
 }
 
 // The Studio's notices and questions (TOFIX129 A3-8), on the shared dialog
@@ -2331,7 +2365,10 @@ void NodeEditor::RenderNodes() {
                 }
                 break;
             }
-            case NodeType::PPO: {
+            case NodeType::PPO:
+            case NodeType::SAC:  // TOFIX216
+            case NodeType::TD3:
+            case NodeType::DQN: {
                 const auto steps = node.parameters.find("total_timesteps");
                 if (steps != node.parameters.end()) ImGui::TextColored(t.accent_text, "%s steps", steps->second.c_str());
                 break;
@@ -4333,10 +4370,12 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
     }
     if (!rl_run_) rl_run_ = std::make_unique<cyxwiz::rl::RLTrainingRun>();
     const auto& c = *config;
+    const bool sac = c.algorithm == cyxwiz::RLAlgorithm::SAC;
+    const std::string learner = cyxwiz::RLAlgorithmName(c.algorithm);
     if (!rl_run_->Start(config, GetGraphJson(), error)) return false;
     rl_run_reported_ = false;
     rl_policy_from_run_ = false;
-    rl_status_ = "PPO starting";
+    rl_status_ = learner + " starting";
     rl_device_suffix_.clear();
     rl_device_tooltip_.clear();
     rl_device_shown_ = false;
@@ -4344,15 +4383,60 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
     rl_compute_path_.clear();
 
     if (!rl_dashboard_) rl_dashboard_ = std::make_shared<cyxwiz::TrainingDashboardPanel>();
-    cyxwiz::TrainingDashboardPanel::PpoRunInfo info;
+    cyxwiz::TrainingDashboardPanel::RunInfo info;
+    info.learner = learner;
     info.environment = c.environment.id;
     info.copies = c.copies;
-    info.total_timesteps = static_cast<long long>(c.ppo.total_timesteps);
-    info.target_return = c.ppo.target_return;
     info.continuous = !c.environment.discrete_actions;
-    info.reference = cyxwiz::rl::FindPpoReference(cyxwiz::rl::ReadPpoReferenceFile(), c.environment.id, c.copies, c.ppo);
+    if (c.algorithm == cyxwiz::RLAlgorithm::DQN) {
+        const auto& d = c.dqn;
+        info.off_policy = true;
+        info.dqn = true;
+        info.total_timesteps = static_cast<long long>(d.total_timesteps);
+        info.target_return = d.target_return;
+        info.learning_starts = static_cast<long long>(d.learning_starts);
+        info.report_every = static_cast<int>(d.report_every);
+        info.updates_per_step = static_cast<double>(d.gradient_steps) /
+                                (static_cast<double>(d.train_freq) * static_cast<double>(std::max(1, c.copies)));
+        info.exploration_initial_eps = d.exploration_initial_eps;
+        info.exploration_final_eps = d.exploration_final_eps;
+        info.exploration_fraction = d.exploration_fraction;
+    } else if (c.algorithm == cyxwiz::RLAlgorithm::TD3) {
+        const auto& t = c.td3;
+        info.off_policy = true;
+        info.td3 = true;
+        info.total_timesteps = static_cast<long long>(t.total_timesteps);
+        info.target_return = t.target_return;
+        info.learning_starts = static_cast<long long>(t.learning_starts);
+        info.report_every = static_cast<int>(t.report_every);
+        info.updates_per_step = static_cast<double>(t.gradient_steps) /
+                                (static_cast<double>(t.train_freq) * static_cast<double>(std::max(1, c.copies)));
+        info.action_noise = t.action_noise;
+        info.action_noise_std = t.action_noise_std;
+        info.target_policy_noise = t.target_policy_noise;
+        info.target_noise_clip = t.target_noise_clip;
+        info.policy_delay = t.policy_delay;
+    } else if (sac) {
+        info.off_policy = true;
+        info.total_timesteps = static_cast<long long>(c.sac.total_timesteps);
+        info.target_return = c.sac.target_return;
+        info.learning_starts = static_cast<long long>(c.sac.learning_starts);
+        info.report_every = static_cast<int>(c.sac.report_every);
+        // gradient_steps every train_freq steps of all the copies
+        info.updates_per_step = static_cast<double>(c.sac.gradient_steps) /
+                                (static_cast<double>(c.sac.train_freq) * static_cast<double>(std::max(1, c.copies)));
+        info.ent_coef_auto = c.sac.ent_coef_auto;
+        info.ent_coef_start = c.sac.ent_coef;
+        info.target_entropy = c.sac.target_entropy;
+    } else {
+        info.total_timesteps = static_cast<long long>(c.ppo.total_timesteps);
+        info.target_return = c.ppo.target_return;
+    }
+    // The SB3 reference of the same settings, layers and copies, on the
+    // environment as recorded (its defaults: a run with grounds, pushes or throws has none)
+    info.reference = cyxwiz::rl::FindRLReference(c);
     auto* run = rl_run_.get();
-    cyxwiz::TrainingDashboardPanel::PpoRunControls controls;
+    cyxwiz::TrainingDashboardPanel::RunControls controls;
     controls.pause = [run]() { run->Pause(); };
     controls.resume = [run]() { run->Resume(); };
     controls.stop = [run]() { run->Stop(); };
@@ -4377,17 +4461,18 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
         rl_watch_every_ = every_updates;
     };
     controls.watch_now = [this]() { rl_watch_->TakeNow(); };
-    controls.watch_view = [this, view_title]() {
-        cyxwiz::TrainingDashboardPanel::PpoRunControls::WatchView view;
+    const bool by_steps = cyxwiz::IsOffPolicy(c.algorithm);  // SAC, TD3 and DQN report by steps
+    controls.watch_view = [this, view_title, by_steps]() {
+        cyxwiz::TrainingDashboardPanel::RunControls::WatchView view;
         if (view_title.empty()) {
             view.unavailable = "This environment has no view to watch it in.";
             return view;
         }
         view.view_label = "Show the " + view_title;
         const auto s = rl_watch_->Get();
-        view.preview_of = cyxwiz::rl_playback::PreviewOf(s.networks_update, s.networks_steps);
-        view.episodes =
-            cyxwiz::rl_playback::PreviewEpisodes(s.episodes, s.has_last_return, s.last_return, s.last_return_update);
+        view.preview_of = cyxwiz::rl_playback::PreviewOf(s.networks_update, s.networks_steps, by_steps);
+        view.episodes = cyxwiz::rl_playback::PreviewEpisodes(s.episodes, s.has_last_return, s.last_return,
+                                                             s.last_return_update, s.last_return_steps, by_steps);
         view.message = s.message;
         return view;
     };
@@ -4397,8 +4482,8 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
         rl_watch_mode_ = view_title.empty() ? 0 : prefs.WatchTrainingMode();
         rl_watch_every_ = prefs.WatchTrainingEvery();
     }
-    rl_dashboard_->BeginPpoRun(std::move(info), std::move(controls));
-    spdlog::info("Train: PPO on {} x {} started", c.environment.id, c.copies);
+    rl_dashboard_->BeginRun(std::move(info), std::move(controls));
+    spdlog::info("Train: {} on {} x {} started", learner, c.environment.id, c.copies);
     return true;
 }
 
@@ -4416,17 +4501,24 @@ void NodeEditor::StopRLTraining() {
 // The run's updates onto the dashboard, and its end
 void NodeEditor::PollRLTraining() {
     if (!rl_run_ || !rl_dashboard_) return;
+    const auto* config = rl_run_->Config();
+    const std::string learner = config ? cyxwiz::RLAlgorithmName(config->algorithm) : "PPO";
+    // The dashboard's note on small networks: the learner's two networks' widths
+    const auto note = [&]() {
+        const auto [first, second] = cyxwiz::RLNetworkUnits(*config);
+        return cyxwiz::rl_device::DashboardNote(rl_run_device_, first, second, rl_compute_path_);
+    };
     // Another training run holds the GPU: the run waits and says so (TOFIX206 3.2 E)
     if (!rl_device_shown_) {
         const std::string waiting = rl_run_->Waiting();
         if (!waiting.empty() && rl_device_tooltip_ != waiting) {
-            rl_status_ = "PPO waiting for the GPU";
+            rl_status_ = learner + " waiting for the GPU";
             rl_device_tooltip_ = waiting;
-            rl_dashboard_->SetPpoWaiting(waiting);
+            rl_dashboard_->SetRunWaiting(waiting);
         }
     }
     // The device the run trains on, once its preflight is done (TOFIX206)
-    if (!rl_device_shown_ && rl_run_->Config()) {
+    if (!rl_device_shown_ && config) {
         const auto context = rl_run_->Device();
         if (context.valid) {
             rl_device_shown_ = true;
@@ -4440,32 +4532,36 @@ void NodeEditor::PollRLTraining() {
             device.policy = context.ExecutionPolicyName();
             device.fallback = context.selection_fallback_applied;
             device.error = context.error;
-            const auto& c = *rl_run_->Config();
-            rl_dashboard_->SetPpoDevice(device, cyxwiz::rl_device::DashboardNote(device, cyxwiz::HiddenUnits(c.policy_layers),
-                                                                                cyxwiz::HiddenUnits(c.value_layers),
-                                                                                rl_compute_path_));
             rl_run_device_ = device;
+            rl_dashboard_->SetRunDevice(device, note());
+            // Where a SAC or TD3 run's replay buffer lives (ArrayFire's CPU backend: the computer's memory)
+            rl_dashboard_->SetRunMemoryPlace(cyxwiz::rl_device::BackendWord(device.effective_backend) == "CPU"
+                                                 ? "the computer's memory"
+                                                 : "the GPU");
             rl_device_suffix_ = cyxwiz::rl_device::ToolbarSuffix(device);
             rl_device_tooltip_ = cyxwiz::rl_device::DeviceRoute(device);
-            if (rl_status_ == "PPO starting" || rl_status_ == "PPO waiting for the GPU")
-                rl_status_ = "PPO starting" + rl_device_suffix_;
+            if (rl_status_ == learner + " starting" || rl_status_ == learner + " waiting for the GPU")
+                rl_status_ = learner + " starting" + rl_device_suffix_;
         }
     }
+    // How the run computes, once known (or changed by a fallback): the note follows it
+    const auto follow_path = [&](const std::string& path) {
+        if (path.empty() || path == rl_compute_path_) return;
+        rl_compute_path_ = path;
+        rl_dashboard_->SetRunComputePath(path);
+        if (rl_run_device_.valid && config) rl_dashboard_->SetRunNote(note());
+    };
     for (const auto& m : rl_run_->TakeUpdates()) {
         rl_dashboard_->AddPpoUpdate(m);
-        if (!m.compute_path.empty() && m.compute_path != rl_compute_path_) {
-            // How the run computes, now known (or changed by a fallback): the note follows it
-            rl_compute_path_ = m.compute_path;
-            rl_dashboard_->SetPpoComputePath(m.compute_path);
-            if (rl_run_device_.valid && rl_run_->Config()) {
-                const auto& c = *rl_run_->Config();
-                rl_dashboard_->SetPpoNote(cyxwiz::rl_device::DashboardNote(rl_run_device_, cyxwiz::HiddenUnits(c.policy_layers),
-                                                                           cyxwiz::HiddenUnits(c.value_layers),
-                                                                           rl_compute_path_));
-            }
-        }
+        follow_path(m.compute_path);
         rl_status_ = "PPO update " + std::to_string(m.update) + " \xC2\xB7 " +
                      cyxwiz::plot::Thousands(static_cast<long long>(m.timesteps)) + " steps" + rl_device_suffix_;
+    }
+    for (const auto& m : rl_run_->TakeOffPolicyReports()) {
+        rl_dashboard_->AddOffPolicyReport(m);
+        follow_path(m.compute_path);
+        rl_status_ = learner + " " + cyxwiz::plot::Thousands(static_cast<long long>(m.timesteps)) + " steps" +
+                     rl_device_suffix_;
     }
     // Watch progress: the preview starts once the run has copied its networks, and stops with the run
     if (rl_watch_)
@@ -4476,10 +4572,10 @@ void NodeEditor::PollRLTraining() {
     // A run that ended before it had a device (stopped while it waited for the GPU) no longer waits
     if (!rl_device_shown_) rl_device_tooltip_.clear();
     using RunState = cyxwiz::rl::RLTrainingRun::State;
-    rl_dashboard_->EndPpoRun(state == RunState::Failed    ? cyxwiz::rl_dashboard::End::Failed
-                             : state == RunState::Stopped ? cyxwiz::rl_dashboard::End::Stopped
-                                                          : cyxwiz::rl_dashboard::End::Finished,
-                             rl_run_->Message());
+    rl_dashboard_->EndRun(state == RunState::Failed    ? cyxwiz::rl_dashboard::End::Failed
+                          : state == RunState::Stopped ? cyxwiz::rl_dashboard::End::Stopped
+                                                       : cyxwiz::rl_dashboard::End::Finished,
+                          rl_run_->Message());
     rl_run_reported_ = true;
     // The run's policy replaces the one kept (TOFIX195 S5)
     if (auto trained = rl_run_->Trained()) {
@@ -4529,7 +4625,7 @@ bool NodeEditor::SaveRLPolicy(std::string& error) {
         return false;
     }
     rl_policy_message_ = "Saved to " + *path;
-    spdlog::info("Saved the PPO policy to {}", *path);
+    spdlog::info("Saved the {} policy to {}", cyxwiz::RLAlgorithmName(rl_policy_->config.algorithm), *path);
     return true;
 }
 
@@ -4539,11 +4635,16 @@ bool NodeEditor::LoadRLPolicy(const std::string& path, std::string& error) {
         rl_policy_message_ = error;
         return false;
     }
-    rl_policy_ = std::shared_ptr<cyxwiz::rl::TrainedPolicy>(std::move(loaded));
+    KeepLoadedRLPolicy(std::move(loaded), path);
+    return true;
+}
+
+void NodeEditor::KeepLoadedRLPolicy(std::unique_ptr<cyxwiz::rl::TrainedPolicy> policy, const std::string& path) {
+    rl_policy_ = std::shared_ptr<cyxwiz::rl::TrainedPolicy>(std::move(policy));
     rl_policy_file_ = std::filesystem::path(path).filename().string();
     rl_policy_message_ = "Loaded " + rl_policy_file_;
-    spdlog::info("Loaded the PPO policy {} ({})", path, rl_policy_->config.environment.id);
-    return true;
+    spdlog::info("Loaded the {} policy {} ({})", cyxwiz::RLAlgorithmName(rl_policy_->config.algorithm), path,
+                 rl_policy_->config.environment.id);
 }
 
 bool NodeEditor::ChooseRLPolicyForGraph(std::string& error) {
@@ -4568,9 +4669,7 @@ bool NodeEditor::ChooseRLPolicyForGraph(std::string& error) {
         rl_policy_message_ = error;
         return false;
     }
-    rl_policy_ = std::shared_ptr<cyxwiz::rl::TrainedPolicy>(std::move(loaded));
-    rl_policy_file_ = std::filesystem::path(*path).filename().string();
-    rl_policy_message_ = "Loaded " + rl_policy_file_;
+    KeepLoadedRLPolicy(std::move(loaded), *path);
     return true;
 }
 

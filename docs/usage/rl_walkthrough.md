@@ -10,24 +10,24 @@ with the Engine:
 It covers training each one from Studio, watching the trained policy,
 saving it, and what it takes to use a policy outside the Engine (export, and
 real robots). For every setting and panel, see
-[Training a policy (PPO)](rl_training.md); for the environments themselves,
+[Training a policy (PPO and SAC)](rl_training.md); for the environments themselves,
 [Environments for reinforcement learning](rl_environments.md).
 
 ## Before you start
 
 - **A device.** Training runs on the device chosen in **Preferences >
-  Devices**. On an NVIDIA GPU with the **CUDA GPU pack**, PPO runs its small
-  networks as fused GPU kernels and trains several times faster than on the
-  CPU (see [What runs where on a GPU](../concepts/gpu-providers.md)). On the CPU every
+  Devices**. On an NVIDIA GPU with the **CUDA GPU pack**, PPO and SAC run
+  their small networks as fused GPU kernels and train several times faster
+  than on the CPU (see [What runs where on a GPU](../concepts/gpu-providers.md)). On the CPU every
   example still trains; it just takes longer.
-- **The MuJoCo Simulation plugin** (InvertedPendulum and HalfCheetah only).
+- **The Simulation (MuJoCo) plugin** (InvertedPendulum and HalfCheetah only).
   Open **Apps > Plugin Manager**:
   - if the plugin is already in the Engine's `plugins` folder, click
     **Refresh**;
   - otherwise click **Install...** and choose the plugin's folder (the one
     holding `plugin.json`).
 
-  The Plugin Manager then lists *MuJoCo Simulation* as initialised, and the
+  The Plugin Manager then lists *Simulation (MuJoCo)* as initialised, and the
   Console says `Registered 2 environments for 'com.cyxwiz.simulation.mujoco'`.
   A plugin loaded this way stays loaded for the session.
 - **The examples** are in `examples/cyxgraph/rl/`. Open one with **File >
@@ -88,6 +88,65 @@ cost for the effort, summed over 1,000 steps.
    Record video...** saves a GIF of the run in the project's exports folder
    ([The MuJoCo Viewport](mujoco_viewport.md)).
 
+### The same tasks with SAC
+
+SAC learns from a replay buffer of past steps instead of fresh rollouts:
+each step costs more, but it needs far fewer of them. Two examples use it
+(both one copy, actor and Q networks of two layers of 256 with ReLU):
+
+- `sac_inverted_pendulum.cyxgraph`: the SAC node's defaults, stops when the
+  last 100 episodes average 950. Measured on a GTX 1050 Ti: 950 at
+  102,000-105,000 steps, 12-16 minutes (Stable-Baselines3: 105,600-108,700
+  steps).
+- `sac_half_cheetah.cyxgraph`: RL Zoo's settings (the first 10,000 steps are
+  random actions, which fill the replay buffer), all 1,000,000 steps.
+  Measured: about 2-3 hours on that GPU, ending at a mean return of
+  8,300-11,100, about twice PPO's (Stable-Baselines3: 7,800-10,700). Train it
+  on the GPU: on the CPU it takes many times longer.
+
+The dashboard shows SAC's own cards: critic and actor loss, the entropy
+weight and the **Replay buffer** filling up; **Play policy** and the rest of
+this guide work the same.
+
+### The same tasks with TD3
+
+TD3 learns from a replay buffer as SAC does, with a deterministic policy that
+explores with added noise. Two examples use it (both one copy, actor and Q
+networks of layers of 400 and 300 with ReLU, the TD3 node's Gaussian noise
+of 0.1):
+
+- `td3_inverted_pendulum.cyxgraph`: the TD3 node's defaults, stops when the
+  last 100 episodes average 950. Measured on a GTX 1050 Ti: 950 at
+  101,000-121,000 steps, 13-18 minutes (Stable-Baselines3: 109,000-123,100
+  steps).
+- `td3_half_cheetah.cyxgraph`: RL Zoo's settings (10,000 random steps
+  first), all 1,000,000 steps. Measured: about 2 hours 20 minutes on that
+  GPU, ending at a mean return of 8,900-9,800 (Stable-Baselines3 over six
+  seeds: 7,700-10,400).
+
+The dashboard shows TD3's cards: critic and actor loss, the **Exploration**
+noise and the **Replay buffer**; the progress line counts the policy
+updates, one every second step.
+
+### CartPole with DQN
+
+DQN learns a choice of actions from a replay buffer, with one Q network and
+no Policy Head: the policy picks the choice with the highest Q value. One
+example uses it:
+
+- `dqn_cartpole.cyxgraph`: the built-in CartPole-v1 with RL Zoo's settings
+  (1 copy, Q layers of 256 and 256 with ReLU, 50,000 steps, the first 1,000
+  random). Measured on a GTX 1050 Ti: about 1-2 minutes a run, the mean
+  return of the last 100 episodes ending around 130-250 depending on the
+  seed (Stable-Baselines3 with the same settings: about 40-300; averaged
+  over 8 seeds the two match). The runs do not reach 475 in 50,000 steps:
+  training still explores 4 % of the time.
+
+The dashboard shows DQN's cards: the **Loss** (Huber), **Exploration** (the
+share of random choices now, falling from 100 % to 4 % over the first 8,000
+steps), **Mean Q** of the chosen actions and the **Replay buffer**. **Play
+policy** plays the highest-Q choice in the Policy Playback panel.
+
 ## 4. Training for rough ground, pushes and obstacles (MuJoCo)
 
 A policy trained on Gymnasium's flat floor has never met a bump, a step or a
@@ -104,6 +163,9 @@ by default, so the plain task stays Gymnasium's.
 | **Push every / up to** | A push in a random direction every so many simulated seconds (varied by half), up to the speed given |
 | **Friction / Mass / Motor strength ±** | Each episode scales them by a factor drawn within the percentage |
 | **Look ahead** | The ground's height 0.2 to 2.0 m ahead (10 values) joins what the robot observes |
+| **Throw every** | An object thrown at the robot every so many simulated seconds (each copy at its own times, varied by half), from any side, level to 60 degrees up, aimed where the robot will be. 0: no throws |
+| **Object** | Ball, Box, Capsule, Cylinder or Any. Each episode draws four objects, thrown in turn |
+| **Size / Mass / Speed from, to** | The ranges each episode's objects (each size, the mass) and each throw's speed are drawn from |
 
 The draws come from the run's seed, so a run repeats exactly. While it
 trains, the RL Training Dashboard shows **Difficulty** (the curriculum's
@@ -205,13 +267,14 @@ task; the built-in CartPole has no grounds or pushes).
    (optional). It must play the same environment. The Play tab shares it
    (Show as a ghost).
 2. **Disturbance**: Rough, Slopes, Steps, Obstacles (that ground at each
-   level's difficulty) or Kicks (a push every 1.5 s of up to 4 m/s times the
-   difficulty).
+   level's difficulty), Kicks (a push every 1.5 s of up to 4 m/s times the
+   difficulty) or Thrown objects (a throw every 1.5 s of up to 5 kg at up to
+   10 m/s times the difficulty).
 3. **Levels** (difficulty 0 to 1) and **episodes a level**, then **Run test**.
 
 Each level's episodes run side by side with the policy's best actions. A
-level has its own seed, so both policies meet the same grounds and the same
-pushes. The policies' own random physics and curriculum are off for the test;
+level has its own seed, so both policies meet the same grounds, pushes and
+throws. The policies' own random physics, throws and curriculum are off for the test;
 each keeps its own Look ahead. The chart shows the mean return by difficulty,
 the table each level's mean return and falls (an episode that ended early or
 upside down). **Watch** plays that level's first episode again in the Play

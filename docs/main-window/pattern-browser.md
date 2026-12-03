@@ -52,6 +52,13 @@ browser asks first:
   then holds two graphs; delete the one you do not want before you train.
 - **Cancel**: nothing changes.
 
+A pattern file also opens as a graph: **Load...** in the graph menu, with a
+pattern's `.cyxgraph` file, puts the pattern on the canvas in place of the
+graph, with the pattern's default settings, as a new untitled graph (Save
+asks for a name). It is checked as Insert checks it: a pattern that is not
+ready, or with a node or link the Engine does not know, is not opened and
+the log says why.
+
 ## Full graphs and blocks
 
 Patterns come in two kinds.
@@ -79,7 +86,9 @@ Patterns come in two kinds.
 | Basic RNN, Basic GRU, Basic LSTM, Bidirectional LSTM, Transformer Encoder | Full graph | A CSV with a `text` column and a `label` column; the Text Tokenizer keeps `max_length` tokens |
 | Transformer Decoder (next token) | Full graph | A CSV of token ids: `sequence_length` token columns and a `next` column (the token that follows); predicts the next token |
 | Causal LM Generation Starter | Full graph | A CSV of token ids, one sequence per row; trained on the next token at every position |
-| PPO (MLP 64-64) | Full graph | No data: an Environment node (CartPole by default). See [Training a policy (PPO)](../usage/rl_training.md) |
+| PPO (MLP 64-64) | Full graph | No data: an Environment node (CartPole by default). See [Training a policy](../usage/rl_training.md) |
+| DQN (MLP 64-64) | Full graph | No data: an Environment with a choice of actions (CartPole-v1); a Q Head, no Policy Head |
+| SAC (MLP 256-256), TD3 (MLP 400-300) | Full graph | No data: an Environment with continuous actions (a MuJoCo task, its plugin loaded); a Policy Head and a Q Head |
 | Conv-BN-ReLU Block, Residual Block | Block | A feature map [height, width, channels]; the Residual Block's input must have `filters` channels |
 | Multi-Head Attention Block | Block | A sequence [length, d_model] |
 
@@ -173,7 +182,11 @@ the settings folder's `patterns` folder; the library knows each as
 
 Inserting is all or nothing: `PatternLibrary::InstantiatePatternWithCreator`
 refuses the whole pattern, with the reason, when a node type is unknown or a
-template, or a link names a node or pin that is not there. What the browser
+template, or a link names a node or pin that is not there. Opening a pattern
+file (**Load...**, and `cyxwiz-graph-compile-check` without the GUI) reads it
+with `PatternLibrary::ReadPatternFile` and instantiates the parsed pattern
+through the same function, so a node type given by a parameter
+(`"type": "$activation"`) takes the parameter's default there too. What the browser
 and the Save dialog show (chips, list, insert words, the selection summary)
 is `core/pattern_browser_presentation`, checked by
 `test_pattern_browser_presentation` against the shipped files;

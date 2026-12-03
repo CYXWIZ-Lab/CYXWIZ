@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-03
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md
@@ -138,15 +138,42 @@ limits of a feature are described on the feature's page.
 ### Some exports write a model other than the graph's, without a warning
 
 - **Affects:** the **Code** button of the Studio bar.
-- **What happens:** the TensorFlow and Keras exports write a branched graph
-  as one straight chain and leave its merge nodes out; they also leave out
-  layers they have no code for. The PyTorch export does not write a
-  **Split**, so both branches after it read the whole tensor. The file is
-  written with no message, and it describes another network.
-- **What to do:** for a branched graph, export PyTorch (without Split) or
-  PyCyxWiz, and compare the exported model's layers with the graph before
+- **What happens:** the file is written with no message, and it describes
+  another network, in these cases:
+  - TensorFlow: the model's `call` skips some of the layers it builds, and
+    **Conv2D** and **Max Pool 2D** are written with fixed settings (32
+    filters of size 3, a pool of 2) instead of the graph's.
+  - TensorFlow, Keras and PyCyxWiz: the example training uses Adam and
+    cross-entropy whatever loss and optimizer nodes the graph has.
+  - PyTorch: in a graph with an extra Data Input (for example a separate
+    validation or test set), the merges are written as a straight chain.
+  - PyTorch: **Tensor Dot**, **Tensor Batch MatMul**, **Tensor Compare** and
+    **Tensor Logical Mask** with their B input linked are left out of the
+    model.
+
+  A branched graph is no longer written as a chain by TensorFlow or Keras
+  (they refuse it, naming the node), and PyTorch writes **Split**.
+- **What to do:** export PyTorch where you can (it writes the graph's loss
+  and optimizer), and compare the exported model's layers with the graph before
   you train it. See
   [What each framework writes](concepts/model-formats.md#what-each-framework-writes).
+- **Status:** open.
+
+## Tools
+
+### Regular expressions: ^ and $ may match at every line on Windows without Multiline
+
+- **Affects:** Windows builds made with Visual Studio 2022 (MSVC toolset
+  14.44 or older). Builds made with Visual Studio 2026 (toolset 14.50),
+  macOS and Linux are not affected.
+- **What happens:** in **Tools > Utilities > Regex Tester**, the **Regex
+  Tester** node and `pycyxwiz.utilities`, `^` and `$` match at the start and
+  end of every line even when **Multiline** is off. That compiler's regex
+  library has no separate multiline mode. With Multiline on, every build
+  behaves the same.
+- **What to do:** to match only the start or end of the whole text, use a
+  pattern that does not rely on `^` / `$` (for example check the first
+  match's position), or use a Python script (`re` without `re.M`).
 - **Status:** open.
 
 ## Cloud datasets and labelling
@@ -172,18 +199,6 @@ limits of a feature are described on the feature's page.
 - **What happens:** rectangles and polygons are saved as labels; brush
   strokes and point marks are drawn but not kept.
 - **What to do:** label with **Rectangle** or **Polygon**.
-- **Status:** open.
-
-## Interactive tutorials
-
-### The Training Basics tutorial names the wrong menu and key
-
-- **Affects:** **Help > Interactive Tutorials**, **Training Basics**.
-- **What happens:** the data step says **Dataset > Import Dataset**; the
-  menu is **Data > Import Dataset**. The last step says to press Ctrl+T;
-  training starts with **F5** (**Train > Start Training**). Steps that
-  point at the graph canvas highlight nothing.
-- **What to do:** use **Data > Import Dataset** and **F5**.
 - **Status:** open.
 
 ## Model Serving

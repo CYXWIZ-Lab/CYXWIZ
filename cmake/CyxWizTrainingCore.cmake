@@ -18,7 +18,13 @@ set(CYXWIZ_TRAINING_EXECUTOR_HARNESS_SOURCES
     ${_cyxwiz_engine_src}/core/optimizer_step.cpp
     ${_cyxwiz_engine_src}/core/rl/ppo_trainer.cpp
     ${_cyxwiz_engine_src}/core/rl/vec_normalize.cpp
-    ${_cyxwiz_engine_src}/core/rl/ppo_reference.cpp
+    ${_cyxwiz_engine_src}/core/rl/replay_buffer.cpp
+    ${_cyxwiz_engine_src}/core/rl/rl_common.cpp
+    ${_cyxwiz_engine_src}/core/rl/off_policy_trainer.cpp
+    ${_cyxwiz_engine_src}/core/rl/sac_trainer.cpp
+    ${_cyxwiz_engine_src}/core/rl/td3_trainer.cpp
+    ${_cyxwiz_engine_src}/core/rl/dqn_trainer.cpp
+    ${_cyxwiz_engine_src}/core/rl/rl_reference.cpp
     ${_cyxwiz_engine_src}/core/rl_graph_presentation.cpp
     ${_cyxwiz_engine_src}/core/rl_graph_compile.cpp
     ${_cyxwiz_engine_src}/core/metric_learning_sampling.cpp
@@ -141,6 +147,8 @@ add_library(cyxwiz-training-hooks STATIC
     # Here, not in training-core: python_node_bundle hashes the bundle code, and
     # GNU ld resolves a static library only from the libraries after it.
     ${_cyxwiz_engine_src}/core/sha256_digest.cpp
+    # The Engine's folder, for what ships beside it (core/user_folders.h).
+    ${_cyxwiz_engine_src}/core/executable_directory.cpp
 )
 target_include_directories(cyxwiz-training-hooks PUBLIC ${_cyxwiz_engine_src})
 target_link_libraries(cyxwiz-training-hooks PUBLIC spdlog::spdlog OpenSSL::Crypto)

@@ -1,6 +1,8 @@
 // engine_config.h - Centralized configuration management for CyxWiz Engine
 #pragma once
 
+#include "user_folders.h"  // ExecutableDirectory()
+
 #include <string>
 #include <mutex>
 #include <filesystem>
@@ -9,9 +11,6 @@
 
 namespace cyxwiz::core {
 
-// The folder of the running executable (files that ship next to the Engine,
-// e.g. python_tools/).
-std::filesystem::path ExecutableDirectory();
 
 struct RuntimeLogSavedFilterConfig {
     std::string name;
@@ -180,6 +179,7 @@ struct MonitorConfig {
     bool log_frame_rate = false;     // one log line when the Engine slows or speeds its frames
     bool log_python_commands = false;  // every command sent to Python, with its duration
     bool frame_overlay = false;      // the frame time overlay
+    bool show_finished_tasks = true;  // Background Tasks lists the finished tasks
 
     bool operator==(const MonitorConfig&) const = default;
 };
@@ -190,13 +190,10 @@ struct MonitorConfig {
  * Manages server addresses and other configuration settings.
  * Loads from engine_config.json and supports runtime modifications.
  *
- * Config file search order:
- * 1. <exe_dir>/engine_config.json
- * 2. <exe_dir>/config/engine_config.json
- * 3. User config directory (~/.cyxwiz/engine_config.json on Linux/macOS,
- *    %APPDATA%/CyxWiz/engine_config.json on Windows)
- * If no config is found, a fallback template is used (if present):
- * - <exe_dir>/resources/engine_config.json
+ * The config file is the user's own: engine_config.json in the user config
+ * folder (core/user_folders.h: ~/.cyxwiz on Linux/macOS, %APPDATA%/CyxWiz on
+ * Windows). Nothing beside the executable is read or written. A first run
+ * seeds it from <exe_dir>/resources/engine_config.json when that exists.
  *
  * Usage:
  *   auto& config = EngineConfig::Instance();
@@ -369,7 +366,7 @@ public:
     std::vector<RuntimeLogSavedFilterConfig> GetRuntimeLogSavedFilters() const;
     void SetRuntimeLogSavedFilters(
         const std::vector<RuntimeLogSavedFilterConfig>& filters);
-    // Record Debug messages (the Console's Debug filter, engine_log.txt) in
+    // Record Debug messages (the Console's Debug filter, the Engine log) in
     // every build: the people using the Engine are developers. On by
     // default; Preferences > General turns it off (Info and above only).
     bool RecordDebugLogs() const;
@@ -413,18 +410,24 @@ public:
     // 0 real time (the default), 1 four times faster, 2 as fast as possible
     int PolicyPlaybackSpeed() const;
     void SetPolicyPlaybackSpeed(int speed);
-    // Play the policy when a PPO run finishes. Off by default.
+    // Play the policy when an RL run (PPO, SAC) finishes. Off by default.
     bool PlayPolicyAfterTraining() const;
     void SetPlayPolicyAfterTraining(bool play);
     // The Stress test's disturbance, levels and episodes (clamped to their ranges)
     PolicyStressDefaults PolicyStressTestDefaults() const;
     void SetPolicyStressTestDefaults(PolicyStressDefaults defaults);
-    // Watching a PPO run while it trains (the RL Training Dashboard): 0 off
+    // Watching an RL run while it trains (the RL Training Dashboard): 0 off
     // (the default), 1 live preview, 2 raw training copy; the preview takes the
     // networks every N updates (20 by default, 1 to 1000)
     int WatchTrainingMode() const;
     int WatchTrainingEvery() const;
     void SetWatchTraining(int mode, int every_updates);
+    // The replay buffer a new SAC node starts with, in steps (1,000,000 by
+    // default, 1 to 100,000,000); Tuned for sets a task's own
+    static constexpr int kDefaultReplayBufferSize = 1000000;
+    static constexpr int kMaxReplayBufferSize = 100000000;
+    int ReplayBufferSize() const;
+    void SetReplayBufferSize(int steps);
 
     // ===== Appearance (Engine-wide) =====
 
@@ -526,6 +529,7 @@ private:
     PolicyStressDefaults policy_stress_defaults_;
     int watch_training_mode_ = 0;
     int watch_training_every_ = 20;
+    int replay_buffer_size_ = kDefaultReplayBufferSize;
     bool open_simulation_monitor_on_run_ = true;
     std::map<std::string, std::map<std::string, std::string>> plugin_settings_;
     AppearanceConfig appearance_;

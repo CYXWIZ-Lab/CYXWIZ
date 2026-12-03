@@ -264,8 +264,8 @@ vectors a model produces for its inputs.
 **engine_config.json**: the file the Engine saves Preferences in. See
 [Preferences](main-window/preferences.md).
 
-**engine_log.txt**: the Engine's log file, beside the Engine program. See
-[Crash dumps and logs](troubleshooting/crash-dumps-and-logs.md).
+**engine_log.txt**: the Engine's log file, in your logs folder. See
+[Where the Engine keeps your files](reference/user-files.md).
 
 **Epoch**: one pass over the Train rows.
 

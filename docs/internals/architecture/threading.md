@@ -43,9 +43,9 @@ flowchart TB
 | Thread | Owner | Runs |
 | --- | --- | --- |
 | UI thread | `CyxWizApp::Run` (`application.cpp`) | Window events, every ImGui call, panel rendering, and the delivery of background results |
-| Task pool | `AsyncTaskManager` (`core/async_task_manager.h`) | Data loads, pipeline runs, compiles on request, tests, exports, Studio Debugger runs, plot runs: everything listed in Task View |
-| Training thread | `TrainingManager` (`core/training_manager.h`) | One `TrainingExecutor` run. A pool task mirrors its progress in Task View |
-| Live compile worker | `LiveGraphCompile` (`core/live_graph_compile.h`) | The compile after each edit. Not a pool task on purpose: one per edit would flood Task View |
+| Task pool | `AsyncTaskManager` (`core/async_task_manager.h`) | Data loads, pipeline runs, compiles on request, tests, exports, Studio Debugger runs, plot runs: everything listed in Background Tasks |
+| Training thread | `TrainingManager` (`core/training_manager.h`) | One `TrainingExecutor` run. A pool task mirrors its progress in Background Tasks |
+| Live compile worker | `LiveGraphCompile` (`core/live_graph_compile.h`) | The compile after each edit. Not a pool task on purpose: one per edit would flood Background Tasks |
 | Python threads | `ScriptingEngine` (`scripting/scripting_engine.h`) | Script runs and console commands, each on its own thread |
 | Single-purpose threads | Their classes | Batch prefetch (`prefetch_batcher.h`), gRPC streams in `network/`, the sign-in token refresh, system monitors |
 
@@ -75,7 +75,7 @@ workers with a priority queue (Low, Normal, High, Critical). Use
 subclass `AsyncTask` for a task with its own state.
 
 - **Progress.** Call `ReportProgress(0..1, message)` from the task. Progress
-  shown in Task View never goes backwards.
+  shown in Background Tasks never goes backwards.
 - **Cancellation is cooperative.** `Cancel` sets a flag; the task checks
   `ShouldStop()` between steps and ends with `MarkCancelled`.
 - **Owners.** Bind a task to the panel, editor or project session that
@@ -161,7 +161,7 @@ itself.
 ## Checklist for new background work
 
 1. Snapshot inputs on the UI thread; pass values, not pointers to UI state.
-2. Run it through `AsyncTaskManager` so it shows in Task View and can be
+2. Run it through `AsyncTaskManager` so it shows in Background Tasks and can be
    cancelled, unless it is per-frame or per-edit work.
 3. Bind it to its owner; deliver results through the completion callback or
    `PostToMainThread`.

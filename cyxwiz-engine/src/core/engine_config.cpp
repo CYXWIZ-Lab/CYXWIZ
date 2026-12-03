@@ -1,6 +1,7 @@
 // engine_config.cpp - Centralized configuration management implementation
 #include "core/engine_config.h"
 #include "core/cloud_gateway_address.h"
+#include "core/user_folders.h"
 #include "common/server_address.h"
 
 #include <cmath>
@@ -10,17 +11,6 @@
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
-#ifdef _WIN32
-#include <ShlObj.h>
-#include <windows.h>
-#else
-#include <pwd.h>
-#include <unistd.h>
-#include <limits.h>  // PATH_MAX
-#endif
-#ifdef __APPLE__
-#include <mach-o/dyld.h>
-#endif
 
 namespace cyxwiz::core {
 
@@ -95,31 +85,6 @@ std::filesystem::path ResolveSitePackagesFromInterpreter(const std::filesystem::
 #endif
 }
 
-std::filesystem::path GetExecutableDir() {
-#ifdef _WIN32
-    wchar_t path[MAX_PATH];
-    GetModuleFileNameW(nullptr, path, MAX_PATH);
-    std::filesystem::path exe_path(path);
-    return exe_path.parent_path();
-#elif defined(__APPLE__)
-    // macOS has no /proc: without this the bundled Python and the
-    // executable-directory config file were never found.
-    char path[PATH_MAX];
-    uint32_t size = sizeof(path);
-    if (_NSGetExecutablePath(path, &size) != 0) {
-        return {};
-    }
-    std::error_code ec;
-    const auto canonical = std::filesystem::weakly_canonical(path, ec);
-    return (ec ? std::filesystem::path(path) : canonical).parent_path();
-#else
-    char path[PATH_MAX];
-    ssize_t count = readlink("/proc/self/exe", path, PATH_MAX);
-    std::filesystem::path exe_path(count > 0 ? std::string(path, count) : ".");
-    return exe_path.parent_path();
-#endif
-}
-
 HyperparamSearchDefaults ClampedSearchDefaults(HyperparamSearchDefaults value) {
     if (value.strategy != "grid" && value.strategy != "bayesian") value.strategy = "random";
     if (value.objective != "val_accuracy" && value.objective != "val_mae") value.objective = "val_loss";
@@ -140,15 +105,13 @@ ArchitectureSearchDefaults ClampedArchitectureSearchDefaults(ArchitectureSearchD
 
 // The Stress test's defaults within the panel's ranges
 PolicyStressDefaults ClampStressDefaults(PolicyStressDefaults d) {
-    d.kind = std::clamp(d.kind, 0, 4);  // the five disturbances of rl::StressKind
+    d.kind = std::clamp(d.kind, 0, 5);  // the six disturbances of rl::StressKind
     d.levels = std::clamp(d.levels, 2, 21);
     d.episodes = std::clamp(d.episodes, 1, 100);
     return d;
 }
 
 }  // namespace
-
-std::filesystem::path ExecutableDirectory() { return GetExecutableDir(); }
 
 EngineConfig& EngineConfig::Instance() {
     static EngineConfig instance;
@@ -173,57 +136,13 @@ void EngineConfig::SetDefaults() {
 }
 
 std::filesystem::path EngineConfig::GetUserConfigDir() const {
-#ifdef _WIN32
-    wchar_t* appdata = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appdata))) {
-        std::filesystem::path path(appdata);
-        CoTaskMemFree(appdata);
-        return path / "CyxWiz";
-    }
-    // Fallback
-    const char* appdata_env = std::getenv("APPDATA");
-    if (appdata_env) {
-        return std::filesystem::path(appdata_env) / "CyxWiz";
-    }
-    return std::filesystem::path(".");
-#else
-    // Linux/macOS
-    const char* home = std::getenv("HOME");
-    if (!home) {
-        struct passwd* pw = getpwuid(getuid());
-        home = pw ? pw->pw_dir : ".";
-    }
-    return std::filesystem::path(home) / ".cyxwiz";
-#endif
+    return cyxwiz::UserConfigDir();
 }
 
+// The user's config is the only one: nothing beside the executable is read
+// (an installed Engine's folder is never written, and Save writes here).
 std::filesystem::path EngineConfig::FindConfigFile() const {
-    const std::string config_name = "engine_config.json";
-
-    // Prefer the executable directory over the current working directory.
-    std::filesystem::path exe_dir = GetExecutableDir();
-    std::filesystem::path base_dir = exe_dir;
-    if (base_dir.empty()) {
-        base_dir = std::filesystem::current_path();
-    }
-
-    // Search paths in order of priority
-    std::vector<std::filesystem::path> search_paths;
-    if (!base_dir.empty()) {
-        search_paths.push_back(base_dir / config_name);
-        search_paths.push_back(base_dir / "config" / config_name);
-    }
-    search_paths.push_back(GetUserConfigDir() / config_name);
-
-    for (const auto& path : search_paths) {
-        if (std::filesystem::exists(path)) {
-            spdlog::debug("Found config file: {}", path.string());
-            return path;
-        }
-    }
-
-    // Default location for creation
-    return GetUserConfigDir() / config_name;
+    return UserFile(GetUserConfigDir(), "engine_config.json");
 }
 
 bool EngineConfig::Load() {
@@ -270,7 +189,7 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
 
             // If a packaged template exists, merge it over defaults
             try {
-                auto exe_dir = GetExecutableDir();
+                auto exe_dir = ExecutableDirectory();
                 if (!exe_dir.empty()) {
                     std::filesystem::path template_path = exe_dir / "resources" / "engine_config.json";
                     if (std::filesystem::exists(template_path)) {
@@ -297,42 +216,6 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             }
         } catch (const std::exception& e) {
             spdlog::warn("Failed to create default config: {}", e.what());
-        }
-
-        // Write a template next to the executable for portable installs
-        try {
-            std::filesystem::path exe_dir = GetExecutableDir();
-            std::filesystem::path template_path = exe_dir / "engine_config.template.json";
-            if (!exe_dir.empty() && !std::filesystem::exists(template_path)) {
-                json template_config;
-                template_config["servers"] = {
-                    {"cyxwiz", server_address_},
-                    {"ca_file", server_ca_file_},
-                    {"central", central_server_address_},
-                    {"cloud_gateway", cloud_gateway_address_},
-                    {"deployment", default_deployment_address_},
-                    {"default_p2p_port", default_p2p_port_}
-                };
-                template_config["auth"] = {
-                    {"api_url", auth_api_url_}
-                };
-                template_config["python"] = {
-                    {"system_python_path", system_python_path_},
-                    {"auto_create_venv", auto_create_venv_},
-                    {"default_venv_packages", default_venv_packages_}
-                };
-                template_config["debug"] = {
-                    {"require_debug_before_train", require_debug_before_train_}
-                };
-
-                std::ofstream tmpl(template_path);
-                if (tmpl.is_open()) {
-                    tmpl << template_config.dump(4);
-                    spdlog::info("Wrote config template to: {}", template_path.string());
-                }
-            }
-        } catch (const std::exception& e) {
-            spdlog::debug("Failed to write config template: {}", e.what());
         }
 
         return false;
@@ -578,6 +461,7 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             loaded.log_frame_rate = m.value("log_frame_rate", loaded.log_frame_rate);
             loaded.log_python_commands = m.value("log_python_commands", loaded.log_python_commands);
             loaded.frame_overlay = m.value("frame_overlay", loaded.frame_overlay);
+            loaded.show_finished_tasks = m.value("show_finished_tasks", loaded.show_finished_tasks);
             monitor_ = loaded;
         } catch (const std::exception& e) {
             spdlog::warn("Engine settings: the monitor defaults could not be read ({}); using the shipped ones", e.what());
@@ -611,6 +495,7 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
         policy_stress_defaults_ = {};
         watch_training_mode_ = 0;
         watch_training_every_ = 20;
+        replay_buffer_size_ = kDefaultReplayBufferSize;
         if (config.contains("policy_playback") && config["policy_playback"].is_object()) {
             const auto& playback = config["policy_playback"];
             policy_playback_best_ = playback.value("best_actions", true);
@@ -622,6 +507,8 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
                                                            playback.value("stress_episodes", d.episodes)});
             watch_training_mode_ = std::clamp(playback.value("watch_training", 0), 0, 2);
             watch_training_every_ = std::clamp(playback.value("watch_every_updates", 20), 1, 1000);
+            replay_buffer_size_ =
+                std::clamp(playback.value("replay_buffer_size", kDefaultReplayBufferSize), 1, kMaxReplayBufferSize);
         }
 
         every_window_may_leave_ = false;
@@ -784,7 +671,8 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
                                      {"stress_levels", policy_stress_defaults_.levels},
                                      {"stress_episodes", policy_stress_defaults_.episodes},
                                      {"watch_training", watch_training_mode_},
-                                     {"watch_every_updates", watch_training_every_}};
+                                     {"watch_every_updates", watch_training_every_},
+                                     {"replay_buffer_size", replay_buffer_size_}};
         config["windows"] = {{"every_window_may_leave", every_window_may_leave_}};
         config["observability"] = {
             {"record_debug_logs", record_debug_logs_},
@@ -860,7 +748,8 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
             {"keep_seconds", monitor_.keep_seconds},
             {"log_frame_rate", monitor_.log_frame_rate},
             {"log_python_commands", monitor_.log_python_commands},
-            {"frame_overlay", monitor_.frame_overlay}
+            {"frame_overlay", monitor_.frame_overlay},
+            {"show_finished_tasks", monitor_.show_finished_tasks}
         };
 
         config["nodes_panel"] = {
@@ -1110,7 +999,7 @@ void EngineConfig::SetDetectedPythonPath(const std::string& path) {
 }
 
 std::string EngineConfig::GetBundledPythonPath() const {
-    const std::filesystem::path exe_dir = GetExecutableDir();
+    const std::filesystem::path exe_dir = ExecutableDirectory();
     if (exe_dir.empty()) {
         return "";
     }
@@ -1469,6 +1358,20 @@ void EngineConfig::SetWatchTraining(int mode, int every_updates) {
     if (mode != watch_training_mode_ || every_updates != watch_training_every_) {
         watch_training_mode_ = mode;
         watch_training_every_ = every_updates;
+        modified_ = true;
+    }
+}
+
+int EngineConfig::ReplayBufferSize() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return replay_buffer_size_;
+}
+
+void EngineConfig::SetReplayBufferSize(int steps) {
+    steps = std::clamp(steps, 1, kMaxReplayBufferSize);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (steps != replay_buffer_size_) {
+        replay_buffer_size_ = steps;
         modified_ = true;
     }
 }

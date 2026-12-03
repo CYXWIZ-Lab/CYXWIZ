@@ -147,12 +147,14 @@ folder:
 | Windows | `%APPDATA%\CyxWiz` |
 | Linux and macOS | `~/.cyxwiz` |
 
-If a file named `engine_config.json` exists next to the Engine program, or in
-a `config` folder next to it, the Engine reads and saves that file instead.
+It is the only config file: no `engine_config.json` beside the Engine
+program is read.
 
 Other things the Engine remembers live in the same folder, for example the
-recent-projects list and your saved node presets. The window layout is saved
-separately; see [Layouts and docking](./layouts-and-docking.md).
+recent-projects list, your saved node presets and the window layout
+(`imgui.ini`; see [Layouts and docking](./layouts-and-docking.md)). Every
+file and folder is listed in
+[Where the Engine keeps your files](../reference/user-files.md).
 
 ## User-set defaults
 

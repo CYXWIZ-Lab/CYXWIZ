@@ -217,9 +217,10 @@ CyxWiz is in alpha: only the latest release gets fixes. See
 ### Where are my settings and logs?
 
 Settings: `engine_config.json` in `%APPDATA%\CyxWiz` on Windows,
-`~/.cyxwiz` on Linux and macOS. Logs: `engine_log.txt` beside the Engine
-program (**Help > Open Logs Folder**). See
-[Crash dumps and logs](troubleshooting/crash-dumps-and-logs.md).
+`~/.cyxwiz` on Linux and macOS. Logs: `engine_log.txt` in your logs folder,
+`%LOCALAPPDATA%\CyxWiz\Engine\logs` on Windows (**Help > Open Logs
+Folder**). Every file and folder is listed in
+[Where the Engine keeps your files](reference/user-files.md).
 
 ### How do I report a bug or a vulnerability?
 

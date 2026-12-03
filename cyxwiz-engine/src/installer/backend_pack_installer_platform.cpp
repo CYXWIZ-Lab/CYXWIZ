@@ -2,6 +2,7 @@
 
 #include <cyxwiz/version.h>
 
+#include "core/addon_pack_files.h"
 #include "backend_pack_platform.h"
 #include "installer_cancellation_channel.h"
 #include "installer_helper_session.h"
@@ -135,6 +136,10 @@ void PollHelperProgress(
     }
 }
 
+// What the helper does besides its operation: route verification deferred
+// to the Engine (compute packs), or a repair of an installed pack.
+enum class HelperFlag { None, DeferRouteVerification, Repair };
+
 #ifdef _WIN32
 
 std::wstring QuoteWindowsArgument(const std::wstring& value) {
@@ -205,7 +210,7 @@ int RunHelper(
     const std::filesystem::path& metadata_root,
     bool elevate,
     InstallerPackageSource package_source,
-    bool defer_route_verification,
+    HelperFlag flag,
     const std::wstring& operation,
     const std::string& value,
     const InstallerOperationDetailObserver& observer,
@@ -228,8 +233,9 @@ int RunHelper(
             std::to_wstring(CurrentInstallerProcessId()) +
         (package_source == InstallerPackageSource::OfflineSibling
              ? L" --offline" : L"") +
-        (defer_route_verification
+        (flag == HelperFlag::DeferRouteVerification
              ? L" --defer-route-verification" : L"") +
+        (flag == HelperFlag::Repair ? L" --repair" : L"") +
         (elevate ? L" --all-users" : L"");
     if (elevate) {
         SHELLEXECUTEINFOW execute{};
@@ -278,7 +284,7 @@ int RunHelper(
     const std::filesystem::path& metadata_root,
     bool elevate,
     InstallerPackageSource package_source,
-    bool defer_route_verification,
+    HelperFlag flag,
     const char* operation,
     const std::string& value,
     const InstallerOperationDetailObserver& observer,
@@ -308,9 +314,10 @@ int RunHelper(
     if (package_source == InstallerPackageSource::OfflineSibling) {
         arguments.emplace_back("--offline");
     }
-    if (defer_route_verification) {
+    if (flag == HelperFlag::DeferRouteVerification) {
         arguments.emplace_back("--defer-route-verification");
     }
+    if (flag == HelperFlag::Repair) arguments.emplace_back("--repair");
     if (elevate) arguments.emplace_back("--all-users");
     std::vector<char*> native_arguments;
     native_arguments.reserve(arguments.size() + 1);
@@ -414,36 +421,53 @@ public:
                 ? GetRouteQualificationSnapshot()
                 : std::optional<RouteQualificationSnapshot>{},
             active_identity);
+        // Add-ons (plugin packs) are active in their own state file.
+        runtime::ActivePluginsState active_plugins;
+        std::string plugins_error;
+        if (installation.condition ==
+            runtime::RuntimeInstallationCondition::Active) {
+            // A broken file reads as no add-on installed, with its reason
+            // in the catalog message.
+            runtime::LoadActivePluginsState(
+                runtime_root_ / runtime::kActivePluginsFileName,
+                active_plugins, plugins_error);
+        }
         runtime::VerifiedBackendPackCatalogSnapshot active_only;
-        state.records = BuildBackendPackCatalogRecords(active_only, active);
+        state.records =
+            BuildBackendPackCatalogRecords(active_only, active, active_plugins);
         const auto catalog_root = CurrentCatalogRoot();
         if (!catalog_root.is_absolute()) {
             state.message = "The signed metadata root must be absolute";
             return state;
         }
-        auto trust = runtime::BackendPackTrustStore::Load(
-            catalog_root / "trust" / "trusted-keys.json", error);
-        if (!trust) {
+        auto verifier = runtime::LoadBackendPackMetadataVerifier(
+            catalog_root / "trust" / "trusted-keys.json", ClientVersion(), error);
+        if (!verifier) {
             state.message = "Cannot load the bundled trust store: " + error;
             return state;
         }
-        runtime::BackendPackLifecycleService lifecycle(
-            catalog_root, runtime::BackendPackMetadataVerifier(
-                std::move(*trust), ClientVersion(),
-                std::string(runtime::CurrentBackendPackPlatformId()),
-                std::string(runtime::CurrentBackendPackArchitectureId())));
+        runtime::BackendPackLifecycleService lifecycle(catalog_root, std::move(*verifier));
         runtime::VerifiedBackendPackCatalogSnapshot snapshot;
         if (!lifecycle.ReadCatalogSnapshot(CurrentUtc(), snapshot, error)) {
             state.message = "Cannot verify the current pack catalog: " + error;
             return state;
         }
         lifecycle.ReadInstalledMetadata(runtime_root_, active, snapshot);
-        state.records = BuildBackendPackCatalogRecords(snapshot, active);
+        state.records =
+            BuildBackendPackCatalogRecords(snapshot, active, active_plugins);
+        // An installed add-on whose files differ from its signed package is
+        // Damaged on its card; ticked, it is repaired. Checked with the
+        // installation's own trust file, as the Engine checks it at load.
+        CheckInstalledAddOnFiles(state.records, runtime_root_, ClientVersion());
         ReconcileBackendPackDecisionEvidence(
             state.records, state.verification);
         state.available = true;
         state.catalog_id = snapshot.catalog.catalog_id;
         state.message = "Verified signed catalog " + state.catalog_id;
+        if (!plugins_error.empty()) {
+            state.message += ". Installed add-ons could not be read: " +
+                             plugins_error;
+        }
         return state;
     }
 
@@ -456,16 +480,12 @@ public:
         }
         const auto catalog_root = CurrentCatalogRoot();
         std::string error;
-        auto trust = runtime::BackendPackTrustStore::Load(
-            catalog_root / "trust" / "trusted-keys.json", error);
-        if (!trust) {
+        auto verifier = runtime::LoadBackendPackMetadataVerifier(
+            catalog_root / "trust" / "trusted-keys.json", ClientVersion(), error);
+        if (!verifier) {
             result.message = "Cannot load the catalog trust store: " + error;
             return result;
         }
-        runtime::BackendPackMetadataVerifier verifier(
-            std::move(*trust), ClientVersion(),
-            std::string(runtime::CurrentBackendPackPlatformId()),
-            std::string(runtime::CurrentBackendPackArchitectureId()));
         runtime::HttpsBackendPackMetadataSource source;
         runtime::BackendPackMetadataRefreshRequest request;
         request.catalog_url = catalog_url_;
@@ -474,7 +494,7 @@ public:
         request.destination_root = runtime_root_;
         request.current_utc = CurrentUtc();
         const auto refreshed = runtime::RefreshBackendPackMetadata(
-            request, verifier, source);
+            request, *verifier, source);
         result.succeeded = refreshed.status ==
             runtime::BackendPackMetadataRefreshStatus::Refreshed;
         if (result.succeeded) online_refresh_succeeded_ = true;
@@ -485,45 +505,55 @@ public:
     InstallerOperationResult InstallOrUpdate(
         const std::string& pack_id,
         const InstallerOperationDetailObserver& observer) override {
-        InstallerOperationResult result;
-        if (!IsIdentifier(pack_id)) {
-            result.message = "The selected pack identity is invalid";
-            return result;
-        }
-        const auto helper = HelperPath(executable_directory_);
-        if (!std::filesystem::is_regular_file(helper)) {
-            result.message =
-                "The signed backend-pack helper is missing from this installation";
-            return result;
-        }
-        std::string error;
-        const int exit_code = RunHelper(
-            helper, runtime_root_, CurrentCatalogRoot(), elevate_,
-            package_source_, true,
+        return RunPackInstall(
+            pack_id, observer,
 #ifdef _WIN32
             L"--pack-id",
 #else
             "--pack-id",
 #endif
+            HelperFlag::DeferRouteVerification,
+            {"The selected pack identity is invalid",
+             "The signed backend-pack helper is missing from this installation",
+             " was installed and made available; verify it in CyxWiz Engine Devices before use",
+             " was installed but local qualification did not authorize activation",
+             "Pack installation failed with helper exit code "});
+    }
+
+    InstallerOperationResult InstallPlugin(
+        const std::string& pack_id,
+        const InstallerOperationDetailObserver& observer) override {
+        return RunPackInstall(
             pack_id, observer,
-            [this](const std::string& token) { BeginHelper(token); },
-            [this](const std::string& token) { FinishHelper(token); }, error);
-        if (exit_code == 0) {
-            result.succeeded = true;
-            result.activated = true;
-            result.message =
-                pack_id + " was installed and made available; verify it in CyxWiz Engine Devices before use";
-        } else if (exit_code == 2) {
-            result.succeeded = true;
-            result.message = pack_id +
-                " was installed but local qualification did not authorize activation";
-        } else {
-            result.message = error.empty()
-                ? "Pack installation failed with helper exit code " +
-                      std::to_string(exit_code)
-                : std::move(error);
-        }
-        return result;
+#ifdef _WIN32
+            L"--plugin-pack-id",
+#else
+            "--plugin-pack-id",
+#endif
+            HelperFlag::None,
+            {"The selected add-on identity is invalid",
+             "The signed pack helper is missing from this installation",
+             " was installed; CyxWiz Engine loads it at its next start",
+             nullptr,
+             "Add-on installation failed with helper exit code "});
+    }
+
+    InstallerOperationResult RepairPlugin(
+        const std::string& pack_id,
+        const InstallerOperationDetailObserver& observer) override {
+        return RunPackInstall(
+            pack_id, observer,
+#ifdef _WIN32
+            L"--plugin-pack-id",
+#else
+            "--plugin-pack-id",
+#endif
+            HelperFlag::Repair,
+            {"The selected add-on identity is invalid",
+             "The signed pack helper is missing from this installation",
+             " was repaired from its signed package; CyxWiz Engine loads it at its next start",
+             nullptr,
+             "Add-on repair failed with helper exit code "});
     }
 
     InstallerOperationResult InstallBase(
@@ -543,7 +573,7 @@ public:
         std::string error;
         const int exit_code = RunHelper(
             helper, runtime_root_, CurrentCatalogRoot(), elevate_,
-            package_source_, true,
+            package_source_, HelperFlag::DeferRouteVerification,
 #ifdef _WIN32
             L"--base-pack-id",
 #else
@@ -592,7 +622,7 @@ public:
         std::string error;
         const int exit_code = RunHelper(
             helper, runtime_root_, CurrentCatalogRoot(), elevate_,
-            package_source_, true,
+            package_source_, HelperFlag::DeferRouteVerification,
 #ifdef _WIN32
             L"--update-base-pack-id",
 #else
@@ -642,7 +672,7 @@ public:
         std::string error;
         const int exit_code = RunHelper(
             helper, runtime_root_, CurrentCatalogRoot(), elevate_,
-            InstallerPackageSource::CatalogHttps, false,
+            InstallerPackageSource::CatalogHttps, HelperFlag::None,
 #ifdef _WIN32
             L"--deactivate-backend",
 #else
@@ -681,7 +711,7 @@ public:
         std::string error;
         const int exit_code = RunHelper(
             helper, runtime_root_, CurrentCatalogRoot(), elevate_,
-            InstallerPackageSource::CatalogHttps, false,
+            InstallerPackageSource::CatalogHttps, HelperFlag::None,
 #ifdef _WIN32
             L"--remove-pack-id",
 #else
@@ -747,6 +777,59 @@ public:
     }
 
 private:
+#ifdef _WIN32
+    using HelperOperation = const wchar_t*;
+#else
+    using HelperOperation = const char*;
+#endif
+
+    // The words of one pack-install step; the outcomes follow the pack id.
+    struct PackInstallWording {
+        const char* invalid_identity;
+        const char* missing_helper;
+        const char* installed;
+        const char* not_qualified;  // helper exit code 2; nullptr: no qualification
+        const char* failed;         // followed by the helper exit code
+    };
+
+    // Installs a compute pack or an add-on through the signed pack helper.
+    InstallerOperationResult RunPackInstall(
+        const std::string& pack_id,
+        const InstallerOperationDetailObserver& observer,
+        HelperOperation operation, HelperFlag flag,
+        const PackInstallWording& wording) {
+        InstallerOperationResult result;
+        if (!IsIdentifier(pack_id)) {
+            result.message = wording.invalid_identity;
+            return result;
+        }
+        const auto helper = HelperPath(executable_directory_);
+        if (!std::filesystem::is_regular_file(helper)) {
+            result.message = wording.missing_helper;
+            return result;
+        }
+        std::string error;
+        const int exit_code = RunHelper(
+            helper, runtime_root_, CurrentCatalogRoot(), elevate_,
+            package_source_, flag, operation,
+            pack_id, observer,
+            [this](const std::string& token) { BeginHelper(token); },
+            [this](const std::string& token) { FinishHelper(token); }, error);
+        if (exit_code == 0) {
+            result.succeeded = true;
+            result.activated = true;
+            result.message = pack_id + wording.installed;
+        } else if (exit_code == 2 && wording.not_qualified != nullptr) {
+            result.succeeded = true;
+            result.message = pack_id + wording.not_qualified;
+        } else {
+            result.message = error.empty()
+                ? wording.failed + std::to_string(exit_code)
+                : std::move(error);
+        }
+        return result;
+    }
+
     void BeginHelper(const std::string& token) {
         const std::scoped_lock lock(helper_mutex_);
         active_helper_token_ = token;

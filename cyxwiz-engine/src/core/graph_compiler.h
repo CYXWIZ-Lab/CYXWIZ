@@ -786,8 +786,8 @@ cyxwiz::image::ImageShape DecodedImageShape(const TrainingConfiguration& config)
 
 // Makes the files a compiled graph names relative to its project absolute
 // under `project_root`: an Embedding's weights file (a Word Embeddings node's
-// saved vectors, artifacts/word_embeddings/...), the warm-start checkpoint and
-// the Embedding Output file. Everything that builds the model from the config
+// saved vectors, artifacts/word_embeddings/...), the warm-start checkpoint, the
+// Embedding Output file and the DataLoader's checkpoint folder. Everything that builds the model from the config
 // (Train, the live compile's parameter count) calls it; empty root: no change.
 void ResolveProjectRelativePaths(TrainingConfiguration& config, const std::string& project_root);
 
@@ -826,6 +826,10 @@ public:
     // (Normalize, image transforms, audio features...), or nullopt.
     static std::optional<PreprocessingDomain> GetPreprocessingNodeDomain(gui::NodeType type);
 
+    // Check if node is a model layer (trainable); also read by code export,
+    // which refuses a model layer it does not write.
+    bool IsModelLayer(gui::NodeType type) const;
+
 private:
     // An RL graph: Environment -> layers -> Policy Head / Value Head -> PPO (rl_graph_compile.cpp)
     TrainingConfiguration CompileReinforcementLearning(const std::vector<gui::MLNode>& nodes,
@@ -860,8 +864,6 @@ private:
     const gui::MLNode* FindOptimizerNode(const std::vector<gui::MLNode>& nodes) const;
     const gui::MLNode* FindOutputNode(const std::vector<gui::MLNode>& nodes) const;
 
-    // Check if node is a model layer (trainable)
-    bool IsModelLayer(gui::NodeType type) const;
     bool IsTrainableExtensionLayer(const gui::MLNode& node) const;
 
     // Check if node is an activation function

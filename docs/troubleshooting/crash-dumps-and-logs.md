@@ -44,9 +44,17 @@ is stopped, not the Engine. See [Plugins and Python](plugins-and-python.md).
 
 ## Where the logs are
 
-The Engine writes every message to `engine_log.txt` in the folder of the
-Engine program (`cyxwiz-engine`), and shows the same messages in the
-**Console**.
+The Engine writes every message to `engine_log.txt` in your logs folder,
+and shows the same messages in the **Console**:
+
+| System | Logs folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\CyxWiz\Engine\logs` |
+| macOS | `~/Library/Logs/CyxWiz` |
+| Linux | `~/.local/state/cyxwiz/engine/logs` |
+
+A development build keeps its log in its build folder. See
+[Where the Engine keeps your files](../reference/user-files.md).
 
 | File | Holds |
 | --- | --- |

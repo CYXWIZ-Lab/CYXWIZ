@@ -3,6 +3,8 @@
 #include "../icons.h"
 #include "../ui_buttons.h"
 #include "../../core/async_task_manager.h"
+#include "../../core/addon_pack_files.h"
+#include "../../core/user_folders.h"
 #include "../../core/backend_pack_catalog_adapter.h"
 #include "../../core/backend_pack_manager_model.h"
 #include "../../core/backend_pack_qualification_adapter.h"
@@ -20,6 +22,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -30,6 +33,16 @@
 
 namespace cyxwiz {
 namespace {
+
+// The device type of an active backend pack; none for a name this build
+// does not know (never a guess).
+std::optional<DeviceType> PackDeviceType(const std::string& backend) {
+    if (backend == "cpu") return DeviceType::CPU;
+    if (backend == "cuda") return DeviceType::CUDA;
+    if (backend == "opencl") return DeviceType::OPENCL;
+    if (backend == "oneapi") return DeviceType::ONEAPI;
+    return std::nullopt;
+}
 
 std::string PackBackendId(DeviceType type) {
     switch (type) {
@@ -57,12 +70,6 @@ std::string JoinOrUnavailable(const std::vector<std::string>& values) {
         result += value;
     }
     return result;
-}
-
-std::filesystem::path ActiveRuntimeRoot() {
-    const char* value = std::getenv("CYXWIZ_ACTIVE_RUNTIME_ROOT");
-    return value && *value ? std::filesystem::path(value)
-                           : std::filesystem::path{};
 }
 
 std::filesystem::path BackendPackInstallerPath() {
@@ -100,9 +107,9 @@ std::shared_ptr<runtime::BackendPackLifecycleService> CreatePackService(
     const std::filesystem::path& runtime_root,
     const std::shared_ptr<RouteQualificationService>& qualification_service,
     std::string& error) {
-    auto trust = runtime::BackendPackTrustStore::Load(
-        runtime_root / "trust" / "trusted-keys.json", error);
-    if (!trust) return {};
+    auto verifier = runtime::LoadBackendPackMetadataVerifier(
+        runtime_root / "trust" / "trusted-keys.json", GetVersionString(), error);
+    if (!verifier) return {};
     std::filesystem::path probe = core::WindowManager::GetExecutablePath();
 #ifdef _WIN32
     probe.replace_filename("cyxwiz-route-probe.exe");
@@ -113,12 +120,8 @@ std::shared_ptr<runtime::BackendPackLifecycleService> CreatePackService(
     options.runtime_root = runtime_root;
     options.probe_executable = probe;
     options.cache_path = GetRouteQualificationCachePath();
-    auto verifier = runtime::BackendPackMetadataVerifier(
-        std::move(*trust), GetVersionString(),
-        std::string(runtime::CurrentBackendPackPlatformId()),
-        std::string(runtime::CurrentBackendPackArchitectureId()));
     return std::make_shared<runtime::BackendPackLifecycleService>(
-        runtime_root, std::move(verifier),
+        runtime_root, std::move(*verifier),
         runtime::BackendPackExecutionActiveCheck{},
         CreateBackendPackQualificationHook(
             qualification_service, std::move(options)));
@@ -161,7 +164,7 @@ bool ToolbarPanel::RenderBackendManagerSection(bool training_active) {
     std::string identity_error;
     const auto identity =
         ReadActiveRuntimeQualificationIdentity(identity_error);
-    const auto runtime_root = ActiveRuntimeRoot();
+    const auto runtime_root = core::InstalledRuntimeRoot();
     const auto installer_manager = BackendPackManagerPath();
     const bool installer_manager_available =
         !runtime_root.empty() && runtime_root.is_absolute() &&
@@ -194,19 +197,45 @@ bool ToolbarPanel::RenderBackendManagerSection(bool training_active) {
         if (backend_pack_lifecycle_service_ &&
             backend_pack_lifecycle_service_->ReadCatalogSnapshot(
                 CurrentUtc(), snapshot, catalog_error)) {
+            // Add-ons (plugin packs) are active in their own state file; a
+            // broken file reads as none installed, with its reason below.
+            runtime::ActivePluginsState active_plugins;
+            std::string plugins_error;
+            runtime::LoadActivePluginsState(
+                runtime_root / runtime::kActivePluginsFileName,
+                active_plugins, plugins_error);
+            backend_pack_lifecycle_service_->ReadInstalledMetadata(
+                runtime_root, next_runtime, snapshot);
             backend_pack_catalog_records_ = BuildBackendPackCatalogRecords(
-                snapshot, next_runtime);
+                snapshot, next_runtime, active_plugins);
+            // An installed add-on whose files differ from its signed package
+            // is Damaged on its card, with Repair. Hashing every add-on takes
+            // 0.1-1 s (more on a first read): off the UI thread, the cards say
+            // "Checking..." meanwhile.
+            MarkAddOnFileChecksPending(backend_pack_catalog_records_);
+            const std::uint64_t generation = ++addon_file_check_generation_;
+            auto checked = std::make_shared<std::vector<BackendPackManagerRecord>>(
+                backend_pack_catalog_records_);
+            AsyncTaskManager::Instance().RunAsync(
+                "Checking add-on files",
+                [checked, runtime_root](LambdaTask& task) {
+                    CheckInstalledAddOnFiles(*checked, runtime_root, GetVersionString());
+                    task.MarkCompleted("Add-on files checked");
+                },
+                nullptr,
+                [this, checked, generation](bool, const std::string&) {
+                    // A newer read of the catalog replaced the records meanwhile.
+                    if (generation != addon_file_check_generation_) return;
+                    MergeAddOnFileChecks(backend_pack_catalog_records_, *checked);
+                },
+                addon_file_check_owner_);
             backend_pack_catalog_available_ = true;
-            // Count only optional packs for this computer; the catalog also
-            // lists the CPU base of every platform.
-            const auto optional_packs = std::count_if(
-                backend_pack_catalog_records_.begin(),
-                backend_pack_catalog_records_.end(),
-                [](const auto& record) { return record.backend != "cpu"; });
-            backend_pack_catalog_message_ =
-                "Signed catalog " + snapshot.catalog.catalog_id +
-                " verified; " + std::to_string(optional_packs) +
-                " optional pack(s) for this computer.";
+            backend_pack_catalog_message_ = BackendPackCatalogSummary(
+                snapshot.catalog.catalog_id, backend_pack_catalog_records_);
+            if (!plugins_error.empty()) {
+                backend_pack_catalog_message_ +=
+                    " Installed add-ons could not be read: " + plugins_error;
+            }
         } else {
             backend_pack_catalog_message_ = catalog_error.empty()
                 ? "No current signed backend-pack catalog is available."
@@ -243,12 +272,9 @@ bool ToolbarPanel::RenderBackendManagerSection(bool training_active) {
         };
         add_record(DeviceType::CPU, next_runtime.base_pack_id);
         for (const auto& pack : next_runtime.packs) {
-            const auto type = pack.backend == "cuda"
-                ? DeviceType::CUDA
-                : pack.backend == "opencl"
-                    ? DeviceType::OPENCL
-                    : DeviceType::ONEAPI;
-            add_record(type, pack.pack_id);
+            if (const auto type = PackDeviceType(pack.backend)) {
+                add_record(*type, pack.pack_id);
+            }
         }
     }
     if (evidence_matches_runtime) {
@@ -387,6 +413,8 @@ bool ToolbarPanel::RenderBackendManagerSection(bool training_active) {
         ImGui::TableSetupColumn("##actions", ImGuiTableColumnFlags_WidthFixed,
                                 ui::ButtonWidth("Actions", ui::ButtonSize::Small));
         for (const auto& record : records) {
+            // Add-ons have their own cards below the table.
+            if (record.pack_kind == BackendPackRecordKind::Plugin) continue;
             ImGui::PushID(record.pack_id.c_str());
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -524,6 +552,10 @@ bool ToolbarPanel::RenderBackendManagerSection(bool training_active) {
             ImGui::PopID();
         }
         ImGui::EndTable();
+    }
+    if (backend_pack_catalog_available_) {
+        RenderBackendAddOns(records, installer_manager, runtime_root,
+                            installer_manager_available);
     }
 
     ImGui::Spacing();

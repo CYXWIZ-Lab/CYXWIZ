@@ -123,8 +123,9 @@ GGUF is not written.
 
 **Code** writes the graph as Python for PyTorch, TensorFlow, Keras or
 PyCyxWiz (the Engine's own Python module), into the Script Editor or a `.py`
-file. A reinforcement-learning graph exports as Stable-Baselines3 PPO
-(PyTorch code, whichever framework is chosen). The code holds the model's
+file. A reinforcement-learning graph exports as Stable-Baselines3 PPO, SAC,
+TD3 or DQN, the algorithm its node trains (PyTorch code, whichever framework
+is chosen). The code holds the model's
 definition, loss, optimizer and a commented example training loop, not the
 trained weights.
 
@@ -132,10 +133,10 @@ trained weights.
 
 | Framework | The model | Branches and merges | Loss and optimizer |
 | --- | --- | --- | --- |
-| PyTorch | An `nn.Module` class and its `forward` | Yes: an output read by several layers is kept, and **Add**, **Multiply**, **Average** and **Concatenate** combine their inputs. **Split** is not written. A graph with several input nodes, or a word and a part-of-speech **Embedding** joined by a **Concatenate**, is written as a chain | The graph's loss node and optimizer node, with their settings |
+| PyTorch | An `nn.Module` class and its `forward` | Yes: an output read by several layers is kept, and **Add**, **Multiply**, **Average** and **Concatenate** combine their inputs. **Split** is written as `torch.split`, each output going to the layer it is linked to. A graph with several input nodes, or a word and a part-of-speech **Embedding** joined by a **Concatenate**, is written as a chain, and a **Split** in it is refused, as is a Split of image data | The graph's loss node and optimizer node, with their settings |
 | PyCyxWiz | A class whose `forward` names every node's output | Yes, **Split** included | Adam and cross-entropy in the example loop |
-| TensorFlow | A `tf.keras.Model` subclass | No: one straight chain; merge nodes are not written | Adam and sparse categorical cross-entropy |
-| Keras | A `keras.Sequential` list | No: one straight chain; merge nodes are not written | Adam and sparse categorical cross-entropy |
+| TensorFlow | A `tf.keras.Model` subclass | No: one straight chain. A branched graph is refused, naming the node where it branches | Adam and sparse categorical cross-entropy |
+| Keras | A `keras.Sequential` list | No: one straight chain. A branched graph is refused, naming the node where it branches | Adam and sparse categorical cross-entropy |
 
 Every framework refuses a graph that holds **Cross Attention**,
 **Squeeze-Excitation**, **Linear Attention**, **Conv3D**, an image
@@ -146,6 +147,10 @@ Encoder**, **Transformer Decoder** or **Positional Encoding**, and at a
 **LayerNorm** with a set `normalized_shape`. PyCyxWiz stops at a
 **BatchNorm**, and at a **LayerNorm** set to `AUTO` whose width the graph
 does not give. Those files raise `NotImplementedError` with the reason.
+PyTorch also stops at a layer it cannot write yet (an **Upsample**, for
+example), naming it, and every framework stops at a graph with no model
+layers (a data or analysis pipeline: run it in the Studio) and at a
+reinforcement-learning graph that does not compile.
 [Known issues](../known-issues.md) lists the exports that can write a model
 other than the graph's.
 

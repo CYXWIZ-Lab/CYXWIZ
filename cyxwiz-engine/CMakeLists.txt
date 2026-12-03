@@ -138,7 +138,7 @@ add_library(cyxwiz-plugin-host STATIC
     src/plugin/registries/plugin_data_loader_registry.cpp
     src/plugin/registries/plugin_analytics_registry.cpp
     src/plugin/security/permission_store.cpp
-    src/plugin/security/permission_dialog.cpp
+    src/plugin/security/permission_requests.cpp
     src/plugin/security/plugin_signature.cpp
     src/plugin/security/safe_execute.cpp
     src/plugin/security/tweetnacl.c
@@ -168,6 +168,7 @@ set(ENGINE_SOURCES
     src/auth/auth_client.cpp
     src/core/project_manager.cpp
     src/core/engine_config.cpp
+    src/core/user_folders.cpp
     src/core/python_detector.cpp
     src/core/child_process.cpp
     src/core/python_package_smoke.cpp
@@ -291,6 +292,8 @@ set(ENGINE_SOURCES
     src/core/async_task_manager.cpp
     src/core/backend_pack_catalog_adapter.cpp
     src/core/backend_pack_manager_model.cpp
+    src/core/addon_pack_presentation.cpp  # add-on cards (Installer + Backend Manager)
+    src/core/addon_pack_files.cpp  # the add-on cards' check of the installed files (Damaged)
     src/core/runtime_console_commands.cpp
     src/core/runtime_truth_query.cpp
     src/core/runtime_log_filter.cpp
@@ -309,6 +312,8 @@ set(ENGINE_SOURCES
     src/core/rl/training_watch.cpp
     src/core/rl_playback_presentation.cpp
     src/core/rl_device_presentation.cpp
+    src/core/task_list_presentation.cpp
+    src/core/tutorial_content.cpp
     src/core/rl_dashboard_presentation.cpp
     src/core/project_session.cpp
     src/core/python_package_list.cpp
@@ -417,6 +422,7 @@ set(ENGINE_SOURCES
     # Plugin system (loader/manager only; host sources in cyxwiz-plugin-host)
     src/plugin/plugin_loader.cpp
     src/plugin/plugin_manager.cpp
+    src/plugin/plugin_pack_trust.cpp
     src/plugin/engine_plugin_context.cpp
     src/plugin/plugin_data_formats.cpp
     # Preprocessing system
@@ -629,12 +635,14 @@ set(ENGINE_SOURCES
     src/gui/panels/toolbar_preferences_search.cpp
     src/gui/panels/toolbar_preferences_servers.cpp
     src/gui/panels/toolbar_backend_manager.cpp
+    src/gui/panels/toolbar_backend_addons.cpp
     src/gui/panels/toolbar_compute_devices.cpp
     src/gui/dataset_picker.cpp
     src/gui/dataset_source.cpp
     src/gui/ui_buttons.cpp
     src/gui/ui_tokens.cpp
     src/gui/ui_widgets.cpp
+    src/gui/plugin_permission_request.cpp
     src/gui/plugin_ui_kit.cpp
     src/gui/frame_metrics.cpp
     src/gui/panel_memory.cpp
@@ -820,7 +828,6 @@ set(ENGINE_SOURCES
     src/gui/panels/p2p_training_panel.cpp
     src/gui/panels/p2p_training_panel_recovery.cpp
     src/gui/panels/job_status_panel.cpp
-    src/gui/panels/wallet_panel.cpp
     src/gui/panels/plugin_manager_panel.cpp
     src/gui/theme.cpp
     src/gui/theme_nodes.cpp
@@ -1090,7 +1097,6 @@ set(ENGINE_HEADERS
     src/gui/panels/cloud_dataset_manager.h
     src/gui/panels/p2p_training_panel.h
     src/gui/panels/job_status_panel.h
-    src/gui/panels/wallet_panel.h
     src/gui/theme.h
     src/gui/dock_style.h
     # Data Studio (Phase 1 Week 1)
@@ -1472,6 +1478,7 @@ add_test(NAME test_child_process COMMAND test_child_process)
 if(CYXWIZ_HAS_PYTHON)
 add_executable(test_sandbox_timeout
     tests/test_sandbox_timeout.cpp
+    src/core/executable_directory.cpp
     src/scripting/python_engine.cpp
     src/scripting/python_environment.cpp
     src/scripting/python_sandbox.cpp
@@ -3327,6 +3334,22 @@ add_dependencies(test_plugin_fingerprint fingerprint_ok_plugin fingerprint_other
 set_target_properties(test_plugin_fingerprint PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME plugin_fingerprint COMMAND test_plugin_fingerprint)
 
+# ===== Test: an installed add-on is checked against its signed inventory before it loads =====
+add_executable(test_plugin_pack_load
+    tests/test_plugin_pack_load.cpp
+    src/plugin/plugin_manager.cpp
+    src/plugin/engine_plugin_context.cpp
+    src/plugin/plugin_loader.cpp
+    src/plugin/plugin_pack_trust.cpp
+)
+target_include_directories(test_plugin_pack_load PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_plugin_pack_load PRIVATE cyxwiz-plugin-host cyxwiz-backend cyxwiz-backend-pack-service
+    cyxwiz-runtime-bootstrap OpenSSL::Crypto imgui::imgui spdlog::spdlog nlohmann_json::nlohmann_json)
+target_compile_definitions(test_plugin_pack_load PRIVATE OK_PLUGIN="$<TARGET_FILE:fingerprint_ok_plugin>")
+add_dependencies(test_plugin_pack_load fingerprint_ok_plugin)
+set_target_properties(test_plugin_pack_load PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME plugin_pack_load COMMAND test_plugin_pack_load)
+
 # ===== Test: unloading a plugin removes its registrations (TOFIX125) =====
 add_executable(test_plugin_unload_registrations
     tests/test_plugin_unload_registrations.cpp
@@ -3336,6 +3359,29 @@ add_executable(test_plugin_unload_registrations
 )
 target_include_directories(test_plugin_unload_registrations PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(test_plugin_unload_registrations PRIVATE cyxwiz-plugin-host cyxwiz-backend imgui::imgui spdlog::spdlog)
+# A plugin whose OnInitialize fails: OnUnload must still run (with its context).
+add_library(lifecycle_failing_plugin SHARED tests/plugin_lifecycle_test_plugin.cpp)
+target_link_libraries(lifecycle_failing_plugin PRIVATE cyxwiz-plugin-sdk)
+set_target_properties(lifecycle_failing_plugin PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/test_plugins/lifecycle/bin>"
+    LIBRARY_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/test_plugins/lifecycle/bin>")
+file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/test_plugins/lifecycle/plugin.json" CONTENT "{
+    \"id\": \"com.cyxwiz.tests.lifecycle\",
+    \"name\": \"Lifecycle test\",
+    \"version\": \"1.0.0\",
+    \"api_version\": \"1.0.0\",
+    \"description\": \"OnInitialize fails\",
+    \"permissions\": [],
+    \"platforms\": {
+        \"windows\": { \"library\": \"bin/$<TARGET_FILE_NAME:lifecycle_failing_plugin>\" },
+        \"linux\": { \"library\": \"bin/$<TARGET_FILE_NAME:lifecycle_failing_plugin>\" },
+        \"macos\": { \"library\": \"bin/$<TARGET_FILE_NAME:lifecycle_failing_plugin>\" }
+    }
+}
+")
+target_compile_definitions(test_plugin_unload_registrations PRIVATE
+    LIFECYCLE_PLUGIN_DIR="${CMAKE_BINARY_DIR}/test_plugins/lifecycle")
+add_dependencies(test_plugin_unload_registrations lifecycle_failing_plugin)
 if(WIN32)
     target_compile_definitions(test_plugin_unload_registrations PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
@@ -4899,6 +4945,11 @@ add_executable(cyxwiz-graph-compile-check
     src/core/dataset_catalog_registry.cpp
     src/core/formats/cyxmodel_format.cpp
     src/core/formats/cyxmodel_archive.cpp
+    # Pattern templates are read as the Engine opens them (TOFIX233 A1).
+    src/gui/patterns/pattern_library.cpp
+    src/core/recycle_bin.cpp
+    src/core/pattern_browser_presentation.cpp
+    src/gui/node_type_import_registry.cpp
 )
 target_link_libraries(cyxwiz-graph-compile-check PRIVATE cyxwiz-training-core)
 
@@ -5843,6 +5894,7 @@ set_target_properties(test_runtime_log_export PROPERTIES
 add_executable(test_engine_config_observability
     tests/test_engine_config_observability.cpp
     src/core/engine_config.cpp
+    src/core/executable_directory.cpp
 )
 
 target_include_directories(test_engine_config_observability PRIVATE
@@ -5866,6 +5918,23 @@ set_target_properties(test_engine_config_observability PROPERTIES
     CXX_STANDARD 20
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+
+# ===== Test: where the Engine writes (user folders, run files) =====
+add_executable(test_user_folders
+    tests/test_user_folders.cpp
+    src/core/user_folders.cpp
+    src/core/executable_directory.cpp
+)
+target_include_directories(test_user_folders PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_user_folders PRIVATE cyxwiz-runtime-bootstrap)
+if(WIN32)
+    target_compile_definitions(test_user_folders PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_user_folders PROPERTIES
+    CXX_STANDARD 20
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME test_user_folders COMMAND test_user_folders)
 
 # ===== Test: Runtime Console command registry and bounded log commands =====
 add_executable(test_runtime_console_commands
@@ -6432,7 +6501,7 @@ set_target_properties(test_nas_mutation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${C
 # ===== Test: Nodes panel Favourites and Recent (Engine settings, registry) =====
 add_executable(test_nodes_panel_user_nodes
     tests/test_nodes_panel_user_nodes.cpp
-    src/core/engine_config.cpp
+    src/core/engine_config.cpp src/core/executable_directory.cpp
     src/core/node_metadata_registry.cpp src/core/pipeline_runtime_capabilities.cpp
     src/core/extension_node_registry.cpp
 )
@@ -6449,7 +6518,7 @@ add_test(NAME test_nodes_panel_user_nodes COMMAND test_nodes_panel_user_nodes)
 add_executable(test_nodes_panel_presentation
     tests/test_nodes_panel_presentation.cpp
     src/core/nodes_panel_presentation.cpp src/core/node_palette.cpp src/core/preparation_recipe.cpp
-    src/core/node_metadata_registry.cpp src/core/pipeline_runtime_capabilities.cpp
+    src/core/node_metadata_registry.cpp src/core/pipeline_runtime_capabilities.cpp src/core/executable_directory.cpp
     src/core/extension_node_registry.cpp
 )
 target_include_directories(test_nodes_panel_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -7968,6 +8037,63 @@ add_custom_target(copy_test_computation_truth_ppo_fixture
 )
 add_dependencies(test_computation_truth_ppo copy_test_computation_truth_ppo_fixture)
 
+# ===== Test: SAC math (cyxwiz/rl/sac.h) vs PyTorch / Stable-Baselines3 (TOFIX216 S2) =====
+set(CYXWIZ_SAC_PYTORCH_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/sac_pytorch.json")
+add_executable(test_computation_truth_sac tests/test_computation_truth_sac.cpp)
+target_link_libraries(test_computation_truth_sac PRIVATE cyxwiz-backend nlohmann_json::nlohmann_json)
+target_include_directories(test_computation_truth_sac PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
+target_compile_definitions(test_computation_truth_sac PRIVATE CYXWIZ_SAC_FIXTURE="${CYXWIZ_SAC_PYTORCH_FIXTURE}" NOMINMAX)
+add_custom_target(copy_test_computation_truth_sac_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_sac>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_SAC_PYTORCH_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_sac>/computation_truth_fixtures/sac_pytorch.json"
+    SOURCES "${CYXWIZ_SAC_PYTORCH_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_sac copy_test_computation_truth_sac_fixture)
+add_test(NAME sac_pytorch_parity COMMAND test_computation_truth_sac)
+
+# ===== Test: TD3 math (cyxwiz/rl/td3.h) vs PyTorch / Stable-Baselines3 (TOFIX216 TD3 U2) =====
+set(CYXWIZ_TD3_PYTORCH_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/td3_pytorch.json")
+add_executable(test_computation_truth_td3 tests/test_computation_truth_td3.cpp)
+target_link_libraries(test_computation_truth_td3 PRIVATE cyxwiz-backend nlohmann_json::nlohmann_json)
+target_include_directories(test_computation_truth_td3 PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
+target_compile_definitions(test_computation_truth_td3 PRIVATE CYXWIZ_TD3_FIXTURE="${CYXWIZ_TD3_PYTORCH_FIXTURE}" NOMINMAX)
+add_custom_target(copy_test_computation_truth_td3_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_td3>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_TD3_PYTORCH_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_td3>/computation_truth_fixtures/td3_pytorch.json"
+    SOURCES "${CYXWIZ_TD3_PYTORCH_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_td3 copy_test_computation_truth_td3_fixture)
+add_test(NAME td3_pytorch_parity COMMAND test_computation_truth_td3)
+
+# ===== Test: DQN math (cyxwiz/rl/dqn.h) vs PyTorch / Stable-Baselines3 (TOFIX216 DQN V2) =====
+set(CYXWIZ_DQN_PYTORCH_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/dqn_pytorch.json")
+add_executable(test_computation_truth_dqn tests/test_computation_truth_dqn.cpp)
+target_link_libraries(test_computation_truth_dqn PRIVATE cyxwiz-backend nlohmann_json::nlohmann_json)
+target_include_directories(test_computation_truth_dqn PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
+target_compile_definitions(test_computation_truth_dqn PRIVATE CYXWIZ_DQN_FIXTURE="${CYXWIZ_DQN_PYTORCH_FIXTURE}" NOMINMAX)
+add_custom_target(copy_test_computation_truth_dqn_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_dqn>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_DQN_PYTORCH_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_dqn>/computation_truth_fixtures/dqn_pytorch.json"
+    SOURCES "${CYXWIZ_DQN_PYTORCH_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_dqn copy_test_computation_truth_dqn_fixture)
+add_test(NAME dqn_pytorch_parity COMMAND test_computation_truth_dqn)
+
 # ===== Test: gradient clipping (host, device, fused Adam) vs torch clip_grad_norm_ + Adam (TOFIX206) =====
 set(CYXWIZ_GRADIENT_CLIPPING_PYTORCH_FIXTURE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/gradient_clipping_pytorch.json")
@@ -8031,11 +8157,96 @@ if(WIN32)
 endif()
 add_test(NAME ppo_trainer_cartpole COMMAND test_ppo_trainer)
 
+# ===== Test: the SAC trainer: replay buffer, three SB3 gradient steps, a small task (TOFIX216 S3) =====
+set(CYXWIZ_SAC_STEP_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/sac_step_sb3.json")
+add_executable(test_sac_trainer
+    tests/test_sac_trainer.cpp
+    src/plugin/plugin_manager.cpp
+    src/plugin/engine_plugin_context.cpp
+    src/plugin/plugin_loader.cpp
+)
+target_link_libraries(test_sac_trainer PRIVATE cyxwiz-training-core cyxwiz-plugin-host imgui::imgui nlohmann_json::nlohmann_json)
+target_include_directories(test_sac_trainer PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
+target_compile_definitions(test_sac_trainer PRIVATE CYXWIZ_SAC_STEP_FIXTURE="${CYXWIZ_SAC_STEP_FIXTURE}")
+if(WIN32)
+    target_compile_definitions(test_sac_trainer PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+add_custom_target(copy_test_sac_trainer_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_sac_trainer>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_SAC_STEP_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_sac_trainer>/computation_truth_fixtures/sac_step_sb3.json"
+    SOURCES "${CYXWIZ_SAC_STEP_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_sac_trainer copy_test_sac_trainer_fixture)
+add_test(NAME sac_trainer COMMAND test_sac_trainer)
+
+# ===== Test: the TD3 trainer: four SB3 gradient steps, a small task (TOFIX216 TD3 U3) =====
+set(CYXWIZ_TD3_STEP_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/td3_step_sb3.json")
+add_executable(test_td3_trainer
+    tests/test_td3_trainer.cpp
+    src/plugin/plugin_manager.cpp
+    src/plugin/engine_plugin_context.cpp
+    src/plugin/plugin_loader.cpp
+)
+target_link_libraries(test_td3_trainer PRIVATE cyxwiz-training-core cyxwiz-plugin-host imgui::imgui nlohmann_json::nlohmann_json)
+target_include_directories(test_td3_trainer PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
+target_compile_definitions(test_td3_trainer PRIVATE CYXWIZ_TD3_STEP_FIXTURE="${CYXWIZ_TD3_STEP_FIXTURE}")
+if(WIN32)
+    target_compile_definitions(test_td3_trainer PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+add_custom_target(copy_test_td3_trainer_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_td3_trainer>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_TD3_STEP_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_td3_trainer>/computation_truth_fixtures/td3_step_sb3.json"
+    SOURCES "${CYXWIZ_TD3_STEP_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_td3_trainer copy_test_td3_trainer_fixture)
+add_test(NAME td3_trainer COMMAND test_td3_trainer)
+
+# ===== Test: the DQN trainer: four SB3 gradient steps, two target updates, a small task (TOFIX216 DQN V3) =====
+set(CYXWIZ_DQN_STEP_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/dqn_step_sb3.json")
+add_executable(test_dqn_trainer
+    tests/test_dqn_trainer.cpp
+    src/plugin/plugin_manager.cpp
+    src/plugin/engine_plugin_context.cpp
+    src/plugin/plugin_loader.cpp
+)
+target_link_libraries(test_dqn_trainer PRIVATE cyxwiz-training-core cyxwiz-plugin-host imgui::imgui nlohmann_json::nlohmann_json)
+target_include_directories(test_dqn_trainer PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
+target_compile_definitions(test_dqn_trainer PRIVATE CYXWIZ_DQN_STEP_FIXTURE="${CYXWIZ_DQN_STEP_FIXTURE}")
+if(WIN32)
+    target_compile_definitions(test_dqn_trainer PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+add_custom_target(copy_test_dqn_trainer_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_dqn_trainer>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_DQN_STEP_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_dqn_trainer>/computation_truth_fixtures/dqn_step_sb3.json"
+    SOURCES "${CYXWIZ_DQN_STEP_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_dqn_trainer copy_test_dqn_trainer_fixture)
+add_test(NAME dqn_trainer COMMAND test_dqn_trainer)
+
 # ===== Test: RL graphs compile (Environment, layers, heads, PPO) and say what is wrong (TOFIX195 S4.3) =====
-add_executable(test_rl_graph_compile tests/test_rl_graph_compile.cpp)
+add_executable(test_rl_graph_compile tests/test_rl_graph_compile.cpp src/gui/node_type_import_registry.cpp)
 target_link_libraries(test_rl_graph_compile PRIVATE cyxwiz-training-core)
 target_compile_definitions(test_rl_graph_compile PRIVATE
-    CYXWIZ_PPO_REFERENCE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/resources/rl_reference/ppo_sb3_curves.json")
+    CYXWIZ_PPO_REFERENCE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/resources/rl_reference/ppo_sb3_curves.json"
+    CYXWIZ_SAC_REFERENCE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/resources/rl_reference/sac_sb3_curves.json"
+    CYXWIZ_TD3_REFERENCE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/resources/rl_reference/td3_sb3_curves.json"
+    CYXWIZ_DQN_REFERENCE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/resources/rl_reference/dqn_sb3_curves.json"
+    CYXWIZ_RL_EXAMPLES_DIR="${CMAKE_SOURCE_DIR}/examples/cyxgraph/rl")
 if(MSVC)
     target_link_options(test_rl_graph_compile PRIVATE /STACK:4194304)
 endif()
@@ -8098,6 +8309,27 @@ if(WIN32)
 endif()
 add_test(NAME rl_device_presentation COMMAND test_rl_device_presentation)
 
+# ===== Test: what the Background Tasks window says (TOFIX129 C6) =====
+add_executable(test_task_list_presentation
+    tests/test_task_list_presentation.cpp
+    src/core/task_list_presentation.cpp
+    src/core/rl_device_presentation.cpp
+)
+if(WIN32)
+    target_compile_definitions(test_task_list_presentation PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+add_test(NAME task_list_presentation COMMAND test_task_list_presentation)
+
+# ===== Test: the built-in tutorials and their step card (TOFIX129 C6) =====
+add_executable(test_tutorial_content
+    tests/test_tutorial_content.cpp
+    src/core/tutorial_content.cpp
+)
+if(WIN32)
+    target_compile_definitions(test_tutorial_content PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+add_test(NAME tutorial_content COMMAND test_tutorial_content)
+
 # ===== Test: the Policy Playback panel's words (TOFIX195 S5.3) =====
 add_executable(test_rl_playback_presentation
     tests/test_rl_playback_presentation.cpp
@@ -8113,6 +8345,7 @@ add_executable(test_rl_dashboard_presentation
     tests/test_rl_dashboard_presentation.cpp
     src/core/rl_dashboard_presentation.cpp
     src/core/rl_device_presentation.cpp
+    src/core/rl_playback_presentation.cpp
 )
 if(WIN32)
     target_compile_definitions(test_rl_dashboard_presentation PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
@@ -8291,6 +8524,23 @@ if(WIN32)
     target_compile_definitions(test_fused_ppo PRIVATE NOMINMAX)
 endif()
 add_test(NAME fused_ppo_parity COMMAND test_fused_ppo)
+
+# ===== Test: the RL provider calls report to the dispatch and follow its policy (TOFIX233 B) =====
+add_executable(test_rl_provider_dispatch
+    tests/test_rl_provider_dispatch.cpp
+)
+target_include_directories(test_rl_provider_dispatch PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+)
+target_link_libraries(test_rl_provider_dispatch PRIVATE
+    cyxwiz-backend
+)
+set_target_properties(test_rl_provider_dispatch PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+if(WIN32)
+    target_compile_definitions(test_rl_provider_dispatch PRIVATE NOMINMAX)
+endif()
 
 # ===== Test: one training run per GPU on this machine (TOFIX206 3.2 E) =====
 add_executable(test_gpu_run_lease
@@ -8724,10 +8974,22 @@ target_include_directories(test_html_document_text_unavailable PRIVATE ${CMAKE_C
 target_link_libraries(test_html_document_text_unavailable PRIVATE Arrow::arrow_shared nlohmann_json::nlohmann_json)
 set_target_properties(test_html_document_text_unavailable PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# NodeType numbers are saved in every graph: the test fails to compile when one moves.
+add_executable(test_node_type_numbers tests/test_node_type_numbers.cpp)
+target_include_directories(test_node_type_numbers PRIVATE src)
+set_target_properties(test_node_type_numbers PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_node_type_numbers COMMAND test_node_type_numbers)
+
+# The backend's log lines reach the host's logger (cyxwiz::UseHostLogger).
+add_executable(test_backend_host_logger tests/test_backend_host_logger.cpp)
+target_link_libraries(test_backend_host_logger PRIVATE cyxwiz-backend spdlog::spdlog)
+set_target_properties(test_backend_host_logger PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_backend_host_logger COMMAND test_backend_host_logger)
+
 # Visual subgraph persistence uses the actual node factory, without renderer startup.
 add_executable(test_subgraph_document tests/test_subgraph_document.cpp
     src/gui/subgraph_document.cpp src/gui/node_editor_nodes.cpp src/core/graph_node_factory.cpp
-    src/core/node_metadata_registry.cpp src/core/pipeline_runtime_capabilities.cpp
+    src/core/node_metadata_registry.cpp src/core/pipeline_runtime_capabilities.cpp src/core/executable_directory.cpp
     src/core/extension_node_registry.cpp src/core/extension_node_document.cpp)
 target_include_directories(test_subgraph_document PRIVATE src external/imnodes)
 target_compile_definitions(test_subgraph_document PRIVATE CYXWIZ_NODE_FACTORY_ONLY NOMINMAX)
@@ -9061,10 +9323,13 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
     pybind11_add_module(_cyxwiz_envs
         src/plugin/environment_host_module.cpp
         src/plugin/plugin_manager.cpp
+        src/plugin/plugin_pack_trust.cpp
         src/plugin/engine_plugin_context.cpp
         src/plugin/plugin_loader.cpp
     )
-    target_link_libraries(_cyxwiz_envs PRIVATE cyxwiz-training-core cyxwiz-plugin-host imgui::imgui)
+    # An installed runtime's add-ons load checked against their signed inventory.
+    target_link_libraries(_cyxwiz_envs PRIVATE cyxwiz-training-core cyxwiz-plugin-host imgui::imgui
+        cyxwiz-backend-pack-service cyxwiz-runtime-bootstrap)
     # Beside pycyxwiz and the backend DLLs it loads
     set_target_properties(_cyxwiz_envs PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     if(WIN32)
@@ -9218,6 +9483,15 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
         CYXWIZ_HAS_PYTHON
         CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_test_python_home}")
     add_test(NAME python_environment_switch COMMAND test_python_environment_switch)
+
+    # An installed Engine's Python and the Pythons it starts keep bytecode in
+    # the user's cache folder, never beside the .py files (the base is read-only).
+    add_executable(test_python_pycache_prefix tests/test_python_pycache_prefix.cpp)
+    target_link_libraries(test_python_pycache_prefix PRIVATE pybind11::embed)
+    target_compile_definitions(test_python_pycache_prefix PRIVATE
+        CYXWIZ_HAS_PYTHON
+        CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_test_python_home}")
+    add_test(NAME python_pycache_prefix COMMAND test_python_pycache_prefix)
 
     # Cost of a Python node against the C++ plugin's (Part C9). Not a test.
     add_executable(bench_python_node_cost
@@ -9621,6 +9895,16 @@ set_tests_properties(oracle_provider_route_cpu PROPERTIES
     LABELS "oracle;cpu"
     ENVIRONMENT "CYXWIZ_TEST_ARRAYFIRE_BACKEND=cpu")
 add_dependencies(cyxwiz-oracle-tests test_provider_route)
+# The RL provider calls (TOFIX233 B): a stub provider on the CPU platform, as above.
+target_link_libraries(test_rl_provider_dispatch PRIVATE cyxwiz-build-info)
+add_test(NAME oracle_rl_provider_dispatch_cpu COMMAND test_rl_provider_dispatch)
+set_tests_properties(oracle_rl_provider_dispatch_cpu PROPERTIES
+    LABELS "oracle;cpu"
+    ENVIRONMENT "CYXWIZ_TEST_ARRAYFIRE_BACKEND=cpu")
+add_dependencies(cyxwiz-oracle-tests test_rl_provider_dispatch)
+# Not an oracle test: built here so the per-push Linux job can run it beside
+# its check that our binaries export no spdlog.
+add_dependencies(cyxwiz-oracle-tests test_backend_host_logger)
 foreach(_oracle_test IN LISTS CYXWIZ_ORACLE_HOST_TESTS)
     if(NOT _oracle_test IN_LIST CYXWIZ_ORACLE_TESTS)
         message(FATAL_ERROR "CYXWIZ_ORACLE_HOST_TESTS names ${_oracle_test}, which is not in CYXWIZ_ORACLE_TESTS")
@@ -9635,3 +9919,6 @@ if(_cyxwiz_engine_tests)
     set_property(TEST ${_cyxwiz_engine_tests} APPEND PROPERTY ENVIRONMENT
         "CYXWIZ_DEBUG_RUN_ROOT=${CMAKE_BINARY_DIR}/test_debug_runs")
 endif()
+
+# Test executables of this folder use a scratch user folder (cmake/CyxWizTestScratchUserFolders.cmake).
+cyxwiz_scratch_user_folders_for_tests()

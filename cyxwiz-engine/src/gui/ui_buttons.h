@@ -41,8 +41,11 @@ bool ChipButton(const char* label, unsigned int swatch = 0);
 float ChipButtonWidth(const char* label, bool swatch = false);
 
 // Segmented choice (one of several options side by side). Returns true when
-// the selection changed; `selected` is updated.
-bool SegmentedControl(const char* id, const char* const* labels, int count, int* selected);
+// the selection changed; `selected` is updated. Options that do not fit the
+// space left flow onto another row rather than being cut off.
+// room: the width it flows within (0: the space left on the line)
+bool SegmentedControl(const char* id, const char* const* labels, int count, int* selected, float room = 0.0f);
+// Its width on one row
 float SegmentedControlWidth(const char* const* labels, int count);
 
 // A step of a run group (Compile, Local Debug; TOFIX178 UI-1): the label
@@ -84,5 +87,8 @@ bool RunTab(const char* id, const char* label, const char* sub, const ImVec4& do
 float ButtonWidth(const char* label, ButtonSize size);
 // Height a button will take, for reserving room below a growing widget.
 float ButtonHeight(ButtonSize size);
+// Before the next button of a row: the same line when `label` fits, else the
+// next line, so a narrow window never clips it. `link`: a LinkButton.
+void NextInRow(const char* label, ButtonSize size = ButtonSize::Regular, bool link = false);
 
 }  // namespace cyxwiz::ui

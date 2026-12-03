@@ -51,6 +51,7 @@
 #include "../core/debug_operator_trace_producer.h"
 #include "../core/compute_runtime_config.h"
 #include "../core/compute_runtime_paths.h"
+#include "../core/user_folders.h"
 #include "../core/execution_device_preferences.h"
 #include "../core/keyboard_shortcuts.h"
 #include "../extension/python/python_node_factory.h"
@@ -70,7 +71,6 @@
 #include "panels/connection_dialog.h"
 #include "panels/job_status_panel.h"
 #include "panels/p2p_training_panel.h"
-#include "panels/wallet_panel.h"
 #include "panels/task_progress_panel.h"
 #include "panels/pattern_browser.h"
 #include "panels/query_console.h"
@@ -107,6 +107,7 @@
 #include "../core/node_metadata.h"
 #include "panels/cloud_dataset_manager.h"
 #include "panels/plugin_manager_panel.h"
+#include "plugin_permission_request.h"
 #include "data_studio/data_studio_panel.h"
 #include "dashboard/dashboard_links.h"
 #include "../plugin/plugin_manager.h"
@@ -576,8 +577,13 @@ MainWindow::MainWindow()
     annotation_editor_panel_ = std::make_unique<cyxwiz::AnnotationEditorPanel>();
     job_status_panel_ = std::make_unique<cyxwiz::JobStatusPanel>();
     p2p_training_panel_ = std::make_unique<cyxwiz::P2PTrainingPanel>();
-    wallet_panel_ = std::make_unique<gui::WalletPanel>();
     task_progress_panel_ = std::make_unique<cyxwiz::TaskProgressPanel>();
+    // Background Tasks' last-run line: the run's details are in the Training Dashboard
+    task_progress_panel_->SetOpenTrainingDashboard([this]() {
+        if (!training_plot_panel_) return;
+        training_plot_panel_->SetVisible(true);
+        ::gui::BringToFront(training_plot_panel_->GetName());
+    });
     // My patterns live with the user's settings, whatever folder the Engine starts in.
     // A folder whose name the system code page cannot spell leaves My patterns
     // off; it does not stop the Engine starting.
@@ -741,6 +747,10 @@ MainWindow::MainWindow()
 
     // Plugin Manager panel
     plugin_manager_panel_ = std::make_unique<cyxwiz::PluginManagerPanel>();
+    // A refused add-on's card opens Preferences > Devices > Installed packs.
+    plugin_manager_panel_->SetOpenInstalledPacksCallback([this]() {
+        if (toolbar_) toolbar_->OpenPreferences("Devices");
+    });
     // A missing extension node, or an empty Plugins section, opens it (TOFIX125).
     if (node_editor_) {
         node_editor_->SetOpenPluginManagerCallback([this]() {
@@ -992,8 +1002,7 @@ MainWindow::MainWindow()
             node_browser_panel_ ? node_browser_panel_->GetVisiblePtr() : nullptr,
             pattern_browser_ ? pattern_browser_->GetVisiblePtr() : nullptr,
             properties_ ? properties_->GetVisiblePtr() : nullptr,
-            node_info_panel_ ? node_info_panel_->GetVisiblePtr() : nullptr,
-            wallet_panel_ ? wallet_panel_->GetVisiblePtr() : nullptr};
+            node_info_panel_ ? node_info_panel_->GetVisiblePtr() : nullptr};
         for (bool* visible : side) {
             if (visible && *visible) {
                 *visible = false;
@@ -1979,6 +1988,12 @@ MainWindow::MainWindow()
         }
     });
 
+    toolbar_->SetShowPluginManagerCallback([this](const std::string& plugin_id) {
+        if (!plugin_manager_panel_) return;
+        if (plugin_id.empty()) plugin_manager_panel_->SetVisible(true);
+        else plugin_manager_panel_->ShowPlugin(plugin_id);
+        ::gui::BringToFront(plugin_manager_panel_->GetName());
+    });
     toolbar_->SetShowPluginNodesCallback([this](const std::string& plugin_id) {
         if (node_browser_panel_) node_browser_panel_->ShowPluginNodes(plugin_id);
     });
@@ -2455,22 +2470,14 @@ MainWindow::MainWindow()
 
     // Initialize Tutorial System
     auto& tutorial = cyxwiz::TutorialSystem::Instance();
+    // A step outlines its window only while that window is shown: not when it
+    // is closed, not drawn last frame or a tab behind another
     tutorial.SetWindowRectCallback([](const std::string& window_name) -> ImRect {
         ImGuiWindow* window = ImGui::FindWindowByName(window_name.c_str());
-        if (window) {
-            return ImRect(window->Pos, ImVec2(window->Pos.x + window->Size.x, window->Pos.y + window->Size.y));
-        }
-        return ImRect();
+        if (!window || !window->WasActive || window->Hidden) return ImRect();
+        if (window->DockIsActive && !window->DockTabIsVisible) return ImRect();
+        return ImRect(window->Pos, ImVec2(window->Pos.x + window->Size.x, window->Pos.y + window->Size.y));
     });
-    tutorial.LoadProgress();
-
-    // Check for first-launch welcome
-    if (tutorial.ShouldShowWelcome()) {
-        tutorial.MarkWelcomeShown();
-        tutorial.SaveProgress();
-        // Optionally start the getting started tutorial automatically
-        // tutorial.StartTutorial("getting_started");
-    }
 
     // Register panels with sidebar for hide/unhide toggles. Their state
     // now is the built-in default that Reset to Default returns to.
@@ -2569,8 +2576,6 @@ MainWindow::~MainWindow() {
     pattern_browser_.reset();
     spdlog::info("~MainWindow: task_progress_panel_");
     task_progress_panel_.reset();
-    spdlog::info("~MainWindow: wallet_panel_");
-    wallet_panel_.reset();
     spdlog::info("~MainWindow: p2p_training_panel_");
     p2p_training_panel_.reset();
     spdlog::info("~MainWindow: job_status_panel_");
@@ -2754,6 +2759,19 @@ void MainWindow::StartJobMonitoring(const std::string& job_id) {
             spdlog::info("P2PClient connected to monitoring panel");
         }
     }
+}
+
+std::vector<std::string> MainWindow::NodeStepsRunning() const {
+    std::vector<std::string> steps;
+    if (python_node_maker_) {
+        if (std::string step = python_node_maker_->RunningStep(); !step.empty())
+            steps.push_back(step + " (Make a Python node)");
+    }
+    if (script_editor_) {
+        if (std::string step = script_editor_->CreateNodeStepRunning(); !step.empty())
+            steps.push_back(step + " (Create node from script)");
+    }
+    return steps;
 }
 
 bool MainWindow::IsScriptRunning() const {
@@ -2942,7 +2960,6 @@ void MainWindow::Render() {
     TimedRender("connection dialog", connection_dialog_);
     TimedRender("job status", job_status_panel_);
     TimedRender("p2p training", p2p_training_panel_);
-    TimedRender("wallet", wallet_panel_);
     TimedRender("task progress", task_progress_panel_);
     TimedRender("pattern browser", pattern_browser_);
     TimedRender("query console", query_console_);
@@ -2999,7 +3016,7 @@ void MainWindow::Render() {
     }
 
     // Render permission approval dialogs
-    cyxwiz::plugin::PluginManager::Instance().RenderPermissionDialogs();
+    ::gui::RenderPluginPermissionRequest();
     cyxwiz::python_ui::RenderApprovalDialog();
 
     // Render original panels
@@ -3319,7 +3336,7 @@ void MainWindow::BuildInitialDockLayout() {
     const ImGuiID dock_id_right_bottom =
         ImGui::DockBuilderSplitNode(dock_id_right, ImGuiDir_Down, 0.45f, nullptr, &dock_id_right);
     for (const char* name : {"Nodes", "Pattern Browser"}) ImGui::DockBuilderDockWindow(name, dock_id_left);
-    for (const char* name : {"Info", "Wallet"}) ImGui::DockBuilderDockWindow(name, dock_id_right_bottom);
+    ImGui::DockBuilderDockWindow("Info", dock_id_right_bottom);
     for (const char* name : {"Table Viewer", "Annotation Editor", "###Visualizer", "Query Console",
                              "Plot Output", "###CloudBrowser", "###DatasetManager", "Plugin Manager"})
         ImGui::DockBuilderDockWindow(name, dock_id_center_right);
@@ -3385,14 +3402,13 @@ void MainWindow::RegisterPanelsWithSidebar() {
     if (node_editor_)
         dock_style.RegisterPanel("Policy Playback", ICON_FA_PLAY, node_editor_->GetPolicyPlaybackVisiblePtr(), nullptr,
                                  "Training", "", false);
-    add("Tasks", ICON_FA_HOURGLASS_HALF, task_progress_panel_, "Training");
+    add("Background Tasks", ICON_FA_HOURGLASS_HALF, task_progress_panel_, "Training");
 
     // Network
     add("Jobs", ICON_FA_LIST_CHECK, job_status_panel_, "Network");
     add("P2P Training", ICON_FA_NETWORK_WIRED, p2p_training_panel_, "Network");
     add("Cloud Browser", ICON_FA_CLOUD, cloud_browser_panel_, "Network");
     add("Cloud Manager", ICON_FA_CLOUD_ARROW_UP, cloud_dataset_manager_panel_, "Network");
-    add("Wallet", ICON_FA_WALLET, wallet_panel_, "Network");
 
     // Extensions
     add("Plugin Manager", ICON_FA_PLUG, plugin_manager_panel_, "Extensions");
@@ -3432,7 +3448,6 @@ void MainWindow::SetDefaultPanelVisibility(bool force) {
     if (table_viewer_) table_viewer_->SetVisible(false);
     if (job_status_panel_) job_status_panel_->SetVisible(false);
     if (p2p_training_panel_) p2p_training_panel_->SetVisible(false);
-    if (wallet_panel_) wallet_panel_->SetVisible(false);
     if (task_progress_panel_) task_progress_panel_->SetVisible(false);
     if (pattern_browser_) pattern_browser_->SetVisible(false);
     if (query_console_) query_console_->SetVisible(false);
@@ -3960,8 +3975,11 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                 return;
             }
             std::string error;
-            if (!node_editor_ || !node_editor_->StartRLTraining(compile_result_rl_, error))
-                spdlog::error("Train: {}", error.empty() ? "the node editor is not available" : error);
+            if (!node_editor_ || !node_editor_->StartRLTraining(compile_result_rl_, error)) {
+                if (error.empty()) error = "the node editor is not available";
+                spdlog::error("Train: {}", error);
+                ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked, error);
+            }
             return;
         }
 
@@ -4026,9 +4044,16 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                 "StartTrainingFromGraph: using project checkpoint directory '{}'",
                 config.checkpoint_dir);
         }
-        // Embedding weights, the warm-start checkpoint and the Embedding
-        // Output file are project-relative, like Data Input paths.
-        if (project.HasActiveProject()) cyxwiz::ResolveProjectRelativePaths(config, project.GetProjectRoot());
+        // Embedding weights, the warm-start checkpoint, the Embedding Output
+        // file and a typed checkpoint folder are project-relative, like Data
+        // Input paths. With no project a relative checkpoint folder goes to
+        // the user's no-project folder, never the working folder.
+        if (project.HasActiveProject()) {
+            cyxwiz::ResolveProjectRelativePaths(config, project.GetProjectRoot());
+        } else if (!config.checkpoint_dir.empty() && std::filesystem::path(config.checkpoint_dir).is_relative()) {
+            if (const auto base = cyxwiz::NoProjectRunDir("checkpoints"); !base.empty())
+                config.checkpoint_dir = (base / config.checkpoint_dir).lexically_normal().string();
+        }
 
         auto& registry = cyxwiz::DataRegistry::Instance();
         auto& tm = cyxwiz::TrainingManager::Instance();
@@ -5652,18 +5677,19 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         // reported by Compile, and therefore also before Train starts.
         // An RL graph on a GPU route with small networks: advice, never a switch (TOFIX206)
         if (config.is_valid && config.rl) {
+            const auto [first_units, second_units] = cyxwiz::RLNetworkUnits(*config.rl);
             const auto route = cyxwiz::PreviewRequestedRouteTrainingReadiness();
             const std::string advice = route.route_available
                 ? cyxwiz::rl_device::CompileAdvice(
                       cyxwiz::rl_device::BackendWord(cyxwiz::ExecutionDeviceSelectionBackendName(route.type)),
-                      cyxwiz::HiddenUnits(config.rl->policy_layers), cyxwiz::HiddenUnits(config.rl->value_layers),
+                      first_units, second_units,
                       cyxwiz::FusedNetworksExpected(*config.rl, route.type, route.device_id))
                 : std::string();
             if (!advice.empty()) {
                 cyxwiz::ValidationIssue issue;
                 issue.level = cyxwiz::IssueLevel::Info;
-                issue.node_id = config.rl->ppo_node_id;
-                issue.node_name = "PPO";
+                issue.node_id = config.rl->learner_node_id;
+                issue.node_name = cyxwiz::RLAlgorithmName(config.rl->algorithm);
                 issue.message = advice;
                 compile_result_issues_.push_back(std::move(issue));
             }
@@ -6401,21 +6427,15 @@ void MainWindow::RenderStatusBar() {
             ImGui::TextUnformatted(toolbar_->StatusHint().c_str());
         }
 
-        // Right side: Task indicator (if tasks are running)
-        if (task_progress_panel_ && task_progress_panel_->HasActiveTasks()) {
-            // Calculate position for right-aligned content
-            std::string status = task_progress_panel_->GetStatusSummary();
-            float text_width = ImGui::CalcTextSize(status.c_str()).x + 30; // + icon width
-
-            ImGui::SameLine(ImGui::GetWindowWidth() - text_width - 16);
-
-            // Show task indicator that opens the task panel when clicked
-            if (cyxwiz::TaskStatusIndicator::Render()) {
+        // Right side: the running tasks (a click opens Background Tasks), else Ready
+        const auto running_tasks = cyxwiz::AsyncTaskManager::Instance().GetActiveTasks();
+        if (const float tasks_width = cyxwiz::TaskStatusIndicator::Width(running_tasks);
+            tasks_width > 0.0f && task_progress_panel_) {
+            ImGui::SameLine(ImGui::GetWindowWidth() - tasks_width - 16);
+            if (cyxwiz::TaskStatusIndicator::Render(running_tasks)) {
                 task_progress_panel_->Show();
+                ::gui::BringToFront(task_progress_panel_->GetName());
             }
-
-            ImGui::SameLine();
-            ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s", status.c_str());
         } else {
             // Show ready status on the right
             float text_width = ImGui::CalcTextSize("Ready").x + 20;

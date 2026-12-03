@@ -40,6 +40,11 @@ scripting** dialog helps you install and pick one. See
 A Python that is already running keeps its interpreter until the Engine
 restarts.
 
+The choice is saved in your own `engine_config.json`
+(`%APPDATA%\CyxWiz` on Windows, `~/.cyxwiz` on macOS and Linux). No
+`engine_config.json` beside the Engine is read; see
+[Where the Engine keeps your files](../../reference/user-files.md).
+
 ## The project's environment
 
 Each project gets its own virtual environment in its `python` folder, made

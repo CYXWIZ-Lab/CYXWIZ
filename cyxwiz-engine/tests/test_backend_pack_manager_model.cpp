@@ -802,6 +802,7 @@ void TestInstallerTransactionJournal() {
   record.plan.install_base = true;
   record.plan.base_pack_id = "base-v1";
   record.plan.pack_ids = {"cuda-v1"};
+  record.plan.plugin_pack_ids = {"mujoco-v1"};
   record.plan.remove_pack_ids = {"opencl-v0"};
 
   std::string error;
@@ -825,6 +826,8 @@ void TestInstallerTransactionJournal() {
             contents.find("\"scope\": \"all_users\"") !=
                 std::string::npos &&
             contents.find("cuda-v1") != std::string::npos &&
+            contents.find("\"install_plugin_pack_ids\"") != std::string::npos &&
+            contents.find("mujoco-v1") != std::string::npos &&
             contents.find("opencl-v0") != std::string::npos &&
             !std::filesystem::exists(path.string() + ".next"),
         "The terminal receipt must preserve the requested install and removal plan without a partial side file");
@@ -923,6 +926,28 @@ public:
                 "Adopting verified backend"});
       observer({"activating", 0, 0, 0, 0, "Activating backend"});
     }
+    return Result(pack_id);
+  }
+
+  cyxwiz::installer::InstallerOperationResult
+  InstallPlugin(
+      const std::string &pack_id,
+      const cyxwiz::installer::InstallerOperationDetailObserver &observer)
+      override {
+    calls.push_back("plugin:" + pack_id);
+    if (observer)
+      observer({"activating", 0, 0, 0, 0, "Activating the verified plugin pack"});
+    return Result(pack_id);
+  }
+
+  cyxwiz::installer::InstallerOperationResult
+  RepairPlugin(
+      const std::string &pack_id,
+      const cyxwiz::installer::InstallerOperationDetailObserver &observer)
+      override {
+    calls.push_back("repair-plugin:" + pack_id);
+    if (observer)
+      observer({"activating", 0, 0, 0, 0, "Repairing the plugin pack"});
     return Result(pack_id);
   }
 
@@ -1074,7 +1099,206 @@ void TestInstallerBaseUpdateExecution() {
         "Execution must activate the base update before its optional packs");
 }
 
+void TestInstallerAddOnExecution() {
+  cyxwiz::BackendPackInstallerPlan plan;
+  plan.install_base = true;
+  plan.base_pack_id = "base-v1";
+  plan.pack_ids = {"cuda-v1"};
+  plan.plugin_pack_ids = {"mujoco-v1"};
+
+  RecordingInstallerPlatform platform;
+  std::vector<cyxwiz::installer::InstallerPlanExecutionProgress> progress;
+  const auto result = cyxwiz::installer::ExecuteInstallerPlan(
+      platform, plan,
+      [&](const auto &snapshot) { progress.push_back(snapshot); });
+  Check(result.succeeded &&
+            platform.calls == std::vector<std::string>{"base:base-v1",
+                                                       "pack:cuda-v1",
+                                                       "plugin:mujoco-v1"} &&
+            !progress.empty() && progress.back().total_steps == 3 &&
+            progress.back().completed_steps == 3 &&
+            std::any_of(progress.begin(), progress.end(), [](const auto &item) {
+              return item.package_id == "mujoco-v1" && item.package_index == 3 &&
+                     item.package_count == 3;
+            }),
+        "Add-ons install through the plugin path after the base and the "
+        "backend packs");
+
+  RecordingInstallerPlatform failing;
+  failing.failing_id = "mujoco-v1";
+  const auto failed = cyxwiz::installer::ExecuteInstallerPlan(failing, plan);
+  Check(!failed.succeeded &&
+            failed.message.find("mujoco-v1 failed") != std::string::npos,
+        "A failed add-on installation is reported");
+
+  // A damaged add-on in the plan is repaired, not installed again.
+  cyxwiz::BackendPackInstallerPlan repair;
+  repair.plugin_pack_ids = {"mujoco-v1", "other-v1"};
+  repair.repair_plugin_pack_ids = {"mujoco-v1"};
+  RecordingInstallerPlatform repairing;
+  const auto repaired = cyxwiz::installer::ExecuteInstallerPlan(repairing, repair);
+  Check(repaired.succeeded &&
+            repairing.calls == std::vector<std::string>{"repair-plugin:mujoco-v1",
+                                                        "plugin:other-v1"},
+        "A damaged add-on goes to the helper's repair, the others to install");
+}
+
+// An installed add-on is damaged when its check found a file that differs.
+// (The repair plan is tested on real catalog records in
+// test_addon_pack_presentation.)
+void TestDamagedAddOnRecord() {
+  cyxwiz::BackendPackManagerRecord addon;
+  addon.pack_kind = cyxwiz::BackendPackRecordKind::Plugin;
+  addon.plugin_id = "com.cyxwiz.simulation.mujoco";
+  addon.pack_id = "mujoco-v1";
+  addon.installed_pack_id = "mujoco-v1";
+  addon.companion_base_id = "base-v1";
+  addon.download_size_bytes = 3355443;
+  addon.installed = true;
+  addon.active = true;
+  addon.catalog_support = cyxwiz::BackendPackCatalogSupport::Supported;
+  addon.delivery_metadata_available = true;
+  addon.update_decision = cyxwiz::runtime::BackendPackUpdateDecision{
+      cyxwiz::runtime::BackendPackUpdateDisposition::SamePackage, "Already installed"};
+  addon.files_checked = true;
+
+  Check(!cyxwiz::IsDamagedAddOn(addon), "An add-on whose files match is not damaged");
+  addon.files_error = "No trusted signature";
+  Check(cyxwiz::IsDamagedAddOn(addon), "An add-on whose signed record fails is damaged");
+  addon.files_error.clear();
+  addon.file_issues = {{"bin/mujoco.dll", cyxwiz::plugin::PackFileProblem::ContentDiffers}};
+  Check(cyxwiz::IsDamagedAddOn(addon), "An add-on with a changed file is damaged");
+  addon.files_checked = false;
+  Check(!cyxwiz::IsDamagedAddOn(addon), "An add-on not checked is not called damaged");
+  addon.files_checked = true;
+  addon.installed_for_other_base = true;
+  Check(!cyxwiz::IsDamagedAddOn(addon),
+        "An add-on installed for another base is not called damaged (it needs a reinstall)");
+}
+
 } // namespace
+
+// A base update keeps the installed add-ons: the new base's pack of each is
+// queued with it; one with no such pack is named in a warning.
+void TestMaintenanceBaseUpdateKeepsAddOns() {
+  cyxwiz::BackendPackManagerRecord base;
+  base.backend = "cpu";
+  base.pack_id = "base-v2";
+  base.installed = true;
+  base.installed_pack_id = "base-v1";
+  base.update_available = true;
+  base.catalog_support = cyxwiz::BackendPackCatalogSupport::Supported;
+  base.delivery_metadata_available = true;
+  base.download_size_bytes = 1000;
+
+  // The installed add-on as the adapter lists it: every catalog pack of the
+  // plugin carries the installed pack.
+  cyxwiz::BackendPackManagerRecord old_add_on;
+  old_add_on.pack_kind = cyxwiz::BackendPackRecordKind::Plugin;
+  old_add_on.plugin_id = "com.example.sim";
+  old_add_on.pack_id = "sim-v1";
+  old_add_on.companion_base_id = "base-v1";
+  old_add_on.installed = true;
+  old_add_on.active = true;
+  old_add_on.installed_pack_id = "sim-v1";
+  old_add_on.catalog_support = cyxwiz::BackendPackCatalogSupport::Supported;
+  old_add_on.delivery_metadata_available = true;
+  auto new_add_on = old_add_on;
+  new_add_on.pack_id = "sim-v2";
+  new_add_on.companion_base_id = "base-v2";
+  new_add_on.active = false;
+  new_add_on.download_size_bytes = 300;
+
+  cyxwiz::BackendPackInstallerSelection selection;
+  selection.valid = true;
+  const auto kept = cyxwiz::BuildBackendPackInstallerPlan(
+      selection, std::vector{base, old_add_on, new_add_on},
+      cyxwiz::CyxWizInstallerMode::Maintenance);
+  Check(kept.valid && kept.update_base &&
+            kept.plugin_pack_ids == std::vector<std::string>{"sim-v2"} &&
+            kept.download_size_bytes == 1300,
+        "A base update queues the new base's pack of an installed add-on");
+  Check(kept.message ==
+            "Update the signed CyxWiz Engine/CPU base and 1 add-on; the new base activates "
+            "CPU-only before optional packs. 1 installed add-on is reinstalled for the new "
+            "base, so you keep it",
+        "The plan says the add-on is kept: " + kept.message);
+  Check(kept.warning.empty(), "Nothing is lost when every add-on is kept");
+
+  // The lookups the add-on cards share with the plan.
+  const std::vector lookups{base, old_add_on, new_add_on};
+  Check(cyxwiz::FindBaseUpdate(lookups, cyxwiz::CyxWizInstallerMode::Maintenance) ==
+            &lookups[0],
+        "The deliverable CPU base update is found");
+  Check(cyxwiz::FindBaseUpdate(lookups, cyxwiz::CyxWizInstallerMode::RecoveryRequired) ==
+                nullptr &&
+            cyxwiz::FindBaseUpdate(lookups, cyxwiz::CyxWizInstallerMode::FreshInstall) ==
+                nullptr,
+        "Recovery and a fresh install apply no base update, as the plan");
+  Check(cyxwiz::FindAddOnPackForBase(lookups, "com.example.sim", "base-v2") == &lookups[2] &&
+            cyxwiz::FindAddOnPackForBase(lookups, "com.example.sim", "base-v1") == &lookups[1] &&
+            cyxwiz::FindAddOnPackForBase(lookups, "com.example.sim", "base-v3") == nullptr &&
+            cyxwiz::FindAddOnPackForBase(lookups, "com.example.other", "base-v2") == nullptr &&
+            cyxwiz::FindAddOnPackForBase(lookups, "com.example.sim", "") == nullptr,
+        "An add-on's pack is found by plugin id and the base it is built for");
+  auto second_update = base;
+  second_update.pack_id = "base-v3";
+  auto undeliverable = base;
+  undeliverable.delivery_metadata_available = false;
+  auto current = base;
+  current.update_available = false;
+  constexpr auto kMaintenance = cyxwiz::CyxWizInstallerMode::Maintenance;
+  Check(cyxwiz::FindBaseUpdate(std::vector{base, second_update}, kMaintenance) == nullptr &&
+            cyxwiz::FindBaseUpdate(std::vector{undeliverable}, kMaintenance) == nullptr &&
+            cyxwiz::FindBaseUpdate(std::vector{current}, kMaintenance) == nullptr,
+        "Two updates, an undeliverable one or none: no base update");
+
+  auto diagnostic = new_add_on;
+  diagnostic.catalog_support = cyxwiz::BackendPackCatalogSupport::Diagnostic;
+  for (const auto &records :
+       {std::vector{base, old_add_on}, std::vector{base, old_add_on, diagnostic}}) {
+    const auto lost = cyxwiz::BuildBackendPackInstallerPlan(
+        selection, records, cyxwiz::CyxWizInstallerMode::Maintenance);
+    Check(lost.valid && lost.update_base && lost.plugin_pack_ids.empty() &&
+              lost.download_size_bytes == 1000,
+          "No supported pack for the new base: nothing is queued");
+    Check(lost.message ==
+              "Update the signed CyxWiz Engine/CPU base; the new base activates CPU-only "
+              "before optional packs",
+          "The plan message leaves the loss to the warning: " + lost.message);
+    Check(lost.warning ==
+              "1 installed add-on has no version for the new CPU Engine yet. The Engine stops "
+              "loading it until one is published; you can uninstall it under Add-ons.",
+          "The plan warns that the add-on stops loading: " + lost.warning);
+  }
+
+  // Without a base update, installed add-ons are left as they are.
+  base.update_available = false;
+  const auto unchanged = cyxwiz::BuildBackendPackInstallerPlan(
+      selection, std::vector{base, old_add_on, new_add_on},
+      cyxwiz::CyxWizInstallerMode::Maintenance);
+  Check(unchanged.valid && !unchanged.update_base && unchanged.plugin_pack_ids.empty() &&
+            unchanged.warning.empty(),
+        "Add-ons are queued only with a base update");
+}
+
+void TestBackendPackCatalogSummary() {
+  cyxwiz::BackendPackManagerRecord cpu;
+  cpu.backend = "cpu";
+  const auto opencl =
+      Pack("opencl-v1", cyxwiz::BackendPackCatalogSupport::Supported);
+  cyxwiz::BackendPackManagerRecord add_on;
+  add_on.pack_kind = cyxwiz::BackendPackRecordKind::Plugin;
+  Check(cyxwiz::BackendPackCatalogSummary("c1", {cpu, opencl, opencl}) ==
+            "Signed catalog c1 verified; 2 optional pack(s) for this computer.",
+        "A compute-only catalog keeps its sentence");
+  Check(cyxwiz::BackendPackCatalogSummary("c1", {cpu, opencl, add_on}) ==
+            "Signed catalog c1 verified; 1 optional pack(s) and 1 add-on for this computer.",
+        "One add-on is named in the singular");
+  Check(cyxwiz::BackendPackCatalogSummary("c1", {cpu, add_on, add_on}) ==
+            "Signed catalog c1 verified; 0 optional pack(s) and 2 add-ons for this computer.",
+        "Several add-ons are named in the plural");
+}
 
 int main(int argc, char** argv) {
   if (argc == 4 && std::string(argv[1]) == "--catalog-root")
@@ -1088,6 +1312,8 @@ int main(int argc, char** argv) {
   TestInstallerPlan();
   TestFreshInstallerPlan();
   TestMaintenanceBaseUpdatePlan();
+  TestMaintenanceBaseUpdateKeepsAddOns();
+  TestBackendPackCatalogSummary();
   TestPackPlatformIdentity();
   TestCatalogAdapter();
   TestMultiTargetCpuCatalogPlan();
@@ -1100,6 +1326,8 @@ int main(int argc, char** argv) {
   TestInstallerPackPresentation();
   TestInstallerPlanExecution();
   TestInstallerBaseUpdateExecution();
+  TestInstallerAddOnExecution();
+  TestDamagedAddOnRecord();
   std::cout << "Backend pack manager model tests passed\n";
   return 0;
 }

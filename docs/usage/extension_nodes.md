@@ -161,7 +161,8 @@ source, checks it and creates its bundle. You write only the arithmetic.
    `%APPDATA%\cyxwiz\plugins\` (`~/.cyxwiz/plugins/` elsewhere) and press
    **Refresh**.
 2. The card lists what the plugin adds; **Load when the Engine starts** is
-   ticked. **Unload** removes it from the list.
+   ticked. **Actions > Unload...** removes it from the list after saying what
+   goes ([Plugin Manager](../main-window/plugin-manager.md)).
 3. **Apps > Loaded plugins > <plugin>** opens the Nodes panel on its nodes.
 
 To build your own plugin against the SDK in the CPU base (`sdk/`, Apache

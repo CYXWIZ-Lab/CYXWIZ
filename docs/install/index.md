@@ -43,6 +43,8 @@ flowchart LR
   can train on the CPU.
 - **GPU packs.** Optional add-ons that let the Engine compute on a GPU. They
   are published for Windows only. See [GPU packs](gpu-packs.md).
+- **Add-ons.** Optional features, such as Simulation (MuJoCo), delivered as
+  signed packages like the GPU packs. See [Add-ons](add-ons.md).
 - **CyxWiz Installer.** Stays installed. You use it later to add or remove
   GPU packs, update, and uninstall.
 

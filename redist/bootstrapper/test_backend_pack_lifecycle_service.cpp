@@ -1,4 +1,5 @@
 #include "backend_pack_hash.h"
+#include "backend_pack_installed_files.h"
 #include "backend_pack_installed_metadata.h"
 #include "backend_pack_lifecycle_service.h"
 #include "backend_pack_metadata_cache.h"
@@ -23,6 +24,16 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <aclapi.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -149,6 +160,50 @@ bool WriteZip(
     archive_write_free(writer);
     return closed == ARCHIVE_OK;
 }
+
+// Denies (and gives back) the right to list a folder, to stand in for a
+// folder the process cannot read.
+#ifdef _WIN32
+bool SetListing(const std::filesystem::path& folder, ACCESS_MODE mode) {
+    EXPLICIT_ACCESS_W access{};
+    access.grfAccessPermissions = FILE_LIST_DIRECTORY;
+    access.grfAccessMode = mode;
+    access.grfInheritance = NO_INHERITANCE;
+    access.Trustee.TrusteeForm = TRUSTEE_IS_NAME;
+    access.Trustee.TrusteeType = TRUSTEE_IS_USER;
+    access.Trustee.ptstrName = const_cast<wchar_t*>(L"CURRENT_USER");
+    PACL current = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (GetNamedSecurityInfoW(folder.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                              &current, nullptr, &descriptor) != ERROR_SUCCESS) {
+        return false;
+    }
+    PACL updated = nullptr;
+    bool ok = SetEntriesInAclW(1, &access, current, &updated) == ERROR_SUCCESS &&
+              SetNamedSecurityInfoW(const_cast<wchar_t*>(folder.c_str()), SE_FILE_OBJECT,
+                                    DACL_SECURITY_INFORMATION, nullptr, nullptr, updated,
+                                    nullptr) == ERROR_SUCCESS;
+    if (updated) LocalFree(updated);
+    LocalFree(descriptor);
+    return ok;
+}
+bool DenyListing(const std::filesystem::path& folder) { return SetListing(folder, DENY_ACCESS); }
+void AllowListing(const std::filesystem::path& folder) {
+    // REVOKE_ACCESS removes the deny entry for CURRENT_USER.
+    SetListing(folder, REVOKE_ACCESS);
+}
+#else
+bool DenyListing(const std::filesystem::path& folder) {
+    if (::geteuid() == 0) return false;  // root lists anything
+    std::error_code error;
+    std::filesystem::permissions(folder, std::filesystem::perms::none, error);
+    return !error;
+}
+void AllowListing(const std::filesystem::path& folder) {
+    std::error_code error;
+    std::filesystem::permissions(folder, std::filesystem::perms::owner_all, error);
+}
+#endif
 
 class Fixture {
 public:
@@ -1272,12 +1327,16 @@ int main() {
         };
         const auto runtime_before = read_text(fixture.runtime / "active-runtime.json");
         bool qualified = false;
+        std::string progress_messages;
         BackendPackLifecycleService service(
             fixture.runtime, fixture.Verifier(), [] { return false; },
             [&](const auto&, const auto&, const ActiveRuntimeState&) {
                 qualified = true;
                 return BackendPackQualificationDecision{
                     BackendPackQualificationDisposition::Qualified, "unexpected"};
+            },
+            [&](const BackendPackLifecycleProgress& progress) {
+                progress_messages += progress.message + "\n";
             });
         auto request = fixture.Request();
         request.pack_id = "mujoco-v1";
@@ -1307,6 +1366,151 @@ int main() {
                 evidence.plugin_id == "com.cyxwiz.simulation.mujoco",
             "plugin delivery must retain signed installed-version evidence");
 
+        // The installed add-on against its signed inventory: the check the
+        // Engine runs before it loads the pack, and the add-on cards' Damaged.
+        {
+            const auto folder = PluginPackDirectory(
+                fixture.runtime, "com.cyxwiz.simulation.mujoco", "mujoco-v1");
+            VerifiedBackendPackManifest installed;
+            failures += !Expect(
+                VerifyInstalledPluginPack(fixture.runtime, "com.cyxwiz.simulation.mujoco",
+                                          "mujoco-v1", fixture.Verifier(), installed, error) &&
+                    installed.components.size() == 3 &&
+                    CheckInstalledPackFiles(folder, installed.components).ok() &&
+                    CheckInstalledPackFiles(folder, installed.components).files_checked == 3,
+                "a delivered add-on must verify with its signed inventory (" + error + ")");
+
+            const auto finding = [&](const std::string& path, PackFileFault fault) {
+                const auto check = CheckInstalledPackFiles(folder, installed.components);
+                return std::any_of(check.findings.begin(), check.findings.end(),
+                                   [&](const PackFileFinding& item) {
+                                       return item.relative_path == path && item.fault == fault;
+                                   });
+            };
+            const auto write_byte = [](const std::filesystem::path& path, char value) {
+                std::ofstream(path, std::ios::binary | std::ios::trunc).put(value);
+            };
+            // Same size, other contents: the reason names the file.
+            write_byte(folder / "bin" / "mujoco.dll", '\x01');
+            PackFileFault fault = PackFileFault::None;
+            std::string file_error;
+            failures += !Expect(
+                finding("bin/mujoco.dll", PackFileFault::ContentDiffers) &&
+                    !VerifyPackComponentFile(folder / "bin" / "mujoco.dll",
+                                             *std::find_if(installed.components.begin(),
+                                                           installed.components.end(),
+                                                           [](const VerifiedPackComponent& item) {
+                                                               return item.relative_path == "bin/mujoco.dll";
+                                                           }),
+                                             file_error, {}, &fault) &&
+                    fault == PackFileFault::ContentDiffers &&
+                    file_error.find("bin/mujoco.dll") != std::string::npos,
+                "a changed add-on library of the same size must be refused, naming the file");
+            write_byte(folder / "bin" / "mujoco.dll", '\0');
+
+            std::filesystem::rename(folder / "THIRD_PARTY_LICENSES" / "MuJoCo" / "LICENSE.txt",
+                                    fixture.root / "LICENSE.aside");
+            failures += !Expect(
+                finding("THIRD_PARTY_LICENSES/MuJoCo/LICENSE.txt", PackFileFault::Missing),
+                "a missing add-on component must be refused");
+            std::filesystem::rename(fixture.root / "LICENSE.aside",
+                                    folder / "THIRD_PARTY_LICENSES" / "MuJoCo" / "LICENSE.txt");
+
+            write_byte(folder / "bin" / "extra.dll", '\0');
+            failures += !Expect(finding("bin/extra.dll", PackFileFault::NotListed),
+                                "an unlisted library in an add-on folder must be refused");
+            std::filesystem::remove(folder / "bin" / "extra.dll");
+            write_byte(folder / "notes.txt", '\0');
+            failures += !Expect(finding("notes.txt", PackFileFault::NotListed),
+                                "an unlisted file of any kind in an add-on folder must be refused");
+            std::filesystem::remove(folder / "notes.txt");
+            failures += !Expect(CheckInstalledPackFiles(folder, installed.components).ok(),
+                                "the restored add-on must verify again");
+
+            // A folder inside that cannot be listed refuses the pack; the
+            // check never throws (at Engine start that would end the Engine).
+            const auto locked = folder / "locked";
+            std::filesystem::create_directories(locked);
+            if (DenyListing(locked)) {
+                bool threw = false;
+                PackFilesCheck unreadable;
+                try {
+                    unreadable = CheckInstalledPackFiles(folder, installed.components);
+                } catch (...) {
+                    threw = true;
+                }
+                AllowListing(locked);
+                failures += !Expect(!threw && !unreadable.ok() && !unreadable.error.empty(),
+                                    "an add-on folder that cannot be listed must be refused, not throw (" +
+                                        unreadable.error + ")");
+            } else {
+                std::cout << "SKIP: listing of a folder cannot be denied here\n";
+            }
+            std::filesystem::remove_all(locked);
+
+            VerifiedBackendPackManifest other;
+            failures += !Expect(
+                !VerifyInstalledPluginPack(fixture.runtime, "com.example.other", "mujoco-v1",
+                                           fixture.Verifier(), other, error),
+                "signed metadata of another plugin must be refused");
+
+            // A revoked pack key refuses the installed metadata.
+            std::ifstream trust_stream(fixture.trust_path);
+            Json trust = Json::parse(trust_stream);
+            for (auto& key : trust["keys"]) key["revoked"] = key["key_id"] == "pack-2026";
+            const auto revoked_path = fixture.root / "revoked-keys.json";
+            WriteJson(revoked_path, trust);
+            auto revoked_trust = BackendPackTrustStore::Load(revoked_path, error);
+            failures += !Expect(
+                revoked_trust &&
+                    !VerifyInstalledPluginPack(
+                        fixture.runtime, "com.cyxwiz.simulation.mujoco", "mujoco-v1",
+                        BackendPackMetadataVerifier(std::move(*revoked_trust), "0.2.0", "win64",
+                                                    "x86_64"),
+                        other, error),
+                "add-on metadata signed by a revoked key must be refused");
+
+            // No installed metadata (nor the cached manifest older installs use).
+            const std::filesystem::path evidence_files[] = {
+                fixture.runtime / "installed-metadata" / "mujoco-v1.json",
+                fixture.runtime / "catalogs" / "manifests" / "mujoco-v1.json"};
+            for (std::size_t index = 0; index < 2; ++index) {
+                std::error_code ignored;
+                std::filesystem::rename(evidence_files[index],
+                                        fixture.root / ("evidence-" + std::to_string(index)), ignored);
+            }
+            failures += !Expect(
+                !VerifyInstalledPluginPack(fixture.runtime, "com.cyxwiz.simulation.mujoco",
+                                           "mujoco-v1", fixture.Verifier(), other, error),
+                "an add-on with no installed metadata must be refused");
+            for (std::size_t index = 0; index < 2; ++index) {
+                std::error_code ignored;
+                std::filesystem::rename(fixture.root / ("evidence-" + std::to_string(index)),
+                                        evidence_files[index], ignored);
+            }
+        }
+
+        // After a CPU base update the add-on is installed for another base:
+        // its retained manifest is still read, so its card keeps its version.
+        auto updated_base = fixture.Active();
+        updated_base.base_pack_id = "base-v2";
+        VerifiedBackendPackCatalogSnapshot installed_snapshot;
+        service.ReadInstalledMetadata(fixture.runtime, updated_base,
+                                      installed_snapshot);
+        failures += !Expect(
+            LoadActivePluginsState(fixture.runtime / kActivePluginsFileName, plugins,
+                                   error) &&
+                plugins.base_pack_id != updated_base.base_pack_id &&
+                std::any_of(installed_snapshot.installed_manifests.begin(),
+                            installed_snapshot.installed_manifests.end(),
+                            [](const VerifiedBackendPackManifest& manifest) {
+                                return manifest.pack_id == "mujoco-v1" &&
+                                       manifest.kind ==
+                                           BackendPackManifestKind::PluginPack &&
+                                       !manifest.package_version.empty();
+                            }),
+            "installed metadata must include a plugin pack installed for another base");
+
         // A plugin manifest is never delivered as a backend pack.
         const auto as_backend = service.Deliver(request);
         failures += !Expect(as_backend.status == BackendPackLifecycleStatus::MetadataFailure,
@@ -1322,6 +1526,13 @@ int main() {
                 plugins.plugins.empty() &&
                 read_text(fixture.runtime / "active-runtime.json") == runtime_before,
             "plugin removal must deactivate and delete the plugin pack only");
+        // Plugin packs have no route qualification: their messages say so.
+        failures += !Expect(
+            progress_messages.find("route qualification") == std::string::npos &&
+                progress_messages.find("Plugin pack installed, not active yet") != std::string::npos &&
+                removed.message == "Plugin pack removed",
+            "plugin delivery and removal must use plugin-pack wording: " + removed.message +
+                "\n" + progress_messages);
     }
     {
         // Only a supported plugin pack is delivered; the catalog snapshot lists it.

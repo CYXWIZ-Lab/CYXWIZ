@@ -49,7 +49,10 @@ logs, the devices and training; the **Python REPL** is described in
 
 ## The log files
 
-The messages also go to `engine_log.txt` beside `cyxwiz-engine.exe`. Each
+The messages also go to `engine_log.txt` in your logs folder
+(`%LOCALAPPDATA%\CyxWiz\Engine\logs` on Windows; a development build keeps
+it in its build folder; see
+[Where the Engine keeps your files](../reference/user-files.md)). Each
 start keeps the four before it as `engine_log.1.txt` (the previous launch)
 to `engine_log.4.txt`, so the log of a launch that crashed is still there
 after the restart.

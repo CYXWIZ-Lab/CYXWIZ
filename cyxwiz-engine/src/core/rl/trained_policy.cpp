@@ -6,6 +6,10 @@
 #include "../graph_document.h"
 #include "../model_builder.h"
 
+#include <cyxwiz/rl/sac.h>
+#include <cyxwiz/rl/dqn.h>
+#include <cyxwiz/rl/td3.h>
+
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
@@ -23,11 +27,32 @@ namespace {
 
 using json = nlohmann::json;
 
-constexpr int kPolicySchema = 1;
+// 1: PPO. 2: SAC. 3: TD3. 4: DQN (an older Engine refuses each newer one as
+// newer); each learner keeps its own number
+constexpr int kPpoPolicySchema = 1;
+constexpr int kSacPolicySchema = 2;
+constexpr int kTd3PolicySchema = 3;
+constexpr int kDqnPolicySchema = 4;
+constexpr int kPolicySchema = kDqnPolicySchema;  // the newest this Engine reads
 
-// The graph's layers plus the head's output layer
-std::unique_ptr<IExecutableModel> Network(const std::vector<CompiledLayer>& hidden, size_t inputs, size_t outputs,
-                                          float output_gain, const char* what, std::string& error) {
+int PolicySchema(RLAlgorithm algorithm) {
+    switch (algorithm) {
+        case RLAlgorithm::SAC:
+            return kSacPolicySchema;
+        case RLAlgorithm::TD3:
+            return kTd3PolicySchema;
+        case RLAlgorithm::DQN:
+            return kDqnPolicySchema;
+        case RLAlgorithm::PPO:
+            break;
+    }
+    return kPpoPolicySchema;
+}
+
+// The graph's layers plus the head's output layer (and a tanh after it:
+// TD3's actor), not initialised
+std::unique_ptr<IExecutableModel> Layers(const std::vector<CompiledLayer>& hidden, size_t inputs, size_t outputs,
+                                         const char* what, std::string& error, bool tanh = false) {
     std::vector<CompiledLayer> layers = hidden;
     CompiledLayer head;
     head.type = gui::NodeType::Dense;
@@ -35,13 +60,26 @@ std::unique_ptr<IExecutableModel> Network(const std::vector<CompiledLayer>& hidd
     head.units = static_cast<int>(outputs);
     head.parameters["units"] = std::to_string(outputs);
     layers.push_back(head);
+    if (tanh) {
+        CompiledLayer squash;
+        squash.type = gui::NodeType::Tanh;
+        squash.name = std::string(what) + " tanh";
+        layers.push_back(squash);
+    }
     auto built = BuildNetworkFromLayers(layers, inputs);
     if (!built.ok()) {
         error = std::string("The ") + what + " network could not be built: " + built.error_message;
         return nullptr;
     }
-    InitializeLikeStableBaselines3(*built.model, output_gain);
     return std::move(built.model);
+}
+
+// PPO's: initialised as SB3's MlpPolicy (orthogonal, output_gain on the output layer)
+std::unique_ptr<IExecutableModel> Network(const std::vector<CompiledLayer>& hidden, size_t inputs, size_t outputs,
+                                          float output_gain, const char* what, std::string& error) {
+    auto model = Layers(hidden, inputs, outputs, what, error);
+    if (model) InitializeLikeStableBaselines3(*model, output_gain);
+    return model;
 }
 
 bool ToDType(DataType type, TensorDType& out) {
@@ -114,6 +152,54 @@ PpoUpdateMetrics UpdateFromJson(const json& j) {
     m.clip_fraction = number("clip_fraction");
     m.explained_variance = number("explained_variance");
     m.std = number("std");
+    m.steps_per_second = number("steps_per_second");
+    m.reached_target = j.value("reached_target", false);
+    return m;
+}
+
+json ReportToJson(const OffPolicyUpdateMetrics& m) {
+    const auto number = [](float v) { return std::isfinite(v) ? json(v) : json(nullptr); };
+    return {{"report", m.report},
+            {"timesteps", m.timesteps},
+            {"updates", m.updates},
+            {"learning", m.learning},
+            {"episodes", m.episodes},
+            {"mean_episode_return", number(m.mean_episode_return)},
+            {"mean_episode_length", number(m.mean_episode_length)},
+            {"critic_loss", number(m.critic_loss)},
+            {"actor_loss", number(m.actor_loss)},
+            {"ent_coef", number(m.ent_coef)},
+            {"ent_coef_loss", number(m.ent_coef_loss)},
+            {"mean_q", number(m.mean_q)},
+            {"exploration_rate", number(m.exploration_rate)},
+            {"buffer_size", m.buffer_size},
+            {"buffer_capacity", m.buffer_capacity},
+            {"buffer_bytes", m.buffer_bytes},
+            {"steps_per_second", number(m.steps_per_second)},
+            {"reached_target", m.reached_target}};
+}
+
+OffPolicyUpdateMetrics ReportFromJson(const json& j) {
+    const auto number = [&j](const char* key) {
+        return j.contains(key) && j[key].is_number() ? j[key].get<float>() : std::numeric_limits<float>::quiet_NaN();
+    };
+    OffPolicyUpdateMetrics m;
+    m.report = j.value("report", 0);
+    m.timesteps = j.value("timesteps", int64_t{0});
+    m.updates = j.value("updates", int64_t{0});
+    m.learning = j.value("learning", false);
+    m.episodes = j.value("episodes", 0);
+    m.mean_episode_return = number("mean_episode_return");
+    m.mean_episode_length = number("mean_episode_length");
+    m.critic_loss = number("critic_loss");
+    m.actor_loss = number("actor_loss");
+    m.ent_coef = number("ent_coef");
+    m.ent_coef_loss = number("ent_coef_loss");
+    m.mean_q = number("mean_q");
+    m.exploration_rate = number("exploration_rate");
+    m.buffer_size = j.value("buffer_size", int64_t{0});
+    m.buffer_capacity = j.value("buffer_capacity", int64_t{0});
+    m.buffer_bytes = j.value("buffer_bytes", uint64_t{0});
     m.steps_per_second = number("steps_per_second");
     m.reached_target = j.value("reached_target", false);
     return m;
@@ -231,10 +317,112 @@ bool SetWeights(IExecutableModel& model, const std::string& prefix,
     return true;
 }
 
+// SAC's and TD3's twin critics and their targets from the package
+template <class Networks>
+bool SetCriticWeights(Networks& n, const std::map<std::string, std::vector<uint8_t>>& weights,
+                      const std::map<std::string, std::vector<int64_t>>& shapes,
+                      const std::map<std::string, TensorDType>& dtypes, std::string& error) {
+    return SetWeights(*n.q1, "q1.", weights, shapes, dtypes, "first Q", error) &&
+           SetWeights(*n.q2, "q2.", weights, shapes, dtypes, "second Q", error) &&
+           SetWeights(*n.q1_target, "q1_target.", weights, shapes, dtypes, "first target Q", error) &&
+           SetWeights(*n.q2_target, "q2_target.", weights, shapes, dtypes, "second target Q", error);
+}
+
 }  // namespace
 
 std::unique_ptr<IExecutableModel> BuildRLPolicyNetwork(const RLTrainingConfiguration& config, std::string& error) {
     return Network(config.policy_layers, config.observation_size, config.policy_outputs, 0.01f, "policy", error);
+}
+
+namespace {
+// The off-policy learners' (SAC, TD3, DQN): initialised as PyTorch's nn.Linear (SB3 keeps that for them)
+std::unique_ptr<IExecutableModel> TorchLike(const std::vector<CompiledLayer>& hidden, size_t inputs, size_t outputs,
+                                            const char* what, std::string& error, bool tanh = false) {
+    auto model = Layers(hidden, inputs, outputs, what, error, tanh);
+    if (model) InitializeLikeTorchLinear(*model);
+    return model;
+}
+
+// SAC's and TD3's twin critics, [observation | action] -> [B, 1]
+template <class Networks>
+bool BuildCritics(const RLTrainingConfiguration& config, Networks& networks, std::string& error) {
+    const size_t q_inputs = config.observation_size + config.policy_outputs;
+    networks.q1 = TorchLike(config.q_layers, q_inputs, 1, "first Q", error);
+    if (!networks.q1) return false;
+    networks.q2 = TorchLike(config.q_layers, q_inputs, 1, "second Q", error);
+    return networks.q2 != nullptr;
+}
+
+// Their targets, not initialised: the learner copies the critics' weights into them
+template <class Networks>
+bool BuildCriticTargets(const RLTrainingConfiguration& config, Networks& networks, std::string& error) {
+    const size_t q_inputs = config.observation_size + config.policy_outputs;
+    networks.q1_target = Layers(config.q_layers, q_inputs, 1, "first target Q", error);
+    networks.q2_target = networks.q1_target ? Layers(config.q_layers, q_inputs, 1, "second target Q", error) : nullptr;
+    return networks.q1_target && networks.q2_target;
+}
+
+// The twin critics and their targets moved into a policy
+template <class Networks>
+void TakeCritics(Networks& n, TrainedPolicy& out) {
+    out.q1 = std::move(n.q1);
+    out.q2 = std::move(n.q2);
+    out.q1_target = std::move(n.q1_target);
+    out.q2_target = std::move(n.q2_target);
+}
+
+// An off-policy run's policy without its networks (the caller moves them in):
+// the graph, the observation statistics, the optimizers, the reports, and the
+// steps and mean return of the last report
+template <class TrainedState>
+std::unique_ptr<TrainedPolicy> OffPolicyRecord(const RLTrainingConfiguration& config, std::string graph_json,
+                                               TrainedState& state, std::vector<OffPolicyUpdateMetrics> reports) {
+    auto out = std::make_unique<TrainedPolicy>();
+    out->config = config;
+    out->graph_json = std::move(graph_json);
+    out->normalizer = std::move(state.normalizer);
+    out->optimizers = std::move(state.optimizers);
+    out->reports = std::move(reports);
+    if (!out->reports.empty()) {
+        out->steps = out->reports.back().timesteps;
+        out->mean_return = out->reports.back().mean_episode_return;
+    }
+    return out;
+}
+}  // namespace
+
+std::unique_ptr<IExecutableModel> BuildSacActorNetwork(const RLTrainingConfiguration& config, std::string& error) {
+    return TorchLike(config.policy_layers, config.observation_size, 2 * config.policy_outputs, "actor", error);
+}
+
+bool BuildSacNetworks(const RLTrainingConfiguration& config, SacNetworks& networks, std::string& error) {
+    networks.actor = BuildSacActorNetwork(config, error);
+    return networks.actor && BuildCritics(config, networks, error) && BuildCriticTargets(config, networks, error);
+}
+
+std::unique_ptr<IExecutableModel> BuildTd3ActorNetwork(const RLTrainingConfiguration& config, std::string& error) {
+    return TorchLike(config.policy_layers, config.observation_size, config.policy_outputs, "actor", error, true);
+}
+
+bool BuildTd3Networks(const RLTrainingConfiguration& config, Td3Networks& networks, std::string& error) {
+    networks.actor = BuildTd3ActorNetwork(config, error);
+    if (!networks.actor || !BuildCritics(config, networks, error)) return false;
+    // The targets start as copies (Td3Learner copies the weights)
+    networks.actor_target =
+        Layers(config.policy_layers, config.observation_size, config.policy_outputs, "target actor", error, true);
+    return networks.actor_target && BuildCriticTargets(config, networks, error);
+}
+
+std::unique_ptr<IExecutableModel> BuildDqnQNetwork(const RLTrainingConfiguration& config, std::string& error) {
+    return TorchLike(config.q_layers, config.observation_size, config.policy_outputs, "Q", error);
+}
+
+bool BuildDqnNetworks(const RLTrainingConfiguration& config, DqnNetworks& networks, std::string& error) {
+    networks.q = BuildDqnQNetwork(config, error);
+    if (!networks.q) return false;
+    // The target starts as a copy (DqnLearner copies the weights)
+    networks.q_target = Layers(config.q_layers, config.observation_size, config.policy_outputs, "target Q", error);
+    return networks.q_target != nullptr;
 }
 
 bool BuildRLNetworks(const RLTrainingConfiguration& config, std::unique_ptr<IExecutableModel>& policy,
@@ -263,6 +451,32 @@ std::unique_ptr<TrainedPolicy> MakeTrainedPolicy(const RLTrainingConfiguration& 
     return out;
 }
 
+std::unique_ptr<TrainedPolicy> MakeSacTrainedPolicy(const RLTrainingConfiguration& config, std::string graph_json,
+                                                    SacTrainedState state, std::vector<OffPolicyUpdateMetrics> reports) {
+    auto out = OffPolicyRecord(config, std::move(graph_json), state, std::move(reports));
+    out->policy = std::move(state.networks.actor);
+    TakeCritics(state.networks, *out);
+    out->log_ent_coef = state.log_ent_coef;
+    return out;
+}
+
+std::unique_ptr<TrainedPolicy> MakeTd3TrainedPolicy(const RLTrainingConfiguration& config, std::string graph_json,
+                                                    Td3TrainedState state, std::vector<OffPolicyUpdateMetrics> reports) {
+    auto out = OffPolicyRecord(config, std::move(graph_json), state, std::move(reports));
+    out->policy = std::move(state.networks.actor);
+    out->actor_target = std::move(state.networks.actor_target);
+    TakeCritics(state.networks, *out);
+    return out;
+}
+
+std::unique_ptr<TrainedPolicy> MakeDqnTrainedPolicy(const RLTrainingConfiguration& config, std::string graph_json,
+                                                    DqnTrainedState state, std::vector<OffPolicyUpdateMetrics> reports) {
+    auto out = OffPolicyRecord(config, std::move(graph_json), state, std::move(reports));
+    out->policy = std::move(state.networks.q);
+    out->q_target = std::move(state.networks.q_target);
+    return out;
+}
+
 std::vector<float> PolicyActions(TrainedPolicy& p, std::vector<float> observations, size_t rows, bool best,
                                  uint64_t seed) {
     const std::lock_guard<std::mutex> lock(p.in_use);
@@ -270,6 +484,43 @@ std::vector<float> PolicyActions(TrainedPolicy& p, std::vector<float> observatio
     const auto& info = p.config.environment;
     const size_t obs_size = p.config.observation_size;
     if (p.normalizer) p.normalizer->NormalizeObservations(observations.data(), rows);
+    if (p.IsDqn()) {  // the highest Q; sampled: epsilon-greedy at the run's final epsilon
+        p.policy->SetTraining(false);
+        const Tensor greedy = DqnGreedyActions(p.policy->Forward(Tensor({rows, obs_size}, observations.data())));
+        const float* data = greedy.ReadData<float>();
+        std::vector<float> actions(data, data + rows);
+        if (!best) {
+            SplitMix64 random(seed);
+            EpsilonGreedy(actions, p.config.dqn.exploration_final_eps, p.config.policy_outputs,
+                          [&random]() { return random.Next(); });
+        }
+        return actions;
+    }
+    if (p.IsOffPolicy()) {  // [-1, 1] from the actor, then the bounds, as the trainers step them
+        const size_t act = static_cast<size_t>(info.action_size);
+        const Tensor input({rows, obs_size}, observations.data());
+        Tensor chosen;
+        if (p.IsTd3()) {  // its own action; sampled: plus its exploration noise
+            p.policy->SetTraining(false);
+            chosen = p.policy->Forward(input);
+            if (!best && p.config.td3.action_noise)
+                chosen = Td3ExploreActions(chosen, SacNoise(rows, act, seed), p.config.td3.action_noise_std);
+        } else if (best) {
+            chosen = SacActorActions(*p.policy, input, act, nullptr);
+        } else {
+            const Tensor noise = SacNoise(rows, act, seed);
+            chosen = SacActorActions(*p.policy, input, act, &noise);
+        }
+        const float* data = chosen.ReadData<float>();
+        std::vector<float> actions(data, data + rows * act);
+        for (size_t i = 0; i < actions.size(); ++i) {
+            const size_t j = i % act;
+            const float scaled =
+                info.action_low[j] + 0.5f * (actions[i] + 1.0f) * (info.action_high[j] - info.action_low[j]);
+            actions[i] = std::clamp(scaled, info.action_low[j], info.action_high[j]);
+        }
+        return actions;
+    }
     p.policy->SetTraining(false);
     const Tensor head = p.policy->Forward(Tensor({rows, obs_size}, observations.data()));
     const size_t outputs = p.config.policy_outputs;
@@ -302,6 +553,10 @@ std::string PolicyMismatch(const TrainedPolicy& p, const RLTrainingConfiguration
     if (p.config.environment_key != graph.environment_key)
         return "This policy plays " + p.config.environment.id + "; this graph's Environment is " +
                graph.environment.id + ".";
+    const auto learner = [](RLAlgorithm a) { return std::string(RLAlgorithmName(a)); };
+    if (p.config.algorithm != graph.algorithm)
+        return "This policy was trained by " + learner(p.config.algorithm) + "; this graph's learner is " +
+               learner(graph.algorithm) + ".";
     const auto widths = [](const std::vector<CompiledLayer>& layers) {
         std::string text;
         for (const auto& l : layers)
@@ -313,20 +568,37 @@ std::string PolicyMismatch(const TrainedPolicy& p, const RLTrainingConfiguration
         for (const auto& l : layers) out.push_back(static_cast<int>(l.type));
         return out;
     };
-    const bool same = widths(p.config.policy_layers) == widths(graph.policy_layers) &&
-                      widths(p.config.value_layers) == widths(graph.value_layers) &&
-                      kinds(p.config.policy_layers) == kinds(graph.policy_layers) &&
-                      kinds(p.config.value_layers) == kinds(graph.value_layers);
+    if (p.IsDqn()) {  // one network, the Q layers
+        const bool same = widths(p.config.q_layers) == widths(graph.q_layers) &&
+                          kinds(p.config.q_layers) == kinds(graph.q_layers);
+        if (!same)
+            return "The policy was trained on " + widths(p.config.q_layers) + " Q layers; this graph has " +
+                   widths(graph.q_layers) + ".";
+        return {};
+    }
+    // The second network: PPO's value layers, SAC's and TD3's Q layers
+    const bool q = p.IsOffPolicy();
+    const auto& own = q ? p.config.q_layers : p.config.value_layers;
+    const auto& theirs = q ? graph.q_layers : graph.value_layers;
+    const bool same = widths(p.config.policy_layers) == widths(graph.policy_layers) && widths(own) == widths(theirs) &&
+                      kinds(p.config.policy_layers) == kinds(graph.policy_layers) && kinds(own) == kinds(theirs);
     if (!same)
-        return "The policy was trained on " + widths(p.config.policy_layers) + " policy and " +
-               widths(p.config.value_layers) + " value layers; this graph has " + widths(graph.policy_layers) +
-               " and " + widths(graph.value_layers) + ".";
+        return "The policy was trained on " + widths(p.config.policy_layers) + " policy and " + widths(own) +
+               (q ? " Q" : " value") + " layers; this graph has " + widths(graph.policy_layers) + " and " +
+               widths(theirs) + ".";
     return {};
 }
 
 bool SaveTrainedPolicy(const TrainedPolicy& p, const std::filesystem::path& path, std::string& error) {
     error.clear();
-    if (!p.policy || !p.value) {
+    const bool sac = p.IsSac();
+    const bool td3 = p.IsTd3();
+    const bool dqn = p.IsDqn();
+    const bool q = p.IsOffPolicy();
+    const bool networks_present = dqn  ? p.q_target != nullptr
+                                  : q  ? p.q1 && p.q2 && p.q1_target && p.q2_target && (!td3 || p.actor_target)
+                                       : p.value != nullptr;
+    if (!p.policy || !networks_present) {
         error = "There is no trained policy to save.";
         return false;
     }
@@ -351,13 +623,39 @@ bool SaveTrainedPolicy(const TrainedPolicy& p, const std::filesystem::path& path
             parameters += static_cast<int64_t>(t.NumElements());
             if (t.Shape().size() == 2) ++layers;
         };
-        for (const auto& [name, t] : p.policy->GetParameters()) add("policy." + name, t);
-        for (const auto& [name, t] : p.value->GetParameters()) add("value." + name, t);
         const auto& info = p.config.environment;
-        if (!info.discrete_actions) add("log_std", p.log_std);
+        json networks;
+        if (dqn) {
+            for (const auto& [role, net] : {std::pair<const char*, IExecutableModel*>{"q", p.policy.get()},
+                                            std::pair<const char*, IExecutableModel*>{"q_target", p.q_target.get()}}) {
+                for (const auto& [name, t] : net->GetParameters()) add(std::string(role) + "." + name, t);
+                networks[role] = std::string(role) + ".";
+            }
+        } else if (q) {
+            std::vector<std::pair<const char*, IExecutableModel*>> nets = {{"actor", p.policy.get()},
+                                                                           {"q1", p.q1.get()},
+                                                                           {"q2", p.q2.get()},
+                                                                           {"q1_target", p.q1_target.get()},
+                                                                           {"q2_target", p.q2_target.get()}};
+            if (td3) nets.push_back({"actor_target", p.actor_target.get()});
+            for (const auto& [role, net] : nets) {
+                for (const auto& [name, t] : net->GetParameters()) add(std::string(role) + "." + name, t);
+                networks[role] = std::string(role) + ".";
+            }
+            if (sac) {
+                add("log_ent_coef", p.log_ent_coef);
+                networks["log_ent_coef"] = "log_ent_coef";
+            }
+        } else {
+            for (const auto& [name, t] : p.policy->GetParameters()) add("policy." + name, t);
+            for (const auto& [name, t] : p.value->GetParameters()) add("value." + name, t);
+            if (!info.discrete_actions) add("log_std", p.log_std);
+            networks = {{"policy", "policy."}, {"value", "value."}, {"log_std", info.discrete_actions ? "" : "log_std"}};
+        }
 
         json policy_json = {
-            {"schema_version", kPolicySchema},
+            {"schema_version", PolicySchema(p.config.algorithm)},
+            {"algorithm", RLAlgorithmName(p.config.algorithm)},
             {"environment",
              {{"key", p.config.environment_key},
               {"id", info.id},
@@ -369,7 +667,7 @@ bool SaveTrainedPolicy(const TrainedPolicy& p, const std::filesystem::path& path
             {"policy_outputs", p.config.policy_outputs},
             {"steps", p.steps},
             {"mean_return", std::isfinite(p.mean_return) ? json(p.mean_return) : json(nullptr)},
-            {"networks", {{"policy", "policy."}, {"value", "value."}, {"log_std", info.discrete_actions ? "" : "log_std"}}},
+            {"networks", networks},
         };
         if (p.normalizer) {
             const auto& s = p.normalizer->Settings();
@@ -385,21 +683,27 @@ bool SaveTrainedPolicy(const TrainedPolicy& p, const std::filesystem::path& path
                                         {"observation_count", stats.count}};
         }
         json updates = json::array();
-        for (const auto& u : p.updates) updates.push_back(UpdateToJson(u));
-        policy_json["updates"] = updates;
+        if (q) {
+            for (const auto& r : p.reports) updates.push_back(ReportToJson(r));
+            policy_json["reports"] = updates;
+        } else {
+            for (const auto& u : p.updates) updates.push_back(UpdateToJson(u));
+            policy_json["updates"] = updates;
+        }
 
         auto optimizer_files = OptimizerFiles(p.optimizers, error);
         if (!error.empty()) return false;
 
         ModelManifest manifest;
         manifest.model_name = path.stem().string();
-        manifest.model_type = "PPO policy";
+        manifest.model_type = std::string(RLAlgorithmName(p.config.algorithm)) + " policy";
         manifest.model_family = "rl_policy";
         manifest.num_parameters = static_cast<int>(parameters);
         manifest.num_layers = layers;
         manifest.has_graph = true;
         manifest.has_rl_policy = true;
         manifest.has_optimizer_state = !p.optimizers.empty();
+        manifest.custom_metadata["rl_algorithm"] = RLAlgorithmName(p.config.algorithm);
         manifest.custom_metadata["rl_environment"] = info.id;
         manifest.custom_metadata["rl_environment_key"] = p.config.environment_key;
         manifest.custom_metadata["rl_steps"] = std::to_string(p.steps);
@@ -494,11 +798,51 @@ std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& pa
         out->graph_json = graph_json;
         out->device_type = device_type;
         out->device_id = device_id;
-        if (!BuildRLNetworks(out->config, out->policy, out->value, error)) return nullptr;
-        if (!SetWeights(*out->policy, "policy.", weights, shapes, dtypes, "policy", error) ||
-            !SetWeights(*out->value, "value.", weights, shapes, dtypes, "value", error))
+        const std::string saved = pj.value("algorithm", std::string("PPO"));
+        if (saved != RLAlgorithmName(out->config.algorithm)) {
+            error = "The policy was trained by " + saved + ", but its graph's learner is " +
+                    RLAlgorithmName(out->config.algorithm) + ".";
             return nullptr;
-        if (!out->config.environment.discrete_actions) {
+        }
+        if (out->IsDqn()) {
+            DqnNetworks n;
+            if (!BuildDqnNetworks(out->config, n, error)) return nullptr;
+            if (!SetWeights(*n.q, "q.", weights, shapes, dtypes, "Q", error) ||
+                !SetWeights(*n.q_target, "q_target.", weights, shapes, dtypes, "target Q", error))
+                return nullptr;
+            out->policy = std::move(n.q);
+            out->q_target = std::move(n.q_target);
+        } else if (out->IsTd3()) {
+            Td3Networks n;
+            if (!BuildTd3Networks(out->config, n, error)) return nullptr;
+            if (!SetWeights(*n.actor, "actor.", weights, shapes, dtypes, "actor", error) ||
+                !SetWeights(*n.actor_target, "actor_target.", weights, shapes, dtypes, "target actor", error) ||
+                !SetCriticWeights(n, weights, shapes, dtypes, error))
+                return nullptr;
+            out->policy = std::move(n.actor);
+            out->actor_target = std::move(n.actor_target);
+            TakeCritics(n, *out);
+        } else if (out->IsSac()) {
+            SacNetworks n;
+            if (!BuildSacNetworks(out->config, n, error)) return nullptr;
+            if (!SetWeights(*n.actor, "actor.", weights, shapes, dtypes, "actor", error) ||
+                !SetCriticWeights(n, weights, shapes, dtypes, error))
+                return nullptr;
+            const auto it = weights.find("log_ent_coef");
+            if (it == weights.end()) {
+                error = "The saved SAC policy has no entropy weight.";
+                return nullptr;
+            }
+            out->log_ent_coef = FromBytes(it->second, shapes.at("log_ent_coef"), dtypes.at("log_ent_coef"));
+            out->policy = std::move(n.actor);
+            TakeCritics(n, *out);
+        } else {
+            if (!BuildRLNetworks(out->config, out->policy, out->value, error)) return nullptr;
+            if (!SetWeights(*out->policy, "policy.", weights, shapes, dtypes, "policy", error) ||
+                !SetWeights(*out->value, "value.", weights, shapes, dtypes, "value", error))
+                return nullptr;
+        }
+        if (!out->IsOffPolicy() && !out->config.environment.discrete_actions) {
             const auto it = weights.find("log_std");
             if (it == weights.end()) {
                 error = "The saved policy has no log standard deviation.";
@@ -528,6 +872,7 @@ std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& pa
         }
         if (!OptimizerStates(optimizer_files, out->optimizers, error)) return nullptr;
         for (const auto& u : pj.value("updates", json::array())) out->updates.push_back(UpdateFromJson(u));
+        for (const auto& r : pj.value("reports", json::array())) out->reports.push_back(ReportFromJson(r));
         out->steps = pj.value("steps", int64_t{0});
         out->mean_return = pj.contains("mean_return") && pj["mean_return"].is_number()
                                ? pj["mean_return"].get<float>()

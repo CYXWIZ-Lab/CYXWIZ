@@ -60,10 +60,10 @@ the item's tooltip.
 ## Tasks
 
 - **Ready** when no background task runs.
-- While tasks run (loading a dataset, a pipeline, a long check), an
-  indicator and a summary of the running tasks. Click the indicator to
-  open **Background Tasks** (in **View > Panels** it is called **Tasks**),
-  which lists each task with its progress.
+- While tasks run (loading a dataset, a pipeline, a long check), a spinner
+  and *N tasks running*. Hover it for each task's progress; click it to
+  open [Background Tasks](background-tasks.md), which lists each task with
+  its progress.
 
 ## Related
 

@@ -6,6 +6,7 @@
 #include "extension_node_metadata.h"
 #include "graph_compiler.h"
 #include "loss_node_types.h"
+#include "node_metadata_registry.h"
 #include "pipeline_runtime_capabilities.h"
 #include "recurrent_configuration_policy.h"
 #include "rl_graph_compile.h"
@@ -43,6 +44,14 @@ std::string LocalClockText(const char* format) {
 }
 
 namespace {
+
+// A node type as the Node Browser names it ("Avg Pool 2D"), for refusals.
+std::string NodeTypeLabel(NodeType type) {
+    auto& registry = NodeMetadataRegistry::Instance();
+    if (!registry.IsInitialized()) registry.Initialize();
+    const auto* metadata = registry.GetMetadata(type);
+    return metadata ? metadata->name : "these";
+}
 
 std::string TrimCopy(const std::string& value) {
     auto begin = std::find_if_not(value.begin(), value.end(), [](unsigned char ch) {
@@ -222,6 +231,59 @@ PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token) {
 }
 
 
+// Add / Multiply / Average / Concatenate: a node that combines its inputs
+bool IsMergeNode(NodeType type) {
+    return type == NodeType::Add || type == NodeType::Multiply || type == NodeType::Average ||
+           type == NodeType::Concatenate;
+}
+
+// A layer, activation, pool, normalization, attention, recurrent, shape,
+// merge, upsampling or dropout node: a chain export writes it wherever it
+// sits, so one off the prediction's path still changes the chain
+bool IsLayerCategoryNode(NodeType type) {
+    auto& registry = NodeMetadataRegistry::Instance();
+    if (!registry.IsInitialized()) registry.Initialize();
+    const auto* metadata = registry.GetMetadata(type);
+    if (!metadata) return false;
+    switch (metadata->category) {
+        case NodeCategory::Layers:
+        case NodeCategory::Activation:
+        case NodeCategory::Pooling:
+        case NodeCategory::Normalization:
+        case NodeCategory::Attention:
+        case NodeCategory::Recurrent:
+        case NodeCategory::ShapeOps:
+        case NodeCategory::MergeOps:
+        case NodeCategory::Upsampling:
+        case NodeCategory::Regularization:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// A layer that hands on the layout it reads (a feature map stays one)
+bool KeepsLayout(NodeType type) {
+    return spatial::IsShapePreservingLayer(type) || type == NodeType::BatchNorm || type == NodeType::LayerNorm ||
+           type == NodeType::Dropout || type == NodeType::Identity || type == NodeType::Add ||
+           type == NodeType::Concatenate || type == NodeType::Multiply || type == NodeType::Average;
+}
+
+// A node the model's forward runs: not the loss, the Output, an optimizer, a
+// scheduler or a penalty
+bool IsForwardModelNode(const MLNode& n) {
+    if (IsBuiltInLossNodeType(n.type) || n.type == NodeType::Output || n.type == NodeType::SequenceTagOutput) return false;
+    switch (n.type) {
+        case NodeType::SGD: case NodeType::Adam: case NodeType::AdamW: case NodeType::RMSprop:
+        case NodeType::Adagrad: case NodeType::NAdam: case NodeType::StepLR: case NodeType::CosineAnnealing:
+        case NodeType::ReduceOnPlateau: case NodeType::ExponentialLR: case NodeType::WarmupScheduler:
+        case NodeType::L1Regularization: case NodeType::L2Regularization: case NodeType::ElasticNet:
+            return false;
+        default:
+            return true;
+    }
+}
+
 // One export: the graph it reads and the options; the members are the Node
 // Editor's former generators, unchanged.
 class GraphCodeExporter {
@@ -251,6 +313,33 @@ private:
     std::optional<std::string> FindDenseActivationConfigurationError(const std::vector<int>& sorted_ids) const;
     std::optional<std::string> FindUnsupportedSequentialLayerError(const std::vector<int>& sorted_ids) const;
 
+    // The model part of the graph as the forward reads it (TOFIX233 A19):
+    // layers, tensor ops, merges and Split. Each input's source is a node and
+    // its output pin, since a Split's two outputs are different tensors.
+    struct ModelSource {
+        int node = 0;  // 0: nothing linked
+        size_t pin = 0;
+    };
+    struct ModelGraph {
+        std::vector<int> order;                          // model nodes in forward order
+        std::map<int, size_t> position;                  // node -> index in order
+        std::map<int, std::vector<ModelSource>> inputs;  // node -> one source per input pin
+        std::map<int, std::vector<int>> readers;         // node -> the model nodes reading it
+        size_t entry_nodes = 0;                          // model nodes no model node feeds
+    };
+    ModelGraph ReadModelGraph(const std::vector<int>& sorted_ids) const;
+    // The first model node, in forward order, where the model stops being one
+    // straight chain: a merge, a Split, or a node two model nodes read. Null
+    // for a chain. TensorFlow and Keras write chains only (A17).
+    const MLNode* FirstBranchNode(const ModelGraph& graph) const;
+    // What the loss reads as the prediction (else what the Output reads)
+    ModelSource PredictionSource(const ModelGraph& graph) const;
+    // True when `split` cuts image data: a feature map, or one flattened on
+    // the way (the Engine holds both height, width, channel; torch channels
+    // first, so the parts would differ)
+    bool SplitsImageData(const MLNode& split) const;
+    std::optional<std::string> FindBranchError(const std::vector<int>& sorted_ids, const char* framework) const;
+
     bool IsRLGraph(const std::vector<int>& sorted_ids) const;
     std::string GenerateRLCode(const std::vector<int>& sorted_ids) const;
 
@@ -267,6 +356,8 @@ private:
     std::string RecurrentInputSize(const MLNode& node) const;
     // True when `node` reads a feature map (a convolution or pool before it,
     // or rows reshaped to an image, through shape-keeping layers).
+    enum class InputLayout { FeatureMap, Sequence, Unknown };
+    InputLayout LayoutRead(const MLNode& node) const;
     bool ReadsFeatureMap(const MLNode& node) const;
     std::string NodeTypeToTensorFlowLayer(const MLNode& node, int layer_idx);
     std::string NodeTypeToKerasLayer(const MLNode& node);
@@ -359,9 +450,173 @@ std::string NetArch(const std::vector<cyxwiz::CompiledLayer>& layers, std::strin
     return "[" + widths + "]";
 }
 
+// The environment lines every learner's script shares: the plugin that offers
+// it (plugin_dir: its folder, empty when it is not loaded), the copies and the
+// normalisation
+std::string RLEnvironmentCode(const cyxwiz::RLTrainingConfiguration& rl, const std::string& plugin_dir,
+                              uint64_t seed, bool norm_obs, bool norm_reward, float gamma) {
+    const size_t colon = rl.environment_key.find(':');
+    const std::string provider = colon == std::string::npos ? "" : rl.environment_key.substr(0, colon);
+    std::string settings;
+    for (const auto& [k, v] : rl.environment_settings) settings += ", " + k + "=" + PyString(v);
+
+    std::string code;
+    if (!provider.empty() && provider != "cyxwiz.builtin") {
+        code += plugin_dir.empty() ? "# Load the plugin that offers it: rl.load_plugin(<its folder>)\n"
+                                   : "rl.load_plugin(" + PyString(plugin_dir) + ")\n";  // escaped, so not raw
+    }
+    code += "env = make_vec_env(lambda: rl.Env(" + PyString(rl.environment.id) + settings + "), n_envs=" +
+            std::to_string(rl.copies) + ", seed=" + std::to_string(seed) + ")\n";
+    if (norm_obs || norm_reward)
+        code += std::string("env = VecNormalize(env, norm_obs=") + (norm_obs ? "True" : "False") +
+                ", norm_reward=" + (norm_reward ? "True" : "False") + ", gamma=" + PyNumber(gamma) + ")\n";
+    return code + "\n";
+}
+
+// model.learn, stopping at the target return when one is set, then the saves
+std::string RLLearnCode(const char* prefix, const std::string& environment, int64_t total_timesteps,
+                        float target_return, bool normalized) {
+    std::string code;
+    if (!std::isnan(target_return)) {
+        code += "\nclass StopAtReturn(BaseCallback):\n";
+        code += "    \"\"\"Stop once the last 100 episodes average the target.\"\"\"\n\n";
+        code += "    def _on_step(self):\n";
+        code += "        buffer = self.model.ep_info_buffer\n";
+        code += "        return not (len(buffer) >= 100 and sum(e[\"r\"] for e in buffer) / len(buffer) >= " +
+                PyNumber(target_return) + ")\n\n\n";
+        code += "model.learn(total_timesteps=" + std::to_string(total_timesteps) + ", callback=StopAtReturn())\n";
+    } else {
+        code += "model.learn(total_timesteps=" + std::to_string(total_timesteps) + ")\n";
+    }
+    code += "model.save(" + PyString(std::string(prefix) + "_" + environment) + ")\n";
+    if (normalized)
+        code += "env.save(" + PyString(std::string(prefix) + "_" + environment + "_vecnormalize.pkl") + ")\n";
+    return code;
+}
+
+// What SAC's, TD3's and DQN's scripts open with: what they train, the
+// imports (TD3's action noise adds numpy and NormalActionNoise), the
+// environment and the notes on the layers
+template <class Config>
+std::string OffPolicyScriptStart(const char* learner, const cyxwiz::RLTrainingConfiguration& rl,
+                                 const std::string& plugin_dir, const Config& c,
+                                 const std::vector<std::string>& notes, bool action_noise = false) {
+    std::string code;
+    code += std::string("# ") + learner + " on " + rl.environment.id + " x " + std::to_string(rl.copies) +
+            ", from the CyxWiz graph.\n";
+    code += "# Stable-Baselines3 on the Engine's own environments (pycyxwiz.rl): the same physics,\n";
+    code += std::string("# layers and settings as the graph's ") + learner + " node.\n";
+    code += "# Needs numpy, gymnasium, torch and stable_baselines3 (the Engine's python-embed has them).\n\n";
+    if (action_noise) code += "import numpy as np\n";
+    code += "import torch.nn as nn\n";
+    code += std::string("from stable_baselines3 import ") + learner + "\n";
+    if (!std::isnan(c.target_return)) code += "from stable_baselines3.common.callbacks import BaseCallback\n";
+    code += "from stable_baselines3.common.env_util import make_vec_env\n";
+    if (action_noise) code += "from stable_baselines3.common.noise import NormalActionNoise\n";
+    if (c.normalize_observations) code += "from stable_baselines3.common.vec_env import VecNormalize\n";
+    code += "from pycyxwiz import rl\n\n";
+    code += RLEnvironmentCode(rl, plugin_dir, c.seed, c.normalize_observations, false, c.gamma);
+    for (const auto& n : notes) code += "# " + n + "\n";
+    return code;
+}
+
+// model = <learner>( and the keyword arguments the three share, buffer_size to gradient_steps
+template <class Config>
+std::string OffPolicyModelStart(const char* learner, const Config& c) {
+    std::string code = std::string("model = ") + learner + "(\n";
+    code += "    \"MlpPolicy\",\n    env,\n";
+    code += "    buffer_size=" + std::to_string(c.buffer_size) + ",\n";
+    code += "    learning_starts=" + std::to_string(c.learning_starts) + ",\n";
+    code += "    batch_size=" + std::to_string(c.batch_size) + ",\n";
+    code += "    learning_rate=" + PyNumber(c.learning_rate) + ",\n";
+    code += "    gamma=" + PyNumber(c.gamma) + ",\n";
+    code += "    tau=" + PyNumber(c.tau) + ",\n";
+    code += "    train_freq=" + std::to_string(c.train_freq) + ",\n";
+    code += "    gradient_steps=" + std::to_string(c.gradient_steps) + ",\n";
+    return code;
+}
+
+// Their last keyword arguments (the seed, the CPU, verbose), then learning
+// and the saves; prefix names the saved files ("sac")
+template <class Config>
+std::string OffPolicyModelEnd(const char* prefix, const cyxwiz::RLTrainingConfiguration& rl, const Config& c) {
+    std::string code = "    seed=" + std::to_string(c.seed) + ",\n";
+    code += "    device=\"cpu\",\n    verbose=1,\n)\n\n";
+    return code + RLLearnCode(prefix, rl.environment.id, c.total_timesteps, c.target_return, c.normalize_observations);
+}
+
+// SAC's and TD3's policy_kwargs: the policy and Q widths with one activation
+// (the policy's, as MlpPolicy has one)
+std::string TwinQPolicyKwargs(const cyxwiz::RLTrainingConfiguration& rl, std::vector<std::string>& notes) {
+    std::string policy_act, q_act;
+    const std::string pi = NetArch(rl.policy_layers, policy_act, notes);
+    const std::string qf = NetArch(rl.q_layers, q_act, notes);
+    if (!q_act.empty() && !policy_act.empty() && q_act != policy_act)
+        notes.push_back("the Q layers' " + q_act + " becomes " + policy_act + " (MlpPolicy has one activation)");
+    const std::string activation = policy_act.empty() ? (q_act.empty() ? "nn.Identity" : q_act) : policy_act;
+    return "    policy_kwargs=dict(net_arch=dict(pi=" + pi + ", qf=" + qf + "), activation_fn=" + activation + "),\n";
+}
+
+// Stable-Baselines3's SAC on the graph's environment, layers and settings
+std::string SacCode(const cyxwiz::RLTrainingConfiguration& rl, const std::string& plugin_dir) {
+    const auto& c = rl.sac;
+    std::vector<std::string> notes;
+    const std::string policy_kwargs = TwinQPolicyKwargs(rl, notes);
+    std::string code = OffPolicyScriptStart("SAC", rl, plugin_dir, c, notes);
+    // SB3: "auto" learns the weight from 1.0, "auto_<x>" from x; a number keeps it fixed
+    const std::string ent_coef = !c.ent_coef_auto      ? PyNumber(c.ent_coef)
+                                 : c.ent_coef == 1.0f ? std::string("\"auto\"")
+                                                      : "\"auto_" + PyNumber(c.ent_coef) + "\"";
+    code += OffPolicyModelStart("SAC", c);
+    code += "    target_update_interval=" + std::to_string(c.target_update_interval) + ",\n";
+    code += "    ent_coef=" + ent_coef + ",\n";
+    code += "    target_entropy=" + (c.target_entropy_auto ? std::string("\"auto\"") : PyNumber(c.target_entropy)) +
+            ",\n";
+    code += policy_kwargs;
+    return code + OffPolicyModelEnd("sac", rl, c);
+}
+
+std::string Td3Code(const cyxwiz::RLTrainingConfiguration& rl, const std::string& plugin_dir) {
+    const auto& c = rl.td3;
+    std::vector<std::string> notes;
+    const std::string policy_kwargs = TwinQPolicyKwargs(rl, notes);
+    std::string code = OffPolicyScriptStart("TD3", rl, plugin_dir, c, notes, c.action_noise);
+    if (c.action_noise) {
+        // SB3 adds it to the actions scaled to [-1, 1], one draw per copy
+        code += "n_actions = env.action_space.shape[-1]\n";
+        code += "action_noise = NormalActionNoise(mean=np.zeros(n_actions), sigma=" + PyNumber(c.action_noise_std) +
+                " * np.ones(n_actions))\n\n";
+    }
+    code += OffPolicyModelStart("TD3", c);
+    code += "    policy_delay=" + std::to_string(c.policy_delay) + ",\n";
+    code += "    target_policy_noise=" + PyNumber(c.target_policy_noise) + ",\n";
+    code += "    target_noise_clip=" + PyNumber(c.target_noise_clip) + ",\n";
+    code += std::string("    action_noise=") + (c.action_noise ? "action_noise" : "None") + ",\n";
+    code += policy_kwargs;
+    return code + OffPolicyModelEnd("td3", rl, c);
+}
+
+// Stable-Baselines3's DQN on the graph's environment, Q layers and settings
+std::string DqnCode(const cyxwiz::RLTrainingConfiguration& rl, const std::string& plugin_dir) {
+    const auto& c = rl.dqn;
+    std::vector<std::string> notes;
+    std::string q_act;
+    const std::string qf = NetArch(rl.q_layers, q_act, notes);
+    const std::string activation = q_act.empty() ? "nn.Identity" : q_act;
+    std::string code = OffPolicyScriptStart("DQN", rl, plugin_dir, c, notes);
+    code += OffPolicyModelStart("DQN", c);
+    code += "    target_update_interval=" + std::to_string(c.target_update_interval) + ",\n";
+    code += "    exploration_fraction=" + PyNumber(c.exploration_fraction) + ",\n";
+    code += "    exploration_initial_eps=" + PyNumber(c.exploration_initial_eps) + ",\n";
+    code += "    exploration_final_eps=" + PyNumber(c.exploration_final_eps) + ",\n";
+    code += "    max_grad_norm=" + PyNumber(c.max_grad_norm) + ",\n";
+    code += "    policy_kwargs=dict(net_arch=" + qf + ", activation_fn=" + activation + "),\n";
+    return code + OffPolicyModelEnd("dqn", rl, c);
+}
+
 }  // namespace
 
-// Stable-Baselines3's PPO on the graph's environment (through pycyxwiz.rl,
+// Stable-Baselines3's PPO (or SAC, TD3 or DQN) on the graph's environment (through pycyxwiz.rl,
 // the Engine's own physics), layers and settings: the code of the run Train
 // starts in the Engine.
 std::string GraphCodeExporter::GenerateRLCode(const std::vector<int>& /*sorted_ids*/) const {
@@ -376,6 +631,13 @@ std::string GraphCodeExporter::GenerateRLCode(const std::vector<int>& /*sorted_i
         return BlockedCodegenConfiguration("PyTorch", "the RL graph does not compile yet: " + reasons);
     }
     const auto& rl = *config.rl;
+    const size_t colon = rl.environment_key.find(':');
+    const std::string provider = colon == std::string::npos ? "" : rl.environment_key.substr(0, colon);
+    std::string plugin_dir;
+    if (options_.plugin_dir) plugin_dir = options_.plugin_dir(provider);
+    if (rl.algorithm == cyxwiz::RLAlgorithm::SAC) return SacCode(rl, plugin_dir);
+    if (rl.algorithm == cyxwiz::RLAlgorithm::TD3) return Td3Code(rl, plugin_dir);
+    if (rl.algorithm == cyxwiz::RLAlgorithm::DQN) return DqnCode(rl, plugin_dir);
     const auto& c = rl.ppo;
     std::vector<std::string> notes;
     std::string policy_act, value_act;
@@ -385,14 +647,6 @@ std::string GraphCodeExporter::GenerateRLCode(const std::vector<int>& /*sorted_i
         notes.push_back("the value layers' " + value_act + " becomes " + policy_act + " (MlpPolicy has one activation)");
     const std::string activation = policy_act.empty() ? (value_act.empty() ? "nn.Identity" : value_act) : policy_act;
 
-    const size_t colon = rl.environment_key.find(':');
-    const std::string provider = colon == std::string::npos ? "" : rl.environment_key.substr(0, colon);
-    std::string plugin_dir;
-    if (options_.plugin_dir) plugin_dir = options_.plugin_dir(provider);
-
-    std::string settings;
-    for (const auto& [k, v] : rl.environment_settings) settings += ", " + k + "=" + PyString(v);
-
     std::string code;
     code += "# PPO on " + rl.environment.id + " x " + std::to_string(rl.copies) + ", from the CyxWiz graph.\n";
     code += "# Stable-Baselines3 on the Engine's own environments (pycyxwiz.rl): the same physics,\n";
@@ -400,21 +654,12 @@ std::string GraphCodeExporter::GenerateRLCode(const std::vector<int>& /*sorted_i
     code += "# Needs numpy, gymnasium, torch and stable_baselines3 (the Engine's python-embed has them).\n\n";
     code += "import torch.nn as nn\n";
     code += "from stable_baselines3 import PPO\n";
-    code += "from stable_baselines3.common.callbacks import BaseCallback\n";
+    if (!std::isnan(c.target_return)) code += "from stable_baselines3.common.callbacks import BaseCallback\n";
     code += "from stable_baselines3.common.env_util import make_vec_env\n";
     if (c.normalize_observations || c.normalize_rewards)
         code += "from stable_baselines3.common.vec_env import VecNormalize\n";
     code += "from pycyxwiz import rl\n\n";
-    if (!provider.empty() && provider != "cyxwiz.builtin") {
-        code += plugin_dir.empty() ? "# Load the plugin that offers it: rl.load_plugin(<its folder>)\n"
-                                   : "rl.load_plugin(r" + PyString(plugin_dir) + ")\n";
-    }
-    code += "env = make_vec_env(lambda: rl.Env(" + PyString(rl.environment.id) + settings + "), n_envs=" +
-            std::to_string(rl.copies) + ", seed=" + std::to_string(c.seed) + ")\n";
-    if (c.normalize_observations || c.normalize_rewards)
-        code += std::string("env = VecNormalize(env, norm_obs=") + (c.normalize_observations ? "True" : "False") +
-                ", norm_reward=" + (c.normalize_rewards ? "True" : "False") + ", gamma=" + PyNumber(c.gamma) + ")\n";
-    code += "\n";
+    code += RLEnvironmentCode(rl, plugin_dir, c.seed, c.normalize_observations, c.normalize_rewards, c.gamma);
     for (const auto& n : notes) code += "# " + n + "\n";
     code += "model = PPO(\n";
     code += "    \"MlpPolicy\",\n    env,\n";
@@ -434,21 +679,8 @@ std::string GraphCodeExporter::GenerateRLCode(const std::vector<int>& /*sorted_i
             (rl.environment.discrete_actions ? std::string() : ", log_std_init=" + PyNumber(c.log_std_init)) + "),\n";
     code += "    seed=" + std::to_string(c.seed) + ",\n";
     code += "    device=\"cpu\",\n    verbose=1,\n)\n\n";
-    if (!std::isnan(c.target_return)) {
-        code += "\nclass StopAtReturn(BaseCallback):\n";
-        code += "    \"\"\"Stop once the last 100 episodes average the target.\"\"\"\n\n";
-        code += "    def _on_step(self):\n";
-        code += "        buffer = self.model.ep_info_buffer\n";
-        code += "        return not (len(buffer) >= 100 and sum(e[\"r\"] for e in buffer) / len(buffer) >= " +
-                PyNumber(c.target_return) + ")\n\n\n";
-        code += "model.learn(total_timesteps=" + std::to_string(c.total_timesteps) + ", callback=StopAtReturn())\n";
-    } else {
-        code += "model.learn(total_timesteps=" + std::to_string(c.total_timesteps) + ")\n";
-    }
-    code += "model.save(" + PyString("ppo_" + rl.environment.id) + ")\n";
-    if (c.normalize_observations || c.normalize_rewards)
-        code += "env.save(" + PyString("ppo_" + rl.environment.id + "_vecnormalize.pkl") + ")\n";
-    return code;
+    return code + RLLearnCode("ppo", rl.environment.id, c.total_timesteps, c.target_return,
+                              c.normalize_observations || c.normalize_rewards);
 }
 
 std::optional<std::string>
@@ -495,6 +727,15 @@ GraphCodeExporter::FindUnsupportedSequentialLayerError(
                    ": code export does not support Conv3D (volume rows) yet; train it in Studio";
         }
         if (auto refusal = cyxwiz::ExtensionCodeExportRefusal(*node)) return refusal;
+        // A pool the Engine refuses to size is refused here too, with its reason.
+        if (node->type == NodeType::MaxPool2D || node->type == NodeType::AvgPool2D ||
+            node->type == NodeType::AdaptiveAvgPool) {
+            try {
+                spatial::ResolveGeometry(node->type, node->parameters, 0);
+            } catch (const std::invalid_argument& error) {
+                return EffectiveNodeName(*node) + ": " + error.what();
+            }
+        }
         switch (node->type) {
             case NodeType::CenterCrop:
             case NodeType::RandomCrop:
@@ -531,6 +772,120 @@ GraphCodeExporter::FindUnsupportedSequentialLayerError(
         }
     }
     return std::nullopt;
+}
+
+GraphCodeExporter::ModelGraph GraphCodeExporter::ReadModelGraph(const std::vector<int>& sorted_ids) const {
+    ModelGraph graph;
+    for (const int id : sorted_ids)
+        if (const MLNode* n = FindNodeById(id); n && IsForwardModelNode(*n)) graph.order.push_back(id);
+    for (size_t i = 0; i < graph.order.size(); ++i) graph.position[graph.order[i]] = i;
+    for (const int id : graph.order) {
+        const MLNode* n = FindNodeById(id);
+        auto& sources = graph.inputs[id];
+        sources.resize(n->inputs.size());
+        bool fed = false;
+        for (size_t i = 0; i < n->inputs.size(); ++i) {
+            for (const auto& link : links_) {
+                if (link.to_node != id || link.to_pin != n->inputs[i].id) continue;
+                sources[i].node = link.from_node;
+                if (const MLNode* from = FindNodeById(link.from_node))
+                    for (size_t pin = 0; pin < from->outputs.size(); ++pin)
+                        if (from->outputs[pin].id == link.from_pin) sources[i].pin = pin;
+                break;
+            }
+            if (sources[i].node && graph.position.count(sources[i].node)) {
+                graph.readers[sources[i].node].push_back(id);
+                fed = true;
+            }
+        }
+        if (!fed) ++graph.entry_nodes;
+    }
+    return graph;
+}
+
+const MLNode* GraphCodeExporter::FirstBranchNode(const ModelGraph& graph) const {
+    // The nodes the prediction is computed from (all of them without a loss
+    // or Output): a Plot or a statistics node beside them is not the model
+    std::set<int> path;
+    if (const ModelSource prediction = PredictionSource(graph); prediction.node) {
+        std::vector<int> stack{prediction.node};
+        while (!stack.empty()) {
+            const int id = stack.back();
+            stack.pop_back();
+            if (!path.insert(id).second) continue;
+            for (const ModelSource& source : graph.inputs.at(id))
+                if (source.node && graph.position.count(source.node)) stack.push_back(source.node);
+        }
+    } else {
+        path.insert(graph.order.begin(), graph.order.end());
+    }
+    const auto counts = [&](int id) { return path.count(id) || IsLayerCategoryNode(FindNodeById(id)->type); };
+    for (const int id : graph.order) {
+        const MLNode* n = FindNodeById(id);
+        if (!counts(id)) continue;
+        if (IsMergeNode(n->type) || n->type == NodeType::Split) return n;
+        // Two model inputs (a Tensor Dot, a second Data Input) or two readers
+        size_t sources = 0;
+        for (const ModelSource& source : graph.inputs.at(id))
+            if (source.node && graph.position.count(source.node)) ++sources;
+        if (sources > 1) return n;
+        size_t readers = 0;
+        if (const auto r = graph.readers.find(id); r != graph.readers.end())
+            for (const int reader : r->second)
+                if (counts(reader)) ++readers;
+        if (readers > 1) return n;
+    }
+    return nullptr;
+}
+
+GraphCodeExporter::ModelSource GraphCodeExporter::PredictionSource(const ModelGraph& graph) const {
+    const MLNode* reader = FindExportLossNode();
+    if (!reader)
+        for (const auto& node : nodes_)
+            if (node.type == NodeType::Output) reader = &node;
+    if (!reader || reader->inputs.empty()) return {};
+    for (const auto& link : links_) {
+        if (link.to_node != reader->id || link.to_pin != reader->inputs.front().id) continue;
+        ModelSource source;
+        source.node = link.from_node;
+        if (const MLNode* from = FindNodeById(link.from_node))
+            for (size_t pin = 0; pin < from->outputs.size(); ++pin)
+                if (from->outputs[pin].id == link.from_pin) source.pin = pin;
+        return graph.position.count(source.node) ? source : ModelSource{};
+    }
+    return {};
+}
+
+bool GraphCodeExporter::SplitsImageData(const MLNode& split) const {
+    if (ReadsFeatureMap(split)) return true;
+    const MLNode* at = &split;
+    for (size_t guard = 0; guard < nodes_.size() && !at->inputs.empty(); ++guard) {
+        const MLNode* source = nullptr;
+        for (const auto& link : links_)
+            if (link.to_node == at->id && link.to_pin == at->inputs.front().id) source = FindNodeById(link.from_node);
+        if (!source) return false;
+        if (source->type == NodeType::Flatten) return ReadsFeatureMap(*source);
+        if (!KeepsLayout(source->type)) return false;
+        at = source;
+    }
+    return false;
+}
+
+std::optional<std::string> GraphCodeExporter::FindBranchError(const std::vector<int>& sorted_ids,
+                                                              const char* framework) const {
+    const ModelGraph graph = ReadModelGraph(sorted_ids);
+    const MLNode* branch = FirstBranchNode(graph);
+    if (!branch) return std::nullopt;
+    size_t sources = 0;
+    for (const ModelSource& source : graph.inputs.at(branch->id))
+        if (source.node && graph.position.count(source.node)) ++sources;
+    const std::string what = branch->type == NodeType::Split ? "it splits a tensor in two"
+                             : IsMergeNode(branch->type)     ? "it merges branches"
+                             : sources > 1                   ? "it reads two tensors"
+                                                             : "two layers read its output";
+    return EffectiveNodeName(*branch) + ": code export writes " + framework +
+           " only as a straight chain of layers, and the graph branches here (" + what +
+           "); use the PyTorch export, or train it in Studio";
 }
 
 std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorted_ids) {
@@ -813,56 +1168,31 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     // / Concatenate combine their inputs. A plain chain writes none of this,
     // so its code is as before. Graphs with the word + POS fusion or several
     // inputs keep the chain form.
-    const auto is_merge = [](NodeType type) {
-        return type == NodeType::Add || type == NodeType::Multiply || type == NodeType::Average ||
-               type == NodeType::Concatenate;
-    };
-    const auto is_model_node = [&](const MLNode& n) {
-        if (IsBuiltInLossNodeType(n.type) || n.type == NodeType::Output || n.type == NodeType::SequenceTagOutput) return false;
-        switch (n.type) {
-            case NodeType::SGD: case NodeType::Adam: case NodeType::AdamW: case NodeType::RMSprop:
-            case NodeType::Adagrad: case NodeType::NAdam: case NodeType::StepLR: case NodeType::CosineAnnealing:
-            case NodeType::ReduceOnPlateau: case NodeType::ExponentialLR: case NodeType::WarmupScheduler:
-            case NodeType::L1Regularization: case NodeType::L2Regularization: case NodeType::ElasticNet:
-                return false;
-            default:
-                return true;
-        }
-    };
-    std::vector<int> model_order;  // model nodes in forward order
-    for (const int id : sorted_ids)
-        if (const MLNode* n = FindNodeById(id); n && is_model_node(*n)) model_order.push_back(id);
-    std::map<int, size_t> model_position;
-    for (size_t i = 0; i < model_order.size(); ++i) model_position[model_order[i]] = i;
-    // The node feeding input `index` of `n` (0 when none).
-    const auto source_of = [&](const MLNode& n, size_t index) {
-        if (index >= n.inputs.size()) return 0;
-        for (const auto& link : links_)
-            if (link.to_node == n.id && link.to_pin == n.inputs[index].id) return link.from_node;
-        return 0;
-    };
-    std::map<int, std::vector<int>> model_consumers;  // node -> the model nodes reading it
-    size_t source_nodes = 0;
-    for (const int id : model_order) {
-        const MLNode* n = FindNodeById(id);
-        bool has_source = false;
-        for (size_t i = 0; i < n->inputs.size(); ++i) {
-            const int from = source_of(*n, i);
-            if (from && model_position.count(from)) {
-                model_consumers[from].push_back(id);
-                has_source = true;
+    // A Split (A19) writes its two outputs as v<id>_0 and v<id>_1, and each
+    // reader reads the output its link comes from.
+    ModelGraph graph = ReadModelGraph(sorted_ids);
+    const bool follow_branches = fusion_embedding_layer.empty() && graph.entry_nodes <= 1;
+    if (!follow_branches) {
+        for (const int id : graph.order)
+            if (const MLNode* n = FindNodeById(id); n->type == NodeType::Split) {
+                modules_.clear();
+                return BlockedCodegenConfiguration(
+                    "PyTorch", EffectiveNodeName(*n) + ": code export writes a Split only in a graph with one input "
+                               "and no word + POS fusion; train it in Studio");
             }
-        }
-        if (!has_source) ++source_nodes;
     }
-    const bool follow_branches = fusion_embedding_layer.empty() && source_nodes <= 1;
+    const auto is_split = [this](int id) {
+        const MLNode* n = FindNodeById(id);
+        return n && n->type == NodeType::Split;
+    };
     std::set<int> saved;  // nodes whose output is kept as v<id>
     if (follow_branches) {
-        for (const auto& [from, readers] : model_consumers) {
+        for (const auto& [from, readers] : graph.readers) {
+            if (is_split(from)) continue;  // read through v<id>_<pin>
             bool keep = readers.size() > 1;
             for (const int reader : readers) {
-                if (is_merge(FindNodeById(reader)->type)) keep = true;
-                if (model_position[reader] != model_position[from] + 1) keep = true;
+                if (IsMergeNode(FindNodeById(reader)->type)) keep = true;
+                if (graph.position[reader] != graph.position[from] + 1) keep = true;
             }
             if (keep) saved.insert(from);
         }
@@ -870,25 +1200,33 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     const auto var = [](int id) { return "v" + std::to_string(id); };
     int current = 0;       // the node whose output `x` holds
     int pending_save = 0;  // a node to keep as v<id> before the next line
+    // What a reader of `source` reads: a Split's output, a kept output, or x
+    const auto read = [&](const ModelSource& source) -> std::string {
+        if (is_split(source.node)) return var(source.node) + "_" + std::to_string(source.pin);
+        return saved.count(source.node) ? var(source.node) : std::string("x");
+    };
+    const auto first_source = [&](const MLNode& n) {
+        const auto& sources = graph.inputs[n.id];
+        return sources.empty() ? ModelSource{} : sources.front();
+    };
 
     // Forward pass
     code += "    def forward(self, x):\n";
     layer_idx = 0;
+    std::string unwritten_layer;  // the first model layer the forward has no code for
     for (int node_id : sorted_ids) {
         const MLNode* node = FindNodeById(node_id);
         if (!node) continue;
 
-        if (follow_branches && model_position.count(node->id)) {
+        if (follow_branches && graph.position.count(node->id)) {
             if (pending_save) {
                 code += "        " + var(pending_save) + " = x\n";
                 pending_save = 0;
             }
-            if (is_merge(node->type)) {
+            if (IsMergeNode(node->type)) {
                 std::vector<std::string> parts;
-                for (size_t i = 0; i < node->inputs.size(); ++i) {
-                    const int from = source_of(*node, i);
-                    if (from) parts.push_back(saved.count(from) ? var(from) : std::string("x"));
-                }
+                for (const ModelSource& source : graph.inputs[node->id])
+                    if (source.node) parts.push_back(read(source));
                 std::string expr;
                 if (node->type == NodeType::Concatenate) {
                     expr = "torch.cat([";
@@ -904,8 +1242,39 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 if (saved.count(node->id)) pending_save = node->id;
                 continue;
             }
-            const int from = source_of(*node, 0);
-            if (from && from != current && saved.count(from)) code += "        x = " + var(from) + "\n";
+            const ModelSource from = first_source(*node);
+            if (from.node && (is_split(from.node) || (from.node != current && saved.count(from.node))))
+                code += "        x = " + read(from) + "\n";
+            if (node->type == NodeType::Split) {
+                // Output 1 = the first split_size entries along dim, Output 2 =
+                // the rest; dim counts the batch as 0, as torch does. The
+                // parameters are read as the compiler reads them.
+                int dim = 1, size = 1;
+                std::string refused;
+                try {
+                    dim = spatial::ParseIntParam(node->parameters, "dim", 1);
+                    size = spatial::ParseIntParam(node->parameters, "split_size", 1);
+                    if (dim == 0)
+                        refused = "Split dim 0 is the batch; split a sample dimension (dim 1 = features)";
+                    else if (size < 1)
+                        refused = "Split split_size must be at least 1";
+                    else if (SplitsImageData(*node))
+                        refused = "code export cannot write a Split of image data yet (the Engine holds it as "
+                                  "height, width, channel, torch channels first, so the parts would differ); "
+                                  "train it in Studio";
+                } catch (const std::exception& error) {
+                    refused = error.what();
+                }
+                if (!refused.empty()) {
+                    modules_.clear();
+                    return BlockedCodegenConfiguration("PyTorch", EffectiveNodeName(*node) + ": " + refused);
+                }
+                code += "        " + var(node->id) + "_0, " + var(node->id) + "_1 = torch.split(x, [" +
+                        std::to_string(size) + ", x.size(" + std::to_string(dim) + ") - " + std::to_string(size) +
+                        "], dim=" + std::to_string(dim) + ")\n";
+                current = 0;  // x is the Split's input, not one of its outputs
+                continue;
+            }
             current = node->id;
             if (saved.count(node->id)) pending_save = node->id;
         }
@@ -960,7 +1329,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 bool image = std::count(shape.begin(), shape.end(), ',') == 2;
                 if (image) {
                     image = false;
-                    for (const int reader : model_consumers[node->id]) {
+                    for (const int reader : graph.readers[node->id]) {
                         const MLNode* next = FindNodeById(reader);
                         if (next && (spatial::IsSpatialLayer(next->type) || spatial::IsGlobalPoolLayer(next->type)))
                             image = true;
@@ -1084,16 +1453,54 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
             case NodeType::PolicyHead:
             case NodeType::ValueHead:
             case NodeType::PPO:
+            case NodeType::QHead:
+            case NodeType::SAC:
+            case NodeType::TD3:
+            case NodeType::DQN:
+                break;
+
+            case NodeType::GlobalAvgPool:
+            case NodeType::GlobalMaxPool:
+                if (!NodeTypeToPythonLayer(*node).empty()) {
+                    code += "        x = self.layer" + std::to_string(layer_idx++) + "(x)\n";
+                } else if (LayoutRead(*node) == InputLayout::Sequence) {  // [batch, length, features]: over time
+                    code += std::string("        x = x.") +
+                            (node->type == NodeType::GlobalAvgPool ? "mean(dim=1)" : "amax(dim=1)") + "\n";
+                } else if (unwritten_layer.empty()) {
+                    // Pooled over the wrong axes, the script would train another network.
+                    unwritten_layer = EffectiveNodeName(*node) +
+                                      ": code export cannot tell whether it pools a feature map or a sequence here; "
+                                      "train it in Studio";
+                }
                 break;
 
             // Every other node with a module in __init__ (Conv2D, the pools,
             // ...) is called on x. Without this the forward left them out and
             // the layers after them called the wrong self.layerN (ORA-26).
+            // A model layer with no module here is not written at all: the
+            // export is refused below, naming it, instead of writing a model
+            // without it.
             default:
                 if (node->type != NodeType::PluginCustom && !NodeTypeToPythonLayer(*node).empty())
                     code += "        x = self.layer" + std::to_string(layer_idx++) + "(x)\n";
+                else if (node->type != NodeType::PluginCustom && GraphCompiler{}.IsModelLayer(node->type) &&
+                         unwritten_layer.empty())
+                    unwritten_layer = EffectiveNodeName(*node) + ": code export does not write " +
+                                      NodeTypeLabel(node->type) + " layers yet; train it in Studio";
                 break;
         }
+    }
+    // A model without one of its layers would run and train a different
+    // network (LeNet-5 lost both average pools): say which, and stop.
+    if (!unwritten_layer.empty()) {
+        modules_.clear();  // no module of this graph is written
+        return BlockedCodegenConfiguration("PyTorch", unwritten_layer);
+    }
+    if (follow_branches) {
+        const ModelSource prediction = PredictionSource(graph);
+        if (prediction.node &&
+            (is_split(prediction.node) || (prediction.node != current && saved.count(prediction.node))))
+            code += "        x = " + read(prediction) + "\n";
     }
     code += "        return x\n\n";
 
@@ -1345,6 +1752,9 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
     if (const auto error = FindDenseActivationConfigurationError(sorted_ids)) {
         return BlockedCodegenConfiguration("TensorFlow", *error);
     }
+    if (const auto error = FindBranchError(sorted_ids, "TensorFlow")) {
+        return BlockedCodegenConfiguration("TensorFlow", *error);
+    }
 
     for (int node_id : sorted_ids) {
         const MLNode* node = FindNodeById(node_id);
@@ -1487,6 +1897,9 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
         return BlockedCodegenConfiguration("Keras", *error);
     }
     if (const auto error = FindDenseActivationConfigurationError(sorted_ids)) {
+        return BlockedCodegenConfiguration("Keras", *error);
+    }
+    if (const auto error = FindBranchError(sorted_ids, "Keras")) {
         return BlockedCodegenConfiguration("Keras", *error);
     }
 
@@ -1782,8 +2195,9 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
             }
 
             case NodeType::Split: {
-                // Output 1 = the first split_size entries, Output 2 = the rest.
-                std::string split_size = GetParamOrDefault(*node, "split_size", "2");
+                // Output 1 = the first split_size entries, Output 2 = the rest;
+                // without the setting, 1, as the compiler reads it.
+                std::string split_size = GetParamOrDefault(*node, "split_size", "1");
                 std::string dim = GetParamOrDefault(*node, "dim", "1");
                 const std::string source = input_expr(*node, 0);
                 code += "        " + out + " = " + source + ".split([" + split_size + ", " + source +
@@ -2012,25 +2426,54 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     return code;
 }
 
-bool GraphCodeExporter::ReadsFeatureMap(const MLNode& node) const {
+// What a node reads, from its first input back through the layers that keep
+// the sample's layout (activations, normalization, Dropout, Identity, merges)
+// to one that sets it: a convolution or pool (a feature map), an Embedding,
+// a sequence-returning recurrent layer, attention or a transformer layer (a
+// sequence), or a Data Input / Reshape shape (three entries a feature map,
+// two a sequence).
+GraphCodeExporter::InputLayout GraphCodeExporter::LayoutRead(const MLNode& node) const {
     const MLNode* at = &node;
     for (size_t guard = 0; guard < nodes_.size(); ++guard) {
-        if (at->inputs.empty()) return false;
+        if (at->inputs.empty()) return InputLayout::Unknown;
         const MLNode* source = nullptr;
         for (const auto& link : links_)
             if (link.to_node == at->id && link.to_pin == at->inputs.front().id) source = FindNodeById(link.from_node);
-        if (!source) return false;
-        if (spatial::IsSpatialLayer(source->type)) return true;
-        if (source->type == NodeType::Reshape || source->type == NodeType::View) {
-            const auto shape = source->parameters.find("shape");
-            return shape != source->parameters.end() && std::count(shape->second.begin(), shape->second.end(), ',') == 2;
+        if (!source) return InputLayout::Unknown;
+        if (spatial::IsSpatialLayer(source->type)) return InputLayout::FeatureMap;
+        switch (source->type) {
+            case NodeType::Embedding:
+            case NodeType::MultiHeadAttention:
+            case NodeType::TransformerEncoder:
+            case NodeType::TransformerDecoder:
+            case NodeType::PositionalEncoding:
+            case NodeType::TimeDistributed:
+                return InputLayout::Sequence;
+            case NodeType::LSTM:
+            case NodeType::GRU:
+            case NodeType::RNN:
+                return PythonBoolLiteral(GetParamOrDefault(*source, "return_sequences", "false")) == "True"
+                           ? InputLayout::Sequence
+                           : InputLayout::Unknown;
+            case NodeType::Reshape:
+            case NodeType::View:
+            case NodeType::DataInput: {
+                const auto shape = source->parameters.find("shape");
+                if (shape == source->parameters.end()) return InputLayout::Unknown;
+                const auto commas = std::count(shape->second.begin(), shape->second.end(), ',');
+                return commas == 2 ? InputLayout::FeatureMap : commas == 1 ? InputLayout::Sequence : InputLayout::Unknown;
+            }
+            default:
+                break;
         }
-        if (!spatial::IsShapePreservingLayer(source->type) && source->type != NodeType::BatchNorm &&
-            source->type != NodeType::Dropout && source->type != NodeType::Add)
-            return false;
+        if (!KeepsLayout(source->type)) return InputLayout::Unknown;
         at = source;
     }
-    return false;
+    return InputLayout::Unknown;
+}
+
+bool GraphCodeExporter::ReadsFeatureMap(const MLNode& node) const {
+    return LayoutRead(node) == InputLayout::FeatureMap;
 }
 
 std::string GraphCodeExporter::InferredInputWidth(const MLNode& node) const {
@@ -2166,10 +2609,40 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
             break;
         }
 
+        // A pool sized as the Engine sizes it (the stride is the window when
+        // not set, "same" / "valid" padding resolved); an invalid one is
+        // refused before this (FindUnsupportedSequentialLayerError).
         case NodeType::MaxPool2D:
-            code = "nn.MaxPool2d(kernel_size=" + GetParamOrAliases(node, {"pool_size", "kernel_size"}, "2") +
-                   ", stride=" + GetParamOrDefault(node, "stride", "2") + ", padding=" +
-                   GetParamOrDefault(node, "padding", "0") + ")";
+        case NodeType::AvgPool2D: {
+            spatial::Geometry g;
+            try {
+                g = spatial::ResolveGeometry(node.type, node.parameters, 0);
+            } catch (const std::invalid_argument&) {
+                break;
+            }
+            code = std::string(node.type == NodeType::MaxPool2D ? "nn.MaxPool2d" : "nn.AvgPool2d") +
+                   "(kernel_size=" + std::to_string(g.kernel) + ", stride=" + std::to_string(g.stride) +
+                   ", padding=" + std::to_string(g.padding) + ")";
+            break;
+        }
+
+        case NodeType::AdaptiveAvgPool:
+            try {
+                code = "nn.AdaptiveAvgPool2d(output_size=" + std::to_string(spatial::AdaptiveOutputSize(node.parameters)) +
+                       ")";
+            } catch (const std::invalid_argument&) {  // refused before this, with the reason
+            }
+            break;
+
+        // On a feature map: one value per channel, as [batch, channels] rows
+        // (the Engine's GlobalAvgPool2D). On a sequence the forward takes the
+        // mean / max over time instead, with no module.
+        case NodeType::GlobalAvgPool:
+        case NodeType::GlobalMaxPool:
+            if (ReadsFeatureMap(node))
+                code = std::string("nn.Sequential(") +
+                       (node.type == NodeType::GlobalAvgPool ? "nn.AdaptiveAvgPool2d(1)" : "nn.AdaptiveMaxPool2d(1)") +
+                       ", nn.Flatten())";
             break;
 
         case NodeType::BatchNorm:
