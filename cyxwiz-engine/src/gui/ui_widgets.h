@@ -60,7 +60,9 @@ void StatusChip(Status status, const char* text = nullptr);
 // "Status:" followed by the icon and word of each status, muted.
 void StatusLegend(std::initializer_list<Status> statuses);
 // Tinted pill with a dot and `text` in any colour (a truth status, an
-// implementation state). `ChipWidth` is the width it will take.
+// implementation state). After SameLine it moves to the next line when the
+// room left is too small; it wraps only when a whole line is. `ChipWidth` is
+// the width it will take on one line.
 void Chip(const char* text, const ImVec4& colour);
 float ChipWidth(const char* text);
 
