@@ -386,6 +386,14 @@ module. A provider that has no results yet is used. Results of a device whose
 evidence is no longer current (another GPU in the slot, another driver or
 runtime) are not applied either.
 
+A **Server Node** on the same machine reads the same evidence: it applies the
+results the same way when it starts, `cyxwiz-server-daemon --doctor` prints
+one line per provider check, and the node reports each check (family,
+provider, result, reason, and the module's version and SHA-256) with its
+verified routes when it registers. The provider modules and results are part
+of the node's environment fingerprint. The central server does not choose
+nodes by them.
+
 ## One training run per GPU
 
 A training run on a GPU (a model graph's Train, cross-validation, or PPO)

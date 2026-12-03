@@ -35,6 +35,47 @@ cd build\windows-release\bin\Release
 The benchmark result is reported to the central server at registration, so
 nodes are ranked by measured speed.
 
+### GPU provider checks
+
+When the Engine's or the installer's **Verify** has checked the GPU providers
+of a device (see the Engine's docs/usage/gpu_providers.md, "Verify checks the
+providers too"), `--doctor` prints one `Provider check` line per check:
+
+```text
+  OK    Provider check: arrayfire_cuda:0 recurrent: cyxwiz.nvidia-cublas-cell verified
+  WARN  Provider check: arrayfire_cuda:0 attention_normalization: cyxwiz.nvidia-cublas-cell failed - provider_failed_verification at parity: largest difference 0.31
+```
+
+Each line names the route, the operation family, the provider and the result
+(verified, failed, timed out, crashed, absent, not checked), and for any
+result but verified the reason code, the check step and what it found. A
+provider line is never a FAIL: the node still takes jobs, and ArrayFire runs
+what a provider left out would have. A route with no provider results prints
+no provider line.
+
+The daemon applies the same results when it starts, after it has loaded the
+route evidence and found its devices, and logs one line at Info ("Provider
+checks applied: ..."): a provider whose check failed, timed out or crashed
+on a device, for the provider module the daemon loads, is left out on that
+device for every operation. Results checked against another module (after a
+GPU pack or node update) change nothing, and a provider with no results is
+used. The `--benchmark` route measurement applies them the same way, so it
+measures the path jobs take.
+
+### What the node reports at registration
+
+Per verified route: the backend and device, the device's identity, driver
+and runtime, whether every route operation passed, the training benchmark,
+and each provider check of the route (operation family, provider, the
+entry's status, the provider module's version and SHA-256, the result, and
+the reason when not verified). The environment fingerprint, also attached to
+every job result, covers the build, the OS, each route's identity, driver,
+runtime and verdict, and each provider check's module (file, version, ABI,
+SHA-256) and result. It changes when a provider module is updated or a check
+gives another result; the time a check took, its measured difference and its
+wording do not change it, and a route with no provider results adds nothing
+to it. The central server does not choose nodes by provider checks.
+
 ## 3. Run it
 
 What a node needs to agree on with the network:

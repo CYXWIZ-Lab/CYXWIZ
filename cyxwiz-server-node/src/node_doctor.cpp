@@ -12,6 +12,7 @@
 #include <cyxwiz/cyxwiz.h>
 #include <spdlog/fmt/fmt.h>
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 
@@ -24,6 +25,20 @@ std::string RouteName(const RouteQualificationRecord& route) {
 
 std::string Gigabytes(std::uint64_t bytes) {
     return fmt::format("{:.1f} GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+}
+
+// One of Verify's provider checks: "arrayfire_cuda:0 recurrent: <provider>
+// verified", and when not verified " - <reason> at <step>: <what it found>"
+DoctorCheck ProviderCheck(const RouteQualificationRecord& route, const ComputePathEvidence& path) {
+    std::string result = ComputePathEvidenceResultName(path.result);
+    std::replace(result.begin(), result.end(), '_', ' ');
+    std::string detail = RouteName(route) + " " + path.family + ": " + path.provider_id + " " + result;
+    if (path.result == ComputePathEvidenceResult::Verified) return {"Provider check", DoctorStatus::Ok, detail};
+    std::string why = path.reason;
+    if (!path.stage.empty()) why += (why.empty() ? "at " : " at ") + path.stage;
+    if (!path.detail.empty()) why += (why.empty() ? "" : ": ") + path.detail;
+    if (!why.empty()) detail += " - " + why;
+    return {"Provider check", DoctorStatus::Warn, detail};
 }
 
 }  // namespace
@@ -69,6 +84,12 @@ std::vector<DoctorCheck> EvaluateNodeReadiness(const DoctorFacts& facts) {
                                           facts.capability.compute_score_route) +
                                   (failed.empty() ? std::string{} : "; failed on " + failed)});
         }
+    }
+
+    // Verify's provider checks, one line each (GPU routes only). Never a
+    // failure: a provider left out on a device leaves the work to ArrayFire
+    for (const auto& entry : routes) {
+        for (const auto& path : entry.route.compute_paths) checks.push_back(ProviderCheck(entry.route, path));
     }
 
     if (!facts.preferred_route) {
