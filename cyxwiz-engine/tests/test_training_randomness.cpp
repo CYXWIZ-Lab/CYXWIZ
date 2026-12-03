@@ -87,24 +87,21 @@ Result Run(const std::filesystem::path& path,DeviceType device,int seed,int data
     SetPendingExecutionDeviceSelection(device,0);
     std::exception_ptr error;
     std::thread worker([&]{try{
-        if(seed==-1){
-            const auto activated=Device(device,0).ActivateExact(true);
-            Require(activated.success&&activated.execution_validated,"unset probe activation");
-            SeedCurrentArrayFireRandomEngine(52);
-        }
         executor.Train(2,2,[&](int,int,int,float loss,float){
             Require(std::isfinite(loss),"finite training loss");result.losses.push_back(loss);
             const ScopedArrayFireHostSyncAttribution output(ArrayFireHostSyncCategory::DebugSampleDump,"ModelSeedTest::OptimizerSnapshot");
             result.updates.push_back(Weights(*executor.GetModel()));
         },nullptr,[&](const TrainingMetrics& metrics){result.metrics=metrics;});
         Require(result.metrics.optimizer_step_count==4,"two epochs must execute four optimizer updates");
+        // An unseeded run draws its seed and records it (TOFIX242 2.1b, owner Q3).
+        const int expected_seed=seed>=0?seed:result.metrics.randomness.model_seed;
         result.final=Weights(*executor.GetModel());
         auto& trace=TrainingTraceCollector::Instance();
         for(int i=0;i<250;++i)trace.RecordRuntimeEvent("SeedRetentionProbe","bounded event queue");
         trace.FinishRun("completed");
         const auto snapshot=trace.Snapshot();
         const auto persisted=TrainingTraceCollector::LoadLastTrace();
-        Require(snapshot.randomness.model_seed==seed&&persisted&&persisted->randomness.model_seed==seed,
+        Require(snapshot.randomness.model_seed==expected_seed&&persisted&&persisted->randomness.model_seed==expected_seed,
                 "seed provenance must survive event eviction and trace reload");
         std::filesystem::copy_file(GetDebugRunRoot()/"current_training_trace.json",path/"training_trace.json",
                                    std::filesystem::copy_options::overwrite_existing);
@@ -112,7 +109,7 @@ Result Run(const std::filesystem::path& path,DeviceType device,int seed,int data
         const auto saved=checkpoints.SaveCheckpoint(*executor.GetModel(),nullptr,result.metrics,"provenance");
         Require(!saved.empty(),"checkpoint write");
         const auto loaded=checkpoints.LoadCheckpoint(*executor.GetModel(),nullptr,"provenance");
-        Require(loaded&&loaded->randomness.model_seed==seed&&loaded->randomness.dataloader_seed==data_seed,"checkpoint seed roundtrip");
+        Require(loaded&&loaded->randomness.model_seed==expected_seed&&loaded->randomness.dataloader_seed==data_seed,"checkpoint seed roundtrip");
         Require(!checkpoints.InspectCheckpoint("provenance").can_exact_resume,"seed must not advertise exact resume");
         const auto metadata_path=std::filesystem::path(saved)/"metadata.json";
         nlohmann::json metadata;
@@ -129,7 +126,10 @@ Result Run(const std::filesystem::path& path,DeviceType device,int seed,int data
     Require(result.losses.size()==4&&result.updates.size()==4,"batch reporting/update cadence");
     Require(result.initial!=result.final,"optimizer must update model weights");
     Require(result.output1!=result.output2,"dropout stream must advance");
-    Require(result.metrics.randomness.model_seed==seed,"effective seed in metrics");
+    if(seed>=0)Require(result.metrics.randomness.model_seed==seed&&!result.metrics.randomness.model_seed_drawn,
+                       "effective seed in metrics");
+    else Require(result.metrics.randomness.model_seed>=0&&result.metrics.randomness.model_seed_drawn&&
+                 !result.metrics.randomness.generator.empty(),"an unseeded run must draw and record its seed");
     return result;
 }
 }
@@ -139,6 +139,8 @@ int RunTrainingRandomnessTests(const std::string& backend){try{
     Require(backend=="cpu"||backend=="cuda"||backend=="opencl","backend");
     const auto device=backend=="cpu"?DeviceType::CPU:backend=="cuda"?DeviceType::CUDA:DeviceType::OPENCL;
     const auto directory=std::filesystem::current_path()/("model_seed_"+backend);
+    // The test's own folder, cleared so a rerun counts only its own previews.
+    std::filesystem::remove_all(directory);
     std::filesystem::create_directories(directory);
     const ScopedDebugRunRootOverrideForTesting debug_root(directory/"debug_runs");
     test::InstallQualifiedRouteSnapshot();
@@ -167,8 +169,11 @@ int RunTrainingRandomnessTests(const std::string& backend){try{
     Require(shuffled.initial==a.initial&&shuffled.output1==a.output1,"DataLoader seed must not change model initialization/dropout start");
     Require(shuffled.losses!=a.losses,"changed DataLoader seed must alter shuffled training");
     const auto unset=Run(directory/"unset",device,-1,42);
-    Require(unset.initial==a.initial&&unset.losses==a.losses&&unset.metrics.randomness.generator.empty(),"unset seed must leave the worker RNG unchanged");
-    nlohmann::json result={{"backend",backend},{"runs",6},{"epoch_previews_preserve_training",true},{"initial_parameter_values",a.initial.size()},
+    // The drawn seed replays the unseeded run exactly, as a seeded run replays.
+    const auto replay=Run(directory/"replay",device,unset.metrics.randomness.model_seed,42);
+    Require(replay.initial==unset.initial&&replay.losses==unset.losses&&replay.updates==unset.updates&&replay.final==unset.final,
+            "the drawn seed must replay the unseeded run exactly");
+    nlohmann::json result={{"backend",backend},{"runs",7},{"epoch_previews_preserve_training",true},{"initial_parameter_values",a.initial.size()},
         {"optimizer_updates_per_run",a.updates.size()},{"exact_worker_replay",true},
         {"dropout_advances",true},{"model_and_data_seed_independent",true},
         {"checkpoint_provenance_roundtrip",true},{"exact_resume_supported",false},
