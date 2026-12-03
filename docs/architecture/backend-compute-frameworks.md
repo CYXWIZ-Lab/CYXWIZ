@@ -254,8 +254,29 @@ reads them into `RouteQualificationRecord::compute_paths`, an optional key
 of the evidence file (schema 1): a check the process ended in becomes
 `crashed`, `timed_out` or `failed`, the ones after it `not_checked`, and the
 route stays certified, so a pack install is neither refused nor rolled back
-for a provider. The evidence is recorded only; nothing applies it to the
-registry yet.
+for a provider.
+
+**The evidence becomes the veto.** `ApplyComputePathEvidence(snapshot,
+devices)` (`core/compute_path_evidence.h`, training core; the installer never
+compiles it) applies the evidence of each GPU route that is current for this
+machine, by the snapshot's own rule (`EvaluateRouteQualification` against
+the discovered route: the physical device, the runtime pack, the driver, the
+operation contract). An entry judges only the provider module loaded now
+(file, `Version()`, ABI and SHA-256 equal to
+`DescribeNeuralProviderModule`'s; an unknown hash judges nothing).
+`failed`, `timed_out` and `crashed` mark the provider failed on that device
+(`MarkFailedVerification`), with a detail that names the checks and says the
+provider is left out there for every operation; `verified` takes a mark off
+(`ClearFailedVerification`) unless another entry of the same provider and
+device failed. Evidence for another module, a route that is not current,
+`absent` and `not_checked` change nothing, and a provider with no evidence is
+used (the run's record judges it). It returns a summary (each entry's use:
+vetoed, verified, other module, stale route, not judged) whose
+`OutcomeLine()` the caller logs at Info. The Engine applies it after the
+evidence is installed at start, and after each Verify that publishes, on the
+first frame no run holds a device (a mark takes effect at once for every
+reader of the registry). The loaded-module lookup is a parameter, so the
+tests judge stub providers against a stand-in module.
 
 **The target is the run's bound device.** Wherever the Engine binds a run's
 device (`ScopedExecutionDeviceContext`: training, Run Test, RL training; the

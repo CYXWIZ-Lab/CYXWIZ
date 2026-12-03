@@ -351,9 +351,40 @@ for it.
 
 The results are saved with the device's verification evidence (in the
 `compute/` folder of [your user files](user_files.md)), with the provider
-module checked: its file, version, ABI and SHA-256. In this version they are
-recorded only: a run still uses a provider whose check failed. An evidence
-file saved by an earlier Engine has no provider results and loads as before.
+module checked: its file, version, ABI and SHA-256. An evidence file saved by
+an earlier Engine has no provider results and loads as before.
+
+### When a provider failed its check
+
+The Engine uses the results when it starts and after each Verify that saves
+new evidence (once no run is training; a run that is going keeps the
+providers it started with). A provider whose check **failed**, **timed out**
+or **crashed** on a device is left out on that device: ArrayFire computes
+what it would have, on the same device. It is left out for every operation
+on that device, not only the one whose check failed. Another device keeps
+it, also one of the same family.
+
+What you see:
+
+- **Console** (and the Engine log): one line naming the provider, the device,
+  the check that failed and why, with `provider_failed_verification`, and one
+  line saying what the Engine applied.
+- **Compile**: the layer's row says "No native provider runs it:" with
+  "NVIDIA provider failed its check on this device. Run Verify again in
+  Preferences > Devices." (or the OpenCL or oneAPI provider).
+- **Strict + path**: a run that expects the provider is refused before it
+  starts, with the same words.
+- **The run's trace** (Studio Debugger): the operations ArrayFire ran in its
+  place, with the same reason.
+
+To use the provider again, fix the cause (often the GPU driver or the GPU
+pack), then run **Verify** again: a check that passes lifts it at once.
+Evidence is applied only to the provider module it checked (the same file,
+version, ABI and SHA-256): after an update of the GPU pack or the Engine, old
+results judge nothing, and the provider is used until a Verify checks the new
+module. A provider that has no results yet is used. Results of a device whose
+evidence is no longer current (another GPU in the slot, another driver or
+runtime) are not applied either.
 
 ## One training run per GPU
 

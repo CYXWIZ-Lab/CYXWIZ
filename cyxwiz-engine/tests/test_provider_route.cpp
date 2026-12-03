@@ -7,6 +7,7 @@
 // runs on ArrayFire CPU and never meets a real provider.
 
 #include "../../cyxwiz-backend/src/core/device_enumeration_count.h"
+#include "../src/core/compute_path_evidence.h"
 #include "../src/core/compute_path_record.h"
 #include "../src/core/execution_device_preferences.h"
 #include "../src/core/execution_placement_plan.h"
@@ -1427,6 +1428,110 @@ void TestStrictPathRefusalGroupsParts() {
           "three parts in a list");
 }
 
+// A provider of a device family that takes nothing: it stands in for a real
+// provider's id where that provider is not registered
+class DecliningProvider final : public cyxwiz::INeuralNetworkProvider {
+public:
+    DecliningProvider(const char* id, cyxwiz::DeviceType platform) : id_(id), platform_(platform) {}
+    const char* ProviderId() const override { return id_; }
+    cyxwiz::DeviceType Platform() const override { return platform_; }
+    std::string Version() const override { return std::string(id_) + " 0.0.1 / route test"; }
+    cyxwiz::NeuralCapability QueryCapability(const cyxwiz::NeuralOpRequest&) const override {
+        cyxwiz::NeuralCapability capability;
+        capability.detail = "the stand-in takes nothing";
+        return capability;
+    }
+    cyxwiz::NeuralResourceEstimate EstimateResources(const cyxwiz::NeuralOpRequest&) const override { return {}; }
+    cyxwiz::NeuralOpStatus Execute(const cyxwiz::NeuralOpRequest&, cyxwiz::NeuralOpBuffers&) override {
+        cyxwiz::NeuralOpStatus status;
+        status.detail = "the stand-in runs nothing";
+        return status;
+    }
+
+private:
+    const char* id_;
+    cyxwiz::DeviceType platform_;
+};
+
+// A provider whose check failed in Verify (the evidence applied for the
+// module loaded now) is left out on that device: a Strict + path run on it is
+// refused before it starts, naming the failed check and what to do. Plan
+// level: no CUDA device is used. Where no NVIDIA provider is registered, a
+// stub under its id stands in for it (it takes nothing).
+void TestStrictPathNamesFailedCheck() {
+    using cyxwiz::ExecutionPolicy;
+    constexpr const char* kNvidia = "cyxwiz.nvidia-cublas-cell";
+    const cyxwiz::NeuralDeviceTarget device{cyxwiz::DeviceType::CUDA, 0};
+    auto& registry = cyxwiz::NeuralProviderRegistry::Instance();
+    bool registered = false;
+    for (const auto& provider : registry.List())
+        if (std::string(provider->ProviderId()) == kNvidia) registered = true;
+    struct Restore {
+        cyxwiz::NeuralProviderRegistry& registry;
+        bool stub;
+        ~Restore() {
+            registry.ClearFailedVerification("cyxwiz.nvidia-cublas-cell", {cyxwiz::DeviceType::CUDA, 0});
+            if (stub) registry.UnregisterForTesting("cyxwiz.nvidia-cublas-cell");
+        }
+    } restore{registry, !registered};
+    if (!registered) registry.Register(std::make_shared<DecliningProvider>(kNvidia, cyxwiz::DeviceType::CUDA));
+
+    cyxwiz::LoadedProviderModule module;
+    module.provider_id = kNvidia;
+    module.file = "cyxwiz-nvidia-provider.dll";
+    module.version = "cyxwiz.nvidia-cublas-cell 0.8.0 / route test";
+    module.abi = 4;
+    module.sha256 = std::string(64, 'd');
+    cyxwiz::ComputePathEvidence failed;
+    failed.family = "recurrent";
+    failed.provider_id = kNvidia;
+    failed.status = "shipped";
+    failed.result = cyxwiz::ComputePathEvidenceResult::Failed;
+    failed.stage = "parity";
+    failed.detail = "LSTM differs from ArrayFire's CPU backend by 0.02 of its largest value";
+    failed.module_file = module.file;
+    failed.module_version = module.version;
+    failed.module_abi = module.abi;
+    failed.module_sha256 = module.sha256;
+    cyxwiz::RouteQualificationRecord record;
+    record.type = cyxwiz::DeviceType::CUDA;
+    record.device_id = 0;
+    record.physical_fingerprint = "pci:test:0000:01:00.0";
+    record.operation_count = cyxwiz::kRouteQualificationOperationCount;
+    record.pass_count = record.operation_count;
+    record.certified = true;
+    record.compute_paths = {failed};
+    cyxwiz::RouteQualificationSnapshot snapshot;
+    snapshot.matrix_id = cyxwiz::kRouteQualificationMatrixId;
+    snapshot.routes = {record};
+    cyxwiz::DeviceInfo route;
+    route.type = cyxwiz::DeviceType::CUDA;
+    route.device_id = 0;
+    route.physical_fingerprint = record.physical_fingerprint;
+    route.physical_fingerprint_known = true;
+    const auto loaded = [module](cyxwiz::DeviceType platform) {
+        return platform == cyxwiz::DeviceType::CUDA ? std::optional<cyxwiz::LoadedProviderModule>(module)
+                                                     : std::nullopt;
+    };
+    const auto summary = cyxwiz::ApplyComputePathEvidence(snapshot, {route}, loaded);
+    Check(summary.left_out.size() == 1 && registry.FailedVerification(kNvidia, device),
+          "the failed check leaves the NVIDIA provider out on CUDA device 0: " + summary.OutcomeLine());
+
+    const auto plan =
+        cyxwiz::BuildExecutionPlacementPlan(LstmConfig(), DeviceContext("arrayfire_cuda", ExecutionPolicy::StrictPath));
+    const auto* entry = LstmEntry(plan);
+    Check(entry && entry->planned_path == "arrayfire" &&
+              entry->path_reason ==
+                  cyxwiz::BackendFallbackReasonName(cyxwiz::BackendFallbackReason::ProviderFailedVerification),
+          "the LSTM is planned on ArrayFire because its provider failed its check: " +
+              (entry ? entry->path_reason : std::string("no entry")));
+    Check(!plan.IsStrictlyExecutable() &&
+              plan.StrictBlockerSummary() ==
+                  "The recurrent layer LSTM should run on the NVIDIA provider on CUDA, but would run on ArrayFire: "
+                  "NVIDIA provider failed its check on this device. Run Verify again in Preferences > Devices.",
+          "Strict + path refuses the run and names the failed check: " + plan.StrictBlockerSummary());
+}
+
 int main() {
     if (!cyxwiz::test::BeginOracleTest("test_provider_route")) return 1;
     // With no device asked for, run where the stub provider serves (the
@@ -1453,6 +1558,7 @@ int main() {
     TestTrace();
     TestStrictPathPlan();
     TestStrictPathRefusalGroupsParts();
+    TestStrictPathNamesFailedCheck();
     TestRLPlan();
     TestMidRunDecline();
     TestUnplannedPart();

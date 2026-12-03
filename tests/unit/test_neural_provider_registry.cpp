@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "algorithms/providers/neural_provider_absence.h"
+#include "core/compute_path_evidence.h"
 #include "algorithms/providers/neural_provider_modules.h"
 #include "core/sha256_digest.h"
 
@@ -18,7 +19,9 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -858,3 +861,226 @@ TEST_CASE("The oneAPI kernel library is checked for its version",
           "Engine version, then restart the Engine.");
 }
 #endif
+
+// ---- Verify's provider evidence, applied (ApplyComputePathEvidence) --------
+
+namespace {
+
+constexpr const char* kEvidenceStub = "cyxwiz.test-stub-evidence";
+
+// The module the evidence was checked against, and the one "loaded now"
+cyxwiz::LoadedProviderModule EvidenceModule() {
+    cyxwiz::LoadedProviderModule module;
+    module.provider_id = kEvidenceStub;
+    module.file = "cyxwiz-test-provider.dll";
+    module.version = "cyxwiz.test-stub-evidence 1.2.3 / evidence fixture";
+    module.abi = 4;
+    module.sha256 = std::string(64, 'b');
+    return module;
+}
+
+cyxwiz::ComputePathEvidence EvidenceEntry(const char* family, cyxwiz::ComputePathEvidenceResult result,
+                                          const cyxwiz::LoadedProviderModule& module = EvidenceModule()) {
+    cyxwiz::ComputePathEvidence entry;
+    entry.family = family;
+    entry.provider_id = kEvidenceStub;
+    entry.status = "shipped";
+    entry.result = result;
+    if (result == cyxwiz::ComputePathEvidenceResult::Failed) {
+        entry.stage = "parity";
+        entry.detail = "LSTM differs from ArrayFire's CPU backend by 0.02 of its largest value";
+    }
+    entry.module_file = module.file;
+    entry.module_version = module.version;
+    entry.module_abi = module.abi;
+    entry.module_sha256 = module.sha256;
+    return entry;
+}
+
+// A current CUDA route (device 0) whose evidence holds `entries`, and the
+// route as this machine discovers it
+cyxwiz::RouteQualificationSnapshot EvidenceSnapshot(std::vector<cyxwiz::ComputePathEvidence> entries) {
+    cyxwiz::RouteQualificationRecord record;
+    record.type = cyxwiz::DeviceType::CUDA;
+    record.device_id = 0;
+    record.physical_fingerprint = "pci:test:0000:01:00.0";
+    record.operation_count = cyxwiz::kRouteQualificationOperationCount;
+    record.pass_count = record.operation_count;
+    record.certified = true;
+    record.compute_paths = std::move(entries);
+    cyxwiz::RouteQualificationSnapshot snapshot;
+    snapshot.matrix_id = cyxwiz::kRouteQualificationMatrixId;
+    snapshot.routes = {record};
+    return snapshot;
+}
+
+std::vector<cyxwiz::DeviceInfo> EvidenceDevices(const std::string& fingerprint = "pci:test:0000:01:00.0") {
+    cyxwiz::DeviceInfo route;
+    route.type = cyxwiz::DeviceType::CUDA;
+    route.device_id = 0;
+    route.physical_fingerprint = fingerprint;
+    route.physical_fingerprint_known = true;
+    return {route};
+}
+
+std::optional<cyxwiz::LoadedProviderModule> LoadedEvidenceModule(cyxwiz::DeviceType platform) {
+    if (platform != cyxwiz::DeviceType::CUDA) return std::nullopt;
+    return EvidenceModule();
+}
+
+}  // namespace
+
+// What Verify's provider checks do to the registry: a check that failed,
+// timed out or crashed for the module loaded now leaves the provider out on
+// that device; a check of another module, of a route whose evidence is not
+// current, or that judged nothing changes nothing; a check that passes again
+// lifts it. A stub provider on CUDA and a stand-in for the loaded module: no
+// GPU is used (a real CUDA provider, when registered, declines the fixture).
+TEST_CASE("Verify's provider evidence leaves a provider out only for the module and device it judged",
+          "[gpu_execution][neural_provider][qualification][compute_path]") {
+    using cyxwiz::ApplyComputePathEvidence;
+    using cyxwiz::BackendFallbackReason;
+    using cyxwiz::ComputePathEvidenceResult;
+    using cyxwiz::ComputePathEvidenceUse;
+    using cyxwiz::DeviceType;
+    const cyxwiz::NeuralDeviceTarget checked{DeviceType::CUDA, 0};
+    const cyxwiz::NeuralDeviceTarget other{DeviceType::CUDA, 1};
+    auto& registry = cyxwiz::NeuralProviderRegistry::Instance();
+    struct Removed {
+        cyxwiz::NeuralProviderRegistry& registry;
+        ~Removed() {
+            registry.ClearFailedVerification(kEvidenceStub, {DeviceType::CUDA, 0});
+            registry.UnregisterForTesting(kEvidenceStub);
+        }
+    } removed{registry};
+    registry.Register(std::make_shared<PlatformStubProvider>(kEvidenceStub, DeviceType::CUDA));
+    const auto request_on = [](const cyxwiz::NeuralDeviceTarget& target) {
+        cyxwiz::NeuralOpRequest request = MakeFixtureRequest(target.platform);
+        request.target = target;
+        return request;
+    };
+    const auto served_by_stub = [&](const cyxwiz::NeuralDeviceTarget& target) {
+        const auto found = registry.FindSupporting(request_on(target));
+        return found != nullptr && std::string(found->ProviderId()) == kEvidenceStub;
+    };
+    REQUIRE(served_by_stub(checked));
+
+    SECTION("failed, timed out or crashed for this module and device: left out there, with its reason") {
+        for (const auto result : {ComputePathEvidenceResult::Failed, ComputePathEvidenceResult::TimedOut,
+                                  ComputePathEvidenceResult::Crashed}) {
+            INFO(cyxwiz::ComputePathEvidenceResultName(result));
+            const auto summary = ApplyComputePathEvidence(EvidenceSnapshot({EvidenceEntry("recurrent", result)}),
+                                                          EvidenceDevices(), LoadedEvidenceModule);
+            CHECK(registry.FindSupporting(request_on(checked)) == nullptr);
+            CHECK(cyxwiz::WhyNoNeuralProviderServes(checked, cyxwiz::NeuralOp::LstmForward).reason ==
+                  BackendFallbackReason::ProviderFailedVerification);
+            std::string detail;
+            REQUIRE(registry.FailedVerification(kEvidenceStub, checked, &detail));
+            // One family's check leaves the provider out for every operation:
+            // the detail says so, so the reason's sentence is true
+            CHECK(detail.find("recurrent") != std::string::npos);
+            CHECK(detail.find("every operation") != std::string::npos);
+            // The device's other devices keep it
+            CHECK(served_by_stub(other));
+            REQUIRE(summary.entries.size() == 1);
+            CHECK(summary.entries[0].use == ComputePathEvidenceUse::Vetoed);
+            CHECK(summary.Count(ComputePathEvidenceUse::Vetoed) == 1);
+            REQUIRE(summary.left_out.size() == 1);
+            CHECK(summary.left_out[0] == std::string(kEvidenceStub) + " on cuda device 0");
+            CHECK(summary.OutcomeLine().find(kEvidenceStub) != std::string::npos);
+            registry.ClearFailedVerification(kEvidenceStub, checked);
+        }
+    }
+    SECTION("evidence for another module: the provider still serves, and is not verified for this one") {
+        auto older = EvidenceModule();
+        older.sha256 = std::string(64, 'c');
+        const auto summary =
+            ApplyComputePathEvidence(EvidenceSnapshot({EvidenceEntry("recurrent", ComputePathEvidenceResult::Failed, older)}),
+                                     EvidenceDevices(), LoadedEvidenceModule);
+        CHECK(served_by_stub(checked));
+        CHECK_FALSE(registry.FailedVerification(kEvidenceStub, checked));
+        REQUIRE(summary.entries.size() == 1);
+        CHECK(summary.entries[0].use == ComputePathEvidenceUse::OtherModule);
+        CHECK(summary.entries[0].why.find("SHA-256") != std::string::npos);
+        CHECK(summary.left_out.empty());
+        // Another version or ABI is another module too
+        auto other_version = EvidenceModule();
+        other_version.version = "cyxwiz.test-stub-evidence 1.2.2 / evidence fixture";
+        auto other_abi = EvidenceModule();
+        other_abi.abi = 3;
+        for (const auto& module : {other_version, other_abi}) {
+            const auto again = ApplyComputePathEvidence(
+                EvidenceSnapshot({EvidenceEntry("recurrent", ComputePathEvidenceResult::Crashed, module)}),
+                EvidenceDevices(), LoadedEvidenceModule);
+            CHECK(again.Count(ComputePathEvidenceUse::OtherModule) == 1);
+            CHECK(served_by_stub(checked));
+        }
+        // No module loaded for the device family: nothing is judged against it
+        const auto none = ApplyComputePathEvidence(
+            EvidenceSnapshot({EvidenceEntry("recurrent", ComputePathEvidenceResult::Failed)}), EvidenceDevices(),
+            [](DeviceType) { return std::optional<cyxwiz::LoadedProviderModule>{}; });
+        CHECK(none.Count(ComputePathEvidenceUse::OtherModule) == 1);
+        CHECK(served_by_stub(checked));
+    }
+    SECTION("a check that passes again for this module lifts the veto") {
+        ApplyComputePathEvidence(EvidenceSnapshot({EvidenceEntry("recurrent", ComputePathEvidenceResult::Failed)}),
+                                 EvidenceDevices(), LoadedEvidenceModule);
+        REQUIRE_FALSE(served_by_stub(checked));
+        const auto summary = ApplyComputePathEvidence(
+            EvidenceSnapshot({EvidenceEntry("recurrent", ComputePathEvidenceResult::Verified)}), EvidenceDevices(),
+            LoadedEvidenceModule);
+        CHECK(served_by_stub(checked));
+        CHECK(summary.Count(ComputePathEvidenceUse::Verified) == 1);
+        REQUIRE(summary.lifted.size() == 1);
+        CHECK(summary.lifted[0] == std::string(kEvidenceStub) + " on cuda device 0");
+    }
+    SECTION("one family failed and another passed: the provider stays out on the device") {
+        const auto summary = ApplyComputePathEvidence(
+            EvidenceSnapshot({EvidenceEntry("device_probe", ComputePathEvidenceResult::Verified),
+                              EvidenceEntry("recurrent", ComputePathEvidenceResult::Failed)}),
+            EvidenceDevices(), LoadedEvidenceModule);
+        CHECK_FALSE(served_by_stub(checked));
+        CHECK(summary.Count(ComputePathEvidenceUse::Vetoed) == 1);
+        CHECK(summary.Count(ComputePathEvidenceUse::Verified) == 1);
+        CHECK(summary.lifted.empty());
+    }
+    SECTION("a route whose evidence is not current applies nothing") {
+        // Another physical device under the same ordinal
+        auto summary = ApplyComputePathEvidence(
+            EvidenceSnapshot({EvidenceEntry("recurrent", ComputePathEvidenceResult::Failed)}),
+            EvidenceDevices("pci:test:0000:02:00.0"), LoadedEvidenceModule);
+        CHECK(served_by_stub(checked));
+        REQUIRE(summary.entries.size() == 1);
+        CHECK(summary.entries[0].use == ComputePathEvidenceUse::StaleRoute);
+        CHECK_FALSE(summary.entries[0].why.empty());
+        // The device is not there
+        summary = ApplyComputePathEvidence(EvidenceSnapshot({EvidenceEntry("recurrent", ComputePathEvidenceResult::Failed)}),
+                                           {}, LoadedEvidenceModule);
+        CHECK(served_by_stub(checked));
+        CHECK(summary.Count(ComputePathEvidenceUse::StaleRoute) == 1);
+        // A failed route verdict is not current evidence either
+        auto failed_route = EvidenceSnapshot({EvidenceEntry("recurrent", ComputePathEvidenceResult::Failed)});
+        failed_route.routes[0].certified = false;
+        failed_route.routes[0].pass_count -= 1;
+        failed_route.routes[0].failure_count = 1;
+        summary = ApplyComputePathEvidence(failed_route, EvidenceDevices(), LoadedEvidenceModule);
+        CHECK(served_by_stub(checked));
+        CHECK(summary.Count(ComputePathEvidenceUse::StaleRoute) == 1);
+    }
+    SECTION("absent and not checked judge nothing, and lift nothing") {
+        ApplyComputePathEvidence(EvidenceSnapshot({EvidenceEntry("recurrent", ComputePathEvidenceResult::Failed)}),
+                                 EvidenceDevices(), LoadedEvidenceModule);
+        const auto summary = ApplyComputePathEvidence(
+            EvidenceSnapshot({EvidenceEntry("recurrent", ComputePathEvidenceResult::NotChecked),
+                              EvidenceEntry("fused_attention", ComputePathEvidenceResult::Absent)}),
+            EvidenceDevices(), LoadedEvidenceModule);
+        CHECK(summary.Count(ComputePathEvidenceUse::NotJudged) == 2);
+        CHECK(summary.lifted.empty());
+        CHECK_FALSE(served_by_stub(checked));
+    }
+    SECTION("no evidence: the provider is used") {
+        const auto summary = ApplyComputePathEvidence(EvidenceSnapshot({}), EvidenceDevices(), LoadedEvidenceModule);
+        CHECK(summary.entries.empty());
+        CHECK(served_by_stub(checked));
+    }
+}

@@ -1300,6 +1300,8 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                 selected_only && routes.size() > 1;
                             const auto service =
                                 route_qualification_service_;
+                            const auto evidence_pending =
+                                compute_path_evidence_pending_;
                             route_qualification_task_refreshed_ = false;
                             device_selection_error_.clear();
                             route_qualification_task_id_ =
@@ -1309,7 +1311,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                         : with_recovery
                                             ? "Verify compute route and CPU recovery"
                                             : "Verify compute route",
-                                    [service,
+                                    [service, evidence_pending,
                                      routes = std::move(routes),
                                      options = std::move(options),
                                      verify_all](cyxwiz::LambdaTask& task) {
@@ -1364,6 +1366,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                             throw std::runtime_error(
                                                 result.message);
                                         }
+                                        evidence_pending->store(true);
                                     });
                         };
 
