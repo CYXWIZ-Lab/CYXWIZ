@@ -1036,6 +1036,10 @@ private Data Studio tickets (`tofix*/track*`).
 - **A layer the model builder cannot build stops training with its name.** It
   was left out of the model with a log warning, so the layers after it read
   the wrong weights.
+- **Undo brings back frames and groups.** A cut or deleted frame, a new,
+  renamed or removed group and a node taken out of a group now come back
+  with Ctrl+Z, and Ctrl+Y redoes them. Moving or resizing a frame is not an
+  Undo step yet.
 - **Save selection as pattern names the pattern it would replace.** Two names
   that share a file ("Foo Bar" and "foo-bar") now warn with the existing
   pattern's name.

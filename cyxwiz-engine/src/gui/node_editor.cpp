@@ -4006,6 +4006,7 @@ void NodeEditor::RenderFrames() {
                 break;  // List modified, exit loop
             }
             if (ImGui::MenuItem(ICON_FA_TRASH " Delete", "Del")) {
+                SaveUndoState();
                 DeleteFrame(frame.id);
                 ImGui::EndPopup();
                 break;  // List modified, exit loop
@@ -4086,6 +4087,7 @@ void NodeEditor::RenderFrames() {
 
         ImGui::Spacing();
         if (ImGui::Button("Save", ImVec2(100, 0))) {
+            SaveUndoState();
             for (auto& frame : frames_) {
                 if (frame.id == editing_frame_id_) {
                     frame.title = frame_edit_title_;
@@ -4106,6 +4108,7 @@ void NodeEditor::RenderFrames() {
 }
 
 void NodeEditor::AddFrameAt(const ImVec2& canvas_position) {
+    SaveUndoState();
     CanvasFrame frame;
     frame.id = next_frame_id_++;
     frame.title = "Frame " + std::to_string(frame.id);

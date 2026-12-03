@@ -212,18 +212,6 @@ struct CanvasAnnotation {
         , is_minimized(false) {}
 };
 
-struct GraphSnapshot {
-    std::vector<SubgraphData> subgraphs;
-    std::map<int, ImVec2> positions;
-    std::vector<MLNode> nodes;
-    std::vector<NodeLink> links;
-    int next_node_id;
-    int next_pin_id;
-    int next_link_id;
-    std::vector<CanvasAnnotation> annotations;  // notes undo with the graph
-    int next_annotation_id = 1;
-};
-
 // Canvas Frame - visual organization box (drag from Node Browser)
 struct CanvasFrame {
     int id;
@@ -240,6 +228,23 @@ struct CanvasFrame {
         , position(0, 0)
         , size(300, 200)
         , color(0.3f, 0.5f, 0.7f, 0.8f) {}  // Default blue
+};
+
+struct GraphSnapshot {
+    std::vector<SubgraphData> subgraphs;
+    std::map<int, ImVec2> positions;
+    std::vector<MLNode> nodes;
+    std::vector<NodeLink> links;
+    int next_node_id;
+    int next_pin_id;
+    int next_link_id;
+    std::vector<CanvasAnnotation> annotations;  // notes undo with the graph
+    int next_annotation_id = 1;
+    // Frames and groups undo with the graph too (a cut frame comes back).
+    std::vector<CanvasFrame> frames;
+    int next_frame_id = 1;
+    std::vector<NodeGroup> groups;
+    int next_group_id = 1;
 };
 
 // Clipboard data for copy/paste: the nodes, the links between them, where
@@ -1035,6 +1040,9 @@ private:
     void SaveUndoState();
     GraphSnapshot CaptureSnapshot() const;
     void PushUndoSnapshot(GraphSnapshot snapshot);
+    // Undo / Redo: put back a snapshot's frames and groups, and end any
+    // frame drag, resize or edit that pointed at the replaced ones.
+    void RestoreFramesAndGroups(const GraphSnapshot& snapshot);
     // A loaded graph starts its own history: undo never brings back the graph
     // that was on the canvas before, under the new graph's file name.
     void ForgetUndoHistory() {

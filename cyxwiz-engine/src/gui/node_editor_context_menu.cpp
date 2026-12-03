@@ -121,6 +121,7 @@ void NodeEditor::ShowSingleNodeContextMenu() {
     NodeGroup* existing_group = FindGroupContainingNode(right_clicked_node_id_);
     if (existing_group) {
         if (ImGui::MenuItem(ICON_FA_OBJECT_UNGROUP " Remove from Group")) {
+            SaveUndoState();
             existing_group->node_ids.erase(
                 std::remove(existing_group->node_ids.begin(), existing_group->node_ids.end(), right_clicked_node_id_),
                 existing_group->node_ids.end());

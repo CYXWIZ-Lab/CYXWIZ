@@ -78,6 +78,11 @@ Tools) onto the canvas.
 A node inside a frame keeps its own clicks: click it to select it, and
 right-click it for its own menu.
 
+Adding, editing, cutting and deleting a frame are each one Undo (Ctrl+Z)
+step, and so are making a group, renaming it, taking a node out of it and
+ungrouping. Moving or
+resizing a frame is not an Undo step yet.
+
 ## Notes
 
 **Add a note.** Drag the **Note** card (Nodes panel, Studio Tools) onto the
