@@ -25,7 +25,7 @@ lists that work while it runs and keeps the last tasks that finished.
 ## Open it
 
 - **Background Tasks** (hourglass) in the tool sidebar.
-- **View > Panels > Training > Background Tasks**.
+- **View > Panels**, under *Training*: **Background Tasks**.
 - Click **N tasks running** at the right end of the
   [status bar](status-bar.md#tasks). It shows only while a task runs: a
   spinner and the number of running tasks. Hover it for each task's
@@ -39,7 +39,7 @@ Other windows that start such work say "Background Tasks shows it".
   the Engine holds (it keeps the last 100 of this session), for example
   *1 running, 2 finished*.
 - **The last training run**, in one line: its outcome (*finished*, *stopped
-  early*, *cancelled*, *failed*, or *Training now*), where it ran (*on CUDA,
+  early*, *stopped*, *cancelled*, *failed*, or *Training now*), where it ran (*on CUDA,
   NVIDIA GeForce GTX 1050 Ti*) and when it ended. **Open in Training
   Dashboard** opens that window; the run's placement, residency, transfers
   and synchronisations are under **Run details > Where it ran** there. A run

@@ -28,6 +28,15 @@ Last updated: 2026-12-03.
 - **Right-to-left text is joined only in the dashboard and plots.** Read Arabic values in a
   dashboard or plot; Hebrew letters show as "?". The data itself is unchanged.
 
+## Code export
+
+- **TensorFlow, Keras and PyCyxWiz code can describe a different network than the graph** (the Code
+  button): some layers are left out or written with fixed settings, and the training uses Adam and
+  cross-entropy. Export PyTorch where you can and compare the exported layers with the graph. The
+  full list is in the documentation's known issues.
+- **PyCyxWiz code's training loop does not run** (it calls names pycyxwiz does not have). Keep the
+  exported model and write the loop as the Python library's training-loop guide shows.
+
 ## Tools
 
 - **Regular expressions: `^` and `$` may match at every line on Windows without Multiline** (Windows

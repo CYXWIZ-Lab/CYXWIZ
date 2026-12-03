@@ -36,14 +36,13 @@ a development build.
 | Caches | `%LOCALAPPDATA%\CyxWiz\cache` | `~/Library/Caches/CyxWiz` | `~/.cache/cyxwiz` |
 
 On Linux, `XDG_STATE_HOME` and `XDG_CACHE_HOME` replace `~/.local/state` and
-`~/.cache` when they are set. With no user folder at all (no `APPDATA` or
-`HOME`), the Engine uses a `cyxwiz` folder in the temporary folder.
+`~/.cache` when they are set. With no user folder at all, the Engine uses a `cyxwiz` folder in the temporary folder.
 
 ## What goes where
 
 | File | Folder | What it is |
 | --- | --- | --- |
-| `engine_config.json` | Settings | Your settings (Preferences). The only config file: none is read beside the Engine |
+| `engine_config.json` | Settings | Your settings (Preferences). The only config file; on the first run it is seeded from the template beside the Engine when there is one |
 | `imgui.ini` | Settings | The window layout, the open panels and the windows of their own |
 | `tutorial_progress.json` | Settings | Which tutorials you finished |
 | `recent_projects.json`, `node_presets.json`, `node_approvals.json`, `plugin_startup.json`, `plugin_permissions.json` | Settings | Recent projects (on macOS and Linux in `~/.config/cyxwiz`), node presets, approved Python nodes, plugins loaded at start and their permissions |

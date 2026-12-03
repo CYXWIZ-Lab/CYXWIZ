@@ -159,7 +159,9 @@ folder that holds the plugin's `plugin.json`, then **Install** (or Enter).
 - While it installs, the Engine stays responsive and **Cancel** stops it
   before loading starts.
 - When some of the plugin's nodes were refused, the dialog says how many
-  and why, and stays open; otherwise it closes and the card appears. The
+  and why, and stays open; it also stays open when the install was
+  cancelled or the plugin is installed but could not start. Otherwise it
+  closes and the card appears. The
   messages are listed in
   [Load it in the Engine](../sdk/get-started/first-cpp-plugin.md#4-load-it-in-the-engine).
 

@@ -18,8 +18,8 @@ redirect_from: []
 
 Problems we know about in CyxWiz, most of them in the GPU runtimes it
 builds on: what you see, which devices are affected, and what to do. Each
-entry says whether CyxWiz already works around it. A short list of these
-entries ships in every release package as `KNOWN_ISSUES.md`, next to
+entry says whether CyxWiz already works around it. A short list of
+the most common of them ships in every release package as `KNOWN_ISSUES.md`, next to
 `LICENSE`; **Help > Known Issues** opens it.
 
 An entry is removed when its fix ships. Problems that are not bugs but
@@ -140,16 +140,23 @@ limits of a feature are described on the feature's page.
 - **Affects:** the **Code** button of the Studio bar.
 - **What happens:** the file is written with no message, and it describes
   another network, in these cases:
-  - TensorFlow: the model's `call` skips some of the layers it builds, and
-    **Conv2D** and **Max Pool 2D** are written with fixed settings (32
-    filters of size 3, a pool of 2) instead of the graph's.
+  - TensorFlow: the model's `call` leaves out **Conv2D**, **Max Pool 2D**,
+    **Embedding** and **Multi-Head Attention**, and the layers after them call
+    the wrong built layer.
+  - TensorFlow, Keras and PyCyxWiz: **Conv2D** and **Max Pool 2D** are written
+    with fixed settings (32 filters of size 3, a pool of 2; PyCyxWiz also one
+    input channel) instead of the graph's.
+  - TensorFlow and Keras: layers they cannot write (for example LSTM, GRU,
+    Conv1D, Average Pool 2D, Reshape) are left out of the model.
+  - Keras: the **Output** node becomes an extra Dense layer of 10 units with
+    softmax.
   - TensorFlow, Keras and PyCyxWiz: the example training uses Adam and
     cross-entropy whatever loss and optimizer nodes the graph has.
   - PyTorch: in a graph with an extra Data Input (for example a separate
     validation or test set), the merges are written as a straight chain.
-  - PyTorch: **Tensor Dot**, **Tensor Batch MatMul**, **Tensor Compare** and
-    **Tensor Logical Mask** with their B input linked are left out of the
-    model.
+  - PyTorch: **Tensor Dot** and **Tensor Batch MatMul** are left out of the
+    model. (**Tensor Compare** and **Tensor Logical Mask** are refused by
+    name.)
 
   A branched graph is no longer written as a chain by TensorFlow or Keras
   (they refuse it, naming the node), and PyTorch writes **Split**.

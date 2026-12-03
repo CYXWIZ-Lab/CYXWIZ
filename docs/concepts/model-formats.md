@@ -126,8 +126,9 @@ PyCyxWiz (the Engine's own Python module), into the Script Editor or a `.py`
 file. A reinforcement-learning graph exports as Stable-Baselines3 PPO, SAC,
 TD3 or DQN, the algorithm its node trains (PyTorch code, whichever framework
 is chosen). The code holds the model's
-definition, loss, optimizer and a commented example training loop, not the
-trained weights.
+definition, loss and optimizer, not the trained weights. PyTorch writes the
+training loop as comments, PyCyxWiz writes a `train` method, and TensorFlow
+and Keras compile the model and leave `fit` commented out.
 
 ### What each framework writes
 
@@ -148,8 +149,9 @@ Encoder**, **Transformer Decoder** or **Positional Encoding**, and at a
 **BatchNorm**, and at a **LayerNorm** set to `AUTO` whose width the graph
 does not give. Those files raise `NotImplementedError` with the reason.
 PyTorch also stops at a layer it cannot write yet (an **Upsample**, for
-example), naming it, and every framework stops at a graph with no model
-layers (a data or analysis pipeline: run it in the Studio) and at a
+example), naming it, and at a graph with no model layers (a data or
+analysis pipeline: run it in the Studio); TensorFlow, Keras and PyCyxWiz
+write an empty model for such a graph. Every framework stops at a
 reinforcement-learning graph that does not compile.
 [Known issues](../known-issues.md) lists the exports that can write a model
 other than the graph's.
@@ -166,7 +168,9 @@ and can refuse a graph that the compile report calls ready.
 - **Weight files are data.** Reading PyTorch files without unpickling them
   as code lets you use published weights without running what is in them.
 - **Say when a format cannot hold the model.** A model a format cannot
-  describe is refused with the reason, never written incomplete.
+  describe is refused with the reason, never written incomplete. The Python
+  code exports are not there yet: [Known issues](../known-issues.md) lists
+  where TensorFlow, Keras and PyCyxWiz code still differs from the graph.
 
 ## Limits
 

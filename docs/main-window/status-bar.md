@@ -22,7 +22,7 @@ hint about the menu item under the pointer, and running background tasks.
 | --- | --- | --- |
 | Project | Left | The open project's name with a folder icon, or **No Project** |
 | Python environment | After the project | The project's Python environment setup (see below) |
-| Menu hint | Centre | One sentence about the menu item under the pointer |
+| Menu hint | After the Python status | One sentence about the menu item under the pointer |
 | Tasks | Right end | Running background tasks, or **Ready** |
 
 ## Project
@@ -52,7 +52,7 @@ usual.
 
 ## Menu hint
 
-While the pointer is over a menu item, the centre of the bar says what the
+While the pointer is over a menu item, the bar, after the Python status, says what the
 item does. For an item that is greyed out it gives the reason, for example
 "Not available: Open or create a project first." The same reason shows in
 the item's tooltip.

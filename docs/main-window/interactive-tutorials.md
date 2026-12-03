@@ -43,7 +43,7 @@ The step card appears. To pick from a list instead, choose
 **Browse All Tutorials...** opens the **Interactive Tutorials** window. The
 tutorials are listed under their category. Each row shows:
 
-- a tick for a tutorial you have done, or an empty dot;
+- a tick for a tutorial you have done, or a grey dot;
 - its name and its status: *6 steps*, *In progress, step 3 of 6*, or
   *Done*;
 - a button: **Start**, **Resume** (a tutorial closed before its end, from
