@@ -3223,6 +3223,15 @@ private:
     int val_batch_count_ = 0;
 };
 
+// One batcher serving Train and Val by switching its phase (TOFIX242 2.3d:
+// the executor's single-batcher constructor went; the role set says it).
+cyxwiz::ResolvedExternalBatchers SharedPhaseBatchers(std::shared_ptr<cyxwiz::IBatcher> batcher) {
+    cyxwiz::ResolvedExternalBatchers batchers;
+    batchers.train = batcher;
+    batchers.dev = std::move(batcher);
+    return batchers;
+}
+
 void CheckSharedPhaseExternalLifecycleCase(
     cyxwiz::TrainingConfiguration config,
     const std::string& case_name,
@@ -3238,7 +3247,7 @@ void CheckSharedPhaseExternalLifecycleCase(
     auto& hooks = cyxwiz::plugin::PluginTrainingHookManager::Instance();
     hooks.RegisterHook(plugin_id, &hook);
 
-    cyxwiz::TrainingExecutor executor(config, std::move(batcher));
+    cyxwiz::TrainingExecutor executor(config, SharedPhaseBatchers(std::move(batcher)));
     int batch_callback_count = 0;
     int completion_callback_count = 0;
     std::vector<int> callback_epochs;
@@ -4235,7 +4244,7 @@ void TestLifecycleControlAcrossModernDatasetModes(
         [&](const std::filesystem::path& path) {
             auto config = make_tabular_config(path);
             return std::make_unique<cyxwiz::TrainingExecutor>(
-                std::move(config), std::make_unique<PhaseTrackingBatcher>());
+                std::move(config), SharedPhaseBatchers(std::make_shared<PhaseTrackingBatcher>()));
         },
         work_dir,
         "external",

@@ -2,7 +2,6 @@
 
 #include "../core/data_registry.h"
 #ifndef CYXWIZ_TRAINING_MANAGER_ARROW_HARNESS
-#include "../core/legacy_dataset_batchers.h"
 #include "../core/media_training_recipe.h"
 #endif
 #include "../core/run_resolver.h"
@@ -11,6 +10,7 @@
 #include <spdlog/spdlog.h>
 
 #include <optional>
+#include <stdexcept>
 
 namespace gui {
 
@@ -49,19 +49,18 @@ cyxwiz::TrainingRecipe GraphTrainingRecipe(cyxwiz::DataRegistry& registry,
     };
     auto recipe = cyxwiz::ResolveRun(config, data);
 
-#ifndef CYXWIZ_TRAINING_MANAGER_ARROW_HARNESS
-    // A name in none of those stores may still be a legacy DatasetHandle. A
-    // sequence graph's refusal and raw text's are final. This fallback is
-    // removed with the DatasetHandle training path.
+    // A name in none of those stores may still be an older registered dataset
+    // (the pre-Arrow DatasetHandle map). Training no longer reads those
+    // (TOFIX242 2.3d, Q10: refused, the path deleted): it names the fix
+    // instead of the generic "not loaded". A sequence graph's refusal and raw
+    // text's stay as they are.
     const std::string& dataset_name = config.dataset_name;
-    if (!recipe && !config.sequence_batch.enabled && !registry.IsTextDataset(dataset_name)) {
-        if (auto dataset = registry.GetDataset(dataset_name)) {
-            spdlog::info("Starting legacy training: dataset={}", dataset_name);
-            return cyxwiz::BatcherFactoryTrainingRecipe(cyxwiz::LegacyTrainingBatcherFactory(dataset),
-                                                        "Training Model", "Training from Node Graph");
-        }
+    if (!recipe && !config.sequence_batch.enabled && !registry.IsTextDataset(dataset_name) &&
+        registry.HasDataset(dataset_name)) {
+        return cyxwiz::FailedTrainingRecipe("dataset '" + dataset_name +
+                                            "' was registered without a Data Input, and training reads only data a "
+                                            "Data Input loaded; load its file through a Data Input and Apply it");
     }
-#endif
     return recipe;
 }
 
@@ -74,6 +73,10 @@ GraphTrainingDispatch MakeEngineGraphTrainingDispatch(cyxwiz::DataRegistry& regi
         std::function<void(bool)> callback) {
         // The launcher wrote the dataset name and label into the configuration.
         const auto recipe = GraphTrainingRecipe(registry, dispatch_config);
+        // A refusal says why (an older registered dataset, data not loaded):
+        // the launcher shows a dispatch's error on the Dashboard instead of
+        // its generic "could not start" (TOFIX242 2.3d).
+        if (!recipe) throw std::runtime_error(recipe.error);
         return tm.StartTrainingRecipe(recipe, std::move(dispatch_config), epochs, batch_size, plot_panel,
                                       std::move(callback));
     };

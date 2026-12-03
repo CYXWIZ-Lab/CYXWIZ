@@ -732,8 +732,9 @@ execution. Sequence exposes its declared compatibility policy because token
 accuracy is not yet a strict-resident metric.
 
 `test_training_executor_dataset_handle` exercises the same production
-`TrainingExecutor`/`DatasetBatcher` control loop for the legacy
-`DatasetHandle` compatibility path. Its barrier-controlled resume case proves
+`TrainingExecutor` control loop on host-built `DatasetBatcher` batchers over a
+`DatasetHandle` (training itself no longer reads `DatasetHandle` datasets; the
+batcher stays for Run Test). Its barrier-controlled resume case proves
 three batches and three optimizer updates occur exactly once; its cancellation
 case proves a paused run closes after the first batch without another update.
 Both cases commit CPU device 0 through the pending Preferences selection,

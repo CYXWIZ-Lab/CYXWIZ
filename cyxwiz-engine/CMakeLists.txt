@@ -6092,7 +6092,9 @@ configure_training_executor_harness(test_sparse_training_executor)
 add_executable(cyxwiz-bench-training-loop tests/tool_bench_training_loop.cpp)
 configure_training_executor_harness(cyxwiz-bench-training-loop)
 
-# ===== Test: Legacy DatasetHandle cooperative lifecycle =====
+# ===== Test: cooperative lifecycle on host-built DatasetBatcher batchers =====
+# Training no longer reads DatasetHandle datasets (TOFIX242 2.3d); the test
+# builds its own batchers over one (DatasetBatcher stays for Run Test, 2.3e).
 add_executable(test_training_executor_dataset_handle
     tests/test_training_executor_dataset_handle.cpp
     tests/legacy_dataset_harness_stubs.cpp
@@ -9288,6 +9290,11 @@ target_link_libraries(test_graph_training_job PRIVATE cyxwiz-training-core)
 add_executable(test_run_resolver tests/test_run_resolver.cpp)
 target_link_libraries(test_run_resolver PRIVATE cyxwiz-training-core)
 
+# ===== Test: a prefetching batcher answers item lookups as its source does =====
+# Items by number, their part and name, the class names (TOFIX242 2.3d, TRN-15).
+add_executable(test_prefetch_batcher_forwarding tests/test_prefetch_batcher_forwarding.cpp)
+target_link_libraries(test_prefetch_batcher_forwarding PRIVATE cyxwiz-training-core)
+
 # ===== Test: standard training benchmark (TOFIX118 P3) =====
 add_executable(test_training_benchmark tests/test_training_benchmark.cpp)
 target_link_libraries(test_training_benchmark PRIVATE cyxwiz-training-core)
@@ -9699,6 +9706,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_engine_node_parity
     test_graph_training_job
     test_run_resolver
+    test_prefetch_batcher_forwarding
     test_modality_batcher_drop_last
     test_sparse_feature_dataset_batcher
     test_sparse_training_executor

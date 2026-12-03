@@ -48,10 +48,6 @@ TrainingRecipe MakeTrainingRecipe(
 TrainingRecipe ArrowTrainingRecipe(std::shared_ptr<ArrowDataset> dataset, std::string label_column);
 TrainingRecipe ParquetTrainingRecipe(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column);
 
-// Role batchers the training thread builds once the batch size is known.
-TrainingRecipe BatcherFactoryTrainingRecipe(ExternalBatcherFactory factory, std::string task_name,
-                                            std::string start_message);
-
 // Role batchers built when the run is made; the builder may finish `config`.
 using ResolvedBatchersBuilder = std::function<bool(TrainingConfiguration& config, int batch_size,
                                                    ResolvedExternalBatchers& batchers, std::string& error)>;

@@ -17,17 +17,6 @@ DataRegistry& DataRegistry::Instance() {
     return instance;
 }
 
-bool DataRegistry::HasPreprocessingConfig(const std::string&) const {
-    return false;
-}
-
-PreprocessingConfig DataRegistry::GetPreprocessingConfig(
-    const std::string& dataset_id) const {
-    PreprocessingConfig config;
-    config.dataset_id = dataset_id;
-    return config;
-}
-
 AnnotationManager& DataRegistry::GetAnnotationManager() {
     if (!annotation_manager_) {
         annotation_manager_ = std::make_unique<AnnotationManager>();
@@ -52,14 +41,6 @@ std::vector<float> AnnotationManager::GetSegmentationMask(
     int,
     int) const {
     return {};
-}
-
-DatasetStatistics StatisticsCalculator::Compute(
-    const std::string&,
-    DataRegistry*,
-    std::function<void(float)>) {
-    throw std::logic_error(
-        "legacy lifecycle harness does not enable preprocessing statistics");
 }
 
 NormalizationTransform::NormalizationTransform(

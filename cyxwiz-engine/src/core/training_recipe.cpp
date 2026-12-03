@@ -102,15 +102,6 @@ TrainingRecipe ParquetTrainingRecipe(std::shared_ptr<ParquetBackedDataset> datas
         });
 }
 
-TrainingRecipe BatcherFactoryTrainingRecipe(ExternalBatcherFactory factory, std::string task_name,
-                                            std::string start_message) {
-    if (!factory) return FailedTrainingRecipe("no batcher factory");
-    return MakeTrainingRecipe(std::move(task_name), std::move(start_message),
-                              [factory](TrainingConfiguration config, int, std::string&) {
-                                  return std::make_unique<TrainingExecutor>(std::move(config), factory);
-                              });
-}
-
 TrainingRecipe ResolvedBatchersTrainingRecipe(ResolvedBatchersBuilder build, std::string task_name,
                                               std::string start_message) {
     if (!build) return FailedTrainingRecipe("no batcher builder");

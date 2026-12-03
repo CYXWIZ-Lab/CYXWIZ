@@ -119,18 +119,17 @@ std::string TrainingManager::WaitingForGpu() const {
 }
 
 bool TrainingManager::StartTrainingCommon(
-    std::unique_ptr<TrainingExecutor> executor,
+    const TrainingRecipe& recipe,
+    TrainingConfiguration config,
     int epochs,
     int batch_size,
     std::weak_ptr<TrainingPlotPanel> plot_panel,
-    std::function<void(bool)> node_editor_callback,
-    const std::string& task_name,
-    const std::string& start_msg)
+    std::function<void(bool)> node_editor_callback)
 {
     // Caller has already verified !is_training_.load() and acquired
-    // mutex_. This helper carries the common plumbing that used to
-    // be duplicated across the per-data start functions (legacy, Arrow, Parquet,
-    // image, audio, text) verbatim.
+    // mutex_.
+    const std::string& task_name = recipe.task_name;
+    const std::string& start_msg = recipe.start_message;
     is_training_.store(true);
     stop_requested_.store(false);
     {
@@ -139,15 +138,18 @@ bool TrainingManager::StartTrainingCommon(
         cached_metrics_.total_epochs = epochs;
         cached_metrics_.is_training = true;
     }
+    // The snapshots asked for this start go with it to the training thread,
+    // which enables them on the run it makes.
+    std::optional<TrainingExecutor::LayerSnapshotSchedule> layer_snapshots;
     {
         std::lock_guard<std::mutex> lock(next_layer_snapshots_mutex_);
-        if (executor && next_layer_snapshots_) executor->EnableLayerSnapshots(std::move(*next_layer_snapshots_));
+        layer_snapshots = std::move(next_layer_snapshots_);
         next_layer_snapshots_.reset();
     }
-    const bool sequence_mode =
-        executor && executor->GetConfig().sequence_batch.enabled;
-    const bool regression_mode =
-        executor && UsesRegressionMetrics(executor->GetConfig());
+    // The compiled configuration says the run's kind; making the run only
+    // finishes data-dependent fields (input size, workers, feature shape).
+    const bool sequence_mode = config.sequence_batch.enabled;
+    const bool regression_mode = UsesRegressionMetrics(config);
 
     if (node_editor_callback) {
         node_editor_callback(true);
@@ -262,7 +264,8 @@ bool TrainingManager::StartTrainingCommon(
     spdlog::info("TrainingManager: creating training thread for '{}'", task_name);
     training_thread_ = std::make_unique<std::thread>(
         &TrainingManager::TrainingThreadFunc, this,
-        std::move(executor), epochs, batch_size, plot_panel, node_editor_callback
+        recipe, std::move(config), std::move(layer_snapshots), epochs, batch_size, plot_panel,
+        node_editor_callback
     );
 
     spdlog::info("TrainingManager: Started {} ({} epochs, batch_size={})",
@@ -290,15 +293,11 @@ bool TrainingManager::StartTrainingRecipe(
     std::lock_guard<std::mutex> lock(mutex_);
     if (is_training_.load()) return false;
 
-    std::string error;
-    auto executor = recipe.make(std::move(config), batch_size, error);
-    if (!executor) {
-        spdlog::error("TrainingManager: Cannot start training - {}", error);
-        return false;
-    }
-    return StartTrainingCommon(
-        std::move(executor), epochs, batch_size, plot_panel,
-        std::move(node_editor_callback), recipe.task_name, recipe.start_message);
+    // The recipe is made on the training thread (TOFIX242 2.3d): building the
+    // batchers of a large Parquet, audio or resolved set no longer blocks the
+    // caller (the UI thread).
+    return StartTrainingCommon(recipe, std::move(config), epochs, batch_size, plot_panel,
+                               std::move(node_editor_callback));
 }
 
 std::shared_ptr<IExecutableModel> TrainingManager::GetActiveModel() const {
@@ -615,7 +614,9 @@ bool TrainingManager::IsPaused() const {
 }
 
 void TrainingManager::TrainingThreadFunc(
-    std::unique_ptr<TrainingExecutor> executor,
+    TrainingRecipe recipe,
+    TrainingConfiguration config,
+    std::optional<TrainingExecutor::LayerSnapshotSchedule> layer_snapshots,
     int epochs,
     int batch_size,
     std::weak_ptr<TrainingPlotPanel> plot_panel,
@@ -623,10 +624,25 @@ void TrainingManager::TrainingThreadFunc(
 {
     spdlog::info("TrainingManager: Training thread started");
 
-    // Store executor reference
-    {
+    // Make the run here (TOFIX242 2.3d): its batchers are built on this
+    // thread, on the device the caller's thread had selected (ArrayFire's
+    // backend and device are per thread; Train still checks its own route).
+    std::string make_error;
+    if (!stop_requested_.load()) {
+        std::unique_ptr<TrainingExecutor> made;
+        try {
+            Device::ActivateProcessDeviceOnThisThread();
+            made = recipe.make(config, batch_size, make_error);
+        } catch (const std::exception& e) {
+            make_error = e.what();
+        } catch (...) {
+            make_error = "an unknown error while building the run";
+        }
+        if (!made && make_error.empty()) make_error = "the run could not be built";
+        if (made && layer_snapshots) made->EnableLayerSnapshots(std::move(*layer_snapshots));
+        if (made) make_error.clear();
         std::lock_guard<std::mutex> lock(mutex_);
-        current_executor_ = std::move(executor);
+        current_executor_ = std::move(made);
     }
 
     // Track training start time for total duration
@@ -792,7 +808,13 @@ void TrainingManager::TrainingThreadFunc(
     TrainingMetrics final_metrics;
 
     // Check if stop was requested before training started
-    if (stop_requested_.load()) {
+    if (!make_error.empty()) {
+        // The run could not be made: it ends failed, as a training failure.
+        spdlog::error("TrainingManager: Cannot start training - {}", make_error);
+        final_metrics.total_epochs = epochs;
+        final_metrics.terminal_status = "failed";
+        final_metrics.terminal_reason = make_error;
+    } else if (stop_requested_.load()) {
         spdlog::info("TrainingManager: Training cancelled before start");
     } else {
         // Run training
@@ -923,7 +945,7 @@ void TrainingManager::TrainingThreadFunc(
 
     // Get final metrics
     const bool completed_regression_mode =
-        exec && UsesRegressionMetrics(exec->GetConfig());
+        UsesRegressionMetrics(exec ? exec->GetConfig() : config);
     const TrainingMetrics executor_metrics =
         exec ? exec->GetMetrics() : TrainingMetrics{};
     {
@@ -959,14 +981,16 @@ void TrainingManager::TrainingThreadFunc(
         cached_metrics_ = final_metrics;
     }
 
-    // A range test leaves the Dashboard's runs and the trained model alone.
-    const bool range_test = exec && exec->GetConfig().learning_rate_range.enabled;
+    // A range test leaves the Dashboard's runs and the trained model alone;
+    // one whose run could not be made still records its outcome (the failure).
+    const bool range_test = (exec ? exec->GetConfig() : config).learning_rate_range.enabled;
 
     // Update plot panel with completion status
     if (auto panel = range_test ? nullptr : plot_panel.lock()) {
         std::string run_id =
             "training-task-" + std::to_string(current_task_id_.load());
-        TrainingConfiguration completed_config;
+        // The run's configuration; the compiled one when it was never made.
+        TrainingConfiguration completed_config = config;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (current_executor_) {

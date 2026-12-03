@@ -377,10 +377,6 @@ DatasetHandle DataRegistry::GetDataset(const std::string& name) {
     return DatasetHandle();
 }
 
-bool DataRegistry::HasDataset(const std::string& name) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return datasets_.find(name) != datasets_.end();
-}
 
 std::vector<DatasetInfo> DataRegistry::ListDatasets() const {
     std::lock_guard<std::mutex> lock(mutex_);

@@ -276,6 +276,46 @@ int main(int argc, char** argv) {
         std::cout << "PASS: the manager's metrics hold the run's series while it trains\n";
     }
 
+    // The run is made on the training thread (TOFIX242 2.3d): the caller only
+    // hands the recipe over, and a make that fails ends the run as a failed
+    // training does (it once failed the start, on the caller's thread).
+    {
+        std::atomic<bool> made_on_caller{true};
+        const auto caller = std::this_thread::get_id();
+        const auto failing = cyxwiz::MakeTrainingRecipe(
+            "Training Model (failing make)", "Training from a recipe that cannot be made",
+            [&made_on_caller, caller](cyxwiz::TrainingConfiguration, int, std::string& error)
+                -> std::unique_ptr<cyxwiz::TrainingExecutor> {
+                made_on_caller.store(std::this_thread::get_id() == caller);
+                error = "the test's data cannot be read";
+                return nullptr;
+            });
+        // The end callback holds the run open until its task id is read (the
+        // failure ends it at once and clears the id).
+        std::atomic<int> failed_ends{0};
+        std::atomic<bool> release_end{false};
+        manager.SetOnTrainingEnd([&](bool success, const cyxwiz::TrainingMetrics&) {
+            if (!success) ++failed_ends;
+            while (!release_end.load()) std::this_thread::yield();
+        });
+        Check(manager.StartTrainingRecipe(failing, MakeConfig(work_dir / "failing_make"), 1, 2, {}),
+              "a recipe is handed over without being made on the caller's thread");
+        const uint64_t failed_task_id = manager.GetCurrentTaskId();
+        release_end.store(true);
+        const auto failed_task = WaitForTerminalTask(manager, tasks, failed_task_id, "failing make");
+        manager.SetOnTrainingEnd(nullptr);
+        const auto failed = manager.GetCurrentMetrics();
+        Check(!made_on_caller.load(), "the run is made on the training thread");
+        Check(failed.terminal_status == "failed" &&
+                  failed.terminal_reason.find("the test's data cannot be read") != std::string::npos,
+              "a make that fails ends the run failed, with its reason: " + failed.terminal_reason);
+        Check(failed_ends.load() == 1, "the end callback reports the failed run once");
+        Check(failed_task && failed_task->GetState() == cyxwiz::TaskState::Failed,
+              "the Tasks panel shows the run failed");
+        Check(!manager.HasTrainedModel(), "a run that was never made leaves no model in use");
+        std::cout << "PASS: the run is made on the training thread; a failed make ends it as failed\n";
+    }
+
     std::atomic<int> start_callbacks{0};
     std::atomic<int> end_callbacks{0};
     std::atomic<int> progress_callbacks{0};

@@ -94,6 +94,22 @@ public:
     size_t GetNumSamples() const override { return source_->GetNumSamples(); }
     std::optional<std::vector<size_t>> TrainClassCounts() const override { return source_->TrainClassCounts(); }
 
+    // Items by number, their part, name and the classes come from the source
+    // (TOFIX242 2.3d, TRN-15): without these, layer snapshots and sample
+    // lookups switched off whenever prefetch was on. The queue is left alone
+    // (these do not move the source's cursor); a source read is serialised
+    // with the worker's, since a batcher is not safe for two threads at once.
+    std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override {
+        std::lock_guard<std::mutex> lock(source_mutex_);
+        return source_->GetSourceSamples(indices);
+    }
+    size_t SourceSampleCount() const override { return source_->SourceSampleCount(); }
+    std::optional<BatcherPhase> SourceSamplePart(size_t index) const override {
+        return source_->SourceSamplePart(index);
+    }
+    std::string SourceSampleName(size_t index) const override { return source_->SourceSampleName(index); }
+    std::vector<std::string> ClassNames() const override { return source_->ClassNames(); }
+
     void AdoptSourceOwnership(std::shared_ptr<IBatcher> source) {
         StopWorker();
         if (!source || source.get() != source_) {
@@ -219,6 +235,7 @@ private:
 
             Batch batch;
             try {
+                std::lock_guard<std::mutex> source_lock(source_mutex_);
                 batch = source_->GetNextBatch();
             } catch (...) {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -256,6 +273,8 @@ private:
     std::string name_;
 
     mutable std::mutex mutex_;
+    // Held while the source makes a batch or looks items up by number.
+    std::mutex source_mutex_;
     std::condition_variable not_empty_cv_;
     std::condition_variable not_full_cv_;
     std::queue<Batch> queue_;

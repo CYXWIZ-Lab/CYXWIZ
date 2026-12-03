@@ -108,6 +108,26 @@ cyxwiz::TrainingConfiguration MakeConfig(
     return config;
 }
 
+// Host-built batchers over the DatasetHandle (TOFIX242 2.3d): training no
+// longer reads DatasetHandle datasets (the Engine refuses them), so the
+// lifecycle runs on the test's own factory; DatasetBatcher itself stays for
+// Run Test until it moves onto the shared evaluation (2.3e).
+cyxwiz::ExternalBatcherFactory HostBatchers(cyxwiz::DatasetHandle dataset) {
+    return [dataset](const cyxwiz::TrainingConfiguration& config, int batch_size) {
+        const auto seed = static_cast<uint32_t>(config.dataloader_seed);
+        auto train = std::make_unique<cyxwiz::DatasetBatcher>(dataset, batch_size, cyxwiz::DatasetSplit::Train,
+                                                              config.shuffle, config.drop_last, config.num_workers, seed);
+        auto val = std::make_unique<cyxwiz::DatasetBatcher>(dataset, batch_size, cyxwiz::DatasetSplit::Validation,
+                                                            false, false, config.num_workers, seed);
+        train->SetFlatten(true);
+        val->SetFlatten(true);
+        cyxwiz::ResolvedExternalBatchers batchers;
+        batchers.train = std::make_shared<cyxwiz::DatasetBatcherAdapter>(std::move(train));
+        batchers.dev = std::make_shared<cyxwiz::DatasetBatcherAdapter>(std::move(val));
+        return batchers;
+    };
+}
+
 enum class PausedAction {
     Resume,
     Cancel,
@@ -136,7 +156,7 @@ void CheckPausedLifecycle(
     const std::string action_name = cancel ? "cancel" : "resume";
     CommitCpuPreferencesSelection();
     cyxwiz::TrainingExecutor executor(
-        MakeConfig(work_dir / action_name), cyxwiz::LegacyTrainingBatcherFactory(dataset));
+        MakeConfig(work_dir / action_name), HostBatchers(dataset));
     std::atomic<int> batch_callback_count{0};
     std::atomic<bool> pause_requested{false};
     cyxwiz::TrainingMetrics final_metrics;
@@ -256,7 +276,7 @@ void CheckRuntimeFailureLifecycle(
     const std::filesystem::path& work_dir) {
     CommitCpuPreferencesSelection();
     cyxwiz::TrainingExecutor executor(
-        MakeConfig(work_dir / "runtime-failure"), cyxwiz::LegacyTrainingBatcherFactory(dataset));
+        MakeConfig(work_dir / "runtime-failure"), HostBatchers(dataset));
     constexpr const char* reason =
         "injected_legacy_dataset_lifecycle_failure";
     int completion_callback_count = 0;

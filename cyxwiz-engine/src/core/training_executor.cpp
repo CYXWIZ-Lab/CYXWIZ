@@ -380,18 +380,6 @@ TrainingExecutor::TrainingExecutor(TrainingConfiguration config,
 }
 
 TrainingExecutor::TrainingExecutor(TrainingConfiguration config,
-                                   std::unique_ptr<IBatcher> external_batcher)
-    : config_(std::move(config))
-    , mode_(DatasetMode::External)
-{
-    external_batchers_.train = std::shared_ptr<IBatcher>(std::move(external_batcher));
-    external_batchers_.dev = external_batchers_.train;
-    spdlog::info("TrainingExecutor: Created with external IBatcher, "
-                 "{} layers, input_size={}, output_size={}",
-                 config_.layers.size(), config_.input_size, config_.output_size);
-}
-
-TrainingExecutor::TrainingExecutor(TrainingConfiguration config,
                                    ResolvedExternalBatchers external_batchers)
     : config_(std::move(config))
     , mode_(DatasetMode::External)
@@ -963,7 +951,7 @@ void TrainingExecutor::Train(
 
     // Non-owning IBatcher pointers point at whichever concrete batcher the
     // selected mode owns. Arrow, Parquet, image, audio, and text all share the
-    // IBatcher-aware loop; legacy DatasetHandle keeps its older loop.
+    // IBatcher-aware loop.
     IBatcher* active_train_ibatcher = nullptr;
     IBatcher* active_val_ibatcher = nullptr;
     IBatcher* active_test_ibatcher = nullptr;
@@ -997,10 +985,10 @@ void TrainingExecutor::Train(
         active_val_ibatcher = modern_batchers.val;
         active_test_ibatcher = modern_batchers.test;
     } else if (mode_ == DatasetMode::External) {
-        // External batchers come from the host: built by TrainingManager for
-        // image/audio/text datasets, or by the host's factory here on the
-        // training thread (DataRegistry datasets, whose setup may compute
-        // statistics). The executor only owns the common training loop.
+        // External batchers come from the host: built when the run was made
+        // (resolved roles, sparse, audio), or by the host's factory here once
+        // the batch size is known (images, whose preparation may take long).
+        // The executor only owns the common training loop.
         if (external_batcher_factory_ && !external_batchers_.train) {
             try {
                 external_batchers_ = external_batcher_factory_(config_, batch_size);
@@ -2902,10 +2890,6 @@ bool TrainingExecutor::WaitWhilePaused() {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     return !stop_requested_.load();
-}
-
-void TrainingExecutor::PreprocessBatch(Batch& /*batch*/) {
-    // Preprocessing is handled by DatasetBatcher
 }
 
 // =============================================================================

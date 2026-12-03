@@ -102,8 +102,11 @@ public:
 
     /**
      * Start a training run from a recipe (training_recipe.h): how the run's
-     * data is read, the same for a search's trials. False, with the reason
-     * logged, when already training or the recipe cannot build the run.
+     * data is read, the same for a search's trials. The recipe builds the run
+     * (its batchers) on the training thread, not the caller's (TOFIX242
+     * 2.3d): a build that fails ends the run as failed, with the reason, as a
+     * training failure does. False, with the reason logged, when already
+     * training or there is no recipe.
      */
     bool StartTrainingRecipe(
         const TrainingRecipe& recipe,
@@ -232,8 +235,14 @@ private:
     TrainingManager(const TrainingManager&) = delete;
     TrainingManager& operator=(const TrainingManager&) = delete;
 
+    // The training thread: makes the run from the recipe (its batchers built
+    // here, TOFIX242 2.3d), then trains it. A make that fails ends the run as
+    // a failed training does (terminal status, Tasks panel, Dashboard, end
+    // callback).
     void TrainingThreadFunc(
-        std::unique_ptr<TrainingExecutor> executor,
+        TrainingRecipe recipe,
+        TrainingConfiguration config,
+        std::optional<TrainingExecutor::LayerSnapshotSchedule> layer_snapshots,
         int epochs,
         int batch_size,
         std::weak_ptr<TrainingPlotPanel> plot_panel,
@@ -241,38 +250,25 @@ private:
     );
 
     /**
-     * Shared tail of all StartTraining* methods. Takes a fully-built
-     * TrainingExecutor (the per-category methods handle dataset-specific
-     * setup: null-checks, config.input_size computation, batcher
-     * construction, zero-sample guards) and runs the common plumbing:
-     * is_training_ + stop_requested_ state, node-editor animation,
-     * plot-panel reset, async task registration (Tasks panel progress),
-     * on_training_start_ callback, and spawning the training thread.
+     * The start's common plumbing: is_training_ + stop_requested_ state,
+     * node-editor animation, plot-panel reset, async task registration (Tasks
+     * panel progress), on_training_start_ callback, and spawning the training
+     * thread, which makes the run from `recipe`.
      *
-     * Caller contract:
-     *  - Must have already checked !is_training_.load() + acquired mutex_.
-     *    StartTrainingCommon assumes both are true.
-     *  - The `executor` carries the already-configured TrainingExecutor
-     *    with the right dataset / batcher under the hood. Uses the
-     *    existing 4 TrainingExecutor constructors — this commit does NOT
-     *    consolidate them; the per-category methods still choose which
-     *    constructor to call.
-     *  - `task_name` labels the AsyncTaskManager entry shown in the
-     *    Tasks panel (e.g. "Training Model (Arrow)").
-     *  - `start_msg` is the one-line string handed to on_training_start_.
+     * Caller contract: must have already checked !is_training_.load() and
+     * acquired mutex_. The recipe's task_name labels the AsyncTaskManager
+     * entry shown in the Tasks panel (e.g. "Training Model (Arrow)"); its
+     * start_message is handed to on_training_start_.
      *
-     * Returns true — the dispatched thread has been started. A false
-     * return requires rolling back is_training_; the per-category
-     * methods handle that before calling in.
+     * Returns true: the training thread has been started.
      */
     bool StartTrainingCommon(
-        std::unique_ptr<TrainingExecutor> executor,
+        const TrainingRecipe& recipe,
+        TrainingConfiguration config,
         int epochs,
         int batch_size,
         std::weak_ptr<TrainingPlotPanel> plot_panel,
-        std::function<void(bool)> node_editor_callback,
-        const std::string& task_name,
-        const std::string& start_msg
+        std::function<void(bool)> node_editor_callback
     );
 
     std::atomic<bool> is_training_{false};

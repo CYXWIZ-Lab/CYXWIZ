@@ -207,8 +207,8 @@ struct ResolvedExternalBatchers {
 };
 
 // Builds a run's role batchers on the training thread once the batch size is
-// known. Hosts adapt their own dataset types with it (the Engine's DataRegistry
-// datasets: legacy_dataset_batchers.h).
+// known. Hosts adapt their own dataset types with it (the Engine's image
+// datasets: media_training_recipe.cpp).
 using ExternalBatcherFactory =
     std::function<ResolvedExternalBatchers(const TrainingConfiguration& config, int batch_size)>;
 
@@ -227,7 +227,7 @@ class TrainingExecutor {
 public:
     /**
      * Create a training executor whose batchers the host builds on the
-     * training thread (External mode), e.g. for DataRegistry datasets.
+     * training thread (External mode), e.g. for the Engine's image datasets.
      */
     TrainingExecutor(TrainingConfiguration config, ExternalBatcherFactory batcher_factory);
 
@@ -249,9 +249,6 @@ public:
     TrainingExecutor(TrainingConfiguration config,
                      std::shared_ptr<ParquetBackedDataset> parquet_dataset,
                      const std::string& label_column);
-
-    TrainingExecutor(TrainingConfiguration config,
-                     std::unique_ptr<IBatcher> external_batcher);
 
     TrainingExecutor(TrainingConfiguration config,
                      ResolvedExternalBatchers external_batchers);
@@ -456,7 +453,7 @@ private:
     // IBatcher (or ISequenceBatcher) loops.
     enum class DatasetMode {
         Arrow,    // ArrowDataset + ArrowDatasetBatcher
-        External, // IBatchers from the host (image/audio/text, DataRegistry datasets)
+        External, // IBatchers from the host (resolved roles, sparse, image, audio)
         SequenceExternal, // Token-tagging ISequenceBatcher constructed upstream
         Parquet   // ParquetBackedDataset + ParquetArrowBatcher (disk-backed)
     };
@@ -618,11 +615,6 @@ private:
 
     void ApplySchedulerAdvance(
         const TrainingSchedulerAdvanceResult& result);
-
-    /**
-     * Apply preprocessing to batch data
-     */
-    void PreprocessBatch(Batch& batch);
 
     /**
      * Update metrics (thread-safe)

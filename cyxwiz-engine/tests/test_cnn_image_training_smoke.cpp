@@ -251,7 +251,11 @@ int main(int argc, char** argv) {
     if (config.preprocessing.has_onehot && config.preprocessing.num_classes > 0) {
         batcher->SetOneHotEncoding(config.preprocessing.num_classes);
     }
-    cyxwiz::TrainingExecutor executor(config, std::move(batcher));
+    // One image batcher serves Train and Val by switching its phase.
+    cyxwiz::ResolvedExternalBatchers batchers;
+    batchers.train = std::shared_ptr<cyxwiz::IBatcher>(std::move(batcher));
+    batchers.dev = batchers.train;
+    cyxwiz::TrainingExecutor executor(config, std::move(batchers));
 
     std::mutex mutex;
     std::vector<std::pair<float, float>> per_epoch;  // loss, accuracy

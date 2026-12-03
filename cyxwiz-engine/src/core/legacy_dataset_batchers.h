@@ -1,17 +1,16 @@
 #pragma once
 
 // Engine-side batchers for the pre-Arrow DataRegistry DatasetHandle datasets.
-// The shared training and
-// test executors only run IBatchers; these factories adapt the Engine's own
-// dataset types to them (TOFIX118 P2), with the same setup the executors
-// used to do inline - registry preprocessing and statistics, augmentation,
-// legacy normalization, label modes, flattening.
+// Only Run Test reads them now: training refuses a dataset no Data Input
+// loaded (TOFIX242 2.3d, Q10). The test executor only runs IBatchers; this
+// adapts the Engine's own dataset type to it (TOFIX118 P2), with the legacy
+// normalization, label modes and flattening. Goes with Run Test's move onto
+// the shared evaluation (TOFIX242 2.3e, F3).
 
 #include "data_registry.h"
 #include "dataset_batcher.h"
 #include "graph_compiler.h"
 #include "test_executor.h"
-#include "training_executor.h"
 
 #include <memory>
 
@@ -36,12 +35,6 @@ public:
 private:
     std::unique_ptr<DatasetBatcher> batcher_;
 };
-
-// Train + validation batchers for a DatasetHandle (validation never shuffles
-// or drops the last batch).
-ResolvedExternalBatchers BuildLegacyTrainingBatchers(const TrainingConfiguration& config,
-                                                     const DatasetHandle& dataset, int batch_size);
-ExternalBatcherFactory LegacyTrainingBatcherFactory(DatasetHandle dataset);
 
 // Test-split batcher for a DatasetHandle.
 std::unique_ptr<IBatcher> BuildLegacyTestBatcher(const TrainingConfiguration& config, const DatasetHandle& dataset,

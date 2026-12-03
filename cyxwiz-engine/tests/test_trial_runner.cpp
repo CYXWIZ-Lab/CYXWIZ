@@ -127,6 +127,27 @@ int main() {
         registry.UnregisterTextDataset(text_name);
         registry.UnregisterTabularDataset(text_name);
     }
+    // A dataset training cannot place is refused by name, and the Engine's
+    // dispatch throws the reason so the launcher shows it instead of a
+    // generic failure (TOFIX242 2.3d). The older DatasetHandle map's own
+    // refusal cannot be filled in this harness (its loaders are not linked).
+    {
+        cyxwiz::TrainingConfiguration probe;
+        probe.dataset_name = "never_applied_rows";
+        const auto refused = gui::GraphTrainingRecipe(registry, probe);
+        Check(!refused && refused.error.find("never_applied_rows") != std::string::npos &&
+                  refused.error.find("Data Input") != std::string::npos,
+              "a dataset that is not loaded is refused, naming it and the Data Input: " + refused.error);
+        bool thrown = false;
+        try {
+            auto& manager = cyxwiz::TrainingManager::Instance();
+            const gui::GraphTrainingDispatch dispatch = gui::MakeEngineGraphTrainingDispatch(registry, manager);
+            (void)dispatch(probe, 1, 2, std::weak_ptr<cyxwiz::TrainingPlotPanel>{}, nullptr);
+        } catch (const std::exception& e) {
+            thrown = std::string(e.what()) == refused.error;
+        }
+        Check(thrown, "the Engine's dispatch reports the refusal instead of a generic failure");
+    }
 
     cyxwiz::GraphCompilerDatasetHooks hooks;
     hooks.is_dataset_registered = [&registry](const std::string& name) {
