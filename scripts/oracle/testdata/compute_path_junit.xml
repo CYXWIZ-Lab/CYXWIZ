@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="Linux-c++" tests="3" failures="1" disabled="1" skipped="0" hostname="" time="4" timestamp="2026-12-01T02:10:00">
+	<testcase name="RegistryShippedEntriesServed" classname="RegistryShippedEntriesServed" time="3.1" status="run">
+		<system-out>All tests passed</system-out>
+	</testcase>
+	<testcase name="ProviderEntryFixtureFails" classname="ProviderEntryFixtureFails" time="0.9" status="fail">
+		<failure message="Failed"/>
+		<system-out>FAILED</system-out>
+	</testcase>
+	<testcase name="ProviderEntryFixtureDisabled" classname="ProviderEntryFixtureDisabled" time="0" status="disabled">
+		<skipped message="Disabled"/>
+	</testcase>
+</testsuite>

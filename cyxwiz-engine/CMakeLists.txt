@@ -9818,7 +9818,12 @@ if(Python3_EXECUTABLE)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_oracle_coverage.py" "${CMAKE_SOURCE_DIR}")
     add_test(NAME oracle_fixture_manifest
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_oracle_fixtures.py" "${CMAKE_SOURCE_DIR}")
-    set_tests_properties(oracle_coverage oracle_fixture_manifest PROPERTIES LABELS "oracle;cpu;host")
+    # The nightly's compute path record and its --merge matrix, from fixtures
+    add_test(NAME oracle_nightly_compute_record
+        COMMAND "${Python3_EXECUTABLE}" -m unittest scripts.oracle.test_nightly_oracle
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    set_tests_properties(oracle_coverage oracle_fixture_manifest oracle_nightly_compute_record
+        PROPERTIES LABELS "oracle;cpu;host")
 else()
     message(WARNING "No Python interpreter: the oracle coverage and fixture checks are not registered")
 endif()

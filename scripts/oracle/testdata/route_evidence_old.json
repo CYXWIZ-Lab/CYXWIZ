@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "matrix_id": "cyxwiz-route-qualification-v1",
+  "captured_at": "2026-10-02T08:00:00Z",
+  "routes": [
+    {
+      "backend": "opencl",
+      "device_id": 0,
+      "physical_fingerprint": "gpu-fixture-1",
+      "provider": "arrayfire",
+      "driver_version": "31.0",
+      "display_name": "Fixture OpenCL GPU",
+      "operation_count": 12,
+      "pass_count": 12,
+      "unavailable_count": 0,
+      "failure_count": 0,
+      "timeout_count": 0,
+      "crash_count": 0,
+      "certified": true
+    }
+  ]
+}
