@@ -79,6 +79,7 @@ Reference pages, generated from the code (do not edit them by hand):
 | [pycyxwiz API reference](../python/reference/index.md) | Every public name of pycyxwiz, with its signature and description, in the [Python library](../python/index.md) section |
 | [tensor-operations.md](tensor-operations.md) | The tensor operations a node can use, C++ and Python side by side |
 | [sdk-contents.md](sdk-contents.md) | Every header the plugin SDK installs and the types it declares |
+| [C++ API reference](cpp-api/index.md) | Every class, function and enum of the SDK headers, with its comment, one page per header |
 
 The C++ [plugin API reference](plugin-api-reference.md) explains every
 plugin type, `plugin.json` field, CMake name and what the Engine does with
@@ -107,6 +108,10 @@ CyxWiz changes quickly, so the extension docs are tied to the code by tests
   headers. The test `extension_docs_reference` fails when a function, class,
   header or tensor operation is added, removed or changed without the page;
   run the script to update them.
+- **C++ API reference.** `scripts/docs/generate_cpp_api.py` writes
+  `cpp-api/` from the SDK headers with Doxygen 1.9.8. The test
+  `cpp_api_docs` fails when a header's declarations or comments change
+  without the pages, and is skipped where Doxygen 1.9.8 is not installed.
 - **Samples that run.** `scripts/docs/check_extension_docs.py` (test
   `extension_docs_samples`) runs every Python sample of these guides with
   the pycyxwiz under test, checks that every C++ and CMake sample is an

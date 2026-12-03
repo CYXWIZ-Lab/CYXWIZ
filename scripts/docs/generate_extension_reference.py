@@ -149,6 +149,13 @@ def committed_last_reviewed(path):
 # Plan references that come with a ticket number in the code's comments:
 # "P2", "P2 step 2.4", "step 5.1", "Part D6", "D11", "Group C".
 _PLAN_PART = re.compile(r"^(?:(?i:TOFIX)\d+\b.*|P\d+(?: step [\d.]+)?|step [\d.]+|Part [A-Z]\d+|D\d+|Group [A-Z])$")
+# The plan reference right after a ticket number outside brackets: the forms
+# above and "A1b", "S4.3", "P2.1", "3.2", "3.2 C" (a letter only before
+# punctuation, so "3.2 A model" keeps its article), "phase 5b", "package E".
+# Longest forms first; a token never ends inside a word or a number.
+_END = r"(?![\w]|\.\w)"
+_PLAN_TOKEN = (r"(?:(?:P\d+ step [\d.]+|step [\d.]+|Part [A-Z]\d+|Group [A-Z]|phase \d+[a-z]?\+?|package [A-Z]"
+               r"|[A-Z]?\d+(?:\.\d+)+[a-z]?(?: [A-Z](?=[.,;:)]|$))?|[A-Z]\d+[a-z]?)" + _END + ")")
 
 
 def drop_tickets(text):
@@ -168,7 +175,9 @@ def drop_tickets(text):
                 kept.append(part)
         return "{}({})".format(m.group(1), ", ".join(kept)) if kept else ""
     text = re.sub(r"( ?)\(([^()\n]*)\)", parenthetical, text)
-    return re.sub(r"\b(?i:TOFIX)\d+(?: (?:P\d+|D\d+|Group [A-Z]|step [\d.]+))*:?\s*", "", text)
+    # ", TOFIX206 3.2." -> "."
+    text = re.sub(r",\s*\b(?i:TOFIX)\d+(?: " + _PLAN_TOKEN + r")*(?=[.;:)])", "", text)
+    return re.sub(r"\b(?i:TOFIX)\d+(?: " + _PLAN_TOKEN + r")*:?\s*", "", text)
 
 
 # ---------------------------------------------------------------- pycyxwiz --
@@ -532,7 +541,8 @@ def sdk_contents(api_version):
            "library, the CMake package `CyxWizSDK`, the template plugin, the data plugin example (source and built) and the Python example nodes; see "
            "[Your first C++ plugin](get-started/first-cpp-plugin.md). The SDK ships no ArrayFire, ImGui or spdlog "
            "headers: anything below that needs them (an `af::array` in a signature, a panel's ImGui calls) "
-           "builds only inside the CyxWiz source tree.\n".format(api_version)]
+           "builds only inside the CyxWiz source tree. The [C++ API reference](cpp-api/index.md) lists every "
+           "class, function and enum of these headers with its comment.\n".format(api_version)]
     groups = {}
     for display, path in sdk_headers():
         group = "Backend (`cyxwiz`)" if display.startswith("cyxwiz/") else "Plugin interface"

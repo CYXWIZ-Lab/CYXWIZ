@@ -54,7 +54,7 @@ The rail groups the pages under four headings.
 | --- | --- | --- |
 | ENGINE | **General** | What the Engine shows at start, the recent-projects list, when to ask before closing, Debug messages in the logs, separate windows, the data memory budget |
 | ENGINE | **Appearance** | Theme (and a link to the **Theme Editor...**), interface and code text sizes, the side of the tool sidebar, node icons, a live preview |
-| ENGINE | **Shortcuts** | The read-only list of keyboard shortcuts by window, with **Search actions or keys** |
+| ENGINE | **Shortcuts** | The read-only list of keyboard shortcuts by window, with **Search actions or keys**; the same list is in [Keyboard shortcuts](../reference/shortcuts.md) |
 | ENGINE | **Storage** | Caches of prepared data with their sizes, **Show in Explorer** and **Clear...** |
 | ENGINE | **Servers** | The CyxWiz server address, what the Engine connects to and its status, deployment address and P2P port, the signed-in account |
 | STUDIO | **Studio** | Auto Save at start, the canvas minimap, requiring a passing Local Debug run before Train |

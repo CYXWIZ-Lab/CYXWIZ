@@ -85,6 +85,7 @@ computer.
 | | |
 | --- | --- |
 | [Keyboard shortcuts](reference/shortcuts.md) | Every shortcut, by where it works |
+| [Menu reference](reference/menus.md) | Every menu command, with its key and why it can be greyed out |
 | [Error messages](reference/error-messages.md) | Every CW code: what it means and what to do |
 | [Glossary](glossary.md) | The terms these docs use |
 | [User guide (older pages)](usage/README.md) | Data Studio, training, evaluation, scripting, plugins and more, while they move into this structure |

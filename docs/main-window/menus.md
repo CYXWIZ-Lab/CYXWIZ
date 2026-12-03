@@ -13,12 +13,15 @@ related:
   - toolbar.md
   - status-bar.md
   - ../reference/shortcuts.md
+  - ../reference/menus.md
 redirect_from:
   - ../usage/menu_bar.md
 ---
 
 The menu bar sits under the window's title: twelve menus on the left, the
-open project and your account at the right end.
+open project and your account at the right end. This page says what each
+menu is for; the [Menu reference](../reference/menus.md) lists every command
+with its key, its status-bar line and why it can be greyed out.
 
 ## How menu items behave
 

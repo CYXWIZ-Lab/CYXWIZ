@@ -3106,6 +3106,29 @@ if(Python3_EXECUTABLE)
                 $<TARGET_FILE:tool_node_reference_dump> --check)
 endif()
 
+# ===== Tool: the menu and shortcut reference of the docs =====
+# Dumps the menu bar model and the shortcut table (core/menu_presentation) as
+# JSON; scripts/docs/generate_menu_reference.py turns it into
+# docs/reference/menus.md and the tables of docs/reference/shortcuts.md.
+add_executable(tool_menu_reference_dump
+    tests/tool_menu_reference_dump.cpp
+    src/core/menu_presentation.cpp
+)
+target_include_directories(tool_menu_reference_dump PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(tool_menu_reference_dump PRIVATE nlohmann_json::nlohmann_json)
+if(WIN32)
+    target_compile_definitions(tool_menu_reference_dump PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(tool_menu_reference_dump PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+if(Python3_EXECUTABLE)
+    # docs/reference/menus.md and the shortcut tables match the menu model and the shortcut table.
+    add_test(NAME menu_reference_docs
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/docs/generate_menu_reference.py"
+                $<TARGET_FILE:tool_menu_reference_dump> --check)
+endif()
+
 # ===== Test: Built-in scalar simulation runtime contract =====
 add_executable(test_graph_executor_simulation
     tests/test_graph_executor_simulation.cpp
@@ -5283,6 +5306,18 @@ if(Python3_EXECUTABLE)
     # added, renamed, registered or re-described without regenerating the page.
     add_test(NAME test_index_docs
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/docs/generate_test_index.py" --check)
+    # docs/sdk/cpp-api is the C++ API reference Doxygen reads from the plugin SDK
+    # headers; it fails when a header's declarations or comments change without
+    # regenerating the pages. Skipped where Doxygen (pinned 1.9.8) is missing.
+    find_program(DOXYGEN_EXECUTABLE doxygen)
+    set(_cyxwiz_doxygen_arg "")
+    if(DOXYGEN_EXECUTABLE)
+        set(_cyxwiz_doxygen_arg "--doxygen=${DOXYGEN_EXECUTABLE}")
+    endif()
+    add_test(NAME cpp_api_docs
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/docs/generate_cpp_api.py" --check
+                ${_cyxwiz_doxygen_arg})
+    set_tests_properties(cpp_api_docs PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # ===== Test: the missing-values fix card and its steps (TOFIX223 0.3) =====

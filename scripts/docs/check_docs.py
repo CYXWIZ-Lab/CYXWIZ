@@ -145,8 +145,11 @@ def note_base(path: Path, rel: Path, docs: Path) -> Path:
     """The folder a page's relative links start from. A node-reference note is merged into a
     generated page, so its links start where that page is (generate_node_reference.py):
     _notes/index.md -> nodes/index.md, _notes/<category>.md -> nodes/categories/<category>.md,
-    _notes/<category>/<node>.md -> nodes/<category>/<node>.md."""
+    _notes/<category>/<node>.md -> nodes/<category>/<node>.md. A note in reference/_notes is
+    merged into the reference page of the same name (generate_menu_reference.py)."""
     parts = rel.parts
+    if parts[:2] == ("reference", "_notes") and len(parts) == 3:
+        return docs / "reference"
     if parts[:3] != ("reference", "nodes", "_notes"):
         return path.parent
     nodes = docs / "reference" / "nodes"

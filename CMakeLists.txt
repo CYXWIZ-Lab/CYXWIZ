@@ -39,7 +39,6 @@ if(CYXWIZ_ENABLE_SENTENCEPIECE)
         "SentencePiece tokenizer provider requested. Configure vcpkg with "
         "--x-feature=sentencepiece or set SentencePiece_DIR to the official C++ package.")
 endif()
-option(CYXWIZ_BUILD_DOCS "Build documentation" OFF)
 option(CYXWIZ_ENABLE_CUDA "Enable CUDA support for ArrayFire" ON)
 option(CYXWIZ_ENABLE_OPENCL "Enable OpenCL support for ArrayFire" ON)
 option(CYXWIZ_ENABLE_ONNX "Enable ONNX Runtime support" ON)
@@ -566,14 +565,6 @@ if(CYXWIZ_BUILD_TESTS)
         )
     endif()
     add_subdirectory(tests)
-endif()
-
-# Documentation
-if(CYXWIZ_BUILD_DOCS)
-    find_package(Doxygen)
-    if(DOXYGEN_FOUND)
-        add_subdirectory(docs)
-    endif()
 endif()
 
 # Print configuration summary
