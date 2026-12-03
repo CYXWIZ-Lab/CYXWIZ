@@ -238,6 +238,16 @@ jobs:
           -L oracle -L cpu --output-on-failure --timeout 1200
           --parallel 2 --output-junit oracle-cpu-junit.xml
 
+      # The node and menu reference pages against the code, on the Linux build
+      # (developers generate them on Windows: this also proves both give the
+      # same pages).
+      - name: Check the node and menu reference pages
+        if: runner.os == 'Linux'
+        run: |
+          cmake --build build --config Release --target tool_node_reference_dump tool_menu_reference_dump --parallel
+          python3 scripts/docs/generate_node_reference.py build/bin/tool_node_reference_dump --check
+          python3 scripts/docs/generate_menu_reference.py build/bin/tool_menu_reference_dump --check
+
       - name: Check the tests left the user's CyxWiz folders alone
         if: ${{ !cancelled() && steps.user-folders.outcome == 'success' }}
         run: python scripts/checks/check_user_folders_untouched.py check "${{ runner.temp }}/user-folders.json"

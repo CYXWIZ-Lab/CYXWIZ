@@ -301,6 +301,27 @@ jobs:
           pycyxwiz
           data_formats
 
+      # The SDK and Python library pages against the built pycyxwiz and SDK
+      # headers, and their Python samples run. numpy goes into a virtual
+      # environment of its own, so the bundled runtime that ships stays as is.
+      - name: Check the SDK and Python library docs
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          CYXWIZ_TEST_ARRAYFIRE_BACKEND: cpu
+        run: |
+          $venv = Join-Path $env:RUNNER_TEMP docs-venv
+          & "$env:CYXWIZ_PYTHON_ROOT/python.exe" -m venv $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = Join-Path $venv Scripts/python.exe
+          & $python -m pip install --disable-pip-version-check numpy==2.2.6
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PATH = "C:\Program Files\ArrayFire\v3\lib;${env:CYXWIZ_PYTHON_ROOT};${env:PATH}"
+          & $python scripts/docs/generate_extension_reference.py build/lib/Release build/bin/Release --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python scripts/docs/check_extension_docs.py build/lib/Release build/bin/Release
+          exit $LASTEXITCODE
+
       - name: Download pinned redistribution inputs
         shell: pwsh
         run: |
