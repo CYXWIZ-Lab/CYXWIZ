@@ -81,7 +81,7 @@ Result Run(const std::filesystem::path& path,DeviceType device,int seed,int data
         decoder.parameters={{"d_model","8"},{"num_heads","2"},{"dim_feedforward","16"},{"dropout","0.25"},{"ffn_dropout","0.25"}};
         config.layers.push_back(decoder);}
     CompiledLayer head;head.type=gui::NodeType::TimeDistributed;head.units=static_cast<int>(vocabulary.size());config.layers.push_back(head);
-    TrainingExecutor executor(config,std::make_unique<SequenceBatcher>(samples,builder),vocabulary);
+    TrainingExecutor executor(config,cyxwiz::RunBatchers::Sequence(std::make_unique<SequenceBatcher>(samples,builder),vocabulary));
     Result result;InitialSnapshot hook;hook.executor=&executor;hook.result=&result;hook.caller=std::this_thread::get_id();
     plugin::PluginTrainingHookManager::Instance().RegisterHook("model-seed-test",&hook);
     SetPendingExecutionDeviceSelection(device,0);

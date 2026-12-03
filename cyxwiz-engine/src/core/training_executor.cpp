@@ -284,78 +284,57 @@ void RecordDeclaredScalarLossOutputBoundary() {
 // TrainingExecutor Implementation
 // ============================================================================
 
-TrainingExecutor::TrainingExecutor(TrainingConfiguration config,
-                                   ExternalBatcherFactory batcher_factory)
-    : config_(std::move(config))
-    , mode_(DatasetMode::External)
-    , external_batcher_factory_(std::move(batcher_factory))
-{
-    spdlog::info("TrainingExecutor: Created with host-built batchers, {} layers, "
-                 "input_size={}, output_size={}",
-                 config_.layers.size(), config_.input_size, config_.output_size);
+RunBatchers RunBatchers::Roles(RoleBatchers built) {
+    RunBatchers run;
+    run.rows = [built = std::move(built)](const TrainingConfiguration&, int) { return built; };
+    return run;
 }
 
-TrainingExecutor::TrainingExecutor(TrainingConfiguration config,
-                                   std::shared_ptr<ArrowDataset> arrow_dataset,
-                                   const std::string& label_column)
-    : config_(std::move(config))
-    , arrow_dataset_(arrow_dataset)
-    , label_column_(label_column)
-    , mode_(DatasetMode::Arrow)
-{
-    spdlog::info("TrainingExecutor: Created with Arrow dataset ({} rows, {} cols), label='{}'",
-                 arrow_dataset_ ? arrow_dataset_->GetNumRows() : 0,
-                 arrow_dataset_ ? arrow_dataset_->GetNumColumns() : 0,
-                 label_column_);
-    spdlog::info("TrainingExecutor: Model has {} layers, input_size={}, output_size={}",
-                 config_.layers.size(), config_.input_size, config_.output_size);
+RunBatchers RunBatchers::RolesFrom(RoleBatcherFactory build) {
+    RunBatchers run;
+    run.rows = std::move(build);
+    return run;
 }
 
-TrainingExecutor::TrainingExecutor(TrainingConfiguration config,
-                                   std::shared_ptr<ParquetBackedDataset> parquet_dataset,
-                                   const std::string& label_column)
-    : config_(std::move(config))
-    , parquet_dataset_(parquet_dataset)
-    , label_column_(label_column)
-    , mode_(DatasetMode::Parquet)
-{
-    spdlog::info("TrainingExecutor: Created with Parquet-backed dataset "
-                 "({} rows, {} cols, {} row groups, {:.1f} MB on disk), label='{}'",
-                 parquet_dataset_ ? parquet_dataset_->GetNumRows() : 0,
-                 parquet_dataset_ ? parquet_dataset_->GetNumColumns() : 0,
-                 parquet_dataset_ ? parquet_dataset_->GetNumRowGroups() : 0,
-                 parquet_dataset_ ? parquet_dataset_->GetFileSizeBytes() / (1024.0 * 1024.0) : 0.0,
-                 label_column_);
-    spdlog::info("TrainingExecutor: Model has {} layers, input_size={}, output_size={}",
-                 config_.layers.size(), config_.input_size, config_.output_size);
+RunBatchers RunBatchers::Table(std::shared_ptr<ArrowDataset> dataset, std::string label_column) {
+    RunBatchers run;
+    run.rows = [dataset = std::move(dataset), label_column = std::move(label_column)](
+                   const TrainingConfiguration& config, int batch_size) {
+        return TakeRoleBatchers(BuildArrowTrainingBatchers(config, dataset, label_column, batch_size));
+    };
+    run.split_table = true;
+    return run;
 }
 
-TrainingExecutor::TrainingExecutor(TrainingConfiguration config,
-                                   ResolvedExternalBatchers external_batchers)
-    : config_(std::move(config))
-    , mode_(DatasetMode::External)
-    , external_batchers_(std::move(external_batchers))
-{
-    spdlog::info("TrainingExecutor: Created with resolved external role batchers, "
-                 "{} layers, input_size={}, output_size={}",
-                 config_.layers.size(), config_.input_size, config_.output_size);
+RunBatchers RunBatchers::Table(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column) {
+    RunBatchers run;
+    run.rows = [dataset = std::move(dataset), label_column = std::move(label_column)](
+                   const TrainingConfiguration& config, int batch_size) {
+        return TakeRoleBatchers(BuildParquetTrainingBatchers(config, dataset, label_column, batch_size));
+    };
+    run.split_table = true;
+    return run;
 }
 
-TrainingExecutor::TrainingExecutor(
-    TrainingConfiguration config,
-    std::unique_ptr<ISequenceBatcher> sequence_batcher,
-    std::vector<std::string> id_to_label)
+RunBatchers RunBatchers::Sequence(std::unique_ptr<ISequenceBatcher> batcher, std::vector<std::string> labels) {
+    RunBatchers run;
+    run.sequences = std::move(batcher);
+    run.sequence_labels = std::move(labels);
+    return run;
+}
+
+TrainingExecutor::TrainingExecutor(TrainingConfiguration config, RunBatchers batchers)
     : config_(std::move(config))
-    , mode_(DatasetMode::SequenceExternal)
-    , sequence_batcher_(std::move(sequence_batcher))
-    , sequence_id_to_label_(std::move(id_to_label))
+    , batchers_(std::move(batchers))
 {
-    if (config_.sequence_batch.create_causal_lm_targets)
-        config_.sequence_batch.expected_token_vocabulary = sequence_id_to_label_;
-    spdlog::info("TrainingExecutor: Created with external ISequenceBatcher, "
-                 "{} layers, input_size={}, output_size={}, labels={}",
-                 config_.layers.size(), config_.input_size,
-                 config_.output_size, sequence_id_to_label_.size());
+    if (batchers_.sequences && config_.sequence_batch.create_causal_lm_targets)
+        config_.sequence_batch.expected_token_vocabulary = batchers_.sequence_labels;
+    spdlog::info("TrainingExecutor: Created with {}, {} layers, input_size={}, output_size={}",
+                 batchers_.sequences ? "a sequence batcher (" + std::to_string(batchers_.sequence_labels.size()) +
+                                           " labels)"
+                 : batchers_.split_table ? std::string("a table split on the training thread")
+                                         : std::string("role batchers"),
+                 config_.layers.size(), config_.input_size, config_.output_size);
 }
 
 TrainingExecutor::~TrainingExecutor() {
@@ -447,15 +426,14 @@ bool TrainingExecutor::Initialize(int /*batch_size*/) {
             config_.regression_target_transform.scales.size());
     }
 
-    if (config_.sequence_batch.enabled &&
-        mode_ != DatasetMode::SequenceExternal) {
+    if (config_.sequence_batch.enabled && !batchers_.sequences) {
         spdlog::error("TrainingExecutor: {}",
                       errors::FormatError(
                           errors::Runtime::UnsupportedNode,
                           SequenceBatchRuntimeUnsupportedMessage()));
         return false;
     }
-    if (mode_ == DatasetMode::SequenceExternal) {
+    if (batchers_.sequences) {
         if (!config_.sequence_batch.enabled) {
             spdlog::error("TrainingExecutor: {}",
                           errors::FormatError(
@@ -463,14 +441,7 @@ bool TrainingExecutor::Initialize(int /*batch_size*/) {
                               "sequence batch config is not enabled"));
             return false;
         }
-        if (!sequence_batcher_) {
-            spdlog::error("TrainingExecutor: {}",
-                          errors::FormatError(
-                              errors::Training::InvalidTrainingSetup,
-                              "sequence batcher is null"));
-            return false;
-        }
-        if (sequence_id_to_label_.empty()) {
+        if (batchers_.sequence_labels.empty()) {
             spdlog::error("TrainingExecutor: {}",
                           errors::FormatError(
                               errors::Data::RequiredLabelColumnMissing,
@@ -828,13 +799,13 @@ void TrainingExecutor::Train(
     CrashRunRecorder::Instance().MarkActiveModelCheckpoint(
         "", 0, 0, "run_final_state");
 
-    // Create batchers - Arrow in-memory, Parquet disk-backed, host-built
-    // (external) or sequence. All flow through IBatcher / ISequenceBatcher.
-    TrainingBatcherSet modern_batchers;
+    // The run's batchers (RunBatchers): rows by role, built here on the
+    // training thread now that the batch size is known, or token / tag
+    // windows. Every kind runs through the IBatcher / ISequenceBatcher loops.
+    RoleBatchers roles;
 
-    // Non-owning IBatcher pointers point at whichever concrete batcher the
-    // selected mode owns. Arrow, Parquet, image, audio, and text all share the
-    // IBatcher-aware loop.
+    // Non-owning IBatcher pointers into the roles (or the metric samplers
+    // that wrap them below).
     IBatcher* active_train_ibatcher = nullptr;
     IBatcher* active_val_ibatcher = nullptr;
     IBatcher* active_test_ibatcher = nullptr;
@@ -853,28 +824,22 @@ void TrainingExecutor::Train(
     size_t num_val_samples = 0;
     size_t num_test_samples = 0;
 
-    if (mode_ == DatasetMode::Arrow) {
-        modern_batchers = BuildArrowTrainingBatchers(
-            config_, arrow_dataset_, label_column_, batch_size);
-        num_train_samples = modern_batchers.num_train_samples;
-        active_train_ibatcher = modern_batchers.train;
-        active_val_ibatcher = modern_batchers.val;
-        active_test_ibatcher = modern_batchers.test;
-    } else if (mode_ == DatasetMode::Parquet) {
-        modern_batchers = BuildParquetTrainingBatchers(
-            config_, parquet_dataset_, label_column_, batch_size);
-        num_train_samples = modern_batchers.num_train_samples;
-        active_train_ibatcher = modern_batchers.train;
-        active_val_ibatcher = modern_batchers.val;
-        active_test_ibatcher = modern_batchers.test;
-    } else if (mode_ == DatasetMode::External) {
-        // External batchers come from the host: built when the run was made
-        // (resolved roles, sparse, audio), or by the host's factory here once
-        // the batch size is known (images, whose preparation may take long).
-        // The executor only owns the common training loop.
-        if (external_batcher_factory_ && !external_batchers_.train) {
+    if (batchers_.sequences) {
+        active_sequence_batcher = batchers_.sequences.get();
+        spdlog::info("TrainingExecutor: Using a sequence batcher for "
+                     "token tagging ({} samples, {} batches)",
+                     active_sequence_batcher->GetNumSamples(), active_sequence_batcher->GetNumBatches());
+        num_train_samples = active_sequence_batcher->GetNumSamples();
+    } else {
+        if (batchers_.rows && batchers_.split_table) {
+            // A table's split that cannot be made is the run's failure, as
+            // any later one (the catch at the end of Train).
+            roles = batchers_.rows(config_, batch_size);
+        } else if (batchers_.rows) {
+            // A host's batchers may take long to prepare (images): a Stop
+            // meanwhile cancels the run.
             try {
-                external_batchers_ = external_batcher_factory_(config_, batch_size);
+                roles = batchers_.rows(config_, batch_size);
             } catch (const std::exception& e) {
                 if (stop_requested_.load()) {
                     // Stopped while the data was being prepared: cancelled, not failed.
@@ -887,43 +852,23 @@ void TrainingExecutor::Train(
                 return;
             }
         }
-        spdlog::info("TrainingExecutor: Using external batcher for training "
+        spdlog::info("TrainingExecutor: Using role batchers for training "
                      "(batch_size={}, num_workers={}, {} samples)",
                      batch_size, config_.num_workers,
-                     external_batchers_.train ? external_batchers_.train->GetNumSamples() : 0);
+                     roles.train ? roles.train->GetNumSamples() : 0);
 
-        if (!external_batchers_.train) {
-            spdlog::error("TrainingExecutor: external batcher mode but no Train batcher");
+        if (!roles.train) {
+            spdlog::error("TrainingExecutor: the run has no Train batcher");
             fail_run("missing_external_train_batcher");
             return;
         }
 
-        active_train_ibatcher = external_batchers_.train.get();
-        active_val_ibatcher = external_batchers_.dev
-            ? external_batchers_.dev.get() : active_train_ibatcher;
-        active_test_ibatcher = external_batchers_.test.get();
-        train_batcher_phase = external_batchers_.train_phase;
-        val_batcher_phase = external_batchers_.dev
-            ? external_batchers_.dev_phase : BatcherPhase::Val;
-        test_batcher_phase = external_batchers_.test_phase;
-    } else if (mode_ == DatasetMode::SequenceExternal) {
-        spdlog::info("TrainingExecutor: Using external sequence batcher for "
-                     "token tagging ({} samples, {} batches)",
-                     sequence_batcher_ ? sequence_batcher_->GetNumSamples() : 0,
-                     sequence_batcher_ ? sequence_batcher_->GetNumBatches() : 0);
-
-        if (!sequence_batcher_) {
-            spdlog::error("TrainingExecutor: sequence mode but no sequence batcher");
-            fail_run("missing_sequence_batcher");
-            return;
-        }
-
-        num_train_samples = sequence_batcher_->GetNumSamples();
-        active_sequence_batcher = sequence_batcher_.get();
-    } else {
-        spdlog::error("TrainingExecutor: no batcher for this dataset mode");
-        fail_run("unsupported_dataset_mode");
-        return;
+        active_train_ibatcher = roles.train.get();
+        active_val_ibatcher = roles.dev ? roles.dev.get() : active_train_ibatcher;
+        active_test_ibatcher = roles.test.get();
+        train_batcher_phase = roles.train_phase;
+        val_batcher_phase = roles.dev ? roles.dev_phase : BatcherPhase::Val;
+        test_batcher_phase = roles.test_phase;
     }
 
     // class_weight=balanced, for every kind of data: from the Train part's
@@ -1003,7 +948,7 @@ void TrainingExecutor::Train(
     if (config_.metric_sampling != MetricSampling::None) {
         // Table batchers hand out class-index labels; the image, audio and
         // text batchers only one-hot to the model width (the embedding size).
-        if (mode_ != DatasetMode::Arrow && mode_ != DatasetMode::Parquet) {
+        if (!batchers_.split_table) {
             fail_run("The Pair / Triplet Dataset Builder trains on table datasets (Arrow or Parquet) in this version");
             return;
         }
@@ -1049,7 +994,7 @@ void TrainingExecutor::Train(
                               : "disabled; using dense batch compatibility");
     }
 
-    if (mode_ == DatasetMode::SequenceExternal && active_sequence_batcher) {
+    if (active_sequence_batcher) {
         active_sequence_batcher->SetPhase(BatcherPhase::Train);
         num_train_samples = active_sequence_batcher->GetNumSamples();
         active_sequence_batcher->SetPhase(BatcherPhase::Val);
@@ -1351,7 +1296,7 @@ void TrainingExecutor::Train(
         }
         start_epoch = restored.completed_epoch + 1;
         if (restored.in_epoch) {
-            if (mode_ != DatasetMode::SequenceExternal) {
+            if (!active_sequence_batcher) {
                 fail_run("resume_failed: a checkpoint taken inside an epoch needs the sequence data path");
                 return;
             }
@@ -1438,7 +1383,7 @@ void TrainingExecutor::Train(
             const auto shuffle_seed =
                 seeded ? TrainingEpochSeed(static_cast<std::uint64_t>(config_.dataloader_seed), epoch) : 0;
             bool exact = false;
-            if (mode_ == DatasetMode::SequenceExternal && active_sequence_batcher) {
+            if (active_sequence_batcher) {
                 if (seeded) exact = active_sequence_batcher->BeginEpoch(shuffle_seed);
                 else active_sequence_batcher->Reset();
             } else if (active_train_ibatcher) {
@@ -1468,7 +1413,7 @@ void TrainingExecutor::Train(
 
         // One epoch loop for every kind of batch (TOFIX242 2.2c)
         size_t pass_samples = 0;
-        if (mode_ == DatasetMode::SequenceExternal && active_sequence_batcher) {
+        if (active_sequence_batcher) {
             TrainingPassBatches batches(*active_sequence_batcher);
             pass_samples = RunTrainingEpoch(batches, epoch, batch_cb);
         } else if (active_train_ibatcher) {
@@ -1505,9 +1450,7 @@ void TrainingExecutor::Train(
                 recorder->OnValidationOutput(index, module, output);
             });
         }
-        if (should_validate_this_epoch &&
-                   mode_ == DatasetMode::SequenceExternal &&
-                   active_sequence_batcher) {
+        if (should_validate_this_epoch && active_sequence_batcher) {
             active_sequence_batcher->SetPhase(BatcherPhase::Val);
             if (active_sequence_batcher->HasPhase(BatcherPhase::Val) && active_sequence_batcher->GetNumSamples() > 0) {
                 TrainingPassBatches validation(*active_sequence_batcher);
@@ -1775,8 +1718,7 @@ void TrainingExecutor::Train(
 
         // Reset batchers for next epoch
         {
-            if (mode_ == DatasetMode::SequenceExternal &&
-                active_sequence_batcher) {
+            if (active_sequence_batcher) {
                 // The next epoch begins with its own seed (BeginEpoch).
             } else {
                 // Batch coverage (TOFIX140 A5): the training sampler is the
@@ -1896,8 +1838,7 @@ void TrainingExecutor::Train(
         }
     }
 
-    if (after_training && mode_ == DatasetMode::SequenceExternal &&
-        active_sequence_batcher) {
+    if (after_training && active_sequence_batcher) {
         if (!active_sequence_batcher->HasPhase(BatcherPhase::Test)) {
             spdlog::debug(
                 "TrainingExecutor: no explicit Sequence Test phase; "
@@ -2721,7 +2662,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     // batch waits for the device; they are read on a report batch, and after
     // the loop when its last batch was not one (a pass that ended on an
     // unmarked batch, 2.1c).
-    PassMetrics metrics(config_, sequence_id_to_label_, batches.Sequences());
+    PassMetrics metrics(config_, batchers_.sequence_labels, batches.Sequences());
     int batch_num = 0;
     size_t sample_count = 0;  // the epoch's (a resumed epoch's continue the checkpoint's)
     size_t pass_samples = 0;  // this pass's
@@ -3021,7 +2962,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
 ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batches) {
     // The pass's loss and metrics summed on the device, read once at its end
     // (TOFIX242 2.2a); one pass for every kind of data (2.2c).
-    PassMetrics metrics(config_, sequence_id_to_label_, batches.Sequences());
+    PassMetrics metrics(config_, batchers_.sequence_labels, batches.Sequences());
     ObjectiveEvaluationMetrics evaluation;
     double fetch_total_ms = 0.0;
     double fetch_max_ms = 0.0;

@@ -42,7 +42,7 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) 
             // runs the image transforms and Normalize on the device. A Stop stops
             // the decoding.
             auto stop_requested = std::make_shared<std::function<bool()>>();
-            ExternalBatcherFactory factory = [image_entry, dev_entry, test_entry, stop_requested](
+            RoleBatcherFactory factory = [image_entry, dev_entry, test_entry, stop_requested](
                                                  const TrainingConfiguration& run, int run_batch_size) {
                 const auto stop = [stop_requested] { return *stop_requested && (*stop_requested)(); };
                 const auto make_batcher = [&](const DataRegistry::ImageDatasetEntry& entry,
@@ -67,7 +67,7 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) 
                              run.image_augmentation.ops.size() + run.image_cv_steps.size(), run.split_seed);
 
                 // One batcher, three parts by phase; a wired role reads its own set.
-                ResolvedExternalBatchers batchers;
+                RoleBatchers batchers;
                 batchers.train = batcher;
                 if (dev_entry) {
                     batchers.dev = make_batcher(*dev_entry, SampleSplitSettings{0.0f, 1.0f, 0.0f, false, split.seed});
@@ -82,7 +82,7 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) 
                 return batchers;
             };
 
-            auto executor = std::make_unique<TrainingExecutor>(std::move(config), std::move(factory));
+            auto executor = std::make_unique<TrainingExecutor>(std::move(config), RunBatchers::RolesFrom(std::move(factory)));
             *stop_requested = [run = executor.get()] { return run->StopRequested(); };
             return executor;
         },
@@ -166,13 +166,13 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
 
             // One batcher, three parts by phase (the held-out test runs at the
             // end); a wired role reads its own set.
-            ResolvedExternalBatchers batchers;
+            RoleBatchers batchers;
             batchers.train = batcher;
             if (wired_dev) batchers.dev = wired_dev;
             else if (batcher->SamplesIn(BatcherPhase::Val) > 0) batchers.dev = batcher;
             if (wired_test) batchers.test = wired_test;
             else if (batcher->SamplesIn(BatcherPhase::Test) > 0) batchers.test = batcher;
-            return std::make_unique<TrainingExecutor>(std::move(config), std::move(batchers));
+            return std::make_unique<TrainingExecutor>(std::move(config), RunBatchers::Roles(std::move(batchers)));
         },
         // Run Test (TOFIX242 2.3e): the split's test clips, or a Test audio
         // dataset wired to the Data Split read whole, with the run's features.

@@ -151,9 +151,9 @@ private:
     size_t next_ = 0;
 };
 
-cyxwiz::ExternalBatcherFactory HostBatchers(cyxwiz::DatasetHandle dataset) {
+cyxwiz::RoleBatcherFactory HostBatchers(cyxwiz::DatasetHandle dataset) {
     return [dataset](const cyxwiz::TrainingConfiguration&, int batch_size) {
-        cyxwiz::ResolvedExternalBatchers batchers;
+        cyxwiz::RoleBatchers batchers;
         batchers.train = std::make_shared<HandleRows>(dataset, cyxwiz::DatasetSplit::Train, batch_size);
         batchers.dev = std::make_shared<HandleRows>(dataset, cyxwiz::DatasetSplit::Validation, batch_size);
         return batchers;
@@ -188,7 +188,7 @@ void CheckPausedLifecycle(
     const std::string action_name = cancel ? "cancel" : "resume";
     CommitCpuPreferencesSelection();
     cyxwiz::TrainingExecutor executor(
-        MakeConfig(work_dir / action_name), HostBatchers(dataset));
+        MakeConfig(work_dir / action_name), cyxwiz::RunBatchers::RolesFrom(HostBatchers(dataset)));
     std::atomic<int> batch_callback_count{0};
     std::atomic<bool> pause_requested{false};
     cyxwiz::TrainingMetrics final_metrics;
@@ -308,7 +308,7 @@ void CheckRuntimeFailureLifecycle(
     const std::filesystem::path& work_dir) {
     CommitCpuPreferencesSelection();
     cyxwiz::TrainingExecutor executor(
-        MakeConfig(work_dir / "runtime-failure"), HostBatchers(dataset));
+        MakeConfig(work_dir / "runtime-failure"), cyxwiz::RunBatchers::RolesFrom(HostBatchers(dataset)));
     constexpr const char* reason =
         "injected_legacy_dataset_lifecycle_failure";
     int completion_callback_count = 0;

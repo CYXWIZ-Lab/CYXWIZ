@@ -206,7 +206,7 @@ cyxwiz::TrainingMetrics RunRange(const cyxwiz::LearningRateRangeSettings& settin
     config.learning_rate_range = settings;
     config.learning_rate_range.enabled = true;
     SelectArrayFireCpu();
-    cyxwiz::TrainingExecutor executor(config, MakeDataset(), "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(MakeDataset(), "label"));
     *validations = 0;
     executor.Train(settings.steps, 8, nullptr,
                    [validations](int, float, float, float val_loss, float, float) {

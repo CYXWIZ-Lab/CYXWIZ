@@ -671,8 +671,8 @@ int main() {
 
     cyxwiz::TrainingExecutor executor(
         training_config,
-        std::move(training_build.batcher),
-        training_build.id_to_label);
+        cyxwiz::RunBatchers::Sequence(std::move(training_build.batcher),
+        training_build.id_to_label));
 
     bool saw_batch = false;
     bool saw_epoch = false;

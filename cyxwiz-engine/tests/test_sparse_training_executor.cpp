@@ -92,13 +92,13 @@ int main() {
     auto config = MakeConfig(work_dir / "checkpoints");
     auto batchers = cyxwiz::BuildSparseTrainingBatchers(
         config, MakeDataset(), config.batch_size);
-    auto resolved = cyxwiz::TakeResolvedExternalBatchers(
+    auto resolved = cyxwiz::TakeRoleBatchers(
         std::move(batchers));
     Check(resolved.train != nullptr && resolved.dev != nullptr &&
               resolved.test != nullptr,
           "sparse Train/Dev/Test lifecycle must resolve every batcher");
 
-    cyxwiz::TrainingExecutor executor(config, std::move(resolved));
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Roles(std::move(resolved)));
     cyxwiz::TrainingMetrics final_metrics;
     bool completed = false;
     int batch_callbacks = 0;

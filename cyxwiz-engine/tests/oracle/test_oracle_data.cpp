@@ -311,11 +311,11 @@ struct RunCheck {
     size_t steps = 0;
 };
 
-RunCheck TrainAgainst(const cyxwiz::TrainingConfiguration& config, cyxwiz::ResolvedExternalBatchers resolved,
+RunCheck TrainAgainst(const cyxwiz::TrainingConfiguration& config, cyxwiz::RoleBatchers resolved,
                       const json& steps, const json& epochs, double atol, double rtol) {
     RunCheck out;
     cyxwiz::test::PinTrainingDevice();
-    cyxwiz::TrainingExecutor executor(config, std::move(resolved));
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Roles(std::move(resolved)));
     int epoch_index = 0;
     executor.Train(
         config.epochs, config.batch_size,
@@ -377,9 +377,9 @@ std::string GroupName(const cyxwiz::TrainingTraceHostSyncGroup& group) {
 
 CopyCount CountCopies(const cyxwiz::TrainingConfiguration& config, const std::shared_ptr<cyxwiz::ArrowDataset>& rows,
                       size_t& batches) {
-    auto resolved = cyxwiz::TakeResolvedExternalBatchers(cyxwiz::BuildArrowTrainingBatchers(config, rows, "segment", kBatch));
+    auto resolved = cyxwiz::TakeRoleBatchers(cyxwiz::BuildArrowTrainingBatchers(config, rows, "segment", kBatch));
     cyxwiz::test::PinTrainingDevice();
-    cyxwiz::TrainingExecutor executor(config, std::move(resolved));
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Roles(std::move(resolved)));
     batches = 0;
     executor.Train(kEpochs, kBatch, [&](int, int, int, float, float) { ++batches; });
     const auto trace = cyxwiz::TrainingTraceCollector::Instance().Snapshot();
@@ -403,7 +403,7 @@ CopyCount CountCopies(const cyxwiz::TrainingConfiguration& config, const std::sh
 // whatever its batch count (the epoch health's own reads aside). Regression
 // read 3 values per batch and evaluation the counts per batch.
 void CheckReadBudget(const std::string& kind, cyxwiz::TrainingConfiguration config,
-                     const std::function<cyxwiz::ResolvedExternalBatchers(const cyxwiz::TrainingConfiguration&)>& make) {
+                     const std::function<cyxwiz::RoleBatchers(const cyxwiz::TrainingConfiguration&)>& make) {
     config.batch_size = 1;
     config.log_interval = 1000;
     config.validation_freq = 1;
@@ -411,7 +411,7 @@ void CheckReadBudget(const std::string& kind, cyxwiz::TrainingConfiguration conf
     fs::remove_all(work);
     config.checkpoint_dir = (work / "checkpoints").string();
     cyxwiz::test::PinTrainingDevice();
-    cyxwiz::TrainingExecutor executor(config, make(config));
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Roles(make(config)));
     size_t batches = 0;
     executor.Train(kEpochs, config.batch_size, [&](int, int, int, float, float) { ++batches; });
     uint64_t reads = 0;
@@ -436,7 +436,7 @@ void CheckReadBudget(const std::string& kind, cyxwiz::TrainingConfiguration conf
 // at batch 6 (or the pass's end, if sooner), and the error names the batches
 // since the report before: 4-6.
 void CheckNaNStops(const std::string& kind, cyxwiz::TrainingConfiguration config,
-                   const std::function<cyxwiz::ResolvedExternalBatchers(const cyxwiz::TrainingConfiguration&)>& make) {
+                   const std::function<cyxwiz::RoleBatchers(const cyxwiz::TrainingConfiguration&)>& make) {
     config.batch_size = 1;
     config.log_interval = 3;
     config.validation_freq = 1;
@@ -444,7 +444,7 @@ void CheckNaNStops(const std::string& kind, cyxwiz::TrainingConfiguration config
     fs::remove_all(work);
     config.checkpoint_dir = (work / "checkpoints").string();
     cyxwiz::test::PinTrainingDevice();
-    cyxwiz::TrainingExecutor executor(config, make(config));
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Roles(make(config)));
     int batches = 0;
     int poison_after = 0;
     bool poisoned = false;
@@ -626,14 +626,14 @@ void RunTabularReplays(cyxwiz::TrainingConfiguration config, const std::shared_p
     config.balance_mode = "oversample";
     config.balance_target = "max";
     const auto in_memory = [config, scaled]() {
-        return cyxwiz::TakeResolvedExternalBatchers(cyxwiz::BuildArrowTrainingBatchers(config, scaled, "segment", kBatch))
+        return cyxwiz::TakeRoleBatchers(cyxwiz::BuildArrowTrainingBatchers(config, scaled, "segment", kBatch))
             .train;
     };
     CheckReplay<cyxwiz::IBatcher>("tabular in memory, class-balanced", in_memory, false);
     auto queued = config;
     queued.prefetch_factor = 2;
     CheckReplay<cyxwiz::IBatcher>("tabular through the prefetch queue", [queued, scaled]() {
-        return cyxwiz::TakeResolvedExternalBatchers(cyxwiz::BuildArrowTrainingBatchers(queued, scaled, "segment", kBatch))
+        return cyxwiz::TakeRoleBatchers(cyxwiz::BuildArrowTrainingBatchers(queued, scaled, "segment", kBatch))
             .train;
     }, false);
     CheckReplay<cyxwiz::IBatcher>("metric pairs over the tabular rows", [in_memory]() {
@@ -662,7 +662,7 @@ void RunTabularReplays(cyxwiz::TrainingConfiguration config, const std::shared_p
     if (!disk) return;
     cyxwiz::SetDataBudgetBytes(1);  // the smallest window: 4 row groups
     CheckReplay<cyxwiz::IBatcher>("tabular on disk, a window of row groups, class-balanced", [config, disk]() {
-        return cyxwiz::TakeResolvedExternalBatchers(cyxwiz::BuildParquetTrainingBatchers(config, disk, "segment", kBatch))
+        return cyxwiz::TakeRoleBatchers(cyxwiz::BuildParquetTrainingBatchers(config, disk, "segment", kBatch))
             .train;
     }, false);
     cyxwiz::SetDataBudgetBytes(0);
@@ -839,7 +839,7 @@ void Run(const json& fixture) {
     const auto classes = set.label_classes;
     Check(classes == fixture.at("classes").get<std::vector<std::string>>(),
           "the label classes, in index order, are the fixture's");
-    auto resolved = cyxwiz::TakeResolvedExternalBatchers(std::move(set));
+    auto resolved = cyxwiz::TakeRoleBatchers(std::move(set));
     Check(resolved.train && resolved.dev, "a Train and a Validation batcher");
     if (!resolved.train || !resolved.dev) return;
     auto recorder = std::make_shared<RecordingBatcher>(resolved.train);
@@ -942,7 +942,7 @@ void Run(const json& fixture) {
     Check(copies.unknown == 0, "copy budget: every device-to-host read is named (" + std::to_string(copies.unknown) +
                                    " are not)");
     const auto make_tabular = [&](const cyxwiz::TrainingConfiguration& c) {
-        return cyxwiz::TakeResolvedExternalBatchers(cyxwiz::BuildArrowTrainingBatchers(c, scaled, "segment", c.batch_size));
+        return cyxwiz::TakeRoleBatchers(cyxwiz::BuildArrowTrainingBatchers(c, scaled, "segment", c.batch_size));
     };
     CheckReadBudget("tabular (classification)", config, make_tabular);
     CheckNaNStops("tabular", config, make_tabular);
@@ -1132,7 +1132,7 @@ void CheckParts(const std::string& kind, const json& f, const PartRead& train, c
 std::optional<cyxwiz::TrainingConfiguration> TrainKind(
     const std::string& kind, const json& f, const cyxwiz::test::TrainGraph& graph, const std::string& model_name,
     const std::function<void(cyxwiz::TrainingConfiguration&)>& data_settings,
-    const std::function<cyxwiz::ResolvedExternalBatchers(const cyxwiz::TrainingConfiguration&)>& make) {
+    const std::function<cyxwiz::RoleBatchers(const cyxwiz::TrainingConfiguration&)>& make) {
     const json& run = f.at("training");
     const auto exported = cyxwiz::test::UnstampedPyTorchExport(graph);
     const std::string committed = cyxwiz::test::ReadText(ModelDir() / (model_name + ".py"));
@@ -1227,7 +1227,7 @@ void RunText() {
     const PartRead train = ReadTrain(*set.train, 2, kLoaderSeed, seeded);
     CheckParts("text", f, train, ReadOnce(set.val), ReadOnce(set.test), seeded);
     const auto make = [&](const cyxwiz::TrainingConfiguration& c) {
-        return cyxwiz::TakeResolvedExternalBatchers(cyxwiz::BuildArrowTrainingBatchers(c, tokens, "y", c.batch_size));
+        return cyxwiz::TakeRoleBatchers(cyxwiz::BuildArrowTrainingBatchers(c, tokens, "y", c.batch_size));
     };
     const auto trained = TrainKind("text", f, TextModel(), "text_model",
                                    [](cyxwiz::TrainingConfiguration& c) { ShuffledSplit(c, 0.7f, 0.15f, 0.15f); }, make);
@@ -1269,7 +1269,7 @@ void RunSeries() {
     const PartRead train = ReadTrain(*set.train, 2, kLoaderSeed, seeded);
     CheckParts("series", f, train, ReadOnce(set.val), ReadOnce(set.test), seeded);
     const auto make = [&](const cyxwiz::TrainingConfiguration& c) {
-        return cyxwiz::TakeResolvedExternalBatchers(cyxwiz::BuildArrowTrainingBatchers(c, windows, "y", c.batch_size));
+        return cyxwiz::TakeRoleBatchers(cyxwiz::BuildArrowTrainingBatchers(c, windows, "y", c.batch_size));
     };
     const auto trained = TrainKind("series", f, SeriesModel(), "series_model",
                                    [](cyxwiz::TrainingConfiguration& c) {
@@ -1337,7 +1337,7 @@ void RunImage() {
                                                                     kLoaderSeed);
         // As the Engine's image setup does (image_batchers.cpp): one-hot class labels.
         shared->SetOneHotEncoding(f.at("classes").get<size_t>());
-        return cyxwiz::ResolvedExternalBatchers{shared, shared, shared};
+        return cyxwiz::RoleBatchers{shared, shared, shared};
     };
     const auto trained = TrainKind("image", f, ImageModel(), "image_model", [](cyxwiz::TrainingConfiguration&) {}, make);
     if (trained) CheckNaNStops("image", *trained, make);
@@ -1378,7 +1378,7 @@ void RunAudio() {
                                                                     0, kLoaderSeed);
         // As the Engine's audio setup does (audio_dataset_batcher.cpp): one-hot class labels.
         shared->SetOneHotEncoding(f.at("classes").get<size_t>());
-        return cyxwiz::ResolvedExternalBatchers{shared, shared, shared};
+        return cyxwiz::RoleBatchers{shared, shared, shared};
     };
     const auto trained = TrainKind("audio", f, AudioModel(), "audio_model", [](cyxwiz::TrainingConfiguration&) {}, make);
     if (trained) CheckNaNStops("audio", *trained, make);
@@ -1426,14 +1426,14 @@ void RunSparse() {
     balanced.balance_target = "max";
     const int batch_size = f.at("batch_size").get<int>();
     CheckReplay<cyxwiz::IBatcher>("sparse rows, class-balanced", [balanced, features, batch_size]() {
-        return cyxwiz::TakeResolvedExternalBatchers(cyxwiz::BuildSparseTrainingBatchers(balanced, features, batch_size))
+        return cyxwiz::TakeRoleBatchers(cyxwiz::BuildSparseTrainingBatchers(balanced, features, batch_size))
             .train;
     }, false);
 
     // Training on those batches: a linear model on the CSR rows against
     // PyTorch running its export on the dense rows in the same order.
     const auto make = [&](const cyxwiz::TrainingConfiguration& c) {
-        return cyxwiz::TakeResolvedExternalBatchers(cyxwiz::BuildSparseTrainingBatchers(c, features, c.batch_size));
+        return cyxwiz::TakeRoleBatchers(cyxwiz::BuildSparseTrainingBatchers(c, features, c.batch_size));
     };
     const auto trained = TrainKind("sparse", f, SparseModel(), "sparse_linear",
                                    [](cyxwiz::TrainingConfiguration& c) { ShuffledSplit(c, 0.7f, 0.15f, 0.15f); }, make);

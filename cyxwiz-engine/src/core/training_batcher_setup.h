@@ -21,7 +21,7 @@ namespace cyxwiz {
 class ArrowDataset;
 class ParquetBackedDataset;
 class SparseFeatureDataset;
-struct ResolvedExternalBatchers;
+struct RoleBatchers;
 
 struct TrainingBatcherSet {
     TrainingBatcherSet() = default;
@@ -186,6 +186,6 @@ void AttachTrainingBatcherPrefetchWrappers(
     const TrainingConfiguration& config,
     const char* dataset_kind);
 
-ResolvedExternalBatchers TakeResolvedExternalBatchers(TrainingBatcherSet batchers);
+RoleBatchers TakeRoleBatchers(TrainingBatcherSet batchers);
 
 } // namespace cyxwiz

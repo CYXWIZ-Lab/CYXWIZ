@@ -283,7 +283,7 @@ struct Trained {
 Trained Train(const cyxwiz::TrainingConfiguration& config, const std::shared_ptr<cyxwiz::ArrowDataset>& dataset,
               int epochs, const std::string& what) {
     cyxwiz::test::PinTrainingDevice();
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     Trained trained;
     bool completed = false;
     const auto on_batch = [&](int, int, int, float loss, float) { trained.batch_losses.push_back(loss); };

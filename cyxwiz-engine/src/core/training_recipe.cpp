@@ -120,7 +120,7 @@ TestRoleBuilder ParquetTestRole(std::shared_ptr<ParquetBackedDataset> dataset, s
     };
 }
 
-TestRoleBatcher TestRoleOf(const ResolvedExternalBatchers& batchers) {
+TestRoleBatcher TestRoleOf(const RoleBatchers& batchers) {
     TestRoleBatcher role;
     if (!batchers.test) return role;
     batchers.test->SetPhase(batchers.test_phase);
@@ -165,7 +165,7 @@ TrainingRecipe ArrowTrainingRecipe(std::shared_ptr<ArrowDataset> dataset, std::s
             if (!ResolveTableInputSize(config, dataset->GetSchema(), label_column, dataset->GetNumRows(),
                                        dataset->GetNumColumns(), "Arrow", error))
                 return nullptr;
-            return std::make_unique<TrainingExecutor>(std::move(config), dataset, label_column);
+            return std::make_unique<TrainingExecutor>(std::move(config), RunBatchers::Table(dataset, label_column));
         },
         ArrowTestRole(dataset, label_column));
 }
@@ -180,7 +180,7 @@ TrainingRecipe ParquetTrainingRecipe(std::shared_ptr<ParquetBackedDataset> datas
             if (!ResolveTableInputSize(config, dataset->GetSchema(), label_column, dataset->GetNumRows(),
                                        dataset->GetNumColumns(), "Parquet", error))
                 return nullptr;
-            return std::make_unique<TrainingExecutor>(std::move(config), dataset, label_column);
+            return std::make_unique<TrainingExecutor>(std::move(config), RunBatchers::Table(dataset, label_column));
         },
         ParquetTestRole(dataset, label_column));
 }
@@ -191,16 +191,16 @@ TrainingRecipe ResolvedBatchersTrainingRecipe(ResolvedBatchersBuilder build, std
     return MakeTrainingRecipe(
         std::move(task_name), std::move(start_message),
         [build](TrainingConfiguration config, int batch_size, std::string& error) -> std::unique_ptr<TrainingExecutor> {
-            ResolvedExternalBatchers batchers;
+            RoleBatchers batchers;
             if (!build(config, batch_size, batchers, error)) return nullptr;
             if (!batchers.train) {
                 error = "there is no training data";
                 return nullptr;
             }
-            return std::make_unique<TrainingExecutor>(std::move(config), std::move(batchers));
+            return std::make_unique<TrainingExecutor>(std::move(config), RunBatchers::Roles(std::move(batchers)));
         },
         [build](TrainingConfiguration& config, int batch_size) {
-            ResolvedExternalBatchers batchers;
+            RoleBatchers batchers;
             std::string error;
             if (!build(config, batch_size, batchers, error)) throw std::runtime_error(error);
             auto role = TestRoleOf(batchers);
@@ -226,7 +226,8 @@ TrainingRecipe SequenceTrainingRecipe(SequenceBatcherBuilder build, TestRoleBuil
                 error = "the sequence batcher is missing";
                 return nullptr;
             }
-            return std::make_unique<TrainingExecutor>(std::move(config), std::move(batcher), std::move(id_to_label));
+            return std::make_unique<TrainingExecutor>(std::move(config),
+                                                      RunBatchers::Sequence(std::move(batcher), std::move(id_to_label)));
         },
         std::move(make_test));
 }

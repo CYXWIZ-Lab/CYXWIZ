@@ -242,7 +242,7 @@ void SelectArrayFireCpu() {
 void CheckExecutor() {
     SelectArrayFireCpu();
     auto config = CompileGraph();
-    cyxwiz::TrainingExecutor executor(config, MakeDataset(), "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(MakeDataset(), "label"));
     executor.Train(3, 10, nullptr, nullptr, nullptr);
     const auto metrics = executor.GetMetrics();
     const auto& health = metrics.health;
@@ -309,7 +309,7 @@ void CheckExecutor() {
     range.learning_rate_range.enabled = true;
     range.learning_rate_range.steps = 4;
     SelectArrayFireCpu();
-    cyxwiz::TrainingExecutor range_executor(range, MakeDataset(), "label");
+    cyxwiz::TrainingExecutor range_executor(range, cyxwiz::RunBatchers::Table(MakeDataset(), "label"));
     range_executor.Train(4, 10, nullptr, nullptr, nullptr);
     Check(range_executor.GetMetrics().health.epochs.empty(), "a range test records no health");
 }

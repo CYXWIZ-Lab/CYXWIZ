@@ -81,12 +81,12 @@ TestRoleBuilder ParquetTestRole(std::shared_ptr<ParquetBackedDataset> dataset, s
 
 // Role batchers built when the run is made; the builder may finish `config`.
 using ResolvedBatchersBuilder = std::function<bool(TrainingConfiguration& config, int batch_size,
-                                                   ResolvedExternalBatchers& batchers, std::string& error)>;
+                                                   RoleBatchers& batchers, std::string& error)>;
 TrainingRecipe ResolvedBatchersTrainingRecipe(ResolvedBatchersBuilder build, std::string task_name,
                                               std::string start_message);
 // The test role of role batchers as a recipe builds them (its test batcher in
 // its test phase; refused when the run has no test part).
-TestRoleBatcher TestRoleOf(const ResolvedExternalBatchers& batchers);
+TestRoleBatcher TestRoleOf(const RoleBatchers& batchers);
 
 // Sequence batches (token / tag windows), built for the run's batch size.
 using SequenceBatcherBuilder =

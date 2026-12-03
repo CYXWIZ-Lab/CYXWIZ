@@ -98,8 +98,8 @@ std::vector<float> Run(const TrainingConfiguration &config,
       const ScopedDebugRunRootOverrideForTesting root(
           std::filesystem::path(config.checkpoint_dir) / "trace");
       auto executor =
-          arrow ? std::make_unique<TrainingExecutor>(config, arrow, "label")
-                : std::make_unique<TrainingExecutor>(config, parquet, "label");
+          arrow ? std::make_unique<TrainingExecutor>(config, cyxwiz::RunBatchers::Table(arrow, "label"))
+                : std::make_unique<TrainingExecutor>(config, cyxwiz::RunBatchers::Table(parquet, "label"));
       int batches = 0, epochs = 0, completed = 0;
       TrainingMetrics final;
       executor->Train(

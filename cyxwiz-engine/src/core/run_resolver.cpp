@@ -102,7 +102,7 @@ TrainingRecipe SequenceRecipe(const TrainingConfiguration& config, const RunData
 // loaded then.
 TrainingRecipe SuppliedRolesRecipe(const RunDatasets& data, const std::string& name, const std::string& label) {
     return ResolvedBatchersTrainingRecipe(
-        [data, name, label](TrainingConfiguration& run, int batch_size, ResolvedExternalBatchers& batchers,
+        [data, name, label](TrainingConfiguration& run, int batch_size, RoleBatchers& batchers,
                             std::string& error) {
             auto& roles = run.dataset_roles;
             if (!roles.train.IsSupplied()) {
@@ -125,7 +125,7 @@ TrainingRecipe SuppliedRolesRecipe(const RunDatasets& data, const std::string& n
                 error = "could not build resolved partitions: " + built.error_message;
                 return false;
             }
-            batchers = TakeResolvedExternalBatchers(std::move(built.batchers));
+            batchers = TakeRoleBatchers(std::move(built.batchers));
             return true;
         },
         "Training Model (Resolved Roles)", "Training from resolved dataset roles");
@@ -135,7 +135,7 @@ TrainingRecipe SuppliedRolesRecipe(const RunDatasets& data, const std::string& n
 // own batchers. Looked up again when the run is made, as the roles are.
 TrainingRecipe SparseRecipe(const RunDatasets& data, const std::string& name) {
     return ResolvedBatchersTrainingRecipe(
-        [sparse = data.sparse, name](TrainingConfiguration& run, int batch_size, ResolvedExternalBatchers& batchers,
+        [sparse = data.sparse, name](TrainingConfiguration& run, int batch_size, RoleBatchers& batchers,
                                      std::string& error) {
             auto sparse_dataset = Find(sparse, name);
             if (!sparse_dataset) {
@@ -155,7 +155,7 @@ TrainingRecipe SparseRecipe(const RunDatasets& data, const std::string& name) {
                 error = "could not build sparse partitions: " + built.error_message;
                 return false;
             }
-            batchers = TakeResolvedExternalBatchers(std::move(built.batchers));
+            batchers = TakeRoleBatchers(std::move(built.batchers));
             return true;
         },
         "Training Model (Resolved Roles)", "Training from resolved dataset roles");

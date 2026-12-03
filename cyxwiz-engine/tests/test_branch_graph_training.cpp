@@ -628,7 +628,7 @@ void CheckGraphTrainingKeepsBestCheckpoint() {
     config.log_interval = 0;
 
     cyxwiz::test::PinTrainingDevice();  // the test device, qualified, Strict
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     cyxwiz::TrainingMetrics final_metrics;
     executor.Train(config.epochs, config.batch_size, nullptr, nullptr,
                    [&](const cyxwiz::TrainingMetrics& metrics) { final_metrics = metrics; });
@@ -647,7 +647,7 @@ void CheckGraphTrainingKeepsBestCheckpoint() {
     warm.optimizer_type = gui::NodeType::AdamW;
     warm.weight_decay_exclude = "norms_biases_embeddings";
     warm.checkpoint_dir = second_dir.string();
-    cyxwiz::TrainingExecutor warm_executor(warm, dataset, "label");
+    cyxwiz::TrainingExecutor warm_executor(warm, cyxwiz::RunBatchers::Table(dataset, "label"));
     cyxwiz::TrainingMetrics warm_metrics;
     warm_executor.Train(warm.epochs, warm.batch_size, nullptr, nullptr,
                         [&](const cyxwiz::TrainingMetrics& metrics) { warm_metrics = metrics; });

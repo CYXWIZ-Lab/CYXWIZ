@@ -6080,6 +6080,15 @@ add_executable(test_sparse_training_executor
 )
 configure_training_executor_harness(test_sparse_training_executor)
 
+# ===== Test: one executor constructor for every kind of data =====
+# Tables in memory and on disk, resolved roles, sparse sets, token windows,
+# prebuilt and host-built role batchers train through TrainingExecutor's one
+# constructor with the losses they had before it (TOFIX242 2.3f).
+add_executable(test_training_executor_one_entry
+    tests/test_training_executor_one_entry.cpp
+)
+configure_training_executor_harness(test_training_executor_one_entry)
+
 # Training loop benchmark (TOFIX178 0.6): an epoch of TrainingExecutor on TF-IDF-shaped sparse rows.
 add_executable(cyxwiz-bench-training-loop tests/tool_bench_training_loop.cpp)
 configure_training_executor_harness(cyxwiz-bench-training-loop)
@@ -9701,6 +9710,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_sparse_training_executor
     test_training_batcher_setup
     test_training_executor_arrow_parquet
+    test_training_executor_one_entry
 )
 
 # The tests that use no ArrayFire device (BeginHostOracleTest): one ctest

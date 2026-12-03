@@ -387,8 +387,8 @@ std::vector<std::string> TagNames(const json& c) {
 std::unique_ptr<cyxwiz::TrainingExecutor> MakeExecutor(const cyxwiz::TrainingConfiguration& config, const json& c,
                                                        int batch_size) {
     if (c.at("task") == "token_classification")
-        return std::make_unique<cyxwiz::TrainingExecutor>(config, TokenRows(c, batch_size), TagNames(c));
-    return std::make_unique<cyxwiz::TrainingExecutor>(config, Rows(c), "label");
+        return std::make_unique<cyxwiz::TrainingExecutor>(config, cyxwiz::RunBatchers::Sequence(TokenRows(c, batch_size), TagNames(c)));
+    return std::make_unique<cyxwiz::TrainingExecutor>(config, cyxwiz::RunBatchers::Table(Rows(c), "label"));
 }
 
 struct Trajectory {

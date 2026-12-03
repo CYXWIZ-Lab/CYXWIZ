@@ -248,7 +248,7 @@ void CheckPyTorchCase(const json& c, const std::shared_ptr<cyxwiz::ArrowDataset>
     Check(cyxwiz::GetTrainingSchedulerCadence(*config.scheduler) == cyxwiz::TrainingSchedulerCadence::CompletedEpoch,
           name + ": stepped after each completed epoch");
 
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     const auto metrics = Train(executor, static_cast<int>(expected.size()));
     CheckCompleted(metrics, name);
     Check(metrics.learning_rate_history.size() == expected.size(), name + ": one learning rate per epoch");
@@ -312,7 +312,7 @@ void CheckPlateau(const std::shared_ptr<cyxwiz::ArrowDataset>& dataset) {
         "Reduce LR");
     Check(cyxwiz::GetTrainingSchedulerCadence(*config.scheduler) == cyxwiz::TrainingSchedulerCadence::ValidatedEpoch,
           "Reduce LR steps after validated epochs");
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     const auto metrics = Train(executor, 6);
     CheckCompleted(metrics, "Reduce LR");
     Check(metrics.val_loss_history.size() == 6 && metrics.learning_rate_history.size() == 6,
@@ -339,7 +339,7 @@ void CheckResume(const json& step_case, const std::shared_ptr<cyxwiz::ArrowDatas
 
     std::map<int, std::filesystem::path> checkpoints;
     {
-        cyxwiz::TrainingExecutor first(config, dataset, "label");
+        cyxwiz::TrainingExecutor first(config, cyxwiz::RunBatchers::Table(dataset, "label"));
         first.EnableResumeCheckpoints(work_dir / "resume", identity, 10);
         first.SetResumeCheckpointCallback([&](const std::filesystem::path& path, int epoch, int) {
             checkpoints[epoch] = path;
@@ -348,7 +348,7 @@ void CheckResume(const json& step_case, const std::shared_ptr<cyxwiz::ArrowDatas
     }
     Check(checkpoints.count(3) == 1, "a resume checkpoint after epoch 3");
 
-    cyxwiz::TrainingExecutor resumed(config, dataset, "label");
+    cyxwiz::TrainingExecutor resumed(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     resumed.SetResumeFrom(checkpoints.at(3));
     const auto metrics = Train(resumed, 6);
     CheckCompleted(metrics, "the resumed run");
@@ -365,14 +365,14 @@ void CheckResume(const json& step_case, const std::shared_ptr<cyxwiz::ArrowDatas
     std::map<int, std::filesystem::path> plain_checkpoints;
     {
         auto plain = CompileValid(BuildGraph({}), "no scheduler");
-        cyxwiz::TrainingExecutor first(plain, dataset, "label");
+        cyxwiz::TrainingExecutor first(plain, cyxwiz::RunBatchers::Table(dataset, "label"));
         first.EnableResumeCheckpoints(work_dir / "plain", identity, 10);
         first.SetResumeCheckpointCallback([&](const std::filesystem::path& path, int epoch, int) {
             plain_checkpoints[epoch] = path;
         });
         CheckCompleted(Train(first, 1), "a run without a scheduler");
     }
-    cyxwiz::TrainingExecutor mismatched(config, dataset, "label");
+    cyxwiz::TrainingExecutor mismatched(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     mismatched.SetResumeFrom(plain_checkpoints.at(1));
     const auto refused = Train(mismatched, 3);
     Check(refused.terminal_status != "completed" &&

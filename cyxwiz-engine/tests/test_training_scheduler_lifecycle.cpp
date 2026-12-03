@@ -214,7 +214,7 @@ void TestExplicitResumeRequiresSchedulerState() {
     auto config = MakeConfig(
         std::filesystem::temp_directory_path() /
         "cyxwiz_training_scheduler_invalid_resume");
-    cyxwiz::TrainingExecutor executor(config, MakeDataset(), "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(MakeDataset(), "label"));
     cyxwiz::TrainingSchedulerResumeState incomplete_resume;
     incomplete_resume.completed_epochs = 2;
     incomplete_resume.completed_optimizer_steps = 4;
@@ -232,7 +232,7 @@ void TestEpochCadencePersistedResume(
     const std::shared_ptr<cyxwiz::ArrowDataset>& dataset,
     const std::filesystem::path& work_dir) {
     auto config = MakeConfig(work_dir / "source-checkpoints");
-    cyxwiz::TrainingExecutor source(config, dataset, "label");
+    cyxwiz::TrainingExecutor source(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     std::string error;
     Check(source.ConfigureScheduler(
               cyxwiz::StepLRSchedulerSpec{1, 0.5}, error),
@@ -288,7 +288,7 @@ void TestEpochCadencePersistedResume(
         source_state->completed_optimizer_steps;
 
     auto resumed_config = MakeConfig(work_dir / "resumed-checkpoints");
-    cyxwiz::TrainingExecutor resumed(resumed_config, dataset, "label");
+    cyxwiz::TrainingExecutor resumed(resumed_config, cyxwiz::RunBatchers::Table(dataset, "label"));
     Check(resumed.ConfigureScheduler(
               cyxwiz::StepLRSchedulerSpec{1, 0.5},
               resume_state,
@@ -318,7 +318,7 @@ void TestPlateauUsesValidationCadenceOnly(
     const std::filesystem::path& work_dir) {
     auto config = MakeConfig(work_dir / "plateau-checkpoints");
     config.validation_freq = 2;
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     std::string error;
     Check(executor.ConfigureScheduler(
               cyxwiz::ReduceLROnPlateauSchedulerSpec{
@@ -351,7 +351,7 @@ void TestPlateauSkipsEmptyValidationPartition(
     config.train_ratio = 1.0f;
     config.val_ratio = 0.0f;
     config.validation_freq = 1;
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     std::string error;
     Check(executor.ConfigureScheduler(
               cyxwiz::ReduceLROnPlateauSchedulerSpec{
@@ -382,7 +382,7 @@ void TestOneCycleUsesRealOptimizerUpdates(
     const std::filesystem::path& work_dir) {
     auto config = MakeConfig(work_dir / "one-cycle-checkpoints");
     config.grad_accum_steps = 3;
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     std::string error;
     Check(executor.ConfigureScheduler(
               cyxwiz::OneCycleLRSchedulerSpec{
@@ -424,7 +424,7 @@ void TestBestCheckpointRestoresSchedulerCursor(
     const std::filesystem::path& work_dir) {
     auto config = MakeConfig(work_dir / "best-checkpoints");
     config.save_best_checkpoint = true;
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     std::string error;
     Check(executor.ConfigureScheduler(
               cyxwiz::StepLRSchedulerSpec{1, 0.0}, error),
@@ -471,7 +471,7 @@ void TestGraphLearningRateScheduleAndRecipe(
     config.warmup_ratio = 0.25f;
     config.min_lr_ratio = 0.1f;
     config.grad_clip_norm = 0.05f;
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     const auto metrics = Run(executor, 4);
     // 4 training rows, batch 2: 2 updates per epoch, 8 in total, warmup 2.
     Check(metrics.optimizer_step_count == 8, "graph schedule run should make 8 updates");
@@ -491,7 +491,7 @@ void TestGraphLearningRateScheduleAndRecipe(
         auto cycle_config = MakeConfig(work_dir / "one-cycle-graph-checkpoints");
         cycle_config.lr_schedule = "one_cycle";
         cycle_config.warmup_ratio = 0.25f;
-        cyxwiz::TrainingExecutor cycle(cycle_config, dataset, "label");
+        cyxwiz::TrainingExecutor cycle(cycle_config, cyxwiz::RunBatchers::Table(dataset, "label"));
         const auto cycled = Run(cycle, 4);
         const double expected[] = {0.07999999821186066,  0.07464103591895575, 0.060000078658893695,
                                    0.04000015910592675,  0.02000023955295981, 0.005359282292897761,

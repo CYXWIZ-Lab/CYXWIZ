@@ -313,7 +313,7 @@ void TestGradientAccumulationParityCase(
     config.loss_params["label_smoothing"] =
         std::to_string(test_case.value("label_smoothing", 0.0f));
 
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     const auto& expected_steps = test_case.at("expected_steps");
     const double tolerance =
         test_case.at("tolerance").at("atol").get<double>();
@@ -421,7 +421,7 @@ cyxwiz::TrainingConfiguration MakeRegressionConfig(
 cyxwiz::TrainingMetrics RunOneEpochForDataContract(
     cyxwiz::TrainingConfiguration config,
     const std::shared_ptr<cyxwiz::ArrowDataset>& dataset) {
-    cyxwiz::TrainingExecutor executor(std::move(config), dataset, "label");
+    cyxwiz::TrainingExecutor executor(std::move(config), cyxwiz::RunBatchers::Table(dataset, "label"));
     cyxwiz::TrainingMetrics final_metrics;
     executor.Train(
         1,
@@ -592,8 +592,8 @@ private:
 // part when the next epoch read its count, so epoch 2 said 1 of 1 batches.
 void TestSharedPartBatcherEpochTotal(const std::filesystem::path& work_dir) {
     auto shared = std::make_shared<TwoPartBatcher>();
-    cyxwiz::ExternalBatcherFactory factory = [shared](const cyxwiz::TrainingConfiguration&, int) {
-        cyxwiz::ResolvedExternalBatchers batchers;
+    cyxwiz::RoleBatcherFactory factory = [shared](const cyxwiz::TrainingConfiguration&, int) {
+        cyxwiz::RoleBatchers batchers;
         batchers.train = shared;
         batchers.dev = shared;
         batchers.dev_phase = cyxwiz::BatcherPhase::Val;
@@ -601,7 +601,7 @@ void TestSharedPartBatcherEpochTotal(const std::filesystem::path& work_dir) {
     };
     auto config = MakeConfig(work_dir / "shared-part-total");
     config.log_interval = 0;
-    cyxwiz::TrainingExecutor executor(config, factory);
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::RolesFrom(factory));
     std::map<int, int> total_of_epoch;
     executor.Train(
         2, config.batch_size, [&](int epoch, int, int total, float, float) { total_of_epoch[epoch] = total; }, nullptr,
@@ -665,15 +665,15 @@ private:
 void TestGradientWindowClosesAtEpochEnd(const std::filesystem::path& work_dir) {
     for (const bool mark_last : {true, false}) {
         auto batcher = std::make_shared<LateEndBatcher>(mark_last);
-        cyxwiz::ExternalBatcherFactory factory = [batcher](const cyxwiz::TrainingConfiguration&, int) {
-            cyxwiz::ResolvedExternalBatchers batchers;
+        cyxwiz::RoleBatcherFactory factory = [batcher](const cyxwiz::TrainingConfiguration&, int) {
+            cyxwiz::RoleBatchers batchers;
             batchers.train = batcher;
             return batchers;
         };
         auto config = MakeConfig(work_dir / (mark_last ? "window-marked" : "window-unmarked"));
         config.log_interval = 0;
         config.grad_accum_steps = 3;
-        cyxwiz::TrainingExecutor executor(config, factory);
+        cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::RolesFrom(factory));
         int steps_at_epoch_2 = -1;
         executor.Train(
             2, 2,
@@ -735,8 +735,8 @@ private:
 // which is not g in the last bits (and two more passes over every gradient).
 void TestOneBatchWindowStepsGradientsAsTheyAre(const std::filesystem::path& work_dir) {
     auto batcher = std::make_shared<ThreeRowBatcher>();
-    cyxwiz::ExternalBatcherFactory factory = [batcher](const cyxwiz::TrainingConfiguration&, int) {
-        cyxwiz::ResolvedExternalBatchers batchers;
+    cyxwiz::RoleBatcherFactory factory = [batcher](const cyxwiz::TrainingConfiguration&, int) {
+        cyxwiz::RoleBatchers batchers;
         batchers.train = batcher;
         return batchers;
     };
@@ -749,7 +749,7 @@ void TestOneBatchWindowStepsGradientsAsTheyAre(const std::filesystem::path& work
     hidden.type = gui::NodeType::Dense;
     hidden.units = 32;
     config.layers.insert(config.layers.begin(), hidden);
-    cyxwiz::TrainingExecutor executor(config, factory);
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::RolesFrom(factory));
 
     std::optional<std::map<std::string, cyxwiz::Tensor>> before;
     int compared = 0;
@@ -794,10 +794,10 @@ void TestOneBatchWindowStepsGradientsAsTheyAre(const std::filesystem::path& work
                               " weight(s) differ from SGD on the model's gradients, first " + first_difference);
 }
 
-cyxwiz::ExternalBatcherFactory ThreeRowFactory() {
+cyxwiz::RoleBatcherFactory ThreeRowFactory() {
     auto batcher = std::make_shared<ThreeRowBatcher>();
     return [batcher](const cyxwiz::TrainingConfiguration&, int) {
-        cyxwiz::ResolvedExternalBatchers batchers;
+        cyxwiz::RoleBatchers batchers;
         batchers.train = batcher;
         return batchers;
     };
@@ -821,7 +821,7 @@ void TestSharedStepIsTheTrainingStep(const std::filesystem::path& work_dir) {
     hidden.type = gui::NodeType::Dense;
     hidden.units = 8;
     config.layers.insert(config.layers.begin(), hidden);
-    cyxwiz::TrainingExecutor executor(config, ThreeRowFactory());
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::RolesFrom(ThreeRowFactory()));
 
     const std::vector<std::string> no_tags;
     ThreeRowBatcher replay;  // the batches the run reads, in its order
@@ -937,7 +937,7 @@ void TestRunTestIsTheSharedEvaluation(const std::filesystem::path& work_dir) {
             config.learning_rate = 0.5f;
             config.log_interval = 0;
             config.model_seed = 5;
-            cyxwiz::TrainingExecutor trainer(config, dataset, "label");
+            cyxwiz::TrainingExecutor trainer(config, cyxwiz::RunBatchers::Table(dataset, "label"));
             cyxwiz::TrainingMetrics trained;
             trainer.Train(2, batch_size, nullptr, nullptr,
                           [&](const cyxwiz::TrainingMetrics& m) { trained = m; });
@@ -993,7 +993,7 @@ void TestEveryBatchDrawsFromItsSeed(const std::filesystem::path& work_dir) {
         cyxwiz::CompiledLayer dropout;
         dropout.type = gui::NodeType::Dropout;
         config.layers.insert(config.layers.begin(), {hidden, dropout});
-        cyxwiz::TrainingExecutor executor(config, ThreeRowFactory());
+        cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::RolesFrom(ThreeRowFactory()));
         executor.Train(
             2, 3,
             [&](int, int, int, float, float) {
@@ -1034,7 +1034,7 @@ void TestPluginBatchEndHasTheBatchLoss(const std::filesystem::path& work_dir) {
     BatchLossHook hook;
     auto& hooks = cyxwiz::plugin::PluginTrainingHookManager::Instance();
     hooks.RegisterHook("test.batch-loss", &hook);
-    cyxwiz::TrainingExecutor executor(config, ThreeRowFactory());
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::RolesFrom(ThreeRowFactory()));
     std::vector<float> running;
     executor.Train(1, 3, [&](int, int, int, float loss, float) { running.push_back(loss); }, nullptr, nullptr);
     hooks.RemoveByPlugin("test.batch-loss");
@@ -1084,7 +1084,7 @@ void TestNonFiniteLossFailsTheRun(const std::filesystem::path& work_dir) {
             config.output_size = 1;
             config.layers.front().units = 1;
         }
-        cyxwiz::TrainingExecutor executor(config, dataset, "label");
+        cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
         std::string error;
         try {
             executor.Train(1, config.batch_size, nullptr, nullptr, nullptr);
@@ -1122,7 +1122,7 @@ void TestMissingValuesRefusalKeepsColumns(const std::filesystem::path& work_dir)
         config.batch_size = 2;
         config.log_interval = 0;
         if (balanced) config.loss_params["class_weight"] = "balanced";
-        cyxwiz::TrainingExecutor executor(config, dataset, "label");
+        cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
         try {
             executor.Train(1, config.batch_size, nullptr, nullptr, nullptr);
         } catch (const std::exception&) {
@@ -1173,8 +1173,8 @@ void TestMissingValuesRefusalKeepsColumns(const std::filesystem::path& work_dir)
                 config.log_interval = 0;
                 if (balanced) config.loss_params["class_weight"] = "balanced";
                 std::unique_ptr<cyxwiz::TrainingExecutor> executor =
-                    on_disk ? std::make_unique<cyxwiz::TrainingExecutor>(config, parquet, "label")
-                            : std::make_unique<cyxwiz::TrainingExecutor>(config, text_dataset, "label");
+                    on_disk ? std::make_unique<cyxwiz::TrainingExecutor>(config, cyxwiz::RunBatchers::Table(parquet, "label"))
+                            : std::make_unique<cyxwiz::TrainingExecutor>(config, cyxwiz::RunBatchers::Table(text_dataset, "label"));
                 try {
                     executor->Train(1, config.batch_size, nullptr, nullptr, nullptr);
                 } catch (const std::exception&) {
@@ -1201,14 +1201,14 @@ void TestMissingValuesRefusalKeepsColumns(const std::filesystem::path& work_dir)
                                          FinishFloatArray({0.0f, 0.2f, 0.5f, 0.7f}), label_array->Slice(0, 4)},
                                         4);
         const auto clean_dataset = std::make_shared<cyxwiz::ArrowDataset>(clean, "supplied_validation_train");
-        cyxwiz::ExternalBatcherFactory factory = [clean_dataset, dataset](const cyxwiz::TrainingConfiguration&,
+        cyxwiz::RoleBatcherFactory factory = [clean_dataset, dataset](const cyxwiz::TrainingConfiguration&,
                                                                           int batch_size) {
             auto train = std::make_shared<cyxwiz::ArrowDatasetBatcher>(clean_dataset, "label", batch_size, false,
                                                                        1.0f, true);
             auto dev = std::make_shared<cyxwiz::ArrowDatasetBatcher>(dataset, "label", batch_size, false, 1.0f, true);
             train->SetOneHotEncoding(2);
             dev->SetOneHotEncoding(2);
-            cyxwiz::ResolvedExternalBatchers batchers;
+            cyxwiz::RoleBatchers batchers;
             batchers.train = train;
             batchers.dev = dev;
             batchers.dev_phase = cyxwiz::BatcherPhase::Train;  // the supplied table is read whole
@@ -1219,7 +1219,7 @@ void TestMissingValuesRefusalKeepsColumns(const std::filesystem::path& work_dir)
         config.log_interval = 0;
         config.dataset_roles.dev.dataset_name = "supplied_validation";
         config.dataset_roles.dev.label_column = "label";
-        cyxwiz::TrainingExecutor executor(config, factory);
+        cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::RolesFrom(factory));
         try {
             executor.Train(1, config.batch_size, nullptr, nullptr, nullptr);
         } catch (const std::exception&) {
@@ -1283,7 +1283,7 @@ void TestBalancedClassWeightsOnEveryPath(const std::filesystem::path& work_dir) 
     const std::string expected = "[0.60000002, 3]";
     const auto imbalanced = make_dataset({0, 0, 0, 0, 0, 1, 1, 0}, "balanced_weights");
     {
-        cyxwiz::TrainingExecutor executor(balanced_config("balanced-arrow"), imbalanced, "label");
+        cyxwiz::TrainingExecutor executor(balanced_config("balanced-arrow"), cyxwiz::RunBatchers::Table(imbalanced, "label"));
         const std::string error = train(executor, 2);
         Check(error.empty() && weights_of(executor) == expected,
               "in memory: balanced weights from the Train counts (got " + weights_of(executor) + ", error '" + error +
@@ -1294,7 +1294,7 @@ void TestBalancedClassWeightsOnEveryPath(const std::filesystem::path& work_dir) 
     const auto parquet_dataset = cyxwiz::ParquetBackedDataset::Open(parquet_path.string(), "balanced_weights_parquet");
     Check(parquet_dataset != nullptr, "the balanced-weights Parquet fixture opens");
     if (parquet_dataset) {
-        cyxwiz::TrainingExecutor executor(balanced_config("balanced-parquet"), parquet_dataset, "label");
+        cyxwiz::TrainingExecutor executor(balanced_config("balanced-parquet"), cyxwiz::RunBatchers::Table(parquet_dataset, "label"));
         const std::string error = train(executor, 2);
         Check(error.empty() && weights_of(executor) == expected,
               "from a Parquet file: the same weights (got " + weights_of(executor) + ", error '" + error + "')");
@@ -1302,15 +1302,15 @@ void TestBalancedClassWeightsOnEveryPath(const std::filesystem::path& work_dir) 
     {
         // Host-built batchers (image, audio, supplied roles and the job's
         // datasets come this way).
-        cyxwiz::ExternalBatcherFactory factory = [imbalanced](const cyxwiz::TrainingConfiguration&, int batch_size) {
+        cyxwiz::RoleBatcherFactory factory = [imbalanced](const cyxwiz::TrainingConfiguration&, int batch_size) {
             auto batcher = std::make_shared<cyxwiz::ArrowDatasetBatcher>(imbalanced, "label", batch_size, false,
                                                                          0.75f, true);
             batcher->SetOneHotEncoding(2);
-            cyxwiz::ResolvedExternalBatchers batchers;
+            cyxwiz::RoleBatchers batchers;
             batchers.train = batcher;
             return batchers;
         };
-        cyxwiz::TrainingExecutor executor(balanced_config("balanced-external"), factory);
+        cyxwiz::TrainingExecutor executor(balanced_config("balanced-external"), cyxwiz::RunBatchers::RolesFrom(factory));
         const std::string error = train(executor, 2);
         Check(error.empty() && weights_of(executor) == expected,
               "host-built batchers: the same weights (got " + weights_of(executor) + ", error '" + error + "')");
@@ -1318,7 +1318,7 @@ void TestBalancedClassWeightsOnEveryPath(const std::filesystem::path& work_dir) 
     {
         // No class 1 in the Train rows: its weight would be infinite.
         const auto one_class = make_dataset({0, 0, 0, 0, 0, 0, 1, 1}, "balanced_weights_one_class");
-        cyxwiz::TrainingExecutor executor(balanced_config("balanced-missing-class"), one_class, "label");
+        cyxwiz::TrainingExecutor executor(balanced_config("balanced-missing-class"), cyxwiz::RunBatchers::Table(one_class, "label"));
         const std::string error = train(executor, 2);
         Check(error.find("no rows of class 1") != std::string::npos,
               "a Train part without class 1 stops the run with the reason (got '" + error + "')");
@@ -1342,7 +1342,7 @@ void TestUnevenFinalBatchMetricAggregation(
     classification_config.strict_execution = true;
 
     cyxwiz::TrainingExecutor classification_executor(
-        classification_config, classification_dataset, "label");
+        classification_config, cyxwiz::RunBatchers::Table(classification_dataset, "label"));
     cyxwiz::TrainingMetrics classification_metrics;
     classification_executor.Train(
         1,
@@ -1384,7 +1384,7 @@ void TestUnevenFinalBatchMetricAggregation(
     weighted_config.loss_params["class_weights"] = "[1.0, 4.0]";
     weighted_config.loss_params["label_smoothing"] = "0.2";
     cyxwiz::TrainingExecutor weighted_executor(
-        weighted_config, classification_dataset, "label");
+        weighted_config, cyxwiz::RunBatchers::Table(classification_dataset, "label"));
     cyxwiz::TrainingMetrics weighted_metrics;
     weighted_executor.Train(
         1,
@@ -1430,7 +1430,7 @@ void TestUnevenFinalBatchMetricAggregation(
     validation_config.loss_params["ignore_index"] = "-100";
 
     cyxwiz::TrainingExecutor validation_executor(
-        validation_config, validation_dataset, "label");
+        validation_config, cyxwiz::RunBatchers::Table(validation_dataset, "label"));
     cyxwiz::TrainingMetrics validation_metrics;
     validation_executor.Train(
         1,
@@ -1478,7 +1478,7 @@ void TestUnevenFinalBatchMetricAggregation(
     regression_config.strict_execution = true;
 
     cyxwiz::TrainingExecutor regression_executor(
-        regression_config, regression_dataset, "target");
+        regression_config, cyxwiz::RunBatchers::Table(regression_dataset, "target"));
     cyxwiz::TrainingMetrics regression_metrics;
     regression_executor.Train(
         1,
@@ -2343,7 +2343,7 @@ void TestSequenceNaNStops() {
     config.layers.push_back(token_head);
 
     auto batcher = std::make_unique<cyxwiz::SequenceBatcher>(built.samples, built.batcher_config);
-    cyxwiz::TrainingExecutor executor(config, std::move(batcher), built.tag_vocabulary.Values());
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Sequence(std::move(batcher), built.tag_vocabulary.Values()));
     int batches = 0;
     int poison_after = 0;
     bool poisoned = false;
@@ -2428,7 +2428,7 @@ void TestSequenceNaNNoCheckpoint() {
     config.layers.push_back(token_head);
 
     auto batcher = std::make_unique<cyxwiz::SequenceBatcher>(built.samples, built.batcher_config);
-    cyxwiz::TrainingExecutor executor(config, std::move(batcher), built.tag_vocabulary.Values());
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Sequence(std::move(batcher), built.tag_vocabulary.Values()));
     cyxwiz::TrainingResumeIdentity identity;
     identity.run_id = "sequence-nan-checkpoint";
     executor.EnableResumeCheckpoints(work / "resume", identity, 20, 1);
@@ -2519,7 +2519,7 @@ void TestSequenceTrainingExecutor() {
     auto batcher = std::make_unique<cyxwiz::SequenceBatcher>(
         built.samples, built.batcher_config);
     cyxwiz::TrainingExecutor executor(
-        config, std::move(batcher), built.tag_vocabulary.Values());
+        config, cyxwiz::RunBatchers::Sequence(std::move(batcher), built.tag_vocabulary.Values()));
 
     bool saw_batch = false;
     bool saw_epoch = false;
@@ -2724,7 +2724,7 @@ void TestValidationEarlyStoppingLifecycle(
     auto& hooks = cyxwiz::plugin::PluginTrainingHookManager::Instance();
     hooks.RegisterHook(plugin_id, &hook);
 
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     int epoch_callback_count = 0;
     int completion_callback_count = 0;
     cyxwiz::TrainingMetrics final_metrics;
@@ -2991,7 +2991,7 @@ void TestScheduledValidationLifecycle(
     auto& hooks = cyxwiz::plugin::PluginTrainingHookManager::Instance();
     hooks.RegisterHook(kPluginId, &hook);
 
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     int batch_callback_count = 0;
     int completion_callback_count = 0;
     std::vector<int> callback_epochs;
@@ -3067,7 +3067,7 @@ void TestScheduledValidationPatienceLifecycle(
     auto& hooks = cyxwiz::plugin::PluginTrainingHookManager::Instance();
     hooks.RegisterHook(kPluginId, &hook);
 
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     std::vector<int> callback_epochs;
     std::vector<float> callback_val_losses;
     cyxwiz::TrainingMetrics final_metrics;
@@ -3138,11 +3138,11 @@ private:
 
 void CheckHeldOutTestOfPhaseCountedSet(const std::shared_ptr<cyxwiz::ArrowDataset>& dataset,
                                        cyxwiz::TrainingConfiguration config) {
-    auto resolved = cyxwiz::TakeResolvedExternalBatchers(
+    auto resolved = cyxwiz::TakeRoleBatchers(
         cyxwiz::BuildArrowTrainingBatchers(config, dataset, "label", config.batch_size));
     Check(resolved.test != nullptr, "phase-counted case has a test batcher");
     resolved.test = std::make_shared<TestPhaseOnlyBatcher>(resolved.test, resolved.test_phase);
-    cyxwiz::TrainingExecutor executor(config, std::move(resolved));
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Roles(std::move(resolved)));
     cyxwiz::TrainingMetrics final_metrics;
     executor.Train(config.epochs, config.batch_size, [](int, int, int, float, float) {},
                    [](int, float, float, float, float, float) {},
@@ -3160,9 +3160,9 @@ void CheckNoValidationWithoutValidationPart(const std::shared_ptr<cyxwiz::ArrowD
     config.val_ratio = 0.0f;
     config.test_ratio = 0.25f;
     config.validation_freq = 1;
-    auto resolved = cyxwiz::TakeResolvedExternalBatchers(
+    auto resolved = cyxwiz::TakeRoleBatchers(
         cyxwiz::BuildArrowTrainingBatchers(config, dataset, "label", config.batch_size));
-    cyxwiz::TrainingExecutor executor(config, std::move(resolved));
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Roles(std::move(resolved)));
     cyxwiz::TrainingMetrics final_metrics;
     executor.Train(config.epochs, config.batch_size, [](int, int, int, float, float) {},
                    [](int, float, float, float, float, float) {},
@@ -3181,7 +3181,7 @@ void CheckExternalResolvedRoleLifecycleCase(
     const std::string& expected_terminal_reason) {
     auto batchers = cyxwiz::BuildArrowTrainingBatchers(
         config, dataset, "label", config.batch_size);
-    auto resolved = cyxwiz::TakeResolvedExternalBatchers(
+    auto resolved = cyxwiz::TakeRoleBatchers(
         std::move(batchers));
     Check(resolved.train != nullptr && resolved.dev != nullptr &&
               resolved.test != nullptr,
@@ -3193,7 +3193,7 @@ void CheckExternalResolvedRoleLifecycleCase(
     auto& hooks = cyxwiz::plugin::PluginTrainingHookManager::Instance();
     hooks.RegisterHook(plugin_id, &hook);
 
-    cyxwiz::TrainingExecutor executor(config, std::move(resolved));
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Roles(std::move(resolved)));
     int batch_callback_count = 0;
     int completion_callback_count = 0;
     std::vector<int> callback_epochs;
@@ -3401,8 +3401,8 @@ private:
 
 // One batcher serving Train and Val by switching its phase (TOFIX242 2.3d:
 // the executor's single-batcher constructor went; the role set says it).
-cyxwiz::ResolvedExternalBatchers SharedPhaseBatchers(std::shared_ptr<cyxwiz::IBatcher> batcher) {
-    cyxwiz::ResolvedExternalBatchers batchers;
+cyxwiz::RoleBatchers SharedPhaseBatchers(std::shared_ptr<cyxwiz::IBatcher> batcher) {
+    cyxwiz::RoleBatchers batchers;
     batchers.train = batcher;
     batchers.dev = std::move(batcher);
     return batchers;
@@ -3423,7 +3423,7 @@ void CheckSharedPhaseExternalLifecycleCase(
     auto& hooks = cyxwiz::plugin::PluginTrainingHookManager::Instance();
     hooks.RegisterHook(plugin_id, &hook);
 
-    cyxwiz::TrainingExecutor executor(config, SharedPhaseBatchers(std::move(batcher)));
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Roles(SharedPhaseBatchers(std::move(batcher))));
     int batch_callback_count = 0;
     int completion_callback_count = 0;
     std::vector<int> callback_epochs;
@@ -3559,7 +3559,7 @@ void CheckSequenceLifecycleCase(
     hooks.RegisterHook(plugin_id, &hook);
 
     cyxwiz::TrainingExecutor executor(
-        config, std::move(batcher), built.tag_vocabulary.Values());
+        config, cyxwiz::RunBatchers::Sequence(std::move(batcher), built.tag_vocabulary.Values()));
     int batch_callback_count = 0;
     int completion_callback_count = 0;
     std::vector<int> callback_epochs;
@@ -3750,7 +3750,7 @@ void CheckParquetLifecycleCase(
     auto& hooks = cyxwiz::plugin::PluginTrainingHookManager::Instance();
     hooks.RegisterHook(plugin_id, &hook);
 
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     int batch_callback_count = 0;
     int completion_callback_count = 0;
     std::vector<int> callback_epochs;
@@ -3902,7 +3902,7 @@ MetricCadenceRunResult RunMetricCadenceCase(
     // The same model seed for each case, so reporting cadence is the only
     // changed input (an unseeded run draws its own seed, TOFIX242 2.1b).
     config.model_seed = 390039;
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     MetricCadenceRunResult result;
     executor.Train(
         config.epochs,
@@ -4053,7 +4053,7 @@ void TestPluginStopLifecycle(
     auto& hooks = cyxwiz::plugin::PluginTrainingHookManager::Instance();
     hooks.RegisterHook(kPluginId, &hook);
 
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     int batch_callback_count = 0;
     int epoch_callback_count = 0;
     int completion_callback_count = 0;
@@ -4101,7 +4101,7 @@ void TestUserCancellationLifecycle(
     config.epochs = 3;
     config.log_interval = 0;
 
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     int batch_callback_count = 0;
     int epoch_callback_count = 0;
     int completion_callback_count = 0;
@@ -4144,7 +4144,7 @@ void TestInjectedRuntimeFailureLifecycle(
     config.epochs = 3;
     config.log_interval = 0;
 
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     int completion_callback_count = 0;
     bool threw = false;
     try {
@@ -4374,7 +4374,7 @@ void CheckRuntimeFailureMode(
         mode + " runtime failure");
 }
 
-void TestLifecycleControlAcrossModernDatasetModes(
+void TestLifecycleControlAcrossDataKinds(
     const std::filesystem::path& work_dir) {
     const auto dataset = std::make_shared<cyxwiz::ArrowDataset>(
         MakeTrainingTable(), "paused_control_arrow");
@@ -4393,7 +4393,7 @@ void TestLifecycleControlAcrossModernDatasetModes(
     CheckLifecycleControlMode(
         [&](const std::filesystem::path& path) {
             return std::make_unique<cyxwiz::TrainingExecutor>(
-                make_tabular_config(path), dataset, "label");
+                make_tabular_config(path), cyxwiz::RunBatchers::Table(dataset, "label"));
         },
         work_dir,
         "arrow",
@@ -4409,7 +4409,7 @@ void TestLifecycleControlAcrossModernDatasetModes(
     CheckLifecycleControlMode(
         [&](const std::filesystem::path& path) {
             return std::make_unique<cyxwiz::TrainingExecutor>(
-                make_tabular_config(path), parquet_dataset, "label");
+                make_tabular_config(path), cyxwiz::RunBatchers::Table(parquet_dataset, "label"));
         },
         work_dir,
         "parquet",
@@ -4420,7 +4420,7 @@ void TestLifecycleControlAcrossModernDatasetModes(
         [&](const std::filesystem::path& path) {
             auto config = make_tabular_config(path);
             return std::make_unique<cyxwiz::TrainingExecutor>(
-                std::move(config), SharedPhaseBatchers(std::make_shared<PhaseTrackingBatcher>()));
+                std::move(config), cyxwiz::RunBatchers::Roles(SharedPhaseBatchers(std::make_shared<PhaseTrackingBatcher>())));
         },
         work_dir,
         "external",
@@ -4483,8 +4483,8 @@ void TestLifecycleControlAcrossModernDatasetModes(
             auto batcher = std::make_unique<cyxwiz::SequenceBatcher>(
                 sequence.samples, sequence.batcher_config);
             return std::make_unique<cyxwiz::TrainingExecutor>(
-                std::move(config), std::move(batcher),
-                sequence.tag_vocabulary.Values());
+                std::move(config), cyxwiz::RunBatchers::Sequence(std::move(batcher),
+                sequence.tag_vocabulary.Values()));
         },
         work_dir,
         "sequence",
@@ -4498,10 +4498,10 @@ void TestLifecycleControlAcrossModernDatasetModes(
             config.test_ratio = 0.25f;
             auto batchers = cyxwiz::BuildArrowTrainingBatchers(
                 config, dataset, "label", config.batch_size);
-            auto resolved = cyxwiz::TakeResolvedExternalBatchers(
+            auto resolved = cyxwiz::TakeRoleBatchers(
                 std::move(batchers));
             return std::make_unique<cyxwiz::TrainingExecutor>(
-                std::move(config), std::move(resolved));
+                std::move(config), cyxwiz::RunBatchers::Roles(std::move(resolved)));
         },
         work_dir,
         "external-resolved");
@@ -4589,7 +4589,7 @@ void TestStrictTrainingSkipsFirstBatchDebugHostDump(
 
     auto strict_config = config;
     strict_config.strict_execution = true;
-    cyxwiz::TrainingExecutor executor(strict_config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(strict_config, cyxwiz::RunBatchers::Table(dataset, "label"));
 
     bool completed = false;
     executor.Train(
@@ -4644,7 +4644,7 @@ void TestPendingExecutionDeviceSelectionAppliesAndClears(
     Check(cyxwiz::GetPendingExecutionDeviceSelection().has_value(),
           "pending execution device selection should be queued before training");
 
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     bool saw_batch = false;
     executor.Train(
         1,
@@ -4826,7 +4826,7 @@ void TestStrictArrayFireCpuDenseTrainingDoesNotFallback(
     strict_config.loss_params["class_weight"] = "manual";
     strict_config.loss_params["class_weights"] = "[1.0, 2.0]";
     strict_config.loss_params["label_smoothing"] = "0.1";
-    cyxwiz::TrainingExecutor executor(strict_config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(strict_config, cyxwiz::RunBatchers::Table(dataset, "label"));
 
     bool completed = false;
     int batch_callback_count = 0;
@@ -5142,7 +5142,7 @@ void TestStrictPlacementPreflightRejectsKnownNativeCpuStage(
     cpu_stage.reason_code = "backend_internal_error";  // any CPU-stage reason
     strict_config.backend_placements.push_back(cpu_stage);
 
-    cyxwiz::TrainingExecutor executor(strict_config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(strict_config, cyxwiz::RunBatchers::Table(dataset, "label"));
     bool saw_batch = false;
     bool completed = false;
     executor.Train(
@@ -5204,7 +5204,7 @@ void TestExecutablePreflightRejectsUnsupportedOptimizer(
     unsupported_config.optimizer_type = gui::NodeType::Output;
 
     cyxwiz::TrainingExecutor executor(
-        unsupported_config, dataset, "label");
+        unsupported_config, cyxwiz::RunBatchers::Table(dataset, "label"));
     bool saw_batch = false;
     bool completed = false;
     executor.Train(
@@ -5295,7 +5295,7 @@ void TestTrainingDeviceSelectionSwitchesBetweenRuns(
             selection.type,
             selection.device_id);
 
-        cyxwiz::TrainingExecutor executor(config, dataset, "label");
+        cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
         bool saw_batch = false;
         executor.Train(
             1,
@@ -5364,7 +5364,7 @@ void TestObjectiveAwareRegressionMetrics(
     Check(cyxwiz::UsesContinuousTargetMetrics(config),
           "continuous target contract should select regression metrics");
 
-    cyxwiz::TrainingExecutor executor(config, dataset, "target");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "target"));
     bool completed = false;
     cyxwiz::TrainingMetrics final_metrics;
     executor.Train(
@@ -5410,7 +5410,7 @@ void TestObjectiveAwareRegressionMetrics(
         strict_config.strict_execution = true;
 
         cyxwiz::TrainingExecutor strict_executor(
-            strict_config, dataset, "target");
+            strict_config, cyxwiz::RunBatchers::Table(dataset, "target"));
         bool strict_completed = false;
         cyxwiz::TrainingMetrics strict_metrics;
         strict_executor.Train(
@@ -5703,7 +5703,7 @@ int main(int argc, char** argv) {
 
     if (argc == 2 &&
         std::string(argv[1]) == "--paused-control-matrix-only") {
-        TestLifecycleControlAcrossModernDatasetModes(
+        TestLifecycleControlAcrossDataKinds(
             work_dir / "paused-control-matrix");
         fs::remove_all(work_dir);
         std::cout << "Paused-control dataset-mode matrix passed\n";
@@ -5771,7 +5771,7 @@ int main(int argc, char** argv) {
     TestPluginStopLifecycle(dataset, work_dir);
     TestUserCancellationLifecycle(dataset, work_dir);
     TestInjectedRuntimeFailureLifecycle(dataset, work_dir);
-    TestLifecycleControlAcrossModernDatasetModes(
+    TestLifecycleControlAcrossDataKinds(
         work_dir / "paused-control-matrix");
 
 #ifndef NDEBUG
@@ -5790,7 +5790,7 @@ int main(int argc, char** argv) {
         sequence_config.sequence_batch.token_column = "tokens";
         sequence_config.sequence_batch.tag_column = "ner_tags";
         cyxwiz::TrainingExecutor sequence_executor(
-            sequence_config, dataset, "label");
+            sequence_config, cyxwiz::RunBatchers::Table(dataset, "label"));
         bool saw_batch = false;
         bool saw_epoch = false;
         bool completed = false;
@@ -5811,7 +5811,7 @@ int main(int argc, char** argv) {
     }
 
     {
-        cyxwiz::TrainingExecutor arrow_executor(config, dataset, "label");
+        cyxwiz::TrainingExecutor arrow_executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
         RunExecutor(arrow_executor, "Arrow TrainingExecutor");
     }
 
@@ -5823,7 +5823,7 @@ int main(int argc, char** argv) {
         grad_accum_config.epochs = 3;
         grad_accum_config.grad_accum_steps = 2;
         cyxwiz::TrainingExecutor grad_accum_executor(
-            grad_accum_config, dataset, "label");
+            grad_accum_config, cyxwiz::RunBatchers::Table(dataset, "label"));
         RunExecutor(grad_accum_executor,
                     "Arrow gradient accumulation TrainingExecutor",
                     3,
@@ -5843,7 +5843,7 @@ int main(int argc, char** argv) {
     TestParquetLifecycleCadence(parquet_dataset, work_dir);
 
     {
-        cyxwiz::TrainingExecutor parquet_executor(config, parquet_dataset, "label");
+        cyxwiz::TrainingExecutor parquet_executor(config, cyxwiz::RunBatchers::Table(parquet_dataset, "label"));
         RunExecutor(parquet_executor, "Parquet TrainingExecutor");
     }
 

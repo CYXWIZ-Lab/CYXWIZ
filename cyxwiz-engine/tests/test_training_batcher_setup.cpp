@@ -1932,7 +1932,7 @@ int main(int argc, char** argv) {
         MakeDataset(),
         "label",
         /*batch_size=*/2);
-    auto resolved_prefetch = cyxwiz::TakeResolvedExternalBatchers(
+    auto resolved_prefetch = cyxwiz::TakeRoleBatchers(
         std::move(resolved_prefetch_source));
     Check(resolved_prefetch.train != nullptr &&
               resolved_prefetch.train->GetNumSamples() == 3,
@@ -1974,7 +1974,7 @@ int main(int argc, char** argv) {
     Check(resolved_build.batchers.prefetch_train != nullptr &&
               resolved_build.batchers.prefetch_test != nullptr,
           "typed partition builder should attach prefetch only after final role assembly");
-    auto resolved_external_role = cyxwiz::TakeResolvedExternalBatchers(
+    auto resolved_external_role = cyxwiz::TakeRoleBatchers(
         std::move(resolved_build.batchers));
     Check(resolved_external_role.test != nullptr &&
               resolved_external_role.test->GetNumSamples() == 4,
@@ -2160,7 +2160,7 @@ int main(int argc, char** argv) {
               sparse_roles_config.dataset_roles.manifest.test_rows == 6 &&
               sparse_roles_config.dataset_roles.manifest.manifest_fingerprint.size() == 16,
           "resolved sparse roles must finalize the runtime manifest");
-    auto sparse_external = cyxwiz::TakeResolvedExternalBatchers(
+    auto sparse_external = cyxwiz::TakeRoleBatchers(
         std::move(sparse_roles_build.batchers));
     Check(sparse_external.dev != nullptr && sparse_external.test != nullptr,
           "resolved sparse handoff must retain external role lifetimes");
@@ -2548,7 +2548,7 @@ int main(int argc, char** argv) {
     multi_step_parquet_batchers = cyxwiz::TrainingBatcherSet{};
     loop_arrow_batchers = cyxwiz::TrainingBatcherSet{};
     loop_parquet_batchers = cyxwiz::TrainingBatcherSet{};
-    resolved_external_role = cyxwiz::ResolvedExternalBatchers{};
+    resolved_external_role = cyxwiz::RoleBatchers{};
     resolved_datasets = cyxwiz::ResolvedTabularDatasets{};
     train_only_build = cyxwiz::ResolvedTabularBatcherBuildResult{};
     train_only_datasets = cyxwiz::ResolvedTabularDatasets{};
@@ -2557,7 +2557,7 @@ int main(int argc, char** argv) {
     all_external_build = cyxwiz::ResolvedTabularBatcherBuildResult{};
     all_external_datasets = cyxwiz::ResolvedTabularDatasets{};
     sparse_batchers = cyxwiz::TrainingBatcherSet{};
-    sparse_external = cyxwiz::ResolvedExternalBatchers{};
+    sparse_external = cyxwiz::RoleBatchers{};
     sparse_role_datasets = cyxwiz::ResolvedTabularDatasets{};
     sparse_mismatch_build = cyxwiz::ResolvedTabularBatcherBuildResult{};
     sparse_mismatch_datasets = cyxwiz::ResolvedTabularDatasets{};

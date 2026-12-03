@@ -252,10 +252,10 @@ int main(int argc, char** argv) {
         batcher->SetOneHotEncoding(config.preprocessing.num_classes);
     }
     // One image batcher serves Train and Val by switching its phase.
-    cyxwiz::ResolvedExternalBatchers batchers;
+    cyxwiz::RoleBatchers batchers;
     batchers.train = std::shared_ptr<cyxwiz::IBatcher>(std::move(batcher));
     batchers.dev = batchers.train;
-    cyxwiz::TrainingExecutor executor(config, std::move(batchers));
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Roles(std::move(batchers)));
 
     std::mutex mutex;
     std::vector<std::pair<float, float>> per_epoch;  // loss, accuracy

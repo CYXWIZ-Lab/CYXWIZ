@@ -192,12 +192,13 @@ using EpochCallback = std::function<void(int epoch, float train_loss, float trai
 using TrainingCompleteCallback = std::function<void(const TrainingMetrics& final_metrics)>;
 
 /**
- * Batchers resolved to semantic Train/Dev/Test roles before execution.
- * A role carries its iteration phase because a supplied Dev/Test dataset is
- * consumed in full, while one source can expose derived partitions by
- * switching the same batcher between phases.
+ * A run's batchers by semantic role: Train, Dev and Test. A role carries its
+ * iteration phase because a supplied Dev/Test dataset is consumed in full,
+ * while one source can expose derived partitions by switching the same
+ * batcher between phases. Without a Dev batcher, validation reads the Train
+ * batcher in its Val phase.
  */
-struct ResolvedExternalBatchers {
+struct RoleBatchers {
     std::shared_ptr<IBatcher> train;
     std::shared_ptr<IBatcher> dev;
     std::shared_ptr<IBatcher> test;
@@ -206,11 +207,43 @@ struct ResolvedExternalBatchers {
     BatcherPhase test_phase = BatcherPhase::Test;
 };
 
-// Builds a run's role batchers on the training thread once the batch size is
-// known. Hosts adapt their own dataset types with it (the Engine's image
+// Builds a run's role batchers on the training thread once Train knows the
+// batch size. Hosts adapt their own dataset types with it (the Engine's image
 // datasets: media_training_recipe.cpp).
-using ExternalBatcherFactory =
-    std::function<ResolvedExternalBatchers(const TrainingConfiguration& config, int batch_size)>;
+using RoleBatcherFactory =
+    std::function<RoleBatchers(const TrainingConfiguration& config, int batch_size)>;
+
+// What one training run reads: TrainingExecutor's one input (TOFIX242 2.3f).
+// Rows through role batchers, or token / tag windows through a sequence
+// batcher. Made by the functions below, one for each kind of data.
+struct RunBatchers {
+    // Rows: the role batchers, from `rows`, called on the training thread
+    // once Train knows the batch size.
+    RoleBatcherFactory rows;
+    // The rows are one Arrow or Parquet table split into its parts (Table).
+    // Two rules hold for these alone: the Pair / Triplet Dataset Builder's
+    // sampler reads them, and a split that fails to build is the run's
+    // failure like any later one (Train throws it); a host's role batchers
+    // that fail to build end the run "dataset_batcher_setup_failed" (or
+    // cancelled, when Stop came while they were prepared).
+    bool split_table = false;
+    // Token / tag windows and the tag names, in place of rows.
+    std::unique_ptr<ISequenceBatcher> sequences;
+    std::vector<std::string> sequence_labels;
+
+    // Role batchers built when the run was made (supplied roles, sparse
+    // sets, audio).
+    static RunBatchers Roles(RoleBatchers built);
+    // Role batchers a host builds on the training thread (images).
+    static RunBatchers RolesFrom(RoleBatcherFactory build);
+    // A table in memory or a Parquet file kept on disk, split into its parts
+    // on the training thread (BuildArrowTrainingBatchers /
+    // BuildParquetTrainingBatchers) with its label column.
+    static RunBatchers Table(std::shared_ptr<ArrowDataset> dataset, std::string label_column);
+    static RunBatchers Table(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column);
+    // Token / tag windows and their labels.
+    static RunBatchers Sequence(std::unique_ptr<ISequenceBatcher> batcher, std::vector<std::string> labels);
+};
 
 /**
  * TrainingExecutor - Executes ML training based on compiled graph configuration
@@ -225,37 +258,9 @@ using ExternalBatcherFactory =
  */
 class TrainingExecutor {
 public:
-    /**
-     * Create a training executor whose batchers the host builds on the
-     * training thread (External mode), e.g. for the Engine's image datasets.
-     */
-    TrainingExecutor(TrainingConfiguration config, ExternalBatcherFactory batcher_factory);
-
-    /**
-     * Create a training executor with Arrow dataset (modern API)
-     * @param config Compiled training configuration from GraphCompiler
-     * @param arrow_dataset Arrow dataset with features and labels
-     * @param label_column Name of the label column
-     */
-    TrainingExecutor(TrainingConfiguration config,
-                     std::shared_ptr<ArrowDataset> arrow_dataset,
-                     const std::string& label_column);
-
-    /**
-     * Create a training executor for a disk-backed Parquet dataset.
-     * Used when DataRegistry::LoadTabularCSV picked the disk-backed path
-     * because the CSV was too big to fit in RAM.
-     */
-    TrainingExecutor(TrainingConfiguration config,
-                     std::shared_ptr<ParquetBackedDataset> parquet_dataset,
-                     const std::string& label_column);
-
-    TrainingExecutor(TrainingConfiguration config,
-                     ResolvedExternalBatchers external_batchers);
-
-    TrainingExecutor(TrainingConfiguration config,
-                     std::unique_ptr<ISequenceBatcher> sequence_batcher,
-                     std::vector<std::string> id_to_label);
+    // The run's configuration and the data it reads (RunBatchers: rows by
+    // role, a split table, or token windows).
+    TrainingExecutor(TrainingConfiguration config, RunBatchers batchers);
 
     ~TrainingExecutor();
 
@@ -448,25 +453,8 @@ public:
     }
 
 private:
-    // Dataset backing chosen by the constructor; mode_ is the tag Train()
-    // uses to pick the batcher implementation. Every mode runs through the
-    // IBatcher (or ISequenceBatcher) loops.
-    enum class DatasetMode {
-        Arrow,    // ArrowDataset + ArrowDatasetBatcher
-        External, // IBatchers from the host (resolved roles, sparse, image, audio)
-        SequenceExternal, // Token-tagging ISequenceBatcher constructed upstream
-        Parquet   // ParquetBackedDataset + ParquetArrowBatcher (disk-backed)
-    };
-
     TrainingConfiguration config_;
-    std::shared_ptr<ArrowDataset> arrow_dataset_;
-    std::shared_ptr<ParquetBackedDataset> parquet_dataset_;
-    std::string label_column_;
-    DatasetMode mode_ = DatasetMode::External;
-    ResolvedExternalBatchers external_batchers_;
-    ExternalBatcherFactory external_batcher_factory_;
-    std::unique_ptr<ISequenceBatcher> sequence_batcher_;
-    std::vector<std::string> sequence_id_to_label_;
+    RunBatchers batchers_;
 
     // Thread safety
     std::atomic<bool> is_training_{false};

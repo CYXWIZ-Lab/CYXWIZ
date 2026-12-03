@@ -219,7 +219,7 @@ Parameters TrainAndRead(const cyxwiz::TrainingConfiguration& config, const std::
                         const std::optional<cyxwiz::TrainingExecutor::LayerSnapshotSchedule>& snapshots = std::nullopt,
                         std::vector<cyxwiz::TrainingExecutor::LayerSnapshot>* taken = nullptr) {
     cyxwiz::test::PinTrainingDevice();
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     if (snapshots) executor.EnableLayerSnapshots(*snapshots);
     cyxwiz::TrainingMetrics final_metrics;
     bool completed = false;
