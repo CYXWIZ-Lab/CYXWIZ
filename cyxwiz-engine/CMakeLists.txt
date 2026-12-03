@@ -3093,6 +3093,13 @@ endif()
 set_target_properties(tool_node_reference_dump PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+# The registry reads template nodes beside the executable (not the working
+# folder): copy them, so a build of only this tool still sees every node.
+add_custom_command(TARGET tool_node_reference_dump POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+    ${CMAKE_CURRENT_SOURCE_DIR}/resources/node_templates
+    $<TARGET_FILE_DIR:tool_node_reference_dump>/resources/node_templates
+)
 if(Python3_EXECUTABLE)
     add_test(NAME node_reference_docs
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/docs/generate_node_reference.py"

@@ -16,6 +16,7 @@
 
 #include "../src/core/node_metadata_registry.h"
 #include "../src/core/node_palette.h"
+#include "../src/core/user_folders.h"
 #include "../src/gui/node_documentation.h"
 
 #include <nlohmann/json.hpp>
@@ -103,10 +104,18 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    // The registry reads the resource templates relative to the Engine
-    // folder, as the contract gate does.
+    // The registry reads the template nodes from resources/node_templates
+    // beside the executable (this tool's build copies them there). Without
+    // them about 70 nodes would be missing from the reference: refuse.
     const std::filesystem::path repository_root =
         CYXWIZ_NODE_REFERENCE_REPOSITORY_ROOT;
+    const std::filesystem::path templates_beside_exe =
+        cyxwiz::core::ExecutableDirectory() / "resources" / "node_templates";
+    if (!std::filesystem::is_directory(templates_beside_exe)) {
+        std::cerr << "node templates not found beside the tool: " << templates_beside_exe.string()
+                  << " (rebuild tool_node_reference_dump; its build copies them)\n";
+        return 1;
+    }
     std::error_code error_code;
     std::filesystem::current_path(repository_root / "cyxwiz-engine", error_code);
     if (error_code) {
