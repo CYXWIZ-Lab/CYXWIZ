@@ -5,6 +5,7 @@
 #include "spatial_batch_layout.h"
 #include "spatial_sequential_head.h"
 #include "synthetic_batch.h"
+#include "training_pass.h"
 
 #include <spdlog/spdlog.h>
 
@@ -65,15 +66,6 @@ float RelativeNorm(float numerator, float denominator) {
     }
     return numerator /
         std::max(std::abs(denominator), kDebugNormDenominatorFloor);
-}
-
-// Extract a scalar from a reduction-output loss tensor. Loss forward
-// returns a shape-[1] Float32 tensor after Mean / Sum reduction.
-float ExtractLossScalar(const Tensor& t) {
-    if (t.NumElements() == 0 || t.GetDataType() != DataType::Float32) {
-        return std::numeric_limits<float>::quiet_NaN();
-    }
-    return t.ReadData<float>()[0];
 }
 
 bool ShapesMatchForTrace(const std::vector<size_t>& predicted,
@@ -392,6 +384,9 @@ DebugResult DebugExecutor::Run() {
             std::chrono::duration<float, std::milli>(fend - fstart).count();
 
         // ---- Stage: Loss --------------------------------------------------
+        // One training step on the batch (TOFIX242 2.3e, training_pass.h):
+        // the loss weighed and summed as a training pass does, the backward
+        // and the optimizer step a training run takes on one batch.
         result.reached = DebugStage::Loss;
         result.loss_prediction_shape = current.Shape();
         result.loss_target_shape = batch.labels.Shape();
@@ -399,9 +394,23 @@ DebugResult DebugExecutor::Run() {
             result.loss_prediction_shape,
             result.loss_target_shape,
             config_.loss_type);
-        Tensor loss_tensor = loss_->Forward(current, batch.labels);
-        result.loss_value = ExtractLossScalar(loss_tensor);
-        result.loss_finite = std::isfinite(result.loss_value);
+        Batch rows;
+        rows.data = batch.features;
+        rows.labels = batch.labels;
+        rows.size = batch.labels.Shape().empty() ? 1 : batch.labels.Shape().front();
+        TrainingStepInput step;
+        step.rows = &rows;
+        step.targets = &rows.labels;
+        step.size = rows.size;
+        step.last = true;
+        const Tensor loss_tensor = loss_->Forward(current, batch.labels);
+        MetricAccumulator loss_sum;
+        const LossAggregationWeightValue loss_weight = StepLossWeight(*loss_, step);
+        loss_sum.AddLoss(loss_tensor, loss_weight.device, loss_weight.host);
+        const MetricAccumulator::Totals loss_read =
+            loss_sum.Read("DebugExecutor::ReadLoss", "DebugExecutor::ReadLossCounts");
+        result.loss_value = static_cast<float>(loss_read.Loss(loss_->GetReduction()));
+        result.loss_finite = loss_read.finite && std::isfinite(result.loss_value);
         if (!result.loss_finite) {
             result.failure_summary = "Loss is not finite";
             result.issues.push_back({IssueLevel::Error, -1, "",
@@ -414,8 +423,7 @@ DebugResult DebugExecutor::Run() {
         // ---- Stage: Backward ----------------------------------------------
         result.reached = DebugStage::Backward;
         auto bstart = std::chrono::steady_clock::now();
-        Tensor loss_grad = loss_->Backward(current, batch.labels);
-        model_->Backward(loss_grad);
+        BackwardStep(*model_, *loss_, current, step);
         auto bend = std::chrono::steady_clock::now();
         result.backward_total_ms =
             std::chrono::duration<float, std::milli>(bend - bstart).count();
@@ -540,7 +548,7 @@ DebugResult DebugExecutor::Run() {
         // ---- Stage: OptimizerStep -----------------------------------------
         result.reached = DebugStage::OptimizerStep;
         const auto optimizer_start = std::chrono::steady_clock::now();
-        model_->UpdateParameters(optimizer_.get());
+        if (!grads.empty()) ApplyOptimizerStep(*model_, *optimizer_, grads, OptimizerStepSettingsFor(config_));
         result.optimizer_step_ms =
             std::chrono::duration<float, std::milli>(
                 std::chrono::steady_clock::now() - optimizer_start).count();

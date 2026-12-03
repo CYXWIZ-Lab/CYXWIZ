@@ -2,7 +2,6 @@
 
 #include "test_executor.h"
 #include "graph_compiler.h"
-#include "data_registry.h"
 #include "async_task_manager.h"
 #include <atomic>
 #include <mutex>
@@ -12,9 +11,6 @@
 #include <thread>
 
 namespace cyxwiz {
-
-class ArrowDataset;
-class ParquetBackedDataset;
 
 /**
  * TestManager - Centralized manager for model testing sessions
@@ -47,40 +43,15 @@ public:
     void SetNextRunBatchLimit(int batches) { next_run_batch_limit_ = batches; }
 
     /**
-     * Start testing with compiled graph configuration
-     * @param config Compiled training configuration from GraphCompiler
-     * @param dataset Dataset handle
-     * @param batch_size Batch size for inference
+     * Start testing a model on a run's test role, built on the testing thread
+     * (Run Test: the test role of the recipe ResolveRun picks for the graph's
+     * data, TrainingRecipe::make_test; a table's: ArrowTestRole).
      * @param model Optional pre-trained model (if nullptr, builds from config)
-     * @param on_complete Callback when testing completes
      * @return true if testing started, false if already testing
      */
-    // Host-built test batcher (DataRegistry and text datasets: see
-    // legacy_dataset_batchers.h).
     bool StartTesting(
         TrainingConfiguration config,
-        ExternalTestSource source,
-        int batch_size,
-        std::shared_ptr<IExecutableModel> model = nullptr,
-        TestCompleteCallback on_complete = nullptr,
-        std::optional<ProcessDeviceSelection> model_device = std::nullopt
-    );
-
-    bool StartTestingArrow(
-        TrainingConfiguration config,
-        std::shared_ptr<ArrowDataset> dataset,
-        std::string label_column,
-        TestDatasetScope dataset_scope,
-        int batch_size,
-        std::shared_ptr<IExecutableModel> model = nullptr,
-        TestCompleteCallback on_complete = nullptr,
-        std::optional<ProcessDeviceSelection> model_device = std::nullopt
-    );
-    bool StartTestingParquet(
-        TrainingConfiguration config,
-        std::shared_ptr<ParquetBackedDataset> dataset,
-        std::string label_column,
-        TestDatasetScope dataset_scope,
+        TestRoleBuilder test_role,
         int batch_size,
         std::shared_ptr<IExecutableModel> model = nullptr,
         TestCompleteCallback on_complete = nullptr,

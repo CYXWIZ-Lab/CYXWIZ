@@ -1,4 +1,3 @@
-#include "../src/core/legacy_dataset_batchers.h"
 #include "../src/core/crash_run_recorder.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/dataset_base.h"
@@ -12,6 +11,7 @@
 #include <cyxwiz/device.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -110,20 +110,52 @@ cyxwiz::TrainingConfiguration MakeConfig(
 
 // Host-built batchers over the DatasetHandle (TOFIX242 2.3d): training no
 // longer reads DatasetHandle datasets (the Engine refuses them), so the
-// lifecycle runs on the test's own factory; DatasetBatcher itself stays for
-// Run Test until it moves onto the shared evaluation (2.3e).
+// lifecycle runs on the test's own factory: one split's rows in order, two
+// features and a class index each (the DatasetBatcher went with 2.3e).
+class HandleRows final : public cyxwiz::IBatcher {
+public:
+    HandleRows(cyxwiz::DatasetHandle dataset, cyxwiz::DatasetSplit split, size_t batch_size)
+        : dataset_(std::move(dataset)), rows_(dataset_.GetSplitIndices(split)), batch_size_(batch_size) {}
+
+    cyxwiz::Batch GetNextBatch() override {
+        cyxwiz::Batch batch;
+        if (next_ >= rows_.size()) return batch;
+        const size_t count = std::min(batch_size_, rows_.size() - next_);
+        std::vector<float> features;
+        std::vector<int32_t> labels;
+        for (size_t i = 0; i < count; ++i) {
+            const auto sample = dataset_.GetSample(rows_[next_ + i]);
+            features.insert(features.end(), sample.first.begin(), sample.first.end());
+            labels.push_back(static_cast<int32_t>(sample.second));
+            batch.row_ids.push_back(static_cast<int64_t>(rows_[next_ + i]));
+        }
+        next_ += count;
+        batch.data = cyxwiz::Tensor(std::vector<size_t>{count, 2}, features.data());
+        batch.labels = cyxwiz::Tensor(std::vector<size_t>{count}, labels.data(), cyxwiz::DataType::Int32);
+        batch.size = count;
+        batch.last = next_ >= rows_.size();
+        return batch;
+    }
+    void Reset() override { next_ = 0; }
+    bool IsEpochComplete() const override { return next_ >= rows_.size(); }
+    size_t GetNumBatches() const override { return (rows_.size() + batch_size_ - 1) / batch_size_; }
+    size_t GetNumSamples() const override { return rows_.size(); }
+    void SetNormalization(float, float) override {}
+    void SetOneHotEncoding(size_t) override {}
+    void SetFlatten(bool) override {}
+
+private:
+    cyxwiz::DatasetHandle dataset_;
+    std::vector<size_t> rows_;
+    size_t batch_size_ = 1;
+    size_t next_ = 0;
+};
+
 cyxwiz::ExternalBatcherFactory HostBatchers(cyxwiz::DatasetHandle dataset) {
-    return [dataset](const cyxwiz::TrainingConfiguration& config, int batch_size) {
-        const auto seed = static_cast<uint32_t>(config.dataloader_seed);
-        auto train = std::make_unique<cyxwiz::DatasetBatcher>(dataset, batch_size, cyxwiz::DatasetSplit::Train,
-                                                              config.shuffle, config.drop_last, config.num_workers, seed);
-        auto val = std::make_unique<cyxwiz::DatasetBatcher>(dataset, batch_size, cyxwiz::DatasetSplit::Validation,
-                                                            false, false, config.num_workers, seed);
-        train->SetFlatten(true);
-        val->SetFlatten(true);
+    return [dataset](const cyxwiz::TrainingConfiguration&, int batch_size) {
         cyxwiz::ResolvedExternalBatchers batchers;
-        batchers.train = std::make_shared<cyxwiz::DatasetBatcherAdapter>(std::move(train));
-        batchers.dev = std::make_shared<cyxwiz::DatasetBatcherAdapter>(std::move(val));
+        batchers.train = std::make_shared<HandleRows>(dataset, cyxwiz::DatasetSplit::Train, batch_size);
+        batchers.dev = std::make_shared<HandleRows>(dataset, cyxwiz::DatasetSplit::Validation, batch_size);
         return batchers;
     };
 }
@@ -333,27 +365,6 @@ void CheckRuntimeFailureLifecycle(
 
 // Each sample names its dataset row (TOFIX242 2.1f): a shuffled pass serves
 // every row once, and the features of a batch row are that row's sample.
-void CheckLegacyRowIds(const cyxwiz::DatasetHandle& dataset) {
-    cyxwiz::DatasetBatcherAdapter batcher(std::make_unique<cyxwiz::DatasetBatcher>(
-        dataset, 4, cyxwiz::DatasetSplit::Train, /*shuffle=*/true, false, 0, 7));
-    batcher.SetFlatten(true);
-    batcher.Reset();
-    std::vector<int64_t> rows;
-    while (!batcher.IsEpochComplete()) {
-        const auto batch = batcher.GetNextBatch();
-        if (!batch.IsValid()) break;
-        Check(batch.row_ids.size() == batch.size, "a legacy batch names one row per sample");
-        const float* data = batch.data.ReadData<float>();
-        for (size_t i = 0; i < batch.size && i < batch.row_ids.size(); ++i) {
-            const auto sample = dataset.GetSample(static_cast<size_t>(batch.row_ids[i])).first;
-            Check(data[i * 2] == sample[0] && data[i * 2 + 1] == sample[1], "a legacy batch row is its named row");
-        }
-        rows.insert(rows.end(), batch.row_ids.begin(), batch.row_ids.end());
-    }
-    std::sort(rows.begin(), rows.end());
-    Check(rows == std::vector<int64_t>({0, 1, 2, 3, 4, 5}), "a legacy pass names every row once");
-}
-
 } // namespace
 
 int main() {
@@ -379,7 +390,6 @@ int main() {
     Check(dataset.IsValid() && dataset.Size(cyxwiz::DatasetSplit::Train) == 6,
           "legacy lifecycle fixture must expose six training samples");
 
-    CheckLegacyRowIds(dataset);
     CheckPausedLifecycle(dataset, work_dir, PausedAction::Resume);
     CheckPausedLifecycle(dataset, work_dir, PausedAction::Cancel);
     CheckRuntimeFailureLifecycle(dataset, work_dir);

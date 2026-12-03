@@ -178,7 +178,7 @@ struct ObjectiveEvaluationMetrics {
 };
 
 // One batch as the training and evaluation loops see it, and one pass's
-// batches from a row or a sequence batcher (TOFIX242 2.2c; training_executor.cpp).
+// batches from a row or a sequence batcher (TOFIX242 2.2c; training_pass.h).
 struct TrainingStepInput;
 class TrainingPassBatches;
 
@@ -558,12 +558,7 @@ private:
     // strict execution).
     void LogFirstBatchSample(const Batch& batch, const Tensor& predictions);
 
-    /**
-     * Forward pass through the model
-     * @param input Input tensor [batch_size, input_features]
-     * @return Output tensor [batch_size, num_classes]
-     */
-    Tensor Forward(const Tensor& input);
+    // A row batch through the model (training_pass.h's ForwardRows).
     Tensor ForwardBatch(const Batch& batch);
 
     /**
@@ -571,14 +566,6 @@ private:
      */
     Tensor ComputeLossTensor(const Tensor& predictions, const Tensor& targets);
 
-
-    /**
-     * Backward pass through the model
-     */
-    void Backward(const Tensor& predictions, const Tensor& targets);
-    void BackwardBatch(const Tensor& predictions,
-                       const Tensor& targets,
-                       const Batch& batch);
 
     /**
      * Accumulate current model gradients and step optimizer at the configured

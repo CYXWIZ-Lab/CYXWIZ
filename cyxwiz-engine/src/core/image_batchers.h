@@ -8,8 +8,7 @@
 #include "data_registry.h"
 #include "image_dataset_batcher.h"
 #include "sample_split.h"
-#include "test_dataset_selection.h"
-#include "test_executor.h"
+#include "training_recipe.h"
 
 #include <functional>
 #include <memory>
@@ -29,11 +28,10 @@ std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageD
 // share is already 0: the compiler gave it to train).
 SampleSplitSettings ImageSplitOf(const TrainingConfiguration& run);
 
-// Run Test on images: the Data Split's test part of the training images, or
-// all of a dataset given whole (a wired Test dataset, EntireProvidedDataset),
-// labelled with the dataset's class names.
-// `dataset_name`: the image Data Input's dataset (its index table names the rows).
-ExternalTestSource MakeImageTestSource(const std::string& dataset_name, const DataRegistry::ImageDatasetEntry& entry,
-                                       TestDatasetScope scope);
+// The image recipe's test role (Run Test): the Data Split's test part of the
+// training images, or all of a Test image dataset wired to the Data Split,
+// labelled with the dataset's class names; row ids are image numbers of the
+// dataset's index table.
+TestRoleBuilder ImageTestRole(DataRegistry::ImageDatasetEntry training_images);
 
 }  // namespace cyxwiz

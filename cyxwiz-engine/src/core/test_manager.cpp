@@ -49,7 +49,7 @@ TestingMetrics TestManager::GetCurrentMetrics() const {
 
 bool TestManager::StartTesting(
     TrainingConfiguration config,
-    ExternalTestSource source,
+    TestRoleBuilder test_role,
     int batch_size,
     std::shared_ptr<IExecutableModel> model,
     TestCompleteCallback on_complete,
@@ -69,7 +69,7 @@ bool TestManager::StartTesting(
     }
 
     // Create executor
-    auto executor = std::make_unique<TestExecutor>(std::move(config), std::move(source));
+    auto executor = std::make_unique<TestExecutor>(std::move(config), std::move(test_role));
 
     // Set model if provided
     if (model) {
@@ -127,161 +127,6 @@ bool TestManager::StartTesting(
     return true;
 }
 
-bool TestManager::StartTestingArrow(
-    TrainingConfiguration config,
-    std::shared_ptr<ArrowDataset> dataset,
-    std::string label_column,
-    TestDatasetScope dataset_scope,
-    int batch_size,
-    std::shared_ptr<IExecutableModel> model,
-    TestCompleteCallback on_complete,
-    std::optional<ProcessDeviceSelection> model_device)
-{
-    // Check if already testing
-    if (is_testing_.load()) {
-        spdlog::warn("TestManager: Cannot start testing - already testing");
-        return false;
-    }
-
-    std::unique_lock<std::mutex> lock(mutex_);
-
-    // Double-check after acquiring lock
-    if (is_testing_.load()) {
-        return false;
-    }
-
-    // Create executor
-    auto executor = std::make_unique<TestExecutor>(
-        std::move(config), std::move(dataset), std::move(label_column),
-        dataset_scope);
-
-    // Set model if provided
-    if (model) {
-        executor->SetModel(model, model_device);
-    }
-
-    // Set state
-    is_testing_.store(true);
-    stop_requested_.store(false);
-
-    // Create async task for visibility in Tasks panel
-    std::string task_name = "Testing Model";
-    current_task_id_.store(AsyncTaskManager::Instance().RunAsync(
-        task_name,
-        [](LambdaTask& task) {
-            // This task just tracks the testing - actual work is in testing thread
-            while (!task.ShouldStop()) {
-                auto& mgr = TestManager::Instance();
-                if (!mgr.IsTestingActive()) {
-                    break;
-                }
-                auto metrics = mgr.GetCurrentMetrics();
-                float progress = metrics.total_batches > 0 ?
-                    static_cast<float>(metrics.current_batch) / metrics.total_batches : 0.0f;
-                task.ReportProgress(progress,
-                    "Batch " + std::to_string(metrics.current_batch) + "/" +
-                    std::to_string(metrics.total_batches) +
-                    TestingTaskMetricSummary(metrics));
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            }
-            FinishTestingTrackingTask(task);
-        },
-        nullptr,  // progress callback
-        nullptr   // completion callback
-    ));
-
-    // Notify start callback
-    lock.unlock();
-    if (on_testing_start_) {
-        on_testing_start_("Testing Model");
-    }
-
-    // Wait for previous thread if any
-    if (testing_thread_ && testing_thread_->joinable()) {
-        testing_thread_->join();
-    }
-
-    // Start testing thread
-    testing_thread_ = std::make_unique<std::thread>(
-        &TestManager::TestingThreadFunc, this,
-        std::move(executor), batch_size, on_complete
-    );
-
-    spdlog::info("TestManager: Started Arrow testing (batch_size={})", batch_size);
-    return true;
-}
-
-bool TestManager::StartTestingParquet(
-    TrainingConfiguration config,
-    std::shared_ptr<ParquetBackedDataset> dataset,
-    std::string label_column,
-    TestDatasetScope dataset_scope,
-    int batch_size,
-    std::shared_ptr<IExecutableModel> model,
-    TestCompleteCallback on_complete,
-    std::optional<ProcessDeviceSelection> model_device)
-{
-    if (is_testing_.load()) {
-        spdlog::warn("TestManager: Cannot start Parquet testing - already testing");
-        return false;
-    }
-
-    std::unique_lock<std::mutex> lock(mutex_);
-    if (is_testing_.load()) {
-        return false;
-    }
-
-    auto executor = std::make_unique<TestExecutor>(
-        std::move(config), std::move(dataset), std::move(label_column),
-        dataset_scope);
-    if (model) {
-        executor->SetModel(model, model_device);
-    }
-
-    is_testing_.store(true);
-    stop_requested_.store(false);
-
-    std::string task_name = "Testing Model";
-    current_task_id_.store(AsyncTaskManager::Instance().RunAsync(
-        task_name,
-        [](LambdaTask& task) {
-            while (!task.ShouldStop()) {
-                auto& mgr = TestManager::Instance();
-                if (!mgr.IsTestingActive()) {
-                    break;
-                }
-                auto metrics = mgr.GetCurrentMetrics();
-                float progress = metrics.total_batches > 0 ?
-                    static_cast<float>(metrics.current_batch) / metrics.total_batches : 0.0f;
-                task.ReportProgress(progress,
-                    "Batch " + std::to_string(metrics.current_batch) + "/" +
-                    std::to_string(metrics.total_batches) +
-                    TestingTaskMetricSummary(metrics));
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            }
-            FinishTestingTrackingTask(task);
-        },
-        nullptr,
-        nullptr
-    ));
-
-    lock.unlock();
-    if (on_testing_start_) {
-        on_testing_start_("Testing Model");
-    }
-
-    if (testing_thread_ && testing_thread_->joinable()) {
-        testing_thread_->join();
-    }
-
-    testing_thread_ = std::make_unique<std::thread>(
-        &TestManager::TestingThreadFunc, this,
-        std::move(executor), batch_size, on_complete
-    );
-
-    spdlog::info("TestManager: Started Parquet testing (batch_size={})", batch_size);
-    return true;
-}
 void TestManager::StopTesting() {
     if (!is_testing_.load()) {
         return;

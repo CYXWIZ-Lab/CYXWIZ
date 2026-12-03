@@ -1,0 +1,5 @@
+kind: changed
+area: training
+page: usage/testing.md
+
+Run Test now reads its data the way Train does and works out its figures as the run's own test does. Its test rows come from the same batchers Train builds, so sparse feature tables and audio sets can be tested too. A dataset that was registered without a Data Input is refused by name with the fix (load its file through a Data Input and Apply it), as Train refuses it, instead of being tested through the older dataset list. Run Test's loss now weighs each batch by its rows: with a short last batch it can differ slightly from before, and it now equals the test loss the Training Dashboard showed for the same rows. A pair or triplet model's test loss is weighed by its pairs or triplets in the same way. The Smoke Run and the Local Debug step take the same training step as Train, so a graph's gradient clipping and L1 / L2 penalty now apply to their step as well, and the Smoke Run's average loss weighs each batch by its rows. A test loss that is not finite (a diverged model) is shown with a warning for every model; a text-sequence test no longer fails on it.

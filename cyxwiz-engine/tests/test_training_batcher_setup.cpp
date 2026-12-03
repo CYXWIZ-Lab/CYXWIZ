@@ -2225,17 +2225,8 @@ int main(int argc, char** argv) {
         "train_dataset", "label", 1, true};
     test_role_config.dataset_roles.test = {
         "external_test_dataset", "label", 14, true};
-    const auto test_selection =
-        cyxwiz::ResolveGraphTestDataset(test_role_config);
-    Check(test_selection.dataset_name == "external_test_dataset" &&
-              test_selection.label_column == "label" &&
-              test_selection.source_node_id == 14 &&
-              test_selection.scope ==
-                  cyxwiz::TestDatasetScope::EntireProvidedDataset,
-          "Tools > Test must select the supplied Test role, not Train");
-
     const auto entire_test_config = cyxwiz::ConfigureTestDatasetScope(
-        test_role_config, test_selection.scope);
+        test_role_config, cyxwiz::TestDatasetScope::EntireProvidedDataset);
     Check(entire_test_config.train_ratio == 1.0f &&
               entire_test_config.val_ratio == 0.0f &&
               entire_test_config.test_ratio == 0.0f &&

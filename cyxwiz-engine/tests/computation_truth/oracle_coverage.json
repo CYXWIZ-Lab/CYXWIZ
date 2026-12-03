@@ -574,9 +574,6 @@
     }
    ]
   },
-  "DatasetBatcherAdapter": {
-   "gap": "legacy adapter; no reference comparison found"
-  },
   "DenseLayer": {
    "checks": "forward and backward (3 cases) and 2-batch SGD update vs PyTorch nn.Linear; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
    "evidence": [

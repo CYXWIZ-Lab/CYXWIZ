@@ -17,6 +17,20 @@ graph's Data Split changed since, the log says so and the test still reads
 the part the model never saw. A checkpoint saved before 2026-10-30 has no
 split recorded and is tested with the graph's current one.
 
+Run Test reads its data the way Train does: from the dataset the model
+trained on (its prepared table when steps before the Data Split made one),
+through the same batchers, for every kind of data Train reads (tables in
+memory or on disk, sparse features, images, audio, token windows). A dataset
+that was registered without a Data Input is refused by name, as Train
+refuses it: load its file through a Data Input and Apply it.
+
+Its loss, accuracy, MAE and RMSE are worked out as the run's own validation
+and test figures are: the loss weighs each batch by its rows (a short last
+batch counts for its rows, not as a whole batch), so Run Test on the rows the
+run left out shows the test loss and accuracy the Training Dashboard showed
+for them. A model with a kept threshold or calibration shows the accuracy of
+the decided classes, as before.
+
 The test runs in the background (Task View) and, when it ends, Data Studio
 opens **Results > Test** on it. **Train > Test > View Test Results** opens it
 again later.
@@ -48,6 +62,11 @@ how many samples were tested and how long it took, and the other figures as
 chips (loss, F1, AUC, R², samples per second). If a test fails, it says *The
 test failed* with the reason, above the last successful results (a failed run
 is never compared against).
+
+A loss that comes out infinite or not a number (NaN), from a diverged model,
+is shown as it is, with a warning in the **Console**; the test is not failed.
+A model whose outputs themselves hold NaN or infinite values is refused with
+that reason, as in training: no class can be read from them.
 
 **Showing** picks the latest test, a kept test (Keep as node keeps one in the
 project's `results/tests`), or any table read as a test. The sections:

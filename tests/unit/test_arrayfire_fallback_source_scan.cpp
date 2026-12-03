@@ -48,8 +48,7 @@ const std::vector<LegacyTensorDataOwner>& LegacyTensorDataInventory() {
         {"cyxwiz-backend/src/algorithms/providers/nvidia_cublas_provider.cpp", 8, "transport_boundary", "NVIDIA neural provider host/device boundary copies (reviewed 2026-09-23, contract 0.6.0: rnn/lstm/gru forward outputs + optional stacked final states, lstm/gru backward dx and per-layer weight/bias gradients; explicit v1 boundary copies)"},
         {"cyxwiz-backend/src/algorithms/providers/opencl_cell_provider.cpp", 8, "transport_boundary", "OpenCL neural provider host/device boundary copies (reviewed 2026-09-23, contract 0.6.0 mirror of the NVIDIA provider: forward outputs + optional stacked final states, backward dx and per-layer gradients)"},
         {"cyxwiz-engine/src/core/sequence_tag_metrics.h", 2, "transport_boundary", "BIO span matching reads tag ids"},
-        {"cyxwiz-engine/src/core/smoke_run_executor.cpp", 2, "compatibility_compute", "smoke-run metrics"},
-        {"cyxwiz-engine/src/core/test_executor.cpp", 3, "compatibility_compute", "test evaluation"},
+        {"cyxwiz-engine/src/core/test_executor.cpp", 4, "compatibility_compute", "test evaluation: the per-row table, confusion matrix and curves (classification) and the per-row values (regression); the loss stays on the device"},
     };
     return inventory;
 }
@@ -205,7 +204,6 @@ std::vector<fs::path> ArrayFireFallbackHandlerScanFiles(
         "arrow_dataset_batcher.cpp",
         "checkpoint_manager.cpp",
         "classification_decision.cpp",
-        "dataset_batcher.cpp",
         "execution_device_context.cpp",
         "execution_device_context.h",
         "execution_device_preferences.h",

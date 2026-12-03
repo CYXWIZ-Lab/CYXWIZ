@@ -231,7 +231,6 @@ set(ENGINE_SOURCES
     src/core/quality_analyzer_presentation.cpp
     src/core/word_embeddings_presentation.cpp
     src/core/audio_dataset_batcher.cpp
-    src/core/legacy_dataset_batchers.cpp
     src/core/text_arrow_adapter.cpp
     src/core/duckdb_connector.cpp
     src/core/session_query_engine.cpp
@@ -316,7 +315,6 @@ set(ENGINE_SOURCES
     src/core/python_package_list.cpp
     src/core/display_text.cpp
     src/gui/panels/policy_playback_panel.cpp
-    src/core/dataset_batcher.cpp
     src/core/image_utils.cpp
     src/core/synthetic_batch.cpp
     src/core/debug_executor.cpp
@@ -422,10 +420,6 @@ set(ENGINE_SOURCES
     src/plugin/engine_plugin_context.cpp
     src/plugin/plugin_data_formats.cpp
     # Preprocessing system
-    src/preprocessing/preprocessing_config.cpp
-    src/preprocessing/statistics_calculator.cpp
-    src/preprocessing/normalization_transform.cpp
-    src/preprocessing/scaling_transform.cpp
     # OpenCV Transforms (Phase 1)
     src/preprocessing/morphology_transform.cpp
     # (blur, perspective, pyramid and image_enhancer: in cyxwiz-image-cv)
@@ -939,6 +933,7 @@ set(ENGINE_HEADERS
     src/core/where_it_looks_presentation.h
     src/core/synthetic_batch.h
     src/core/training_executor.h
+    src/core/training_pass.h
     src/core/training_manager.h
     src/core/test_executor.h
     src/core/node_executors/pipeline_operator.h
@@ -1113,9 +1108,6 @@ set(ENGINE_HEADERS
     # pipeline_executor.h moved to src/core/ (Unified Canvas Phase 2)
     # Preprocessing system
     src/preprocessing/preprocessing_config.h
-    src/preprocessing/statistics_calculator.h
-    src/preprocessing/normalization_transform.h
-    src/preprocessing/scaling_transform.h
     # OpenCV Transforms (Phase 1)
     src/preprocessing/morphology_transform.h
     src/preprocessing/blur_transform.h
@@ -6092,14 +6084,11 @@ configure_training_executor_harness(test_sparse_training_executor)
 add_executable(cyxwiz-bench-training-loop tests/tool_bench_training_loop.cpp)
 configure_training_executor_harness(cyxwiz-bench-training-loop)
 
-# ===== Test: cooperative lifecycle on host-built DatasetBatcher batchers =====
+# ===== Test: cooperative lifecycle on host-built batchers =====
 # Training no longer reads DatasetHandle datasets (TOFIX242 2.3d); the test
-# builds its own batchers over one (DatasetBatcher stays for Run Test, 2.3e).
+# builds its own batchers over one (the DatasetBatcher went with 2.3e).
 add_executable(test_training_executor_dataset_handle
     tests/test_training_executor_dataset_handle.cpp
-    tests/legacy_dataset_harness_stubs.cpp
-    src/core/dataset_batcher.cpp
-    src/core/legacy_dataset_batchers.cpp
 )
 configure_training_executor_harness(test_training_executor_dataset_handle)
 

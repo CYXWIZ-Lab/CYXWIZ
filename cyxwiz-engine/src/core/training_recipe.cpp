@@ -3,11 +3,13 @@
 #include "arrow_dataset.h"
 #include "label_column_resolver.h"
 #include "parquet_backed_dataset.h"
+#include "sequence_arrow_batcher.h"
 #include "training_batcher_setup.h"
 #include "worker_defaults.h"
 
 #include <spdlog/spdlog.h>
 
+#include <stdexcept>
 #include <utility>
 
 namespace cyxwiz {
@@ -54,7 +56,79 @@ bool ResolveTableInputSize(TrainingConfiguration& config, const std::shared_ptr<
     return true;
 }
 
+// Every row of a table through the train phase (whole-dataset semantics),
+// without the run's other roles: a table given as Test is not split again.
+TrainingConfiguration WholeTableConfig(const TrainingConfiguration& config) {
+    TrainingConfiguration whole = ConfigureTestDatasetScope(config, TestDatasetScope::EntireProvidedDataset);
+    whole.dataset_roles.dev = {};
+    whole.dataset_roles.test = {};
+    return whole;
+}
+
+// The test part of a table's batchers (the train part when the table is the
+// test set whole); the set lives as long as the role's batcher.
+TestRoleBatcher RoleFromBatcherSet(TrainingBatcherSet set, bool whole) {
+    auto owned = std::make_shared<TrainingBatcherSet>(std::move(set));
+    TestRoleBatcher role;
+    if (IBatcher* chosen = whole ? owned->train : owned->test) role.rows = std::shared_ptr<IBatcher>(owned, chosen);
+    role.class_names = owned->label_classes;
+    return role;
+}
+
 }  // namespace
+
+// The model's frozen vocabulary stays in the configuration: the caller
+// compares it with the windows'.
+TestRoleBatcher SequenceTestRole(SequenceArrowBatcherBuildResult&& built, bool whole) {
+    if (!built.success()) throw std::runtime_error(built.error_message);
+    built.batcher->SetPhase(whole ? BatcherPhase::Train : BatcherPhase::Test);
+    built.batcher->Reset();
+    TestRoleBatcher role;
+    role.sequences = std::move(built.batcher);
+    role.id_to_label = std::move(built.id_to_label);
+    role.token_vocabulary = built.token_vocabulary_size;
+    return role;
+}
+
+TestRoleBuilder ArrowTestRole(std::shared_ptr<ArrowDataset> dataset, std::string label_column, TestDatasetScope scope) {
+    return [dataset, label_column, scope](TrainingConfiguration& config, int batch_size) {
+        if (!dataset) throw std::runtime_error("the test table is missing");
+        const bool whole = scope == TestDatasetScope::EntireProvidedDataset;
+        const TrainingConfiguration build = whole ? WholeTableConfig(config) : config;
+        if (config.sequence_batch.enabled)
+            return SequenceTestRole(BuildSequenceBatcherFromArrowDataset(dataset, build, batch_size), whole);
+        auto role = RoleFromBatcherSet(BuildArrowTrainingBatchers(build, dataset, label_column, batch_size), whole);
+        role.source_dataset = dataset->GetName();
+        return role;
+    };
+}
+
+TestRoleBuilder ParquetTestRole(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column,
+                                TestDatasetScope scope) {
+    return [dataset, label_column, scope](TrainingConfiguration& config, int batch_size) {
+        if (!dataset) throw std::runtime_error("the test file is missing");
+        const bool whole = scope == TestDatasetScope::EntireProvidedDataset;
+        const TrainingConfiguration build = whole ? WholeTableConfig(config) : config;
+        if (config.sequence_batch.enabled) {
+            SequenceWindowSource source;
+            source.file = dataset;
+            return SequenceTestRole(BuildSequenceBatcherFromWindowSources(source, build, batch_size), whole);
+        }
+        auto role = RoleFromBatcherSet(BuildParquetTrainingBatchers(build, dataset, label_column, batch_size), whole);
+        role.source_dataset = dataset->GetName();
+        return role;
+    };
+}
+
+TestRoleBatcher TestRoleOf(const ResolvedExternalBatchers& batchers) {
+    TestRoleBatcher role;
+    if (!batchers.test) return role;
+    batchers.test->SetPhase(batchers.test_phase);
+    batchers.test->Reset();
+    role.rows = batchers.test;
+    role.class_names = batchers.test->ClassNames();
+    return role;
+}
 
 TrainingRecipe FailedTrainingRecipe(std::string error) {
     TrainingRecipe recipe;
@@ -64,7 +138,8 @@ TrainingRecipe FailedTrainingRecipe(std::string error) {
 
 TrainingRecipe MakeTrainingRecipe(
     std::string task_name, std::string start_message,
-    std::function<std::unique_ptr<TrainingExecutor>(TrainingConfiguration, int, std::string&)> make) {
+    std::function<std::unique_ptr<TrainingExecutor>(TrainingConfiguration, int, std::string&)> make,
+    TestRoleBuilder make_test) {
     TrainingRecipe recipe;
     recipe.task_name = std::move(task_name);
     recipe.start_message = std::move(start_message);
@@ -72,6 +147,12 @@ TrainingRecipe MakeTrainingRecipe(
         NormalizeTrainingNumWorkers(config);
         return make(std::move(config), batch_size, error);
     };
+    if (make_test) {
+        recipe.make_test = [make_test = std::move(make_test)](TrainingConfiguration& config, int batch_size) {
+            NormalizeTrainingNumWorkers(config);
+            return make_test(config, batch_size);
+        };
+    }
     return recipe;
 }
 
@@ -85,7 +166,8 @@ TrainingRecipe ArrowTrainingRecipe(std::shared_ptr<ArrowDataset> dataset, std::s
                                        dataset->GetNumColumns(), "Arrow", error))
                 return nullptr;
             return std::make_unique<TrainingExecutor>(std::move(config), dataset, label_column);
-        });
+        },
+        ArrowTestRole(dataset, label_column));
 }
 
 TrainingRecipe ParquetTrainingRecipe(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column) {
@@ -99,7 +181,8 @@ TrainingRecipe ParquetTrainingRecipe(std::shared_ptr<ParquetBackedDataset> datas
                                        dataset->GetNumColumns(), "Parquet", error))
                 return nullptr;
             return std::make_unique<TrainingExecutor>(std::move(config), dataset, label_column);
-        });
+        },
+        ParquetTestRole(dataset, label_column));
 }
 
 TrainingRecipe ResolvedBatchersTrainingRecipe(ResolvedBatchersBuilder build, std::string task_name,
@@ -115,10 +198,23 @@ TrainingRecipe ResolvedBatchersTrainingRecipe(ResolvedBatchersBuilder build, std
                 return nullptr;
             }
             return std::make_unique<TrainingExecutor>(std::move(config), std::move(batchers));
+        },
+        [build](TrainingConfiguration& config, int batch_size) {
+            ResolvedExternalBatchers batchers;
+            std::string error;
+            if (!build(config, batch_size, batchers, error)) throw std::runtime_error(error);
+            auto role = TestRoleOf(batchers);
+            // The rows' table: a supplied Test dataset read whole, else the
+            // training table whose test part (or joined Test rows) it is.
+            const auto& roles = config.dataset_roles;
+            const bool own_table = roles.test.IsSupplied() && !roles.test.joined_to_training;
+            role.source_dataset = own_table ? roles.test.dataset_name
+                                            : (roles.train.IsSupplied() ? roles.train.dataset_name : config.dataset_name);
+            return role;
         });
 }
 
-TrainingRecipe SequenceTrainingRecipe(SequenceBatcherBuilder build) {
+TrainingRecipe SequenceTrainingRecipe(SequenceBatcherBuilder build, TestRoleBuilder make_test) {
     if (!build) return FailedTrainingRecipe("no sequence batcher builder");
     return MakeTrainingRecipe(
         "Training Model (Sequence)", "Training from sequence dataset",
@@ -131,7 +227,8 @@ TrainingRecipe SequenceTrainingRecipe(SequenceBatcherBuilder build) {
                 return nullptr;
             }
             return std::make_unique<TrainingExecutor>(std::move(config), std::move(batcher), std::move(id_to_label));
-        });
+        },
+        std::move(make_test));
 }
 
 }  // namespace cyxwiz

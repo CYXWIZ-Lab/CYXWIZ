@@ -147,6 +147,14 @@ int main() {
             thrown = std::string(e.what()) == refused.error;
         }
         Check(thrown, "the Engine's dispatch reports the refusal instead of a generic failure");
+        // Run Test reads its data through the same recipe (TOFIX242 2.3e): a
+        // dataset Train refuses gives Run Test no test role and the same
+        // reason; a loaded table's recipe has its test part.
+        Check(!refused.make_test, "Run Test gets no test role for a dataset Train refuses");
+        probe.dataset_name = dataset;
+        const auto loaded = gui::GraphTrainingRecipe(registry, probe);
+        Check(static_cast<bool>(loaded) && static_cast<bool>(loaded.make_test),
+              "Run Test reads a loaded table through the recipe's test role");
     }
 
     cyxwiz::GraphCompilerDatasetHooks hooks;

@@ -3,7 +3,7 @@
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
   "covered": 49,
-  "gap": 31,
+  "gap": 30,
   "partial": 62
  },
  "components": [
@@ -697,15 +697,6 @@
     }
    ],
    "gap": ""
-  },
-  {
-   "component": "DatasetBatcherAdapter",
-   "kind": "batcher",
-   "header": "cyxwiz-engine/src/core/legacy_dataset_batchers.h",
-   "status": "gap",
-   "checks": "",
-   "evidence": [],
-   "gap": "legacy adapter; no reference comparison found"
   },
   {
    "component": "DenseLayer",

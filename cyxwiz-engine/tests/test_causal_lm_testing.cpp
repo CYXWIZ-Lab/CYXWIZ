@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <cmath>
+#include <limits>
 #include <iostream>
 #include <stdexcept>
 
@@ -207,6 +208,38 @@ int main(int argc, char** argv) {
         cyxwiz::TestExecutor summed(sum_config,dataset,"",cyxwiz::TestDatasetScope::ConfiguredTestSplit);
         summed.SetModel(model); summed.Test(1);
         Check(std::abs(summed.GetMetrics().test_loss-(-std::log(.6)-2*std::log(.2)))<1e-5,"sum loss");
+        // A non-finite test loss from finite outputs is reported (with a
+        // warning in the log), not a failed run, as Run Test does for rows
+        // (owner 2026-12-03): logits at the float limit, "y" at the other
+        // end, overflow the log-softmax for every "y" target.
+        {
+            const float big=std::numeric_limits<float>::max();
+            std::vector<float> extreme_row;
+            for (auto word : built.id_to_label) extreme_row.push_back(word=="y"?-big:big);
+            auto extreme_model=std::make_shared<cyxwiz::SequentialModel>();
+            extreme_model->Add<FixedTokenLogits>(extreme_row);
+            cyxwiz::TestExecutor diverged(config,dataset,"",cyxwiz::TestDatasetScope::ConfiguredTestSplit);
+            diverged.SetModel(extreme_model);
+            std::string thrown;
+            try { diverged.Test(2); } catch(const std::exception& e) { thrown=e.what(); }
+            const auto d=diverged.GetMetrics();
+            if (!thrown.empty()) std::cerr<<"non-finite sequence test threw: "<<thrown<<'\n';
+            Check(thrown.empty() && d.is_complete && !diverged.IsTesting(),"a non-finite sequence test loss completes the run");
+            Check(!std::isfinite(d.test_loss),"the non-finite loss is shown as it is");
+        }
+        // NaN outputs are refused with the reason, as in Train and Run Test
+        // on rows: no class can be read from them.
+        {
+            auto nan_row=row; nan_row[0]=std::nanf("");
+            auto nan_model=std::make_shared<cyxwiz::SequentialModel>();
+            nan_model->Add<FixedTokenLogits>(nan_row);
+            cyxwiz::TestExecutor refused(config,dataset,"",cyxwiz::TestDatasetScope::ConfiguredTestSplit);
+            refused.SetModel(nan_model);
+            std::string thrown;
+            try { refused.Test(2); } catch(const std::exception& e) { thrown=e.what(); }
+            Check(thrown.find("NaN or infinite")!=std::string::npos && !refused.IsTesting() &&
+                  !refused.GetMetrics().is_complete,"NaN outputs are refused with the reason");
+        }
         auto changed=config;
         std::swap(changed.sequence_batch.expected_token_vocabulary[2],changed.sequence_batch.expected_token_vocabulary[3]);
         // Loading a checkpoint for testing: a compiled config has no frozen
@@ -263,8 +296,8 @@ int main(int argc, char** argv) {
             Check(ok&&metrics.causal_lm_mode,"manager causal result");++callbacks;
         });
         for(int run=0;run<12;++run) {
-            Check(manager.StartTestingArrow(config,dataset,"target_ids",
-                cyxwiz::TestDatasetScope::ConfiguredTestSplit,1,std::make_shared<cyxwiz::SequentialExecutableModel>(model),
+            Check(manager.StartTesting(config,cyxwiz::ArrowTestRole(dataset,"target_ids",
+                cyxwiz::TestDatasetScope::ConfiguredTestSplit),1,std::make_shared<cyxwiz::SequentialExecutableModel>(model),
                 [&](const cyxwiz::TestingMetrics& metrics) {
                     Check(std::this_thread::get_id()==ui,"manager completion must be on UI thread");
                     Check(std::abs(metrics.test_accuracy-1.0/3)<1e-6,"manager parity");

@@ -2,49 +2,14 @@
 
 #include "graph_compiler.h"
 
-#include <string>
-
 namespace cyxwiz {
 
+// Which rows a table test reads: its test part, or every row of it (a fold's
+// rows, a table given as Test).
 enum class TestDatasetScope {
     ConfiguredTestSplit,
     EntireProvidedDataset,
 };
-
-struct GraphTestDatasetSelection {
-    std::string dataset_name;
-    std::string label_column;
-    int source_node_id = -1;
-    TestDatasetScope scope = TestDatasetScope::ConfiguredTestSplit;
-};
-
-inline GraphTestDatasetSelection ResolveGraphTestDataset(
-    const TrainingConfiguration& config) {
-    if (config.dataset_roles.test.IsSupplied()) {
-        return {
-            config.dataset_roles.test.dataset_name,
-            config.dataset_roles.test.label_column,
-            config.dataset_roles.test.source_node_id,
-            TestDatasetScope::EntireProvidedDataset,
-        };
-    }
-
-    if (config.dataset_roles.train.IsSupplied()) {
-        return {
-            config.dataset_roles.train.dataset_name,
-            config.dataset_roles.train.label_column,
-            config.dataset_roles.train.source_node_id,
-            TestDatasetScope::ConfiguredTestSplit,
-        };
-    }
-
-    return {
-        config.dataset_name,
-        {},
-        config.data_source_node_id,
-        TestDatasetScope::ConfiguredTestSplit,
-    };
-}
 
 inline TrainingConfiguration ConfigureTestDatasetScope(
     TrainingConfiguration config,

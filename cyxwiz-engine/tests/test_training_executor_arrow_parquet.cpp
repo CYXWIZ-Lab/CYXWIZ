@@ -14,6 +14,8 @@
 #include "../src/core/test_predictions_metrics.h"
 #include "../src/core/training_batcher_setup.h"
 #include "../src/core/training_executor.h"
+#include "../src/core/training_pass.h"
+#include "../src/core/training_recipe.h"
 #include "../src/core/training_failure.h"
 #include "../src/core/training_trace_collector.h"
 #include "../src/core/atomic_json_file.h"
@@ -799,6 +801,180 @@ cyxwiz::ExternalBatcherFactory ThreeRowFactory() {
         batchers.train = batcher;
         return batchers;
     };
+}
+
+// The Smoke Run's and the debug step's training step is training's own
+// (TOFIX242 2.3e, training_pass.h): from the weights a TrainingExecutor step
+// started from, on the same batch, the shared step gives the loss and the
+// weights that step gave, the run's clip and L2 included. The Smoke Run once
+// stepped with UpdateParameters (no clip, no L1 / L2): this run tells them apart.
+void TestSharedStepIsTheTrainingStep(const std::filesystem::path& work_dir) {
+    auto config = MakeConfig(work_dir / "shared-step");
+    config.log_interval = 1;
+    config.grad_accum_steps = 1;
+    config.momentum = 0.0f;
+    config.learning_rate = 0.37f;
+    config.grad_clip_norm = 0.05f;  // small: the clip is on for every step
+    config.regularization_l2 = 0.01f;
+    config.model_seed = 11;
+    cyxwiz::CompiledLayer hidden;
+    hidden.type = gui::NodeType::Dense;
+    hidden.units = 8;
+    config.layers.insert(config.layers.begin(), hidden);
+    cyxwiz::TrainingExecutor executor(config, ThreeRowFactory());
+
+    const std::vector<std::string> no_tags;
+    ThreeRowBatcher replay;  // the batches the run reads, in its order
+    int replay_epoch = 0;
+    std::optional<std::map<std::string, cyxwiz::Tensor>> before;
+    int compared = 0;
+    double worst = 0.0;
+    double old_update_gap = 0.0;
+    double worst_loss = 0.0;
+    const auto max_gap = [](const std::map<std::string, cyxwiz::Tensor>& a,
+                            const std::map<std::string, cyxwiz::Tensor>& b) {
+        double gap = 0.0;
+        for (const auto& [name, value] : a) {
+            const auto found = b.find(name);
+            if (found == b.end() || found->second.NumElements() != value.NumElements()) return 1e30;
+            const float* x = value.ReadData<float>();
+            const float* y = found->second.ReadData<float>();
+            for (size_t i = 0; i < value.NumElements(); ++i)
+                gap = std::max(gap, static_cast<double>(std::abs(x[i] - y[i])));
+        }
+        return gap;
+    };
+    executor.Train(
+        2, 3,
+        [&](int epoch, int batch, int, float running_loss, float) {
+            if (epoch != replay_epoch) {
+                replay.Reset();
+                replay_epoch = epoch;
+            }
+            const cyxwiz::Batch rows = replay.GetNextBatch();
+            auto* model = executor.GetExecutableModel();
+            if (model == nullptr) return;
+            auto after = model->GetParameters();
+            if (before) {
+                cyxwiz::TrainingStepInput step;
+                step.rows = &rows;
+                step.targets = &rows.labels;
+                step.size = rows.size;
+                step.last = rows.last;
+                // The shared step, as the Smoke Run and the debug step take it.
+                auto shared = cyxwiz::BuildExecutableFromConfig(config);
+                Check(shared.ok() && shared.loss && shared.optimizer, "the shared step's model builds");
+                shared.model->SetParameters(*before);
+                shared.model->SetTraining(true);
+                cyxwiz::PassMetrics metrics(config, no_tags, false);
+                const cyxwiz::Tensor predictions = cyxwiz::ForwardStep(*shared.model, config, step);
+                cyxwiz::AddStepLoss(*shared.loss, predictions, step, metrics, true);
+                cyxwiz::BackwardStep(*shared.model, *shared.loss, predictions, step);
+                auto gradients = shared.model->GetGradients();
+                cyxwiz::ApplyOptimizerStep(*shared.model, *shared.optimizer, gradients,
+                                           cyxwiz::OptimizerStepSettingsFor(config));
+                worst = std::max(worst, max_gap(shared.model->GetParameters(), after));
+                // The first batch of an epoch reports its own loss as the running loss.
+                if (batch == 1) {
+                    metrics.Read("test::SharedStepLoss", "test::SharedStepCounts");
+                    worst_loss = std::max(worst_loss, std::abs(static_cast<double>(
+                                                          metrics.Loss(shared.loss->GetReduction()) - running_loss)));
+                }
+                // The Smoke Run's old update, from the same weights.
+                auto old = cyxwiz::BuildExecutableFromConfig(config);
+                old.model->SetParameters(*before);
+                old.model->SetTraining(true);
+                const cyxwiz::Tensor old_predictions = old.model->Forward(rows.data);
+                (void)old.loss->Forward(old_predictions, rows.labels);
+                old.model->Backward(old.loss->Backward(old_predictions, rows.labels));
+                old.model->UpdateParameters(old.optimizer.get());
+                old_update_gap = std::max(old_update_gap, max_gap(old.model->GetParameters(), after));
+                ++compared;
+            }
+            before = std::move(after);
+        },
+        nullptr, nullptr);
+    const auto metrics = executor.GetMetrics();
+    Check(metrics.terminal_status == "completed" && compared == 7,
+          "shared step: 8 steps, 7 compared (" + std::to_string(compared) + ", " + metrics.terminal_status + ")");
+    Check(worst <= 1e-6, "the shared step gives the training step's weights (largest gap " + std::to_string(worst) + ")");
+    Check(worst_loss <= 1e-6, "the shared step's loss is the training step's (gap " + std::to_string(worst_loss) + ")");
+    Check(old_update_gap > 1e-4, "this run tells the old Smoke Run update (no clip, no L2) apart (gap " +
+                                     std::to_string(old_update_gap) + ")");
+}
+
+// Run Test is the run's evaluation (TOFIX242 2.3e): over the same test rows,
+// with the run's model, its loss and accuracy are the held-out test numbers
+// Train reports, with prefetch off and on. Its test batcher is the recipe's
+// test role (TrainingRecipe::make_test). With even batches the loss is also
+// the plain mean of the batches' losses Run Test once took; with a short last
+// batch the loss weighs each batch by its rows.
+std::shared_ptr<arrow::Table> MakeRunTestTable() {
+    std::vector<float> x0, x1, label;
+    for (int i = 0; i < 20; ++i) {
+        x0.push_back(static_cast<float>(i % 7) / 7.0f);
+        x1.push_back(static_cast<float>((i * 3) % 5) / 5.0f);
+        label.push_back(x0.back() + x1.back() > 0.8f ? 1.0f : 0.0f);
+    }
+    auto schema = arrow::schema({arrow::field("x0", arrow::float32()), arrow::field("x1", arrow::float32()),
+                                 arrow::field("label", arrow::float32())});
+    return arrow::Table::Make(schema, {FinishFloatArray(x0), FinishFloatArray(x1), FinishFloatArray(label)}, 20);
+}
+
+void TestRunTestIsTheSharedEvaluation(const std::filesystem::path& work_dir) {
+    const auto dataset = std::make_shared<cyxwiz::ArrowDataset>(MakeRunTestTable(), "run_test_shared_evaluation");
+    for (const int prefetch : {0, 2}) {
+        for (const int batch_size : {4, 5}) {  // 10 test rows: 4 + 4 + 2, or 5 + 5
+            const std::string name = "prefetch " + std::to_string(prefetch) + ", batch " + std::to_string(batch_size);
+            auto config = MakeConfig(work_dir / ("run-test-" + std::to_string(prefetch) + "-" +
+                                                 std::to_string(batch_size)));
+            config.train_ratio = 0.5f;
+            config.val_ratio = 0.0f;
+            config.test_ratio = 0.5f;
+            config.has_data_split = true;
+            config.batch_size = batch_size;
+            config.prefetch_factor = prefetch;
+            config.learning_rate = 0.5f;
+            config.log_interval = 0;
+            config.model_seed = 5;
+            cyxwiz::TrainingExecutor trainer(config, dataset, "label");
+            cyxwiz::TrainingMetrics trained;
+            trainer.Train(2, batch_size, nullptr, nullptr,
+                          [&](const cyxwiz::TrainingMetrics& m) { trained = m; });
+            Check(trained.has_test_metrics && trained.test_sample_count == 10,
+                  name + ": the run tested its 10 held-out rows");
+            std::shared_ptr<cyxwiz::IExecutableModel> model(trainer.ReleaseModel());
+
+            cyxwiz::TestExecutor tester(config, cyxwiz::ArrowTrainingRecipe(dataset, "label").make_test);
+            tester.SetModel(model);
+            tester.Test(batch_size);
+            const auto r = tester.GetMetrics();
+            Check(r.is_complete && r.total_samples == 10, name + ": Run Test reads the 10 test rows");
+            CheckNear(r.test_loss, trained.test_loss, 1e-6, name + ": Run Test loss is the run's test loss");
+            CheckNear(r.test_accuracy, trained.test_accuracy, 1e-6,
+                      name + ": Run Test accuracy is the run's test accuracy");
+            CheckNear(r.test_accuracy, r.confusion_matrix.GetAccuracy(), 1e-6,
+                      name + ": the per-row results agree with the accuracy");
+
+            // The batches' plain mean, as Run Test once reported it.
+            auto batchers = cyxwiz::BuildArrowTrainingBatchers(config, dataset, "label", batch_size);
+            auto loss = cyxwiz::BuildLossFromConfig(config);
+            model->SetTraining(false);
+            double sum = 0.0;
+            int batches = 0;
+            batchers.test->Reset();
+            while (!batchers.test->IsEpochComplete()) {
+                const cyxwiz::Batch b = batchers.test->GetNextBatch();
+                if (!b.IsValid()) break;
+                sum += loss->Forward(model->Forward(b.data), b.labels).ReadData<float>()[0];
+                ++batches;
+            }
+            Check(batches == (batch_size == 4 ? 3 : 2), name + ": the test part's batches");
+            if (batch_size == 5) {
+                CheckNear(r.test_loss, sum / batches, 1e-5, name + ": with even batches the loss is as before");
+            }
+        }
+    }
 }
 
 // Every batch draws from (seed, epoch, batch) alone, for every kind of data
@@ -5260,29 +5436,6 @@ void TestObjectiveAwareRegressionMetrics(
 #endif
 }
 
-void TestRegressionMetricAccumulator(
-    const std::filesystem::path&) {
-    cyxwiz::RegressionMetricAccumulator metrics;
-    const float predictions[] = {2.0f, -1.0f, 4.0f, 6.0f};
-    const float targets[] = {1.0f, 1.0f, 5.0f, 3.0f};
-    metrics.Add(predictions, targets, 4);
-
-    Check(metrics.value_count == 4,
-          "regression metrics should count every target horizon");
-    CheckNear(metrics.Mae(), 1.75, 1e-6,
-              "regression metrics should compute elementwise MAE");
-    CheckNear(metrics.Rmse(), std::sqrt(3.75), 1e-6,
-              "regression metrics should compute elementwise RMSE");
-
-    metrics.Reset();
-    Check(metrics.value_count == 0,
-          "regression metrics reset should clear the target count");
-    CheckNear(metrics.Mae(), 0.0, 0.0,
-              "empty regression metrics should have zero MAE");
-    CheckNear(metrics.Rmse(), 0.0, 0.0,
-              "empty regression metrics should have zero RMSE");
-}
-
 void TestRegressionTargetTransform(
     const std::filesystem::path& work_dir) {
     cyxwiz::FittedPreprocessingState state;
@@ -5325,15 +5478,6 @@ void TestRegressionTargetTransform(
               "first horizon should inverse-transform with its state");
     CheckNear(transform.InverseValue(-2.0, 1), 196.0, 1e-9,
               "second horizon should inverse-transform with its state");
-
-    cyxwiz::RegressionMetricAccumulator metrics(&transform);
-    const float predictions[] = {1.0f, 1.0f, 2.0f, 2.0f};
-    const float targets[] = {0.0f, 0.0f, 1.0f, 1.0f};
-    metrics.Add(predictions, targets, 4, 2);
-    CheckNear(metrics.Mae(), 6.0, 1e-6,
-              "target-scaled MAE should be reported in original units");
-    CheckNear(metrics.Rmse(), std::sqrt(52.0), 1e-6,
-              "target-scaled RMSE should be reported in original units");
 
     // A test of a scaled target keeps each row's values in the target's own
     // units, so the per-row table agrees with MAE / RMSE.
@@ -5613,6 +5757,8 @@ int main(int argc, char** argv) {
     TestSharedPartBatcherEpochTotal(work_dir);
     TestGradientWindowClosesAtEpochEnd(work_dir);
     TestOneBatchWindowStepsGradientsAsTheyAre(work_dir);
+    TestSharedStepIsTheTrainingStep(work_dir);
+    TestRunTestIsTheSharedEvaluation(work_dir);
     TestEveryBatchDrawsFromItsSeed(work_dir);
     TestPluginBatchEndHasTheBatchLoss(work_dir);
     TestBalancedClassWeightsOnEveryPath(work_dir);
@@ -5670,8 +5816,6 @@ int main(int argc, char** argv) {
     }
 
     TestObjectiveAwareRegressionMetrics(work_dir / "regression_checkpoints");
-    TestRegressionMetricAccumulator(
-        work_dir / "regression_test_checkpoints");
     TestRegressionTargetTransform(work_dir);
 
     {

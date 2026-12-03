@@ -85,7 +85,8 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) 
             auto executor = std::make_unique<TrainingExecutor>(std::move(config), std::move(factory));
             *stop_requested = [run = executor.get()] { return run->StopRequested(); };
             return executor;
-        });
+        },
+        ImageTestRole(image_entry));
 }
 
 TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) {
@@ -172,6 +173,38 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             if (wired_test) batchers.test = wired_test;
             else if (batcher->SamplesIn(BatcherPhase::Test) > 0) batchers.test = batcher;
             return std::make_unique<TrainingExecutor>(std::move(config), std::move(batchers));
+        },
+        // Run Test (TOFIX242 2.3e): the split's test clips, or a Test audio
+        // dataset wired to the Data Split read whole, with the run's features.
+        [audio_entry](TrainingConfiguration& config, int batch_size) {
+            if (!config.audio_preprocessing.has_feature_node)
+                throw std::runtime_error(std::string("[") + errors::Compiler::AudioFeaturesMissing + "] " +
+                                         kAudioFeaturesMissingMessage);
+            const DatasetSourceRef& wired = config.dataset_roles.test;
+            const bool whole = wired.IsSupplied() && !wired.joined_to_training;
+            DataRegistry::AudioDatasetEntry entry = audio_entry;
+            if (whole) {
+                const auto* found = DataRegistry::Instance().GetAudioDatasetEntry(wired.dataset_name);
+                if (!found)
+                    throw std::runtime_error("'" + wired.dataset_name + "' is wired as test but is not a loaded audio dataset");
+                entry = *found;
+            }
+            const SampleSplitSettings split =
+                whole ? SampleSplitSettings{0.0f, 0.0f, 1.0f, false, static_cast<uint32_t>(config.split_seed)}
+                      : AudioTrainingSplit(config);
+            auto batcher = MakeAudioTrainingBatcher(entry, config, batch_size, split);
+            if (batcher->GetNumSamples() == 0) {
+                std::string error = "the audio dataset has 0 samples";
+                if (!batcher->LoadError().empty()) error += ": " + batcher->LoadError();
+                throw std::runtime_error(error);
+            }
+            ApplyAudioInputShape(*batcher, config);
+            batcher->SetPhase(BatcherPhase::Test);
+            batcher->Reset();
+            TestRoleBatcher role;
+            role.class_names = entry.class_names;
+            role.rows = std::move(batcher);
+            return role;
         });
 }
 

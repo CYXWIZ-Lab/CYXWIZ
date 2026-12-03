@@ -2,6 +2,7 @@
 #include "user_folders.h"
 #include "training_report_window.h"
 #include "metric_accumulator.h"
+#include "training_pass.h"
 #include <set>
 #include <cyxwiz/optimizers/adam.h>
 #include "optimizer_step.h"
@@ -144,24 +145,6 @@ bool ShouldLogTrainingBatch(const TrainingConfiguration& config, int batch_num) 
     return config.log_interval > 0 && batch_num % config.log_interval == 0;
 }
 
-// Target tokens that count toward the loss (not ignore_index). The batcher
-// builds targets on the host, so this needs no device round trip.
-size_t CountValidTargetTokens(const Tensor& targets, int64_t ignore_index) {
-    size_t valid = 0;
-    const size_t count = targets.NumElements();
-    if (targets.GetDataType() == DataType::Int64) {
-        const int64_t* ids = targets.ReadData<int64_t>();
-        for (size_t i = 0; i < count; ++i) valid += ids[i] != ignore_index ? 1 : 0;
-    } else if (targets.GetDataType() == DataType::Int32) {
-        const int32_t* ids = targets.ReadData<int32_t>();
-        for (size_t i = 0; i < count; ++i) valid += static_cast<int64_t>(ids[i]) != ignore_index ? 1 : 0;
-    } else {
-        const float* ids = targets.ReadData<float>();
-        for (size_t i = 0; i < count; ++i) valid += static_cast<int64_t>(ids[i]) != ignore_index ? 1 : 0;
-    }
-    return valid;
-}
-
 bool ShouldReportTrainingBatch(const TrainingConfiguration& config,
                                int batch_num,
                                int total_batches,
@@ -216,15 +199,6 @@ void AccumulateDeviceScalar(Tensor& accumulator,
         accumulator, initialized, value, 1, "scalar");
 }
 
-std::optional<int> ClassificationMetricIgnoreIndex(
-    const TrainingConfiguration& config) {
-    const auto loss_config = ResolveLossConfiguration(config);
-    if (!loss_config.ignore_index_applicable) {
-        return std::nullopt;
-    }
-    return loss_config.ignore_index;
-}
-
 Tensor ApplyDeviceScalar(const Tensor& value,
                          const Tensor& scalar,
                          bool divide) {
@@ -239,29 +213,6 @@ Tensor ApplyDeviceScalar(const Tensor& value,
         : value.GetSemanticArray() * scalar.GetSemanticArray();
     result.eval();
     return Tensor::FromSemanticArray(result, value.Shape());
-}
-
-struct LossAggregationWeightValue {
-    float host = 1.0f;
-    const Tensor* device = nullptr;
-};
-
-LossAggregationWeightValue ResolveLossAggregationWeight(
-    const Loss& loss,
-    size_t observation_count) {
-    switch (loss.GetReduction()) {
-        case Reduction::Mean:
-            return {
-                static_cast<float>(observation_count),
-                loss.GetLastMeanReductionDenominator(),
-            };
-        case Reduction::Sum:
-            return {1.0f, nullptr};
-        case Reduction::None:
-            throw std::runtime_error(
-                "TrainingExecutor requires a scalar loss reduction");
-    }
-    throw std::runtime_error("TrainingExecutor received an unknown loss reduction");
 }
 
 bool ShouldRunValidationEpoch(const TrainingConfiguration& config,
@@ -601,74 +552,6 @@ bool TrainingExecutor::Initialize(int /*batch_size*/) {
     }
     return true;
 }
-
-// One batch as the loops see it: a row batch (tabular, image, audio, sparse)
-// or a sequence batch (token tagging, next token), with what the loss and the
-// metrics need from either.
-struct TrainingStepInput {
-    const Batch* rows = nullptr;
-    const SequenceBatch* sequence = nullptr;
-    const Tensor* targets = nullptr;
-    size_t size = 0;
-    bool last = false;
-    bool language_model = false;  // a sequence batch with next-token targets
-    int64_t ignore_index = -100;  // a sequence batch's padded targets
-};
-
-// One pass's batches from a row batcher or a sequence batcher.
-class TrainingPassBatches {
-public:
-    explicit TrainingPassBatches(IBatcher& batcher) : rows_(&batcher) {}
-    explicit TrainingPassBatches(ISequenceBatcher& batcher) : sequences_(&batcher) {}
-
-    bool Sequences() const { return sequences_ != nullptr; }
-    size_t NumBatches() const { return rows_ ? rows_->GetNumBatches() : sequences_->GetNumBatches(); }
-    bool Complete() const { return rows_ ? rows_->IsEpochComplete() : sequences_->IsEpochComplete(); }
-    void Reset() {
-        if (rows_) rows_->Reset();
-        else sequences_->Reset();
-    }
-    // A mid-epoch resume, and a checkpoint on stop, skip the batches the
-    // checkpoint trained: a sequence batcher can (a row batcher's skip comes
-    // with the run's resume work).
-    bool CanSkip() const { return sequences_ != nullptr; }
-    void Skip(size_t batches) {
-        if (!sequences_) throw std::runtime_error("TrainingExecutor: this data cannot continue inside an epoch");
-        sequences_->SkipBatches(batches);
-    }
-    // The next batch into step; false at the pass's end.
-    bool Next(const TrainingConfiguration& config, TrainingStepInput& step) {
-        step = TrainingStepInput{};
-        if (rows_) {
-            row_batch_ = rows_->GetNextBatch();
-            if (!row_batch_.IsValid()) return false;
-            step.rows = &row_batch_;
-            step.targets = &row_batch_.labels;
-            step.size = row_batch_.size;
-            step.last = row_batch_.last;
-            return true;
-        }
-        sequence_batch_ = sequences_->GetNextSequenceBatch();
-        if (!sequence_batch_.IsValid()) return false;
-        if (!sequence_batch_.IsSupervised()) {
-            throw std::runtime_error("TrainingExecutor: sequence batch is missing tag_ids or target_ids");
-        }
-        step.sequence = &sequence_batch_;
-        step.language_model = sequence_batch_.HasTargetIds();
-        step.targets = step.language_model ? &sequence_batch_.target_ids : &sequence_batch_.tag_ids;
-        step.ignore_index = step.language_model ? config.sequence_batch.target_ignore_index
-                                                : config.sequence_batch.ignore_index;
-        step.size = sequence_batch_.size;
-        step.last = sequence_batch_.last;
-        return true;
-    }
-
-private:
-    IBatcher* rows_ = nullptr;
-    ISequenceBatcher* sequences_ = nullptr;
-    Batch row_batch_;
-    SequenceBatch sequence_batch_;
-};
 
 void TrainingExecutor::Train(
     int epochs,
@@ -2223,36 +2106,9 @@ void TrainingExecutor::Train(
     }
 }
 
-Tensor TrainingExecutor::Forward(const Tensor& input) {
-    if (!model_) {
-        spdlog::error("TrainingExecutor::Forward: Model not initialized");
-        return Tensor();
-    }
-
-    // Batcher ownership stays batch-first, including prefetch. Convert only
-    // here on the bound execution thread; no layout work on loader workers.
-    last_predictions_ = UsesSpatialSequentialInput(config_)
-        ? model_->Forward(SpatialBatchFromRows(input, config_.input_shape))
-        : model_->Forward(input);
-    return last_predictions_;
-}
-
 Tensor TrainingExecutor::ForwardBatch(const Batch& batch) {
-    if (!batch.HasSparseFeatures()) {
-        return Forward(batch.data);
-    }
-    if (!model_ || !model_->SupportsSparseCsrInput()) {
-        throw std::runtime_error(
-            "TrainingExecutor received sparse features for a model without "
-            "a Linear first projection");
-    }
-    const auto sparse_view = batch.sparse_features->View();
-    last_predictions_ = model_->ForwardSparseCsr(sparse_view);
-    TrainingTraceCollector::Instance().RecordRuntimeEvent(
-        "SparseFirstProjection.Forward",
-        "rows=" + std::to_string(sparse_view.rows) +
-            " features=" + std::to_string(sparse_view.columns) +
-            " nnz=" + std::to_string(sparse_view.nnz));
+    if (!model_) throw std::runtime_error("TrainingExecutor::ForwardBatch: the model is not built");
+    last_predictions_ = ForwardRows(*model_, config_, batch);
     return last_predictions_;
 }
 
@@ -2265,64 +2121,6 @@ Tensor TrainingExecutor::ComputeLossTensor(
     }
 
     return loss_->Forward(predictions, targets);
-}
-
-void TrainingExecutor::Backward(const Tensor& predictions, const Tensor& targets) {
-    if (!model_) {
-        spdlog::error("TrainingExecutor::Backward: Model not initialized");
-        return;
-    }
-
-    if (!loss_) {
-        spdlog::error("TrainingExecutor::Backward: No loss function");
-        return;
-    }
-
-    // Compute loss gradient
-    Tensor grad = loss_->Backward(predictions, targets);
-
-    // ArrayFire can flatten trailing-1 dimensions (e.g. [16,1] -> [16]).
-    // Restore the semantic model shape without materializing on the host.
-    if (grad.Shape() != predictions.Shape() &&
-        grad.NumElements() == predictions.NumElements()) {
-        grad = grad.Reshape(predictions.Shape());
-    }
-
-    // Backward through model
-    model_->Backward(grad);
-}
-
-void TrainingExecutor::BackwardBatch(
-    const Tensor& predictions,
-    const Tensor& targets,
-    const Batch& batch) {
-    if (!batch.HasSparseFeatures()) {
-        Backward(predictions, targets);
-        return;
-    }
-    if (!model_ || !model_->SupportsSparseCsrInput()) {
-        throw std::runtime_error(
-            "TrainingExecutor cannot backpropagate sparse features through "
-            "a model without a Linear first projection");
-    }
-    if (!loss_) {
-        throw std::runtime_error(
-            "TrainingExecutor cannot backpropagate without a loss function");
-    }
-
-    Tensor grad = loss_->Backward(predictions, targets);
-    if (grad.Shape() != predictions.Shape() &&
-        grad.NumElements() == predictions.NumElements()) {
-        grad = grad.Reshape(predictions.Shape());
-    }
-    const auto sparse_view = batch.sparse_features->View();
-    model_->BackwardSparseCsr(sparse_view, grad);
-    TrainingTraceCollector::Instance().RecordRuntimeEvent(
-        "SparseFirstProjection.Backward",
-        "rows=" + std::to_string(sparse_view.rows) +
-            " features=" + std::to_string(sparse_view.columns) +
-            " nnz=" + std::to_string(sparse_view.nnz) +
-            " input_gradient=not_materialized");
 }
 
 bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
@@ -2901,101 +2699,6 @@ bool TrainingExecutor::WaitWhilePaused() {
 
 namespace {
 
-// The batch's weight in the pass's mean loss: the loss's mean denominator on
-// the device; without one, a row batch's rows or a sequence batch's valid
-// target tokens.
-LossAggregationWeightValue StepLossWeight(const Loss& loss, const TrainingStepInput& step) {
-    if (step.rows) return ResolveLossAggregationWeight(loss, step.size);
-    LossAggregationWeightValue weight = ResolveLossAggregationWeight(loss, 0);
-    if (weight.device == nullptr && loss.GetReduction() == Reduction::Mean)
-        weight.host = static_cast<float>(CountValidTargetTokens(*step.targets, step.ignore_index));
-    return weight;
-}
-
-// One pass's loss and metrics: summed on the device for every kind (TOFIX242
-// 2.2a); a token-tagging pass's entity metrics counted on the host each batch
-// (they need the predicted spans: the copy budget's named exception).
-class PassMetrics {
-public:
-    PassMetrics(const TrainingConfiguration& config, const std::vector<std::string>& tag_labels, bool sequences)
-        : config_(config),
-          tag_labels_(tag_labels),
-          sequences_(sequences),
-          regression_(!sequences && UsesRegressionMetrics(config)),
-          language_model_(sequences && config.sequence_batch.create_causal_lm_targets),
-          ignore_index_(ClassificationMetricIgnoreIndex(config)) {}
-
-    bool Regression() const { return regression_; }
-    bool Sequences() const { return sequences_; }
-    // Token tagging: its accuracy is known on the host after every batch.
-    bool Tagging() const { return sequences_ && !language_model_; }
-
-    void AddLoss(const Tensor& loss, const LossAggregationWeightValue& weight) {
-        sums.AddLoss(loss, weight.device, weight.host);
-    }
-    // counts: whether a language model's next-token counts are taken (a
-    // training pass takes them on report batches: the argmax over the
-    // vocabulary is ~10% of a step, owner decision 2026-09-26).
-    void Add(const TrainingStepInput& step, const Tensor& predictions, bool counts) {
-        if (step.rows) {
-            if (regression_) {
-                sums.AddRegression(predictions, *step.targets, step.size, config_.output_size,
-                                   config_.regression_target_transform);
-            } else {
-                sums.AddCounts(BuildClassificationDecisionScalar(
-                                   predictions, *step.targets, step.size, config_.output_size,
-                                   ClassificationDecisionModeForLoss(config_.loss_type, config_.metric_mining),
-                                   ignore_index_, config_.pair_decision_threshold)
-                                   .counts.GetSemanticArray());
-            }
-        } else if (step.language_model) {
-            language_model_ = true;
-            if (counts) sums.AddCounts(NextTokenAccuracyCountsOnDevice(predictions, *step.targets, step.ignore_index));
-        } else {
-            AccumulateSequenceTagMetrics(
-                tags, ComputeSequenceTagMetricsFromLogits(predictions, *step.targets, tag_labels_, step.ignore_index));
-        }
-    }
-    void Restore(const MetricAccumulator::Totals& saved, const SequenceTagMetrics& saved_tags) {
-        sums.Restore(saved);
-        tags = saved_tags;
-    }
-    void Read(std::string_view sums_operation, std::string_view counts_operation) {
-        totals = sums.Read(sums_operation, counts_operation);
-        if (language_model_) {
-            tags.correct_tokens = totals.correct;
-            tags.total_tokens = totals.total;
-        }
-    }
-
-    float Loss(Reduction reduction) const { return static_cast<float>(totals.Loss(reduction)); }
-    float Accuracy() {
-        if (!sequences_) return static_cast<float>(totals.Accuracy());
-        FinalizeSequenceTagMetricRates(tags);
-        return static_cast<float>(tags.token_accuracy);
-    }
-    float EntityF1() {
-        FinalizeSequenceTagMetricRates(tags);
-        return static_cast<float>(tags.entity_f1);
-    }
-    float Mae() const { return static_cast<float>(totals.Mae()); }
-    float Rmse() const { return static_cast<float>(totals.Rmse()); }
-    uint64_t Correct() const { return sequences_ ? tags.correct_tokens : totals.correct; }
-    uint64_t Total() const { return sequences_ ? tags.total_tokens : totals.total; }
-
-    MetricAccumulator sums;
-    MetricAccumulator::Totals totals;
-    SequenceTagMetrics tags;
-
-private:
-    const TrainingConfiguration& config_;
-    const std::vector<std::string>& tag_labels_;
-    bool sequences_ = false;
-    bool regression_ = false;
-    bool language_model_ = false;
-    std::optional<int> ignore_index_;
-};
-
 bool PluginBatchHooksListen() {
     return cyxwiz::plugin::PluginTrainingHookManager::Instance().GetHookCount() > 0;
 }
@@ -3003,13 +2706,14 @@ bool PluginBatchHooksListen() {
 }  // namespace
 
 Tensor TrainingExecutor::StepForward(const TrainingStepInput& step) {
-    if (step.rows) return ForwardBatch(*step.rows);
-    return Forward(BuildSequenceModelInput(*step.sequence, config_));
+    if (!model_) throw std::runtime_error("TrainingExecutor::StepForward: the model is not built");
+    last_predictions_ = ForwardStep(*model_, config_, step);
+    return last_predictions_;
 }
 
 void TrainingExecutor::StepBackward(const Tensor& predictions, const TrainingStepInput& step) {
-    if (step.rows) BackwardBatch(predictions, *step.targets, *step.rows);
-    else Backward(predictions, *step.targets);
+    if (!model_ || !loss_) throw std::runtime_error("TrainingExecutor::StepBackward: the model or loss is not built");
+    BackwardStep(*model_, *loss_, predictions, step);
 }
 
 size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoch, BatchCallback batch_cb) {
@@ -3334,11 +3038,9 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
         fetch_total_ms += fetch_ms;
         fetch_max_ms = std::max(fetch_max_ms, fetch_ms);
 
-        // Forward pass only (no backprop)
-        const Tensor predictions = StepForward(step);
-        const Tensor batch_loss = ComputeLossTensor(predictions, *step.targets);
-        metrics.AddLoss(batch_loss, StepLossWeight(*loss_, step));
-        metrics.Add(step, predictions, true);
+        // Forward pass only (no backprop): the step Run Test takes too
+        // (TOFIX242 2.3e)
+        last_predictions_ = EvaluateStep(*model_, *loss_, config_, step, metrics);
     }
     if (evaluation.batches == 0) return evaluation;
 

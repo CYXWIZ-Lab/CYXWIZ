@@ -1,7 +1,6 @@
 #include "../core/image_batchers.h"
 #include "../core/cloud_dataset_file_format.h"
 #include "../core/cloud_connection.h"
-#include "../core/legacy_dataset_batchers.h"
 #include "../core/session_query_service.h"
 #include "../core/pipeline_type_names.h"
 #include "../core/image_quality_analysis.h"
@@ -18,7 +17,6 @@
 #include <mswsock.h> // Before Parquet/gRPC headers undefine Windows OPTIONAL.
 #endif
 
-#include "../core/legacy_dataset_batchers.h"
 #include "../core/training_export_metadata.h"
 #include "../core/graph_training_prep.h"
 #include "main_window.h"
@@ -160,7 +158,6 @@
 #include "../core/test_predictions_metrics.h"
 #include "../core/test_predictions_table.h"
 #include "../core/graph_compile_task.h"
-#include "../core/test_dataset_selection.h"
 #include "../core/split_partitioning.h"
 #include "../core/model_converter.h"
 #include "../core/model_importer.h"
@@ -5924,65 +5921,43 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
         config = *active_model_info.evaluation_config;
         spdlog::info("StartTestingFromGraph: using the active model sequence preparation contract");
     }
-    auto test_selection =
-        cyxwiz::ResolveGraphTestDataset(config);
-    // A supplied Test input the pipeline run joined to the training rows
-    // (TOFIX178 S0-g4): its rows, transformed by the steps before the Data
-    // Split, are the model's prepared table's Test partition.
-    if (test_selection.scope == cyxwiz::TestDatasetScope::EntireProvidedDataset &&
-        !active_model_info.effective_dataset_name.empty()) {
-        if (const auto prepared = cyxwiz::DataRegistry::Instance().GetArrowDataset(
-                active_model_info.effective_dataset_name)) {
-            const auto parts = cyxwiz::PartitionValues(prepared->GetArrowTable());
-            if (std::find(parts.begin(), parts.end(), int8_t{2}) != parts.end()) {
-                test_selection.scope = cyxwiz::TestDatasetScope::ConfiguredTestSplit;
-                spdlog::info("StartTestingFromGraph: the supplied Test rows are in '{}', prepared with the "
-                             "training rows",
-                             active_model_info.effective_dataset_name);
-            }
-        }
-    }
-    std::string dataset_name = test_selection.dataset_name;
-    const int test_source_node_id = test_selection.source_node_id >= 0
-        ? test_selection.source_node_id
-        : config.data_source_node_id;
-    std::string label_column = test_selection.label_column;
-    // Reuse the model's own prepared dataset only when the graph supplies no
-    // Test input; a supplied Test dataset is exactly what should be scored.
-    if (!active_model_info.effective_dataset_name.empty() &&
-        test_selection.scope != cyxwiz::TestDatasetScope::EntireProvidedDataset) {
+    // The run's data, resolved as Train resolves it (TOFIX242 2.3e): the
+    // dataset the model trained on (its prepared table when the steps before
+    // the Data Split made one), with the graph's supplied Validation / Test
+    // inputs. Run Test reads the recipe's test role: the rows the run left
+    // out, or the supplied Test dataset.
+    std::string dataset_name = config.dataset_roles.train.IsSupplied() ? config.dataset_roles.train.dataset_name
+                                                                       : config.dataset_name;
+    std::string label_column = config.dataset_roles.train.label_column;
+    if (!active_model_info.effective_dataset_name.empty()) {
         dataset_name = active_model_info.effective_dataset_name;
         if (!active_model_info.effective_label_column.empty()) {
             label_column = active_model_info.effective_label_column;
         }
-        config.dataset_name = dataset_name;
-        config.dataset_roles.train.dataset_name = dataset_name;
-        config.dataset_roles.train.label_column = label_column;
-        spdlog::info(
-            "StartTestingFromGraph: reusing active model's effective "
-            "dataset '{}' (label='{}')",
-            dataset_name,
-            label_column);
+        spdlog::info("StartTestingFromGraph: reusing active model's effective dataset '{}' (label='{}')",
+                     dataset_name, label_column);
     }
     if (label_column.empty()) {
-        label_column = cyxwiz::FindGraphLabelColumn(
-            nodes, dataset_name, test_source_node_id);
+        label_column = cyxwiz::FindGraphLabelColumn(nodes, dataset_name, config.data_source_node_id);
     }
     if (dataset_name.empty()) {
-        spdlog::error("StartTestingFromGraph: no dataset loaded. Configure the Data Input node first.");
+        ShowOperationError("Cannot run test", "No dataset is loaded. Configure the Data Input node first.");
         return;
     }
     config.dataset_name = dataset_name;
-    config.data_source_node_id = test_source_node_id;
-    spdlog::info(
-        "StartTestingFromGraph: selected dataset '{}' from source node {} "
-        "with scope={}",
-        dataset_name,
-        test_source_node_id,
-        test_selection.scope ==
-                cyxwiz::TestDatasetScope::EntireProvidedDataset
-            ? "entire_provided_dataset"
-            : "configured_test_split");
+    config.dataset_roles.train.dataset_name = dataset_name;
+    config.dataset_roles.train.label_column = label_column;
+    // As Train's preflight: supplied Test rows the pipeline run joined to the
+    // training rows are its Test partition (TOFIX178 S0-g4), and a supplied
+    // input without its own Label column reads the training label.
+    cyxwiz::MarkJoinedSuppliedRoles(config.dataset_roles);
+    for (auto* role : {&config.dataset_roles.dev, &config.dataset_roles.test}) {
+        if (role->IsSupplied() && role->label_column.empty()) role->label_column = label_column;
+    }
+    spdlog::info("StartTestingFromGraph: dataset '{}', test part: {}", dataset_name,
+                 config.dataset_roles.test.IsSupplied() && !config.dataset_roles.test.joined_to_training
+                     ? "the supplied Test dataset '" + config.dataset_roles.test.dataset_name + "'"
+                     : std::string("the rows the run left out"));
 
     auto model = tm.GetActiveModel();
     if (!model) {
@@ -6024,33 +5999,17 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
                                                           : cyxwiz::ModelDecision{};
 
     const int test_batch_size = config.batch_size;
-    auto& registry = cyxwiz::DataRegistry::Instance();
-    bool started = false;
-    if (auto arrow_dataset = registry.GetArrowDataset(dataset_name)) {
-        started = cyxwiz::TestManager::Instance().StartTestingArrow(
-            std::move(config), std::move(arrow_dataset), label_column,
-            test_selection.scope, test_batch_size, model, nullptr, active_model_info.model_device);
-    } else if (auto parquet_dataset = registry.GetParquetBackedDataset(dataset_name)) {
-        started = cyxwiz::TestManager::Instance().StartTestingParquet(
-            std::move(config), std::move(parquet_dataset), label_column,
-            test_selection.scope, test_batch_size, model, nullptr, active_model_info.model_device);
-    } else if (const auto* image_entry = registry.GetImageDatasetEntry(dataset_name)) {
-        // Images (TOFIX178 1.5): the Data Split's test part, or a wired Test
-        // dataset whole, through the graph's image steps.
-        started = cyxwiz::TestManager::Instance().StartTesting(
-            std::move(config), cyxwiz::MakeImageTestSource(dataset_name, *image_entry, test_selection.scope), test_batch_size,
-            model, nullptr, active_model_info.model_device);
-    } else {
-        auto dataset = registry.GetDataset(dataset_name);
-        if (!dataset) {
-            spdlog::error("StartTestingFromGraph: dataset '{}' is not available in the legacy dataset registry.", dataset_name);
-            spdlog::info("Testing currently uses the legacy DatasetHandle path for non-text datasets.");
-            return;
-        }
-
-        started = cyxwiz::TestManager::Instance().StartTesting(
-            std::move(config), cyxwiz::LegacyTestSource(dataset), test_batch_size, model, nullptr, active_model_info.model_device);
+    // The recipe Train would take for this data: a dataset no Data Input
+    // loaded (the older registry map) is refused by name, as training refuses it.
+    const auto recipe = ::gui::GraphTrainingRecipe(cyxwiz::DataRegistry::Instance(), config);
+    if (!recipe || !recipe.make_test) {
+        ShowOperationError("Cannot run test", recipe.error.empty()
+                                                  ? "This data has no test part Run Test can read."
+                                                  : recipe.error);
+        return;
     }
+    const bool started = cyxwiz::TestManager::Instance().StartTesting(
+        std::move(config), recipe.make_test, test_batch_size, model, nullptr, active_model_info.model_device);
 
     if (started) {
         spdlog::info("StartTestingFromGraph: testing started successfully");

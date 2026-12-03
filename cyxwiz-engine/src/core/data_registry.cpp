@@ -21,7 +21,6 @@
 #include "annotation_manager.h"
 #include "image_formats.h"
 #include "image_utils.h"
-#include "../preprocessing/preprocessing_config.h"
 
 // Dataset implementations
 #include "datasets/image_csv_dataset.h"

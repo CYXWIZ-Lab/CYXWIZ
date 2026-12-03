@@ -84,6 +84,15 @@ TrainingRecipe SequenceRecipe(const TrainingConfiguration& config, const RunData
             batcher = std::move(sequence.batcher);
             id_to_label = std::move(sequence.id_to_label);
             return true;
+        },
+        // Run Test's windows: the same sources, read in the test phase; the
+        // model's frozen vocabulary stays in the configuration.
+        [on_disk, train_source, train_memory, dev, test, dev_source, test_source](TrainingConfiguration& run,
+                                                                                  int batch_size) {
+            auto sequence = on_disk
+                ? BuildSequenceBatcherFromWindowSources(train_source, run, batch_size, dev_source, test_source)
+                : BuildSequenceBatcherFromArrowDataset(train_memory, run, batch_size, dev, test);
+            return SequenceTestRole(std::move(sequence), /*whole=*/false);
         });
 }
 
