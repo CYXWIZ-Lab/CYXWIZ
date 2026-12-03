@@ -1040,6 +1040,10 @@ private Data Studio tickets (`tofix*/track*`).
   renamed or removed group and a node taken out of a group now come back
   with Ctrl+Z, and Ctrl+Y redoes them. Moving or resizing a frame is not an
   Undo step yet.
+- **Frames stay where you put them when the canvas has a group or a note.**
+  A frame (and a second group) was drawn from the last group's or note's
+  position instead of the canvas corner, so it jumped when a group was made
+  or removed and slid against the nodes when the view moved.
 - **Save selection as pattern names the pattern it would replace.** Two names
   that share a file ("Foo Bar" and "foo-bar") now warn with the existing
   pattern's name.

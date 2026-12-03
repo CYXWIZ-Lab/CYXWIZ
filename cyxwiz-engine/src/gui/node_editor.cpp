@@ -3796,8 +3796,10 @@ void NodeEditor::RenderGroups() {
 
         // Convert to screen coordinates (grid positions scale with the zoom, as
         // the nodes and frames do)
+        // The canvas origin, not the ImGui cursor: each group's name band and
+        // each note move the cursor, so it is not the origin here.
         ImVec2 panning = ImNodes::EditorContextGetPanning();
-        ImVec2 origin = ImGui::GetCursorScreenPos();
+        const ImVec2 origin = canvas_origin_;
 
         ImVec2 screen_min = ImVec2(origin.x + min_x * zoom_ + panning.x, origin.y + min_y * zoom_ + panning.y);
         ImVec2 screen_max = ImVec2(origin.x + max_x * zoom_ + panning.x, origin.y + max_y * zoom_ + panning.y);
@@ -3857,8 +3859,10 @@ void NodeEditor::RenderFrames() {
     const float BORDER_WIDTH = 2.0f;
     const float RESIZE_HANDLE = 14.0f * zoom_;
 
+    // The canvas origin, as GridAt places a dropped frame: the notes' and
+    // groups' widgets drawn before the frames move the ImGui cursor.
     ImVec2 panning = ImNodes::EditorContextGetPanning();
-    ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImVec2 origin = canvas_origin_;
 
     for (auto& frame : frames_) {
         // Convert to screen coordinates
