@@ -628,6 +628,31 @@ int main() {
                                          " parameters, 3 x 6 + 3 expected)");
     }
 
+    {
+        // A layer type the builder has no module for fails the build: built
+        // without it, the layers after it would read the wrong weights.
+        cyxwiz::TrainingConfiguration config;
+        config.input_size = 6;
+        config.output_size = 3;
+        config.loss_type = gui::NodeType::MSELoss;
+        config.optimizer_type = gui::NodeType::Adam;
+        cyxwiz::CompiledLayer unknown;
+        unknown.type = gui::NodeType::SQLQuery;
+        unknown.node_id = 1;
+        unknown.name = "Query";
+        cyxwiz::CompiledLayer dense;
+        dense.type = gui::NodeType::Dense;
+        dense.node_id = 2;
+        dense.name = "Dense";
+        dense.units = 3;
+        config.layers = {unknown, dense};
+        cyxwiz::BuiltModel built = cyxwiz::BuildSequentialFromConfig(config);
+        Check(!built.ok(), "a layer type with no model module must fail the build");
+        Check(built.error_message.find("'Query'") != std::string::npos &&
+                  built.error_message.find("has no model module") != std::string::npos,
+              "the build error names the layer: " + built.error_message);
+    }
+
     std::cout << "Tensor runtime contract passed\n";
     return 0;
 }

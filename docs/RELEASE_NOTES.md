@@ -1033,6 +1033,9 @@ private Data Studio tickets (`tofix*/track*`).
 
 ### Fixed
 
+- **A layer the model builder cannot build stops training with its name.** It
+  was left out of the model with a log warning, so the layers after it read
+  the wrong weights.
 - **Save selection as pattern names the pattern it would replace.** Two names
   that share a file ("Foo Bar" and "foo-bar") now warn with the existing
   pattern's name.

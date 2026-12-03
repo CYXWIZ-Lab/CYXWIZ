@@ -1783,9 +1783,12 @@ bool BuildSequential(
                 break;
             }
 
+            // A layer this builder has no module for: building without it
+            // would key every later layer's weights to the wrong layer.
             default:
-                spdlog::warn("  [{}] Unknown layer type: {}", i, static_cast<int>(layer_cfg.type));
-                break;
+                throw std::runtime_error("layer '" + layer_cfg.name + "' (node type " +
+                                         std::to_string(static_cast<int>(layer_cfg.type)) +
+                                         ") has no model module: the model cannot be built without it");
         }
 
         // The node's Frozen setting: its modules keep their weights while the
