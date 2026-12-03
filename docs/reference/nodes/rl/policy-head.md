@@ -17,7 +17,7 @@ related:
 
 Ends the policy layers: the output layer and the action distribution.
 
-Adds the output layer sized from the environment: one logit per choice (categorical) for discrete actions, one mean per action (Gaussian, with one learned log standard deviation per action) for continuous ones. Its weights start orthogonal with gain 0.01, as Stable-Baselines3 does. Do not put a Softmax before it.
+Adds the output layer sized from the environment: one logit per choice (categorical) for discrete actions, one mean per action (Gaussian, with one learned log standard deviation per action) for continuous ones. Its weights start orthogonal with gain 0.01, as Stable-Baselines3 does. Under SAC it is a Gaussian squashed by tanh: a mean and a log standard deviation per action, both from the state; under TD3 a deterministic action, tanh of one output per action (Log std at start is PPO's only). Do not put a Softmax before it.
 
 | | |
 | --- | --- |
@@ -36,7 +36,7 @@ Adds the output layer sized from the environment: one logit per choice (categori
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Policy** | Tensor | Yes | 1 | The policy: connect it to PPO's Policy. |
+| **Policy** | Tensor | Yes | 1 | The policy: connect it to the Policy of PPO, SAC or TD3. |
 
 ## Settings
 
@@ -52,7 +52,7 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 
 | Aspect | Value | Supported | Why |
 | --- | --- | --- | --- |
-| Workflow Lane | reinforcement learning | Yes | GraphCompiler compiles the RL graph and the Engine's PPO (core/rl) trains it on the environment's copies; PipelineExecutor and the supervised trainer do not run it. |
+| Workflow Lane | reinforcement learning | Yes | GraphCompiler compiles the RL graph and the Engine's PPO, SAC, TD3 or DQN (core/rl) trains it on the environment's copies; PipelineExecutor and the supervised trainer do not run it. |
 | Implementation Owner | rl trainer | Yes | As above |
 | Support State | real | Yes | As above |
 

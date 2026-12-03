@@ -17,7 +17,7 @@ related:
 
 N copies of an environment to train in.
 
-Picks an environment from the ones the Engine and the loaded plugins offer (CartPole-v1 is built in; the MuJoCo Simulation plugin adds InvertedPendulum-v5 and HalfCheetah-v5) and steps several copies side by side. Its observation feeds the policy and value layers; its Environment pin goes to PPO. The environment's own settings come from its plugin.
+Picks an environment from the ones the Engine and the loaded plugins offer (CartPole-v1 is built in; the Simulation (MuJoCo) plugin adds InvertedPendulum-v5 and HalfCheetah-v5) and steps several copies side by side. Its observation feeds the policy and value (or Q) layers; its Environment pin goes to the learner, PPO, SAC, TD3 or DQN. The environment's own settings come from its plugin.
 
 | | |
 | --- | --- |
@@ -35,7 +35,7 @@ None: the node starts a branch of the graph.
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
 | **Observation** | Tensor | Yes | 1 | What each copy observes, [copies, observation size]: connect it to the first policy and value layers. |
-| **Environment** | Environment | Yes | 1 | The copies themselves: connect it to PPO's Environment. |
+| **Environment** | Environment | Yes | 1 | The copies themselves: connect it to the Environment of PPO, SAC, TD3 or DQN. |
 
 ## Settings
 
@@ -52,7 +52,7 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 
 | Aspect | Value | Supported | Why |
 | --- | --- | --- | --- |
-| Workflow Lane | reinforcement learning | Yes | GraphCompiler compiles the RL graph and the Engine's PPO (core/rl) trains it on the environment's copies; PipelineExecutor and the supervised trainer do not run it. |
+| Workflow Lane | reinforcement learning | Yes | GraphCompiler compiles the RL graph and the Engine's PPO, SAC, TD3 or DQN (core/rl) trains it on the environment's copies; PipelineExecutor and the supervised trainer do not run it. |
 | Implementation Owner | rl trainer | Yes | As above |
 | Support State | real | Yes | As above |
 

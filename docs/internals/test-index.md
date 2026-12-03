@@ -32,12 +32,12 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 393 | 252 |
+| Engine tests | 408 | 267 |
 | Backend unit tests (`cyxwiz-tests`) | 69 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 9 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
-| Python: Release packaging | 18 modules | see below |
+| Python: Release packaging | 19 modules | see below |
 
 To run every Engine test, including the ones ctest skips, use the loop in
 [Tests and checks](testing.md#run-the-tests).
@@ -57,6 +57,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_computation_truth_cross_validation` | Cross-validation and learning curves that train the graph, against PyTorch training the same graph on the same folds (reference/generate_cross_validation_fixtures.py, several seeds a fold). | yes |
 | `test_computation_truth_data_transform` | DataTransform (the data transformation panels) against PyTorch float64 references of the scikit-learn / scipy definitions. | yes |
 | `test_computation_truth_dimensionality_reduction` | DimensionalityReduction (the Dimensionality Reduction panel and PCA node) against PyTorch float64 references of scikit-learn PCA / exact t-SNE and umap-learn's graph, a / b fit (scipy curve_fit) and ... | yes |
+| `test_computation_truth_dqn` | Stable-Baselines3 2.7. | yes |
 | `test_computation_truth_gradient_clipping` | Gradient clipping by the global norm against PyTorch. | yes |
 | `test_computation_truth_linear_algebra` | The host LinearAlgebra API (the analysis panels) against PyTorch torch.linalg in float64. | yes |
 | `test_computation_truth_optimization` | The optimization window's backend against sympy / scipy / torch: fixtures/optimization_truth.json from reference/generate_optimization_fixtures.py. | yes |
@@ -64,9 +65,11 @@ its own program and exits with a non-zero code when a check fails.
 | `test_computation_truth_ppo` | Stable-Baselines3 loss and its gradients for Gaussian and categorical policies under three settings, log-probabilities, GAE, and the samplers' seeds and distributions, and orthogonal weight init. | yes |
 | `test_computation_truth_recurrent` | LSTMModule / GRUModule / RNNModule and bidirectional LSTMLayer / GRULayer / RNNLayer against PyTorch nn.LSTM / nn.GRU / nn.RNN. | yes |
 | `test_computation_truth_roc_pr` | ROC and precision-recall curves (ModelEvaluation, on the ArrayFire device) against scikit-learn. | yes |
+| `test_computation_truth_sac` | Stable-Baselines3 2.7. | yes |
 | `test_computation_truth_signal` | cyxwiz::SignalProcessing against numpy.fft, scipy.signal and PyWavelets: fixtures/signal_scipy.json from reference/generate_signal_fixtures.py. | yes |
 | `test_computation_truth_spatial_layers` | *No description in the source yet.* | yes |
 | `test_computation_truth_statistical_tests` | cyxwiz::StatisticalTests against scipy and statsmodels. | yes |
+| `test_computation_truth_td3` | Stable-Baselines3 2.7. | yes |
 | `test_computation_truth_text` | cyxwiz::TextProcessing's word rule, stop words, Porter stemmer and VADER against Python. | yes |
 | `test_computation_truth_text_vectorizers` | Checks `core/node_executors/count_vectorizer_operator.h` *(no description in the source yet)* | yes |
 | `test_computation_truth_tfidf_loss` | Checks `core/execution_device_context.h` *(no description in the source yet)* | yes |
@@ -85,6 +88,7 @@ its own program and exits with a non-zero code when a check fails.
 | Test | What it checks | ctest |
 | --- | --- | --- |
 | `test_bpe_piece_policy_operator` | Cases "Arrow tokenizer fits reloads and rejects conflicting BPE piece policies", "Arrow BPE starting units fit reload decode and reject explicit mismatch" | no |
+| `test_dqn_trainer` | The Engine's DQN, headless. | yes |
 | `test_fused_ppo` | PPO's provider kernels against the ArrayFire path. | yes |
 | `test_graph_executor_simulation` | Checks `core/graph_executor.h` *(no description in the source yet)* | no |
 | `test_graph_replacement_policy` | Checks `gui/graph_replacement_policy.h` *(no description in the source yet)* | no |
@@ -96,8 +100,11 @@ its own program and exits with a non-zero code when a check fails.
 | `test_rl_graph_compile` | A reinforcement learning graph compiles. | yes |
 | `test_rl_graph_training` | Train on an RL graph, as the Engine's Train does it. | yes |
 | `test_rl_playback_presentation` | The Policy Playback panel's words: status, buttons, facts, where the copy is seen, the action in words, the policy's line. | yes |
+| `test_rl_provider_dispatch` | The RL provider calls go through the one provider dispatch. | yes |
 | `test_route_probe_environment_child` | *No description in the source yet.* | yes |
+| `test_sac_trainer` | The Engine's SAC, headless. | yes |
 | `test_simulation_commands` | The graph run's commands (core/simulation_commands). | no |
+| `test_td3_trainer` | The Engine's TD3, headless. | yes |
 
 ### Benchmarks and speed
 
@@ -156,6 +163,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_python_node_provider` | The Python node provider. | yes |
 | `test_python_node_training` | Python nodes in the Engine's training path. | yes |
 | `test_python_package_list` | Packages for new project environments | yes |
+| `test_python_pycache_prefix` | An installed Engine's Python, and every Python it starts, keeps compiled bytecode in the user's cache folder (PYTHONPYCACHEPREFIX, set by main.cpp), never as __pycache__ beside the imported.py files. | yes |
 | `test_python_repl_presentation` | Checks `core/python_repl_presentation.h` *(no description in the source yet)* | yes |
 | `test_python_requirements` | Checks `core/python_detector.h` *(no description in the source yet)* | no |
 | `test_python_scan_cache` | Python scan cache: a start uses the last scan when nothing changed, and scans again when an interpreter changed, went away, none is usable, the saved path is not in it, or the Engine needs another ... | yes |
@@ -231,6 +239,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_plugin_data_formats_input` | A plugin's dataset format through Data Input's path. | yes |
 | `test_plugin_data_providers` | Plugin dataset formats and analytics through the real plugin manager and registries. | yes |
 | `test_plugin_fingerprint` | Plugin build fingerprint. | yes |
+| `test_plugin_pack_load` | An installed add-on (plugin pack) is checked against its signed inventory before it loads. | yes |
 | `test_plugin_presentation` | Plugins across sessions and what each adds. | no |
 | `test_plugin_tensor_nodes` | Trainable nodes from a real C++ plugin. | no |
 | `test_plugin_unload_registrations` | Unloading a plugin removes everything it registered. | no |
@@ -263,8 +272,10 @@ its own program and exits with a non-zero code when a check fails.
 
 | Test | What it checks | ctest |
 | --- | --- | --- |
+| `test_addon_pack_presentation` | The add-on card (Simulation (MuJoCo)) shared by the CyxWiz Installer's Individual components and the Engine's Installed packs. | yes |
 | `test_arrayfire_backend_discovery_isolation` | Checks `core/arrayfire_backend_discovery_isolation.h` *(no description in the source yet)* | yes |
 | `test_asan_memory` | This standalone test verifies AddressSanitizer is working correctly. | no |
+| `test_backend_host_logger` | The backend logs through the host program's logger once it is handed over (cyxwiz::UseHostLogger), also where spdlog is linked statically and the backend keeps its own private copy (Linux, macOS). | yes |
 | `test_backend_pack_manager_model` | Checks `core/backend_pack_catalog_adapter.h` *(no description in the source yet)* | yes |
 | `test_compute_device_presentation` | Checks `core/compute_device_presentation.h` *(no description in the source yet)* | no |
 | `test_cuda_backend` | Placeholder CUDA backend test | no |
@@ -299,7 +310,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_freeze_actions` | The canvas Freeze actions and the Trainable / Frozen count on a small graph: stem convolution, BatchNorm, ReLU, a second convolution, a head. | yes |
 | `test_gradient_boosting_operator` | Checks `core/node_executors/gradient_boosting_operator.h` *(no description in the source yet)* | no |
 | `test_graph_training_job` | Headless graph training. | yes |
-| `test_graph_training_sequence_preflight` | Checks `core/sequence_arrow_batcher.h` *(no description in the source yet)* | no |
+| `test_graph_training_sequence_preflight` | Checks `core/user_folders.h` *(no description in the source yet)* | no |
 | `test_hyperparam_search` | Hyperparameter search logic with a stand-in trial function. | yes |
 | `test_hyperparam_search_presentation` | Hyperparameter Search's presentation. | yes |
 | `test_kept_tests` | Kept tests: a test's per-row table saved once as a Parquet file in &lt;project&gt;/results/tests - the file name, the round trip with its metadata and kept name, never replacing a file, and the list newest ... | yes |
@@ -445,12 +456,13 @@ its own program and exits with a non-zero code when a check fails.
 | `test_node_palette` | Where the palettes put a node. | yes |
 | `test_node_presets` | Node presets: built-ins, the saved store's round trip, replacement by name, and applying a preset to a node. | yes |
 | `test_node_result_plan` | Plot node result lane plan. | yes |
+| `test_node_type_numbers` | Saved graphs store each node's NodeType as a number (graph_document.cpp reads the "type" integer), and saved RL policies compare layer kinds by number. | yes |
 | `test_nodes_panel_presentation` | The Nodes panel's model: the filters in plain words, the groups, the search order, a card's mark and its tooltip, read from the real node registry. | yes |
 | `test_nodes_panel_user_nodes` | The Nodes panel's Favourites and Recent. | yes |
 | `test_operator_configure_resets` | Checks `core/node_executors/clustering_operators.h` *(no description in the source yet)* | no |
 | `test_outlier_detector_operator` | The Outlier Detector step. | no |
 | `test_pattern_browser_presentation` | The Pattern Browser's model. | yes |
-| `test_pattern_template_guard` | Checks `core/node_metadata_registry.h` *(no description in the source yet)* | yes |
+| `test_pattern_template_guard` | Checks `core/graph_node_factory.h` *(no description in the source yet)* | yes |
 | `test_pipeline_executor_operator_routing` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | yes |
 | `test_pipeline_run_release` | What a pipeline run registers is released when its nodes leave the graph. | yes |
 | `test_properties_truth` | Checks `gui/properties_truth.h` *(no description in the source yet)* | no |
@@ -491,6 +503,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sequence_fusion_presentation` | Word + POS fusion presentation: the verdict the compiler and the Properties panel share. | no |
 | `test_start_page_presentation` | Start page and Create Project model: recent project grouping and search, time labels, templates, and Create validation. | yes |
 | `test_studio_toolbar_presentation` | The Studio window's words, rules and folding (core/studio_toolbar_presentation). | yes |
+| `test_task_list_presentation` | What the Background Tasks window says. | yes |
 | `test_test_results_presentation` | Test Results wording and exports. | yes |
 | `test_transform_step_presentation` | Data Studio &gt; Prepare's scale / power / log step view. | yes |
 | `test_utilities_presentation` | What the Utilities window shows, from real cyxwiz::Utilities results. | yes |
@@ -519,6 +532,13 @@ its own program and exits with a non-zero code when a check fails.
 | `test_runtime_log_store` | Checks `core/runtime_log_sink.h` *(no description in the source yet)* | no |
 | `test_sandbox_timeout` | Checks `scripting/python_sandbox.h` *(no description in the source yet)* | no |
 | `test_weight_file` | The weight file reader against files written by PyTorch and safetensors. | yes |
+
+### Other
+
+| Test | What it checks | ctest |
+| --- | --- | --- |
+| `test_tutorial_content` | The built-in tutorials. | yes |
+| `test_user_folders` | Where the Engine writes (core/user_folders.h). | yes |
 
 ## Backend unit tests
 
@@ -614,7 +634,7 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_node_job_route` | The route a node trains on comes from what the process chose, on any thread. | yes |
 | `test_onnx_loader` | Tests for ONNXLoader class in model_loader.cpp Verifies loading, inference, and resource management for ONNX models. | yes |
 | `test_secret_file` | The P2P secret comes from a file kept to its owner, never the command line. | yes |
-| `test_security` | Tests API key management, rate limiting, audit logging, TLS config, and wallet | yes |
+| `test_security` | Tests API key management, rate limiting, audit logging, TLS config | yes |
 | `test_sign_in_presentation` | The sign-in screen's words and states, checked against the approved mockup. | yes |
 
 ## Python tests
@@ -668,6 +688,7 @@ In `redist/tests/`. Run with `python -m unittest redist.tests.<module>`.
 | `test_prepare_backend_pack_repository` | *No description in the source yet.* |
 | `test_prepare_installer_release_configuration` | *No description in the source yet.* |
 | `test_python_runtime_package` | *No description in the source yet.* |
+| `test_shipped_executables` | The programs a release ships never get the test scratch user folder. |
 | `test_verify_cpu_base_package` | *No description in the source yet.* |
 | `test_verify_data_convert_package` | *No description in the source yet.* |
 | `test_verify_installer_package` | *No description in the source yet.* |

@@ -48,7 +48,7 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 
 | Aspect | Value | Supported | Why |
 | --- | --- | --- | --- |
-| Workflow Lane | reinforcement learning | Yes | GraphCompiler compiles the RL graph and the Engine's PPO (core/rl) trains it on the environment's copies; PipelineExecutor and the supervised trainer do not run it. |
+| Workflow Lane | reinforcement learning | Yes | GraphCompiler compiles the RL graph and the Engine's PPO, SAC, TD3 or DQN (core/rl) trains it on the environment's copies; PipelineExecutor and the supervised trainer do not run it. |
 | Implementation Owner | rl trainer | Yes | As above |
 | Support State | real | Yes | As above |
 
