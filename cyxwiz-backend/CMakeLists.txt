@@ -147,6 +147,7 @@ set(BACKEND_SOURCES
     src/algorithms/providers/neural_provider_registry.cpp
     src/algorithms/providers/neural_device_interop.cpp
     src/algorithms/providers/neural_provider_dispatch.cpp
+    src/algorithms/providers/compute_path_qualification.cpp
     src/algorithms/optimizers/optimizer_utils.cpp
     src/algorithms/optimizers/sgd.cpp
     src/algorithms/optimizers/adam_family.cpp

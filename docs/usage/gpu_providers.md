@@ -320,6 +320,41 @@ An Engine older than 1.0.8 reads Strict + path as Strict (it calls it Strict
 residency), and when it saves a device or policy choice of its own the level
 is dropped from the saved file: it is Strict from then on.
 
+## Verify checks the providers too
+
+**Verify** in Preferences > Devices runs the device's operations in a
+separate process. On a GPU, when every one of them has passed, the same
+process then checks each provider the Engine expects on that device (the
+NVIDIA one on CUDA, the OpenCL one on OpenCL, the oneAPI kernel library on
+oneAPI; never on the CPU). Each entry of
+[What runs on my hardware](compute_paths_by_device.md) that names a provider
+is checked once:
+
+1. The device probe: the provider doubles 1024 numbers, and the result must
+   be exact.
+2. The provider must take the entry's reference request (for example an
+   LSTM of batch 32, 64 steps, 128 units, or attention of 8 heads over 256
+   positions).
+3. A small sample runs through the same code a run uses (the layer, the
+   fused network, the joint Adam step, PPO's sampling, loss and advantages),
+   and the provider must be the one that computed it.
+4. The same sample is computed again on ArrayFire's CPU backend, and the two
+   must agree within 1e-4 of the result's largest value.
+
+Each check ends as **verified**, **failed** (the step that failed and why),
+**timed out**, **crashed**, **absent** (no provider serves the device, with
+the reason from [When a provider is missing](#when-a-provider-is-missing))
+or **not checked** (for example when an earlier check ended the process).
+A check that fails, hangs or crashes is the provider's: the device stays
+verified, and an install of a GPU pack is neither refused nor rolled back
+for it.
+
+The results are saved with the device's verification evidence (in the
+`compute/` folder of [your user files](user_files.md)), with the provider
+module checked: its file, version, ABI and SHA-256. In this version they are
+recorded only: a run still uses a provider whose check failed. An evidence
+file saved by an earlier Engine has no provider results and loads as before.
+
 ## One training run per GPU
 
 A training run on a GPU (a model graph's Train, cross-validation, or PPO)

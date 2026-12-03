@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
+#include <cyxwiz/backend_fallback_reason.h>
 #include <cyxwiz/device.h>
 
 #include "../../cyxwiz-backend/src/core/device_identity.h"
@@ -1182,6 +1183,400 @@ TEST_CASE("Batch verification runs one isolated probe per route",
     CHECK(failed.identity_source == "arrayfire_info_string");
     CHECK(passed.certified);
     CHECK(passed.pass_count == static_cast<int>(operations.size()));
+}
+
+namespace {
+
+// What a batch probe prints when every route operation passed and the
+// provider checks then start: the plan, one check that finishes and one that
+// begins. `ending` is what the probe does next (nothing: it exits).
+std::string RouteOperationsThenProviderChecks(const std::string& ending) {
+    std::string output;
+    for (const auto operation : cyxwiz::RequiredRouteQualificationOperations()) {
+        output += "probe_result schema=1 backend=cuda device_id=0 operation=" +
+            std::string(operation) + " status=pass\n";
+    }
+    output +=
+        "provider_plan_json={\"schema\":1,\"backend\":\"cuda\",\"device_id\":0,"
+        "\"entries\":[{\"family\":\"device_probe\",\"provider_id\":\"cyxwiz.nvidia-cublas-cell\","
+        "\"status\":\"shipped\"},{\"family\":\"recurrent\",\"provider_id\":"
+        "\"cyxwiz.nvidia-cublas-cell\",\"status\":\"shipped\"},{\"family\":"
+        "\"fused_attention\",\"provider_id\":\"cyxwiz.nvidia-cublas-cell\","
+        "\"status\":\"shipped\"}]}\n"
+        "provider_event schema=1 backend=cuda device_id=0 family=device_probe check=begin\n"
+        "provider_result_json={\"family\":\"device_probe\",\"provider_id\":"
+        "\"cyxwiz.nvidia-cublas-cell\",\"status\":\"shipped\",\"result\":\"verified\","
+        "\"reason\":null,\"stage\":null,\"detail\":null,\"largest_difference\":0.0,"
+        "\"check_ms\":12.5,\"module_file\":\"cyxwiz-nvidia-provider.dll\","
+        "\"module_version\":\"cyxwiz.nvidia-cublas-cell 0.8.0\",\"module_abi\":4,"
+        "\"module_sha256\":\"" + std::string(64, 'a') + "\"}\n"
+        "provider_event schema=1 backend=cuda device_id=0 family=recurrent check=begin\n";
+    return output + ending;
+}
+
+cyxwiz::DeviceInfo CudaRouteFixture() {
+    cyxwiz::DeviceInfo route;
+    route.type = cyxwiz::DeviceType::CUDA;
+    route.device_id = 0;
+    route.name = "Fixture GPU";
+    route.name_known = true;
+    route.kind = cyxwiz::DeviceKind::GPU;
+    route.metadata_status = cyxwiz::DeviceMetadataStatus::Available;
+    return route;
+}
+
+}  // namespace
+
+// Verify checks the providers after the route's own operations, in the same
+// probe process. A provider check that fails, hangs or crashes that process
+// says nothing about ArrayFire on the device: the route stays certified, and
+// a pack install neither rolls back nor stays unqualified because of it.
+TEST_CASE("A provider that fails or crashes after every route operation passed leaves the route certified",
+          "[device][qualification][route][compute_path]") {
+    RouteQualificationStateGuard state_guard;
+    const auto root = std::filesystem::temp_directory_path() /
+        "cyxwiz-route-qualification-provider-after-route";
+    std::error_code cleanup_error;
+    std::filesystem::remove_all(root, cleanup_error);
+
+    struct Ending {
+        const char* label;
+        cyxwiz::RouteProbeStatus status;
+        int exit_code;
+        std::string tail;
+    };
+    const Ending endings[] = {
+        {"crash", cyxwiz::RouteProbeStatus::Crashed, static_cast<int>(0xC0000005u), ""},
+        {"time-out", cyxwiz::RouteProbeStatus::TimedOut, 1, ""},
+        {"error exit", cyxwiz::RouteProbeStatus::Failed, 3,
+         "probe_result schema=1 backend=cuda device_id=0 operation=provider_check "
+         "status=error failure_stage=recurrent message='provider check threw'\n"},
+    };
+    const auto operations = cyxwiz::RequiredRouteQualificationOperations();
+    for (const auto& ending : endings) {
+        DYNAMIC_SECTION(ending.label) {
+            cyxwiz::RouteQualificationService service(
+                [&](const cyxwiz::RouteProbeInvocation&,
+                    const cyxwiz::RouteQualificationCancelCheck&) {
+                    cyxwiz::RouteProbeResult result;
+                    result.status = ending.status;
+                    result.exit_code = ending.exit_code;
+                    result.output = RouteOperationsThenProviderChecks(ending.tail);
+                    return result;
+                });
+            cyxwiz::RouteQualificationOptions options;
+            options.probe_executable = root / "fake-probe";
+            options.cache_path = root / (std::string("route-qualification-") + ending.label + ".json");
+            options.matrix_id = cyxwiz::kRouteQualificationMatrixId;
+            options.pack_id = "test-pack";
+            options.batch_operations = true;
+            const auto result = service.VerifyAll({CudaRouteFixture()}, options);
+            INFO(result.message);
+            REQUIRE(result.published);
+            REQUIRE(result.snapshot->routes.size() == 1);
+            const auto& record = result.snapshot->routes.front();
+            CHECK(record.certified);
+            CHECK(record.pass_count == static_cast<int>(operations.size()));
+            CHECK(record.crash_count == 0);
+            CHECK(record.timeout_count == 0);
+            CHECK(record.failure_count == 0);
+            CHECK(record.not_run_count == 0);
+            CHECK(record.failure.category == cyxwiz::RouteFailureCategory::None);
+
+            // Only the provider entries carry what happened
+            REQUIRE(record.compute_paths.size() == 3);
+            const auto& probe = record.compute_paths[0];
+            CHECK(probe.family == "device_probe");
+            CHECK(probe.result == cyxwiz::ComputePathEvidenceResult::Verified);
+            CHECK(probe.module_file == "cyxwiz-nvidia-provider.dll");
+            CHECK(probe.module_abi == 4);
+            CHECK(probe.module_sha256 == std::string(64, 'a'));
+            CHECK(probe.check_ms == Catch::Approx(12.5));
+            const auto& ended = record.compute_paths[1];
+            CHECK(ended.family == "recurrent");
+            CHECK(ended.provider_id == "cyxwiz.nvidia-cublas-cell");
+            CHECK(ended.status == "shipped");
+            CHECK(ended.reason == cyxwiz::BackendFallbackReasonName(
+                                      cyxwiz::BackendFallbackReason::ProviderFailedVerification));
+            CHECK(ended.stage == "process");
+            switch (ending.status) {
+                case cyxwiz::RouteProbeStatus::Crashed:
+                    CHECK(ended.result == cyxwiz::ComputePathEvidenceResult::Crashed);
+                    CHECK(ended.detail == "The check ended the probe process (exit code 0xC0000005)");
+                    break;
+                case cyxwiz::RouteProbeStatus::TimedOut:
+                    CHECK(ended.result == cyxwiz::ComputePathEvidenceResult::TimedOut);
+                    CHECK(ended.detail == "The check did not finish within 60000 ms");
+                    break;
+                default:
+                    CHECK(ended.result == cyxwiz::ComputePathEvidenceResult::Failed);
+                    CHECK(ended.detail == "The check stopped the probe process with exit code 3");
+                    break;
+            }
+            const auto& not_run = record.compute_paths[2];
+            CHECK(not_run.family == "fused_attention");
+            CHECK(not_run.result == cyxwiz::ComputePathEvidenceResult::NotChecked);
+            CHECK(not_run.detail == "Not checked: the check of recurrent ended the probe process first");
+
+            // ... and they reach the file, and back
+            cyxwiz::ClearRouteQualificationSnapshot();
+            const auto loaded = cyxwiz::LoadAndInstallRouteQualificationSnapshot(options.cache_path);
+            INFO(loaded.message);
+            REQUIRE(loaded.loaded);
+            const auto installed = cyxwiz::GetRouteQualificationSnapshot();
+            REQUIRE(installed.has_value());
+            REQUIRE(installed->routes.front().compute_paths.size() == 3);
+            CHECK(installed->routes.front().compute_paths[1].result == ended.result);
+            CHECK(installed->routes.front().compute_paths[1].detail == ended.detail);
+            CHECK(installed->routes.front().certified);
+        }
+    }
+
+    SECTION("checks that all finish are recorded, and the route is certified") {
+        cyxwiz::RouteQualificationService service(
+            [](const cyxwiz::RouteProbeInvocation&,
+               const cyxwiz::RouteQualificationCancelCheck&) {
+                cyxwiz::RouteProbeResult result;
+                result.status = cyxwiz::RouteProbeStatus::Passed;
+                cyxwiz::ComputePathEvidence recurrent;
+                recurrent.family = "recurrent";
+                recurrent.provider_id = "cyxwiz.nvidia-cublas-cell";
+                recurrent.status = "shipped";
+                recurrent.result = cyxwiz::ComputePathEvidenceResult::Failed;
+                recurrent.reason = cyxwiz::BackendFallbackReasonName(
+                    cyxwiz::BackendFallbackReason::ProviderFailedVerification);
+                recurrent.stage = "parity";
+                recurrent.detail = "LSTM differs from ArrayFire's CPU backend by 0.02 of its largest value";
+                recurrent.largest_difference = 0.02;
+                cyxwiz::ComputePathEvidence attention;
+                attention.family = "fused_attention";
+                attention.provider_id = "cyxwiz.nvidia-cublas-cell";
+                attention.status = "shipped";
+                attention.result = cyxwiz::ComputePathEvidenceResult::Absent;
+                attention.reason = cyxwiz::BackendFallbackReasonName(
+                    cyxwiz::BackendFallbackReason::ProviderNotInstalled);
+                result.output = RouteOperationsThenProviderChecks(
+                    "provider_result_json=" + cyxwiz::ComputePathEvidenceJson(recurrent) + "\n" +
+                    "provider_event schema=1 backend=cuda device_id=0 family=fused_attention check=begin\n" +
+                    "provider_result_json=" + cyxwiz::ComputePathEvidenceJson(attention) + "\n");
+                return result;
+            });
+        cyxwiz::RouteQualificationOptions options;
+        options.probe_executable = root / "fake-probe";
+        options.cache_path = root / "route-qualification-finished.json";
+        options.matrix_id = cyxwiz::kRouteQualificationMatrixId;
+        options.pack_id = "test-pack";
+        options.batch_operations = true;
+        const auto result = service.VerifyAll({CudaRouteFixture()}, options);
+        REQUIRE(result.published);
+        const auto& record = result.snapshot->routes.front();
+        CHECK(record.certified);
+        REQUIRE(record.compute_paths.size() == 3);
+        CHECK(record.compute_paths[0].result == cyxwiz::ComputePathEvidenceResult::Verified);
+        CHECK(record.compute_paths[1].result == cyxwiz::ComputePathEvidenceResult::Failed);
+        CHECK(record.compute_paths[1].stage == "parity");
+        CHECK(record.compute_paths[1].largest_difference == Catch::Approx(0.02));
+        CHECK(record.compute_paths[2].result == cyxwiz::ComputePathEvidenceResult::Absent);
+    }
+
+    SECTION("a pack install is qualified and not rolled back") {
+        cyxwiz::RouteQualificationService service(
+            [](const cyxwiz::RouteProbeInvocation&,
+               const cyxwiz::RouteQualificationCancelCheck&) {
+                cyxwiz::RouteProbeResult result;
+                result.status = cyxwiz::RouteProbeStatus::Crashed;
+                result.exit_code = static_cast<int>(0xC0000005u);
+                result.output = RouteOperationsThenProviderChecks("");
+                return result;
+            });
+        cyxwiz::RuntimeQualificationIdentity runtime;
+        runtime.runtime_set_id = "set-v1";
+        runtime.generation = 3;
+        runtime.base_pack_id = "base-v1";
+        runtime.backend_packs = {{cyxwiz::DeviceType::CUDA, "cuda-v1"}};
+        cyxwiz::RouteQualificationOptions options;
+        options.probe_executable = root / "fake-probe";
+        options.cache_path = root / "route-qualification-staged.json";
+        options.matrix_id = cyxwiz::kRouteQualificationMatrixId;
+        options.batch_operations = true;
+        const auto staged = service.VerifyStagedRuntimeRoutes(
+            {CudaRouteFixture()}, runtime,
+            cyxwiz::RuntimeQualificationFailurePolicy::RequireRollback, options);
+        INFO(staged.qualification.message);
+        CHECK(staged.disposition == cyxwiz::RuntimeQualificationDisposition::Qualified);
+    }
+
+    SECTION("a crash before the provider checks began still fails the route") {
+        cyxwiz::RouteQualificationService service(
+            [&](const cyxwiz::RouteProbeInvocation&,
+                const cyxwiz::RouteQualificationCancelCheck&) {
+                cyxwiz::RouteProbeResult result;
+                result.status = cyxwiz::RouteProbeStatus::Crashed;
+                result.exit_code = static_cast<int>(0xC0000005u);
+                for (const auto operation : operations) {
+                    result.output += "probe_result schema=1 operation=" +
+                        std::string(operation) + " status=pass\n";
+                }
+                return result;
+            });
+        cyxwiz::RouteQualificationOptions options;
+        options.probe_executable = root / "fake-probe";
+        options.cache_path = root / "route-qualification-exit-crash.json";
+        options.matrix_id = cyxwiz::kRouteQualificationMatrixId;
+        options.pack_id = "test-pack";
+        options.batch_operations = true;
+        const auto result = service.VerifyAll({CudaRouteFixture()}, options);
+        INFO(result.message);
+        REQUIRE(result.published);
+        const auto& record = result.snapshot->routes.front();
+        CHECK_FALSE(record.certified);
+        CHECK(record.failure.category ==
+              cyxwiz::RouteFailureCategory::ChildProcessCrash);
+        // The last operation's process is what did not end cleanly
+        CHECK(record.pass_count == static_cast<int>(operations.size()) - 1);
+        CHECK(record.crash_count == 1);
+        CHECK(record.not_run_count == 0);
+        CHECK(record.failure.operation == std::string(operations.back()));
+        CHECK(record.compute_paths.empty());
+    }
+    std::filesystem::remove_all(root, cleanup_error);
+}
+
+// The provider entries are an optional key of each route: they survive the
+// file, an evidence file written before them still loads, and a result this
+// build does not know reads as not checked (never as a pass or a failure).
+TEST_CASE("Compute path evidence round-trips through the evidence file, and older evidence loads",
+          "[device][qualification][route][compute_path]") {
+    RouteQualificationStateGuard state_guard;
+    const auto root = std::filesystem::temp_directory_path() /
+        "cyxwiz-route-qualification-compute-paths";
+    std::error_code cleanup_error;
+    std::filesystem::remove_all(root, cleanup_error);
+    std::filesystem::create_directories(root);
+
+    SECTION("round trip") {
+        cyxwiz::RouteQualificationRecord record;
+        record.type = cyxwiz::DeviceType::CUDA;
+        record.device_id = 0;
+        record.operation_count = cyxwiz::kRouteQualificationOperationCount;
+        record.pass_count = record.operation_count;
+        record.certified = true;
+        cyxwiz::ComputePathEvidence verified;
+        verified.family = "convolution_2d";
+        verified.provider_id = "cyxwiz.nvidia-cublas-cell";
+        verified.status = "shipped";
+        verified.result = cyxwiz::ComputePathEvidenceResult::Verified;
+        verified.largest_difference = 3.5e-7;
+        verified.check_ms = 812.25;
+        verified.module_file = "cyxwiz-nvidia-provider.dll";
+        verified.module_version = "cyxwiz.nvidia-cublas-cell 0.8.0 / CUDA 12.4";
+        verified.module_abi = 4;
+        verified.module_sha256 = std::string(64, 'f');
+        cyxwiz::ComputePathEvidence timed_out;
+        timed_out.family = "recurrent";
+        timed_out.provider_id = "cyxwiz.nvidia-cublas-cell";
+        timed_out.status = "shipped";
+        timed_out.result = cyxwiz::ComputePathEvidenceResult::TimedOut;
+        timed_out.reason = cyxwiz::BackendFallbackReasonName(
+            cyxwiz::BackendFallbackReason::ProviderFailedVerification);
+        timed_out.stage = "process";
+        timed_out.detail = "The check did not finish within 60000 ms";
+        record.compute_paths = {verified, timed_out};
+        cyxwiz::RouteQualificationSnapshot snapshot;
+        snapshot.matrix_id = cyxwiz::kRouteQualificationMatrixId;
+        snapshot.pack_id = "test-pack";
+        snapshot.routes = {record};
+        const auto path = root / "round-trip.json";
+        std::string error;
+        REQUIRE(cyxwiz::SaveRouteQualificationSnapshotAtomic(path, snapshot, error));
+
+        cyxwiz::ClearRouteQualificationSnapshot();
+        const auto loaded = cyxwiz::LoadAndInstallRouteQualificationSnapshot(path);
+        INFO(loaded.message);
+        REQUIRE(loaded.loaded);
+        const auto installed = cyxwiz::GetRouteQualificationSnapshot();
+        REQUIRE(installed.has_value());
+        const auto& paths = installed->routes.front().compute_paths;
+        REQUIRE(paths.size() == 2);
+        CHECK(paths[0].family == verified.family);
+        CHECK(paths[0].provider_id == verified.provider_id);
+        CHECK(paths[0].status == verified.status);
+        CHECK(paths[0].result == verified.result);
+        CHECK(paths[0].reason.empty());
+        CHECK(paths[0].stage.empty());
+        CHECK(paths[0].largest_difference == Catch::Approx(verified.largest_difference));
+        CHECK(paths[0].check_ms == Catch::Approx(verified.check_ms));
+        CHECK(paths[0].module_file == verified.module_file);
+        CHECK(paths[0].module_version == verified.module_version);
+        CHECK(paths[0].module_abi == verified.module_abi);
+        CHECK(paths[0].module_sha256 == verified.module_sha256);
+        CHECK(paths[1].result == cyxwiz::ComputePathEvidenceResult::TimedOut);
+        CHECK(paths[1].reason == timed_out.reason);
+        CHECK(paths[1].stage == timed_out.stage);
+        CHECK(paths[1].detail == timed_out.detail);
+        CHECK(paths[1].module_abi == 0);
+    }
+
+    SECTION("an evidence file written before provider checks loads, with none") {
+        const auto path = root / "older.json";
+        std::ofstream(path) << R"({
+  "schema": 1,
+  "matrix_id": "cyxwiz-route-qualification-v1",
+  "pack_id": "older-pack",
+  "routes": [{
+    "backend": "cuda", "device_id": 0, "physical_fingerprint": null,
+    "provider": null, "driver_version": null, "runtime_version": null,
+    "pack_id": null, "display_name": null, "device_kind": null,
+    "identity_source": null, "operation_count": )"
+            << cyxwiz::kRouteQualificationOperationCount << R"(,
+    "pass_count": )" << cyxwiz::kRouteQualificationOperationCount << R"(,
+    "unavailable_count": 0, "failure_count": 0, "timeout_count": 0,
+    "crash_count": 0, "not_run_count": 0, "certified": true,
+    "benchmark_id": null, "benchmark_message": null
+  }]
+})";
+        const auto loaded = cyxwiz::LoadAndInstallRouteQualificationSnapshot(path);
+        INFO(loaded.message);
+        REQUIRE(loaded.loaded);
+        const auto installed = cyxwiz::GetRouteQualificationSnapshot();
+        REQUIRE(installed.has_value());
+        CHECK(installed->routes.front().certified);
+        CHECK(installed->routes.front().compute_paths.empty());
+    }
+
+    SECTION("one entry's JSON: a result this build does not know is not checked") {
+        cyxwiz::ComputePathEvidence evidence;
+        std::string error;
+        REQUIRE(cyxwiz::ParseComputePathEvidenceJson(
+            R"({"family":"recurrent","provider_id":"cyxwiz.nvidia-cublas-cell","result":"quarantined"})",
+            evidence, error));
+        CHECK(evidence.result == cyxwiz::ComputePathEvidenceResult::NotChecked);
+        CHECK_FALSE(cyxwiz::ParseComputePathEvidenceJson(R"({"family":"recurrent"})", evidence, error));
+        CHECK_FALSE(error.empty());
+        CHECK_FALSE(cyxwiz::ParseComputePathEvidenceJson("not json", evidence, error));
+        for (const auto result : {cyxwiz::ComputePathEvidenceResult::Verified,
+                                  cyxwiz::ComputePathEvidenceResult::Failed,
+                                  cyxwiz::ComputePathEvidenceResult::TimedOut,
+                                  cyxwiz::ComputePathEvidenceResult::Crashed,
+                                  cyxwiz::ComputePathEvidenceResult::Absent,
+                                  cyxwiz::ComputePathEvidenceResult::NotChecked}) {
+            CHECK(cyxwiz::ParseComputePathEvidenceResult(
+                      cyxwiz::ComputePathEvidenceResultName(result)) == result);
+        }
+    }
+
+    SECTION("compute_paths that is not a list rejects the file, as other malformed fields do") {
+        const auto path = root / "malformed.json";
+        std::ofstream(path) << R"({"schema":1,"matrix_id":"m","routes":[{"backend":"cpu","device_id":0,
+            "operation_count":)" << cyxwiz::kRouteQualificationOperationCount
+                            << R"(,"pass_count":)" << cyxwiz::kRouteQualificationOperationCount
+                            << R"(,"unavailable_count":0,"failure_count":0,"timeout_count":0,"crash_count":0,
+            "certified":true,"compute_paths":{"family":"recurrent"}}]})";
+        const auto loaded = cyxwiz::LoadAndInstallRouteQualificationSnapshot(path);
+        CHECK_FALSE(loaded.loaded);
+        CHECK(loaded.message == "Qualification route compute_paths must be an array");
+    }
+    std::filesystem::remove_all(root, cleanup_error);
 }
 
 TEST_CASE("Qualification cancellation preserves previously accepted evidence",

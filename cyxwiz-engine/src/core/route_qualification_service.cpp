@@ -1,5 +1,7 @@
 #include "route_qualification_service.h"
 
+#include <cyxwiz/backend_fallback_reason.h>
+
 #ifdef CYXWIZ_HAS_ARRAYFIRE
 #include <af/version.h>
 #endif
@@ -66,13 +68,31 @@ size_t CountPassedOperations(const std::string& output) {
     return count;
 }
 
+// The provider checks a batch probe has begun (its "provider_event ...
+// check=begin" lines, one per provider entry, after the route's operations)
+size_t CountProviderChecksBegun(const std::string& output) {
+    size_t count = 0;
+    size_t position = 0;
+    while ((position = output.find("provider_event ", position)) != std::string::npos) {
+        const size_t end = output.find('\n', position);
+        const std::string_view line = std::string_view(output).substr(
+            position, end == std::string::npos ? std::string::npos : end - position);
+        if (line.find(" check=begin") != std::string_view::npos) ++count;
+        position += 15;
+    }
+    return count;
+}
+
+// Each operation that passes, and each provider check that begins, gives
+// the batch probe one more per-operation window
 void ExtendBatchDeadline(const RouteProbeInvocation& invocation,
-                         const std::string& output, size_t& passed,
+                         const std::string& output, size_t& progressed,
                          std::chrono::steady_clock::time_point& deadline) {
     if (invocation.per_operation_timeout.count() <= 0) return;
-    const size_t now_passed = CountPassedOperations(output);
-    if (now_passed <= passed) return;
-    passed = now_passed;
+    const size_t passed = CountPassedOperations(output);
+    const size_t now_progressed = passed + CountProviderChecksBegun(output);
+    if (now_progressed <= progressed) return;
+    progressed = now_progressed;
     deadline = std::chrono::steady_clock::now() + invocation.per_operation_timeout;
     if (invocation.on_operation_passed) invocation.on_operation_passed(passed);
 }
@@ -110,6 +130,127 @@ std::string LastField(const std::string& text, std::string_view prefix) {
                                         : end - cursor);
     }
     return result;
+}
+
+// The provider checks a batch probe runs after the route's operations
+// (provider_plan_json, then per entry a provider_event "check=begin" line and
+// a provider_result_json line).
+constexpr std::string_view kProviderPlanLine = "provider_plan_json=";
+constexpr std::string_view kProviderResultLine = "provider_result_json=";
+constexpr std::string_view kProviderEventLine = "provider_event ";
+
+// Each line of the probe's output, without its line end
+template <typename Visit>
+void ForEachOutputLine(std::string_view output, Visit visit) {
+    size_t start = 0;
+    while (start < output.size()) {
+        size_t end = output.find('\n', start);
+        if (end == std::string_view::npos) end = output.size();
+        std::string_view line = output.substr(start, end - start);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        visit(line);
+        start = end + 1;
+    }
+}
+
+bool ProviderChecksBegan(std::string_view output) {
+    bool began = false;
+    ForEachOutputLine(output, [&began](std::string_view line) {
+        if (line.substr(0, kProviderPlanLine.size()) == kProviderPlanLine) began = true;
+    });
+    return began;
+}
+
+// What the provider checks of a batch probe found. A check that began and
+// has no result is the one the process ended in (crash, time-out, error
+// exit); the checks after it never ran.
+std::vector<ComputePathEvidence> ComputePathEvidenceFrom(
+    const RouteProbeResult& probe, int timeout_ms) {
+    std::vector<ComputePathEvidence> entries;
+    std::vector<bool> finished;
+    std::string began;
+    const auto index_of = [&entries](const std::string& family) {
+        for (size_t i = 0; i < entries.size(); ++i)
+            if (entries[i].family == family) return i;
+        return entries.size();
+    };
+    ForEachOutputLine(probe.output, [&](std::string_view line) {
+        if (line.substr(0, kProviderPlanLine.size()) == kProviderPlanLine) {
+            const auto plan = nlohmann::json::parse(
+                line.substr(kProviderPlanLine.size()), nullptr, false);
+            if (!plan.is_object() || !plan.contains("entries") ||
+                !plan.at("entries").is_array()) {
+                return;
+            }
+            for (const auto& planned : plan.at("entries")) {
+                if (!planned.is_object()) continue;
+                ComputePathEvidence entry;
+                entry.family = planned.value("family", std::string{});
+                entry.provider_id = planned.value("provider_id", std::string{});
+                entry.status = planned.value("status", std::string{});
+                if (entry.family.empty() || entry.provider_id.empty() ||
+                    index_of(entry.family) < entries.size()) {
+                    continue;
+                }
+                entry.detail = "Not checked: the probe ended before this check";
+                entries.push_back(std::move(entry));
+                finished.push_back(false);
+            }
+        } else if (line.substr(0, kProviderResultLine.size()) == kProviderResultLine) {
+            ComputePathEvidence entry;
+            std::string error;
+            if (!ParseComputePathEvidenceJson(
+                    line.substr(kProviderResultLine.size()), entry, error)) {
+                return;
+            }
+            const size_t at = index_of(entry.family);
+            if (at == entries.size()) {
+                entries.push_back(std::move(entry));
+                finished.push_back(true);
+            } else {
+                entries[at] = std::move(entry);
+                finished[at] = true;
+            }
+        } else if (line.substr(0, kProviderEventLine.size()) == kProviderEventLine &&
+                   line.find(" check=begin") != std::string_view::npos) {
+            began = LastField(std::string(line), "family=");
+        }
+    });
+    if (probe.status == RouteProbeStatus::Passed) return entries;
+
+    const size_t ended = index_of(began);
+    if (ended == entries.size() || finished[ended]) return entries;
+    ComputePathEvidence& entry = entries[ended];
+    entry.reason = BackendFallbackReasonName(
+        BackendFallbackReason::ProviderFailedVerification);
+    entry.stage = "process";
+    switch (probe.status) {
+        case RouteProbeStatus::TimedOut:
+            entry.result = ComputePathEvidenceResult::TimedOut;
+            entry.detail = "The check did not finish within " +
+                std::to_string(timeout_ms) + " ms";
+            break;
+        case RouteProbeStatus::Crashed: {
+            entry.result = ComputePathEvidenceResult::Crashed;
+            std::ostringstream code;
+            code << "0x" << std::hex << std::uppercase
+                 << static_cast<std::uint32_t>(probe.exit_code);
+            entry.detail = "The check ended the probe process (exit code " +
+                code.str() + ")";
+            break;
+        }
+        default:
+            entry.result = ComputePathEvidenceResult::Failed;
+            entry.detail = "The check stopped the probe process with exit code " +
+                std::to_string(probe.exit_code);
+            break;
+    }
+    for (size_t i = ended + 1; i < entries.size(); ++i) {
+        if (finished[i]) continue;
+        entries[i].detail = "Not checked: the check of " + began +
+            " ended the probe process first";
+    }
+    return entries;
 }
 
 int ParseErrorCode(const std::string& text) {
@@ -760,11 +901,11 @@ RouteProbeResult RunIsolatedRouteProbe(
     };
 
     auto deadline = std::chrono::steady_clock::now() + invocation.timeout;
-    size_t operations_passed = 0;
+    size_t batch_progress = 0;
     bool done = false;
     while (!done) {
         DrainPipe(read_pipe, result.output, invocation.output_limit_bytes);
-        ExtendBatchDeadline(invocation, result.output, operations_passed, deadline);
+        ExtendBatchDeadline(invocation, result.output, batch_progress, deadline);
         if (result.output.size() >= invocation.output_limit_bytes) {
             terminate();
             result.infrastructure_error = "Isolated route probe exceeded its output limit";
@@ -838,7 +979,7 @@ RouteProbeResult RunIsolatedRouteProbe(
     }
     fcntl(pipe_fds[0], F_SETFL, fcntl(pipe_fds[0], F_GETFL) | O_NONBLOCK);
     auto deadline = std::chrono::steady_clock::now() + invocation.timeout;
-    size_t operations_passed = 0;
+    size_t batch_progress = 0;
     int wait_status = 0;
     bool done = false;
     std::array<char, 4096> buffer{};
@@ -847,7 +988,7 @@ RouteProbeResult RunIsolatedRouteProbe(
                                    std::min(buffer.size(),
                                             invocation.output_limit_bytes - result.output.size()));
         if (count > 0) result.output.append(buffer.data(), static_cast<size_t>(count));
-        ExtendBatchDeadline(invocation, result.output, operations_passed, deadline);
+        ExtendBatchDeadline(invocation, result.output, batch_progress, deadline);
         if (result.output.size() >= invocation.output_limit_bytes) {
             kill(-child, SIGKILL);
             result.infrastructure_error = "Isolated route probe exceeded its output limit";
@@ -1234,9 +1375,29 @@ RouteQualificationRunResult RouteQualificationService::Verify(
             const size_t passed =
                 (std::min)(CountPassedOperations(probe.output), operations.size());
             record.pass_count = static_cast<int>(passed);
-            if (!(probe.status == RouteProbeStatus::Passed &&
-                  passed == operations.size())) {
+            // The provider checks run after every route operation passed:
+            // whatever they find, including a crash or a time-out of the
+            // process, is theirs and leaves the route's verdict alone
+            const bool every_operation_passed = passed == operations.size();
+            const bool provider_checks_began =
+                every_operation_passed && ProviderChecksBegan(probe.output);
+            if (provider_checks_began) {
+                record.compute_paths = ComputePathEvidenceFrom(
+                    probe, static_cast<int>(std::min<int64_t>(
+                               options.operation_timeout.count(),
+                               (std::numeric_limits<int>::max)())));
+            }
+            if (!(every_operation_passed &&
+                  (probe.status == RouteProbeStatus::Passed ||
+                   provider_checks_began))) {
                 const size_t failed_index = (std::min)(passed, operations.size() - 1);
+                // Every operation printed its pass and the process still did
+                // not end cleanly (before any provider check): the last
+                // operation's process is what failed, so it is not counted
+                // as passed (the counts must add up to the manifest)
+                if (every_operation_passed) {
+                    record.pass_count = static_cast<int>(passed - 1);
+                }
                 // A clean exit that skipped an operation is still a failure.
                 auto failed = probe;
                 if (failed.status == RouteProbeStatus::Passed) {

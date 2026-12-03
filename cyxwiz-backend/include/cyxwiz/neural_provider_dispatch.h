@@ -154,6 +154,75 @@ struct NeuralDispatchEvent {
 // Called on the thread that dispatches (as the host-sync observer is).
 using NeuralDispatchObserver = void (*)(const NeuralDispatchEvent& event);
 
+// ---- Qualification: is a declared provider path met on this device? ---------
+
+enum class ComputePathCheckResult {
+    // The provider took every reference request of the entry, ran a sample
+    // through the run's own entry point on the device, and its result matched
+    // the same code on ArrayFire's CPU backend
+    Verified,
+    // The provider serves the device and did not: it declined a reference
+    // request, another path ran, it failed, or its result differed
+    Failed,
+    // No provider serves the device for the family: `reason` says why (not
+    // installed, did not load, another ABI, ...)
+    Absent,
+    // The check could not be made: the entry names no provider that exists
+    // today, the thread is on another device, or ArrayFire's CPU backend
+    // could not be used for the reference
+    NotChecked,
+};
+CYXWIZ_API const char* ComputePathCheckResultName(ComputePathCheckResult result);
+
+struct ComputePathCheck {
+    GpuOperationFamily family = GpuOperationFamily::DeviceProbe;
+    DeviceType device = DeviceType::CPU;
+    std::string provider_id;  // the entry's
+    ComputePathStatus status = ComputePathStatus::Shipped;
+    ComputePathCheckResult result = ComputePathCheckResult::NotChecked;
+    // BackendFallbackReasonName: provider_failed_verification when Failed,
+    // the absence's reason when Absent; empty otherwise
+    std::string reason;
+    // The step that decided, when not Verified: "contract" (a reference
+    // request), "sample" (the run's entry point), "path" (what ran),
+    // "parity" (the result against the reference), "reference" (the CPU
+    // reference could not be made), "device" (the thread's device)
+    std::string stage;
+    std::string detail;  // what was found, in words
+    // The largest difference from the reference, relative to the
+    // reference's largest magnitude (0 for the exact device probe)
+    double largest_difference = 0.0;
+    double milliseconds = 0.0;  // the whole check, reference included
+    // The provider module the check ran against; empty where the device
+    // family has none. Evidence is applied only to the same module.
+    std::string module_file;
+    std::string module_version;
+    int module_abi = 0;
+    std::string module_sha256;
+};
+
+// The largest relative difference a Verified sample may have from the
+// reference (the parity tests hold the providers to tighter bounds).
+inline constexpr double kComputePathCheckTolerance = 1e-4;
+
+// Checks a Shipped or Experimental provider entry on `target`, which must be
+// the thread's ArrayFire device (the caller activates it). In order:
+//  - a provider serves the device (else Absent, with
+//    WhyNoNeuralProviderServes' reason);
+//  - the entry's provider takes each reference request
+//    (ReferenceProviderRequests) and is the one the registry finds;
+//  - a small forward sample of the family through the run's own entry point
+//    (the recurrent, attention and Conv2D layers, FusedMlp, the joint Adam
+//    step, PPO's sampling, loss and GAE; the device probe, y = 2x, must be
+//    exact), under the Fail provider policy, with a dispatch tally that must
+//    show the entry's provider ran every op of the sample;
+//  - the same code with the same inputs and parameters on ArrayFire's CPU
+//    backend, where no provider runs, as the reference.
+// Never throws; the thread is back on `target` when it returns. Changes no
+// registry state: applying a failure is the caller's (Verify's evidence).
+CYXWIZ_API ComputePathCheck QualifyDeclaredComputePath(const DeclaredComputePath& entry,
+                                                       const NeuralDeviceTarget& target);
+
 // An observer's scope on this thread: a run, or a test. It is also the scope
 // of "once" for NotServed: each scope hears of an unserved (layer, op, device
 // family) one time per cause (no provider, target mismatch), however often

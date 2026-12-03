@@ -232,6 +232,31 @@ process (the backend's file hash, which needs OpenSSL in the build; without
 it the hash is empty and says why). For the oneAPI provider it is its kernel
 library's.
 
+**The check is part of Verify.** `QualifyDeclaredComputePath(entry, target)`
+(`neural_provider_dispatch.h`) checks one Shipped or Experimental provider
+entry on the device the thread's ArrayFire is on: the provider must serve
+the device and take every reference request (`ReferenceProviderRequests`);
+the device probe must be exact; otherwise a small sample runs through the
+run's own entry point (the layer, `FusedMlp`, `AdamOptimizer::StepTogether`,
+the PPO kernels) under the `Fail` provider policy, the dispatch tally must
+show the entry's provider ran each op, and the result must match the same
+code on ArrayFire's CPU backend within `kComputePathCheckTolerance` (1e-4 of
+the reference's largest value). The answer is `Verified`, `Failed` (reason
+`provider_failed_verification`, with the step: contract, sample, path or
+parity), `Absent` (the absence's own reason) or `NotChecked` (another
+device, another provider found first, no CPU reference). It never throws,
+puts the thread back on its device and changes no registry state. The route
+probe (`cyxwiz-route-probe`) runs it for each entry of the route's device
+family after the whole operation manifest passed, in the same process:
+`provider_plan_json=`, then per entry a `provider_event ... check=begin`
+line and a `provider_result_json=` line. The route qualification service
+reads them into `RouteQualificationRecord::compute_paths`, an optional key
+of the evidence file (schema 1): a check the process ended in becomes
+`crashed`, `timed_out` or `failed`, the ones after it `not_checked`, and the
+route stays certified, so a pack install is neither refused nor rolled back
+for a provider. The evidence is recorded only; nothing applies it to the
+registry yet.
+
 **The target is the run's bound device.** Wherever the Engine binds a run's
 device (`ScopedExecutionDeviceContext`: training, Run Test, RL training; the
 policy's device for playback and the stress test), it also binds the

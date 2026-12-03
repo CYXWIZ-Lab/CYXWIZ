@@ -28,6 +28,7 @@ if(TARGET cyxwiz-backend)
     add_executable(cyxwiz-route-probe
         "${CMAKE_SOURCE_DIR}/tests/smoke/test_oneapi_operation_probe.cpp"
         "${_cyxwiz_installer_engine_dir}/src/core/arrayfire_backend_discovery_isolation.cpp"
+        "${_cyxwiz_installer_engine_dir}/src/core/route_qualification_snapshot.cpp"
         "${CMAKE_SOURCE_DIR}/tests/smoke/route_probe_flatten_contract.cpp"
         "${CMAKE_SOURCE_DIR}/tests/smoke/route_probe_dropout_contract.cpp"
     )

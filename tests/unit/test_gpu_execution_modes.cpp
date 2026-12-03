@@ -458,3 +458,227 @@ TEST_CASE("The dispatch tally counts per op, device family and layer", "[gpu_exe
     CHECK(found->op_code == NeuralOp::LstmForward);
     CHECK(tally.Find("LSTM", NeuralOp::LstmForward, DeviceType::CUDA) == nullptr);
 }
+
+// ---- Verify's provider check (QualifyDeclaredComputePath) -------------------
+
+namespace {
+
+// The thread on ArrayFire's backend `backend`, device 0, for the test; back
+// where it was afterwards. False when the backend has no device here.
+class ScopedArrayFireDevice {
+public:
+    explicit ScopedArrayFireDevice(af::Backend backend) : backend_(af::getActiveBackend()), device_(af::getDevice()) {
+        try {
+            af::setBackend(backend);
+            active_ = af::getDeviceCount() > 0;
+            if (active_) af::setDevice(0);
+        } catch (...) {
+            active_ = false;
+        }
+    }
+    ~ScopedArrayFireDevice() {
+        try {
+            af::setBackend(backend_);
+            af::setDevice(device_);
+        } catch (...) {
+        }
+    }
+    ScopedArrayFireDevice(const ScopedArrayFireDevice&) = delete;
+    ScopedArrayFireDevice& operator=(const ScopedArrayFireDevice&) = delete;
+    bool Active() const { return active_; }
+
+private:
+    af::Backend backend_;
+    int device_;
+    bool active_ = false;
+};
+
+// A provider on the CPU for the check's own decisions: no GPU is used. It
+// takes every request, declines every one, or has no use of the device.
+class QualifyStubProvider final : public cyxwiz::INeuralNetworkProvider {
+public:
+    enum class Answer { Takes, Declines, Unavailable };
+    QualifyStubProvider(const char* id, Answer answer) : id_(id), answer_(answer) {}
+    const char* ProviderId() const override { return id_; }
+    DeviceType Platform() const override { return DeviceType::CPU; }
+    std::string Version() const override { return std::string(id_) + " 0.0.1 / check fixture"; }
+    cyxwiz::NeuralCapability QueryCapability(const cyxwiz::NeuralOpRequest&) const override {
+        cyxwiz::NeuralCapability capability;
+        capability.supported = answer_ == Answer::Takes;
+        capability.reason = answer_ == Answer::Unavailable ? cyxwiz::BackendFallbackReason::OpenclProviderUnavailable
+                                                           : cyxwiz::BackendFallbackReason::NvidiaProviderUnsupportedContract;
+        capability.detail = answer_ == Answer::Unavailable ? "the fixture has no device here" : "the fixture declines";
+        return capability;
+    }
+    cyxwiz::NeuralResourceEstimate EstimateResources(const cyxwiz::NeuralOpRequest&) const override { return {}; }
+    cyxwiz::NeuralOpStatus Execute(const cyxwiz::NeuralOpRequest&, cyxwiz::NeuralOpBuffers&) override {
+        cyxwiz::NeuralOpStatus status;
+        status.detail = "the fixture runs nothing";
+        return status;
+    }
+
+private:
+    const char* id_;
+    Answer answer_;
+};
+
+// The device probe's entry, for a provider on the CPU (no such entry exists)
+DeclaredComputePath ProbeEntryOnCpu(const char* provider_id) {
+    DeclaredComputePath entry;
+    entry.family = GpuOperationFamily::DeviceProbe;
+    entry.device = DeviceType::CPU;
+    entry.mode = GpuExecutionMode::NativeProvider;
+    entry.provider_id = provider_id;
+    entry.status = ComputePathStatus::Experimental;
+    entry.reference = cyxwiz::compute_path_reference::Probe;
+    return entry;
+}
+
+}  // namespace
+
+// What the check decides when it cannot pass, each with its step and words.
+// Stub providers on the CPU: nothing runs on a GPU.
+TEST_CASE("Verify's provider check says why an entry is not verified",
+          "[gpu_execution][neural_provider][qualification]") {
+    using cyxwiz::ComputePathCheckResult;
+    using cyxwiz::QualifyDeclaredComputePath;
+    const ScopedArrayFireDevice cpu(AF_BACKEND_CPU);
+    REQUIRE(cpu.Active());
+    const cyxwiz::NeuralDeviceTarget target{DeviceType::CPU, 0};
+    const std::string failed_reason =
+        cyxwiz::BackendFallbackReasonName(cyxwiz::BackendFallbackReason::ProviderFailedVerification);
+    auto& registry = cyxwiz::NeuralProviderRegistry::Instance();
+    struct Removed {
+        cyxwiz::NeuralProviderRegistry& registry;
+        ~Removed() {
+            for (const char* id : {"cyxwiz.test-check-takes", "cyxwiz.test-check-second", "cyxwiz.test-check-declines",
+                                   "cyxwiz.test-check-unavailable"})
+                registry.UnregisterForTesting(id);
+        }
+    } removed{registry};
+
+    SECTION("an entry that names no provider today is not checked") {
+        const DeclaredComputePath* arrayfire = cyxwiz::FindDeclaredComputePath(GpuOperationFamily::Recurrent, DeviceType::CPU);
+        REQUIRE(arrayfire != nullptr);
+        const auto check = QualifyDeclaredComputePath(*arrayfire, target);
+        CHECK(check.result == ComputePathCheckResult::NotChecked);
+        CHECK(check.stage == "contract");
+        CHECK(check.reason.empty());
+    }
+    SECTION("another device than the entry's, or than the thread's, is not checked") {
+        const auto check = QualifyDeclaredComputePath(ProbeEntryOnCpu("cyxwiz.test-check-takes"), {DeviceType::METAL, 0});
+        CHECK(check.result == ComputePathCheckResult::NotChecked);
+        CHECK(check.stage == "device");
+        DeclaredComputePath on_metal = ProbeEntryOnCpu("cyxwiz.test-check-takes");
+        on_metal.device = DeviceType::METAL;
+        const auto thread = QualifyDeclaredComputePath(on_metal, {DeviceType::METAL, 0});
+        CHECK(thread.result == ComputePathCheckResult::NotChecked);
+        CHECK(thread.stage == "device");
+        INFO(thread.detail);
+        CHECK(thread.detail.find(std::string("ArrayFire's active device is ") +
+                                 cyxwiz::NeuralDevicePlatformName(DeviceType::CPU) + " device 0") !=
+              std::string::npos);
+    }
+    SECTION("no provider serves the device: absent, with the absence's reason") {
+        const auto check = QualifyDeclaredComputePath(ProbeEntryOnCpu("cyxwiz.test-check-takes"), target);
+        CHECK(check.result == ComputePathCheckResult::Absent);
+        CHECK(check.reason ==
+              cyxwiz::BackendFallbackReasonName(cyxwiz::BackendFallbackReason::ProviderNotOffered));
+        CHECK_FALSE(check.detail.empty());
+    }
+    SECTION("a provider with no use of the device is absent, with its own reason") {
+        registry.Register(std::make_shared<QualifyStubProvider>("cyxwiz.test-check-unavailable",
+                                                                QualifyStubProvider::Answer::Unavailable));
+        const auto check = QualifyDeclaredComputePath(ProbeEntryOnCpu("cyxwiz.test-check-unavailable"), target);
+        CHECK(check.result == ComputePathCheckResult::Absent);
+        CHECK(check.reason ==
+              cyxwiz::BackendFallbackReasonName(cyxwiz::BackendFallbackReason::OpenclProviderUnavailable));
+        CHECK(check.detail == "the fixture has no device here");
+    }
+    SECTION("a provider that declines its reference request failed, at the contract") {
+        registry.Register(std::make_shared<QualifyStubProvider>("cyxwiz.test-check-declines",
+                                                                QualifyStubProvider::Answer::Declines));
+        const auto check = QualifyDeclaredComputePath(ProbeEntryOnCpu("cyxwiz.test-check-declines"), target);
+        CHECK(check.result == ComputePathCheckResult::Failed);
+        CHECK(check.reason == failed_reason);
+        CHECK(check.stage == "contract");
+        CHECK(check.detail.find("declines device_probe at the reference size") != std::string::npos);
+        CHECK(check.detail.find("the fixture declines") != std::string::npos);
+    }
+    SECTION("a provider whose run fails failed, at the sample, under the Fail policy") {
+        registry.Register(
+            std::make_shared<QualifyStubProvider>("cyxwiz.test-check-takes", QualifyStubProvider::Answer::Takes));
+        const auto check = QualifyDeclaredComputePath(ProbeEntryOnCpu("cyxwiz.test-check-takes"), target);
+        CHECK(check.result == ComputePathCheckResult::Failed);
+        CHECK(check.reason == failed_reason);
+        CHECK(check.stage == "sample");
+        CHECK(check.detail.find("cyxwiz.test-check-takes") != std::string::npos);
+        // The check leaves the registry alone: applying a failure is the caller's
+        CHECK_FALSE(registry.FailedVerification("cyxwiz.test-check-takes", target));
+        // ... and the thread where it was
+        CHECK(af::getActiveBackend() == AF_BACKEND_CPU);
+    }
+    SECTION("another provider that takes the request first: the entry's is not what runs") {
+        registry.Register(
+            std::make_shared<QualifyStubProvider>("cyxwiz.test-check-takes", QualifyStubProvider::Answer::Takes));
+        registry.Register(
+            std::make_shared<QualifyStubProvider>("cyxwiz.test-check-second", QualifyStubProvider::Answer::Takes));
+        const auto check = QualifyDeclaredComputePath(ProbeEntryOnCpu("cyxwiz.test-check-second"), target);
+        CHECK(check.result == ComputePathCheckResult::NotChecked);
+        CHECK(check.stage == "path");
+        CHECK(check.detail.find("cyxwiz.test-check-takes takes device_probe first") != std::string::npos);
+    }
+}
+
+namespace {
+
+// Every Shipped and Experimental provider entry of `device` on its device 0,
+// as Verify's probe checks them. A Shipped entry must be verified; with
+// CYXWIZ_EXPECT_PATH=registry an absent shipped provider fails too. An
+// Experimental entry must not fail. Prints each check's time (the Verify
+// budget is a few seconds per route).
+void QualifyEveryEntryOn(DeviceType device, af::Backend backend) {
+    if (!DeviceFamilyPresent(device)) {
+        WARN(cyxwiz::NeuralDevicePlatformName(device) << ": this machine has no ArrayFire backend for it; not checked");
+        return;
+    }
+    const ScopedArrayFireDevice active(backend);
+    if (!active.Active()) {
+        WARN(cyxwiz::NeuralDevicePlatformName(device) << ": no device; not checked");
+        return;
+    }
+    const bool required = RegistryPathRequired();
+    double total_ms = 0.0;
+    for (size_t i = 0; i < cyxwiz::kDeclaredComputePathCount; ++i) {
+        const DeclaredComputePath& entry = cyxwiz::kDeclaredComputePaths[i];
+        if (entry.device != device || !cyxwiz::ComputePathRunsOnProvider(entry)) continue;
+        const cyxwiz::ComputePathCheck check = cyxwiz::QualifyDeclaredComputePath(entry, {device, 0});
+        total_ms += check.milliseconds;
+        const std::string said = EntryName(entry) + " (" + cyxwiz::ComputePathStatusName(entry.status) + "): " +
+                                 cyxwiz::ComputePathCheckResultName(check.result) + " " + check.stage + " " +
+                                 check.reason + " " + check.detail + ", largest difference " +
+                                 std::to_string(check.largest_difference) + ", " +
+                                 std::to_string(check.milliseconds) + " ms, module " + check.module_file + " " +
+                                 check.module_version;
+        INFO(said);
+        WARN(said);
+        CHECK(check.result != cyxwiz::ComputePathCheckResult::Failed);
+        if (entry.status != ComputePathStatus::Shipped) continue;
+        if (check.result == cyxwiz::ComputePathCheckResult::Absent && !required) continue;
+        CHECK(check.result == cyxwiz::ComputePathCheckResult::Verified);
+    }
+    WARN(cyxwiz::NeuralDevicePlatformName(device) << " device 0: every provider check took " << total_ms
+                                                   << " ms together");
+}
+
+}  // namespace
+
+TEST_CASE("Every shipped CUDA entry is verified on this machine's first CUDA device",
+          "[gpu_execution][neural_provider][qualification][cuda]") {
+    QualifyEveryEntryOn(DeviceType::CUDA, AF_BACKEND_CUDA);
+}
+
+TEST_CASE("Every shipped OpenCL entry is verified on this machine's first OpenCL device",
+          "[gpu_execution][neural_provider][qualification][opencl]") {
+    QualifyEveryEntryOn(DeviceType::OPENCL, AF_BACKEND_OPENCL);
+}

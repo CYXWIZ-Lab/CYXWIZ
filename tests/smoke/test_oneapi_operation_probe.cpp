@@ -9,8 +9,10 @@
 #include <nlohmann/json.hpp>
 
 #include <cyxwiz/device.h>
+#include <cyxwiz/gpu_execution_modes.h>
 #include <cyxwiz/layers/linear.h>
 #include <cyxwiz/loss.h>
+#include <cyxwiz/neural_provider_dispatch.h>
 #include <cyxwiz/tensor.h>
 
 #include "core/arrayfire_backend_discovery_isolation.h"
@@ -86,7 +88,16 @@ void Stage(const std::string &operation, const char *stage) {
 
 ProbeOptions ParseOptions(int argc, char **argv) {
   ProbeOptions options;
+  const char *const usage =
+      "usage: test_oneapi_operation_probe <operation> OR "
+      "--backend cpu|cuda|opencl|oneapi --device <id> --operation <name> OR "
+      "--enumerate-backend cpu|cuda|opencl|oneapi";
   if (argc == 2) {
+    // An option word alone (--help, a mistyped flag) is not an operation:
+    // it must not start the default backend
+    if (argv[1][0] == '-') {
+      throw std::invalid_argument(usage);
+    }
     options.operation = argv[1];
     return options;
   }
@@ -115,10 +126,7 @@ ProbeOptions ParseOptions(int argc, char **argv) {
     return options;
   }
   if (argc != 7) {
-    throw std::invalid_argument(
-        "usage: test_oneapi_operation_probe <operation> OR "
-        "--backend cpu|cuda|opencl|oneapi --device <id> --operation <name> OR "
-        "--enumerate-backend cpu|cuda|opencl|oneapi");
+    throw std::invalid_argument(usage);
   }
 
   for (int index = 1; index < argc; index += 2) {
@@ -548,6 +556,85 @@ void RunOperation(const ProbeOptions &options) {
   throw std::invalid_argument("unknown operation: " + operation);
 }
 
+// Whether this run is a route's whole released manifest in one process (the
+// batch Verify runs): only then do the provider checks follow.
+bool CoversTheManifest(const ProbeOptions &options) {
+  return std::all_of(std::begin(kRequiredOperations),
+                     std::end(kRequiredOperations),
+                     [&](std::string_view operation) {
+                       return std::find(options.operations.begin(),
+                                        options.operations.end(),
+                                        operation) != options.operations.end();
+                     });
+}
+
+// After every route operation passed, in the same process: each Shipped or
+// Experimental provider entry of the registry of record for this device
+// family, the device probe first. One provider_result_json line per entry;
+// a check that ends the process is attributed by its "check=begin" event.
+// Never for a CPU route: no provider serves the CPU.
+void RunProviderChecks(const ProbeOptions &options) {
+  if (options.device_type == cyxwiz::DeviceType::CPU)
+    return;
+  std::vector<const cyxwiz::DeclaredComputePath *> entries;
+  for (const auto &entry : cyxwiz::kDeclaredComputePaths) {
+    if (entry.device == options.device_type &&
+        cyxwiz::ComputePathRunsOnProvider(entry))
+      entries.push_back(&entry);
+  }
+  if (entries.empty())
+    return;
+  std::stable_partition(entries.begin(), entries.end(), [](const auto *entry) {
+    return entry->family == cyxwiz::GpuOperationFamily::DeviceProbe;
+  });
+
+  nlohmann::json planned = nlohmann::json::array();
+  for (const auto *entry : entries) {
+    planned.push_back(
+        {{"family", cyxwiz::GpuOperationFamilyName(entry->family)},
+         {"provider_id", entry->provider_id},
+         {"status", cyxwiz::ComputePathStatusName(entry->status)}});
+  }
+  std::cout << "provider_plan_json="
+            << nlohmann::json({{"schema", 1},
+                               {"backend", options.backend_name},
+                               {"device_id", options.device_id},
+                               {"entries", std::move(planned)}})
+                   .dump()
+            << std::endl;
+
+  active_operation = "provider_check";
+  const cyxwiz::NeuralDeviceTarget target{options.device_type,
+                                          options.device_id};
+  for (const auto *entry : entries) {
+    const char *family = cyxwiz::GpuOperationFamilyName(entry->family);
+    active_probe_stage = family;
+    std::cout << "provider_event schema=1 backend=" << options.backend_name
+              << " device_id=" << options.device_id << " family=" << family
+              << " provider=" << entry->provider_id << " check=begin"
+              << std::endl;
+    const cyxwiz::ComputePathCheck check =
+        cyxwiz::QualifyDeclaredComputePath(*entry, target);
+    cyxwiz::ComputePathEvidence evidence;
+    evidence.family = family;
+    evidence.provider_id = check.provider_id;
+    evidence.status = cyxwiz::ComputePathStatusName(check.status);
+    evidence.result = cyxwiz::ParseComputePathEvidenceResult(
+        cyxwiz::ComputePathCheckResultName(check.result));
+    evidence.reason = check.reason;
+    evidence.stage = check.stage;
+    evidence.detail = check.detail;
+    evidence.largest_difference = check.largest_difference;
+    evidence.check_ms = check.milliseconds;
+    evidence.module_file = check.module_file;
+    evidence.module_version = check.module_version;
+    evidence.module_abi = check.module_abi;
+    evidence.module_sha256 = check.module_sha256;
+    std::cout << "provider_result_json="
+              << cyxwiz::ComputePathEvidenceJson(evidence) << std::endl;
+  }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -622,6 +709,8 @@ int main(int argc, char **argv) {
                 << static_cast<int>(af::getActiveBackend())
                 << " effective_device=" << af::getDevice() << std::endl;
     }
+    if (CoversTheManifest(options))
+      RunProviderChecks(options);
     return 0;
   } catch (af::exception &error) {
     std::cerr << "probe_result schema=1 backend=" << active_backend_name
