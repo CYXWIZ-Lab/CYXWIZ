@@ -416,6 +416,11 @@ provider_absence::ModuleState OneapiKernelLibraryState() {
     return g_kernel_state.load();
 }
 
+// The kernel library's module identity (provider_modules::DescribeNeuralProviderModule)
+const char* OneapiKernelLibraryFile() { return kKernelLibrary; }
+
+int OneapiKernelLibraryAbi() { return CYXWIZ_ONEAPI_KERNELS_ABI; }
+
 void RegisterOneapiSyclNeuralProvider(NeuralProviderRegistry& registry) {
     // Where the provider modules are looked for: the library search path (the
     // oneAPI GPU pack's runtime folder), then beside the backend

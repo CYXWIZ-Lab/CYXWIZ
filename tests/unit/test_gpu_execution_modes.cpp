@@ -394,7 +394,7 @@ TEST_CASE("Shipped entries of the registry of record are served by their provide
         REQUIRE(!requests.empty());
         const auto provider = RegisteredProvider(entry.provider_id, entry.device);
         if (!provider) {
-            const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(entry.device, requests.front().op);
+            const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(target, requests.front().op);
             const std::string why = std::string(BackendFallbackReasonName(absence.reason)) + ": " + absence.Sentence();
             const bool present = DeviceFamilyPresent(entry.device);
             const bool cannot_ask = absence.reason == BackendFallbackReason::ProviderNotBuilt ||

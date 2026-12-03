@@ -92,6 +92,8 @@ const std::vector<cyxwiz::BackendFallbackReason>& AllReasons() {
         cyxwiz::BackendFallbackReason::ProviderNotOffered,
         cyxwiz::BackendFallbackReason::TargetMismatch,
         cyxwiz::BackendFallbackReason::ProviderLatched,
+        cyxwiz::BackendFallbackReason::ProviderFailedVerification,
+        cyxwiz::BackendFallbackReason::ProviderLoadFailed,
     };
     return reasons;
 }
@@ -193,6 +195,12 @@ TEST_CASE("Backend fallback reason names pin the persisted taxonomy contract",
     CHECK(std::string(BackendFallbackReasonName(
               BackendFallbackReason::ProviderLatched)) ==
           "provider_latched");
+    CHECK(std::string(BackendFallbackReasonName(
+              BackendFallbackReason::ProviderFailedVerification)) ==
+          "provider_failed_verification");
+    CHECK(std::string(BackendFallbackReasonName(
+              BackendFallbackReason::ProviderLoadFailed)) ==
+          "provider_load_failed");
 
 }
 

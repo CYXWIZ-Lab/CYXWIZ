@@ -69,6 +69,7 @@ a run computes, with one sentence saying what to do:
 | Reason | What you read | What to do |
 |---|---|---|
 | `provider_not_installed` | NVIDIA provider not installed | Install the CUDA GPU pack. |
+| `provider_load_failed` | NVIDIA provider did not load | The provider's file is installed and the system could not load it; the message names the file and the system's error. A library it needs may be missing (often the GPU driver's), or the file may be damaged: check the NVIDIA driver or reinstall the CUDA GPU pack, then start the Engine again. |
 | `provider_not_built` | NVIDIA provider not built | This build has no NVIDIA provider: install the CUDA GPU pack, or build with the `gpu-dev` preset. |
 | `provider_abi_mismatch` | NVIDIA provider from another Engine version | Install the CUDA GPU pack of this Engine version. |
 | `provider_disabled` | Neural providers turned off | Unset `CYXWIZ_DISABLE_NEURAL_PROVIDERS` and start again to use them. |
@@ -77,8 +78,11 @@ a run computes, with one sentence saying what to do:
 
 The OpenCL and oneAPI providers have the same reasons in their own words
 ("OpenCL provider not installed. Install the OpenCL GPU pack.", "OpenCL
-provider not built", "oneAPI kernel library not installed", "oneAPI kernel
-library from another Engine version"). The OpenCL provider is a module of its
+provider not built", "OpenCL provider did not load", "oneAPI kernel library
+not installed", "oneAPI kernel library from another Engine version"). A
+provider that is installed and does not load is reported as such, not as
+missing: installing the pack again does not help when a library it needs,
+such as the GPU driver's, is not on the machine. The OpenCL provider is a module of its
 own, like the NVIDIA one (`cyxwiz-opencl-provider`): it comes with the OpenCL
 GPU pack when the pack was made from a build that has it. The released OpenCL
 GPU pack does not carry it yet (the provider is experimental), so in a

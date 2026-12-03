@@ -146,7 +146,7 @@ inline std::vector<std::string> DispatchViolations(const NeuralDispatchTally& ta
         const NeuralDeviceTarget target = CaptureCurrentNeuralDeviceTarget();
         const NeuralDispatchTally::Entry* entry = tally.Find(layer, op, target.platform);
         if (!entry) {
-            const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(target.platform, op);
+            const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(target, op);
             const bool served = !NeuralProviderRegistry::Instance().ListServing(target).empty();
             violations.push_back(what + ": never asked of a provider" +
                                  (served ? std::string()

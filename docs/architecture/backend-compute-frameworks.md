@@ -63,13 +63,17 @@ convolution), with NVIDIA cuBLAS for the matrix multiplies.
   module exports `cyxwiz_nvidia_provider_abi` (must equal
   `CYXWIZ_NEURAL_PROVIDER_MODULE_ABI`, `neural_provider.h`),
   `cyxwiz_nvidia_provider_register` and
-  `cyxwiz_nvidia_provider_device_memory`. A missing module, or one that
-  cannot load (no NVIDIA driver: `nvcuda.dll`), counts as not found: one
-  Info log line per process in a build with the CUDA route, with the reason
-  (`provider_not_installed` when this build made the module,
-  `provider_not_built` otherwise) and what to do. A module with another ABI
-  number is not used (`provider_abi_mismatch`, a warning). A loaded one logs
-  "NVIDIA neural provider module loaded: <path>".
+  `cyxwiz_nvidia_provider_device_memory`. A missing module counts as not
+  found: one Info log line per process in a build with the CUDA route, with
+  the reason (`provider_not_installed` when this build made the module,
+  `provider_not_built` otherwise) and what to do. A module file that is there
+  and does not load (a library it needs is missing, such as the NVIDIA
+  driver's `nvcuda.dll`, or the file is damaged) is `provider_load_failed`, a
+  warning whose words name the file and the system's error, and say to check
+  the driver or reinstall the pack rather than to install it. The loader
+  shows no system dialog for such a file. A module with another ABI number is
+  not used (`provider_abi_mismatch`, a warning). A loaded one logs "NVIDIA
+  neural provider module loaded: <path>".
 - **Without it**, a CUDA run of a model with Conv2D does not start on CUDA:
   under the Compatibility policy it moves to ArrayFire CPU and says why;
   under Strict it refuses with the reason (TOFIX178 1.0(d)).
@@ -96,8 +100,9 @@ imports the system's OpenCL ICD loader, which the GPU driver installs.
   absence reasons are the NVIDIA module's: `provider_not_installed` ("OpenCL
   provider not installed. Install the OpenCL GPU pack.") when this build made
   the module and it is not there, `provider_not_built`,
-  `provider_abi_mismatch`, and `opencl_provider_unavailable` when it loaded
-  and found no OpenCL GPU.
+  `provider_load_failed` when its file is there and does not load (no OpenCL
+  ICD loader, `OpenCL.dll`, for example), `provider_abi_mismatch`, and
+  `opencl_provider_unavailable` when it loaded and found no OpenCL GPU.
 - **The oneAPI kernels** (`cyxwiz-oneapi-kernels`, built with the Intel DPC++
   compiler) are loaded by the oneAPI provider in the backend. It looks for
   them where the modules are looked for: on the library search path (the
@@ -198,14 +203,34 @@ the record is judged at the end.
 
 **At run time** an absent provider has a reason from the one taxonomy
 (`cyxwiz/backend_fallback_reason.h`): `provider_not_built`,
-`provider_not_installed`, `provider_abi_mismatch`, `provider_disabled` or
-`provider_not_offered` (no provider implements the operation for that device
-family: the designed ArrayFire path). `WhyNoNeuralProviderServes`
-(`neural_provider.h`) decides it. "Built" is judged by the compile define
-only when no module is found: a module that is found is used whatever the
-build flag says. `DispatchNeuralProviderOp` reports an operation no provider
-serves as `NotServed`, once per operation and observer scope (a run), not per
-call, and builds nothing when no one observes.
+`provider_not_installed`, `provider_load_failed` (the module file is there
+and the system could not load it), `provider_abi_mismatch`,
+`provider_disabled`, `provider_failed_verification` (the provider failed its
+check on that device) or `provider_not_offered` (no provider implements the
+operation for that device family: the designed ArrayFire path).
+`WhyNoNeuralProviderServes(target, op)` (`neural_provider.h`) decides it for
+a device (`NeuralDeviceTarget`: the device family and ArrayFire's device
+id). "Built" is judged by the compile define only when no module is found: a
+module that is found is used whatever the build flag says.
+`DispatchNeuralProviderOp` reports an operation no provider serves as
+`NotServed`, once per operation and observer scope (a run), not per call,
+and builds nothing when no one observes.
+
+**A failed check is per device.** `NeuralProviderRegistry::
+MarkFailedVerification(provider_id, target, detail)` records that a provider
+failed its check on one device; `ListServing` and `FindSupporting` then leave
+it out for that device only, so placement, Strict + path, the dispatch, the
+RL plans and the run record follow with no change of their own, and
+`WhyNoNeuralProviderServes` answers `provider_failed_verification` there.
+Another device of the same family keeps the provider.
+`ClearFailedVerification` takes the mark off; `FailedVerification` reads it.
+The identity a check is recorded against is the provider module's
+(`provider_modules::DescribeNeuralProviderModule`, internal to the backend):
+the provider id, the module file and where it was loaded from, its ABI
+number, the provider's `Version()` and the file's SHA-256, computed once per
+process (the backend's file hash, which needs OpenSSL in the build; without
+it the hash is empty and says why). For the oneAPI provider it is its kernel
+library's.
 
 **The target is the run's bound device.** Wherever the Engine binds a run's
 device (`ScopedExecutionDeviceContext`: training, Run Test, RL training; the

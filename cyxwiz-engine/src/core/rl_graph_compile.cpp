@@ -180,7 +180,7 @@ rl_device::NetworkForecast ForecastRLNetworks(const RLTrainingConfiguration& con
     const auto refused = [&](const NeuralOpRequest& r, const char* what) {
         const auto serving = registry.ListServing(r.target);
         if (serving.empty()) {
-            const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(r.target.platform, r.op);
+            const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(r.target, r.op);
             if (absence.fixable) forecast.missing_provider = absence.Sentence();
             else forecast.why = absence.name;
             forecast.reason = BackendFallbackReasonName(absence.reason);
@@ -196,7 +196,7 @@ rl_device::NetworkForecast ForecastRLNetworks(const RLTrainingConfiguration& con
         return forecast;
     };
     if (platform == DeviceType::CPU) {
-        const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(platform, NeuralOp::MlpForward);
+        const NeuralProviderAbsence absence = WhyNoNeuralProviderServes({platform, device_id}, NeuralOp::MlpForward);
         forecast.why = absence.name;
         forecast.reason = BackendFallbackReasonName(absence.reason);
         forecast.detail = absence.Sentence();

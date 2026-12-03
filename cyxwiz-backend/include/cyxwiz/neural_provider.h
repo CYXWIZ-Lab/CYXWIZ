@@ -487,25 +487,33 @@ struct NeuralProviderAbsence {
 // has a shipped or experimental provider entry on that device family.
 CYXWIZ_API bool NeuralProviderOfferedFor(DeviceType platform, NeuralOp op);
 
-// Why no registered provider serves `platform` for `op` in this process,
-// decided in this order:
+// Why no registered provider serves `target` (a device of a family) for `op`
+// in this process, decided in this order:
 //  - no provider is offered for the op on that family: provider_not_offered;
 //  - providers are turned off for the process: provider_disabled;
-//  - NVIDIA (CUDA): the module was found with another ABI or without its
-//    entry points: provider_abi_mismatch; it loaded and found no CUDA device:
-//    nvidia_provider_unavailable; it was not found: provider_not_installed
-//    when this build made the module (CYXWIZ_HAS_NVIDIA_DNN_PROVIDER), else
-//    provider_not_built. A module that is found is used whatever the build
-//    flag says, so "built" is judged by the define only when none is found;
+//  - a registered provider of the family failed its check on this device
+//    (NeuralProviderRegistry::MarkFailedVerification):
+//    provider_failed_verification;
+//  - NVIDIA (CUDA): the module file is there and the system could not load it
+//    (a library it needs is missing): provider_load_failed, its words naming
+//    the file and the system's error; it was found with another ABI or
+//    without its entry points: provider_abi_mismatch; it loaded and found no
+//    CUDA device: nvidia_provider_unavailable; it was not found:
+//    provider_not_installed when this build made the module
+//    (CYXWIZ_HAS_NVIDIA_DNN_PROVIDER), else provider_not_built. A module that
+//    is found is used whatever the build flag says, so "built" is judged by
+//    the define only when none is found;
 //  - OpenCL: the same as NVIDIA, for its module (cyxwiz-opencl-provider,
 //    CYXWIZ_HAS_OPENCL_DNN_PROVIDER), with opencl_provider_unavailable when it
 //    loaded and found no OpenCL GPU;
 //  - oneAPI: compiled out: provider_not_built; the kernel library is absent:
 //    provider_not_installed; it has another ABI: provider_abi_mismatch.
-// Meant for the case where ListServing is empty; when a provider does serve
-// the family, ask its QueryCapability instead.
-CYXWIZ_API NeuralProviderAbsence WhyNoNeuralProviderServes(DeviceType platform, NeuralOp op);
+// Meant for the case where ListServing(target) is empty; when a provider
+// does serve the device, ask its QueryCapability instead.
+CYXWIZ_API NeuralProviderAbsence WhyNoNeuralProviderServes(const NeuralDeviceTarget& target, NeuralOp op);
 // The words of `reason` on a device family, for any of the reasons above.
+// For provider_load_failed these are the general words; the file and the
+// system's error are in WhyNoNeuralProviderServes' answer.
 CYXWIZ_API NeuralProviderAbsence DescribeNeuralProviderAbsence(BackendFallbackReason reason, DeviceType platform);
 
 // The single provider registry (no parallel provider lists anywhere else).
@@ -523,15 +531,33 @@ public:
     void UnregisterForTesting(const std::string& provider_id);
     std::vector<std::shared_ptr<INeuralNetworkProvider>> List() const;
     // Registered providers whose Platform() serves the target's device
-    // family (device-keyed dispatch: stage 1 of lookup).
+    // family (device-keyed dispatch: stage 1 of lookup), less those that
+    // failed their check on the target's device (MarkFailedVerification).
     std::vector<std::shared_ptr<INeuralNetworkProvider>> ListServing(
         const NeuralDeviceTarget& target) const;
     // First provider SERVING request.target that reports Supported for the
     // exact tuple (stage 2), or nullptr — the caller (compiler placement,
     // layer dispatch) owns the fallback decision. Providers on other
-    // device families are never consulted.
+    // device families, and a provider that failed its check on the target's
+    // device, are never consulted.
     std::shared_ptr<INeuralNetworkProvider> FindSupporting(
         const NeuralOpRequest& request) const;
+
+    // A provider that failed its check (Verify) on one device: from then on
+    // ListServing and FindSupporting leave it out for that device only (the
+    // platform and the device id), so placement, Strict + path, the dispatch
+    // and the run record follow, and WhyNoNeuralProviderServes answers
+    // provider_failed_verification there. Another device of the same family
+    // keeps it. `detail` is what the check found. Marking again replaces the
+    // detail; the mark lasts until cleared or the process ends.
+    void MarkFailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target,
+                                const std::string& detail);
+    // Takes the mark off (a later check passed); nothing when there is none.
+    void ClearFailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target);
+    // Whether `provider_id` failed its check on `target`; `detail`, when
+    // given, gets what the check found.
+    bool FailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target,
+                            std::string* detail = nullptr) const;
 
     NeuralProviderRegistry(const NeuralProviderRegistry&) = delete;
     NeuralProviderRegistry& operator=(const NeuralProviderRegistry&) = delete;

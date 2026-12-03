@@ -75,7 +75,7 @@ std::vector<Tensor> RunFused(const NeuralOpRequest& r, const std::vector<const T
     std::string why = status.detail;
     if (!asked) {  // declined: the serving provider's own reason (a row limit, say)
         const auto serving = NeuralProviderRegistry::Instance().ListServing(r.target);
-        why = serving.empty() ? WhyNoNeuralProviderServes(r.target.platform, r.op).Sentence()
+        why = serving.empty() ? WhyNoNeuralProviderServes(r.target, r.op).Sentence()
                               : std::string(serving.front()->ProviderId()) + " declined it: " +
                                     serving.front()->QueryCapability(r).detail;
     }
@@ -184,7 +184,7 @@ std::unique_ptr<FusedMlp> FusedMlp::For(SequentialModel& model, Refusal& refusal
         const auto serving = registry.ListServing(r.target);
         if (serving.empty()) {
             refusal.no_provider = true;
-            refusal.absence = WhyNoNeuralProviderServes(r.target.platform, r.op);
+            refusal.absence = WhyNoNeuralProviderServes(r.target, r.op);
             refusal.reason = BackendFallbackReasonName(refusal.absence.reason);
             why = refusal.absence.fixable ? refusal.absence.Sentence() : refusal.absence.name;
         } else {

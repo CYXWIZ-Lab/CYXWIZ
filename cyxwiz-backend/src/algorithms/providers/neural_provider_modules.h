@@ -12,12 +12,19 @@
 //   int  cyxwiz_<name>_abi()                                  CYXWIZ_NEURAL_PROVIDER_MODULE_ABI
 //   void cyxwiz_<name>_register(cyxwiz::NeuralProviderRegistry*)
 // and the optional entry points named below. A module with another ABI number,
-// or without those two, is not used (provider_abi_mismatch).
+// or without those two, is not used (provider_abi_mismatch). A module file that
+// is there and does not load (a library it needs is missing) is
+// provider_load_failed, with the file and the system's words.
 
 #include "neural_provider_absence.h"
 
+#include "cyxwiz/api_export.h"
+#include "cyxwiz/device_type.h"
+
 #include <cstddef>
 #include <filesystem>
+#include <optional>
+#include <string>
 
 namespace cyxwiz {
 class NeuralProviderRegistry;
@@ -32,6 +39,59 @@ enum class Module { Nvidia, Opencl };
 // How the one load attempt of the process found the module (made now when
 // nothing asked before): the fact the absence reasons are decided from.
 provider_absence::ModuleState State(Module module);
+
+// When that attempt found the module's file and the system could not load it
+// (State() is LoadFailed): the file and the system's words ("The specified
+// module could not be found, error 126"); both empty otherwise.
+struct LoadFailure {
+    std::filesystem::path file;
+    std::string error;
+};
+LoadFailure LoadFailureOf(Module module);
+// The words of provider_load_failed on a device family with the file and the
+// system's words (WhyNoNeuralProviderServes gives these for the process's
+// own module). Exported for the tests.
+CYXWIZ_API NeuralProviderAbsence DescribeLoadFailure(DeviceType platform, const LoadFailure& failure);
+
+// What a device family's provider module is, in this process: the identity
+// a check of the provider (Verify) is recorded against. For the NVIDIA and
+// OpenCL providers their module; for the oneAPI provider its kernel library
+// (cyxwiz-oneapi-kernels), whose provider is in the backend.
+struct ModuleIdentity {
+    std::string provider_id;  // the provider the module carries (the registry of record's id)
+    std::string file_name;    // "cyxwiz-nvidia-provider.dll"
+    // The file the process loaded, or found and could not use (LoadFailed,
+    // WrongAbi); empty when none was found.
+    std::filesystem::path path;
+    provider_absence::ModuleState state = provider_absence::ModuleState::NotFound;
+    // The module's ABI number as its entry point gave it (0 without one); for
+    // the oneAPI kernel library, the number it was loaded with once its
+    // provider registered.
+    int abi = 0;
+    // The registered provider's Version() (provider semver and toolkit);
+    // empty when no provider of the module is registered (none found a
+    // device, or providers are turned off).
+    std::string version;
+    // The file's SHA-256, 64 lowercase hex characters, computed once per
+    // process at the first call; empty with why in sha256_error when it could
+    // not be (no file, or a backend built without OpenSSL).
+    std::string sha256;
+    std::string sha256_error;
+};
+// The identity of the provider module of `platform`; no value for a device
+// family without one in this build (the CPU, Metal, Vulkan; oneAPI when the
+// build has no oneAPI provider). Exported for the tests and for the Verify
+// probe; not part of the plugin SDK.
+CYXWIZ_API std::optional<ModuleIdentity> DescribeNeuralProviderModule(DeviceType platform);
+
+// Test-only: what the loader makes of the file at `path` as `module`'s file,
+// by the rules of the one load attempt (file there and not loadable:
+// LoadFailed with the system's words in `error`; loaded: its entry points
+// and ABI checked), without registering anything and without changing the
+// process's own verdict. The library is released again.
+CYXWIZ_API provider_absence::ModuleState CheckProviderModuleFileForTesting(Module module,
+                                                                           const std::filesystem::path& path,
+                                                                           std::string& error);
 
 // An entry point of the loaded module by name; null when the module is not
 // loaded or has no such entry point.

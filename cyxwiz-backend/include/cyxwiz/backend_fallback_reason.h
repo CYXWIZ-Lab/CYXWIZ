@@ -69,6 +69,15 @@ enum class BackendFallbackReason {
     ProviderNotOffered,
     TargetMismatch,
     ProviderLatched,
+    // Appended (the compute path standard, qualification):
+    //  - FailedVerification: the provider is installed and loaded, and failed
+    //    its check (Verify) on this device: it is left out on this device
+    //    only, and another device of the family keeps it.
+    //  - LoadFailed: the provider's module file is installed, and the system
+    //    could not load it (a library it needs is missing, or the file is
+    //    damaged). Not "not installed": the fix is not to install a pack.
+    ProviderFailedVerification,
+    ProviderLoadFailed,
 };
 
 constexpr const char* BackendFallbackReasonName(BackendFallbackReason reason) {
@@ -131,6 +140,10 @@ constexpr const char* BackendFallbackReasonName(BackendFallbackReason reason) {
         return "target_mismatch";
     case BackendFallbackReason::ProviderLatched:
         return "provider_latched";
+    case BackendFallbackReason::ProviderFailedVerification:
+        return "provider_failed_verification";
+    case BackendFallbackReason::ProviderLoadFailed:
+        return "provider_load_failed";
     }
     return "backend_internal_error";
 }

@@ -19,10 +19,10 @@ thread_local NeuralDispatchObserver g_dispatch_observer = nullptr;
 thread_local NeuralProviderFailurePolicy g_failure_policy = NeuralProviderFailurePolicy::FallBack;
 
 // Why an op was not served, as part of the "once" key, so one cause never
-// hides another: no provider serves the device family (its reason, from
-// WhyNoNeuralProviderServes, is a fact of the process and does not change
-// within a run), or the request or the thread is off the run's bound device
-// (target_mismatch).
+// hides another: no provider serves the device (its reason, from
+// WhyNoNeuralProviderServes, is a fact of the process or of the device's last
+// check, and is reported once per run), or the request or the thread is off
+// the run's bound device (target_mismatch).
 enum class NotServedCause { NoProvider, TargetMismatch };
 
 // What each observer scope on this thread has already heard is not served:
@@ -109,7 +109,7 @@ bool FirstInScope(const NeuralOpRequest& request, const char* layer, NotServedCa
 // only with an observer set, so an unobserved call builds nothing.
 void ReportNotServedOnce(const NeuralOpRequest& request, const char* layer) {
     if (!FirstInScope(request, layer, NotServedCause::NoProvider)) return;
-    const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(request.target.platform, request.op);
+    const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(request.target, request.op);
     NeuralDispatchEvent event = MakeEvent(request, layer, nullptr, NeuralDispatchOutcome::NotServed);
     event.reason = BackendFallbackReasonName(absence.reason);
     event.detail = absence.Sentence();

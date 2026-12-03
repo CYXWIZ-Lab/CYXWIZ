@@ -6,10 +6,17 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "algorithms/providers/neural_provider_absence.h"
+#include "algorithms/providers/neural_provider_modules.h"
+#include "core/sha256_digest.h"
 
+#include <cyxwiz/gpu_execution_modes.h>
 #include <cyxwiz/neural_provider.h>
+#include <cyxwiz/utilities.h>
 
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 
@@ -348,6 +355,34 @@ TEST_CASE("An absent neural provider has a reason",
         CHECK(Reason(DeviceType::CUDA, NeuralOp::PpoGae, everything) == BackendFallbackReason::ProviderDisabled);
         CHECK(Reason(DeviceType::OPENCL, NeuralOp::GruBackward, everything) == BackendFallbackReason::ProviderDisabled);
     }
+    SECTION("a module file that is there and does not load is not 'not installed'") {
+        Facts facts;
+        facts.nvidia_built = true;
+        facts.nvidia_module = ModuleState::LoadFailed;
+        CHECK(Reason(DeviceType::CUDA, NeuralOp::MlpForward, facts) == BackendFallbackReason::ProviderLoadFailed);
+        // Found, so the build flag does not decide
+        facts.nvidia_built = false;
+        CHECK(Reason(DeviceType::CUDA, NeuralOp::MlpForward, facts) == BackendFallbackReason::ProviderLoadFailed);
+        facts.opencl_module = ModuleState::LoadFailed;
+        CHECK(Reason(DeviceType::OPENCL, NeuralOp::LstmForward, facts) == BackendFallbackReason::ProviderLoadFailed);
+        // Nothing offered and turned off still come first
+        CHECK(Reason(DeviceType::OPENCL, NeuralOp::MlpForward, facts) == BackendFallbackReason::ProviderNotOffered);
+        facts.disabled = true;
+        CHECK(Reason(DeviceType::CUDA, NeuralOp::MlpForward, facts) == BackendFallbackReason::ProviderDisabled);
+    }
+    SECTION("a provider that failed its check on the device is absent there with that reason") {
+        Facts facts;
+        facts.nvidia_built = true;
+        facts.nvidia_module = ModuleState::Present;
+        facts.failed_verification = true;
+        CHECK(Reason(DeviceType::CUDA, NeuralOp::GruForward, facts) == BackendFallbackReason::ProviderFailedVerification);
+        facts.opencl_module = ModuleState::Present;
+        CHECK(Reason(DeviceType::OPENCL, NeuralOp::AttentionForward, facts) ==
+              BackendFallbackReason::ProviderFailedVerification);
+        CHECK(Reason(DeviceType::OPENCL, NeuralOp::PpoLoss, facts) == BackendFallbackReason::ProviderNotOffered);
+        facts.disabled = true;
+        CHECK(Reason(DeviceType::CUDA, NeuralOp::GruForward, facts) == BackendFallbackReason::ProviderDisabled);
+    }
 }
 
 TEST_CASE("What each provider family offers is declared",
@@ -433,12 +468,45 @@ TEST_CASE("An absence reason has a name and one sentence saying what to do",
     CHECK(designed.name == "No provider is offered for this on the CPU");
     CHECK(designed.fix == "ArrayFire runs it by design; there is nothing to install.");
 
+    // A provider that failed its check on the device: run the check again
+    const auto failed_check =
+        DescribeNeuralProviderAbsence(BackendFallbackReason::ProviderFailedVerification, DeviceType::CUDA);
+    CHECK(failed_check.reason == BackendFallbackReason::ProviderFailedVerification);
+    CHECK(failed_check.fixable);
+    CHECK(failed_check.Sentence() ==
+          "NVIDIA provider failed its check on this device. Run Verify again in Preferences > Devices.");
+    CHECK(DescribeNeuralProviderAbsence(BackendFallbackReason::ProviderFailedVerification, DeviceType::OPENCL).name ==
+          "OpenCL provider failed its check on this device");
+
+    // A module that is installed and does not load: not "install the pack"
+    const auto not_loaded = DescribeNeuralProviderAbsence(BackendFallbackReason::ProviderLoadFailed, DeviceType::CUDA);
+    CHECK(not_loaded.reason == BackendFallbackReason::ProviderLoadFailed);
+    CHECK(not_loaded.fixable);
+    CHECK(not_loaded.name == "NVIDIA provider did not load");
+    CHECK(not_loaded.fix ==
+          "Its file is installed but did not load: a library it needs may be missing, or the file may be damaged. "
+          "Check the NVIDIA driver or reinstall the CUDA GPU pack, then start the Engine again.");
+    CHECK(not_loaded.fix.find("Install the") == std::string::npos);
+    // With the file and the system's words, as the registry gives them for its own module
+    cyxwiz::provider_modules::LoadFailure failure;
+    failure.file = std::filesystem::path("runtime") / "cyxwiz-opencl-provider.dll";
+    failure.error = "The specified module could not be found, error 126";
+    const auto opencl_not_loaded = cyxwiz::provider_modules::DescribeLoadFailure(DeviceType::OPENCL, failure);
+    CHECK(opencl_not_loaded.reason == BackendFallbackReason::ProviderLoadFailed);
+    CHECK(opencl_not_loaded.name == "OpenCL provider did not load");
+    CHECK(opencl_not_loaded.fix ==
+          failure.file.string() +
+              " is installed but did not load (The specified module could not be found, error 126): a library it "
+              "needs may be missing, or the file may be damaged. Check the GPU's OpenCL driver or reinstall the "
+              "OpenCL GPU pack, then start the Engine again.");
+
     // Every reason of the family has words, and they end as a sentence does
     for (const auto reason :
          {BackendFallbackReason::ProviderNotBuilt, BackendFallbackReason::ProviderNotInstalled,
           BackendFallbackReason::ProviderAbiMismatch, BackendFallbackReason::ProviderDisabled,
           BackendFallbackReason::ProviderNotOffered, BackendFallbackReason::NvidiaProviderUnavailable,
-          BackendFallbackReason::OpenclProviderUnavailable, BackendFallbackReason::OneapiProviderUnavailable}) {
+          BackendFallbackReason::OpenclProviderUnavailable, BackendFallbackReason::OneapiProviderUnavailable,
+          BackendFallbackReason::ProviderFailedVerification, BackendFallbackReason::ProviderLoadFailed}) {
         for (const auto platform : {DeviceType::CUDA, DeviceType::OPENCL, DeviceType::ONEAPI, DeviceType::CPU}) {
             const auto words = DescribeNeuralProviderAbsence(reason, platform);
             INFO(cyxwiz::BackendFallbackReasonName(reason) << " on " << cyxwiz::NeuralDevicePlatformName(platform));
@@ -457,18 +525,18 @@ TEST_CASE("The registry says why no provider serves a device in this process",
     using cyxwiz::NeuralOp;
     using cyxwiz::WhyNoNeuralProviderServes;
 
-    CHECK(WhyNoNeuralProviderServes(DeviceType::CPU, NeuralOp::LstmForward).reason ==
+    CHECK(WhyNoNeuralProviderServes({DeviceType::CPU, 0}, NeuralOp::LstmForward).reason ==
           BackendFallbackReason::ProviderNotOffered);
-    CHECK(WhyNoNeuralProviderServes(DeviceType::OPENCL, NeuralOp::PpoSample).reason ==
+    CHECK(WhyNoNeuralProviderServes({DeviceType::OPENCL, 0}, NeuralOp::PpoSample).reason ==
           BackendFallbackReason::ProviderNotOffered);
 
     struct Restore {
         ~Restore() { cyxwiz::SetNeuralProvidersDisabledForTesting(false); }
     } restore;
     cyxwiz::SetNeuralProvidersDisabledForTesting(true);
-    CHECK(WhyNoNeuralProviderServes(DeviceType::CUDA, NeuralOp::MlpForward).reason ==
+    CHECK(WhyNoNeuralProviderServes({DeviceType::CUDA, 0}, NeuralOp::MlpForward).reason ==
           BackendFallbackReason::ProviderDisabled);
-    CHECK(WhyNoNeuralProviderServes(DeviceType::CPU, NeuralOp::MlpForward).reason ==
+    CHECK(WhyNoNeuralProviderServes({DeviceType::CPU, 0}, NeuralOp::MlpForward).reason ==
           BackendFallbackReason::ProviderNotOffered);
     cyxwiz::SetNeuralProvidersDisabledForTesting(false);
 
@@ -477,36 +545,40 @@ TEST_CASE("The registry says why no provider serves a device in this process",
     // question is not asked.
     auto& registry = cyxwiz::NeuralProviderRegistry::Instance();
     if (registry.ListServing({DeviceType::CUDA, 0}).empty()) {
-        const auto reason = WhyNoNeuralProviderServes(DeviceType::CUDA, NeuralOp::MlpForward).reason;
+        const auto reason = WhyNoNeuralProviderServes({DeviceType::CUDA, 0}, NeuralOp::MlpForward).reason;
 #ifdef CYXWIZ_HAS_NVIDIA_DNN_PROVIDER
         // The build made the module: it is beside the backend, so "not built"
         // and "not installed" cannot be the answer on a build tree
         CHECK((reason == BackendFallbackReason::NvidiaProviderUnavailable ||
                reason == BackendFallbackReason::ProviderAbiMismatch ||
+               reason == BackendFallbackReason::ProviderLoadFailed ||
                reason == BackendFallbackReason::ProviderNotInstalled));
         CHECK(reason != BackendFallbackReason::ProviderNotBuilt);
 #else
         CHECK((reason == BackendFallbackReason::ProviderNotBuilt ||
                reason == BackendFallbackReason::ProviderAbiMismatch ||
+               reason == BackendFallbackReason::ProviderLoadFailed ||
                reason == BackendFallbackReason::NvidiaProviderUnavailable));
 #endif
     }
     if (registry.ListServing({DeviceType::OPENCL, 0}).empty()) {
-        const auto reason = WhyNoNeuralProviderServes(DeviceType::OPENCL, NeuralOp::LstmForward).reason;
+        const auto reason = WhyNoNeuralProviderServes({DeviceType::OPENCL, 0}, NeuralOp::LstmForward).reason;
 #ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
         // The build made the module: beside the backend it found no OpenCL
         // GPU; moved away, it is not installed
         CHECK((reason == BackendFallbackReason::OpenclProviderUnavailable ||
                reason == BackendFallbackReason::ProviderAbiMismatch ||
+               reason == BackendFallbackReason::ProviderLoadFailed ||
                reason == BackendFallbackReason::ProviderNotInstalled));
 #else
         CHECK((reason == BackendFallbackReason::ProviderNotBuilt ||
                reason == BackendFallbackReason::ProviderAbiMismatch ||
+               reason == BackendFallbackReason::ProviderLoadFailed ||
                reason == BackendFallbackReason::OpenclProviderUnavailable));
 #endif
     }
 #ifndef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER
-    CHECK(WhyNoNeuralProviderServes(DeviceType::ONEAPI, NeuralOp::AttentionForward).reason ==
+    CHECK(WhyNoNeuralProviderServes({DeviceType::ONEAPI, 0}, NeuralOp::AttentionForward).reason ==
           BackendFallbackReason::ProviderNotBuilt);
 #endif
 #ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
@@ -516,13 +588,233 @@ TEST_CASE("The registry says why no provider serves a device in this process",
     if (!ProviderModuleBesideTests("cyxwiz-opencl-provider")) {
         CHECK(registry.ListServing({DeviceType::OPENCL, 0}).empty());
         for (const NeuralOp op : {NeuralOp::LstmForward, NeuralOp::GruBackward, NeuralOp::AttentionForward}) {
-            const auto absence = WhyNoNeuralProviderServes(DeviceType::OPENCL, op);
+            const auto absence = WhyNoNeuralProviderServes({DeviceType::OPENCL, 0}, op);
             CHECK(absence.reason == BackendFallbackReason::ProviderNotInstalled);
             CHECK(absence.Sentence() == "OpenCL provider not installed. Install the OpenCL GPU pack.");
         }
         CHECK(cyxwiz::OpenclProviderRetentionFloorHidden() == 16);
     }
 #endif
+}
+
+// The registry's veto (the compute path standard, qualification): a provider
+// that failed its check on one device is left out there, for every reader of
+// the registry, with its reason; another device of the family keeps it. A
+// stub provider on CUDA: no GPU is used, and a real CUDA provider, when one is
+// registered, declines the stub's tuple (Float64), as the dispatch test above
+// relies on.
+TEST_CASE("A provider that failed its check on a device is absent there, with its reason; another device keeps it",
+          "[gpu_execution][neural_provider][absence]") {
+    using cyxwiz::BackendFallbackReason;
+    using cyxwiz::DeviceType;
+    using cyxwiz::NeuralOp;
+    using cyxwiz::WhyNoNeuralProviderServes;
+    constexpr const char* kStub = "cyxwiz.test-stub-checked";
+    const cyxwiz::NeuralDeviceTarget checked{DeviceType::CUDA, 0};
+    const cyxwiz::NeuralDeviceTarget other{DeviceType::CUDA, 1};
+    auto& registry = cyxwiz::NeuralProviderRegistry::Instance();
+    struct Removed {
+        cyxwiz::NeuralProviderRegistry& registry;
+        const cyxwiz::NeuralDeviceTarget target;
+        ~Removed() {
+            registry.ClearFailedVerification("cyxwiz.test-stub-checked", target);
+            registry.UnregisterForTesting("cyxwiz.test-stub-checked");
+        }
+    } removed{registry, checked};
+    registry.Register(std::make_shared<PlatformStubProvider>(kStub, DeviceType::CUDA));
+
+    const auto serves = [&](const cyxwiz::NeuralDeviceTarget& target) {
+        for (const auto& provider : registry.ListServing(target))
+            if (std::string(provider->ProviderId()) == kStub) return true;
+        return false;
+    };
+    const auto request_on = [](const cyxwiz::NeuralDeviceTarget& target) {
+        cyxwiz::NeuralOpRequest request = MakeFixtureRequest(target.platform);
+        request.target = target;
+        return request;
+    };
+    REQUIRE(serves(checked));
+    REQUIRE(registry.FindSupporting(request_on(checked)) != nullptr);
+    CHECK_FALSE(registry.FailedVerification(kStub, checked));
+
+    registry.MarkFailedVerification(kStub, checked, "the device probe's output differed from 2x");
+    std::string detail;
+    CHECK(registry.FailedVerification(kStub, checked, &detail));
+    CHECK(detail == "the device probe's output differed from 2x");
+    // Per device: the same family's other device, and another family, keep it
+    CHECK_FALSE(registry.FailedVerification(kStub, other));
+    CHECK_FALSE(registry.FailedVerification(kStub, {DeviceType::OPENCL, 0}));
+
+    // Absent on the checked device for every reader: the list and the lookup
+    CHECK_FALSE(serves(checked));
+    CHECK(registry.FindSupporting(request_on(checked)) == nullptr);
+    // ... with its reason, in plain words
+    const auto absence = WhyNoNeuralProviderServes(checked, NeuralOp::LstmForward);
+    CHECK(absence.reason == BackendFallbackReason::ProviderFailedVerification);
+    CHECK(absence.Sentence() ==
+          "NVIDIA provider failed its check on this device. Run Verify again in Preferences > Devices.");
+    // The other device keeps it
+    CHECK(serves(other));
+    const auto other_pick = registry.FindSupporting(request_on(other));
+    REQUIRE(other_pick != nullptr);
+    CHECK(std::string(other_pick->ProviderId()) == kStub);
+    CHECK(WhyNoNeuralProviderServes(other, NeuralOp::LstmForward).reason !=
+          BackendFallbackReason::ProviderFailedVerification);
+
+    // Turned off and nothing offered still come first
+    {
+        struct Restore {
+            ~Restore() { cyxwiz::SetNeuralProvidersDisabledForTesting(false); }
+        } restore;
+        cyxwiz::SetNeuralProvidersDisabledForTesting(true);
+        CHECK(WhyNoNeuralProviderServes(checked, NeuralOp::LstmForward).reason ==
+              BackendFallbackReason::ProviderDisabled);
+    }
+    CHECK(WhyNoNeuralProviderServes({DeviceType::CPU, 0}, NeuralOp::LstmForward).reason ==
+          BackendFallbackReason::ProviderNotOffered);
+
+    // Marking again replaces what was found; clearing gives the device back
+    registry.MarkFailedVerification(kStub, checked, "a later check differed too");
+    CHECK(registry.FailedVerification(kStub, checked, &detail));
+    CHECK(detail == "a later check differed too");
+    registry.ClearFailedVerification(kStub, checked);
+    CHECK_FALSE(registry.FailedVerification(kStub, checked));
+    CHECK(serves(checked));
+    const auto back = registry.FindSupporting(request_on(checked));
+    REQUIRE(back != nullptr);
+    CHECK(std::string(back->ProviderId()) == kStub);
+    CHECK(WhyNoNeuralProviderServes(checked, NeuralOp::LstmForward).reason !=
+          BackendFallbackReason::ProviderFailedVerification);
+}
+
+// The loader tells a module file that is there and cannot be loaded (a
+// library it needs is missing, a damaged file) from one that is not
+// installed, by the rules of the process's one load attempt. A zero-byte file
+// under the module's name stands in for it: every system refuses to load it.
+TEST_CASE("A provider module file that is there and does not load is not reported as not installed",
+          "[gpu_execution][neural_provider][absence]") {
+    namespace fs = std::filesystem;
+    using cyxwiz::DeviceType;
+    using cyxwiz::provider_absence::ModuleState;
+    using cyxwiz::provider_modules::CheckProviderModuleFileForTesting;
+    using cyxwiz::provider_modules::Module;
+#ifdef _WIN32
+    const std::string file_name = "cyxwiz-nvidia-provider.dll";
+#else
+    const std::string file_name = "libcyxwiz-nvidia-provider.so";
+#endif
+    std::error_code ec;
+    const fs::path folder = fs::temp_directory_path() / "cyxwiz_provider_module_load_test";
+    fs::remove_all(folder, ec);
+    REQUIRE(fs::create_directories(folder, ec));
+    struct FolderRemoved {
+        fs::path folder;
+        ~FolderRemoved() {
+            std::error_code ignored;
+            fs::remove_all(folder, ignored);
+        }
+    } folder_removed{folder};
+    const fs::path damaged = folder / file_name;
+    { std::ofstream(damaged, std::ios::binary).flush(); }
+    REQUIRE(fs::exists(damaged));
+    REQUIRE(fs::file_size(damaged) == 0);
+
+    std::string error;
+    CHECK(CheckProviderModuleFileForTesting(Module::Nvidia, damaged, error) == ModuleState::LoadFailed);
+    INFO(error);
+    CHECK_FALSE(error.empty());
+#ifdef _WIN32
+    CHECK(error.find(", error ") != std::string::npos);  // the system's code with its words
+    CHECK(error.find("%1") == std::string::npos);
+#endif
+    // Its words name the file and the error, and do not say to install the pack
+    cyxwiz::provider_modules::LoadFailure failure{damaged, error};
+    const auto words = cyxwiz::provider_modules::DescribeLoadFailure(DeviceType::CUDA, failure);
+    CHECK(words.reason == cyxwiz::BackendFallbackReason::ProviderLoadFailed);
+    CHECK(words.fix.find(damaged.string()) != std::string::npos);
+    CHECK(words.fix.find(error) != std::string::npos);
+    CHECK(words.fix.find("Install the CUDA GPU pack") == std::string::npos);
+
+    // No file at all: not found, not a failed load
+    error.clear();
+    CHECK(CheckProviderModuleFileForTesting(Module::Opencl, folder / "absent" / file_name, error) ==
+          ModuleState::NotFound);
+    CHECK(error.empty());
+#ifdef _WIN32
+    // A library that loads and is not a provider module: another ABI, as before
+    wchar_t system_folder[MAX_PATH];
+    const UINT length = GetSystemDirectoryW(system_folder, MAX_PATH);
+    REQUIRE((length > 0 && length < MAX_PATH));
+    CHECK(CheckProviderModuleFileForTesting(Module::Nvidia, fs::path(system_folder) / "kernel32.dll", error) ==
+          ModuleState::WrongAbi);
+#endif
+}
+
+// What a provider module is, for the record of its check: its file, ABI,
+// version and the file's SHA-256, equal to the one computed apart from the
+// backend (the Engine's own SHA-256 of a file). Checked for each module this
+// build placed beside the backend; skipped for one that is not there.
+TEST_CASE("A provider module is described by its file and the file's SHA-256",
+          "[gpu_execution][neural_provider][absence]") {
+    using cyxwiz::DeviceType;
+    using cyxwiz::provider_absence::ModuleState;
+    using cyxwiz::provider_modules::DescribeNeuralProviderModule;
+
+    CHECK_FALSE(DescribeNeuralProviderModule(DeviceType::CPU).has_value());
+    CHECK_FALSE(DescribeNeuralProviderModule(DeviceType::METAL).has_value());
+    CHECK_FALSE(DescribeNeuralProviderModule(DeviceType::VULKAN).has_value());
+#ifndef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER
+    CHECK_FALSE(DescribeNeuralProviderModule(DeviceType::ONEAPI).has_value());
+#endif
+    // Whether this backend can hash files at all (OpenSSL in its build)
+    const bool backend_hashes = cyxwiz::Utilities::HashText("x", "sha256").success;
+
+    struct Expected {
+        DeviceType platform;
+        const char* provider_id;
+        const char* stem;
+    };
+    for (const Expected expected : {Expected{DeviceType::CUDA, cyxwiz::compute_path_provider::Nvidia,
+                                             "cyxwiz-nvidia-provider"},
+                                    Expected{DeviceType::OPENCL, cyxwiz::compute_path_provider::Opencl,
+                                             "cyxwiz-opencl-provider"}}) {
+        INFO(expected.stem);
+        const auto identity = DescribeNeuralProviderModule(expected.platform);
+        REQUIRE(identity.has_value());
+        CHECK(identity->provider_id == expected.provider_id);
+#ifdef _WIN32
+        CHECK(identity->file_name == std::string(expected.stem) + ".dll");
+#else
+        CHECK(identity->file_name == "lib" + std::string(expected.stem) + ".so");
+#endif
+        if (identity->path.empty()) {
+            CHECK(identity->state == ModuleState::NotFound);
+            CHECK(identity->sha256.empty());
+            WARN(expected.stem << ": not checked, no module is installed or built here");
+            continue;
+        }
+        CHECK(identity->state != ModuleState::NotFound);
+        if (identity->state == ModuleState::Present) {
+            CHECK(identity->abi == CYXWIZ_NEURAL_PROVIDER_MODULE_ABI);
+        }
+        if (!backend_hashes) {
+            CHECK(identity->sha256.empty());
+            CHECK_FALSE(identity->sha256_error.empty());
+            WARN(expected.stem << ": the backend has no SHA-256 in this build: " << identity->sha256_error);
+            continue;
+        }
+        INFO(identity->sha256_error);
+        REQUIRE(identity->sha256.size() == 64);
+        CHECK(std::all_of(identity->sha256.begin(), identity->sha256.end(), [](char c) {
+            return std::isdigit(static_cast<unsigned char>(c)) != 0 || (c >= 'a' && c <= 'f');
+        }));
+        std::string independent;
+        std::string error;
+        REQUIRE(cyxwiz::Sha256File(identity->path, independent, error));
+        CHECK(identity->sha256 == independent);
+        // Computed once per process: asking again gives the same
+        CHECK(DescribeNeuralProviderModule(expected.platform)->sha256 == identity->sha256);
+    }
 }
 
 #ifdef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER

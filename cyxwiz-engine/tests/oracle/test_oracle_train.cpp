@@ -533,7 +533,7 @@ void CheckComputePathEndToEnd(const cyxwiz::TrainingConfiguration& config, const
 
     if (provider_required && !provider_here) {
         const cyxwiz::NeuralProviderAbsence absence =
-            cyxwiz::WhyNoNeuralProviderServes(device.type, cyxwiz::NeuralOp::GruForward);
+            cyxwiz::WhyNoNeuralProviderServes({device.type, device.id}, cyxwiz::NeuralOp::GruForward);
         Check(!registry_required, std::string("CYXWIZ_EXPECT_PATH=registry, but the provider the registry of record "
                                               "ships for this device is absent: ") + absence.Sentence());
         std::cout << "    with the provider: not checked, " << expected->provider_id << " cannot be asked here ("

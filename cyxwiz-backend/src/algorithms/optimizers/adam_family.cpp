@@ -414,7 +414,7 @@ bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_gra
             // An absent provider and one that declines the step are told apart
             const auto serving = NeuralProviderRegistry::Instance().ListServing(r.target);
             if (serving.empty()) {
-                const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(r.target.platform, r.op);
+                const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(r.target, r.op);
                 why = absence.fixable ? absence.Sentence() : absence.name;
             } else {
                 why = std::string(serving.front()->ProviderId()) + " declined the step: " +

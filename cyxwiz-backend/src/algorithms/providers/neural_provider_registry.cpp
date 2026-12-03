@@ -2,15 +2,19 @@
 
 #include "cyxwiz/gpu_execution_modes.h"
 #include "cyxwiz/neural_provider_dispatch.h"
+#include "cyxwiz/utilities.h"
 #include "neural_provider_absence.h"
 #include "neural_provider_modules.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <string_view>
+#include <system_error>
 
 #include <arrayfire.h>
 #include <spdlog/spdlog.h>
@@ -50,7 +54,8 @@ namespace {
 struct ModuleSpec {
     Module module;
     DeviceType platform;
-    const char* word;  // "NVIDIA": "NVIDIA neural provider module ..."
+    const char* word;         // "NVIDIA": "NVIDIA neural provider module ..."
+    const char* provider_id;  // the provider it registers (the registry of record's id)
 #if defined(_WIN32)
     const wchar_t* file;
 #else
@@ -90,10 +95,12 @@ constexpr bool kOpenclRoute = false;
 #endif
 
 constexpr ModuleSpec kModules[] = {
-    {Module::Nvidia, DeviceType::CUDA, "NVIDIA", CYXWIZ_PROVIDER_MODULE_FILE("cyxwiz-nvidia-provider"),
-     "cyxwiz_nvidia_provider_abi", "cyxwiz_nvidia_provider_register", kNvidiaBuilt, kCudaRoute},
-    {Module::Opencl, DeviceType::OPENCL, "OpenCL", CYXWIZ_PROVIDER_MODULE_FILE("cyxwiz-opencl-provider"),
-     "cyxwiz_opencl_provider_abi", "cyxwiz_opencl_provider_register", kOpenclBuilt, kOpenclRoute},
+    {Module::Nvidia, DeviceType::CUDA, "NVIDIA", compute_path_provider::Nvidia,
+     CYXWIZ_PROVIDER_MODULE_FILE("cyxwiz-nvidia-provider"), "cyxwiz_nvidia_provider_abi",
+     "cyxwiz_nvidia_provider_register", kNvidiaBuilt, kCudaRoute},
+    {Module::Opencl, DeviceType::OPENCL, "OpenCL", compute_path_provider::Opencl,
+     CYXWIZ_PROVIDER_MODULE_FILE("cyxwiz-opencl-provider"), "cyxwiz_opencl_provider_abi",
+     "cyxwiz_opencl_provider_register", kOpenclBuilt, kOpenclRoute},
 };
 
 #undef CYXWIZ_PROVIDER_MODULE_FILE
@@ -104,12 +111,24 @@ const ModuleSpec& Spec(Module module) {
     return kModules[0];
 }
 
+// The module of a device family; null for a family without one.
+const ModuleSpec* SpecServing(DeviceType platform) {
+    for (const auto& spec : kModules)
+        if (spec.platform == platform) return &spec;
+    return nullptr;
+}
+
 struct LoadedModule {
     void* handle = nullptr;
     void (*register_fn)(NeuralProviderRegistry*) = nullptr;
     // What the one load attempt of the process found (the reason a device
     // of the module's family has no provider: WhyNoNeuralProviderServes)
     provider_absence::ModuleState state = provider_absence::ModuleState::NotFound;
+    // The file loaded, or found and not usable; empty when none was found
+    std::filesystem::path path;
+    bool entry_points = false;  // both required entry points are there
+    int abi = 0;                // what the ABI entry point gave; 0 without one
+    std::string load_error;     // LoadFailed: the system's words
 };
 
 void* SymbolOf(void* handle, const char* name) {
@@ -122,34 +141,118 @@ void* SymbolOf(void* handle, const char* name) {
 
 std::string FileName(const ModuleSpec& spec) { return std::filesystem::path(spec.file).string(); }
 
-LoadedModule Load(const ModuleSpec& spec) {
+// The system's words for the load that just failed on this thread; `file`
+// stands in for the "%1" some Windows messages carry.
+std::string LastLoadError(const std::string& file) {
+#if defined(_WIN32)
+    const DWORD code = GetLastError();
+    std::string words = std::system_category().message(static_cast<int>(code));
+    if (const size_t insert = words.find("%1"); insert != std::string::npos) words.replace(insert, 2, file);
+    while (!words.empty() && (words.back() == '.' || std::isspace(static_cast<unsigned char>(words.back())) != 0))
+        words.pop_back();
+    return words + ", error " + std::to_string(code);
+#else
+    (void)file;  // dlerror names the file itself
+    const char* error = dlerror();
+    return error ? std::string(error) : std::string("unknown error");
+#endif
+}
+
+// Loads a library: `by_name` searches as the system does (the Engine's folder,
+// the system folders, PATH: where the bootstrapper puts the GPU packs' runtime
+// folders), else `file` is a full path and the libraries beside it are found
+// first. Null, with the system's words in `error`, when it does not load. No
+// system dialog is shown for a file that cannot load: the reason says it.
+void* OpenLibrary(const std::filesystem::path& file, bool by_name, std::string& error) {
+#if defined(_WIN32)
+    DWORD previous_mode = 0;
+    const bool quiet = SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &previous_mode) != 0;
+    HMODULE handle = by_name ? LoadLibraryW(file.c_str())
+                             : LoadLibraryExW(file.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!handle) error = LastLoadError(file.filename().string());  // before anything resets the last error
+    if (quiet) SetThreadErrorMode(previous_mode, nullptr);
+    return handle;
+#else
+    (void)by_name;  // dlopen searches for a bare name and opens a path as it is
+    void* handle = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!handle) error = LastLoadError(file.filename().string());
+    return handle;
+#endif
+}
+
+void CloseLibrary(void* handle) {
+#if defined(_WIN32)
+    FreeLibrary(static_cast<HMODULE>(handle));
+#else
+    dlclose(handle);
+#endif
+}
+
+// The file a loaded library came from.
+std::filesystem::path LoadedPath(void* handle, const ModuleSpec& spec) {
+#if defined(_WIN32)
+    wchar_t path[MAX_PATH];
+    const DWORD length = GetModuleFileNameW(static_cast<HMODULE>(handle), path, MAX_PATH);
+    if (length > 0 && length < MAX_PATH) return std::filesystem::path(path);
+#else
+    Dl_info info{};
+    if (void* symbol = SymbolOf(handle, spec.abi_symbol); symbol && dladdr(symbol, &info) != 0 && info.dli_fname)
+        return std::filesystem::path(info.dli_fname);
+#endif
+    const std::filesystem::path found = Locate(FileName(spec).c_str());
+    return found.empty() ? std::filesystem::path(spec.file) : found;
+}
+
+// What the process makes of the module's file: `handle` the load's result
+// (null when it did not load, with the system's words in `load_error`),
+// `found` the file on disk (empty when there is none). A file that is there
+// and did not load is LoadFailed, not NotFound: the fix is not to install it.
+// Logs nothing.
+LoadedModule Classify(const ModuleSpec& spec, void* handle, const std::filesystem::path& found,
+                      std::string load_error) {
     LoadedModule loaded;
-    void* handle = nullptr;
-    std::string where;
+    loaded.path = found;
+    if (!handle) {
+        if (!found.empty()) {
+            loaded.state = provider_absence::ModuleState::LoadFailed;
+            loaded.load_error = std::move(load_error);
+        }
+        return loaded;
+    }
+    loaded.handle = handle;
+    const auto abi = reinterpret_cast<int (*)()>(SymbolOf(handle, spec.abi_symbol));
+    const auto register_fn =
+        reinterpret_cast<void (*)(NeuralProviderRegistry*)>(SymbolOf(handle, spec.register_symbol));
+    loaded.entry_points = abi && register_fn;
+    loaded.abi = abi ? abi() : 0;
+    if (!loaded.entry_points || loaded.abi != CYXWIZ_NEURAL_PROVIDER_MODULE_ABI) {
+        loaded.state = provider_absence::ModuleState::WrongAbi;
+        return loaded;
+    }
+    loaded.state = provider_absence::ModuleState::Present;
+    loaded.register_fn = register_fn;
+    return loaded;
+}
+
+LoadedModule Load(const ModuleSpec& spec) {
     const std::filesystem::path backend_dir = BackendDirectory();
     const std::filesystem::path beside = backend_dir.empty() ? std::filesystem::path() : backend_dir / spec.file;
     std::error_code ec;
-#if defined(_WIN32)
-    // The runtime's DLL folders (the GPU packs), then the backend's own.
-    handle = LoadLibraryW(spec.file);
-    if (!handle && !beside.empty() && std::filesystem::exists(beside, ec))
-        handle = LoadLibraryExW(beside.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (handle) {
-        wchar_t path[MAX_PATH];
-        const DWORD length = GetModuleFileNameW(static_cast<HMODULE>(handle), path, MAX_PATH);
-        where = length > 0 && length < MAX_PATH ? std::filesystem::path(path).string() : FileName(spec);
-    }
-#else
-    handle = dlopen(spec.file, RTLD_NOW | RTLD_LOCAL);
-    if (!handle && !beside.empty() && std::filesystem::exists(beside, ec))
-        handle = dlopen(beside.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (handle) where = spec.file;
-#endif
-    if (!handle) {
-        // Once per process (this is the one load attempt). Info where the
-        // build has the device family's ArrayFire route, so a run there on
-        // ArrayFire alone is explained in the log; Debug in a build without
-        // it, where the provider could never be used.
+    // The runtime's library folders (the GPU packs), then the backend's own
+    std::string load_error;
+    void* handle = OpenLibrary(spec.file, true, load_error);
+    if (!handle && !beside.empty() && std::filesystem::exists(beside, ec)) handle = OpenLibrary(beside, false, load_error);
+    // The file: the one loaded, else the one on disk that did not load
+    const std::filesystem::path found = handle ? LoadedPath(handle, spec) : Locate(FileName(spec).c_str());
+    LoadedModule loaded = Classify(spec, handle, found, std::move(load_error));
+    const std::string where = loaded.path.empty() ? FileName(spec) : loaded.path.string();
+    // Once per process (this is the one load attempt). A module that is
+    // absent or does not load: Info or Warning where the build has the device
+    // family's ArrayFire route, so a run there on ArrayFire alone is explained
+    // in the log; Debug in a build without it, where the provider could never
+    // be used.
+    switch (loaded.state) {
+    case provider_absence::ModuleState::NotFound: {
         const BackendFallbackReason reason =
             spec.built ? BackendFallbackReason::ProviderNotInstalled : BackendFallbackReason::ProviderNotBuilt;
         if (spec.route_built) {
@@ -161,31 +264,39 @@ LoadedModule Load(const ModuleSpec& spec) {
                           spec.word, FileName(spec), NeuralDevicePlatformName(spec.platform),
                           BackendFallbackReasonName(reason));
         }
-        return loaded;
+        break;
     }
-    loaded.handle = handle;
-    const auto abi = reinterpret_cast<int (*)()>(SymbolOf(handle, spec.abi_symbol));
-    const auto register_fn =
-        reinterpret_cast<void (*)(NeuralProviderRegistry*)>(SymbolOf(handle, spec.register_symbol));
-    if (!abi || !register_fn) {
-        loaded.state = provider_absence::ModuleState::WrongAbi;
-        spdlog::warn("{} neural provider module {} lacks its entry points; not used (reason={})", spec.word, where,
-                     BackendFallbackReasonName(BackendFallbackReason::ProviderAbiMismatch));
-        return loaded;
+    case provider_absence::ModuleState::LoadFailed: {
+        const BackendFallbackReason reason = BackendFallbackReason::ProviderLoadFailed;
+        if (spec.route_built) {
+            spdlog::warn("{} neural provider module {} is installed but did not load ({}): {} devices run on "
+                         "ArrayFire alone (reason={}). {}",
+                         spec.word, where, loaded.load_error, spec.word, BackendFallbackReasonName(reason),
+                         DescribeNeuralProviderAbsence(reason, spec.platform).fix);
+        } else {
+            spdlog::debug("{} neural provider module {} did not load ({}): this build has no {} route (reason={})",
+                          spec.word, where, loaded.load_error, NeuralDevicePlatformName(spec.platform),
+                          BackendFallbackReasonName(reason));
+        }
+        break;
     }
-    if (abi() != CYXWIZ_NEURAL_PROVIDER_MODULE_ABI) {
-        loaded.state = provider_absence::ModuleState::WrongAbi;
-        spdlog::warn("{} neural provider module {} has ABI {}, this Engine needs {}; not used (reason={}). {}",
-                     spec.word, where, abi(), CYXWIZ_NEURAL_PROVIDER_MODULE_ABI,
-                     BackendFallbackReasonName(BackendFallbackReason::ProviderAbiMismatch),
-                     DescribeNeuralProviderAbsence(BackendFallbackReason::ProviderAbiMismatch, spec.platform).fix);
-        return loaded;
+    case provider_absence::ModuleState::WrongAbi:
+        if (!loaded.entry_points) {
+            spdlog::warn("{} neural provider module {} lacks its entry points; not used (reason={})", spec.word, where,
+                         BackendFallbackReasonName(BackendFallbackReason::ProviderAbiMismatch));
+        } else {
+            spdlog::warn("{} neural provider module {} has ABI {}, this Engine needs {}; not used (reason={}). {}",
+                         spec.word, where, loaded.abi, CYXWIZ_NEURAL_PROVIDER_MODULE_ABI,
+                         BackendFallbackReasonName(BackendFallbackReason::ProviderAbiMismatch),
+                         DescribeNeuralProviderAbsence(BackendFallbackReason::ProviderAbiMismatch, spec.platform).fix);
+        }
+        break;
+    case provider_absence::ModuleState::Present:
+        // The module stays loaded for the process: its provider lives in the
+        // registry until exit.
+        spdlog::info("{} neural provider module loaded: {}", spec.word, where);
+        break;
     }
-    // The module stays loaded for the process: its provider lives in the
-    // registry until exit.
-    loaded.state = provider_absence::ModuleState::Present;
-    loaded.register_fn = register_fn;
-    spdlog::info("{} neural provider module loaded: {}", spec.word, where);
     return loaded;
 }
 
@@ -210,6 +321,25 @@ void* Symbol(Module module, const char* name) {
 
 void Register(Module module, NeuralProviderRegistry& registry) {
     if (const auto& loaded = Loaded(module); loaded.register_fn) loaded.register_fn(&registry);
+}
+
+LoadFailure LoadFailureOf(Module module) {
+    const LoadedModule& loaded = Loaded(module);
+    if (loaded.state != provider_absence::ModuleState::LoadFailed) return {};
+    return {loaded.path, loaded.load_error};
+}
+
+provider_absence::ModuleState CheckProviderModuleFileForTesting(Module module, const std::filesystem::path& path,
+                                                                std::string& error) {
+    const ModuleSpec& spec = Spec(module);
+    std::error_code ec;
+    const bool on_disk = std::filesystem::exists(path, ec);
+    std::string load_error;
+    void* handle = on_disk ? OpenLibrary(path, false, load_error) : nullptr;
+    const LoadedModule checked = Classify(spec, handle, on_disk ? path : std::filesystem::path(), std::move(load_error));
+    error = checked.load_error;
+    if (handle) CloseLibrary(handle);  // nothing was registered from it
+    return checked.state;
 }
 
 std::filesystem::path BackendDirectory() {
@@ -289,9 +419,34 @@ void SetOpenclProviderRetentionFloorForTesting(size_t hidden_floor) {
 void RegisterOneapiSyclNeuralProvider(NeuralProviderRegistry& registry);
 // How the process found the kernel library (oneapi_sycl_provider.cpp).
 provider_absence::ModuleState OneapiKernelLibraryState();
+// The kernel library's file name, and the ABI number this Engine loads it
+// with (oneapi_sycl_provider.cpp): its module identity.
+const char* OneapiKernelLibraryFile();
+int OneapiKernelLibraryAbi();
 #endif
 
 static bool NeuralProvidersDisabledByEnvironment();
+
+namespace {
+
+// How many failed checks are recorded (NeuralProviderRegistry::
+// MarkFailedVerification): read without the registry's lock, so the absence
+// reason asks the registry only once one is (a mark is made through it, so
+// the providers are registered by then).
+std::atomic<size_t> g_failed_check_count{0};
+
+// Whether a registered provider of the target's device family failed its
+// check on the target's device.
+bool RegisteredProviderFailedVerification(const NeuralDeviceTarget& target) {
+    if (g_failed_check_count.load() == 0) return false;
+    const NeuralProviderRegistry& registry = NeuralProviderRegistry::Instance();
+    for (const auto& provider : registry.List())
+        if (provider->Platform() == target.platform && registry.FailedVerification(provider->ProviderId(), target))
+            return true;
+    return false;
+}
+
+}  // namespace
 
 // Read from the registry of record (gpu_execution_modes.h): a provider is
 // offered where the op's family has a Shipped or Experimental provider entry
@@ -327,17 +482,43 @@ const char* ProviderWord(DeviceType platform) {
     }
 }
 
-}  // namespace
-
-NeuralProviderAbsence DescribeNeuralProviderAbsence(BackendFallbackReason reason, DeviceType platform) {
+// The words of an absence reason; for provider_load_failed with the file and
+// the system's words when `failure` has them.
+NeuralProviderAbsence DescribeAbsence(BackendFallbackReason reason, DeviceType platform,
+                                      const provider_modules::LoadFailure& failure) {
     using R = BackendFallbackReason;
     NeuralProviderAbsence absence;
     absence.reason = reason;
     absence.fixable = true;
     const std::string provider = ProviderWord(platform);
     const bool cuda = platform == DeviceType::CUDA;
+    const bool opencl = platform == DeviceType::OPENCL;
     const bool oneapi = platform == DeviceType::ONEAPI;
     switch (reason) {
+    case R::ProviderFailedVerification:
+        absence.name = provider + " provider failed its check on this device";
+        absence.fix = "Run Verify again in Preferences > Devices.";
+        break;
+    case R::ProviderLoadFailed: {
+        // The file is there: installing the pack again is not the first fix
+        const std::string driver = cuda     ? "the NVIDIA driver"
+                                   : opencl ? "the GPU's OpenCL driver"
+                                   : oneapi ? "the oneAPI runtime and the GPU driver"
+                                            : "the GPU driver";
+        const std::string reinstall = cuda     ? "reinstall the CUDA GPU pack"
+                                      : opencl ? "reinstall the OpenCL GPU pack"
+                                      : oneapi ? "rebuild or reinstall cyxwiz-oneapi-kernels"
+                                               : "reinstall the GPU pack";
+        absence.name = (oneapi ? std::string("oneAPI kernel library") : provider + " provider") + " did not load";
+        const std::string what = failure.file.empty()
+                                     ? std::string("Its file is installed but did not load")
+                                     : failure.file.string() + " is installed but did not load (" +
+                                           (failure.error.empty() ? std::string("no reason given") : failure.error) +
+                                           ")";
+        absence.fix = what + ": a library it needs may be missing, or the file may be damaged. Check " + driver +
+                      " or " + reinstall + ", then start the Engine again.";
+        break;
+    }
     case R::ProviderNotBuilt:
         absence.name = provider + " provider not built";
         absence.fix = cuda     ? "This build has no NVIDIA provider: install the CUDA GPU pack, or build with the "
@@ -395,9 +576,21 @@ NeuralProviderAbsence DescribeNeuralProviderAbsence(BackendFallbackReason reason
     return absence;
 }
 
-NeuralProviderAbsence WhyNoNeuralProviderServes(DeviceType platform, NeuralOp op) {
+}  // namespace
+
+NeuralProviderAbsence DescribeNeuralProviderAbsence(BackendFallbackReason reason, DeviceType platform) {
+    return DescribeAbsence(reason, platform, {});
+}
+
+NeuralProviderAbsence provider_modules::DescribeLoadFailure(DeviceType platform, const LoadFailure& failure) {
+    return DescribeAbsence(BackendFallbackReason::ProviderLoadFailed, platform, failure);
+}
+
+NeuralProviderAbsence WhyNoNeuralProviderServes(const NeuralDeviceTarget& target, NeuralOp op) {
+    const DeviceType platform = target.platform;
     provider_absence::Facts facts;
     facts.disabled = g_neural_providers_disabled_for_testing.load() || NeuralProvidersDisabledByEnvironment();
+    facts.failed_verification = !facts.disabled && RegisteredProviderFailedVerification(target);
 #ifdef CYXWIZ_HAS_NVIDIA_DNN_PROVIDER
     facts.nvidia_built = true;
 #endif
@@ -413,7 +606,12 @@ NeuralProviderAbsence WhyNoNeuralProviderServes(DeviceType platform, NeuralOp op
         facts.nvidia_module = provider_modules::State(provider_modules::Module::Nvidia);
     if (platform == DeviceType::OPENCL && !facts.disabled)
         facts.opencl_module = provider_modules::State(provider_modules::Module::Opencl);
-    return DescribeNeuralProviderAbsence(provider_absence::Reason(platform, op, facts), platform);
+    const BackendFallbackReason reason = provider_absence::Reason(platform, op, facts);
+    // A module that did not load: its words name the file and the system's error
+    const provider_modules::ModuleSpec* module = provider_modules::SpecServing(platform);
+    if (reason == BackendFallbackReason::ProviderLoadFailed && module)
+        return provider_modules::DescribeLoadFailure(platform, provider_modules::LoadFailureOf(module->module));
+    return DescribeAbsence(reason, platform, {});
 }
 
 const char* NeuralOpName(NeuralOp op) {
@@ -513,9 +711,29 @@ NeuralDeviceTarget CaptureCurrentNeuralDeviceTarget() {
     return NeuralDeviceTarget{};
 }
 
+namespace {
+
+// The providers that failed their check, each on one device
+// (MarkFailedVerification). Kept with the registry, under its lock.
+struct FailedCheck {
+    std::string provider_id;
+    NeuralDeviceTarget target;
+    std::string detail;
+};
+
+FailedCheck* FindFailedCheck(std::vector<FailedCheck>& checks, std::string_view provider_id,
+                             const NeuralDeviceTarget& target) {
+    for (auto& check : checks)
+        if (check.provider_id == provider_id && SameNeuralDeviceTarget(check.target, target)) return &check;
+    return nullptr;
+}
+
+}  // namespace
+
 struct NeuralProviderRegistry::State {
     mutable std::mutex mutex;
     std::vector<std::shared_ptr<INeuralNetworkProvider>> providers;
+    std::vector<FailedCheck> failed_checks;
 };
 
 NeuralProviderRegistry::State& NeuralProviderRegistry::GetState() const {
@@ -583,7 +801,57 @@ NeuralProviderRegistry::ListServing(const NeuralDeviceTarget& target) const {
             serving.push_back(provider);
         }
     }
+    if (serving.empty() || g_failed_check_count.load() == 0) return serving;
+    // A provider that failed its check on this device is left out here only
+    auto& state = GetState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    std::erase_if(serving, [&](const std::shared_ptr<INeuralNetworkProvider>& provider) {
+        return FindFailedCheck(state.failed_checks, provider->ProviderId(), target) != nullptr;
+    });
     return serving;
+}
+
+void NeuralProviderRegistry::MarkFailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target,
+                                                    const std::string& detail) {
+    auto& state = GetState();
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        if (FailedCheck* check = FindFailedCheck(state.failed_checks, provider_id, target)) {
+            check->detail = detail;
+        } else {
+            state.failed_checks.push_back({provider_id, target, detail});
+            g_failed_check_count.store(state.failed_checks.size());
+        }
+    }
+    spdlog::warn("Neural provider {} failed its check on {} device {}: {}. It is not used on that device "
+                 "(reason={}).",
+                 provider_id, NeuralDevicePlatformName(target.platform), target.device_id, detail,
+                 BackendFallbackReasonName(BackendFallbackReason::ProviderFailedVerification));
+}
+
+void NeuralProviderRegistry::ClearFailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target) {
+    auto& state = GetState();
+    size_t removed = 0;
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        removed = std::erase_if(state.failed_checks, [&](const FailedCheck& check) {
+            return check.provider_id == provider_id && SameNeuralDeviceTarget(check.target, target);
+        });
+        g_failed_check_count.store(state.failed_checks.size());
+    }
+    if (removed > 0)
+        spdlog::info("Neural provider {} is used again on {} device {}", provider_id,
+                     NeuralDevicePlatformName(target.platform), target.device_id);
+}
+
+bool NeuralProviderRegistry::FailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target,
+                                                std::string* detail) const {
+    if (g_failed_check_count.load() == 0) return false;
+    auto& state = GetState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    const FailedCheck* check = FindFailedCheck(state.failed_checks, provider_id, target);
+    if (check && detail) *detail = check->detail;
+    return check != nullptr;
 }
 
 std::shared_ptr<INeuralNetworkProvider>
@@ -597,5 +865,82 @@ NeuralProviderRegistry::FindSupporting(
     }
     return nullptr;
 }
+
+namespace provider_modules {
+
+namespace {
+
+// A module file's SHA-256, computed once per process (a module is loaded
+// once, so its file does not change under it). The backend's file hash
+// (Utilities::HashFile) needs OpenSSL in the build; without it the hash is
+// empty and says why.
+struct FileHash {
+    std::once_flag once;
+    std::string sha256;
+    std::string error;
+};
+
+const FileHash& HashOnce(DeviceType platform, const std::filesystem::path& path) {
+    static FileHash cuda;
+    static FileHash opencl;
+    static FileHash oneapi;
+    FileHash& hash = platform == DeviceType::CUDA ? cuda : platform == DeviceType::OPENCL ? opencl : oneapi;
+    std::call_once(hash.once, [&] {
+        const std::u8string utf8 = path.u8string();
+        const HashResult result =
+            Utilities::HashFile(std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size()), "sha256");
+        if (result.success && result.sha256_hash.size() == 64) {
+            hash.sha256 = result.sha256_hash;
+        } else {
+            hash.error = result.error_message.empty() ? std::string("the SHA-256 could not be computed")
+                                                      : result.error_message;
+        }
+    });
+    return hash;
+}
+
+}  // namespace
+
+std::optional<ModuleIdentity> DescribeNeuralProviderModule(DeviceType platform) {
+    ModuleIdentity identity;
+    if (const ModuleSpec* spec = SpecServing(platform)) {
+        const LoadedModule& loaded = Loaded(spec->module);
+        identity.provider_id = spec->provider_id;
+        identity.file_name = FileName(*spec);
+        identity.path = loaded.path;
+        identity.state = loaded.state;
+        identity.abi = loaded.abi;
+    } else if (platform == DeviceType::ONEAPI) {
+#ifdef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER
+        // The provider is in the backend; its kernels are the library of its own
+        identity.provider_id = compute_path_provider::Oneapi;
+        identity.file_name = OneapiKernelLibraryFile();
+        identity.path = Locate(OneapiKernelLibraryFile());
+        identity.state = OneapiKernelLibraryState();
+#else
+        return std::nullopt;
+#endif
+    } else {
+        return std::nullopt;
+    }
+    for (const auto& provider : NeuralProviderRegistry::Instance().List()) {
+        if (provider->Platform() == platform && identity.provider_id == provider->ProviderId()) {
+            identity.version = provider->Version();
+            break;
+        }
+    }
+#ifdef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER
+    // Registered only once its kernel library loaded with this Engine's ABI
+    if (platform == DeviceType::ONEAPI && !identity.version.empty()) identity.abi = OneapiKernelLibraryAbi();
+#endif
+    if (!identity.path.empty()) {
+        const FileHash& hash = HashOnce(platform, identity.path);
+        identity.sha256 = hash.sha256;
+        identity.sha256_error = hash.error;
+    }
+    return identity;
+}
+
+}  // namespace provider_modules
 
 } // namespace cyxwiz

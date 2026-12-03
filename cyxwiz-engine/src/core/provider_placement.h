@@ -234,7 +234,7 @@ inline LayerProviderSelection SelectLayerProvider(const std::vector<NeuralOpRequ
     if (serving.empty()) {
         // No provider serves the device family: the reason (not built, not
         // installed, another ABI, turned off), with what to do about it
-        const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(target.platform, requests.front().op);
+        const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(target, requests.front().op);
         selection.reason = BackendFallbackReasonName(absence.reason);
         selection.detail = absence.Sentence();
         if (absence.fixable) {
