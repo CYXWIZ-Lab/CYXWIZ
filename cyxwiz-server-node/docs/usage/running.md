@@ -53,6 +53,18 @@ provider line is never a FAIL: the node still takes jobs, and ArrayFire runs
 what a provider left out would have. A route with no provider results prints
 no provider line.
 
+A check counts for this node only when it was made with the provider module
+the node loads (same file, version and SHA-256). A check made with another
+module, for example by an Engine installed elsewhere on the machine, is a
+WARN that says so and what differs, even when its result was verified:
+
+```text
+  WARN  Provider check: arrayfire_cuda:0 recurrent: cyxwiz.nvidia-cublas-cell verified with another provider module than this node loads (the module's SHA-256 differs from the one checked); not verified for this node's module
+```
+
+A check on a route whose evidence is no longer current (a new driver, a
+changed GPU pack) is a WARN that names the reason.
+
 The daemon applies the same results when it starts, after it has loaded the
 route evidence and found its devices, and logs one line at Info ("Provider
 checks applied: ..."): a provider whose check failed, timed out or crashed

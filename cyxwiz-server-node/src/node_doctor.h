@@ -4,6 +4,7 @@
 // jobs, and if not, why. Gathering the facts touches the machine; judging
 // them is a pure function so the rules can be tested.
 
+#include "core/compute_path_evidence.h"
 #include "core/machine_capability.h"
 
 #include <cstdint>
@@ -27,6 +28,10 @@ struct DoctorFacts {
     bool route_evidence_loaded = false;
     std::string route_evidence_message;
     MachineCapability capability;
+    // What each of Verify's provider checks means for the provider modules
+    // this node loads (ApplyComputePathEvidence): a check made with another
+    // module says nothing about this node's.
+    std::vector<ComputePathEvidenceApplied> provider_checks;
     // Preferences > Devices: the saved preferred route, if any.
     bool preference_file_loaded = false;
     std::optional<std::pair<std::string, int>> preferred_route;  // backend, device id

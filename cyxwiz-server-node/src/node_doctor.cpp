@@ -28,17 +28,41 @@ std::string Gigabytes(std::uint64_t bytes) {
 }
 
 // One of Verify's provider checks: "arrayfire_cuda:0 recurrent: <provider>
-// verified", and when not verified " - <reason> at <step>: <what it found>"
-DoctorCheck ProviderCheck(const RouteQualificationRecord& route, const ComputePathEvidence& path) {
+// verified", and when not verified " - <reason> at <step>: <what it found>".
+// `applied` is what the check means for the module this node loads: one made
+// with another module, or on a route whose evidence is not current, is no
+// verdict on this node and never reads as verified.
+DoctorCheck ProviderCheck(const RouteQualificationRecord& route, const ComputePathEvidence& path,
+                          const ComputePathEvidenceApplied* applied) {
     std::string result = ComputePathEvidenceResultName(path.result);
     std::replace(result.begin(), result.end(), '_', ' ');
     std::string detail = RouteName(route) + " " + path.family + ": " + path.provider_id + " " + result;
+    if (applied && applied->use == ComputePathEvidenceUse::OtherModule) {
+        return {"Provider check", DoctorStatus::Warn,
+                detail + " with another provider module than this node loads (" + applied->why +
+                    "); not verified for this node's module"};
+    }
+    if (applied && applied->use == ComputePathEvidenceUse::StaleRoute) {
+        return {"Provider check", DoctorStatus::Warn,
+                detail + ", but the route's evidence is not current (" + applied->why + ")"};
+    }
     if (path.result == ComputePathEvidenceResult::Verified) return {"Provider check", DoctorStatus::Ok, detail};
     std::string why = path.reason;
     if (!path.stage.empty()) why += (why.empty() ? "at " : " at ") + path.stage;
     if (!path.detail.empty()) why += (why.empty() ? "" : ": ") + path.detail;
     if (!why.empty()) detail += " - " + why;
     return {"Provider check", DoctorStatus::Warn, detail};
+}
+
+const ComputePathEvidenceApplied* AppliedTo(const std::vector<ComputePathEvidenceApplied>& applied,
+                                            const RouteQualificationRecord& route, const ComputePathEvidence& path) {
+    for (const auto& entry : applied) {
+        if (entry.type == route.type && entry.device_id == route.device_id && entry.family == path.family &&
+            entry.provider_id == path.provider_id) {
+            return &entry;
+        }
+    }
+    return nullptr;
 }
 
 }  // namespace
@@ -89,7 +113,9 @@ std::vector<DoctorCheck> EvaluateNodeReadiness(const DoctorFacts& facts) {
     // Verify's provider checks, one line each (GPU routes only). Never a
     // failure: a provider left out on a device leaves the work to ArrayFire
     for (const auto& entry : routes) {
-        for (const auto& path : entry.route.compute_paths) checks.push_back(ProviderCheck(entry.route, path));
+        for (const auto& path : entry.route.compute_paths) {
+            checks.push_back(ProviderCheck(entry.route, path, AppliedTo(facts.provider_checks, entry.route, path)));
+        }
     }
 
     if (!facts.preferred_route) {
@@ -157,6 +183,9 @@ DoctorFacts GatherDoctorFacts(const DoctorOptions& options) {
     facts.route_evidence_loaded = qualification.loaded;
     facts.route_evidence_message = qualification.message;
     facts.capability = DetectMachineCapability();
+    if (const auto snapshot = GetRouteQualificationSnapshot()) {
+        facts.provider_checks = ApplyComputePathEvidence(*snapshot, Device::GetAvailableDevices()).entries;
+    }
 
     const auto preference = LoadComputeRuntimeConfig(GetComputeRuntimeConfigPath());
     facts.preference_file_loaded = preference.loaded;

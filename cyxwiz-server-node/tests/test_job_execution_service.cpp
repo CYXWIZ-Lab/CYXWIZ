@@ -1403,6 +1403,45 @@ TEST_CASE("Doctor shows each provider check of a GPU route", "[doctor]") {
         // left out would have
         CHECK(cyxwiz::servernode::NodeIsReady(checks));
     }
+
+    SECTION("a check made with another module than the node loads never reads as verified") {
+        snapshot.routes[0].compute_paths = FixtureProviderChecks();
+        facts.capability = cyxwiz::BuildMachineCapability(snapshot, {}, "1.0.0");
+        const auto& route = snapshot.routes[0];
+        cyxwiz::ComputePathEvidenceApplied other;
+        other.type = route.type;
+        other.device_id = route.device_id;
+        other.family = "recurrent";
+        other.provider_id = "cyxwiz.nvidia-cublas-cell";
+        other.result = cyxwiz::ComputePathEvidenceResult::Verified;
+        other.use = cyxwiz::ComputePathEvidenceUse::OtherModule;
+        other.why = "the module's SHA-256 differs from the one checked";
+        cyxwiz::ComputePathEvidenceApplied stale = other;
+        stale.family = "attention_normalization";
+        stale.result = cyxwiz::ComputePathEvidenceResult::Failed;
+        stale.use = cyxwiz::ComputePathEvidenceUse::StaleRoute;
+        stale.why = "the driver changed";
+        facts.provider_checks = {other, stale};
+        const auto checks = cyxwiz::servernode::EvaluateNodeReadiness(facts);
+        const auto lines = provider_lines(checks);
+        REQUIRE(lines.size() == 2);
+        CHECK(lines[0].status == DoctorStatus::Warn);
+        CHECK(lines[0].detail ==
+              "arrayfire_cuda:0 recurrent: cyxwiz.nvidia-cublas-cell verified with another provider module than this "
+              "node loads (the module's SHA-256 differs from the one checked); not verified for this node's module");
+        CHECK(lines[1].status == DoctorStatus::Warn);
+        CHECK(lines[1].detail == "arrayfire_cuda:0 attention_normalization: cyxwiz.nvidia-cublas-cell failed, but the "
+                                 "route's evidence is not current (the driver changed)");
+        CHECK(cyxwiz::servernode::NodeIsReady(checks));
+
+        // The same check, judged for the module loaded: verified reads verified
+        facts.provider_checks[0].use = cyxwiz::ComputePathEvidenceUse::Verified;
+        facts.provider_checks[0].why.clear();
+        const auto judged = provider_lines(cyxwiz::servernode::EvaluateNodeReadiness(facts));
+        REQUIRE(judged.size() == 2);
+        CHECK(judged[0].status == DoctorStatus::Ok);
+        CHECK(judged[0].detail == "arrayfire_cuda:0 recurrent: cyxwiz.nvidia-cublas-cell verified");
+    }
 }
 
 TEST_CASE("Doctor judges whether the node can take training jobs", "[doctor]") {
