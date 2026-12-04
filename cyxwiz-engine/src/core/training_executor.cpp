@@ -403,15 +403,8 @@ TrainingExecutor::ExportSchedulerResumeState(std::string& error) const {
 
 bool TrainingExecutor::Initialize(int /*batch_size*/) {
     std::string target_transform_error;
-    if (!ResolveRegressionTargetTransform(
-            config_.regression_target_transform,
-            target_transform_error) ||
-        !config_.regression_target_transform.IsResolvedForWidth(
-            config_.output_size)) {
-        if (target_transform_error.empty()) {
-            target_transform_error =
-                "resolved target transform width does not match model output";
-        }
+    if (!ResolveRunTargetTransform(config_.regression_target_transform, config_.output_size,
+                                   target_transform_error)) {
         spdlog::error(
             "TrainingExecutor: regression target transform is invalid: {}",
             target_transform_error);

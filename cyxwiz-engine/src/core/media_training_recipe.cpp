@@ -70,15 +70,20 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) 
             RoleBatcherFactory factory = [image_entry, dev_entry, test_entry, stop_requested](
                                                  const TrainingConfiguration& run, int run_batch_size) {
                 const auto stop = [stop_requested] { return *stop_requested && (*stop_requested)(); };
+                // The run's label policy, made from the training images' Train
+                // part (the loss's balanced class weights, the class names) and
+                // read by a wired Validation / Test set.
+                std::shared_ptr<const LabelPolicy> labels;
                 const auto make_batcher = [&](const DataRegistry::ImageDatasetEntry& entry,
                                               const SampleSplitSettings& split) {
                     return std::shared_ptr<ImageDatasetBatcher>(
-                        MakeImageBatcher(entry, run, run_batch_size, split, stop));
+                        MakeImageBatcher(entry, run, run_batch_size, split, stop, labels ? &labels : nullptr));
                 };
                 // The Data Split's shares (a wired role's share is 0: the compiler
                 // gave it to train) and its seed, by class when stratified.
                 const SampleSplitSettings split = ImageSplitOf(run);
-                auto batcher = make_batcher(image_entry, split);
+                auto batcher = std::shared_ptr<ImageDatasetBatcher>(
+                    MakeImageBatcher(image_entry, run, run_batch_size, split, stop, &labels));
                 if (batcher->SamplesIn(BatcherPhase::Train) == 0)
                     throw std::runtime_error("the image dataset has no images to train on");
 
@@ -92,10 +97,8 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) 
                              run.image_augmentation.ops.size() + run.image_cv_steps.size(), run.split_seed);
 
                 // One batcher, three parts by phase; a wired role reads its own set.
-                // The run's label policy counts the Train images' classes (the
-                // loss's balanced class weights).
                 RoleBatchers batchers;
-                batchers.labels = ItemLabelPolicy(run, batcher->ClassesOf(BatcherPhase::Train));
+                batchers.labels = labels;
                 batchers.train = batcher;
                 if (dev_entry) {
                     batchers.dev = make_batcher(*dev_entry, SampleSplitSettings{0.0f, 1.0f, 0.0f, false, split.seed});
@@ -131,7 +134,18 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             // features config.audio_preprocessing describes (Spectrogram /
             // MelSpectrogram / MFCC / AudioAugmentation nodes) and probes a
             // sample for the actual feature shape.
-            auto batcher = MakeAudioTrainingBatcher(audio_entry, config, batch_size, AudioTrainingSplit(config));
+            // The run's label policy, made from the clips' Train part (the
+            // loss's balanced class weights, the class names) and read by a
+            // wired Validation / Test set; the role transform refuses a loss
+            // that cannot read the clips' labels.
+            std::shared_ptr<const LabelPolicy> labels;
+            std::shared_ptr<AudioDatasetBatcher> batcher;
+            try {
+                batcher = MakeAudioTrainingBatcher(audio_entry, config, batch_size, AudioTrainingSplit(config), &labels);
+            } catch (const std::exception& e) {
+                error = e.what();
+                return nullptr;
+            }
             if (batcher->GetNumSamples() == 0) {
                 error = "the audio dataset has 0 samples";
                 if (!batcher->LoadError().empty()) error += ": " + batcher->LoadError();
@@ -164,7 +178,8 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                 auto set = MakeAudioTrainingBatcher(*entry, config, batch_size,
                                                     SampleSplitSettings{0.0f, dev ? 1.0f : 0.0f, dev ? 0.0f : 1.0f,
                                                                         false,
-                                                                        static_cast<uint32_t>(config.split_seed)});
+                                                                        static_cast<uint32_t>(config.split_seed)},
+                                                    labels ? &labels : nullptr);
                 if (set->SamplesIn(dev ? BatcherPhase::Val : BatcherPhase::Test) == 0) {
                     error = "'" + role->dataset_name + "' (wired as " + part + ") has no clips";
                     return nullptr;
@@ -184,16 +199,9 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             }
 
             // One batcher, three parts by phase (the held-out test runs at the
-            // end); a wired role reads its own set. The run's label policy
-            // counts the Train clips' classes (the loss's balanced class
-            // weights).
+            // end); a wired role reads its own set.
             RoleBatchers batchers;
-            try {
-                batchers.labels = ItemLabelPolicy(config, batcher->ClassesOf(BatcherPhase::Train));
-            } catch (const std::exception& e) {
-                error = e.what();
-                return nullptr;
-            }
+            batchers.labels = labels;
             batchers.train = batcher;
             if (wired_dev) batchers.dev = wired_dev;
             else if (batcher->SamplesIn(BatcherPhase::Val) > 0) batchers.dev = batcher;

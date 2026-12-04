@@ -2,7 +2,6 @@
 
 #include <cstdint>
 
-#include "classification_decision.h"
 #include "data_registry.h"
 #include "debug_batch_inspector.h"
 #include "debug_numerics.h"
@@ -227,38 +226,24 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
                 return result;
             }
 
-            const std::string& label_column = runtime_label.column;
-            // The run's label policy over the table's rows (a text label's
-            // classes, the class weights), as training makes it.
+            // The table's Train part as training reads it (TOFIX242 2.4d, L10):
+            // the run's split, its label policy from the Train rows (a text
+            // label's classes, the class weights) and its role transform (the
+            // target form, the excluded columns, Normalize); the model's input
+            // is the features the batcher gives.
             try {
-                label_policy = TableLabelPolicy(config, arrow_dataset->GetArrowTable(), label_column);
+                auto part = BuildTrainPartBatcher(config, arrow_dataset, runtime_label.column, batch_size);
+                label_policy = part.label_policy;
+                batcher = std::move(part.batcher);
+                config.input_size = part.input_size;
+                config.input_shape = {config.input_size};
             } catch (const std::exception& e) {
                 result.summary = std::string("Smoke Run could not read the labels: ") + e.what();
                 result.issues.push_back({IssueLevel::Error, -1, "ArrowDataset", result.summary,
                                          errors::Data::MaterializationFailed});
                 return result;
             }
-            batcher = std::make_unique<ArrowDatasetBatcher>(
-                arrow_dataset,
-                label_column,
-                static_cast<size_t>(batch_size),
-                config.shuffle,
-                config.train_ratio,
-                /*is_training=*/true,
-                "",
-                0,
-                config.num_workers,
-                BatcherPhase::Train,
-                0.0f,
-                static_cast<uint32_t>(config.dataloader_seed),
-                false, "none", "max", 42, label_policy);
             batcher_source = "prepared Arrow text";
-
-            if (arrow_dataset->GetNumColumns() > 1) {
-                config.input_size =
-                    static_cast<size_t>(arrow_dataset->GetNumColumns() - 1);
-                config.input_shape = {config.input_size};
-            }
         }
     }
 
@@ -277,17 +262,6 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
                                  result.summary,
                                  errors::Data::RowCountMismatch});
         return result;
-    }
-
-    if (config.metric_sampling != MetricSampling::None) {
-        batcher->SetClassIndexLabelMode(true);
-    } else if (UsesScalarBinaryTargets(config.loss_type)) {
-        batcher->SetScalarLabelMode(true);
-    } else if (config.preprocessing.has_onehot &&
-               config.preprocessing.num_classes > 0) {
-        batcher->SetOneHotEncoding(config.preprocessing.num_classes);
-    } else if (config.output_size > 0) {
-        batcher->SetOneHotEncoding(config.output_size);
     }
 
     if (config.metric_sampling != MetricSampling::None) {

@@ -119,24 +119,9 @@ public:
         source_ = owned_source_.get();
     }
 
-    void SetNormalization(float mean, float std_dev) override {
+    void SetRoleTransform(const RoleTransform& transform) override {
         StopWorker();
-        source_->SetNormalization(mean, std_dev);
-    }
-
-    void SetOneHotEncoding(size_t num_classes) override {
-        StopWorker();
-        source_->SetOneHotEncoding(num_classes);
-    }
-
-    void SetScalarLabelMode(bool enable) override {
-        StopWorker();
-        source_->SetScalarLabelMode(enable);
-    }
-
-    void SetClassIndexLabelMode(bool enable) override {
-        StopWorker();
-        source_->SetClassIndexLabelMode(enable);
+        source_->SetRoleTransform(transform);
     }
 
     void SetFlatten(bool flatten) override {

@@ -132,13 +132,24 @@ SparseFeatureDatasetBatcher::SparseFeatureDatasetBatcher(
                 throw std::invalid_argument(
                     "SparseFeatureDatasetBatcher stratified split requires labels");
             }
-            std::map<int64_t, uint32_t> ids;
             class_of_row.reserve(static_cast<size_t>(num_rows));
-            for (int64_t row = 0; row < num_rows; ++row) {
-                const auto [it, added] =
-                    ids.emplace(ReadLabel(row, true).class_index, static_cast<uint32_t>(ids.size()));
-                (void)added;
-                class_of_row.push_back(it->second);
+            if (split_rule.quantile_bins) {
+                // A continuous target: by its quantile bins (owner Q19).
+                std::vector<double> sample;
+                const size_t stride = QuantileBins::SampleStride(static_cast<size_t>(num_rows));
+                for (int64_t row = 0; row < num_rows; row += static_cast<int64_t>(stride))
+                    sample.push_back(ReadLabel(row, false).scalar);
+                const auto bins = QuantileBins::FromSample(std::move(sample), static_cast<size_t>(num_rows));
+                for (int64_t row = 0; row < num_rows; ++row)
+                    class_of_row.push_back(bins.BinOf(ReadLabel(row, false).scalar));
+            } else {
+                std::map<int64_t, uint32_t> ids;
+                for (int64_t row = 0; row < num_rows; ++row) {
+                    const auto [it, added] =
+                        ids.emplace(ReadLabel(row, true).class_index, static_cast<uint32_t>(ids.size()));
+                    (void)added;
+                    class_of_row.push_back(it->second);
+                }
             }
         }
         const float test_split = split_rule.test_split > 0.0f
@@ -479,14 +490,21 @@ Batch SparseFeatureDatasetBatcher::AssembleBatch(const int64_t* rows, size_t act
     }
     const auto& labels = dataset_->GetLabels();
     if (labels) {
-        if (scalar_label_mode_) {
+        // A label is read in the run's target form; without one it is not
+        // read (no form is guessed).
+        if (!target_form_)
+            throw std::runtime_error("SparseFeatureDatasetBatcher: the label has no target form: the run's role "
+                                     "transform was not set before the first batch");
+        if (target_form_ == TargetForm::Float) {
             std::vector<float> output(actual_batch_size);
             for (size_t row = 0; row < actual_batch_size; ++row) {
-                output[row] = static_cast<float>(
-                    ReadLabel(rows[row], false).scalar);
+                const double value = ReadLabel(rows[row], false).scalar;
+                output[row] = target_scales_.empty()
+                    ? static_cast<float>(value)
+                    : static_cast<float>((value - target_offsets_[0]) / target_scales_[0]);
             }
             batch.labels = HostBatchTensor(kUploader, "labels", {actual_batch_size, 1}, output.data());
-        } else if (class_index_label_mode_) {
+        } else if (target_form_ == TargetForm::ClassIndex) {
             std::vector<int32_t> output(actual_batch_size);
             for (size_t row = 0; row < actual_batch_size; ++row) {
                 const int64_t label = ClassOfRow(rows[row]);
@@ -498,7 +516,7 @@ Batch SparseFeatureDatasetBatcher::AssembleBatch(const int64_t* rows, size_t act
                 output[row] = static_cast<int32_t>(label);
             }
             batch.labels = HostBatchTensor(kUploader, "labels", {actual_batch_size}, output.data(), DataType::Int32);
-        } else if (one_hot_) {
+        } else {
             std::vector<float> output(
                 actual_batch_size * num_classes_, 0.0f);
             for (size_t row = 0; row < actual_batch_size; ++row) {
@@ -507,12 +525,6 @@ Batch SparseFeatureDatasetBatcher::AssembleBatch(const int64_t* rows, size_t act
                 output[row * num_classes_ + static_cast<size_t>(label)] = 1.0f;
             }
             batch.labels = HostBatchTensor(kUploader, "labels", {actual_batch_size, num_classes_}, output.data());
-        } else {
-            std::vector<float> output(actual_batch_size);
-            for (size_t row = 0; row < actual_batch_size; ++row) {
-                output[row] = static_cast<float>(ClassOfRow(rows[row]));
-            }
-            batch.labels = HostBatchTensor(kUploader, "labels", {actual_batch_size}, output.data());
         }
     }
 
@@ -557,9 +569,28 @@ size_t SparseFeatureDatasetBatcher::GetNumBatches() const {
     return 1 + (indices_.size() - 1) / batch_size_;
 }
 
-void SparseFeatureDatasetBatcher::SetNormalization(
-    float mean,
-    float std_dev) {
+void SparseFeatureDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
+    if (transform.form == TargetForm::OneHot && transform.classes == 0) {
+        throw std::invalid_argument(
+            "SparseFeatureDatasetBatcher one-hot width must be positive");
+    }
+    if (transform.form == TargetForm::Float && transform.target_width > 1) {
+        throw std::invalid_argument(
+            "SparseFeatureDatasetBatcher reads one target column");
+    }
+    if (!transform.target_scales.empty() &&
+        (transform.target_scales.size() != 1 || transform.target_offsets.size() != 1)) {
+        throw std::invalid_argument(
+            "SparseFeatureDatasetBatcher target transform must have one column");
+    }
+    target_form_ = transform.form;
+    num_classes_ = transform.classes;
+    target_offsets_ = transform.target_offsets;
+    target_scales_ = transform.target_scales;
+    label_policy_ = transform.labels;
+    if (!transform.normalize) return;
+    const float mean = transform.norm_mean;
+    const float std_dev = transform.norm_std;
     if (!std::isfinite(mean) || !std::isfinite(std_dev) || std_dev == 0.0f) {
         throw std::invalid_argument(
             "SparseFeatureDatasetBatcher normalization requires finite mean "
@@ -581,33 +612,6 @@ void SparseFeatureDatasetBatcher::SetSparseFeatureOutput(bool enable) {
     sparse_feature_output_ = enable && (!normalize_ || norm_mean_ == 0.0f);
     if (!sparse_feature_output_) {
         ValidateDenseBatchMemory(std::min(batch_size_, indices_.size()));
-    }
-}
-
-void SparseFeatureDatasetBatcher::SetOneHotEncoding(size_t num_classes) {
-    if (num_classes == 0) {
-        throw std::invalid_argument(
-            "SparseFeatureDatasetBatcher one-hot width must be positive");
-    }
-    one_hot_ = true;
-    num_classes_ = num_classes;
-    scalar_label_mode_ = false;
-    class_index_label_mode_ = false;
-}
-
-void SparseFeatureDatasetBatcher::SetScalarLabelMode(bool enable) {
-    scalar_label_mode_ = enable;
-    if (enable) {
-        one_hot_ = false;
-        class_index_label_mode_ = false;
-    }
-}
-
-void SparseFeatureDatasetBatcher::SetClassIndexLabelMode(bool enable) {
-    class_index_label_mode_ = enable;
-    if (enable) {
-        one_hot_ = false;
-        scalar_label_mode_ = false;
     }
 }
 

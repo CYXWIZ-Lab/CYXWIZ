@@ -41,4 +41,9 @@ bool ResolveRegressionTargetTransform(
     RegressionTargetTransform& transform,
     std::string& error);
 
+// The run's target transform resolved once and checked for `width` model
+// outputs: a transform already resolved (by the role builders, which apply it
+// to a supplied role, TOFIX242 2.4d) is kept as it is. False with `error`.
+bool ResolveRunTargetTransform(RegressionTargetTransform& transform, size_t width, std::string& error);
+
 }  // namespace cyxwiz

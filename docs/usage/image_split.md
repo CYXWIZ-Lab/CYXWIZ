@@ -7,7 +7,8 @@ validation and test, the same way it splits a table:
   They should add up to 1; the compile warns when they do not.
 - **Stratified** (on by default) splits each class on its own, so every part
   keeps the classes in the same shares as the whole set. Off, the whole set
-  is shuffled once and cut.
+  is shuffled once and cut. With a regression loss on the numbers of a
+  labels CSV, each number is split on its own the same way.
 - **Shuffle** (on by default) draws the images into the parts by the seed.
   Off, they fill Train, then Validation, then Test in the dataset's order
   (each class on its own when stratified). It is the split's own setting,

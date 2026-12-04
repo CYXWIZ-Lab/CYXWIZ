@@ -233,6 +233,29 @@ A regression loss reads the label's values as they are, fractions
 included. A graph with no loss, a forecast window and a language model's
 next tokens read no class label.
 
+**What the loss trains on.** The loss decides the targets, the same for a
+table, a sparse set, images and audio:
+
+- Cross Entropy, NLL and Focal train on the class numbers, as PyTorch's
+  losses take them, whether or not the graph has a One-Hot node (the
+  One-Hot node only states the class count). With **mixup** or **cutmix**,
+  Cross Entropy trains on the mixed class shares instead.
+- A binary loss (BCE, BCE with logits) trains on the 0 or 1 of each row.
+- A regression loss (MSE, L1, Smooth L1, Huber) trains on the values. On
+  images and audio it reads the numbers of the labels CSV: ages `7`, `21`
+  and `35` are the targets 7, 21 and 35. Class folders, or a CSV of names,
+  with a regression loss do not start; the message names the loss and the
+  data. The model then needs one output.
+- Other losses (Dice, Tversky, Jaccard, a plugin loss on classes) train on
+  one-hot rows.
+
+**A supplied Validation or Test input and a scaled target.** When a
+fitted Standard Scaler scales the target on the Training branch, a
+Validation or Test input on the Data Split's pins that the branch's steps
+do not transform gets the same scaling on its targets (fitted on the Train
+rows), and the run log warns, naming the input. Its other columns are read
+as they are.
+
 **Class weights (Cross Entropy).** The loss node's **Class weight mode**:
 
 - **none**: every class counts the same.
@@ -247,11 +270,12 @@ next tokens read no class label.
 
 With weights the loss is the weighted mean, `sum(w[y] x loss) / sum(w[y])`,
 as PyTorch's `CrossEntropyLoss(weight=w)` computes it with class numbers
-as targets (a graph with a One-Hot node divides by the number of rows
-instead). The Local Debug step
-uses the run's weights, so the debug step's loss on a balanced graph is
-Train's first-batch loss; the Smoke Run weighs its loss the same way. Run Test does not use the
-balanced weights yet: its loss is unweighted.
+as targets, with or without a One-Hot node (with mixup or cutmix, which
+train on class shares, it divides by the number of rows). The Local Debug
+step and the Smoke Run use the run's weights, worked out from the Train
+part of their data, so the debug step's loss on a balanced graph is
+Train's first-batch loss. Run Test does not use the balanced weights yet:
+its loss is unweighted.
 
 Training does not start when **balanced** cannot be worked out: a class
 with no Train rows (its weight would be infinite), or data with no class
@@ -290,7 +314,12 @@ Shuffle off the rows are cut in file order (Train first, then Validation,
 then Test); a time series is always cut in time order. This is the split's
 own setting: the Data Loader's Shuffle only orders the batches of each
 epoch and never moves a row from one part to another. **Stratified** keeps
-each class's share in every part. A graph without a Data Split is split by
+each class's share in every part. With a regression loss (MSE, L1, Smooth
+L1, Huber) it keeps the share of each quantile bin of the target instead:
+the training rows' targets are sorted and cut into 10 bins of equal rows
+(one bin per 10 rows under 100 rows; over 1,000,000 rows the bin edges come
+from every n-th row, at most 1,000,000), and each bin is split on its own.
+A table in memory and the same table on disk give the same parts. A graph without a Data Split is split by
 the same rule at 80 / 10 / 10 with seed 42, shuffled. A split that cannot
 be made (a stratified split over a label with empty cells, for example)
 stops the run with the reason. *From the graph* names the dataset and its samples, with

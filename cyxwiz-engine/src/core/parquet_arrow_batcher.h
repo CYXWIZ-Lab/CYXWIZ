@@ -30,13 +30,15 @@ struct ParquetRowSplit {
 // (split_partitioning.h), in file order or a seeded draw when `shuffle` (the
 // split's own Shuffle, not the Data Loader's), one class or, stratified, each
 // class: two passes over the column a row group at a time, one to count each
-// class, one to give each row a split from what its class still needs. Null
-// with `error` set when the column cannot be read.
+// class, one to give each row a split from what its class still needs.
+// `quantile_bins`: a continuous target, stratified by its quantile bins
+// (split_partitioning.h QuantileBins; one more pass reads the bin edges), as
+// in memory. Null with `error` set when the column cannot be read.
 std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedDataset& dataset,
                                                             const std::string& stratify_column,
                                                             const std::array<double, 3>& ratios,
                                                             bool shuffle, uint32_t seed,
-                                                            std::string& error);
+                                                            std::string& error, bool quantile_bins = false);
 
 // The split of a file the pipeline run marked: each row's partition as its
 // "__partition__" column holds it (split_partitioning.h; the steps before the
@@ -97,10 +99,6 @@ public:
                         uint32_t seed = 42,
                         std::shared_ptr<const LabelPolicy> label_policy = nullptr);
 
-    // Keeps these columns out of the feature tensor (TOFIX129 D7a G1: the
-    // Data Input's ID, Group, Weight, Ignore ... roles), as ArrowDatasetBatcher does.
-    void ExcludeFeatureColumns(const std::vector<std::string>& names);
-
     // IBatcher interface
     Batch GetNextBatch() override;
     void Reset() override;
@@ -119,22 +117,15 @@ public:
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
 
-    // Preprocessing (IBatcher)
-    void SetNormalization(float mean, float std_dev) override;
-    void SetOneHotEncoding(size_t num_classes) override;
+    // The role transform, as ArrowDatasetBatcher takes it: the target form
+    // (a continuous target's ordered columns), the excluded columns and
+    // Normalize. Its label policy must be the one the batcher was made with.
+    void SetRoleTransform(const RoleTransform& transform) override;
     void SetFlatten(bool flatten) override { flatten_ = flatten; }
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
-    void SetScalarLabelMode(bool enable) override { scalar_label_mode_ = enable; }
-    void SetClassIndexLabelMode(bool enable) override {
-        class_index_label_mode_ = enable;
-        if (enable) one_hot_ = false;
-    }
-    void SetRegressionMode(bool enable) { SetScalarLabelMode(enable); }
     // Serve only this batcher's split of `split` (its phase); recounts and
     // restarts the epoch.
     void SetRowSplit(std::shared_ptr<const ParquetRowSplit> split);
-    void SetRegressionTargetWidth(
-        size_t width, const std::string& target_base = {});
     // Class balancing of the train split (TOFIX157 A3), by the in-memory
     // batcher's rules: mode oversample, undersample or weighted_sampler;
     // target min, median, a number or (default) the largest class
@@ -201,11 +192,13 @@ private:
     bool normalize_ = false;
     float norm_mean_ = 0.0f;
     float norm_std_ = 1.0f;
-    bool one_hot_ = false;
-    size_t num_classes_ = 10;
+    // The role transform's target form (unset: no transform yet), one-hot
+    // width and target transform.
+    std::optional<TargetForm> target_form_;
+    size_t num_classes_ = 0;
+    std::vector<double> target_offsets_;
+    std::vector<double> target_scales_;
     bool flatten_ = true;
-    bool scalar_label_mode_ = false;
-    bool class_index_label_mode_ = false;
 
     std::mt19937 rng_;
     std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset
@@ -236,6 +229,10 @@ private:
 
     // Helpers
     void InitializeColumns();
+    // The continuous target's `width` ordered columns (the label,
+    // <label>_1 ...), none a feature; throws when one is missing.
+    void SetTargetColumns(size_t width);
+    void ExcludeColumns(const std::vector<std::string>& names);
     void AssignRowGroups();
     void ShuffleEpochGroupOrder();
     bool LoadNextRowGroup();  // adds the next group with rows to the window; false if none is left

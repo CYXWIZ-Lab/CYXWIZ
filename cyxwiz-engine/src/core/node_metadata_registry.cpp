@@ -1350,7 +1350,7 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         {{"train_ratio", "float", "0.8", "Training fraction", {}, "0-1", "", "Split", false, false},
          {"val_ratio", "float", "0.1", "Validation fraction", {}, "0-1", "", "Split", false, false},
          {"test_ratio", "float", "0.1", "Held-out test fraction", {}, "0-1", "", "Split", false, false},
-         {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class)", {}, "", "", "Split", false, false},
+         {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class). With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk", {}, "", "", "Split", false, false},
          {"shuffle", "bool", "true", "Shuffle the rows before splitting them into training, validation and test (seeded). Off: the rows are cut in file order. Time series are always cut in time order. The Data Loader's Shuffle orders the batches and does not change the split", {}, "", "", "Split", false, false},
          {"seed", "int", "42", "Deterministic split seed", {}, "0-2147483647", "", "Split", false, false},
          {"label_column", "column", "", "Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label. A label is never picked by a column's name: a graph with a loss and no label here or on the Data Input does not compile. Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows; with class numbers 0 to K-1 such a number is a class of the model, kept with a warning in the run log", {}, "", "", "Split", false, false}},
@@ -1701,10 +1701,10 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
 
     RegisterNode({NodeType::OneHotEncode, NodeCategory::Preprocessing, "One-Hot Encode", ICON_FA_TH,
         {"onehot", "encode", "categorical", "labels"}, 0, false,
-        "Convert integer class indices into one-hot vectors", "", "",
+        "States the class count of the labels. Cross Entropy, NLL and Focal still train on the class numbers (as PyTorch takes them), so a weighted Cross Entropy divides by the weight sum; other class losses (Dice, Tversky, Jaccard, plugin losses on classes) and mixup / cutmix train on one-hot rows of this width", "", "",
         {{"Labels", PinType::Labels, true, "Integer class indices in [0, num_classes)"}},
         {{"OneHot", PinType::Tensor, true, "One-hot tensor with shape [batch, num_classes]"}},
-        {{"num_classes", "int", "10", "Total number of target classes", {}, "1-100000"}},
+        {{"num_classes", "int", "10", "Total number of target classes: the model's class outputs", {}, "1-100000"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Resize, NodeCategory::Preprocessing, "Resize", ICON_FA_EXPAND,
@@ -3818,7 +3818,7 @@ void NodeMetadataRegistry::InitializeActivationNodes() {
 void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::MSELoss, NodeCategory::Training, "MSE Loss", ICON_FA_CHART_LINE,
         {"mse", "loss", "regression", "criterion", "objective", "optimization"},
-        0, false, "Squared-error loss for same-shaped numeric predictions and targets", "", "",
+        0, false, "Squared-error loss for same-shaped numeric predictions and targets. On images or audio the targets are the numbers of the labels CSV (class folders are refused)", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
          {"Targets", PinType::Labels, true, "Same-shaped numeric target values"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
@@ -3837,7 +3837,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
          {"ignore_index", "int", "-100", "Padding label ignore index", {}, ""},
          {"label_smoothing", "float", "0.0", "Label smoothing", {}, ""},
-         {"class_weight", "enum", "none", "Class weight mode. none: every class counts the same. manual: the Manual per-class weights, one per class output. balanced: n / (K x n_c) from the Train part's class counts (n Train rows, K class outputs, n_c rows of class c), worked out once when the run starts, for every kind of data (tables in memory or on disk, sparse sets, images, audio). The Local Debug step and the Smoke Run use the run's weights; Run Test does not use them yet. A class with no Train rows, or data with no class labels to count, stops the run with the reason", {"none", "manual", "balanced"}, ""},
+         {"class_weight", "enum", "none", "Class weight mode. none: every class counts the same. manual: the Manual per-class weights, one per class output. balanced: n / (K x n_c) from the Train part's class counts (n Train rows, K class outputs, n_c rows of class c), worked out once when the run starts, for every kind of data (tables in memory or on disk, sparse sets, images, audio). The Local Debug step and the Smoke Run use the run's weights, from the Train part of their data; Run Test does not use them yet. The weighted loss divides by the weight sum (PyTorch's class-index mean), with a One-Hot node too. A class with no Train rows, or data with no class labels to count, stops the run with the reason", {"none", "manual", "balanced"}, ""},
          {"class_weights", "string", "", "Manual per-class weights, one per class output in class order, e.g. [1, 4] (class_weight manual)", {}, ""}},
         NodeImplementationStatus::Implemented});
 

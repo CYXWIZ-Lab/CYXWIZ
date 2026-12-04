@@ -1,4 +1,5 @@
 #include "oracle/oracle_test.h"
+#include "role_transform_test_util.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/classification_decision.h"
 #include "../src/core/debug_run_paths.h"
@@ -576,8 +577,7 @@ public:
     bool IsEpochComplete() const override { return cursor_ >= Rows(); }
     size_t GetNumBatches() const override { return (Rows() + 1) / 2; }
     size_t GetNumSamples() const override { return Rows(); }
-    void SetNormalization(float, float) override {}
-    void SetOneHotEncoding(size_t) override {}
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
     void SetFlatten(bool) override {}
 
 private:
@@ -647,8 +647,7 @@ public:
     bool IsEpochComplete() const override { return ended_; }
     size_t GetNumBatches() const override { return 4; }
     size_t GetNumSamples() const override { return 8; }
-    void SetNormalization(float, float) override {}
-    void SetOneHotEncoding(size_t) override {}
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
     void SetFlatten(bool) override {}
 
 private:
@@ -719,8 +718,7 @@ public:
     bool IsEpochComplete() const override { return ended_; }
     size_t GetNumBatches() const override { return 4; }
     size_t GetNumSamples() const override { return 12; }
-    void SetNormalization(float, float) override {}
-    void SetOneHotEncoding(size_t) override {}
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
     void SetFlatten(bool) override {}
 
 private:
@@ -1216,8 +1214,8 @@ void TestMissingValuesRefusalKeepsColumns(const std::filesystem::path& work_dir)
             auto train = std::make_shared<cyxwiz::ArrowDatasetBatcher>(clean_dataset, "label", batch_size, false,
                                                                        1.0f, true);
             auto dev = std::make_shared<cyxwiz::ArrowDatasetBatcher>(dataset, "label", batch_size, false, 1.0f, true);
-            train->SetOneHotEncoding(2);
-            dev->SetOneHotEncoding(2);
+            train->SetRoleTransform(cyxwiz::test::OneHotTargets(2));
+            dev->SetRoleTransform(cyxwiz::test::OneHotTargets(2));
             cyxwiz::RoleBatchers batchers;
             batchers.train = train;
             batchers.dev = dev;
@@ -1324,7 +1322,7 @@ void TestBalancedClassWeightsOnEveryPath(const std::filesystem::path& work_dir) 
         cyxwiz::RoleBatcherFactory factory = [imbalanced](const cyxwiz::TrainingConfiguration& run, int batch_size) {
             auto batcher = std::make_shared<cyxwiz::ArrowDatasetBatcher>(imbalanced, "label", batch_size, false,
                                                                          0.75f, true);
-            batcher->SetOneHotEncoding(2);
+            batcher->SetRoleTransform(cyxwiz::test::OneHotTargets(2));
             cyxwiz::RoleBatchers batchers;
             batchers.train = batcher;
             batchers.labels = cyxwiz::TableLabelPolicy(run, imbalanced->GetArrowTable(), "label",
@@ -1345,7 +1343,7 @@ void TestBalancedClassWeightsOnEveryPath(const std::filesystem::path& work_dir) 
         cyxwiz::RoleBatcherFactory factory = [imbalanced](const cyxwiz::TrainingConfiguration&, int batch_size) {
             auto batcher = std::make_shared<cyxwiz::ArrowDatasetBatcher>(imbalanced, "label", batch_size, false,
                                                                          0.75f, true);
-            batcher->SetOneHotEncoding(2);
+            batcher->SetRoleTransform(cyxwiz::test::OneHotTargets(2));
             cyxwiz::RoleBatchers batchers;
             batchers.train = batcher;
             return batchers;
@@ -1581,9 +1579,9 @@ void TestWeightedSamplerEpochAndUpdateCount(
           "weighted sampling should preserve the baseline partial-batch count");
     const auto first_labels = CollectBatchLabels(*first.train);
     const auto second_labels = CollectBatchLabels(*second.train);
-    Check(first_labels == second_labels && first_labels.size() == 10,
+    Check(first_labels == second_labels && first_labels.size() == 5,
           "weighted sampling should be deterministic by seed and emit five "
-          "two-class targets");
+          "class-index targets");
 
     auto baseline_config = config;
     baseline_config.balance_classes = false;
@@ -2121,9 +2119,15 @@ std::vector<float> CollectBatchLabels(cyxwiz::IBatcher& batcher) {
         if (!batch.IsValid()) {
             break;
         }
-        const float* values = batch.labels.ReadData<float>();
-        labels.insert(labels.end(), values,
-                      values + batch.labels.NumElements());
+        if (batch.labels.GetDataType() == cyxwiz::DataType::Int32) {
+            const int32_t* classes = batch.labels.ReadData<int32_t>();
+            for (size_t i = 0; i < batch.labels.NumElements(); ++i)
+                labels.push_back(static_cast<float>(classes[i]));
+        } else {
+            const float* values = batch.labels.ReadData<float>();
+            labels.insert(labels.end(), values,
+                          values + batch.labels.NumElements());
+        }
     }
     return labels;
 }
@@ -2664,8 +2668,8 @@ void TestArrowDataLoaderSeedDeterminism(
         cyxwiz::BatcherPhase::Train,
         0.0f,
         1234);
-    first.SetOneHotEncoding(2);
-    second.SetOneHotEncoding(2);
+    first.SetRoleTransform(cyxwiz::test::OneHotTargets(2));
+    second.SetRoleTransform(cyxwiz::test::OneHotTargets(2));
 
     const cyxwiz::Batch first_batch = first.GetNextBatch();
     const cyxwiz::Batch second_batch = second.GetNextBatch();
@@ -3160,10 +3164,7 @@ public:
     bool IsEpochComplete() const override { return inner_->IsEpochComplete(); }
     size_t GetNumBatches() const override { return in_test_ ? inner_->GetNumBatches() : 0; }
     size_t GetNumSamples() const override { return in_test_ ? inner_->GetNumSamples() : 0; }
-    void SetNormalization(float mean, float std_dev) override { inner_->SetNormalization(mean, std_dev); }
-    void SetOneHotEncoding(size_t classes) override { inner_->SetOneHotEncoding(classes); }
-    void SetScalarLabelMode(bool enable) override { inner_->SetScalarLabelMode(enable); }
-    void SetClassIndexLabelMode(bool enable) override { inner_->SetClassIndexLabelMode(enable); }
+    void SetRoleTransform(const cyxwiz::RoleTransform& transform) override { inner_->SetRoleTransform(transform); }
     void SetFlatten(bool flatten) override { inner_->SetFlatten(flatten); }
     void SetDropLast(bool drop_last) override { inner_->SetDropLast(drop_last); }
     void SetPhase(cyxwiz::BatcherPhase phase) override {
@@ -3418,8 +3419,7 @@ public:
         return GetNumBatches() * 2;
     }
 
-    void SetNormalization(float, float) override {}
-    void SetOneHotEncoding(size_t) override {}
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
     void SetFlatten(bool) override {}
 
     void SetPhase(cyxwiz::BatcherPhase phase) override {

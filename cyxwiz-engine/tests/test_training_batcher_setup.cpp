@@ -370,6 +370,13 @@ void CheckFeatureAndLabelShapes(const cyxwiz::Batch& batch,
     Check(batch.data.Shape().size() == 2, label + " feature tensor should be 2D");
     Check(batch.data.Shape()[0] == batch_rows, label + " batch dimension should match");
     Check(batch.data.Shape()[1] == feature_width, label + " feature width should match");
+    // label_width 0: class-index targets, int32 [N] (Cross Entropy, owner Q15).
+    if (label_width == 0) {
+        Check(batch.labels.Shape() == std::vector<size_t>{batch_rows} &&
+                  batch.labels.GetDataType() == cyxwiz::DataType::Int32,
+              label + " labels should be int class indices, one per row");
+        return;
+    }
     Check(batch.labels.Shape().size() == 2, label + " label tensor should be 2D");
     Check(batch.labels.Shape()[0] == batch_rows, label + " label rows should match");
     Check(batch.labels.Shape()[1] == label_width, label + " label width should match");
@@ -388,12 +395,52 @@ void CheckSparseFeatureAndLabelShapes(const cyxwiz::Batch& batch,
           label + " sparse batch dimension should match");
     Check(batch.sparse_features->columns == feature_width,
           label + " sparse feature width should match");
+    // label_width 0: class-index targets, int32 [N] (Cross Entropy, owner Q15).
+    if (label_width == 0) {
+        Check(batch.labels.Shape() == std::vector<size_t>{batch_rows} &&
+                  batch.labels.GetDataType() == cyxwiz::DataType::Int32,
+              label + " labels should be int class indices, one per row");
+        return;
+    }
     Check(batch.labels.Shape().size() == 2,
           label + " label tensor should be 2D");
     Check(batch.labels.Shape()[0] == batch_rows,
           label + " label rows should match");
     Check(batch.labels.Shape()[1] == label_width,
           label + " label width should match");
+}
+
+// The class of each row of a batch's targets: int32 class indices [N]
+// (Cross Entropy and the other class-index losses, owner Q15) or one-hot rows
+// [N, K].
+std::vector<size_t> BatchClasses(const cyxwiz::Batch& batch, size_t num_classes, const std::string& label) {
+    std::vector<size_t> classes;
+    if (batch.labels.GetDataType() == cyxwiz::DataType::Int32) {
+        Check(batch.labels.Shape().size() == 1, label + " class-index labels should be [N]");
+        const int32_t* ids = batch.labels.Data<int32_t>();
+        for (size_t row = 0; row < batch.labels.Shape()[0]; ++row) {
+            Check(ids[row] >= 0 && static_cast<size_t>(ids[row]) < num_classes,
+                  label + " class index should be below the class count");
+            classes.push_back(static_cast<size_t>(ids[row]));
+        }
+        return classes;
+    }
+    Check(batch.labels.Shape().size() == 2, label + " labels should be one-hot 2D");
+    Check(batch.labels.Shape()[1] == num_classes, label + " one-hot width should match class count");
+    const float* values = batch.labels.Data<float>();
+    for (size_t row = 0; row < batch.labels.Shape()[0]; ++row) {
+        size_t best = 0;
+        float best_value = values[row * num_classes];
+        for (size_t cls = 1; cls < num_classes; ++cls) {
+            const float value = values[row * num_classes + cls];
+            if (value > best_value) {
+                best = cls;
+                best_value = value;
+            }
+        }
+        classes.push_back(best);
+    }
+    return classes;
 }
 
 std::vector<size_t> CountOneHotLabels(cyxwiz::IBatcher& batcher,
@@ -404,23 +451,7 @@ std::vector<size_t> CountOneHotLabels(cyxwiz::IBatcher& batcher,
     while (!batcher.IsEpochComplete()) {
         auto batch = batcher.GetNextBatch();
         if (!batch.IsValid()) break;
-        Check(batch.labels.Shape().size() == 2,
-              label + " labels should be one-hot 2D");
-        Check(batch.labels.Shape()[1] == num_classes,
-              label + " one-hot width should match class count");
-        const float* values = batch.labels.Data<float>();
-        for (size_t row = 0; row < batch.labels.Shape()[0]; ++row) {
-            size_t best = 0;
-            float best_value = values[row * num_classes];
-            for (size_t cls = 1; cls < num_classes; ++cls) {
-                const float value = values[row * num_classes + cls];
-                if (value > best_value) {
-                    best = cls;
-                    best_value = value;
-                }
-            }
-            ++counts[best];
-        }
+        for (const size_t best : BatchClasses(batch, num_classes, label)) ++counts[best];
     }
     return counts;
 }
@@ -455,23 +486,7 @@ std::vector<size_t> CollectOneHotLabels(cyxwiz::IBatcher& batcher,
     while (!batcher.IsEpochComplete()) {
         auto batch = batcher.GetNextBatch();
         if (!batch.IsValid()) break;
-        Check(batch.labels.Shape().size() == 2,
-              label + " labels should be one-hot 2D");
-        Check(batch.labels.Shape()[1] == num_classes,
-              label + " one-hot width should match class count");
-        const float* values = batch.labels.Data<float>();
-        for (size_t row = 0; row < batch.labels.Shape()[0]; ++row) {
-            size_t best = 0;
-            float best_value = values[row * num_classes];
-            for (size_t cls = 1; cls < num_classes; ++cls) {
-                const float value = values[row * num_classes + cls];
-                if (value > best_value) {
-                    best = cls;
-                    best_value = value;
-                }
-            }
-            labels.push_back(best);
-        }
+        for (const size_t best : BatchClasses(batch, num_classes, label)) labels.push_back(best);
     }
     return labels;
 }
@@ -2011,8 +2026,8 @@ int main(int argc, char** argv) {
     Check(batch.data.Shape().size() == 2, "feature tensor should be 2D");
     Check(batch.data.Shape()[0] == 2, "batch dimension should be 2");
     Check(batch.data.Shape()[1] == 2, "feature width should be 2");
-    Check(batch.labels.Shape().size() == 2, "label tensor should be 2D");
-    Check(batch.labels.Shape()[1] == 2, "labels should be one-hot by output_size");
+    Check(batch.labels.Shape() == std::vector<size_t>{2} && batch.labels.GetDataType() == cyxwiz::DataType::Int32,
+          "Cross Entropy labels should be int class indices, one per row");
 
     auto prefetch_config = MakeConfig();
     prefetch_config.prefetch_factor = 2;
@@ -2032,9 +2047,9 @@ int main(int argc, char** argv) {
     Check(prefetch_batchers.num_train_samples == 3,
           "prefetch train split should preserve sample count");
     auto prefetch_first = prefetch_batchers.train->GetNextBatch();
-    CheckFeatureAndLabelShapes(prefetch_first, 2, 2, 2, "prefetch Arrow first");
+    CheckFeatureAndLabelShapes(prefetch_first, 2, 2, 0, "prefetch Arrow first");
     auto prefetch_second = prefetch_batchers.train->GetNextBatch();
-    CheckFeatureAndLabelShapes(prefetch_second, 1, 2, 2, "prefetch Arrow second");
+    CheckFeatureAndLabelShapes(prefetch_second, 1, 2, 0, "prefetch Arrow second");
     auto prefetch_end = prefetch_batchers.train->GetNextBatch();
     Check(!prefetch_end.IsValid(),
           "prefetch train should return an invalid batch after epoch end");
@@ -2042,7 +2057,7 @@ int main(int argc, char** argv) {
           "prefetch train should complete after queued batches are consumed");
     prefetch_batchers.train->Reset();
     auto prefetch_after_reset = prefetch_batchers.train->GetNextBatch();
-    CheckFeatureAndLabelShapes(prefetch_after_reset, 2, 2, 2,
+    CheckFeatureAndLabelShapes(prefetch_after_reset, 2, 2, 0,
                                "prefetch Arrow after reset");
 
     auto explicit_split_config = MakeConfig();
@@ -2251,7 +2266,7 @@ int main(int argc, char** argv) {
     Check(wide_batchers.num_val_samples > 0,
           "wide weighted sampler should create validation samples");
     auto wide_first_batch = wide_batchers.train->GetNextBatch();
-    CheckFeatureAndLabelShapes(wide_first_batch, 8, 8000, 2,
+    CheckFeatureAndLabelShapes(wide_first_batch, 8, 8000, 0,
                                "wide weighted sampler first batch");
 
     auto balanced_loss_config = MakeConfig();
@@ -2344,7 +2359,7 @@ int main(int argc, char** argv) {
     Check(parquet_batchers.train == parquet_batchers.parquet_train.get(),
           "train pointer should target Parquet train owner");
     auto parquet_batch = parquet_batchers.train->GetNextBatch();
-    CheckFeatureAndLabelShapes(parquet_batch, 2, 2, 2, "tabular Parquet");
+    CheckFeatureAndLabelShapes(parquet_batch, 2, 2, 0, "tabular Parquet");
     {
         auto balanced_parquet_config = MakeConfig();
         balanced_parquet_config.loss_type = gui::NodeType::CrossEntropyLoss;
@@ -2387,10 +2402,10 @@ int main(int argc, char** argv) {
     Check(parquet_prefetch_batchers.num_train_samples == 3,
           "Parquet prefetch train split should preserve sample count");
     auto parquet_prefetch_first = parquet_prefetch_batchers.train->GetNextBatch();
-    CheckFeatureAndLabelShapes(parquet_prefetch_first, 2, 2, 2,
+    CheckFeatureAndLabelShapes(parquet_prefetch_first, 2, 2, 0,
                                "prefetch Parquet first");
     auto parquet_prefetch_second = parquet_prefetch_batchers.train->GetNextBatch();
-    CheckFeatureAndLabelShapes(parquet_prefetch_second, 1, 2, 2,
+    CheckFeatureAndLabelShapes(parquet_prefetch_second, 1, 2, 0,
                                "prefetch Parquet second");
     auto parquet_prefetch_end = parquet_prefetch_batchers.train->GetNextBatch();
     Check(!parquet_prefetch_end.IsValid(),
@@ -2399,7 +2414,7 @@ int main(int argc, char** argv) {
           "Parquet prefetch train should complete after queued batches are consumed");
     parquet_prefetch_batchers.train->Reset();
     auto parquet_prefetch_after_reset = parquet_prefetch_batchers.train->GetNextBatch();
-    CheckFeatureAndLabelShapes(parquet_prefetch_after_reset, 2, 2, 2,
+    CheckFeatureAndLabelShapes(parquet_prefetch_after_reset, 2, 2, 0,
                                "prefetch Parquet after reset");
 
     auto resolved_prefetch_source = cyxwiz::BuildArrowTrainingBatchers(
@@ -2413,7 +2428,7 @@ int main(int argc, char** argv) {
               resolved_prefetch.train->GetNumSamples() == 3,
           "resolved-role handoff must retain the prefetch source lifetime");
     auto resolved_prefetch_batch = resolved_prefetch.train->GetNextBatch();
-    CheckFeatureAndLabelShapes(resolved_prefetch_batch, 2, 2, 2,
+    CheckFeatureAndLabelShapes(resolved_prefetch_batch, 2, 2, 0,
                                "resolved-role prefetch handoff");
 
     cyxwiz::ResolvedTabularDatasets resolved_datasets;
@@ -2456,7 +2471,7 @@ int main(int argc, char** argv) {
           "typed external Test handoff must retain its Parquet owner");
     auto resolved_external_test_batch =
         resolved_external_role.test->GetNextBatch();
-    CheckFeatureAndLabelShapes(resolved_external_test_batch, 2, 2, 2,
+    CheckFeatureAndLabelShapes(resolved_external_test_batch, 2, 2, 0,
                                "typed external Test prefetch handoff");
 
     auto train_only_config = MakeConfig();
@@ -2606,7 +2621,7 @@ int main(int argc, char** argv) {
           "sparse split and drop-last counts must be exact");
     auto sparse_batch = sparse_batchers.train->GetNextBatch();
     CheckSparseFeatureAndLabelShapes(
-        sparse_batch, 3, 4, 2, "sparse training");
+        sparse_batch, 3, 4, 0, "sparse training");
 
     auto sparse_roles_config = MakeConfig();
     sparse_roles_config.dataset_roles.train = {
@@ -2640,7 +2655,7 @@ int main(int argc, char** argv) {
     Check(sparse_external.dev != nullptr && sparse_external.test != nullptr,
           "resolved sparse handoff must retain external role lifetimes");
     CheckSparseFeatureAndLabelShapes(
-        sparse_external.test->GetNextBatch(), 2, 4, 2,
+        sparse_external.test->GetNextBatch(), 2, 4, 0,
         "resolved sparse external Test");
 
     auto sparse_mismatch_config = sparse_roles_config;
@@ -2936,10 +2951,10 @@ int main(int argc, char** argv) {
     Check(multi_parquet_batchers.val->GetNumSamples() == 2,
           "multi-row-group Parquet val split should use remaining row group");
     auto multi_parquet_first = multi_parquet_batchers.train->GetNextBatch();
-    CheckFeatureAndLabelShapes(multi_parquet_first, 3, 2, 2,
+    CheckFeatureAndLabelShapes(multi_parquet_first, 3, 2, 0,
                                "multi-row-group tabular Parquet first");
     auto multi_parquet_second = multi_parquet_batchers.train->GetNextBatch();
-    CheckFeatureAndLabelShapes(multi_parquet_second, 1, 2, 2,
+    CheckFeatureAndLabelShapes(multi_parquet_second, 1, 2, 0,
                                "multi-row-group tabular Parquet second");
 
     auto multi_ts_source = MakeMultiGroupTimeSeriesDataset();

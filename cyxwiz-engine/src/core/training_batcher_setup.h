@@ -2,6 +2,7 @@
 
 #include "dataset_batcher.h"
 #include "label_policy.h"
+#include "role_transform.h"
 #include "graph_compiler.h"
 #include "parquet_arrow_batcher.h"
 #include "sparse_feature_dataset_batcher.h"
@@ -127,7 +128,8 @@ TrainingInputSizeResolution ResolveTabularTrainingInputSize(
     const std::shared_ptr<arrow::Schema>& schema,
     const std::string& label_column);
 
-// class_weight=balanced on a Cross Entropy loss.
+// class_weight=balanced on a Cross Entropy loss (the policy builders work
+// the weights out; the executor refuses a request no policy fills).
 bool IsBalancedClassWeightRequest(const TrainingConfiguration& config);
 
 // The label mode of a run's label policy (label_policy.h): ClassIndex or
@@ -149,14 +151,16 @@ LabelMode RunLabelMode(const TrainingConfiguration& config);
 std::shared_ptr<const LabelPolicy> RunLabelPolicy(const TrainingConfiguration& config, const LabelPass& pass);
 
 // The run's label policy of an image or audio set: `train_classes` holds the
-// class of each Train item (its folder or CSV class, 0 to K-1). Counted per
-// class output; a class outside the outputs is left to the batch's refusal,
-// a negative one (no class) is a missing label. Null unless a class loss
-// (Cross Entropy, NLL, Focal) reads the classes of the dataset's structure
-// (the compiled target), and when the class count is not known. Throws as
-// RunLabelPolicy.
+// class of each Train item (its folder or CSV class, 0 to K-1), and
+// `class_names` the set's class names in class order (the policy's classes:
+// ClassOf takes a name). Counted per class output; a class outside the
+// outputs is left to the batch's refusal, a negative one (no class) is a
+// missing label. Null unless a class loss (Cross Entropy, NLL, Focal) reads
+// the classes of the dataset's structure (the compiled target), and when the
+// class count is not known. Logged once; throws as RunLabelPolicy.
 std::shared_ptr<const LabelPolicy> ItemLabelPolicy(const TrainingConfiguration& config,
-                                                   const std::vector<int>& train_classes);
+                                                   const std::vector<int>& train_classes,
+                                                   const std::vector<std::string>& class_names);
 
 // The model's class outputs a label policy fills: the One-Hot node's count,
 // else the output width; 0 (not known) for pair / triplet class ids, which
@@ -183,9 +187,12 @@ std::shared_ptr<const LabelPolicy> TableLabelPolicy(const TrainingConfiguration&
 // primary column when set): empty is no label, never a column picked by name.
 // A class label goes through the run's label policy, made from the Train
 // rows of the split with the Validation and Test rows checked against it
-// (TableLabelPolicy; the result's label_policy). Throws (std::runtime_error,
-// std::invalid_argument) with the reason when a label is refused, the label
-// column is not in the table, or the split cannot be made.
+// (TableLabelPolicy; the result's label_policy). Every batcher gets the
+// run's role transform (BuildRoleTransform). Stratified with a continuous
+// target splits by its quantile bins, on disk as in memory. Throws
+// (std::runtime_error, std::invalid_argument) with the reason when a label is
+// refused, the label column is not in the table, or the split cannot be
+// made.
 TrainingBatcherSet BuildArrowTrainingBatchers(
     const TrainingConfiguration& config,
     std::shared_ptr<ArrowDataset> dataset,
@@ -212,6 +219,20 @@ ResolvedTabularBatcherBuildResult BuildResolvedSparseTrainingBatchers(
     TrainingConfiguration& config,
     const ResolvedTabularDatasets& datasets,
     int batch_size);
+
+// The Train part of a table as training reads it, for a run that reads the
+// Train rows alone (the Smoke Run's prepared table): the table builder's
+// split, label policy and role transform, and the model's input width the
+// batcher gives.
+struct TrainPartBatcher {
+    std::unique_ptr<IBatcher> batcher;
+    std::shared_ptr<const LabelPolicy> label_policy;
+    size_t input_size = 0;
+};
+TrainPartBatcher BuildTrainPartBatcher(const TrainingConfiguration& config,
+                                       std::shared_ptr<ArrowDataset> dataset,
+                                       const std::string& label_column,
+                                       int batch_size);
 
 void AttachTrainingBatcherPrefetchWrappers(
     TrainingBatcherSet& batchers,

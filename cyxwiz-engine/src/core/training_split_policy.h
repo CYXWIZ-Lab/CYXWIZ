@@ -37,6 +37,10 @@ struct TrainingSplitPolicy {
     int test_input = -1;        // the Data Input on the Split's Test pin
     std::string validation_label_column;  // its label column, renamed to label_column
     std::string test_label_column;
+    // The graph's loss reads a continuous target (MSE, L1, Smooth L1,
+    // Huber): Stratified then groups the rows by the target's quantile bins
+    // (split_partitioning.h QuantileBins, owner Q19), as training does.
+    bool continuous_target = false;
     bool Supplies() const { return validation_input >= 0 || test_input >= 0; }
 };
 
@@ -45,6 +49,7 @@ inline nlohmann::json TrainingSplitPolicyJson(const TrainingSplitPolicy& policy)
     nlohmann::json j = {{"label_column", policy.label_column}, {"train", policy.train}, {"val", policy.val},
                         {"test", policy.test}, {"seed", policy.seed}, {"stratified", policy.stratified},
                         {"shuffle", policy.shuffle}};
+    if (policy.continuous_target) j["continuous_target"] = true;
     if (policy.Supplies()) {
         j["training_input"] = policy.training_input;
         j["validation_input"] = policy.validation_input;
@@ -66,6 +71,7 @@ inline std::optional<TrainingSplitPolicy> TrainingSplitPolicyFromJson(const nloh
     policy.seed = it->value("seed", policy.seed);
     policy.stratified = it->value("stratified", policy.stratified);
     policy.shuffle = it->value("shuffle", policy.shuffle);
+    policy.continuous_target = it->value("continuous_target", false);
     policy.training_input = it->value("training_input", policy.training_input);
     policy.validation_input = it->value("validation_input", policy.validation_input);
     policy.test_input = it->value("test_input", policy.test_input);

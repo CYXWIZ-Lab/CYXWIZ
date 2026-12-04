@@ -153,11 +153,13 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
         if (const auto* found = registry.GetImageDatasetEntry(config.dataset_name)) {
             const DataRegistry::ImageDatasetEntry entry = *found;  // a copy: the registry may reload
             // The batcher training and Run Test make (MakeImageBatcher), one image per batch.
-            auto batcher = MakeImageBatcher(entry, config, 1, ImageSplitOf(config), request.stop);
+            // Its label policy from the Train part, as the run makes it.
+            std::shared_ptr<const LabelPolicy> labels;
+            auto batcher = MakeImageBatcher(entry, config, 1, ImageSplitOf(config), request.stop, &labels);
             DebugSample taken = Take(*batcher, {batcher.get()}, request, "image",
                                      config.dataset_name);
             taken.class_names = entry.ShownClassNames();  // with the names typed on the Data Input
-            taken.label_policy = ItemLabelPolicy(config, batcher->ClassesOf(BatcherPhase::Train));
+            taken.label_policy = labels;
             return taken;
         }
         if (const auto* found = registry.GetAudioDatasetEntry(config.dataset_name)) {
@@ -168,14 +170,15 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
             }
             // The batcher training makes, one clip per batch; the model's
             // input follows its features, as it does for Train.
-            auto batcher = MakeAudioTrainingBatcher(entry, config, 1, AudioTrainingSplit(config));
+            std::shared_ptr<const LabelPolicy> labels;
+            auto batcher = MakeAudioTrainingBatcher(entry, config, 1, AudioTrainingSplit(config), &labels);
             if (batcher->GetNumSamples() == 0) {
                 sample.unavailable = "the audio dataset has no clips";
                 return sample;
             }
             ApplyAudioInputShape(*batcher, config);
             DebugSample taken = Take(*batcher, {batcher.get()}, request, "clip", config.dataset_name);
-            taken.label_policy = ItemLabelPolicy(config, batcher->ClassesOf(BatcherPhase::Train));
+            taken.label_policy = labels;
             return taken;
         }
         if (config.sequence_batch.enabled) {

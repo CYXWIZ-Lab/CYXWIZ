@@ -280,6 +280,11 @@
    "generator": "reference/generate_roc_pr_fixtures.py",
    "generator_sha256": "e875c543bf7009628a339341641f015f5fa39fc0c8f310d2d064acfeccf15aed"
   },
+  "role_transform_pytorch.json": {
+   "fixture_sha256": "368a983093970d72b98ca5728221dcae84ec47868cab3f252d1ccd303f112ca1",
+   "generator": "reference/generate_role_transform_fixtures.py",
+   "generator_sha256": "813604d27f06f2abe29bc50ffc3e015215e7ce9aa490fcfbb7dc7cd0c56def16"
+  },
   "sac_pytorch.json": {
    "fixture_sha256": "70165aa21d853caf4ae251d7baee21dab51c57a27ef847dfc1bc83ad1772e05a",
    "generator": "reference/generate_sac_fixtures.py",

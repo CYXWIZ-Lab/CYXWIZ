@@ -17,12 +17,19 @@ namespace cyxwiz {
 
 struct TrainingConfiguration;
 
-// `stop`: polled while the images are decoded (true stops). Throws when the
-// images cannot be prepared.
+// `stop`: polled while the images are decoded (true stops). `run_labels`:
+// null: no label policy (Run Test, until it reads the trained run's);
+// pointing at null: the run's policy is made from this batcher's Train part
+// (ItemLabelPolicy) and stored there; pointing at a policy: that policy (a
+// wired Validation / Test set reads the Train part's). The batcher gets the
+// run's role transform (ItemRoleTransform). Throws when the images cannot be
+// prepared, the run's loss cannot read their labels (a continuous loss on
+// class names, owner Q18) or the policy cannot be made.
 std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageDatasetEntry& entry,
                                                       const TrainingConfiguration& run, int batch_size,
                                                       const SampleSplitSettings& split,
-                                                      std::function<bool()> stop = {});
+                                                      std::function<bool()> stop = {},
+                                                      std::shared_ptr<const LabelPolicy>* run_labels = nullptr);
 
 // The graph's Data Split settings for the training images (a wired role's
 // share is already 0: the compiler gave it to train).

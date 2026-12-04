@@ -5197,7 +5197,7 @@ TrainingConfiguration GraphCompiler::Compile(
     // one-hot) and drives index selection from the __partition__ column
     // emitted by TimeSeriesSplitOperator. The downstream batcher is the
     // same ArrowDatasetBatcher used by tabular classification — only
-    // the constructor args and SetRegressionMode switch differ.
+    // the constructor args and the role transform's Float target form differ.
     //
     // Also override config.input_size to match the operator's
     // input_width. The raw CSV column count is meaningless once

@@ -555,7 +555,7 @@
    "gap": "checked only inside a graph; no training trajectory"
   },
   "CrossEntropyLoss": {
-   "checks": "forward and gradient vs PyTorch (12 cases: rank 1-3, index and soft targets, weights, ignore_index, label smoothing); also a Linear+CE+SGD gradient-accumulation trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); class_weight=balanced from the Train part of a table (in memory, on disk), images and audio, against nn.CrossEntropyLoss(weight=w) on the 5:1 fixture",
+   "checks": "forward and gradient vs PyTorch (12 cases: rank 1-3, index and soft targets, weights, ignore_index, label smoothing); also a Linear+CE+SGD gradient-accumulation trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); class_weight=balanced from the Train part of a table (in memory, on disk), images and audio, against nn.CrossEntropyLoss(weight=w) on the 5:1 fixture; with manual weights and a One-Hot node a table and images serve class indices and the loss divides by the weight sum, nn.CrossEntropyLoss(weight=[1, 4]) on the 5:1 fixture",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -577,6 +577,13 @@
      "fixture": "class_weight_balanced_pytorch.json",
      "cases": [
       "cases/five_to_one"
+     ]
+    },
+    {
+     "test": "test_role_transform",
+     "fixture": "role_transform_pytorch.json",
+     "cases": [
+      "cases/weighted_ce_five_to_one"
      ]
     }
    ]
@@ -1218,7 +1225,7 @@
    ]
   },
   "MSELoss": {
-   "checks": "forward and gradient vs PyTorch (3 reductions); also a 3-epoch Dense+MSE+SGD trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "checks": "forward and gradient vs PyTorch (3 reductions); also a 3-epoch Dense+MSE+SGD trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); images and audio with a labels CSV serve its numbers (ages 7 / 21 / 35) as float targets, nn.MSELoss on them",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -1234,6 +1241,13 @@
      "fixture": "regularization_node_pytorch.json",
      "cases": [
       "cases/none"
+     ]
+    },
+    {
+     "test": "test_role_transform",
+     "fixture": "role_transform_pytorch.json",
+     "cases": [
+      "cases/mse_image_ages"
      ]
     }
    ]
@@ -1330,13 +1344,20 @@
    ]
   },
   "NLLLoss": {
-   "checks": "forward and gradient vs PyTorch (5 cases incl. ignore_index, class-last rank 3); ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "checks": "forward and gradient vs PyTorch (5 cases incl. ignore_index, class-last rank 3); ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); every kind of data (a table in memory and on disk, images, audio) serves NLL int class indices and gives nn.NLLLoss's value on the 5:1 fixture, and an NLL graph trains on a table",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
      "fixture": "training_core_pytorch.json",
      "cases": [
       "cases/nll_loss_matrix_f32"
+     ]
+    },
+    {
+     "test": "test_role_transform",
+     "fixture": "role_transform_pytorch.json",
+     "cases": [
+      "cases/nll_five_to_one"
      ]
     }
    ]

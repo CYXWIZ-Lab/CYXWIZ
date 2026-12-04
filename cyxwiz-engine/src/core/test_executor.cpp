@@ -112,15 +112,8 @@ bool TestExecutor::BuildModelFromConfig() {
 
 bool TestExecutor::Initialize(int /*batch_size*/) {
     std::string target_transform_error;
-    if (!ResolveRegressionTargetTransform(
-            config_.regression_target_transform,
-            target_transform_error) ||
-        !config_.regression_target_transform.IsResolvedForWidth(
-            config_.output_size)) {
-        if (target_transform_error.empty()) {
-            target_transform_error =
-                "resolved target transform width does not match model output";
-        }
+    if (!ResolveRunTargetTransform(config_.regression_target_transform, config_.output_size,
+                                   target_transform_error)) {
         spdlog::error(
             "TestExecutor: regression target transform is invalid: {}",
             target_transform_error);
@@ -626,7 +619,11 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
     // The per-row table, confusion matrix and curves read the batch's output
     // and labels (the pass's loss and accuracy do not).
     const float* pred_data = predictions.Data<float>();
-    const float* target_data = batch.labels.Data<float>();
+    // Class-index targets (int32 [N]: Cross Entropy, NLL, Focal, role_transform.h)
+    // or a row per sample (one-hot [N, K], a binary 0 / 1).
+    const bool class_indices = batch.labels.GetDataType() == DataType::Int32;
+    const int32_t* target_classes = class_indices ? batch.labels.ReadData<int32_t>() : nullptr;
+    const float* target_data = class_indices ? nullptr : batch.labels.Data<float>();
 
     const auto decision_mode =
         ClassificationDecisionModeForLoss(config_.loss_type);
@@ -644,10 +641,10 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
         int pred_class = ClassificationPredictedClass(
             sample_pred, output_width, decision_mode);
 
-        // Get ground truth (argmax of one-hot or direct class index)
-        const float* sample_target = target_data + b * output_width;
-        int true_class = ClassificationTargetClass(
-            sample_target, output_width, decision_mode);
+        // Get ground truth (the class index, or argmax of a one-hot row)
+        int true_class = class_indices
+            ? static_cast<int>(target_classes[b])
+            : ClassificationTargetClass(target_data + b * output_width, output_width, decision_mode);
 
         // Get confidence
         float confidence = ClassificationConfidence(

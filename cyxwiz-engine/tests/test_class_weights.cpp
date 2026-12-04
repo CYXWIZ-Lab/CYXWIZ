@@ -212,9 +212,10 @@ double LossOf(const cyxwiz::TrainingConfiguration& config, const cyxwiz::LabelPo
 // The kind's weights and its loss against PyTorch: the policy's weights are
 // the fixture's, and the loss built from the policy (as the run builds it) on
 // the fixture's logits is nn.CrossEntropyLoss(weight=w)'s, to 1e-6, for the
-// kind's own Train targets as its batcher serves them (class index; one-hot
-// rows for image and audio graphs with a One-Hot node, PyTorch's
-// probability-target form) and for those classes as int class indices.
+// kind's own Train targets as its batcher serves them (class index for
+// every kind, a One-Hot node or not; one-hot rows, PyTorch's
+// probability-target form, are checked when served) and for those classes as
+// int class indices.
 // Without the weights the loss is the unweighted one.
 void CheckAgainstPyTorch(const std::string& kind, const json& fixture, const cyxwiz::TrainingConfiguration& config,
                          const std::shared_ptr<const cyxwiz::LabelPolicy>& policy, const cyxwiz::Tensor& targets) {
@@ -419,8 +420,8 @@ void WriteClip(const fs::path& path, int offset) {
 
 // A balanced classifier of image or audio items, as compiled: the classes
 // come from the dataset's structure (folders).
-// Their Cross Entropy graphs carry a One-Hot node (the class count): the
-// batchers serve one-hot rows.
+// Their Cross Entropy graphs carry a One-Hot node (the class count); the
+// batchers serve class indices all the same (owner Q15).
 cyxwiz::TrainingConfiguration MediaConfig(const fs::path& work, const std::string& name) {
     auto config = BalancedConfig(work, name);
     config.loss_params.erase("ignore_index");

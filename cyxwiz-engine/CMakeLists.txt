@@ -6318,6 +6318,24 @@ add_executable(test_class_weights
 target_link_libraries(test_class_weights PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui)
 configure_training_executor_harness(test_class_weights)
 
+# ===== Test: the run's role transform for every kind of data (target form, stratified regression, Smoke Run table), against PyTorch (TOFIX242 2.4d) =====
+add_executable(test_role_transform
+    tests/test_role_transform.cpp
+    src/core/audio_dataset_batcher.cpp
+    src/core/formats/audio_dataset.cpp
+    src/core/image_batchers.cpp
+    src/core/image_dataset_batcher.cpp
+    src/core/prepared_image_set.cpp
+    src/core/datasets/image_csv_dataset.cpp
+    src/core/image_utils.cpp
+    src/core/data_registry_core.cpp
+    src/core/data_registry_utils.cpp
+    src/core/dataset_catalog.cpp
+    src/core/dataset_catalog_registry.cpp
+)
+target_link_libraries(test_role_transform PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui)
+configure_training_executor_harness(test_role_transform)
+
 # ===== Test: Text Preflight Node Validation =====
 add_executable(test_text_preflight_nodes
     tests/test_text_preflight_nodes.cpp
@@ -9749,6 +9767,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_modality_batcher_drop_last
     test_audio_wired_roles
     test_class_weights
+    test_role_transform
     test_sparse_feature_dataset_batcher
     test_sparse_training_executor
     test_training_batcher_setup

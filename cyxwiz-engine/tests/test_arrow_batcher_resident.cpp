@@ -7,6 +7,7 @@
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl|cpu picks the device.
 
 #include "core/arrow_dataset.h"
+#include "role_transform_test_util.h"
 #include "core/dataset_batcher.h"
 #include "core/prefetch_batcher.h"
 #include "oracle/oracle_test.h"
@@ -90,8 +91,7 @@ void CompareRuns(const std::shared_ptr<cyxwiz::ArrowDataset>& dataset, bool trai
             dataset, "label", 64, true, 0.7f, training, "", 0, 0,
             training ? cyxwiz::BatcherPhase::Train : cyxwiz::BatcherPhase::Val, val_split, 1234u, balance,
             balance ? "oversample" : "none", "max", 99u);
-        batcher->SetNormalization(3.5f, 17.25f);
-        batcher->SetOneHotEncoding(3);
+        batcher->SetRoleTransform(cyxwiz::test::Normalized(cyxwiz::test::OneHotTargets(3), 3.5f, 17.25f));
         batcher->SetDeviceResidentFeatures(resident);
         return batcher;
     };
@@ -139,8 +139,7 @@ int main() {
                 dataset, "label", 64, true, 0.7f, training, "", 0, 0,
                 training ? cyxwiz::BatcherPhase::Train : cyxwiz::BatcherPhase::Val, 0.15f, 1234u, balance,
                 balance ? "oversample" : "none", "max", 99u);
-            batcher->SetNormalization(3.5f, 17.25f);
-            batcher->SetOneHotEncoding(3);
+            batcher->SetRoleTransform(cyxwiz::test::Normalized(cyxwiz::test::OneHotTargets(3), 3.5f, 17.25f));
             batcher->Reset();
             return batcher;
         };
@@ -179,11 +178,12 @@ int main() {
     {
         auto resident = std::make_shared<cyxwiz::ArrowDatasetBatcher>(dataset, "label", 64, true, 0.7f, true, "", 0, 0,
                                                                       cyxwiz::BatcherPhase::Train, 0.0f, 77u);
+        resident->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         auto host = std::make_unique<cyxwiz::ArrowDatasetBatcher>(dataset, "label", 64, true, 0.7f, true, "", 0, 0,
                                                                   cyxwiz::BatcherPhase::Train, 0.0f, 77u);
+        host->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         for (cyxwiz::ArrowDatasetBatcher* b : {resident.get(), host.get()}) {
-            b->SetNormalization(3.5f, 17.25f);
-            b->SetOneHotEncoding(3);
+            b->SetRoleTransform(cyxwiz::test::Normalized(cyxwiz::test::OneHotTargets(3), 3.5f, 17.25f));
         }
         host->SetDeviceResidentFeatures(false);
         cyxwiz::PrefetchBatcher prefetched(resident, 3, "resident test");
@@ -212,7 +212,7 @@ int main() {
         auto kept = std::make_unique<cyxwiz::ArrowDatasetBatcher>(dataset, "label", 64, false, 0.7f, true, "", 0, 0,
                                                                   cyxwiz::BatcherPhase::Train, 0.0f, 77u);
         kept->SetDeviceResidentFeatures(false);
-        kept->ExcludeFeatureColumns({"b", "d", "label", "nope"});
+        kept->SetRoleTransform(cyxwiz::test::Excluding(cyxwiz::test::OneHotTargets(3), {"b", "d", "label", "nope"}));
         kept->Reset();
         const cyxwiz::Batch batch = kept->GetNextBatch();
         const auto& shape = batch.data.Shape();

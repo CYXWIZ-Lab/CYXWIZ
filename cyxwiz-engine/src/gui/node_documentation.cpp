@@ -1242,7 +1242,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
     docs_[NodeType::MSELoss] = {
         "Mean Squared Error Loss",
         "Average of squared differences: mean((y_pred - y_true)^2). "
-        "Standard loss for regression tasks.",
+        "Standard loss for regression tasks. On images or audio the targets are the labels CSV's numbers.",
         "Heavily penalizes large errors (outliers).",
         {},
         {
@@ -1739,7 +1739,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"train_ratio", "Fraction for training when a role is derived (e.g., 0.8)"},
             {"val_ratio", "Fraction for validation when derived from Train (e.g., 0.1)"},
             {"test_ratio", "Fraction for test when derived from Train (e.g., 0.1)"},
-            {"stratified", "Preserve class distribution when labels allow (not for text sequences)"},
+            {"stratified", "Preserve class distribution when labels allow (not for text sequences); with a regression loss, each quantile bin of the target"},
             {"shuffle", "Shuffle the rows before splitting them (seeded); off cuts them in file order. "
                         "Time series are always cut in time order"},
             {"seed", "Deterministic split seed"},
@@ -2231,9 +2231,9 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::OneHotEncode] = {
         "One-Hot Encode",
-        "Converts class indices to one-hot vectors. "
+        "States the class count of the labels. "
         "[0,1,2] with 3 classes -> [[1,0,0], [0,1,0], [0,0,1]].",
-        "Used when loss function expects one-hot labels.",
+        "Cross Entropy, NLL and Focal still train on class indices; one-hot rows go to the other class losses and mixup / cutmix.",
         {
             {"num_classes", "Total number of classes"}
         },

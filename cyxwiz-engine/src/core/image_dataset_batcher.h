@@ -47,11 +47,10 @@ public:
     // The images of the current phase's part.
     size_t GetNumSamples() const override;
 
-    void SetNormalization(float mean, float std_dev) override;
-    // One mean and std per channel of the batches (TOFIX178 1.4), instead of SetNormalization's pair.
-    void SetChannelNormalization(const std::vector<float>& mean, const std::vector<float>& std_dev);
-    void SetOneHotEncoding(size_t num_classes) override;
-    void SetScalarLabelMode(bool enable) override { scalar_label_mode_ = enable; }
+    // The role transform: the target form (images' classes as int class
+    // indices, one-hot rows, or their numbers for a continuous loss) and
+    // Normalize (a mean and std, or one pair per channel, TOFIX178 1.4).
+    void SetRoleTransform(const RoleTransform& transform) override;
     void SetFlatten(bool flatten) override;
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     void SetPhase(BatcherPhase phase) override;
@@ -67,6 +66,8 @@ public:
     size_t SourceSampleCount() const override;
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::string SourceSampleName(size_t index) const override;
+    // The prepared set's class names, in class order.
+    std::vector<std::string> ClassNames() const override;
 
     // The images in a part (Train, Val or Test), whatever the current phase.
     size_t SamplesIn(BatcherPhase phase) const { return Part(phase).size(); }
@@ -99,9 +100,8 @@ private:
     image::ImageAugmentation augmentation_;
     std::mt19937 augmentation_rng_;
 
-    size_t num_classes_ = 0;
-    bool do_onehot_ = false;
-    bool scalar_label_mode_ = false;
+    // The role transform's targets (unset: no transform yet).
+    std::optional<RoleTransform> targets_;
 
     std::vector<size_t> train_indices_;
     std::vector<size_t> val_indices_;

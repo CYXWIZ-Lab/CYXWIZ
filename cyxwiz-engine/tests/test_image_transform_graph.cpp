@@ -11,6 +11,7 @@
 // makes, says them, warns of a class too small for a part and refuses a
 // wired dataset with other classes.
 #include "../src/core/data_registry.h"
+#include "role_transform_test_util.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_node_factory.h"
@@ -582,6 +583,7 @@ void CheckBatcher() {
     crop.width = 2;
     cyxwiz::ImageDatasetBatcher batcher(
         cyxwiz::PrepareImageSet(entry, cyxwiz::PreparedImageSpecFrom(resize)).set, 2, {0.5f, 0.5f, 0.0f, false, 11}, false, 11);
+    batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     cyxwiz::image::ImageAugmentation flip_crop;
     flip_crop.ops = {flip, crop};
     batcher.SetImageTransforms(flip_crop);
@@ -636,7 +638,7 @@ void CheckBatcher() {
     mixup.mix_probability = 1.0f;
     cyxwiz::ImageDatasetBatcher mixing(
         cyxwiz::PrepareImageSet(entry, cyxwiz::PreparedImageSpecFrom(resize)).set, 2, {0.5f, 0.5f, 0.0f, false, 11}, false, 11);
-    mixing.SetOneHotEncoding(2);
+    mixing.SetRoleTransform(cyxwiz::test::OneHotTargets(2));
     mixing.SetImageTransforms(mixup);
     mixing.SetPhase(cyxwiz::BatcherPhase::Val);
     mixing.Reset();
@@ -652,8 +654,10 @@ void CheckBatcher() {
     // Normalize per channel (TOFIX178 1.4): each channel its own mean and std.
     cyxwiz::ImageDatasetBatcher normalized(
         cyxwiz::PrepareImageSet(entry, cyxwiz::PreparedImageSpecFrom(resize)).set, 2, {0.5f, 0.5f, 0.0f, false, 11}, false, 11);
-    normalized.SetNormalization(0.5f, 0.5f);
-    normalized.SetChannelNormalization({0.1f, 0.2f, 0.3f}, {0.5f, 0.25f, 0.125f});
+    auto per_channel = cyxwiz::test::Normalized(cyxwiz::test::ClassIndexTargets(), 0.5f, 0.5f);
+    per_channel.channel_mean = {0.1f, 0.2f, 0.3f};
+    per_channel.channel_std = {0.5f, 0.25f, 0.125f};
+    normalized.SetRoleTransform(per_channel);
     normalized.SetPhase(cyxwiz::BatcherPhase::Val);
     normalized.Reset();
     const auto n_batch = normalized.GetNextBatch();
@@ -804,6 +808,7 @@ void CheckQualityAnalyzer() {
     resize.target_height = side;
     cyxwiz::ImageDatasetBatcher batcher(
         cyxwiz::PrepareImageSet(entry, cyxwiz::PreparedImageSpecFrom(resize)).set, 8, {0.5f, 0.5f, 0.0f, false, 7}, false, 7);
+    batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     Check(batcher.GetNumSamples() + batcher.SamplesIn(cyxwiz::BatcherPhase::Val) == 8, "8 images before the filter");
     batcher.ExcludeFiles(config.image_excluded_files);
     Check(batcher.GetNumSamples() == 3 && batcher.SamplesIn(cyxwiz::BatcherPhase::Val) == 3, "6 images after it, split 3 + 3");
@@ -921,6 +926,7 @@ void CheckImageSplit() {
     const auto images = cyxwiz::PrepareImageSet(*entry, cyxwiz::PreparedImageSpecFrom(preprocessing)).set;
     Check(images != nullptr, "the split images are prepared");
     cyxwiz::ImageDatasetBatcher batcher(images, 4, split, true, 3);
+    batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     const cyxwiz::BatcherPhase phases[3] = {cyxwiz::BatcherPhase::Train, cyxwiz::BatcherPhase::Val,
                                            cyxwiz::BatcherPhase::Test};
     for (size_t part = 0; part < 3; ++part) {
@@ -992,6 +998,7 @@ void CheckImageSplit() {
         const auto cut_images = cyxwiz::PrepareImageSet(*cut_entry, cyxwiz::PreparedImageSpecFrom(preprocessing)).set;
         if (counted.known && counted.unreadable == 0 && cut_images && cut_images->Unreadable().size() == 1) {
             cyxwiz::ImageDatasetBatcher cut_batcher(cut_images, 4, cut_split, true, 3);
+            cut_batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
             cut_batcher.ExcludeFiles(counted.unreadable_files);
             size_t smaller = 0, same = 0;
             for (size_t part = 0; part < 3; ++part) {

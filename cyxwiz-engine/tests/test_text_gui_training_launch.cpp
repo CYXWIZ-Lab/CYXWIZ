@@ -1,4 +1,5 @@
 #include "../src/core/arrow_dataset.h"
+#include "role_transform_test_util.h"
 #include "../src/core/async_task_manager.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/gcc_diagnostics.h"
@@ -1141,6 +1142,7 @@ void CheckTokenizerStreamsOnDisk(const std::filesystem::path& work_dir) {
         Check(cyxwiz::ClassNamesOfField(*disk_y) == cyxwiz::ClassNamesOfField(*memory_y),
               "the streamed y keeps its class names (for Run Test)");
         cyxwiz::ParquetArrowBatcher batcher(result, "y", 8, false, 1.0f, true);
+        batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         auto batch = batcher.GetNextBatch();
         Check(batch.IsValid() && batch.data.Shape().size() == 2 && batch.data.Shape()[1] == 5,
               "training reads 5 token columns from disk");
@@ -1391,7 +1393,7 @@ int main(int argc, char** argv) {
             /*shuffle=*/false,
             dispatch_config.train_ratio,
             /*is_training=*/true);
-        batcher.SetOneHotEncoding(2);
+        batcher.SetRoleTransform(cyxwiz::test::OneHotTargets(2));
 
         auto batch = batcher.GetNextBatch();
         Check(batch.IsValid(), "GUI launch batch should be valid");
@@ -1535,7 +1537,7 @@ int main(int argc, char** argv) {
         cyxwiz::SparseFeatureDatasetBatcher batcher(
             dataset, static_cast<size_t>(batch_size), false,
             dispatch_config.train_ratio, true);
-        batcher.SetOneHotEncoding(dispatch_config.output_size);
+        batcher.SetRoleTransform(cyxwiz::test::OneHotTargets(dispatch_config.output_size));
         auto batch = batcher.GetNextBatch();
         Check(batch.IsValid() && batch.data.Shape()[1] ==
                   dispatch_config.input_size,

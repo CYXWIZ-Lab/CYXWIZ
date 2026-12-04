@@ -36,6 +36,9 @@ struct SparseSplitRule {
     bool shuffle = true;
     uint32_t seed = 42;
     float test_split = 0.0f;  // 0: the rest after train and validation
+    // Stratified with a continuous target: by quantile bins of the label
+    // (split_partitioning.h QuantileBins, owner Q19), not by its values.
+    bool quantile_bins = false;
 };
 
 class SparseFeatureDatasetBatcher final : public IBatcher {
@@ -78,20 +81,17 @@ public:
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
 
-    void SetNormalization(float mean, float std_dev) override;
-    void SetOneHotEncoding(size_t num_classes) override;
-    void SetScalarLabelMode(bool enable) override;
-    void SetClassIndexLabelMode(bool enable) override;
+    // The role transform: the target form, Normalize (a non-zero mean needs
+    // dense batches) and the label policy (each class label goes through it:
+    // a label set 1..K is numbered from 0; none: the label is read as a
+    // whole class number). Throws for a Normalize std of 0.
+    void SetRoleTransform(const RoleTransform& transform) override;
     void SetFlatten(bool /*flatten*/) override {}
     void SetBatchInspectionEnabled(bool enable) override {
         batch_inspection_enabled_ = enable;
     }
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     void SetSparseFeatureOutput(bool enable) override;
-    // The run's label policy (label_policy.h, TOFIX242 2.4b): each class
-    // label goes through it (a label set 1..K is numbered from 0). Null: the
-    // label is read as a whole class number.
-    void SetLabelPolicy(std::shared_ptr<const LabelPolicy> policy) { label_policy_ = std::move(policy); }
     // This part's rows (before balancing), as the split gave them.
     const std::vector<int64_t>& PartRows() const { return base_indices_; }
 
@@ -139,10 +139,10 @@ private:
     bool normalize_ = false;
     float norm_mean_ = 0.0f;
     float norm_std_ = 1.0f;
-    bool one_hot_ = false;
+    std::optional<TargetForm> target_form_;  // unset: no role transform yet
     size_t num_classes_ = 0;
-    bool scalar_label_mode_ = false;
-    bool class_index_label_mode_ = false;
+    std::vector<double> target_offsets_;
+    std::vector<double> target_scales_;
     bool batch_inspection_enabled_ = false;
     bool sparse_feature_output_ = false;
     std::shared_ptr<const LabelPolicy> label_policy_;

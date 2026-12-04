@@ -2,6 +2,7 @@
 
 #include "data_registry.h"
 #include "arrow_dataset.h"
+#include "role_transform.h"
 #include <cyxwiz/layers/linear_sparse_csr.h>
 #include <cyxwiz/tensor.h>
 #include <cstdint>
@@ -14,7 +15,6 @@
 
 namespace cyxwiz {
 
-struct LabelPolicy;  // label_policy.h
 
 /** Owning, batch-local CSR payload for a first Linear projection. */
 struct SparseFeatureBatch {
@@ -140,10 +140,9 @@ struct SequenceBatch {
  * epoch. IsEpochComplete should become true after the last batch has
  * been consumed, and that batch carries `last`.
  *
- * Preprocessing setters (SetNormalization, SetOneHotEncoding, SetFlatten)
- * are exposed via this interface so the training executor can configure
- * any batcher uniformly. Subclasses that don't support a particular knob
- * can leave it as a no-op.
+ * The run's role transform (role_transform.h: the target form, the
+ * Normalize node, the excluded columns, the label policy) is put on every
+ * batcher by SetRoleTransform, before its first batch (TOFIX242 2.4d).
  */
 // Which phase the batcher is currently iterating. Image/audio batchers
 // use a single instance for both train and val (same underlying dataset);
@@ -209,10 +208,11 @@ public:
     virtual size_t GetNumBatches() const = 0;
     virtual size_t GetNumSamples() const = 0;
 
-    virtual void SetNormalization(float mean, float std_dev) = 0;
-    virtual void SetOneHotEncoding(size_t num_classes) = 0;
-    virtual void SetScalarLabelMode(bool /*enable*/) {}
-    virtual void SetClassIndexLabelMode(bool /*enable*/) {}
+    // The run's role transform (role_transform.h), once, before the first
+    // batch: how the batcher's targets are formed and its features
+    // normalised. A batcher that reads a label refuses its first batch
+    // without one.
+    virtual void SetRoleTransform(const RoleTransform& transform) = 0;
     virtual void SetFlatten(bool flatten) = 0;
     virtual void SetBatchInspectionEnabled(bool /*enable*/) {}
     virtual void SetDropLast(bool /*drop_last*/) {}
@@ -325,11 +325,6 @@ public:
         std::shared_ptr<const LabelPolicy> label_policy = nullptr
     );
 
-    // Keeps these columns out of the feature tensor (TOFIX129 D7a G1: the
-    // Data Input's ID, Group, Weight, Ignore ... roles). Call before the first
-    // batch; names not in the schema are ignored; the label is never removed.
-    void ExcludeFeatureColumns(const std::vector<std::string>& names);
-
     // IBatcher interface
     Batch GetNextBatch() override;
     void Reset() override;
@@ -347,25 +342,18 @@ public:
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
 
-    // Preprocessing (IBatcher)
-    void SetNormalization(float mean, float std) override;
-    void SetOneHotEncoding(size_t num_classes) override;
+    // The role transform: the target form (a continuous target's ordered
+    // columns, <label>, <label>_1 ..., taken out of the features), the
+    // excluded columns (the Data Input's ID, Group, Weight, Ignore ... roles;
+    // names not in the schema are ignored, the label is never removed) and
+    // Normalize. Its label policy must be the one the batcher was made with.
+    // Throws when a continuous target's column is missing.
+    void SetRoleTransform(const RoleTransform& transform) override;
     void SetFlatten(bool flatten) override { flatten_ = flatten; }
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
+    // The feature columns a batch holds (the model's input width).
+    size_t FeatureCount() const { return num_features_; }
 
-    // Phase 4 Time-Series: opt into regression label handling. When true,
-    // labels are read as float (not int-cast), one-hot encoding is
-    // bypassed, and the label tensor is emitted as [batch_size, 1] float
-    // instead of [batch_size] int or [batch_size, num_classes] one-hot.
-    // The current feedforward MSELoss regression path consumes this shape
-    // directly. Legacy classification callers never set this and keep the
-    // existing behavior.
-    void SetScalarLabelMode(bool enable) override { scalar_label_mode_ = enable; }
-    void SetClassIndexLabelMode(bool enable) override {
-        class_index_label_mode_ = enable;
-        if (enable) one_hot_ = false;
-    }
-    void SetRegressionMode(bool enable) { SetScalarLabelMode(enable); }
     void SetBatchInspectionEnabled(bool enable) override {
         batch_inspection_enabled_ = enable;
     }
@@ -376,13 +364,11 @@ public:
         DropResidentFeatures();
     }
 
-    // Configure ordered regression targets. Width one consumes the primary
-    // label; wider targets consume `<base>`, `<base>_1`, ... and remove every
-    // target from the feature tensor. Throws when the schema is incomplete.
-    void SetRegressionTargetWidth(
-        size_t width, const std::string& target_base = {});
-
 private:
+    // The continuous target's `width` ordered columns, the label and
+    // <label>_1 ...: none is a feature. Throws when one is missing.
+    void SetTargetColumns(size_t width);
+    void ExcludeColumns(const std::vector<std::string>& names);
     Batch AssembleBatch(const int64_t* rows, size_t n);
     // Throws when a feature or label column holds missing values (null, or
     // NaN in a float column): training refuses them unless a step resolved
@@ -424,11 +410,13 @@ private:
     bool normalize_ = false;
     float norm_mean_ = 0.0f;
     float norm_std_ = 1.0f;
-    bool one_hot_ = false;
-    size_t num_classes_ = 10;  // Default for MNIST
+    // The role transform's target form (unset: no transform yet) and its
+    // one-hot width and target transform (offsets / scales per column).
+    std::optional<TargetForm> target_form_;
+    size_t num_classes_ = 0;
+    std::vector<double> target_offsets_;
+    std::vector<double> target_scales_;
     bool flatten_ = true;
-    bool scalar_label_mode_ = false;  // float [batch, 1] labels, no one-hot
-    bool class_index_label_mode_ = false;  // Int32 [batch] labels
     bool batch_inspection_enabled_ = false;
 
     // Device-resident features (TOFIX178 S0-b): this batcher's rows converted

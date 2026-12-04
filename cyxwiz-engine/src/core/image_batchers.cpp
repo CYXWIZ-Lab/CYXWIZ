@@ -1,8 +1,8 @@
 #include "image_batchers.h"
 
-#include "classification_decision.h"
 #include "graph_compiler.h"
 #include "prepared_image_set.h"
+#include "training_batcher_setup.h"
 
 #include <spdlog/spdlog.h>
 
@@ -13,7 +13,8 @@ namespace cyxwiz {
 
 std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageDatasetEntry& entry,
                                                       const TrainingConfiguration& run, int batch_size,
-                                                      const SampleSplitSettings& split, std::function<bool()> stop) {
+                                                      const SampleSplitSettings& split, std::function<bool()> stop,
+                                                      std::shared_ptr<const LabelPolicy>* run_labels) {
     // The leading transforms that are the same every epoch and the OpenCV
     // steps are done once with the images (TOFIX178 1.3c, 1.3f); the rest run
     // on each batch.
@@ -42,16 +43,15 @@ std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageD
     std::vector<std::string> left_out = run.image_excluded_files;
     left_out.insert(left_out.end(), run.image_unreadable_files.begin(), run.image_unreadable_files.end());
     batcher->ExcludeFiles(left_out);
-    if (run.preprocessing.has_normalization) {
-        batcher->SetNormalization(run.preprocessing.norm_mean, run.preprocessing.norm_std);
-        if (!run.preprocessing.norm_channel_mean.empty())
-            batcher->SetChannelNormalization(run.preprocessing.norm_channel_mean, run.preprocessing.norm_channel_std);
+    // The run's label policy (the Train part's classes) and role transform:
+    // the target form, Normalize.
+    std::shared_ptr<const LabelPolicy> labels;
+    if (run_labels) {
+        if (!*run_labels)
+            *run_labels = ItemLabelPolicy(run, batcher->ClassesOf(BatcherPhase::Train), batcher->ClassNames());
+        labels = *run_labels;
     }
-    if (UsesScalarBinaryTargets(run.loss_type)) {
-        batcher->SetScalarLabelMode(true);
-    } else if (run.preprocessing.has_onehot && run.preprocessing.num_classes > 0) {
-        batcher->SetOneHotEncoding(run.preprocessing.num_classes);
-    }
+    batcher->SetRoleTransform(ItemRoleTransform(run, labels, batcher->ClassNames(), "image"));
     return batcher;
 }
 

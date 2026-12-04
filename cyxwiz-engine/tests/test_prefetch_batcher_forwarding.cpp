@@ -41,8 +41,7 @@ public:
     bool IsEpochComplete() const override { return cursor_ >= 4; }
     size_t GetNumBatches() const override { return 2; }
     size_t GetNumSamples() const override { return 4; }
-    void SetNormalization(float, float) override {}
-    void SetOneHotEncoding(size_t) override {}
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
     void SetFlatten(bool) override {}
 
     std::optional<cyxwiz::Batch> GetSourceSamples(const std::vector<size_t>& indices) override {

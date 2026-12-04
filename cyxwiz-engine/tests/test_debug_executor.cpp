@@ -3304,8 +3304,7 @@ void TestTopImages() {
         bool IsEpochComplete() const override { return true; }
         size_t GetNumBatches() const override { return 0; }
         size_t GetNumSamples() const override { return 0; }
-        void SetNormalization(float, float) override {}
-        void SetOneHotEncoding(size_t) override {}
+        void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
         void SetFlatten(bool) override {}
         size_t SourceSampleCount() const override { return 40; }
         std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override {

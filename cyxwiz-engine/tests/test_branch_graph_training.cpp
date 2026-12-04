@@ -269,8 +269,7 @@ public:
     bool IsEpochComplete() const override { return done_; }
     size_t GetNumBatches() const override { return 1; }
     size_t GetNumSamples() const override { return data_.Shape().front(); }
-    void SetNormalization(float, float) override {}
-    void SetOneHotEncoding(size_t) override {}
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
     void SetFlatten(bool) override {}
 
 private:

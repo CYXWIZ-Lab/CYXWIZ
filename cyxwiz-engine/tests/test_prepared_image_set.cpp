@@ -5,6 +5,7 @@
 // example dataset.
 
 #include "../src/core/image_channel_stats.h"
+#include "role_transform_test_util.h"
 #include "../src/core/image_dataset_batcher.h"
 #include "../src/core/image_utils.h"
 #include "../src/core/prepared_image_set.h"
@@ -204,13 +205,14 @@ void CheckBatcher(const DataRegistry::ImageDatasetEntry& entry) {
         af::setBackend(backend);
         const std::string name = backend == AF_BACKEND_CPU ? "cpu" : backend == AF_BACKEND_CUDA ? "cuda" : "opencl";
         ImageDatasetBatcher batcher(prepared.set, 2, {1.0f, 0.0f, 0.0f, false, 5}, true, 5);
+        batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         Check(batcher.GetNumSamples() == 5, name + ": the unreadable image is left out");
         std::set<size_t> seen;
         while (!batcher.IsEpochComplete()) {
             const auto batch = batcher.GetNextBatch();
             Check(batch.data.Shape() == std::vector<size_t>({batch.size, 16, 24, 3}), name + ": [n, 16, 24, 3]");
             const float* pixels = batch.data.ReadData<float>();
-            const float* labels = batch.labels.ReadData<float>();
+            const int32_t* labels = batch.labels.ReadData<int32_t>();  // class indices
             for (size_t b = 0; b < batch.size; ++b) {
                 bool found = false;
                 for (size_t i = 0; i < set.Count() && !found; ++i) {
@@ -219,7 +221,7 @@ void CheckBatcher(const DataRegistry::ImageDatasetEntry& entry) {
                     for (size_t k = 0; k < set.RowBytes() && same; ++k)
                         // Within a float step: OpenCL may divide as a multiply.
                         same = std::abs(pixels[b * set.RowBytes() + k] - row[k] / 255.0f) <= 1e-6f;
-                    if (same && labels[b] == static_cast<float>(set.Labels()[i])) {
+                    if (same && labels[b] == set.Labels()[i]) {
                         found = seen.insert(i).second;
                     }
                 }
@@ -307,6 +309,7 @@ void CheckFixedTransforms(const DataRegistry::ImageDatasetEntry& entry) {
     Check(!fs::exists(base_path), "reusing it does not decode the images again");
 
     ImageDatasetBatcher batcher(again.set, 3, {1.0f, 0.0f, 0.0f, false, 1}, false, 1);
+    batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     batcher.SetImageTransforms(split.per_batch);
     const auto batch = batcher.GetNextBatch();
     Check(batch.data.Shape() == std::vector<size_t>({batch.size, 8, 12, 1}), "the batcher reads one channel");

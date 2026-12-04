@@ -1,4 +1,5 @@
 #include "../src/core/arrow_dataset.h"
+#include "role_transform_test_util.h"
 #include "../src/core/dataset_batcher.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/model_builder.h"
@@ -150,7 +151,7 @@ int main() {
             /*shuffle=*/false,
             config.train_ratio,
             /*is_training=*/true);
-        batcher.SetOneHotEncoding(2);
+        batcher.SetRoleTransform(cyxwiz::test::OneHotTargets(2));
 
         auto batch = batcher.GetNextBatch();
         Check(batch.IsValid(), "worker training batch should be valid");

@@ -78,54 +78,14 @@ std::string TrimAscii(const std::string& value) {
     return begin < end ? std::string(begin, end) : std::string{};
 }
 
-bool RequiresClassIndexTargets(const TrainingConfiguration& config) {
-    // The Pair / Triplet Dataset Builder groups rows by their class id.
-    if (config.metric_sampling != MetricSampling::None) return true;
-    if (!UsesClassIndexTargets(config.loss_type) ||
-        config.preprocessing.has_onehot) {
-        return false;
-    }
-    const auto weights = config.loss_params.find("class_weights");
-    const bool has_weights = weights != config.loss_params.end() &&
-                             !TrimAscii(weights->second).empty();
-    // Balanced weights come from the run's label policy, so the request
-    // itself picks class-index targets: a weighted loss over them is
-    // PyTorch's weighted mean (sum w_y l / sum w_y), over one-hot rows it is a
-    // plain mean.
-    return has_weights || IsBalancedClassWeightRequest(config) || config.loss_params.contains("ignore_index");
-}
-
-// The target form and normalization of one role's batcher: the split's train,
-// validation and test batchers and a supplied Validation / Test table all come
-// through here, so every role reads labels the way Train does (TOFIX223 0.5:
-// supplied roles once tested is_time_series instead of the continuous target,
-// so a regression graph's supplied roles got one-hot class labels).
-template <typename BatcherT>
-void ApplyRoleTargetTransform(const TrainingConfiguration& config, const std::string& label_column,
-                              BatcherT& batcher) {
-    const bool continuous_target = UsesContinuousTargetMetrics(config);
-    if (continuous_target) batcher.SetRegressionTargetWidth(RegressionTargetWidth(config), label_column);
-    if (config.preprocessing.has_normalization) {
-        batcher.SetNormalization(config.preprocessing.norm_mean, config.preprocessing.norm_std);
-    }
-    if (continuous_target || UsesScalarBinaryTargets(config.loss_type)) {
-        batcher.SetScalarLabelMode(true);
-    } else if (RequiresClassIndexTargets(config)) {
-        batcher.SetClassIndexLabelMode(true);
-    } else if (config.preprocessing.has_onehot) {
-        batcher.SetOneHotEncoding(config.preprocessing.num_classes);
-    } else {
-        batcher.SetOneHotEncoding(config.output_size);
-    }
-}
-
 // The split of every table that is not a time series: the shared split rule
 // (split_partitioning.h, TOFIX178 S0-g1) marks each row's partition over the
 // run's three shares, with or without a Data Split (without one: the default
 // shares, shuffled). The split's own Shuffle (SplitPolicy::shuffle, the Data
 // Split's setting) decides between a seeded draw, like scikit-learn's
 // train_test_split, and contiguous slices in file order with the rule's
-// largest-remainder counts; stratified, each class by itself. The Data
+// largest-remainder counts; stratified, each class by itself (a continuous
+// target: each of its quantile bins, owner Q19). The Data
 // Loader's shuffle orders the batches and has no say in the split (it once
 // had: with it off, or without a Data Split, validation was the last rows of
 // the file, one class of a file sorted by class; TRN-11). A time series is cut
@@ -139,7 +99,8 @@ SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, co
                                  config.dataset_roles.policy.shuffle,
                                  static_cast<uint32_t>(std::max(0, config.split_seed)),
                                  config.stratified,
-                                 log_context};
+                                 log_context,
+                                 UsesContinuousTargetMetrics(config)};
 }
 
 // A binary loss reads a number label as its target (0 / 1, or a
@@ -328,7 +289,8 @@ std::shared_ptr<const LabelPolicy> RunLabelPolicy(const TrainingConfiguration& c
 }
 
 std::shared_ptr<const LabelPolicy> ItemLabelPolicy(const TrainingConfiguration& config,
-                                                   const std::vector<int>& train_classes) {
+                                                   const std::vector<int>& train_classes,
+                                                   const std::vector<std::string>& class_names) {
     // The classes come from the dataset's structure (folders, a CSV's class
     // column), read by a class loss.
     if (!config.target.required_by_objective || config.target.origin != TargetOrigin::DatasetStructure ||
@@ -345,7 +307,13 @@ std::shared_ptr<const LabelPolicy> ItemLabelPolicy(const TrainingConfiguration& 
         if (c < 0) ++policy->train_missing;
         else if (static_cast<size_t>(c) < outputs) ++policy->train_counts[static_cast<size_t>(c)];
     }
+    // The set's class names (its folders, a CSV's labels), so a class is
+    // named and found by its name (ClassOf).
+    policy->classes = class_names;
+    for (size_t c = 0; c < class_names.size(); ++c)
+        policy->text_classes.emplace(class_names[c], static_cast<int32_t>(c));
     if (IsBalancedClassWeightRequest(config)) policy->class_weights = BalancedClassWeights(*policy);
+    LogLabelPolicy(*policy);
     return policy;
 }
 
@@ -445,17 +413,14 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
         partition_col, /*partition_value=*/2, num_workers,
         BatcherPhase::Test, kNoRatioSlices,
         static_cast<uint32_t>(config.dataloader_seed), false, "none", "max", 42, result.label_policy);
-    // The Data Input's roles keep ID, Group, Weight and Ignore columns out of
-    // the features (TOFIX129 D7a G1), in every split alike.
-    result.arrow_train->ExcludeFeatureColumns(config.excluded_feature_columns);
-    result.arrow_val->ExcludeFeatureColumns(config.excluded_feature_columns);
-    result.arrow_test->ExcludeFeatureColumns(config.excluded_feature_columns);
-
     if (config.drop_last) {
         result.arrow_train->SetDropLast(true);
     }
+    // One role transform for every part: the target form, the Data Input's
+    // excluded roles (ID, Group, Weight, Ignore; TOFIX129 D7a G1), Normalize.
+    const RoleTransform transform = BuildRoleTransform(config, result.label_policy);
     for (auto* batcher : {result.arrow_train.get(), result.arrow_val.get(), result.arrow_test.get()})
-        ApplyRoleTargetTransform(config, effective_label, *batcher);
+        batcher->SetRoleTransform(transform);
 
     result.num_train_samples = result.arrow_train->GetNumSamples();
     result.num_val_samples = result.arrow_val->GetNumSamples();
@@ -514,21 +479,25 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
     const bool marked = schema && schema->GetFieldIndex(kSplitPartitionColumn) >= 0;
     std::shared_ptr<const ParquetRowSplit> row_split;
     if (partition_col.empty() && dataset && (marked || config.train_ratio < 1.0f)) {
-        const bool stratified = config.stratified && !continuous_target;
-        const std::string stratify = !marked && stratified ? class_label : std::string();
+        // A continuous target is stratified by its quantile bins (owner Q19),
+        // as in memory.
+        const std::string stratify = !marked && config.stratified ? class_label : std::string();
         std::string split_error;
         const auto split = marked
             ? ParquetRowSplitFromPartition(*dataset, split_error)
             : BuildParquetRowSplit(*dataset, stratify,
                                    std::array<double, 3>{config.train_ratio, config.val_ratio, config.test_ratio},
                                    config.dataset_roles.policy.shuffle,
-                                   static_cast<uint32_t>(std::max(0, config.split_seed)), split_error);
+                                   static_cast<uint32_t>(std::max(0, config.split_seed)), split_error,
+                                   continuous_target);
         if (!split) {
             throw std::runtime_error("the training, validation and test split could not be prepared: " + split_error);
         }
         spdlog::info("TrainingExecutor: Parquet row split{} train={} val={} test={} ({} in memory)",
                      marked ? " as the data steps marked the rows"
-                            : stratify.empty() ? "" : " stratified by '" + stratify + "'",
+                            : stratify.empty()    ? ""
+                            : continuous_target   ? " stratified by quantile bins of '" + stratify + "'"
+                                                  : " stratified by '" + stratify + "'",
                      split->counts[0], split->counts[1], split->counts[2], FormatDataBytes(split->bucket.size()));
         row_split = split;
     }
@@ -567,9 +536,6 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
         partition_col, /*partition_value=*/2, num_workers,
         BatcherPhase::Test, kNoRatioSlices,
         static_cast<uint32_t>(config.dataloader_seed), result.label_policy);
-    result.parquet_train->ExcludeFeatureColumns(config.excluded_feature_columns);
-    result.parquet_val->ExcludeFeatureColumns(config.excluded_feature_columns);
-    result.parquet_test->ExcludeFeatureColumns(config.excluded_feature_columns);
     if (row_split) {
         result.parquet_train->SetRowSplit(row_split);
         result.parquet_val->SetRowSplit(row_split);
@@ -583,8 +549,9 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
     if (config.drop_last) {
         result.parquet_train->SetDropLast(true);
     }
+    const RoleTransform transform = BuildRoleTransform(config, result.label_policy);
     for (auto* batcher : {result.parquet_train.get(), result.parquet_val.get(), result.parquet_test.get()})
-        ApplyRoleTargetTransform(config, effective_label, *batcher);
+        batcher->SetRoleTransform(transform);
 
     result.num_train_samples = result.parquet_train->GetNumSamples();
     result.num_val_samples = result.parquet_val->GetNumSamples();
@@ -700,65 +667,55 @@ ResolvedTabularBatcherBuildResult BuildResolvedTabularTrainingBatchers(
             : static_cast<IBatcher*>(result.batchers.parquet_test.get());
     }
 
+    // A supplied table not joined to the Training table gets Train's role
+    // transform, read by its own label column (a continuous target's
+    // <label>_1 ... columns by that name), and Train's fitted target
+    // transform on its targets (owner Q20: the Training branch's steps did
+    // not run on its rows). A joined role is a part of the split: it has
+    // Train's transform already.
     const int num_workers = ClampNumWorkersToPlatform(config.num_workers);
-    const auto make_arrow_role = [&](const std::shared_ptr<ArrowDataset>& dataset,
-                                     const std::string& label_column) {
-        auto batcher = std::make_unique<ArrowDatasetBatcher>(
-            dataset, label_column, batch_size, false, 1.0f, true, "", 0,
-            num_workers, BatcherPhase::Train, 0.0f,
-            static_cast<uint32_t>(config.dataloader_seed), false, "none", "max", 42, label_policy);
-        batcher->ExcludeFeatureColumns(config.excluded_feature_columns);
-        return batcher;
-    };
-    const auto make_parquet_role = [&, batch_size](
-        const std::shared_ptr<ParquetBackedDataset>& dataset,
-        const std::string& label_column) {
-        auto batcher = std::make_unique<ParquetArrowBatcher>(
-            dataset, label_column, batch_size, false, 1.0f, true, "", 0,
-            num_workers, BatcherPhase::Train, 0.0f,
-            static_cast<uint32_t>(config.dataloader_seed), label_policy);
-        batcher->ExcludeFeatureColumns(config.excluded_feature_columns);
-        return batcher;
-    };
+    const RoleTransform train_transform = BuildRoleTransform(config, label_policy);
+    try {
+        const auto make_arrow_role = [&](const std::shared_ptr<ArrowDataset>& dataset,
+                                         const DatasetSourceRef& role, const char* role_name) {
+            auto batcher = std::make_unique<ArrowDatasetBatcher>(
+                dataset, role.label_column, batch_size, false, 1.0f, true, "", 0,
+                num_workers, BatcherPhase::Train, 0.0f,
+                static_cast<uint32_t>(config.dataloader_seed), false, "none", "max", 42, label_policy);
+            batcher->SetRoleTransform(SuppliedRoleTransform(config, train_transform, role, role_name));
+            return batcher;
+        };
+        const auto make_parquet_role = [&, batch_size](const std::shared_ptr<ParquetBackedDataset>& dataset,
+                                                       const DatasetSourceRef& role, const char* role_name) {
+            auto batcher = std::make_unique<ParquetArrowBatcher>(
+                dataset, role.label_column, batch_size, false, 1.0f, true, "", 0,
+                num_workers, BatcherPhase::Train, 0.0f,
+                static_cast<uint32_t>(config.dataloader_seed), label_policy);
+            batcher->SetRoleTransform(SuppliedRoleTransform(config, train_transform, role, role_name));
+            return batcher;
+        };
 
-    if (external_dev && datasets.dev_arrow) {
-        result.batchers.parquet_val.reset();
-        result.batchers.arrow_val = make_arrow_role(
-            datasets.dev_arrow, partitions.dev.label_column);
-        result.batchers.val = result.batchers.arrow_val.get();
-    } else if (external_dev && datasets.dev_parquet) {
-        result.batchers.arrow_val.reset();
-        result.batchers.parquet_val = make_parquet_role(
-            datasets.dev_parquet, partitions.dev.label_column);
-        result.batchers.val = result.batchers.parquet_val.get();
-    }
-    if (external_test && datasets.test_arrow) {
-        result.batchers.parquet_test.reset();
-        result.batchers.arrow_test = make_arrow_role(
-            datasets.test_arrow, partitions.test.label_column);
-        result.batchers.test = result.batchers.arrow_test.get();
-    } else if (external_test && datasets.test_parquet) {
-        result.batchers.arrow_test.reset();
-        result.batchers.parquet_test = make_parquet_role(
-            datasets.test_parquet, partitions.test.label_column);
-        result.batchers.test = result.batchers.parquet_test.get();
-    }
-
-    // A supplied table gets the same target form as Train. A role joined to
-    // the Training table is a slice of the split, transformed with Train's
-    // label already: transforming it again with the role's own label column
-    // looked for targets that table does not have.
-    const auto apply_role_transforms = [&](const std::unique_ptr<ArrowDatasetBatcher>& arrow,
-                                           const std::unique_ptr<ParquetArrowBatcher>& parquet,
-                                           const std::string& label_column) {
-        if (arrow) ApplyRoleTargetTransform(config, label_column, *arrow);
-        else if (parquet) ApplyRoleTargetTransform(config, label_column, *parquet);
-    };
-    if (external_dev && result.batchers.val) {
-        apply_role_transforms(result.batchers.arrow_val, result.batchers.parquet_val, partitions.dev.label_column);
-    }
-    if (external_test && result.batchers.test) {
-        apply_role_transforms(result.batchers.arrow_test, result.batchers.parquet_test, partitions.test.label_column);
+        if (external_dev && datasets.dev_arrow) {
+            result.batchers.parquet_val.reset();
+            result.batchers.arrow_val = make_arrow_role(datasets.dev_arrow, partitions.dev, "Validation");
+            result.batchers.val = result.batchers.arrow_val.get();
+        } else if (external_dev && datasets.dev_parquet) {
+            result.batchers.arrow_val.reset();
+            result.batchers.parquet_val = make_parquet_role(datasets.dev_parquet, partitions.dev, "Validation");
+            result.batchers.val = result.batchers.parquet_val.get();
+        }
+        if (external_test && datasets.test_arrow) {
+            result.batchers.parquet_test.reset();
+            result.batchers.arrow_test = make_arrow_role(datasets.test_arrow, partitions.test, "Test");
+            result.batchers.test = result.batchers.arrow_test.get();
+        } else if (external_test && datasets.test_parquet) {
+            result.batchers.arrow_test.reset();
+            result.batchers.parquet_test = make_parquet_role(datasets.test_parquet, partitions.test, "Test");
+            result.batchers.test = result.batchers.parquet_test.get();
+        }
+    } catch (const std::exception& error) {
+        result.error_message = error.what();
+        return result;
     }
 
     result.batchers.num_train_samples = result.batchers.train
@@ -784,6 +741,20 @@ ResolvedTabularBatcherBuildResult BuildResolvedTabularTrainingBatchers(
         partitions.dev.IsSupplied(),
         partitions.test.IsSupplied());
     return result;
+}
+
+TrainPartBatcher BuildTrainPartBatcher(const TrainingConfiguration& config, std::shared_ptr<ArrowDataset> dataset,
+                                       const std::string& label_column, int batch_size) {
+    // The table builder over the run's split (the Train part alone is
+    // kept): its label policy from the Train rows, its role transform.
+    auto run = config;
+    run.prefetch_factor = 0;
+    auto set = BuildArrowTrainingBatchers(run, std::move(dataset), label_column, batch_size);
+    TrainPartBatcher part;
+    part.label_policy = set.label_policy;
+    part.input_size = set.arrow_train->FeatureCount();
+    part.batcher = std::move(set.arrow_train);
+    return part;
 }
 
 RoleBatchers TakeRoleBatchers(TrainingBatcherSet batchers) {

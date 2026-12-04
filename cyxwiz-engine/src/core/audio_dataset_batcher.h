@@ -73,9 +73,10 @@ public:
     std::string SourceSampleName(size_t index) const override;
     std::vector<std::string> ClassNames() const override;
 
-    void SetNormalization(float mean, float std_dev) override;
-    void SetOneHotEncoding(size_t num_classes) override;
-    void SetScalarLabelMode(bool enable) override { scalar_label_mode_ = enable; }
+    // The role transform: the target form (the clips' classes as int class
+    // indices, one-hot rows, or their numbers for a continuous loss) and the
+    // Normalize node's mean and std (after each clip's own z-score).
+    void SetRoleTransform(const RoleTransform& transform) override;
     void SetFlatten(bool flatten) override;
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     void SetPhase(BatcherPhase phase) override;
@@ -115,8 +116,8 @@ private:
     bool do_normalize_ = false;
 
     size_t num_classes_ = 0;
-    bool do_onehot_ = false;
-    bool scalar_label_mode_ = false;
+    // The role transform's targets (unset: no transform yet).
+    std::optional<RoleTransform> targets_;
 
     // The three parts; SetPhase picks one, Reset() copies it into
     // epoch_order_ for iteration.
@@ -136,11 +137,17 @@ private:
 // The Data Split's settings for the training dataset's audio batcher.
 SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config);
 // The audio batcher training reads for `entry` (TrainingManager, Local
-// Debug): the graph's feature node, `split`'s parts, drop-last, Normalize and
-// the label form.
-std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(const DataRegistry::AudioDatasetEntry& entry,
-                                                              const TrainingConfiguration& config, int batch_size,
-                                                              const SampleSplitSettings& split);
+// Debug, Run Test): the graph's feature node, `split`'s parts, drop-last and
+// the run's role transform (ItemRoleTransform: the target form, Normalize).
+// `run_labels`: null: no label policy (Run Test, until it reads the trained
+// run's); pointing at null: the run's policy is made from this batcher's
+// Train part (ItemLabelPolicy) and stored there; pointing at a policy: that
+// policy (a wired Validation / Test set reads the Train part's). Throws when
+// the run's loss cannot read the clips' labels (a continuous loss on class
+// names, owner Q18) or the policy cannot be made.
+std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(
+    const DataRegistry::AudioDatasetEntry& entry, const TrainingConfiguration& config, int batch_size,
+    const SampleSplitSettings& split, std::shared_ptr<const LabelPolicy>* run_labels = nullptr);
 // The model input the batcher's features give: rows x cols flattened, the
 // [bins, frames] shape and, for a Conv1D, [frames, bins].
 void ApplyAudioInputShape(const AudioDatasetBatcher& batcher, TrainingConfiguration& config);

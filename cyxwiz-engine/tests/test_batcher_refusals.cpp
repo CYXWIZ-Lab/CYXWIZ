@@ -11,6 +11,7 @@
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl|cpu picks the device.
 
 #include "core/arrow_dataset.h"
+#include "role_transform_test_util.h"
 #include "core/dataset_batcher.h"
 #include "core/label_policy.h"
 #include "core/missing_values.h"
@@ -93,6 +94,7 @@ int main() {
         auto table = arrow::Table::Make(schema, {Strings({"a", "b", "c"}), Ints({0, 1, 0})});
         auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "refusals_no_features");
         cyxwiz::ArrowDatasetBatcher batcher(dataset, "label", 2, false, 1.0f, true);
+        batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         size_t size = 99;
         const std::string error = FirstBatchError(batcher, size);
         Check(!error.empty() && error.find("no numeric feature columns") != std::string::npos,
@@ -106,7 +108,7 @@ int main() {
         auto table = arrow::Table::Make(schema, {Ints({1, 2, 3, 4}), Ints(labels)});
         auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "refusals_labels");
         cyxwiz::ArrowDatasetBatcher batcher(dataset, "label", 4, false, 1.0f, true);
-        batcher.SetOneHotEncoding(2);
+        batcher.SetRoleTransform(cyxwiz::test::OneHotTargets(2));
         return FirstBatchError(batcher, size);
     };
     {
@@ -137,7 +139,7 @@ int main() {
         auto table = arrow::Table::Make(schema, {x, Doubles({nan, 1, 2, 3}, true), label});
         auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "refusals_missing");
         cyxwiz::ArrowDatasetBatcher batcher(dataset, "label", 4, false, 1.0f, true);
-        batcher.ExcludeFeatureColumns(excluded);
+        batcher.SetRoleTransform(cyxwiz::test::Excluding(cyxwiz::test::ClassIndexTargets(), excluded));
         size_t size = 0;
         return FirstBatchError(batcher, size);
     };
@@ -182,6 +184,7 @@ int main() {
         bool typed = false;
         try {
             cyxwiz::ArrowDatasetBatcher batcher(dataset, "label", 4, false, 1.0f, true);
+            batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
             batcher.Reset();
             (void)batcher.GetNextBatch();
         } catch (const cyxwiz::MissingValuesError& e) {
@@ -252,6 +255,7 @@ int main() {
             Check(dataset->NullCount("x") == 1 && dataset->NullCount("label") == 0,
                   "the file's statistics count the empty cell");
             cyxwiz::ParquetArrowBatcher batcher(dataset, "label", 4, false, 1.0f, true);
+            batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
             std::string error;
             try {
                 batcher.Reset();
@@ -278,10 +282,14 @@ int main() {
         Check(source.ExportParquet(path.string()), file + ": the Parquet fixture is written");
         dataset = cyxwiz::ParquetBackedDataset::Open(path.string(), file);
         Check(dataset != nullptr, file + ": the Parquet fixture opens");
-        return dataset ? std::make_unique<cyxwiz::ParquetArrowBatcher>(dataset, "label", 4, false, 1.0f, true, "", 0,
-                                                                       0, cyxwiz::BatcherPhase::Train, 0.0f, 42,
-                                                                       std::move(policy))
-                       : nullptr;
+        if (!dataset) return std::unique_ptr<cyxwiz::ParquetArrowBatcher>();
+        auto transform = cyxwiz::test::ClassIndexTargets();
+        transform.labels = policy;
+        auto batcher = std::make_unique<cyxwiz::ParquetArrowBatcher>(dataset, "label", 4, false, 1.0f, true, "", 0,
+                                                                     0, cyxwiz::BatcherPhase::Train, 0.0f, 42,
+                                                                     std::move(policy));
+        batcher->SetRoleTransform(transform);
+        return batcher;
     };
     {
         arrow::UInt64Builder wide;
@@ -339,7 +347,7 @@ int main() {
                                                  std::make_shared<arrow::ChunkedArray>(wide_array)});
         auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "refusals_uint64_label");
         cyxwiz::ArrowDatasetBatcher batcher(dataset, "label", 4, false, 1.0f, true);
-        batcher.SetOneHotEncoding(2);
+        batcher.SetRoleTransform(cyxwiz::test::OneHotTargets(2));
         batcher.Reset();
         const cyxwiz::Batch batch = batcher.GetNextBatch();
         std::string got;
@@ -359,7 +367,7 @@ int main() {
                                                  std::make_shared<arrow::ChunkedArray>(flag_array)});
         auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "refusals_bool_label");
         cyxwiz::ArrowDatasetBatcher batcher(dataset, "label", 4, false, 1.0f, true);
-        batcher.SetScalarLabelMode(true);
+        batcher.SetRoleTransform(cyxwiz::test::FloatTargets());
         batcher.Reset();
         const cyxwiz::Batch batch = batcher.GetNextBatch();
         std::string got;

@@ -22,6 +22,7 @@
 //   test_oracle_data                      compare with the committed fixture
 //   test_oracle_data --write-exports DIR  write the model's export and spec
 #include "training_oracle_test.h"
+#include "../role_transform_test_util.h"
 #include "train_oracle_support.h"
 #include "../../src/core/arrow_dataset.h"
 #include "../../src/core/gcc_diagnostics.h"
@@ -269,10 +270,7 @@ public:
     bool IsEpochComplete() const override { return inner_->IsEpochComplete(); }
     size_t GetNumBatches() const override { return inner_->GetNumBatches(); }
     size_t GetNumSamples() const override { return inner_->GetNumSamples(); }
-    void SetNormalization(float mean, float std_dev) override { inner_->SetNormalization(mean, std_dev); }
-    void SetOneHotEncoding(size_t classes) override { inner_->SetOneHotEncoding(classes); }
-    void SetScalarLabelMode(bool enable) override { inner_->SetScalarLabelMode(enable); }
-    void SetClassIndexLabelMode(bool enable) override { inner_->SetClassIndexLabelMode(enable); }
+    void SetRoleTransform(const cyxwiz::RoleTransform& transform) override { inner_->SetRoleTransform(transform); }
     void SetFlatten(bool flatten) override { inner_->SetFlatten(flatten); }
     void SetBatchInspectionEnabled(bool enable) override { inner_->SetBatchInspectionEnabled(enable); }
     void SetDropLast(bool drop_last) override { inner_->SetDropLast(drop_last); }
@@ -637,7 +635,7 @@ void RunTabularReplays(cyxwiz::TrainingConfiguration config, const std::shared_p
     }, false);
     CheckReplay<cyxwiz::IBatcher>("metric pairs over the tabular rows", [in_memory]() {
         auto source = in_memory();
-        source->SetClassIndexLabelMode(true);  // one class id per row, as the pair builder reads them
+        source->SetRoleTransform(cyxwiz::test::ClassIndexTargets());  // one class id per row, as the pair builder reads them
         auto sampler = std::make_unique<cyxwiz::MetricBatchSampler>(*source, cyxwiz::MetricSampling::Pairs,
                                                                     cyxwiz::MetricMining::Random, kLoaderSeed);
         // The sampler reads its source: the source lives as long as it.
@@ -1318,10 +1316,12 @@ void RunImage() {
     Check(prepared.set != nullptr, "image: the set is prepared");
     if (!prepared.set) return;
     cyxwiz::ImageDatasetBatcher batcher(prepared.set, f.at("batch_size").get<int>(), SplitOf(f), true, kLoaderSeed);
+    batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     ReadPhases("image", f, batcher);
     CheckReplay<cyxwiz::IBatcher>("images, a random horizontal flip", [&]() {
         auto flipped = std::make_shared<cyxwiz::ImageDatasetBatcher>(prepared.set, f.at("batch_size").get<int>(),
                                                                      SplitOf(f), true, kLoaderSeed);
+        flipped->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         cyxwiz::image::ImageOp flip;
         flip.kind = cyxwiz::image::ImageOpKind::HorizontalFlip;
         flip.probability = 0.5f;
@@ -1334,8 +1334,8 @@ void RunImage() {
     const auto make = [&](const cyxwiz::TrainingConfiguration& c) {
         auto shared = std::make_shared<cyxwiz::ImageDatasetBatcher>(prepared.set, c.batch_size, SplitOf(f), true,
                                                                     kLoaderSeed);
-        // As the Engine's image setup does (image_batchers.cpp): one-hot class labels.
-        shared->SetOneHotEncoding(f.at("classes").get<size_t>());
+        // As the Engine's image setup does for Cross Entropy (role_transform.h): class indices.
+        shared->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         return cyxwiz::RoleBatchers{shared, shared, shared};
     };
     const auto trained = TrainKind("image", f, ImageModel(), "image_model", [](cyxwiz::TrainingConfiguration&) {}, make);
@@ -1361,6 +1361,7 @@ void RunAudio() {
     preprocessing.hop_length = f.at("hop").get<int>();
     cyxwiz::AudioDatasetBatcher batcher(entry, preprocessing, f.at("batch_size").get<int>(), SplitOf(f), true, 0,
                                         kLoaderSeed);
+    batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     Check(batcher.GetNumSamples() > 0, "audio: the clips load");
     ReadPhases("audio", f, batcher);
     CheckReplay<cyxwiz::IBatcher>("audio, additive noise", [&]() {
@@ -1369,14 +1370,15 @@ void RunAudio() {
         noisy.noise_level = 0.05f;
         auto augmented = std::make_shared<cyxwiz::AudioDatasetBatcher>(entry, noisy, f.at("batch_size").get<int>(),
                                                                        SplitOf(f), true, 0, kLoaderSeed);
+        augmented->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         augmented->SetPhase(cyxwiz::BatcherPhase::Train);
         return std::shared_ptr<cyxwiz::IBatcher>(augmented);
     }, true);
     const auto make = [&](const cyxwiz::TrainingConfiguration& c) {
         auto shared = std::make_shared<cyxwiz::AudioDatasetBatcher>(entry, preprocessing, c.batch_size, SplitOf(f), true,
                                                                     0, kLoaderSeed);
-        // As the Engine's audio setup does (audio_dataset_batcher.cpp): one-hot class labels.
-        shared->SetOneHotEncoding(f.at("classes").get<size_t>());
+        // As the Engine's audio setup does for Cross Entropy (role_transform.h): class indices.
+        shared->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         return cyxwiz::RoleBatchers{shared, shared, shared};
     };
     const auto trained = TrainKind("audio", f, AudioModel(), "audio_model", [](cyxwiz::TrainingConfiguration&) {}, make);

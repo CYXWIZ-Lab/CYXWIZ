@@ -140,8 +140,7 @@ public:
     bool IsEpochComplete() const override { return next_ >= rows_.size(); }
     size_t GetNumBatches() const override { return (rows_.size() + batch_size_ - 1) / batch_size_; }
     size_t GetNumSamples() const override { return rows_.size(); }
-    void SetNormalization(float, float) override {}
-    void SetOneHotEncoding(size_t) override {}
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
     void SetFlatten(bool) override {}
 
 private:

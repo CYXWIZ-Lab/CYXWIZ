@@ -5690,7 +5690,7 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
     auto partitioned = AddSplitPartitionColumn(
         dataset->GetArrowTable(),
         SplitPartitionOptions{policy.label_column, policy.train, policy.val, policy.test, policy.shuffle, policy.seed,
-                              stratify, "[Pipeline] Train rows of '" + name + "'"});
+                              stratify, "[Pipeline] Train rows of '" + name + "'", policy.continuous_target});
     if (!partitioned.ok()) {
         spdlog::warn("[Pipeline] '{}' could not be partitioned ({}): its steps learn from every row", name,
                      partitioned.status().ToString());
