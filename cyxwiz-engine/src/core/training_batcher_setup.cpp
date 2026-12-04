@@ -9,7 +9,6 @@
 #include "prefetch_batcher.h"
 #include "split_partitioning.h"
 #include "worker_defaults.h"
-#include "node_executors/text_column_utils.h"
 
 #include <spdlog/spdlog.h>
 
@@ -321,11 +320,10 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
     const TrainingConfiguration& config,
     std::shared_ptr<ArrowDataset> dataset,
     const std::string& label_column,
-    int batch_size) {
+    int batch_size,
+    const std::shared_ptr<const LabelPolicy>* given_labels) {
 
     TrainingBatcherSet result;
-    const std::string class_label =
-        !config.target.primary_column.empty() ? config.target.primary_column : label_column;
     const int num_workers = ClampNumWorkersToPlatform(config.num_workers);
     if (num_workers != config.num_workers) {
         spdlog::warn("TrainingExecutor: clamping Arrow num_workers from {} to {} based on platform",
@@ -375,19 +373,15 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
     // Validation and Test rows checked against it, before any batcher reads
     // a label: every batcher reads its label cells through it, so no table
     // is re-encoded. Without one (a run that reads no class label) the rows
-    // are read as before.
-    if (effective_dataset && !config.is_time_series) {
+    // are read as before. A given policy (Run Test's table read whole) is
+    // the trained run's: every row is checked against it as a Test row.
+    if (given_labels) {
+        result.label_policy = *given_labels;
+        if (result.label_policy)
+            CheckSuppliedRoleLabels(*result.label_policy, effective_dataset, nullptr, effective_label, 2);
+    } else if (effective_dataset && !config.is_time_series) {
         const auto table = effective_dataset->GetArrowTable();
         result.label_policy = TableLabelPolicy(config, table, effective_label, PartitionValues(table));
-    }
-    if (dataset && !config.is_time_series && !continuous_target) {
-        if (result.label_policy && !result.label_policy->classes.empty()) {
-            result.label_classes = result.label_policy->classes;
-        } else if (const auto table = dataset->GetArrowTable()) {
-            // Class numbers from a Text Tokenizer carry their names.
-            if (const auto field = table->schema()->GetFieldByName(class_label))
-                result.label_classes = ClassNamesOfField(*field);
-        }
     }
 
     result.arrow_train = std::make_unique<ArrowDatasetBatcher>(
@@ -438,7 +432,8 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
     const TrainingConfiguration& config,
     std::shared_ptr<ParquetBackedDataset> dataset,
     const std::string& label_column,
-    int batch_size) {
+    int batch_size,
+    const std::shared_ptr<const LabelPolicy>* given_labels) {
 
     TrainingBatcherSet result;
     const std::string class_label =
@@ -504,18 +499,14 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
 
     // The run's label policy from the Train bucket's rows, the Validation and
     // Test rows checked against it, a row group at a time, before any
-    // batcher reads a label (as in memory).
-    if (dataset && partition_col.empty())
+    // batcher reads a label (as in memory). A given policy (Run Test's file
+    // read whole) is the trained run's: every row is checked against it.
+    if (given_labels) {
+        result.label_policy = *given_labels;
+        if (result.label_policy)
+            CheckSuppliedRoleLabels(*result.label_policy, nullptr, dataset, effective_label, 2);
+    } else if (dataset && partition_col.empty()) {
         result.label_policy = ParquetLabelPolicy(config, *dataset, effective_label, row_split.get());
-    if (dataset && !config.is_time_series && !continuous_target) {
-        const auto label_schema = dataset->GetSchema();
-        const int position = label_schema ? label_schema->GetFieldIndex(class_label) : -1;
-        if (result.label_policy && !result.label_policy->classes.empty()) {
-            result.label_classes = result.label_policy->classes;
-        } else if (position >= 0) {
-            // Class numbers from a Text Tokenizer carry their names.
-            result.label_classes = ClassNamesOfField(*label_schema->field(position));
-        }
     }
 
     result.parquet_train = std::make_unique<ParquetArrowBatcher>(

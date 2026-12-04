@@ -87,8 +87,8 @@ TrainingRecipe SequenceRecipe(const TrainingConfiguration& config, const RunData
         },
         // Run Test's windows: the same sources, read in the test phase; the
         // model's frozen vocabulary stays in the configuration.
-        [on_disk, train_source, train_memory, dev, test, dev_source, test_source](TrainingConfiguration& run,
-                                                                                  int batch_size) {
+        [on_disk, train_source, train_memory, dev, test, dev_source, test_source](
+            TrainingConfiguration& run, int batch_size, const TrainedRun*) {
             auto sequence = on_disk
                 ? BuildSequenceBatcherFromWindowSources(train_source, run, batch_size, dev_source, test_source)
                 : BuildSequenceBatcherFromArrowDataset(train_memory, run, batch_size, dev, test);

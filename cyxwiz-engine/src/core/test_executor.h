@@ -275,6 +275,16 @@ public:
     void SetModel(std::shared_ptr<SequentialModel> model,
                   std::optional<ProcessDeviceSelection> model_device = std::nullopt);
 
+    // The run that trained the model (TOFIX242 2.4e, owner Q16): the test is
+    // refused when the graph changed since (TrainedGraphChange: the loss,
+    // its settings, the output width, the target form, Normalize, the
+    // excluded columns), or when the training data's Train rows now give
+    // other classes than the run's; it reads the run's classes and builds
+    // its loss from the run's settings and class weights. Not set (a model
+    // loaded from a file): the label policy is rebuilt from the training
+    // data's Train rows, as training made it, and the log says so (Q17).
+    void SetTrainedRun(TrainedRun trained) { trained_ = std::move(trained); }
+
     /**
      * Get the testing configuration
      */
@@ -285,7 +295,11 @@ private:
     TestRoleBuilder test_role_;
     // A row id's file (images), from the built test role.
     std::function<std::string(int64_t row)> row_file_;
-    std::vector<std::string> class_names_;  // the test role's, else none
+    std::vector<std::string> class_names_;  // the test role's, else the label policy's
+    std::optional<TrainedRun> trained_;     // SetTrainedRun
+    // The label policy the test reads (the trained run's, else the one the
+    // test role rebuilt); null: no class label.
+    std::shared_ptr<const LabelPolicy> labels_;
 
     // Thread safety
     std::atomic<bool> is_testing_{false};
@@ -306,6 +320,9 @@ private:
      * Initialize testing components
      */
     bool Initialize(int batch_size);
+    // The label policy of the built test role, checked against the trained
+    // run's (throws when its classes differ).
+    std::shared_ptr<const LabelPolicy> TestLabels(const TestRoleBatcher& role) const;
     void TestImpl(int batch_size, TestBatchCallback batch_cb, TestCompleteCallback complete_cb);
     void TestCausalSequence(TestRoleBatcher role, int batch_size, TestBatchCallback batch_cb,
                             TestCompleteCallback complete_cb);

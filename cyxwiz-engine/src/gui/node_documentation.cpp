@@ -1242,7 +1242,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
     docs_[NodeType::MSELoss] = {
         "Mean Squared Error Loss",
         "Average of squared differences: mean((y_pred - y_true)^2). "
-        "Standard loss for regression tasks. On images or audio the targets are the labels CSV's numbers.",
+        "Standard loss for regression tasks. On images or audio the targets are the labels CSV's numbers, "
+        "or the numbers that name the class folders (7, 21).",
         "Heavily penalizes large errors (outliers).",
         {},
         {

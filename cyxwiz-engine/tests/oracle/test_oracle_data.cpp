@@ -833,7 +833,7 @@ void Run(const json& fixture) {
     config.initialize_from_weights_file = (ModelDir() / fixture.at("init_weights").get<std::string>()).string();
 
     auto set = cyxwiz::BuildArrowTrainingBatchers(config, scaled, "segment", kBatch);
-    const auto classes = set.label_classes;
+    const auto classes = set.train->ClassNames();
     Check(classes == fixture.at("classes").get<std::vector<std::string>>(),
           "the label classes, in index order, are the fixture's");
     auto resolved = cyxwiz::TakeRoleBatchers(std::move(set));

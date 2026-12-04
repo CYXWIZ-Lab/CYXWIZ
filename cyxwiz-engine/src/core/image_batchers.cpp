@@ -61,7 +61,7 @@ SampleSplitSettings ImageSplitOf(const TrainingConfiguration& run) {
 }
 
 TestRoleBuilder ImageTestRole(DataRegistry::ImageDatasetEntry training_images) {
-    return [training_images](TrainingConfiguration& config, int batch_size) {
+    return [training_images](TrainingConfiguration& config, int batch_size, const TrainedRun* trained) {
         // A Test image dataset wired to the Data Split is read whole, as the
         // run's test part; otherwise the split's test part of the training images.
         const DatasetSourceRef& wired = config.dataset_roles.test;
@@ -75,13 +75,25 @@ TestRoleBuilder ImageTestRole(DataRegistry::ImageDatasetEntry training_images) {
         const SampleSplitSettings split = whole
             ? SampleSplitSettings{0.0f, 0.0f, 1.0f, false, static_cast<uint32_t>(config.split_seed)}
             : ImageSplitOf(config);
-        auto batcher = MakeImageBatcher(entry, config, batch_size, split);
+        // The run's label policy (its classes' names, the loss's balanced
+        // weights): made from the Train part, as training made it; a wired
+        // Test set has no Train part of its own and reads the trained run's,
+        // or with none kept the training images' Train part's.
+        std::shared_ptr<const LabelPolicy> labels;
+        if (whole && trained) {
+            labels = trained->labels;
+        } else if (whole) {
+            (void)MakeImageBatcher(training_images, config, batch_size, ImageSplitOf(config), {}, &labels);
+        }
+        auto batcher =
+            MakeImageBatcher(entry, config, batch_size, split, {}, !whole || labels ? &labels : nullptr);
         batcher->SetPhase(BatcherPhase::Test);
         batcher->Reset();
         if (batcher->GetNumSamples() == 0)
             throw std::runtime_error("no test images: the Data Split's Test ratio is 0 and no Test Dataset is wired");
         spdlog::info("Run Test: {} test images of '{}'", batcher->GetNumSamples(), entry.folder_path);
         TestRoleBatcher role;
+        role.labels = labels;
         role.class_names = entry.ShownClassNames();
         role.source_dataset = DataRegistry::ImageIndexName(whole ? wired.dataset_name : config.dataset_name);
         auto files = std::make_shared<std::vector<std::string>>(batcher->Files());

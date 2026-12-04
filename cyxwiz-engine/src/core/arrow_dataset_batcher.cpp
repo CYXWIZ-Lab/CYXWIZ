@@ -11,6 +11,7 @@
 #include "data_budget.h"
 #include "device_data_budget.h"
 #include "cyxwiz/portable_random.h"
+#include "node_executors/text_column_utils.h"
 
 #include <arrayfire.h>
 #include <arrow/api.h>
@@ -445,6 +446,16 @@ void ArrowDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
         norm_std_ = transform.norm_std;
         DropResidentFeatures();
     }
+}
+
+std::vector<std::string> ArrowDatasetBatcher::ClassNames() const {
+    // A continuous target's columns hold values, not classes.
+    if (!target_form_ || (*target_form_ == TargetForm::Float && !label_col_indices_.empty())) return {};
+    if (label_policy_ && !label_policy_->classes.empty()) return label_policy_->classes;
+    // Class numbers from a Text Tokenizer carry their names.
+    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
+    const auto field = schema && !label_column_.empty() ? schema->GetFieldByName(label_column_) : nullptr;
+    return field ? ClassNamesOfField(*field) : std::vector<std::string>{};
 }
 
 // An empty batch means the epoch is over and nothing else: a failure while

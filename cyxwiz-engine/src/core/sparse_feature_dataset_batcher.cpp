@@ -569,6 +569,21 @@ size_t SparseFeatureDatasetBatcher::GetNumBatches() const {
     return 1 + (indices_.size() - 1) / batch_size_;
 }
 
+std::vector<std::string> SparseFeatureDatasetBatcher::ClassNames() const {
+    if (!target_form_ || continuous_target_ || !dataset_) return {};
+    const auto& names = dataset_->GetClassNames();
+    if (!label_policy_ || label_policy_->classes.empty()) return names;
+    // The policy numbered the label codes (a set that is not 0..K-1): each
+    // class is named by the set's name of its code, when the set has one.
+    std::vector<std::string> named = label_policy_->classes;
+    for (const auto& [code, c] : label_policy_->number_classes) {
+        const auto index = static_cast<size_t>(c);
+        if (code >= 0.0 && code < static_cast<double>(names.size()) && index < named.size())
+            named[index] = names[static_cast<size_t>(code)];
+    }
+    return named;
+}
+
 void SparseFeatureDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
     if (transform.form == TargetForm::OneHot && transform.classes == 0) {
         throw std::invalid_argument(
@@ -584,6 +599,7 @@ void SparseFeatureDatasetBatcher::SetRoleTransform(const RoleTransform& transfor
             "SparseFeatureDatasetBatcher target transform must have one column");
     }
     target_form_ = transform.form;
+    continuous_target_ = transform.form == TargetForm::Float && transform.target_width > 0;
     num_classes_ = transform.classes;
     target_offsets_ = transform.target_offsets;
     target_scales_ = transform.target_scales;

@@ -10,6 +10,7 @@
 #include "class_balance.h"
 #include "split_partitioning.h"
 #include "cyxwiz/portable_random.h"
+#include "node_executors/text_column_utils.h"
 
 #include <arrow/array.h>
 #include <arrow/chunked_array.h>
@@ -809,6 +810,16 @@ void ParquetArrowBatcher::SetRoleTransform(const RoleTransform& transform) {
         norm_mean_ = transform.norm_mean;
         norm_std_ = (transform.norm_std != 0.0f) ? transform.norm_std : 1.0f;
     }
+}
+
+std::vector<std::string> ParquetArrowBatcher::ClassNames() const {
+    // A continuous target's columns hold values, not classes.
+    if (!target_form_ || (*target_form_ == TargetForm::Float && !label_col_indices_.empty())) return {};
+    if (label_policy_ && !label_policy_->classes.empty()) return label_policy_->classes;
+    // Class numbers from a Text Tokenizer carry their names.
+    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
+    const auto field = schema && !label_column_.empty() ? schema->GetFieldByName(label_column_) : nullptr;
+    return field ? ClassNamesOfField(*field) : std::vector<std::string>{};
 }
 
 // -----------------------------------------------------------------------------

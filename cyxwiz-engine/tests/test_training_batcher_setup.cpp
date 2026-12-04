@@ -1355,7 +1355,7 @@ void TestTextLabels(const std::filesystem::path& work_dir) {
     const std::vector<size_t> expected = {2, 3, 3};  // delta, east, north
 
     auto arrow_set = cyxwiz::BuildArrowTrainingBatchers(config, dataset, "segment", /*batch_size=*/3);
-    Check(arrow_set.label_classes == std::vector<std::string>({"delta", "east", "north"}),
+    Check(arrow_set.train->ClassNames() == std::vector<std::string>({"delta", "east", "north"}),
           "Arrow text labels: sorted class names");
     Check(CountOneHotLabels(*arrow_set.train, 3, "Arrow text labels") == expected,
           "Arrow text labels: each row keeps its class");
@@ -1366,7 +1366,7 @@ void TestTextLabels(const std::filesystem::path& work_dir) {
     Check(parquet_dataset != nullptr, "text label Parquet opens");
     {
         auto parquet_set = cyxwiz::BuildParquetTrainingBatchers(config, parquet_dataset, "segment", /*batch_size=*/3);
-        Check(parquet_set.label_classes == arrow_set.label_classes, "Parquet text labels: same class names");
+        Check(parquet_set.train->ClassNames() == arrow_set.train->ClassNames(), "Parquet text labels: same class names");
         Check(CountOneHotLabels(*parquet_set.train, 3, "Parquet text labels") == expected,
               "Parquet text labels: each row keeps its class");
     }
@@ -1589,7 +1589,7 @@ void TestLabelPolicyForTables(const std::filesystem::path& work_dir) {
         try {
             auto set = cyxwiz::BuildArrowTrainingBatchers(config, std::make_shared<cyxwiz::ArrowDataset>(table, "policy"),
                                                           "label", static_cast<int>(table->num_rows()));
-            out.classes = set.label_classes;
+            out.classes = set.train->ClassNames();
             out.targets = BatchTargets(set.train->GetNextBatch());
         } catch (const std::exception& e) {
             out.error = e.what();
@@ -1601,7 +1601,7 @@ void TestLabelPolicyForTables(const std::filesystem::path& work_dir) {
         try {
             auto set = cyxwiz::BuildParquetTrainingBatchers(config, on_disk(table), "label",
                                                             static_cast<int>(table->num_rows()));
-            out.classes = set.label_classes;
+            out.classes = set.train->ClassNames();
             out.targets = BatchTargets(set.train->GetNextBatch());
         } catch (const std::exception& e) {
             out.error = e.what();

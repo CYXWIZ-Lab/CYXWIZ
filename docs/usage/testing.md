@@ -34,6 +34,35 @@ run left out shows the test loss and accuracy the Training Dashboard showed
 for them. A model with a kept threshold or calibration shows the accuracy of
 the decided classes, as before.
 
+**The trained run's classes and weights.** A model trained in this
+session is tested with what its run worked out from its Train rows: which
+class each label value is (texts, or numbers such as 1, 2, 3, numbered from
+0), the class names, and a Cross Entropy loss's class weights
+(`class_weight = balanced`). Run Test on a balanced graph therefore shows
+the test loss the Training Dashboard showed for the same rows. Manual class
+weights are read from the loss settings the model trained with.
+
+A Test dataset on the Data Split's Test input, and the rows each
+cross-validation fold scores, are read with the model's classes: a Test
+table that holds only the classes `2` and `3` of a run trained on `1`, `2`
+and `3` is read as the run's second and third class, not numbered again
+from 0.
+
+Run Test refuses a graph that changed since the model trained in a way that
+changes what the test scores: the loss or its settings (the class weight
+mode, for example), the output width (the last layer's units, the One-Hot
+node's count), a batch mix (mixup, cutmix), the Normalize node's settings or
+the Data Input's column roles. The message names the change, for example
+*The graph changed since training (the loss is now NLL; the model trained
+with CrossEntropy). Train again, or load the matching checkpoint.* It also
+refuses when the training data's Train rows now give other classes than the
+model trained on (*the training data changed since training*), naming both.
+
+A checkpoint does not keep the run's classes or class weights: for a model
+loaded with **Load Checkpoint for Testing**, Run Test works them out again
+from the training data's Train rows, as training did, and the log says so.
+With the same data they are the run's own.
+
 The test runs in the background (Task View) and, when it ends, Data Studio
 opens **Results > Test** on it. **Train > Test > View Test Results** opens it
 again later.
@@ -119,7 +148,11 @@ export carry it (`decision`), and the local inference server's
 **Forget** drops it. A test that already used a kept calibration cannot fit
 another on top: Forget it and test again first.
 
-Class names come from the data: a Text Tokenizer's label keeps the class
+Class names come from the data, for every kind of data Run Test reads: a
+text label column's classes (in memory, on disk, or a supplied Test
+dataset), numbers that were numbered from 0 (`1`, `2`, `3`), a sparse
+feature set's label names, image classes (with the names typed on the Data
+Input) and audio class folders. A Text Tokenizer's label keeps the class
 names of its label column, so the sentiment demo shows *Anxiety*, *Normal*,
 *Depression* and so on instead of class numbers.
 

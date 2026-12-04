@@ -6336,6 +6336,30 @@ add_executable(test_role_transform
 target_link_libraries(test_role_transform PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui)
 configure_training_executor_harness(test_role_transform)
 
+# ===== Test: Run Test reads the trained run's labels for every kind of data, against PyTorch's class weights (TOFIX242 2.4e) =====
+add_executable(test_run_test_trained_labels
+    tests/test_run_test_trained_labels.cpp
+    src/core/test_executor.cpp
+    src/core/test_metrics.cpp
+    src/core/one_vs_rest_curves.cpp
+    src/core/test_executor_sequence.cpp
+    src/core/debug_loss_metric_explainer.cpp
+    src/core/media_training_recipe.cpp
+    src/core/audio_dataset_batcher.cpp
+    src/core/formats/audio_dataset.cpp
+    src/core/image_batchers.cpp
+    src/core/image_dataset_batcher.cpp
+    src/core/prepared_image_set.cpp
+    src/core/datasets/image_csv_dataset.cpp
+    src/core/image_utils.cpp
+    src/core/data_registry_core.cpp
+    src/core/data_registry_utils.cpp
+    src/core/dataset_catalog.cpp
+    src/core/dataset_catalog_registry.cpp
+)
+target_link_libraries(test_run_test_trained_labels PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui)
+configure_training_executor_harness(test_run_test_trained_labels)
+
 # ===== Test: Text Preflight Node Validation =====
 add_executable(test_text_preflight_nodes
     tests/test_text_preflight_nodes.cpp
@@ -9768,6 +9792,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_audio_wired_roles
     test_class_weights
     test_role_transform
+    test_run_test_trained_labels
     test_sparse_feature_dataset_batcher
     test_sparse_training_executor
     test_training_batcher_setup

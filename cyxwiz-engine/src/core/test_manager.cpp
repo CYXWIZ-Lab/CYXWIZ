@@ -53,7 +53,8 @@ bool TestManager::StartTesting(
     int batch_size,
     std::shared_ptr<IExecutableModel> model,
     TestCompleteCallback on_complete,
-    std::optional<ProcessDeviceSelection> model_device)
+    std::optional<ProcessDeviceSelection> model_device,
+    std::optional<TrainedRun> trained)
 {
     // Check if already testing
     if (is_testing_.load()) {
@@ -75,6 +76,7 @@ bool TestManager::StartTesting(
     if (model) {
         executor->SetModel(model, model_device);
     }
+    if (trained) executor->SetTrainedRun(std::move(*trained));
 
     // Set state
     is_testing_.store(true);

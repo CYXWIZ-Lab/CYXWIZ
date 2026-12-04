@@ -678,7 +678,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/classification.h",
    "status": "covered",
-   "checks": "forward and gradient vs PyTorch (12 cases: rank 1-3, index and soft targets, weights, ignore_index, label smoothing); also a Linear+CE+SGD gradient-accumulation trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); class_weight=balanced from the Train part of a table (in memory, on disk), images and audio, against nn.CrossEntropyLoss(weight=w) on the 5:1 fixture; with manual weights and a One-Hot node a table and images serve class indices and the loss divides by the weight sum, nn.CrossEntropyLoss(weight=[1, 4]) on the 5:1 fixture",
+   "checks": "forward and gradient vs PyTorch (12 cases: rank 1-3, index and soft targets, weights, ignore_index, label smoothing); also a Linear+CE+SGD gradient-accumulation trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); class_weight=balanced from the Train part of a table (in memory, on disk), images and audio, against nn.CrossEntropyLoss(weight=w) on the 5:1 fixture; with manual weights and a One-Hot node a table and images serve class indices and the loss divides by the weight sum, nn.CrossEntropyLoss(weight=[1, 4]) on the 5:1 fixture; Run Test reads the trained run's balanced weights (the fixture's) and gives the run's test loss for a table in memory, on disk, a supplied Test table, a sparse set, images and audio",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -697,6 +697,13 @@
     },
     {
      "test": "test_class_weights",
+     "fixture": "class_weight_balanced_pytorch.json",
+     "cases": [
+      "cases/five_to_one"
+     ]
+    },
+    {
+     "test": "test_run_test_trained_labels",
      "fixture": "class_weight_balanced_pytorch.json",
      "cases": [
       "cases/five_to_one"

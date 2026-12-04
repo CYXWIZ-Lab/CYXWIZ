@@ -114,8 +114,10 @@ bool InspectEmbeddingWeightsFile(const std::string& path, size_t& rows, size_t& 
 std::unique_ptr<Loss> BuildLossFromConfig(
     const TrainingConfiguration& config, const LabelPolicy* labels = nullptr);
 
+// The loss's settings as BuildLossFromConfig resolves them, Cross Entropy's
+// balanced class weights from `labels` (the run's label policy) when given.
 ResolvedLossConfiguration ResolveLossConfiguration(
-    const TrainingConfiguration& config);
+    const TrainingConfiguration& config, const LabelPolicy* labels = nullptr);
 
 std::unique_ptr<Optimizer> BuildOptimizerFromConfig(
     const TrainingConfiguration& config);

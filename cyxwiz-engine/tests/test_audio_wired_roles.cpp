@@ -123,7 +123,7 @@ int main() {
     std::string test_error;
     try {
         auto other = wired_test("audio_other");
-        (void)recipe.make_test(other, 2);
+        (void)recipe.make_test(other, 2, nullptr);
     } catch (const std::runtime_error& error) {
         test_error = error.what();
     }
@@ -133,7 +133,7 @@ int main() {
 
     // A wired Test set of the training classes is read whole by Run Test.
     auto same = wired_test("audio_same");
-    const cyxwiz::TestRoleBatcher role = recipe.make_test(same, 2);
+    const cyxwiz::TestRoleBatcher role = recipe.make_test(same, 2, nullptr);
     Check(role.rows != nullptr && role.rows->GetNumSamples() == 6,
           "Run Test reads a Test set of the training classes whole");
     Check(role.class_names == training.class_names, "Run Test names the training classes");
@@ -143,7 +143,7 @@ int main() {
     (void)recipe.make(wired_test("audio_missing"), 2, missing_training);
     try {
         auto missing = wired_test("audio_missing");
-        (void)recipe.make_test(missing, 2);
+        (void)recipe.make_test(missing, 2, nullptr);
     } catch (const std::runtime_error& error) {
         missing_test = error.what();
     }

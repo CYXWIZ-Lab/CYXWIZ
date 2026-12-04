@@ -1085,6 +1085,7 @@ void TrainingManager::TrainingThreadFunc(
             active_model_info_.checkpoint_path = final_metrics.checkpoint_used;
             const auto& completed_config = current_executor_->GetConfig();
             active_model_info_.evaluation_config = completed_config;
+            active_model_info_.label_policy = current_executor_->GetLabelPolicy();
             active_model_info_.effective_dataset_name =
                 completed_config.dataset_name;
             active_model_info_.effective_label_column =

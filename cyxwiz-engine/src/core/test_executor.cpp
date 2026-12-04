@@ -5,6 +5,7 @@
 #include "metric_learning_sampling.h"
 #include "spatial_sequential_head.h"
 #include "classification_decision.h"
+#include "label_policy.h"
 #include "model_builder.h"
 #include "training_pass.h"
 #include "training_trace_collector.h"
@@ -71,6 +72,46 @@ TestExecutor::~TestExecutor() {
     Stop();
 }
 
+namespace {
+
+// The classes as a policy numbers them, in words, for the refusal.
+std::string ClassesOf(const LabelPolicy* policy) {
+    if (!policy) return "no class label";
+    if (policy->classes.empty())
+        return policy->num_classes > 0 ? "class numbers 0 to " + std::to_string(policy->num_classes - 1)
+                                       : std::string("class numbers");
+    std::string shown;
+    for (size_t c = 0; c < policy->classes.size() && c < 6; ++c) shown += (c ? ", '" : "'") + policy->classes[c] + "'";
+    return shown + (policy->classes.size() > 6 ? ", ..." : "");
+}
+
+bool SameClasses(const LabelPolicy* a, const LabelPolicy* b) {
+    if (!a || !b) return a == b;
+    return a->mode == b->mode && a->num_classes == b->num_classes && a->classes == b->classes;
+}
+
+}  // namespace
+
+std::shared_ptr<const LabelPolicy> TestExecutor::TestLabels(const TestRoleBatcher& role) const {
+    if (trained_) {
+        // The role numbered its classes from the Train rows as training did;
+        // the same classes mean the same numbering, and the trained run's
+        // policy (its weights) is the one used.
+        if (!SameClasses(trained_->labels.get(), role.labels.get()))
+            throw std::runtime_error("the training data changed since training: its Train rows give " +
+                                     ClassesOf(role.labels.get()) + ", the model trained on " +
+                                     ClassesOf(trained_->labels.get()) +
+                                     "; train again, or test with the data the model trained on");
+        return trained_->labels;
+    }
+    if (role.labels)
+        spdlog::info("TestExecutor: the model has no label policy kept with it (a model loaded from a file): its "
+                     "classes and class weights are rebuilt from the training data's Train rows, as training made "
+                     "them ({})",
+                     ClassesOf(role.labels.get()));
+    return role.labels;
+}
+
 void TestExecutor::SetModel(std::shared_ptr<SequentialModel> model,
                             std::optional<ProcessDeviceSelection> model_device) {
     SetModel(model ? std::make_shared<SequentialExecutableModel>(std::move(model)) : nullptr, model_device);
@@ -134,8 +175,11 @@ bool TestExecutor::Initialize(int /*batch_size*/) {
         return false;
     }
 
+    // The loss the run trained with: the trained run's settings (manual
+    // class weights are the loss node's own, owner Q-c1) and its policy's
+    // balanced weights, so Run Test's loss is the run's test loss (L2).
     try {
-        loss_ = BuildLossFromConfig(config_);
+        loss_ = BuildLossFromConfig(trained_ ? trained_->config : config_, labels_.get());
     } catch (const std::exception& e) {
         spdlog::error(
             "TestExecutor: failed to build configured loss: {}", e.what());
@@ -258,12 +302,23 @@ void TestExecutor::Test(
 void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                             TestCompleteCallback complete_cb) {
     if (!test_role_) throw std::runtime_error("TestExecutor has no test dataset");
+    // The graph the model trained with (owner Q16): another loss, output
+    // width or target form would score other targets than it learnt.
+    if (trained_) {
+        const std::string changed = TrainedGraphChange(trained_->config, config_);
+        if (!changed.empty())
+            throw std::runtime_error("the graph changed since training (" + changed +
+                                     "); train again or load the matching checkpoint");
+    }
     // The run's test role, built here on the testing thread as a training
     // run builds its batchers (TOFIX242 2.3e); it may finish the
     // configuration (input size, audio features) before the model is read.
-    TestRoleBatcher role = test_role_(config_, batch_size);
+    TestRoleBatcher role = test_role_(config_, batch_size, trained_ ? &*trained_ : nullptr);
     row_file_ = role.row_file;
-    class_names_ = role.class_names;
+    labels_ = TestLabels(role);
+    class_names_ = !role.class_names.empty() ? role.class_names
+                   : labels_                 ? labels_->classes
+                                             : std::vector<std::string>{};
     if (role.sequences) {
         TestCausalSequence(std::move(role), batch_size, batch_cb, complete_cb);
         return;

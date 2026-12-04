@@ -4644,7 +4644,10 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
                 run_id, session.traces, training_evidence(), evidence));
         };
     const cyxwiz::TrainingConfiguration* loss_metric_config = nullptr;
-    auto save_session = [&session, &replay_capsule, &loss_metric_config,
+    // The label policy the Local Debug step's loss used (its sample's data):
+    // the explainer shows its class weights.
+    std::shared_ptr<const cyxwiz::LabelPolicy> loss_metric_labels;
+    auto save_session = [&session, &replay_capsule, &loss_metric_config, &loss_metric_labels,
                          &nodes, &finalize_outcome]() {
         finalize_outcome();
         const bool loss_metric_present = std::any_of(
@@ -4655,7 +4658,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         if (loss_metric_config && !loss_metric_present) {
             cyxwiz::DebugLossMetricExplainer explainer;
             session.traces.push_back(explainer.BuildTrace(
-                session.run_id, *loss_metric_config, nodes, session.traces));
+                session.run_id, *loss_metric_config, nodes, session.traces, loss_metric_labels.get()));
         }
         const bool has_backend_placements = std::any_of(
             session.traces.begin(), session.traces.end(),
@@ -5118,6 +5121,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         cyxwiz::DebugExecutor exe(sample.ok() ? debug_config : config);
         if (sample.ok()) {
             exe.SetInputSample(sample.features, sample.labels, sample.description, sample.label_policy);
+            loss_metric_labels = sample.label_policy;
             // The items' names, labels and classes, and how the output reads,
             // for the layer views (a few labels: one small read).
             auto& facts = session.sample_facts;
@@ -5997,6 +6001,20 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     // The threshold / calibration kept with the model (Results > Test).
     config.decision = active_model_info.evaluation_config ? active_model_info.evaluation_config->decision
                                                           : cyxwiz::ModelDecision{};
+    // A model trained in this session is tested with its run (owner Q16):
+    // its classes and class weights, and only on the graph it trained with.
+    // A loaded checkpoint keeps no run: its label policy is rebuilt from the
+    // training data's Train rows (Q17).
+    std::optional<cyxwiz::TrainedRun> trained_run;
+    if (active_model_info.origin == cyxwiz::ActiveModelOrigin::TrainedInSession &&
+        active_model_info.evaluation_config) {
+        trained_run = cyxwiz::TrainedRun{*active_model_info.evaluation_config, active_model_info.label_policy};
+        if (const std::string changed = cyxwiz::TrainedGraphChange(trained_run->config, config); !changed.empty()) {
+            ShowOperationError("Cannot run test", "The graph changed since training (" + changed +
+                                                      "). Train again, or load the matching checkpoint.");
+            return;
+        }
+    }
 
     const int test_batch_size = config.batch_size;
     // The recipe Train would take for this data: a dataset no Data Input
@@ -6009,7 +6027,8 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
         return;
     }
     const bool started = cyxwiz::TestManager::Instance().StartTesting(
-        std::move(config), recipe.make_test, test_batch_size, model, nullptr, active_model_info.model_device);
+        std::move(config), recipe.make_test, test_batch_size, model, nullptr, active_model_info.model_device,
+        std::move(trained_run));
 
     if (started) {
         spdlog::info("StartTestingFromGraph: testing started successfully");

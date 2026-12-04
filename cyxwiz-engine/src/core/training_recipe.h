@@ -25,7 +25,32 @@ namespace cyxwiz {
 class ArrowDataset;
 class ParquetBackedDataset;
 class ISequenceBatcher;
+struct LabelPolicy;
 struct SequenceArrowBatcherBuildResult;
+
+// The run that trained the model Run Test scores (TOFIX242 2.4e, owner Q16):
+// kept with a model trained in this session (TrainingManager's
+// ActiveModelInfo) and by a run's own scoring (cross validation's folds). A
+// model loaded from a file has none: Run Test then rebuilds the label policy
+// from the training data's Train rows, as training made it (owner Q17).
+struct TrainedRun {
+    // The configuration the model trained with: Run Test refuses a graph
+    // whose loss, output width or target form changed since
+    // (TrainedGraphChange), and builds its loss from this one's settings.
+    TrainingConfiguration config;
+    // The run's label policy (its classes, their numbering and the loss's
+    // balanced class weights); null: the run read no class label.
+    std::shared_ptr<const LabelPolicy> labels;
+};
+
+// What changed in `now` (the graph as compiled for Run Test) since the
+// trained run: the loss or its settings, the output width, the One-Hot
+// node's class count, the targets the loss reads, Normalize or the columns
+// kept out of the features; empty when nothing did. Every one of them makes
+// the test read other targets, or score with another loss, than the model
+// trained on. A sequence graph's width is its vocabulary, built when it
+// trains: not compared (its Run Test checks the vocabulary).
+std::string TrainedGraphChange(const TrainingConfiguration& trained, const TrainingConfiguration& now);
 
 // The batcher a run's held-out test reads, for Run Test (TOFIX242 2.3e): the
 // recipe's own test role, built as the run's batchers are, so Run Test scores
@@ -37,6 +62,10 @@ struct TestRoleBatcher {
     std::vector<std::string> id_to_label;  // the sequence batcher's labels
     size_t token_vocabulary = 0;           // the sequence batcher's token vocabulary size
     std::vector<std::string> class_names;  // the label's classes, when the data names them
+    // The label policy the batches read their classes through: the Train
+    // rows' (made as training made it), or the trained run's for data with
+    // no Train rows of its own (a table read whole); null: no class label.
+    std::shared_ptr<const LabelPolicy> labels;
     // The table the batches' row ids count rows of (an image dataset's index),
     // and a row id's file; empty / unset when rows have neither.
     std::string source_dataset;
@@ -44,8 +73,13 @@ struct TestRoleBatcher {
 };
 // Builds the test role on the testing thread once the batch size is known;
 // may finish `config` as the run's make does (input size, audio features).
-// Throws std::runtime_error with the reason when there is no test part.
-using TestRoleBuilder = std::function<TestRoleBatcher(TrainingConfiguration& config, int batch_size)>;
+// `trained`: the run that trained the model (null: not kept); data read
+// whole as the Test set (a table given as Test, a wired Test image or audio
+// set) has no Train rows of its own and reads its classes through the
+// trained run's policy. Throws std::runtime_error with the reason when there
+// is no test part.
+using TestRoleBuilder =
+    std::function<TestRoleBatcher(TrainingConfiguration& config, int batch_size, const TrainedRun* trained)>;
 
 struct TrainingRecipe {
     std::string task_name = "Training Model";
@@ -71,9 +105,13 @@ TrainingRecipe MakeTrainingRecipe(
 // In-memory and disk-backed tables, read by the executor's own batchers.
 TrainingRecipe ArrowTrainingRecipe(std::shared_ptr<ArrowDataset> dataset, std::string label_column);
 TrainingRecipe ParquetTrainingRecipe(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column);
-// A table's test role: the run's own test part (the batchers training builds),
-// or with EntireProvidedDataset every row of the table (a fold's rows, a
-// table given as Test). A sequence graph reads the table's token windows.
+// A table's test role: the run's own test part (the batchers training builds,
+// its label policy from the Train rows), or with EntireProvidedDataset every
+// row of the table (a fold's rows, a table given as Test), read through the
+// trained run's label policy; with no trained run kept, a table whose labels
+// would need numbering (texts, numbers outside 0..K-1) is refused, since no
+// Train rows tell its classes. A sequence graph reads the table's token
+// windows.
 TestRoleBuilder ArrowTestRole(std::shared_ptr<ArrowDataset> dataset, std::string label_column,
                               TestDatasetScope scope = TestDatasetScope::ConfiguredTestSplit);
 TestRoleBuilder ParquetTestRole(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column,

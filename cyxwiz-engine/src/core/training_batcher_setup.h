@@ -51,9 +51,6 @@ struct TrainingBatcherSet {
     std::unique_ptr<IBatcher> prefetch_train;
     std::unique_ptr<IBatcher> prefetch_val;
     std::unique_ptr<IBatcher> prefetch_test;
-    // Class names of a text label column, in index order (TOFIX145); empty
-    // for numeric labels.
-    std::vector<std::string> label_classes;
     // The run's label policy from the Train rows (TOFIX242 2.4b); null when
     // the run reads no class label from a dataset column.
     std::shared_ptr<const LabelPolicy> label_policy;
@@ -84,7 +81,6 @@ struct TrainingBatcherSet {
         swap(num_train_samples, other.num_train_samples);
         swap(num_val_samples, other.num_val_samples);
         swap(num_test_samples, other.num_test_samples);
-        swap(label_classes, other.label_classes);
         swap(label_policy, other.label_policy);
     }
 };
@@ -189,21 +185,26 @@ std::shared_ptr<const LabelPolicy> TableLabelPolicy(const TrainingConfiguration&
 // rows of the split with the Validation and Test rows checked against it
 // (TableLabelPolicy; the result's label_policy). Every batcher gets the
 // run's role transform (BuildRoleTransform). Stratified with a continuous
-// target splits by its quantile bins, on disk as in memory. Throws
-// (std::runtime_error, std::invalid_argument) with the reason when a label is
-// refused, the label column is not in the table, or the split cannot be
-// made.
+// target splits by its quantile bins, on disk as in memory. `given_labels`
+// (Run Test's table read whole as the Test set, which has no Train rows of
+// its own): pointing at the trained run's policy, every label cell is read
+// through that one and checked against it (null: no class label), instead of
+// a policy made from this table. Throws (std::runtime_error,
+// std::invalid_argument) with the reason when a label is refused, the label
+// column is not in the table, or the split cannot be made.
 TrainingBatcherSet BuildArrowTrainingBatchers(
     const TrainingConfiguration& config,
     std::shared_ptr<ArrowDataset> dataset,
     const std::string& label_column,
-    int batch_size);
+    int batch_size,
+    const std::shared_ptr<const LabelPolicy>* given_labels = nullptr);
 
 TrainingBatcherSet BuildParquetTrainingBatchers(
     const TrainingConfiguration& config,
     std::shared_ptr<ParquetBackedDataset> dataset,
     const std::string& label_column,
-    int batch_size);
+    int batch_size,
+    const std::shared_ptr<const LabelPolicy>* given_labels = nullptr);
 
 TrainingBatcherSet BuildSparseTrainingBatchers(
     const TrainingConfiguration& config,

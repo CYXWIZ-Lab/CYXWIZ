@@ -86,6 +86,10 @@ public:
     // a label set 1..K is numbered from 0; none: the label is read as a
     // whole class number). Throws for a Normalize std of 0.
     void SetRoleTransform(const RoleTransform& transform) override;
+    // The classes in label order (TOFIX242 2.4e, L5): the set's names of its
+    // label codes, in the label policy's order when it numbered them; none
+    // for a continuous target.
+    std::vector<std::string> ClassNames() const override;
     void SetFlatten(bool /*flatten*/) override {}
     void SetBatchInspectionEnabled(bool enable) override {
         batch_inspection_enabled_ = enable;
@@ -140,6 +144,7 @@ private:
     float norm_mean_ = 0.0f;
     float norm_std_ = 1.0f;
     std::optional<TargetForm> target_form_;  // unset: no role transform yet
+    bool continuous_target_ = false;         // the target's value, not a class
     size_t num_classes_ = 0;
     std::vector<double> target_offsets_;
     std::vector<double> target_scales_;

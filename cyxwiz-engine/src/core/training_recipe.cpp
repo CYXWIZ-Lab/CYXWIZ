@@ -2,7 +2,9 @@
 
 #include "arrow_dataset.h"
 #include "label_column_resolver.h"
+#include "label_policy.h"
 #include "parquet_backed_dataset.h"
+#include "role_transform.h"
 #include "sequence_arrow_batcher.h"
 #include "training_batcher_setup.h"
 #include "worker_defaults.h"
@@ -70,9 +72,35 @@ TrainingConfiguration WholeTableConfig(const TrainingConfiguration& config) {
 TestRoleBatcher RoleFromBatcherSet(TrainingBatcherSet set, bool whole) {
     auto owned = std::make_shared<TrainingBatcherSet>(std::move(set));
     TestRoleBatcher role;
-    if (IBatcher* chosen = whole ? owned->train : owned->test) role.rows = std::shared_ptr<IBatcher>(owned, chosen);
-    role.class_names = owned->label_classes;
+    if (IBatcher* chosen = whole ? owned->train : owned->test) {
+        role.rows = std::shared_ptr<IBatcher>(owned, chosen);
+        role.class_names = chosen->ClassNames();
+    }
+    role.labels = owned->label_policy;
     return role;
+}
+
+// The label policy a table read whole as the Test set reads through: the
+// trained run's. With none kept, the table's own policy stands only when its
+// classes are the class numbers as they are (0..K-1), or only group rows
+// (pair / triplet ids): texts or other numbers would be numbered from this
+// table alone, not as the model learnt them (a Test table holding 2 and 3 of
+// a 1..3 set would read 0 and 1), so they are refused.
+const std::shared_ptr<const LabelPolicy>* WholeTableLabels(const TrainedRun* trained) {
+    return trained ? &trained->labels : nullptr;
+}
+
+void RefuseOwnNumbering(const TestRoleBatcher& role, const std::string& table) {
+    const auto& policy = role.labels;
+    if (!policy || policy->classes.empty() || policy->num_classes == 0) return;
+    std::string shown;
+    for (size_t c = 0; c < policy->classes.size() && c < 4; ++c) shown += (c ? ", '" : "'") + policy->classes[c] + "'";
+    if (policy->classes.size() > 4) shown += ", ...";
+    throw std::runtime_error("the table '" + table + "' is read whole as the Test set, and its label column '" +
+                             policy->column + "' holds classes that need numbering (" + shown +
+                             "): they are numbered as the trained run's classes, and no trained run is kept with this "
+                             "model. Test a model trained in this session, or label the rows with class numbers 0 to " +
+                             std::to_string(policy->num_classes - 1));
 }
 
 }  // namespace
@@ -91,13 +119,16 @@ TestRoleBatcher SequenceTestRole(SequenceArrowBatcherBuildResult&& built, bool w
 }
 
 TestRoleBuilder ArrowTestRole(std::shared_ptr<ArrowDataset> dataset, std::string label_column, TestDatasetScope scope) {
-    return [dataset, label_column, scope](TrainingConfiguration& config, int batch_size) {
+    return [dataset, label_column, scope](TrainingConfiguration& config, int batch_size, const TrainedRun* trained) {
         if (!dataset) throw std::runtime_error("the test table is missing");
         const bool whole = scope == TestDatasetScope::EntireProvidedDataset;
         const TrainingConfiguration build = whole ? WholeTableConfig(config) : config;
         if (config.sequence_batch.enabled)
             return SequenceTestRole(BuildSequenceBatcherFromArrowDataset(dataset, build, batch_size), whole);
-        auto role = RoleFromBatcherSet(BuildArrowTrainingBatchers(build, dataset, label_column, batch_size), whole);
+        auto role = RoleFromBatcherSet(BuildArrowTrainingBatchers(build, dataset, label_column, batch_size,
+                                                                  whole ? WholeTableLabels(trained) : nullptr),
+                                       whole);
+        if (whole && !trained) RefuseOwnNumbering(role, dataset->GetName());
         role.source_dataset = dataset->GetName();
         return role;
     };
@@ -105,7 +136,7 @@ TestRoleBuilder ArrowTestRole(std::shared_ptr<ArrowDataset> dataset, std::string
 
 TestRoleBuilder ParquetTestRole(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column,
                                 TestDatasetScope scope) {
-    return [dataset, label_column, scope](TrainingConfiguration& config, int batch_size) {
+    return [dataset, label_column, scope](TrainingConfiguration& config, int batch_size, const TrainedRun* trained) {
         if (!dataset) throw std::runtime_error("the test file is missing");
         const bool whole = scope == TestDatasetScope::EntireProvidedDataset;
         const TrainingConfiguration build = whole ? WholeTableConfig(config) : config;
@@ -114,7 +145,10 @@ TestRoleBuilder ParquetTestRole(std::shared_ptr<ParquetBackedDataset> dataset, s
             source.file = dataset;
             return SequenceTestRole(BuildSequenceBatcherFromWindowSources(source, build, batch_size), whole);
         }
-        auto role = RoleFromBatcherSet(BuildParquetTrainingBatchers(build, dataset, label_column, batch_size), whole);
+        auto role = RoleFromBatcherSet(BuildParquetTrainingBatchers(build, dataset, label_column, batch_size,
+                                                                    whole ? WholeTableLabels(trained) : nullptr),
+                                       whole);
+        if (whole && !trained) RefuseOwnNumbering(role, dataset->GetName());
         role.source_dataset = dataset->GetName();
         return role;
     };
@@ -122,12 +156,47 @@ TestRoleBuilder ParquetTestRole(std::shared_ptr<ParquetBackedDataset> dataset, s
 
 TestRoleBatcher TestRoleOf(const RoleBatchers& batchers) {
     TestRoleBatcher role;
+    role.labels = batchers.labels;
     if (!batchers.test) return role;
     batchers.test->SetPhase(batchers.test_phase);
     batchers.test->Reset();
     role.rows = batchers.test;
     role.class_names = batchers.test->ClassNames();
     return role;
+}
+
+std::string TrainedGraphChange(const TrainingConfiguration& trained, const TrainingConfiguration& now) {
+    if (trained.sequence_batch.enabled) return {};
+    if (trained.loss_type != now.loss_type)
+        return "the loss is now " + now.GetLossName() + "; the model trained with " + trained.GetLossName();
+    if (trained.loss_params != now.loss_params) {
+        for (const auto& [key, value] : trained.loss_params) {
+            const auto it = now.loss_params.find(key);
+            if (it == now.loss_params.end() || it->second != value)
+                return "the loss's '" + key + "' is now '" + (it == now.loss_params.end() ? std::string() : it->second) +
+                       "'; the model trained with '" + value + "'";
+        }
+        for (const auto& [key, value] : now.loss_params)
+            if (!trained.loss_params.count(key))
+                return "the loss's '" + key + "' is now '" + value + "'; the model trained without it";
+    }
+    if (trained.output_size != now.output_size)
+        return "the model's output width is now " + std::to_string(now.output_size) + "; the model trained with " +
+               std::to_string(trained.output_size);
+    if (RunClassOutputs(trained) != RunClassOutputs(now))
+        return "the model's class outputs (the One-Hot node's count) are now " + std::to_string(RunClassOutputs(now)) +
+               "; the model trained with " + std::to_string(RunClassOutputs(trained));
+    if (RunTargetForm(trained) != RunTargetForm(now))
+        return "the targets the loss reads changed (a batch mix, or a Pair / Triplet Dataset Builder, was added or "
+               "removed)";
+    const auto& a = trained.preprocessing;
+    const auto& b = now.preprocessing;
+    if (a.has_normalization != b.has_normalization || a.norm_mean != b.norm_mean || a.norm_std != b.norm_std ||
+        a.norm_channel_mean != b.norm_channel_mean || a.norm_channel_std != b.norm_channel_std)
+        return "the Normalize node's settings changed";
+    if (trained.excluded_feature_columns != now.excluded_feature_columns)
+        return "the columns kept out of the features (the Data Input's roles) changed";
+    return {};
 }
 
 TrainingRecipe FailedTrainingRecipe(std::string error) {
@@ -148,9 +217,10 @@ TrainingRecipe MakeTrainingRecipe(
         return make(std::move(config), batch_size, error);
     };
     if (make_test) {
-        recipe.make_test = [make_test = std::move(make_test)](TrainingConfiguration& config, int batch_size) {
+        recipe.make_test = [make_test = std::move(make_test)](TrainingConfiguration& config, int batch_size,
+                                                              const TrainedRun* trained) {
             NormalizeTrainingNumWorkers(config);
-            return make_test(config, batch_size);
+            return make_test(config, batch_size, trained);
         };
     }
     return recipe;
@@ -199,7 +269,9 @@ TrainingRecipe ResolvedBatchersTrainingRecipe(ResolvedBatchersBuilder build, std
             }
             return std::make_unique<TrainingExecutor>(std::move(config), RunBatchers::Roles(std::move(batchers)));
         },
-        [build](TrainingConfiguration& config, int batch_size) {
+        // Its label policy comes from the Train rows, as training made it; Run
+        // Test compares it with the trained run's.
+        [build](TrainingConfiguration& config, int batch_size, const TrainedRun*) {
             RoleBatchers batchers;
             std::string error;
             if (!build(config, batch_size, batchers, error)) throw std::runtime_error(error);

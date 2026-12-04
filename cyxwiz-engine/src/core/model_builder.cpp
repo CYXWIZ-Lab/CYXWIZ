@@ -2314,8 +2314,8 @@ std::unique_ptr<Loss> BuildLossFromConfig(
 }
 
 ResolvedLossConfiguration ResolveLossConfiguration(
-    const TrainingConfiguration& config) {
-    return ResolveLossConfigurationImpl(config);
+    const TrainingConfiguration& config, const LabelPolicy* labels) {
+    return ResolveLossConfigurationImpl(config, labels);
 }
 
 std::unique_ptr<Optimizer> BuildOptimizerFromConfig(

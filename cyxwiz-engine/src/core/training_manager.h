@@ -41,6 +41,12 @@ struct ActiveModelInfo {
     // per thread, so work on another thread (export) must switch to this
     // first. Empty when unknown.
     std::optional<ProcessDeviceSelection> model_device;
+    // The trained run's label policy (TOFIX242 2.4e, owner Q16 / Q17): kept
+    // for a model trained in this session (null: the run read no class
+    // label), so Run Test reads its classes and class weights. A model loaded
+    // from a file keeps none (checkpoint v2 will): Run Test rebuilds it from
+    // the training data's Train rows.
+    std::shared_ptr<const LabelPolicy> label_policy;
 };
 
 struct CheckpointEvaluationLoadResult {

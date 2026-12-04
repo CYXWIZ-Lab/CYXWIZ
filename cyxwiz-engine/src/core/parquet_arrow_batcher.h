@@ -121,6 +121,8 @@ public:
     // (a continuous target's ordered columns), the excluded columns and
     // Normalize. Its label policy must be the one the batcher was made with.
     void SetRoleTransform(const RoleTransform& transform) override;
+    // The classes in label order, as ArrowDatasetBatcher names them.
+    std::vector<std::string> ClassNames() const override;
     void SetFlatten(bool flatten) override { flatten_ = flatten; }
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     // Serve only this batcher's split of `split` (its phase); recounts and

@@ -349,6 +349,10 @@ public:
     // Normalize. Its label policy must be the one the batcher was made with.
     // Throws when a continuous target's column is missing.
     void SetRoleTransform(const RoleTransform& transform) override;
+    // The classes in label order (TOFIX242 2.4e, L5): the label policy's
+    // (texts, renumbered numbers), else the names a label column of class
+    // numbers carries (a Text Tokenizer's); none for a continuous target.
+    std::vector<std::string> ClassNames() const override;
     void SetFlatten(bool flatten) override { flatten_ = flatten; }
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     // The feature columns a batch holds (the model's input width).

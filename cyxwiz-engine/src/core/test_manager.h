@@ -47,6 +47,8 @@ public:
      * (Run Test: the test role of the recipe ResolveRun picks for the graph's
      * data, TrainingRecipe::make_test; a table's: ArrowTestRole).
      * @param model Optional pre-trained model (if nullptr, builds from config)
+     * @param trained The run that trained the model, when it is kept
+     *        (TestExecutor::SetTrainedRun); nullopt for a model loaded from a file
      * @return true if testing started, false if already testing
      */
     bool StartTesting(
@@ -55,7 +57,8 @@ public:
         int batch_size,
         std::shared_ptr<IExecutableModel> model = nullptr,
         TestCompleteCallback on_complete = nullptr,
-        std::optional<ProcessDeviceSelection> model_device = std::nullopt
+        std::optional<ProcessDeviceSelection> model_device = std::nullopt,
+        std::optional<TrainedRun> trained = std::nullopt
     );
 
     /**

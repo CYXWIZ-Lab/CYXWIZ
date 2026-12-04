@@ -18,10 +18,10 @@ namespace cyxwiz {
 struct TrainingConfiguration;
 
 // `stop`: polled while the images are decoded (true stops). `run_labels`:
-// null: no label policy (Run Test, until it reads the trained run's);
-// pointing at null: the run's policy is made from this batcher's Train part
-// (ItemLabelPolicy) and stored there; pointing at a policy: that policy (a
-// wired Validation / Test set reads the Train part's). The batcher gets the
+// null: no label policy; pointing at null: the run's policy is made from
+// this batcher's Train part (ItemLabelPolicy) and stored there; pointing at a
+// policy: that policy (a wired Validation / Test set reads the Train part's,
+// Run Test's wired Test set the trained run's). The batcher gets the
 // run's role transform (ItemRoleTransform). Throws when the images cannot be
 // prepared, the run's loss cannot read their labels (a continuous loss on
 // class names, owner Q18) or the policy cannot be made.
@@ -38,7 +38,9 @@ SampleSplitSettings ImageSplitOf(const TrainingConfiguration& run);
 // The image recipe's test role (Run Test): the Data Split's test part of the
 // training images, or all of a Test image dataset wired to the Data Split,
 // labelled with the dataset's class names; row ids are image numbers of the
-// dataset's index table.
+// dataset's index table. Its label policy is made from the training images'
+// Train part, as training made it; a wired Test set reads the trained run's
+// (with none kept, the one made from the training images' Train part).
 TestRoleBuilder ImageTestRole(DataRegistry::ImageDatasetEntry training_images);
 
 }  // namespace cyxwiz

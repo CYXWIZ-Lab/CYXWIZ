@@ -211,7 +211,10 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
         },
         // Run Test (TOFIX242 2.3e): the split's test clips, or a Test audio
         // dataset wired to the Data Split read whole, with the run's features.
-        [audio_entry](TrainingConfiguration& config, int batch_size) {
+        // Its label policy is made from the Train part, as training made it; a
+        // wired Test set reads the trained run's (with none kept, the one made
+        // from the training clips' Train part).
+        [audio_entry](TrainingConfiguration& config, int batch_size, const TrainedRun* trained) {
             if (!config.audio_preprocessing.has_feature_node)
                 throw std::runtime_error(std::string("[") + errors::Compiler::AudioFeaturesMissing + "] " +
                                          kAudioFeaturesMissingMessage);
@@ -228,7 +231,13 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             const SampleSplitSettings split =
                 whole ? SampleSplitSettings{0.0f, 0.0f, 1.0f, false, static_cast<uint32_t>(config.split_seed)}
                       : AudioTrainingSplit(config);
-            auto batcher = MakeAudioTrainingBatcher(entry, config, batch_size, split);
+            std::shared_ptr<const LabelPolicy> labels;
+            if (whole && trained) {
+                labels = trained->labels;
+            } else if (whole) {
+                (void)MakeAudioTrainingBatcher(audio_entry, config, batch_size, AudioTrainingSplit(config), &labels);
+            }
+            auto batcher = MakeAudioTrainingBatcher(entry, config, batch_size, split, !whole || labels ? &labels : nullptr);
             // The test part's clips (GetNumSamples counts the current phase's,
             // Train's until SetPhase below): a wired set holds them all.
             if (batcher->SamplesIn(BatcherPhase::Test) == 0) {
@@ -241,6 +250,7 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             batcher->SetPhase(BatcherPhase::Test);
             batcher->Reset();
             TestRoleBatcher role;
+            role.labels = labels;
             role.class_names = entry.class_names;
             role.rows = std::move(batcher);
             return role;

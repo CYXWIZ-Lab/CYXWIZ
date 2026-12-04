@@ -335,9 +335,10 @@ DebugTraceRecord DebugLossMetricExplainer::BuildTrace(
     const std::string& run_id,
     const TrainingConfiguration& config,
     const std::vector<gui::MLNode>& nodes,
-    const std::vector<DebugTraceRecord>& traces) const {
+    const std::vector<DebugTraceRecord>& traces,
+    const LabelPolicy* labels) const {
     const ResolvedLossConfiguration resolved =
-        ResolveLossConfiguration(config);
+        ResolveLossConfiguration(config, labels);
     const auto selected_it = std::find_if(
         nodes.begin(), nodes.end(),
         [&config](const gui::MLNode& node) {

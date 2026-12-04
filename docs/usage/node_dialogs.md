@@ -243,9 +243,11 @@ table, a sparse set, images and audio:
 - A binary loss (BCE, BCE with logits) trains on the 0 or 1 of each row.
 - A regression loss (MSE, L1, Smooth L1, Huber) trains on the values. On
   images and audio it reads the numbers of the labels CSV: ages `7`, `21`
-  and `35` are the targets 7, 21 and 35. Class folders, or a CSV of names,
-  with a regression loss do not start; the message names the loss and the
-  data. The model then needs one output.
+  and `35` are the targets 7, 21 and 35. Class folders named by numbers
+  (`7/`, `21/`, `35/`) are read the same way, as those numbers. Folders
+  named by words (`cat/`, `dog/`), or a CSV of names, with a regression
+  loss do not start; the message names the loss and the data. The model
+  then needs one output.
 - Other losses (Dice, Tversky, Jaccard, a plugin loss on classes) train on
   one-hot rows.
 
@@ -274,8 +276,12 @@ as targets, with or without a One-Hot node (with mixup or cutmix, which
 train on class shares, it divides by the number of rows). The Local Debug
 step and the Smoke Run use the run's weights, worked out from the Train
 part of their data, so the debug step's loss on a balanced graph is
-Train's first-batch loss. Run Test does not use the balanced weights yet:
-its loss is unweighted.
+Train's first-batch loss, and the Studio Debugger's **Loss and Metric
+Explainer** shows the weights the step used. Run Test uses
+the weights of the run that trained the model, so its loss on a balanced
+graph is the test loss the Training Dashboard showed; a model loaded from a
+checkpoint gets them worked out again from the training data's Train rows
+(see [Testing a trained model](testing.md)).
 
 Training does not start when **balanced** cannot be worked out: a class
 with no Train rows (its weight would be infinite), or data with no class
