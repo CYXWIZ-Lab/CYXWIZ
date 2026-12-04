@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <condition_variable>
 #include <mutex>
 #include <atomic>
 
