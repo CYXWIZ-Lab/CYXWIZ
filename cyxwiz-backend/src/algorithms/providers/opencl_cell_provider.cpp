@@ -1,15 +1,20 @@
 // OpenCL neural-network provider (tofix68, device-keyed dispatch tenant #2).
 //
 // Second tenant of the INeuralNetworkProvider boundary, serving
-// DeviceType::OPENCL. Same operation contract as the NVIDIA provider
-// (contract 0.6.0: stacked LSTM/GRU forward + backward, single-layer RNN
-// forward) so the layers, compiler placement and tests are shared; only
-// the substrate differs: hand-written tiled OpenCL GEMM kernels and the
-// same fused cell kernels ported from CUDA C to OpenCL C. No BLAS library
-// dependency (CLBlast is the documented upgrade if the GEMMs become the
-// bottleneck). Honours the tofix68 rules: capability answers per full
-// tuple, typed failures, explicit host boundary copies (v1), no ArrayFire
-// interop.
+// DeviceType::OPENCL. What it serves is declared in gpu_execution_modes.h
+// (kDeclaredComputePaths), and it serves it in two ways:
+// - Recurrent layers (stacked LSTM/GRU forward + backward, single-layer RNN
+//   forward), under the NVIDIA provider's operation contract so the layers,
+//   compiler placement and tests are shared: hand-written tiled OpenCL GEMM
+//   kernels and the same fused cell kernels ported from CUDA C to OpenCL C,
+//   in the provider's own context with explicit host boundary copies (v1).
+//   No BLAS library dependency (CLBlast is the documented upgrade if the
+//   GEMMs become the bottleneck).
+// - Device-resident ops (the device probe and fused attention): kernels that
+//   run in ArrayFire's own context and queue on ArrayFire's memory, with no
+//   host copy (ExecuteDevice, neural_device_interop.cpp).
+// Honours the tofix68 rules: capability answers per full tuple, typed
+// failures.
 //
 // Device selection: the request's target.device_id is ArrayFire's OpenCL
 // device id, and the provider keeps its own list of GPUs (platform order,

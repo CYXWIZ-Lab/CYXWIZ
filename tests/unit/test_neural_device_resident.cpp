@@ -18,7 +18,9 @@
 #include <arrayfire.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstdint>
 #include <initializer_list>
@@ -788,4 +790,85 @@ TEST_CASE("Device-resident requests fail closed without a serving provider",
         CHECK_FALSE(capability.supported);
     }
     CHECK(std::string(cyxwiz::NeuralOpName(cyxwiz::NeuralOp::DeviceProbe)) == "device_probe");
+}
+
+// What one device-resident provider call costs beside one ArrayFire op on the
+// same device, at the sizes reinforcement learning uses (8 values). A fused
+// kernel only pays off where a provider call costs less than the ArrayFire
+// ops it replaces. A measurement, hidden from ordinary runs:
+//   cyxwiz-tests "[dispatch_cost]"   (CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl
+//   restricts it to one device family)
+TEST_CASE("One provider call beside one ArrayFire op at small sizes", "[.][dispatch_cost]") {
+    const char* only = std::getenv("CYXWIZ_TEST_ARRAYFIRE_BACKEND");
+    const std::string want = only ? only : "";
+    struct Route {
+        af::Backend backend;
+        const char* name;
+    };
+    for (const Route route : {Route{AF_BACKEND_CUDA, "cuda"}, Route{AF_BACKEND_OPENCL, "opencl"}}) {
+        if (!want.empty() && want != route.name) continue;
+        BackendGuard guard;
+        try {
+            guard.previous = af::getActiveBackend();
+            guard.previous_device = af::getDevice();
+            af::setBackend(route.backend);
+            af::setDevice(0);
+            guard.active = true;
+        } catch (...) {
+            WARN(route.name << ": ArrayFire backend not available in this process; not measured");
+            continue;
+        }
+        if (!ActiveDeviceServed()) {
+            WARN(route.name << ": no provider runs device-resident work on device 0; not measured");
+            continue;
+        }
+        for (const size_t elements : {size_t{8}, size_t{1024}}) {
+            cyxwiz::NeuralOpRequest request;
+            request.op = cyxwiz::NeuralOp::DeviceProbe;
+            request.target = cyxwiz::CaptureCurrentNeuralDeviceTarget();
+            request.device_resident = true;
+            request.elements = elements;
+            auto provider = cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(request);
+            REQUIRE(provider);
+            const af::array values = af::randu(static_cast<dim_t>(elements)) - 0.5f;
+            values.eval();
+            const cyxwiz::Tensor input = cyxwiz::Tensor::FromSemanticArray(values, {elements});
+
+            bool provider_ok = true;
+            const auto provider_calls = [&](int count) {
+                std::vector<cyxwiz::Tensor> outputs;
+                for (int i = 0; i < count && provider_ok; ++i) {
+                    outputs.clear();
+                    provider_ok =
+                        cyxwiz::ExecuteNeuralOpOnDevice(*provider, request, {&input}, {{elements}}, outputs).ok;
+                }
+                af::sync();
+            };
+            const auto arrayfire_ops = [&](int count) {
+                for (int i = 0; i < count; ++i) {
+                    const af::array doubled = 2.0f * values;
+                    doubled.eval();
+                }
+                af::sync();
+            };
+            const auto microseconds_each = [](const auto& run, int count) {
+                const auto start = std::chrono::steady_clock::now();
+                run(count);
+                const std::chrono::duration<double, std::micro> spent = std::chrono::steady_clock::now() - start;
+                return spent.count() / count;
+            };
+            // The first calls compile the kernels
+            provider_calls(200);
+            arrayfire_ops(200);
+            const int calls = 10000;
+            const double provider_us = microseconds_each(provider_calls, calls);
+            const double arrayfire_us = microseconds_each(arrayfire_ops, calls);
+            REQUIRE(provider_ok);
+            char line[200];
+            std::snprintf(line, sizeof(line),
+                          "%s, %zu values, %d calls each: one provider call %.1f us, one ArrayFire op %.1f us", route.name,
+                          elements, calls, provider_us, arrayfire_us);
+            WARN(line);
+        }
+    }
 }
