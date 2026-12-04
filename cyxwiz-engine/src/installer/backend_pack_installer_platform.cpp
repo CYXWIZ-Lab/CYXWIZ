@@ -881,7 +881,9 @@ private:
             const pid_t child = ::fork();
             if (child == 0) {
                 ::setsid();
-                ::chdir(launcher.parent_path().c_str());
+                if (::chdir(launcher.parent_path().c_str()) != 0) {
+                    // Not fatal: the launcher then starts from the inherited folder
+                }
                 if (installer_mode) {
                     ::execl(launcher.c_str(), launcher.c_str(),
                             "--installer", "--open-uninstall", nullptr);

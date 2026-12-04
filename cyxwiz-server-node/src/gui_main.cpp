@@ -1,10 +1,6 @@
 // gui_main.cpp - Entry point for cyxwiz-server-gui
 // GUI/TUI client that connects to the daemon via gRPC IPC
-
-#ifdef _WIN32
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#endif
+// (Windows: CMake defines NOMINMAX and WIN32_LEAN_AND_MEAN for this target.)
 
 #include <spdlog/spdlog.h>
 #include <iostream>

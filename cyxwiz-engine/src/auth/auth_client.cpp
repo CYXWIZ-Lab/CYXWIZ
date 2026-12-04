@@ -1,5 +1,6 @@
 // auth_client.cpp - Authentication client implementation for CyxWiz Engine
 #include "auth/auth_client.h"
+#include "core/child_process.h"
 #include "core/jwt_expiry.h"
 
 #include <httplib.h>
@@ -497,14 +498,17 @@ void AuthClient::OpenRegistrationPage() {
     const char* url = "https://cyxwiz.com/register";
 
 #ifdef _WIN32
-    ShellExecuteA(nullptr, "open", url, nullptr, nullptr, SW_SHOWNORMAL);
+    const bool opened =
+        reinterpret_cast<INT_PTR>(ShellExecuteA(nullptr, "open", url, nullptr, nullptr, SW_SHOWNORMAL)) > 32;
 #elif defined(__APPLE__)
-    std::string cmd = "open \"" + std::string(url) + "\"";
-    system(cmd.c_str());
+    const bool opened = core::RunHidden({"open", url}) == 0;
 #else
-    std::string cmd = "xdg-open \"" + std::string(url) + "\"";
-    system(cmd.c_str());
+    const bool opened = core::RunHidden({"xdg-open", url}) == 0;
 #endif
+    if (!opened) {
+        spdlog::warn("Could not open the registration page in a browser: {}", url);
+        return;
+    }
 
     spdlog::info("Opened registration page in browser");
 }

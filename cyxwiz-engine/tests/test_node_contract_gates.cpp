@@ -480,7 +480,7 @@ int main(int argc, char** argv) {
                   cyxwiz::CanAddNodeToGraph(*resize) && !resize->parameters.empty(),
               "Resize must be an implemented, addable preprocessing node");
     }
-    for (const auto [type, expected_evidence] : {
+    for (const auto& [type, expected_evidence] : {
              std::pair{gui::NodeType::AudioAugmentation,
                        cyxwiz::PipelineBackendPrimitiveEvidence::
                            RelatedHelperOnly}}) {
