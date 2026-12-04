@@ -101,8 +101,11 @@ void RemoveMuJoCoLogHandlers() {
     auto& state = State();
     std::lock_guard lock(state.mutex);
     if (!state.ctx) return;
-    mju_user_warning = state.previous_warning;
-    mju_user_error = state.previous_error;
+    // MuJoCo's handlers are globals of the one mujoco library, which another plugin (CyxSim) may
+    // share. Put the previous ones back only while ours are still in place: a handler another
+    // plugin installed after ours stays.
+    if (mju_user_warning == OnWarning) mju_user_warning = state.previous_warning;
+    if (mju_user_error == OnError) mju_user_error = state.previous_error;
     if (state.repeats > 0) {
         state.ctx->LogInfo("MuJoCo warnings: " + std::to_string(state.kinds.size()) + " kinds shown, " +
                            std::to_string(state.repeats) + " repeats not shown");
