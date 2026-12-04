@@ -1,6 +1,7 @@
 #include "dataset_batcher.h"
 #include "batch_uploads.h"
 #include "label_vocabulary.h"
+#include "label_policy.h"
 #include "label_column_resolver.h"
 #include "feature_column_gather.h"
 #include "split_partitioning.h"
@@ -24,6 +25,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 namespace cyxwiz {
@@ -170,9 +172,11 @@ ArrowDatasetBatcher::ArrowDatasetBatcher(
     bool balance_classes,
     const std::string& balance_mode,
     const std::string& balance_target,
-    uint32_t balance_seed)
+    uint32_t balance_seed,
+    std::shared_ptr<const LabelPolicy> label_policy)
     : dataset_(dataset)
     , label_column_(label_column)
+    , label_policy_(std::move(label_policy))
     , batch_size_(batch_size)
     , shuffle_(shuffle)
     , is_training_(is_training)
@@ -318,15 +322,14 @@ void ArrowDatasetBatcher::InitializeColumns() {
 
     if (label_col_idx_ >= 0) {
         label_col_indices_.push_back(label_col_idx_);
-        // Labels are read as numbers; any other column type used to train
-        // every row as class 0 (TOFIX145). Training encodes text labels
-        // (EncodeLabelColumn) before it builds a batcher.
+        // Labels are numbers, or texts read through the run's label policy;
+        // any other column type used to train every row as class 0 (TOFIX145).
         const auto& label_type = *schema->field(label_col_idx_)->type();
         if (!arrow::is_integer(label_type.id()) && !arrow::is_floating(label_type.id()) &&
-            label_type.id() != arrow::Type::BOOL) {
+            label_type.id() != arrow::Type::BOOL && !(label_policy_ && IsTextLabelType(label_type))) {
             throw std::invalid_argument("ArrowDatasetBatcher: label column '" + label_column_ + "' holds " +
                                         label_type.ToString() +
-                                        (IsTextLabelType(label_type) ? "; encode it with EncodeLabelColumn first"
+                                        (IsTextLabelType(label_type) ? "; a text label needs the run's label policy"
                                                                      : "; labels must be numbers"));
         }
     }
@@ -472,6 +475,9 @@ std::optional<std::vector<size_t>> ArrowDatasetBatcher::TrainClassCounts() const
     // Empty or NaN labels are refused with their own message, not reported as
     // classes that cannot be counted.
     if (const auto table = dataset_->GetArrowTable()) RefuseMissingValues(table);
+    // The policy's pass counted the Train rows (this batcher's rows).
+    if (label_policy_ && !label_policy_->train_counts.empty())
+        return std::vector<size_t>(label_policy_->train_counts.begin(), label_policy_->train_counts.end());
     auto labels = ReadNumericLabelColumn(dataset_->GetArrowTable(), label_column_);
     if (!labels.ok()) return std::nullopt;
     const auto& values = labels.ValueOrDie();
@@ -592,7 +598,18 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
         // reader the features use: every number type and bool, any chunking
         // (a uint64 label, or a bool label in scalar mode, was read as 0).
         // Missing cells were refused before the first batch.
-        if (label_col_idx_ >= 0 && label_col_idx_ < num_cols) {
+        if (label_col_idx_ >= 0 && label_col_idx_ < num_cols && label_policy_) {
+            // Each label cell's class through the run's label policy (a text,
+            // or a number it renumbers); missing cells were refused above.
+            const auto& column = table->column(label_col_idx_);
+            std::vector<int32_t> classes(actual_batch_size, 0);
+            ClassesOfRows(*label_policy_, *column, batch_rows, actual_batch_size, classes.data(),
+                          BatcherPhaseName(split_phase_));
+            for (size_t b = 0; b < actual_batch_size; ++b) {
+                if (scalar_label_mode_) batch_labels_float[b * regression_target_width] = static_cast<float>(classes[b]);
+                else batch_labels[b] = classes[b];
+            }
+        } else if (label_col_idx_ >= 0 && label_col_idx_ < num_cols) {
             RequireNumberColumns("ArrowDatasetBatcher", *table, {label_col_idx_}, "label", /*allow_bool=*/true);
             const auto& column = table->column(label_col_idx_);
             if (column && column->num_chunks() > 0) {
@@ -602,7 +619,7 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
                     if (scalar_label_mode_) {
                         batch_labels_float[b * regression_target_width] = values[b];
                     } else {
-                        batch_labels[b] = ClassLabelFromValue(values[b]);
+                        batch_labels[b] = WholeClassLabel("ArrowDatasetBatcher", label_column_, values[b]);
                     }
                 }
             }
@@ -842,20 +859,30 @@ void ArrowDatasetBatcher::RebuildBalancedIndices() {
         return;
     }
 
-    auto labels_result = ReadNumericLabelColumn(
-        dataset_->GetArrowTable(), label_column_);
-    if (!labels_result.ok()) {
-        spdlog::warn("ArrowDatasetBatcher: class balancing requested but "
-                     "labels could not be read ({}); using unbalanced train split",
-                     labels_result.status().ToString());
-        return;
-    }
-
-    const auto& labels = labels_result.ValueOrDie();
     std::map<int64_t, std::vector<int64_t>> by_label;
-    for (int64_t row : base_indices_) {
-        if (row >= 0 && static_cast<size_t>(row) < labels.size()) {
-            by_label[labels[static_cast<size_t>(row)]].push_back(row);
+    if (label_policy_) {
+        // The rows' classes through the run's label policy (a text label
+        // too); a missing label is refused at the first batch.
+        const auto column = dataset_->GetArrowTable()->column(label_col_idx_);
+        std::vector<int32_t> classes(base_indices_.size(), -1);
+        ClassesOfRows(*label_policy_, *column, base_indices_.data(), base_indices_.size(), classes.data(),
+                      BatcherPhaseName(split_phase_));
+        for (size_t i = 0; i < base_indices_.size(); ++i)
+            if (classes[i] >= 0) by_label[classes[i]].push_back(base_indices_[i]);
+    } else {
+        auto labels_result = ReadNumericLabelColumn(
+            dataset_->GetArrowTable(), label_column_);
+        if (!labels_result.ok()) {
+            spdlog::warn("ArrowDatasetBatcher: class balancing requested but "
+                         "labels could not be read ({}); using unbalanced train split",
+                         labels_result.status().ToString());
+            return;
+        }
+        const auto& labels = labels_result.ValueOrDie();
+        for (int64_t row : base_indices_) {
+            if (row >= 0 && static_cast<size_t>(row) < labels.size()) {
+                by_label[labels[static_cast<size_t>(row)]].push_back(row);
+            }
         }
     }
 
@@ -931,11 +958,13 @@ void ArrowDatasetBatcher::RebuildBalancedIndices() {
 
     indices_ = std::move(balanced);
 
+    std::unordered_map<int64_t, int64_t> class_of_row;
+    for (const auto& [label, rows] : by_label)
+        for (const int64_t row : rows) class_of_row.emplace(row, label);
     std::map<int64_t, size_t> effective_counts;
     for (int64_t row : indices_) {
-        if (row >= 0 && static_cast<size_t>(row) < labels.size()) {
-            ++effective_counts[labels[static_cast<size_t>(row)]];
-        }
+        const auto it = class_of_row.find(row);
+        if (it != class_of_row.end()) ++effective_counts[it->second];
     }
     std::ostringstream effective_dist;
     first = true;

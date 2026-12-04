@@ -10,6 +10,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -88,6 +89,12 @@ public:
     }
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     void SetSparseFeatureOutput(bool enable) override;
+    // The run's label policy (label_policy.h, TOFIX242 2.4b): each class
+    // label goes through it (a label set 1..K is numbered from 0). Null: the
+    // label is read as a whole class number.
+    void SetLabelPolicy(std::shared_ptr<const LabelPolicy> policy) { label_policy_ = std::move(policy); }
+    // This part's rows (before balancing), as the split gave them.
+    const std::vector<int64_t>& PartRows() const { return base_indices_; }
 
     const MaterializationMemoryEstimate& GetDenseBatchMemoryEstimate() const {
         return dense_batch_memory_estimate_;
@@ -103,6 +110,7 @@ private:
     };
 
     LabelValue ReadLabel(int64_t row, bool require_class_index) const;
+    int64_t ClassOfRow(int64_t row) const;  // through the label policy when there is one
     void ValidateDenseBatchMemory(size_t rows) const;
     void ShuffleIndices();
     void RebuildBalancedIndices();
@@ -138,6 +146,7 @@ private:
     bool class_index_label_mode_ = false;
     bool batch_inspection_enabled_ = false;
     bool sparse_feature_output_ = false;
+    std::shared_ptr<const LabelPolicy> label_policy_;
 
     MaterializationMemoryContext memory_context_;
     MaterializationMemoryEstimate dense_batch_memory_estimate_;

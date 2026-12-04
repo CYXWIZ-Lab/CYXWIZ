@@ -2,7 +2,7 @@
 
 #include "parquet_backed_dataset.h"
 #include "dataset_batcher.h"
-#include "label_vocabulary.h"  // for the shared Batch struct
+#include "label_policy.h"
 
 #include <cyxwiz/tensor.h>
 #include <array>
@@ -95,7 +95,7 @@ public:
                         BatcherPhase split_phase = BatcherPhase::Train,
                         float val_split = 0.0f,
                         uint32_t seed = 42,
-                        std::shared_ptr<const LabelVocabulary> label_vocabulary = nullptr);
+                        std::shared_ptr<const LabelPolicy> label_policy = nullptr);
 
     // Keeps these columns out of the feature tensor (TOFIX129 D7a G1: the
     // Data Input's ID, Group, Weight, Ignore ... roles), as ArrowDatasetBatcher does.
@@ -243,8 +243,10 @@ private:
     void FillWindow();
     void WarnSingleClassGroups() const;
     size_t CountPartitionRowsInGroup(int row_group_idx) const;
-    // Text class labels map through this (TOFIX145); nullptr for numeric labels.
-    std::shared_ptr<const LabelVocabulary> label_vocabulary_;
+    // The run's label policy (TOFIX242 2.4b): every label cell becomes its
+    // class through it (a text label too, which needs one). Null: a number
+    // label read as a whole class number.
+    std::shared_ptr<const LabelPolicy> label_policy_;
 };
 
 } // namespace cyxwiz

@@ -1748,6 +1748,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         {
             "The Data Loader's Shuffle orders the batches; it does not change which rows are in each part",
             "A label is never guessed from a column's name: a graph with a loss needs a Label column here or on the Data Input",
+            "Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows",
             "External Dev/Test sources are preserved by role resolution",
             "Do not build separate Val/Test model branches from legacy pins"
         },

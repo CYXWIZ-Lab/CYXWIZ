@@ -1172,6 +1172,11 @@ void TestMissingValuesRefusalKeepsColumns(const std::filesystem::path& work_dir)
                 config.batch_size = 2;
                 config.log_interval = 0;
                 if (balanced) config.loss_params["class_weight"] = "balanced";
+                // As compiled: the loss reads the label column, so its texts
+                // are read through the run's label policy.
+                config.target.required_by_objective = true;
+                config.target.origin = cyxwiz::TargetOrigin::DatasetColumn;
+                config.target.primary_column = "label";
                 std::unique_ptr<cyxwiz::TrainingExecutor> executor =
                     on_disk ? std::make_unique<cyxwiz::TrainingExecutor>(config, cyxwiz::RunBatchers::Table(parquet, "label"))
                             : std::make_unique<cyxwiz::TrainingExecutor>(config, cyxwiz::RunBatchers::Table(text_dataset, "label"));

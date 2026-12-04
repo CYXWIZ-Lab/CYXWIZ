@@ -12,6 +12,7 @@
 
 #include "core/arrow_dataset.h"
 #include "core/dataset_batcher.h"
+#include "core/label_policy.h"
 #include "core/missing_values.h"
 #include "core/parquet_arrow_batcher.h"
 #include "core/parquet_backed_dataset.h"
@@ -267,10 +268,10 @@ int main() {
     }
 
     // From a Parquet file, the rest of TOFIX223 0.3b (TAB-18): a uint64 feature
-    // column is read (it was all zeros), and a text label the vocabulary does
-    // not hold is refused, naming it (it was trained as class 0).
+    // column is read (it was all zeros), and a text label the run's label
+    // policy does not hold is refused, naming it (it was trained as class 0).
     const auto parquet_batcher_of = [](const std::shared_ptr<arrow::Table>& table, const std::string& file,
-                                       std::shared_ptr<const cyxwiz::LabelVocabulary> vocabulary,
+                                       std::shared_ptr<const cyxwiz::LabelPolicy> policy,
                                        std::shared_ptr<cyxwiz::ParquetBackedDataset>& dataset) {
         const auto path = std::filesystem::temp_directory_path() / file;
         cyxwiz::ArrowDataset source(table, file + "_source");
@@ -279,7 +280,7 @@ int main() {
         Check(dataset != nullptr, file + ": the Parquet fixture opens");
         return dataset ? std::make_unique<cyxwiz::ParquetArrowBatcher>(dataset, "label", 4, false, 1.0f, true, "", 0,
                                                                        0, cyxwiz::BatcherPhase::Train, 0.0f, 42,
-                                                                       std::move(vocabulary))
+                                                                       std::move(policy))
                        : nullptr;
     };
     {
@@ -305,10 +306,12 @@ int main() {
     {
         auto schema = arrow::schema({arrow::field("x", arrow::float64()), arrow::field("label", arrow::utf8())});
         auto table = arrow::Table::Make(schema, {Doubles({1, 2, 3, 4}, true), Strings({"cat", "dog", "bird", "cat"})});
-        auto vocabulary = std::make_shared<cyxwiz::LabelVocabulary>(
-            cyxwiz::BuildLabelVocabulary(std::vector<std::string>{"cat", "dog"}));
+        // The classes of Train rows cat / dog.
+        cyxwiz::LabelPass pass(cyxwiz::LabelMode::ClassIndex, "label", 2);
+        pass.Add(*Strings({"cat", "dog"}));
+        auto policy = pass.Finish();
         std::shared_ptr<cyxwiz::ParquetBackedDataset> dataset;
-        auto batcher = parquet_batcher_of(table, "cyxwiz_refusals_unknown_label.parquet", vocabulary, dataset);
+        auto batcher = parquet_batcher_of(table, "cyxwiz_refusals_unknown_label.parquet", policy, dataset);
         if (batcher) {
             std::string error;
             try {
@@ -319,7 +322,7 @@ int main() {
             }
             Check(error.find("label 'bird'") != std::string::npos && error.find("not one of the training classes") !=
                                                                          std::string::npos,
-                  "a text label outside the vocabulary is refused, naming it (got: '" + error + "')");
+                  "a text label outside the run's classes is refused, naming it (got: '" + error + "')");
         }
     }
 

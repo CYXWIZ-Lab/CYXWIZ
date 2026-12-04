@@ -199,6 +199,38 @@ label*, **Use it**), but nothing takes a column by its name for you:
 - A Validation or Test input with **(none)** is read by the training
   input's label column.
 
+**How a class label is read.** When the loss reads classes from the label
+column (Cross Entropy, NLL, Focal, a binary loss on a text label, pair and
+triplet class ids), training reads the column once before the first batch
+and takes the classes from the **Train** rows:
+
+- **Whole numbers 0 to K-1** (K: the model's class outputs, the last
+  layer's units or the One-Hot node's count) are the class numbers as they
+  are.
+- **Other whole numbers** (1 to 3, -1 and +1, codes such as 100 and 200)
+  are numbered in number order: 1, 2, 3 become classes 0, 1, 2, and the
+  numbers stay the class names.
+- **Text** is numbered in sorted order (`delta`, `east`, `north`). Texts
+  that are all whole numbers sort as numbers: `1`, `2`, `10`.
+- Empty cells, NaN and empty texts are missing labels: training refuses
+  them and names the column and the rows (fix: a Row Filter with
+  `<label> IS NOT EMPTY`).
+
+Training does not start, and the message names the column, the value and
+its rows, when:
+
+- a label is a fraction (`1.9`): a class label is a whole number or a text.
+  To predict the number, use a regression loss (MSE, L1, Huber);
+- the Train rows hold more different values than the model's K class
+  outputs (often an id or a measurement picked as the label);
+- the Validation or Test rows (of the split, or a supplied Validation or
+  Test input) hold a class the Train rows do not have. With class numbers
+  0 to K-1, every number below K is a class of the model.
+
+A regression loss reads the label's values as they are, fractions
+included. A graph with no loss, a forecast window and a language model's
+next tokens read no class label.
+
 ## Text Tokenizer
 
 The tabs are named by what you decide:

@@ -2,6 +2,7 @@
 #include "batch_uploads.h"
 #include "split_partitioning.h"
 #include "class_label_range.h"
+#include "label_policy.h"
 
 #include "materialization_memory_guard.h"
 #include "cyxwiz/portable_random.h"
@@ -370,9 +371,17 @@ std::optional<Batch> SparseFeatureDatasetBatcher::GetSourceSamples(const std::ve
     return AssembleBatch(rows.data(), rows.size());
 }
 
+int64_t SparseFeatureDatasetBatcher::ClassOfRow(int64_t row) const {
+    if (label_policy_) return label_policy_->ClassOf(ReadLabel(row, false).scalar, BatcherPhaseName(split_phase_), row);
+    return ReadLabel(row, true).class_index;
+}
+
 std::optional<std::vector<size_t>> SparseFeatureDatasetBatcher::TrainClassCounts() const {
     if (split_phase_ != BatcherPhase::Train || !is_training_ || !dataset_ || !dataset_->GetLabels())
         return std::nullopt;
+    // The policy's pass counted the Train rows (this batcher's rows).
+    if (label_policy_ && !label_policy_->train_counts.empty())
+        return std::vector<size_t>(label_policy_->train_counts.begin(), label_policy_->train_counts.end());
     std::vector<size_t> counts;
     try {
         for (const int64_t row : base_indices_) CountClass(counts, ReadLabel(row, true).class_index);
@@ -495,8 +504,7 @@ Batch SparseFeatureDatasetBatcher::AssembleBatch(const int64_t* rows, size_t act
         } else if (class_index_label_mode_) {
             std::vector<int32_t> output(actual_batch_size);
             for (size_t row = 0; row < actual_batch_size; ++row) {
-                const int64_t label =
-                    ReadLabel(rows[row], true).class_index;
+                const int64_t label = ClassOfRow(rows[row]);
                 if (label < (std::numeric_limits<int32_t>::min)() ||
                     label > (std::numeric_limits<int32_t>::max)()) {
                     throw std::runtime_error(
@@ -509,8 +517,7 @@ Batch SparseFeatureDatasetBatcher::AssembleBatch(const int64_t* rows, size_t act
             std::vector<float> output(
                 actual_batch_size * num_classes_, 0.0f);
             for (size_t row = 0; row < actual_batch_size; ++row) {
-                const int64_t label =
-                    ReadLabel(rows[row], true).class_index;
+                const int64_t label = ClassOfRow(rows[row]);
                 CheckClassLabelInWidth("SparseFeatureDatasetBatcher", label, num_classes_);
                 output[row * num_classes_ + static_cast<size_t>(label)] = 1.0f;
             }
@@ -518,8 +525,7 @@ Batch SparseFeatureDatasetBatcher::AssembleBatch(const int64_t* rows, size_t act
         } else {
             std::vector<float> output(actual_batch_size);
             for (size_t row = 0; row < actual_batch_size; ++row) {
-                output[row] = static_cast<float>(
-                    ReadLabel(rows[row], true).class_index);
+                output[row] = static_cast<float>(ClassOfRow(rows[row]));
             }
             batch.labels = HostBatchTensor(kUploader, "labels", {actual_batch_size}, output.data());
         }

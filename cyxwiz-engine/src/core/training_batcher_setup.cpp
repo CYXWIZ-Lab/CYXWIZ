@@ -4,6 +4,7 @@
 #include "arrow_dataset.h"
 #include "data_budget.h"
 #include "label_column_resolver.h"
+#include "label_vocabulary.h"
 #include "classification_decision.h"
 #include "prefetch_batcher.h"
 #include "split_partitioning.h"
@@ -154,6 +155,78 @@ SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, co
                                  log_context};
 }
 
+// A binary loss reads a number label as its target (0 / 1, or a
+// probability): only a text label needs the policy's classes.
+bool NeedsLabelPolicy(LabelMode mode, const arrow::DataType& type) {
+    return mode == LabelMode::ClassIndex || (mode == LabelMode::Binary && IsTextLabelType(type));
+}
+
+void LogLabelPolicy(const LabelPolicy& policy) {
+    if (policy.classes.empty()) {
+        spdlog::info("TrainingExecutor: label column '{}' holds class numbers, kept as they are", policy.column);
+    } else {
+        std::string names;
+        for (size_t c = 0; c < policy.classes.size() && c < 8; ++c)
+            names += (c ? ", " : "") + policy.classes[c];
+        spdlog::info("TrainingExecutor: label column '{}': {} classes from the Train rows, numbered {}: {}{}",
+                     policy.column, policy.classes.size(),
+                     policy.text_classes.empty() ? "in number order" : "in sorted order", names,
+                     policy.classes.size() > 8 ? ", ..." : "");
+    }
+}
+
+// The run's label policy over a file's label column, a row group at a time:
+// the rows of `split`'s Train bucket (every row without a split) make it,
+// its Validation and Test buckets are checked against it.
+std::shared_ptr<const LabelPolicy> ParquetLabelPolicy(const TrainingConfiguration& config,
+                                                      const ParquetBackedDataset& dataset,
+                                                      const std::string& label_column,
+                                                      const ParquetRowSplit* split) {
+    const LabelMode mode = RunLabelMode(config);
+    const auto schema = dataset.GetSchema();
+    const int position = schema && !label_column.empty() ? schema->GetFieldIndex(label_column) : -1;
+    if (mode == LabelMode::None || position < 0 || !NeedsLabelPolicy(mode, *schema->field(position)->type()))
+        return nullptr;
+    LabelPass pass(mode, label_column, RunClassOutputs(config));
+    for (int g = 0; g < dataset.GetNumRowGroups(); ++g) {
+        const auto column = dataset.ReadRowGroupColumn(g, label_column);
+        if (!column) throw std::runtime_error("label column '" + label_column + "' could not be read");
+        const int8_t* parts = nullptr;
+        if (split) {
+            const size_t offset = static_cast<size_t>(split->group_offset[static_cast<size_t>(g)]);
+            if (offset + static_cast<size_t>(column->length()) > split->bucket.size())
+                throw std::runtime_error("the row split does not cover the label column '" + label_column + "'");
+            parts = reinterpret_cast<const int8_t*>(split->bucket.data() + offset);
+        }
+        pass.Add(*column, parts);
+    }
+    auto policy = pass.Finish();
+    LogLabelPolicy(*policy);
+    return policy;
+}
+
+// A supplied Validation / Test table's label column against the Train rows'
+// classes (owner Q14): its own column name, every row in `part`.
+void CheckSuppliedRoleLabels(const LabelPolicy& policy, const std::shared_ptr<ArrowDataset>& arrow,
+                             const std::shared_ptr<ParquetBackedDataset>& parquet, const std::string& label_column,
+                             int8_t part) {
+    LabelPass pass(policy.mode, label_column, policy.num_classes);
+    if (arrow && arrow->GetArrowTable()) {
+        const auto column = arrow->GetArrowTable()->GetColumnByName(label_column);
+        if (!column) return;  // the batcher refuses a missing label column, naming it
+        for (const auto& chunk : column->chunks()) pass.Add(*chunk, part);
+    } else if (parquet) {
+        const auto schema = parquet->GetSchema();
+        if (!schema || schema->GetFieldIndex(label_column) < 0) return;
+        for (int g = 0; g < parquet->GetNumRowGroups(); ++g) {
+            const auto column = parquet->ReadRowGroupColumn(g, label_column);
+            if (!column) throw std::runtime_error("label column '" + label_column + "' could not be read");
+            for (const auto& chunk : column->chunks()) pass.Add(*chunk, part);
+        }
+    }
+    pass.CheckAgainst(policy);
+}
+
 } // namespace
 
 void AttachTrainingBatcherPrefetchWrappers(
@@ -229,43 +302,51 @@ void ResolveBalancedClassWeights(TrainingConfiguration& config, const IBatcher* 
                  distribution, config.loss_params["class_weights"]);
 }
 
-std::shared_ptr<ArrowDataset> WithEncodedLabels(const std::shared_ptr<ArrowDataset>& dataset,
-                                                const std::string& label_column,
-                                                const LabelVocabulary& vocabulary) {
-    if (!dataset || !TextLabelColumn(dataset->GetArrowTable(), label_column)) return dataset;
-    auto encoded = EncodeLabelColumn(dataset->GetArrowTable(), label_column, vocabulary);
-    if (!encoded.ok()) {
-        throw std::runtime_error("label column '" + label_column + "': " + encoded.status().message());
-    }
-    return std::make_shared<ArrowDataset>(encoded.ValueOrDie(), dataset->GetName());
+size_t RunClassOutputs(const TrainingConfiguration& config) {
+    if (config.metric_sampling != MetricSampling::None) return 0;
+    if (config.preprocessing.has_onehot && config.preprocessing.num_classes > 0) return config.preprocessing.num_classes;
+    return config.output_size;
+}
+
+LabelMode RunLabelMode(const TrainingConfiguration& config) {
+    // Unresolved: the objective needs a target and the graph named no
+    // column, so the label is the column the caller names (a run made in
+    // code; the Engine's compile refuses such a graph).
+    if (!config.target.required_by_objective ||
+        (config.target.origin != TargetOrigin::DatasetColumn && config.target.origin != TargetOrigin::Unresolved))
+        return LabelMode::None;
+    if (config.is_time_series || config.sequence_batch.enabled || UsesContinuousTargetMetrics(config))
+        return LabelMode::None;
+    if (config.metric_sampling == MetricSampling::None && UsesScalarBinaryTargets(config.loss_type))
+        return LabelMode::Binary;
+    return LabelMode::ClassIndex;
+}
+
+std::shared_ptr<const LabelPolicy> TableLabelPolicy(const TrainingConfiguration& config,
+                                                    const std::shared_ptr<arrow::Table>& table,
+                                                    const std::string& label_column,
+                                                    const std::vector<int8_t>& parts) {
+    const LabelMode mode = RunLabelMode(config);
+    const auto column = table && !label_column.empty() ? table->GetColumnByName(label_column) : nullptr;
+    if (mode == LabelMode::None || !column || !NeedsLabelPolicy(mode, *column->type())) return nullptr;
+    if (!parts.empty() && parts.size() != static_cast<size_t>(column->length()))
+        throw std::runtime_error("the row parts do not cover the label column '" + label_column + "'");
+    LabelPass pass(mode, label_column, RunClassOutputs(config));
+    pass.Add(*column, parts.empty() ? nullptr : parts.data());
+    auto policy = pass.Finish();
+    LogLabelPolicy(*policy);
+    return policy;
 }
 
 TrainingBatcherSet BuildArrowTrainingBatchers(
     const TrainingConfiguration& config,
     std::shared_ptr<ArrowDataset> dataset,
     const std::string& label_column,
-    int batch_size,
-    std::shared_ptr<const LabelVocabulary> vocabulary) {
+    int batch_size) {
 
     TrainingBatcherSet result;
-
-    // Text class labels become int32 indices before anything reads them, so
-    // the stratified split, class weights and batchers all see numbers.
     const std::string class_label =
         !config.target.primary_column.empty() ? config.target.primary_column : label_column;
-    if (dataset && !config.is_time_series && !UsesContinuousTargetMetrics(config)) {
-        if (auto text = TextLabelColumn(dataset->GetArrowTable(), class_label)) {
-            if (!vocabulary) vocabulary = std::make_shared<const LabelVocabulary>(BuildLabelVocabulary({text}));
-            dataset = WithEncodedLabels(dataset, class_label, *vocabulary);
-            result.label_classes = vocabulary->names;
-            spdlog::info("TrainingExecutor: label column '{}' holds text; {} classes encoded in sorted order",
-                         class_label, vocabulary->names.size());
-        } else if (const auto table = dataset->GetArrowTable()) {
-            // Class numbers from a Text Tokenizer carry their names.
-            if (const auto field = table->schema()->GetFieldByName(class_label))
-                result.label_classes = ClassNamesOfField(*field);
-        }
-    }
     const int num_workers = ClampNumWorkersToPlatform(config.num_workers);
     if (num_workers != config.num_workers) {
         spdlog::warn("TrainingExecutor: clamping Arrow num_workers from {} to {} based on platform",
@@ -311,6 +392,25 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
     // slices are not used (validation share 0).
     constexpr float kNoRatioSlices = 0.0f;
 
+    // The run's label policy from the Train rows (partition 0), the
+    // Validation and Test rows checked against it, before any batcher reads
+    // a label: every batcher reads its label cells through it, so no table
+    // is re-encoded. Without one (a run that reads no class label) the rows
+    // are read as before.
+    if (effective_dataset && !config.is_time_series) {
+        const auto table = effective_dataset->GetArrowTable();
+        result.label_policy = TableLabelPolicy(config, table, effective_label, PartitionValues(table));
+    }
+    if (dataset && !config.is_time_series && !continuous_target) {
+        if (result.label_policy && !result.label_policy->classes.empty()) {
+            result.label_classes = result.label_policy->classes;
+        } else if (const auto table = dataset->GetArrowTable()) {
+            // Class numbers from a Text Tokenizer carry their names.
+            if (const auto field = table->schema()->GetFieldByName(class_label))
+                result.label_classes = ClassNamesOfField(*field);
+        }
+    }
+
     result.arrow_train = std::make_unique<ArrowDatasetBatcher>(
         effective_dataset, effective_label, batch_size,
         config.shuffle, config.train_ratio, true,
@@ -320,19 +420,20 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
         config.balance_classes && !continuous_target,
         config.balance_mode,
         config.balance_target,
-        static_cast<uint32_t>(std::max(0, config.balance_seed)));
+        static_cast<uint32_t>(std::max(0, config.balance_seed)),
+        result.label_policy);
     result.arrow_val = std::make_unique<ArrowDatasetBatcher>(
         effective_dataset, effective_label, batch_size,
         false, config.train_ratio, false,
         partition_col, /*partition_value=*/1, num_workers,
         BatcherPhase::Val, kNoRatioSlices,
-        static_cast<uint32_t>(config.dataloader_seed));
+        static_cast<uint32_t>(config.dataloader_seed), false, "none", "max", 42, result.label_policy);
     result.arrow_test = std::make_unique<ArrowDatasetBatcher>(
         effective_dataset, effective_label, batch_size,
         false, config.train_ratio, false,
         partition_col, /*partition_value=*/2, num_workers,
         BatcherPhase::Test, kNoRatioSlices,
-        static_cast<uint32_t>(config.dataloader_seed));
+        static_cast<uint32_t>(config.dataloader_seed), false, "none", "max", 42, result.label_policy);
     // The Data Input's roles keep ID, Group, Weight and Ignore columns out of
     // the features (TOFIX129 D7a G1), in every split alike.
     result.arrow_train->ExcludeFeatureColumns(config.excluded_feature_columns);
@@ -361,32 +462,11 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
     const TrainingConfiguration& config,
     std::shared_ptr<ParquetBackedDataset> dataset,
     const std::string& label_column,
-    int batch_size,
-    std::shared_ptr<const LabelVocabulary> vocabulary) {
+    int batch_size) {
 
     TrainingBatcherSet result;
-
-    // Text class labels: the batchers map them through one vocabulary read
-    // from the label column (the data stays on disk).
     const std::string class_label =
         !config.target.primary_column.empty() ? config.target.primary_column : label_column;
-    if (dataset && !config.is_time_series && !UsesContinuousTargetMetrics(config)) {
-        const auto schema = dataset->GetSchema();
-        const int position = schema ? schema->GetFieldIndex(class_label) : -1;
-        if (position >= 0 && IsTextLabelType(*schema->field(position)->type())) {
-            if (!vocabulary) {
-                auto column = dataset->ReadColumn(class_label);
-                if (!column) throw std::runtime_error("label column '" + class_label + "' could not be read");
-                vocabulary = std::make_shared<const LabelVocabulary>(BuildLabelVocabulary({column}));
-            }
-            result.label_classes = vocabulary->names;
-            spdlog::info("TrainingExecutor: label column '{}' holds text; {} classes in sorted order",
-                         class_label, vocabulary->names.size());
-        } else if (position >= 0) {
-            // Class numbers from a Text Tokenizer carry their names.
-            result.label_classes = ClassNamesOfField(*schema->field(position));
-        }
-    }
     const int num_workers = ClampNumWorkersToPlatform(config.num_workers);
     if (num_workers != config.num_workers) {
         spdlog::warn("TrainingExecutor: clamping Parquet num_workers from {} to {} based on platform",
@@ -411,28 +491,6 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
     // partition column); the batchers' own ratio slices are not used.
     constexpr float kNoRatioSlices = 0.0f;
 
-    result.parquet_train = std::make_unique<ParquetArrowBatcher>(
-        dataset, effective_label, batch_size,
-        config.shuffle, config.train_ratio, true,
-        partition_col, /*partition_value=*/0, num_workers,
-        BatcherPhase::Train, kNoRatioSlices,
-        static_cast<uint32_t>(config.dataloader_seed), vocabulary);
-    result.parquet_val = std::make_unique<ParquetArrowBatcher>(
-        dataset, effective_label, batch_size,
-        false, config.train_ratio, false,
-        partition_col, /*partition_value=*/1, num_workers,
-        BatcherPhase::Val, kNoRatioSlices,
-        static_cast<uint32_t>(config.dataloader_seed), vocabulary);
-    result.parquet_test = std::make_unique<ParquetArrowBatcher>(
-        dataset, effective_label, batch_size,
-        false, config.train_ratio, false,
-        partition_col, /*partition_value=*/2, num_workers,
-        BatcherPhase::Test, kNoRatioSlices,
-        static_cast<uint32_t>(config.dataloader_seed), vocabulary);
-    result.parquet_train->ExcludeFeatureColumns(config.excluded_feature_columns);
-    result.parquet_val->ExcludeFeatureColumns(config.excluded_feature_columns);
-    result.parquet_test->ExcludeFeatureColumns(config.excluded_feature_columns);
-
     // A row-level split (TOFIX154), one byte per row, by the in-memory path's
     // rules. A file the pipeline run marked (TOFIX178 S0-g2) keeps its
     // partition, as a marked table in memory does: the steps learned from
@@ -443,6 +501,7 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
     // column. A split that cannot be made stops the build with the reason.
     const auto schema = dataset ? dataset->GetSchema() : nullptr;
     const bool marked = schema && schema->GetFieldIndex(kSplitPartitionColumn) >= 0;
+    std::shared_ptr<const ParquetRowSplit> row_split;
     if (partition_col.empty() && dataset && (marked || config.train_ratio < 1.0f)) {
         const bool stratified = config.stratified && !continuous_target;
         const std::string stratify = !marked && stratified ? class_label : std::string();
@@ -460,9 +519,50 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
                      marked ? " as the data steps marked the rows"
                             : stratify.empty() ? "" : " stratified by '" + stratify + "'",
                      split->counts[0], split->counts[1], split->counts[2], FormatDataBytes(split->bucket.size()));
-        result.parquet_train->SetRowSplit(split);
-        result.parquet_val->SetRowSplit(split);
-        result.parquet_test->SetRowSplit(split);
+        row_split = split;
+    }
+
+    // The run's label policy from the Train bucket's rows, the Validation and
+    // Test rows checked against it, a row group at a time, before any
+    // batcher reads a label (as in memory).
+    if (dataset && partition_col.empty())
+        result.label_policy = ParquetLabelPolicy(config, *dataset, effective_label, row_split.get());
+    if (dataset && !config.is_time_series && !continuous_target) {
+        const auto label_schema = dataset->GetSchema();
+        const int position = label_schema ? label_schema->GetFieldIndex(class_label) : -1;
+        if (result.label_policy && !result.label_policy->classes.empty()) {
+            result.label_classes = result.label_policy->classes;
+        } else if (position >= 0) {
+            // Class numbers from a Text Tokenizer carry their names.
+            result.label_classes = ClassNamesOfField(*label_schema->field(position));
+        }
+    }
+
+    result.parquet_train = std::make_unique<ParquetArrowBatcher>(
+        dataset, effective_label, batch_size,
+        config.shuffle, config.train_ratio, true,
+        partition_col, /*partition_value=*/0, num_workers,
+        BatcherPhase::Train, kNoRatioSlices,
+        static_cast<uint32_t>(config.dataloader_seed), result.label_policy);
+    result.parquet_val = std::make_unique<ParquetArrowBatcher>(
+        dataset, effective_label, batch_size,
+        false, config.train_ratio, false,
+        partition_col, /*partition_value=*/1, num_workers,
+        BatcherPhase::Val, kNoRatioSlices,
+        static_cast<uint32_t>(config.dataloader_seed), result.label_policy);
+    result.parquet_test = std::make_unique<ParquetArrowBatcher>(
+        dataset, effective_label, batch_size,
+        false, config.train_ratio, false,
+        partition_col, /*partition_value=*/2, num_workers,
+        BatcherPhase::Test, kNoRatioSlices,
+        static_cast<uint32_t>(config.dataloader_seed), result.label_policy);
+    result.parquet_train->ExcludeFeatureColumns(config.excluded_feature_columns);
+    result.parquet_val->ExcludeFeatureColumns(config.excluded_feature_columns);
+    result.parquet_test->ExcludeFeatureColumns(config.excluded_feature_columns);
+    if (row_split) {
+        result.parquet_train->SetRowSplit(row_split);
+        result.parquet_val->SetRowSplit(row_split);
+        result.parquet_test->SetRowSplit(row_split);
     }
     // After the split: balancing counts the train split's classes (TOFIX157 A3).
     if (config.balance_classes && !continuous_target)
@@ -549,47 +649,32 @@ ResolvedTabularBatcherBuildResult BuildResolvedTabularTrainingBatchers(
         assembly_config.val_ratio = partitions.policy.test_ratio;
         assembly_config.test_ratio = 0.0f;
     }
-    // Text labels: one vocabulary over every supplied partition, so Train,
-    // Dev and Test number the classes alike (TOFIX145).
-    std::shared_ptr<const LabelVocabulary> vocabulary;
-    {
-        std::vector<std::shared_ptr<arrow::ChunkedArray>> columns;
-        const auto add_arrow = [&](const std::shared_ptr<ArrowDataset>& dataset, const std::string& label) {
-            if (dataset)
-                if (auto column = TextLabelColumn(dataset->GetArrowTable(), label)) columns.push_back(column);
-        };
-        const auto add_parquet = [&](const std::shared_ptr<ParquetBackedDataset>& dataset, const std::string& label) {
-            if (!dataset) return;
-            const auto schema = dataset->GetSchema();
-            const int position = schema ? schema->GetFieldIndex(label) : -1;
-            if (position >= 0 && IsTextLabelType(*schema->field(position)->type()))
-                if (auto column = dataset->ReadColumn(label)) columns.push_back(column);
-        };
-        add_arrow(datasets.train_arrow, partitions.train.label_column);
-        add_parquet(datasets.train_parquet, partitions.train.label_column);
-        add_arrow(datasets.dev_arrow, partitions.dev.label_column);
-        add_parquet(datasets.dev_parquet, partitions.dev.label_column);
-        add_arrow(datasets.test_arrow, partitions.test.label_column);
-        add_parquet(datasets.test_parquet, partitions.test.label_column);
-        if (!columns.empty()) vocabulary = std::make_shared<const LabelVocabulary>(BuildLabelVocabulary(columns));
-    }
     // The split's Shuffle is partitions.policy.shuffle itself: the builders
     // read it there. A split or a label that cannot be read fails the build
-    // with the reason.
+    // with the reason. The label policy comes from the Training table's
+    // Train rows; a supplied Validation / Test table is checked against it
+    // (owner Q14: its classes once joined one vocabulary over every table,
+    // which renumbered Train's).
+    std::shared_ptr<const LabelPolicy> label_policy;
     try {
         result.batchers = datasets.train_arrow
             ? BuildArrowTrainingBatchers(
                   assembly_config,
                   datasets.train_arrow,
                   partitions.train.label_column,
-                  batch_size,
-                  vocabulary)
+                  batch_size)
             : BuildParquetTrainingBatchers(
                   assembly_config,
                   datasets.train_parquet,
                   partitions.train.label_column,
-                  batch_size,
-                  vocabulary);
+                  batch_size);
+        label_policy = result.batchers.label_policy;
+        if (label_policy && external_dev)
+            CheckSuppliedRoleLabels(*label_policy, datasets.dev_arrow, datasets.dev_parquet,
+                                    partitions.dev.label_column, 1);
+        if (label_policy && external_test)
+            CheckSuppliedRoleLabels(*label_policy, datasets.test_arrow, datasets.test_parquet,
+                                    partitions.test.label_column, 2);
     } catch (const std::exception& error) {
         result.error_message = error.what();
         return result;
@@ -608,10 +693,9 @@ ResolvedTabularBatcherBuildResult BuildResolvedTabularTrainingBatchers(
     const auto make_arrow_role = [&](const std::shared_ptr<ArrowDataset>& dataset,
                                      const std::string& label_column) {
         auto batcher = std::make_unique<ArrowDatasetBatcher>(
-            vocabulary ? WithEncodedLabels(dataset, label_column, *vocabulary) : dataset,
-            label_column, batch_size, false, 1.0f, true, "", 0,
+            dataset, label_column, batch_size, false, 1.0f, true, "", 0,
             num_workers, BatcherPhase::Train, 0.0f,
-            static_cast<uint32_t>(config.dataloader_seed));
+            static_cast<uint32_t>(config.dataloader_seed), false, "none", "max", 42, label_policy);
         batcher->ExcludeFeatureColumns(config.excluded_feature_columns);
         return batcher;
     };
@@ -621,7 +705,7 @@ ResolvedTabularBatcherBuildResult BuildResolvedTabularTrainingBatchers(
         auto batcher = std::make_unique<ParquetArrowBatcher>(
             dataset, label_column, batch_size, false, 1.0f, true, "", 0,
             num_workers, BatcherPhase::Train, 0.0f,
-            static_cast<uint32_t>(config.dataloader_seed), vocabulary);
+            static_cast<uint32_t>(config.dataloader_seed), label_policy);
         batcher->ExcludeFeatureColumns(config.excluded_feature_columns);
         return batcher;
     };

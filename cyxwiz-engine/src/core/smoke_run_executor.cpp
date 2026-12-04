@@ -224,8 +224,16 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
             }
 
             const std::string& label_column = runtime_label.column;
-            if (auto text = TextLabelColumn(arrow_dataset->GetArrowTable(), label_column)) {
-                arrow_dataset = WithEncodedLabels(arrow_dataset, label_column, BuildLabelVocabulary({text}));
+            // The run's label policy over the table's rows (a text label's
+            // classes), as training makes it.
+            std::shared_ptr<const LabelPolicy> label_policy;
+            try {
+                label_policy = TableLabelPolicy(config, arrow_dataset->GetArrowTable(), label_column);
+            } catch (const std::exception& e) {
+                result.summary = std::string("Smoke Run could not read the labels: ") + e.what();
+                result.issues.push_back({IssueLevel::Error, -1, "ArrowDataset", result.summary,
+                                         errors::Data::MaterializationFailed});
+                return result;
             }
             batcher = std::make_unique<ArrowDatasetBatcher>(
                 arrow_dataset,
@@ -239,7 +247,8 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
                 config.num_workers,
                 BatcherPhase::Train,
                 0.0f,
-                static_cast<uint32_t>(config.dataloader_seed));
+                static_cast<uint32_t>(config.dataloader_seed),
+                false, "none", "max", 42, label_policy);
             batcher_source = "prepared Arrow text";
 
             if (arrow_dataset->GetNumColumns() > 1) {

@@ -3,6 +3,7 @@
 
 #include "data_budget.h"
 #include "label_column_resolver.h"
+#include "label_vocabulary.h"
 #include "class_label_range.h"
 #include "missing_values.h"
 #include "feature_column_gather.h"
@@ -42,7 +43,7 @@ ParquetArrowBatcher::ParquetArrowBatcher(
     BatcherPhase split_phase,
     float val_split,
     uint32_t seed,
-    std::shared_ptr<const LabelVocabulary> label_vocabulary)
+    std::shared_ptr<const LabelPolicy> label_policy)
     : dataset_(std::move(dataset)),
       label_column_(label_column),
       batch_size_(batch_size),
@@ -55,7 +56,7 @@ ParquetArrowBatcher::ParquetArrowBatcher(
       partition_column_(partition_column),
       partition_value_(partition_value),
       rng_(seed),
-      label_vocabulary_(std::move(label_vocabulary)) {
+      label_policy_(std::move(label_policy)) {
 
     if (!dataset_) {
         spdlog::error("ParquetArrowBatcher: null dataset");
@@ -119,12 +120,12 @@ void ParquetArrowBatcher::InitializeColumns() {
     }
     if (label_col_idx_ >= 0) {
         label_col_indices_.push_back(label_col_idx_);
-        // Text class labels need their vocabulary; reading them as numbers
-        // trained every row as class 0 (TOFIX145).
-        if (IsTextLabelType(*schema->field(label_col_idx_)->type()) && !label_vocabulary_) {
+        // Text class labels need the run's label policy; reading them as
+        // numbers trained every row as class 0 (TOFIX145).
+        if (IsTextLabelType(*schema->field(label_col_idx_)->type()) && !label_policy_) {
             throw std::invalid_argument("ParquetArrowBatcher: label column '" +
                                         schema->field(label_col_idx_)->name() +
-                                        "' holds text; build its LabelVocabulary first");
+                                        "' holds text; a text label needs the run's label policy");
         }
     }
 
@@ -261,60 +262,45 @@ void AppendClassIds(const arrow::Array& chunk, std::unordered_map<std::string, u
 constexpr int64_t kMissingLabelClass = std::numeric_limits<int64_t>::min();
 
 template <typename ArrayT>
-void AppendIntegerClasses(const arrow::Array& chunk, std::vector<int64_t>& out) {
+void AppendIntegerClasses(const arrow::Array& chunk, const std::string& column, std::vector<int64_t>& out) {
     const auto& values = static_cast<const ArrayT&>(chunk);
     for (int64_t i = 0; i < values.length(); ++i) {
         if (values.IsNull(i)) {
             out.push_back(kMissingLabelClass);
             continue;
         }
-        // A float label as FillRows reads it (truncated, saturated); NaN is missing.
+        // A float label as FillRows reads it (a fraction refused, saturated); NaN is missing.
         if constexpr (std::is_floating_point_v<typename ArrayT::TypeClass::c_type>)
-            out.push_back(std::isnan(values.Value(i)) ? kMissingLabelClass
-                                                      : ClassLabelFromValue(static_cast<float>(values.Value(i))));
+            out.push_back(std::isnan(values.Value(i))
+                              ? kMissingLabelClass
+                              : WholeClassLabel("ParquetArrowBatcher", column, static_cast<float>(values.Value(i))));
         else
             out.push_back(static_cast<int64_t>(values.Value(i)));
     }
 }
 
-// The class of each label cell as FillRows reads it: a number is its class
-// (a float truncated, a negative number stays negative), a text its
-// vocabulary index (-1 when unknown); kMissingLabelClass for a missing label
-// (empty cell, NaN, empty text). False for a label type FillRows does not
-// read, or a text label without its vocabulary.
-bool AppendLabelClasses(const arrow::Array& chunk, const LabelVocabulary* vocabulary, std::vector<int64_t>& out) {
+// The class of each number label cell as FillRows reads it without a label
+// policy: a number is its class (a fraction refused, a negative number stays
+// negative); kMissingLabelClass for a missing label (empty cell, NaN). False
+// for a label type FillRows does not read as a number.
+bool AppendLabelClasses(const arrow::Array& chunk, const std::string& column, std::vector<int64_t>& out) {
     switch (chunk.type_id()) {
-    case arrow::Type::INT8: AppendIntegerClasses<arrow::Int8Array>(chunk, out); return true;
-    case arrow::Type::INT16: AppendIntegerClasses<arrow::Int16Array>(chunk, out); return true;
-    case arrow::Type::INT32: AppendIntegerClasses<arrow::Int32Array>(chunk, out); return true;
-    case arrow::Type::INT64: AppendIntegerClasses<arrow::Int64Array>(chunk, out); return true;
-    case arrow::Type::UINT8: AppendIntegerClasses<arrow::UInt8Array>(chunk, out); return true;
-    case arrow::Type::UINT16: AppendIntegerClasses<arrow::UInt16Array>(chunk, out); return true;
-    case arrow::Type::UINT32: AppendIntegerClasses<arrow::UInt32Array>(chunk, out); return true;
-    case arrow::Type::UINT64: AppendIntegerClasses<arrow::UInt64Array>(chunk, out); return true;
-    case arrow::Type::FLOAT: AppendIntegerClasses<arrow::FloatArray>(chunk, out); return true;
-    case arrow::Type::DOUBLE: AppendIntegerClasses<arrow::DoubleArray>(chunk, out); return true;
+    case arrow::Type::INT8: AppendIntegerClasses<arrow::Int8Array>(chunk, column, out); return true;
+    case arrow::Type::INT16: AppendIntegerClasses<arrow::Int16Array>(chunk, column, out); return true;
+    case arrow::Type::INT32: AppendIntegerClasses<arrow::Int32Array>(chunk, column, out); return true;
+    case arrow::Type::INT64: AppendIntegerClasses<arrow::Int64Array>(chunk, column, out); return true;
+    case arrow::Type::UINT8: AppendIntegerClasses<arrow::UInt8Array>(chunk, column, out); return true;
+    case arrow::Type::UINT16: AppendIntegerClasses<arrow::UInt16Array>(chunk, column, out); return true;
+    case arrow::Type::UINT32: AppendIntegerClasses<arrow::UInt32Array>(chunk, column, out); return true;
+    case arrow::Type::UINT64: AppendIntegerClasses<arrow::UInt64Array>(chunk, column, out); return true;
+    case arrow::Type::FLOAT: AppendIntegerClasses<arrow::FloatArray>(chunk, column, out); return true;
+    case arrow::Type::DOUBLE: AppendIntegerClasses<arrow::DoubleArray>(chunk, column, out); return true;
     case arrow::Type::BOOL: {
         const auto& values = static_cast<const arrow::BooleanArray&>(chunk);
         for (int64_t i = 0; i < values.length(); ++i)
             out.push_back(values.IsNull(i) ? kMissingLabelClass : (values.Value(i) ? 1 : 0));
         return true;
     }
-    case arrow::Type::STRING:
-    case arrow::Type::LARGE_STRING:
-        if (!vocabulary) return false;
-        for (int64_t i = 0; i < chunk.length(); ++i) {
-            if (chunk.IsNull(i)) {
-                out.push_back(kMissingLabelClass);
-                continue;
-            }
-            const std::string value =
-                chunk.type_id() == arrow::Type::STRING
-                    ? std::string(static_cast<const arrow::StringArray&>(chunk).GetView(i))
-                    : std::string(static_cast<const arrow::LargeStringArray&>(chunk).GetView(i));
-            out.push_back(value.empty() ? kMissingLabelClass : vocabulary->IndexOf(value));
-        }
-        return true;
     default:
         return false;
     }
@@ -1005,52 +991,25 @@ void ParquetArrowBatcher::FillRows(const arrow::Table& table, const size_t* loca
         return;
     }
     const auto& label = *table.column(label_col_idx_);
-    const auto label_type = label.type()->id();
-    if (label_type == arrow::Type::STRING || label_type == arrow::Type::LARGE_STRING) {
-        // Text class labels through the shared vocabulary. A text it does not
-        // hold is no class: refused (it was trained as class 0).
-        std::vector<int64_t> starts;
-        int64_t start = 0;
-        for (const auto& chunk : label.chunks()) {
-            starts.push_back(start);
-            start += chunk->length();
-        }
-        int64_t missing_labels = 0;  // empty cells and empty texts: missing labels, refused below
+    if (label_policy_) {
+        // Each label cell's class through the run's label policy (a text, or
+        // a number it renumbers). Empty cells, NaN and empty texts are
+        // missing labels, refused below.
+        std::vector<int32_t> classes(n, 0);
+        const int64_t missing_labels = ClassesOfRows(*label_policy_, label, rows.data(), n, classes.data(),
+                                                     BatcherPhaseName(split_phase_));
         for (size_t b = 0; b < n; ++b) {
-            const int64_t row = rows[b];
-            if (row < 0 || row >= num_rows) continue;
-            const size_t c =
-                static_cast<size_t>(std::upper_bound(starts.begin(), starts.end(), row) - starts.begin()) - 1;
-            const auto& chunk = *label.chunk(static_cast<int>(c));
-            const int64_t local = row - starts[c];
-            if (chunk.IsNull(local)) {
-                ++missing_labels;
-                continue;
-            }
-            const std::string value =
-                label_type == arrow::Type::STRING
-                    ? std::string(static_cast<const arrow::StringArray&>(chunk).GetView(local))
-                    : std::string(static_cast<const arrow::LargeStringArray&>(chunk).GetView(local));
-            if (value.empty()) {
-                ++missing_labels;
-                continue;
-            }
-            const int32_t index = label_vocabulary_ ? label_vocabulary_->IndexOf(value) : -1;
-            if (index < 0) {
-                throw std::runtime_error("ParquetArrowBatcher: label '" + value + "' in column '" +
-                                         table.schema()->field(label_col_idx_)->name() +
-                                         "' is not one of the training classes");
-            }
             // The class number in every label form: a scalar target (BCE)
-            // reads it as a float, as the table encoded in memory gives it.
+            // reads it as a float.
             if (scalar_label_mode_) {
-                batch_labels_float[(dst + b) * regression_target_width] = static_cast<float>(index);
+                batch_labels_float[(dst + b) * regression_target_width] = static_cast<float>(classes[b]);
             } else {
-                batch_labels[dst + b] = index;
+                batch_labels[dst + b] = classes[b];
             }
         }
         if (missing_labels > 0)
-            nan_columns.push_back({table.schema()->field(label_col_idx_)->name(), missing_labels, true, true, 0, true});
+            nan_columns.push_back({table.schema()->field(label_col_idx_)->name(), missing_labels, true, true, 0,
+                                   IsTextLabelType(*label.type())});
     } else {
         RequireNumberColumns("ParquetArrowBatcher", table, {label_col_idx_}, "label", /*allow_bool=*/true);
         std::vector<float> values(n, 0.0f);
@@ -1061,7 +1020,7 @@ void ParquetArrowBatcher::FillRows(const arrow::Table& table, const size_t* loca
             if (scalar_label_mode_) {
                 batch_labels_float[(dst + b) * regression_target_width] = values[b];
             } else {
-                batch_labels[dst + b] = ClassLabelFromValue(values[b]);
+                batch_labels[dst + b] = WholeClassLabel("ParquetArrowBatcher", label_column_, values[b]);
             }
         }
     }
@@ -1179,6 +1138,18 @@ std::optional<std::vector<size_t>> ParquetArrowBatcher::TrainClassCounts() const
     // Empty labels are refused with their own message, not counted as no class.
     RefuseMissingValues();
     const std::string label_name = dataset_->GetSchema()->field(label_col_idx_)->name();
+    if (label_policy_ && !label_policy_->train_counts.empty()) {
+        // The policy's pass counted the Train rows (this batcher's rows); a
+        // Train row without a label is the same refusal as at the first batch.
+        if (label_policy_->train_missing > 0) {
+            const auto type = dataset_->GetSchema()->field(label_col_idx_)->type()->id();
+            ThrowIfMissingValues("ParquetArrowBatcher",
+                                 {{label_name, static_cast<int64_t>(label_policy_->train_missing), true, true, 0,
+                                   IsTextArrowType(type)}},
+                                 dataset_->GetNumRows());
+        }
+        return std::vector<size_t>(label_policy_->train_counts.begin(), label_policy_->train_counts.end());
+    }
     std::vector<size_t> counts;
     std::vector<int64_t> classes;
     std::vector<int8_t> parts;
@@ -1188,7 +1159,7 @@ std::optional<std::vector<size_t>> ParquetArrowBatcher::TrainClassCounts() const
         if (!labels) return std::nullopt;
         classes.clear();
         for (const auto& chunk : labels->chunks())
-            if (!AppendLabelClasses(*chunk, label_vocabulary_.get(), classes)) return std::nullopt;
+            if (!AppendLabelClasses(*chunk, label_name, classes)) return std::nullopt;
         parts.clear();
         if (!partition_column_.empty()) {
             const auto column = dataset_->ReadRowGroupColumn(g, partition_column_);

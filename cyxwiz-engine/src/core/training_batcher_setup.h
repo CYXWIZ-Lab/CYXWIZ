@@ -1,7 +1,7 @@
 #pragma once
 
 #include "dataset_batcher.h"
-#include "label_vocabulary.h"
+#include "label_policy.h"
 #include "graph_compiler.h"
 #include "parquet_arrow_batcher.h"
 #include "sparse_feature_dataset_batcher.h"
@@ -52,6 +52,9 @@ struct TrainingBatcherSet {
     // Class names of a text label column, in index order (TOFIX145); empty
     // for numeric labels.
     std::vector<std::string> label_classes;
+    // The run's label policy from the Train rows (TOFIX242 2.4b); null when
+    // the run reads no class label from a dataset column.
+    std::shared_ptr<const LabelPolicy> label_policy;
     IBatcher* train = nullptr;
     IBatcher* val = nullptr;
     IBatcher* test = nullptr;
@@ -80,6 +83,7 @@ struct TrainingBatcherSet {
         swap(num_val_samples, other.num_val_samples);
         swap(num_test_samples, other.num_test_samples);
         swap(label_classes, other.label_classes);
+        swap(label_policy, other.label_policy);
     }
 };
 
@@ -134,6 +138,31 @@ bool IsBalancedClassWeightRequest(const TrainingConfiguration& config);
 // nothing when balanced is not requested.
 void ResolveBalancedClassWeights(TrainingConfiguration& config, const IBatcher* train);
 
+// The label mode of a run's label policy (label_policy.h): ClassIndex or
+// Binary when its objective reads a class label from a dataset column (the
+// compiled target: required by the objective, from a dataset column, or not
+// resolved by the graph, so from the column the caller names); None
+// for every other run (no loss, graph-made targets such as forecast windows
+// or causal LM tokens, RL, a continuous target, a time series), which then
+// reads its rows exactly as without a policy.
+LabelMode RunLabelMode(const TrainingConfiguration& config);
+
+// The model's class outputs a label policy fills: the One-Hot node's count,
+// else the output width; 0 (not known) for pair / triplet class ids, which
+// only group rows (the outputs are an embedding).
+size_t RunClassOutputs(const TrainingConfiguration& config);
+
+// The run's label policy over a table's label column, from the rows whose
+// part (`parts`, one per row: 0 Train, 1 Validation, 2 Test) is 0, the other
+// parts checked against it; every row is Train when `parts` is empty. Null
+// when the run asks for none (RunLabelMode), the column is missing, or a
+// binary loss reads a number column (its values are the targets). Throws
+// std::runtime_error with the reason (label_policy.h).
+std::shared_ptr<const LabelPolicy> TableLabelPolicy(const TrainingConfiguration& config,
+                                                    const std::shared_ptr<arrow::Table>& table,
+                                                    const std::string& label_column,
+                                                    const std::vector<int8_t>& parts = {});
+
 // The Train, Validation and Test batchers of a table. Its rows are split by
 // the shared rule (split_partitioning.h) over the run's three shares, with or
 // without a Data Split, shuffled by the split's own Shuffle
@@ -141,30 +170,22 @@ void ResolveBalancedClassWeights(TrainingConfiguration& config, const IBatcher* 
 // batches only); a table or file the pipeline run marked keeps its marks, and
 // a time series its own split's. The label is `label_column` (the target's
 // primary column when set): empty is no label, never a column picked by name.
-// A text label column is encoded to class indices first, over `vocabulary`
-// when given (shared by separately supplied partitions), else over the
-// dataset's own column. Throws (std::runtime_error, std::invalid_argument)
-// with the reason when the labels cannot be encoded, the label column is not
-// in the table, or the split cannot be made.
+// A class label goes through the run's label policy, made from the Train
+// rows of the split with the Validation and Test rows checked against it
+// (TableLabelPolicy; the result's label_policy). Throws (std::runtime_error,
+// std::invalid_argument) with the reason when a label is refused, the label
+// column is not in the table, or the split cannot be made.
 TrainingBatcherSet BuildArrowTrainingBatchers(
     const TrainingConfiguration& config,
     std::shared_ptr<ArrowDataset> dataset,
     const std::string& label_column,
-    int batch_size,
-    std::shared_ptr<const LabelVocabulary> vocabulary = nullptr);
+    int batch_size);
 
 TrainingBatcherSet BuildParquetTrainingBatchers(
     const TrainingConfiguration& config,
     std::shared_ptr<ParquetBackedDataset> dataset,
     const std::string& label_column,
-    int batch_size,
-    std::shared_ptr<const LabelVocabulary> vocabulary = nullptr);
-
-// The dataset with its text label column as int32 class indices over
-// `vocabulary`; the dataset itself when the label is not text.
-std::shared_ptr<ArrowDataset> WithEncodedLabels(const std::shared_ptr<ArrowDataset>& dataset,
-                                                const std::string& label_column,
-                                                const LabelVocabulary& vocabulary);
+    int batch_size);
 
 TrainingBatcherSet BuildSparseTrainingBatchers(
     const TrainingConfiguration& config,

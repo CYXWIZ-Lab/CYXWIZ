@@ -2,7 +2,7 @@
 
 #include "arrow_dataset.h"
 #include "arrow_number.h"
-#include "label_vocabulary.h"
+#include "label_policy.h"
 #include "run_resolver.h"
 #include "test_dataset_selection.h"
 #include "test_executor.h"
@@ -122,13 +122,19 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
 
     std::shared_ptr<arrow::Table> table = dataset->GetArrowTable();
     if (!table->GetColumnByName(label_column)) return fail("the target column '" + label_column + "' is not in the prepared table");
-    // Text labels: numbered once over the whole table (as training numbers them).
-    if (const auto text = TextLabelColumn(table, label_column)) {
-        const LabelVocabulary vocabulary = BuildLabelVocabulary({text});
-        auto encoded = EncodeLabelColumn(table, label_column, vocabulary);
-        if (!encoded.ok()) return fail("cannot number the classes of '" + label_column + "': " + encoded.status().ToString());
-        table = *encoded;
-        result.class_names = vocabulary.names;
+    // The classes numbered once over the whole table by the run's label
+    // policy (texts, or numbers it renumbers), so every fold numbers them
+    // alike, whichever rows its Train part has.
+    try {
+        if (const auto policy = TableLabelPolicy(config, table, label_column); policy && !policy->classes.empty()) {
+            auto numbered = WithClassColumn(table, *policy);
+            if (!numbered.ok())
+                return fail("cannot number the classes of '" + label_column + "': " + numbered.status().ToString());
+            table = *numbered;
+            result.class_names = policy->classes;
+        }
+    } catch (const std::exception& e) {
+        return fail(e.what());
     }
     const auto all = std::make_shared<ArrowDataset>(table, dataset->GetName());
     const size_t n = static_cast<size_t>(table->num_rows());

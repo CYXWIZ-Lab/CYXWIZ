@@ -14,6 +14,8 @@
 
 namespace cyxwiz {
 
+struct LabelPolicy;  // label_policy.h
+
 /** Owning, batch-local CSR payload for a first Linear projection. */
 struct SparseFeatureBatch {
     size_t rows = 0;
@@ -151,6 +153,11 @@ struct SequenceBatch {
 // Arrow/Parquet batchers ignore this since they already instantiate
 // separate train vs val batchers.
 enum class BatcherPhase { Train, Val, Test };
+
+// The role a batcher's part is called in messages.
+inline const char* BatcherPhaseName(BatcherPhase phase) {
+    return phase == BatcherPhase::Val ? "Validation" : phase == BatcherPhase::Test ? "Test" : "Train";
+}
 
 class ISequenceBatcher {
 public:
@@ -325,7 +332,11 @@ public:
         bool balance_classes = false,
         const std::string& balance_mode = "none",
         const std::string& balance_target = "max",
-        uint32_t balance_seed = 42
+        uint32_t balance_seed = 42,
+        // The run's label policy (label_policy.h, TOFIX242 2.4b): every
+        // label cell becomes its class through it (a text label too, which
+        // needs one). Null: a number label read as a whole class number.
+        std::shared_ptr<const LabelPolicy> label_policy = nullptr
     );
 
     // Keeps these columns out of the feature tensor (TOFIX129 D7a G1: the
@@ -396,6 +407,7 @@ private:
 
     std::shared_ptr<class ArrowDataset> dataset_;
     std::string label_column_;
+    std::shared_ptr<const LabelPolicy> label_policy_;
     size_t batch_size_;
     bool shuffle_;
     bool is_training_;

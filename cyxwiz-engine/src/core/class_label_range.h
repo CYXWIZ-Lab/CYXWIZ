@@ -5,6 +5,7 @@
 // otherwise be trained on with no error: labels 1..K with K outputs, or
 // -1 / +1 labels, lose a class silently.
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -28,12 +29,17 @@ namespace cyxwiz {
                              "0 / 1, or check the label column)");
 }
 
-// A label read as a number, as a class number: truncated, as the batchers
-// always read float labels; a value outside int's range (or NaN) saturates,
-// so the width check refuses it, instead of an out-of-range cast.
-inline int ClassLabelFromValue(float value) {
+// A number label read without the run's label policy (label_policy.h), as a
+// class number: a fraction is no class and is refused (it was truncated:
+// 1.9 trained as class 1, TAB-04); a value outside int's range (or NaN)
+// saturates, so the width check refuses it, instead of an out-of-range cast.
+inline int WholeClassLabel(const char* batcher, const std::string& column, float value) {
     if (!(value > -2147483648.0f)) return std::numeric_limits<int>::min();
     if (!(value < 2147483648.0f)) return std::numeric_limits<int>::max();
+    if (std::trunc(value) != value) {
+        throw std::runtime_error(std::string(batcher) + ": label " + std::to_string(value) + " in column '" + column +
+                                 "' is not a class: a class label is a whole number (0, 1, 2 ...) or a text");
+    }
     return static_cast<int>(value);
 }
 

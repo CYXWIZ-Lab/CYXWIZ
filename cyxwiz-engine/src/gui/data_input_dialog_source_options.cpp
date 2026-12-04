@@ -405,7 +405,16 @@ void DataInputDialog::RenderLabelColumn() {
         ImGui::TextColored(t.text_faint, "The columns show once the file is read (Preview or Apply).");
         return;
     }
-    if (ColumnPicker("##labelcol", label, sizeof(label), available_columns_, "(none)")) {
+    const bool picked = ColumnPicker("##labelcol", label, sizeof(label), available_columns_, "(none)");
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "How training reads a class label: from the Train rows, whole numbers 0 to K-1 (K: the model's class\n"
+            "outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted\n"
+            "order (texts that are all numbers as numbers: 1, 2, 10). A fraction, more different values than the K\n"
+            "outputs, or a Validation / Test class the Train rows lack stops the run, naming the value and its rows.\n"
+            "A regression loss reads the values as they are.");
+    }
+    if (picked) {
         label_column_idx_ = -1;
         for (int i = 0; i < static_cast<int>(available_columns_.size()); ++i) {
             if (available_columns_[static_cast<size_t>(i)] == label) {
