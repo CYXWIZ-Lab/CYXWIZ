@@ -11,6 +11,7 @@
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/tensor.h>
 #include "algorithms/arrayfire_backend_utils.h"
+#include "oneapi_attention_floor_override.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -739,6 +740,11 @@ TEST_CASE("Fused attention matches the materialized reference on oneAPI",
     }
     RunProbe(AF_BACKEND_ONEAPI, device, "oneapi");
     REQUIRE(ActiveDeviceServed());
+#ifdef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER
+    // The cases, the dropout cases and the layer below are all under the
+    // provider's attention floor: parity of the kernels, at any size
+    const OneapiAttentionFloorOverride no_floor(0);
+#endif
     struct ReferenceOnCpu {
         ReferenceOnCpu() { g_reference_on_cpu = true; }
         ~ReferenceOnCpu() { g_reference_on_cpu = false; }
@@ -775,6 +781,73 @@ TEST_CASE("Fused attention matches the materialized reference on oneAPI",
         layer.Backward(cyxwiz::Tensor::FromSemanticArray(af::constant(0.01f, 2, 40, 32), {2, 40, 32}));
     CHECK(af::allTrue<bool>(af::isNaN(grad.GetSemanticArray()) == 0));
     CHECK(af::allTrue<bool>(af::isNaN(out) == 0));
+}
+
+// The oneAPI provider's attention floor on the real device: a 256-token
+// request stays on ArrayFire, with the floor's reason; a 1,024-token one is
+// the provider's (also the registry of record's reference for oneAPI). Opt-in
+// device, as above.
+TEST_CASE("The oneAPI provider declines attention under its floor on the device",
+          "[neural_provider][device_resident][attention][oneapi]") {
+    const char* chosen = std::getenv("CYXWIZ_ONEAPI_TEST_DEVICE");
+    if (!chosen || !*chosen) {
+        WARN("CYXWIZ_ONEAPI_TEST_DEVICE is not set; oneAPI attention floor not exercised");
+        return;
+    }
+    const int device = std::atoi(chosen);
+    BackendGuard guard;
+    try {
+        guard.previous = af::getActiveBackend();
+        guard.previous_device = af::getDevice();
+        af::setBackend(AF_BACKEND_ONEAPI);
+        af::setDevice(device);
+        guard.active = true;
+    } catch (...) {
+        WARN("ArrayFire oneAPI backend or device " << device << " not available; oneAPI attention floor not exercised");
+        return;
+    }
+    INFO("oneAPI device " << device << ": " << af::infoString());
+    cyxwiz::NeuralOpRequest request;
+    request.target = cyxwiz::CaptureCurrentNeuralDeviceTarget();
+    const auto serving = cyxwiz::NeuralProviderRegistry::Instance().ListServing(request.target);
+    if (serving.empty()) {
+        WARN("no oneAPI provider (kernel library not built); oneAPI attention floor not exercised");
+        return;
+    }
+    REQUIRE(std::string(serving.front()->ProviderId()) == "cyxwiz.oneapi-sycl-attention");
+#ifdef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER
+    REQUIRE(cyxwiz::OneapiProviderAttentionFloorScores() == 1024u * 1024u);
+#endif
+    request.device_resident = true;
+    request.batch = 4;
+    request.heads = 8;
+    request.kv_heads = 8;
+    request.head_dim = 32;
+    request.causal = true;
+    request.training = true;
+    request.softmax_scale = 1.0f / std::sqrt(32.0f);
+    for (const cyxwiz::NeuralOp op : {cyxwiz::NeuralOp::AttentionForward, cyxwiz::NeuralOp::AttentionBackward}) {
+        request.op = op;
+        INFO(cyxwiz::NeuralOpName(op));
+        request.seq = request.kv_seq = 256;
+        const cyxwiz::NeuralCapability below = serving.front()->QueryCapability(request);
+        INFO("256 tokens: " << below.detail);
+        CHECK_FALSE(below.supported);
+        CHECK(below.reason == cyxwiz::BackendFallbackReason::OneapiProviderBelowRetentionFloor);
+        CHECK(below.detail.find("below the oneAPI provider's floor") != std::string::npos);
+        CHECK(cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(request) == nullptr);
+        // Called anyway, it refuses before touching any buffer
+        cyxwiz::NeuralDeviceOpBuffers no_buffers;
+        const cyxwiz::NeuralOpStatus refused = serving.front()->ExecuteDevice(request, no_buffers);
+        CHECK_FALSE(refused.ok);
+        CHECK(refused.reason == cyxwiz::BackendFallbackReason::OneapiProviderBelowRetentionFloor);
+
+        request.seq = request.kv_seq = 1024;
+        const cyxwiz::NeuralCapability at = serving.front()->QueryCapability(request);
+        INFO("1,024 tokens: " << at.detail);
+        CHECK(at.supported);
+        CHECK(cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(request) == serving.front());
+    }
 }
 
 TEST_CASE("Device-resident requests fail closed without a serving provider",

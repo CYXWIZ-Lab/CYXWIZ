@@ -175,7 +175,8 @@ bool SupportedOnSomeDevice(const cyxwiz::INeuralNetworkProvider& provider, cyxwi
         if (contract && (capability.reason == R::NvidiaProviderUnsupportedContract ||
                          capability.reason == R::OpenclProviderUnsupportedContract ||
                          capability.reason == R::OneapiProviderUnsupportedContract ||
-                         capability.reason == R::OpenclProviderBelowRetentionFloor))
+                         capability.reason == R::OpenclProviderBelowRetentionFloor ||
+                         capability.reason == R::OneapiProviderBelowRetentionFloor))
             *contract = true;
     }
     return false;
@@ -330,9 +331,12 @@ TEST_CASE("Every op a registered provider accepts has an entry naming it", "[gpu
             const GpuOperationFamily family = *NeuralOpFamily(op);
             const DeclaredComputePath* entry = FindDeclaredComputePath(family, device);
             REQUIRE(entry != nullptr);
-            // The family's reference request, from whichever device family declares one
-            std::vector<NeuralOpRequest> requests;
+            // The family's reference request: the provider's own device family's
+            // (a provider with a floor is promised from its own reference up),
+            // else whichever device family declares one
+            std::vector<NeuralOpRequest> requests = ReferenceProviderRequests(*entry, {device, 0});
             for (const auto other : kDeviceFamilies) {
+                if (!requests.empty()) break;
                 const DeclaredComputePath* with_reference = FindDeclaredComputePath(family, other);
                 if (with_reference) requests = ReferenceProviderRequests(*with_reference, {device, 0});
                 if (!requests.empty()) break;

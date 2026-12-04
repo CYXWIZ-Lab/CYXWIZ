@@ -15,12 +15,15 @@
 // replacing the library takes effect when the Engine is started again. Data is
 // host-staged by ExecuteNeuralOpOnDevice (ArrayFire 3.10 exposes no SYCL
 // queue or context to share buffers safely), so buffer handles here are
-// host float arrays; the kernels still run on the oneAPI device.
+// host float arrays; the kernels still run on the oneAPI device. That staging
+// makes short attention slower than ArrayFire, so attention under the floor
+// (oneapi_attention_floor.h, 1,024 x 1,024 scores) is declined and stays there.
 #include "cyxwiz/neural_provider.h"
 #include "neural_attention_contract.h"
 
 #include "neural_provider_absence.h"
 #include "neural_provider_modules.h"
+#include "oneapi_attention_floor.h"
 #include "oneapi_kernel_library_check.h"
 
 #include "../../../oneapi/cyxwiz_oneapi_kernels.h"
@@ -53,7 +56,11 @@ namespace cyxwiz {
 namespace {
 
 constexpr const char* kProviderId = "cyxwiz.oneapi-sycl-attention";
-constexpr const char* kProviderSemver = "0.1.0";
+constexpr const char* kProviderSemver = "0.2.0-attention-floor";
+// Attention under this many scores (seq x kv_seq) is declined and stays on
+// ArrayFire (oneapi_attention_floor.h). Test-overridable only
+// (SetOneapiProviderAttentionFloorForTesting).
+std::atomic<size_t> g_attention_floor_scores{provider_modules::kOneapiAttentionFloorScoresDefault};
 
 #ifdef _WIN32
 constexpr const char* kKernelLibrary = "cyxwiz-oneapi-kernels.dll";
@@ -248,6 +255,10 @@ public:
         if (request.op == NeuralOp::AttentionForward || request.op == NeuralOp::AttentionBackward) {
             capability.detail = attention_contract::Error(request);
             if (!capability.detail.empty()) return capability;
+            // ExecuteDevice asks this too, so a declined size never runs here
+            if (oneapi_attention_floor::Declines(request, g_attention_floor_scores.load(), capability)) {
+                return capability;
+            }
         } else if (request.op == NeuralOp::DeviceProbe) {
             if (request.dtype != DataType::Float32 || request.elements == 0) {
                 capability.detail = "device_probe needs Float32 and at least one element";
@@ -381,6 +392,10 @@ private:
 };
 
 }  // namespace
+
+size_t OneapiProviderAttentionFloorScores() { return g_attention_floor_scores.load(); }
+
+void SetOneapiProviderAttentionFloorForTesting(size_t floor_scores) { g_attention_floor_scores.store(floor_scores); }
 
 BackendFallbackReason CheckOneapiKernelLibraryForTesting(const std::string& path, std::string& detail) {
     KernelLibrary library{std::filesystem::path(path), false};

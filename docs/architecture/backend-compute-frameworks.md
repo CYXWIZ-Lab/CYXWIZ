@@ -106,7 +106,14 @@ imports the system's OpenCL ICD loader, which the GPU driver installs.
 - **The oneAPI kernels** (`cyxwiz-oneapi-kernels`, built with the Intel DPC++
   compiler) are loaded by the oneAPI provider in the backend. It looks for
   them where the modules are looked for: on the library search path (the
-  oneAPI GPU pack's `runtime/`), then beside `cyxwiz-backend`.
+  oneAPI GPU pack's `runtime/`), then beside `cyxwiz-backend`. Its attention
+  floor is a rule of its own (`oneapi_attention_floor.h`): attention with
+  fewer than 1,024 x 1,024 scores (`seq * kv_seq`) is declined with
+  `oneapi_provider_below_retention_floor`, because the host-staged calls are
+  slower than ArrayFire there. The value is the provider's, in the backend
+  (`OneapiProviderAttentionFloorScores`; tests set it with
+  `SetOneapiProviderAttentionFloorForTesting`), and its registry-of-record
+  row's reference (`AttentionLong`, 1,024 tokens) is at the floor.
 
 ## Which pack carries which module
 

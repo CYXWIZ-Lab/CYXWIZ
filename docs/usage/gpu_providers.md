@@ -25,6 +25,24 @@ A provider is optional. When the one for your device is not there, the run
 still trains, on ArrayFire alone, and the Engine says so with the reason and
 what to do: see [When a provider is missing](#when-a-provider-is-missing).
 
+## Sizes a provider leaves to ArrayFire
+
+Two providers keep a floor: under it they were measured slower than the path
+they replace, so they decline the layer and ArrayFire runs it on the same
+device. Nothing is wrong and there is nothing to do.
+
+| Provider | Leaves to ArrayFire | Measured | Reason code |
+|---|---|---|---|
+| `cyxwiz.opencl-cell` | RNN, LSTM and GRU with a hidden size under 16 | 0.82x of the CPU path at hidden size 8, 2.4x at 16 | `opencl_provider_below_retention_floor` |
+| `cyxwiz.oneapi-sycl-attention` | Attention under 1,024 x 1,024 tokens (query tokens times key tokens under 1,048,576) | 0.45x of ArrayFire at 256 tokens, 0.57x at 512, 1.3x at 1,024 and 3.1x at 2,048 on an integrated GPU (one decoder layer, batch 4, 8 heads of 32, forward and backward) | `oneapi_provider_below_retention_floor` |
+
+The oneAPI provider is host-staged: each call copies its inputs to the host
+and back (ArrayFire shares no SYCL queue with it), and only long sequences
+earn that copy back. Compile's row for such a layer says the provider
+declined it, with the sizes and the measurements, and the run's record shows
+it off its expected path with the same reason. Both providers are experimental,
+so Strict + path does not refuse such a run.
+
 ## The NVIDIA provider
 
 `cyxwiz.nvidia-cublas-cell` is CyxWiz's own provider for NVIDIA GPUs (not
@@ -300,7 +318,9 @@ expected path."). Use Strict or Compatibility to run with it.
 Strict + path is for benchmarks and tests: it makes sure a measurement taken
 on a GPU is a measurement of the provider's path, not of ArrayFire alone.
 On the CPU, and on OpenCL and oneAPI (whose providers are experimental),
-Strict + path requires nothing more than Strict.
+Strict + path requires nothing more than Strict: a layer under one of their
+floors (see [Sizes a provider leaves to ArrayFire](#sizes-a-provider-leaves-to-arrayfire))
+runs on ArrayFire, and the record shows it with the floor's reason.
 
 What counts as a part that should run on the provider:
 
@@ -334,7 +354,7 @@ is checked once:
    be exact.
 2. The provider must take the entry's reference request (for example an
    LSTM of batch 32, 64 steps, 128 units, or attention of 8 heads over 256
-   positions).
+   positions; on oneAPI attention over 1,024 positions, the provider's floor).
 3. A small sample runs through the same code a run uses (the layer, the
    fused network, the joint Adam step, PPO's sampling, loss and advantages),
    and the provider must be the one that computed it.

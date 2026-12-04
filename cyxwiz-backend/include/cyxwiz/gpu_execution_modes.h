@@ -245,7 +245,9 @@ constexpr const char* ComputePathStatusName(ComputePathStatus status) {
 
 // The representative request an entry's path is promised for, and its floor:
 // a provider that keeps a floor in code (the OpenCL provider declines a
-// hidden size under 16) is promised from this shape up. Zero: not used by the
+// hidden size under 16, the oneAPI provider attention under 1,024 x 1,024
+// tokens) is promised from this shape up, so its entry's reference is at its
+// floor or above (AttentionLong for the oneAPI provider). Zero: not used by the
 // family. The backend turns it into the provider requests the layers make
 // (ReferenceProviderRequests, neural_provider_dispatch.h).
 //   recurrent        batch x seq x input -> hidden, `layers` stacked
@@ -298,6 +300,8 @@ namespace compute_path_reference {
 inline constexpr GpuReferenceRequest NoReference = {};
 inline constexpr GpuReferenceRequest Recurrent = {32, 64, 64, 128, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};
 inline constexpr GpuReferenceRequest Attention = {8, 256, 0, 0, 0, 0, 8, 64, 0, 0, 0, 0, 0, 0};
+// At the oneAPI provider's floor (1,024 x 1,024 scores): shorter attention stays on ArrayFire there
+inline constexpr GpuReferenceRequest AttentionLong = {4, 1024, 0, 0, 0, 0, 8, 32, 0, 0, 0, 0, 0, 0};
 inline constexpr GpuReferenceRequest Convolution = {32, 0, 3, 16, 0, 0, 0, 0, 32, 32, 3, 0, 0, 0};
 inline constexpr GpuReferenceRequest Mlp = {64, 0, 17, 64, 6, 2, 0, 0, 0, 0, 0, 0, 0, 0};
 inline constexpr GpuReferenceRequest Adam = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0};
@@ -330,7 +334,7 @@ inline constexpr DeclaredComputePath kDeclaredComputePaths[] = {
     CYXWIZ_COMPUTE_PATH(FusedAttention, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "tests/unit/test_neural_device_resident.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(FusedAttention, CUDA, NativeProvider, Nvidia, Shipped, Attention, "tests/unit/test_neural_device_resident.cpp", "tests/unit/test_fused_attention_benchmark.cpp", "Head size up to 128; positions none or ALiBi."),
     CYXWIZ_COMPUTE_PATH(FusedAttention, OPENCL, NativeProvider, Opencl, Experimental, Attention, "tests/unit/test_neural_device_resident.cpp", "tests/unit/test_fused_attention_benchmark.cpp", "On an OpenCL GPU. Head size up to 128; positions none or ALiBi."),
-    CYXWIZ_COMPUTE_PATH(FusedAttention, ONEAPI, NativeProvider, Oneapi, Experimental, Attention, "tests/unit/test_neural_device_resident.cpp", "slower than ArrayFire under 2,048 tokens on an integrated GPU (133 ms against 59 ms at 256 tokens)", "Host-staged, and no floor is set yet."),
+    CYXWIZ_COMPUTE_PATH(FusedAttention, ONEAPI, NativeProvider, Oneapi, Experimental, AttentionLong, "tests/unit/test_neural_device_resident.cpp", "0.45x of ArrayFire at 256 tokens, 0.57x at 512, 1.3x at 1,024 and 3.1x at 2,048 on an integrated GPU", "Host-staged. Sequences under 1,024 tokens stay on ArrayFire. Head size up to 128; positions none or ALiBi."),
     // Convolution2d: Conv2D
     CYXWIZ_COMPUTE_PATH(Convolution2d, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "tests/unit/test_conv2d_layer.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(Convolution2d, CUDA, NativeProvider, Nvidia, Shipped, Convolution, "tests/unit/test_conv2d_layer.cpp", "105x to 1,460x over ArrayFire's CUDA convolution (cyxwiz-engine/tests/benchmarks_conv2d_provider.cpp)", "Needed on CUDA: ArrayFire cannot compile its CUDA convolution kernel for real image sizes."),

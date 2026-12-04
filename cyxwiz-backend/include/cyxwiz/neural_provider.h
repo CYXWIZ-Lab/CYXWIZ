@@ -466,6 +466,19 @@ CYXWIZ_API size_t OpenclProviderRetentionFloorHidden();
 CYXWIZ_API void SetOpenclProviderRetentionFloorForTesting(size_t hidden_floor);
 #endif
 
+#ifdef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER
+// oneAPI provider attention floor: attention whose score matrix (seq x
+// kv_seq) holds fewer entries than this is declined with
+// OneapiProviderBelowRetentionFloor and stays on ArrayFire. The host-staged
+// provider measured 0.45x of ArrayFire at 256 tokens, 0.57x at 512, 1.3x at
+// 1,024 and 3.1x at 2,048 on an integrated GPU; 1,048,576 (1,024 x 1,024)
+// unless a test set another value.
+CYXWIZ_API size_t OneapiProviderAttentionFloorScores();
+// Test-only: override the floor (0 disables it) so small-shape parity tests
+// keep exercising the provider's kernels. Never set in production code.
+CYXWIZ_API void SetOneapiProviderAttentionFloorForTesting(size_t floor_scores);
+#endif
+
 // Why no provider serves a device family, with the words shown wherever the
 // reason is shown: a display name ("NVIDIA provider not installed") and one
 // sentence saying what to do ("Install the CUDA GPU pack."). `fixable` is

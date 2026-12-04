@@ -78,6 +78,11 @@ enum class BackendFallbackReason {
     //    damaged). Not "not installed": the fix is not to install a pack.
     ProviderFailedVerification,
     ProviderLoadFailed,
+    // Appended: the oneAPI provider declines attention whose score matrix
+    // (query x key tokens) is under its floor, where the host-staged provider
+    // measured slower than ArrayFire. Like the OpenCL floor, not a contract
+    // failure: the op stays on ArrayFire by design.
+    OneapiProviderBelowRetentionFloor,
 };
 
 constexpr const char* BackendFallbackReasonName(BackendFallbackReason reason) {
@@ -144,6 +149,8 @@ constexpr const char* BackendFallbackReasonName(BackendFallbackReason reason) {
         return "provider_failed_verification";
     case BackendFallbackReason::ProviderLoadFailed:
         return "provider_load_failed";
+    case BackendFallbackReason::OneapiProviderBelowRetentionFloor:
+        return "oneapi_provider_below_retention_floor";
     }
     return "backend_internal_error";
 }

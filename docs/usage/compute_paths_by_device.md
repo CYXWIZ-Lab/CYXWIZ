@@ -85,6 +85,6 @@ Every other operation runs on ArrayFire.
 
 | Operation | Runs on | Promised for | Limits | Checked by | Measured |
 |---|---|---|---|---|---|
-| Attention with a declared mask (MultiHeadAttention with a causal or no mask, a decoder block's self-attention) | `cyxwiz.oneapi-sycl-attention` (experimental) | batch 8, 256 tokens, 8 heads of 64 | Host-staged, and no floor is set yet. | `tests/unit/test_neural_device_resident.cpp` | slower than ArrayFire under 2,048 tokens on an integrated GPU (133 ms against 59 ms at 256 tokens) |
+| Attention with a declared mask (MultiHeadAttention with a causal or no mask, a decoder block's self-attention) | `cyxwiz.oneapi-sycl-attention` (experimental) | batch 4, 1024 tokens, 8 heads of 32 | Host-staged. Sequences under 1,024 tokens stay on ArrayFire. Head size up to 128; positions none or ALiBi. | `tests/unit/test_neural_device_resident.cpp` | 0.45x of ArrayFire at 256 tokens, 0.57x at 512, 1.3x at 1,024 and 3.1x at 2,048 on an integrated GPU |
 
 Every other operation runs on ArrayFire.
