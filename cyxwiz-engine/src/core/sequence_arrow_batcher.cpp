@@ -285,8 +285,8 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromWindowSources(
     batcher.max_sequence_length = static_cast<size_t>(context);
     batcher.shuffle = config.shuffle;
     batcher.drop_last = config.drop_last;
-    batcher.create_attention_mask = config.sequence_batch.create_attention_mask;
     batcher.create_causal_lm_targets = true;
+    batcher.pack_pos_ids = UsesSequenceFeatureFusion(config);  // windows have no POS: the first batch refuses
     // The run's one ignore_index (TOFIX242 2.4f): the loss's when it sets one.
     result.labels = SequenceLabelPolicy(config, vocabulary.Size());
     batcher.tag_ignore_index = result.labels->ignore_index;
@@ -512,10 +512,10 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
                 std::max(0, config.sequence_batch.max_sequence_length));
         builder_config.batcher.shuffle = config.shuffle;
         builder_config.batcher.drop_last = config.drop_last;
-        builder_config.batcher.create_attention_mask =
-            config.sequence_batch.create_attention_mask;
         builder_config.batcher.create_causal_lm_targets =
             config.sequence_batch.create_causal_lm_targets;
+        // Word + POS fusion reads both ids side by side (the batcher packs them)
+        builder_config.batcher.pack_pos_ids = UsesSequenceFeatureFusion(config);
         // The run's one ignore_index (TOFIX242 2.4f): the loss's when it sets
         // one, so a builder's -1 beside the loss's -100 pads with -100.
         const int ignore_index = RunIgnoreIndex(config);

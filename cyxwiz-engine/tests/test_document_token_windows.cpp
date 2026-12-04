@@ -78,14 +78,15 @@ void CheckReloadAndTargets() {
     REQUIRE(table->Equals(*loaded->GetArrowTable(),true));
     auto cfg=Config(); auto result=BuildSequenceBatcherFromArrowDataset(loaded,cfg,4);
     INFO(result.error_message); REQUIRE(result.success()); REQUIRE(result.token_vocabulary_size==260);
-    auto batch=result.batcher->GetNextSequenceBatch(); REQUIRE(batch.size==4);
-    REQUIRE(batch.word_ids.GetDataType()==DataType::Int64); REQUIRE(batch.target_ids.GetDataType()==DataType::Int64);
-    const auto* target=static_cast<const Tensor&>(batch.target_ids).Data<int64_t>();
+    auto batch=result.batcher->GetNextBatch(); REQUIRE(batch.size==4);
+    REQUIRE(batch.data.GetDataType()==DataType::Int64); REQUIRE(batch.labels.GetDataType()==DataType::Int64);
+    const auto* target=static_cast<const Tensor&>(batch.labels).Data<int64_t>();
     REQUIRE(target[0]==102); REQUIRE(target[2]==104); REQUIRE(target[3]==105);
     REQUIRE(target[5]==107); REQUIRE(target[6]==3);
     REQUIRE(target[7]==-100); REQUIRE(target[9]==93); REQUIRE(target[10]==3); REQUIRE(target[11]==-100);
-    const auto* mask=static_cast<const Tensor&>(batch.attention_mask).Data<int64_t>();
-    REQUIRE(mask[8]==0); REQUIRE(mask[11]==1);
+    // Padding is the pad id at the end (no mask: the ids say it)
+    const auto* words=static_cast<const Tensor&>(batch.data).Data<int64_t>();
+    REQUIRE(words[8]==result.word_pad_id); REQUIRE(words[11]!=result.word_pad_id);
     cfg.sequence_batch.max_sequence_length=2;
     REQUIRE_FALSE(BuildSequenceBatcherFromArrowDataset(loaded,cfg,4).success());
     cfg=Config(); cfg.sequence_batch.expected_token_vocabulary={"different"};
@@ -127,8 +128,8 @@ void CheckReloadAndTargets() {
     auto beta=std::find(legacy.id_to_label.begin(),legacy.id_to_label.end(),"beta");
     auto gamma=std::find(legacy.id_to_label.begin(),legacy.id_to_label.end(),"gamma");
     REQUIRE(beta!=legacy.id_to_label.end()); REQUIRE(gamma!=legacy.id_to_label.end());
-    auto legacy_batch=legacy.batcher->GetNextSequenceBatch(); REQUIRE(legacy_batch.size==2);
-    const auto* legacy_targets=static_cast<const Tensor&>(legacy_batch.target_ids).Data<int64_t>();
+    auto legacy_batch=legacy.batcher->GetNextBatch(); REQUIRE(legacy_batch.size==2);
+    const auto* legacy_targets=static_cast<const Tensor&>(legacy_batch.labels).Data<int64_t>();
     REQUIRE(legacy_targets[0]==std::distance(legacy.id_to_label.begin(),beta));
     REQUIRE(legacy_targets[3]==std::distance(legacy.id_to_label.begin(),gamma));
     std::filesystem::remove(path);
@@ -169,7 +170,7 @@ void CheckInvalidInput() {
 }
 
 
-static void CheckRowsNamed(ISequenceBatcher& batcher, const std::shared_ptr<arrow::Table>& table);
+static void CheckRowsNamed(IBatcher& batcher, const std::shared_ptr<arrow::Table>& table);
 
 void CheckExternalRolesAndMetadata() {
     auto all = Windows();
@@ -189,8 +190,8 @@ void CheckExternalRolesAndMetadata() {
     for(auto phase : {BatcherPhase::Val, BatcherPhase::Test}) {
         built.batcher->SetPhase(phase); built.batcher->Reset();
         REQUIRE(built.batcher->GetNumSamples()==1); REQUIRE(built.batcher->GetNumBatches()==1);
-        auto batch=built.batcher->GetNextSequenceBatch(); REQUIRE(batch.size==1);
-        const auto* target=static_cast<const Tensor&>(batch.target_ids).Data<int64_t>();
+        auto batch=built.batcher->GetNextBatch(); REQUIRE(batch.size==1);
+        const auto* target=static_cast<const Tensor&>(batch.labels).Data<int64_t>();
         REQUIRE(target[0]==93 && target[1]==3 && target[2]==-100);
         REQUIRE(built.batcher->IsEpochComplete());
     }
@@ -214,7 +215,7 @@ void CheckExternalRolesAndMetadata() {
     external_test.batcher->SetPhase(BatcherPhase::Test);REQUIRE(external_test.batcher->GetNumSamples()==1);
 }
 
-static std::vector<std::vector<int64_t>> AllRows(ISequenceBatcher& batcher);
+static std::vector<std::vector<int64_t>> AllRows(IBatcher& batcher);
 
 // The sequence split is the shared split (TOFIX242 2.1e, TXT-16): a seeded,
 // shuffled Data Split puts each window in the part the rule every other path
@@ -227,7 +228,7 @@ void CheckSequenceSplitIsShared() {
     const auto tokens = std::static_pointer_cast<arrow::ListArray>(all->GetColumnByName("token_ids")->chunk(0));
     const auto ids = std::static_pointer_cast<arrow::Int64Array>(tokens->values());
     const auto first_token = [&](int64_t row) { return ids->Value(tokens->value_offset(row)); };
-    const auto part_rows = [&](ISequenceBatcher& batcher, BatcherPhase phase) {
+    const auto part_rows = [&](IBatcher& batcher, BatcherPhase phase) {
         batcher.SetPhase(phase);
         std::vector<int64_t> rows;
         for (const auto& row : AllRows(batcher)) rows.push_back(row.at(0));
@@ -300,36 +301,38 @@ void CheckSequenceSplitIsShared() {
 
 // Token windows kept on disk (TOFIX154 step 6): read a row group at a time,
 // they give the samples the in-memory path gives.
-static std::vector<std::vector<int64_t>> AllRows(ISequenceBatcher& batcher) {
+static std::vector<std::vector<int64_t>> AllRows(IBatcher& batcher) {
     std::vector<std::vector<int64_t>> rows;
     batcher.Reset();
     while (!batcher.IsEpochComplete()) {
-        auto batch = batcher.GetNextSequenceBatch();
+        auto batch = batcher.GetNextBatch();
         if (batch.size == 0) break;
         REQUIRE(batch.last == batcher.IsEpochComplete());  // only the pass's final batch (TOFIX242 2.1c)
-        const auto* ids = static_cast<const Tensor&>(batch.word_ids).Data<int64_t>();
+        const auto* ids = static_cast<const Tensor&>(batch.data).Data<int64_t>();
+        const size_t length = batch.data.Shape().at(1);
         for (size_t r = 0; r < batch.size; ++r)
-            rows.emplace_back(ids + r * batch.sequence_length, ids + (r + 1) * batch.sequence_length);
+            rows.emplace_back(ids + r * length, ids + (r + 1) * length);
     }
     return rows;
 }
 
 // Each window names its row in the table it was read from (TOFIX242 2.1f): the
 // batch row starts with that row's first token, and no row is named twice.
-static void CheckRowsNamed(ISequenceBatcher& batcher, const std::shared_ptr<arrow::Table>& table) {
+static void CheckRowsNamed(IBatcher& batcher, const std::shared_ptr<arrow::Table>& table) {
     const auto tokens = std::static_pointer_cast<arrow::ListArray>(table->GetColumnByName("token_ids")->chunk(0));
     const auto ids = std::static_pointer_cast<arrow::Int64Array>(tokens->values());
     std::vector<int64_t> named;
     batcher.Reset();
     while (!batcher.IsEpochComplete()) {
-        auto batch = batcher.GetNextSequenceBatch();
+        auto batch = batcher.GetNextBatch();
         if (batch.size == 0) break;
         REQUIRE(batch.row_ids.size() == batch.size);
-        const auto* words = static_cast<const Tensor&>(batch.word_ids).Data<int64_t>();
+        const auto* words = static_cast<const Tensor&>(batch.data).Data<int64_t>();
+        const size_t length = batch.data.Shape().at(1);
         for (size_t r = 0; r < batch.size && r < batch.row_ids.size(); ++r) {
             const int64_t row = batch.row_ids[r];
             REQUIRE((row >= 0 && row < table->num_rows()));
-            REQUIRE(words[r * batch.sequence_length] == ids->Value(tokens->value_offset(row)));
+            REQUIRE(words[r * length] == ids->Value(tokens->value_offset(row)));
             named.push_back(row);
         }
     }
@@ -372,7 +375,7 @@ void CheckWindowsOnDisk() {
     // the epoch's count says so.
     shuffled.batcher->BeginEpoch(5);
     size_t shuffled_batches = 0;
-    while (!shuffled.batcher->IsEpochComplete() && shuffled.batcher->GetNextSequenceBatch().size == 2) ++shuffled_batches;
+    while (!shuffled.batcher->IsEpochComplete() && shuffled.batcher->GetNextBatch().size == 2) ++shuffled_batches;
     REQUIRE(shuffled_batches == 2);
     REQUIRE(shuffled.batcher->GetNumBatches() == 2);
     CheckRowsNamed(*memory.batcher, all);
@@ -441,15 +444,14 @@ void CheckSupervisedWindows() {
     auto cfg=Config(); cfg.sequence_batch.max_sequence_length=8;
     auto built=BuildSequenceBatcherFromArrowDataset(loaded,cfg,2);
     INFO(built.error_message); REQUIRE(built.success());
-    auto batch=built.batcher->GetNextSequenceBatch(); REQUIRE(batch.size==2);
-    REQUIRE(batch.sequence_length==8);
-    const auto* target=static_cast<const Tensor&>(batch.target_ids).Data<int64_t>();
+    auto batch=built.batcher->GetNextBatch(); REQUIRE(batch.size==2);
+    REQUIRE(batch.data.Shape()==std::vector<size_t>{2,8});
+    const auto* target=static_cast<const Tensor&>(batch.labels).Data<int64_t>();
     const int64_t expected_targets[]={-100,103,104,3,-100,-100,-100,-100, 3,-100,-100,-100,-100,-100,-100,-100};
     for(int i=0;i<16;++i) REQUIRE(target[i]==expected_targets[i]);
-    const auto* word=static_cast<const Tensor&>(batch.word_ids).Data<int64_t>();
+    const auto* word=static_cast<const Tensor&>(batch.data).Data<int64_t>();
     REQUIRE(word[0]==101); REQUIRE(word[4]==3); REQUIRE(word[8]==124);
-    const auto* attention=static_cast<const Tensor&>(batch.attention_mask).Data<int64_t>();
-    REQUIRE(attention[0]==1); REQUIRE(attention[4]==1); REQUIRE(attention[5]==0);
+    REQUIRE(word[5]==built.word_pad_id);
 
     // Reader: column without metadata, metadata without column, and a wrong count all fail.
     auto no_key=table->schema()->metadata()->Copy(); REQUIRE(no_key->Delete("cyxwiz.token_windows.supervision").ok());

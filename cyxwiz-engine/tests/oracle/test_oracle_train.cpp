@@ -356,7 +356,7 @@ std::shared_ptr<cyxwiz::ArrowDataset> Rows(const json& c) {
 
 // A token-tagging fixture's rows as the sequence batcher's samples: each row's
 // tokens up to its first padded position (label -100), in order, unshuffled.
-std::unique_ptr<cyxwiz::ISequenceBatcher> TokenRows(const json& c, int batch_size) {
+std::unique_ptr<cyxwiz::IBatcher> TokenRows(const json& c, int batch_size) {
     const auto x = c.at("x").at("values").get<std::vector<float>>();
     const auto y = c.at("y").get<std::vector<std::vector<int64_t>>>();
     const size_t width = x.size() / y.size();

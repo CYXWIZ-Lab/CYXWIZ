@@ -545,19 +545,6 @@ ServedEpoch Serve(cyxwiz::IBatcher& batcher, int epoch, bool& exact) {
     return out;
 }
 
-ServedEpoch Serve(cyxwiz::ISequenceBatcher& batcher, int epoch, bool& exact) {
-    exact = batcher.BeginEpoch(ReplaySeed(epoch)) && exact;
-    ServedEpoch out;
-    while (!batcher.IsEpochComplete()) {
-        const cyxwiz::SequenceBatch batch = batcher.GetNextSequenceBatch();
-        if (batch.size == 0) break;
-        out.rows.insert(out.rows.end(), batch.row_ids.begin(), batch.row_ids.end());
-        const auto values = Values(batch.word_ids);
-        out.values.insert(out.values.end(), values.begin(), values.end());
-    }
-    return out;
-}
-
 // Each row's values in an epoch (its first serving).
 std::map<int64_t, std::vector<double>> ByRow(const ServedEpoch& epoch) {
     std::map<int64_t, std::vector<double>> out;
@@ -724,7 +711,7 @@ void RunSequenceReplays() {
     config.val_ratio = 0.0f;
     config.test_ratio = 0.0f;
     const auto dataset = std::make_shared<cyxwiz::ArrowDataset>(windows, "replay_windows");
-    CheckReplay<cyxwiz::ISequenceBatcher>("token windows in memory", [config, dataset]() {
+    CheckReplay<cyxwiz::IBatcher>("token windows in memory", [config, dataset]() {
         auto built = cyxwiz::BuildSequenceBatcherFromArrowDataset(dataset, config, 2);
         if (!built.success()) throw std::runtime_error("token windows in memory: " + built.error_message);
         return Owned(std::move(built.batcher));
@@ -746,7 +733,7 @@ void RunSequenceReplays() {
     Check(source.file != nullptr && source.file->GetNumRowGroups() == 12, "replay: the windows' file has 12 row groups");
     if (!source.file) return;
     cyxwiz::SetDataBudgetBytes(1);  // the smallest window: 4 row groups
-    CheckReplay<cyxwiz::ISequenceBatcher>("token windows on disk, a window of row groups", [config, source]() {
+    CheckReplay<cyxwiz::IBatcher>("token windows on disk, a window of row groups", [config, source]() {
         auto built = cyxwiz::BuildSequenceBatcherFromWindowSources(source, config, 2);
         if (!built.success()) throw std::runtime_error("token windows on disk: " + built.error_message);
         return Owned(std::move(built.batcher));

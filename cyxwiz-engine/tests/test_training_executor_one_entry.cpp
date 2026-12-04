@@ -37,7 +37,7 @@ static_assert(!std::is_constructible_v<cyxwiz::TrainingExecutor, cyxwiz::Trainin
 static_assert(!std::is_constructible_v<cyxwiz::TrainingExecutor, cyxwiz::TrainingConfiguration,
                                        std::shared_ptr<cyxwiz::ParquetBackedDataset>, std::string>);
 static_assert(!std::is_constructible_v<cyxwiz::TrainingExecutor, cyxwiz::TrainingConfiguration,
-                                       std::unique_ptr<cyxwiz::ISequenceBatcher>, std::vector<std::string>>);
+                                       std::unique_ptr<cyxwiz::IBatcher>, std::vector<std::string>>);
 static_assert(!std::is_constructible_v<cyxwiz::TrainingExecutor, cyxwiz::TrainingConfiguration, cyxwiz::RoleBatchers>);
 static_assert(
     !std::is_constructible_v<cyxwiz::TrainingExecutor, cyxwiz::TrainingConfiguration, cyxwiz::RoleBatcherFactory>);
@@ -166,7 +166,7 @@ cyxwiz::TrainingConfiguration MakeSequenceConfig(const fs::path& work) {
     return config;
 }
 
-std::unique_ptr<cyxwiz::ISequenceBatcher> MakeTagWindows(int batch_size) {
+std::unique_ptr<cyxwiz::IBatcher> MakeTagWindows(int batch_size) {
     std::vector<cyxwiz::SequenceSample> samples;
     for (int s = 0; s < 12; ++s) {
         cyxwiz::SequenceSample sample;
@@ -318,7 +318,7 @@ int main() {
     {
         const auto config = MakeSequenceConfig(work);
         const auto recipe = cyxwiz::SequenceTrainingRecipe(
-            [](cyxwiz::TrainingConfiguration&, int batch_size, std::unique_ptr<cyxwiz::ISequenceBatcher>& batcher,
+            [](cyxwiz::TrainingConfiguration&, int batch_size, std::unique_ptr<cyxwiz::IBatcher>& batcher,
                std::vector<std::string>& id_to_label, std::string&) {
                 batcher = MakeTagWindows(batch_size);
                 id_to_label = {"O", "B", "I"};

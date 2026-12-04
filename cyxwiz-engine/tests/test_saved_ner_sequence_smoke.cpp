@@ -302,19 +302,20 @@ void CheckWordPosFusionRejections(const std::vector<gui::MLNode>& nodes,
     rejected(nodes, l, "Word Embedding may feed only the Concatenate.", "a shared embedding output");
 }
 
-void CheckDecodedGoldLogits(const cyxwiz::SequenceBatch& batch,
+void CheckDecodedGoldLogits(const cyxwiz::Batch& batch,
                             const std::vector<std::string>& id_to_label,
-                            int64_t ignore_index) {
-    const auto shape = batch.word_ids.Shape();
-    Check(shape.size() == 2, "decode smoke should use [batch, seq] word ids");
+                            int64_t ignore_index,
+                            int64_t word_pad_id) {
+    const auto shape = batch.labels.Shape();
+    Check(shape.size() == 2, "decode smoke should use [batch, seq] tag ids");
     const size_t batch_size = shape[0];
     const size_t seq_len = shape[1];
     const size_t tag_count = id_to_label.size();
     Check(tag_count > 0, "decode smoke should have tag labels");
 
     std::vector<float> logits(batch_size * seq_len * tag_count, -1.0f);
-    const auto* gold_ids = batch.tag_ids.Data<int64_t>();
-    for (size_t i = 0; i < batch.tag_ids.NumElements(); ++i) {
+    const auto* gold_ids = batch.labels.Data<int64_t>();
+    for (size_t i = 0; i < batch.labels.NumElements(); ++i) {
         const int64_t gold = gold_ids[i];
         if (gold < 0 || static_cast<size_t>(gold) >= tag_count) {
             continue;
@@ -325,21 +326,24 @@ void CheckDecodedGoldLogits(const cyxwiz::SequenceBatch& batch,
     const cyxwiz::Tensor predictions(
         {batch_size, seq_len, tag_count}, logits.data(), cyxwiz::DataType::Float32);
     const auto predicted_ids = cyxwiz::ArgmaxSequenceTagLogits(predictions);
-    Check(predicted_ids.Shape() == batch.tag_ids.Shape(),
+    Check(predicted_ids.Shape() == batch.labels.Shape(),
           "decoded tag ids should preserve [batch, seq] shape");
 
     const auto metrics = cyxwiz::ComputeSequenceTagMetricsFromLogits(
-        predictions, batch.tag_ids, id_to_label, ignore_index);
+        predictions, batch.labels, id_to_label, ignore_index);
     Check(metrics.total_tokens > 0,
           "decode metrics should count non-ignored tokens");
     Check(std::isfinite(metrics.token_accuracy),
           "decode metrics should produce finite token accuracy");
 
+    // Each sentence's real tokens: the words that are not padding (the
+    // word ids, alone or beside the POS ids)
     std::vector<int64_t> lengths(batch_size, 0);
-    const auto* mask = batch.attention_mask.Data<int64_t>();
+    const auto* ids = batch.data.Data<int64_t>();
+    const size_t channels = batch.data.NumElements() / (batch_size * seq_len);
     for (size_t row = 0; row < batch_size; ++row) {
         for (size_t col = 0; col < seq_len; ++col) {
-            if (mask[row * seq_len + col] != 0) {
+            if (ids[(row * seq_len + col) * channels] != word_pad_id) {
                 ++lengths[row];
             }
         }
@@ -371,48 +375,33 @@ bool FloatTensorsDiffer(const cyxwiz::Tensor& lhs,
 }
 
 void CheckSequenceFusionInputGuards(
-    const cyxwiz::SequenceBatch& batch,
+    const cyxwiz::Batch& batch,
     const cyxwiz::TrainingConfiguration& config) {
     Check(cyxwiz::UsesSequenceFeatureFusion(config),
           "test config should declare sequence feature fusion");
 
-    const auto packed = cyxwiz::BuildSequenceModelInput(batch, config);
-    Check(packed.Shape() ==
-              std::vector<size_t>({batch.size, batch.sequence_length, 2}),
-          "sequence fusion input should pack word and POS ids");
+    Check(batch.data.Shape() ==
+              std::vector<size_t>({batch.size, batch.labels.Shape().at(1), 2}) &&
+              batch.data.GetDataType() == cyxwiz::DataType::Int64,
+          "sequence fusion batches should hold word and POS ids side by side");
 
-    cyxwiz::SequenceBatch missing_pos = batch;
-    missing_pos.pos_ids = cyxwiz::Tensor();
+    cyxwiz::SequenceBatcherConfig fused;
+    fused.batch_size = 1;
+    fused.pack_pos_ids = true;
+    cyxwiz::SequenceBatcher missing_pos({{{1, 2}, {}, {0, 1}}}, fused);
     bool missing_threw = false;
     try {
-        (void)cyxwiz::BuildSequenceModelInput(missing_pos, config);
+        (void)missing_pos.GetNextBatch();
     } catch (const std::exception& e) {
         missing_threw = std::string(e.what()).find("POS ids") !=
                         std::string::npos;
     }
     Check(missing_threw,
           "sequence fusion should reject missing POS ids before forward");
-
-    std::vector<int64_t> mismatched_pos(
-        batch.size * (batch.sequence_length + 1), 0);
-    cyxwiz::SequenceBatch mismatched = batch;
-    mismatched.pos_ids = cyxwiz::Tensor(
-        {batch.size, batch.sequence_length + 1},
-        mismatched_pos.data(),
-        cyxwiz::DataType::Int64);
-    bool mismatch_threw = false;
-    try {
-        (void)cyxwiz::BuildSequenceModelInput(mismatched, config);
-    } catch (const std::exception& e) {
-        mismatch_threw = std::string(e.what()).find("shape") !=
-                         std::string::npos;
-    }
-    Check(mismatch_threw,
-          "sequence fusion should reject POS shape mismatches before forward");
 }
 
 void CheckPosIdsAffectModelPath(
-    const cyxwiz::SequenceBatch& batch,
+    const cyxwiz::Batch& batch,
     const cyxwiz::TrainingConfiguration& config,
     size_t pos_vocabulary_size) {
     Check(pos_vocabulary_size > 1,
@@ -421,24 +410,16 @@ void CheckPosIdsAffectModelPath(
     Check(built.ok() && built.model,
           "sequence fusion model should build for POS influence check");
 
-    cyxwiz::Tensor original_input =
-        cyxwiz::BuildSequenceModelInput(batch, config);
-    cyxwiz::Tensor original_logits = built.model->Forward(original_input);
+    cyxwiz::Tensor original_logits = built.model->Forward(batch.data);
 
-    const auto& pos_shape = batch.pos_ids.Shape();
-    std::vector<int64_t> altered_pos(batch.pos_ids.NumElements(), 0);
-    const auto* pos_data = batch.pos_ids.Data<int64_t>();
+    // The same words with other POS ids (channel 1 of [batch, seq, 2])
+    const auto* ids = batch.data.Data<int64_t>();
+    std::vector<int64_t> altered(ids, ids + batch.data.NumElements());
     const int64_t vocab = static_cast<int64_t>(pos_vocabulary_size);
-    for (size_t i = 0; i < altered_pos.size(); ++i) {
-        altered_pos[i] = pos_data[i] == 0 ? 1 : ((pos_data[i] % (vocab - 1)) + 1);
+    for (size_t i = 1; i < altered.size(); i += 2) {
+        altered[i] = altered[i] == 0 ? 1 : ((altered[i] % (vocab - 1)) + 1);
     }
-
-    cyxwiz::SequenceBatch altered = batch;
-    altered.pos_ids = cyxwiz::Tensor(pos_shape,
-                                     altered_pos.data(),
-                                     cyxwiz::DataType::Int64);
-    cyxwiz::Tensor altered_input =
-        cyxwiz::BuildSequenceModelInput(altered, config);
+    const cyxwiz::Tensor altered_input(batch.data.Shape(), altered.data(), cyxwiz::DataType::Int64);
     cyxwiz::Tensor altered_logits = built.model->Forward(altered_input);
 
     Check(FloatTensorsDiffer(original_logits, altered_logits),
@@ -618,16 +599,15 @@ int main() {
           "saved NER sequence batcher should expose tag labels");
 
     sequence_build.batcher->SetPhase(cyxwiz::BatcherPhase::Train);
-    auto decode_batch = sequence_build.batcher->GetNextSequenceBatch();
-    Check(decode_batch.IsSupervised(),
+    auto decode_batch = sequence_build.batcher->GetNextBatch();
+    Check(decode_batch.IsValid() && decode_batch.labels.NumElements() > 0,
           "saved NER sequence batcher should produce supervised batches");
-    Check(decode_batch.HasPosIds(),
-          "saved NER sequence batcher should carry POS ids");
-    Check(decode_batch.HasAttentionMask(),
-          "saved NER sequence batcher should carry attention masks");
+    Check(decode_batch.data.Shape().size() == 3 && decode_batch.data.Shape()[2] == 2,
+          "saved NER sequence batcher should carry POS ids beside the words");
     CheckDecodedGoldLogits(decode_batch,
                            sequence_build.id_to_label,
-                           compiled.sequence_batch.ignore_index);
+                           compiled.sequence_batch.ignore_index,
+                           sequence_build.word_pad_id);
 
     const fs::path work_dir =
         fs::temp_directory_path() / "cyxwiz_saved_ner_sequence_smoke";

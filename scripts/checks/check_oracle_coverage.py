@@ -36,7 +36,7 @@ KIND_OF_BASE = {
     "AdamOptimizer": "optimizer",
     "LRScheduler": "scheduler",
 }
-BATCHER_BASES = ("IBatcher", "ISequenceBatcher")
+BATCHER_BASES = ("IBatcher",)
 MAP = "cyxwiz-engine/tests/computation_truth/oracle_coverage.json"
 INVENTORY = "cyxwiz-engine/tests/computation_truth/coverage_inventory.json"
 FIXTURES = "cyxwiz-engine/tests/computation_truth/fixtures"

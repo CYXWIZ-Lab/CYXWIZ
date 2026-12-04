@@ -24,7 +24,6 @@ namespace cyxwiz {
 
 class ArrowDataset;
 class ParquetBackedDataset;
-class ISequenceBatcher;
 struct LabelPolicy;
 struct SequenceArrowBatcherBuildResult;
 
@@ -59,7 +58,7 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
 // steps. Row data or token windows; the phase it is read in is set.
 struct TestRoleBatcher {
     std::shared_ptr<IBatcher> rows;
-    std::shared_ptr<ISequenceBatcher> sequences;
+    std::shared_ptr<IBatcher> sequences;
     std::vector<std::string> id_to_label;  // the sequence batcher's labels
     size_t token_vocabulary = 0;           // the sequence batcher's token vocabulary size
     std::vector<std::string> class_names;  // the label's classes, when the data names them
@@ -129,7 +128,7 @@ TestRoleBatcher TestRoleOf(const RoleBatchers& batchers);
 
 // Sequence batches (token / tag windows), built for the run's batch size.
 using SequenceBatcherBuilder =
-    std::function<bool(TrainingConfiguration& config, int batch_size, std::unique_ptr<ISequenceBatcher>& batcher,
+    std::function<bool(TrainingConfiguration& config, int batch_size, std::unique_ptr<IBatcher>& batcher,
                        std::vector<std::string>& id_to_label, std::string& error)>;
 // The test role of built token windows: the test phase, or with `whole`
 // every window (a table given as Test). Throws the build's error.

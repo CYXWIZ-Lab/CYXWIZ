@@ -740,11 +740,12 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
 
     // Parse input tensor
     Tensor input_tensor;
-    Tensor sequence_pos_tensor;
-    Tensor sequence_attention_tensor;
+    // A sequence request's ids [batch, seq], row-major: the words, the POS
+    // ids and the client's attention mask when given (0: a padded position).
+    std::vector<int64_t> sequence_word_ids;
+    std::vector<int64_t> sequence_pos_ids;
+    std::vector<int64_t> sequence_attention_mask;
     bool is_sequence_input = false;
-    bool has_sequence_pos_input = false;
-    bool has_sequence_attention_input = false;
     std::vector<int64_t> sequence_lengths;
     size_t sequence_input_batch_size = 0;
     size_t sequence_input_length = 0;
@@ -777,9 +778,7 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                     throw std::runtime_error(
                         "input.pos_ids shape must match input.word_ids");
                 }
-                sequence_pos_tensor =
-                    Tensor(pos_shape, pos_data.data(), DataType::Int64);
-                has_sequence_pos_input = true;
+                sequence_pos_ids = std::move(pos_data);
             }
             if (input_json.contains("attention_mask")) {
                 ParseIntIdRows(input_json["attention_mask"],
@@ -789,9 +788,7 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                     throw std::runtime_error(
                         "input.attention_mask shape must match input.word_ids");
                 }
-                sequence_attention_tensor =
-                    Tensor(shape, optional_data.data(), DataType::Int64);
-                has_sequence_attention_input = true;
+                sequence_attention_mask = std::move(optional_data);
             }
             if (input_json.contains("sequence_lengths")) {
                 ParseIntIdVector(input_json["sequence_lengths"],
@@ -804,7 +801,7 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                         "input.sequence_lengths length does not match batch dimension");
                 }
             }
-            input_tensor = Tensor(word_shape, word_data.data(), DataType::Int64);
+            sequence_word_ids = std::move(word_data);
             sequence_input_batch_size = word_shape[0];
             sequence_input_length = word_shape[1];
         } else if (input_json.is_string()) {
@@ -830,7 +827,6 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                 }
 
                 word_shape = {1, word_data.size()};
-                input_tensor = Tensor(word_shape, word_data.data(), DataType::Int64);
                 is_sequence_input = true;
                 sequence_input_batch_size = 1;
                 sequence_input_length = word_data.size();
@@ -840,15 +836,14 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                         word_data,
                         static_cast<int64_t>(
                             text_tokenizer_->GetPadId()));
-                    sequence_attention_tensor =
-                        Tensor(word_shape, optional_data.data(), DataType::Int64);
-                    has_sequence_attention_input = true;
                     sequence_lengths.push_back(static_cast<int64_t>(std::count(
                         optional_data.begin(), optional_data.end(), int64_t{1})));
+                    sequence_attention_mask = std::move(optional_data);
                 } else {
                     sequence_lengths.push_back(
                         static_cast<int64_t>(word_data.size()));
                 }
+                sequence_word_ids = std::move(word_data);
             } else {
                 input_data = EncodeTextForInference(
                     *text_tokenizer_, input_json.get<std::string>());
@@ -911,30 +906,10 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
             throw std::runtime_error("Model unloaded during request");
         }
         if (is_sequence_input) {
-            SequenceBatch sequence_batch;
-            sequence_batch.word_ids = input_tensor;
-            if (has_sequence_pos_input) {
-                sequence_batch.pos_ids = sequence_pos_tensor;
-            }
-            if (has_sequence_attention_input) {
-                sequence_batch.attention_mask = sequence_attention_tensor;
-            }
-            sequence_batch.size = input_tensor.Shape()[0];
-            sequence_batch.sequence_length = input_tensor.Shape()[1];
-            sequence_input_batch_size = sequence_batch.size;
-            sequence_input_length = sequence_batch.sequence_length;
-
-            TrainingConfiguration sequence_config;
-            sequence_config.sequence_batch.word_pad_id = sequence_word_pad_id_;
-            sequence_config.sequence_batch.pos_pad_id = sequence_pos_pad_id_;
-            if (ModelUsesSequenceFeatureFusion(*model_)) {
-                CompiledLayer fusion_layer;
-                fusion_layer.type = gui::NodeType::Concatenate;
-                fusion_layer.parameters["sequence_feature_fusion"] = "true";
-                sequence_config.layers.push_back(std::move(fusion_layer));
-            }
-            input_tensor =
-                BuildSequenceModelInput(sequence_batch, sequence_config);
+            input_tensor = SequenceRequestInput(sequence_word_ids, sequence_pos_ids, sequence_attention_mask,
+                                                sequence_input_batch_size, sequence_input_length,
+                                                sequence_word_pad_id_, sequence_pos_pad_id_,
+                                                ModelUsesSequenceFeatureFusion(*model_));
         }
         output_tensor = model_->Forward(input_tensor);
         if (bert_encoder_contract_.supports_bert_encoder) {

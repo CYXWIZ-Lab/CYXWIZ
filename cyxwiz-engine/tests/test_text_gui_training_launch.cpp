@@ -1606,13 +1606,11 @@ int main(int argc, char** argv) {
           "sequence Arrow batcher bridge should expose tag vocabulary size");
     Check(!sequence_build.id_to_label.empty(),
           "sequence Arrow batcher bridge should expose tag label vocabulary");
-    auto sequence_batch = sequence_build.batcher->GetNextSequenceBatch();
-    Check(sequence_batch.IsSupervised(),
+    auto sequence_batch = sequence_build.batcher->GetNextBatch();
+    Check(sequence_batch.IsValid() && sequence_batch.labels.NumElements() > 0,
           "sequence Arrow batcher bridge should produce supervised sequence batches");
-    Check(sequence_batch.sequence_length == 5,
+    Check(sequence_batch.labels.Shape().size() == 2 && sequence_batch.labels.Shape()[1] == 5,
           "sequence Arrow batcher bridge should honor max sequence length");
-    Check(sequence_batch.HasAttentionMask(),
-          "sequence Arrow batcher bridge should honor attention mask config");
 
     auto normalized_sequence_config = sequence_config;
     normalized_sequence_config.input_size = 0;
@@ -1835,24 +1833,22 @@ int main(int argc, char** argv) {
         // A Train batch (the Test part may be empty under the shared rule)
         sequence_build.batcher->SetPhase(cyxwiz::BatcherPhase::Train);
         sequence_build.batcher->Reset();
-        auto batch = sequence_build.batcher->GetNextSequenceBatch();
-        Check(batch.IsSupervised(),
+        auto batch = sequence_build.batcher->GetNextBatch();
+        Check(batch.IsValid() && batch.labels.NumElements() > 0,
               "saved NER launch should build supervised sequence batches");
-        Check(batch.HasAttentionMask(),
-              "saved NER launch should build attention masks");
         cyxwiz::ApplySequenceBatcherBuildResultToTrainingConfig(
             sequence_build, dispatch_config);
         Check(dispatch_config.output_size == sequence_build.tag_vocabulary_size,
               "saved NER launch should align classifier width with sequence tags");
 
-        const auto batch_shape = batch.word_ids.Shape();
+        const auto batch_shape = batch.labels.Shape();
         Check(batch_shape.size() == 2,
               "saved NER decode should use batched token ids");
         std::vector<float> logits(batch_shape[0] * batch_shape[1] *
                                       sequence_build.tag_vocabulary_size,
                                   -1.0f);
-        const auto* gold_ids = batch.tag_ids.Data<int64_t>();
-        for (size_t i = 0; i < batch.tag_ids.NumElements(); ++i) {
+        const auto* gold_ids = batch.labels.Data<int64_t>();
+        for (size_t i = 0; i < batch.labels.NumElements(); ++i) {
             const int64_t gold = gold_ids[i];
             if (gold < 0 ||
                 static_cast<size_t>(gold) >= sequence_build.tag_vocabulary_size) {
@@ -1867,29 +1863,29 @@ int main(int argc, char** argv) {
                            logits.data(), cyxwiz::DataType::Float32);
         Check(predictions.Shape().size() == 3,
               "saved NER decode should produce sequence logits");
-        Check(predictions.Shape()[0] == batch.word_ids.Shape()[0] &&
-                  predictions.Shape()[1] == batch.word_ids.Shape()[1],
+        Check(predictions.Shape()[0] == batch.labels.Shape()[0] &&
+                  predictions.Shape()[1] == batch.labels.Shape()[1],
               "saved NER decode should preserve batch and token dimensions");
         Check(predictions.Shape()[2] == sequence_build.tag_vocabulary_size,
               "saved NER decode should produce logits for every BIO tag");
         const auto predicted_ids = cyxwiz::ArgmaxSequenceTagLogits(predictions);
-        Check(predicted_ids.Shape() == batch.tag_ids.Shape(),
+        Check(predicted_ids.Shape() == batch.labels.Shape(),
               "saved NER decode should return per-token predicted ids");
         const auto metrics =
             cyxwiz::ComputeSequenceTagMetricsFromLogits(
-                predictions, batch.tag_ids, sequence_build.id_to_label,
+                predictions, batch.labels, sequence_build.id_to_label,
                 dispatch_config.sequence_batch.ignore_index);
         Check(std::isfinite(metrics.token_accuracy),
               "saved NER decode metrics should be finite");
-        Check(predicted_ids.NumElements() == batch.tag_ids.NumElements(),
+        Check(predicted_ids.NumElements() == batch.labels.NumElements(),
               "saved NER decode ids should match target count");
         Check(!sequence_build.id_to_label.empty(),
               "saved NER decode should have label vocabulary available");
 
         const auto* predicted_data = predicted_ids.Data<int64_t>();
-        const auto* gold_data = batch.tag_ids.Data<int64_t>();
+        const auto* gold_data = batch.labels.Data<int64_t>();
         bool observed_gold = false;
-        for (size_t i = 0; i < batch.tag_ids.NumElements(); ++i) {
+        for (size_t i = 0; i < batch.labels.NumElements(); ++i) {
             const int64_t gold = gold_data[i];
             if (gold == dispatch_config.sequence_batch.ignore_index) {
                 continue;

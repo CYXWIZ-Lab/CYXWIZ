@@ -302,7 +302,7 @@ TrainingRecipe SequenceTrainingRecipe(SequenceBatcherBuilder build, TestRoleBuil
     return MakeTrainingRecipe(
         "Training Model (Sequence)", "Training from sequence dataset",
         [build](TrainingConfiguration config, int batch_size, std::string& error) -> std::unique_ptr<TrainingExecutor> {
-            std::unique_ptr<ISequenceBatcher> batcher;
+            std::unique_ptr<IBatcher> batcher;
             std::vector<std::string> id_to_label;
             if (!build(config, batch_size, batcher, id_to_label, error)) return nullptr;
             if (!batcher) {

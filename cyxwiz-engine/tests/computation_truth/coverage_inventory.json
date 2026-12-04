@@ -2232,7 +2232,7 @@
    "status": "gap",
    "checks": "",
    "evidence": [],
-   "gap": "no reference comparison found: drop_last, padding and seed checks are engine contracts; a run resumed at each epoch serves the uninterrupted run's rows and values (engine vs engine, test_oracle_data replay)"
+   "gap": "no reference comparison found: drop_last, padding and seed checks are engine contracts; a run resumed at each epoch serves the uninterrupted run's rows and values (engine vs engine, test_oracle_data replay); the one Batch it makes (ids, word + POS packed, tags or next tokens) and the trajectories it trains, unchanged by the batch merge (engine vs engine, test_one_batch_type)"
   },
   {
    "component": "SequenceFeatureFusionModule",

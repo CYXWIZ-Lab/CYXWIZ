@@ -147,9 +147,9 @@ TaggerRun Train(cyxwiz::TrainingConfiguration config, const std::shared_ptr<cyxw
             return out;
         }
         peek.batcher->SetPhase(cyxwiz::BatcherPhase::Train);
-        const auto batch = peek.batcher->GetNextSequenceBatch();
-        const int64_t* ids = batch.tag_ids.ReadData<int64_t>();
-        out.first_tags.assign(ids, ids + batch.tag_ids.NumElements());
+        const auto batch = peek.batcher->GetNextBatch();
+        const int64_t* ids = batch.labels.ReadData<int64_t>();
+        out.first_tags.assign(ids, ids + batch.labels.NumElements());
     }
     auto build = cyxwiz::BuildSequenceBatcherFromArrowDataset(dataset, config, config.batch_size);
     if (!build.success()) {

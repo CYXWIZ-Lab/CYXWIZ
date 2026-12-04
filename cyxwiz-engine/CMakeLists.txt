@@ -8446,6 +8446,14 @@ add_executable(test_sequence_ignore_index
 )
 configure_training_executor_harness(test_sequence_ignore_index)
 
+# One batch type for every kind of data (TOFIX242 2.5a): the token batchers
+# are IBatchers; word + POS fusion batches come packed; the trajectories are
+# printed exactly (the merge changed no maths).
+add_executable(test_one_batch_type
+    tests/test_one_batch_type.cpp
+)
+configure_training_executor_harness(test_one_batch_type)
+
 # ===== Oracle level 3: tabular data end to end against Python (TOFIX228 1.6):
 # CSV -> Data Input -> StandardScaler with the training split -> the Arrow
 # batchers -> TrainingExecutor. Fixtures: tests/computation_truth/fixtures/
@@ -9801,6 +9809,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_role_transform
     test_run_test_trained_labels
     test_sequence_ignore_index
+    test_one_batch_type
     test_sparse_feature_dataset_batcher
     test_sparse_training_executor
     test_training_batcher_setup

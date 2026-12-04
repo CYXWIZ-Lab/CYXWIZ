@@ -30,49 +30,55 @@
 
 namespace cyxwiz {
 
-// One batch as the loops see it: a row batch (tabular, image, audio, sparse)
-// or a sequence batch (token tagging, next token), with what the loss and the
-// metrics need from either.
+struct LabelPolicy;
+
+// What a step does with its batch: rows (tabular, image, audio, sparse: a
+// target per row), token tagging (a tag per token) or next tokens (causal
+// LM). The run's label policy says which (StepKindOf).
+enum class StepKind { Rows, Tags, NextToken };
+
+// The step kind of a token run's label policy (SequenceTags, CausalLM);
+// throws for any other mode.
+StepKind StepKindOf(const LabelPolicy& policy);
+
+// One batch as the loops see it, with what the loss and the metrics need.
 struct TrainingStepInput {
-    const Batch* rows = nullptr;
-    const SequenceBatch* sequence = nullptr;
+    const Batch* batch = nullptr;
+    StepKind kind = StepKind::Rows;
     const Tensor* targets = nullptr;
     size_t size = 0;
     bool last = false;
-    bool language_model = false;  // a sequence batch with next-token targets
-    int64_t ignore_index = -100;  // a sequence batch's padded targets (the run's label policy)
+    int64_t ignore_index = -100;  // a token step's padded targets (the run's label policy)
+
+    bool Rows() const { return kind == StepKind::Rows; }
 };
 
-// One pass's batches from a row batcher or a sequence batcher.
+// One pass's batches.
 class TrainingPassBatches {
 public:
-    explicit TrainingPassBatches(IBatcher& batcher) : rows_(&batcher) {}
-    // `ignore_index`: the run's label policy's (LabelPolicy::ignore_index),
-    // the id its padded targets hold; the loss weight and the metrics skip it.
-    TrainingPassBatches(ISequenceBatcher& batcher, int64_t ignore_index)
-        : sequences_(&batcher), ignore_index_(ignore_index) {}
+    explicit TrainingPassBatches(IBatcher& batcher) : batcher_(&batcher) {}
+    // A token tagging or causal LM pass: the run's label policy gives the
+    // step kind and its ignore_index, the id its padded targets hold; the
+    // loss weight and the metrics skip it.
+    TrainingPassBatches(IBatcher& batcher, const LabelPolicy& tokens);
 
-    bool Sequences() const { return sequences_ != nullptr; }
-    size_t NumBatches() const { return rows_ ? rows_->GetNumBatches() : sequences_->GetNumBatches(); }
-    bool Complete() const { return rows_ ? rows_->IsEpochComplete() : sequences_->IsEpochComplete(); }
-    void Reset() {
-        if (rows_) rows_->Reset();
-        else sequences_->Reset();
-    }
+    bool Sequences() const { return kind_ != StepKind::Rows; }
+    size_t NumBatches() const { return batcher_->GetNumBatches(); }
+    bool Complete() const { return batcher_->IsEpochComplete(); }
+    void Reset() { batcher_->Reset(); }
     // A mid-epoch resume, and a checkpoint on stop, skip the batches the
-    // checkpoint trained: a sequence batcher can (a row batcher's skip comes
+    // checkpoint trained: a token batcher can (a row batcher's skip comes
     // with the run's resume work).
-    bool CanSkip() const { return sequences_ != nullptr; }
-    void Skip(size_t batches);
+    bool CanSkip() const { return Sequences(); }
+    void Skip(size_t batches) { batcher_->SkipBatches(batches); }
     // The next batch into step; false at the pass's end.
     bool Next(TrainingStepInput& step);
 
 private:
-    IBatcher* rows_ = nullptr;
-    ISequenceBatcher* sequences_ = nullptr;
+    IBatcher* batcher_ = nullptr;
+    StepKind kind_ = StepKind::Rows;
     int64_t ignore_index_ = -100;
-    Batch row_batch_;
-    SequenceBatch sequence_batch_;
+    Batch batch_;
 };
 
 // What one batch's loss weighs in its pass: the loss's mean denominator on the
@@ -83,7 +89,7 @@ struct LossAggregationWeightValue {
 };
 LossAggregationWeightValue ResolveLossAggregationWeight(const Loss& loss, size_t observation_count);
 // The batch's weight in the pass's mean loss: the loss's mean denominator on
-// the device; without one, a row batch's rows or a sequence batch's valid
+// the device; without one, a row batch's rows or a token batch's valid
 // target tokens.
 LossAggregationWeightValue StepLossWeight(const Loss& loss, const TrainingStepInput& step);
 // Target tokens that count toward the loss (not ignore_index).
@@ -96,7 +102,7 @@ std::optional<int> ClassificationMetricIgnoreIndex(const TrainingConfiguration& 
 // first projection, image rows in the model's spatial layout, else the rows
 // as they are. Throws when the batch carries sparse rows the model cannot read.
 Tensor ForwardRows(IExecutableModel& model, const TrainingConfiguration& config, const Batch& batch);
-// The model's output for any step (a sequence batch as the model reads it).
+// The model's output for any step (a token batch's ids as they are).
 Tensor ForwardStep(IExecutableModel& model, const TrainingConfiguration& config, const TrainingStepInput& step);
 // The loss's gradient through the model (sparse rows through the first
 // projection's own backward).

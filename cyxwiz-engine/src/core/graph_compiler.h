@@ -188,7 +188,7 @@ struct TextPreprocessingConfig {
 
 // Sequence tagging / NER batch contract. Compile identifies the intended
 // named payloads. Runtime training must enter through SequenceTrainingRecipe
-// with a prebuilt ISequenceBatcher; generic tabular dispatch still fails closed.
+// with a prebuilt sequence batcher; generic tabular dispatch still fails closed.
 struct SequenceBatchConfig {
     // Runtime-only identity captured when preparing the active model.
     std::vector<std::string> expected_token_vocabulary;
@@ -211,7 +211,7 @@ struct SequenceBatchConfig {
 };
 
 inline std::string SequenceBatchRuntimeUnsupportedMessage() {
-    return "Sequence/NER graph training requires a prebuilt ISequenceBatcher. "
+    return "Sequence/NER graph training requires a prebuilt sequence batcher. "
            "Use the Studio graph-training launcher or SequenceTrainingRecipe; "
            "generic tabular TrainingExecutor dispatch cannot consume named "
            "sequence payloads.";

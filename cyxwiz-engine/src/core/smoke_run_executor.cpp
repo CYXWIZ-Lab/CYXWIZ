@@ -136,7 +136,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
     if (config.sequence_batch.enabled) {
         result.summary = SequenceBatchRuntimeUnsupportedMessage();
         result.issues.push_back({
-            IssueLevel::Error, -1, "SequenceBatch", result.summary,
+            IssueLevel::Error, -1, "SequenceBatcher", result.summary,
             errors::Runtime::UnsupportedNode
         });
         return result;
@@ -319,7 +319,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         if (!batches.Next(step)) {
             break;
         }
-        const Batch& batch = *step.rows;
+        const Batch& batch = *step.batch;
         const float fetch_ms = std::chrono::duration<float, std::milli>(
             std::chrono::steady_clock::now() - fetch_start).count();
 

@@ -9,6 +9,7 @@
 #include <numeric>
 #include <optional>
 #include <random>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -21,7 +22,7 @@ struct SequenceSample {
     // Causal LM only, optional: one entry per target (word_ids.size() - 1);
     // 0 excludes that target from the loss (prompt tokens in supervised windows).
     std::vector<uint8_t> target_mask{};
-    // The row of the table this sequence was read from (SequenceBatch::row_ids);
+    // The row of the table this sequence was read from (Batch::row_ids);
     // -1: none given, the batch names the sample's place in the batcher's list.
     int64_t row = -1;
 };
@@ -31,8 +32,10 @@ struct SequenceBatcherConfig {
     size_t max_sequence_length = 0;  // 0 = infer from samples
     bool shuffle = false;
     bool drop_last = false;
-    bool create_attention_mask = true;
     bool create_causal_lm_targets = false;
+    // The model's first layer fuses word and POS embeddings (sequence feature
+    // fusion): Batch::data holds both ids side by side, [batch, seq, 2].
+    bool pack_pos_ids = false;
     int64_t word_pad_id = 0;
     int64_t pos_pad_id = 0;
     int64_t tag_ignore_index = -100;
@@ -43,7 +46,21 @@ struct SequenceBatcherConfig {
     std::vector<size_t> test_indices;
 };
 
-class SequenceBatcher : public ISequenceBatcher {
+// Word ids [rows, length] and POS ids of the same shape, both row-major,
+// side by side: [rows, length, 2] row-major (word, POS per position), the
+// input of a graph whose first layer fuses their embeddings.
+inline std::vector<int64_t> PackWordPosIds(const std::vector<int64_t>& words, const std::vector<int64_t>& pos) {
+    std::vector<int64_t> packed(words.size() * 2);
+    for (size_t i = 0; i < words.size(); ++i) {
+        packed[i * 2] = words[i];
+        packed[i * 2 + 1] = pos[i];
+    }
+    return packed;
+}
+
+// Token sequences as batches (Batch::data the ids, Batch::labels the tags
+// or the next tokens), padded at the end to one length.
+class SequenceBatcher : public IBatcher {
 public:
     SequenceBatcher(std::vector<SequenceSample> samples,
                     SequenceBatcherConfig config)
@@ -66,7 +83,7 @@ public:
         Reset();
     }
 
-    SequenceBatch GetNextSequenceBatch() override {
+    Batch GetNextBatch() override {
         if (IsEpochComplete() || sequence_length_ == 0) {
             return {};
         }
@@ -82,13 +99,11 @@ public:
         std::vector<int64_t> word_data(
             actual_size * sequence_length_, config_.word_pad_id);
         std::vector<int64_t> pos_data(
-            actual_size * sequence_length_, config_.pos_pad_id);
-        std::vector<int64_t> mask_data(
-            actual_size * sequence_length_, 0);
+            config_.pack_pos_ids ? actual_size * sequence_length_ : 0, config_.pos_pad_id);
         std::vector<int64_t> tag_data(
             actual_size * sequence_length_, config_.tag_ignore_index);
         std::vector<int64_t> target_data(
-            actual_size * sequence_length_, config_.target_ignore_index);
+            config_.create_causal_lm_targets ? actual_size * sequence_length_ : 0, config_.target_ignore_index);
 
         bool has_pos = false;
         bool has_tags = false;
@@ -98,50 +113,40 @@ public:
             const auto& sample = samples_[index];
             row_ids[row] = sample.row >= 0 ? sample.row : static_cast<int64_t>(index);
             if (config_.create_causal_lm_targets) {
-                CopyCausalLmSequence(sample.word_ids, sample.target_mask,
-                                     word_data, target_data, mask_data, row);
+                CopyCausalLmSequence(sample.word_ids, sample.target_mask, word_data, target_data, row);
             } else {
                 CopySequence(sample.word_ids, word_data, row);
             }
-            if (!sample.pos_ids.empty()) {
+            if (config_.pack_pos_ids && !sample.pos_ids.empty()) {
                 has_pos = true;
-                CopySequence(sample.pos_ids, pos_data, row);
+                CopyRealTokenPos(sample, word_data, pos_data, row);
             }
             if (!sample.tag_ids.empty()) {
                 has_tags = true;
                 CopySequence(sample.tag_ids, tag_data, row);
             }
-
-            const size_t token_count =
-                std::min(sequence_length_, sample.word_ids.size());
-            for (size_t col = 0; col < token_count; ++col) {
-                if (!config_.create_causal_lm_targets) {
-                    mask_data[row * sequence_length_ + col] = 1;
-                }
-            }
+        }
+        if (config_.pack_pos_ids && !has_pos) {
+            throw std::runtime_error("sequence feature fusion requires POS ids: the batch's sentences have no POS tags");
         }
 
         current_index_ += actual_size;
 
-        SequenceBatch batch;
+        Batch batch;
         const std::vector<size_t> shape = {actual_size, sequence_length_};
-        batch.word_ids = HostBatchTensor("SequenceBatcher", "word ids", shape, word_data.data(), DataType::Int64);
-        if (has_pos) {
-            batch.pos_ids = HostBatchTensor("SequenceBatcher", "pos ids", shape, pos_data.data(), DataType::Int64);
-        }
-        if (config_.create_attention_mask) {
-            batch.attention_mask =
-                HostBatchTensor("SequenceBatcher", "attention mask", shape, mask_data.data(), DataType::Int64);
-        }
-        if (has_tags) {
-            batch.tag_ids = HostBatchTensor("SequenceBatcher", "tag ids", shape, tag_data.data(), DataType::Int64);
+        if (config_.pack_pos_ids) {
+            const std::vector<int64_t> packed = PackWordPosIds(word_data, pos_data);
+            batch.data = HostBatchTensor("SequenceBatcher", "word and POS ids", {actual_size, sequence_length_, 2},
+                                         packed.data(), DataType::Int64);
+        } else {
+            batch.data = HostBatchTensor("SequenceBatcher", "word ids", shape, word_data.data(), DataType::Int64);
         }
         if (config_.create_causal_lm_targets) {
-            batch.target_ids =
-                HostBatchTensor("SequenceBatcher", "target ids", shape, target_data.data(), DataType::Int64);
+            batch.labels = HostBatchTensor("SequenceBatcher", "target ids", shape, target_data.data(), DataType::Int64);
+        } else if (has_tags) {
+            batch.labels = HostBatchTensor("SequenceBatcher", "tag ids", shape, tag_data.data(), DataType::Int64);
         }
         batch.size = actual_size;
-        batch.sequence_length = sequence_length_;
         batch.row_ids = std::move(row_ids);
         // Last when nothing is left, or only a remainder drop_last leaves out
         const size_t left = active_indices.size() - current_index_;
@@ -199,6 +204,12 @@ public:
 
     size_t GetNumSamples() const override { return ActiveIndices().size(); }
 
+    // The builder formed the targets from the run's label policy
+    // (SequenceLabelPolicy: the padded targets hold its ignore_index), and
+    // token ids are never flattened or normalised.
+    void SetRoleTransform(const RoleTransform& /*transform*/) override {}
+    void SetFlatten(bool /*flatten*/) override {}
+
     void SetPhase(BatcherPhase phase) override {
         if (!split_mode_) {
             current_phase_ = phase;
@@ -247,18 +258,29 @@ private:
         }
     }
 
+    // A sentence's POS ids at its real tokens; the rest keep the POS pad id:
+    // the first min(length, words) positions of a tagged sentence, the
+    // positions whose word is not the pad id in a causal LM window.
+    void CopyRealTokenPos(const SequenceSample& sample, const std::vector<int64_t>& word_dest,
+                          std::vector<int64_t>& pos_dest, size_t row) const {
+        const size_t count = std::min({sequence_length_, sample.word_ids.size(), sample.pos_ids.size()});
+        for (size_t col = 0; col < count; ++col) {
+            const size_t offset = row * sequence_length_ + col;
+            if (!config_.create_causal_lm_targets || word_dest[offset] != config_.word_pad_id)
+                pos_dest[offset] = sample.pos_ids[col];
+        }
+    }
+
     void CopyCausalLmSequence(const std::vector<int64_t>& source,
                               const std::vector<uint8_t>& target_mask,
                               std::vector<int64_t>& word_dest,
                               std::vector<int64_t>& target_dest,
-                              std::vector<int64_t>& mask_dest,
                               size_t row) const {
         const size_t count = std::min(sequence_length_, source.size());
         for (size_t col = 0; col < count; ++col) {
             const size_t offset = row * sequence_length_ + col;
             const int64_t input_id = source[col];
             word_dest[offset] = input_id;
-            mask_dest[offset] = input_id == config_.word_pad_id ? 0 : 1;
 
             const size_t target_col = col + 1;
             if (input_id != config_.word_pad_id &&

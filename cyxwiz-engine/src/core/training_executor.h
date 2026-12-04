@@ -232,7 +232,7 @@ struct RunBatchers {
     // cancelled, when Stop came while they were prepared).
     bool split_table = false;
     // Token / tag windows and the tag names, in place of rows.
-    std::unique_ptr<ISequenceBatcher> sequences;
+    std::unique_ptr<IBatcher> sequences;
     std::vector<std::string> sequence_labels;
 
     // Role batchers built when the run was made (supplied roles, sparse
@@ -246,7 +246,7 @@ struct RunBatchers {
     static RunBatchers Table(std::shared_ptr<ArrowDataset> dataset, std::string label_column);
     static RunBatchers Table(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column);
     // Token / tag windows and their labels.
-    static RunBatchers Sequence(std::unique_ptr<ISequenceBatcher> batcher, std::vector<std::string> labels);
+    static RunBatchers Sequence(std::unique_ptr<IBatcher> batcher, std::vector<std::string> labels);
 };
 
 /**

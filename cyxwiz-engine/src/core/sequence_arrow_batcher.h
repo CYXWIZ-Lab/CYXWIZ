@@ -15,7 +15,7 @@ class ArrowDataset;
 struct LabelPolicy;
 
 struct SequenceArrowBatcherBuildResult {
-    std::unique_ptr<ISequenceBatcher> batcher;
+    std::unique_ptr<IBatcher> batcher;
     std::vector<std::string> id_to_label;
     // The run's label policy (SequenceLabelPolicy): the batcher filled the
     // padded targets with its ignore_index.

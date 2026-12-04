@@ -266,8 +266,8 @@ void CheckCausalExternalRoleLaunch(cyxwiz::DataRegistry& registry) {
         Check(built.batcher->GetNumSamples()==2,"two training windows reach the batcher");
         built.batcher->SetPhase(cyxwiz::BatcherPhase::Val);built.batcher->Reset();
         Check(built.batcher->GetNumSamples()==1,"one supplied validation window is preserved");
-        auto payload=built.batcher->GetNextSequenceBatch();
-        const auto* target=static_cast<const cyxwiz::Tensor&>(payload.target_ids).Data<int64_t>();
+        auto payload=built.batcher->GetNextBatch();
+        const auto* target=static_cast<const cyxwiz::Tensor&>(payload.labels).Data<int64_t>();
         Check(target[0]==125 && target[1]==3 && target[2]==-100,"generated targets use the validation token IDs and EOS");
         prepared.store(true);return true;
     };

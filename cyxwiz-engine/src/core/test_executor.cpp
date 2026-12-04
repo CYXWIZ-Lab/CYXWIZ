@@ -460,7 +460,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                 ~StopWatching() { executor->WatchLayerFeatures(false); }
             } stop_watching{this};
             const Tensor predictions = EvaluateStep(*model_, *loss_, config_, step, metrics);
-            KeepRowResults(*step.rows, predictions);
+            KeepRowResults(*step.batch, predictions);
 
             const bool report = ReportsTestBatch(config_, batch_num, total, step.last);
             read_last = report;

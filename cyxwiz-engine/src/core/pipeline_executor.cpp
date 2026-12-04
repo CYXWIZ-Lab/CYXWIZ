@@ -6811,7 +6811,9 @@ bool PipelineExecutor::ExecuteNERSequenceBuilder(const Node& node,
                                      node.parameters, "max_sequence_length", 0)));
         config.batcher.tag_ignore_index = OptionalIntegerParameterOrDefault(
             node.parameters, "ignore_index", -100);
-        config.batcher.create_attention_mask =
+        // The preview table's mask column (the batcher keeps no mask: the
+        // pad ids mark padding)
+        const bool attention_mask_column =
             OptionalBooleanParameterOrDefault(node.parameters,
                                               "create_attention_mask", true);
         config.use_pos_tags =
@@ -6820,7 +6822,7 @@ bool PipelineExecutor::ExecuteNERSequenceBuilder(const Node& node,
 
         const auto result = BuildNERSequenceData(rows, config);
         auto output_table =
-            MakeNERSequenceTable(result, config.batcher.create_attention_mask);
+            MakeNERSequenceTable(result, attention_mask_column);
         const std::string output_dataset_name =
             "ds_ner_sequence_" + std::to_string(node.id);
         registry.RegisterArrowTable(output_table, output_dataset_name);

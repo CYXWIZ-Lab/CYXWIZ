@@ -403,7 +403,7 @@ DebugResult DebugExecutor::Run() {
         rows.labels = batch.labels;
         rows.size = batch.labels.Shape().empty() ? 1 : batch.labels.Shape().front();
         TrainingStepInput step;
-        step.rows = &rows;
+        step.batch = &rows;
         step.targets = &rows.labels;
         step.size = rows.size;
         step.last = true;

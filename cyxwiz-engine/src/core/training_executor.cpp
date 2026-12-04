@@ -32,7 +32,6 @@
 #include "backend_placement_capabilities.h"
 #include "model_builder.h"
 #include "run_execution_device.h"
-#include "sequence_model_input.h"
 #include "sequence_tag_metrics.h"
 #include "training_batcher_setup.h"
 #include "training_parameter_contract.h"
@@ -316,7 +315,7 @@ RunBatchers RunBatchers::Table(std::shared_ptr<ParquetBackedDataset> dataset, st
     return run;
 }
 
-RunBatchers RunBatchers::Sequence(std::unique_ptr<ISequenceBatcher> batcher, std::vector<std::string> labels) {
+RunBatchers RunBatchers::Sequence(std::unique_ptr<IBatcher> batcher, std::vector<std::string> labels) {
     RunBatchers run;
     run.sequences = std::move(batcher);
     run.sequence_labels = std::move(labels);
@@ -797,7 +796,7 @@ void TrainingExecutor::Train(
 
     // The run's batchers (RunBatchers): rows by role, built here on the
     // training thread now that the batch size is known, or token / tag
-    // windows. Every kind runs through the IBatcher / ISequenceBatcher loops.
+    // windows. Every kind runs through the one IBatcher loop.
     RoleBatchers roles;
 
     // Non-owning IBatcher pointers into the roles (or the metric samplers
@@ -808,7 +807,7 @@ void TrainingExecutor::Train(
     BatcherPhase train_batcher_phase = BatcherPhase::Train;
     BatcherPhase val_batcher_phase = BatcherPhase::Val;
     BatcherPhase test_batcher_phase = BatcherPhase::Test;
-    ISequenceBatcher* active_sequence_batcher = nullptr;
+    IBatcher* active_sequence_batcher = nullptr;
     // Pair / Triplet Dataset Builder (TOFIX140 A5): one sampler per distinct batcher.
     std::vector<std::unique_ptr<MetricBatchSampler>> metric_samplers;
     // Pair / Retrieval Metrics and Embedding Output read the plain rows.
@@ -1410,7 +1409,7 @@ void TrainingExecutor::Train(
         // One epoch loop for every kind of batch (TOFIX242 2.2c)
         size_t pass_samples = 0;
         if (active_sequence_batcher) {
-            TrainingPassBatches batches(*active_sequence_batcher, label_policy_->ignore_index);
+            TrainingPassBatches batches(*active_sequence_batcher, *label_policy_);
             pass_samples = RunTrainingEpoch(batches, epoch, batch_cb);
         } else if (active_train_ibatcher) {
             TrainingPassBatches batches(*active_train_ibatcher);
@@ -1449,7 +1448,7 @@ void TrainingExecutor::Train(
         if (should_validate_this_epoch && active_sequence_batcher) {
             active_sequence_batcher->SetPhase(BatcherPhase::Val);
             if (active_sequence_batcher->HasPhase(BatcherPhase::Val) && active_sequence_batcher->GetNumSamples() > 0) {
-                TrainingPassBatches validation(*active_sequence_batcher, label_policy_->ignore_index);
+                TrainingPassBatches validation(*active_sequence_batcher, *label_policy_);
                 validation_ran_this_epoch = RunValidation(validation);
             } else {
                 validation_ran_this_epoch = NoValidation();
@@ -1845,7 +1844,7 @@ void TrainingExecutor::Train(
         if (active_sequence_batcher->HasPhase(BatcherPhase::Test) &&
             active_sequence_batcher->GetNumSamples() > 0) {
             model_->SetTraining(false);
-            TrainingPassBatches test_batches(*active_sequence_batcher, label_policy_->ignore_index);
+            TrainingPassBatches test_batches(*active_sequence_batcher, *label_policy_);
             const auto test_evaluation = Evaluate(test_batches);
             UpdateMetrics([test_evaluation](TrainingMetrics& m) {
                 m.test_loss = test_evaluation.loss;
@@ -2799,8 +2798,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         const auto forward_ms =
             std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - forward_start).count();
         TraceBatchStage(should_report, TrainingTraceStage::Forward, epoch, batch_num, total, 0.0f, 0.0f, forward_ms);
-        if (epoch == 1 && batch_num == 1 && step.rows) {
-            if (ShouldMaterializeFirstBatchDebugSamples(config_)) LogFirstBatchSample(*step.rows, predictions);
+        if (epoch == 1 && batch_num == 1 && step.Rows()) {
+            if (ShouldMaterializeFirstBatchDebugSamples(config_)) LogFirstBatchSample(*step.batch, predictions);
             else RecordSkippedFirstBatchDebugSampleDump();
         }
 

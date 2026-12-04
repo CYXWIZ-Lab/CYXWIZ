@@ -7,6 +7,7 @@
 #include <cyxwiz/tensor.h>
 #include <cstdint>
 #include <exception>
+#include <stdexcept>
 #include <optional>
 #include <vector>
 #include <random>
@@ -57,21 +58,31 @@ struct BatchInspectionMetadata {
 };
 
 /**
- * A batch of data ready for training
+ * A batch of data ready for training: rows (tabular, image, audio, sparse)
+ * or token sequences (token tagging, causal LM). One type for every kind
+ * (TOFIX242 2.5a, owner Q4): what a step does with it is the run's step
+ * kind (training_pass.h), from its label policy.
  */
 struct Batch {
-    Tensor data;          // [batch_size, ...input_dims] - input features
+    // Rows: [batch_size, ...input_dims] features. Token sequences: the ids
+    // [batch, seq] (Int64), or word and POS ids side by side [batch, seq, 2]
+    // for a graph whose first layer fuses their embeddings; padded at the end
+    // with the pad ids.
+    Tensor data;
     // Present only when a sparse feature batch is routed directly into the
     // model's first Linear projection. In that mode data remains empty.
     std::optional<SparseFeatureBatch> sparse_features;
-    Tensor labels;        // [batch_size] or [batch_size, num_classes] if one-hot
+    // Rows: [batch_size] or [batch_size, num_classes] if one-hot. Token
+    // sequences: the tag or the next-token id per position [batch, seq]
+    // (Int64), the run's ignore_index where there is none (padding).
+    Tensor labels;
     size_t size = 0;      // Actual batch size (may be < requested for last batch)
     BatchInspectionMetadata inspection;
     // The dataset row (0-based, in the table the batcher reads) of each row of
     // `data`: one per sample, or per stacked row of a pair / triplet batch
-    // (anchors, then positives, then negatives). Every training batcher fills
-    // it (TOFIX242 2.1f); a test run keeps them in test_predictions so results
-    // join back to the data.
+    // (anchors, then positives, then negatives), a tagged sentence's or a
+    // token window's row. Every training batcher fills it (TOFIX242 2.1f); a
+    // test run keeps them in test_predictions so results join back to the data.
     std::vector<int64_t> row_ids;
     // The pass's final batch (TOFIX242 2.1c): set by the batcher that made it,
     // so a wrapper that queues batches (PrefetchBatcher) passes it on as it was
@@ -85,55 +96,13 @@ struct Batch {
 };
 
 /**
- * Named sequence payload for token-level tasks such as NER.
- *
- * This is intentionally separate from Batch: token tagging needs multiple
- * named tensors with sequence shape, while Batch represents the current
- * single tensor/label runtime contract.
- */
-struct SequenceBatch {
-    Tensor word_ids;        // [batch, seq] int ids, required
-    Tensor pos_ids;         // [batch, seq] int ids, optional
-    Tensor attention_mask;  // [batch, seq] 1 for real tokens, 0 for padding
-    Tensor tag_ids;         // [batch, seq] int tag ids, required for training
-    Tensor target_ids;      // [batch, seq] next-token ids for causal LM training
-    size_t size = 0;        // Actual batch size
-    size_t sequence_length = 0;
-    // Each sequence's row (0-based) in the table it was read from: a tagged
-    // sentence's row, a token window's row (TOFIX242 2.1f), as Batch::row_ids
-    std::vector<int64_t> row_ids;
-    bool last = false;      // The pass's final batch, as Batch::last
-
-    bool HasWordIds() const {
-        return !word_ids.Shape().empty() && word_ids.NumElements() > 0;
-    }
-    bool HasPosIds() const {
-        return !pos_ids.Shape().empty() && pos_ids.NumElements() > 0;
-    }
-    bool HasAttentionMask() const {
-        return !attention_mask.Shape().empty() &&
-               attention_mask.NumElements() > 0;
-    }
-    bool HasTagIds() const {
-        return !tag_ids.Shape().empty() && tag_ids.NumElements() > 0;
-    }
-    bool HasTargetIds() const {
-        return !target_ids.Shape().empty() && target_ids.NumElements() > 0;
-    }
-    bool IsValid() const {
-        return size > 0 && sequence_length > 0 && HasWordIds();
-    }
-    bool IsSupervised() const { return IsValid() && (HasTagIds() || HasTargetIds()); }
-    bool IsLanguageModeling() const { return IsValid() && HasTargetIds(); }
-};
-
-/**
  * IBatcher - Abstract interface shared by every training batcher.
  *
  * Training code (TrainingExecutor::RunTrainingEpoch, RunValidation) holds
  * IBatcher references instead of concrete batcher types, so it can drive
- * either the in-memory Arrow path (ArrowDatasetBatcher) or the disk-backed
- * Parquet path (ParquetArrowBatcher) without branching per batch.
+ * the in-memory Arrow path (ArrowDatasetBatcher), the disk-backed Parquet
+ * path (ParquetArrowBatcher), images, audio and token sequences
+ * (SequenceBatcher, ParquetSequenceBatcher) without branching per batch.
  *
  * Implementations must be safe to call GetNextBatch repeatedly until it
  * returns an invalid (size=0) Batch, at which point Reset starts a new
@@ -158,36 +127,6 @@ inline const char* BatcherPhaseName(BatcherPhase phase) {
     return phase == BatcherPhase::Val ? "Validation" : phase == BatcherPhase::Test ? "Test" : "Train";
 }
 
-class ISequenceBatcher {
-public:
-    virtual ~ISequenceBatcher() = default;
-
-    virtual SequenceBatch GetNextSequenceBatch() = 0;
-    virtual void Reset() = 0;
-    // Pass over the next `batches` batches of this epoch without producing
-    // them (a resumed epoch continues where its checkpoint was taken).
-    virtual void SkipBatches(size_t batches) {
-        for (size_t i = 0; i < batches && !IsEpochComplete(); ++i) (void)GetNextSequenceBatch();
-    }
-    // Starts a training epoch (TOFIX242 2.1a): the role's items back in their
-    // canonical order, then ordered and drawn from `seed` alone (the shuffle,
-    // class balancing, augmentation, metric picks), the cursor at the start.
-    // True: the epoch is a function of `seed`, so a run resumed at this epoch
-    // replays it (TOFIX118 P4e). The default cannot: it starts a pass as
-    // Reset() does and says false. Reset() itself starts an evaluation pass.
-    virtual bool BeginEpoch(uint64_t /*seed*/) {
-        Reset();
-        return false;
-    }
-    virtual bool IsEpochComplete() const = 0;
-    virtual size_t GetNumBatches() const = 0;
-    virtual size_t GetNumSamples() const = 0;
-    virtual void SetPhase(BatcherPhase /*phase*/) {}
-    virtual bool HasPhase(BatcherPhase phase) const {
-        return phase != BatcherPhase::Test;
-    }
-};
-
 class IBatcher {
 public:
     virtual ~IBatcher() = default;
@@ -207,6 +146,13 @@ public:
     virtual bool IsEpochComplete() const = 0;
     virtual size_t GetNumBatches() const = 0;
     virtual size_t GetNumSamples() const = 0;
+    // Pass over the next `batches` batches of this epoch without producing
+    // them (a resumed epoch continues where its checkpoint was taken). The
+    // token batchers can; a row batcher cannot yet (the run's resume work,
+    // TOFIX242 2.6), and says so.
+    virtual void SkipBatches(size_t /*batches*/) {
+        throw std::runtime_error("TrainingExecutor: this data cannot continue inside an epoch");
+    }
 
     // The run's role transform (role_transform.h), once, before the first
     // batch: how the batcher's targets are formed and its features
@@ -223,6 +169,12 @@ public:
     // The caller should call Reset() afterwards to pick up the new phase's
     // epoch order. Image/audio batchers override this.
     virtual void SetPhase(BatcherPhase /*phase*/) {}
+    // Whether this batcher holds the phase's items (a token batcher holds
+    // Train, Validation and, when the split made one, Test). The default is
+    // what the token batchers answered without a split: Train and Validation.
+    virtual bool HasPhase(BatcherPhase phase) const {
+        return phase != BatcherPhase::Test;
+    }
 
     // The items with these numbers in the source data (rows of the dataset or
     // of its index table, the numbers Data Studio and the Studio Debugger

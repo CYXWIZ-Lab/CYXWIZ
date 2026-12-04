@@ -68,7 +68,7 @@ TrainingRecipe SequenceRecipe(const TrainingConfiguration& config, const RunData
     // The batches are built for each run's batch size.
     return SequenceTrainingRecipe(
         [on_disk, train_source, train_memory, dev, test, dev_source, test_source, name](
-            TrainingConfiguration& run, int batch_size, std::unique_ptr<ISequenceBatcher>& batcher,
+            TrainingConfiguration& run, int batch_size, std::unique_ptr<IBatcher>& batcher,
             std::vector<std::string>& id_to_label, std::string& error) {
             auto sequence = on_disk
                 ? BuildSequenceBatcherFromWindowSources(train_source, run, batch_size, dev_source, test_source)

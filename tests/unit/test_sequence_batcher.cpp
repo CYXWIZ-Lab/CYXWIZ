@@ -28,16 +28,13 @@ TEST_CASE("SequenceBatcher builds causal LM shifted targets",
     config.target_ignore_index = -100;
 
     cyxwiz::SequenceBatcher batcher({{{10, 11, 12, 13}, {}, {}}}, config);
-    const cyxwiz::SequenceBatch batch = batcher.GetNextSequenceBatch();
+    const cyxwiz::Batch batch = batcher.GetNextBatch();
 
     REQUIRE(batch.IsValid());
-    REQUIRE(batch.IsLanguageModeling());
-    REQUIRE_FALSE(batch.HasTagIds());
-    REQUIRE(batch.word_ids.Shape() == std::vector<size_t>{1, 3});
-    REQUIRE(batch.target_ids.Shape() == std::vector<size_t>{1, 3});
-    REQUIRE(TensorToInt64Vector(batch.word_ids) == std::vector<int64_t>{10, 11, 12});
-    REQUIRE(TensorToInt64Vector(batch.target_ids) == std::vector<int64_t>{11, 12, 13});
-    REQUIRE(TensorToInt64Vector(batch.attention_mask) == std::vector<int64_t>{1, 1, 1});
+    REQUIRE(batch.data.Shape() == std::vector<size_t>{1, 3});
+    REQUIRE(batch.labels.Shape() == std::vector<size_t>{1, 3});
+    REQUIRE(TensorToInt64Vector(batch.data) == std::vector<int64_t>{10, 11, 12});
+    REQUIRE(TensorToInt64Vector(batch.labels) == std::vector<int64_t>{11, 12, 13});
 }
 
 TEST_CASE("SequenceBatcher causal LM targets ignore missing and padded tokens",
@@ -53,21 +50,17 @@ TEST_CASE("SequenceBatcher causal LM targets ignore missing and padded tokens",
         {{7, 8}, {}, {}},
         {{4, 0, 5}, {}, {}}
     }, config);
-    const cyxwiz::SequenceBatch batch = batcher.GetNextSequenceBatch();
+    const cyxwiz::Batch batch = batcher.GetNextBatch();
 
     REQUIRE(batch.size == 2);
-    REQUIRE(batch.sequence_length == 4);
-    REQUIRE(TensorToInt64Vector(batch.word_ids) == std::vector<int64_t>{
+    REQUIRE(batch.data.Shape() == std::vector<size_t>{2, 4});
+    REQUIRE(TensorToInt64Vector(batch.data) == std::vector<int64_t>{
         7, 8, 0, 0,
         4, 0, 5, 0
     });
-    REQUIRE(TensorToInt64Vector(batch.target_ids) == std::vector<int64_t>{
+    REQUIRE(TensorToInt64Vector(batch.labels) == std::vector<int64_t>{
         8, -100, -100, -100,
         -100, -100, -100, -100
-    });
-    REQUIRE(TensorToInt64Vector(batch.attention_mask) == std::vector<int64_t>{
-        1, 1, 0, 0,
-        1, 0, 1, 0
     });
 }
 
@@ -80,12 +73,31 @@ TEST_CASE("SequenceBatcher preserves token-tagging batches by default",
     config.tag_ignore_index = -100;
 
     cyxwiz::SequenceBatcher batcher({{{1, 2}, {}, {5, 6}}}, config);
-    const cyxwiz::SequenceBatch batch = batcher.GetNextSequenceBatch();
+    const cyxwiz::Batch batch = batcher.GetNextBatch();
 
-    REQUIRE(batch.IsSupervised());
-    REQUIRE_FALSE(batch.IsLanguageModeling());
-    REQUIRE(batch.HasTagIds());
-    REQUIRE_FALSE(batch.HasTargetIds());
-    REQUIRE(TensorToInt64Vector(batch.word_ids) == std::vector<int64_t>{1, 2, 0});
-    REQUIRE(TensorToInt64Vector(batch.tag_ids) == std::vector<int64_t>{5, 6, -100});
+    REQUIRE(batch.IsValid());
+    REQUIRE(TensorToInt64Vector(batch.data) == std::vector<int64_t>{1, 2, 0});
+    REQUIRE(TensorToInt64Vector(batch.labels) == std::vector<int64_t>{5, 6, -100});
+}
+
+TEST_CASE("SequenceBatcher packs word and POS ids for word + POS fusion",
+          "[sequence_batcher][ner]") {
+    cyxwiz::SequenceBatcherConfig config;
+    config.batch_size = 2;
+    config.max_sequence_length = 3;
+    config.pack_pos_ids = true;
+    config.word_pad_id = 0;
+    config.pos_pad_id = 9;
+
+    // POS past a sentence's words keeps the pad id (the real tokens only)
+    cyxwiz::SequenceBatcher batcher({{{1, 2}, {3, 4, 5}, {5, 6}}, {{7, 8, 6}, {1, 2, 3}, {0, 1, 2}}}, config);
+    const cyxwiz::Batch batch = batcher.GetNextBatch();
+
+    REQUIRE(batch.data.Shape() == std::vector<size_t>{2, 3, 2});
+    REQUIRE(batch.data.GetDataType() == cyxwiz::DataType::Int64);
+    REQUIRE(TensorToInt64Vector(batch.data) == std::vector<int64_t>{1, 3, 2, 4, 0, 9, 7, 1, 8, 2, 6, 3});
+    REQUIRE(TensorToInt64Vector(batch.labels) == std::vector<int64_t>{5, 6, -100, 0, 1, 2});
+
+    cyxwiz::SequenceBatcher no_pos({{{1, 2}, {}, {5, 6}}}, config);
+    REQUIRE_THROWS(no_pos.GetNextBatch());
 }

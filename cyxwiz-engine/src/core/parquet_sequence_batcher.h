@@ -61,7 +61,7 @@ struct SequenceWindowSource {
     }
 };
 
-class ParquetSequenceBatcher : public ISequenceBatcher {
+class ParquetSequenceBatcher : public IBatcher {
 public:
     // phases: Train, Validation, Test (Validation / Test may be empty).
     ParquetSequenceBatcher(std::array<SequenceWindowSource, 3> phases, std::string token_column, int context,
@@ -72,13 +72,13 @@ public:
         Reset();
     }
 
-    SequenceBatch GetNextSequenceBatch() override {
+    Batch GetNextBatch() override {
         while (!inner_ || inner_->IsEpochComplete()) {
             if (next_unit_ >= order_.size()) return {};
             LoadWindow();
         }
         // The inner batcher's last is its unit's: the pass ends with the last unit
-        SequenceBatch batch = inner_->GetNextSequenceBatch();
+        Batch batch = inner_->GetNextBatch();
         batch.last = batch.last && next_unit_ >= order_.size();
         return batch;
     }
@@ -134,6 +134,16 @@ public:
     bool HasPhase(BatcherPhase phase) const override {
         return phase == BatcherPhase::Train || !phases_[Index(phase)].Empty();
     }
+
+    // Batch by batch: the windows load as the skipped batches pass.
+    void SkipBatches(size_t batches) override {
+        for (size_t i = 0; i < batches && !IsEpochComplete(); ++i) (void)GetNextBatch();
+    }
+
+    // As SequenceBatcher: the targets are the run's policy's, ids are never
+    // flattened or normalised.
+    void SetRoleTransform(const RoleTransform& /*transform*/) override {}
+    void SetFlatten(bool /*flatten*/) override {}
 
 private:
     static size_t Index(BatcherPhase phase) {

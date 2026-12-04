@@ -855,7 +855,7 @@ void TestSharedStepIsTheTrainingStep(const std::filesystem::path& work_dir) {
             auto after = model->GetParameters();
             if (before) {
                 cyxwiz::TrainingStepInput step;
-                step.rows = &rows;
+                step.batch = &rows;
                 step.targets = &rows.labels;
                 step.size = rows.size;
                 step.last = rows.last;
@@ -1923,35 +1923,6 @@ void TestBatchRowIds(
     CheckNear(back.test_rmse, r.test_rmse, 1e-5, "read back: RMSE");
 }
 
-void TestSequenceBatchContract() {
-    cyxwiz::SequenceBatch empty;
-    Check(!empty.IsValid(), "empty SequenceBatch should be invalid");
-    Check(!empty.IsSupervised(),
-          "empty SequenceBatch should not be supervised");
-
-    const std::vector<int64_t> word_ids = {1, 2, 0, 3, 4, 0};
-    const std::vector<int64_t> mask = {1, 1, 0, 1, 1, 0};
-    cyxwiz::SequenceBatch inference;
-    inference.word_ids =
-        cyxwiz::Tensor({2, 3}, word_ids.data(), cyxwiz::DataType::Int64);
-    inference.attention_mask =
-        cyxwiz::Tensor({2, 3}, mask.data(), cyxwiz::DataType::Int64);
-    inference.size = 2;
-    inference.sequence_length = 3;
-    Check(inference.IsValid(),
-          "SequenceBatch with word ids should be valid");
-    Check(inference.HasAttentionMask(),
-          "SequenceBatch should report attention mask");
-    Check(!inference.IsSupervised(),
-          "SequenceBatch without tag ids should not be supervised");
-
-    const std::vector<int64_t> tag_ids = {5, 6, -100, 7, 8, -100};
-    inference.tag_ids =
-        cyxwiz::Tensor({2, 3}, tag_ids.data(), cyxwiz::DataType::Int64);
-    Check(inference.IsSupervised(),
-          "SequenceBatch with tag ids should be supervised");
-}
-
 void TestSequenceBatcherPadsNamedPayloads() {
     std::vector<cyxwiz::SequenceSample> samples = {
         {{11, 12, 13}, {1, 2, 3}, {5, 6, 7}},
@@ -1963,7 +1934,7 @@ void TestSequenceBatcherPadsNamedPayloads() {
     config.batch_size = 2;
     config.max_sequence_length = 3;
     config.shuffle = false;
-    config.create_attention_mask = true;
+    config.pack_pos_ids = true;
     config.tag_ignore_index = -100;
 
     cyxwiz::SequenceBatcher batcher(samples, config);
@@ -1972,38 +1943,29 @@ void TestSequenceBatcherPadsNamedPayloads() {
     Check(batcher.GetNumBatches() == 2,
           "SequenceBatcher should ceil partial final batch");
 
-    auto batch = batcher.GetNextSequenceBatch();
-    Check(batch.IsSupervised(),
-          "first sequence batch should be supervised");
-    Check(batch.HasPosIds(), "first sequence batch should include POS ids");
-    Check(batch.HasAttentionMask(),
-          "first sequence batch should include attention mask");
-    Check(batch.word_ids.Shape() == std::vector<size_t>({2, 3}),
-          "word_ids should be [batch, seq]");
-    Check(batch.tag_ids.Shape() == std::vector<size_t>({2, 3}),
-          "tag_ids should be [batch, seq]");
+    auto batch = batcher.GetNextBatch();
+    Check(batch.IsValid(), "first sequence batch should be valid");
+    Check(batch.data.Shape() == std::vector<size_t>({2, 3, 2}),
+          "word and POS ids should be [batch, seq, 2]");
+    Check(batch.labels.Shape() == std::vector<size_t>({2, 3}),
+          "tag ids should be [batch, seq]");
 
-    const auto* words = batch.word_ids.Data<int64_t>();
-    const auto* mask = batch.attention_mask.Data<int64_t>();
-    const auto* tags = batch.tag_ids.Data<int64_t>();
-    Check(words[0] == 11 && words[1] == 12 && words[2] == 13,
-          "first row words should copy exactly");
-    Check(words[3] == 21 && words[4] == 0 && words[5] == 0,
-          "short row words should pad with word_pad_id");
-    Check(mask[0] == 1 && mask[1] == 1 && mask[2] == 1,
-          "full row mask should be all ones");
-    Check(mask[3] == 1 && mask[4] == 0 && mask[5] == 0,
-          "short row mask should mark padding");
+    const auto* ids = batch.data.Data<int64_t>();
+    const auto* tags = batch.labels.Data<int64_t>();
+    Check(ids[0] == 11 && ids[1] == 1 && ids[2] == 12 && ids[3] == 2 && ids[4] == 13 && ids[5] == 3,
+          "first row words and POS should copy exactly");
+    Check(ids[6] == 21 && ids[7] == 4 && ids[8] == 0 && ids[9] == 0 && ids[10] == 0 && ids[11] == 0,
+          "short row words and POS should pad with their pad ids");
     Check(tags[3] == 8 && tags[4] == -100 && tags[5] == -100,
           "short row tags should pad with ignore_index");
 
-    auto final_batch = batcher.GetNextSequenceBatch();
+    auto final_batch = batcher.GetNextBatch();
     Check(final_batch.size == 1,
           "final sequence batch should keep partial batch by default");
-    const auto* final_words = final_batch.word_ids.Data<int64_t>();
-    const auto* final_tags = final_batch.tag_ids.Data<int64_t>();
-    Check(final_words[0] == 31 && final_words[1] == 32 &&
-              final_words[2] == 33,
+    const auto* final_ids = final_batch.data.Data<int64_t>();
+    const auto* final_tags = final_batch.labels.Data<int64_t>();
+    Check(final_ids[0] == 31 && final_ids[2] == 32 &&
+              final_ids[4] == 33,
           "long row words should truncate to max_sequence_length");
     Check(final_tags[0] == 1 && final_tags[1] == 2 && final_tags[2] == 3,
           "long row tags should truncate with words");
@@ -2024,9 +1986,9 @@ void TestSequenceBatcherDropLast() {
     cyxwiz::SequenceBatcher batcher(samples, config);
     Check(batcher.GetNumBatches() == 1,
           "drop_last should floor sequence batch count");
-    Check(batcher.GetNextSequenceBatch().size == 2,
+    Check(batcher.GetNextBatch().size == 2,
           "drop_last first batch should be full");
-    Check(!batcher.GetNextSequenceBatch().IsValid(),
+    Check(!batcher.GetNextBatch().IsValid(),
           "drop_last should suppress partial final batch");
 }
 
@@ -2052,11 +2014,11 @@ void TestSequenceBatcherSeedDeterminism() {
         std::vector<int64_t> words;
         batcher.Reset();
         while (!batcher.IsEpochComplete()) {
-            const auto batch = batcher.GetNextSequenceBatch();
+            const auto batch = batcher.GetNextBatch();
             Check(batch.IsValid(), "seeded sequence batch should be valid");
-            const int64_t* values = batch.word_ids.ReadData<int64_t>();
+            const int64_t* values = batch.data.ReadData<int64_t>();
             words.insert(words.end(), values,
-                         values + batch.word_ids.NumElements());
+                         values + batch.data.NumElements());
         }
         return words;
     };
@@ -2149,7 +2111,7 @@ void TestSequencePhaseSwitchRequiresExplicitReset() {
 
     cyxwiz::SequenceBatcher batcher(samples, config);
     while (!batcher.IsEpochComplete()) {
-        (void)batcher.GetNextSequenceBatch();
+        (void)batcher.GetNextBatch();
     }
     Check(batcher.IsEpochComplete(),
           "sequence phase contract fixture should consume the Train phase");
@@ -2307,29 +2269,25 @@ void TestNERSequenceBuilder() {
               built.tag_vocabulary.IdFor("B-PER"),
           "NERSequenceBuilder should encode BIO tags");
 
-    auto batcher = built.CreateBatcher();
-    const auto batch = batcher.GetNextSequenceBatch();
-    Check(batch.IsSupervised(),
+    auto fused = built.batcher_config;
+    fused.pack_pos_ids = true;
+    cyxwiz::SequenceBatcher batcher(built.samples, fused);
+    const auto batch = batcher.GetNextBatch();
+    Check(batch.IsValid() && batch.labels.NumElements() > 0,
           "NERSequenceBuilder batch should be supervised");
-    Check(batch.HasPosIds(),
-          "NERSequenceBuilder batch should include POS ids");
-    Check(batch.HasAttentionMask(),
-          "NERSequenceBuilder batch should include attention mask");
-    Check(batch.word_ids.Shape() == std::vector<size_t>({2, 5}),
-          "NERSequenceBuilder batch word ids should use configured length");
+    Check(batch.data.Shape() == std::vector<size_t>({2, 5, 2}),
+          "NERSequenceBuilder batch word and POS ids should use configured length");
 
-    const auto* words = batch.word_ids.Data<int64_t>();
-    const auto* pos = batch.pos_ids.Data<int64_t>();
-    const auto* tags = batch.tag_ids.Data<int64_t>();
-    const auto* mask = batch.attention_mask.Data<int64_t>();
-    Check(words[4] == built.token_vocabulary.PadId(),
+    const auto* ids = batch.data.Data<int64_t>();
+    const auto* tags = batch.labels.Data<int64_t>();
+    Check(ids[8] == built.token_vocabulary.PadId(),
           "NERSequenceBuilder should pad word ids with token PAD id");
-    Check(pos[4] == built.pos_vocabulary.PadId(),
+    Check(ids[9] == built.pos_vocabulary.PadId(),
           "NERSequenceBuilder should pad POS ids with POS PAD id");
     Check(tags[4] == -100,
           "NERSequenceBuilder should pad tags with ignore_index");
-    Check(mask[0] == 1 && mask[3] == 1 && mask[4] == 0,
-          "NERSequenceBuilder should build attention masks from token length");
+    Check(ids[12] != built.token_vocabulary.PadId() && ids[14] == built.token_vocabulary.PadId(),
+          "NERSequenceBuilder should pad from the token length");
 
     bool mismatch_failed = false;
     try {
@@ -5769,7 +5727,6 @@ int main(int argc, char** argv) {
     TestRunPreflightRouteUnsupportedByModel();
     TestWeightedSamplerEpochAndUpdateCount(work_dir);
 
-    TestSequenceBatchContract();
     TestSequenceBatcherPadsNamedPayloads();
     TestSequenceBatcherDropLast();
     TestSequenceBatcherSeedDeterminism();

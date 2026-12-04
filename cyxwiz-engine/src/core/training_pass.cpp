@@ -1,8 +1,8 @@
 #include "training_pass.h"
 
 #include "classification_decision.h"
+#include "label_policy.h"
 #include "model_builder.h"
-#include "sequence_model_input.h"
 #include "spatial_batch_layout.h"
 #include "spatial_sequential_head.h"
 #include "training_trace_collector.h"
@@ -12,33 +12,28 @@
 
 namespace cyxwiz {
 
-void TrainingPassBatches::Skip(size_t batches) {
-    if (!sequences_) throw std::runtime_error("TrainingExecutor: this data cannot continue inside an epoch");
-    sequences_->SkipBatches(batches);
+StepKind StepKindOf(const LabelPolicy& policy) {
+    if (policy.mode == LabelMode::SequenceTags) return StepKind::Tags;
+    if (policy.mode == LabelMode::CausalLM) return StepKind::NextToken;
+    throw std::runtime_error("TrainingExecutor: token batches need a token tagging or causal LM label policy");
 }
+
+TrainingPassBatches::TrainingPassBatches(IBatcher& batcher, const LabelPolicy& tokens)
+    : batcher_(&batcher), kind_(StepKindOf(tokens)), ignore_index_(tokens.ignore_index) {}
 
 bool TrainingPassBatches::Next(TrainingStepInput& step) {
     step = TrainingStepInput{};
-    if (rows_) {
-        row_batch_ = rows_->GetNextBatch();
-        if (!row_batch_.IsValid()) return false;
-        step.rows = &row_batch_;
-        step.targets = &row_batch_.labels;
-        step.size = row_batch_.size;
-        step.last = row_batch_.last;
-        return true;
+    batch_ = batcher_->GetNextBatch();
+    if (!batch_.IsValid()) return false;
+    if (kind_ != StepKind::Rows && batch_.labels.NumElements() == 0) {
+        throw std::runtime_error("TrainingExecutor: the token batch has no targets (tags or next tokens)");
     }
-    sequence_batch_ = sequences_->GetNextSequenceBatch();
-    if (!sequence_batch_.IsValid()) return false;
-    if (!sequence_batch_.IsSupervised()) {
-        throw std::runtime_error("TrainingExecutor: sequence batch is missing tag_ids or target_ids");
-    }
-    step.sequence = &sequence_batch_;
-    step.language_model = sequence_batch_.HasTargetIds();
-    step.targets = step.language_model ? &sequence_batch_.target_ids : &sequence_batch_.tag_ids;
+    step.batch = &batch_;
+    step.kind = kind_;
+    step.targets = &batch_.labels;
     step.ignore_index = ignore_index_;
-    step.size = sequence_batch_.size;
-    step.last = sequence_batch_.last;
+    step.size = batch_.size;
+    step.last = batch_.last;
     return true;
 }
 
@@ -55,7 +50,7 @@ LossAggregationWeightValue ResolveLossAggregationWeight(const Loss& loss, size_t
 }
 
 LossAggregationWeightValue StepLossWeight(const Loss& loss, const TrainingStepInput& step) {
-    if (step.rows) return ResolveLossAggregationWeight(loss, step.size);
+    if (step.Rows()) return ResolveLossAggregationWeight(loss, step.size);
     LossAggregationWeightValue weight = ResolveLossAggregationWeight(loss, 0);
     if (weight.device == nullptr && loss.GetReduction() == Reduction::Mean)
         weight.host = static_cast<float>(CountValidTargetTokens(*step.targets, step.ignore_index));
@@ -108,8 +103,8 @@ Tensor ForwardRows(IExecutableModel& model, const TrainingConfiguration& config,
 }
 
 Tensor ForwardStep(IExecutableModel& model, const TrainingConfiguration& config, const TrainingStepInput& step) {
-    if (step.rows) return ForwardRows(model, config, *step.rows);
-    return model.Forward(BuildSequenceModelInput(*step.sequence, config));
+    if (step.Rows()) return ForwardRows(model, config, *step.batch);
+    return model.Forward(step.batch->data);
 }
 
 void BackwardStep(IExecutableModel& model, Loss& loss, const Tensor& predictions, const TrainingStepInput& step) {
@@ -119,7 +114,7 @@ void BackwardStep(IExecutableModel& model, Loss& loss, const Tensor& predictions
     if (grad.Shape() != predictions.Shape() && grad.NumElements() == predictions.NumElements()) {
         grad = grad.Reshape(predictions.Shape());
     }
-    if (!step.rows || !step.rows->HasSparseFeatures()) {
+    if (!step.batch->HasSparseFeatures()) {
         model.Backward(grad);
         return;
     }
@@ -127,7 +122,7 @@ void BackwardStep(IExecutableModel& model, Loss& loss, const Tensor& predictions
         throw std::runtime_error(
             "TrainingExecutor cannot backpropagate sparse features through a model without a Linear first projection");
     }
-    const auto sparse_view = step.rows->sparse_features->View();
+    const auto sparse_view = step.batch->sparse_features->View();
     model.BackwardSparseCsr(sparse_view, grad);
     TrainingTraceCollector::Instance().RecordRuntimeEvent(
         "SparseFirstProjection.Backward", "rows=" + std::to_string(sparse_view.rows) + " features=" +
@@ -154,7 +149,7 @@ PassMetrics::PassMetrics(const TrainingConfiguration& config, const std::vector<
       ignore_index_(ClassificationMetricIgnoreIndex(config)) {}
 
 void PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, bool counts) {
-    if (step.rows) {
+    if (step.Rows()) {
         if (regression_) {
             sums.AddRegression(predictions, *step.targets, step.size, config_.output_size,
                                config_.regression_target_transform);
@@ -165,7 +160,7 @@ void PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, 
                                ignore_index_, config_.pair_decision_threshold)
                                .counts.GetSemanticArray());
         }
-    } else if (step.language_model) {
+    } else if (step.kind == StepKind::NextToken) {
         language_model_ = true;
         if (counts) sums.AddCounts(NextTokenAccuracyCountsOnDevice(predictions, *step.targets, step.ignore_index));
     } else {
