@@ -718,10 +718,14 @@ void RenderProviderLine(const ComputeProviderView &provider) {
   ImGui::SameLine();
   ImGui::TextUnformatted(provider.name.c_str());
   const std::string state = "\xC2\xB7 " + provider.state_text;
+  // The separator dot only joins the state to the name on one line
   ImGui::SameLine();
-  if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(state.c_str()).x)
+  const bool joined =
+      ImGui::GetContentRegionAvail().x >= ImGui::CalcTextSize(state.c_str()).x;
+  if (!joined)
     ImGui::NewLine();
-  ImGui::TextColored(colour, "%s", state.c_str());
+  ImGui::TextColored(colour, "%s",
+                     joined ? state.c_str() : provider.state_text.c_str());
   if (!provider.text.empty())
     ImGui::TextDisabled("%s", provider.text.c_str());
   ImGui::PopTextWrapPos();

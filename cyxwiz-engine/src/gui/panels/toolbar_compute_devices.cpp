@@ -79,10 +79,13 @@ ComputeVerifyProgress ComputeVerifyProgressOf(const RouteQualificationProgress& 
     return progress;
 }
 
-// Puts the next item on this line when `text` fits there, else on the next
-void SameLineIfFits(const char* text) {
+// Puts the next item on this line when `text` fits there, else on the next;
+// true when it stayed on the line
+bool SameLineIfFits(const char* text) {
     ImGui::SameLine();
-    if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(text).x) ImGui::NewLine();
+    if (ImGui::GetContentRegionAvail().x >= ImGui::CalcTextSize(text).x) return true;
+    ImGui::NewLine();
+    return false;
 }
 
 // The route's GPU provider line, under its summary: an icon, "GPU provider",
@@ -97,9 +100,10 @@ void RenderProviderLine(const ComputeProviderView& provider) {
     SameLineIfFits(provider.name.c_str());
     ImGui::TextColored(t.text_bright, "%s", provider.name.c_str());
     const std::string state = "\xC2\xB7 " + provider.state_text;
-    SameLineIfFits(state.c_str());
+    // The separator dot only joins the state to the name on one line
+    const bool joined = SameLineIfFits(state.c_str());
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(style.color, "%s", state.c_str());
+    ImGui::TextColored(style.color, "%s", joined ? state.c_str() : provider.state_text.c_str());
     if (!provider.text.empty()) ImGui::TextDisabled("%s", provider.text.c_str());
     ImGui::PopTextWrapPos();
     ImGui::EndGroup();

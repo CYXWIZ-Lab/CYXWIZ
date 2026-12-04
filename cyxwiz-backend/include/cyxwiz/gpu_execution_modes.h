@@ -287,6 +287,12 @@ struct DeclaredComputePath {
     const char* note = "";
 };
 
+// The largest relative difference a provider check's Verified sample may have
+// from the reference (the parity tests hold the providers to tighter bounds).
+// Here, not with the check itself, so the screens that show the limit (also
+// the installer, which links no backend) read the one value.
+inline constexpr double kComputePathCheckTolerance = 1e-4;
+
 namespace compute_path_reference {
 // {batch, seq, input, hidden, output, layers, heads, head_dim, height, width, kernel, tensors, steps, elements}
 inline constexpr GpuReferenceRequest NoReference = {};

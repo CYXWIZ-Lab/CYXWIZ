@@ -201,10 +201,6 @@ struct ComputePathCheck {
     std::string module_sha256;
 };
 
-// The largest relative difference a Verified sample may have from the
-// reference (the parity tests hold the providers to tighter bounds).
-inline constexpr double kComputePathCheckTolerance = 1e-4;
-
 // Checks a Shipped or Experimental provider entry on `target`, which must be
 // the thread's ArrayFire device (the caller activates it). In order:
 //  - a provider serves the device (else Absent, with

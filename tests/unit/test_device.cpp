@@ -1379,6 +1379,54 @@ TEST_CASE("A provider that fails or crashes after every route operation passed l
         CHECK(record.compute_paths[2].result == cyxwiz::ComputePathEvidenceResult::Absent);
     }
 
+    SECTION("the provider check that runs is reported as progress, per route") {
+        // The first route's probe reports a check; the second route's does
+        // not, and must not inherit the first route's
+        int probes = 0;
+        cyxwiz::RouteQualificationService service(
+            [&](const cyxwiz::RouteProbeInvocation& invocation,
+                const cyxwiz::RouteQualificationCancelCheck&) {
+                if (probes++ == 0) {
+                    REQUIRE(invocation.on_provider_check_began);
+                    invocation.on_provider_check_began("cyxwiz.nvidia-cublas-cell", "fused_attention", 3, 9);
+                }
+                cyxwiz::RouteProbeResult result;
+                result.status = cyxwiz::RouteProbeStatus::Passed;
+                for (const auto operation : operations) {
+                    result.output += "probe_result schema=1 operation=" +
+                        std::string(operation) + " status=pass\n";
+                }
+                return result;
+            });
+        cyxwiz::RouteQualificationOptions options;
+        options.probe_executable = root / "fake-probe";
+        options.cache_path = root / "route-qualification-progress.json";
+        options.matrix_id = cyxwiz::kRouteQualificationMatrixId;
+        options.pack_id = "test-pack";
+        options.batch_operations = true;
+        auto second = CudaRouteFixture();
+        second.device_id = 1;
+        std::vector<cyxwiz::RouteQualificationProgress> seen;
+        service.VerifyAll({CudaRouteFixture(), second}, options,
+                          [&](const cyxwiz::RouteQualificationProgress& progress) { seen.push_back(progress); });
+        const auto checking = std::find_if(seen.begin(), seen.end(), [](const auto& progress) {
+            return progress.provider_check_count > 0;
+        });
+        REQUIRE(checking != seen.end());
+        CHECK(checking->device_id == 0);
+        CHECK(checking->provider_id == "cyxwiz.nvidia-cublas-cell");
+        CHECK(checking->provider_family == "fused_attention");
+        CHECK(checking->provider_check_index == 3);
+        CHECK(checking->provider_check_count == 9);
+        CHECK(checking->operation_count == operations.size());
+        for (const auto& progress : seen) {
+            if (progress.device_id == 1 && progress.status == cyxwiz::RouteQualificationRunStatus::Running) {
+                CHECK(progress.provider_check_count == 0);
+                CHECK(progress.provider_id.empty());
+            }
+        }
+    }
+
     SECTION("a pack install is qualified and not rolled back") {
         cyxwiz::RouteQualificationService service(
             [](const cyxwiz::RouteProbeInvocation&,

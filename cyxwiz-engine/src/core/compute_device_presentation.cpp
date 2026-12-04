@@ -207,15 +207,10 @@ std::string JoinWords(const std::vector<std::string>& items) {
     return text;
 }
 
-// The largest relative difference a check accepts:
-// kComputePathCheckTolerance (cyxwiz/neural_provider_dispatch.h), which the
-// installer cannot include (it pulls in the tensor API)
-constexpr double kCheckLimit = 1e-4;
-
-// "0.0001"
+// The largest relative difference a check accepts, as words: "0.0001"
 std::string LimitWords() {
     char buffer[32];
-    std::snprintf(buffer, sizeof(buffer), "%g", kCheckLimit);
+    std::snprintf(buffer, sizeof(buffer), "%g", kComputePathCheckTolerance);
     return buffer;
 }
 
