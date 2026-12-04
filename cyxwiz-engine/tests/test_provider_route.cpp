@@ -1528,7 +1528,8 @@ void TestStrictPathNamesFailedCheck() {
     Check(!plan.IsStrictlyExecutable() &&
               plan.StrictBlockerSummary() ==
                   "The recurrent layer LSTM should run on the NVIDIA provider on CUDA, but would run on ArrayFire: "
-                  "NVIDIA provider failed its check on this device. Run Verify again in Preferences > Devices.",
+                  "NVIDIA provider failed its check on this device. Preferences > Devices shows what failed and the "
+                  "fix; Verify again there once it is fixed.",
           "Strict + path refuses the run and names the failed check: " + plan.StrictBlockerSummary());
 }
 

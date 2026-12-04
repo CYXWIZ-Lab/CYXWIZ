@@ -1416,12 +1416,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                         ui::ProgressLine(total == 0 ? 0.0f
                                                     : static_cast<float>(completed) / static_cast<float>(total),
                                          t.accent);
-                        ImGui::TextWrapped(
-                            "Verifying %s device %d: %s (route %zu of %zu, operation %zu of %zu)",
-                            progress.backend.c_str(), progress.device_id,
-                            progress.operation.c_str(), progress.route_index + 1,
-                            progress.route_count, progress.operation_index + 1,
-                            progress.operation_count);
+                        ImGui::TextWrapped("%s", VerificationProgressText(progress).c_str());
                         if (ui::SecondaryButton(ICON_FA_STOP " Cancel verification")) {
                             route_qualification_service_->Cancel();
                             cyxwiz::AsyncTaskManager::Instance().Cancel(
@@ -1433,6 +1428,8 @@ void ToolbarPanel::RenderPreferencesDialog() {
                             begin_verification(
                                 cyxwiz::Device::GetAvailableDevices(), false);
                         }
+                        ui::Tooltip("Verify every route on this machine; on a GPU this also checks its GPU "
+                                    "provider. The results replace the saved ones");
                         if (training_active) ImGui::EndDisabled();
                         // Failures used to reach only the task log; show them here.
                         const bool task_failed =

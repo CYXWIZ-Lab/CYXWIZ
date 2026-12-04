@@ -477,7 +477,8 @@ TEST_CASE("An absence reason has a name and one sentence saying what to do",
     CHECK(failed_check.reason == BackendFallbackReason::ProviderFailedVerification);
     CHECK(failed_check.fixable);
     CHECK(failed_check.Sentence() ==
-          "NVIDIA provider failed its check on this device. Run Verify again in Preferences > Devices.");
+          "NVIDIA provider failed its check on this device. Preferences > Devices shows what failed and the "
+          "fix; Verify again there once it is fixed.");
     CHECK(DescribeNeuralProviderAbsence(BackendFallbackReason::ProviderFailedVerification, DeviceType::OPENCL).name ==
           "OpenCL provider failed its check on this device");
 
@@ -655,7 +656,8 @@ TEST_CASE("A provider that failed its check on a device is absent there, with it
     const auto absence = WhyNoNeuralProviderServes(checked, NeuralOp::LstmForward);
     CHECK(absence.reason == BackendFallbackReason::ProviderFailedVerification);
     CHECK(absence.Sentence() ==
-          "NVIDIA provider failed its check on this device. Run Verify again in Preferences > Devices.");
+          "NVIDIA provider failed its check on this device. Preferences > Devices shows what failed and the "
+          "fix; Verify again there once it is fixed.");
     // The other device keeps it
     CHECK(serves(other));
     const auto other_pick = registry.FindSupporting(request_on(other));

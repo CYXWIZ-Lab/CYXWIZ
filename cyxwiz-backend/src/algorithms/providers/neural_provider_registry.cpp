@@ -497,7 +497,7 @@ NeuralProviderAbsence DescribeAbsence(BackendFallbackReason reason, DeviceType p
     switch (reason) {
     case R::ProviderFailedVerification:
         absence.name = provider + " provider failed its check on this device";
-        absence.fix = "Run Verify again in Preferences > Devices.";
+        absence.fix = "Preferences > Devices shows what failed and the fix; Verify again there once it is fixed.";
         break;
     case R::ProviderLoadFailed: {
         // The file is there: installing the pack again is not the first fix

@@ -138,6 +138,7 @@ InstallerVerificationSummary BuildInstallerVerificationSummary(
     }
 
     summary.evidence_available = true;
+    summary.captured_at = snapshot->captured_at;
     summary.evidence_matches_runtime =
         !active_runtime.runtime_set_id.empty() &&
         snapshot->runtime_set_id == active_runtime.runtime_set_id &&

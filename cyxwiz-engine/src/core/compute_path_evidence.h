@@ -77,4 +77,8 @@ ComputePathEvidenceSummary ApplyComputePathEvidence(const RouteQualificationSnap
                                                     const std::vector<DeviceInfo>& devices,
                                                     const LoadedProviderModuleLookup& loaded = LoadedProviderModuleNow);
 
+// What the process's last ApplyComputePathEvidence did, entry by entry (the
+// provider lines of Preferences > Devices); empty before the first.
+std::vector<ComputePathEvidenceApplied> LastAppliedComputePathEvidence();
+
 }  // namespace cyxwiz

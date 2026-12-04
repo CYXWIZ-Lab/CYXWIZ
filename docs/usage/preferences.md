@@ -156,6 +156,13 @@ See [Strict + path and the expected path](gpu_providers.md#strict--path-and-the-
 for what a run's expected path is, and
 [What runs on my hardware](compute_paths_by_device.md) for the table.
 
+Below the policy, each device has a card with one row per route. A GPU
+route's row also has a **GPU provider** line: the provider, its version and
+whether its check passed. **Verify** and **Verify again** check the provider
+too. See
+[What Preferences > Devices shows](gpu_providers.md#what-preferences--devices-shows)
+for each status and the provider's Details.
+
 An Engine older than 1.0.8 reads Strict + path as Strict (it calls it Strict
 residency). When it saves a device or policy choice of its own, the level
 becomes Strict.

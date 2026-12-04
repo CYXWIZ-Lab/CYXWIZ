@@ -68,6 +68,13 @@ size_t CountPassedOperations(const std::string& output) {
     return count;
 }
 
+// The provider checks a batch probe runs after the route's operations
+// (provider_plan_json, then per entry a provider_event "check=begin" line and
+// a provider_result_json line).
+constexpr std::string_view kProviderPlanLine = "provider_plan_json=";
+constexpr std::string_view kProviderResultLine = "provider_result_json=";
+constexpr std::string_view kProviderEventLine = "provider_event ";
+
 // The provider checks a batch probe has begun (its "provider_event ...
 // check=begin" lines, one per provider entry, after the route's operations)
 size_t CountProviderChecksBegun(const std::string& output) {
@@ -83,6 +90,45 @@ size_t CountProviderChecksBegun(const std::string& output) {
     return count;
 }
 
+// The provider check a batch probe began last: its provider and family (the
+// "check=begin" line's fields), its place, and the plan's count
+struct ProviderCheckBegun {
+    std::string provider_id;
+    std::string family;
+    size_t index = 0;
+    size_t count = 0;
+};
+
+ProviderCheckBegun LatestProviderCheckBegun(std::string_view output) {
+    ProviderCheckBegun begun;
+    const auto field = [](std::string_view line, std::string_view key) {
+        const size_t at = line.find(key);
+        if (at == std::string_view::npos) return std::string();
+        const size_t start = at + key.size();
+        const size_t end = line.find(' ', start);
+        return std::string(line.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start));
+    };
+    size_t start = 0;
+    while (start < output.size()) {
+        size_t end = output.find('\n', start);
+        if (end == std::string_view::npos) end = output.size();
+        std::string_view line = output.substr(start, end - start);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (line.substr(0, kProviderPlanLine.size()) == kProviderPlanLine) {
+            const auto plan = nlohmann::json::parse(line.substr(kProviderPlanLine.size()), nullptr, false);
+            if (plan.is_object() && plan.contains("entries") && plan.at("entries").is_array())
+                begun.count = plan.at("entries").size();
+        } else if (line.substr(0, kProviderEventLine.size()) == kProviderEventLine &&
+                   line.find(" check=begin") != std::string_view::npos) {
+            ++begun.index;
+            begun.family = field(line, " family=");
+            begun.provider_id = field(line, " provider=");
+        }
+        start = end + 1;
+    }
+    return begun;
+}
+
 // Each operation that passes, and each provider check that begins, gives
 // the batch probe one more per-operation window
 void ExtendBatchDeadline(const RouteProbeInvocation& invocation,
@@ -90,11 +136,18 @@ void ExtendBatchDeadline(const RouteProbeInvocation& invocation,
                          std::chrono::steady_clock::time_point& deadline) {
     if (invocation.per_operation_timeout.count() <= 0) return;
     const size_t passed = CountPassedOperations(output);
-    const size_t now_progressed = passed + CountProviderChecksBegun(output);
+    const size_t checks_begun = CountProviderChecksBegun(output);
+    const size_t now_progressed = passed + checks_begun;
     if (now_progressed <= progressed) return;
     progressed = now_progressed;
     deadline = std::chrono::steady_clock::now() + invocation.per_operation_timeout;
     if (invocation.on_operation_passed) invocation.on_operation_passed(passed);
+    if (checks_begun > 0 && invocation.on_provider_check_began) {
+        const ProviderCheckBegun begun = LatestProviderCheckBegun(output);
+        if (begun.index > 0)
+            invocation.on_provider_check_began(begun.provider_id, begun.family, begun.index,
+                                               (std::max)(begun.count, begun.index));
+    }
 }
 
 std::string CurrentRuntimeVersion() {
@@ -131,13 +184,6 @@ std::string LastField(const std::string& text, std::string_view prefix) {
     }
     return result;
 }
-
-// The provider checks a batch probe runs after the route's operations
-// (provider_plan_json, then per entry a provider_event "check=begin" line and
-// a provider_result_json line).
-constexpr std::string_view kProviderPlanLine = "provider_plan_json=";
-constexpr std::string_view kProviderResultLine = "provider_result_json=";
-constexpr std::string_view kProviderEventLine = "provider_event ";
 
 // Each line of the probe's output, without its line end
 template <typename Visit>
@@ -1352,6 +1398,15 @@ RouteQualificationRunResult RouteQualificationService::Verify(
                 const size_t next = (std::min)(passed, operations.size() - 1);
                 progress.operation_index = next;
                 progress.operation = std::string(operations[next]);
+                SetProgress(progress, on_progress);
+            };
+            invocation.on_provider_check_began = [&](const std::string& provider_id, const std::string& family,
+                                                     size_t index, size_t count) {
+                progress.provider_id = provider_id;
+                progress.provider_family = family;
+                progress.provider_check_index = index;
+                progress.provider_check_count = count;
+                progress.message = "Checking the GPU provider";
                 SetProgress(progress, on_progress);
             };
             const auto probe = runner_(invocation, [this] {

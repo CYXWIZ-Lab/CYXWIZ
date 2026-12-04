@@ -706,6 +706,80 @@ const char *RouteStatusIcon(ComputeRouteStatus status) {
   }
 }
 
+// A GPU route's provider line, as in the Engine: "GPU provider", the name,
+// the state, and what it runs or what failed with the fix.
+void RenderProviderLine(const ComputeProviderView &provider) {
+  const ImVec4 colour = RouteStatusColor(provider.status);
+  ImGui::TextColored(colour, "%s", RouteStatusIcon(provider.status));
+  ImGui::SameLine();
+  ImGui::BeginGroup();
+  ImGui::PushTextWrapPos(0.0f);
+  ImGui::TextDisabled("GPU provider");
+  ImGui::SameLine();
+  ImGui::TextUnformatted(provider.name.c_str());
+  const std::string state = "\xC2\xB7 " + provider.state_text;
+  ImGui::SameLine();
+  if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(state.c_str()).x)
+    ImGui::NewLine();
+  ImGui::TextColored(colour, "%s", state.c_str());
+  if (!provider.text.empty())
+    ImGui::TextDisabled("%s", provider.text.c_str());
+  ImGui::PopTextWrapPos();
+  ImGui::EndGroup();
+}
+
+// Under Details: the provider's module, then one line per check.
+void RenderProviderDetails(const ComputeProviderView &provider) {
+  ImGui::Spacing();
+  ImGui::Text("GPU provider");
+  for (const auto &detail : provider.details) {
+    ImGui::TextDisabled("%s:", detail.first.c_str());
+    ImGui::SameLine();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(detail.second.c_str());
+    ImGui::PopTextWrapPos();
+  }
+  if (!provider.checks.empty() &&
+      ImGui::BeginTable("checks", 4, ImGuiTableFlags_SizingStretchProp)) {
+    ImGui::TableSetupColumn("what", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+    ImGui::TableSetupColumn("check", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+    ImGui::TableSetupColumn("difference", ImGuiTableColumnFlags_WidthStretch,
+                            1.2f);
+    ImGui::TableSetupColumn("time", ImGuiTableColumnFlags_WidthStretch, 0.7f);
+    ImGui::TableNextRow();
+    for (const char *heading : {"What it runs", "Check",
+                                "Largest difference from ArrayFire",
+                                "Check time"}) {
+      ImGui::TableNextColumn();
+      ImGui::PushTextWrapPos(0.0f);
+      ImGui::TextDisabled("%s", heading);
+      ImGui::PopTextWrapPos();
+    }
+    for (const auto &check : provider.checks) {
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn();
+      ImGui::PushTextWrapPos(0.0f);
+      ImGui::TextUnformatted(check.what.c_str());
+      ImGui::TableNextColumn();
+      ImGui::TextColored(RouteStatusColor(check.status), "%s",
+                         check.result.c_str());
+      ImGui::PopTextWrapPos();
+      if (!check.detail.empty() && ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", check.detail.c_str());
+      ImGui::TableNextColumn();
+      ImGui::TextUnformatted(check.largest_difference.c_str());
+      ImGui::TableNextColumn();
+      ImGui::TextUnformatted(check.check_time.c_str());
+    }
+    ImGui::EndTable();
+  }
+  if (!provider.checks_note.empty()) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("%s", provider.checks_note.c_str());
+    ImGui::PopTextWrapPos();
+  }
+}
+
 // Same device cards and wording as CyxWiz Engine > Preferences > Compute
 // devices (shared presentation model); read-only because verification runs
 // in the Engine.
@@ -725,6 +799,7 @@ void RenderVerificationSummary(const InstallerVerificationSummary &summary) {
 
   RouteQualificationSnapshot evidence;
   evidence.routes = summary.records;
+  evidence.captured_at = summary.captured_at;
   auto inputs = ComputeRouteInputsFromEvidence(evidence);
   for (auto &input : inputs) {
     for (const auto &route : summary.routes) {
@@ -786,7 +861,12 @@ void RenderVerificationSummary(const InstallerVerificationSummary &summary) {
         for (const auto &badge : route.badges) {
           ImGui::TextColored(kWarning, "%s", badge.c_str());
         }
+        if (route.provider && !route.provider->badge.empty()) {
+          ImGui::TextColored(kWarning, "%s", route.provider->badge.c_str());
+        }
         ImGui::PopTextWrapPos();
+        if (route.provider)
+          RenderProviderLine(*route.provider);
         ImGui::EndTable();
       }
       if (ImGui::TreeNodeEx("Details", ImGuiTreeNodeFlags_SpanAvailWidth)) {
@@ -797,6 +877,8 @@ void RenderVerificationSummary(const InstallerVerificationSummary &summary) {
           ImGui::TextUnformatted(detail.second.c_str());
           ImGui::PopTextWrapPos();
         }
+        if (route.provider)
+          RenderProviderDetails(*route.provider);
         ImGui::TreePop();
       }
       ImGui::PopID();

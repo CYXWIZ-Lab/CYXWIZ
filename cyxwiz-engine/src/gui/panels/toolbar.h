@@ -30,6 +30,7 @@ namespace cyxwiz {
     enum class DeviceType;
     struct DeviceInfo;
     class RouteQualificationService;
+    struct RouteQualificationProgress;
     namespace runtime {
         class BackendPackLifecycleService;
     }
@@ -385,6 +386,8 @@ private:
         std::function<void(size_t)> request_device;
     };
     void RenderComputeDeviceCards(const ComputeDeviceCardsContext& context);
+    // The line under Verify all while it runs (the shared presentation's words)
+    static std::string VerificationProgressText(const RouteQualificationProgress& progress);
 
     // Command Palette functionality
     void RenderCommandPalette();

@@ -6,11 +6,16 @@
 
 #include <algorithm>
 #include <map>
+#include <mutex>
 #include <utility>
 
 namespace cyxwiz {
 
 namespace {
+
+// The last ApplyComputePathEvidence's entries (LastAppliedComputePathEvidence)
+std::mutex g_last_applied_mutex;
+std::vector<ComputePathEvidenceApplied> g_last_applied;
 
 bool IsGpuRoute(DeviceType type) {
     return type == DeviceType::CUDA || type == DeviceType::OPENCL || type == DeviceType::ONEAPI;
@@ -189,7 +194,16 @@ ComputePathEvidenceSummary ApplyComputePathEvidence(const RouteQualificationSnap
             summary.lifted.push_back(ProviderOnDevice(verdict.provider_id, verdict.target));
         }
     }
+    {
+        std::lock_guard<std::mutex> lock(g_last_applied_mutex);
+        g_last_applied = summary.entries;
+    }
     return summary;
+}
+
+std::vector<ComputePathEvidenceApplied> LastAppliedComputePathEvidence() {
+    std::lock_guard<std::mutex> lock(g_last_applied_mutex);
+    return g_last_applied;
 }
 
 }  // namespace cyxwiz
