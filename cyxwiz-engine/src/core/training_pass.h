@@ -40,14 +40,17 @@ struct TrainingStepInput {
     size_t size = 0;
     bool last = false;
     bool language_model = false;  // a sequence batch with next-token targets
-    int64_t ignore_index = -100;  // a sequence batch's padded targets
+    int64_t ignore_index = -100;  // a sequence batch's padded targets (the run's label policy)
 };
 
 // One pass's batches from a row batcher or a sequence batcher.
 class TrainingPassBatches {
 public:
     explicit TrainingPassBatches(IBatcher& batcher) : rows_(&batcher) {}
-    explicit TrainingPassBatches(ISequenceBatcher& batcher) : sequences_(&batcher) {}
+    // `ignore_index`: the run's label policy's (LabelPolicy::ignore_index),
+    // the id its padded targets hold; the loss weight and the metrics skip it.
+    TrainingPassBatches(ISequenceBatcher& batcher, int64_t ignore_index)
+        : sequences_(&batcher), ignore_index_(ignore_index) {}
 
     bool Sequences() const { return sequences_ != nullptr; }
     size_t NumBatches() const { return rows_ ? rows_->GetNumBatches() : sequences_->GetNumBatches(); }
@@ -62,11 +65,12 @@ public:
     bool CanSkip() const { return sequences_ != nullptr; }
     void Skip(size_t batches);
     // The next batch into step; false at the pass's end.
-    bool Next(const TrainingConfiguration& config, TrainingStepInput& step);
+    bool Next(TrainingStepInput& step);
 
 private:
     IBatcher* rows_ = nullptr;
     ISequenceBatcher* sequences_ = nullptr;
+    int64_t ignore_index_ = -100;
     Batch row_batch_;
     SequenceBatch sequence_batch_;
 };
@@ -84,7 +88,8 @@ LossAggregationWeightValue ResolveLossAggregationWeight(const Loss& loss, size_t
 LossAggregationWeightValue StepLossWeight(const Loss& loss, const TrainingStepInput& step);
 // Target tokens that count toward the loss (not ignore_index).
 size_t CountValidTargetTokens(const Tensor& targets, int64_t ignore_index);
-// The class index a classification loss skips, when the loss has one.
+// The class index a classification loss skips, when the loss has one
+// (Cross Entropy, NLL: RunIgnoreIndex).
 std::optional<int> ClassificationMetricIgnoreIndex(const TrainingConfiguration& config);
 
 // The model's output for a row batch: sparse CSR rows through the model's

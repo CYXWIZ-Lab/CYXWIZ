@@ -1856,26 +1856,6 @@ bool BuildSequential(
     return true;
 }
 
-int ResolveCrossEntropyIgnoreIndex(const TrainingConfiguration& config) {
-    auto it = config.loss_params.find("ignore_index");
-    if (it != config.loss_params.end() && !it->second.empty()) {
-        try {
-            return std::stoi(it->second);
-        } catch (...) {
-            spdlog::warn("TrainingExecutor: ignoring invalid CrossEntropy "
-                         "ignore_index='{}'", it->second);
-        }
-    }
-    if (config.sequence_batch.enabled &&
-        config.sequence_batch.create_causal_lm_targets) {
-        return config.sequence_batch.target_ignore_index;
-    }
-    if (config.sequence_batch.enabled) {
-        return config.sequence_batch.ignore_index;
-    }
-    return -100;
-}
-
 ResolvedOptimizerConfiguration ResolveOptimizerConfigurationImpl(
     const TrainingConfiguration& config) {
     ResolvedOptimizerConfiguration out;
@@ -1951,6 +1931,15 @@ std::unique_ptr<Optimizer> BuildOptimizerFromConfigImpl(
     }
 }
 
+// The loss's ignore_index: a token-tagging or causal-LM run's label policy
+// holds the run's one value (its batcher filled the padded targets with it,
+// TOFIX242 2.4f); other runs take RunIgnoreIndex.
+int LossIgnoreIndex(const TrainingConfiguration& config, const LabelPolicy* labels) {
+    if (labels && (labels->mode == LabelMode::SequenceTags || labels->mode == LabelMode::CausalLM))
+        return labels->ignore_index;
+    return RunIgnoreIndex(config);
+}
+
 ResolvedLossConfiguration ResolveLossConfigurationImpl(
     const TrainingConfiguration& config, const LabelPolicy* labels = nullptr) {
     ResolvedLossConfiguration out;
@@ -1961,7 +1950,7 @@ ResolvedLossConfiguration ResolveLossConfigurationImpl(
     switch (config.loss_type) {
         case gui::NodeType::CrossEntropyLoss:
             out.ignore_index_applicable = true;
-            out.ignore_index = ResolveCrossEntropyIgnoreIndex(config);
+            out.ignore_index = LossIgnoreIndex(config, labels);
             out.class_weights_applicable = true;
             out.class_weights = ResolveCrossEntropyClassWeights(config, labels);
             out.label_smoothing_applicable = true;
@@ -1986,7 +1975,7 @@ ResolvedLossConfiguration ResolveLossConfigurationImpl(
             break;
         case gui::NodeType::NLLLoss:
             out.ignore_index_applicable = true;
-            out.ignore_index = ResolveCrossEntropyIgnoreIndex(config);
+            out.ignore_index = LossIgnoreIndex(config, labels);
             break;
         case gui::NodeType::SoftDiceLoss:
             out.smooth = ResolveLossFloatParam(
@@ -2303,6 +2292,25 @@ Tensor LoadEmbeddingWeightsTextFile(const std::string& path,
 }
 
 } // namespace
+
+int RunIgnoreIndex(const TrainingConfiguration& config) {
+    auto it = config.loss_params.find("ignore_index");
+    if (it != config.loss_params.end() && !it->second.empty()) {
+        try {
+            return std::stoi(it->second);
+        } catch (...) {
+            spdlog::warn("TrainingExecutor: ignoring invalid {} ignore_index='{}'", config.GetLossName(), it->second);
+        }
+    }
+    if (config.sequence_batch.enabled &&
+        config.sequence_batch.create_causal_lm_targets) {
+        return config.sequence_batch.target_ignore_index;
+    }
+    if (config.sequence_batch.enabled) {
+        return config.sequence_batch.ignore_index;
+    }
+    return -100;
+}
 
 bool InspectEmbeddingWeightsFile(const std::string& path, size_t& rows, size_t& cols, std::string& error) {
     return ReadEmbeddingWeightsText(path, rows, cols, nullptr, error);

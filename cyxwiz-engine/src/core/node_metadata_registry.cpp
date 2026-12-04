@@ -3835,7 +3835,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          {"Labels", PinType::Labels, true, "Class labels [N] or token labels [N,T]"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
-         {"ignore_index", "int", "-100", "Padding label ignore index", {}, ""},
+         {"ignore_index", "int", "-100", "Target id the loss skips (-100, as PyTorch). Token tagging and language models: the padded tags, and the positions without a next token, hold this id, and the token accuracy and entity scores leave it out. One value for the padding, the loss and the metrics: it replaces the NER Sequence Builder's or the Data Loader's own ignore_index", {}, ""},
          {"label_smoothing", "float", "0.0", "Label smoothing", {}, ""},
          {"class_weight", "enum", "none", "Class weight mode. none: every class counts the same. manual: the Manual per-class weights, one per class output. balanced: n / (K x n_c) from the Train part's class counts (n Train rows, K class outputs, n_c rows of class c), worked out once when the run starts, for every kind of data (tables in memory or on disk, sparse sets, images, audio). The Local Debug step and the Smoke Run use the run's weights, from the Train part of their data; Run Test uses the weights of the run that trained the model (a loaded checkpoint's are worked out again from the training data's Train part). The weighted loss divides by the weight sum (PyTorch's class-index mean), with a One-Hot node too. A class with no Train rows, or data with no class labels to count, stops the run with the reason", {"none", "manual", "balanced"}, ""},
          {"class_weights", "string", "", "Manual per-class weights, one per class output in class order, e.g. [1, 4] (class_weight manual)", {}, ""}},
@@ -3956,7 +3956,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          {"Labels", PinType::Labels, true, "Class labels"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
-         {"ignore_index", "int", "-100", "Padding label ignore index", {}, ""}},
+         {"ignore_index", "int", "-100", "Target id the loss skips (-100, as PyTorch). Token tagging: the padded tags hold this id and the token accuracy and entity scores leave it out. One value for the padding, the loss and the metrics: it replaces the NER Sequence Builder's or the Data Loader's own ignore_index", {}, ""}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Adam, NodeCategory::Training, "Adam", ICON_FA_GRADUATION_CAP,
@@ -4430,7 +4430,7 @@ void NodeMetadataRegistry::InitializeTextNodes() {
          {"tag_column", "string", "ner_tags", "NER tag column", {}, ""},
          {"sentence_id_column", "string", "", "Optional sentence id column", {}, ""},
          {"max_sequence_length", "int", "0", "Max sequence length (0 = infer)", {}, ""},
-         {"ignore_index", "int", "-100", "Padding label ignore index", {}, ""},
+         {"ignore_index", "int", "-100", "Tag id the padded positions hold. Training uses the loss's ignore_index instead when the Cross Entropy or NLL loss sets one (one value for the padding, the loss and the metrics; the run log says so); this value when the loss sets none, and in the Data Studio preview table", {}, ""},
         {"create_attention_mask", "bool", "true", "Create attention mask", {}, ""}},
         NodeImplementationStatus::Implemented}, NodePropertiesEditor::Custom));
 

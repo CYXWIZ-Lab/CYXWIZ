@@ -93,6 +93,11 @@ bool SameClasses(const LabelPolicy* a, const LabelPolicy* b) {
 }  // namespace
 
 std::shared_ptr<const LabelPolicy> TestExecutor::TestLabels(const TestRoleBatcher& role) const {
+    if (trained_ && role.sequences) {
+        // Token windows: TestCausalSequence checks the vocabulary; the trained
+        // run's ignore_index is the windows' (TrainedGraphChange compares it).
+        return trained_->labels ? trained_->labels : role.labels;
+    }
     if (trained_) {
         // The role numbered its classes from the Train rows as training did;
         // the same classes mean the same numbering, and the trained run's
@@ -104,7 +109,7 @@ std::shared_ptr<const LabelPolicy> TestExecutor::TestLabels(const TestRoleBatche
                                      "; train again, or test with the data the model trained on");
         return trained_->labels;
     }
-    if (role.labels)
+    if (role.labels && !role.sequences)
         spdlog::info("TestExecutor: the model has no label policy kept with it (a model loaded from a file): its "
                      "classes and class weights are rebuilt from the training data's Train rows, as training made "
                      "them ({})",
@@ -444,7 +449,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                 spdlog::info("TestExecutor: quick test stopped after {} batches", batch_num);
                 break;
             }
-            if (!batches.Next(config_, step)) break;
+            if (!batches.Next(step)) break;
             ++batch_num;
 
             // The observer comes off the shared model even when the forward
@@ -768,7 +773,7 @@ void TestExecutor::TestMetricLearning(IBatcher& rows, int batch_size) {
     int loss_batches = 0;
     while (!ShouldStop() && !batches.Complete()) {
         if (batch_limit_ > 0 && loss_batches >= batch_limit_) break;
-        if (!batches.Next(config_, step)) break;
+        if (!batches.Next(step)) break;
         EvaluateStep(*model_, *loss_, config_, step, sums);
         ++loss_batches;
     }

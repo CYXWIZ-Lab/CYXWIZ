@@ -2118,7 +2118,9 @@ void AddNERSequenceBuilderTruth(NodeTruthReport& report, const MLNode& node) {
         "-100",
         TruthOwner::Compiler,
         true,
-        false));
+        false,
+        "Training pads with the loss's ignore_index when the Cross Entropy or NLL loss sets one; this value "
+        "when it does not."));
     report.properties.push_back(ResolveIntProperty(
         node,
         "Target ignore index",

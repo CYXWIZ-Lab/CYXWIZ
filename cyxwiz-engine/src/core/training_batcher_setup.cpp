@@ -5,6 +5,7 @@
 #include "data_budget.h"
 #include "label_column_resolver.h"
 #include "label_vocabulary.h"
+#include "model_builder.h"
 #include "classification_decision.h"
 #include "prefetch_batcher.h"
 #include "split_partitioning.h"
@@ -313,6 +314,15 @@ std::shared_ptr<const LabelPolicy> ItemLabelPolicy(const TrainingConfiguration& 
         policy->text_classes.emplace(class_names[c], static_cast<int32_t>(c));
     if (IsBalancedClassWeightRequest(config)) policy->class_weights = BalancedClassWeights(*policy);
     LogLabelPolicy(*policy);
+    return policy;
+}
+
+std::shared_ptr<const LabelPolicy> SequenceLabelPolicy(const TrainingConfiguration& config, size_t outputs) {
+    if (!config.sequence_batch.enabled) return nullptr;
+    auto policy = std::make_shared<LabelPolicy>();
+    policy->mode = config.sequence_batch.create_causal_lm_targets ? LabelMode::CausalLM : LabelMode::SequenceTags;
+    policy->num_classes = outputs;
+    policy->ignore_index = RunIgnoreIndex(config);
     return policy;
 }
 

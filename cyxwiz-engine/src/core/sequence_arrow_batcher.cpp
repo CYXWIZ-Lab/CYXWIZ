@@ -1,6 +1,9 @@
 #include "sequence_arrow_batcher.h"
 
 #include "arrow_dataset.h"
+#include "label_policy.h"
+#include "model_builder.h"
+#include "training_batcher_setup.h"
 #include "ner_sequence_builder.h"
 #include "sequence_model_input.h"
 #include "sequence_token_window_input.h"
@@ -284,8 +287,10 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromWindowSources(
     batcher.drop_last = config.drop_last;
     batcher.create_attention_mask = config.sequence_batch.create_attention_mask;
     batcher.create_causal_lm_targets = true;
-    batcher.tag_ignore_index = config.sequence_batch.ignore_index;
-    batcher.target_ignore_index = config.sequence_batch.target_ignore_index;
+    // The run's one ignore_index (TOFIX242 2.4f): the loss's when it sets one.
+    result.labels = SequenceLabelPolicy(config, vocabulary.Size());
+    batcher.tag_ignore_index = result.labels->ignore_index;
+    batcher.target_ignore_index = result.labels->ignore_index;
     batcher.seed = static_cast<uint32_t>(std::max(0, config.dataloader_seed));
     batcher.word_pad_id = vocabulary.PadIndex();
 
@@ -511,10 +516,11 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
             config.sequence_batch.create_attention_mask;
         builder_config.batcher.create_causal_lm_targets =
             config.sequence_batch.create_causal_lm_targets;
-        builder_config.batcher.tag_ignore_index =
-            config.sequence_batch.ignore_index;
-        builder_config.batcher.target_ignore_index =
-            config.sequence_batch.target_ignore_index;
+        // The run's one ignore_index (TOFIX242 2.4f): the loss's when it sets
+        // one, so a builder's -1 beside the loss's -100 pads with -100.
+        const int ignore_index = RunIgnoreIndex(config);
+        builder_config.batcher.tag_ignore_index = ignore_index;
+        builder_config.batcher.target_ignore_index = ignore_index;
         builder_config.batcher.seed =
             static_cast<uint32_t>(std::max(0, config.dataloader_seed));
         const float dev_ratio = validation ? 0.0f : config.val_ratio;
@@ -585,6 +591,7 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
             result.sequence_length=static_cast<size_t>(encoded_context);
             result.token_vocabulary_size=encoded_vocabulary.Size();
             result.word_pad_id=encoded_vocabulary.PadIndex();
+            result.labels=SequenceLabelPolicy(config,result.id_to_label.size());
             result.batcher=std::make_unique<SequenceBatcher>(std::move(encoded_samples),builder_config.batcher);
             return result;
         }
@@ -599,6 +606,7 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
         result.tag_vocabulary_size = build.tag_vocabulary.Size();
         result.word_pad_id = build.batcher_config.word_pad_id;
         result.pos_pad_id = build.batcher_config.pos_pad_id;
+        result.labels = SequenceLabelPolicy(config, result.id_to_label.size());
         result.batcher = std::make_unique<SequenceBatcher>(
             std::move(build.samples), build.batcher_config);
     } catch (const std::exception& ex) {
@@ -626,6 +634,10 @@ void ApplySequenceBatcherBuildResultToTrainingConfig(
         config.sequence_batch.expected_token_vocabulary = build.id_to_label;
     config.sequence_batch.word_pad_id = build.word_pad_id;
     config.sequence_batch.pos_pad_id = build.pos_pad_id;
+    if (build.labels) {
+        config.sequence_batch.ignore_index = build.labels->ignore_index;
+        config.sequence_batch.target_ignore_index = build.labels->ignore_index;
+    }
 
     bool embedding_vocab_applied = false;
     int last_time_distributed = -1;

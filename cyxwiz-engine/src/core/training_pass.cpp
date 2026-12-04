@@ -17,7 +17,7 @@ void TrainingPassBatches::Skip(size_t batches) {
     sequences_->SkipBatches(batches);
 }
 
-bool TrainingPassBatches::Next(const TrainingConfiguration& config, TrainingStepInput& step) {
+bool TrainingPassBatches::Next(TrainingStepInput& step) {
     step = TrainingStepInput{};
     if (rows_) {
         row_batch_ = rows_->GetNextBatch();
@@ -36,8 +36,7 @@ bool TrainingPassBatches::Next(const TrainingConfiguration& config, TrainingStep
     step.sequence = &sequence_batch_;
     step.language_model = sequence_batch_.HasTargetIds();
     step.targets = step.language_model ? &sequence_batch_.target_ids : &sequence_batch_.tag_ids;
-    step.ignore_index =
-        step.language_model ? config.sequence_batch.target_ignore_index : config.sequence_batch.ignore_index;
+    step.ignore_index = ignore_index_;
     step.size = sequence_batch_.size;
     step.last = sequence_batch_.last;
     return true;
@@ -82,9 +81,11 @@ size_t CountValidTargetTokens(const Tensor& targets, int64_t ignore_index) {
 }
 
 std::optional<int> ClassificationMetricIgnoreIndex(const TrainingConfiguration& config) {
-    const auto loss_config = ResolveLossConfiguration(config);
-    if (!loss_config.ignore_index_applicable) return std::nullopt;
-    return loss_config.ignore_index;
+    // The run's one value, read alone: resolving the whole loss here worked
+    // out its class weights too, without the run's label policy.
+    if (config.loss_type != gui::NodeType::CrossEntropyLoss && config.loss_type != gui::NodeType::NLLLoss)
+        return std::nullopt;
+    return RunIgnoreIndex(config);
 }
 
 Tensor ForwardRows(IExecutableModel& model, const TrainingConfiguration& config, const Batch& batch) {

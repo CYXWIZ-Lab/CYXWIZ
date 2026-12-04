@@ -8439,6 +8439,13 @@ add_executable(test_oracle_train
 )
 configure_training_executor_harness(test_oracle_train)
 
+# One ignore_index for token tagging (TOFIX242 2.4f): an NER Sequence Builder's
+# value beside the loss's pads with the loss's, trains as a -100 / -100 run.
+add_executable(test_sequence_ignore_index
+    tests/test_sequence_ignore_index.cpp
+)
+configure_training_executor_harness(test_sequence_ignore_index)
+
 # ===== Oracle level 3: tabular data end to end against Python (TOFIX228 1.6):
 # CSV -> Data Input -> StandardScaler with the training split -> the Arrow
 # batchers -> TrainingExecutor. Fixtures: tests/computation_truth/fixtures/
@@ -9793,6 +9800,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_class_weights
     test_role_transform
     test_run_test_trained_labels
+    test_sequence_ignore_index
     test_sparse_feature_dataset_batcher
     test_sparse_training_executor
     test_training_batcher_setup

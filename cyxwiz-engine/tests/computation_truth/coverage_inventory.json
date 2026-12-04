@@ -678,7 +678,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/classification.h",
    "status": "covered",
-   "checks": "forward and gradient vs PyTorch (12 cases: rank 1-3, index and soft targets, weights, ignore_index, label smoothing); also a Linear+CE+SGD gradient-accumulation trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); class_weight=balanced from the Train part of a table (in memory, on disk), images and audio, against nn.CrossEntropyLoss(weight=w) on the 5:1 fixture; with manual weights and a One-Hot node a table and images serve class indices and the loss divides by the weight sum, nn.CrossEntropyLoss(weight=[1, 4]) on the 5:1 fixture; Run Test reads the trained run's balanced weights (the fixture's) and gives the run's test loss for a table in memory, on disk, a supplied Test table, a sparse set, images and audio",
+   "checks": "forward and gradient vs PyTorch (12 cases: rank 1-3, index and soft targets, weights, ignore_index, label smoothing); also a Linear+CE+SGD gradient-accumulation trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); class_weight=balanced from the Train part of a table (in memory, on disk), images and audio, against nn.CrossEntropyLoss(weight=w) on the 5:1 fixture; with manual weights and a One-Hot node a table and images serve class indices and the loss divides by the weight sum, nn.CrossEntropyLoss(weight=[1, 4]) on the 5:1 fixture; Run Test reads the trained run's balanced weights (the fixture's) and gives the run's test loss for a table in memory, on disk, a supplied Test table, a sparse set, images and audio; token tagging pads with the loss's ignore_index: an NER Sequence Builder's -1 beside the loss's -100 trains bitwise as -100 / -100 (the run test_oracle_train holds to nn.CrossEntropyLoss(ignore_index=-100) on the bilstm_tagger trajectory), the metrics counting the real tokens only",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -715,6 +715,9 @@
      "cases": [
       "cases/weighted_ce_five_to_one"
      ]
+    },
+    {
+     "test": "test_sequence_ignore_index"
     }
    ],
    "gap": ""
@@ -1748,7 +1751,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/classification.h",
    "status": "covered",
-   "checks": "forward and gradient vs PyTorch (5 cases incl. ignore_index, class-last rank 3); ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); every kind of data (a table in memory and on disk, images, audio) serves NLL int class indices and gives nn.NLLLoss's value on the 5:1 fixture, and an NLL graph trains on a table",
+   "checks": "forward and gradient vs PyTorch (5 cases incl. ignore_index, class-last rank 3); ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); every kind of data (a table in memory and on disk, images, audio) serves NLL int class indices and gives nn.NLLLoss's value on the 5:1 fixture, and an NLL graph trains on a table; token tagging pads with the loss's ignore_index: an NER Sequence Builder's -1 beside the loss's -100 trains bitwise as -100 / -100, the metrics counting the real tokens only",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -1763,6 +1766,9 @@
      "cases": [
       "cases/nll_five_to_one"
      ]
+    },
+    {
+     "test": "test_sequence_ignore_index"
     }
    ],
    "gap": ""

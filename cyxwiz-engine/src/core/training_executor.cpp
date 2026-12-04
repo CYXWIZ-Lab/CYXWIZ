@@ -872,7 +872,11 @@ void TrainingExecutor::Train(
     // from the Train part's class counts, for every kind of data (TOFIX242
     // 2.4c, TRN-02). A run that reads no class label has no counts: it stops
     // with the reason instead of training unweighted (TOFIX223 0.16).
-    label_policy_ = roles.labels;
+    // Token tagging and causal LM (TOFIX242 2.4f): the policy holds the
+    // run's one ignore_index, which the batcher filled the padded targets
+    // with (RunIgnoreIndex); the loss and the metrics read it here.
+    label_policy_ =
+        batchers_.sequences ? SequenceLabelPolicy(config_, batchers_.sequence_labels.size()) : roles.labels;
     try {
         if (IsBalancedClassWeightRequest(config_) && (!label_policy_ || label_policy_->class_weights.empty()))
             throw std::runtime_error(
@@ -1406,7 +1410,7 @@ void TrainingExecutor::Train(
         // One epoch loop for every kind of batch (TOFIX242 2.2c)
         size_t pass_samples = 0;
         if (active_sequence_batcher) {
-            TrainingPassBatches batches(*active_sequence_batcher);
+            TrainingPassBatches batches(*active_sequence_batcher, label_policy_->ignore_index);
             pass_samples = RunTrainingEpoch(batches, epoch, batch_cb);
         } else if (active_train_ibatcher) {
             TrainingPassBatches batches(*active_train_ibatcher);
@@ -1445,7 +1449,7 @@ void TrainingExecutor::Train(
         if (should_validate_this_epoch && active_sequence_batcher) {
             active_sequence_batcher->SetPhase(BatcherPhase::Val);
             if (active_sequence_batcher->HasPhase(BatcherPhase::Val) && active_sequence_batcher->GetNumSamples() > 0) {
-                TrainingPassBatches validation(*active_sequence_batcher);
+                TrainingPassBatches validation(*active_sequence_batcher, label_policy_->ignore_index);
                 validation_ran_this_epoch = RunValidation(validation);
             } else {
                 validation_ran_this_epoch = NoValidation();
@@ -1841,7 +1845,7 @@ void TrainingExecutor::Train(
         if (active_sequence_batcher->HasPhase(BatcherPhase::Test) &&
             active_sequence_batcher->GetNumSamples() > 0) {
             model_->SetTraining(false);
-            TrainingPassBatches test_batches(*active_sequence_batcher);
+            TrainingPassBatches test_batches(*active_sequence_batcher, label_policy_->ignore_index);
             const auto test_evaluation = Evaluate(test_batches);
             UpdateMetrics([test_evaluation](TrainingMetrics& m) {
                 m.test_loss = test_evaluation.loss;
@@ -2774,7 +2778,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
 
         CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::GetNextBatch, epoch, batch_num + 1, total);
         const auto fetch_start = std::chrono::steady_clock::now();
-        if (!batches.Next(config_, step)) break;
+        if (!batches.Next(step)) break;
         TrainingProfileStageFence();
         const double fetch_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fetch_start).count();
@@ -2964,7 +2968,7 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     while (!batches.Complete()) {
         if (ShouldStop()) break;
         const auto fetch_start = std::chrono::steady_clock::now();
-        if (!batches.Next(config_, step)) break;
+        if (!batches.Next(step)) break;
         const double fetch_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fetch_start).count();
         ++evaluation.batches;

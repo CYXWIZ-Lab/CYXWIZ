@@ -49,7 +49,8 @@ struct TrainedRun {
 // kept out of the features; empty when nothing did. Every one of them makes
 // the test read other targets, or score with another loss, than the model
 // trained on. A sequence graph's width is its vocabulary, built when it
-// trains: not compared (its Run Test checks the vocabulary).
+// trains: not compared (its Run Test checks the vocabulary); its
+// ignore_index (RunIgnoreIndex) is.
 std::string TrainedGraphChange(const TrainingConfiguration& trained, const TrainingConfiguration& now);
 
 // The batcher a run's held-out test reads, for Run Test (TOFIX242 2.3e): the

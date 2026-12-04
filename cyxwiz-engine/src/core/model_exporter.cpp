@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <nlohmann/json.hpp>
 
 #ifdef CYXWIZ_HAS_ONNX_EXPORT
@@ -308,12 +309,20 @@ bool InferSequenceAssetsFromGraph(
             return false;
         };
 
+        // The loss's ignore_index is the run's one value (RunIgnoreIndex,
+        // TOFIX242 2.4f): it wins over a builder's or Data Loader's.
+        std::optional<int64_t> loss_ignore_index;
         for (const auto& node : graph["nodes"]) {
             if (!node.contains("parameters") || !node["parameters"].is_object()) {
                 continue;
             }
 
             const auto& params = node["parameters"];
+            const auto type = static_cast<gui::NodeType>(node.value("type", -1));
+            if (type == gui::NodeType::CrossEntropyLoss || type == gui::NodeType::NLLLoss) {
+                int64_t loss_ignore = 0;
+                if (ReadInt64Param(params, "ignore_index", loss_ignore)) loss_ignore_index = loss_ignore;
+            }
             const std::string node_name =
                 node.contains("name") && node["name"].is_string()
                     ? node["name"].get<std::string>()
@@ -440,6 +449,10 @@ bool InferSequenceAssetsFromGraph(
                 }
             };
             infer_vocab_for_node();
+        }
+        if (loss_ignore_index) {
+            out_config.tag_ignore_index = *loss_ignore_index;
+            out_config.target_ignore_index = *loss_ignore_index;
         }
 
         return out_config.enabled;

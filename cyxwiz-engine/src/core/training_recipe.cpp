@@ -3,6 +3,7 @@
 #include "arrow_dataset.h"
 #include "label_column_resolver.h"
 #include "label_policy.h"
+#include "model_builder.h"
 #include "parquet_backed_dataset.h"
 #include "role_transform.h"
 #include "sequence_arrow_batcher.h"
@@ -115,6 +116,7 @@ TestRoleBatcher SequenceTestRole(SequenceArrowBatcherBuildResult&& built, bool w
     role.sequences = std::move(built.batcher);
     role.id_to_label = std::move(built.id_to_label);
     role.token_vocabulary = built.token_vocabulary_size;
+    role.labels = std::move(built.labels);
     return role;
 }
 
@@ -166,7 +168,16 @@ TestRoleBatcher TestRoleOf(const RoleBatchers& batchers) {
 }
 
 std::string TrainedGraphChange(const TrainingConfiguration& trained, const TrainingConfiguration& now) {
-    if (trained.sequence_batch.enabled) return {};
+    // A sequence graph's width is its vocabulary, built when it trains (its
+    // Run Test checks the vocabulary); its ignore_index is compared, since
+    // the test windows are padded with the current one (TOFIX242 2.4f).
+    if (trained.sequence_batch.enabled) {
+        const int was = RunIgnoreIndex(trained);
+        const int is = RunIgnoreIndex(now);
+        if (was != is)
+            return "the ignore_index is now " + std::to_string(is) + "; the model trained with " + std::to_string(was);
+        return {};
+    }
     if (trained.loss_type != now.loss_type)
         return "the loss is now " + now.GetLossName() + "; the model trained with " + trained.GetLossName();
     if (trained.loss_params != now.loss_params) {

@@ -1,4 +1,5 @@
 #include "test_executor.h"
+#include "label_policy.h"
 #include "training_pass.h"
 #include <spdlog/spdlog.h>
 
@@ -28,6 +29,7 @@ void TestExecutor::TestCausalSequence(TestRoleBatcher role, int batch_size, Test
         role.token_vocabulary != config_.output_size) {
         throw std::runtime_error("Sequence Run Test vocabulary differs from the active model.");
     }
+    if (!labels_) throw std::runtime_error("Sequence Run Test has no label policy for its windows.");
     ISequenceBatcher& windows = *role.sequences;
     if (windows.GetNumBatches() == 0) throw std::runtime_error("Sequence Run Test has no test windows.");
     if (!Initialize(batch_size)) throw std::runtime_error("Sequence test initialization failed.");
@@ -44,7 +46,7 @@ void TestExecutor::TestCausalSequence(TestRoleBatcher role, int batch_size, Test
     // by each batch's counted tokens and the next-token counts summed on the
     // device, read on the report cadence and at the end.
     PassMetrics metrics(config_, role.id_to_label, true);
-    TrainingPassBatches batches(windows);
+    TrainingPassBatches batches(windows, labels_->ignore_index);
     TrainingStepInput step;
     const auto start = std::chrono::steady_clock::now();
     const int total = static_cast<int>(windows.GetNumBatches());
@@ -65,7 +67,7 @@ void TestExecutor::TestCausalSequence(TestRoleBatcher role, int batch_size, Test
         });
     };
     while (!batches.Complete() && !ShouldStop()) {
-        if (!batches.Next(config_, step)) break;
+        if (!batches.Next(step)) break;
         if (!step.language_model)
             throw std::runtime_error("Sequence test batch is missing generated integer targets.");
         EvaluateStep(*model_, *loss_, config_, step, metrics);

@@ -1535,25 +1535,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
         }
     }
 
-    if (node.type == gui::NodeType::CrossEntropyLoss) {
-        auto ignore_it = params.find("ignore_index");
-        if (ignore_it != params.end()) {
-            try {
-                sequence.ignore_index = std::stoi(ignore_it->second);
-            } catch (...) {
-                sequence.ignore_index = -100;
-            }
-        }
-
-        auto target_ignore_it = params.find("target_ignore_index");
-        if (target_ignore_it != params.end()) {
-            try {
-                sequence.target_ignore_index = std::stoi(target_ignore_it->second);
-            } catch (...) {
-                sequence.target_ignore_index = -100;
-            }
-        }
-    }
 }
 
 void ExtractSequenceBatchContract(
@@ -5137,26 +5118,29 @@ TrainingConfiguration GraphCompiler::Compile(
         }
     }
     ExtractSequenceBatchContract(nodes, training_path_ids, config);
-    if (loss_node && config.sequence_batch.enabled) {
-        ExtractSequenceBatchContractFromNode(*loss_node, config.sequence_batch);
-    }
-    // One ignore index for language-model targets (TOFIX223 0.19, audit
-    // TXT-02): the loss skips its ignore_index (Cross Entropy, NLL), so the batcher
-    // fills the positions that are no target with that id and the metrics skip
-    // it too. A separate target_ignore_index left the two apart: with
-    // ignore_index 0 every padded position became a target of class -100.
+    // One ignore index (TOFIX223 0.19, audit TXT-02; token tagging too since
+    // TOFIX242 2.4f): the loss skips its ignore_index (Cross Entropy, NLL), so
+    // the batcher fills the padded tags and the positions without a next token
+    // with that id, and the metrics leave it out. The NER Sequence Builder's
+    // or the Data Loader's own value gives way to the loss's: two values left
+    // the padding a target of the loss (-1 against -100 was refused at the
+    // first batch; with ignore_index 0, padded LM positions were class -100).
     if (loss_node &&
-        (loss_node->type == gui::NodeType::CrossEntropyLoss || loss_node->type == gui::NodeType::NLLLoss) &&
-        config.sequence_batch.create_causal_lm_targets) {
+        (loss_node->type == gui::NodeType::CrossEntropyLoss || loss_node->type == gui::NodeType::NLLLoss)) {
         const auto it = loss_node->parameters.find("ignore_index");
         if (it != loss_node->parameters.end() && !it->second.empty()) {
             try {
                 const int loss_ignore = std::stoi(it->second);
-                if (loss_ignore != config.sequence_batch.target_ignore_index) {
-                    spdlog::info("GraphCompiler: language-model targets use the loss's ignore_index {} (not {})",
-                                 loss_ignore, config.sequence_batch.target_ignore_index);
+                auto& sequence = config.sequence_batch;
+                const int contract =
+                    sequence.create_causal_lm_targets ? sequence.target_ignore_index : sequence.ignore_index;
+                if (sequence.enabled && loss_ignore != contract) {
+                    spdlog::info("GraphCompiler: padded {} use the loss's ignore_index {} (not {})",
+                                 sequence.create_causal_lm_targets ? "language-model targets" : "tags", loss_ignore,
+                                 contract);
                 }
-                config.sequence_batch.target_ignore_index = loss_ignore;
+                sequence.ignore_index = loss_ignore;
+                sequence.target_ignore_index = loss_ignore;
             } catch (...) {
                 // An invalid ignore_index: the loss reports it and uses its default.
             }

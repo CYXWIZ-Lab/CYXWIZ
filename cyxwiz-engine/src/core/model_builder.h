@@ -116,8 +116,16 @@ std::unique_ptr<Loss> BuildLossFromConfig(
 
 // The loss's settings as BuildLossFromConfig resolves them, Cross Entropy's
 // balanced class weights from `labels` (the run's label policy) when given.
+// A token-tagging or causal-LM policy gives the loss its ignore_index.
 ResolvedLossConfiguration ResolveLossConfiguration(
     const TrainingConfiguration& config, const LabelPolicy* labels = nullptr);
+
+// The run's one ignore_index (TOFIX242 2.4f): the target id the loss skips,
+// the sequence batcher fills the padded tags (and the positions without a
+// next token) with, and the metrics leave out. The loss's ignore_index (Cross
+// Entropy, NLL) when it sets one; else the sequence contract's value (the
+// NER Sequence Builder's or the Data Loader's); else -100, PyTorch's default.
+int RunIgnoreIndex(const TrainingConfiguration& config);
 
 std::unique_ptr<Optimizer> BuildOptimizerFromConfig(
     const TrainingConfiguration& config);

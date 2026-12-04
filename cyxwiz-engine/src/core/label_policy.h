@@ -43,17 +43,26 @@
 namespace cyxwiz {
 
 enum class LabelMode {
-    None,        // no class label read from a dataset column
-    ClassIndex,  // a class per row: Cross Entropy and the other class losses, pair / triplet class ids
-    Binary,      // a binary loss's 0 / 1 target (BCE): a text label's two classes
+    None,          // no class label read from a dataset column
+    ClassIndex,    // a class per row: Cross Entropy and the other class losses, pair / triplet class ids
+    Binary,        // a binary loss's 0 / 1 target (BCE): a text label's two classes
+    SequenceTags,  // a tag per token (token tagging, NER): padded tags hold ignore_index
+    CausalLM,      // the next token per position, made from the text: positions without one hold ignore_index
 };
 
 struct LabelPolicy {
     LabelMode mode = LabelMode::None;
     std::string column;
     // The model's class outputs; 0 when not known (pair / triplet class ids
-    // only group rows).
+    // only group rows). Token tagging: the tags; a causal LM: the tokens.
     size_t num_classes = 0;
+    // Token tagging and causal LM (SequenceLabelPolicy, training_batcher_setup.h):
+    // the one target id that is no target. The batcher fills the padded tags
+    // (and the positions without a next token) with it, the loss skips it and
+    // the metrics leave it out. It is the loss's ignore_index when the loss
+    // sets one (RunIgnoreIndex, model_builder.h). The class modes do not use
+    // it: a row's class is never padding.
+    int ignore_index = -100;
     // Class index -> name (texts, or numbers that were renumbered); empty:
     // the numbers are the classes.
     std::vector<std::string> classes;

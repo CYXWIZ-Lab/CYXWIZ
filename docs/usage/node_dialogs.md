@@ -251,6 +251,18 @@ table, a sparse set, images and audio:
 - Other losses (Dice, Tversky, Jaccard, a plugin loss on classes) train on
   one-hot rows.
 
+**Padded tokens (token tagging, language models).** The sentences of a batch
+are padded to one length. The padded tag positions, and a language model's
+positions without a next token, hold one id that is no target: the loss's
+**ignore_index** (Cross Entropy, NLL; `-100` by default, as in PyTorch). The
+loss skips those positions, and the token accuracy and entity scores leave
+them out. An **ignore_index** on the NER Sequence Builder or the Data Loader
+gives way to the loss's when the loss sets one (the run log says so): a
+builder at `-1` beside a loss at `-100` pads with `-100` and trains exactly as
+`-100` on both. The builder's value is used when the loss sets none, and in
+the builder's Data Studio preview table. Run Test of a language model does not
+start when the graph's ignore_index changed since the model trained.
+
 **A supplied Validation or Test input and a scaled target.** When a
 fitted Standard Scaler scales the target on the Training branch, a
 Validation or Test input on the Data Split's pins that the branch's steps

@@ -158,6 +158,15 @@ std::shared_ptr<const LabelPolicy> ItemLabelPolicy(const TrainingConfiguration& 
                                                    const std::vector<int>& train_classes,
                                                    const std::vector<std::string>& class_names);
 
+// The label policy of a token-tagging or causal-LM run (TOFIX242 2.4f): the
+// mode (SequenceTags, or CausalLM when the graph makes next-token targets),
+// `outputs` (the tag or token vocabulary the batcher built) and the run's one
+// ignore_index (RunIgnoreIndex: the loss's when it sets one), which the
+// batcher fills the padded targets with and the loss and the metrics skip.
+// The vocabularies themselves stay with the sequence batcher. Null for a run
+// that is no sequence run.
+std::shared_ptr<const LabelPolicy> SequenceLabelPolicy(const TrainingConfiguration& config, size_t outputs);
+
 // The model's class outputs a label policy fills: the One-Hot node's count,
 // else the output width; 0 (not known) for pair / triplet class ids, which
 // only group rows (the outputs are an embedding).

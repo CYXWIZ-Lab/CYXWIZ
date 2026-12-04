@@ -316,7 +316,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
             break;
         }
         const auto fetch_start = std::chrono::steady_clock::now();
-        if (!batches.Next(config, step)) {
+        if (!batches.Next(step)) {
             break;
         }
         const Batch& batch = *step.rows;

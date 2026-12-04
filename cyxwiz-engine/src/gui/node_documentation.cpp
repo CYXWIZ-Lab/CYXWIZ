@@ -1260,7 +1260,10 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Numerically stable implementation.",
         {
             {"weight", "Class weights for imbalanced data"},
-            {"label_smoothing", "Smooth labels to prevent overconfidence"}
+            {"label_smoothing", "Smooth labels to prevent overconfidence"},
+            {"ignore_index", "Target id the loss skips (-100, as PyTorch). Padded tags and a language model's "
+                             "positions without a next token hold it, and the token metrics leave it out; it "
+                             "replaces an NER Sequence Builder's or Data Loader's own value"}
         },
         {
             "Don't apply Softmax before this loss",
@@ -1346,7 +1349,9 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Usually prefer CrossEntropyLoss which combines both.",
         "Target: class indices (not one-hot).",
         {
-            {"weight", "Class weights"}
+            {"weight", "Class weights"},
+            {"ignore_index", "Target id the loss skips (-100, as PyTorch). Padded tags hold it and the token "
+                             "metrics leave it out; it replaces an NER Sequence Builder's or Data Loader's own value"}
         },
         {
             "Requires LogSoftmax activation before",
