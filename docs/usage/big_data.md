@@ -94,6 +94,10 @@ A Data Input kept on disk can feed training:
   > Word, Whitespace or Character tokenizer or a saved vocabulary, checks);
   > raise the data budget (Preferences > Data) to load it in memory.
 
+- **Text labels on disk** (a label column of `no` / `yes`, `cat` / `dog`)
+  are numbered in sorted order as in memory and give the same targets for
+  every loss: 0 / 1 for BCE and BCE With Logits, the class number for Cross
+  Entropy.
 - **A table on disk** trains a row group at a time, with the Data Split
   made row by row by the same rule as in memory, so the same rows land in
   Train, Validation and Test either way: with the Split's **Shuffle** on (its

@@ -1363,6 +1363,104 @@ void TestTextLabels(const std::filesystem::path& work_dir) {
     std::filesystem::remove(parquet_path);
 }
 
+// The targets of one batch as numbers: a class index [B] (int32), a scalar
+// [B, 1] or a one-hot row's class.
+std::vector<float> BatchTargets(const cyxwiz::Batch& batch) {
+    std::vector<float> targets;
+    const auto& shape = batch.labels.Shape();
+    if (batch.labels.GetDataType() == cyxwiz::DataType::Int32) {
+        const int32_t* values = batch.labels.Data<int32_t>();
+        for (size_t i = 0; i < shape[0]; ++i) targets.push_back(static_cast<float>(values[i]));
+        return targets;
+    }
+    const float* values = batch.labels.Data<float>();
+    const size_t width = shape.size() > 1 ? shape[1] : 1;
+    for (size_t i = 0; i < shape[0]; ++i) {
+        if (width == 1) {
+            targets.push_back(values[i]);
+            continue;
+        }
+        size_t best = 0;
+        for (size_t c = 1; c < width; ++c)
+            if (values[i * width + c] > values[i * width + best]) best = c;
+        targets.push_back(static_cast<float>(best));
+    }
+    return targets;
+}
+
+// A text label read from disk gives the targets the same table gives in
+// memory, in every label form (TOFIX242 2.4a L1): Parquet once filled only
+// the class numbers, so BCE's scalar targets of a no / yes column stayed 0
+// for every row.
+void TestTextLabelsEveryTargetForm(const std::filesystem::path& work_dir) {
+    arrow::StringBuilder labels;
+    for (const char* v : {"no", "yes", "no", "yes"}) Check(labels.Append(v).ok(), "churn append");
+    std::shared_ptr<arrow::Array> label_array;
+    Check(labels.Finish(&label_array).ok(), "churn finish");
+    auto schema = arrow::schema({arrow::field("x0", arrow::float32()), arrow::field("churn", arrow::utf8())});
+    auto table = arrow::Table::Make(schema, {FinishFloatArray({0.5f, -1.0f, 2.0f, 0.25f}), label_array}, 4);
+    auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "churn_text");
+    const std::filesystem::path parquet_path = work_dir / "cyxwiz_churn_text.parquet";
+    Check(dataset->ExportParquet(parquet_path.string()), "churn exports to Parquet");
+    auto parquet_dataset = cyxwiz::ParquetBackedDataset::Open(parquet_path.string(), "churn_text_parquet");
+    Check(parquet_dataset != nullptr, "churn Parquet opens");
+
+    struct Form {
+        std::string name;
+        gui::NodeType loss;
+        size_t outputs;
+        bool ignore_index;  // the GUI's Cross Entropy node: class-index targets
+    };
+    const std::vector<Form> forms = {
+        {"BCEWithLogits (scalar)", gui::NodeType::BCEWithLogits, 1, false},
+        {"BCE (scalar)", gui::NodeType::BCELoss, 1, false},
+        {"Cross Entropy (class index)", gui::NodeType::CrossEntropyLoss, 2, true},
+        {"Cross Entropy (one-hot)", gui::NodeType::CrossEntropyLoss, 2, false},
+    };
+    const std::vector<float> expected = {0.0f, 1.0f, 0.0f, 1.0f};  // no = 0, yes = 1
+    const auto text = [](const std::vector<float>& values) {
+        std::string out;
+        for (float v : values) out += (out.empty() ? "" : ", ") + std::to_string(v);
+        return out;
+    };
+    for (const Form& form : forms) {
+        auto config = MakeConfig();
+        config.train_ratio = 1.0f;
+        config.val_ratio = 0.0f;
+        config.output_size = form.outputs;
+        config.loss_type = form.loss;
+        if (form.ignore_index) config.loss_params["ignore_index"] = "-100";
+        auto arrow_set = cyxwiz::BuildArrowTrainingBatchers(config, dataset, "churn", /*batch_size=*/4);
+        auto parquet_set = cyxwiz::BuildParquetTrainingBatchers(config, parquet_dataset, "churn", /*batch_size=*/4);
+        const cyxwiz::Batch memory = arrow_set.train->GetNextBatch();
+        const cyxwiz::Batch disk = parquet_set.train->GetNextBatch();
+        Check(memory.IsValid() && disk.IsValid(), form.name + ": both paths give a batch");
+        const auto memory_targets = BatchTargets(memory);
+        const auto disk_targets = BatchTargets(disk);
+        Check(memory_targets == expected,
+              form.name + ": in memory reads 0, 1, 0, 1 (got " + text(memory_targets) + ")");
+        Check(disk_targets == expected, form.name + ": on disk reads 0, 1, 0, 1 (got " + text(disk_targets) + ")");
+        Check(memory.labels.Shape() == disk.labels.Shape() &&
+                  memory.labels.GetDataType() == disk.labels.GetDataType(),
+              form.name + ": the same target shape and type in memory and on disk");
+
+        // The same predictions give the same loss on both paths.
+        std::vector<float> outputs;
+        for (size_t i = 0; i < 4 * form.outputs; ++i) outputs.push_back(0.1f + 0.2f * static_cast<float>(i % 3));
+        const cyxwiz::Tensor predictions({4, form.outputs}, outputs.data());  // BCE: probabilities in (0, 1)
+        auto loss = cyxwiz::BuildLossFromConfig(config);
+        Check(loss != nullptr, form.name + ": the loss builds");
+        const float memory_loss = loss->Forward(predictions, memory.labels).Data<float>()[0];
+        const float disk_loss = loss->Forward(predictions, disk.labels).Data<float>()[0];
+        Check(std::isfinite(memory_loss) && memory_loss == disk_loss,
+              form.name + ": the same loss in memory and on disk (" + std::to_string(memory_loss) + " vs " +
+                  std::to_string(disk_loss) + ")");
+    }
+    parquet_dataset.reset();
+    std::error_code ignored;  // the file stays when it is still mapped
+    std::filesystem::remove(parquet_path, ignored);
+}
+
 // Properties' "Dataset classes" for any label type: text counts its vocabulary,
 // whole numbers from 0 are class indices (max + 1), the rest is a regression target.
 // The split's totals are the requested shares rounded by largest remainder,
@@ -2580,6 +2678,7 @@ int main(int argc, char** argv) {
     fs::remove(multi_ts_parquet_path);
     fs::remove(multi_step_ts_parquet_path);
     TestTextLabels(fs::temp_directory_path());
+    TestTextLabelsEveryTargetForm(fs::temp_directory_path());
     TestLabelClassCount();
     TestSplitCountsAcrossClasses();
     TestParquetRowSplit(fs::temp_directory_path());

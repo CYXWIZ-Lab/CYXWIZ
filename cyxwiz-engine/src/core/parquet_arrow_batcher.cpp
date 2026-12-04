@@ -1041,7 +1041,13 @@ void ParquetArrowBatcher::FillRows(const arrow::Table& table, const size_t* loca
                                          table.schema()->field(label_col_idx_)->name() +
                                          "' is not one of the training classes");
             }
-            batch_labels[dst + b] = index;
+            // The class number in every label form: a scalar target (BCE)
+            // reads it as a float, as the table encoded in memory gives it.
+            if (scalar_label_mode_) {
+                batch_labels_float[(dst + b) * regression_target_width] = static_cast<float>(index);
+            } else {
+                batch_labels[dst + b] = index;
+            }
         }
         if (missing_labels > 0)
             nan_columns.push_back({table.schema()->field(label_col_idx_)->name(), missing_labels, true, true, 0, true});
