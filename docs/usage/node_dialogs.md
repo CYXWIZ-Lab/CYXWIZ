@@ -289,7 +289,8 @@ train on class shares, it divides by the number of rows). The Local Debug
 step and the Smoke Run use the run's weights, worked out from the Train
 part of their data, so the debug step's loss on a balanced graph is
 Train's first-batch loss, and the Studio Debugger's **Loss and Metric
-Explainer** shows the weights the step used. Run Test uses
+Explainer** shows the weights the step used, each beside its class name
+(`class weights: delta 0.825, east 0.825, ...`). Run Test uses
 the weights of the run that trained the model, so its loss on a balanced
 graph is the test loss the Training Dashboard showed; a model loaded from a
 checkpoint gets them worked out again from the training data's Train rows

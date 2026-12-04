@@ -3,6 +3,7 @@
 #include "studio_debugger_colors.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
+#include "../../core/debug_loss_metric_explainer.h"
 #include "../../core/debug_training_graph_diff.h"
 #include "../../core/training_manager.h"
 #include "../../core/node_metadata_registry.h"
@@ -3431,8 +3432,8 @@ void StudioDebuggerPanel::RenderLossMetricExplainer() {
                     row, "label_smoothing"));
             }
             if (JsonBool(row, "class_weights_applicable", false)) {
-                ImGui::Text("class weights %.0f", JsonNumber(
-                    row, "class_weight_count"));
+                ImGui::TextWrapped("%s",
+                    DebugLossMetricExplainer::DescribeClassWeights(row).c_str());
             }
             if (JsonBool(row, "pos_weight_applicable", false)) {
                 ImGui::Text("pos weight %.4g", JsonNumber(row, "pos_weight"));

@@ -212,11 +212,13 @@ std::vector<float> ResolveCrossEntropyClassWeights(
         if (mode == "balanced") {
             // The run's label policy worked them out from its Train part's
             // class counts (RunLabelPolicy, TOFIX242 2.4c). Without one there
-            // is no Train part to count (a compile, a synthetic debug
-            // sample): the loss is unweighted. A training run without them
-            // stops instead (TrainingExecutor, TOFIX223 0.16).
+            // is no Train part to count (a compile, the model build before
+            // the run's data is read, a synthetic debug sample): that loss is
+            // unweighted and never the run's, so nothing is logged for it.
+            // The run builds its loss with the policy, the Local Debug step
+            // and Run Test with theirs; a training run without weights stops
+            // instead (TrainingExecutor, TOFIX223 0.16).
             if (labels && !labels->class_weights.empty()) return labels->class_weights;
-            spdlog::debug("class_weight=balanced: no Train class counts here, the loss is unweighted");
             return {};
         }
         if (mode == "manual") {

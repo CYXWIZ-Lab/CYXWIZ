@@ -1,9 +1,11 @@
 #include "debug_loss_metric_explainer.h"
 
 #include "classification_decision.h"
+#include "label_policy.h"
 #include "loss_node_types.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <optional>
 #include <string>
 
@@ -145,7 +147,8 @@ nlohmann::json SelectedLossRow(
     const TrainingConfiguration& config,
     const ResolvedLossConfiguration& resolved,
     const gui::MLNode* node,
-    const DebugTraceRecord* observed) {
+    const DebugTraceRecord* observed,
+    const LabelPolicy* labels) {
     const auto expected_prediction = ExpectedPredictionShape(config);
     const auto expected_target = ExpectedTargetShape(
         config, expected_prediction);
@@ -189,6 +192,13 @@ nlohmann::json SelectedLossRow(
         weights.push_back(resolved.class_weights[i]);
     }
     row["class_weights"] = std::move(weights);
+    // The classes the weights belong to, when the policy names them.
+    if (labels && !resolved.class_weights.empty() && labels->classes.size() == resolved.class_weights.size()) {
+        nlohmann::json names = nlohmann::json::array();
+        for (size_t i = 0; i < labels->classes.size() && i < DebugLossMetricExplainer::kMaxClassWeights; ++i)
+            names.push_back(labels->classes[i]);
+        row["class_weight_names"] = std::move(names);
+    }
     row["class_weights_truncated"] =
         resolved.class_weights.size() > DebugLossMetricExplainer::kMaxClassWeights;
     AttachOptionalFloat(row, "pos_weight", resolved.pos_weight);
@@ -350,7 +360,7 @@ DebugTraceRecord DebugLossMetricExplainer::BuildTrace(
     const DebugTraceRecord* observed = FindObservedLossTrace(run_id, traces);
 
     nlohmann::json rows = nlohmann::json::array();
-    rows.push_back(SelectedLossRow(config, resolved, selected, observed));
+    rows.push_back(SelectedLossRow(config, resolved, selected, observed, labels));
     rows.push_back(RuntimeMetricRow(config));
     size_t total_rows = 2;
 
@@ -412,6 +422,23 @@ DebugTraceRecord DebugLossMetricExplainer::BuildTrace(
         "cyxwiz-engine/src/core/debug_loss_metric_explainer.cpp",
         "cyxwiz::DebugLossMetricExplainer::BuildTrace");
     return result;
+}
+
+std::string DebugLossMetricExplainer::DescribeClassWeights(const nlohmann::json& row) {
+    const auto weights = row.find("class_weights");
+    if (weights == row.end() || !weights->is_array() || weights->empty()) return "class weights: none";
+    const auto names = row.find("class_weight_names");
+    const bool named = names != row.end() && names->is_array() && names->size() == weights->size();
+    std::string text = "class weights: ";
+    for (size_t i = 0; i < weights->size(); ++i) {
+        if (i) text += ", ";
+        if (named && (*names)[i].is_string()) text += (*names)[i].get<std::string>() + " ";
+        char value[32];
+        std::snprintf(value, sizeof(value), "%.4g", (*weights)[i].is_number() ? (*weights)[i].get<double>() : 0.0);
+        text += value;
+    }
+    if (row.value("class_weights_truncated", false)) text += ", ...";
+    return text;
 }
 
 } // namespace cyxwiz

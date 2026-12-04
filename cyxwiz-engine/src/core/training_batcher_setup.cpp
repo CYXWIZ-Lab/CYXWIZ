@@ -110,14 +110,18 @@ bool NeedsLabelPolicy(LabelMode mode, const arrow::DataType& type) {
 }
 
 void LogLabelPolicy(const LabelPolicy& policy) {
+    // An image or audio set has no label column: its classes are its folder
+    // names (or its labels file's classes).
+    const std::string source = policy.column.empty() ? std::string("the dataset's classes (folder names or labels file)")
+                                                     : "label column '" + policy.column + "'";
     if (policy.classes.empty()) {
-        spdlog::info("TrainingExecutor: label column '{}' holds class numbers, kept as they are", policy.column);
+        spdlog::info("TrainingExecutor: {} holds class numbers, kept as they are", source);
     } else {
         std::string names;
         for (size_t c = 0; c < policy.classes.size() && c < 8; ++c)
             names += (c ? ", " : "") + policy.classes[c];
-        spdlog::info("TrainingExecutor: label column '{}': {} classes from the Train rows, numbered {}: {}{}",
-                     policy.column, policy.classes.size(),
+        spdlog::info("TrainingExecutor: {}: {} classes from the Train rows, numbered {}: {}{}",
+                     source, policy.classes.size(),
                      policy.text_classes.empty() ? "in number order" : "in sorted order", names,
                      policy.classes.size() > 8 ? ", ..." : "");
     }

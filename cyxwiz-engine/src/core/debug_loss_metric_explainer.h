@@ -28,6 +28,13 @@ public:
         const std::vector<gui::MLNode>& nodes,
         const std::vector<DebugTraceRecord>& traces,
         const LabelPolicy* labels = nullptr) const;
+
+    // A loss row's class weights in words for the Loss & metrics view: each
+    // weight with its class name when the row has the names ("class
+    // weights: delta 0.825, east 0.825"), else by class number ("class
+    // weights: 0.6, 3"), ", ..." past the shown ones; "class weights: none"
+    // when the loss uses none.
+    static std::string DescribeClassWeights(const nlohmann::json& row);
 };
 
 } // namespace cyxwiz

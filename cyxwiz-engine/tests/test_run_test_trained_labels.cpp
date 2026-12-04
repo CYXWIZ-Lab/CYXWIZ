@@ -38,6 +38,9 @@
 #include "../src/core/training_executor.h"
 #include "../src/core/training_recipe.h"
 
+#include <spdlog/sinks/ringbuffer_sink.h>
+#include <spdlog/spdlog.h>
+
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
 
@@ -644,7 +647,46 @@ void TestLossExplainerShowsThePolicysWeights(const fs::path& work, const json& f
     const auto without = explainer.BuildTrace("explained-run", config, {}, {});
     Check(without.payload["rows"][0]["class_weights"].empty(),
           "without the run's policy (no Train part) the explainer shows none, as the debug step used none");
+    // The Loss & metrics view words the values, named when the policy names
+    // its classes.
+    const std::string numbered = cyxwiz::DebugLossMetricExplainer::DescribeClassWeights(with_policy.payload["rows"][0]);
+    Check(numbered == "class weights: 0.6, 3", "the view shows the weights by class number (got '" + numbered + "')");
+    policy->classes = {"cat", "dog"};
+    const auto named_trace = explainer.BuildTrace("explained-run", config, {}, {}, policy.get());
+    const std::string named = cyxwiz::DebugLossMetricExplainer::DescribeClassWeights(named_trace.payload["rows"][0]);
+    Check(named == "class weights: cat 0.6, dog 3", "the view names the weights' classes (got '" + named + "')");
+    const std::string none = cyxwiz::DebugLossMetricExplainer::DescribeClassWeights(without.payload["rows"][0]);
+    Check(none == "class weights: none", "the view says none for an unweighted loss (got '" + none + "')");
 }
+
+// Every message the runs log, Debug included, while `capture` is alive: a
+// balanced run must not say its loss is unweighted (it is weighted).
+class LogCapture {
+public:
+    LogCapture() : sink_(std::make_shared<spdlog::sinks::ringbuffer_sink_mt>(100000)) {
+        auto logger = spdlog::default_logger();
+        level_ = logger->level();
+        for (auto& sink : logger->sinks()) sink_levels_.push_back(sink->level());
+        for (auto& sink : logger->sinks())
+            if (sink->level() < level_) sink->set_level(level_);
+        sink_->set_level(spdlog::level::debug);
+        logger->sinks().push_back(sink_);
+        logger->set_level(spdlog::level::debug);
+    }
+    ~LogCapture() {
+        auto logger = spdlog::default_logger();
+        auto& sinks = logger->sinks();
+        sinks.erase(std::remove(sinks.begin(), sinks.end(), sink_), sinks.end());
+        for (size_t i = 0; i < sinks.size() && i < sink_levels_.size(); ++i) sinks[i]->set_level(sink_levels_[i]);
+        logger->set_level(level_);
+    }
+    std::vector<std::string> Lines() const { return sink_->last_formatted(); }
+
+private:
+    std::shared_ptr<spdlog::sinks::ringbuffer_sink_mt> sink_;
+    spdlog::level::level_enum level_;
+    std::vector<spdlog::level::level_enum> sink_levels_;
+};
 
 }  // namespace
 
@@ -658,8 +700,21 @@ int main() {
 
     const json fixture = LoadFixture();
     if (!fixture.empty()) {
-        TestTablesAndSparse(work, fixture);
-        TestImagesAndAudio(work, fixture);
+        // The balanced runs (training, validation, Run Test) log nothing that
+        // calls their weighted loss unweighted.
+        std::vector<std::string> lines;
+        {
+            LogCapture capture;
+            TestTablesAndSparse(work, fixture);
+            TestImagesAndAudio(work, fixture);
+            lines = capture.Lines();
+        }
+        size_t unweighted = 0;
+        for (const auto& line : lines)
+            if (line.find("the loss is unweighted") != std::string::npos) ++unweighted;
+        Check(!lines.empty() && unweighted == 0,
+              "a balanced run logs no 'the loss is unweighted' line (got " + std::to_string(unweighted) + " of " +
+                  std::to_string(lines.size()) + " lines)");
         TestLossExplainerShowsThePolicysWeights(work, fixture);
     }
     TestChangedGraphOrDataRefused(work);

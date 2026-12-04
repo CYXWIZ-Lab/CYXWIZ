@@ -5938,8 +5938,10 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
         if (!active_model_info.effective_label_column.empty()) {
             label_column = active_model_info.effective_label_column;
         }
-        spdlog::info("StartTestingFromGraph: reusing active model's effective dataset '{}' (label='{}')",
-                     dataset_name, label_column);
+        spdlog::info("StartTestingFromGraph: reusing active model's effective dataset '{}' ({})", dataset_name,
+                     label_column.empty() ? std::string("no label column: an image or audio set's classes are its "
+                                                        "folder names or labels file")
+                                          : "label column '" + label_column + "'");
     }
     if (label_column.empty()) {
         label_column = cyxwiz::FindGraphLabelColumn(nodes, dataset_name, config.data_source_node_id);

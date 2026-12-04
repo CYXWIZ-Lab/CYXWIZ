@@ -4916,8 +4916,10 @@ TrainingConfiguration GraphCompiler::Compile(
                 config.input_size = feature_count;
                 CYXWIZ_BUILDER_INFO(
                     "GraphCompiler: derived tabular input width {} from "
-                    "dataset '{}' (label='{}')",
-                    feature_count, config.dataset_name, resolved_label_col);
+                    "dataset '{}' ({})",
+                    feature_count, config.dataset_name,
+                    resolved_label_col.empty() ? std::string("no label column")
+                                               : "label column '" + resolved_label_col + "'");
             }
         }
     }
