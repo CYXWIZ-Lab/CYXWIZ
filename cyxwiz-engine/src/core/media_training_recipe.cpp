@@ -3,6 +3,7 @@
 #include "audio_dataset_batcher.h"
 #include "image_batchers.h"
 #include "image_dataset_batcher.h"
+#include "training_batcher_setup.h"
 
 #include <cyxwiz/error_codes.h>
 #include <spdlog/spdlog.h>
@@ -91,7 +92,10 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) 
                              run.image_augmentation.ops.size() + run.image_cv_steps.size(), run.split_seed);
 
                 // One batcher, three parts by phase; a wired role reads its own set.
+                // The run's label policy counts the Train images' classes (the
+                // loss's balanced class weights).
                 RoleBatchers batchers;
+                batchers.labels = ItemLabelPolicy(run, batcher->ClassesOf(BatcherPhase::Train));
                 batchers.train = batcher;
                 if (dev_entry) {
                     batchers.dev = make_batcher(*dev_entry, SampleSplitSettings{0.0f, 1.0f, 0.0f, false, split.seed});
@@ -180,8 +184,16 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             }
 
             // One batcher, three parts by phase (the held-out test runs at the
-            // end); a wired role reads its own set.
+            // end); a wired role reads its own set. The run's label policy
+            // counts the Train clips' classes (the loss's balanced class
+            // weights).
             RoleBatchers batchers;
+            try {
+                batchers.labels = ItemLabelPolicy(config, batcher->ClassesOf(BatcherPhase::Train));
+            } catch (const std::exception& e) {
+                error = e.what();
+                return nullptr;
+            }
             batchers.train = batcher;
             if (wired_dev) batchers.dev = wired_dev;
             else if (batcher->SamplesIn(BatcherPhase::Val) > 0) batchers.dev = batcher;

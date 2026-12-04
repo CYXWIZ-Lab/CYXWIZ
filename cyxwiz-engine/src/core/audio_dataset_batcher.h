@@ -72,7 +72,6 @@ public:
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::string SourceSampleName(size_t index) const override;
     std::vector<std::string> ClassNames() const override;
-    std::optional<std::vector<size_t>> TrainClassCounts() const override;
 
     void SetNormalization(float mean, float std_dev) override;
     void SetOneHotEncoding(size_t num_classes) override;
@@ -90,6 +89,9 @@ public:
     // The clips in a part (Train, Val or Test), whatever the current phase.
     size_t SamplesIn(BatcherPhase phase) const { return Part(phase).size(); }
     const std::vector<size_t>& Part(BatcherPhase phase) const;
+    // The class of each clip of a part, in set order (the run's label policy
+    // counts the Train part's: ItemLabelPolicy).
+    std::vector<int> ClassesOf(BatcherPhase phase) const;
 
 private:
     // These clips as one batch: the features, per-clip z-score, Normalize and

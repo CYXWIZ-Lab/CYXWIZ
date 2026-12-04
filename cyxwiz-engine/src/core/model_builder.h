@@ -14,6 +14,8 @@
 
 namespace cyxwiz {
 
+struct LabelPolicy;  // label_policy.h
+
 // Exact origin of a SequentialModel module created from one compiled graph
 // layer. A missing module_index means the compiled layer did not create a
 // module. The builder owns this mapping so callers do not infer it again.
@@ -94,8 +96,9 @@ struct ResolvedOptimizerConfiguration {
 // Build SequentialModel + Loss + Optimizer from a TrainingConfiguration.
 // Pure function — no side effects beyond logging. Shared between
 // TrainingExecutor (real training) and DebugExecutor (one-step local
-// debug sanity check).
-BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config);
+// debug sanity check). `labels`: the run's label policy, whose class weights
+// the loss takes (BuildLossFromConfig).
+BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels = nullptr);
 
 // The shape (rows x values per row) of an Embedding layer's weights file, as
 // the layer reads it: a matrix of numbers, or word vectors as text (a word
@@ -104,8 +107,12 @@ bool InspectEmbeddingWeightsFile(const std::string& path, size_t& rows, size_t& 
 
 // Build only the configured loss. Test and training execution share this so
 // reduction, class weights, label smoothing, and BCE pos_weight cannot drift.
+// Cross Entropy's class_weight=balanced takes the weights of `labels`, the
+// run's label policy (worked out from its Train part, TOFIX242 2.4c); without
+// one there is no Train part to count (a compile, a synthetic debug sample)
+// and the loss is unweighted. Manual weights are the configuration's own.
 std::unique_ptr<Loss> BuildLossFromConfig(
-    const TrainingConfiguration& config);
+    const TrainingConfiguration& config, const LabelPolicy* labels = nullptr);
 
 ResolvedLossConfiguration ResolveLossConfiguration(
     const TrainingConfiguration& config);
@@ -118,8 +125,9 @@ ResolvedOptimizerConfiguration ResolveOptimizerConfiguration(
 
 // Build the narrow executable model interface. Sequential configs wrap the
 // existing SequentialModel; configs with graph_op_node_ids use the graph-plan
-// executable path.
-BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& config);
+// executable path. `labels` as BuildLossFromConfig.
+BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& config,
+                                               const LabelPolicy* labels = nullptr);
 
 // The layers alone, from a flat input of input_size values: no loss and no
 // optimizer (the PPO run's policy and value networks, TOFIX195 S4.3).
@@ -141,6 +149,7 @@ private:
 
 // Build a graph-plan-backed executable. Used directly by focused graph-runtime
 // tests and indirectly by BuildExecutableFromConfig for graph-op configs.
-BuiltExecutableModel BuildGraphExecutableFromConfig(const TrainingConfiguration& config);
+BuiltExecutableModel BuildGraphExecutableFromConfig(const TrainingConfiguration& config,
+                                                    const LabelPolicy* labels = nullptr);
 
 } // namespace cyxwiz

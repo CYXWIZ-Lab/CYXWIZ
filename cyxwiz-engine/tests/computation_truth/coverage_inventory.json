@@ -678,7 +678,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/classification.h",
    "status": "covered",
-   "checks": "forward and gradient vs PyTorch (12 cases: rank 1-3, index and soft targets, weights, ignore_index, label smoothing); also a Linear+CE+SGD gradient-accumulation trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "checks": "forward and gradient vs PyTorch (12 cases: rank 1-3, index and soft targets, weights, ignore_index, label smoothing); also a Linear+CE+SGD gradient-accumulation trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); class_weight=balanced from the Train part of a table (in memory, on disk), images and audio, against nn.CrossEntropyLoss(weight=w) on the 5:1 fixture",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -693,6 +693,13 @@
      "fixture": "training_core_pytorch.json",
      "cases": [
       "cases/gradient_accumulation_linear_ce_sgd_f32"
+     ]
+    },
+    {
+     "test": "test_class_weights",
+     "fixture": "class_weight_balanced_pytorch.json",
+     "cases": [
+      "cases/five_to_one"
      ]
     }
    ],

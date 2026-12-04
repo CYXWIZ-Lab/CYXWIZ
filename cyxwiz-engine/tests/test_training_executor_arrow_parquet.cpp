@@ -1122,6 +1122,11 @@ void TestMissingValuesRefusalKeepsColumns(const std::filesystem::path& work_dir)
         config.batch_size = 2;
         config.log_interval = 0;
         if (balanced) config.loss_params["class_weight"] = "balanced";
+        // As compiled: the loss reads the label column (its label policy
+        // counts the Train classes for the balanced weights).
+        config.target.required_by_objective = true;
+        config.target.origin = cyxwiz::TargetOrigin::DatasetColumn;
+        config.target.primary_column = "label";
         cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
         try {
             executor.Train(1, config.batch_size, nullptr, nullptr, nullptr);
@@ -1238,9 +1243,11 @@ void TestMissingValuesRefusalKeepsColumns(const std::filesystem::path& work_dir)
 }
 
 // class_weight=balanced comes from the Train part's class counts on every
-// path: a table in memory, a Parquet file, host-built batchers. A Train part
-// without one of the classes stops the run with the reason, never trains
-// unweighted (TOFIX223 0.16).
+// path: a table in memory, a Parquet file, host-built batchers with the run's
+// label policy (TOFIX242 2.4c: the weights live in the policy, the
+// configuration keeps "balanced"). A Train part without one of the classes,
+// or data with no label policy to count, stops the run with the reason,
+// never trains unweighted (TOFIX223 0.16).
 void TestBalancedClassWeightsOnEveryPath(const std::filesystem::path& work_dir) {
     const auto make_dataset = [](const std::vector<int64_t>& labels, const std::string& name) {
         auto schema = arrow::schema({arrow::field("x0", arrow::float32()), arrow::field("x1", arrow::float32()),
@@ -1267,6 +1274,9 @@ void TestBalancedClassWeightsOnEveryPath(const std::filesystem::path& work_dir) 
         config.batch_size = 2;
         config.log_interval = 0;
         config.loss_params["class_weight"] = "balanced";
+        config.target.required_by_objective = true;
+        config.target.origin = cyxwiz::TargetOrigin::DatasetColumn;
+        config.target.primary_column = "label";
         return config;
     };
     const auto train = [](cyxwiz::TrainingExecutor& executor, int batch_size) {
@@ -1279,13 +1289,16 @@ void TestBalancedClassWeightsOnEveryPath(const std::filesystem::path& work_dir) 
         return metrics.terminal_status == "failed" ? metrics.terminal_reason : std::string();
     };
     const auto weights_of = [](const cyxwiz::TrainingExecutor& executor) {
-        const auto& params = executor.GetConfig().loss_params;
-        const auto it = params.find("class_weights");
-        return it == params.end() ? std::string("(none)") : it->second;
+        const auto policy = executor.GetLabelPolicy();
+        if (!policy) return std::string("(no label policy)");
+        std::string out = "[";
+        for (size_t c = 0; c < policy->class_weights.size(); ++c)
+            out += (c ? ", " : "") + std::to_string(policy->class_weights[c]);
+        return out + "]";
     };
 
     // Train labels 0,0,0,0,0,1: 6 / (2 x 5) and 6 / (2 x 1).
-    const std::string expected = "[0.60000002, 3]";
+    const std::string expected = "[0.600000, 3.000000]";
     const auto imbalanced = make_dataset({0, 0, 0, 0, 0, 1, 1, 0}, "balanced_weights");
     {
         cyxwiz::TrainingExecutor executor(balanced_config("balanced-arrow"), cyxwiz::RunBatchers::Table(imbalanced, "label"));
@@ -1306,7 +1319,29 @@ void TestBalancedClassWeightsOnEveryPath(const std::filesystem::path& work_dir) 
     }
     {
         // Host-built batchers (image, audio, supplied roles and the job's
-        // datasets come this way).
+        // datasets come this way) hand over the run's label policy: the
+        // Train part is the first 6 of the 8 rows.
+        cyxwiz::RoleBatcherFactory factory = [imbalanced](const cyxwiz::TrainingConfiguration& run, int batch_size) {
+            auto batcher = std::make_shared<cyxwiz::ArrowDatasetBatcher>(imbalanced, "label", batch_size, false,
+                                                                         0.75f, true);
+            batcher->SetOneHotEncoding(2);
+            cyxwiz::RoleBatchers batchers;
+            batchers.train = batcher;
+            batchers.labels = cyxwiz::TableLabelPolicy(run, imbalanced->GetArrowTable(), "label",
+                                                       std::vector<int8_t>({0, 0, 0, 0, 0, 0, 1, 1}));
+            return batchers;
+        };
+        cyxwiz::TrainingExecutor executor(balanced_config("balanced-external"), cyxwiz::RunBatchers::RolesFrom(factory));
+        const std::string error = train(executor, 2);
+        Check(error.empty() && weights_of(executor) == expected,
+              "host-built batchers: the same weights (got " + weights_of(executor) + ", error '" + error + "')");
+        Check(executor.GetConfig().loss_params.at("class_weight") == "balanced" &&
+                  !executor.GetConfig().loss_params.contains("class_weights"),
+              "the run's configuration keeps class_weight=balanced (it was rewritten to manual weights)");
+    }
+    {
+        // Host-built batchers without a label policy: no Train counts, so the
+        // run stops with the reason instead of training unweighted.
         cyxwiz::RoleBatcherFactory factory = [imbalanced](const cyxwiz::TrainingConfiguration&, int batch_size) {
             auto batcher = std::make_shared<cyxwiz::ArrowDatasetBatcher>(imbalanced, "label", batch_size, false,
                                                                          0.75f, true);
@@ -1315,10 +1350,11 @@ void TestBalancedClassWeightsOnEveryPath(const std::filesystem::path& work_dir) 
             batchers.train = batcher;
             return batchers;
         };
-        cyxwiz::TrainingExecutor executor(balanced_config("balanced-external"), cyxwiz::RunBatchers::RolesFrom(factory));
+        cyxwiz::TrainingExecutor executor(balanced_config("balanced-no-policy"), cyxwiz::RunBatchers::RolesFrom(factory));
         const std::string error = train(executor, 2);
-        Check(error.empty() && weights_of(executor) == expected,
-              "host-built batchers: the same weights (got " + weights_of(executor) + ", error '" + error + "')");
+        Check(error.find("class_weight=balanced cannot be computed") != std::string::npos &&
+                  error.find("no class labels") != std::string::npos,
+              "host-built batchers without a label policy stop a balanced run with the reason (got '" + error + "')");
     }
     {
         // No class 1 in the Train rows: its weight would be infinite.

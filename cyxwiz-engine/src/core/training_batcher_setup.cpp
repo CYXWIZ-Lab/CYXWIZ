@@ -19,10 +19,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
-#include <iomanip>
 #include <map>
 #include <numeric>
-#include <sstream>
 #include <vector>
 
 namespace cyxwiz {
@@ -90,8 +88,8 @@ bool RequiresClassIndexTargets(const TrainingConfiguration& config) {
     const auto weights = config.loss_params.find("class_weights");
     const bool has_weights = weights != config.loss_params.end() &&
                              !TrimAscii(weights->second).empty();
-    // Balanced weights are resolved only after the batchers exist, so the
-    // request itself picks class-index targets: a weighted loss over them is
+    // Balanced weights come from the run's label policy, so the request
+    // itself picks class-index targets: a weighted loss over them is
     // PyTorch's weighted mean (sum w_y l / sum w_y), over one-hot rows it is a
     // plain mean.
     return has_weights || IsBalancedClassWeightRequest(config) || config.loss_params.contains("ignore_index");
@@ -119,17 +117,6 @@ void ApplyRoleTargetTransform(const TrainingConfiguration& config, const std::st
     } else {
         batcher.SetOneHotEncoding(config.output_size);
     }
-}
-
-std::string FormatFloatVector(const std::vector<float>& values) {
-    std::ostringstream out;
-    out << "[";
-    for (size_t i = 0; i < values.size(); ++i) {
-        if (i > 0) out << ", ";
-        out << std::setprecision(8) << values[i];
-    }
-    out << "]";
-    return out.str();
 }
 
 // The split of every table that is not a time series: the shared split rule
@@ -173,6 +160,46 @@ void LogLabelPolicy(const LabelPolicy& policy) {
                      policy.text_classes.empty() ? "in number order" : "in sorted order", names,
                      policy.classes.size() > 8 ? ", ..." : "");
     }
+    for (const auto& warning : policy.warnings) spdlog::warn("TrainingExecutor: {}", warning);
+}
+
+// class_weight=balanced from the policy's Train counts: n / (K x n_c) for
+// each of the K class outputs (scikit-learn's "balanced"). Throws when a
+// class has no Train rows (its weight would be infinite) or the outputs are
+// not classes.
+std::vector<float> BalancedClassWeights(const LabelPolicy& policy) {
+    const auto refuse = [](const std::string& why) {
+        throw std::runtime_error("class_weight=balanced cannot be computed: " + why +
+                                 ". Set the loss's class weight to none, or give manual weights.");
+    };
+    if (policy.mode != LabelMode::ClassIndex || policy.num_classes == 0)
+        refuse("the model's outputs are not classes (pair or triplet class ids only group rows)");
+    const size_t classes = policy.num_classes;
+    const auto name_of = [&policy](size_t c) {
+        return c < policy.classes.size() ? "'" + policy.classes[c] + "'" : std::to_string(c);
+    };
+    uint64_t total = 0;
+    std::string missing;
+    size_t missing_count = 0;
+    for (size_t c = 0; c < classes; ++c) {
+        const uint64_t rows = c < policy.train_counts.size() ? policy.train_counts[c] : 0;
+        total += rows;
+        if (rows == 0 && missing_count++ < 5) missing += (missing.empty() ? "" : ", ") + name_of(c);
+    }
+    if (missing_count > 0)
+        refuse("the Train part has no rows of class " + missing + (missing_count > 5 ? " and others" : "") +
+               ", so its weight would be infinite");
+    std::vector<float> weights(classes);
+    std::string counts, shown;
+    for (size_t c = 0; c < classes; ++c) {
+        weights[c] = static_cast<float>(static_cast<double>(total) /
+                                        (static_cast<double>(classes) * static_cast<double>(policy.train_counts[c])));
+        counts += (c ? ", " : "") + name_of(c) + ":" + std::to_string(policy.train_counts[c]);
+        shown += fmt::format("{}{:.8g}", c ? ", " : "", weights[c]);
+    }
+    spdlog::info("TrainingExecutor: balanced CrossEntropy class weights from the Train part's counts [{}] -> [{}]",
+                 counts, shown);
+    return weights;
 }
 
 // The run's label policy over a file's label column, a row group at a time:
@@ -200,9 +227,7 @@ std::shared_ptr<const LabelPolicy> ParquetLabelPolicy(const TrainingConfiguratio
         }
         pass.Add(*column, parts);
     }
-    auto policy = pass.Finish();
-    LogLabelPolicy(*policy);
-    return policy;
+    return RunLabelPolicy(config, pass);
 }
 
 // A supplied Validation / Test table's label column against the Train rows'
@@ -224,7 +249,7 @@ void CheckSuppliedRoleLabels(const LabelPolicy& policy, const std::shared_ptr<Ar
             for (const auto& chunk : column->chunks()) pass.Add(*chunk, part);
         }
     }
-    pass.CheckAgainst(policy);
+    for (const auto& warning : pass.CheckAgainst(policy)) spdlog::warn("TrainingExecutor: {}", warning);
 }
 
 } // namespace
@@ -261,47 +286,6 @@ bool IsBalancedClassWeightRequest(const TrainingConfiguration& config) {
     return it != config.loss_params.end() && LowerAscii(TrimAscii(it->second)) == "balanced";
 }
 
-void ResolveBalancedClassWeights(TrainingConfiguration& config, const IBatcher* train) {
-    if (!IsBalancedClassWeightRequest(config)) return;
-    const auto refuse = [](const std::string& why) {
-        throw std::runtime_error("class_weight=balanced cannot be computed: " + why +
-                                 ". Set the loss's class weight to none, or give manual weights.");
-    };
-    if (config.is_time_series) refuse("time-series windows have no class counts");
-    const auto counts = train ? train->TrainClassCounts() : std::nullopt;
-    if (!counts) refuse("this training data cannot count the classes of its Train part");
-
-    size_t class_count = config.output_size > 0 ? static_cast<size_t>(config.output_size)
-                                                : config.preprocessing.num_classes;
-    if (class_count == 0) class_count = counts->size();
-    if (counts->size() > class_count)
-        refuse("the Train part has class " + std::to_string(counts->size() - 1) + ", outside the model's " +
-               std::to_string(class_count) + " outputs");
-    size_t total = 0;
-    std::string missing;
-    size_t missing_count = 0;
-    for (size_t cls = 0; cls < class_count; ++cls) {
-        const size_t rows = cls < counts->size() ? (*counts)[cls] : 0;
-        total += rows;
-        if (rows == 0 && missing_count++ < 5) missing += (missing.empty() ? "" : ", ") + std::to_string(cls);
-    }
-    if (missing_count > 0)
-        refuse("the Train part has no rows of class " + missing + (missing_count > 5 ? " and others" : "") +
-               ", so its weight would be infinite");
-
-    std::vector<float> weights(class_count);
-    std::string distribution;
-    for (size_t cls = 0; cls < class_count; ++cls) {
-        weights[cls] = static_cast<float>(static_cast<double>(total) /
-                                          (static_cast<double>(class_count) * static_cast<double>((*counts)[cls])));
-        distribution += (cls ? ", " : "") + std::to_string(cls) + ":" + std::to_string((*counts)[cls]);
-    }
-    config.loss_params["class_weight"] = "manual";
-    config.loss_params["class_weights"] = FormatFloatVector(weights);
-    spdlog::info("TrainingExecutor: balanced CrossEntropy class weights from the Train part's counts [{}] -> {}",
-                 distribution, config.loss_params["class_weights"]);
-}
-
 size_t RunClassOutputs(const TrainingConfiguration& config) {
     if (config.metric_sampling != MetricSampling::None) return 0;
     if (config.preprocessing.has_onehot && config.preprocessing.num_classes > 0) return config.preprocessing.num_classes;
@@ -333,8 +317,35 @@ std::shared_ptr<const LabelPolicy> TableLabelPolicy(const TrainingConfiguration&
         throw std::runtime_error("the row parts do not cover the label column '" + label_column + "'");
     LabelPass pass(mode, label_column, RunClassOutputs(config));
     pass.Add(*column, parts.empty() ? nullptr : parts.data());
+    return RunLabelPolicy(config, pass);
+}
+
+std::shared_ptr<const LabelPolicy> RunLabelPolicy(const TrainingConfiguration& config, const LabelPass& pass) {
     auto policy = pass.Finish();
+    if (IsBalancedClassWeightRequest(config)) policy->class_weights = BalancedClassWeights(*policy);
     LogLabelPolicy(*policy);
+    return policy;
+}
+
+std::shared_ptr<const LabelPolicy> ItemLabelPolicy(const TrainingConfiguration& config,
+                                                   const std::vector<int>& train_classes) {
+    // The classes come from the dataset's structure (folders, a CSV's class
+    // column), read by a class loss.
+    if (!config.target.required_by_objective || config.target.origin != TargetOrigin::DatasetStructure ||
+        config.is_time_series || config.sequence_batch.enabled || UsesContinuousTargetMetrics(config) ||
+        UsesScalarBinaryTargets(config.loss_type) || config.metric_sampling != MetricSampling::None)
+        return nullptr;
+    const size_t outputs = RunClassOutputs(config);
+    if (outputs == 0) return nullptr;
+    auto policy = std::make_shared<LabelPolicy>();
+    policy->mode = LabelMode::ClassIndex;
+    policy->num_classes = outputs;
+    policy->train_counts.assign(outputs, 0);
+    for (const int c : train_classes) {
+        if (c < 0) ++policy->train_missing;
+        else if (static_cast<size_t>(c) < outputs) ++policy->train_counts[static_cast<size_t>(c)];
+    }
+    if (IsBalancedClassWeightRequest(config)) policy->class_weights = BalancedClassWeights(*policy);
     return policy;
 }
 
@@ -805,6 +816,7 @@ RoleBatchers TakeRoleBatchers(TrainingBatcherSet batchers) {
     };
 
     RoleBatchers resolved;
+    resolved.labels = std::move(batchers.label_policy);
     resolved.train = take(std::move(batchers.prefetch_train),
                           std::move(batchers.arrow_train),
                           std::move(batchers.parquet_train),

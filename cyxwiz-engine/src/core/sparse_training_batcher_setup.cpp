@@ -24,7 +24,7 @@ bool RequiresClassIndexTargetsForSparse(
     const auto weights = config.loss_params.find("class_weights");
     const bool has_weights = weights != config.loss_params.end() &&
                              !weights->second.empty();
-    // Balanced weights are resolved after the batchers exist (see
+    // Balanced weights come from the run's label policy (see
     // RequiresClassIndexTargets in training_batcher_setup.cpp).
     return has_weights || IsBalancedClassWeightRequest(config) || config.loss_params.contains("ignore_index");
 }
@@ -89,7 +89,7 @@ std::shared_ptr<const LabelPolicy> SparseLabelPolicy(const TrainingConfiguration
     const std::string column = dataset.GetLabelName().empty() ? std::string("label") : dataset.GetLabelName();
     LabelPass pass(mode, column, RunClassOutputs(config));
     pass.Add(*dataset.GetLabels(), parts.data());
-    return pass.Finish();
+    return RunLabelPolicy(config, pass);
 }
 
 std::unique_ptr<SparseFeatureDatasetBatcher> MakeExternalSparseRole(
@@ -111,7 +111,7 @@ std::unique_ptr<SparseFeatureDatasetBatcher> MakeExternalSparseRole(
         LabelPass pass(label_policy->mode, label_policy->column, label_policy->num_classes);
         const int8_t part = phase == BatcherPhase::Test ? 2 : 1;
         for (const auto& chunk : dataset->GetLabels()->chunks()) pass.Add(*chunk, part);
-        pass.CheckAgainst(*label_policy);
+        for (const auto& warning : pass.CheckAgainst(*label_policy)) spdlog::warn("TrainingExecutor: {}", warning);
         batcher->SetLabelPolicy(label_policy);
     }
     return batcher;

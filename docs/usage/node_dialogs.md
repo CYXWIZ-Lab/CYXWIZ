@@ -225,11 +225,38 @@ its rows, when:
   outputs (often an id or a measurement picked as the label);
 - the Validation or Test rows (of the split, or a supplied Validation or
   Test input) hold a class the Train rows do not have. With class numbers
-  0 to K-1, every number below K is a class of the model.
+  0 to K-1, every number below K is a class of the model: such a row is
+  kept, and the run log warns that the model never learns that class from
+  Train (it names the column, the part, the class and its rows).
 
 A regression loss reads the label's values as they are, fractions
 included. A graph with no loss, a forecast window and a language model's
 next tokens read no class label.
+
+**Class weights (Cross Entropy).** The loss node's **Class weight mode**:
+
+- **none**: every class counts the same.
+- **manual**: the weights in **Manual per-class weights**, one per class
+  output, in class order (`[1, 4]`).
+- **balanced**: worked out from the **Train** rows when training starts,
+  `n / (K x n_c)` (n Train rows, K class outputs, n_c Train rows of class
+  c; scikit-learn's "balanced"). Five rows of class 0 and one of class 1
+  give `0.6` and `3`. It is the same for every kind of data: a table in
+  memory or on disk, a sparse set, images and audio (their folder or CSV
+  classes). The run log shows the counts and the weights.
+
+With weights the loss is the weighted mean, `sum(w[y] x loss) / sum(w[y])`,
+as PyTorch's `CrossEntropyLoss(weight=w)` computes it with class numbers
+as targets (a graph with a One-Hot node divides by the number of rows
+instead). The Local Debug step
+uses the run's weights, so the debug step's loss on a balanced graph is
+Train's first-batch loss; the Smoke Run weighs its loss the same way. Run Test does not use the
+balanced weights yet: its loss is unweighted.
+
+Training does not start when **balanced** cannot be worked out: a class
+with no Train rows (its weight would be infinite), or data with no class
+labels to count (a forecast window, a graph whose loss reads no label
+column). Set the mode to **none**, or give manual weights.
 
 ## Text Tokenizer
 

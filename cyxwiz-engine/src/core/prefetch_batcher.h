@@ -92,7 +92,6 @@ public:
 
     size_t GetNumBatches() const override { return source_->GetNumBatches(); }
     size_t GetNumSamples() const override { return source_->GetNumSamples(); }
-    std::optional<std::vector<size_t>> TrainClassCounts() const override { return source_->TrainClassCounts(); }
 
     // Items by number, their part, name and the classes come from the source
     // (TOFIX242 2.3d, TRN-15): without these, layer snapshots and sample

@@ -222,10 +222,12 @@ DebugExecutor::DebugExecutor(TrainingConfiguration config)
 
 DebugExecutor::~DebugExecutor() = default;
 
-void DebugExecutor::SetInputSample(Tensor features, Tensor labels, std::string description) {
+void DebugExecutor::SetInputSample(Tensor features, Tensor labels, std::string description,
+                                   std::shared_ptr<const LabelPolicy> label_policy) {
     input_features_ = std::move(features);
     input_labels_ = std::move(labels);
     input_description_ = std::move(description);
+    label_policy_ = std::move(label_policy);
 }
 
 void DebugExecutor::SetLayerCapture(LayerCaptureOptions options) {
@@ -243,8 +245,10 @@ DebugResult DebugExecutor::Run() {
         spdlog::info("DebugExecutor: building model from config ({} layers)",
                      config_.layers.size());
         // The model training runs: a graph with branches (skips into Add,
-        // Concatenate, Split, multi-input layers) runs by its graph plan.
-        auto built = BuildExecutableFromConfig(config_);
+        // Concatenate, Split, multi-input layers) runs by its graph plan. Its
+        // loss takes the class weights of the sample's label policy, as the
+        // run's does (L9: the debug step was unweighted on a balanced graph).
+        auto built = BuildExecutableFromConfig(config_, label_policy_.get());
         result.model_build_traces.reserve(built.module_provenance.size());
         for (const auto& provenance : built.module_provenance) {
             result.model_build_traces.push_back(

@@ -370,31 +370,6 @@ int main() {
         Check(got == "1,0,1,1", "a bool label read as a scalar target in memory is 0 / 1 (got '" + got + "')");
     }
 
-    // class_weight=balanced counts the Train classes before the first batch:
-    // an empty label is refused there with the missing-values message, not as
-    // classes that "cannot be counted".
-    {
-        arrow::Int64Builder labels;
-        (void)labels.AppendValues({0, 1});
-        (void)labels.AppendNull();
-        (void)labels.Append(1);
-        std::shared_ptr<arrow::Array> label_array;
-        (void)labels.Finish(&label_array);
-        auto schema = arrow::schema({arrow::field("x", arrow::float64()), arrow::field("label", arrow::int64())});
-        auto table = arrow::Table::Make(schema, {Doubles({1, 2, 3, 4}, true),
-                                                 std::make_shared<arrow::ChunkedArray>(label_array)});
-        auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "refusals_count_missing");
-        cyxwiz::ArrowDatasetBatcher batcher(dataset, "label", 4, false, 1.0f, true);
-        std::string error;
-        try {
-            (void)batcher.TrainClassCounts();
-        } catch (const std::exception& e) {
-            error = e.what();
-        }
-        Check(error.find("label 'label' 1 row") != std::string::npos,
-              "counting the Train classes refuses an empty label with its message (got: '" + error + "')");
-    }
-
     // From a Parquet file a NaN is a missing value too: the file's statistics
     // do not count it, so the batch refuses it as it is read (it trained as a
     // NaN value until the loss became NaN).
@@ -414,37 +389,6 @@ int main() {
             Check(error.find("missing values") != std::string::npos && error.find("'x' at least 1 row") != std::string::npos,
                   "a NaN feature value from Parquet is refused, naming the column (got: '" + error + "')");
         }
-    }
-
-    // Counting the Train classes (balanced weights): a negative class is a
-    // value without an output, refused as at the first batch, never a missing
-    // label (whose fix, a Row Filter IS NOT EMPTY, would keep it), from a
-    // Parquet file and in memory alike.
-    {
-        auto schema = arrow::schema({arrow::field("x", arrow::float64()), arrow::field("label", arrow::int64())});
-        auto table = arrow::Table::Make(schema, {Doubles({1, 2, 3, 4}, true), Ints({-1, 1, -1, 1})});
-        std::shared_ptr<cyxwiz::ParquetBackedDataset> dataset;
-        auto batcher = parquet_batcher_of(table, "cyxwiz_refusals_negative_class.parquet", nullptr, dataset);
-        if (batcher) {
-            std::string error;
-            try {
-                (void)batcher->TrainClassCounts();
-            } catch (const std::exception& e) {
-                error = e.what();
-            }
-            Check(error.find("class label -1") != std::string::npos && error.find("missing values") == std::string::npos,
-                  "a negative class from Parquet is a class-range refusal (got: '" + error + "')");
-        }
-        auto memory = std::make_shared<cyxwiz::ArrowDataset>(table, "refusals_negative_class");
-        cyxwiz::ArrowDatasetBatcher in_memory(memory, "label", 4, false, 1.0f, true);
-        std::string error;
-        try {
-            (void)in_memory.TrainClassCounts();
-        } catch (const std::exception& e) {
-            error = e.what();
-        }
-        Check(error.find("class label -1") != std::string::npos,
-              "a negative class in memory is refused when the classes are counted (got: '" + error + "')");
     }
 
     if (failures == 0) std::cout << "test_batcher_refusals: all checks passed\n";

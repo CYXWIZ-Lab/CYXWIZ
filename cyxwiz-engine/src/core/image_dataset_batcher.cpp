@@ -185,13 +185,13 @@ std::optional<Batch> ImageDatasetBatcher::GetSourceSamples(const std::vector<siz
     return AssembleBatch(indices.data(), indices.size(), /*train=*/false);
 }
 
-std::optional<std::vector<size_t>> ImageDatasetBatcher::TrainClassCounts() const {
-    if (!images_) return std::nullopt;
+std::vector<int> ImageDatasetBatcher::ClassesOf(BatcherPhase phase) const {
+    std::vector<int> classes;
+    if (!images_) return classes;
     const auto& labels = images_->Labels();
-    std::vector<size_t> counts;
-    for (const size_t index : Part(BatcherPhase::Train))
-        if (index < labels.size()) CountClass(counts, labels[index]);
-    return counts;
+    for (const size_t index : Part(phase))
+        if (index < labels.size()) classes.push_back(labels[index]);
+    return classes;
 }
 
 std::optional<BatcherPhase> ImageDatasetBatcher::SourceSamplePart(size_t index) const {

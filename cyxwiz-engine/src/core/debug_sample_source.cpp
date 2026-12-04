@@ -130,15 +130,17 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
         set = std::move(built.batchers);
     }
     if (set.arrow_val)
-        return Take(*set.arrow_val, {set.arrow_train.get(), set.arrow_val.get(), set.arrow_test.get()},
-                    request, "row", dataset);
-    if (set.parquet_val)
-        return Take(*set.parquet_val, {set.parquet_train.get(), set.parquet_val.get(), set.parquet_test.get()},
-                    request, "row", dataset);
-    if (set.sparse_val)
-        return Take(*set.sparse_val, {set.sparse_train.get(), set.sparse_val.get(), set.sparse_test.get()},
-                    request, "row", dataset);
-    sample.unavailable = "the table's batchers could not be built";
+        sample = Take(*set.arrow_val, {set.arrow_train.get(), set.arrow_val.get(), set.arrow_test.get()}, request,
+                      "row", dataset);
+    else if (set.parquet_val)
+        sample = Take(*set.parquet_val, {set.parquet_train.get(), set.parquet_val.get(), set.parquet_test.get()},
+                      request, "row", dataset);
+    else if (set.sparse_val)
+        sample = Take(*set.sparse_val, {set.sparse_train.get(), set.sparse_val.get(), set.sparse_test.get()},
+                      request, "row", dataset);
+    else
+        sample.unavailable = "the table's batchers could not be built";
+    sample.label_policy = set.label_policy;
     return sample;
 }
 
@@ -155,6 +157,7 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
             DebugSample taken = Take(*batcher, {batcher.get()}, request, "image",
                                      config.dataset_name);
             taken.class_names = entry.ShownClassNames();  // with the names typed on the Data Input
+            taken.label_policy = ItemLabelPolicy(config, batcher->ClassesOf(BatcherPhase::Train));
             return taken;
         }
         if (const auto* found = registry.GetAudioDatasetEntry(config.dataset_name)) {
@@ -171,7 +174,9 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
                 return sample;
             }
             ApplyAudioInputShape(*batcher, config);
-            return Take(*batcher, {batcher.get()}, request, "clip", config.dataset_name);
+            DebugSample taken = Take(*batcher, {batcher.get()}, request, "clip", config.dataset_name);
+            taken.label_policy = ItemLabelPolicy(config, batcher->ClassesOf(BatcherPhase::Train));
+            return taken;
         }
         if (config.sequence_batch.enabled) {
             sample.unavailable = "picking a sequence (token tagging) sample comes later";

@@ -1691,6 +1691,80 @@ void TestLabelPolicyForTables(const std::filesystem::path& work_dir) {
                    "')");
     }
 
+    // Owner Q-b1: with the class numbers kept as they are (0 to K-1), a
+    // Validation / Test class number the Train rows lack is a class of the
+    // model: accepted, with a warning naming the column, the part, the class
+    // and its rows (logged once with the policy). The split's rows in memory
+    // and on disk, the pass itself and a supplied Test table (CheckAgainst).
+    {
+        const auto table = table_of(int64s({0, 1, 0, 1, 2, 2, 2}), arrow::int64(), {0, 0, 0, 0, 2, 2, 2});
+        const auto config = class_config(3, true);
+        const auto warned = [&](const std::vector<std::string>& warnings) {
+            return warnings.size() == 1 &&
+                   has(warnings.front(), {"'label'", "Test", "class 2 (3 rows)", "never learns that class"});
+        };
+        const auto shown_warnings = [](const std::vector<std::string>& warnings) {
+            std::string out;
+            for (const auto& w : warnings) out += (out.empty() ? "'" : ", '") + w + "'";
+            return out.empty() ? std::string("none") : out;
+        };
+        try {
+            const auto memory = cyxwiz::BuildArrowTrainingBatchers(
+                config, std::make_shared<cyxwiz::ArrowDataset>(table, "policy_untrained"), "label", 4);
+            expect(memory.label_policy && warned(memory.label_policy->warnings),
+                   "in memory, a Test class number below K the Train rows lack is kept with a warning (got " +
+                       (memory.label_policy ? shown_warnings(memory.label_policy->warnings) : "no policy") + ")");
+        } catch (const std::exception& e) {
+            expect(false, std::string("in memory, a Test class number below K is accepted (got '") + e.what() + "')");
+        }
+        try {
+            const auto disk = cyxwiz::BuildParquetTrainingBatchers(config, on_disk(table), "label", 4);
+            expect(disk.label_policy && warned(disk.label_policy->warnings),
+                   "on disk, a Test class number below K the Train rows lack is kept with a warning (got " +
+                       (disk.label_policy ? shown_warnings(disk.label_policy->warnings) : "no policy") + ")");
+        } catch (const std::exception& e) {
+            expect(false, std::string("on disk, a Test class number below K is accepted (got '") + e.what() + "')");
+        }
+
+        // The supplied Test table, checked against the Training table's policy.
+        cyxwiz::LabelPass train_pass(cyxwiz::LabelMode::ClassIndex, "label", 3);
+        train_pass.Add(*int64s({0, 1, 0, 1}), int8_t{0});
+        const auto policy = train_pass.Finish();
+        expect(policy->warnings.empty(), "Train rows alone give no warning");
+        cyxwiz::LabelPass supplied(cyxwiz::LabelMode::ClassIndex, "label", 3);
+        supplied.Add(*int64s({2, 0, 2, 2}), int8_t{2});
+        const auto warnings = supplied.CheckAgainst(*policy);
+        expect(warned(warnings), "a supplied Test table's class 2 is kept with a warning (got " +
+                                     shown_warnings(warnings) + ")");
+
+        auto roles = config;
+        roles.dataset_roles.train = {"policy_train", "label", 1, true};
+        roles.dataset_roles.test = {"policy_test", "label", 2, true};
+        roles.dataset_roles.policy.train_ratio = 1.0f;
+        roles.dataset_roles.policy.dev_ratio = 0.0f;
+        roles.dataset_roles.policy.test_ratio = 0.0f;
+        cyxwiz::ResolvedTabularDatasets datasets;
+        datasets.train_arrow =
+            std::make_shared<cyxwiz::ArrowDataset>(table_of(int64s({0, 1, 0, 1}), arrow::int64()), "policy_train");
+        datasets.test_arrow =
+            std::make_shared<cyxwiz::ArrowDataset>(table_of(int64s({2, 0, 2, 2}), arrow::int64()), "policy_test");
+        const auto built = cyxwiz::BuildResolvedTabularTrainingBatchers(roles, datasets, 2);
+        expect(built.ok(), "a supplied Test table holding class 2 builds (got '" + built.error_message + "')");
+
+        // Texts and renumbered numbers still refuse such a class (Q14).
+        cyxwiz::LabelPass renumbered(cyxwiz::LabelMode::ClassIndex, "label", 2);
+        renumbered.Add(*int64s({1, 2, 1, 2}), int8_t{0});
+        renumbered.Add(*int64s({3}), int8_t{2});
+        std::string refusal;
+        try {
+            (void)renumbered.Finish();
+        } catch (const std::exception& e) {
+            refusal = e.what();
+        }
+        expect(has(refusal, {"Test", "3 (1 row)"}),
+               "renumbered classes still refuse a Test value the Train rows lack (got '" + refusal + "')");
+    }
+
     // L11: a column of ids with balanced weights is refused before anything
     // counts its classes (the count once sized a vector by the largest id).
     {
@@ -2185,14 +2259,17 @@ int main(int argc, char** argv) {
     balanced_loss_config.output_size = 2;
     balanced_loss_config.loss_type = gui::NodeType::CrossEntropyLoss;
     balanced_loss_config.loss_params["class_weight"] = "balanced";
-    // The run's Train batcher counts the classes (TOFIX223 0.16).
+    MarkLabelColumnTarget(balanced_loss_config, "label");
+    // The run's label policy counts the Train rows' classes and works the
+    // weights out once (TOFIX242 2.4c); the configuration is not rewritten.
     const auto balanced_loss_batchers = cyxwiz::BuildArrowTrainingBatchers(
         balanced_loss_config,MakeStratifiedDataset(), "label", /*batch_size=*/4);
-    cyxwiz::ResolveBalancedClassWeights(balanced_loss_config, balanced_loss_batchers.train);
-    Check(balanced_loss_config.loss_params["class_weight"] == "manual",
-          "balanced class_weight should be resolved to manual weights");
-    Check(balanced_loss_config.loss_params["class_weights"] == "[0.5625, 4.5]",
-          "balanced class_weights should use n_samples / (n_classes * class_count)");
+    Check(balanced_loss_config.loss_params["class_weight"] == "balanced" &&
+              !balanced_loss_config.loss_params.contains("class_weights"),
+          "the run's configuration keeps class_weight=balanced");
+    Check(balanced_loss_batchers.label_policy &&
+              balanced_loss_batchers.label_policy->class_weights == std::vector<float>({0.5625f, 4.5f}),
+          "balanced class weights in the label policy use n_samples / (n_classes * class_count)");
     // The request picks class-index targets before the weights exist, as
     // manual weights do: the weighted loss is then PyTorch's weighted mean
     // (sum w_y l / sum w_y), not a mean over one-hot rows.
@@ -2214,11 +2291,12 @@ int main(int argc, char** argv) {
     stratified_loss_config.output_size = 2;
     stratified_loss_config.loss_type = gui::NodeType::CrossEntropyLoss;
     stratified_loss_config.loss_params["class_weight"] = "balanced";
+    MarkLabelColumnTarget(stratified_loss_config, "label");
     const auto stratified_loss_batchers = cyxwiz::BuildArrowTrainingBatchers(
         stratified_loss_config, MakeStratifiedDataset(), "label", /*batch_size=*/4);
-    cyxwiz::ResolveBalancedClassWeights(stratified_loss_config, stratified_loss_batchers.train);
-    Check(stratified_loss_config.loss_params["class_weights"] == "[0.75, 1.5]",
-          "stratified balanced class_weights should use stratified train counts");
+    Check(stratified_loss_batchers.label_policy &&
+              stratified_loss_batchers.label_policy->class_weights == std::vector<float>({0.75f, 1.5f}),
+          "stratified balanced class weights use the stratified Train counts");
 
     auto high_worker_config = MakeConfig();
     high_worker_config.num_workers = cyxwiz::GetDefaultNumWorkers() + 64;

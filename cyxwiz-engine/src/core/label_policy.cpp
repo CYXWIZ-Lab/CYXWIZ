@@ -169,7 +169,7 @@ void LabelPass::Add(const arrow::ChunkedArray& column, const int8_t* parts) {
     }
 }
 
-std::shared_ptr<const LabelPolicy> LabelPass::Finish() const {
+std::shared_ptr<LabelPolicy> LabelPass::Finish() const {
     auto policy = std::make_shared<LabelPolicy>();
     policy->mode = mode_;
     policy->column = column_;
@@ -221,11 +221,12 @@ std::shared_ptr<const LabelPolicy> LabelPass::Finish() const {
         }
     }
     if (outputs_ == 0 && policy->classes.empty()) policy->train_counts.clear();
-    CheckAgainst(*policy);
+    policy->warnings = CheckAgainst(*policy);
     return policy;
 }
 
-void LabelPass::CheckAgainst(const LabelPolicy& policy) const {
+std::vector<std::string> LabelPass::CheckAgainst(const LabelPolicy& policy) const {
+    std::vector<std::string> warnings;
     for (int part = 1; part <= 2; ++part) {
         const Part& p = parts_[part];
         if (p.fractions > 0) throw std::runtime_error(NotAClass(column_, p.fractions, RoleName(part), p.first_fraction));
@@ -236,11 +237,31 @@ void LabelPass::CheckAgainst(const LabelPolicy& policy) const {
         };
         for (const auto& [text, rows] : p.texts)
             if (!policy.text_classes.count(text)) note("'" + text + "'", rows);
+        // Class numbers kept as they are: one below K the Train rows lack is
+        // a class of the model, kept with a warning (owner Q-b1).
+        std::string untrained;
+        size_t untrained_listed = 0;
         for (const auto& [value, rows] : p.numbers) {
             const bool known = !policy.classes.empty()
                                    ? policy.number_classes.count(value) > 0
                                    : value >= 0.0 && (policy.num_classes == 0 || value < static_cast<double>(policy.num_classes));
-            if (!known) note(FormatLabelNumber(value), rows);
+            if (!known) {
+                note(FormatLabelNumber(value), rows);
+            } else if (policy.classes.empty() && static_cast<size_t>(value) < policy.train_counts.size() &&
+                       policy.train_counts[static_cast<size_t>(value)] == 0) {
+                if (untrained_listed++ < 6)
+                    untrained += (untrained.empty() ? "" : ", ") + FormatLabelNumber(value) + " (" + Rows(rows) + ")";
+            }
+        }
+        if (untrained_listed > 6) untrained += " and " + std::to_string(untrained_listed - 6) + " more";
+        if (untrained_listed > 0) {
+            const bool one = untrained_listed == 1;
+            warnings.push_back("Label column '" + column_ + "': the " + RoleName(part) + " rows hold " +
+                               (one ? "class " : "classes ") + untrained +
+                               ", which the Train rows do not have: the model never learns " +
+                               (one ? "that class" : "those classes") +
+                               " from Train. The rows are kept; give Train rows of " + (one ? "it" : "them") +
+                               " for the model to learn " + (one ? "it" : "them") + ".");
         }
         if (listed == 0) continue;
         if (listed > 6) unknown += " and " + std::to_string(listed - 6) + " more";
@@ -256,6 +277,7 @@ void LabelPass::CheckAgainst(const LabelPolicy& policy) const {
                                  ". The classes come from the Train rows: give Train rows of these classes, or "
                                  "leave these rows out (a Row Filter).");
     }
+    return warnings;
 }
 
 int64_t ClassesOfRows(const LabelPolicy& policy, const arrow::ChunkedArray& column, const int64_t* rows, size_t count,

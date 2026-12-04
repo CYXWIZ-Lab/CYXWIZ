@@ -205,6 +205,10 @@ struct RoleBatchers {
     BatcherPhase train_phase = BatcherPhase::Train;
     BatcherPhase dev_phase = BatcherPhase::Val;
     BatcherPhase test_phase = BatcherPhase::Test;
+    // The run's label policy from its Train part (label_policy.h): the
+    // classes and the loss's class weights; null when the run reads no class
+    // label (TOFIX242 2.4c: the executor builds its loss from it).
+    std::shared_ptr<const LabelPolicy> labels;
 };
 
 // Builds a run's role batchers on the training thread once Train knows the
@@ -393,6 +397,10 @@ public:
      * Get the training configuration
      */
     const TrainingConfiguration& GetConfig() const { return config_; }
+    // The run's label policy (its classes, Train counts and class weights),
+    // once Train has built the data; null before, and for a run that reads
+    // no class label. Read after Train returns.
+    std::shared_ptr<const LabelPolicy> GetLabelPolicy() const { return label_policy_; }
     // The run's generation_previews folder while Train runs with previews on;
     // empty otherwise. Read from the training thread (the batch callback).
     std::filesystem::path GenerationPreviewDir() const {
@@ -470,6 +478,7 @@ private:
     std::unique_ptr<IExecutableModel> model_;
     std::unique_ptr<Optimizer> optimizer_;
     std::unique_ptr<Loss> loss_;  // Unified loss function (MSE, CrossEntropy, BCE, etc.)
+    std::shared_ptr<const LabelPolicy> label_policy_;  // the run's, from its data (GetLabelPolicy)
     std::optional<TrainingSchedulerSpec> scheduler_specification_;
     std::optional<TrainingSchedulerResumeState> scheduler_resume_state_;
     std::unique_ptr<TrainingSchedulerController> scheduler_controller_;

@@ -287,7 +287,6 @@ public:
     }
     std::string SourceSampleName(size_t index) const override { return inner_->SourceSampleName(index); }
     std::vector<std::string> ClassNames() const override { return inner_->ClassNames(); }
-    std::optional<std::vector<size_t>> TrainClassCounts() const override { return inner_->TrainClassCounts(); }
 
     // The epochs that served batches, in order.
     std::vector<Epoch> Epochs() const {

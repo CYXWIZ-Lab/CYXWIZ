@@ -149,6 +149,9 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
     std::unique_ptr<IBatcher> metric_source;
     std::unique_ptr<IBatcher> batcher;
     std::string batcher_source;
+    // The run's label policy of the data (its class weights reach the
+    // loss, as a training run's do; L9: the Smoke Run was unweighted).
+    std::shared_ptr<const LabelPolicy> label_policy;
 
     const int feeder = TrainingInputFeeder(nodes, links);
     if (registry.IsArrowDataset(config.dataset_name) && feeder >= 0) {
@@ -180,6 +183,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
             try {
                 auto batchers = BuildSparseTrainingBatchers(
                     config, sparse_dataset, batch_size);
+                label_policy = batchers.label_policy;
                 batcher = std::move(batchers.sparse_train);
                 // Train feeds CSR batches to a sparse-aware first layer; the
                 // Smoke model is dense, so densify each (bounded) batch.
@@ -225,8 +229,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
 
             const std::string& label_column = runtime_label.column;
             // The run's label policy over the table's rows (a text label's
-            // classes), as training makes it.
-            std::shared_ptr<const LabelPolicy> label_policy;
+            // classes, the class weights), as training makes it.
             try {
                 label_policy = TableLabelPolicy(config, arrow_dataset->GetArrowTable(), label_column);
             } catch (const std::exception& e) {
@@ -300,7 +303,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
     // The model training builds (a graph with branches runs by its plan), in
     // training mode as a training run sets it (a frozen BatchNorm then runs on
     // its kept statistics).
-    BuiltExecutableModel built = BuildExecutableFromConfig(config);
+    BuiltExecutableModel built = BuildExecutableFromConfig(config, label_policy.get());
     if (built.ok()) built.model->SetTraining(true);
     if (!built.ok() || !built.loss || !built.optimizer) {
         result.summary = built.error_message.empty()

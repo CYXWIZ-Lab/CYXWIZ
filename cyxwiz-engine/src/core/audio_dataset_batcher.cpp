@@ -180,13 +180,13 @@ std::string AudioDatasetBatcher::SourceSampleName(size_t index) const {
                                      : std::string();
 }
 
-std::optional<std::vector<size_t>> AudioDatasetBatcher::TrainClassCounts() const {
-    if (!dataset_) return std::nullopt;
+std::vector<int> AudioDatasetBatcher::ClassesOf(BatcherPhase phase) const {
+    std::vector<int> classes;
+    if (!dataset_) return classes;
     const auto& labels = dataset_->Labels();
-    std::vector<size_t> counts;
-    for (const size_t index : Part(BatcherPhase::Train))
-        if (index < labels.size()) CountClass(counts, labels[index]);
-    return counts;
+    for (const size_t index : Part(phase))
+        if (index < labels.size()) classes.push_back(labels[index]);
+    return classes;
 }
 
 std::vector<std::string> AudioDatasetBatcher::ClassNames() const { return dataset_->GetClassNames(); }

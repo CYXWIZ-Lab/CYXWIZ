@@ -462,7 +462,10 @@ bool TrainingExecutor::Initialize(int /*batch_size*/) {
     }
     model_ = std::move(built.model);
     module_provenance_ = std::move(built.module_provenance);
-    loss_ = std::move(built.loss);
+    // The loss is built once the run's data is known (Train, after its
+    // batchers): its class weights come from the run's label policy.
+    loss_.reset();
+    label_policy_.reset();
     optimizer_ = std::move(built.optimizer);
     scheduler_controller_.reset();
     ConfigureWeightDecayExclusions();
@@ -871,26 +874,22 @@ void TrainingExecutor::Train(
         test_batcher_phase = roles.test_phase;
     }
 
-    // class_weight=balanced, for every kind of data: from the Train part's
-    // class counts, now that the batchers exist; the loss is rebuilt with the
-    // weights. When the counts cannot be had, the run stops with the reason
-    // instead of training unweighted (TOFIX223 0.16).
-    if (IsBalancedClassWeightRequest(config_)) {
-        try {
-            ResolveBalancedClassWeights(config_, active_train_ibatcher);
-            loss_ = BuildLossFromConfig(config_);
-        } catch (const MissingValuesError& e) {
-            // Counting the classes met the missing values first: the run
-            // stops with that refusal and its columns, as at the first batch.
-            keep_missing_columns(e);
-            fail_run(errors::FormatError(errors::Training::TrainingExecutionFailed, "Training failed", e.what()));
-            spdlog::error("TrainingExecutor: {}", e.what());
-            return;
-        } catch (const std::exception& e) {
-            spdlog::error("TrainingExecutor: {}", e.what());
-            fail_run(std::string("class_weight_failed: ") + e.what());
-            return;
-        }
+    // The run's loss, built once now that its data is known: Cross Entropy's
+    // class_weight=balanced takes the weights its label policy worked out
+    // from the Train part's class counts, for every kind of data (TOFIX242
+    // 2.4c, TRN-02). A run that reads no class label has no counts: it stops
+    // with the reason instead of training unweighted (TOFIX223 0.16).
+    label_policy_ = roles.labels;
+    try {
+        if (IsBalancedClassWeightRequest(config_) && (!label_policy_ || label_policy_->class_weights.empty()))
+            throw std::runtime_error(
+                "class_weight=balanced cannot be computed: this run reads no class labels from its data, so its "
+                "Train part has no class counts. Set the loss's class weight to none, or give manual weights.");
+        loss_ = BuildLossFromConfig(config_, label_policy_.get());
+    } catch (const std::exception& e) {
+        spdlog::error("TrainingExecutor: {}", e.what());
+        fail_run(std::string("class_weight_failed: ") + e.what());
+        return;
     }
 
     // Layer snapshots on items by number (6.1c): from the batchers built

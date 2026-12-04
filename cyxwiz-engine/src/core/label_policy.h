@@ -65,6 +65,16 @@ struct LabelPolicy {
     // Value -> class, when the classes are named.
     std::map<double, int32_t> number_classes;
     std::unordered_map<std::string, int32_t> text_classes;
+    // The loss's class weights worked out from train_counts, one per class
+    // output (Cross Entropy class_weight=balanced, training_batcher_setup.h
+    // RunLabelPolicy); empty when the loss asks for none. Manual weights stay
+    // the loss's own setting. The run's loss, the Local Debug step and the
+    // Smoke Run read them here (TOFIX242 2.4c, TRN-02, L9).
+    std::vector<float> class_weights;
+    // Classes the Validation or Test rows hold and the Train rows do not,
+    // accepted because the class numbers are kept as they are (owner Q-b1):
+    // one warning per part, logged once with the policy.
+    std::vector<std::string> warnings;
 
     // The class of a label cell. Throws, naming the column, the value and
     // (when given) the role and row, for a value that is no class of the run.
@@ -86,11 +96,15 @@ public:
     void Add(const arrow::Array& chunk, const int8_t* parts);
 
     // The policy from the Train cells, with the Validation and Test cells
-    // checked against it. Throws std::runtime_error with the reason.
-    std::shared_ptr<const LabelPolicy> Finish() const;
+    // checked against it (its warnings). Throws std::runtime_error with the
+    // reason.
+    std::shared_ptr<LabelPolicy> Finish() const;
     // The Validation and Test cells checked against `policy` (a supplied
-    // table read against the Train rows' classes). Throws with the reason.
-    void CheckAgainst(const LabelPolicy& policy) const;
+    // table read against the Train rows' classes). Throws with the reason for
+    // a value that is no class of the run; returns a warning per part for a
+    // class number below K that the Train rows do not have (kept: the class
+    // numbers are the model's outputs, owner Q-b1).
+    std::vector<std::string> CheckAgainst(const LabelPolicy& policy) const;
 
 private:
     struct Part {

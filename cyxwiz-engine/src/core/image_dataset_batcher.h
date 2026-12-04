@@ -67,10 +67,12 @@ public:
     size_t SourceSampleCount() const override;
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::string SourceSampleName(size_t index) const override;
-    std::optional<std::vector<size_t>> TrainClassCounts() const override;
 
     // The images in a part (Train, Val or Test), whatever the current phase.
     size_t SamplesIn(BatcherPhase phase) const { return Part(phase).size(); }
+    // The class of each image of a part, in set order (the run's label
+    // policy counts the Train part's: ItemLabelPolicy).
+    std::vector<int> ClassesOf(BatcherPhase phase) const;
     // The image numbers of a part, in set order (row ids of the prepared set).
     const std::vector<size_t>& Part(BatcherPhase phase) const;
     // Each image's file, by image number (a batch's row ids).

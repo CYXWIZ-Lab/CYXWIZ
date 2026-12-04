@@ -5117,7 +5117,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         const auto sample = cyxwiz::MakeDebugSample(debug_config, sample_request);
         cyxwiz::DebugExecutor exe(sample.ok() ? debug_config : config);
         if (sample.ok()) {
-            exe.SetInputSample(sample.features, sample.labels, sample.description);
+            exe.SetInputSample(sample.features, sample.labels, sample.description, sample.label_policy);
             // The items' names, labels and classes, and how the output reads,
             // for the layer views (a few labels: one small read).
             auto& facts = session.sample_facts;

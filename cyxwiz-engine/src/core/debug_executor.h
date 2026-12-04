@@ -19,6 +19,8 @@
 
 namespace cyxwiz {
 
+struct LabelPolicy;  // label_policy.h
+
 // Stage reached inside DebugExecutor::Run. Used for failure localization —
 // e.g. a crash in Backward surfaces as `reached == DebugStage::Backward`
 // with a non-empty `failure_summary`.
@@ -154,7 +156,10 @@ public:
 
     // Run this sample instead of a synthetic one (TOFIX178 6.0b: the picked
     // item, see debug_sample_source.h). `description` names it in the result.
-    void SetInputSample(Tensor features, Tensor labels, std::string description);
+    // `label_policy`: the run's label policy of the sample's data (its class
+    // weights; TOFIX242 2.4c, L9), null when the data has none.
+    void SetInputSample(Tensor features, Tensor labels, std::string description,
+                        std::shared_ptr<const LabelPolicy> label_policy = nullptr);
 
     // Keep what every layer held during the run in DebugResult::layer_capture
     // (TOFIX178 6.1a). Off unless set.
@@ -173,6 +178,7 @@ private:
     Tensor input_features_;
     Tensor input_labels_;
     std::string input_description_;
+    std::shared_ptr<const LabelPolicy> label_policy_;
     std::optional<LayerCaptureOptions> capture_options_;
 };
 

@@ -1208,8 +1208,9 @@ void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
             false);
         if (class_weight.effective_value == "balanced") {
             class_weight.message =
-                "Computed when training starts from the Train part's class counts: "
-                "rows / (classes x rows of the class). A class with no Train rows stops the run.";
+                "Computed when training starts from the Train part's class counts, for tables, sparse sets, "
+                "images and audio: rows / (classes x rows of the class). Local Debug and the Smoke Run use the "
+                "same weights. A class with no Train rows stops the run.";
         } else if (class_weight.effective_value == "manual" &&
                    !HasNonEmptyParameter(node, "class_weights")) {
             class_weight.statuses.clear();

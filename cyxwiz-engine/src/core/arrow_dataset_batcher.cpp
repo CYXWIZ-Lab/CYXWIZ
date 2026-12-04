@@ -468,30 +468,6 @@ std::optional<BatcherPhase> ArrowDatasetBatcher::SourceSamplePart(size_t index) 
                : std::nullopt;
 }
 
-std::optional<std::vector<size_t>> ArrowDatasetBatcher::TrainClassCounts() const {
-    if (split_phase_ != BatcherPhase::Train || !is_training_ || !dataset_ || label_col_idx_ < 0 ||
-        (!partition_column_.empty() && partition_value_ != 0))
-        return std::nullopt;
-    // Empty or NaN labels are refused with their own message, not reported as
-    // classes that cannot be counted.
-    if (const auto table = dataset_->GetArrowTable()) RefuseMissingValues(table);
-    // The policy's pass counted the Train rows (this batcher's rows).
-    if (label_policy_ && !label_policy_->train_counts.empty())
-        return std::vector<size_t>(label_policy_->train_counts.begin(), label_policy_->train_counts.end());
-    auto labels = ReadNumericLabelColumn(dataset_->GetArrowTable(), label_column_);
-    if (!labels.ok()) return std::nullopt;
-    const auto& values = labels.ValueOrDie();
-    std::vector<size_t> counts;
-    for (const int64_t row : base_indices_) {
-        if (row < 0 || static_cast<size_t>(row) >= values.size()) continue;
-        // A negative class (a -1 / +1 label) has no output: the class-range
-        // refusal, as at the first batch, not a row left out of the counts.
-        const int64_t label = values[static_cast<size_t>(row)];
-        if (!CountClass(counts, label)) ThrowNegativeClassLabel("ArrowDatasetBatcher", label);
-    }
-    return counts;
-}
-
 void ArrowDatasetBatcher::RefuseMissingValues(const std::shared_ptr<arrow::Table>& table) const {
     if (missing_values_checked_) return;
     std::vector<MissingColumn> columns;

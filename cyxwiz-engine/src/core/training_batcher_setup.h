@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace arrow {
 class Schema;
@@ -129,23 +130,33 @@ TrainingInputSizeResolution ResolveTabularTrainingInputSize(
 // class_weight=balanced on a Cross Entropy loss.
 bool IsBalancedClassWeightRequest(const TrainingConfiguration& config);
 
-// Resolves class_weight=balanced from the Train part's class counts
-// (`train` is the run's Train batcher): weight_c = n / (K * n_c), as
-// scikit-learn's "balanced", written to the config as manual class_weights.
-// The one place for every kind of data (TOFIX223 0.16: only the in-memory
-// table path did it; every other path trained unweighted). Throws
-// std::runtime_error with the reason when it cannot be computed; does
-// nothing when balanced is not requested.
-void ResolveBalancedClassWeights(TrainingConfiguration& config, const IBatcher* train);
-
 // The label mode of a run's label policy (label_policy.h): ClassIndex or
 // Binary when its objective reads a class label from a dataset column (the
 // compiled target: required by the objective, from a dataset column, or not
 // resolved by the graph, so from the column the caller names); None
 // for every other run (no loss, graph-made targets such as forecast windows
 // or causal LM tokens, RL, a continuous target, a time series), which then
-// reads its rows exactly as without a policy.
+// reads its rows exactly as without a policy. Image and audio classes (from
+// the dataset's structure): ItemLabelPolicy.
 LabelMode RunLabelMode(const TrainingConfiguration& config);
+
+// The run's label policy from a finished label pass (LabelPass::Finish): its
+// classes and Train counts, and the loss's class weights from those counts
+// (class_weight=balanced: n / (K x n_c), as scikit-learn's "balanced"; the
+// one place for every kind of data, TOFIX242 2.4c), logged once with its
+// warnings. Throws std::runtime_error with the reason when balanced cannot be
+// worked out (a class without Train rows, pair / triplet class ids).
+std::shared_ptr<const LabelPolicy> RunLabelPolicy(const TrainingConfiguration& config, const LabelPass& pass);
+
+// The run's label policy of an image or audio set: `train_classes` holds the
+// class of each Train item (its folder or CSV class, 0 to K-1). Counted per
+// class output; a class outside the outputs is left to the batch's refusal,
+// a negative one (no class) is a missing label. Null unless a class loss
+// (Cross Entropy, NLL, Focal) reads the classes of the dataset's structure
+// (the compiled target), and when the class count is not known. Throws as
+// RunLabelPolicy.
+std::shared_ptr<const LabelPolicy> ItemLabelPolicy(const TrainingConfiguration& config,
+                                                   const std::vector<int>& train_classes);
 
 // The model's class outputs a label policy fills: the One-Hot node's count,
 // else the output width; 0 (not known) for pair / triplet class ids, which

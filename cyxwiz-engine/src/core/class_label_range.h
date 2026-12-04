@@ -22,13 +22,6 @@ namespace cyxwiz {
                              "; check the label column and the last layer's units)");
 }
 
-// A negative class label: no output can have it, whatever the model's width.
-[[noreturn]] inline void ThrowNegativeClassLabel(const char* batcher, int64_t label) {
-    throw std::runtime_error(std::string(batcher) + ": class label " + std::to_string(label) +
-                             " is not a class number (class labels are 0, 1, 2, ...; map a -1 / +1 label to "
-                             "0 / 1, or check the label column)");
-}
-
 // A number label read without the run's label policy (label_policy.h), as a
 // class number: a fraction is no class and is refused (it was truncated:
 // 1.9 trained as class 1, TAB-04); a value outside int's range (or NaN)

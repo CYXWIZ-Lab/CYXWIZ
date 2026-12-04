@@ -1,6 +1,7 @@
 #include "extension_node_registry.h"
 #include "guarded_extension_module.h"
 #include "model_builder.h"
+#include "label_policy.h"
 #include "frozen_layers.h"
 #include "dense_activation_configuration_policy.h"
 #include "error_codes.h"
@@ -196,7 +197,7 @@ std::vector<float> ParseFloatVectorLiteral(const std::string& raw,
 }
 
 std::vector<float> ResolveCrossEntropyClassWeights(
-    const TrainingConfiguration& config) {
+    const TrainingConfiguration& config, const LabelPolicy* labels) {
     const std::string* class_weight =
         FindLossParam(config, {"class_weight"});
     const std::string* explicit_weights =
@@ -209,11 +210,13 @@ std::vector<float> ResolveCrossEntropyClassWeights(
     if (class_weight) {
         const std::string mode = ToLowerAscii(TrimAscii(*class_weight));
         if (mode == "balanced") {
-            // Weights need the Train part's class counts: TrainingExecutor
-            // sets them once its batchers are built and rebuilds the loss, or
-            // refuses the run (ResolveBalancedClassWeights, TOFIX223 0.16).
-            // Built here before that, the loss is unweighted.
-            spdlog::debug("class_weight=balanced: loss built unweighted until the Train class counts are known");
+            // The run's label policy worked them out from its Train part's
+            // class counts (RunLabelPolicy, TOFIX242 2.4c). Without one there
+            // is no Train part to count (a compile, a synthetic debug
+            // sample): the loss is unweighted. A training run without them
+            // stops instead (TrainingExecutor, TOFIX223 0.16).
+            if (labels && !labels->class_weights.empty()) return labels->class_weights;
+            spdlog::debug("class_weight=balanced: no Train class counts here, the loss is unweighted");
             return {};
         }
         if (mode == "manual") {
@@ -1949,7 +1952,7 @@ std::unique_ptr<Optimizer> BuildOptimizerFromConfigImpl(
 }
 
 ResolvedLossConfiguration ResolveLossConfigurationImpl(
-    const TrainingConfiguration& config) {
+    const TrainingConfiguration& config, const LabelPolicy* labels = nullptr) {
     ResolvedLossConfiguration out;
     out.loss_type = config.loss_type;
     out.loss_name = config.GetLossName();
@@ -1960,7 +1963,7 @@ ResolvedLossConfiguration ResolveLossConfigurationImpl(
             out.ignore_index_applicable = true;
             out.ignore_index = ResolveCrossEntropyIgnoreIndex(config);
             out.class_weights_applicable = true;
-            out.class_weights = ResolveCrossEntropyClassWeights(config);
+            out.class_weights = ResolveCrossEntropyClassWeights(config, labels);
             out.label_smoothing_applicable = true;
             out.label_smoothing = ResolveLabelSmoothing(config);
             break;
@@ -2021,9 +2024,9 @@ ResolvedLossConfiguration ResolveLossConfigurationImpl(
     return out;
 }
 
-std::unique_ptr<Loss> BuildLossFromConfigImpl(const TrainingConfiguration& config) {
+std::unique_ptr<Loss> BuildLossFromConfigImpl(const TrainingConfiguration& config, const LabelPolicy* labels) {
     const ResolvedLossConfiguration resolved =
-        ResolveLossConfigurationImpl(config);
+        ResolveLossConfigurationImpl(config, labels);
     const Reduction reduction = resolved.reduction;
     switch (config.loss_type) {
         case gui::NodeType::CrossEntropyLoss: {
@@ -2306,8 +2309,8 @@ bool InspectEmbeddingWeightsFile(const std::string& path, size_t& rows, size_t& 
 }
 
 std::unique_ptr<Loss> BuildLossFromConfig(
-    const TrainingConfiguration& config) {
-    return BuildLossFromConfigImpl(config);
+    const TrainingConfiguration& config, const LabelPolicy* labels) {
+    return BuildLossFromConfigImpl(config, labels);
 }
 
 ResolvedLossConfiguration ResolveLossConfiguration(
@@ -2325,7 +2328,7 @@ ResolvedOptimizerConfiguration ResolveOptimizerConfiguration(
     return ResolveOptimizerConfigurationImpl(config);
 }
 
-BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config) {
+BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels) {
     BuiltModel out;
 
     try {
@@ -2338,7 +2341,7 @@ BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config) {
             return out;
         }
 
-        out.loss = BuildLossFromConfig(config);
+        out.loss = BuildLossFromConfig(config, labels);
         out.optimizer = BuildOptimizerFromConfig(config);
         if (!out.loss) {
             out.error_message = errors::FormatError(
@@ -2379,13 +2382,13 @@ QuietModelBuildScope::~QuietModelBuildScope() {
     g_quiet_build_log = previous_;
 }
 
-BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& config) {
+BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels) {
     if (!config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty()) {
-        return BuildGraphExecutableFromConfig(config);
+        return BuildGraphExecutableFromConfig(config, labels);
     }
 
     BuiltExecutableModel out;
-    BuiltModel sequential = BuildSequentialFromConfig(config);
+    BuiltModel sequential = BuildSequentialFromConfig(config, labels);
     if (!sequential.ok()) {
         out.error_message = sequential.error_message;
         out.module_provenance = std::move(sequential.module_provenance);
@@ -2418,7 +2421,7 @@ BuiltExecutableModel BuildNetworkFromLayers(const std::vector<CompiledLayer>& la
     return out;
 }
 
-BuiltExecutableModel BuildGraphExecutableFromConfig(const TrainingConfiguration& config) {
+BuiltExecutableModel BuildGraphExecutableFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels) {
     BuiltExecutableModel out;
 
     std::vector<int> layer_node_ids;
@@ -2447,7 +2450,7 @@ BuiltExecutableModel BuildGraphExecutableFromConfig(const TrainingConfiguration&
 
     BuiltModel sequential;
     if (!config.layers.empty()) {
-        sequential = BuildSequentialFromConfig(config);
+        sequential = BuildSequentialFromConfig(config, labels);
         if (!sequential.ok()) {
             out.error_message = sequential.error_message;
             out.module_provenance = std::move(sequential.module_provenance);
@@ -2456,7 +2459,7 @@ BuiltExecutableModel BuildGraphExecutableFromConfig(const TrainingConfiguration&
     } else {
         try {
             sequential.model = std::make_unique<SequentialModel>();
-            sequential.loss = BuildLossFromConfig(config);
+            sequential.loss = BuildLossFromConfig(config, labels);
             sequential.optimizer = BuildOptimizerFromConfig(config);
         } catch (const std::exception& e) {
             out.error_message = errors::FormatError(

@@ -11,6 +11,11 @@
    "generator": "reference/generate_branch_graph_fixtures.py",
    "generator_sha256": "fed875b7e5cbef5c6af676f817b4451ca67132c72a4de08c8e6f371e8f55ddd6"
   },
+  "class_weight_balanced_pytorch.json": {
+   "fixture_sha256": "61e4a3eaaa797491cb9d194dd5f0660486cf52efe78c4b1bfacf735f6089dc95",
+   "generator": "reference/generate_class_weight_fixtures.py",
+   "generator_sha256": "34fb89631185383288815f267966740c0b379107fa00b53caf0ebc54041b3f5a"
+  },
   "classic_ml_sklearn.json": {
    "fixture_sha256": "ac6617c71b33117c0d8e7fcfdd176cab9d158951400f5fba32c3379991d99cbf",
    "generator": "reference/generate_classic_ml_fixtures.py",

@@ -6296,6 +6296,28 @@ add_executable(test_audio_wired_roles
 target_link_libraries(test_audio_wired_roles PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui)
 configure_training_executor_harness(test_audio_wired_roles)
 
+# ===== Test: class weights in the run's label policy for every kind of data, against PyTorch (TOFIX242 2.4c) =====
+add_executable(test_class_weights
+    tests/test_class_weights.cpp
+    src/core/debug_executor.cpp
+    src/core/debug_numerics.cpp
+    src/core/synthetic_batch.cpp
+    src/core/media_training_recipe.cpp
+    src/core/audio_dataset_batcher.cpp
+    src/core/formats/audio_dataset.cpp
+    src/core/image_batchers.cpp
+    src/core/image_dataset_batcher.cpp
+    src/core/prepared_image_set.cpp
+    src/core/datasets/image_csv_dataset.cpp
+    src/core/image_utils.cpp
+    src/core/data_registry_core.cpp
+    src/core/data_registry_utils.cpp
+    src/core/dataset_catalog.cpp
+    src/core/dataset_catalog_registry.cpp
+)
+target_link_libraries(test_class_weights PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui)
+configure_training_executor_harness(test_class_weights)
+
 # ===== Test: Text Preflight Node Validation =====
 add_executable(test_text_preflight_nodes
     tests/test_text_preflight_nodes.cpp
@@ -9726,6 +9748,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_prefetch_batcher_forwarding
     test_modality_batcher_drop_last
     test_audio_wired_roles
+    test_class_weights
     test_sparse_feature_dataset_batcher
     test_sparse_training_executor
     test_training_batcher_setup
