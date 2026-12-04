@@ -108,11 +108,14 @@ int main() {
         mju_user_warning = OtherPluginWarning;
         mju_user_error = OtherPluginError;
         RemoveMuJoCoLogHandlers();
-        Check(ours_warning != OtherPluginWarning, "the plugin installed a handler of its own");
+        Check(ours_warning != PreviousWarning && ours_warning != OtherPluginWarning,
+              "the plugin installed a handler of its own");
         Check(mju_user_warning == OtherPluginWarning && mju_user_error == OtherPluginError,
               "removal leaves a handler another plugin installed after ours");
         mju_warning("another plugin's warning");
         Check(other_calls == 1 && ctx.warnings.empty(), "warnings reach the other plugin's handler, not ours");
+        mju_user_warning = nullptr;  // the next case starts from MuJoCo's defaults
+        mju_user_error = nullptr;
     }
     {
         // The plugin's own lines take the same route, formatted, each at its level.
