@@ -727,7 +727,9 @@ void PluginManagerPanel::ReloadStartupList() {
 
 void PluginManagerPanel::StartInstall() {
     if (is_installing_plugin_) return;
+    // A refused install is shown in the dialog and written to the log
     const auto problem = [this](std::string message) {
+        spdlog::info("Plugin install refused: {}", message);
         install_message_ = std::move(message);
         install_tone_ = InstallTone::Problem;
     };
