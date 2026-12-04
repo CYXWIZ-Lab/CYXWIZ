@@ -16,6 +16,30 @@
 
 namespace cyxwiz {
 
+namespace {
+
+// The audio dataset wired to the Data Split as `part` (validation / test), as
+// training and Run Test read it: a loaded audio dataset whose classes are the
+// training dataset's, in the same order, or the model's outputs would not
+// line up. Empty with the reason in `error` otherwise.
+std::optional<DataRegistry::AudioDatasetEntry> WiredAudioEntry(const DatasetSourceRef& role, const std::string& part,
+                                                               const DataRegistry::AudioDatasetEntry& training,
+                                                               std::string& error) {
+    const auto* entry = DataRegistry::Instance().GetAudioDatasetEntry(role.dataset_name);
+    if (!entry) {
+        error = "'" + role.dataset_name + "' is wired as " + part + " but is not a loaded audio dataset";
+        return std::nullopt;
+    }
+    if (!entry->class_names.empty() && !training.class_names.empty() && entry->class_names != training.class_names) {
+        error = "'" + role.dataset_name + "' (wired as " + part +
+                ") has other classes than the training dataset; they must be the same, in the same order";
+        return std::nullopt;
+    }
+    return *entry;
+}
+
+}  // namespace
+
 TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) {
     return MakeTrainingRecipe(
         "Training Model (Image)", "Training from Image Dataset",
@@ -122,26 +146,17 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
 
             // A Validation or Test audio dataset wired to the Data Split (the
             // compiler gave its share to train): read whole as that part, with
-            // the same features. Its classes must be the training set's, in the
-            // same order, and its features the same shape, or the model's inputs
-            // and outputs would not line up.
+            // the same features. Its classes must be the training set's
+            // (WiredAudioEntry) and its features the same shape, or the model's
+            // inputs and outputs would not line up.
             std::shared_ptr<AudioDatasetBatcher> wired_dev, wired_test;
             for (auto [role, wired] : {std::pair{&config.dataset_roles.dev, &wired_dev},
                                        std::pair{&config.dataset_roles.test, &wired_test}}) {
                 if (!role->IsSupplied() || role->joined_to_training) continue;
                 const bool dev = role == &config.dataset_roles.dev;
                 const std::string part = dev ? "validation" : "test";
-                const auto* entry = DataRegistry::Instance().GetAudioDatasetEntry(role->dataset_name);
-                if (!entry) {
-                    error = "'" + role->dataset_name + "' is wired as " + part + " but is not a loaded audio dataset";
-                    return nullptr;
-                }
-                if (!entry->class_names.empty() && !audio_entry.class_names.empty() &&
-                    entry->class_names != audio_entry.class_names) {
-                    error = "'" + role->dataset_name + "' (wired as " + part +
-                            ") has other classes than the training dataset; they must be the same, in the same order";
-                    return nullptr;
-                }
+                const auto entry = WiredAudioEntry(*role, part, audio_entry, error);
+                if (!entry) return nullptr;
                 auto set = MakeAudioTrainingBatcher(*entry, config, batch_size,
                                                     SampleSplitSettings{0.0f, dev ? 1.0f : 0.0f, dev ? 0.0f : 1.0f,
                                                                         false,
@@ -184,17 +199,21 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             const bool whole = wired.IsSupplied() && !wired.joined_to_training;
             DataRegistry::AudioDatasetEntry entry = audio_entry;
             if (whole) {
-                const auto* found = DataRegistry::Instance().GetAudioDatasetEntry(wired.dataset_name);
-                if (!found)
-                    throw std::runtime_error("'" + wired.dataset_name + "' is wired as test but is not a loaded audio dataset");
+                // Checked as training checks it: other classes are refused.
+                std::string error;
+                const auto found = WiredAudioEntry(wired, "test", audio_entry, error);
+                if (!found) throw std::runtime_error(error);
                 entry = *found;
             }
             const SampleSplitSettings split =
                 whole ? SampleSplitSettings{0.0f, 0.0f, 1.0f, false, static_cast<uint32_t>(config.split_seed)}
                       : AudioTrainingSplit(config);
             auto batcher = MakeAudioTrainingBatcher(entry, config, batch_size, split);
-            if (batcher->GetNumSamples() == 0) {
-                std::string error = "the audio dataset has 0 samples";
+            // The test part's clips (GetNumSamples counts the current phase's,
+            // Train's until SetPhase below): a wired set holds them all.
+            if (batcher->SamplesIn(BatcherPhase::Test) == 0) {
+                std::string error = whole ? "'" + wired.dataset_name + "' (wired as test) has no clips"
+                                          : "no test clips: the Data Split's Test ratio is 0 and no Test Dataset is wired";
                 if (!batcher->LoadError().empty()) error += ": " + batcher->LoadError();
                 throw std::runtime_error(error);
             }

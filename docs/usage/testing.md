@@ -8,7 +8,10 @@ After training, test the model on the graph's test split:
 
 Image and audio graphs test their Data Split's test part (or the dataset
 wired to its Test input; see image_split.md), through the same image steps
-as training. Each image's file is kept with its result.
+as training. Each image's file is kept with its result. An audio dataset
+wired to the Test input must have the training dataset's classes, in the
+same order: Run Test refuses one with other classes and names it, as
+training does.
 
 The test part is the one the model trained without: the Data Split it
 trained with (its ratios, Stratified, seed and the images a Quality node
