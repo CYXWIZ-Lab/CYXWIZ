@@ -28,6 +28,7 @@
 #ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
 
 #include "cyxwiz/neural_provider.h"
+#include "neural_attention_contract.h"
 
 #define CL_TARGET_OPENCL_VERSION 120
 #define CL_USE_DEPRECATED_OPENCL_1_2_APIS
@@ -1118,7 +1119,7 @@ public:
         // (tofix112 phase 5b), so the enumerated-device check does not apply.
         if ((request.op == NeuralOp::AttentionForward || request.op == NeuralOp::AttentionBackward) &&
             request.device_resident) {
-            capability.detail = AttentionContractError(request);
+            capability.detail = attention_contract::Error(request);
             if (!capability.detail.empty()) return capability;
             capability.supported = true;
             capability.reason = BackendFallbackReason::BackendInternalError;
@@ -1818,28 +1819,6 @@ private:
         }
         if (!downloaded) return ExecFail("device execution or readback failed");
         return Ok();
-    }
-
-    static std::string AttentionContractError(const NeuralOpRequest& r) {
-        if (r.dtype != DataType::Float32) return "attention contract is Float32 only";
-        if (r.batch == 0 || r.heads == 0 || r.kv_heads == 0 || r.seq == 0 || r.kv_seq == 0) {
-            return "attention dimensions must be positive";
-        }
-        if (r.heads % r.kv_heads != 0) return "heads must be a multiple of kv_heads";
-        if (r.head_dim == 0 || r.head_dim > 128) return "attention head_dim must be 1..128";
-        if (r.position_strategy != NeuralPositionStrategy::None &&
-            r.position_strategy != NeuralPositionStrategy::Alibi) {
-            return "attention kernels take positions as none or alibi (RoPE is applied before the call)";
-        }
-        if (!(r.softmax_scale > 0.0f) || !(r.logit_softcap >= 0.0f)) return "attention scale must be positive";
-        if (!(r.attention_dropout >= 0.0f) || !(r.attention_dropout < 1.0f)) {
-            return "attention dropout must be in [0, 1)";
-        }
-        const size_t limit = static_cast<size_t>(std::numeric_limits<int>::max());
-        if (r.seq > limit || r.kv_seq > limit || r.query_offset > limit || r.sliding_window > limit) {
-            return "attention sizes exceed the int range";
-        }
-        return {};
     }
 
     NeuralOpStatus ExecuteAttention(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
