@@ -360,6 +360,19 @@ TEST_CASE("NVIDIA provider refuses out-of-contract rnn_forward tuples",
     request.hidden = 16;
     request.activation = cyxwiz::NeuralActivation::Tanh;
 
+    // A machine with no CUDA device (an Intel-only one running this build)
+    // has no NVIDIA provider to refuse anything; with a CUDA device the
+    // provider must be there, and the checks below say so
+    bool cuda_device = false;
+    try {
+        cuda_device = (af::getAvailableBackends() & AF_BACKEND_CUDA) != 0;
+    } catch (...) {
+    }
+    if (!cuda_device) {
+        WARN("no CUDA device on this machine; contract checks not exercised");
+        return;
+    }
+
     // rnn training is served since provider 0.7.0 (rnn_backward).
     auto training_request = request;
     training_request.training = true;

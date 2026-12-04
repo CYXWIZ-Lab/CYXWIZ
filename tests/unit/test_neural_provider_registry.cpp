@@ -14,6 +14,8 @@
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/utilities.h>
 
+#include <arrayfire.h>
+
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -170,9 +172,20 @@ TEST_CASE("Neural provider registry answers truthfully",
                   std::string::npos);
         }
     }
-    INFO("provider-enabled build: nvidia skeleton expected when a CUDA "
-         "device is present");
-    CHECK(found_nvidia);
+    // Without a CUDA device (an Intel-only machine running this build) the
+    // module is not there to find
+    bool cuda_device = false;
+    try {
+        cuda_device = (af::getAvailableBackends() & AF_BACKEND_CUDA) != 0;
+    } catch (...) {
+    }
+    if (cuda_device) {
+        INFO("provider-enabled build: nvidia skeleton expected when a CUDA "
+             "device is present");
+        CHECK(found_nvidia);
+    } else {
+        WARN("no CUDA device on this machine; the NVIDIA provider is not expected");
+    }
 #else
     // No NVIDIA provider in this build. Other built-in tenants (OpenCL,
     // oneAPI) register themselves when their probe succeeds, which

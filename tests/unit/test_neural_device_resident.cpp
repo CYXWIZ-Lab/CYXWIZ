@@ -82,6 +82,13 @@ void RunProbe(af::Backend backend, int device, const char* label) {
         const cyxwiz::ScopedArrayFireHostSyncObserver observer(&CountHostSync);
         status = cyxwiz::ExecuteNeuralOpOnDevice(*provider, request, {&input}, {{request.elements}}, outputs);
     }
+    // The OpenCL tenant serves GPUs only and says so when it runs: an OpenCL
+    // device that is a processor (Intel's CPU runtime) is declined, not a failure
+    if (!status.ok && status.reason == cyxwiz::BackendFallbackReason::OpenclProviderUnsupportedContract &&
+        status.detail.find("serves GPU devices only") != std::string::npos) {
+        WARN(label << ": not a GPU, declined by the provider as designed; device probe not exercised");
+        return;
+    }
     INFO(label << " provider " << provider->ProviderId() << ": " << status.detail);
     REQUIRE(status.ok);
     CHECK(g_host_syncs == ExpectedHostSyncs(1));
