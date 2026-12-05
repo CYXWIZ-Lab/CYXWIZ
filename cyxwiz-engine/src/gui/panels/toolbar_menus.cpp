@@ -555,9 +555,9 @@ void ToolbarPanel::BuildActionHandlers() {
         spdlog::info("Auto-save {}", auto_save_enabled_ ? "enabled" : "disabled");
     };
     call("file.import_model", import_model_callback_);
-    h["export.cyxmodel"] = [this](const std::string&) { if (export_model_callback_) export_model_callback_(0); };
-    h["export.safetensors"] = [this](const std::string&) { if (export_model_callback_) export_model_callback_(1); };
-    h["export.onnx"] = [this](const std::string&) { if (export_model_callback_) export_model_callback_(2); };
+    h["export.cyxmodel"] = [this](const std::string&) { if (export_model_callback_) export_model_callback_(cyxwiz::ModelFormat::CyxModel); };
+    h["export.safetensors"] = [this](const std::string&) { if (export_model_callback_) export_model_callback_(cyxwiz::ModelFormat::Safetensors); };
+    h["export.onnx"] = [this](const std::string&) { if (export_model_callback_) export_model_callback_(cyxwiz::ModelFormat::ONNX); };
     h["file.preferences"] = [this](const std::string&) { OpenPreferences(); };
     h["file.restart"] = [this](const std::string&) {
         auto& pm = ProjectManager::Instance();

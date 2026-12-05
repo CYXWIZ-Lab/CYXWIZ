@@ -1551,7 +1551,7 @@ MainWindow::MainWindow()
     });
 
     // Set up Export Model callback
-    toolbar_->SetExportModelCallback([this](int format_index) { OpenModelExport(format_index); });
+    toolbar_->SetExportModelCallback([this](cyxwiz::ModelFormat format) { OpenModelExport(format); });
 
     export_dialog_->SetExportCompleteCallback(
         [this](const cyxwiz::ExportResult& result,
@@ -6606,13 +6606,8 @@ void MainWindow::LoadCheckpointForTesting() {
         });
 }
 
-void MainWindow::OpenModelExport(int format_index) {
+void MainWindow::OpenModelExport(cyxwiz::ModelFormat requested_format) {
     if (export_dialog_) {
-        cyxwiz::ModelFormat requested_format = cyxwiz::ModelFormat::CyxModel;
-        if (format_index >= 0 && format_index <= 3) {
-            requested_format = static_cast<cyxwiz::ModelFormat>(format_index);
-        }
-
         // Get trained model from TrainingManager
         auto& tm = cyxwiz::TrainingManager::Instance();
         if (tm.HasTrainedModel()) {
@@ -6652,7 +6647,7 @@ void MainWindow::OpenModelExport(int format_index) {
 
         if (node_editor_) export_dialog_->SetSourceGraph(node_editor_->GetCurrentFilePath());
         export_dialog_->Open(requested_format);
-        spdlog::info("Opened Export Model dialog (format index: {})", format_index);
+        spdlog::info("Opened Export Model dialog ({})", cyxwiz::GetFormatName(requested_format));
     }
 }
 
