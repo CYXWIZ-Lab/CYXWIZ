@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 408 | 267 |
+| Engine tests | 408 | 268 |
 | Backend unit tests (`cyxwiz-tests`) | 69 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 9 modules | see below |
@@ -530,7 +530,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_project_session` | Reopening the last project: the recent project to open and the graph a project had open, kept relative to the project. | yes |
 | `test_runtime_log_inspector` | Checks `core/runtime_log_inspector.h` *(no description in the source yet)* | no |
 | `test_runtime_log_store` | Checks `core/runtime_log_sink.h` *(no description in the source yet)* | no |
-| `test_sandbox_timeout` | Checks `scripting/python_sandbox.h` *(no description in the source yet)* | no |
+| `test_sandbox_timeout` | The Python sandbox stops code that runs past its timeout. | yes |
 | `test_weight_file` | The weight file reader against files written by PyTorch and safetensors. | yes |
 
 ### Other

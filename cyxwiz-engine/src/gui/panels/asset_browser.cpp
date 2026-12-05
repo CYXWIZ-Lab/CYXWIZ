@@ -1480,20 +1480,18 @@ void AssetBrowserPanel::OpenInExplorer() {
 void AssetBrowserPanel::OpenInTerminal() {
     if (!context_menu_item_) return;
 
-    std::string dir = context_menu_item_->is_directory 
+    const std::string dir = context_menu_item_->is_directory
         ? context_menu_item_->absolute_path
         : fs::path(context_menu_item_->absolute_path).parent_path().string();
-
-#ifdef _WIN32
-    std::string command = "start cmd.exe /K cd /D "" + dir + """;
-    system(command.c_str());
-#elif defined(__APPLE__)
-    std::string command = "open -a Terminal "" + dir + """;
-    system(command.c_str());
-#else
-    std::string command = "gnome-terminal --working-directory="" + dir + """;
-    system(command.c_str());
-#endif
+    if (LaunchTerminalInFolder(dir)) {
+        spdlog::info("AssetBrowser: opened a terminal in '{}'", dir);
+        asset_action_status_ = AssetActionStatus::Success;
+        asset_action_message_ = "Opened a terminal";
+    } else {
+        spdlog::error("AssetBrowser: failed to open a terminal in '{}'", dir);
+        asset_action_status_ = AssetActionStatus::Error;
+        asset_action_message_ = "Could not open a terminal for the selected asset";
+    }
 }
 
 void AssetBrowserPanel::CopySelectedAsset() {

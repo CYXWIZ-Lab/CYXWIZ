@@ -456,6 +456,7 @@ jobs:
           Get-ChildItem build/bin/Release/test_backend_pack_*.exe |
             Copy-Item -Destination installer-stage/smoke/
           @(
+            "cyxwiz-cli.exe",
             "cyxwiz-product-removal-finalizer.exe",
             "cyxwiz-runtime-bootstrapper.exe",
             "test_runtime_bootstrapper.exe",

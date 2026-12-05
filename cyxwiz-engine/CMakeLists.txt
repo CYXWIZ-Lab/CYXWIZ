@@ -1475,12 +1475,11 @@ set_target_properties(test_child_process PROPERTIES
 add_test(NAME test_child_process COMMAND test_child_process)
 
 # ===== Test: Sandbox Timeout =====
-if(CYXWIZ_HAS_PYTHON)
+# Starts its own interpreter on the Python the build uses.
+if(CYXWIZ_HAS_PYTHON AND Python3_EXECUTABLE)
+get_filename_component(_cyxwiz_sandbox_test_python_home "${Python3_EXECUTABLE}" DIRECTORY)
 add_executable(test_sandbox_timeout
     tests/test_sandbox_timeout.cpp
-    src/core/executable_directory.cpp
-    src/scripting/python_engine.cpp
-    src/scripting/python_environment.cpp
     src/scripting/python_sandbox.cpp
 )
 
@@ -1501,11 +1500,16 @@ if(WIN32)
     )
     target_link_libraries(test_sandbox_timeout PRIVATE psapi)
 endif()
+target_compile_definitions(test_sandbox_timeout PRIVATE
+    CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_sandbox_test_python_home}")
 
 # Set output directory
 set_target_properties(test_sandbox_timeout PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+add_test(NAME sandbox_timeout COMMAND test_sandbox_timeout)
+# A watchdog that fails would loop for ever: stop the test instead.
+set_tests_properties(sandbox_timeout PROPERTIES TIMEOUT 60)
 endif()
 
 # ===== Test: plot source from an Arrow table (TOFIX134 P2) =====

@@ -399,6 +399,33 @@ int main() {
             if (menu.label == "Apps")
                 for (const auto& item : menu.items) robots_heading = robots_heading || item.label == "Robots";
         Check(sync && robots_heading, "a command for an unknown menu sits in Apps under its title");
+        // A command naming another Engine menu sits at that menu's end, after
+        // a separator, and nowhere else
+        MenuInputs named = in;
+        named.plugin_commands.push_back({"tool.plugin:export", "Tools", "", "Export Robots", "Exports the robots.", true,
+                                         "", false, false, "Tool Plugin", false});
+        const MenuModel named_model = BuildMenuModel(named);
+        int tools_hits = 0, other_hits = 0;
+        bool at_end_after_separator = false;
+        for (const auto& menu : named_model.menus) {
+            for (size_t k = 0; k < menu.items.size(); ++k) {
+                const auto& item = menu.items[k];
+                if (item.id != "plugin.command" || item.argument != "tool.plugin:export") continue;
+                if (menu.label == "Tools") {
+                    ++tools_hits;
+                    at_end_after_separator = k > 0 && menu.items[k - 1].kind == MenuItem::Kind::Separator &&
+                                             k + 1 == menu.items.size();
+                } else {
+                    ++other_hits;
+                }
+            }
+        }
+        Check(tools_hits == 1 && other_hits == 0 && at_end_after_separator,
+              "a command for an Engine menu sits once at that menu's end, after a separator");
+        bool in_palette = false;
+        for (const auto& entry : BuildPaletteEntries(named_model))
+            in_palette = in_palette || (entry.argument == "tool.plugin:export" && entry.menu_path == "Tools");
+        Check(in_palette, "the Command Palette lists it under its menu");
         MenuInputs bare = in;
         bare.plugin_commands.clear();
         bare.plugin_panels.clear();

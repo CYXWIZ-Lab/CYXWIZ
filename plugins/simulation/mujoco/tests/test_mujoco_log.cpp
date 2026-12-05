@@ -1,6 +1,7 @@
 // MuJoCo's warnings reach the Engine log through the plugin's context: the
 // first of each kind once, repeats counted, no MUJOCO_LOG.TXT in the working
-// folder, and MuJoCo's previous handlers back after removal. The plugin's own
+// folder, and MuJoCo's previous handlers back after removal, unless another
+// plugin sharing the mujoco library has installed its own since. The plugin's own
 // lines (LogInfo, LogWarn, LogError) take the same route.
 
 #include "mj_log.h"
@@ -58,6 +59,10 @@ int previous_calls = 0;
 void PreviousWarning(const char*) { ++previous_calls; }
 void PreviousError(const char*) {}
 
+int other_calls = 0;
+void OtherPluginWarning(const char*) { ++other_calls; }
+void OtherPluginError(const char*) {}
+
 }  // namespace
 
 int main() {
@@ -91,6 +96,26 @@ int main() {
         mju_warning("after removal");
         Check(previous_calls == 1, "after removal warnings reach the previous handler");
         Check(ctx.warnings.size() == 2, "after removal nothing reaches the plugin's context");
+    }
+    {
+        // Another plugin sharing the mujoco library installs its handlers after ours (CyxSim beside
+        // this plugin): removing ours leaves theirs in place.
+        LogContext ctx;
+        mju_user_warning = PreviousWarning;
+        mju_user_error = PreviousError;
+        InstallMuJoCoLogHandlers(ctx);
+        const auto ours_warning = mju_user_warning;
+        mju_user_warning = OtherPluginWarning;
+        mju_user_error = OtherPluginError;
+        RemoveMuJoCoLogHandlers();
+        Check(ours_warning != PreviousWarning && ours_warning != OtherPluginWarning,
+              "the plugin installed a handler of its own");
+        Check(mju_user_warning == OtherPluginWarning && mju_user_error == OtherPluginError,
+              "removal leaves a handler another plugin installed after ours");
+        mju_warning("another plugin's warning");
+        Check(other_calls == 1 && ctx.warnings.empty(), "warnings reach the other plugin's handler, not ours");
+        mju_user_warning = nullptr;  // the next case starts from MuJoCo's defaults
+        mju_user_error = nullptr;
     }
     {
         // The plugin's own lines take the same route, formatted, each at its level.

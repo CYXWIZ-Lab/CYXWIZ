@@ -16,11 +16,20 @@ extern "C" void randombytes(unsigned char* buf, unsigned long long len) {
     BCryptGenRandom(nullptr, buf, static_cast<ULONG>(len), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
 }
 #else
+#include <cerrno>
 #include <fcntl.h>
 #include <unistd.h>
 extern "C" void randombytes(unsigned char* buf, unsigned long long len) {
     int fd = open("/dev/urandom", O_RDONLY);
-    if (fd >= 0) { read(fd, buf, (size_t)len); close(fd); }
+    if (fd < 0) return;
+    while (len > 0) {  // a short read leaves the rest unfilled: read again; stop on an error
+        const ssize_t got = read(fd, buf, (size_t)len);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) break;
+        buf += got;
+        len -= (unsigned long long)got;
+    }
+    close(fd);
 }
 #endif
 

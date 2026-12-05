@@ -1010,6 +1010,17 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
         model.project = std::move(m);
     }
 
+    // Plugin commands that name an Engine menu go at its end, after a
+    // separator (Simulation places its own above)
+    for (auto& menu : model.menus) {
+        if (menu.label == "Simulation" || !IsMenuTitle(menu.label)) continue;
+        const bool named = std::any_of(in.plugin_commands.begin(), in.plugin_commands.end(),
+                                       [&menu](const PluginCommandEntry& c) { return c.menu == menu.label; });
+        if (!named) continue;
+        if (!menu.items.empty()) menu.items.push_back(Sep());
+        AppendPluginCommands(f, in.plugin_commands, menu.label, menu.items);
+    }
+
     return model;
 }
 

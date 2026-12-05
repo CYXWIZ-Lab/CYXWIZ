@@ -10,4 +10,9 @@ namespace cyxwiz {
 
 bool LaunchAssetInFileBrowser(const std::string& absolute_path, bool is_directory);
 
+// Opens a terminal window in a folder (Windows cmd.exe, macOS Terminal, Linux
+// gnome-terminal). No shell command line, so any folder name works. False when
+// it could not start.
+bool LaunchTerminalInFolder(const std::string& directory);
+
 }  // namespace cyxwiz

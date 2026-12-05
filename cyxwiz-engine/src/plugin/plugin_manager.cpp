@@ -277,6 +277,7 @@ bool PluginManager::LoadPlugin(const std::filesystem::path& plugin_dir, std::str
         load_refusals_.erase(pack->plugin_id);
         loaded->pack_checked_at_start = startup_loading_;
         if (plugins_.count(pack->plugin_id)) {
+            spdlog::warn("PluginManager: Plugin {} already loaded, skipping", pack->plugin_id);
             if (error_out) *error_out = "a plugin with the id " + pack->plugin_id + " is already loaded";
             return false;
         }

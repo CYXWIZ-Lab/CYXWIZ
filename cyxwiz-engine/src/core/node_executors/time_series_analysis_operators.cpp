@@ -692,7 +692,7 @@ bool ARIMAOperator::Configure(const std::map<std::string, std::string>& params, 
     if (!ParseIntOptional(params, "p", p_, GetName(), error)) return false;
     if (!ParseIntOptional(params, "d", d_, GetName(), error)) return false;
     if (!ParseIntOptional(params, "q", q_, GetName(), error)) return false;
-    for (const auto [name, value, top] : {std::tuple{"p", p_, 5}, std::tuple{"d", d_, 2}, std::tuple{"q", q_, 5}})
+    for (const auto& [name, value, top] : {std::tuple{"p", p_, 5}, std::tuple{"d", d_, 2}, std::tuple{"q", q_, 5}})
         if (value < -1 || value > top) {
             error = GetName() + ": '" + name + "' must be between 0 and " + std::to_string(top) + ", or -1 to choose it (got " + std::to_string(value) + ")";
             return false;
@@ -745,7 +745,7 @@ bool ExponentialSmoothingOperator::Configure(const std::map<std::string, std::st
     if (!ParseDoubleOptional(params, "alpha", alpha_, GetName(), error)) return false;
     if (!ParseDoubleOptional(params, "beta", beta_, GetName(), error)) return false;
     if (!ParseDoubleOptional(params, "gamma", gamma_, GetName(), error)) return false;
-    for (const auto [name, value] : {std::pair{"alpha", alpha_}, std::pair{"beta", beta_}, std::pair{"gamma", gamma_}})
+    for (const auto& [name, value] : {std::pair{"alpha", alpha_}, std::pair{"beta", beta_}, std::pair{"gamma", gamma_}})
         if (value != -1.0 && !(value >= 0.0 && value <= 1.0)) {
             error = GetName() + ": '" + name + "' must be between 0 and 1, or -1 to estimate it (got " + std::to_string(value) + ")";
             return false;
