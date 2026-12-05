@@ -2421,6 +2421,33 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
                 break;
             }
 
+            // cx.LSTM / GRU / RNN return every step [batch, steps, hidden *
+            // directions]; the Engine hands the next layer the final step
+            // unless the layer returns sequences: one direction's last step,
+            // or the forward direction at the last step joined with the
+            // reverse direction at the first (PyTorch's h_n join).
+            case NodeType::LSTM:
+            case NodeType::GRU:
+            case NodeType::RNN: {
+                code += "        " + out + " = self.layer" + std::to_string(layer_idx++) + ".forward(" +
+                        input_expr(*node, 0) + ")\n";
+                if (PythonBoolLiteral(GetParamOrDefault(*node, "return_sequences", "false")) != "True") {
+                    const std::string steps = out + ".shape()[1]";
+                    if (PythonBoolLiteral(GetParamOrDefault(*node, "bidirectional", "false")) == "True") {
+                        const std::string hidden = GetParamOrDefault(*node, "hidden_size", "256");
+                        code += "        " + out + " = cx.Tensor.cat([" + out + ".slice(2, 0, " + hidden + ").slice(1, " +
+                                steps + " - 1, " + steps + ").squeeze(1), " + out + ".slice(2, " + hidden + ", 2 * " +
+                                hidden + ").slice(1, 0, 1).squeeze(1)], 1)  # return_sequences=false: forward "
+                                "after the last step, reverse after the first\n";
+                    } else {
+                        code += "        " + out + " = " + out + ".slice(1, " + steps + " - 1, " + steps +
+                                ").squeeze(1)  # return_sequences=false: the last time step\n";
+                    }
+                }
+                record_output(out);
+                break;
+            }
+
             case NodeType::Output:
             case NodeType::SequenceTagOutput:
                 last_expr = input_expr(*node, 0);

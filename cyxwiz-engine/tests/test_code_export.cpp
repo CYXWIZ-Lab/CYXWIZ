@@ -180,6 +180,28 @@ void CheckRecurrentAndLoss() {
                                 "the last step, reverse after the first") &&
                   !Contains(bi_code, last_step),
               name + " bidirectional without return_sequences: the forward last step and the reverse first step");
+
+        // PyCyxWiz: cx.LSTM / GRU / RNN return every step; the layer runs in
+        // forward() and the Engine's final step follows, and the head after
+        // it is the next layer (the recurrent layer was skipped in forward(),
+        // so the head called the recurrent layer's object).
+        const auto pycyxwiz = [](const Graph& g) {
+            return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyCyxWiz).code;
+        };
+        const std::string cx_last = pycyxwiz(Recurrent(type, "false", gui::NodeType::MSELoss));
+        Check(Contains(cx_last, "= self.layer0.forward(") && Contains(cx_last, "= self.layer1.forward(") &&
+                  Contains(cx_last, ".shape()[1] - 1, ") &&
+                  Contains(cx_last, ".squeeze(1)  # return_sequences=false: the last time step"),
+              name + " PyCyxWiz without return_sequences: the layer runs, then its last step, then the head");
+        const std::string cx_all = pycyxwiz(Recurrent(type, "true", gui::NodeType::MSELoss));
+        Check(Contains(cx_all, "= self.layer0.forward(") && Contains(cx_all, "= self.layer1.forward(") &&
+                  !Contains(cx_all, "# return_sequences=false"),
+              name + " PyCyxWiz with return_sequences: every step goes on");
+        const std::string cx_bi = pycyxwiz(bi);
+        Check(Contains(cx_bi, ".slice(2, 0, 5).slice(1, ") &&
+                  Contains(cx_bi, ".slice(2, 5, 2 * 5).slice(1, 0, 1).squeeze(1)], 1)  # return_sequences=false: "
+                                  "forward after the last step, reverse after the first"),
+              name + " PyCyxWiz bidirectional: the forward half's last step joined with the reverse half's first");
     }
 
     const std::string mse = PyTorchOf(Recurrent(gui::NodeType::GRU, "false", gui::NodeType::MSELoss));
