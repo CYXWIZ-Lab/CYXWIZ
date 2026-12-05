@@ -1,6 +1,7 @@
 #include "cyxwiz_assistant_plugin.h"
 #include "knowledge_pack_backend.h"
 
+#include <cstdlib>
 #include <filesystem>
 
 namespace cyxwiz::plugin::assistant {
@@ -8,42 +9,35 @@ namespace cyxwiz::plugin::assistant {
 namespace {
 
 constexpr const char* kDefaultRuntimeEndpoint = "http://127.0.0.1:8768/completion";
-constexpr const char* kDefaultPackPath =
-    "internal/repository-private/engineering/Data Studio/tofix42/knowledge_pack";
+// The knowledge pack: the folder named by this variable, else knowledge_pack/
+// beside the plugin.
+constexpr const char* kPackEnvironmentVariable = "CYXWIZ_ASSISTANT_PACK";
 
 } // namespace
 
 CyxWizAssistantPlugin::CyxWizAssistantPlugin()
-    : backend_(std::make_unique<KnowledgePackBackend>(
-          std::filesystem::path(kDefaultPackPath))) {}
+    : backend_(std::make_unique<KnowledgePackBackend>(ResolveDefaultPackPath(nullptr))) {}
 
 std::filesystem::path CyxWizAssistantPlugin::ResolveDefaultPackPath(const PluginContext* context) {
+#if defined(_MSC_VER)
+    char* value = nullptr;
+    size_t length = 0;
+    std::filesystem::path from_environment;
+    if (_dupenv_s(&value, &length, kPackEnvironmentVariable) == 0 && value != nullptr) {
+        from_environment = std::filesystem::path(value);
+        std::free(value);
+    }
+#else
+    const char* value = std::getenv(kPackEnvironmentVariable);
+    const std::filesystem::path from_environment = value ? std::filesystem::path(value) : std::filesystem::path();
+#endif
+    if (!from_environment.empty()) return from_environment;
+
     if (context) {
         const auto plugin_dir = context->GetPluginDir();
-        if (!plugin_dir.empty()) {
-            const auto repo_root = plugin_dir.parent_path().parent_path().parent_path();
-            const auto repo_pack = repo_root / "internal" /
-                "repository-private" / "engineering" / "Data Studio" /
-                "tofix42" / "knowledge_pack";
-            if (std::filesystem::exists(repo_pack)) {
-                return repo_pack;
-            }
-
-            const auto local_pack = plugin_dir / "knowledge_pack";
-            if (std::filesystem::exists(local_pack)) {
-                return local_pack;
-            }
-        }
+        if (!plugin_dir.empty()) return plugin_dir / "knowledge_pack";
     }
-
-    const auto cwd_pack = std::filesystem::current_path() / "internal" /
-        "repository-private" / "engineering" / "Data Studio" /
-        "tofix42" / "knowledge_pack";
-    if (std::filesystem::exists(cwd_pack)) {
-        return cwd_pack;
-    }
-
-    return std::filesystem::path(kDefaultPackPath);
+    return std::filesystem::path("knowledge_pack");
 }
 
 bool CyxWizAssistantPlugin::OnLoad(PluginContext& ctx) {
