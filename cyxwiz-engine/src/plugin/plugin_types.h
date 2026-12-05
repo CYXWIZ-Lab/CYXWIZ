@@ -25,7 +25,8 @@ constexpr uint16_t PLUGIN_API_VERSION_MAJOR = 1;
 // IEnvironmentProvider (TOFIX195), GetProjectDir, GetSetting / SetSetting and
 // IPreferencesProvider (TOFIX212); 1.5: the recurrent layers' and modules'
 // and attention layers' sequence lengths (SequenceLengths,
-// SequenceLengthReader; TOFIX242 2.5f, 2.5g).
+// SequenceLengthReader; TOFIX242 2.5f, 2.5g) and NeuralOpRequest::key_lengths
+// (2.5h).
 constexpr uint16_t PLUGIN_API_VERSION_MINOR = 5;
 constexpr uint16_t PLUGIN_API_VERSION_PATCH = 0;
 

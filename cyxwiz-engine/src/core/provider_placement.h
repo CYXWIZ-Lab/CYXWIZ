@@ -146,10 +146,11 @@ inline std::vector<NeuralOpRequest> Conv2dRequests(const TrainingConfiguration& 
 }
 
 // MultiHeadAttention (its module declares a causal or no mask) and a
-// decoder-only TransformerDecoder's self-attention (causal).
+// decoder-only TransformerDecoder's self-attention (causal). `key_lengths`: a
+// non-causal attention over a padded batch passes the keys' lengths.
 inline std::vector<NeuralOpRequest> AttentionRequests(const TrainingConfiguration& config,
                                                       const CompiledLayer& layer,
-                                                      const NeuralDeviceTarget& target) {
+                                                      const NeuralDeviceTarget& target, bool key_lengths) {
     if (layer.input_shape.size() != 2) return {};
     TransformerConfiguration c;
     if (ResolveTransformerConfiguration(layer.type, layer.parameters, c)) return {};
@@ -171,6 +172,7 @@ inline std::vector<NeuralOpRequest> AttentionRequests(const TrainingConfiguratio
     shape.training = true;
     shape.attention_dropout = c.dropout;
     shape.dropout_seed = 1;
+    shape.key_lengths = key_lengths;
     return {AttentionProviderRequest(NeuralOp::AttentionForward, target, shape),
             AttentionProviderRequest(NeuralOp::AttentionBackward, target, shape)};
 }
@@ -196,10 +198,11 @@ inline std::vector<NeuralOpRequest> ProviderRequestsForLayer(const TrainingConfi
             return provider_placement_detail::Conv2dRequests(config, index, target);
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::TransformerDecoder:
-            // Padded keys run the ArrayFire masked path on the device until
-            // the fused kernels take key lengths (TOFIX242 2.5g / 2.5h).
-            if (LayersReadingSequenceLengths(config)[index]) return {};
-            return provider_placement_detail::AttentionRequests(config, layer, target);
+            // Padded keys: the fused kernels take the keys' lengths (TOFIX242
+            // 2.5h); a provider that does not declines, and the placement
+            // says why.
+            return provider_placement_detail::AttentionRequests(config, layer, target,
+                                                                LayersReadingSequenceLengths(config)[index]);
         default:
             return {};
     }

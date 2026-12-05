@@ -127,6 +127,7 @@ NeuralOpRequest AttentionProviderRequest(NeuralOp op, const NeuralDeviceTarget& 
     request.logit_softcap = shape.logit_softcap;
     request.softmax_scale = shape.softmax_scale;
     request.position_strategy = shape.alibi ? NeuralPositionStrategy::Alibi : NeuralPositionStrategy::None;
+    request.key_lengths = shape.key_lengths;
     if (request.training && shape.attention_dropout > 0.0f) {
         request.attention_dropout = shape.attention_dropout;
         request.dropout_seed = shape.dropout_seed;

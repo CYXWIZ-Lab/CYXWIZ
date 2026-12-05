@@ -177,6 +177,13 @@ struct NeuralOpRequest {
     // the same seed use the same mask. Softmax statistics (LSE) are pre-dropout.
     float attention_dropout = 0.0f;
     uint64_t dropout_seed = 0;
+    // Padded keys (PyTorch's key_padding_mask, TOFIX242 2.5h): the inputs end
+    // with the keys' lengths, Float32 [batch] holding whole numbers in
+    // 1..kv_seq (after the slopes, forward and backward); batch row b sees
+    // only its keys before min(kv_seq, length[b]), so a padded key gets no
+    // attention and no dK / dV. Padded queries are computed as usual. A
+    // provider that does not take the lengths declines the request.
+    bool key_lengths = false;
     // 2D convolution (device-resident), TOFIX140 A1b. batch = N, input = Cin,
     // hidden = Cout; square kernel, symmetric padding (PyTorch Conv2d).
     // Layouts are the semantic arrays (first dimension fastest):

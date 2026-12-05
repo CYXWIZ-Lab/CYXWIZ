@@ -168,6 +168,10 @@ std::string AttentionContractError(const NeuralOpRequest& r) {
     }
     if (!(r.softmax_scale > 0.0f) || !(r.logit_softcap >= 0.0f)) return "attention scale must be positive";
     if (!(r.attention_dropout >= 0.0f) || !(r.attention_dropout < 1.0f)) return "attention dropout must be in [0, 1)";
+    // Padded keys (TOFIX242 2.5h, review amendment): this kernel takes them
+    // once it is verified on a oneAPI device; until then ArrayFire's masked
+    // path runs them on the same device.
+    if (r.key_lengths) return "the oneAPI attention kernel takes no key lengths yet (ArrayFire's masked path runs padded keys)";
     const size_t limit = static_cast<size_t>(std::numeric_limits<int>::max());
     if (r.batch > limit || r.heads > limit || r.seq > limit || r.kv_seq > limit || r.query_offset > limit ||
         r.sliding_window > limit) {

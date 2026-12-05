@@ -264,9 +264,11 @@ when its own output takes none. The padded positions themselves are still
 computed (from the real keys), as PyTorch's standard path does, so a Flatten
 after the encoder reads them. A causal attention (a language model) needs no
 key mask: no real token sees a later pad, and it trains exactly as before.
-Attention over padded keys runs ArrayFire's masked path on the chosen device
-for now ([what runs where on a GPU](gpu_providers.md)). The PyTorch export
-passes the same masks.
+On a CUDA or OpenCL GPU a Multi-Head Attention over padded keys runs the
+providers' fused kernels, which stop each row's keys at its length; on oneAPI
+and on the CPU it runs ArrayFire's masked path on the chosen device ([what
+runs where on a GPU](gpu_providers.md)). The PyTorch export passes the same
+masks.
 
 ## The nodes
 

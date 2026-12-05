@@ -403,9 +403,9 @@ void TestSequenceLengthPlacement() {
     Check(cyxwiz::ProviderRequestsForLayer(config, 1, target).empty(),
           "an LSTM reading a Text Tokenizer table's lengths asks no provider");
 
-    // Attention over padded keys runs the ArrayFire masked path (the fused
-    // kernels take no key lengths yet); a causal one reads no lengths and asks
-    // as before (TOFIX242 2.5g, Q26).
+    // Attention over padded keys asks for the fused kernels with the keys'
+    // lengths (TOFIX242 2.5h); a causal one reads no lengths and asks as
+    // before (2.5g, Q26).
     cyxwiz::CompiledLayer attention;
     attention.type = gui::NodeType::MultiHeadAttention;
     attention.input_shape = {6, 8};
@@ -414,12 +414,51 @@ void TestSequenceLengthPlacement() {
     config.token_padding.reset();
     Check(cyxwiz::ProviderRequestsForLayer(config, 1, target).size() == 2,
           "a Multi-Head Attention on rows without lengths asks for its fused forward and backward");
+    Check(!cyxwiz::ProviderRequestsForLayer(config, 1, target).front().key_lengths,
+          "a Multi-Head Attention on rows without lengths passes no key lengths");
     config.token_padding = cyxwiz::TokenPadding{0};
-    Check(cyxwiz::ProviderRequestsForLayer(config, 1, target).empty(),
-          "a Multi-Head Attention over padded keys asks no provider");
+    const auto padded = cyxwiz::ProviderRequestsForLayer(config, 1, target);
+    Check(padded.size() == 2 && padded[0].key_lengths && padded[1].key_lengths,
+          "a Multi-Head Attention over padded keys asks for its fused forward and backward with the keys' lengths");
     config.layers[1].parameters["causal"] = "true";
-    Check(cyxwiz::ProviderRequestsForLayer(config, 1, target).size() == 2,
+    const auto causal = cyxwiz::ProviderRequestsForLayer(config, 1, target);
+    Check(causal.size() == 2 && !causal[0].key_lengths,
           "a causal Multi-Head Attention reads no lengths and asks as before");
+}
+
+// Which provider takes a padded Multi-Head Attention (TOFIX242 2.5h, Q25 as
+// amended): the CUDA and OpenCL fused kernels take the keys' lengths; the
+// oneAPI kernel declines them, so the layer stays on ArrayFire's masked path
+// and the placement says why. Each target is checked where its provider is
+// registered.
+void TestKeyLengthProviders() {
+    cyxwiz::TrainingConfiguration config;
+    config.batch_size = 4;
+    config.token_padding = cyxwiz::TokenPadding{0};
+    cyxwiz::CompiledLayer embedding;
+    embedding.type = gui::NodeType::Embedding;
+    cyxwiz::CompiledLayer attention;
+    attention.type = gui::NodeType::MultiHeadAttention;
+    attention.input_shape = {6, 8};
+    attention.parameters = {{"embed_dim", "8"}, {"num_heads", "2"}, {"dropout", "0.0"}};
+    config.layers = {embedding, attention};
+    auto& registry = cyxwiz::NeuralProviderRegistry::Instance();
+    for (const auto platform : {cyxwiz::DeviceType::CUDA, cyxwiz::DeviceType::OPENCL, cyxwiz::DeviceType::ONEAPI}) {
+        const cyxwiz::NeuralDeviceTarget target{platform, 0};
+        const std::string name = cyxwiz::NeuralDevicePlatformName(platform);
+        if (registry.ListServing(target).empty()) {
+            std::cout << "no " << name << " provider registered: padded attention placement not checked there" << std::endl;
+            continue;
+        }
+        const auto selection = cyxwiz::SelectLayerProvider(cyxwiz::ProviderRequestsForLayer(config, 1, target));
+        if (platform == cyxwiz::DeviceType::ONEAPI) {
+            Check(!selection.provider && selection.note.find("key lengths") != std::string::npos,
+                  "the oneAPI provider declines padded keys and the placement says so (" + selection.note + ")");
+        } else {
+            Check(selection.provider != nullptr,
+                  "the " + name + " provider runs a padded Multi-Head Attention (" + selection.note + ")");
+        }
+    }
 }
 
 } // namespace
@@ -887,6 +926,7 @@ int main() {
     TestRecurrentDropoutPlacement();
     TestSequenceLengthPlacement();
     cyxwiz::SetNeuralProvidersDisabledForTesting(false);
+    TestKeyLengthProviders();
     TestNativeProviderSelectionPlacement();
 
     std::cout << "Recurrent backend placement tests passed\n";

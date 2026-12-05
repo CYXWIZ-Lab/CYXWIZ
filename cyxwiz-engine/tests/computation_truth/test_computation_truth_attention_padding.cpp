@@ -10,9 +10,13 @@
 // needs no key mask (no real query sees a later pad): it gives the same
 // output, bit for bit, with lengths or without. PyTorch itself is compared at
 // level 2 (test_oracle_train: transformer_text_padded, mha_text_padded).
+// On a device whose provider serves fused attention (CUDA, OpenCL), a padded
+// Multi-Head Attention runs the fused kernels with the keys' lengths (2.5h)
+// and gives what ArrayFire's masked path gives on the same batch.
 #include "../oracle/oracle_test.h"
 
 #include <cyxwiz/neural_provider.h>
+#include <cyxwiz/neural_provider_dispatch.h>
 #include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/sequential.h>
 
@@ -135,6 +139,82 @@ void CheckCausalUnchanged(const std::string& name, const Factory& make) {
     Check(a == b, name + ": a causal attention gives the same output with lengths, bit for bit");
 }
 
+int g_fused_forward = 0, g_fused_backward = 0;
+double g_fused_worst = -1.0;  // fused vs ArrayFire's masked path; < 0: not exercised
+void CountFused(const cyxwiz::NeuralDispatchEvent& event) {
+    if (event.outcome != cyxwiz::NeuralDispatchOutcome::Ran) return;
+    if (event.op == cyxwiz::NeuralOpName(cyxwiz::NeuralOp::AttentionForward)) ++g_fused_forward;
+    if (event.op == cyxwiz::NeuralOpName(cyxwiz::NeuralOp::AttentionBackward)) ++g_fused_backward;
+}
+
+struct Pass {
+    std::vector<float> y, dx;
+    std::map<std::string, std::vector<float>> gradients;
+};
+
+Pass RunPadded(cyxwiz::Module& module, size_t batch, size_t steps, size_t width, const std::vector<int32_t>& lengths) {
+    const auto x = Values(batch * steps * width, 31);
+    const auto upstream = Values(batch * steps * width, 32);
+    module.SetTraining(true);
+    if (auto* reader = dynamic_cast<cyxwiz::SequenceLengthReader*>(&module)) {
+        reader->SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(
+            cyxwiz::Tensor({batch}, lengths.data(), cyxwiz::DataType::Int32), steps));
+    }
+    Pass pass;
+    pass.y = Host(module.Forward(cyxwiz::Tensor({batch, steps, width}, x.data())));
+    pass.dx = Host(module.Backward(cyxwiz::Tensor({batch, steps, width}, upstream.data())));
+    for (const auto& [key, g] : module.GetGradients()) pass.gradients[key] = Host(g);
+    return pass;
+}
+
+// The fused route (2.5h): on a device a provider serves, a padded
+// Multi-Head Attention's forward and backward run the fused kernels (a Strict
+// run: a provider failure throws), and give ArrayFire's masked path's
+// outputs and gradients on the same batch.
+void CheckFusedRoute(const std::string& name, size_t batch, size_t steps, size_t width, size_t heads,
+                     const std::vector<int32_t>& lengths) {
+    const auto target = cyxwiz::CaptureCurrentNeuralDeviceTarget();
+    if (cyxwiz::NeuralProviderRegistry::Instance().ListServing(target).empty()) {
+        std::cout << name << ": no provider serves " << cyxwiz::NeuralDevicePlatformName(target.platform)
+                  << ", the fused route is not exercised here" << std::endl;
+        return;
+    }
+    cyxwiz::MultiHeadAttentionModule fused_module(width, heads, 0.0f, true);
+    cyxwiz::MultiHeadAttentionModule masked_module(width, heads, 0.0f, true);
+    masked_module.SetParameters(fused_module.GetParameters());
+    g_fused_forward = g_fused_backward = 0;
+    Pass fused;
+    try {
+        const cyxwiz::ScopedNeuralDispatchObserver observer(&CountFused);
+        const cyxwiz::ScopedNeuralProviderFailurePolicy strict(cyxwiz::NeuralProviderFailurePolicy::Fail);
+        fused = RunPadded(fused_module, batch, steps, width, lengths);
+    } catch (const std::exception& e) {
+        Check(false, name + ": the fused route failed: " + e.what());
+        return;
+    }
+    Check(g_fused_forward == 1 && g_fused_backward == 1,
+          name + ": a padded batch runs the fused forward and backward with the keys' lengths (ran " +
+              std::to_string(g_fused_forward) + " and " + std::to_string(g_fused_backward) + ")");
+    cyxwiz::SetNeuralProvidersDisabledForTesting(true);
+    const Pass masked = RunPadded(masked_module, batch, steps, width, lengths);
+    cyxwiz::SetNeuralProvidersDisabledForTesting(false);
+    const double rows_alone_worst = g_worst;
+    g_worst = 0.0;
+    const auto same = [](const std::vector<float>& a, const std::vector<float>& b) {
+        bool equal = a.size() == b.size();
+        for (size_t i = 0; equal && i < a.size(); ++i) equal = Near(a[i], b[i]);
+        return equal;
+    };
+    Check(same(fused.y, masked.y), name + ": the fused output is ArrayFire's masked output");
+    Check(same(fused.dx, masked.dx), name + ": the fused input gradient is ArrayFire's");
+    for (const auto& [key, g] : masked.gradients) {
+        const auto it = fused.gradients.find(key);
+        Check(it != fused.gradients.end() && same(it->second, g), name + ": the fused gradient " + key + " is ArrayFire's");
+    }
+    g_fused_worst = (std::max)(g_fused_worst, g_worst);
+    g_worst = rows_alone_worst;
+}
+
 }  // namespace
 
 int main() {
@@ -166,9 +246,16 @@ int main() {
         });
     }
     cyxwiz::SetNeuralProvidersDisabledForTesting(false);
+    CheckFusedRoute("fused Multi-Head Attention (head width 4)", kBatch, kSteps, kWidth, 2, kLengths);
+    CheckFusedRoute("fused Multi-Head Attention (70 steps, head width 32)", 3, 70, 64, 2, {70, 33, 1});
+    CheckFusedRoute("fused Multi-Head Attention (head width 64)", 2, 40, 128, 2, {17, 40});
     char worst[32];
     std::snprintf(worst, sizeof(worst), "%.3g", g_worst);
     std::cout << "worst difference from the rows alone: " << worst << std::endl;
+    if (g_fused_worst >= 0.0) {
+        std::snprintf(worst, sizeof(worst), "%.3g", g_fused_worst);
+        std::cout << "worst difference of the fused kernels from ArrayFire's masked path: " << worst << std::endl;
+    }
     if (g_failures > 0) {
         std::cout << g_failures << " failure(s)" << std::endl;
         return 1;
