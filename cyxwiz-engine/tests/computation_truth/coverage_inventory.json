@@ -1752,10 +1752,20 @@
    "kind": "layer",
    "header": "cyxwiz-backend/include/cyxwiz/layers/attention.h",
    "status": "covered",
-   "checks": "self- and cross-attention forward and backward vs torch multi-head attention, fully blocked rows; inline reference: live LibTorch in Release builds with CYXWIZ_HAS_PYTORCH, else torch-derived constants; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "self- and cross-attention forward and backward vs torch multi-head attention, fully blocked rows; inline reference: live LibTorch in Release builds with CYXWIZ_HAS_PYTORCH, else torch-derived constants; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); padded keys: the fused CUDA / OpenCL kernels with each row's key length against the materialized reference (test_neural_device_resident) and against ArrayFire's masked path on the same batch, and both against PyTorch's key_padding_mask (test_computation_truth_attention_padding)",
    "evidence": [
     {
      "test": "test_computation_truth_transformer_primitives"
+    },
+    {
+     "test": "test_computation_truth_attention_padding",
+     "fixture": "attention_padding_pytorch.json",
+     "cases": [
+      "cases/mha_e8_h2_padded",
+      "cases/mha_e64_h4_padded_40",
+      "cases/mha_e64_h2_padded_70",
+      "cases/mha_e64_h1_padded_66"
+     ]
     }
    ],
    "gap": ""
@@ -1765,13 +1775,23 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "partial",
-   "checks": "level 2: an embedding, a non-causal multi-head attention over padded token rows (padded keys hidden), Flatten and a head trained 5 steps vs PyTorch running the Engine's export with key_padding_mask (SGD momentum, clip); the padded batch gives each row's tokens what the row gives alone, no gradient at the pads, the weight gradients the rows' sums, and a causal attention is bit for bit unchanged by lengths (test_computation_truth_attention_padding, engine vs engine)",
+   "checks": "level 2: an embedding, a non-causal multi-head attention over padded token rows (padded keys hidden), Flatten and a head trained 5 steps vs PyTorch running the Engine's export with key_padding_mask (SGD momentum, clip); the padded batch gives each row's tokens what the row gives alone, no gradient at the pads, the weight gradients the rows' sums, and a causal attention is bit for bit unchanged by lengths (test_computation_truth_attention_padding, engine vs engine); layer level: nn.MultiheadAttention(key_padding_mask), standard path, 4 cases (head widths 4, 16, 32, 64; 6-70 steps; a row of one token): the output at every position, the input gradient and every weight / bias gradient, on the device's route (the fused kernels with the keys' lengths on CUDA / OpenCL) and on ArrayFire",
    "evidence": [
     {
      "test": "test_oracle_train",
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
       "models/mha_text_padded"
+     ]
+    },
+    {
+     "test": "test_computation_truth_attention_padding",
+     "fixture": "attention_padding_pytorch.json",
+     "cases": [
+      "cases/mha_e8_h2_padded",
+      "cases/mha_e64_h4_padded_40",
+      "cases/mha_e64_h2_padded_70",
+      "cases/mha_e64_h1_padded_66"
      ]
     }
    ],

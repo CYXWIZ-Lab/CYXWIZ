@@ -6803,13 +6803,33 @@ set_target_properties(test_computation_truth_recurrent_states PROPERTIES
 )
 
 # ===== Test: attention over padded token rows against each row alone (TOFIX242 2.5g) =====
+# and against PyTorch's nn.MultiheadAttention(key_padding_mask) (2.5j)
+set(CYXWIZ_ATTENTION_PADDING_PYTORCH_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/attention_padding_pytorch.json"
+)
 add_executable(test_computation_truth_attention_padding
     tests/computation_truth/test_computation_truth_attention_padding.cpp
 )
 target_include_directories(test_computation_truth_attention_padding PRIVATE
     ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
 )
-target_link_libraries(test_computation_truth_attention_padding PRIVATE cyxwiz-backend)
+target_link_libraries(test_computation_truth_attention_padding PRIVATE
+    nlohmann_json::nlohmann_json
+    cyxwiz-backend
+)
+target_compile_definitions(test_computation_truth_attention_padding PRIVATE
+    CYXWIZ_ATTENTION_PADDING_FIXTURE="${CYXWIZ_ATTENTION_PADDING_PYTORCH_FIXTURE}"
+)
+add_custom_target(copy_test_computation_truth_attention_padding_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_attention_padding>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_ATTENTION_PADDING_PYTORCH_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_attention_padding>/computation_truth_fixtures/attention_padding_pytorch.json"
+    SOURCES "${CYXWIZ_ATTENTION_PADDING_PYTORCH_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_attention_padding copy_test_computation_truth_attention_padding_fixture)
 if(WIN32)
     target_compile_definitions(test_computation_truth_attention_padding PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()

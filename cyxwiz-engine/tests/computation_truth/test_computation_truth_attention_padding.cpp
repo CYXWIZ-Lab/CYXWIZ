@@ -12,8 +12,12 @@
 // level 2 (test_oracle_train: transformer_text_padded, mha_text_padded).
 // On a device whose provider serves fused attention (CUDA, OpenCL), a padded
 // Multi-Head Attention runs the fused kernels with the keys' lengths (2.5h)
-// and gives what ArrayFire's masked path gives on the same batch.
+// and gives what ArrayFire's masked path gives on the same batch. Layer level
+// against PyTorch (2.5j): nn.MultiheadAttention with key_padding_mask
+// (fixtures/attention_padding_pytorch.json) on both routes.
 #include "../oracle/oracle_test.h"
+
+#include <nlohmann/json.hpp>
 
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/neural_provider_dispatch.h>
@@ -23,6 +27,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -32,6 +38,8 @@
 #include <vector>
 
 namespace {
+
+using json = nlohmann::json;
 
 int g_failures = 0;
 double g_worst = 0.0;
@@ -215,9 +223,80 @@ void CheckFusedRoute(const std::string& name, size_t batch, size_t steps, size_t
     g_worst = rows_alone_worst;
 }
 
+// Layer level against PyTorch (2.5j): nn.MultiheadAttention(x, x, x,
+// key_padding_mask) with the standard path (fixtures/
+// attention_padding_pytorch.json, generate_attention_padding_fixtures.py):
+// the output at every position (the padded queries' too), dL/dx and every
+// weight and bias gradient, on the route the device takes (the fused kernels
+// on CUDA and OpenCL, ArrayFire's masked path elsewhere) and on ArrayFire.
+cyxwiz::Tensor ReadTensor(const json& j) {
+    const auto shape = j.at("shape").get<std::vector<size_t>>();
+    const auto values = j.at("values").get<std::vector<float>>();
+    return cyxwiz::Tensor(shape, values.data(), cyxwiz::DataType::Float32);
+}
+
+double g_torch_worst = 0.0;
+
+void CheckAgainstTorch(const cyxwiz::Tensor& actual, const json& expected, const std::string& what) {
+    const auto shape = expected.at("shape").get<std::vector<size_t>>();
+    const auto values = expected.at("values").get<std::vector<float>>();
+    bool same = actual.Shape() == shape && actual.NumElements() == values.size();
+    const auto got = same ? Host(actual) : std::vector<float>{};
+    for (size_t i = 0; same && i < values.size(); ++i) {
+        const double diff = std::abs(static_cast<double>(got[i]) - values[i]);
+        g_torch_worst = (std::max)(g_torch_worst, diff);
+        // float32 against torch's float64 reference, as the recurrent oracle: the
+        // weight gradients sum over every query and key (b_k's is 0 in exact
+        // arithmetic: a softmax ignores a constant per query).
+        same = diff <= 2e-4 + 2e-4 * std::abs(values[i]);
+    }
+    Check(same, what + " is PyTorch's");
+}
+
+void CheckMultiHeadAttentionAgainstPyTorch(const std::filesystem::path& path) {
+    std::ifstream in(path);
+    Check(static_cast<bool>(in), "cannot open " + path.string());
+    if (!in) return;
+    const json fixture = json::parse(in);
+    for (const bool providers : {true, false}) {
+        cyxwiz::SetNeuralProvidersDisabledForTesting(!providers);
+        for (const auto& c : fixture.at("cases")) {
+            const std::string name =
+                c.at("name").get<std::string>() + (providers ? "" : " [ArrayFire]");
+            const size_t embed = c.at("embed_dim").get<size_t>(), heads = c.at("num_heads").get<size_t>();
+            cyxwiz::MultiHeadAttentionModule module(embed, heads, 0.0f, true);
+            std::map<std::string, cyxwiz::Tensor> parameters;
+            for (const auto& [key, value] : c.at("parameters").items()) parameters[key] = ReadTensor(value);
+            module.SetParameters(parameters);
+            module.SetTraining(true);
+            const cyxwiz::Tensor x = ReadTensor(c.at("input"));
+            const auto lengths = c.at("lengths").get<std::vector<int32_t>>();
+            module.SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(
+                cyxwiz::Tensor({lengths.size()}, lengths.data(), cyxwiz::DataType::Int32), x.Shape()[1]));
+            CheckAgainstTorch(module.Forward(x), c.at("output"), name + ": the output");
+            CheckAgainstTorch(module.Backward(ReadTensor(c.at("grad_output"))), c.at("grad_input"),
+                              name + ": the input gradient");
+            const auto gradients = module.GetGradients();
+            for (const auto& [key, value] : c.at("parameter_gradients").items()) {
+                const auto it = gradients.find(key);
+                Check(it != gradients.end(), name + ": a gradient " + key);
+                if (it != gradients.end()) CheckAgainstTorch(it->second, value, name + ": the gradient " + key);
+            }
+        }
+    }
+    cyxwiz::SetNeuralProvidersDisabledForTesting(false);
+}
+
+std::filesystem::path FixturePath(const char* argv0) {
+    const auto beside = std::filesystem::path(argv0).parent_path() / "computation_truth_fixtures" /
+                        "attention_padding_pytorch.json";
+    if (std::filesystem::exists(beside)) return beside;
+    return std::filesystem::path(CYXWIZ_ATTENTION_PADDING_FIXTURE);
+}
+
 }  // namespace
 
-int main() {
+int main(int, char** argv) {
     if (!cyxwiz::test::BeginOracleTest("test_computation_truth_attention_padding")) return 1;
     for (const bool providers : {true, false}) {
         cyxwiz::SetNeuralProvidersDisabledForTesting(!providers);
@@ -249,9 +328,12 @@ int main() {
     CheckFusedRoute("fused Multi-Head Attention (head width 4)", kBatch, kSteps, kWidth, 2, kLengths);
     CheckFusedRoute("fused Multi-Head Attention (70 steps, head width 32)", 3, 70, 64, 2, {70, 33, 1});
     CheckFusedRoute("fused Multi-Head Attention (head width 64)", 2, 40, 128, 2, {17, 40});
+    CheckMultiHeadAttentionAgainstPyTorch(FixturePath(argv[0]));
     char worst[32];
     std::snprintf(worst, sizeof(worst), "%.3g", g_worst);
     std::cout << "worst difference from the rows alone: " << worst << std::endl;
+    std::snprintf(worst, sizeof(worst), "%.3g", g_torch_worst);
+    std::cout << "worst difference from PyTorch's nn.MultiheadAttention(key_padding_mask): " << worst << std::endl;
     if (g_fused_worst >= 0.0) {
         std::snprintf(worst, sizeof(worst), "%.3g", g_fused_worst);
         std::cout << "worst difference of the fused kernels from ArrayFire's masked path: " << worst << std::endl;
