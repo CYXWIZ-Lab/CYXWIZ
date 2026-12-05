@@ -316,6 +316,68 @@ int main(int argc, char** argv) {
         std::cout << "PASS: the run is made on the training thread; a failed make ends it as failed\n";
     }
 
+    // A stop is never lost (TOFIX242 2.6a, TRN-19): Train once cleared the
+    // executor's stop flag, so a Stop that came before Train (the manager
+    // publishes the executor, then calls Train) was erased and the run
+    // trained every epoch. An executor trains once.
+    {
+        std::string error;
+        auto stopped = cyxwiz::ArrowTrainingRecipe(MakeDataset(), "label")
+                           .make(MakeConfig(work_dir / "stopped_before_train"), 2, error);
+        Check(stopped != nullptr, "the stopped run is made: " + error);
+        int batches = 0;
+        stopped->Stop();
+        stopped->Train(3, 2, [&](int, int, int, float, float) { ++batches; });
+        const auto metrics = stopped->GetMetrics();
+        Check(metrics.terminal_status == "cancelled" && batches == 0,
+              "a Stop before Train ends the run cancelled before its first epoch (" + metrics.terminal_status +
+                  ", " + std::to_string(batches) + " batches)");
+
+        auto once = cyxwiz::ArrowTrainingRecipe(MakeDataset(), "label")
+                        .make(MakeConfig(work_dir / "trains_once"), 2, error);
+        Check(once != nullptr, "the run is made: " + error);
+        int first_batches = 0, second_batches = 0;
+        once->Train(1, 2, [&](int, int, int, float, float) { ++first_batches; });
+        const auto first = once->GetMetrics();
+        once->Train(1, 2, [&](int, int, int, float, float) { ++second_batches; });
+        Check(first.terminal_status == "completed" && first_batches > 0 && second_batches == 0 &&
+                  once->GetMetrics().terminal_status == "completed",
+              "an executor trains once: a second Train is refused (" + std::to_string(second_batches) +
+                  " batches)");
+
+        // The manager: a StopTraining while the run is made (no executor to
+        // stop yet) reaches the executor when it is published.
+        std::atomic<int> manager_epochs{0};
+        const auto make_then_stop = cyxwiz::MakeTrainingRecipe(
+            "Training Model (stopped while made)", "Training stopped while it was made",
+            [&manager](cyxwiz::TrainingConfiguration config, int batch_size, std::string& make_error)
+                -> std::unique_ptr<cyxwiz::TrainingExecutor> {
+                auto made = cyxwiz::ArrowTrainingRecipe(MakeDataset(), "label").make(config, batch_size, make_error);
+                manager.StopTraining();
+                return made;
+            });
+        manager.SetOnProgress([&](int, float, float) { ++manager_epochs; });
+        // The end callback holds the run open until its task id is read.
+        std::atomic<bool> release_end{false};
+        manager.SetOnTrainingEnd([&](bool, const cyxwiz::TrainingMetrics&) {
+            while (!release_end.load()) std::this_thread::yield();
+        });
+        Check(manager.StartTrainingRecipe(make_then_stop, MakeConfig(work_dir / "stopped_while_made"), 3, 2, {}),
+              "the run stopped while made starts");
+        const uint64_t stopped_task_id = manager.GetCurrentTaskId();
+        release_end.store(true);
+        WaitForTerminalTask(manager, tasks, stopped_task_id, "stopped while made");
+        manager.SetOnTrainingEnd(nullptr);
+        manager.SetOnProgress(nullptr);
+        const auto stopped_metrics = manager.GetCurrentMetrics();
+        Check(stopped_metrics.terminal_status == "cancelled" && manager_epochs.load() == 0 &&
+                  stopped_metrics.last_executed_epoch == 0,
+              "a StopTraining while the run is made ends it cancelled before epoch 1 (" +
+                  stopped_metrics.terminal_status + ", " + std::to_string(manager_epochs.load()) + " epochs)");
+        manager.ClearTrainedModel();
+        std::cout << "PASS: a stop before Train is kept; an executor trains once\n";
+    }
+
     std::atomic<int> start_callbacks{0};
     std::atomic<int> end_callbacks{0};
     std::atomic<int> progress_callbacks{0};

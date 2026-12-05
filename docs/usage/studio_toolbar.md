@@ -137,7 +137,9 @@ click each (hover for what each does).
   when that ends."
 - While training, Train's place shows the run: **Epoch 3 / 10**, **Pause**
   (or **Resume**: "Paused at epoch 3 / 10") and **Stop**. A run waiting for
-  the GPU says **Waiting for the GPU** (hover for which run holds it). An RL
+  the GPU says **Waiting for the GPU** (hover for which run holds it).
+  **Stop** pressed while the run is still starting (its data being read,
+  its model being built) ends it before the first epoch, as cancelled. An RL
   graph (Environment, Policy Head, Value Head, PPO) trains with **Train**:
   while PPO runs, the update and the steps take Train's place, with
   **Pause** / **Resume** and **Stop** (see [Training a policy](rl_training.md)).

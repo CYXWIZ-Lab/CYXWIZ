@@ -285,7 +285,9 @@ public:
     );
 
     /**
-     * Stop training (thread-safe, cooperative cancellation)
+     * Stop training (thread-safe, cooperative cancellation). The flag is
+     * never cleared: a Stop before Train ends the run before its first
+     * epoch, as "cancelled". An executor trains once.
      */
     void Stop();
     // True once Stop was asked for; long setup work (a batcher factory
@@ -466,6 +468,7 @@ private:
 
     // Thread safety
     std::atomic<bool> is_training_{false};
+    std::atomic<bool> train_started_{false};  // set by the first Train, never cleared
     std::atomic<bool> stop_requested_{false};
     GpuWaitHooks gpu_wait_hooks_;
     std::atomic<bool> checkpoint_on_stop_{false};

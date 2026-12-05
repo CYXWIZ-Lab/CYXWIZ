@@ -642,6 +642,10 @@ void TrainingManager::TrainingThreadFunc(
         if (made && layer_snapshots) made->EnableLayerSnapshots(std::move(*layer_snapshots));
         if (made) make_error.clear();
         std::lock_guard<std::mutex> lock(mutex_);
+        // A StopTraining while the run was made found no executor to stop:
+        // hand it over here, under the lock StopTraining takes (TOFIX242
+        // 2.6a, TRN-19), so Train ends the run as cancelled before epoch 1.
+        if (made && stop_requested_.load()) made->Stop();
         current_executor_ = std::move(made);
     }
 
@@ -807,16 +811,15 @@ void TrainingManager::TrainingThreadFunc(
 
     TrainingMetrics final_metrics;
 
-    // Check if stop was requested before training started
     if (!make_error.empty()) {
         // The run could not be made: it ends failed, as a training failure.
         spdlog::error("TrainingManager: Cannot start training - {}", make_error);
         final_metrics.total_epochs = epochs;
         final_metrics.terminal_status = "failed";
         final_metrics.terminal_reason = make_error;
-    } else if (stop_requested_.load()) {
-        spdlog::info("TrainingManager: Training cancelled before start");
     } else {
+        // A stop before this point reached the executor (above, or through
+        // StopTraining once it was published): its Train ends the run.
         // Run training
         {
             std::lock_guard<std::mutex> lock(mutex_);

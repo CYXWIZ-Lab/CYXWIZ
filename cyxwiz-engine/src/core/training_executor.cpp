@@ -526,8 +526,10 @@ void TrainingExecutor::Train(
     EpochCallback epoch_cb,
     TrainingCompleteCallback complete_cb)
 {
-    if (is_training_.load()) {
-        spdlog::warn("TrainingExecutor: Already training");
+    // One run per executor (TOFIX242 2.6a): a second Train, while the first
+    // runs or after it ended, is refused; callers make a new executor.
+    if (train_started_.exchange(true)) {
+        spdlog::error("TrainingExecutor: this executor has already trained; a new run needs a new executor");
         return;
     }
 
@@ -539,7 +541,8 @@ void TrainingExecutor::Train(
         config_.early_stopping_patience = 0;
         config_.generation_preview.enabled = false;
     }
-    stop_requested_.store(false);
+    // The stop flag is never cleared (TOFIX242 2.6a, TRN-19): a Stop that
+    // came before Train (while the caller made the run) ends it below.
     is_paused_.store(false);
 
     // The run's device follows the same flow for every kind of run (run_execution_device)
@@ -619,6 +622,12 @@ void TrainingExecutor::Train(
         is_paused_.store(false);
         is_training_.store(false);
     };
+
+    if (stop_requested_.load()) {
+        spdlog::info("TrainingExecutor: stopped before the run started");
+        cancel_run("Training cancelled before it started");
+        return;
+    }
 
     // Pre-device failures must close the same run as later setup/epoch failures.
     // Do not publish an effective device until preflight actually succeeds.
