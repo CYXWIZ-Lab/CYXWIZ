@@ -6724,6 +6724,37 @@ set_target_properties(test_computation_truth_spatial_layers PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Test: dropout between stacked recurrent layers, PyTorch's rules (TOFIX242 2.5c, BE-18) =====
+set(CYXWIZ_RECURRENT_DROPOUT_PYTORCH_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/recurrent_dropout_pytorch.json"
+)
+add_executable(test_computation_truth_recurrent_dropout
+    tests/computation_truth/test_computation_truth_recurrent_dropout.cpp
+)
+target_link_libraries(test_computation_truth_recurrent_dropout PRIVATE
+    nlohmann_json::nlohmann_json
+    cyxwiz-backend
+)
+target_compile_definitions(test_computation_truth_recurrent_dropout PRIVATE
+    CYXWIZ_RECURRENT_DROPOUT_FIXTURE="${CYXWIZ_RECURRENT_DROPOUT_PYTORCH_FIXTURE}"
+)
+add_custom_target(copy_test_computation_truth_recurrent_dropout_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_recurrent_dropout>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_RECURRENT_DROPOUT_PYTORCH_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_recurrent_dropout>/computation_truth_fixtures/recurrent_dropout_pytorch.json"
+    SOURCES "${CYXWIZ_RECURRENT_DROPOUT_PYTORCH_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_recurrent_dropout copy_test_computation_truth_recurrent_dropout_fixture)
+if(WIN32)
+    target_compile_definitions(test_computation_truth_recurrent_dropout PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_computation_truth_recurrent_dropout PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # ===== Test: recurrent final and initial states against PyTorch (TOFIX242 2.5b, BE-19) =====
 set(CYXWIZ_RECURRENT_STATES_PYTORCH_FIXTURE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/recurrent_states_pytorch.json"
@@ -9805,6 +9836,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_ppo
     test_computation_truth_recurrent
     test_computation_truth_recurrent_states
+    test_computation_truth_recurrent_dropout
     test_computation_truth_roc_pr
     test_computation_truth_signal
     test_computation_truth_spatial_layers

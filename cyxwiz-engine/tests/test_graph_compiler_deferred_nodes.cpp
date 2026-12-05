@@ -1082,22 +1082,33 @@ int main() {
                         cyxwiz::errors::Compiler::UnsupportedTrainingNode),
           "bidirectional LSTM must not carry the unsupported-node code");
 
+    // Dropout between stacked layers, PyTorch's rules: trained with two
+    // layers; one layer has nothing to drop (a warning); 1 or more refused.
     recurrent.parameters["bidirectional"] = "false";
     recurrent.parameters["dropout"] = "0.1";
+    recurrent.parameters["num_layers"] = "2";
     nodes = {data, recurrent, loss, optimizer};
     config = compiler.Compile(nodes, links, true);
-    Check(!config.is_valid &&
-              HasIssueText(config, "not wired through the Engine sequential module"),
-          "nonzero LSTM dropout should fail closed instead of being ignored");
+    Check(config.is_valid && !HasIssueText(config, "dropout"),
+          "LSTM dropout 0.1 over 2 layers compiles without a word");
+
+    recurrent.parameters["num_layers"] = "1";
+    nodes = {data, recurrent, loss, optimizer};
+    config = compiler.Compile(nodes, links, true);
+    Check(config.is_valid && HasIssueText(config, "with 1 layer it does nothing"),
+          "LSTM dropout with 1 layer compiles with a warning that it does nothing");
 
     recurrent.type = gui::NodeType::GRU;
     recurrent.parameters["bidirectional"] = "true";
+    recurrent.parameters["dropout"] = "1.0";
+    recurrent.parameters["num_layers"] = "2";
     nodes = {data, recurrent, loss, optimizer};
     config = compiler.Compile(nodes, links, true);
     Check(!config.is_valid &&
-              HasIssueText(config, "not wired through the Engine sequential module") &&
+              HasIssueText(config, "dropout must be a number from 0 up to (not including) 1") &&
               !HasIssueText(config, "reverse-direction backward gradients"),
-          "bidirectional GRU should preserve its supported directionality but reject ignored dropout");
+          "bidirectional GRU dropout 1.0 is refused (PyTorch's range is 0 <= p < 1)");
+    recurrent.parameters["num_layers"] = "1";
 
     recurrent.type = gui::NodeType::LSTM;
     recurrent.parameters["bidirectional"] = "false";

@@ -798,7 +798,7 @@
    "gap": "no multi-step trajectory vs PyTorch"
   },
   "GRUModule": {
-   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.GRU (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export",
+   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.GRU (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export; dropout 0.3 between 2 stacked levels (uni / bidirectional): evaluation equals nn.GRU(dropout=0.3).eval(), training drops between the levels only, with the run's seed, and the backward goes through the forward's masks (central differences)",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -816,6 +816,14 @@
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
       "models/gru_regressor"
+     ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_dropout",
+     "fixture": "recurrent_dropout_pytorch.json",
+     "cases": [
+      "cases/gru_l2_dropout",
+      "cases/gru_bi_l2_dropout"
      ]
     }
    ],
@@ -1102,7 +1110,7 @@
    "gap": "no multi-step trajectory vs PyTorch"
   },
   "LSTMModule": {
-   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.LSTM (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a bidirectional LSTM after an embedding, 5 steps vs PyTorch running the Engine's export (Adam, clip)",
+   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.LSTM (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a bidirectional LSTM after an embedding, 5 steps vs PyTorch running the Engine's export (Adam, clip); dropout 0.3 between 2 stacked levels (uni / bidirectional): evaluation equals nn.LSTM(dropout=0.3).eval(), training drops between the levels only, with the run's seed, and the backward goes through the forward's masks (central differences)",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -1120,6 +1128,14 @@
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
       "models/bilstm_classifier"
+     ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_dropout",
+     "fixture": "recurrent_dropout_pytorch.json",
+     "cases": [
+      "cases/lstm_l2_dropout",
+      "cases/lstm_bi_l2_dropout"
      ]
     }
    ],
@@ -1524,7 +1540,7 @@
    ]
   },
   "RNNLayer": {
-   "checks": "through RNNModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); final states h_n in PyTorch's order (index 2 * level + direction), uni / bidirectional, 1-2 layers",
+   "checks": "through RNNModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); final states h_n in PyTorch's order (index 2 * level + direction), uni / bidirectional, 1-2 layers; dropout 0.3 between 2 stacked levels (uni / bidirectional): evaluation equals nn.RNN(dropout=0.3).eval(), training drops between the levels only, with the run's seed, and the backward goes through the forward's masks (central differences)",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -1545,12 +1561,20 @@
       "cases/rnn_bi_l1_zero",
       "cases/rnn_l2_zero"
      ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_dropout",
+     "fixture": "recurrent_dropout_pytorch.json",
+     "cases": [
+      "cases/rnn_l2_dropout",
+      "cases/rnn_bi_l2_dropout"
+     ]
     }
    ],
    "gap": "no multi-step trajectory vs PyTorch"
   },
   "RNNModule": {
-   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.RNN (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.RNN (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); dropout 0.3 between 2 stacked levels (uni / bidirectional): evaluation equals nn.RNN(dropout=0.3).eval(), training drops between the levels only, with the run's seed, and the backward goes through the forward's masks (central differences)",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -1561,6 +1585,14 @@
       "cases/rnn_tanh_bi_h8_l2_seq",
       "cases/rnn_relu_bi_h16_l1_last",
       "cases/rnn_tanh_h64_l1_seq"
+     ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_dropout",
+     "fixture": "recurrent_dropout_pytorch.json",
+     "cases": [
+      "cases/rnn_l2_dropout",
+      "cases/rnn_bi_l2_dropout"
      ]
     }
    ],

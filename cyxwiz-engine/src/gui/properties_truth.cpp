@@ -3,6 +3,7 @@
 #include "../core/training_randomness.h"
 #include "../core/dense_activation_configuration_policy.h"
 #include "../core/normalization_regularization_configuration_policy.h"
+#include "../core/recurrent_configuration_policy.h"
 #include "../core/transformer_configuration_policy.h"
 #include "../core/sequence_fusion_presentation.h"
 #include "../core/frozen_layers.h"
@@ -3299,16 +3300,16 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
             TruthOwner::Runtime,
             true,
             false,
-            "Engine recurrent modules currently require dropout=0.0; use an "
-            "explicit Dropout node for executable regularization.");
+            "Dropped between stacked layers while training (not after the last "
+            "layer; off in validation, test and inference), as PyTorch.");
         double parsed_dropout = 0.0;
-        if (ParseDoubleValue(dropout.effective_value, parsed_dropout) &&
-            parsed_dropout != 0.0) {
+        const bool dropout_parsed = ParseDoubleValue(dropout.effective_value, parsed_dropout);
+        if (!dropout_parsed || parsed_dropout < 0.0 || parsed_dropout >= 1.0) {
             dropout.statuses.clear();
             AddStatus(dropout, TruthStatus::Unsupported);
-            dropout.message =
-                "This value is not wired into the Engine recurrent module. "
-                "Set dropout=0.0 and add an explicit Dropout node.";
+            dropout.message = "Dropout must be a number from 0 up to (not including) 1.";
+        } else if (const auto warning = cyxwiz::RecurrentDropoutWarning(node.type, node.parameters)) {
+            dropout.message = *warning;
         }
         report.properties.push_back(std::move(dropout));
 

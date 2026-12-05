@@ -199,6 +199,18 @@ node's own vectors ([word embeddings](word_embeddings.md#map)).
   label moved aside.
 - **Export PNG**.
 
+## Recurrent layers on tokens
+
+An LSTM, GRU or RNN reads the token ids through an Embedding. Its **Dropout**
+(`dropout`, 0 by default, below 1) drops that share of each stacked layer's
+outputs while training, between the layers: never after the last layer, and
+never in validation, Run Test or inference, as PyTorch's `nn.LSTM(dropout=...)`.
+With **Layers** 1 there is nothing between layers to drop: the compile warns
+and nothing is dropped; put a Dropout node after the layer instead. A stacked
+one-direction layer with dropout trains on ArrayFire on the chosen device (the
+GPU providers run no dropout between layers); a bidirectional one keeps its
+provider ([what runs where on a GPU](gpu_providers.md)).
+
 ## The nodes
 
 | Look | Node | What it adds |

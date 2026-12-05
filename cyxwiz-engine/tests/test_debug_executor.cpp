@@ -447,14 +447,19 @@ void TestRecurrentConfigurationFailClosed() {
                "forward/reverse path");
 
     recurrent.type = gui::NodeType::GRU;
-    recurrent.name = "Unsupported GRU Dropout";
+    recurrent.name = "GRU Dropout";
     recurrent.parameters["bidirectional"] = "false";
     recurrent.parameters["dropout"] = "0.25";
     cfg.layers = {recurrent};
     built = BuildSequentialFromConfig(cfg);
+    ExpectTrue(built.ok(), "ModelBuilder builds a GRU with dropout (PyTorch's rules)");
+
+    recurrent.parameters["dropout"] = "1.5";
+    cfg.layers = {recurrent};
+    built = BuildSequentialFromConfig(cfg);
     ExpectTrue(!built.ok() &&
-                   built.error_message.find("not wired") != std::string::npos,
-               "ModelBuilder must reject ignored recurrent dropout if compiler validation is bypassed");
+                   built.error_message.find("from 0 up to (not including) 1") != std::string::npos,
+               "ModelBuilder must reject a recurrent dropout outside [0, 1) if compiler validation is bypassed");
 }
 
 void TestTransformerConfigurationFailClosed() {

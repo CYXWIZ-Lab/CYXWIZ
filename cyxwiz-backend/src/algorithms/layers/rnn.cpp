@@ -16,11 +16,14 @@ namespace cyxwiz {
 
 RNNLayer::RNNLayer(int input_size, int hidden_size, int num_layers,
                    bool batch_first, bool bidirectional,
-                   const std::string& nonlinearity)
+                   const std::string& nonlinearity, float dropout)
     : input_size_(input_size), hidden_size_(hidden_size), num_layers_(num_layers),
-      bidirectional_(bidirectional), use_tanh_(nonlinearity == "tanh") {
+      bidirectional_(bidirectional), use_tanh_(nonlinearity == "tanh"), dropout_(dropout) {
     if (input_size <= 0 || hidden_size <= 0 || num_layers <= 0) {
         throw std::invalid_argument("RNNLayer needs positive input_size, hidden_size and num_layers");
+    }
+    if (!(dropout >= 0.0f && dropout < 1.0f)) {
+        throw std::invalid_argument("RNNLayer dropout must be in [0, 1)");
     }
     if (!batch_first) {
         throw std::invalid_argument("RNNLayer supports batch_first=true only");
@@ -98,7 +101,7 @@ Tensor RNNLayer::Forward(const Tensor& input) {
     if (bidirectional_) {
         const Tensor output = recurrent_detail::BidirectionalForward(
             forward_levels_, reverse_levels_, input, /*batch_first=*/true,
-            /*dropout=*/0.0f, training_, dropout_masks_);
+            dropout_, training_, dropout_masks_);
         std::vector<Tensor> hidden_states;
         for (size_t level = 0; level < forward_levels_.size(); ++level) {
             hidden_states.push_back(forward_levels_[level]->GetHiddenState());
@@ -114,8 +117,11 @@ Tensor RNNLayer::Forward(const Tensor& input) {
     return ForwardArrayFire(input);
 }
 
+// The native neural provider serves unidirectional RNNs that need no
+// dropout between stacked layers, as for LSTMLayer.
 bool RNNLayer::TryProviderForward(const Tensor& input, Tensor& output) {
-    if (provider_disabled_after_failure_) {
+    if (provider_disabled_after_failure_ ||
+        !RecurrentLayerAsksProvider(/*batch_first=*/true, training_, dropout_, static_cast<size_t>(num_layers_))) {
         return false;
     }
     const auto& shape = input.Shape();
@@ -148,6 +154,7 @@ bool RNNLayer::TryProviderForward(const Tensor& input, Tensor& output) {
     provider_forward_used_ = true;
     cached_inputs_.clear();
     cached_hidden_states_.clear();
+    dropout_masks_.clear();
     h_n_ = final_hidden;
     output = result;
     return true;
@@ -168,6 +175,7 @@ Tensor RNNLayer::ForwardArrayFire(const Tensor& input) {
         af::array h_final = af::constant(0.0f, af::dim4(static_cast<dim_t>(layers), batch_i, H));
         cached_inputs_.clear();
         cached_hidden_states_.clear();
+        dropout_masks_.clear();
 
         for (int layer = 0; layer < num_layers_; ++layer) {
             const af::array W_hh_t = af::transpose(W_hh_[layer].GetSemanticArray());
@@ -201,6 +209,12 @@ Tensor RNNLayer::ForwardArrayFire(const Tensor& input) {
             cached_hidden_states_.push_back(Tensor::FromSemanticArray(h_states, {seq + 1, batch, hidden}));
             h_final(layer, af::span, af::span) = af::moddims(h, af::dim4(1, batch_i, H));
             layer_input = h_states(af::seq(1, seq_i), af::span, af::span);
+            // Dropout on the output the next level reads (not on the last
+            // level's, not on h_n), training only: PyTorch's nn.RNN(dropout).
+            if (training_ && dropout_ > 0.0f && layer + 1 < num_layers_) {
+                dropout_masks_.push_back(recurrent_detail::MakeDropoutMask({seq, batch, hidden}, dropout_));
+                layer_input = layer_input * dropout_masks_.back().GetSemanticArray();
+            }
             layer_input.eval();
         }
 
@@ -330,6 +344,10 @@ Tensor RNNLayer::BackwardArrayFire(const Tensor& grad_output) {
             grad_W_hh_[layer] = Tensor::FromSemanticArray(dW_hh, {hidden, hidden});
             grad_b_ih_[layer] = Tensor::FromSemanticArray(db, {hidden});
             grad_b_hh_[layer] = Tensor::FromSemanticArray(db.copy(), {hidden});
+            // The level below fed this one through its dropout mask.
+            if (layer > 0 && static_cast<size_t>(layer - 1) < dropout_masks_.size()) {
+                d_layer_input = d_layer_input * dropout_masks_[static_cast<size_t>(layer - 1)].GetSemanticArray();
+            }
             layer_grad = d_layer_input;
         }
 

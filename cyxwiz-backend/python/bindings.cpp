@@ -889,15 +889,16 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     // Simple RNN Layer (tofix68 phase 3 reference; Studio RNN wiring)
     py::class_<cyxwiz::RNNLayer, cyxwiz::Layer>(m, "RNN")
-        .def(py::init<int, int, int, bool, bool, const std::string&>(),
+        .def(py::init<int, int, int, bool, bool, const std::string&, float>(),
              py::arg("input_size"),
              py::arg("hidden_size"),
              py::arg("num_layers") = 1,
              py::arg("batch_first") = true,
              py::arg("bidirectional") = false,
              py::arg("nonlinearity") = "tanh",
+             py::arg("dropout") = 0.0f,
              "Create a simple (Elman) RNN layer; tanh or relu nonlinearity, "
-             "batch_first=True and bidirectional=False only")
+             "batch_first=True only; dropout between stacked layers while training")
         .def("forward", &cyxwiz::RNNLayer::Forward,
              py::arg("input"),
              "Forward pass: process sequence through the RNN")

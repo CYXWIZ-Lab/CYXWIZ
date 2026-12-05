@@ -269,7 +269,7 @@ void CheckWidthsAndNoModel() {
     Check(Contains(rnn_code, "nn.RNN(input_size=3, hidden_size=4,"),
           "recurrent input_size from the data's shape: [steps, features]");
     Check(Contains(rnn_code, "nonlinearity='tanh'"), "an RNN's activation in the case torch takes");
-    Check(Contains(rnn_code, "bidirectional=True)"), "a bidirectional RNN stays bidirectional");
+    Check(Contains(rnn_code, "bidirectional=True, dropout=0.0)"), "a bidirectional RNN stays bidirectional, its dropout written");
 
     Graph analysis;
     const int table = analysis.Add(gui::NodeType::DataInput, "Table", {{"shape", "[4]"}});

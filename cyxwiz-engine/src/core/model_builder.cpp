@@ -724,7 +724,7 @@ bool BuildSequential(
                 current_input_size = SequenceInputFeatures(layer_cfg, current_input_size);
                 model.Add<LSTMModule>(current_input_size, hidden_size,
                                       num_layers, bidirectional,
-                                      return_sequences);
+                                      return_sequences, RecurrentDropout(layer_cfg.parameters));
 
                 const size_t output_features = hidden_size *
                                                (bidirectional ? 2 : 1);
@@ -770,7 +770,7 @@ bool BuildSequential(
                 current_input_size = SequenceInputFeatures(layer_cfg, current_input_size);
                 model.Add<GRUModule>(current_input_size, hidden_size,
                                      num_layers, bidirectional,
-                                     return_sequences);
+                                     return_sequences, RecurrentDropout(layer_cfg.parameters));
 
                 const size_t output_features = hidden_size *
                                                (bidirectional ? 2 : 1);
@@ -785,9 +785,8 @@ bool BuildSequential(
             }
 
             case gui::NodeType::RNN: {
-                // tofix68 Studio RNN wiring. dropout is rejected fail-closed
-                // by the recurrent configuration policy before ModelBuilder
-                // runs; bidirectional uses RNNModule's split path.
+                // tofix68 Studio RNN wiring; bidirectional uses RNNModule's
+                // split path, dropout as LSTM / GRU (PyTorch's rules).
                 size_t hidden_size = 128;
                 size_t num_layers = 1;
                 bool return_sequences = false;
@@ -821,7 +820,8 @@ bool BuildSequential(
                 current_input_size = SequenceInputFeatures(layer_cfg, current_input_size);
                 model.Add<RNNModule>(current_input_size, hidden_size,
                                      num_layers, return_sequences,
-                                     nonlinearity, bidirectional);
+                                     nonlinearity, bidirectional,
+                                     RecurrentDropout(layer_cfg.parameters));
 
                 const size_t output_features =
                     hidden_size * (bidirectional ? 2 : 1);

@@ -343,6 +343,39 @@ void TestNativeProviderSelectionPlacement() {
           "mismatch must be explained, not silent");
 }
 
+// The placement asks what the layer asks (PyTorch's dropout rules): a
+// stacked unidirectional layer with dropout trains on ArrayFire (no request);
+// one level, no dropout or a bidirectional layer (its children are single
+// levels, the dropout sits between them) ask as before.
+void TestRecurrentDropoutPlacement() {
+    cyxwiz::TrainingConfiguration config;
+    config.batch_size = 4;
+    cyxwiz::CompiledLayer lstm;
+    lstm.type = gui::NodeType::LSTM;
+    lstm.input_shape = {6, 4};
+    lstm.parameters = {{"hidden_size", "3"}, {"num_layers", "2"}, {"dropout", "0.3"}};
+    config.layers = {lstm};
+    const cyxwiz::NeuralDeviceTarget target{cyxwiz::DeviceType::CUDA, 0};
+    Check(cyxwiz::ProviderRequestsForLayer(config, 0, target).empty(),
+          "a stacked LSTM with dropout asks no provider (ArrayFire drops between its levels)");
+    config.layers[0].parameters["dropout"] = "0";
+    Check(cyxwiz::ProviderRequestsForLayer(config, 0, target).size() == 2,
+          "a stacked LSTM without dropout asks for its forward and backward");
+    config.layers[0].parameters["dropout"] = "0.3";
+    config.layers[0].parameters["num_layers"] = "1";
+    Check(cyxwiz::ProviderRequestsForLayer(config, 0, target).size() == 2,
+          "one LSTM level with dropout asks as before (nothing to drop)");
+    config.layers[0].parameters["num_layers"] = "2";
+    config.layers[0].parameters["bidirectional"] = "true";
+    Check(cyxwiz::ProviderRequestsForLayer(config, 0, target).size() == 4,
+          "a bidirectional stacked LSTM with dropout asks for its single-level children");
+    config.layers[0].type = gui::NodeType::GRU;
+    config.layers[0].parameters["bidirectional"] = "false";
+    Check(cyxwiz::ProviderRequestsForLayer(config, 0, target).empty(), "a stacked GRU with dropout asks no provider");
+    config.layers[0].type = gui::NodeType::RNN;
+    Check(cyxwiz::ProviderRequestsForLayer(config, 0, target).empty(), "a stacked RNN with dropout asks no provider");
+}
+
 } // namespace
 
 int main() {
@@ -805,6 +838,7 @@ int main() {
     Check(unclassified_config.SummarizeBackendPlacements().unknown == 0,
           "Supported TimeDistributed should not count as unknown");
 
+    TestRecurrentDropoutPlacement();
     cyxwiz::SetNeuralProvidersDisabledForTesting(false);
     TestNativeProviderSelectionPlacement();
 

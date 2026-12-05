@@ -822,13 +822,17 @@ private:
  */
 class CYXWIZ_API LSTMModule : public Module {
 public:
+    // dropout: on every stacked level's output but the last, while training
+    // (PyTorch's nn.LSTM dropout); 0 <= dropout < 1.
     LSTMModule(size_t input_size, size_t hidden_size,
                size_t num_layers = 1,
                bool bidirectional = false,
-               bool return_sequences = false);
+               bool return_sequences = false,
+               float dropout = 0.0f);
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
@@ -869,10 +873,12 @@ private:
  */
 class CYXWIZ_API GRUModule : public Module {
 public:
+    // dropout: as LSTMModule's (PyTorch's nn.GRU dropout).
     GRUModule(size_t input_size, size_t hidden_size,
               size_t num_layers = 1,
               bool bidirectional = false,
-              bool return_sequences = false);
+              bool return_sequences = false,
+              float dropout = 0.0f);
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
@@ -906,14 +912,17 @@ private:
  */
 class CYXWIZ_API RNNModule : public Module {
 public:
+    // dropout: as LSTMModule's (PyTorch's nn.RNN dropout).
     RNNModule(size_t input_size, size_t hidden_size,
               size_t num_layers = 1,
               bool return_sequences = false,
               const std::string& nonlinearity = "tanh",
-              bool bidirectional = false);
+              bool bidirectional = false,
+              float dropout = 0.0f);
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;

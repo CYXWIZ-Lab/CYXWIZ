@@ -2824,7 +2824,8 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
                    ", hidden_size=" + GetParamOrDefault(node, "hidden_size", "256") +
                    ", num_layers=" + GetParamOrDefault(node, "num_layers", "1") +
                    ", nonlinearity='" + RecurrentNonlinearity(node) + "', batch_first=True, bidirectional=" +
-                   PythonBoolLiteral(GetParamOrDefault(node, "bidirectional", "false")) + ")";
+                   PythonBoolLiteral(GetParamOrDefault(node, "bidirectional", "false")) +
+                   ", dropout=" + GetParamOrDefault(node, "dropout", "0.0") + ")";
             break;
 
         case NodeType::PReLU:
@@ -3252,7 +3253,8 @@ std::string GraphCodeExporter::NodeTypeToPyCyxWizLayer(const MLNode& node) {
                    ", hidden_size=" + GetParamOrDefault(node, "hidden_size", "256") +
                    ", num_layers=" + GetParamOrDefault(node, "num_layers", "1") +
                    ", batch_first=True, bidirectional=" +
-                   PythonBoolLiteral(GetParamOrDefault(node, "bidirectional", "false")) + ")";
+                   PythonBoolLiteral(GetParamOrDefault(node, "bidirectional", "false")) +
+                   ", dropout=" + GetParamOrDefault(node, "dropout", "0.0") + ")";
             break;
 
         case NodeType::RNN:
@@ -3261,7 +3263,7 @@ std::string GraphCodeExporter::NodeTypeToPyCyxWizLayer(const MLNode& node) {
                    ", num_layers=" + GetParamOrDefault(node, "num_layers", "1") +
                    ", batch_first=True, bidirectional=" +
                    PythonBoolLiteral(GetParamOrDefault(node, "bidirectional", "false")) + ", nonlinearity='" +
-                   RecurrentNonlinearity(node) + "')";
+                   RecurrentNonlinearity(node) + "', dropout=" + GetParamOrDefault(node, "dropout", "0.0") + ")";
             break;
 
         // Tensor shape/merge ops are emitted directly in forward(). They

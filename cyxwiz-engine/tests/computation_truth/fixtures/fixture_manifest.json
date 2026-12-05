@@ -236,6 +236,11 @@
    "generator": "reference/generate_ppo_fixtures.py",
    "generator_sha256": "13efaaff306f78f1c476efd346c4aa0bfd0e83bb69e9404ac928fbc28b4059c3"
   },
+  "recurrent_dropout_pytorch.json": {
+   "fixture_sha256": "8708c7f84da042ab382fa626da7a1a2929cf84a67f5eae3ccf12a4a3818e06b4",
+   "generator": "reference/generate_recurrent_dropout_fixtures.py",
+   "generator_sha256": "8f6f388e49824b5a514ae8a73d792e072e6c400b7732360bea97a18efd376b05"
+  },
   "recurrent_pytorch.json": {
    "fixture_sha256": "ef0a38cb5a5d30b1929cd5efb52ea232559eea718c0c72ad09ac11861d98b6ad",
    "generator": "reference/generate_recurrent_fixtures.py",

@@ -12,7 +12,7 @@
 // CYXWIZ_PLUGIN_ENTRY exports the fingerprint of the plugin's own build
 // (CyxwizPluginBuildFingerprint); the loader compares it with the Engine's
 // before any other plugin code runs. The text is
-//   "sdk=0.2;api=1.3;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=3.10"
+//   "sdk=0.2;api=1.4;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=3.10"
 // and is computed where this header is compiled: in the plugin for the
 // plugin, in the Engine for the Engine.
 
@@ -32,8 +32,10 @@ namespace cyxwiz::plugin {
 // as PLUGIN_API_VERSION_*). Raise it whenever a class a plugin derives from
 // changes shape (a new virtual in Module or Optimizer, a new member): a
 // plugin built before must be refused, not run with the old layout.
+// 1.4: RNNLayer gained its dropout (a member and a constructor argument),
+// LSTMModule / GRUModule / RNNModule a dropout constructor argument.
 inline constexpr int kFingerprintApiMajor = 1;
-inline constexpr int kFingerprintApiMinor = 3;
+inline constexpr int kFingerprintApiMinor = 4;
 
 inline std::string CurrentBuildFingerprint() {
 #ifdef CYXWIZ_TEST_BUILD_FINGERPRINT

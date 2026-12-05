@@ -987,7 +987,7 @@ Derives from `Layer`.
 
 | Member | What it does |
 |---|---|
-| `RNN(self: RNN, input_size: int, hidden_size: int, num_layers: int = 1, batch_first: bool = True, bidirectional: bool = False, nonlinearity: str = 'tanh') -> None` | Create a simple (Elman) RNN layer; tanh or relu nonlinearity, batch_first=True and bidirectional=False only |
+| `RNN(self: RNN, input_size: int, hidden_size: int, num_layers: int = 1, batch_first: bool = True, bidirectional: bool = False, nonlinearity: str = 'tanh', dropout: float = 0.0) -> None` | Create a simple (Elman) RNN layer; tanh or relu nonlinearity, batch_first=True only; dropout between stacked layers while training |
 | `backward(self: RNN, grad_output: Tensor) -> Tensor` | Backward pass: backpropagation through time |
 | `forward(self: RNN, input: Tensor) -> Tensor` | Forward pass: process sequence through the RNN |
 | `get_hidden_state(self: RNN) -> Tensor` | The last forward's final hidden state h_n: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse) |

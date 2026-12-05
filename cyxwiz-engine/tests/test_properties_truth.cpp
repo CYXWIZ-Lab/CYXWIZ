@@ -1465,10 +1465,10 @@ int main() {
               "bidirectional LSTM should disclose its split runtime path");
         const auto* dropout = FindProperty(report, "dropout");
         Check(dropout != nullptr &&
-                  HasStatus(*dropout,
-                            gui::properties_truth::TruthStatus::Unsupported) &&
-                  dropout->message.find("not wired") != std::string::npos,
-              "nonzero LSTM dropout should disclose that it is not consumed");
+                  !HasStatus(*dropout,
+                             gui::properties_truth::TruthStatus::Unsupported) &&
+                  dropout->message.find("with 1 layer it does nothing") != std::string::npos,
+              "LSTM dropout with 1 layer should say it does nothing");
         const auto* hidden_output = FindProperty(report, "hidden_output");
         Check(hidden_output != nullptr &&
                   HasStatus(*hidden_output,

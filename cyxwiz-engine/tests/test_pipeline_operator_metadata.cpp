@@ -1841,13 +1841,16 @@ void CheckImplementedRecurrentConfigurationContract(
 
     auto recurrent_dropout = supported;
     recurrent_dropout["dropout"] = "0.2";
+    auto bad_dropout = supported;
+    bad_dropout["dropout"] = "1";
     for (const auto type : {gui::NodeType::LSTM, gui::NodeType::GRU,
                             gui::NodeType::RNN}) {
+        Check(!cyxwiz::ResolvePipelineUnsupportedSequentialModelConfigurationReason(type, recurrent_dropout),
+              "recurrent dropout 0.2 is supported (between stacked layers): " + TypeId(type));
         const auto reason =
-            cyxwiz::ResolvePipelineUnsupportedSequentialModelConfigurationReason(
-                type, recurrent_dropout);
-        Check(reason && reason->find("not wired") != std::string::npos,
-              "nonzero recurrent dropout must fail closed: " + TypeId(type));
+            cyxwiz::ResolvePipelineUnsupportedSequentialModelConfigurationReason(type, bad_dropout);
+        Check(reason && reason->find("from 0 up to (not including) 1") != std::string::npos,
+              "recurrent dropout 1 must fail closed: " + TypeId(type));
     }
 }
 

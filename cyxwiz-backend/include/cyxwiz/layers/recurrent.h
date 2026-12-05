@@ -106,9 +106,10 @@ private:
 
 // Vanilla (Elman) RNN on ArrayFire: h_t = act(W_ih x_t + b_ih + W_hh h_{t-1}
 // + b_hh), act in {tanh, relu}. Batch-first [batch, seq, features], returns
-// the full hidden sequence. Same routing and bidirectional composition as
-// LSTMLayer (native provider for a unidirectional layer where one serves the
-// exact shape, else the ArrayFire recurrence). Keys layer{L}_W_ih ... (+
+// the full hidden sequence. Same routing, bidirectional composition and
+// dropout as LSTMLayer (native provider for a unidirectional layer where one
+// serves the exact shape, else the ArrayFire recurrence; dropout on every
+// level's output but the last, while training, as PyTorch's nn.RNN). Keys layer{L}_W_ih ... (+
 // _reverse), gradients layer{L}_grad_W_ih ...; h_n is
 // [layers * directions, batch, hidden], index 2L level L forward, 2L + 1 its
 // reverse (unidirectional: index L).
@@ -116,7 +117,7 @@ class CYXWIZ_API RNNLayer : public Layer {
 public:
     RNNLayer(int input_size, int hidden_size, int num_layers = 1,
              bool batch_first = true, bool bidirectional = false,
-             const std::string& nonlinearity = "tanh");
+             const std::string& nonlinearity = "tanh", float dropout = 0.0f);
     ~RNNLayer() override;
     RNNLayer(const RNNLayer&) = delete;
     RNNLayer& operator=(const RNNLayer&) = delete;
@@ -135,6 +136,7 @@ public:
     int GetNumLayers() const { return num_layers_; }
     bool IsBidirectional() const { return bidirectional_; }
     bool UsesTanh() const { return use_tanh_; }
+    float GetDropout() const { return dropout_; }
 
 private:
     int input_size_;
@@ -142,6 +144,7 @@ private:
     int num_layers_;
     bool bidirectional_;
     bool use_tanh_;
+    float dropout_;
 
     std::vector<Tensor> W_ih_;
     std::vector<Tensor> W_hh_;
@@ -155,7 +158,9 @@ private:
     // Bidirectional: one forward and one reverse child per level.
     std::vector<std::unique_ptr<RNNLayer>> forward_levels_;
     std::vector<std::unique_ptr<RNNLayer>> reverse_levels_;
-    std::vector<Tensor> dropout_masks_;  // always empty: RNN has no dropout
+    // Inter-level dropout keep masks of the last training Forward, reused
+    // by Backward.
+    std::vector<Tensor> dropout_masks_;
 
     Tensor h_n_;
     Tensor cached_input_;

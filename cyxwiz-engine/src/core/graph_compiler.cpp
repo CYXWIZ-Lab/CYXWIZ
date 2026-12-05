@@ -5676,6 +5676,8 @@ TrainingConfiguration GraphCompiler::Compile(
                 AddIssue(config, IssueLevel::Error, *reason, node->id,
                          node->name,
                          errors::Compiler::UnsupportedTrainingNode);
+            } else if (const auto warning = RecurrentDropoutWarning(node->type, layer.parameters)) {
+                AddIssue(config, IssueLevel::Warning, *warning, node->id, node->name);
             }
             if ((node->type == gui::NodeType::LSTM ||
                  node->type == gui::NodeType::GRU ||

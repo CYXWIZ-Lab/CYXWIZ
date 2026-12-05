@@ -644,21 +644,21 @@ void NodeDocumentationManager::InitializeDocumentation() {
     docs_[NodeType::LSTM] = {
         "LSTM",
         "Long Short-Term Memory network for sequence modeling. Uses gates to "
-        "control information flow. Engine training currently supports the "
-        "unidirectional configuration with dropout=0.0.",
+        "control information flow. Engine training supports unidirectional and "
+        "split-path bidirectional LSTM, with dropout between stacked layers.",
         "Input: [batch, sequence_length, features]. Output can retain all "
         "timesteps or select the final timestep.",
         {
             {"input_size", "Read-only input feature size derived from upstream"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked LSTM layers"},
-            {"bidirectional", "Must remain false for Engine training; reverse backward is incomplete"},
+            {"bidirectional", "Run explicit forward and reverse LSTM branches"},
             {"return_sequences", "Return all timesteps instead of only the final timestep"},
-            {"dropout", "Must remain 0.0; use a separate Dropout node"}
+            {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"}
         },
         {
             "Use the Output pin; the legacy Hidden pin is not routed separately",
-            "Compile fails closed for bidirectional training or nonzero recurrent dropout"
+            "Dropout must be at least 0 and below 1"
         },
         "Recurrent"
     };
@@ -667,7 +667,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "GRU",
         "Gated Recurrent Unit - simplified LSTM with fewer parameters. "
         "Engine training supports unidirectional and split-path bidirectional "
-        "execution with dropout=0.0.",
+        "execution, with dropout between stacked layers.",
         "Input: [batch, sequence_length, features]. Output can retain all "
         "timesteps or select the final timestep.",
         {
@@ -676,7 +676,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"num_layers", "Number of stacked GRU layers"},
             {"bidirectional", "Run explicit forward and reverse GRU branches"},
             {"return_sequences", "Return all timesteps instead of only the final timestep"},
-            {"dropout", "Must remain 0.0; use a separate Dropout node"}
+            {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"}
         },
         {
             "Use the Output pin; the legacy Hidden pin is not routed separately"
@@ -689,15 +689,15 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Trainable simple (Elman) recurrent layer: h_t = act(W_ih x_t + b_ih + W_hh h_{t-1} + b_hh).",
         "Runs on the native neural provider (CUDA/OpenCL) when one serves the "
         "run's device, else on ArrayFire (the CPU option is ArrayFire's CPU "
-        "backend), with tanh or relu nonlinearity. dropout=0.0 only; "
-        "bidirectional runs forward and reverse branches on the device.",
+        "backend), with tanh or relu nonlinearity and dropout between stacked "
+        "layers; bidirectional runs forward and reverse branches on the device.",
         {
             {"input_size", "Input feature size per timestep (auto-derived)"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked layers"},
             {"bidirectional", "Run explicit forward and reverse RNN branches"},
             {"return_sequences", "Return every timestep instead of the last"},
-            {"dropout", "Must remain 0.0; use an explicit Dropout node"},
+            {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"},
             {"nonlinearity", "Cell activation: tanh or relu"}
         },
         {

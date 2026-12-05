@@ -41,6 +41,39 @@ inline std::string RnnNonlinearity(const std::map<std::string, std::string>& par
     return value.empty() ? std::string("tanh") : value;
 }
 
+// The LSTM / GRU / RNN dropout as every reader takes it (the model builder,
+// the provider placement, the compile warning): the setting as a number, 0
+// when it is absent, empty or not a number (the compile check refuses that).
+// PyTorch's rule: dropped on every stacked layer's output but the last, while
+// training only.
+inline float RecurrentDropout(const std::map<std::string, std::string>& parameters) {
+    const auto it = parameters.find("dropout");
+    if (it == parameters.end()) return 0.0f;
+    const std::string text = recurrent_configuration_policy_detail::TrimLower(it->second);
+    if (text.empty()) return 0.0f;
+    char* end = nullptr;
+    const double value = std::strtod(text.c_str(), &end);
+    if (end != text.c_str() + text.size() || !std::isfinite(value)) return 0.0f;
+    return static_cast<float>(value);
+}
+
+// A warning for a recurrent dropout that does nothing: one stacked layer has
+// no output between layers to drop (PyTorch warns the same).
+inline std::optional<std::string> RecurrentDropoutWarning(gui::NodeType node_type,
+                                                          const std::map<std::string, std::string>& parameters) {
+    if (node_type != gui::NodeType::LSTM && node_type != gui::NodeType::GRU && node_type != gui::NodeType::RNN)
+        return std::nullopt;
+    const float dropout = RecurrentDropout(parameters);
+    const auto layers = parameters.find("num_layers");
+    const int num_layers = layers == parameters.end() ? 1 : std::atoi(layers->second.c_str());
+    if (dropout <= 0.0f || num_layers > 1) return std::nullopt;
+    const char* layer_name =
+        node_type == gui::NodeType::LSTM ? "LSTM" : (node_type == gui::NodeType::GRU ? "GRU" : "RNN");
+    return std::string(layer_name) +
+           " dropout drops the outputs between stacked layers, so with 1 layer it does nothing. Set Layers "
+           "to 2 or more, or add a Dropout node after the layer.";
+}
+
 // Parameter-dependent gaps for otherwise supported recurrent model layers.
 // Header-only by design: focused model tests compile ModelBuilder directly and
 // must receive the same fail-closed policy without linking the full Engine
@@ -88,15 +121,9 @@ ResolvePipelineUnsupportedSequentialModelConfigurationReason(
     char* end = nullptr;
     const double dropout_value = std::strtod(dropout_text.c_str(), &end);
     if (errno == ERANGE || end != dropout_text.c_str() + dropout_text.size() ||
-        !std::isfinite(dropout_value)) {
-        return std::string(layer_name) +
-            " dropout must be a finite number. Engine recurrent training "
-            "currently supports only dropout=0.0.";
-    }
-    if (dropout_value != 0.0) {
-        return std::string(layer_name) +
-            " dropout is not wired through the Engine sequential module. "
-            "Use dropout=0.0 and an explicit Dropout node instead.";
+        !std::isfinite(dropout_value) || dropout_value < 0.0 || dropout_value >= 1.0) {
+        return std::string(layer_name) + " dropout must be a number from 0 up to (not including) 1, got '" +
+            dropout->second + "': the share of each stacked layer's outputs dropped while training.";
     }
 
     return std::nullopt;

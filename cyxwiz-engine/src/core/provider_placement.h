@@ -65,9 +65,11 @@ inline void AddPair(std::vector<NeuralOpRequest>& requests, NeuralOp forward, Ne
 }
 
 // LSTM / GRU / RNN as ModelBuilder builds them: batch-first, a zero starting
-// state and no dropout between stacked layers. A bidirectional layer runs
-// each direction and level as a single-layer child (deeper levels read 2 *
-// hidden features).
+// state. A bidirectional layer runs each direction and level as a
+// single-layer child (deeper levels read 2 * hidden features; its dropout
+// sits between the children). A stacked unidirectional layer with dropout
+// trains on ArrayFire, which drops between its levels: the layer asks no
+// provider then (RecurrentLayerAsksProvider), so neither does the placement.
 inline std::vector<NeuralOpRequest> RecurrentRequests(const TrainingConfiguration& config,
                                                       const CompiledLayer& layer,
                                                       const NeuralDeviceTarget& target) {
@@ -91,6 +93,7 @@ inline std::vector<NeuralOpRequest> RecurrentRequests(const TrainingConfiguratio
     const size_t levels = SizeParam(layer, "num_layers", 1);
     std::vector<NeuralOpRequest> requests;
     if (!BoolParam(layer, "bidirectional")) {
+        if (levels > 1 && RecurrentDropout(layer.parameters) > 0.0f) return {};
         shape.layers = levels;
         AddPair(requests, forward, backward, target, shape);
         return requests;

@@ -104,10 +104,10 @@ Tensor ExpandSequenceGradient(const Tensor& grad_output, bool return_sequences,
 
 LSTMModule::LSTMModule(size_t input_size, size_t hidden_size,
                        size_t num_layers, bool bidirectional,
-                       bool return_sequences)
+                       bool return_sequences, float dropout)
     : layer_(std::make_unique<LSTMLayer>(static_cast<int>(input_size), static_cast<int>(hidden_size),
                                          static_cast<int>(num_layers), /*batch_first=*/true,
-                                         bidirectional, /*dropout=*/0.0f))
+                                         bidirectional, dropout))
     , input_size_(input_size)
     , hidden_size_(hidden_size)
     , bidirectional_(bidirectional)
@@ -120,6 +120,13 @@ Tensor LSTMModule::Forward(const Tensor& input) {
 Tensor LSTMModule::Backward(const Tensor& grad_output) {
     return layer_->Backward(
         ExpandSequenceGradient(grad_output, return_sequences_, last_full_output_shape_, "LSTMModule"));
+}
+
+// Evaluation (validation, test, inference) runs without dropout: the layer
+// follows the module.
+void LSTMModule::SetTraining(bool training) {
+    Module::SetTraining(training);
+    layer_->SetTraining(training);
 }
 
 std::map<std::string, Tensor> LSTMModule::GetParameters() {
@@ -142,10 +149,10 @@ std::string LSTMModule::GetName() const {
 
 GRUModule::GRUModule(size_t input_size, size_t hidden_size,
                      size_t num_layers, bool bidirectional,
-                     bool return_sequences)
+                     bool return_sequences, float dropout)
     : layer_(std::make_unique<GRULayer>(static_cast<int>(input_size), static_cast<int>(hidden_size),
                                         static_cast<int>(num_layers), /*batch_first=*/true,
-                                        bidirectional, /*dropout=*/0.0f))
+                                        bidirectional, dropout))
     , input_size_(input_size)
     , hidden_size_(hidden_size)
     , bidirectional_(bidirectional)
@@ -191,10 +198,10 @@ void GRUModule::SetTraining(bool training) {
 
 RNNModule::RNNModule(size_t input_size, size_t hidden_size,
                      size_t num_layers, bool return_sequences,
-                     const std::string& nonlinearity, bool bidirectional)
+                     const std::string& nonlinearity, bool bidirectional, float dropout)
     : layer_(std::make_unique<RNNLayer>(static_cast<int>(input_size), static_cast<int>(hidden_size),
                                         static_cast<int>(num_layers), /*batch_first=*/true,
-                                        bidirectional, nonlinearity))
+                                        bidirectional, nonlinearity, dropout))
     , input_size_(input_size)
     , hidden_size_(hidden_size)
     , return_sequences_(return_sequences)
@@ -208,6 +215,11 @@ Tensor RNNModule::Forward(const Tensor& input) {
 Tensor RNNModule::Backward(const Tensor& grad_output) {
     return layer_->Backward(
         ExpandSequenceGradient(grad_output, return_sequences_, last_full_output_shape_, "RNNModule"));
+}
+
+void RNNModule::SetTraining(bool training) {
+    Module::SetTraining(training);
+    layer_->SetTraining(training);
 }
 
 std::map<std::string, Tensor> RNNModule::GetParameters() {

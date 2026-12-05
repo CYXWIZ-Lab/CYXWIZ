@@ -2914,9 +2914,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"lstm", "recurrent", "sequence"}, 0, false,
         "Trainable long short-term memory sequence layer",
         "Engine training supports unidirectional and split-path bidirectional "
-        "LSTM with dropout=0.0; each direction runs as an independent "
-        "single-direction LSTM on ArrayFire (the selected device), or on the "
-        "native neural provider when one serves the run's device.", "",
+        "LSTM, with dropout between stacked layers; each direction runs as an "
+        "independent single-direction LSTM on ArrayFire (the selected device), or "
+        "on the native neural provider when one serves the run's device.", "",
         {{"Input", PinType::Tensor, true,
           "Sequence tensor [batch, sequence, features]; features is derived as input_size."}},
         {{"Output", PinType::Tensor, true,
@@ -2933,7 +2933,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Bidirectional", "Recurrent", true, false},
          {"return_sequences", "bool", "false", "Return every timestep instead of the final timestep", {}, "",
           "Return Sequences", "Output", true, false},
-         {"dropout", "float", "0.0", "Must remain 0.0; use an explicit Dropout node", {}, "0.0-0.0",
+         {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
+          "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
+          "nothing; with Layers 1 it has nothing to drop (a warning)", {}, "0.0-0.999",
           "Dropout", "Regularization", true, false}},
         NodeImplementationStatus::Implemented});
 
@@ -2941,9 +2943,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"gru", "recurrent", "sequence"}, 0, false,
         "Trainable gated recurrent unit sequence layer",
         "Engine training supports unidirectional and split-path bidirectional "
-        "GRU with dropout=0.0; each direction runs as an independent "
-        "single-direction GRU on ArrayFire (the selected device), or on the "
-        "native neural provider when one serves the run's device.", "",
+        "GRU, with dropout between stacked layers; each direction runs as an "
+        "independent single-direction GRU on ArrayFire (the selected device), or "
+        "on the native neural provider when one serves the run's device.", "",
         {{"Input", PinType::Tensor, true,
           "Sequence tensor [batch, sequence, features]; features is derived as input_size."}},
         {{"Output", PinType::Tensor, true,
@@ -2960,7 +2962,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Bidirectional", "Recurrent", true, false},
          {"return_sequences", "bool", "false", "Return every timestep instead of the final timestep", {}, "",
           "Return Sequences", "Output", true, false},
-         {"dropout", "float", "0.0", "Must remain 0.0; use an explicit Dropout node", {}, "0.0-0.0",
+         {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
+          "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
+          "nothing; with Layers 1 it has nothing to drop (a warning)", {}, "0.0-0.999",
           "Dropout", "Regularization", true, false}},
         NodeImplementationStatus::Implemented});
 
@@ -2968,9 +2972,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"rnn", "recurrent", "sequence"}, 0, false,
         "Trainable simple (Elman) recurrent sequence layer",
         "Engine training supports stacked simple RNN with tanh or relu "
-        "nonlinearity and dropout=0.0, unidirectional or split-path "
-        "bidirectional, on ArrayFire (the selected device) or the native "
-        "neural provider (CUDA/OpenCL).", "",
+        "nonlinearity and dropout between stacked layers, unidirectional or "
+        "split-path bidirectional, on ArrayFire (the selected device) or the "
+        "native neural provider (CUDA/OpenCL).", "",
         {{"Input", PinType::Tensor, true,
           "Sequence tensor [batch, sequence, features]; features is derived as input_size."}},
         {{"Output", PinType::Tensor, true,
@@ -2987,7 +2991,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Bidirectional", "Recurrent", true, false},
          {"return_sequences", "bool", "false", "Return every timestep instead of the final timestep", {}, "",
           "Return Sequences", "Output", true, false},
-         {"dropout", "float", "0.0", "Must remain 0.0; use an explicit Dropout node", {}, "0.0-0.0",
+         {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
+          "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
+          "nothing; with Layers 1 it has nothing to drop (a warning)", {}, "0.0-0.999",
           "Dropout", "Regularization", true, false},
          {"nonlinearity", "enum", "tanh", "Cell nonlinearity: tanh or relu", {"tanh", "relu"}, "",
           "Nonlinearity", "Recurrent", true, false}},
