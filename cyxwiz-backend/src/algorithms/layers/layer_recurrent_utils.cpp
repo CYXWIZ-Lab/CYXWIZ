@@ -63,45 +63,58 @@ Tensor SliceFeatures(const Tensor& sequence, size_t offset, size_t width) {
     }
 }
 
-Tensor LastTimeStep(const Tensor& sequence) {
-    RequireRank3(sequence, "LastTimeStep");
+Tensor FinalStep(const Tensor& sequence, size_t reverse_width) {
+    RequireRank3(sequence, "FinalStep");
     const auto& shape = sequence.Shape();
     if (shape[1] == 0) {
-        throw std::invalid_argument("LastTimeStep: the sequence has no time steps");
+        throw std::invalid_argument("FinalStep: the sequence has no time steps");
+    }
+    if (reverse_width >= shape[2] && reverse_width > 0) {
+        throw std::invalid_argument("FinalStep: the reverse half is not narrower than the features");
     }
     try {
-        const af::array last =
-            sequence.GetSemanticArray()(af::span, static_cast<int>(shape[1] - 1), af::span);
+        const af::array values = sequence.GetSemanticArray();
+        const int last_step = static_cast<int>(shape[1] - 1);
+        af::array final_step = values(af::span, last_step, af::span);
+        if (reverse_width > 0) {
+            const double forward_width = static_cast<double>(shape[2] - reverse_width);
+            final_step = af::join(2, values(af::span, last_step, af::seq(0.0, forward_width - 1.0)),
+                                  values(af::span, 0, af::seq(forward_width, static_cast<double>(shape[2] - 1))));
+        }
         return Tensor::FromSemanticArray(
-            af::moddims(last, af::dim4(static_cast<dim_t>(shape[0]), static_cast<dim_t>(shape[2]))),
+            af::moddims(final_step, af::dim4(static_cast<dim_t>(shape[0]), static_cast<dim_t>(shape[2]))),
             {shape[0], shape[2]});
     } catch (const af::exception& e) {
-        throw std::runtime_error(std::string("Recurrent last-step slice failed on the ArrayFire device: ") +
+        throw std::runtime_error(std::string("Recurrent final-step slice failed on the ArrayFire device: ") +
                                  e.what());
     }
 }
 
-Tensor ExpandLastTimeStep(const Tensor& last_step_gradient, size_t seq_len) {
-    const auto& shape = last_step_gradient.Shape();
-    if (shape.size() != 2 || seq_len == 0) {
-        throw std::invalid_argument("ExpandLastTimeStep expects a [batch, features] gradient");
+Tensor ExpandFinalStep(const Tensor& final_step_gradient, size_t seq_len, size_t reverse_width) {
+    const auto& shape = final_step_gradient.Shape();
+    if (shape.size() != 2 || seq_len == 0 || (reverse_width > 0 && reverse_width >= shape[1])) {
+        throw std::invalid_argument("ExpandFinalStep expects a [batch, features] gradient");
     }
     try {
         const dim_t batch = static_cast<dim_t>(shape[0]);
         const dim_t features = static_cast<dim_t>(shape[1]);
-        const af::array last = af::moddims(last_step_gradient.GetSemanticArray(),
-                                           af::dim4(batch, 1, features));
-        af::array expanded = last;
-        if (seq_len > 1) {
-            expanded = af::join(1, af::constant(0.0f, af::dim4(batch, static_cast<dim_t>(seq_len - 1),
-                                                               features)),
-                                last);
+        const af::array gradient = af::moddims(final_step_gradient.GetSemanticArray(), af::dim4(batch, 1, features));
+        const int last_step = static_cast<int>(seq_len - 1);
+        af::array expanded = af::constant(0.0f, af::dim4(batch, static_cast<dim_t>(seq_len), features));
+        if (reverse_width == 0) {
+            expanded(af::span, last_step, af::span) = gradient;
+        } else {
+            const af::seq forward_half(0.0, static_cast<double>(shape[1] - reverse_width) - 1.0);
+            const af::seq reverse_half(static_cast<double>(shape[1] - reverse_width),
+                                       static_cast<double>(shape[1] - 1));
+            expanded(af::span, last_step, forward_half) = gradient(af::span, af::span, forward_half);
+            expanded(af::span, 0, reverse_half) = gradient(af::span, af::span, reverse_half);
         }
+        expanded.eval();
         return Tensor::FromSemanticArray(expanded, {shape[0], seq_len, shape[1]});
     } catch (const af::exception& e) {
         throw std::runtime_error(
-            std::string("Recurrent last-step gradient expansion failed on the ArrayFire device: ") +
-            e.what());
+            std::string("Recurrent final-step gradient expansion failed on the ArrayFire device: ") + e.what());
     }
 }
 

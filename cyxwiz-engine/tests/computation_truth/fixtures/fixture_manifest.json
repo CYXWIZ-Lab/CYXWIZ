@@ -242,9 +242,9 @@
    "generator_sha256": "8f6f388e49824b5a514ae8a73d792e072e6c400b7732360bea97a18efd376b05"
   },
   "recurrent_pytorch.json": {
-   "fixture_sha256": "ef0a38cb5a5d30b1929cd5efb52ea232559eea718c0c72ad09ac11861d98b6ad",
+   "fixture_sha256": "8c2042c8d09fa8e22a8bc32ef869ae460cdbe42b926c02ae86d083c1dece8c85",
    "generator": "reference/generate_recurrent_fixtures.py",
-   "generator_sha256": "7541f08fa11a8a7545f5523788a7ddf4e80bb09632539b116e7732e2381c9dee"
+   "generator_sha256": "50bc37481519b0d474b8d672bf4e87d5116344d6aea6100db20e367fc94255e8"
   },
   "recurrent_states_pytorch.json": {
    "fixture_sha256": "fcea4c8a0c0faf507e80b0463a8e032026cae1b33f4f0f311ac8aa0fb74d6cbd",
@@ -366,7 +366,7 @@
    "generator_sha256": "079aee832c7fb114f96a2ca42c8398821eff198a2322d694b639aaab8b672e0e"
   },
   "train_trajectory_pytorch.json": {
-   "fixture_sha256": "a6d6f83990da89c7f75140ef406ea6609687a5d2ed9da763b3d1b6de7f35d530",
+   "fixture_sha256": "ac08294ffd748205cd0035d63df890808b97ccaf61f8b7a22c3960627d72cb1e",
    "generator": "reference/generate_train_trajectory_fixtures.py",
    "generator_sha256": "ea6a85ae75fe1e89641a4649b33f2ef1e275bed5b8966386c47969398bea29be",
    "note": "made from the committed exports in train_trajectory/ (test_oracle_train --write-exports); the test checks a fresh export equals them and the fixture's export_sha256"

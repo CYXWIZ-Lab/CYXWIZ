@@ -20,11 +20,17 @@ Tensor ReverseTime(const Tensor& sequence, bool batch_first);
 Tensor JoinFeatures(const Tensor& first, const Tensor& second);
 // Features [offset, offset + width) of a rank-3 sequence.
 Tensor SliceFeatures(const Tensor& sequence, size_t offset, size_t width);
-// Last time step of a batch-first [batch, seq, features] sequence.
-Tensor LastTimeStep(const Tensor& sequence);
-// Inverse of LastTimeStep for gradients: [batch, features] placed at the last
-// of seq_len steps, zeros elsewhere.
-Tensor ExpandLastTimeStep(const Tensor& last_step_gradient, size_t seq_len);
+// return_sequences=false of a batch-first [batch, seq, features] output, as
+// [batch, features]: one direction (`reverse_width` 0) its last step; a
+// bidirectional output (`reverse_width` the reverse half's width, the last
+// features) its forward half at the last step joined with its reverse half
+// at the first step, the step at which the reverse direction has read the
+// whole sequence: PyTorch's torch.cat([h_n[-2], h_n[-1]], 1), Keras'
+// Bidirectional(return_sequences=False).
+Tensor FinalStep(const Tensor& sequence, size_t reverse_width);
+// Backward of FinalStep: the [batch, features] gradient placed where
+// FinalStep read it in a [batch, seq_len, features] sequence, zeros elsewhere.
+Tensor ExpandFinalStep(const Tensor& final_step_gradient, size_t seq_len, size_t reverse_width);
 // Inverted-dropout keep mask (0 or 1 / (1 - p)) of the given shape.
 Tensor MakeDropoutMask(const std::vector<size_t>& shape, float dropout);
 // State `index` of a stacked [count, batch, hidden] state as [1, batch, hidden].

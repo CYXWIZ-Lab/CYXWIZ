@@ -168,7 +168,7 @@ class GeneratedModel(nn.Module):
     def forward(self, x):
         x = self.layer0(x)
         x, (h_n, c_n) = self.layer1(x)
-        x = x[:, -1, :]  # return_sequences=false: the last time step
+        x = torch.cat([h_n[-2], h_n[-1]], dim=1)  # return_sequences=false: forward after the last step, reverse after the first
         x = self.layer2(x)
         return x
 

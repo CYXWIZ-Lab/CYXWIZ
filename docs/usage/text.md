@@ -235,6 +235,13 @@ one-direction layer with dropout trains on ArrayFire on the chosen device (the
 GPU providers run no dropout between layers); a bidirectional one keeps its
 provider ([what runs where on a GPU](gpu_providers.md)).
 
+With **Return Sequences** off a recurrent layer gives the next layer one
+vector per row: one direction, its output after the last step; a
+bidirectional layer, the forward direction after the last step joined with
+the reverse direction after the first step, where it has read the whole
+sequence (PyTorch's `torch.cat([h_n[-2], h_n[-1]], 1)`, Keras'
+`Bidirectional(return_sequences=False)`).
+
 ## The nodes
 
 | Look | Node | What it adds |

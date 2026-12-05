@@ -80,26 +80,34 @@ std::string LayerKey(const std::string& module_key, bool gradient) {
            (reverse ? "_reverse" : "");
 }
 
-// The fixture's last-step data as full-sequence data for a layer, which
-// always returns the whole sequence: the layer output's last step is the
-// module output, and the last-step gradient expands with zeros elsewhere.
-cyxwiz::Tensor LastStep(const cyxwiz::Tensor& sequence) {
+// The fixture's final-step data as full-sequence data for a bidirectional
+// layer, which always returns the whole sequence: the module output is the
+// forward half at the last step joined with the reverse half at the first
+// (PyTorch's h_n[-2], h_n[-1]), and its gradient expands with zeros
+// elsewhere.
+cyxwiz::Tensor FinalStep(const cyxwiz::Tensor& sequence) {
     const auto& shape = sequence.Shape();
+    const size_t half = shape[2] / 2;
     std::vector<float> values(shape[0] * shape[2]);
     const float* data = sequence.ReadData<float>();
     for (size_t b = 0; b < shape[0]; ++b)
-        for (size_t f = 0; f < shape[2]; ++f)
-            values[b * shape[2] + f] = data[(b * shape[1] + shape[1] - 1) * shape[2] + f];
+        for (size_t f = 0; f < shape[2]; ++f) {
+            const size_t t = f < half ? shape[1] - 1 : 0;
+            values[b * shape[2] + f] = data[(b * shape[1] + t) * shape[2] + f];
+        }
     return cyxwiz::Tensor({shape[0], shape[2]}, values.data(), cyxwiz::DataType::Float32);
 }
 
-cyxwiz::Tensor ExpandLastStep(const cyxwiz::Tensor& last, size_t seq) {
-    const auto& shape = last.Shape();
+cyxwiz::Tensor ExpandFinalStep(const cyxwiz::Tensor& final_step, size_t seq) {
+    const auto& shape = final_step.Shape();
+    const size_t half = shape[1] / 2;
     std::vector<float> values(shape[0] * seq * shape[1], 0.0f);
-    const float* data = last.ReadData<float>();
+    const float* data = final_step.ReadData<float>();
     for (size_t b = 0; b < shape[0]; ++b)
-        for (size_t f = 0; f < shape[1]; ++f)
-            values[(b * seq + seq - 1) * shape[1] + f] = data[b * shape[1] + f];
+        for (size_t f = 0; f < shape[1]; ++f) {
+            const size_t t = f < half ? seq - 1 : 0;
+            values[(b * seq + t) * shape[1] + f] = data[b * shape[1] + f];
+        }
     return cyxwiz::Tensor({shape[0], seq, shape[1]}, values.data(), cyxwiz::DataType::Float32);
 }
 
@@ -121,9 +129,9 @@ void CheckBidirectionalLayer(const json& c, const std::string& name) {
     const cyxwiz::Tensor input = ReadTensor(c.at("input"));
     const bool seq = c.at("return_sequences").get<bool>();
     const cyxwiz::Tensor output = layer->Forward(input);
-    CheckTensor(seq ? output : LastStep(output), c.at("output"), name + " output");
+    CheckTensor(seq ? output : FinalStep(output), c.at("output"), name + " output");
     const cyxwiz::Tensor grad_output = ReadTensor(c.at("grad_output"));
-    CheckTensor(layer->Backward(seq ? grad_output : ExpandLastStep(grad_output, input.Shape()[1])),
+    CheckTensor(layer->Backward(seq ? grad_output : ExpandFinalStep(grad_output, input.Shape()[1])),
                 c.at("grad_input"), name + " dx");
     const auto all = layer->GetParameters();
     for (const auto& [k, expected] : c.at("parameter_gradients").items()) {

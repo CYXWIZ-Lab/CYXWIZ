@@ -1,7 +1,8 @@
 """PyTorch fixtures for LSTMModule / GRUModule / RNNModule (TOFIX140, recurrent layers on the device).
 
 torch.nn.LSTM / nn.GRU / nn.RNN (tanh and relu) with batch_first=True, 1-2 layers, uni- and bidirectional, full
-sequence or last step. Each case stores the input, the weights under CyxWiz's parameter keys,
+sequence or the final step (bidirectional: forward after the last step, reverse after the first, as torch's
+h_n). Each case stores the input, the weights under CyxWiz's parameter keys,
 the output, a fixed upstream gradient, dL/dx and every weight / bias gradient.
 
 Key names (cyxwiz-backend/src/algorithms/sequential/recurrent_modules.cpp):
@@ -43,8 +44,11 @@ def make_case(name, kind, input_size, hidden, layers, bidirectional, return_sequ
         for p in net.parameters():
             p.uniform_(-0.4, 0.4)
     x = torch.randn(batch, seq, input_size, requires_grad=True)
-    out, _ = net(x)
-    y = out if return_sequences else out[:, -1, :]
+    out, state = net(x)
+    h_n = state[0] if kind == "LSTM" else state
+    # return_sequences=false: the last step; bidirectional, the forward direction after the last step joined with
+    # the reverse direction after the first (torch.cat([h_n[-2], h_n[-1]], 1), TOFIX242 2.5e)
+    y = out if return_sequences else (torch.cat([h_n[-2], h_n[-1]], 1) if bidirectional else out[:, -1, :])
     grad = torch.randn_like(y)
     y.backward(grad)
 

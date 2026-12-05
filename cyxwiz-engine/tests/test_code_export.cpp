@@ -171,6 +171,15 @@ void CheckRecurrentAndLoss() {
               name + " without return_sequences: the last time step goes on");
         Check(!Contains(PyTorchOf(Recurrent(type, "true", gui::NodeType::MSELoss)), last_step),
               name + " with return_sequences: the whole sequence goes on");
+        // Bidirectional: forward after the last step, reverse after the first
+        // (PyTorch's h_n[-2], h_n[-1]), as the Engine's module gives.
+        Graph bi = Recurrent(type, "false", gui::NodeType::MSELoss);
+        bi.nodes[1].parameters["bidirectional"] = "true";
+        const std::string bi_code = PyTorchOf(bi);
+        Check(Contains(bi_code, "x = torch.cat([h_n[-2], h_n[-1]], dim=1)  # return_sequences=false: forward after "
+                                "the last step, reverse after the first") &&
+                  !Contains(bi_code, last_step),
+              name + " bidirectional without return_sequences: the forward last step and the reverse first step");
     }
 
     const std::string mse = PyTorchOf(Recurrent(gui::NodeType::GRU, "false", gui::NodeType::MSELoss));

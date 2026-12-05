@@ -2931,7 +2931,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Layers", "Recurrent", true, false},
          {"bidirectional", "bool", "false", "Run explicit forward and reverse LSTM branches", {}, "",
           "Bidirectional", "Recurrent", true, false},
-         {"return_sequences", "bool", "false", "Return every timestep instead of the final timestep", {}, "",
+         {"return_sequences", "bool", "false", "Return every timestep instead of the final step. Off: the last step; "
+          "bidirectional, the forward direction at the last step joined with the reverse direction at the first "
+          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional)", {}, "",
           "Return Sequences", "Output", true, false},
          {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
           "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
@@ -2960,7 +2962,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Layers", "Recurrent", true, false},
          {"bidirectional", "bool", "false", "Run explicit forward and reverse GRU branches", {}, "",
           "Bidirectional", "Recurrent", true, false},
-         {"return_sequences", "bool", "false", "Return every timestep instead of the final timestep", {}, "",
+         {"return_sequences", "bool", "false", "Return every timestep instead of the final step. Off: the last step; "
+          "bidirectional, the forward direction at the last step joined with the reverse direction at the first "
+          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional)", {}, "",
           "Return Sequences", "Output", true, false},
          {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
           "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
@@ -2989,7 +2993,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Layers", "Recurrent", true, false},
          {"bidirectional", "bool", "false", "Run explicit forward and reverse RNN branches", {}, "",
           "Bidirectional", "Recurrent", true, false},
-         {"return_sequences", "bool", "false", "Return every timestep instead of the final timestep", {}, "",
+         {"return_sequences", "bool", "false", "Return every timestep instead of the final step. Off: the last step; "
+          "bidirectional, the forward direction at the last step joined with the reverse direction at the first "
+          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional)", {}, "",
           "Return Sequences", "Output", true, false},
          {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
           "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "

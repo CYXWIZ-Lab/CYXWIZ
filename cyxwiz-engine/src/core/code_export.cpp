@@ -140,10 +140,15 @@ std::string BlockedCodegenConfiguration(
         "raise ValueError('" + escaped_error + "')\n";
 }
 
-// The Engine hands the next layer the last time step of a recurrent layer
-// unless it returns sequences (return_sequences, false by default).
+// The Engine hands the next layer the final step of a recurrent layer unless
+// it returns sequences (return_sequences, false by default): the last step of
+// one direction; of a bidirectional layer the forward direction at the last
+// step joined with the reverse direction at the first (TOFIX242 2.5e).
 std::string RecurrentLastStepLine(const MLNode& node) {
     if (PythonBoolLiteral(GetParamOrDefault(node, "return_sequences", "false")) == "True") return {};
+    if (PythonBoolLiteral(GetParamOrDefault(node, "bidirectional", "false")) == "True")
+        return "        x = torch.cat([h_n[-2], h_n[-1]], dim=1)  # return_sequences=false: forward after the last "
+               "step, reverse after the first\n";
     return "        x = x[:, -1, :]  # return_sequences=false: the last time step\n";
 }
 

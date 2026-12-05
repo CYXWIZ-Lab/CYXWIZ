@@ -49,6 +49,16 @@ Studio's Explore > Text ([text](text.md)): the commonest words and pairs, what
 sets each class apart (Terms), VADER sentiment per class, and the token
 lengths.
 
+## Recurrent graphs
+
+`sentiment_analysis_lstm_classifier.cyxgraph` and
+`sentiment_analysis_gru_classifier.cyxgraph` read the Tokenizer's token ids
+through an Embedding into a one-direction LSTM or GRU whose last step goes to
+the classifier. With **Bidirectional** on, the classifier reads the forward
+direction's last step joined with the reverse direction's first step, each
+after reading the whole review, as PyTorch's `h_n` ([recurrent layers on
+tokens](text.md#recurrent-layers-on-tokens)).
+
 ## Reproducible comparison
 
 Use the same dataset snapshot, split, seed, runtime device, batch size, epoch
