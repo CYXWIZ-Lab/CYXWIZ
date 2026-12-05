@@ -9,6 +9,7 @@
 #include "../src/core/sequence_model_input.h"
 #include "../src/core/sequence_tag_metrics.h"
 #include "../src/core/training_executor.h"
+#include "../src/core/training_export_metadata.h"
 #include "route_qualification_test_fixture.h"
 #include "../src/gui/loaders/data_loader.h"
 
@@ -426,6 +427,57 @@ void CheckPosIdsAffectModelPath(
           "changing POS ids should change the fused model logits");
 }
 
+std::vector<float> HostValues(const cyxwiz::Tensor& tensor) {
+    const float* data = tensor.ReadData<float>();
+    return std::vector<float>(data, data + tensor.NumElements());
+}
+
+// The served tagger reads each sentence's length as Run Test does (TOFIX242
+// 2.5i): the export's lengths contract (TrainingExportMetadata: the pad id and
+// which modules read), the inference server's path (ServedSequenceLengths on
+// the SequentialModel, lengths counted from the request's ids) and the
+// trained model given the batch's lengths (ForwardStep, Run Test) give the
+// same logits; without the contract (an older file) the BiLSTM tagger reads
+// the padding and differs. A forward given no lengths reads them from the ids
+// (the Studio Debugger, explanations): the same logits again.
+void CheckServedTaggerReadsLengths(cyxwiz::IExecutableModel& trained, const cyxwiz::TrainingConfiguration& config,
+                                   const cyxwiz::Batch& batch) {
+    Check(batch.HasLengths(), "the served check's batch carries its sentences' lengths");
+    const auto options = cyxwiz::TrainingExportMetadata(config);
+    Check(options.token_pad_id.has_value() && *options.token_pad_id == config.sequence_batch.word_pad_id,
+          "the saved model records the run's word pad id as its token pad id");
+    Check(std::count(options.sequence_length_readers.begin(), options.sequence_length_readers.end(), true) == 1,
+          "the saved model records the one BiLSTM reading the lengths");
+    trained.SetTraining(false);
+    trained.SetSequenceLengths(
+        std::make_shared<const cyxwiz::SequenceLengths>(batch.lengths, batch.data.Shape().at(1)));
+    const auto run_test = HostValues(trained.Forward(batch.data));
+    const auto counted = HostValues(trained.Forward(batch.data));  // no lengths given: read from the ids
+
+    cyxwiz::SequentialModel& model = *trained.AsSequentialModel();
+    const auto served = cyxwiz::ServedSequenceLengthsOf(model, options.token_pad_id, options.sequence_length_readers);
+    Check(served.Active(), "the served model reads the lengths through its contract");
+    served.Give(model, batch.data);
+    const auto served_logits = HostValues(model.Forward(batch.data));
+    const auto older = cyxwiz::ServedSequenceLengthsOf(model, std::nullopt, {});
+    older.Give(model, batch.data);
+    const auto older_logits = HostValues(model.Forward(batch.data));
+
+    const auto worst = [](const std::vector<float>& a, const std::vector<float>& b) {
+        double w = a.size() == b.size() ? 0.0 : 1e30;
+        for (size_t i = 0; i < a.size() && i < b.size(); ++i)
+            w = (std::max)(w, std::abs(static_cast<double>(a[i]) - b[i]));
+        return w;
+    };
+    std::cout << "served tagger vs Run Test: worst " << worst(served_logits, run_test) << "; read from the ids: worst "
+              << worst(counted, run_test) << "; served without the contract: worst "
+              << worst(older_logits, run_test) << "\n";
+    Check(worst(served_logits, run_test) <= 1e-6, "the served tagger's logits are Run Test's for the same rows");
+    Check(worst(counted, run_test) <= 1e-6, "a forward given no lengths reads them from the ids: Run Test's logits");
+    Check(worst(older_logits, run_test) > 1e-4,
+          "a model served without the contract (an older file) reads the padding: its logits differ");
+}
+
 void CheckPackagedSequenceAssets(const std::filesystem::path& package_path,
                                  const std::filesystem::path& graph_path,
                                  const std::filesystem::path& generated_dir,
@@ -443,8 +495,6 @@ void CheckPackagedSequenceAssets(const std::filesystem::path& package_path,
     manifest.has_sequence_pos_vocabulary = true;
     manifest.has_sequence_tag_vocabulary = true;
     manifest.sequence_batch_first = config.sequence_batch.batch_first;
-    manifest.sequence_create_attention_mask =
-        config.sequence_batch.create_attention_mask;
     manifest.sequence_create_causal_lm_targets =
         config.sequence_batch.create_causal_lm_targets;
     manifest.sequence_max_sequence_length =
@@ -712,6 +762,22 @@ int main() {
     Check(final_metrics.val_entity_f1 >= 0.0f &&
               final_metrics.val_entity_f1 <= 1.0f,
           "saved NER validation entity F1 should be a probability");
+
+    // The export packs the layers with the compile's word pad id; the run's
+    // vocabulary puts its [PAD] at the same id (TOFIX242 2.5 gap: they may
+    // not differ).
+    Check(compiled.sequence_batch.word_pad_id == training_config.sequence_batch.word_pad_id,
+          "the compile's word pad id is the run vocabulary's [PAD] id");
+    {
+        auto trained = executor.ReleaseModel();
+        Check(trained != nullptr && trained->AsSequentialModel() != nullptr, "the trained tagger is a layer stack");
+        auto check_build = cyxwiz::BuildSequenceBatcherFromArrowDataset(dataset, training_config,
+                                                                        training_config.batch_size);
+        Check(check_build.success(), "the served check's batcher builds: " + check_build.error_message);
+        check_build.batcher->SetPhase(cyxwiz::BatcherPhase::Train);
+        const auto batch = check_build.batcher->GetNextBatch();
+        CheckServedTaggerReadsLengths(*trained, training_config, batch);
+    }
 
     CheckPackagedSequenceAssets(work_dir / "saved_ner_sequence_smoke.cyxmodel",
                                 graph_path,

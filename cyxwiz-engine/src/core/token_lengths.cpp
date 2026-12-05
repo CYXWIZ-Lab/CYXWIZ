@@ -2,6 +2,7 @@
 
 #include "batch_uploads.h"
 
+#include <arrayfire.h>
 #include <spdlog/spdlog.h>
 
 #include <stdexcept>
@@ -59,6 +60,20 @@ void TokenRowLengths::EndPass() {
     if (padding_ && empty_rows_ > 0)
         spdlog::warn("{}: {} {} row(s) hold no tokens, only the pad id {}: each reads as one token (its first pad)",
                      batcher_, empty_rows_, role_, padding_->pad_id);
+}
+
+std::shared_ptr<const SequenceLengths> SequenceLengthsFromTokenIds(const Tensor& ids, int64_t pad_id) {
+    const auto& shape = ids.Shape();
+    if (shape.size() != 2 && !(shape.size() == 3 && shape[2] == 2))
+        throw std::invalid_argument("token lengths: the ids must be [rows, steps] or [rows, steps, 2] (words + POS)");
+    // The semantic array keeps the shape's order: (rows, steps[, 2]).
+    af::array words = ids.GetSemanticArray();
+    if (shape.size() == 3) words = words(af::span, af::span, 0);
+    const af::array real = (words != static_cast<double>(pad_id)).as(s32);
+    af::array lengths = af::sum(af::scan(real, 1, AF_BINARY_MUL), 1);
+    lengths = af::max(lengths, 1).as(s32);
+    return std::make_shared<const SequenceLengths>(
+        Tensor::FromSemanticArray(af::moddims(lengths, static_cast<dim_t>(shape[0])), {shape[0]}), shape[1]);
 }
 
 }  // namespace cyxwiz

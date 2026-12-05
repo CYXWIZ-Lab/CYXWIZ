@@ -13,6 +13,7 @@ SequentialExecutableModel::SequentialExecutableModel(std::shared_ptr<SequentialM
 }
 
 Tensor SequentialExecutableModel::Forward(const Tensor& input) {
+    ReadSequenceLengthsFromInput(input);
     if (!layer_forward_observer_) return model_->Forward(input);
     // Module by module, so the observer sees each layer (Backward reads only
     // what each module kept from its own forward).

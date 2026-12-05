@@ -51,7 +51,6 @@ int main(int argc, char** argv) {
         cyxwiz::TrainingConfiguration config;
         config.sequence_batch.enabled = true;
         config.sequence_batch.create_causal_lm_targets = true;
-        config.sequence_batch.create_attention_mask = true;
         config.sequence_batch.token_column = "tokens";
         config.sequence_batch.sentence_id_column = "group";
         config.sequence_batch.max_sequence_length = 4;

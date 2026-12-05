@@ -201,7 +201,6 @@ struct SequenceBatchConfig {
     std::string target_column;
     std::string sentence_id_column;
     bool batch_first = true;
-    bool create_attention_mask = false;
     bool create_causal_lm_targets = false;
     int max_sequence_length = 0;
     int64_t word_pad_id = 0;

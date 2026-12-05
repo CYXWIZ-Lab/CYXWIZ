@@ -1404,7 +1404,6 @@ int main() {
     sequence_builder.parameters["sentence_id_column"] = "sentence_id";
     sequence_builder.parameters["max_sequence_length"] = "8";
     sequence_builder.parameters["ignore_index"] = "-100";
-    sequence_builder.parameters["create_attention_mask"] = "true";
 
     nodes = {data, sequence_builder, dense, loss, optimizer};
     links = {
@@ -1430,8 +1429,6 @@ int main() {
           "first-class NERSequenceBuilder should capture tag column");
     Check(config.sequence_batch.sentence_id_column == "sentence_id",
           "first-class NERSequenceBuilder should capture sentence id column");
-    Check(config.sequence_batch.create_attention_mask,
-          "first-class NERSequenceBuilder should capture attention mask setting");
     Check(config.sequence_batch.max_sequence_length == 8,
           "first-class NERSequenceBuilder should capture max sequence length");
     Check(config.sequence_batch.ignore_index == -100,

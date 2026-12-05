@@ -4449,16 +4449,16 @@ void NodeMetadataRegistry::InitializeTextNodes() {
 
     RegisterNode(WithPropertiesEditor({NodeType::NERSequenceBuilder, NodeCategory::TextProcessing, "NER Sequence Builder", ICON_FA_TAG,
         {"ner", "sequence", "builder", "token", "tagging"}, 0, false,
-        "Build token-level sequence samples for NER", "", "",
+        "Build token-level sequence samples for NER. Training reads each sentence up to its length (the padding "
+        "is always masked), and so do Run Test, the Studio Debugger and a served model", "", "",
         {{"Rows", PinType::Dataset, true, "Already-tokenized token/POS/tag rows"}},
-        {{"Sequence Samples", PinType::Tensor, true, "word_ids, optional pos_ids, attention_mask, tag_ids"}},
+        {{"Sequence Samples", PinType::Tensor, true, "word_ids, optional pos_ids, tag_ids; each sentence's length (its padding is masked)"}},
         {{"token_column", "string", "tokens", "Token column", {}, ""},
          {"pos_column", "string", "", "Optional POS column", {}, ""},
          {"tag_column", "string", "ner_tags", "NER tag column", {}, ""},
          {"sentence_id_column", "string", "", "Optional sentence id column", {}, ""},
          {"max_sequence_length", "int", "0", "Max sequence length (0 = infer)", {}, ""},
-         {"ignore_index", "int", "-100", "Tag id the padded positions hold. Training uses the loss's ignore_index instead when the Cross Entropy or NLL loss sets one (one value for the padding, the loss and the metrics; the run log says so); this value when the loss sets none, and in the Data Studio preview table", {}, ""},
-        {"create_attention_mask", "bool", "true", "Create attention mask", {}, ""}},
+         {"ignore_index", "int", "-100", "Tag id the padded positions hold. Training uses the loss's ignore_index instead when the Cross Entropy or NLL loss sets one (one value for the padding, the loss and the metrics; the run log says so); this value when the loss sets none, and in the Data Studio preview table", {}, ""}},
         NodeImplementationStatus::Implemented}, NodePropertiesEditor::Custom));
 
     RegisterNode(WithPropertiesEditor({NodeType::TokenVocabulary, NodeCategory::TextProcessing, "Token Vocabulary", ICON_FA_BOOK,

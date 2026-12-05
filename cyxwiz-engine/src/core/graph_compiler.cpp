@@ -1377,13 +1377,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
                 sequence.max_sequence_length = 0;
             }
         }
-        auto mask_it = params.find("create_attention_mask");
-        if (mask_it != params.end()) {
-            const std::string value = LowerParamValue(mask_it->second);
-            sequence.create_attention_mask =
-                value != "false" && value != "0" && value != "off";
-        }
-
         std::string generative_key;
         if (LooksLikeGenerativeTrainingSketch(node, generative_key)) {
             sequence.enabled = true;
@@ -1413,13 +1406,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
         copy_param("decoder_target_column", sequence.target_column);
         copy_param("sentence_id_column", sequence.sentence_id_column);
         copy_param("sequence_id_column", sequence.sentence_id_column);
-
-        auto mask_it = params.find("create_attention_mask");
-        if (mask_it != params.end()) {
-            const std::string value = LowerParamValue(mask_it->second);
-            sequence.create_attention_mask =
-                value != "false" && value != "0" && value != "off";
-        }
 
         auto ignore_it = params.find("ignore_index");
         if (ignore_it != params.end()) {
@@ -1459,13 +1445,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
         auto layout_it = params.find("batch_layout");
         if (layout_it != params.end()) {
             sequence.batch_first = LowerParamValue(layout_it->second) != "time_first";
-        }
-
-        auto mask_it = params.find("attention_mask");
-        if (mask_it != params.end()) {
-            const std::string value = LowerParamValue(mask_it->second);
-            sequence.create_attention_mask =
-                value != "false" && value != "0" && value != "off";
         }
 
         auto causal_it = params.find("create_causal_lm_targets");
@@ -1514,13 +1493,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
     }
 
     if (node.type == gui::NodeType::TextPadding) {
-        auto mask_it = params.find("create_attention_mask");
-        if (mask_it != params.end()) {
-            const std::string value = LowerParamValue(mask_it->second);
-            sequence.create_attention_mask =
-                value != "false" && value != "0" && value != "off";
-        }
-
         auto max_sequence_it = params.find("max_length");
         if (max_sequence_it == params.end()) {
             max_sequence_it = params.find("max_sequence_length");

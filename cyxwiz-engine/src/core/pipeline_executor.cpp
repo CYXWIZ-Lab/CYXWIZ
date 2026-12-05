@@ -1326,8 +1326,7 @@ bool ExtractNERSequenceRowsFromTable(
 }
 
 std::shared_ptr<arrow::Table> MakeNERSequenceTable(
-    const NERSequenceBuildResult& result,
-    bool create_attention_mask) {
+    const NERSequenceBuildResult& result) {
     arrow::StringBuilder word_builder;
     arrow::StringBuilder pos_builder;
     arrow::StringBuilder tag_builder;
@@ -1351,9 +1350,7 @@ std::shared_ptr<arrow::Table> MakeNERSequenceTable(
             JoinInt64Sequence(sample.tag_ids, output_length,
                               result.batcher_config.tag_ignore_index));
         auto mask_status = mask_builder.Append(
-            create_attention_mask
-                ? BuildAttentionMaskString(sample.word_ids.size(), output_length)
-                : "");
+            BuildAttentionMaskString(sample.word_ids.size(), output_length));
         // The sentence's real tokens, as the batcher counts them (Batch::lengths)
         auto length_status = length_builder.Append(
             static_cast<int64_t>(ClampedTokenLength(sample.word_ids.size(), output_length)));
@@ -6813,18 +6810,13 @@ bool PipelineExecutor::ExecuteNERSequenceBuilder(const Node& node,
                                      node.parameters, "max_sequence_length", 0)));
         config.batcher.tag_ignore_index = OptionalIntegerParameterOrDefault(
             node.parameters, "ignore_index", -100);
-        // The preview table's mask column (the batcher keeps no mask: the
-        // pad ids mark padding)
-        const bool attention_mask_column =
-            OptionalBooleanParameterOrDefault(node.parameters,
-                                              "create_attention_mask", true);
         config.use_pos_tags =
             !ParameterOrDefault(node.parameters, "pos_column", "").empty();
         config.require_tags = true;
 
         const auto result = BuildNERSequenceData(rows, config);
         auto output_table =
-            MakeNERSequenceTable(result, attention_mask_column);
+            MakeNERSequenceTable(result);
         const std::string output_dataset_name =
             "ds_ner_sequence_" + std::to_string(node.id);
         registry.RegisterArrowTable(output_table, output_dataset_name);

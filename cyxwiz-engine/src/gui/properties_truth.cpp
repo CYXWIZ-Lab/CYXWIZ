@@ -2130,14 +2130,6 @@ void AddNERSequenceBuilderTruth(NodeTruthReport& report, const MLNode& node) {
         TruthOwner::Compiler,
         false,
         false));
-    report.properties.push_back(ResolveBoolProperty(
-        node,
-        "Create attention mask",
-        "create_attention_mask",
-        true,
-        TruthOwner::Compiler,
-        true,
-        false));
 
     auto min_frequency = ResolveAliasedIntProperty(
         node,
@@ -2970,9 +2962,6 @@ static void AddSequenceDataInputTruth(NodeTruthReport& report, const MLNode& nod
     report.properties.push_back(ResolveAliasedStringPropertyWithDefault(
         node, "Max sequence length", "max_sequence_length", {}, "0", TruthOwner::Compiler,
         false, true, false, "0 = the longest in the data."));
-    report.properties.push_back(ResolveAliasedStringPropertyWithDefault(
-        node, "Attention mask", "create_attention_mask", {}, "false", TruthOwner::Compiler,
-        false, true, false));
     // Each batch carries every sentence's real tokens (TOFIX242 2.5f).
     PropertyTruth lengths;
     lengths.label = "Sequence lengths";
@@ -2982,7 +2971,9 @@ static void AddSequenceDataInputTruth(NodeTruthReport& report, const MLNode& nod
     lengths.message =
         "LSTM, GRU and RNN layers read each sentence up to its length, as PyTorch's packed sequences: the steps "
         "after it give 0 and get no gradient, a bidirectional layer reads the sentence backwards from its last "
-        "token, and without Return Sequences the layer gives its last real step.";
+        "token, and without Return Sequences the layer gives its last real step. Multi-Head Attention and Linear "
+        "Attention (not causal) and the Transformer Encoder give the padding no attention. The padding is always "
+        "masked; a saved model and the inference server read the lengths the same way.";
     report.properties.push_back(std::move(lengths));
 }
 

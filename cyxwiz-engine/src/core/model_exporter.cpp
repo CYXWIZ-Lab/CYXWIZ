@@ -24,7 +24,6 @@ namespace {
 struct InferredSequenceConfig {
     bool enabled = false;
     bool batch_first = true;
-    bool create_attention_mask = true;
     bool create_causal_lm_targets = false;
     size_t max_sequence_length = 0;
     int64_t word_pad_id = 0;
@@ -294,7 +293,6 @@ bool InferSequenceAssetsFromGraph(
                 "shifted_targets",
                 "batch_layout",
                 "attention_mask",
-                "create_attention_mask",
                 "return_sequences",
                 "sequence_payload",
                 "tag_vocab_file",
@@ -364,12 +362,6 @@ bool InferSequenceAssetsFromGraph(
                         ToLowerInvariant(params["batch_layout"].get<std::string>());
                     out_config.batch_first = layout != "time_first";
                 }
-            }
-
-            bool attention_mask = out_config.create_attention_mask;
-            if (ReadBoolParam(params, "create_attention_mask", attention_mask) ||
-                ReadBoolParam(params, "attention_mask", attention_mask)) {
-                out_config.create_attention_mask = attention_mask;
             }
 
             bool causal_lm_targets = out_config.create_causal_lm_targets;
@@ -523,7 +515,6 @@ bool DeclaresBertEncoderFamily(const nlohmann::json& node,
 
 bool DeclaresBertAttentionMask(const nlohmann::json& params) {
     return ReadTruthyParam(params, "attention_mask") ||
-           ReadTruthyParam(params, "create_attention_mask") ||
            HasNonEmptyParam(params, "attention_mask_column");
 }
 
@@ -894,8 +885,6 @@ ExportResult ModelExporter::WriteCyxModel(
                     : resolved_options.sequence_max_sequence_length;
             resolved_options.sequence_batch_first =
                 inferred_sequence_config.batch_first;
-            resolved_options.sequence_create_attention_mask =
-                inferred_sequence_config.create_attention_mask;
             resolved_options.sequence_create_causal_lm_targets =
                 inferred_sequence_config.create_causal_lm_targets;
             resolved_options.sequence_word_pad_id =
@@ -970,8 +959,6 @@ ExportResult ModelExporter::WriteCyxModel(
                 !resolved_options.sequence_tag_vocabulary_path.empty();
             manifest.sequence_batch_first =
                 resolved_options.sequence_batch_first;
-            manifest.sequence_create_attention_mask =
-                resolved_options.sequence_create_attention_mask;
             manifest.sequence_create_causal_lm_targets =
                 resolved_options.sequence_create_causal_lm_targets;
             manifest.sequence_max_sequence_length =

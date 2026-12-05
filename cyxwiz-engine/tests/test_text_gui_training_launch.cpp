@@ -293,7 +293,6 @@ cyxwiz::TrainingConfiguration MakeSavedNerGraphConfig(
     config.sequence_batch.pos_column = "pos_tags";
     config.sequence_batch.tag_column = "ner_tags";
     config.sequence_batch.sentence_id_column = "sentence_id";
-    config.sequence_batch.create_attention_mask = true;
     config.sequence_batch.ignore_index = 0;
     config.sequence_batch.target_ignore_index = 0;
     config.sequence_batch.max_sequence_length = 96;
@@ -341,9 +340,6 @@ cyxwiz::TrainingConfiguration MakeSavedNerGraphConfig(
                 config.sequence_batch.sentence_id_column =
                     node.parameters.at("sentence_id_column");
             }
-            config.sequence_batch.create_attention_mask =
-                ParseBoolParam(node.parameters, "create_attention_mask",
-                               config.sequence_batch.create_attention_mask);
             config.sequence_batch.ignore_index =
                 ParseIntParam(node.parameters, "ignore_index",
                               config.sequence_batch.ignore_index);
@@ -354,9 +350,6 @@ cyxwiz::TrainingConfiguration MakeSavedNerGraphConfig(
                 ParseIntParam(node.parameters, "max_sequence_length",
                               config.sequence_batch.max_sequence_length);
         } else if (node.type == gui::NodeType::TextPadding) {
-            config.sequence_batch.create_attention_mask =
-                ParseBoolParam(node.parameters, "create_attention_mask",
-                               config.sequence_batch.create_attention_mask);
             config.sequence_batch.max_sequence_length =
                 ParseIntParam(node.parameters, "max_length",
                               config.sequence_batch.max_sequence_length);
@@ -1585,7 +1578,6 @@ int main(int argc, char** argv) {
     sequence_config.sequence_batch.enabled = true;
     sequence_config.sequence_batch.token_column = "tokens";
     sequence_config.sequence_batch.tag_column = "ner_tags";
-    sequence_config.sequence_batch.create_attention_mask = true;
     sequence_config.sequence_batch.max_sequence_length = 5;
 
     auto sequence_dataset = std::make_shared<cyxwiz::ArrowDataset>(

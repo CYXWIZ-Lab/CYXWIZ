@@ -106,9 +106,11 @@ Tensor ForwardRows(IExecutableModel& model, const TrainingConfiguration& config,
 Tensor ForwardStep(IExecutableModel& model, const TrainingConfiguration& config, const TrainingStepInput& step) {
     // A padded batch's lengths to the layers that read them, for this forward
     // only (TOFIX242 2.5f): one device tensor; the masks are made on the device.
-    if (model.ReadsSequenceLengths() && step.batch->HasLengths())
-        model.SetSequenceLengths(
-            std::make_shared<const SequenceLengths>(step.batch->lengths, step.batch->data.Shape().at(1)));
+    // A batch without lengths gives none (not counted from its ids, 2.5i).
+    if (model.ReadsSequenceLengths())
+        model.SetSequenceLengths(step.batch->HasLengths() ? std::make_shared<const SequenceLengths>(
+                                                                 step.batch->lengths, step.batch->data.Shape().at(1))
+                                                           : nullptr);
     if (step.Rows()) return ForwardRows(model, config, *step.batch);
     return model.Forward(step.batch->data);
 }

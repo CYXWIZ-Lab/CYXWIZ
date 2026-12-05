@@ -228,7 +228,6 @@ cyxwiz::TrainingConfiguration MakeSequenceConfig() {
     config.sequence_batch.token_column = "tokens";
     config.sequence_batch.pos_column = "pos_tags";
     config.sequence_batch.tag_column = "ner_tags";
-    config.sequence_batch.create_attention_mask = true;
     config.sequence_batch.max_sequence_length = 8;
     return config;
 }

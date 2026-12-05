@@ -4235,7 +4235,7 @@ int main(int argc, char** argv) {
         R"(","type":"csv","has_header":"true"}},)"
         R"({"id":1441,"type":"NERSequenceBuilder","name":"NER Sequences","parameters":{)"
         R"("token_column":"tokens","pos_column":"pos_tags","tag_column":"ner_tags",)"
-        R"("max_sequence_length":"4","ignore_index":"-100","create_attention_mask":"true"}})"
+        R"("max_sequence_length":"4","ignore_index":"-100"}})"
         R"(],"links":[{"start_node":1440,"end_node":1441}]})";
     cyxwiz::PipelineExecutor ner_sequence_builder_executor;
     Check(ner_sequence_builder_executor.ExecutePipeline(

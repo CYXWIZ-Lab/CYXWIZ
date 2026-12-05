@@ -618,8 +618,8 @@ void RenderNodeProperties(MLNode& node, RenderNodePropertiesContext context) {
             properties_rows::Note("Required at launch: token and tag columns. POS and sentence id are optional.");
             edited |= TextRow(node, "max_sequence_length", "Max sequence length", "0", ImGuiInputTextFlags_CharsDecimal);
             edited |= TextRow(node, "ignore_index", "Padding label", "-100");
-            edited |= BoolRow(node, "create_attention_mask", "Create attention mask", true);
-            properties_rows::Note("Outputs: word_ids, pos_ids, tag_ids, attention_mask, sequence_length.");
+            properties_rows::Note("Outputs: word_ids, pos_ids, tag_ids, attention_mask, sequence_length. Training reads "
+                                  "each sentence up to its length: the padding is always masked.");
             break;
         }
 

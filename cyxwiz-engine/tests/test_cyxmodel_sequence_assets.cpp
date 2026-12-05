@@ -64,7 +64,8 @@ int main() {
     manifest.has_sequence_pos_vocabulary = true;
     manifest.has_sequence_tag_vocabulary = true;
     manifest.sequence_batch_first = true;
-    manifest.sequence_create_attention_mask = true;
+    manifest.token_pad_id = 0;
+    manifest.sequence_length_readers = {true, false};
     manifest.sequence_create_causal_lm_targets = false;
     manifest.sequence_max_sequence_length = 96;
     manifest.sequence_word_pad_id = 0;
@@ -113,6 +114,20 @@ int main() {
           "probe should preserve max sequence length");
     Check(probe.sequence_tag_ignore_index == -100,
           "probe should preserve tag ignore index");
+    Check(probe.token_pad_id == std::optional<int64_t>{0} &&
+              probe.sequence_length_readers == std::vector<bool>({true, false}),
+          "probe should preserve the lengths contract (the token pad id and the reading modules)");
+    {
+        // A package saved before the lengths contract: none, so the server
+        // serves it without lengths, as it trained.
+        nlohmann::json older = cyxwiz::formats::CyxModelFormat::ManifestToJson(manifest);
+        older["content"].erase("token_pad_id");
+        older["content"].erase("sequence_length_readers");
+        older["content"]["sequence_create_attention_mask"] = true;
+        const auto read = cyxwiz::formats::CyxModelFormat::JsonToManifest(older);
+        Check(!read.token_pad_id && read.sequence_length_readers.empty(),
+              "an older package has no lengths contract (its extra key is ignored)");
+    }
     Check(probe.sequence_token_vocabulary_path == "sequence/token_vocab.txt",
           "probe should preserve token vocab package path");
     Check(probe.sequence_pos_vocabulary_path == "sequence/pos_vocab.txt",

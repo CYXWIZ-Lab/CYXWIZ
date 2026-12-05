@@ -223,6 +223,15 @@ The NER Sequence Builder's table gives each sentence's real tokens in its
 `sequence_length` column (at most the maximum length), as training counts
 them.
 
+The padding is always masked: there is no switch to train on it. Every
+forward of a model that reads the lengths reads them the same way: training
+and Run Test from the batch, and the Studio Debugger, explanations, layer
+views and the inference server from the token ids (each row up to its first
+pad). Where it looks keeps each sentence's own length while it covers a
+token with the pad id, so the covered token stays inside the sentence. A
+saved model (`.cyxmodel`) keeps the pad id and which layers read the
+lengths ([exporting a model](export_import.md)).
+
 ## Recurrent layers on tokens
 
 An LSTM, GRU or RNN reads the token ids through an Embedding. Its **Dropout**

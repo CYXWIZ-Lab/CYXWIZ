@@ -42,7 +42,7 @@ static std::shared_ptr<arrow::Table> Windows() {
 static TrainingConfiguration Config() {
     TrainingConfiguration cfg;
     cfg.sequence_batch.enabled=true; cfg.sequence_batch.create_causal_lm_targets=true;
-    cfg.sequence_batch.create_attention_mask=true; cfg.sequence_batch.max_sequence_length=3;
+    cfg.sequence_batch.max_sequence_length=3;
     cfg.sequence_batch.token_column="token_ids"; cfg.shuffle=false;
     // Every window trains unless a check sets shares: without a Data Split the
     // shares cut Train, Validation and Test (TOFIX242 2.1e). The split's own

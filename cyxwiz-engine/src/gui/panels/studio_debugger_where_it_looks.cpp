@@ -500,6 +500,9 @@ void StudioDebuggerPanel::RenderWhereItLooks(uint32_t sample_texture, int sample
                                 worker_plan->fill = HostRowMajor(Tensor::FromRowMajorFlatArray(
                                     af::flat(af::mean(by_row, 1)), {shape[1]}));
                             }
+                            // Tokens set to the pad id stay inside the sentence:
+                            // every occluded copy reads the item's own length.
+                            const auto lengths = state->session->HoldSequenceLengths(one);
                             *result = occlusion::Run(
                                 *state->session, one, *worker_plan, pieces, rule, target, chunk,
                                 [state](size_t done, size_t) { state->done->store(done); },

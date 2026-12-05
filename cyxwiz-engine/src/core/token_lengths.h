@@ -6,10 +6,12 @@
 // the pad id up to the row's width. A row of pads only reads as one token
 // (its first pad), as PyTorch recipes clamp a length to at least 1.
 
+#include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/tensor.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -69,5 +71,13 @@ private:
     size_t empty_rows_ = 0;
     bool first_pass_done_ = false;
 };
+
+// The lengths of token ids a forward is given without a batch's (TOFIX242
+// 2.5i: the Studio Debugger, explanations, layer views, the inference
+// server): each row's ids before its first `pad_id`, at least 1, counted on
+// the device (one compare, a running product along the steps, a sum). `ids`
+// are [rows, steps] or a word + POS pair [rows, steps, 2] (the words read).
+// The same count as the batchers' for rows padded at the end.
+std::shared_ptr<const SequenceLengths> SequenceLengthsFromTokenIds(const Tensor& ids, int64_t pad_id);
 
 }  // namespace cyxwiz

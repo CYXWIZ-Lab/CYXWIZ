@@ -463,7 +463,6 @@ private:
     std::string sequence_tag_column_;
     std::string sequence_sentence_column_;
     int sequence_max_length_ = 0;
-    bool sequence_attention_mask_ = true;
 
     // STATE: Row filter
     int skip_rows_ = 0;

@@ -3,6 +3,7 @@
 #include "model_builder.h"
 #include "spatial_sequential_head.h"
 
+#include <arrayfire.h>
 #include <cyxwiz/sequential.h>
 
 #include <optional>
@@ -83,14 +84,43 @@ std::unique_ptr<DebugModelSession> DebugModelSession::FromCapture(const Training
         new DebugModelSession(std::move(built.model), !UsesSpatialSequentialInput(config)));
 }
 
+DebugModelSession::SequenceLengthsHold::~SequenceLengthsHold() {
+    if (!session_) return;
+    std::lock_guard<std::recursive_mutex> lock(session_->mutex_);
+    session_->held_lengths_.reset();
+}
+
+DebugModelSession::SequenceLengthsHold DebugModelSession::HoldSequenceLengths(const Tensor& item) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    const auto pad_id = model_->TokenPadId();
+    if (!model_->ReadsSequenceLengths() || !pad_id) return SequenceLengthsHold();
+    const Tensor ids = ToModel(item);
+    if (ids.Shape().size() < 2 || ids.Shape()[0] != 1) return SequenceLengthsHold();  // one item only
+    held_lengths_ = SequenceLengthsFromTokenIds(ids, *pad_id);
+    return SequenceLengthsHold(this);
+}
+
+void DebugModelSession::GiveHeldLengths(const Tensor& input) {
+    if (!held_lengths_ || input.Shape().size() < 2) return;
+    const size_t rows = input.Shape()[0];
+    model_->SetSequenceLengths(std::make_shared<const SequenceLengths>(
+        Tensor::FromSemanticArray(af::tile(held_lengths_->Lengths().GetSemanticArray(), static_cast<unsigned>(rows)),
+                                  {rows}),
+        input.Shape()[1]));
+}
+
 Tensor DebugModelSession::Forward(const Tensor& input) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    return model_->Forward(ToModel(input));
+    const Tensor x = ToModel(input);
+    GiveHeldLengths(x);
+    return model_->Forward(x);
 }
 
 Tensor DebugModelSession::InputGradient(const Tensor& input, const Tensor& target_weights) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    const Tensor output = model_->Forward(ToModel(input));
+    const Tensor x = ToModel(input);
+    GiveHeldLengths(x);
+    const Tensor output = model_->Forward(x);
     if (output.Shape() != target_weights.Shape())
         throw std::runtime_error("the target " + ShapeText(target_weights.Shape()) +
                                  " does not have the output's shape " + ShapeText(output.Shape()));
@@ -104,7 +134,9 @@ Tensor DebugModelSession::LayerOutput(const Tensor& input, size_t module_index) 
         if (index == module_index) kept = FromModel(output.Clone());
     });
     try {
-        model_->Forward(ToModel(input));
+        const Tensor x = ToModel(input);
+        GiveHeldLengths(x);
+        model_->Forward(x);
     } catch (...) {
         model_->SetLayerForwardObserver(nullptr);
         throw;

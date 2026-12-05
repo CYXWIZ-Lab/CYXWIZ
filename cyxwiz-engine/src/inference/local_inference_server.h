@@ -4,6 +4,7 @@
 #include <optional>
 #include "core/metric_learning_inference_outputs.h"
 #include "core/model_decision.h"
+#include "core/sequence_model_input.h"
 #include "bert_encoder_inference_contract.h"
 #include "language_model_inference_contract.h"
 
@@ -142,7 +143,9 @@ private:
     bool has_sequence_pos_vocabulary_ = false;
     bool has_sequence_tag_vocabulary_ = false;
     bool sequence_batch_first_ = true;
-    bool sequence_create_attention_mask_ = true;
+    // The model's lengths contract (TOFIX242 2.5i): every forward of token
+    // ids gives the reading modules each row's length.
+    ServedSequenceLengths served_lengths_;
     bool sequence_create_causal_lm_targets_ = false;
     size_t sequence_max_sequence_length_ = 0;
     int64_t sequence_word_pad_id_ = 0;

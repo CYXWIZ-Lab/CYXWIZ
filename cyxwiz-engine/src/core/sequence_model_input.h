@@ -7,12 +7,16 @@
 
 #include "graph_compiler.h"
 #include "sequence_batcher.h"
+#include "sequence_length_readers.h"
+#include "token_lengths.h"
 
 #include <cyxwiz/sequential.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace cyxwiz {
@@ -52,6 +56,56 @@ inline Tensor SequenceRequestInput(std::vector<int64_t> words, std::vector<int64
     if (pos.empty()) throw std::runtime_error("sequence feature fusion requires POS ids");
     const std::vector<int64_t> packed = PackWordPosIds(words, pos);
     return Tensor({batch, length, 2}, packed.data(), DataType::Int64);
+}
+
+// A saved model's lengths contract, served (TOFIX242 2.5i): the modules that
+// read padded token rows' lengths and the pad id of their token ids, from the
+// .cyxmodel's input contract (ModelManifest::token_pad_id and
+// sequence_length_readers). A model saved without it (older files) is served
+// without lengths, as it trained.
+struct ServedSequenceLengths {
+    std::vector<size_t> reader_modules;
+    std::optional<int64_t> pad_id;
+
+    bool Active() const { return pad_id.has_value() && !reader_modules.empty(); }
+
+    // Before a forward of token ids [rows, steps] (or word + POS
+    // [rows, steps, 2]): each row's length, counted from its ids on the device
+    // as training counts them, to the reading modules for that forward.
+    void Give(SequentialModel& model, const Tensor& ids) const {
+        if (!Active()) return;
+        const auto lengths = SequenceLengthsFromTokenIds(ids, *pad_id);
+        for (const size_t index : reader_modules)
+            if (auto* reader = dynamic_cast<SequenceLengthReader*>(model.GetModule(index)))
+                reader->SetSequenceLengths(lengths);
+    }
+};
+
+inline ServedSequenceLengths ServedSequenceLengthsOf(SequentialModel& model, std::optional<int64_t> pad_id,
+                                                     const std::vector<bool>& reader_flags) {
+    ServedSequenceLengths served;
+    if (!pad_id) return served;
+    served.reader_modules = LengthReaderModules(reader_flags, model.Size(),
+                                                [&model](size_t m) { return model.GetModule(m); }, "Model package");
+    if (!served.reader_modules.empty()) served.pad_id = pad_id;
+    return served;
+}
+
+// Rows of `width` values each, row-major: the first row with a real value
+// after a padded one (is_pad), as "row r", or empty. A served model that
+// reads lengths takes rows padded at the end only, as training does.
+template <class T, class IsPad>
+std::string FirstRowPaddedInside(const std::vector<T>& values, size_t width, IsPad is_pad) {
+    if (width == 0) return {};
+    for (size_t row = 0; row * width < values.size(); ++row) {
+        bool padded = false;
+        for (size_t i = 0; i < width && row * width + i < values.size(); ++i) {
+            const bool pad = is_pad(values[row * width + i]);
+            if (padded && !pad) return "row " + std::to_string(row);
+            padded = padded || pad;
+        }
+    }
+    return {};
 }
 
 } // namespace cyxwiz

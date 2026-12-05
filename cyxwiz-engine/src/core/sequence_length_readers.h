@@ -27,8 +27,9 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-
+#include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -167,28 +168,56 @@ inline std::vector<bool> LayersReadingSequenceLengths(const TrainingConfiguratio
     return reads;
 }
 
-// Routes the run's lengths to the modules of the layers that read them
-// (IExecutableModel::RouteSequenceLengths): the builder makes one
-// SequenceLengthReader module per layer that takes them, in layer order, so
-// the k-th such layer is the k-th reader module. None when the two do not pair up
-// (a model built otherwise), with a warning.
-inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfiguration& config) {
+// One flag per layer whose module can take lengths (TakesSequenceLengths), in
+// layer order: whether it reads them. The builder makes one
+// SequenceLengthReader module per such layer, in the same order, so the
+// k-th flag belongs to the model's k-th reader module (a saved model keeps
+// the flags: ModelManifest::sequence_length_readers).
+inline std::vector<bool> SequenceLengthReaderFlags(const TrainingConfiguration& config) {
     const auto reads = LayersReadingSequenceLengths(config);
-    std::vector<bool> reading_layers;
+    std::vector<bool> flags;
     for (size_t i = 0; i < config.layers.size(); ++i)
-        if (TakesSequenceLengths(config.layers[i].type)) reading_layers.push_back(reads[i]);
+        if (TakesSequenceLengths(config.layers[i].type)) flags.push_back(reads[i]);
+    return flags;
+}
+
+// The pad id the run's lengths are read from when a layer reads them: the
+// Text Tokenizer's pad value, or the token sequences' word pad id.
+inline std::optional<int64_t> SequenceLengthsPadId(const TrainingConfiguration& config) {
+    const auto reads = LayersReadingSequenceLengths(config);
+    if (std::find(reads.begin(), reads.end(), true) == reads.end()) return std::nullopt;
+    return config.token_padding ? config.token_padding->pad_id : config.sequence_batch.word_pad_id;
+}
+
+// The module indices `flags` route to among `module_count` modules
+// (`module_at(m)`): the k-th SequenceLengthReader module reads when the k-th
+// flag says so. None when the two do not pair up (a model built otherwise),
+// with a warning naming `who`.
+template <class ModuleAt>
+std::vector<size_t> LengthReaderModules(const std::vector<bool>& flags, size_t module_count, ModuleAt module_at,
+                                        const char* who) {
     std::vector<size_t> reader_modules;
-    for (size_t m = 0; m < model.LayerCount(); ++m)
-        if (dynamic_cast<SequenceLengthReader*>(model.LayerModule(m))) reader_modules.push_back(m);
+    for (size_t m = 0; m < module_count; ++m)
+        if (dynamic_cast<SequenceLengthReader*>(module_at(m))) reader_modules.push_back(m);
     std::vector<size_t> routed;
-    if (reader_modules.size() == reading_layers.size()) {
+    if (reader_modules.size() == flags.size()) {
         for (size_t k = 0; k < reader_modules.size(); ++k)
-            if (reading_layers[k]) routed.push_back(reader_modules[k]);
-    } else if (std::find(reads.begin(), reads.end(), true) != reads.end()) {
-        spdlog::warn("ModelBuilder: {} layers read sequence lengths but the model has {} modules that take them; "
+            if (flags[k]) routed.push_back(reader_modules[k]);
+    } else if (std::find(flags.begin(), flags.end(), true) != flags.end()) {
+        spdlog::warn("{}: {} layers read sequence lengths but the model has {} modules that take them; "
                      "the padded rows are read whole",
-                     reading_layers.size(), reader_modules.size());
+                     who, flags.size(), reader_modules.size());
     }
+    return routed;
+}
+
+// Routes the run's lengths to the modules of the layers that read them
+// (IExecutableModel::RouteSequenceLengths), and the pad id a forward without
+// a batch's lengths reads them with (IExecutableModel::SetTokenPadId).
+inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfiguration& config) {
+    auto routed = LengthReaderModules(SequenceLengthReaderFlags(config), model.LayerCount(),
+                                      [&model](size_t m) { return model.LayerModule(m); }, "ModelBuilder");
+    model.SetTokenPadId(routed.empty() ? std::nullopt : SequenceLengthsPadId(config));
     model.RouteSequenceLengths(std::move(routed));
 }
 
@@ -198,11 +227,9 @@ inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfigur
 inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, CodeExportOptions& options) {
     const auto reads = LayersReadingSequenceLengths(config);
     options.packed_layer_nodes.clear();
-    options.token_pad_id.reset();
     for (size_t i = 0; i < reads.size(); ++i)
         if (reads[i]) options.packed_layer_nodes.push_back(config.layers[i].node_id);
-    if (options.packed_layer_nodes.empty()) return;
-    options.token_pad_id = config.token_padding ? config.token_padding->pad_id : config.sequence_batch.word_pad_id;
+    options.token_pad_id = SequenceLengthsPadId(config);
 }
 
 }  // namespace cyxwiz

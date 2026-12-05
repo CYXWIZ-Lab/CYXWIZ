@@ -587,6 +587,7 @@ void GraphExecutableModel::ObserveLayer(size_t module_index, const Tensor& input
 }
 
 Tensor GraphExecutableModel::Forward(const Tensor& input) {
+    ReadSequenceLengthsFromInput(input);
     tensor_cache_.clear();
     CacheTensor(plan_.data_node_id, plan_.data_pin_id, input);
     // A Data Input built in the Engine has one Dataset pin (no Tensor "Data"

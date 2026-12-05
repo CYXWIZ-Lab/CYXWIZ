@@ -293,7 +293,6 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         bool new_has_sequence_pos_vocabulary = false;
         bool new_has_sequence_tag_vocabulary = false;
         bool new_sequence_batch_first = true;
-        bool new_sequence_create_attention_mask = true;
         bool new_sequence_create_causal_lm_targets = false;
         size_t new_sequence_max_sequence_length = 0;
         int64_t new_sequence_word_pad_id = 0;
@@ -347,7 +346,6 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         new_tokenizer = std::move(new_tokenizer_package.tokenizer);
         new_has_sequence_model = probe.has_sequence;
         new_sequence_batch_first = probe.sequence_batch_first;
-        new_sequence_create_attention_mask = probe.sequence_create_attention_mask;
         new_sequence_create_causal_lm_targets = probe.sequence_create_causal_lm_targets;
         new_sequence_max_sequence_length = probe.sequence_max_sequence_length;
         new_sequence_word_pad_id = probe.sequence_word_pad_id;
@@ -415,7 +413,10 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         has_sequence_pos_vocabulary_ = new_has_sequence_pos_vocabulary;
         has_sequence_tag_vocabulary_ = new_has_sequence_tag_vocabulary;
         sequence_batch_first_ = new_sequence_batch_first;
-        sequence_create_attention_mask_ = new_sequence_create_attention_mask;
+        served_lengths_ = ServedSequenceLengthsOf(*model_, probe.token_pad_id, probe.sequence_length_readers);
+        if (served_lengths_.Active())
+            spdlog::info("Loaded model reads each token row's length ({} layer(s), pad id {})",
+                         served_lengths_.reader_modules.size(), *served_lengths_.pad_id);
         sequence_create_causal_lm_targets_ = new_sequence_create_causal_lm_targets;
         sequence_max_sequence_length_ = new_sequence_max_sequence_length;
         sequence_word_pad_id_ = new_sequence_word_pad_id;
@@ -451,7 +452,7 @@ void LocalInferenceServer::UnloadModel() {
     has_sequence_pos_vocabulary_ = false;
     has_sequence_tag_vocabulary_ = false;
     sequence_batch_first_ = true;
-    sequence_create_attention_mask_ = true;
+    served_lengths_ = {};
     sequence_create_causal_lm_targets_ = false;
     sequence_max_sequence_length_ = 0;
     sequence_word_pad_id_ = 0;
@@ -621,7 +622,8 @@ void LocalInferenceServer::HandleModelInfo(const httplib::Request&, httplib::Res
         {"has_sequence_pos_vocabulary", has_sequence_pos_vocabulary_},
         {"has_sequence_tag_vocabulary", has_sequence_tag_vocabulary_},
         {"sequence_batch_first", sequence_batch_first_},
-        {"sequence_create_attention_mask", sequence_create_attention_mask_},
+        {"reads_token_lengths", served_lengths_.Active()},
+        {"token_pad_id", served_lengths_.pad_id ? json(*served_lengths_.pad_id) : json(nullptr)},
         {"sequence_create_causal_lm_targets", sequence_create_causal_lm_targets_},
         {"sequence_max_sequence_length", sequence_max_sequence_length_},
         {"sequence_word_pad_id", sequence_word_pad_id_},
@@ -804,6 +806,23 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
             sequence_word_ids = std::move(word_data);
             sequence_input_batch_size = word_shape[0];
             sequence_input_length = word_shape[1];
+            {
+                std::lock_guard<std::mutex> lock(model_mutex_);
+                if (served_lengths_.Active()) {
+                    // The model reads each row up to its length: the padding
+                    // comes after the row's tokens, as in training.
+                    const std::string row =
+                        !sequence_attention_mask.empty()
+                            ? FirstRowPaddedInside(sequence_attention_mask, sequence_input_length,
+                                                   [](int64_t m) { return m == 0; })
+                            : FirstRowPaddedInside(sequence_word_ids, sequence_input_length,
+                                                   [pad = *served_lengths_.pad_id](int64_t id) { return id == pad; });
+                    if (!row.empty())
+                        throw std::runtime_error(
+                            "input " + row + " has a token after its padding; the model reads each row up to its "
+                            "length, so pad each row at the end (attention_mask: the 1s first, then the 0s)");
+                }
+            }
         } else if (input_json.is_string()) {
             std::lock_guard<std::mutex> lock(model_mutex_);
             if (!text_tokenizer_) {
@@ -882,6 +901,17 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
         }
 
         if (!is_sequence_input) {
+            std::lock_guard<std::mutex> lock(model_mutex_);
+            if (served_lengths_.Active() && shape.size() == 2) {
+                const std::string row = FirstRowPaddedInside(
+                    input_data, shape[1],
+                    [pad = static_cast<float>(*served_lengths_.pad_id)](float id) { return id == pad; });
+                if (!row.empty())
+                    throw std::runtime_error("input " + row + " has a token after the pad id " +
+                                             std::to_string(*served_lengths_.pad_id) +
+                                             "; the model reads each row up to its length, so pad each row at "
+                                             "the end");
+            }
             input_tensor = Tensor(shape, input_data.data());
         }
 
@@ -911,6 +941,7 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                                                 sequence_word_pad_id_, sequence_pos_pad_id_,
                                                 ModelUsesSequenceFeatureFusion(*model_));
         }
+        served_lengths_.Give(*model_, input_tensor);
         output_tensor = model_->Forward(input_tensor);
         if (bert_encoder_contract_.supports_bert_encoder) {
             const auto output_contract = ValidateBertEncoderRuntimeOutput(
@@ -1077,6 +1108,7 @@ void LocalInferenceServer::HandleEmbeddings(const httplib::Request& req,
         if (!model_) {
             throw std::runtime_error("Model unloaded during request");
         }
+        served_lengths_.Give(*model_, input.input);
         embeddings = model_->Forward(input.input);
         request_count_++;
     } catch (const std::exception& e) {
@@ -1172,7 +1204,9 @@ void LocalInferenceServer::HandlePairScore(const httplib::Request& req,
         if (!model_) {
             throw std::runtime_error("Model unloaded during request");
         }
+        served_lengths_.Give(*model_, input.input_a);
         embedding_a = model_->Forward(input.input_a);
+        served_lengths_.Give(*model_, input.input_b);
         embedding_b = model_->Forward(input.input_b);
         request_count_++;
     } catch (const std::exception& e) {

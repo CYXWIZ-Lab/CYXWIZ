@@ -73,7 +73,7 @@ void CheckSupervisedRunTest() {
 
     cyxwiz::TrainingConfiguration config;
     config.sequence_batch.enabled = true; config.sequence_batch.create_causal_lm_targets = true;
-    config.sequence_batch.create_attention_mask = true; config.sequence_batch.token_column = "token_ids";
+    config.sequence_batch.token_column = "token_ids";
     config.sequence_batch.max_sequence_length = 8; config.shuffle = false; config.drop_last = false; config.has_data_split = false;
     config.sequence_batch.sentence_id_column = "document_id";
     config.loss_type = gui::NodeType::CrossEntropyLoss;
@@ -119,7 +119,6 @@ int main(int argc, char** argv) {
             config.input_size=fixture.at("context"); config.input_shape={config.input_size};
             config.sequence_batch.enabled=true;
             config.sequence_batch.create_causal_lm_targets=true;
-            config.sequence_batch.create_attention_mask=true;
             config.sequence_batch.token_column="tokens"; config.sequence_batch.sentence_id_column="group";
             config.sequence_batch.max_sequence_length=static_cast<int>(config.input_size);
             config.sequence_batch.expected_token_vocabulary=fixture.at("vocabulary").get<std::vector<std::string>>();
@@ -173,7 +172,6 @@ int main(int argc, char** argv) {
         cyxwiz::TrainingConfiguration config;
         config.sequence_batch.enabled=true;
         config.sequence_batch.create_causal_lm_targets=true;
-        config.sequence_batch.create_attention_mask=true;
         config.sequence_batch.token_column="tokens";
         config.sequence_batch.sentence_id_column="group";
         config.sequence_batch.max_sequence_length=4;

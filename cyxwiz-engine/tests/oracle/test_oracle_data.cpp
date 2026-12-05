@@ -702,7 +702,6 @@ void RunSequenceReplays() {
     cyxwiz::TrainingConfiguration config;
     config.sequence_batch.enabled = true;
     config.sequence_batch.create_causal_lm_targets = true;
-    config.sequence_batch.create_attention_mask = true;
     config.sequence_batch.max_sequence_length = 6;
     config.sequence_batch.token_column = "token_ids";
     config.shuffle = true;
