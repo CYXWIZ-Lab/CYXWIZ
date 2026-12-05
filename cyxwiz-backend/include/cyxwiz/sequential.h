@@ -5,6 +5,7 @@
 #include "api_export.h"
 #include "tensor.h"
 #include "layer.h"
+#include "sequence_lengths.h"
 #include "model_cost.h"
 #include "activation.h"
 #include "optimizer.h"
@@ -820,7 +821,7 @@ private:
  * timestep — which is the correct dL/d(full_output) because only the
  * last timestep affected the downstream loss.
  */
-class CYXWIZ_API LSTMModule : public Module {
+class CYXWIZ_API LSTMModule : public Module, public SequenceLengthReader {
 public:
     // dropout: on every stacked level's output but the last, while training
     // (PyTorch's nn.LSTM dropout); 0 <= dropout < 1.
@@ -832,6 +833,10 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // A padded batch's lengths for the next Forward (TOFIX242 2.5f): its
+    // layer gives each row PyTorch's packed result, and return_sequences=false
+    // reads each row's last real step. Null: every step is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
@@ -857,6 +862,10 @@ private:
     // Backward can re-expand the last-step gradient when
     // return_sequences_ is false.
     std::vector<size_t> last_full_output_shape_;
+    // The batch's lengths for the next Forward, and the ones it used (its
+    // Backward reads them): one-shot, so no other forward inherits them.
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::shared_ptr<const SequenceLengths> forward_lengths_;
 };
 
 /**
@@ -871,7 +880,7 @@ private:
  * back to the full [batch, seq_len, hidden] shape with zeros at every
  * non-terminal step before delegating to GRULayer::Backward.
  */
-class CYXWIZ_API GRUModule : public Module {
+class CYXWIZ_API GRUModule : public Module, public SequenceLengthReader {
 public:
     // dropout: as LSTMModule's (PyTorch's nn.GRU dropout).
     GRUModule(size_t input_size, size_t hidden_size,
@@ -882,6 +891,10 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // A padded batch's lengths for the next Forward (TOFIX242 2.5f): its
+    // layer gives each row PyTorch's packed result, and return_sequences=false
+    // reads each row's last real step. Null: every step is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
@@ -901,6 +914,10 @@ private:
     bool bidirectional_;
     bool return_sequences_;
     std::vector<size_t> last_full_output_shape_;
+    // The batch's lengths for the next Forward, and the ones it used (its
+    // Backward reads them): one-shot, so no other forward inherits them.
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::shared_ptr<const SequenceLengths> forward_lengths_;
 };
 
 /**
@@ -910,7 +927,7 @@ private:
  * the last timestep with symmetric gradient re-expansion in Backward.
  * Batch-first only; bidirectional runs inside the layer, on the device.
  */
-class CYXWIZ_API RNNModule : public Module {
+class CYXWIZ_API RNNModule : public Module, public SequenceLengthReader {
 public:
     // dropout: as LSTMModule's (PyTorch's nn.RNN dropout).
     RNNModule(size_t input_size, size_t hidden_size,
@@ -922,6 +939,10 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // A padded batch's lengths for the next Forward (TOFIX242 2.5f): its
+    // layer gives each row PyTorch's packed result, and return_sequences=false
+    // reads each row's last real step. Null: every step is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
@@ -942,6 +963,10 @@ private:
     std::string nonlinearity_;
     bool bidirectional_;
     std::vector<size_t> last_full_output_shape_;
+    // The batch's lengths for the next Forward, and the ones it used (its
+    // Backward reads them): one-shot, so no other forward inherits them.
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::shared_ptr<const SequenceLengths> forward_lengths_;
 };
 
 /**

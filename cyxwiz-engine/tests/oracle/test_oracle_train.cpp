@@ -30,6 +30,7 @@
 #include "../../src/core/graph_compiler_dataset_hooks.h"
 #include "../../src/core/graph_node_factory.h"
 #include "../../src/core/sequence_batcher.h"
+#include "../../src/core/sequence_length_readers.h"
 #include "../../src/core/sha256_digest.h"
 #include "../../src/core/training_executor.h"
 #include "../../src/core/weight_match.h"
@@ -89,6 +90,9 @@ struct ZooModel : cyxwiz::test::TrainGraph {
     // the sequence batcher, padded positions carry the ignore index)
     std::string task;
     int classes = 0;                  // classification
+    // Rows are token ids padded at the end with 0, a Text Tokenizer's table:
+    // the Engine reads each row's length, the export packs them (TOFIX242 2.5f).
+    bool token_padding = false;
     int rows = 0;
     int batch_size = 0;
 };
@@ -280,14 +284,66 @@ ZooModel BiLstmTagger() {
     return With(g, model);
 }
 
+// Token rows padded at the end (lengths 1 to 8, one row of pads only), an
+// embedding, an LSTM whose last real step goes to a 3-class head; the Engine
+// reads each row's length from the Text Tokenizer's pad id, torch packs the
+// rows (pack_padded_sequence); cross-entropy; Adam with clipping.
+ZooModel LstmTextPadded() {
+    GraphBuilder g;
+    const int data = g.Data({8});
+    const int last = g.Chain(data, {g.Add(NodeType::Embedding, "Tokens", {{"num_embeddings", "20"}, {"embedding_dim", "6"}}),
+                                    g.Add(NodeType::LSTM, "Recurrent",
+                                          {{"input_size", "6"}, {"hidden_size", "5"}, {"return_sequences", "false"}}),
+                                    g.Add(NodeType::Dense, "Head", {{"units", "3"}})});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    const int adam = g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.01"}, {"grad_clip_norm", "1.0"}});
+    g.Finish(data, last, loss, adam);
+    ZooModel model;
+    model.name = "lstm_text_padded";
+    model.summary = "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 6, LSTM 5 (last real "
+                    "step), Dense 3; cross-entropy; Adam clip";
+    model.input_shape = {8};
+    model.token_ids = 20;
+    model.token_padding = true;
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
 std::vector<ZooModel> Zoo() {
     return {MlpBatchNorm(), GruRegressor(), TransformerClassifier(), ResNetBlock(), BiLstmClassifier(),
-            BiLstmTagger()};
+            BiLstmTagger(), LstmTextPadded()};
+}
+
+// The run's token contract, as the Engine's data gives it: a token-tagging
+// dataset trains through the sequence batcher; a padded token table carries
+// the Text Tokenizer's pad id.
+void ApplyTokenContract(const ZooModel& model, cyxwiz::TrainingConfiguration& config) {
+    if (model.task == "token_classification") {
+        config.sequence_batch.enabled = true;
+        config.sequence_batch.ignore_index = -100;
+        config.sequence_batch.max_sequence_length = static_cast<int>(model.input_shape.at(0));
+        config.sequence_batch.word_pad_id = 0;
+        config.loss_params["ignore_index"] = "-100";
+    }
+    if (model.token_padding) config.token_padding = cyxwiz::TokenPadding{0};
 }
 
 // ------------------------------------------------------------- the export --
 
-cyxwiz::GraphCodeExport Export(const ZooModel& model) { return cyxwiz::test::UnstampedPyTorchExport(model); }
+// The export the Studio writes for the run: padded token rows are packed for
+// the layers that read their lengths.
+cyxwiz::GraphCodeExport Export(const ZooModel& model) {
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    cyxwiz::GraphCompiler compiler;
+    cyxwiz::TrainingConfiguration config = compiler.Compile(model.nodes, model.links, true);
+    ApplyTokenContract(model, config);
+    cyxwiz::AddSequenceLengthsToExport(config, options);
+    return cyxwiz::ExportGraphCode(model.nodes, model.links, cyxwiz::CodeFramework::PyTorch, options);
+}
 
 json Spec(const ZooModel& model, const cyxwiz::GraphCodeExport& exported) {
     json modules = json::array();
@@ -295,10 +351,12 @@ json Spec(const ZooModel& model, const cyxwiz::GraphCodeExport& exported) {
         for (const auto& node : model.nodes)
             if (node.id == module.node_id) modules.push_back({{"node", node.name}, {"module", module.name}});
     }
-    return {{"model", model.name},     {"summary", model.summary}, {"input_shape", model.input_shape},
+    json spec = {{"model", model.name},     {"summary", model.summary}, {"input_shape", model.input_shape},
             {"image_rows", model.image_rows},  {"token_ids", model.token_ids},
             {"task", model.task},      {"classes", model.classes}, {"rows", model.rows},
             {"batch_size", model.batch_size}, {"modules", modules}};
+    if (model.token_padding) spec["token_padding"] = true;
+    return spec;
 }
 
 int WriteExports(const fs::path& dir) {
@@ -340,7 +398,9 @@ std::shared_ptr<cyxwiz::ArrowDataset> Rows(const json& c) {
     for (size_t f = 0; f < width; ++f) {
         std::vector<float> column(rows);
         for (size_t r = 0; r < rows; ++r) column[r] = x[r * width + f];
-        fields.push_back(arrow::field("x" + std::to_string(f), arrow::float32()));
+        // A padded token table's columns are the Text Tokenizer's
+        const bool tokens = c.value("token_padding", false);
+        fields.push_back(arrow::field((tokens ? "tok_" : "x") + std::to_string(f), arrow::float32()));
         columns.push_back(FloatColumn(column));
     }
     if (c.at("task") == "classification") {
@@ -522,13 +582,7 @@ void RunModel(const ZooModel& model, const json& c, const json& tolerance) {
     config.log_interval = 1;
     config.checkpoint_dir = (work / "checkpoints").string();
     config.initialize_from_weights_file = (FixtureDir() / c.at("init_weights").get<std::string>()).string();
-    if (model.task == "token_classification") {
-        // A token-tagging dataset trains through the sequence batcher.
-        config.sequence_batch.enabled = true;
-        config.sequence_batch.ignore_index = -100;
-        config.sequence_batch.max_sequence_length = static_cast<int>(model.input_shape.at(0));
-        config.loss_params["ignore_index"] = "-100";
-    }
+    ApplyTokenContract(model, config);
 
     const double atol = tolerance.at("atol").get<double>();
     const double rtol = tolerance.at("rtol").get<double>();

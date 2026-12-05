@@ -4,11 +4,13 @@
 
 #include "cyxwiz/api_export.h"
 #include "cyxwiz/layers/layer_base.h"
+#include "cyxwiz/sequence_lengths.h"
 #include "cyxwiz/tensor.h"
 
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -45,6 +47,14 @@ public:
     void SetCellState(const Tensor& c0);
     Tensor GetHiddenState() const { return h_n_; }
     Tensor GetCellState() const { return c_n_; }
+    // Each row's real steps for the next Forward only (TOFIX242 2.5f): a
+    // batch-first input padded at the end gives each row PyTorch's packed
+    // result (pack_padded_sequence): outputs past the row's length are 0,
+    // h_n (and c_n) are the states after its last real step, the reverse
+    // direction reads the row reversed within its length; Backward goes
+    // through the same steps. Null: every step is real. A Forward with
+    // lengths runs on ArrayFire (the providers run whole sequences).
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
 
     int GetInputSize() const { return input_size_; }
     int GetHiddenSize() const { return hidden_size_; }
@@ -60,6 +70,9 @@ private:
     bool batch_first_;
     bool bidirectional_;
     float dropout_;
+    // SetSequenceLengths' lengths, and the ones the last Forward used.
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::shared_ptr<const SequenceLengths> forward_lengths_;
 
     // Unidirectional weights and gradients, one entry per layer.
     std::vector<Tensor> W_ih_;
@@ -130,6 +143,14 @@ public:
 
     void ResetState();
     Tensor GetHiddenState() const { return h_n_; }
+    // Each row's real steps for the next Forward only (TOFIX242 2.5f): a
+    // batch-first input padded at the end gives each row PyTorch's packed
+    // result (pack_padded_sequence): outputs past the row's length are 0,
+    // h_n (and c_n) are the states after its last real step, the reverse
+    // direction reads the row reversed within its length; Backward goes
+    // through the same steps. Null: every step is real. A Forward with
+    // lengths runs on ArrayFire (the providers run whole sequences).
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
 
     int GetInputSize() const { return input_size_; }
     int GetHiddenSize() const { return hidden_size_; }
@@ -145,6 +166,9 @@ private:
     bool bidirectional_;
     bool use_tanh_;
     float dropout_;
+    // SetSequenceLengths' lengths, and the ones the last Forward used.
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::shared_ptr<const SequenceLengths> forward_lengths_;
 
     std::vector<Tensor> W_ih_;
     std::vector<Tensor> W_hh_;
@@ -202,6 +226,14 @@ public:
     void ResetState();
     void SetHiddenState(const Tensor& h0);
     Tensor GetHiddenState() const { return h_n_; }
+    // Each row's real steps for the next Forward only (TOFIX242 2.5f): a
+    // batch-first input padded at the end gives each row PyTorch's packed
+    // result (pack_padded_sequence): outputs past the row's length are 0,
+    // h_n (and c_n) are the states after its last real step, the reverse
+    // direction reads the row reversed within its length; Backward goes
+    // through the same steps. Null: every step is real. A Forward with
+    // lengths runs on ArrayFire (the providers run whole sequences).
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
 
     int GetInputSize() const { return input_size_; }
     int GetHiddenSize() const { return hidden_size_; }
@@ -217,6 +249,9 @@ private:
     bool batch_first_;
     bool bidirectional_;
     float dropout_;
+    // SetSequenceLengths' lengths, and the ones the last Forward used.
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::shared_ptr<const SequenceLengths> forward_lengths_;
 
     std::vector<Tensor> W_ih_;
     std::vector<Tensor> W_hh_;

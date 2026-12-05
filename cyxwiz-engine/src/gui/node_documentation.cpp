@@ -652,8 +652,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"input_size", "Read-only input feature size derived from upstream"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked LSTM layers"},
-            {"bidirectional", "Run explicit forward and reverse LSTM branches"},
-            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first)"},
+            {"bidirectional", "Run explicit forward and reverse LSTM branches (on padded tokens the reverse branch reads each row backwards from its last real token)"},
+            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; on padded tokens each row's last real step)"},
             {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"}
         },
         {
@@ -674,8 +674,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"input_size", "Read-only input feature size derived from upstream"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked GRU layers"},
-            {"bidirectional", "Run explicit forward and reverse GRU branches"},
-            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first)"},
+            {"bidirectional", "Run explicit forward and reverse GRU branches (on padded tokens the reverse branch reads each row backwards from its last real token)"},
+            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; on padded tokens each row's last real step)"},
             {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"}
         },
         {
@@ -695,8 +695,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"input_size", "Input feature size per timestep (auto-derived)"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked layers"},
-            {"bidirectional", "Run explicit forward and reverse RNN branches"},
-            {"return_sequences", "Return every timestep instead of the final step (bidirectional: the forward direction's last step joined with the reverse direction's first)"},
+            {"bidirectional", "Run explicit forward and reverse RNN branches (on padded tokens the reverse branch reads each row backwards from its last real token)"},
+            {"return_sequences", "Return every timestep instead of the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; on padded tokens each row's last real step)"},
             {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"},
             {"nonlinearity", "Cell activation: tanh or relu"}
         },

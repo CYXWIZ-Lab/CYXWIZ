@@ -2973,6 +2973,17 @@ static void AddSequenceDataInputTruth(NodeTruthReport& report, const MLNode& nod
     report.properties.push_back(ResolveAliasedStringPropertyWithDefault(
         node, "Attention mask", "create_attention_mask", {}, "false", TruthOwner::Compiler,
         false, true, false));
+    // Each batch carries every sentence's real tokens (TOFIX242 2.5f).
+    PropertyTruth lengths;
+    lengths.label = "Sequence lengths";
+    lengths.canonical_key = "sequence_lengths";
+    lengths.effective_value = "each sentence's tokens";
+    lengths.owner = TruthOwner::Compiler;
+    lengths.message =
+        "LSTM, GRU and RNN layers read each sentence up to its length, as PyTorch's packed sequences: the steps "
+        "after it give 0 and get no gradient, a bidirectional layer reads the sentence backwards from its last "
+        "token, and without Return Sequences the layer gives its last real step.";
+    report.properties.push_back(std::move(lengths));
 }
 
 NodeTruthReport ResolveNodeTruth(const MLNode& node,

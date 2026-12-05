@@ -15,6 +15,7 @@
 #include "stacked_metric_loss.h"
 #include "spatial_sequential_head.h"
 #include "sequence_conv_section.h"
+#include "sequence_length_readers.h"
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cctype>
@@ -2407,6 +2408,7 @@ BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& conf
 
     out.model = std::make_unique<SequentialExecutableModel>(
         std::move(sequential.model));
+    RouteSequenceLengths(*out.model, config);
     out.loss = std::move(sequential.loss);
     out.optimizer = std::move(sequential.optimizer);
     out.module_provenance = std::move(sequential.module_provenance);

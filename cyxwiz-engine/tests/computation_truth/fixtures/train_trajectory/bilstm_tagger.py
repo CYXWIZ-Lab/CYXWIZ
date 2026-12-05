@@ -166,8 +166,13 @@ class GeneratedModel(nn.Module):
         self.layer2 = nn.LazyLinear(4)
 
     def forward(self, x):
+        # Each row's real tokens: the rows are padded at the end with 0 (the Engine reads the same lengths)
+        lengths = ((x if x.dim() == 2 else x[..., 0]) != 0).sum(dim=1).clamp(min=1).cpu()
+        steps = x.size(1)
         x = self.layer0(x)
+        x = nn.utils.rnn.pack_padded_sequence(x, lengths, batch_first=True, enforce_sorted=False)
         x, (h_n, c_n) = self.layer1(x)
+        x, _ = nn.utils.rnn.pad_packed_sequence(x, batch_first=True, total_length=steps)
         x = self.layer2(x)
         return x
 

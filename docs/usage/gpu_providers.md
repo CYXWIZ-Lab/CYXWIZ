@@ -8,9 +8,9 @@ changes for you.
 | On | Who runs it |
 |---|---|
 | Every layer, by default | ArrayFire on the chosen device |
-| RNN / LSTM / GRU on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` (a stacked one-direction layer with dropout: ArrayFire, which drops between its layers) |
+| RNN / LSTM / GRU on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` (a stacked one-direction layer with dropout: ArrayFire, which drops between its layers; a layer reading padded token rows' lengths: ArrayFire, the provider runs whole sequences) |
 | Conv2D on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` |
-| RNN / LSTM / GRU on an OpenCL GPU | `cyxwiz.opencl-cell` (with dropout as on CUDA) |
+| RNN / LSTM / GRU on an OpenCL GPU | `cyxwiz.opencl-cell` (with dropout and padded token rows as on CUDA) |
 | Attention (MultiHeadAttention with a causal or no mask, a decoder block's self-attention) on CUDA | `cyxwiz.nvidia-cublas-cell` |
 | Attention on an OpenCL GPU | `cyxwiz.opencl-cell` |
 | Attention on oneAPI | `cyxwiz.oneapi-sycl-attention` |

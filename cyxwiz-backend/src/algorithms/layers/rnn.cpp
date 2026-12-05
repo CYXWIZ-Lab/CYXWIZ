@@ -97,11 +97,17 @@ Tensor RNNLayer::Forward(const Tensor& input) {
     }
     cached_input_ = input;
     provider_forward_used_ = false;
+    // A padded batch's lengths, for this Forward and its Backward (one-shot).
+    forward_lengths_ = std::move(lengths_);
+    lengths_.reset();
+    if (forward_lengths_) {
+        recurrent_detail::RequireLengthsFit(*forward_lengths_, true, shape[0], shape[1], "RNNLayer");
+    }
 
     if (bidirectional_) {
         const Tensor output = recurrent_detail::BidirectionalForward(
             forward_levels_, reverse_levels_, input, /*batch_first=*/true,
-            dropout_, training_, dropout_masks_);
+            dropout_, training_, dropout_masks_, forward_lengths_);
         std::vector<Tensor> hidden_states;
         for (size_t level = 0; level < forward_levels_.size(); ++level) {
             hidden_states.push_back(forward_levels_[level]->GetHiddenState());
@@ -120,7 +126,9 @@ Tensor RNNLayer::Forward(const Tensor& input) {
 // The native neural provider serves unidirectional RNNs that need no
 // dropout between stacked layers, as for LSTMLayer.
 bool RNNLayer::TryProviderForward(const Tensor& input, Tensor& output) {
-    if (provider_disabled_after_failure_ ||
+    // A padded batch runs on ArrayFire: the providers run whole sequences
+    // (their final states are at the last step), TOFIX242 2.5f, Q24.
+    if (forward_lengths_ || provider_disabled_after_failure_ ||
         !RecurrentLayerAsksProvider(/*batch_first=*/true, training_, dropout_, static_cast<size_t>(num_layers_))) {
         return false;
     }
@@ -207,7 +215,10 @@ Tensor RNNLayer::ForwardArrayFire(const Tensor& input) {
             cached_inputs_.push_back(Tensor::FromSemanticArray(
                 layer_input, {seq, batch, static_cast<size_t>(in)}));
             cached_hidden_states_.push_back(Tensor::FromSemanticArray(h_states, {seq + 1, batch, hidden}));
-            h_final(layer, af::span, af::span) = af::moddims(h, af::dim4(1, batch_i, H));
+            // A padded batch: each row's state after its last real step
+            h_final(layer, af::span, af::span) = forward_lengths_
+                ? recurrent_detail::StateAtLength(h_states, *forward_lengths_)
+                : af::moddims(h, af::dim4(1, batch_i, H));
             layer_input = h_states(af::seq(1, seq_i), af::span, af::span);
             // Dropout on the output the next level reads (not on the last
             // level's, not on h_n), training only: PyTorch's nn.RNN(dropout).
@@ -222,7 +233,9 @@ Tensor RNNLayer::ForwardArrayFire(const Tensor& input) {
         h_n_ = Tensor::FromSemanticArray(h_final, {layers, batch, hidden});
         af::array output = af::reorder(layer_input, 1, 0, 2);
         output.eval();
-        return Tensor::FromSemanticArray(output, {batch, seq, hidden});
+        const Tensor result = Tensor::FromSemanticArray(output, {batch, seq, hidden});
+        // A padded batch: 0 past each row's length (the packed output)
+        return forward_lengths_ ? recurrent_detail::MaskPastLength(result, *forward_lengths_) : result;
     } catch (const af::exception& e) {
         throw std::runtime_error(std::string("RNNLayer::Forward failed on the ArrayFire device: ") +
                                  e.what());
@@ -233,7 +246,11 @@ Tensor RNNLayer::Backward(const Tensor& grad_output) {
     if (bidirectional_) {
         return recurrent_detail::BidirectionalBackward(
             forward_levels_, reverse_levels_, grad_output, /*batch_first=*/true,
-            static_cast<size_t>(hidden_size_), dropout_masks_);
+            static_cast<size_t>(hidden_size_), dropout_masks_, forward_lengths_.get());
+    }
+    if (forward_lengths_) {
+        // A padded batch: no gradient reaches a step past its row's length
+        return BackwardArrayFire(recurrent_detail::MaskPastLength(grad_output, *forward_lengths_));
     }
     if (provider_forward_used_) {
         provider_forward_used_ = false;

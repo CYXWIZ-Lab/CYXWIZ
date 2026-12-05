@@ -9,6 +9,7 @@
 #include "execution_device_context.h"
 #include "graph_compiler.h"
 #include "recurrent_configuration_policy.h"
+#include "sequence_length_readers.h"
 #include "spatial_layer_shapes.h"
 #include "spatial_sequential_head.h"
 #include "transformer_configuration_policy.h"
@@ -187,6 +188,9 @@ inline std::vector<NeuralOpRequest> ProviderRequestsForLayer(const TrainingConfi
         case gui::NodeType::LSTM:
         case gui::NodeType::GRU:
         case gui::NodeType::RNN:
+            // A layer that reads a padded batch's lengths runs on ArrayFire:
+            // the providers run whole sequences (TOFIX242 2.5f, Q24).
+            if (LayersReadingSequenceLengths(config)[index]) return {};
             return provider_placement_detail::RecurrentRequests(config, layer, target);
         case gui::NodeType::Conv2D:
             return provider_placement_detail::Conv2dRequests(config, index, target);

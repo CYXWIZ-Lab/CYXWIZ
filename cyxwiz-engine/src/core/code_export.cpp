@@ -144,12 +144,21 @@ std::string BlockedCodegenConfiguration(
 // it returns sequences (return_sequences, false by default): the last step of
 // one direction; of a bidirectional layer the forward direction at the last
 // step joined with the reverse direction at the first (TOFIX242 2.5e).
-std::string RecurrentLastStepLine(const MLNode& node) {
+// A packed layer's last step is each row's last real one (h_n).
+std::string RecurrentLastStepLine(const MLNode& node, bool packed) {
     if (PythonBoolLiteral(GetParamOrDefault(node, "return_sequences", "false")) == "True") return {};
     if (PythonBoolLiteral(GetParamOrDefault(node, "bidirectional", "false")) == "True")
         return "        x = torch.cat([h_n[-2], h_n[-1]], dim=1)  # return_sequences=false: forward after the last "
                "step, reverse after the first\n";
+    if (packed) return "        x = h_n[-1]  # return_sequences=false: each row's last real step\n";
     return "        x = x[:, -1, :]  # return_sequences=false: the last time step\n";
+}
+
+// A recurrent layer that reads the rows' lengths: the padded rows packed
+// around it (each row runs its own steps; 0 past its length after).
+std::string PackedRecurrentLines(const std::string& call) {
+    return "        x = nn.utils.rnn.pack_padded_sequence(x, lengths, batch_first=True, enforce_sorted=False)\n" +
+           call + "        x, _ = nn.utils.rnn.pad_packed_sequence(x, batch_first=True, total_length=steps)\n";
 }
 
 // A simple RNN's activation as the frameworks spell it ('tanh' or 'relu');
@@ -1217,6 +1226,19 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
 
     // Forward pass
     code += "    def forward(self, x):\n";
+    // Rows padded at the end whose recurrent layers read each row's length
+    const auto packed = [&](int id) {
+        return options_.token_pad_id &&
+               std::find(options_.packed_layer_nodes.begin(), options_.packed_layer_nodes.end(), id) !=
+                   options_.packed_layer_nodes.end();
+    };
+    if (options_.token_pad_id && !options_.packed_layer_nodes.empty()) {
+        const std::string pad = std::to_string(*options_.token_pad_id);
+        code += "        # Each row's real tokens: the rows are padded at the end with " + pad +
+                " (the Engine reads the same lengths)\n";
+        code += "        lengths = ((x if x.dim() == 2 else x[..., 0]) != " + pad + ").sum(dim=1).clamp(min=1).cpu()\n";
+        code += "        steps = x.size(1)\n";
+    }
     layer_idx = 0;
     std::string unwritten_layer;  // the first model layer the forward has no code for
     for (int node_id : sorted_ids) {
@@ -1365,15 +1387,15 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
 
             // ===== RNN Layers =====
             case NodeType::LSTM:
-                code += "        x, (h_n, c_n) = self.layer" + std::to_string(layer_idx++) + "(x)\n";
-                code += RecurrentLastStepLine(*node);
-                break;
-
             case NodeType::GRU:
-            case NodeType::RNN:
-                code += "        x, h_n = self.layer" + std::to_string(layer_idx++) + "(x)\n";
-                code += RecurrentLastStepLine(*node);
+            case NodeType::RNN: {
+                const std::string call = std::string(node->type == NodeType::LSTM ? "        x, (h_n, c_n) = "
+                                                                                   : "        x, h_n = ") +
+                                         "self.layer" + std::to_string(layer_idx++) + "(x)\n";
+                code += packed(node->id) ? PackedRecurrentLines(call) : call;
+                code += RecurrentLastStepLine(*node, packed(node->id));
                 break;
+            }
 
             // ===== Normalization Layers =====
             case NodeType::BatchNorm:

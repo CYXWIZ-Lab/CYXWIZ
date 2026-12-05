@@ -1478,6 +1478,19 @@ int main() {
     }
 
     {
+        // A token-tagging Data Input: its batches carry each sentence's
+        // length, which the recurrent layers read (TOFIX242 2.5f).
+        auto sentences = MakeNode(6, gui::NodeType::DataInput, "Sentences");
+        sentences.parameters["file_category"] = "sequence_tagging";
+        sentences.parameters["token_column"] = "tokens";
+        sentences.parameters["tag_column"] = "tags";
+        const auto report = gui::properties_truth::ResolveNodeTruth(sentences);
+        const auto* lengths = FindProperty(report, "sequence_lengths");
+        Check(lengths != nullptr && lengths->message.find("as PyTorch's packed sequences") != std::string::npos,
+              "a token-tagging Data Input says the recurrent layers read each sentence up to its length");
+    }
+
+    {
         auto builder = MakeNode(5, gui::NodeType::NERSequenceBuilder,
                                 "NER Sequences");
         builder.parameters["tokens_column"] = "words";

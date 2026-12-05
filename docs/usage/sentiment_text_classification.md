@@ -54,7 +54,9 @@ lengths.
 `sentiment_analysis_lstm_classifier.cyxgraph` and
 `sentiment_analysis_gru_classifier.cyxgraph` read the Tokenizer's token ids
 through an Embedding into a one-direction LSTM or GRU whose last step goes to
-the classifier. With **Bidirectional** on, the classifier reads the forward
+the classifier. Each review is read up to its last token (the padding after
+it is skipped, as PyTorch's packed sequences), so the classifier reads the
+review's last real step. With **Bidirectional** on, it reads the forward
 direction's last step joined with the reverse direction's first step, each
 after reading the whole review, as PyTorch's `h_n` ([recurrent layers on
 tokens](text.md#recurrent-layers-on-tokens)).

@@ -23,8 +23,9 @@ constexpr uint16_t PLUGIN_API_VERSION_MAJOR = 1;
 // Engine's widgets and theme colours for plugin panels, ShowPanel,
 // RequestFullFrameRate, ICommandProvider, ISimulationProvider and
 // IEnvironmentProvider (TOFIX195), GetProjectDir, GetSetting / SetSetting and
-// IPreferencesProvider (TOFIX212).
-constexpr uint16_t PLUGIN_API_VERSION_MINOR = 4;
+// IPreferencesProvider (TOFIX212); 1.5: the recurrent layers' and modules'
+// sequence lengths (SequenceLengths, SequenceLengthReader; TOFIX242 2.5f).
+constexpr uint16_t PLUGIN_API_VERSION_MINOR = 5;
 constexpr uint16_t PLUGIN_API_VERSION_PATCH = 0;
 
 // ============================================================================

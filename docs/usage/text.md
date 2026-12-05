@@ -242,6 +242,18 @@ the reverse direction after the first step, where it has read the whole
 sequence (PyTorch's `torch.cat([h_n[-2], h_n[-1]], 1)`, Keras'
 `Bidirectional(return_sequences=False)`).
 
+On padded token rows (a Tokenizer's table, token tagging, language-model
+windows) an LSTM, GRU or RNN reads each row up to its length, as PyTorch's
+packed sequences (`pack_padded_sequence`): the steps past a row's length
+give 0 and get no gradient, the reverse direction of a bidirectional layer
+reads the row backwards from its last real token, and without **Return
+Sequences** the layer gives the row's last real step. A padded row so gives
+the same result as the row alone. Layers after the time axis ends (after a
+layer without Return Sequences, a Flatten, a convolution or a pool) do not
+read the lengths, and neither do graphs with branches. Such a layer trains on
+ArrayFire on the chosen device ([what runs where on a GPU](gpu_providers.md)).
+The PyTorch export packs the rows the same way.
+
 ## The nodes
 
 | Look | Node | What it adds |

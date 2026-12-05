@@ -38,6 +38,12 @@ Tensor LSTMLayer::Forward(const Tensor& input) {
         c_n_ = Tensor();
     }
     provider_forward_used_ = false;
+    // A padded batch's lengths, for this Forward and its Backward (one-shot).
+    forward_lengths_ = std::move(lengths_);
+    lengths_.reset();
+    if (forward_lengths_) {
+        recurrent_detail::RequireLengthsFit(*forward_lengths_, batch_first_, batch_first_ ? input_shape[0] : input_shape[1], batch_first_ ? input_shape[1] : input_shape[0], "LSTMLayer");
+    }
 
     if (bidirectional_) {
         return ForwardBidirectional(input);
@@ -52,7 +58,9 @@ Tensor LSTMLayer::Forward(const Tensor& input) {
 // The native neural provider serves unidirectional batch-first LSTMs that
 // start from a zero state and need no inter-layer dropout.
 bool LSTMLayer::TryProviderForward(const Tensor& input, Tensor& output) {
-    if (provider_disabled_after_failure_ ||
+    // A padded batch runs on ArrayFire: the providers run whole sequences
+    // (their final states are at the last step), TOFIX242 2.5f, Q24.
+    if (forward_lengths_ || provider_disabled_after_failure_ ||
         !RecurrentLayerAsksProvider(batch_first_, training_, dropout_, static_cast<size_t>(num_layers_))) {
         return false;
     }
@@ -115,7 +123,7 @@ Tensor LSTMLayer::ForwardBidirectional(const Tensor& input) {
                [](LSTMLayer& child, const Tensor& state) { child.SetCellState(state); });
 
     const Tensor output = recurrent_detail::BidirectionalForward(
-        forward_levels_, reverse_levels_, input, batch_first_, dropout_, training_, dropout_masks_);
+        forward_levels_, reverse_levels_, input, batch_first_, dropout_, training_, dropout_masks_, forward_lengths_);
 
     std::vector<Tensor> hidden_states;
     std::vector<Tensor> cell_states;
@@ -226,8 +234,13 @@ Tensor LSTMLayer::ForwardArrayFire(const Tensor& input, bool use_initial_state) 
                 all_gates, {seq, batch, static_cast<size_t>(G)}));
             cached_hidden_states_.push_back(Tensor::FromSemanticArray(h_states, {seq + 1, batch, hidden}));
             cached_cell_states_.push_back(Tensor::FromSemanticArray(c_states, {seq + 1, batch, hidden}));
-            h_final(layer, af::span, af::span) = af::moddims(h, af::dim4(1, batch_i, H));
-            c_final(layer, af::span, af::span) = af::moddims(c, af::dim4(1, batch_i, H));
+            // A padded batch: each row's states after its last real step
+            h_final(layer, af::span, af::span) = forward_lengths_
+                ? recurrent_detail::StateAtLength(h_states, *forward_lengths_)
+                : af::moddims(h, af::dim4(1, batch_i, H));
+            c_final(layer, af::span, af::span) = forward_lengths_
+                ? recurrent_detail::StateAtLength(c_states, *forward_lengths_)
+                : af::moddims(c, af::dim4(1, batch_i, H));
 
             af::array layer_output = h_states(af::seq(1, seq_i), af::span, af::span);
             if (training_ && dropout_ > 0.0f && layer + 1 < num_layers_) {
@@ -246,9 +259,11 @@ Tensor LSTMLayer::ForwardArrayFire(const Tensor& input, bool use_initial_state) 
             layer_input = af::reorder(layer_input, 1, 0, 2);
         }
         layer_input.eval();
-        return Tensor::FromSemanticArray(
+        const Tensor output = Tensor::FromSemanticArray(
             layer_input, batch_first_ ? std::vector<size_t>{batch, seq, hidden}
                                       : std::vector<size_t>{seq, batch, hidden});
+        // A padded batch: 0 past each row's length (the packed output)
+        return forward_lengths_ ? recurrent_detail::MaskPastLength(output, *forward_lengths_) : output;
     } catch (const af::exception& e) {
         throw std::runtime_error(std::string("LSTMLayer::Forward failed on the ArrayFire device: ") +
                                  e.what());

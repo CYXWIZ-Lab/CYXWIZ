@@ -4,6 +4,8 @@
 #include "../plugin/plugin_manager.h"
 #include "panels/script_editor.h"
 #include "../core/code_export.h"
+#include "../core/graph_compiler.h"
+#include "../core/sequence_length_readers.h"
 #include "../core/file_dialogs.h"
 #include "../core/project_manager.h"
 #include "../core/studio_toolbar_presentation.h"
@@ -45,6 +47,14 @@ std::string NodeEditor::GenerateCodeText(cyxwiz::CodeFramework framework) {
         const auto* loaded = cyxwiz::plugin::PluginManager::Instance().GetLoadedPlugin(provider);
         return loaded ? loaded->plugin_dir.string() : std::string();
     };
+    // Token rows padded at the end: the layers that read their lengths are
+    // packed in the export, as the run trains them (TOFIX242 2.5f).
+    if (framework == cyxwiz::CodeFramework::PyTorch) {
+        cyxwiz::GraphCompiler compiler;
+        const auto config =
+            compiler.Compile(nodes_, links_, /*allow_unloaded_data=*/true, cyxwiz::GraphCompiler::Purpose::ModelImport);
+        cyxwiz::AddSequenceLengthsToExport(config, options);
+    }
     return cyxwiz::ExportGraphCode(nodes_, links_, framework, options).code;
 }
 

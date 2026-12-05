@@ -376,6 +376,34 @@ void TestRecurrentDropoutPlacement() {
     Check(cyxwiz::ProviderRequestsForLayer(config, 0, target).empty(), "a stacked RNN with dropout asks no provider");
 }
 
+// A layer that reads a padded batch's lengths runs on ArrayFire (the
+// providers run whole sequences), so the placement asks no provider for it;
+// the same layer without lengths, or after the time axis ends, asks as before
+// (TOFIX242 2.5f, Q24).
+void TestSequenceLengthPlacement() {
+    cyxwiz::TrainingConfiguration config;
+    config.batch_size = 4;
+    cyxwiz::CompiledLayer embedding;
+    embedding.type = gui::NodeType::Embedding;
+    cyxwiz::CompiledLayer lstm;
+    lstm.type = gui::NodeType::LSTM;
+    lstm.input_shape = {6, 4};
+    lstm.parameters = {{"hidden_size", "3"}, {"num_layers", "1"}, {"return_sequences", "false"}};
+    config.layers = {embedding, lstm, lstm};
+    const cyxwiz::NeuralDeviceTarget target{cyxwiz::DeviceType::CUDA, 0};
+    Check(cyxwiz::ProviderRequestsForLayer(config, 1, target).size() == 2,
+          "an LSTM on rows without lengths asks for its forward and backward");
+    config.sequence_batch.enabled = true;
+    Check(cyxwiz::ProviderRequestsForLayer(config, 1, target).empty(),
+          "an LSTM reading token sequences' lengths asks no provider");
+    Check(cyxwiz::ProviderRequestsForLayer(config, 2, target).size() == 2,
+          "an LSTM after the last step (the time axis ended) reads no lengths and asks as before");
+    config.sequence_batch.enabled = false;
+    config.token_padding = cyxwiz::TokenPadding{0};
+    Check(cyxwiz::ProviderRequestsForLayer(config, 1, target).empty(),
+          "an LSTM reading a Text Tokenizer table's lengths asks no provider");
+}
+
 } // namespace
 
 int main() {
@@ -839,6 +867,7 @@ int main() {
           "Supported TimeDistributed should not count as unknown");
 
     TestRecurrentDropoutPlacement();
+    TestSequenceLengthPlacement();
     cyxwiz::SetNeuralProvidersDisabledForTesting(false);
     TestNativeProviderSelectionPlacement();
 

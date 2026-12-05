@@ -17,7 +17,11 @@ Tensor GRULayer::Backward(const Tensor& grad_output) {
     if (bidirectional_) {
         return recurrent_detail::BidirectionalBackward(
             forward_levels_, reverse_levels_, grad_output, batch_first_,
-            static_cast<size_t>(hidden_size_), dropout_masks_);
+            static_cast<size_t>(hidden_size_), dropout_masks_, forward_lengths_.get());
+    }
+    if (forward_lengths_) {
+        // A padded batch: no gradient reaches a step past its row's length
+        return BackwardArrayFire(recurrent_detail::MaskPastLength(grad_output, *forward_lengths_));
     }
     if (provider_forward_used_) {
         provider_forward_used_ = false;

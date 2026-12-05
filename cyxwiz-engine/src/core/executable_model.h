@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cyxwiz/optimizer.h>
+#include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
 
@@ -10,6 +11,8 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace cyxwiz {
 
@@ -69,6 +72,18 @@ public:
     // The layer module at a module index (BuiltModuleProvenance::module_index).
     virtual Module* LayerModule(size_t module_index) = 0;
 
+    // The layer modules that read a padded batch's lengths (TOFIX242 2.5f,
+    // Q21: the builder routes them, sequence_length_readers.h).
+    void RouteSequenceLengths(std::vector<size_t> module_indices) { length_readers_ = std::move(module_indices); }
+    bool ReadsSequenceLengths() const { return !length_readers_.empty(); }
+    // A padded batch's lengths to the routed modules, before a forward: each
+    // uses them for its next forward only, so no other forward inherits them.
+    void SetSequenceLengths(const std::shared_ptr<const SequenceLengths>& lengths) {
+        for (const size_t index : length_readers_)
+            if (auto* reader = dynamic_cast<SequenceLengthReader*>(LayerModule(index)))
+                reader->SetSequenceLengths(lengths);
+    }
+
     void SetLayerForwardObserver(LayerForwardObserver observer) {
         layer_forward_observer_ = std::move(observer);
     }
@@ -84,6 +99,7 @@ public:
 protected:
     LayerForwardObserver layer_forward_observer_;
     LayerBackwardObserver layer_backward_observer_;
+    std::vector<size_t> length_readers_;
 };
 
 class SequentialExecutableModel final : public IExecutableModel {

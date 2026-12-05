@@ -1,0 +1,28 @@
+{
+  "batch_size": 8,
+  "classes": 3,
+  "image_rows": false,
+  "input_shape": [
+    8
+  ],
+  "model": "lstm_text_padded",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Tokens"
+    },
+    {
+      "module": "layer1",
+      "node": "Recurrent"
+    },
+    {
+      "module": "layer2",
+      "node": "Head"
+    }
+  ],
+  "rows": 40,
+  "summary": "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 6, LSTM 5 (last real step), Dense 3; cross-entropy; Adam clip",
+  "task": "classification",
+  "token_ids": 20,
+  "token_padding": true
+}

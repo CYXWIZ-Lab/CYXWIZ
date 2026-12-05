@@ -1,0 +1,135 @@
+#pragma once
+
+// Which layers read a padded batch's lengths (Engine 2.0 core, TOFIX242 2.5f,
+// design "which modules read lengths", Q21): from a token input with a
+// padding contract (a Text Tokenizer's table, token sequences), along the
+// layers that keep the time axis, LSTM / GRU / RNN read them; the walk stops
+// at the first layer that ends or changes the time axis (a recurrent layer
+// without return_sequences, Flatten, reshapes, convolutions, pools,
+// reductions). Position-wise layers (Embedding, Positional Encoding, Layer
+// Norm, Dropout, Dense / Time Distributed, activations, the word + POS
+// fusion) and attention blocks keep the axis. The model builder routes the
+// lengths to these layers' modules, the placement declares their route, the
+// PyTorch export packs them.
+
+#include "code_export.h"
+#include "executable_model.h"
+#include "graph_compiler.h"
+
+#include <cyxwiz/sequence_lengths.h>
+#include <spdlog/spdlog.h>
+
+#include <algorithm>
+
+#include <map>
+#include <string>
+#include <vector>
+
+namespace cyxwiz {
+
+namespace sequence_length_detail {
+
+inline bool BoolParameter(const std::map<std::string, std::string>& parameters, const char* key) {
+    const auto it = parameters.find(key);
+    return it != parameters.end() && (it->second == "true" || it->second == "1");
+}
+
+}  // namespace sequence_length_detail
+
+inline bool ReadsSequenceLengths(gui::NodeType type, const std::map<std::string, std::string>& /*parameters*/) {
+    return type == gui::NodeType::LSTM || type == gui::NodeType::GRU || type == gui::NodeType::RNN;
+}
+
+inline bool KeepsSequenceAxis(gui::NodeType type, const std::map<std::string, std::string>& parameters) {
+    switch (type) {
+        case gui::NodeType::LSTM:
+        case gui::NodeType::GRU:
+        case gui::NodeType::RNN:
+            return sequence_length_detail::BoolParameter(parameters, "return_sequences");
+        case gui::NodeType::Concatenate:
+            // The word + POS fusion joins the two embeddings per token
+            return sequence_length_detail::BoolParameter(parameters, "sequence_feature_fusion");
+        case gui::NodeType::Embedding:
+        case gui::NodeType::PositionalEncoding:
+        case gui::NodeType::LayerNorm:
+        case gui::NodeType::Dropout:
+        case gui::NodeType::Dense:
+        case gui::NodeType::TimeDistributed:
+        case gui::NodeType::MultiHeadAttention:
+        case gui::NodeType::TransformerEncoder:
+        case gui::NodeType::TransformerDecoder:
+        case gui::NodeType::LinearAttention:
+        case gui::NodeType::ReLU:
+        case gui::NodeType::LeakyReLU:
+        case gui::NodeType::PReLU:
+        case gui::NodeType::ELU:
+        case gui::NodeType::SELU:
+        case gui::NodeType::GELU:
+        case gui::NodeType::Swish:
+        case gui::NodeType::Mish:
+        case gui::NodeType::Sigmoid:
+        case gui::NodeType::Tanh:
+        case gui::NodeType::Softmax:
+        case gui::NodeType::Identity:
+            return true;
+        default:
+            return false;
+    }
+}
+
+inline bool RunHasSequenceLengths(const TrainingConfiguration& config) {
+    return config.token_padding.has_value() || config.sequence_batch.enabled;
+}
+
+inline std::vector<bool> LayersReadingSequenceLengths(const TrainingConfiguration& config) {
+    std::vector<bool> reads(config.layers.size(), false);
+    if (!RunHasSequenceLengths(config) || !config.graph_op_node_ids.empty() ||
+        !config.multi_input_layer_node_ids.empty())
+        return reads;
+    for (size_t i = 0; i < config.layers.size(); ++i) {
+        const auto& layer = config.layers[i];
+        reads[i] = ReadsSequenceLengths(layer.type, layer.parameters);
+        if (!KeepsSequenceAxis(layer.type, layer.parameters)) break;
+    }
+    return reads;
+}
+
+// Routes the run's lengths to the modules of the layers that read them
+// (IExecutableModel::RouteSequenceLengths): the builder makes one
+// SequenceLengthReader module per reading layer type, in layer order, so the
+// k-th such layer is the k-th reader module. None when the two do not pair up
+// (a model built otherwise), with a warning.
+inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfiguration& config) {
+    const auto reads = LayersReadingSequenceLengths(config);
+    std::vector<bool> reading_layers;
+    for (size_t i = 0; i < config.layers.size(); ++i)
+        if (ReadsSequenceLengths(config.layers[i].type, config.layers[i].parameters)) reading_layers.push_back(reads[i]);
+    std::vector<size_t> reader_modules;
+    for (size_t m = 0; m < model.LayerCount(); ++m)
+        if (dynamic_cast<SequenceLengthReader*>(model.LayerModule(m))) reader_modules.push_back(m);
+    std::vector<size_t> routed;
+    if (reader_modules.size() == reading_layers.size()) {
+        for (size_t k = 0; k < reader_modules.size(); ++k)
+            if (reading_layers[k]) routed.push_back(reader_modules[k]);
+    } else if (std::find(reads.begin(), reads.end(), true) != reads.end()) {
+        spdlog::warn("ModelBuilder: {} layers read sequence lengths but the model has {} modules that take them; "
+                     "the padded rows are read whole",
+                     reading_layers.size(), reader_modules.size());
+    }
+    model.RouteSequenceLengths(std::move(routed));
+}
+
+// The export of a compiled run packs the rows for the layers that read the
+// lengths (CodeExportOptions::token_pad_id / packed_layer_nodes): the Text
+// Tokenizer's pad id, or the token sequences' word pad id.
+inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, CodeExportOptions& options) {
+    const auto reads = LayersReadingSequenceLengths(config);
+    options.packed_layer_nodes.clear();
+    options.token_pad_id.reset();
+    for (size_t i = 0; i < reads.size(); ++i)
+        if (reads[i]) options.packed_layer_nodes.push_back(config.layers[i].node_id);
+    if (options.packed_layer_nodes.empty()) return;
+    options.token_pad_id = config.token_padding ? config.token_padding->pad_id : config.sequence_batch.word_pad_id;
+}
+
+}  // namespace cyxwiz
