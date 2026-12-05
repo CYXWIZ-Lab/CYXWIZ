@@ -586,7 +586,6 @@ After successfully testing the P2P infrastructure:
 
 ## References
 
-- [P2P Workflow Design](../developers_docs/p2p_workflow/P2P_WORKFLOW_DESIGN.md)
 - [Protocol Definitions](../../cyxwiz-protocol/proto/execution.proto)
 - [JobExecutionService Implementation](../src/job_execution_service.cpp)
 

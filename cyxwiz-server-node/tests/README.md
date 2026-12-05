@@ -79,4 +79,5 @@ After successful P2P testing, proceed to:
 - **Phase 4**: Central Server Integration (JWT tokens, node assignment)
 - **Phase 5**: End-to-End Testing
 
-See `developers_docs/p2p_workflow/P2P_WORKFLOW_DESIGN.md` for the complete workflow design.
+The protocol is defined in `cyxwiz-protocol/proto/execution.proto`; the node's side is
+`src/job_execution_service.cpp`.

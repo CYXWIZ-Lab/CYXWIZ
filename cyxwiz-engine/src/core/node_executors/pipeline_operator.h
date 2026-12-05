@@ -20,7 +20,7 @@ namespace cyxwiz {
 class SparseFeatureDataset;
 
 /**
- * Pipeline band classification — see CLAUDE.md "Pipeline Architecture: Four Bands".
+ * Pipeline band classification — see docs/internals/decisions/0006-four-pipeline-bands.md.
  *
  * - Band1 (DataPrep):     stateless, cacheable, deterministic. Identical
  *                         behavior train/val/test. No phase flag.
@@ -106,8 +106,7 @@ struct PipelineOperatorExecutionContext {
  *   - Configure() reads parameters from the node's params map; same map the
  *     node editor and graph compiler use, so JSON round-trip is automatic.
  *
- * Subclasses implement a single operation per CLAUDE.md's
- * single-responsibility node rule. Multi-step transforms compose at the
+ * Subclasses implement a single operation (one concern per node). Multi-step transforms compose at the
  * graph level, not inside a single operator.
  */
 class IPipelineOperator {

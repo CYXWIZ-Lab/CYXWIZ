@@ -57,7 +57,7 @@ Release builds are produced on Windows Server 2022, Ubuntu 22.04, and macOS 15 r
 
 1. Download and extract `cyxwiz-setup-windows-x64.zip`, then run `cyxwiz-setup.exe`.
 2. Choose what to install. Per-user installs go to `%LOCALAPPDATA%\Programs\CyxWiz`, and the installer only accepts an empty folder or an existing CyxWiz install.
-3. Start CyxWiz from the Start Menu. **CyxWiz Installer** (same Start Menu folder) modifies, repairs, or uninstalls it; it is also listed under Settings > Apps. Uninstalling removes the install folder and keeps your Engine settings and data in `%LOCALAPPDATA%\CyxWiz`.
+3. Start CyxWiz from the Start Menu. **CyxWiz Installer** (same Start Menu folder) modifies, repairs, or uninstalls it; it is also listed under Settings > Apps. Uninstalling removes the install folder and keeps your Engine settings (`%APPDATA%\CyxWiz`) and data (`%LOCALAPPDATA%\CyxWiz`).
 
 The Microsoft Visual C++ runtime ships with CyxWiz; no separate redistributable is needed.
 
@@ -74,7 +74,7 @@ The binaries are not Apple-notarized. If macOS blocks the setup, allow it under 
 
 **Verify downloads.** Release metadata and packs are Ed25519-signed and checked by the setup and installer. Windows binaries are not Authenticode-signed; compare files against the release's `SHA256SUMS.txt` if you download them manually.
 
-**Which release?** Use the newest alpha. Alphas 1.0.3 and 1.0.4 have a Windows uninstall defect described in their release notes; if you still have one of them, back up `%LOCALAPPDATA%\CyxWiz` before uninstalling it.
+**Which release?** Use the newest alpha. Alphas 1.0.3 and 1.0.4 have a Windows uninstall defect described in their release notes; if you still have one of them, back up `%APPDATA%\CyxWiz` and `%LOCALAPPDATA%\CyxWiz` before uninstalling it.
 
 ## Use GPUs
 
