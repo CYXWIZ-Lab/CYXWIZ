@@ -3138,8 +3138,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"attention", "transformer", "self-attention"}, 0, false,
         "Trainable self-attention over a sequence tensor",
         "Connect one sequence tensor to Query. Studio uses it as query, key, and value. "
-        "For attention over another sequence use the Cross Attention node; attention masks "
-        "remain fail-closed.",
+        "For attention over another sequence use the Cross Attention node. On padded token rows a "
+        "bidirectional (not causal) attention gives the padded keys no attention, as PyTorch's "
+        "key_padding_mask; a causal one needs none.",
         "",
         {{"Query", PinType::Tensor, true,
           "Sequence tensor [batch, sequence, features], used as query, key, and value."},
@@ -3160,7 +3161,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Dropout", "Regularization", false, false},
          {"use_bias", "bool", "true", "Enable bias in the attention projections", {}, "",
           "Use Bias", "Advanced", false, true},
-         {"causal", "bool", "false", "Hide future positions (decoder / language-model attention). Off = bidirectional (encoder).", {}, "",
+         {"causal", "bool", "false", "Hide future positions (decoder / language-model attention). Off = bidirectional (encoder): "
+          "on padded token rows the padded keys are hidden instead.", {}, "",
           "Causal", "Attention", false, false},
          {"position_encoding", "enum", "none", "none (positions come from elsewhere), rope (rotary embedding on queries and keys) or alibi (linear distance penalty; needs causal).", {"none", "rope", "alibi"}, "",
           "Position Encoding", "Attention", false, false},
@@ -3182,7 +3184,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"transformer", "attention", "encoder"}, 0, false,
         "One trainable transformer encoder block for sequence tensors",
         "Connect Float32 [batch, sequence, d_model]. This node constructs one "
-        "self-attention/feed-forward block; stack nodes to create multiple layers.", "",
+        "self-attention/feed-forward block; stack nodes to create multiple layers. On padded token rows "
+        "the padded keys get no attention, as PyTorch's src_key_padding_mask.", "",
         {{"Input", PinType::Tensor, true, "Float32 sequence [batch, sequence, d_model]."}},
         {{"Output", PinType::Tensor, true, "Same-shape encoded Float32 sequence."}},
         {{"d_model", "int", "512", "Required input/output feature width", {}, "1-65536",
@@ -3318,7 +3321,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           {"elu", "relu"}, "", "Feature Map", "Attention", true, false},
          {"eps", "float", "1e-6", "Added to each normaliser to avoid division by zero", {}, "0.0-1.0",
           "Epsilon", "Advanced", false, true},
-         {"causal", "bool", "false", "Attend to the current and earlier positions only", {}, "",
+         {"causal", "bool", "false", "Attend to the current and earlier positions only. Off: every position, and on "
+          "padded token rows the padded keys are left out of the sums.", {}, "",
           "Causal", "Attention", false, false},
          {"use_bias", "bool", "true", "Enable bias in the Q, K, V and output projections", {}, "",
           "Use Bias", "Advanced", false, true}},

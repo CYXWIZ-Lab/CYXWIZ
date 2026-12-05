@@ -196,6 +196,9 @@ inline std::vector<NeuralOpRequest> ProviderRequestsForLayer(const TrainingConfi
             return provider_placement_detail::Conv2dRequests(config, index, target);
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::TransformerDecoder:
+            // Padded keys run the ArrayFire masked path on the device until
+            // the fused kernels take key lengths (TOFIX242 2.5g / 2.5h).
+            if (LayersReadingSequenceLengths(config)[index]) return {};
             return provider_placement_detail::AttentionRequests(config, layer, target);
         default:
             return {};

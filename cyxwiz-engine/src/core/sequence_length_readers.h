@@ -3,7 +3,10 @@
 // Which layers read a padded batch's lengths (Engine 2.0 core, TOFIX242 2.5f,
 // design "which modules read lengths", Q21): from a token input with a
 // padding contract (a Text Tokenizer's table, token sequences), along the
-// layers that keep the time axis, LSTM / GRU / RNN read them; the walk stops
+// layers that keep the time axis, LSTM / GRU / RNN read them (2.5f), and so do
+// non-causal Multi-Head Attention, Transformer Encoder and non-causal Linear
+// Attention (2.5g: padded keys get no attention; a causal attention needs no
+// key mask, Q26); the walk stops
 // at the first layer that ends or changes the time axis (a recurrent layer
 // without return_sequences, Flatten, reshapes, convolutions, pools,
 // reductions). Position-wise layers (Embedding, Positional Encoding, Layer
@@ -36,8 +39,18 @@ inline bool BoolParameter(const std::map<std::string, std::string>& parameters, 
 
 }  // namespace sequence_length_detail
 
-inline bool ReadsSequenceLengths(gui::NodeType type, const std::map<std::string, std::string>& /*parameters*/) {
-    return type == gui::NodeType::LSTM || type == gui::NodeType::GRU || type == gui::NodeType::RNN;
+// A layer of this type is built as a module that can take the lengths (one
+// SequenceLengthReader module per such layer, in layer order).
+inline bool TakesSequenceLengths(gui::NodeType type) {
+    return type == gui::NodeType::LSTM || type == gui::NodeType::GRU || type == gui::NodeType::RNN ||
+           type == gui::NodeType::MultiHeadAttention || type == gui::NodeType::TransformerEncoder ||
+           type == gui::NodeType::LinearAttention;
+}
+
+inline bool ReadsSequenceLengths(gui::NodeType type, const std::map<std::string, std::string>& parameters) {
+    if (type == gui::NodeType::MultiHeadAttention || type == gui::NodeType::LinearAttention)
+        return !sequence_length_detail::BoolParameter(parameters, "causal");
+    return TakesSequenceLengths(type);
 }
 
 inline bool KeepsSequenceAxis(gui::NodeType type, const std::map<std::string, std::string>& parameters) {
@@ -96,14 +109,14 @@ inline std::vector<bool> LayersReadingSequenceLengths(const TrainingConfiguratio
 
 // Routes the run's lengths to the modules of the layers that read them
 // (IExecutableModel::RouteSequenceLengths): the builder makes one
-// SequenceLengthReader module per reading layer type, in layer order, so the
-// k-th such layer is the k-th reader module. None when the two do not pair up
+// SequenceLengthReader module per layer that takes them, in layer order, so
+// the k-th such layer is the k-th reader module. None when the two do not pair up
 // (a model built otherwise), with a warning.
 inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfiguration& config) {
     const auto reads = LayersReadingSequenceLengths(config);
     std::vector<bool> reading_layers;
     for (size_t i = 0; i < config.layers.size(); ++i)
-        if (ReadsSequenceLengths(config.layers[i].type, config.layers[i].parameters)) reading_layers.push_back(reads[i]);
+        if (TakesSequenceLengths(config.layers[i].type)) reading_layers.push_back(reads[i]);
     std::vector<size_t> reader_modules;
     for (size_t m = 0; m < model.LayerCount(); ++m)
         if (dynamic_cast<SequenceLengthReader*>(model.LayerModule(m))) reader_modules.push_back(m);

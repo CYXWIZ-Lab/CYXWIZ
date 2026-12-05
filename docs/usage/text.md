@@ -254,6 +254,20 @@ read the lengths, and neither do graphs with branches. Such a layer trains on
 ArrayFire on the chosen device ([what runs where on a GPU](gpu_providers.md)).
 The PyTorch export packs the rows the same way.
 
+## Attention on tokens
+
+On padded token rows a Multi-Head Attention (not causal), a Transformer
+Encoder and a Linear Attention (not causal) give the padded keys no attention,
+as PyTorch's `key_padding_mask` / `src_key_padding_mask`: each row's real
+tokens give what the row gives alone, and a padded token gets no gradient
+when its own output takes none. The padded positions themselves are still
+computed (from the real keys), as PyTorch's standard path does, so a Flatten
+after the encoder reads them. A causal attention (a language model) needs no
+key mask: no real token sees a later pad, and it trains exactly as before.
+Attention over padded keys runs ArrayFire's masked path on the chosen device
+for now ([what runs where on a GPU](gpu_providers.md)). The PyTorch export
+passes the same masks.
+
 ## The nodes
 
 | Look | Node | What it adds |

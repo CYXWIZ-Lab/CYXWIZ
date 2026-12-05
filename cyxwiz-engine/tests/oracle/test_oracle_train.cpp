@@ -312,9 +312,74 @@ ZooModel LstmTextPadded() {
     return With(g, model);
 }
 
+// Padded token rows as above through an embedding and a transformer encoder
+// (d 8, 2 heads, ff 16): the padded keys get no attention (PyTorch's
+// src_key_padding_mask), padded queries are computed as torch's standard
+// path does; Flatten, Dense 3; cross-entropy; SGD with momentum and clipping.
+ZooModel TransformerTextPadded() {
+    GraphBuilder g;
+    const int data = g.Data({8});
+    const int last = g.Chain(data, {g.Add(NodeType::Embedding, "Tokens", {{"num_embeddings", "20"}, {"embedding_dim", "8"}}),
+                                    g.Add(NodeType::TransformerEncoder, "Encoder",
+                                          {{"d_model", "8"}, {"num_heads", "2"}, {"dim_feedforward", "16"},
+                                           {"dropout", "0.0"}, {"ffn_dropout", "0.0"}}),
+                                    g.Add(NodeType::Flatten, "Flatten"),
+                                    g.Add(NodeType::Dense, "Head", {{"units", "3"}})});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    // SGD: the key bias's gradient is 0 in exact arithmetic (a softmax
+    // ignores a constant per query), and Adam would scale its rounding noise
+    // up to full steps.
+    const int sgd = g.Add(NodeType::SGD, "SGD",
+                          {{"learning_rate", "0.1"}, {"momentum", "0.9"}, {"grad_clip_norm", "1.0"}});
+    g.Finish(data, last, loss, sgd);
+    ZooModel model;
+    model.name = "transformer_text_padded";
+    model.summary = "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 8, transformer encoder "
+                    "(d 8, 2 heads, ff 16; padded keys hidden), Flatten, Dense 3; cross-entropy; SGD momentum clip";
+    model.input_shape = {8};
+    model.token_ids = 20;
+    model.token_padding = true;
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
+// The same rows through a (non-causal) Multi-Head Attention: padded keys
+// hidden (PyTorch's key_padding_mask).
+ZooModel MhaTextPadded() {
+    GraphBuilder g;
+    const int data = g.Data({8});
+    const int last = g.Chain(data, {g.Add(NodeType::Embedding, "Tokens", {{"num_embeddings", "20"}, {"embedding_dim", "8"}}),
+                                    g.Add(NodeType::MultiHeadAttention, "Attention",
+                                          {{"embed_dim", "8"}, {"num_heads", "2"}, {"dropout", "0.0"}}),
+                                    g.Add(NodeType::Flatten, "Flatten"),
+                                    g.Add(NodeType::Dense, "Head", {{"units", "3"}})});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    // SGD: the key bias's gradient is 0 in exact arithmetic (a softmax
+    // ignores a constant per query), and Adam would scale its rounding noise
+    // up to full steps.
+    const int sgd = g.Add(NodeType::SGD, "SGD",
+                          {{"learning_rate", "0.1"}, {"momentum", "0.9"}, {"grad_clip_norm", "1.0"}});
+    g.Finish(data, last, loss, sgd);
+    ZooModel model;
+    model.name = "mha_text_padded";
+    model.summary = "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 8, multi-head attention "
+                    "(8, 2 heads; padded keys hidden), Flatten, Dense 3; cross-entropy; SGD momentum clip";
+    model.input_shape = {8};
+    model.token_ids = 20;
+    model.token_padding = true;
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
 std::vector<ZooModel> Zoo() {
     return {MlpBatchNorm(), GruRegressor(), TransformerClassifier(), ResNetBlock(), BiLstmClassifier(),
-            BiLstmTagger(), LstmTextPadded()};
+            BiLstmTagger(), LstmTextPadded(), TransformerTextPadded(), MhaTextPadded()};
 }
 
 // The run's token contract, as the Engine's data gives it: a token-tagging

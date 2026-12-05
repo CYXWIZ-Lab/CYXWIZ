@@ -402,6 +402,24 @@ void TestSequenceLengthPlacement() {
     config.token_padding = cyxwiz::TokenPadding{0};
     Check(cyxwiz::ProviderRequestsForLayer(config, 1, target).empty(),
           "an LSTM reading a Text Tokenizer table's lengths asks no provider");
+
+    // Attention over padded keys runs the ArrayFire masked path (the fused
+    // kernels take no key lengths yet); a causal one reads no lengths and asks
+    // as before (TOFIX242 2.5g, Q26).
+    cyxwiz::CompiledLayer attention;
+    attention.type = gui::NodeType::MultiHeadAttention;
+    attention.input_shape = {6, 8};
+    attention.parameters = {{"embed_dim", "8"}, {"num_heads", "2"}, {"dropout", "0.0"}};
+    config.layers = {embedding, attention};
+    config.token_padding.reset();
+    Check(cyxwiz::ProviderRequestsForLayer(config, 1, target).size() == 2,
+          "a Multi-Head Attention on rows without lengths asks for its fused forward and backward");
+    config.token_padding = cyxwiz::TokenPadding{0};
+    Check(cyxwiz::ProviderRequestsForLayer(config, 1, target).empty(),
+          "a Multi-Head Attention over padded keys asks no provider");
+    config.layers[1].parameters["causal"] = "true";
+    Check(cyxwiz::ProviderRequestsForLayer(config, 1, target).size() == 2,
+          "a causal Multi-Head Attention reads no lengths and asks as before");
 }
 
 } // namespace

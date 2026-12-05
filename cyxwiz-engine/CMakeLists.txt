@@ -6802,6 +6802,21 @@ set_target_properties(test_computation_truth_recurrent_states PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Test: attention over padded token rows against each row alone (TOFIX242 2.5g) =====
+add_executable(test_computation_truth_attention_padding
+    tests/computation_truth/test_computation_truth_attention_padding.cpp
+)
+target_include_directories(test_computation_truth_attention_padding PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+)
+target_link_libraries(test_computation_truth_attention_padding PRIVATE cyxwiz-backend)
+if(WIN32)
+    target_compile_definitions(test_computation_truth_attention_padding PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_computation_truth_attention_padding PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # ===== Test: LSTM / GRU modules against PyTorch (TOFIX140 recurrent on the device) =====
 set(CYXWIZ_RECURRENT_PYTORCH_FIXTURE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/recurrent_pytorch.json"
@@ -9850,6 +9865,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_recurrent
     test_computation_truth_recurrent_states
     test_computation_truth_recurrent_dropout
+    test_computation_truth_attention_padding
     test_computation_truth_roc_pr
     test_computation_truth_signal
     test_computation_truth_spatial_layers

@@ -994,7 +994,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     code += "        closest = 2 ** math.floor(math.log2(self.nhead))\n";
     code += "        return power_of_two(closest) + power_of_two(2 * closest)[0::2][:self.nhead - closest]\n";
     code += "\n";
-    code += "    def forward(self, x, key=None, value=None, need_weights=False):\n";
+    code += "    def forward(self, x, key=None, value=None, need_weights=False, key_padding_mask=None):\n";
     code += "        batch, seq, width = x.shape\n";
     code += "        q = self.q_proj(x).view(batch, seq, self.nhead, self.head_dim).transpose(1, 2)\n";
     code += "        k = self.k_proj(x).view(batch, seq, self.kv_heads, self.head_dim).transpose(1, 2)\n";
@@ -1017,6 +1017,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     code += "            if self.sliding_window > 0:\n";
     code += "                hidden = hidden | (pos[:, None] - pos[None, :] >= self.sliding_window)\n";
     code += "            scores = scores.masked_fill(hidden, float('-inf'))\n";
+    code += "        if key_padding_mask is not None:  # True: a pad key, no attention\n";
+    code += "            scores = scores.masked_fill(key_padding_mask[:, None, None, :], float('-inf'))\n";
     code += "        context = self.dropout(torch.softmax(scores, -1)) @ v\n";
     code += "        return self.out_proj(context.transpose(1, 2).reshape(batch, seq, width)), None\n";
     code += "\n";
@@ -1238,6 +1240,14 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 " (the Engine reads the same lengths)\n";
         code += "        lengths = ((x if x.dim() == 2 else x[..., 0]) != " + pad + ").sum(dim=1).clamp(min=1).cpu()\n";
         code += "        steps = x.size(1)\n";
+        bool attention = false;
+        for (const int id : options_.packed_layer_nodes)
+            if (const MLNode* n = FindNodeById(id))
+                attention = attention || n->type == NodeType::MultiHeadAttention ||
+                            n->type == NodeType::TransformerEncoder;
+        if (attention)
+            code += "        key_padding = torch.arange(steps, device=x.device)[None, :] >= "
+                    "lengths.to(x.device)[:, None]  # True: a pad key, no attention\n";
     }
     layer_idx = 0;
     std::string unwritten_layer;  // the first model layer the forward has no code for
@@ -1374,7 +1384,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
 
             // ===== Transformer Layers =====
             case NodeType::TransformerEncoder:
-                code += "        x = self.layer" + std::to_string(layer_idx++) + "(x)\n";
+                code += "        x = self.layer" + std::to_string(layer_idx++) +
+                        (packed(node->id) ? "(x, src_key_padding_mask=key_padding)\n" : "(x)\n");
                 break;
 
             case NodeType::TransformerDecoder:
@@ -1413,7 +1424,10 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
 
             // ===== Attention =====
             case NodeType::MultiHeadAttention:
-                code += "        x, _ = self.layer" + std::to_string(layer_idx++) + "(x, x, x)  # self-attention\n";
+                code += "        x, _ = self.layer" + std::to_string(layer_idx++) +
+                        (packed(node->id) ? "(x, x, x, key_padding_mask=key_padding)  # self-attention, pad keys "
+                                            "hidden\n"
+                                          : "(x, x, x)  # self-attention\n");
                 break;
 
             // ===== Signal / Control Nodes =====

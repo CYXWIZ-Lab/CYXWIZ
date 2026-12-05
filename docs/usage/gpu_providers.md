@@ -11,9 +11,9 @@ changes for you.
 | RNN / LSTM / GRU on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` (a stacked one-direction layer with dropout: ArrayFire, which drops between its layers; a layer reading padded token rows' lengths: ArrayFire, the provider runs whole sequences) |
 | Conv2D on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` |
 | RNN / LSTM / GRU on an OpenCL GPU | `cyxwiz.opencl-cell` (with dropout and padded token rows as on CUDA) |
-| Attention (MultiHeadAttention with a causal or no mask, a decoder block's self-attention) on CUDA | `cyxwiz.nvidia-cublas-cell` |
-| Attention on an OpenCL GPU | `cyxwiz.opencl-cell` |
-| Attention on oneAPI | `cyxwiz.oneapi-sycl-attention` |
+| Attention (MultiHeadAttention with a causal or no mask, a decoder block's self-attention) on CUDA | `cyxwiz.nvidia-cublas-cell` (attention over padded token rows' keys: ArrayFire's masked path on the device) |
+| Attention on an OpenCL GPU | `cyxwiz.opencl-cell` (padded keys as on CUDA) |
+| Attention on oneAPI | `cyxwiz.oneapi-sycl-attention` (padded keys as on CUDA) |
 | PPO's networks (Dense + activations, up to 256 units), its sampling, loss, GAE and Adam on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` |
 
 ## The NVIDIA provider

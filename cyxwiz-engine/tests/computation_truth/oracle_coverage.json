@@ -1182,7 +1182,7 @@
    "gap": "no oracle test found: only the out-of-ctest Python driver (reference/verify_transformer_stacks.py) touches learned positions"
   },
   "LinearAttentionModule": {
-   "checks": "graph -> Linear Attention -> Flatten -> Dense -> MSE: forward, input gradient, parameter gradients vs a PyTorch full-kernel reference (4 cases: elu/relu, causal or not, 1-4 heads); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "graph -> Linear Attention -> Flatten -> Dense -> MSE: forward, input gradient, parameter gradients vs a PyTorch full-kernel reference (4 cases: elu/relu, causal or not, 1-4 heads); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); padded token rows (not causal): the padded keys count 0 in the sums: each row gives what it gives alone, no gradient at the pads, the weight gradients the rows' sums (test_computation_truth_attention_padding, engine vs engine on the fixture-checked module)",
    "evidence": [
     {
      "test": "test_linear_attention_training",
@@ -1379,7 +1379,17 @@
    ]
   },
   "MultiHeadAttentionModule": {
-   "gap": "no oracle: test_transformer_constructor only compares the module with MultiHeadAttentionLayer (engine vs engine); the layer it wraps is checked in test_computation_truth_transformer_primitives"
+   "checks": "level 2: an embedding, a non-causal multi-head attention over padded token rows (padded keys hidden), Flatten and a head trained 5 steps vs PyTorch running the Engine's export with key_padding_mask (SGD momentum, clip); the padded batch gives each row's tokens what the row gives alone, no gradient at the pads, the weight gradients the rows' sums, and a causal attention is bit for bit unchanged by lengths (test_computation_truth_attention_padding, engine vs engine)",
+   "evidence": [
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/mha_text_padded"
+     ]
+    }
+   ],
+   "gap": "the module's options beyond padding (RoPE, ALiBi, QK-norm, GQA) have no PyTorch oracle of their own; its layer is checked in test_computation_truth_transformer_primitives"
   },
   "NAdamOptimizer": {
    "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss; 3-step fixture; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
@@ -2037,7 +2047,7 @@
    "gap": "checked through its Module wrapper only; test_transformer_constructor / test_transformer_dropout are engine vs engine (the dropout PyTorch driver verify_transformer_dropout.py is not run by ctest)"
   },
   "TransformerEncoderModule": {
-   "checks": "one-block forward and two-block stack backward (input and parameter gradients) vs PyTorch, BERT head logits; inline reference: live LibTorch in Release builds with CYXWIZ_HAS_PYTORCH, else torch-derived constants; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export",
+   "checks": "one-block forward and two-block stack backward (input and parameter gradients) vs PyTorch, BERT head logits; inline reference: live LibTorch in Release builds with CYXWIZ_HAS_PYTORCH, else torch-derived constants; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export; padded token rows: padded keys hidden (src_key_padding_mask) at level 2 (transformer_text_padded), and each row as alone, no gradient at the pads (test_computation_truth_attention_padding)",
    "evidence": [
     {
      "test": "test_computation_truth_transformer_primitives"
@@ -2046,7 +2056,8 @@
      "test": "test_oracle_train",
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
-      "models/transformer_classifier"
+      "models/transformer_classifier",
+      "models/transformer_text_padded"
      ]
     }
    ],

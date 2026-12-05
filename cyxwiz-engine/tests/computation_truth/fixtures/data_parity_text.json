@@ -518,7 +518,7 @@
   "39": 1.0
  },
  "training": {
-  "export_sha256": "b5c9bd81ded2d32a0a7373aba6eefa7d999839844d946e63a0cb3e511da57901",
+  "export_sha256": "ec2e2f51fa09672eb5f192c0615380718eb66e91c7b52648befa99d6e473dce7",
   "init_weights": "text_model_init.pth",
   "tolerance": {
    "atol": 2e-05,

@@ -30,7 +30,7 @@ not expect it to reproduce a Multi-Head Attention model's numbers.
 | `embed_dim` (512) | feature width of the input (must match it) |
 | `num_heads` (8) | heads; `embed_dim` must divide evenly |
 | `feature_map` (elu) | `elu`: `phi(x) = elu(x) + 1`, always positive (the paper's choice). `relu`: `phi(x) = max(x, 0)`; sparser, but a query whose features are all zero returns zeros |
-| `causal` (off) | each position attends to itself and earlier positions only (for next-token models) |
+| `causal` (off) | each position attends to itself and earlier positions only (for next-token models). Off on padded token rows: the padded keys are left out of the sums (their `phi(k)` and values count 0), so a row gives what it gives alone; on, the padding needs no mask (no real position sees a later one) |
 | `eps` (1e-6, Advanced) | added to each normaliser so it can never divide by zero |
 | `use_bias` (on, Advanced) | bias in the Q, K, V and output projections |
 

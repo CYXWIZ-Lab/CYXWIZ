@@ -248,6 +248,17 @@ Tensor MultiHeadAttentionLayer::Forward(const Tensor& query, const Tensor& key,
         }
     }
 
+    // The keys' lengths, for this Forward only
+    forward_key_lengths_ = std::move(key_lengths_);
+    key_lengths_.reset();
+    if (forward_key_lengths_ &&
+        (forward_key_lengths_->Batch() != k_shape[0] || forward_key_lengths_->MaxLength() != k_shape[1])) {
+        throw std::invalid_argument("MultiHeadAttention: the key lengths are for " +
+                                    std::to_string(forward_key_lengths_->Batch()) + " rows of " +
+                                    std::to_string(forward_key_lengths_->MaxLength()) + " keys, the keys are " +
+                                    std::to_string(k_shape[0]) + " rows of " + std::to_string(k_shape[1]));
+    }
+
     try {
         return ForwardArrayFire(query, key, value, attn_mask);
     } catch (const af::exception& e) {

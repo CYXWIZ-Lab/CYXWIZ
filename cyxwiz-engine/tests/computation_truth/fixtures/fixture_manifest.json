@@ -58,37 +58,37 @@
    "live_skip": "needs the Palmer penguins CSV (not committed): py -3.12 generate_cross_validation_fixtures.py path/to/penguins.csv"
   },
   "data_parity_audio.json": {
-   "fixture_sha256": "4fafcb51d84fb82c0c9d33fe2c5c519ea893d44f28da07620681788f519dcd06",
+   "fixture_sha256": "161fb5497cd9453ab9f46b0bfc78a267af3f5f5f45de1aedf7d00eaaf796afc4",
    "generator": "reference/generate_data_parity_kinds.py",
    "generator_sha256": "efcd41d432f9e77dbbec709ab439e4fd6ef339321e8df16fbb14eca945dc036a",
    "note": "also writes the audio input files under data_parity/; batch level, test_oracle_data"
   },
   "data_parity_image.json": {
-   "fixture_sha256": "d1009a5b81548e934cc8e08ab3177212118a8bd579a0f1a245c2b3a02e7f7d02",
+   "fixture_sha256": "8325737f20df3cf3845d69f01f3552938b3fa103636fd481b222285cf562dd80",
    "generator": "reference/generate_data_parity_kinds.py",
    "generator_sha256": "efcd41d432f9e77dbbec709ab439e4fd6ef339321e8df16fbb14eca945dc036a",
    "note": "also writes the image input files under data_parity/; batch level, test_oracle_data"
   },
   "data_parity_series.json": {
-   "fixture_sha256": "29ce94030e3aa9ab8db5ccc36a9b241eed88590eedc00bca19f0844f3f7f4682",
+   "fixture_sha256": "17a92666130ba6c59c50e9db719bcbdefdd0aeceb4ed35b7142eae8020397590",
    "generator": "reference/generate_data_parity_kinds.py",
    "generator_sha256": "efcd41d432f9e77dbbec709ab439e4fd6ef339321e8df16fbb14eca945dc036a",
    "note": "also writes the series input files under data_parity/; batch level, test_oracle_data"
   },
   "data_parity_sparse.json": {
-   "fixture_sha256": "045e6fde944b7a6d8838d0dca21484cea693dfb041339022353397403564e16b",
+   "fixture_sha256": "3a39c1fe8dbcd0b46de225b6aa126c71507ceab19857d1f0927f777b77b950f4",
    "generator": "reference/generate_data_parity_kinds.py",
    "generator_sha256": "efcd41d432f9e77dbbec709ab439e4fd6ef339321e8df16fbb14eca945dc036a",
    "note": "also writes the sparse input files under data_parity/; batch level, test_oracle_data"
   },
   "data_parity_tabular_pytorch.json": {
-   "fixture_sha256": "1975c3df2dbaef3e57ba83e3a6a7453fde5428746638b979162f541e506dece9",
+   "fixture_sha256": "4e00c0516b9ff8caf965c1b92fcddbed7b5d34461bc30a2a0eb2eec42865f836",
    "generator": "reference/generate_data_parity_fixtures.py",
    "generator_sha256": "d6b6f8f279ea9d983940ca8f5f05390ce9c87139ebcd4d45cd92c1ced2bf4ed0",
    "note": "also writes data_parity/tabular.csv and tabular_mlp_init.pth; made from the committed export data_parity/tabular_mlp.py (test_oracle_data --write-exports)"
   },
   "data_parity_text.json": {
-   "fixture_sha256": "ea5a64f349dea1da01e6042accf47b78ec2f93eb55e73c9d4ab27ac210ef2806",
+   "fixture_sha256": "bd7080641dfe885fc62ea6ec28a099a01c3e175a4e199b3c4ab09a82e5c850c0",
    "generator": "reference/generate_data_parity_kinds.py",
    "generator_sha256": "efcd41d432f9e77dbbec709ab439e4fd6ef339321e8df16fbb14eca945dc036a",
    "note": "also writes the text input files under data_parity/; batch level, test_oracle_data"
@@ -366,7 +366,7 @@
    "generator_sha256": "079aee832c7fb114f96a2ca42c8398821eff198a2322d694b639aaab8b672e0e"
   },
   "train_trajectory_pytorch.json": {
-   "fixture_sha256": "45a0afff42a3803c4b96b28df599a07b6516141fa829e4b9ffdd33e7aff9a543",
+   "fixture_sha256": "b9354d04a0f1d44a70d90ff2915ff9389911cbebad6e168c2ef29f228ac1e5c2",
    "generator": "reference/generate_train_trajectory_fixtures.py",
    "generator_sha256": "4dce97c15cfec2d31af8cf7b135fcb4396edbdef3c7199335cce5f36f05b6a1e",
    "note": "made from the committed exports in train_trajectory/ (test_oracle_train --write-exports); the test checks a fresh export equals them and the fixture's export_sha256"

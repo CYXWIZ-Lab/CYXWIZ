@@ -218,8 +218,9 @@ Tensor MultiHeadAttentionLayer::ForwardArrayFire(
         qh = ApplyRotary(qh, rope_base_, 1.0f, RotaryDims());
         kh = ApplyRotary(kh, rope_base_, 1.0f, RotaryDims());
     }
-    // Fused provider path: the declared mask is rebuilt inside the kernel.
-    if (fused_declared_ && (fused_causal_ || mask == nullptr)) {
+    // Fused provider path: the declared mask is rebuilt inside the kernel. A
+    // batch with key lengths runs here, on ArrayFire (TOFIX242 2.5g).
+    if (fused_declared_ && (fused_causal_ || mask == nullptr) && !forward_key_lengths_) {
         af::array context_heads;
         if (TryFusedAttention(&qh, &kh, &vh, query.Shape()[0], query.Shape()[1], key.Shape()[1], 0,
                               fused_causal_, fused_window_, &context_heads)) {
@@ -255,6 +256,14 @@ Tensor MultiHeadAttentionLayer::ForwardArrayFire(
     }
     if (mask) {
         scores = scores + af::tile(mask->GetSemanticArray(), af::dim4(1, 1, qh.dims(2), num_heads_));
+    }
+    if (forward_key_lengths_) {
+        // Keys past each row's length: -infinity by a select (never -inf * 0),
+        // [1, Sk, B] over the queries and heads; a row keeps at least one key.
+        const af::array valid = af::reorder(forward_key_lengths_->Valid().GetSemanticArray(), 2, 1, 0);
+        const af::array key_bias = af::select(valid > 0.5f, af::constant(0.0f, valid.dims(), f32),
+                                              -static_cast<double>(std::numeric_limits<float>::infinity()));
+        scores = scores + af::tile(key_bias, af::dim4(qh.dims(0), 1, 1, num_heads_));
     }
     af::array row_max = af::max(scores, 1);
     af::array fully_blocked;

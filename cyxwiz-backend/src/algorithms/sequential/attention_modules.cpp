@@ -74,7 +74,10 @@ MultiHeadAttentionModule::MultiHeadAttentionModule(size_t embed_dim, size_t num_
 
 Tensor MultiHeadAttentionModule::Forward(const Tensor& input) {
     input_cache_ = input.Clone();
+    std::shared_ptr<const SequenceLengths> lengths = std::move(lengths_);
+    lengths_.reset();
     if (!options_.causal) {
+        layer_->SetSequenceLengths(std::move(lengths));
         return layer_->Forward(input);
     }
     const auto& shape = input.Shape();
@@ -270,6 +273,19 @@ Tensor LinearAttentionModule::Forward(const Tensor& input) {
     };
     phi_q_ = phi(q_pre_);
     phi_k_ = phi(k_pre_);
+    // A padded batch, non-causal: the keys past each row's length count 0 in
+    // the sums (TOFIX242 2.5g); the mask is the keys' own head layout.
+    const std::shared_ptr<const SequenceLengths> lengths = std::move(lengths_);
+    lengths_.reset();
+    key_mask_ = Tensor();
+    if (lengths && !causal_) {
+        if (lengths->Batch() != shape[0] || lengths->MaxLength() != seq) {
+            throw std::invalid_argument("LinearAttention: the sequence lengths do not fit the input");
+        }
+        key_mask_ = SplitHeads(Tensor::Ones({shape[0] * seq, embed_dim_}, DataType::Float32) *
+                               lengths->Valid().Reshape({shape[0] * seq, 1}));
+        phi_k_ = phi_k_ * key_mask_;
+    }
     Tensor numerator;
     if (causal_) {
         // A = (phi(Q) phi(K)^T) masked to j <= i; out = A V / (A 1 + eps).
@@ -333,6 +349,7 @@ Tensor LinearAttentionModule::Backward(const Tensor& grad_output) {
         return feature_map_ == FeatureMap::Relu ? x.Clip(0.0f, kLinearAttentionUnbounded).Sign()
                                                 : x.Clip(-kLinearAttentionUnbounded, 0.0f).Exp();
     };
+    if (!key_mask_.Shape().empty()) d_phi_k = d_phi_k * key_mask_;
     const Tensor dq = JoinHeads(d_phi_q * phi_grad(q_pre_));
     const Tensor dk = JoinHeads(d_phi_k * phi_grad(k_pre_));
     const Tensor dx = project_backward(dq, rows_, "q") + project_backward(dk, rows_, "k") +

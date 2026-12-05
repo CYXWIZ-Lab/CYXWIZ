@@ -36,7 +36,9 @@ namespace cyxwiz::plugin {
 // LSTMModule / GRUModule / RNNModule a dropout constructor argument.
 // 1.5: LSTMLayer / GRULayer / RNNLayer gained their sequence lengths (members
 // and SetSequenceLengths), LSTMModule / GRUModule / RNNModule derive from
-// SequenceLengthReader (sequence_lengths.h; Module itself is unchanged).
+// SequenceLengthReader (sequence_lengths.h; Module itself is unchanged);
+// MultiHeadAttentionLayer, TransformerEncoderLayer and the attention modules
+// likewise (no release between the two: one version).
 inline constexpr int kFingerprintApiMajor = 1;
 inline constexpr int kFingerprintApiMinor = 5;
 

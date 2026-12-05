@@ -978,7 +978,7 @@ private:
  */
 // Attention/transformer module dimensions must fit a positive int. Invalid
 // widths, head counts and dropout throw; construction never repairs architecture.
-class CYXWIZ_API TransformerEncoderModule : public Module {
+class CYXWIZ_API TransformerEncoderModule : public Module, public SequenceLengthReader {
 public:
     TransformerEncoderModule(size_t d_model, size_t num_heads,
                              size_t dim_feedforward = 2048,
@@ -990,6 +990,10 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // A padded batch's lengths for the next Forward (TOFIX242 2.5g): its
+    // self-attention gives padded keys no attention (PyTorch's
+    // src_key_padding_mask). Null: every key is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
@@ -1002,6 +1006,7 @@ public:
     LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
 
 private:
+    std::shared_ptr<const SequenceLengths> lengths_;  // for the next Forward only
     std::unique_ptr<TransformerEncoderLayer> layer_;
     size_t d_model_;
     size_t num_heads_;
@@ -1078,7 +1083,7 @@ struct CYXWIZ_API MultiHeadAttentionOptions {
     float logit_softcap = 0.0f;
 };
 
-class CYXWIZ_API MultiHeadAttentionModule : public Module {
+class CYXWIZ_API MultiHeadAttentionModule : public Module, public SequenceLengthReader {
 public:
     MultiHeadAttentionModule(size_t embed_dim, size_t num_heads,
                              float dropout = 0.0f,
@@ -1088,6 +1093,11 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // A padded batch's lengths for the next Forward (TOFIX242 2.5g): a
+    // non-causal attention gives padded keys no attention (PyTorch's
+    // key_padding_mask); a causal one needs none (no real query sees a later
+    // pad) and ignores them. Null: every key is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
@@ -1106,6 +1116,7 @@ public:
     void ResetIncrementalState() override;
 
 private:
+    std::shared_ptr<const SequenceLengths> lengths_;  // for the next Forward only
     std::unique_ptr<MultiHeadAttentionLayer> layer_;
     size_t embed_dim_;
     size_t num_heads_;
@@ -1156,7 +1167,7 @@ private:
  * masked T x T form, O(T^2 d), the same result. Parameters W_q, b_q, ..., W_o,
  * b_o with weights [out, in] as torch.nn.Linear.
  */
-class CYXWIZ_API LinearAttentionModule : public Module {
+class CYXWIZ_API LinearAttentionModule : public Module, public SequenceLengthReader {
 public:
     enum class FeatureMap { EluPlusOne, Relu };
 
@@ -1165,6 +1176,10 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // A padded batch's lengths for the next Forward (TOFIX242 2.5g): a
+    // non-causal linear attention leaves padded keys out of its sums (their
+    // phi(K) and V rows count 0); a causal one ignores them.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
@@ -1176,6 +1191,8 @@ public:
     LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
 
 private:
+    std::shared_ptr<const SequenceLengths> lengths_;  // for the next Forward only
+    Tensor key_mask_;  // [B * H, T, head_dim]: 1 at a real key, 0 at a pad (empty: none)
     Tensor Project(const Tensor& rows, const std::string& name) const;
     Tensor SplitHeads(const Tensor& rows) const;
     Tensor JoinHeads(const Tensor& heads) const;

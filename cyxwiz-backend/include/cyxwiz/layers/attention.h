@@ -4,11 +4,14 @@
 
 #include "cyxwiz/api_export.h"
 #include "cyxwiz/layers/layer_base.h"
+#include "cyxwiz/sequence_lengths.h"
 #include "cyxwiz/tensor.h"
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -35,6 +38,13 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "MultiHeadAttention"; }
+
+    // The keys' lengths for the next Forward only (TOFIX242 2.5g): each
+    // batch row's keys past its length get no attention (PyTorch's
+    // key_padding_mask), added to the scores as -infinity by a select; padded
+    // queries are computed as torch's standard path does. Such a Forward runs
+    // on the ArrayFire path. Null: every key is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { key_lengths_ = std::move(lengths); }
 
     Tensor GetAttentionWeights() const { return cached_attn_weights_; }
     Tensor GetLastKeyGradient() const { return cached_grad_key_; }
@@ -130,6 +140,9 @@ private:
     Tensor cached_grad_value_;
     bool cached_self_attention_ = false;
     bool cached_attention_dropout_ = false;
+    // SetSequenceLengths' lengths, and the ones the current Forward uses.
+    std::shared_ptr<const SequenceLengths> key_lengths_;
+    std::shared_ptr<const SequenceLengths> forward_key_lengths_;
 
     void InitializeWeights();
     Tensor ForwardArrayFire(const Tensor& query, const Tensor& key,
