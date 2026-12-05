@@ -11,9 +11,13 @@
 // without return_sequences, Flatten, reshapes, convolutions, pools,
 // reductions). Position-wise layers (Embedding, Positional Encoding, Layer
 // Norm, Dropout, Dense / Time Distributed, activations, the word + POS
-// fusion) and attention blocks keep the axis. The model builder routes the
-// lengths to these layers' modules, the placement declares their route, the
-// PyTorch export packs them.
+// fusion) and attention blocks keep the axis. In a graph with branches the
+// walk follows the graph's edges: an element-wise merge (Add, Multiply,
+// Average) or a Concatenate / Split on the feature axis keeps the
+// axis of the branches that carry it; any other graph operation ends it
+// (TOFIX242 2.5 gap: branched graphs read the lengths too). The model builder
+// routes the lengths to these layers' modules, the placement declares their
+// route, the PyTorch export packs them.
 
 #include "code_export.h"
 #include "executable_model.h"
@@ -94,15 +98,71 @@ inline bool RunHasSequenceLengths(const TrainingConfiguration& config) {
     return config.token_padding.has_value() || config.sequence_batch.enabled;
 }
 
+namespace sequence_length_detail {
+
+// A graph operation's output keeps a batch-first [batch, steps, features]
+// input's time axis: element-wise merges, and a Concatenate or Split along
+// the features (the last axis).
+inline bool GraphOperationKeepsSequenceAxis(const CompiledGraphNode& node) {
+    switch (node.type) {
+        case gui::NodeType::Add:
+        case gui::NodeType::Multiply:
+        case gui::NodeType::Average:
+            return true;
+        case gui::NodeType::Concatenate:
+        case gui::NodeType::Split: {
+            const auto it = node.parameters.find("dim");
+            const std::string dim = it == node.parameters.end() ? std::string("1") : it->second;
+            return dim == "-1" || dim == "2";
+        }
+        default:
+            return false;
+    }
+}
+
+}  // namespace sequence_length_detail
+
 inline std::vector<bool> LayersReadingSequenceLengths(const TrainingConfiguration& config) {
     std::vector<bool> reads(config.layers.size(), false);
-    if (!RunHasSequenceLengths(config) || !config.graph_op_node_ids.empty() ||
-        !config.multi_input_layer_node_ids.empty())
+    if (!RunHasSequenceLengths(config)) return reads;
+    if (config.graph_op_node_ids.empty() && config.multi_input_layer_node_ids.empty()) {
+        for (size_t i = 0; i < config.layers.size(); ++i) {
+            const auto& layer = config.layers[i];
+            reads[i] = ReadsSequenceLengths(layer.type, layer.parameters);
+            if (!KeepsSequenceAxis(layer.type, layer.parameters)) break;
+        }
         return reads;
-    for (size_t i = 0; i < config.layers.size(); ++i) {
-        const auto& layer = config.layers[i];
-        reads[i] = ReadsSequenceLengths(layer.type, layer.parameters);
-        if (!KeepsSequenceAxis(layer.type, layer.parameters)) break;
+    }
+    // A graph with branches: along its edges, in the plan's run order. A node
+    // that is neither a layer nor a graph operation (the data path) passes the
+    // padded rows on.
+    const auto& plan = config.graph_plan;
+    if (!plan.available) return reads;
+    std::map<int, size_t> layer_at;
+    for (size_t i = 0; i < config.layers.size(); ++i) layer_at[config.layers[i].node_id] = i;
+    const auto is_graph_op = [&](int node_id) {
+        return std::find(config.graph_op_node_ids.begin(), config.graph_op_node_ids.end(), node_id) !=
+               config.graph_op_node_ids.end();
+    };
+    std::map<int, bool> carries;  // node id -> its outputs hold the padded time axis
+    for (const auto& node : plan.nodes) {
+        bool has_input = false, padded_input = false;
+        for (const auto& edge : plan.edges) {
+            if (edge.to_node_id != node.node_id) continue;
+            has_input = true;
+            const auto from = carries.find(edge.from_node_id);
+            padded_input = padded_input || (from != carries.end() && from->second);
+        }
+        const auto layer = layer_at.find(node.node_id);
+        if (layer != layer_at.end()) {
+            const auto& compiled = config.layers[layer->second];
+            reads[layer->second] = padded_input && ReadsSequenceLengths(compiled.type, compiled.parameters);
+            carries[node.node_id] = padded_input && KeepsSequenceAxis(compiled.type, compiled.parameters);
+        } else if (is_graph_op(node.node_id)) {
+            carries[node.node_id] = padded_input && sequence_length_detail::GraphOperationKeepsSequenceAxis(node);
+        } else {
+            carries[node.node_id] = !has_input || padded_input;
+        }
     }
     return reads;
 }

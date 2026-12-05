@@ -2495,6 +2495,9 @@ BuiltExecutableModel BuildGraphExecutableFromConfig(const TrainingConfiguration&
         config.graph_plan,
         std::move(layer_node_ids),
         config.graph_op_node_ids);
+    // A graph with branches reads padded rows' lengths too (the walk follows
+    // its edges, sequence_length_readers.h).
+    RouteSequenceLengths(*out.model, config);
     out.loss = std::move(sequential.loss);
     out.optimizer = std::move(sequential.optimizer);
     out.module_provenance = std::move(sequential.module_provenance);

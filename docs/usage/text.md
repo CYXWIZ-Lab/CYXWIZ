@@ -250,7 +250,10 @@ reads the row backwards from its last real token, and without **Return
 Sequences** the layer gives the row's last real step. A padded row so gives
 the same result as the row alone. Layers after the time axis ends (after a
 layer without Return Sequences, a Flatten, a convolution or a pool) do not
-read the lengths, and neither do graphs with branches. Such a layer trains on
+read the lengths. In a graph with branches the lengths follow the links: an
+Add, Multiply or Average of branches, and a Concatenate or Split on
+the last (feature) axis, keep the time axis; another graph operation ends it
+for what comes after. Such a layer trains on
 ArrayFire on the chosen device ([what runs where on a GPU](gpu_providers.md)).
 The PyTorch export packs the rows the same way.
 

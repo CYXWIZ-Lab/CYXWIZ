@@ -13,6 +13,8 @@
 #include "../src/core/model_builder.h"
 #include "../src/core/model_exporter.h"
 #include "../src/core/model_importer.h"
+#include "../src/core/sequence_length_readers.h"
+#include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/feature_importance.h>
 #include "route_qualification_test_fixture.h"
 #include "../src/core/arrow_dataset.h"
@@ -26,6 +28,7 @@
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
@@ -719,6 +722,79 @@ void CheckGraphFeatureImportance() {
     std::cout << "  residual graph: permutation and drop-column importance find the one feature that matters\n";
 }
 
+// Padded token rows through a graph with branches (TOFIX242 2.5, gap from
+// 2.5f): the walk follows the edges, so the two recurrent branches and the
+// recurrent layer behind their element-wise merge read each row's length; a padded row
+// gives what it gives alone. Before, a graph with branches read none and
+// trained on the padding.
+void CheckBranchedGraphReadsLengths() {
+    Graph g;
+    gui::MLNode data;
+    data.id = 1;
+    data.type = gui::NodeType::DataInput;
+    data.name = "Tokens";
+    data.outputs = {Pin(111, gui::PinType::Tensor, "Data", false), Pin(112, gui::PinType::Labels, "Labels", false)};
+    data.parameters = {{"dataset_name", "branch_tokens"}, {"shape", "[6]"}};
+    gui::MLNode loss = Node(9, gui::NodeType::MSELoss, "MSE", 0, 0);
+    loss.inputs = {Pin(901, gui::PinType::Tensor, "Predictions", true), Pin(902, gui::PinType::Labels, "Targets", true)};
+    loss.outputs = {Pin(911, gui::PinType::Loss, "Loss", false)};
+    gui::MLNode sgd = Node(10, gui::NodeType::SGD, "SGD", 0, 0);
+    sgd.inputs = {Pin(1001, gui::PinType::Loss, "Loss", true)};
+    g.nodes = {data,
+               Node(3, gui::NodeType::Embedding, "Embed", 1, 1, {{"num_embeddings", "20"}, {"embedding_dim", "8"}}),
+               Node(4, gui::NodeType::LSTM, "Recurrent branch", 1, 1,
+                    {{"hidden_size", "4"}, {"num_layers", "1"}, {"return_sequences", "true"}}),
+               Node(5, gui::NodeType::GRU, "Second branch", 1, 1,
+                    {{"hidden_size", "4"}, {"num_layers", "1"}, {"return_sequences", "true"}}),
+               Node(6, gui::NodeType::Add, "Merge", 2, 1),
+               Node(7, gui::NodeType::LSTM, "Last step", 1, 1,
+                    {{"hidden_size", "3"}, {"num_layers", "1"}, {"return_sequences", "false"}}),
+               Node(8, gui::NodeType::Dense, "Head", 1, 1, {{"units", "2"}}),
+               loss,
+               sgd};
+    g.links = {Link(1, 0, 3, 0), Link(3, 0, 4, 0), Link(3, 0, 5, 0), Link(4, 0, 6, 0), Link(5, 0, 6, 1),
+               Link(6, 0, 7, 0), Link(7, 0, 8, 0), Link(8, 0, 9, 0), Link(9, 0, 10, 0)};
+    gui::NodeLink labels;
+    labels.id = 990; labels.from_node = 1; labels.from_pin = 112; labels.to_node = 9; labels.to_pin = 902;
+    g.links.push_back(labels);
+
+    cyxwiz::GraphCompiler compiler;
+    auto config = compiler.Compile(g.nodes, g.links, true);
+    if (!config.is_valid) PrintIssues(config);
+    Check(config.is_valid && !config.graph_op_node_ids.empty(), "the branched token graph compiles with Add as a graph op");
+    config.token_padding = cyxwiz::TokenPadding{0};  // a Text Tokenizer's table, padded with 0
+    const auto reads = cyxwiz::LayersReadingSequenceLengths(config);
+    std::string reading;
+    for (size_t i = 0; i < reads.size(); ++i)
+        if (reads[i]) reading += (reading.empty() ? "" : ", ") + config.layers[i].name;
+    Check(reading == "Recurrent branch, Second branch, Last step",
+          "in a graph with branches every recurrent layer reads the lengths (got: '" + reading + "')");
+
+    auto built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), "the branched token graph builds: " + built.error_message);
+    cyxwiz::IExecutableModel& model = *built.model;
+    Check(model.ReadsSequenceLengths(), "the branched model routes the lengths to its recurrent layers");
+    model.SetTraining(false);
+    const std::vector<float> ids = {5, 7, 9, 0, 0, 0, 3, 4, 5, 6, 7, 8};
+    const std::vector<int32_t> lengths = {3, 6};
+    model.SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(
+        cyxwiz::Tensor({2}, lengths.data(), cyxwiz::DataType::Int32), 6));
+    const cyxwiz::Tensor padded = model.Forward(cyxwiz::Tensor({2, 6}, ids.data()));
+    const float* y = padded.ReadData<float>();
+    for (size_t row = 0; row < 2; ++row) {
+        const size_t steps = static_cast<size_t>(lengths[row]);
+        const std::vector<float> alone_ids(ids.begin() + row * 6, ids.begin() + row * 6 + steps);
+        const cyxwiz::Tensor alone = model.Forward(cyxwiz::Tensor({1, steps}, alone_ids.data()));
+        const float* a = alone.ReadData<float>();
+        double worst = 0.0;
+        for (size_t j = 0; j < 2; ++j) worst = (std::max)(worst, std::abs(static_cast<double>(y[row * 2 + j]) - a[j]));
+        Check(worst <= 1e-5, "row " + std::to_string(row) + " (" + std::to_string(steps) +
+                                 " tokens) gives through the branches what it gives alone (worst " +
+                                 std::to_string(worst) + ")");
+    }
+    std::cout << "  padded token rows through branches read their lengths\n";
+}
+
 void RunCase(const json& c) {
     const std::string name = c.at("name").get<std::string>();
     const auto graph = BuildGraph(c);
@@ -909,6 +985,11 @@ int main(int, char** argv) {
         CheckGraphFeatureImportance();
     } catch (const std::exception& e) {
         Check(false, std::string("feature importance on the graph model threw: ") + e.what());
+    }
+    try {
+        CheckBranchedGraphReadsLengths();
+    } catch (const std::exception& e) {
+        Check(false, std::string("padded token rows through branches threw: ") + e.what());
     }
     try {
         CheckGraphTrainingKeepsBestCheckpoint();
