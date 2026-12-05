@@ -17,6 +17,8 @@ related:
 
 Concatenate tensors along a dimension.
 
+Word + part-of-speech tagging: a Word Embedding into Input 1 and a POS Embedding into Input 2, both reading the DataLoader's Data output and feeding only this node, with dim = -1 and the POS column set in the Data Input's Sequence columns, train as one fused word + POS layer. Any other Concatenate fed by an Embedding is refused, and Properties says what to rewire.
+
 | | |
 | --- | --- |
 | Category | [Merge Ops](../categories/merge-ops.md) |
