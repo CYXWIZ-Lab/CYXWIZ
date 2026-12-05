@@ -21,8 +21,9 @@ namespace cyxwiz {
 // the feature axis, forward first (PyTorch). Parameter keys: layer{L}_W_ih ...
 // and, when bidirectional, layer{L}_W_ih_reverse ...; gradients under
 // layer{L}_grad_W_ih (+ _reverse). Final states h_n / c_n are
-// [layers * directions, batch, hidden]: index L is level L forward, index
-// num_layers + L its reverse.
+// [layers * directions, batch, hidden] in PyTorch's order: index 2L is level
+// L forward, 2L + 1 its reverse (unidirectional: index L); SetHiddenState /
+// SetCellState read an initial state in the same order.
 class CYXWIZ_API LSTMLayer : public Layer {
 public:
     LSTMLayer(int input_size, int hidden_size, int num_layers = 1,

@@ -769,7 +769,7 @@
    "gap": "no oracle test drives the module; the GELUActivation it wraps is checked separately; test_fused_mlp compares it with the fused kernel only (engine vs engine)"
   },
   "GRULayer": {
-   "checks": "through GRUModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "through GRUModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); final states h_n in PyTorch's order (index 2 * level + direction) and the initial state it reads (h0), uni / bidirectional, 1-2 layers",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -780,6 +780,18 @@
       "cases/gru_bi_h8_l1_seq",
       "cases/gru_bi_h16_l2_last",
       "cases/gru_h64_l1_seq"
+     ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_states",
+     "fixture": "recurrent_states_pytorch.json",
+     "cases": [
+      "cases/gru_bi_l2_zero",
+      "cases/gru_bi_l2_h0",
+      "cases/gru_bi_l1_zero",
+      "cases/gru_bi_l1_h0",
+      "cases/gru_l2_zero",
+      "cases/gru_l2_h0"
      ]
     }
    ],
@@ -1061,7 +1073,7 @@
    "gap": "3 steps with gradients 0.1-1 only (epsilon-blind, ORA-03); not in the 50-step trajectory fixture"
   },
   "LSTMLayer": {
-   "checks": "through LSTMModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "through LSTMModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); final states h_n and c_n in PyTorch's order (index 2 * level + direction) and the initial state it reads (h0, c0), uni / bidirectional, 1-2 layers",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -1072,6 +1084,18 @@
       "cases/lstm_bi_h8_l1_seq",
       "cases/lstm_bi_h16_l2_last",
       "cases/lstm_h64_l1_seq"
+     ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_states",
+     "fixture": "recurrent_states_pytorch.json",
+     "cases": [
+      "cases/lstm_bi_l2_zero",
+      "cases/lstm_bi_l2_h0",
+      "cases/lstm_bi_l1_zero",
+      "cases/lstm_bi_l1_h0",
+      "cases/lstm_l2_zero",
+      "cases/lstm_l2_h0"
      ]
     }
    ],
@@ -1500,7 +1524,7 @@
    ]
   },
   "RNNLayer": {
-   "checks": "through RNNModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "through RNNModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); final states h_n in PyTorch's order (index 2 * level + direction), uni / bidirectional, 1-2 layers",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -1511,6 +1535,15 @@
       "cases/rnn_tanh_bi_h8_l2_seq",
       "cases/rnn_relu_bi_h16_l1_last",
       "cases/rnn_tanh_h64_l1_seq"
+     ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_states",
+     "fixture": "recurrent_states_pytorch.json",
+     "cases": [
+      "cases/rnn_bi_l2_zero",
+      "cases/rnn_bi_l1_zero",
+      "cases/rnn_l2_zero"
      ]
     }
    ],

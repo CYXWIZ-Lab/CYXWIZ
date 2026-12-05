@@ -553,13 +553,13 @@ Derives from `Layer`.
 | `batch_first` (property) |  |
 | `bidirectional` (property) |  |
 | `forward(self: GRU, input: Tensor) -> Tensor` | Forward pass: process sequence through GRU |
-| `get_hidden_state(self: GRU) -> Tensor` | Get current hidden state |
+| `get_hidden_state(self: GRU) -> Tensor` | The last forward's final hidden state h_n: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse) |
 | `get_parameters(self: GRU) -> dict[str, Tensor]` | Get GRU parameters |
 | `hidden_size` (property) |  |
 | `input_size` (property) |  |
 | `num_layers` (property) |  |
 | `reset_state(self: GRU) -> None` | Reset hidden state to zeros |
-| `set_hidden_state(self: GRU, h0: Tensor) -> None` | Set initial hidden state |
+| `set_hidden_state(self: GRU, h0: Tensor) -> None` | Set the initial hidden state h0 for the next forward: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse) |
 | `set_parameters(self: GRU, params: Mapping[str, Tensor]) -> None` | Set GRU parameters |
 
 ### `GlobalAvgPool2D`
@@ -696,16 +696,16 @@ Derives from `Layer`.
 | `batch_first` (property) |  |
 | `bidirectional` (property) |  |
 | `forward(self: LSTM, input: Tensor) -> Tensor` | Forward pass: process sequence through LSTM |
-| `get_cell_state(self: LSTM) -> Tensor` | Get current cell state |
-| `get_hidden_state(self: LSTM) -> Tensor` | Get current hidden state |
+| `get_cell_state(self: LSTM) -> Tensor` | The last forward's final cell state c_n, in h_n's order |
+| `get_hidden_state(self: LSTM) -> Tensor` | The last forward's final hidden state h_n: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse) |
 | `get_parameters(self: LSTM) -> dict[str, Tensor]` | Get LSTM parameters |
 | `hidden_size` (property) |  |
 | `input_size` (property) |  |
 | `num_directions` (property) |  |
 | `num_layers` (property) |  |
 | `reset_state(self: LSTM) -> None` | Reset hidden and cell states to zeros |
-| `set_cell_state(self: LSTM, c0: Tensor) -> None` | Set initial cell state |
-| `set_hidden_state(self: LSTM, h0: Tensor) -> None` | Set initial hidden state |
+| `set_cell_state(self: LSTM, c0: Tensor) -> None` | Set the initial cell state c0 for the next forward, in h0's order |
+| `set_hidden_state(self: LSTM, h0: Tensor) -> None` | Set the initial hidden state h0 for the next forward: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse) |
 | `set_parameters(self: LSTM, params: Mapping[str, Tensor]) -> None` | Set LSTM parameters |
 
 ### `Layer`
@@ -990,7 +990,7 @@ Derives from `Layer`.
 | `RNN(self: RNN, input_size: int, hidden_size: int, num_layers: int = 1, batch_first: bool = True, bidirectional: bool = False, nonlinearity: str = 'tanh') -> None` | Create a simple (Elman) RNN layer; tanh or relu nonlinearity, batch_first=True and bidirectional=False only |
 | `backward(self: RNN, grad_output: Tensor) -> Tensor` | Backward pass: backpropagation through time |
 | `forward(self: RNN, input: Tensor) -> Tensor` | Forward pass: process sequence through the RNN |
-| `get_hidden_state(self: RNN) -> Tensor` | Get current hidden state |
+| `get_hidden_state(self: RNN) -> Tensor` | The last forward's final hidden state h_n: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse) |
 | `get_parameters(self: RNN) -> dict[str, Tensor]` | Get RNN parameters |
 | `hidden_size` (property) |  |
 | `input_size` (property) |  |

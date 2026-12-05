@@ -241,6 +241,11 @@
    "generator": "reference/generate_recurrent_fixtures.py",
    "generator_sha256": "7541f08fa11a8a7545f5523788a7ddf4e80bb09632539b116e7732e2381c9dee"
   },
+  "recurrent_states_pytorch.json": {
+   "fixture_sha256": "fcea4c8a0c0faf507e80b0463a8e032026cae1b33f4f0f311ac8aa0fb74d6cbd",
+   "generator": "reference/generate_recurrent_state_fixtures.py",
+   "generator_sha256": "2c34dafef7a98b5f90ddd0a32daf4d17a6881432f563299df561424553e5a6ea"
+  },
   "regression_metrics_sklearn.json": {
    "fixture_sha256": "53fbb7e72223ff616eed12ac286b0a0aef1010654590047777b9a1a4de1eabf0",
    "generator": "reference/generate_regression_metrics_fixtures.py",

@@ -838,14 +838,14 @@ PYBIND11_MODULE(pycyxwiz, m) {
              "Reset hidden and cell states to zeros")
         .def("set_hidden_state", &cyxwiz::LSTMLayer::SetHiddenState,
              py::arg("h0"),
-             "Set initial hidden state")
+             "Set the initial hidden state h0 for the next forward: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse)")
         .def("set_cell_state", &cyxwiz::LSTMLayer::SetCellState,
              py::arg("c0"),
-             "Set initial cell state")
+             "Set the initial cell state c0 for the next forward, in h0's order")
         .def("get_hidden_state", &cyxwiz::LSTMLayer::GetHiddenState,
-             "Get current hidden state")
+             "The last forward's final hidden state h_n: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse)")
         .def("get_cell_state", &cyxwiz::LSTMLayer::GetCellState,
-             "Get current cell state")
+             "The last forward's final cell state c_n, in h_n's order")
         .def_property_readonly("input_size", &cyxwiz::LSTMLayer::GetInputSize)
         .def_property_readonly("hidden_size", &cyxwiz::LSTMLayer::GetHiddenSize)
         .def_property_readonly("num_layers", &cyxwiz::LSTMLayer::GetNumLayers)
@@ -878,9 +878,9 @@ PYBIND11_MODULE(pycyxwiz, m) {
              "Reset hidden state to zeros")
         .def("set_hidden_state", &cyxwiz::GRULayer::SetHiddenState,
              py::arg("h0"),
-             "Set initial hidden state")
+             "Set the initial hidden state h0 for the next forward: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse)")
         .def("get_hidden_state", &cyxwiz::GRULayer::GetHiddenState,
-             "Get current hidden state")
+             "The last forward's final hidden state h_n: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse)")
         .def_property_readonly("input_size", &cyxwiz::GRULayer::GetInputSize)
         .def_property_readonly("hidden_size", &cyxwiz::GRULayer::GetHiddenSize)
         .def_property_readonly("num_layers", &cyxwiz::GRULayer::GetNumLayers)
@@ -912,7 +912,7 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def("reset_state", &cyxwiz::RNNLayer::ResetState,
              "Reset hidden state")
         .def("get_hidden_state", &cyxwiz::RNNLayer::GetHiddenState,
-             "Get current hidden state")
+             "The last forward's final hidden state h_n: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse)")
         .def_property_readonly("input_size", &cyxwiz::RNNLayer::GetInputSize)
         .def_property_readonly("hidden_size", &cyxwiz::RNNLayer::GetHiddenSize)
         .def_property_readonly("num_layers", &cyxwiz::RNNLayer::GetNumLayers);

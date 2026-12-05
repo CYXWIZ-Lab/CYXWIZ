@@ -103,9 +103,10 @@ Tensor LSTMLayer::ForwardBidirectional(const Tensor& input) {
             throw std::invalid_argument(std::string(what) +
                                         " must be [num_layers * 2, batch, hidden]");
         }
+        // PyTorch's order: index level * 2 + direction (0 forward, 1 reverse)
         for (size_t level = 0; level < levels; ++level) {
-            setter(*forward_levels_[level], recurrent_detail::StateAt(states, level, what));
-            setter(*reverse_levels_[level], recurrent_detail::StateAt(states, levels + level, what));
+            setter(*forward_levels_[level], recurrent_detail::StateAt(states, 2 * level, what));
+            setter(*reverse_levels_[level], recurrent_detail::StateAt(states, 2 * level + 1, what));
         }
     };
     distribute(h_n_, "LSTM initial hidden state",
@@ -118,8 +119,8 @@ Tensor LSTMLayer::ForwardBidirectional(const Tensor& input) {
 
     std::vector<Tensor> hidden_states;
     std::vector<Tensor> cell_states;
-    for (const auto* levels_of_direction : {&forward_levels_, &reverse_levels_}) {
-        for (const auto& child : *levels_of_direction) {
+    for (size_t level = 0; level < levels; ++level) {
+        for (const auto* child : {forward_levels_[level].get(), reverse_levels_[level].get()}) {
             hidden_states.push_back(child->GetHiddenState());
             cell_states.push_back(child->GetCellState());
         }
