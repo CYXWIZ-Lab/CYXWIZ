@@ -805,6 +805,11 @@ void ParquetArrowBatcher::SetRoleTransform(const RoleTransform& transform) {
     num_classes_ = transform.classes;
     target_offsets_ = transform.target_offsets;
     target_scales_ = transform.target_scales;
+    std::vector<std::string> feature_names;
+    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
+    for (const int col : feature_cols_)
+        feature_names.push_back(schema && col >= 0 && col < schema->num_fields() ? schema->field(col)->name() : "");
+    token_lengths_.Configure(transform.token_padding, feature_names, kUploader, BatcherPhaseName(split_phase_));
     if (transform.normalize) {
         normalize_ = true;
         norm_mean_ = transform.norm_mean;
@@ -943,8 +948,13 @@ Batch ParquetArrowBatcher::GetNextBatch() {
         if (target_form_ == TargetForm::Float) place(batch_labels_float, regression_target_width);
     }
 
+    // The real tokens of each row, from the ids before Normalize
+    if (token_lengths_.Active())
+        batch.lengths = token_lengths_.Upload(
+            token_lengths_.Count(batch_data.data(), rows_filled, num_features_, batch.row_ids.data()));
     FinishBatch(batch, rows_filled, batch_data, batch_labels, batch_labels_float);
     batch.last = IsEpochComplete();
+    if (batch.last) token_lengths_.EndPass();
     return batch;
 }
 
@@ -1158,6 +1168,9 @@ std::optional<Batch> ParquetArrowBatcher::GetSourceSamples(const std::vector<siz
         FillRows(*table, &local, 1, i, batch_data, batch_labels, batch_labels_float);
         batch.row_ids.push_back(static_cast<int64_t>(index));
     }
+    if (token_lengths_.Active())
+        batch.lengths = token_lengths_.Upload(
+            token_lengths_.Count(batch_data.data(), indices.size(), num_features_, batch.row_ids.data()));
     FinishBatch(batch, indices.size(), batch_data, batch_labels, batch_labels_float);
     return batch;
 }

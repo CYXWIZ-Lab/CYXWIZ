@@ -668,7 +668,6 @@ void SparseFeatureDatasetBatcher::PopulateInspection(
             dataset_->GetRowOffsets()[static_cast<size_t>(source_row)]);
     }
     inspection.null_summary_available = false;
-    inspection.token_sequence_columns = false;
 }
 
 } // namespace cyxwiz

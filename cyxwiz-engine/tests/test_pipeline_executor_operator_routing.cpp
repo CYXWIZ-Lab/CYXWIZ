@@ -4253,8 +4253,9 @@ int main(int argc, char** argv) {
     Check(ReadStringValue(ner_sequence_table, "attention_mask", 0) ==
               "1 1 0 0",
           "NERSequenceBuilder should pad attention masks to max_sequence_length");
-    Check(ReadNumericValue(ner_sequence_table, "sequence_length", 0) == 4.0,
-          "NERSequenceBuilder should report padded sequence length");
+    Check(ReadNumericValue(ner_sequence_table, "sequence_length", 0) == 2.0,
+          "NERSequenceBuilder reports the sentence's real tokens (2 in 4 slots), as the batcher counts them: " +
+              std::to_string(ReadNumericValue(ner_sequence_table, "sequence_length", 0)));
 
     const fs::path bad_ner_sequence_csv_path =
         fs::temp_directory_path() / "cyxwiz_pipeline_executor_bad_ner_sequence.csv";

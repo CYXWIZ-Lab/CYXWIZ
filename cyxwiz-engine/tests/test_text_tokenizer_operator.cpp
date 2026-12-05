@@ -278,19 +278,32 @@ int main() {
           "known vocab token should use loaded vocabulary index");
     Check(ReadFloatValue(file_vocab_output, "tok_1", 0) == 1.0f,
           "unknown vocab token should use loaded UNK index");
+    // The pad value marks where a row's tokens end: the id of a real token
+    // (1 is [UNK] here) cannot be it.
+    cyxwiz::TextTokenizerOperator token_pad_op;
+    params["pad_value"] = "1";
+    Check(token_pad_op.Configure(params, error), error);
+    auto token_pad_result = token_pad_op.Apply(input);
+    const std::string token_pad_error = token_pad_result.ok() ? "" : token_pad_result.status().ToString();
+    Check(token_pad_error.find("pad_value 1 is the id of the token '[UNK]', so padding and that token would read "
+                               "the same. Set pad_value to the vocabulary's pad id (0), or to an id no token has "
+                               "(5 or more)") != std::string::npos,
+          "a pad_value that is a real token's id is refused, naming the token (got '" + token_pad_error + "')");
+    params.erase("pad_value");
     std::filesystem::remove(vocab_file);
 
     cyxwiz::TextTokenizerOperator pad_value_op;
     params.erase("vocab_file");
     params["max_length"] = "5";
-    params["pad_value"] = "9";
+    // An id no token has (the vocabulary holds 11): a real token's id is refused (above).
+    params["pad_value"] = "40";
     Check(pad_value_op.Configure(params, error), error);
     auto pad_value_result = pad_value_op.Apply(input);
     Check(pad_value_result.ok(), pad_value_result.status().ToString());
     auto pad_value_output = pad_value_result.ValueOrDie();
-    Check(ReadFloatValue(pad_value_output, "tok_3", 0) == 9.0f,
+    Check(ReadFloatValue(pad_value_output, "tok_3", 0) == 40.0f,
           "custom pad_value should replace tokenizer PAD ids");
-    Check(ReadFloatValue(pad_value_output, "tok_4", 0) == 9.0f,
+    Check(ReadFloatValue(pad_value_output, "tok_4", 0) == 40.0f,
           "custom pad_value should fill all padded positions");
 
     const auto missing_vocab_file =

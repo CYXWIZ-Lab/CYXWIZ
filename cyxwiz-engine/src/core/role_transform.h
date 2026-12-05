@@ -21,11 +21,13 @@
 //   categorical losses) read a row per class.
 
 #include "label_policy.h"
+#include "token_lengths.h"
 
 #include <cyxwiz/tensor.h>
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -67,6 +69,10 @@ struct RoleTransform {
     // Columns the Data Input's roles keep out of the features (ID, Group,
     // Weight, Ignore ...).
     std::vector<std::string> excluded_columns;
+    // The Text Tokenizer's pad id when the features are its token columns:
+    // the batcher counts each row's real tokens (Batch::lengths, TOFIX242
+    // 2.5d). Unset: no lengths.
+    std::optional<TokenPadding> token_padding;
 
     // A target value with the target transform applied (target column
     // `column`).

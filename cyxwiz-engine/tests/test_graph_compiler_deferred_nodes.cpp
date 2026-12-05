@@ -662,6 +662,27 @@ int main() {
                            "must be the final preprocessing output"),
           "sparse output must reject downstream Arrow materializers at compile time");
 
+    // A Text Tokenizer's token table is padded at the end with its pad_value:
+    // the run counts each row's real tokens from it (TOFIX242 2.5d). Its
+    // causal windows are batched as sequences, which count their own.
+    auto padded_tokenizer = tokenizer;
+    padded_tokenizer.parameters["pad_value"] = "3";
+    const std::vector<gui::NodeLink> tokenizer_links = {
+        Link(1, 1, 101, 10, 1001), Link(3, 10, 1002, 2, 201), Link(4, 2, 202, 4, 401),
+        Link(5, 1, 102, 4, 402),   Link(6, 4, 403, 5, 501),
+    };
+    const auto token_config =
+        compiler.Compile({data, padded_tokenizer, dense, loss, optimizer}, tokenizer_links, true);
+    Check(token_config.token_padding && token_config.token_padding->pad_id == 3,
+          "a Text Tokenizer's table gives the run its pad id (3) for the rows' lengths");
+    padded_tokenizer.parameters["output_mode"] = "causal_windows";
+    const auto window_config =
+        compiler.Compile({data, padded_tokenizer, dense, loss, optimizer}, tokenizer_links, true);
+    Check(!window_config.token_padding, "a Text Tokenizer's causal windows give no table pad id");
+    const auto plain_config = compiler.Compile({data, dense, loss, optimizer}, {
+        Link(3, 1, 101, 2, 201), Link(4, 2, 202, 4, 401), Link(5, 1, 102, 4, 402), Link(6, 4, 403, 5, 501)}, true);
+    Check(!plain_config.token_padding, "a graph without a tokenizer has no token padding");
+
     // Truncated SVD reads the sparse features and gives dense columns
     // (TOFIX129 D9): the path after it is a table, not a sparse batch.
     auto lsa = Node(11,

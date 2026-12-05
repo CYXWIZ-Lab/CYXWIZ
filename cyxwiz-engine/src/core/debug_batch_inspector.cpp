@@ -78,49 +78,46 @@ nlohmann::json DTypeConversionSummary(
     return summary;
 }
 
+// The batch's token lengths as the batcher counted them (Batch::lengths,
+// TOFIX242 2.5d): the one length rule the model reads, not a count of pad
+// ids of its own.
 void AttachPaddingSummary(nlohmann::json& payload,
                           const Batch& batch,
-                          int pad_value) {
+                          const TrainingConfiguration& config) {
     payload["padding_summary_available"] = false;
-    if (!batch.inspection.token_sequence_columns ||
-        batch.data.GetDataType() != DataType::Float32 ||
-        batch.data.Shape().size() != 2 ||
-        batch.data.Shape()[0] != batch.size ||
+    if (!batch.HasLengths()) {
+        payload["padding_summary_reason"] =
+            "The batch carries no token lengths (its input is not padded tokens).";
+        return;
+    }
+    const auto& shape = batch.data.Shape();
+    if (batch.lengths.GetDataType() != DataType::Int32 ||
+        batch.lengths.NumElements() != batch.size ||
+        shape.size() < 2 || shape[0] != batch.size ||
         batch.size > kDebugBatchInspectorMaxRows) {
         payload["padding_summary_reason"] =
-            "The bounded batch is not a recognized float32 token-slot matrix.";
+            "The bounded batch's lengths are not one int32 per row of a token batch.";
         return;
     }
 
-    Tensor non_padding =
-        (batch.data - static_cast<float>(pad_value)).Sign().Abs();
-    Tensor row_lengths = non_padding.Sum(1);
-    if (row_lengths.GetDataType() != DataType::Float32 ||
-        row_lengths.NumElements() != batch.size) {
-        payload["padding_summary_reason"] =
-            "The Tensor row reduction did not produce one length per batch row.";
-        return;
-    }
-
-    const float* values = row_lengths.ReadData<float>();
+    const int32_t* values = batch.lengths.ReadData<int32_t>();
     nlohmann::json preview = nlohmann::json::array();
     size_t non_padding_count = 0;
-    size_t min_length = batch.data.Shape()[1];
+    size_t min_length = shape[1];
     size_t max_length = 0;
     for (size_t row = 0; row < batch.size; ++row) {
-        const size_t length = static_cast<size_t>(
-            std::max(0.0f, std::round(values[row])));
+        const size_t length = static_cast<size_t>(std::max<int32_t>(0, values[row]));
         preview.push_back(length);
         non_padding_count += length;
         min_length = std::min(min_length, length);
         max_length = std::max(max_length, length);
     }
-    const size_t token_slots = batch.data.NumElements();
+    const size_t token_slots = batch.size * shape[1];
     const size_t pad_count = token_slots >= non_padding_count
         ? token_slots - non_padding_count
         : 0;
     payload["padding_summary_available"] = true;
-    payload["pad_value"] = pad_value;
+    if (config.token_padding) payload["pad_value"] = config.token_padding->pad_id;
     payload["sequence_lengths"] = std::move(preview);
     payload["sequence_length_min"] = min_length;
     payload["sequence_length_max"] = max_length;
@@ -283,8 +280,7 @@ void AttachDebugBatchInspection(
     payload["post_conversion_non_finite_summary_reason"] =
         "Feature tensor values are not materialized for the batch inspector.";
 
-    AttachPaddingSummary(
-        payload, batch, config.text_preprocessing.pad_value);
+    AttachPaddingSummary(payload, batch, config);
     AttachClassBalance(payload, batch, config.loss_type);
 }
 

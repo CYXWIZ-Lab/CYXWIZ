@@ -59,6 +59,7 @@ RoleTransform BuildRoleTransform(const TrainingConfiguration& config, std::share
         transform.channel_std = config.preprocessing.norm_channel_std;
     }
     transform.excluded_columns = config.excluded_feature_columns;
+    transform.token_padding = config.token_padding;
     return transform;
 }
 

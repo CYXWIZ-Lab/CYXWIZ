@@ -1,0 +1,64 @@
+#include "token_lengths.h"
+
+#include "batch_uploads.h"
+
+#include <spdlog/spdlog.h>
+
+#include <stdexcept>
+
+namespace cyxwiz {
+
+void TokenRowLengths::Configure(const std::optional<TokenPadding>& padding,
+                                const std::vector<std::string>& feature_names, const char* batcher,
+                                const char* role) {
+    batcher_ = batcher;
+    role_ = role;
+    padding_.reset();
+    if (!padding || feature_names.empty()) return;
+    for (size_t i = 0; i < feature_names.size(); ++i)
+        if (feature_names[i] != "tok_" + std::to_string(i)) {
+            spdlog::info("{}: the features are not only the Text Tokenizer's token columns ('{}' is feature {}), so "
+                         "the rows carry no token lengths",
+                         batcher_, feature_names[i], i);
+            return;
+        }
+    padding_ = padding;
+}
+
+std::vector<int32_t> TokenRowLengths::Count(const float* ids, size_t rows, size_t width, const int64_t* row_ids) {
+    std::vector<int32_t> lengths(rows, 1);
+    if (!padding_) return lengths;
+    const float pad = static_cast<float>(padding_->pad_id);
+    for (size_t r = 0; r < rows; ++r) {
+        const float* row = ids + r * width;
+        size_t tokens = 0;
+        while (tokens < width && row[tokens] != pad) ++tokens;
+        for (size_t t = tokens + 1; t < width; ++t) {
+            if (row[t] == pad) continue;
+            const int64_t source_row = row_ids ? row_ids[r] : static_cast<int64_t>(r);
+            throw TokenPaddingError(
+                batcher_ + ": " + role_ + " row " + std::to_string(source_row) + " has token " +
+                std::to_string(static_cast<int64_t>(row[t])) + " at position " + std::to_string(t) +
+                " after the pad id " + std::to_string(padding_->pad_id) + " at position " + std::to_string(tokens) +
+                (tokens == 0 ? " (padded at the front)" : " (a pad inside the text)") +
+                ": rows must be padded at the end; pad the text after its tokens");
+        }
+        if (tokens == 0) ++empty_rows_;
+        lengths[r] = ClampedTokenLength(tokens, width);
+    }
+    return lengths;
+}
+
+Tensor TokenRowLengths::Upload(const std::vector<int32_t>& lengths) const {
+    return HostBatchTensor(batcher_.c_str(), "lengths", {lengths.size()}, lengths.data(), DataType::Int32);
+}
+
+void TokenRowLengths::EndPass() {
+    if (first_pass_done_) return;
+    first_pass_done_ = true;
+    if (padding_ && empty_rows_ > 0)
+        spdlog::warn("{}: {} {} row(s) hold no tokens, only the pad id {}: each reads as one token (its first pad)",
+                     batcher_, empty_rows_, role_, padding_->pad_id);
+}
+
+}  // namespace cyxwiz

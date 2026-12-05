@@ -14,6 +14,7 @@
 #include "graph_model.h"
 #include "image_cv_steps.h"
 #include "image_split_counts.h"
+#include "token_lengths.h"
 #include "../preprocessing/preprocessing_config.h"
 #include <cyxwiz/image_augmentation.h>
 #include <cyxwiz/tensor.h>
@@ -178,12 +179,11 @@ struct AudioPreprocessingConfig {
 
 /**
  * Text shape contract the compiler reads from the graph: the reachable Text
- * Tokenizer's max_length (and pad value) or a vectorizer's max_features.
- * Tokenizing itself runs in the pipeline run before training.
+ * Tokenizer's max_length or a vectorizer's max_features. Tokenizing itself
+ * runs in the pipeline run before training.
  */
 struct TextPreprocessingConfig {
     int max_length = 512;
-    int pad_value = 0;
 };
 
 // Sequence tagging / NER batch contract. Compile identifies the intended
@@ -551,6 +551,10 @@ struct TrainingConfiguration {
     // Preprocessing - text-specific legacy override bundle. Graph text
     // nodes now run in the pipeline run instead of this config.
     TextPreprocessingConfig text_preprocessing;
+    // The Text Tokenizer's pad id when the model reads its token table
+    // (output_mode wide): the batchers count each row's real tokens into
+    // Batch::lengths (TOFIX242 2.5d). Unset: no tokenizer, no lengths.
+    std::optional<TokenPadding> token_padding;
 
     // Structured sequence tagging / NER contract. Populated when the selected
     // training path advertises token/tag/POS sequence semantics.

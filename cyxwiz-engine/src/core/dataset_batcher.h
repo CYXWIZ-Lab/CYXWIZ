@@ -3,6 +3,7 @@
 #include "data_registry.h"
 #include "arrow_dataset.h"
 #include "role_transform.h"
+#include "token_lengths.h"
 #include <cyxwiz/layers/linear_sparse_csr.h>
 #include <cyxwiz/tensor.h>
 #include <cstdint>
@@ -54,7 +55,6 @@ struct BatchInspectionMetadata {
     uint64_t inspected_value_count = 0;
     uint64_t feature_null_count = 0;
     uint64_t label_null_count = 0;
-    bool token_sequence_columns = false;
 };
 
 /**
@@ -84,12 +84,18 @@ struct Batch {
     // token window's row. Every training batcher fills it (TOFIX242 2.1f); a
     // test run keeps them in test_predictions so results join back to the data.
     std::vector<int64_t> row_ids;
+    // Token rows padded at the end (TOFIX242 2.5d): the real tokens of each
+    // row, int32 [batch_size], counted by the batcher from the ids it holds
+    // (token_lengths.h), at least 1. Empty: the data has no padding contract
+    // (rows, images, audio, a token table without a tokenizer).
+    Tensor lengths;
     // The pass's final batch (TOFIX242 2.1c): set by the batcher that made it,
     // so a wrapper that queues batches (PrefetchBatcher) passes it on as it was
     // when the batch was made.
     bool last = false;
 
     bool IsValid() const { return size > 0; }
+    bool HasLengths() const { return !lengths.Shape().empty(); }
     bool HasSparseFeatures() const {
         return sparse_features.has_value();
     }
@@ -383,6 +389,9 @@ private:
     Tensor resident_features_;                 // [rows, features] float32, normalised
     std::vector<float> resident_host_;         // the same rows in memory on ArrayFire's CPU backend
     std::vector<int32_t> resident_position_;   // dataset row -> row in resident_features_, -1 if absent
+    std::vector<int32_t> resident_lengths_;    // the resident rows' token lengths (token_lengths_ active)
+    // The run's token padding on a Text Tokenizer's table (TOFIX242 2.5d).
+    TokenRowLengths token_lengths_;
 
     void ShuffleIndices();
     void InitializeColumns();

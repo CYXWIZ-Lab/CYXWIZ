@@ -412,7 +412,8 @@ void StudioDebuggerPanel::RenderWhereItLooks(uint32_t sample_texture, int sample
         item_values = HostRowMajor(lv::SampleOf(input->tensor, selected_layer_sample_));
         if (*kind == occlusion::InputKind::Tokens) {
             const TrainingConfiguration* clean = live_compile_ ? live_compile_->CleanConfig() : nullptr;
-            const float pad = clean ? static_cast<float>(clean->text_preprocessing.pad_value) : 0.0f;
+            const float pad =
+                clean && clean->token_padding ? static_cast<float>(clean->token_padding->pad_id) : 0.0f;
             plan.fill = {pad};
             fill_source = "the pad id (" + std::to_string(static_cast<long long>(pad)) + ")";
         } else {

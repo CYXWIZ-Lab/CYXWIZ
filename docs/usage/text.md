@@ -199,6 +199,30 @@ node's own vectors ([word embeddings](word_embeddings.md#map)).
   label moved aside.
 - **Export PNG**.
 
+## Padding
+
+The Tokenizer pads each row after its tokens with **Pad value** (`pad_value`,
+the vocabulary's [PAD], 0, by default) up to **Max length**. Training counts
+each row's real tokens up to its first pad, and every batch carries each
+row's length (the Studio Debugger's first batch shows them, and the padding
+share). So:
+
+- Rows must be padded at the end. A token table with a token after a pad in
+  a row (padded at the front, as Keras `pad_sequences` does by default, or a
+  pad inside the text) stops the run with the role and the row: pad the text
+  after its tokens (`padding='post'`).
+- A row with no tokens (an empty review) reads as one token, its first pad;
+  the run warns once per role with the number of such rows.
+- **Pad value** cannot be a real token's id (such as [UNK]'s): the Tokenizer
+  refuses it, since padding and that token would read the same. Use the
+  vocabulary's pad id, or an id no token has.
+- A table of token ids without a Tokenizer has no padding: its rows are read
+  as they are, with no lengths.
+
+The NER Sequence Builder's table gives each sentence's real tokens in its
+`sequence_length` column (at most the maximum length), as training counts
+them.
+
 ## Recurrent layers on tokens
 
 An LSTM, GRU or RNN reads the token ids through an Embedding. Its **Dropout**

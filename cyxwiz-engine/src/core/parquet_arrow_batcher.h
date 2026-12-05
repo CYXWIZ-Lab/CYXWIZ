@@ -201,6 +201,8 @@ private:
     std::vector<double> target_offsets_;
     std::vector<double> target_scales_;
     bool flatten_ = true;
+    // The run's token padding on a Text Tokenizer's table (TOFIX242 2.5d).
+    TokenRowLengths token_lengths_;
 
     std::mt19937 rng_;
     std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset

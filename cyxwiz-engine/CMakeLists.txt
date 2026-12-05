@@ -4963,6 +4963,19 @@ if(WIN32)
     target_compile_definitions(test_batcher_refusals PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
 set_target_properties(test_batcher_refusals PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# Each padded row's real tokens (TOFIX242 2.5d): Batch::lengths from a Text
+# Tokenizer's table in memory and on disk and from token sequences; rows
+# padded at the front or inside refused, rows of pads only read as one.
+add_executable(test_token_lengths tests/test_token_lengths.cpp)
+target_include_directories(test_token_lengths PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_link_libraries(test_token_lengths PRIVATE
+    cyxwiz-training-core cyxwiz-backend Arrow::arrow_shared Parquet::parquet_shared spdlog::spdlog fmt::fmt)
+if(WIN32)
+    target_compile_definitions(test_token_lengths PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_token_lengths PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME batcher_refusals COMMAND test_batcher_refusals)
 
 # Training data-path benchmark (TOFIX178 S0-a): batch preparation vs the model step.
@@ -9877,6 +9890,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_run_test_trained_labels
     test_sequence_ignore_index
     test_one_batch_type
+    test_token_lengths
     test_sparse_feature_dataset_batcher
     test_sparse_training_executor
     test_training_batcher_setup

@@ -52,6 +52,7 @@ set(CYXWIZ_TRAINING_EXECUTOR_HARNESS_SOURCES
     ${_cyxwiz_engine_src}/core/arrow_dataset.cpp
     ${_cyxwiz_engine_src}/core/arrow_dataset_batcher.cpp
     ${_cyxwiz_engine_src}/core/batch_uploads.cpp
+    ${_cyxwiz_engine_src}/core/token_lengths.cpp
     ${_cyxwiz_engine_src}/core/label_vocabulary.cpp
     ${_cyxwiz_engine_src}/core/label_policy.cpp
     ${_cyxwiz_engine_src}/core/role_transform.cpp

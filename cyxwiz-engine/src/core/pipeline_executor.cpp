@@ -39,6 +39,7 @@
 #include "preprocessing_state.h"
 #include "pipeline_runtime_capabilities.h"
 #include "sequence_vocabulary.h"
+#include "token_lengths.h"
 #include <arrow/api.h>
 #include <arrow/compute/api.h>
 #include <arrow/csv/api.h>
@@ -1353,8 +1354,9 @@ std::shared_ptr<arrow::Table> MakeNERSequenceTable(
             create_attention_mask
                 ? BuildAttentionMaskString(sample.word_ids.size(), output_length)
                 : "");
+        // The sentence's real tokens, as the batcher counts them (Batch::lengths)
         auto length_status = length_builder.Append(
-            static_cast<int64_t>(output_length));
+            static_cast<int64_t>(ClampedTokenLength(sample.word_ids.size(), output_length)));
 
         if (!word_status.ok() || !pos_status.ok() ||
             !tag_status.ok() || !mask_status.ok() ||

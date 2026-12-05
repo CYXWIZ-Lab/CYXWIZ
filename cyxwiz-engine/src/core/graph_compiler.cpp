@@ -7807,9 +7807,12 @@ static void ExtractTextTokenizerShape(
         config.text_preprocessing.max_length =
             static_cast<int>(ParseSizeParam(node.parameters, "max_length", 512));
     }
-    if (node.parameters.count("pad_value")) {
-        config.text_preprocessing.pad_value =
-            static_cast<int>(ParseSizeParam(node.parameters, "pad_value", 0));
+    // The token table (output_mode wide) is padded at the end with pad_value:
+    // its rows' real tokens are counted from it.
+    const auto mode = node.parameters.find("output_mode");
+    if (mode == node.parameters.end() || mode->second.empty() || mode->second == "wide") {
+        config.token_padding = TokenPadding{
+            static_cast<int64_t>(ParseSizeParam(node.parameters, "pad_value", 0))};
     }
     CYXWIZ_BUILDER_INFO("GraphCompiler: TextTokenizer max_length={} drives text input shape",
                  config.text_preprocessing.max_length);

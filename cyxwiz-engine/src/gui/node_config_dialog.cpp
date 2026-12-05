@@ -908,8 +908,9 @@ void TokenizerDialog::RenderLengthTab() {
     ImGui::TextDisabled("tokens per row");
     if (token_output_mode_ == 1 || token_output_mode_ == 2) return;
 
-    TokLabel("Pad value", "Token id filling short rows: 0 when the vocabulary starts with [PAD] and the Embedding's "
-                          "padding index is 0.");
+    TokLabel("Pad value", "Token id filling short rows after their tokens: 0 when the vocabulary starts with "
+                          "[PAD]. Training counts each row's real tokens up to the first pad, so it cannot be a "
+                          "real token's id (such as [UNK]'s): that value is refused.");
     ImGui::SetNextItemWidth(150.0f);
     if (ImGui::InputInt("##pad_value", &pad_value_)) has_changes_ = true;
     if (IsTokenizerNode() && ImGui::Checkbox("Pad short rows to the maximum length", &padding_)) has_changes_ = true;

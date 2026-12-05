@@ -557,6 +557,15 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildWideTab
         return arrow::Status::Invalid("TextTokenizer: ", e.what());
     }
     ARROW_RETURN_NOT_OK(CheckCancellation(GetName()));
+    // The pad value marks where each row's tokens end (the rows' lengths):
+    // the id of a real token cannot be it (TOFIX242 2.5d, Q36).
+    const auto& vocabulary = tokenizer.GetVocabulary();
+    if (pad_value_ != vocabulary.PadIndex() && static_cast<size_t>(pad_value_) < vocabulary.Size()) {
+        return arrow::Status::Invalid(
+            "TextTokenizer: pad_value ", pad_value_, " is the id of the token '", vocabulary.IndexToWord(pad_value_),
+            "', so padding and that token would read the same. Set pad_value to the vocabulary's pad id (",
+            vocabulary.PadIndex(), "), or to an id no token has (", vocabulary.Size(), " or more)");
+    }
     auto padded = tokenizer.PadBatch(encoded, max_length_);
     ARROW_RETURN_NOT_OK(CheckCancellation(GetName()));
     if (pad_value_ != tokenizer.GetVocabulary().PadIndex()) {

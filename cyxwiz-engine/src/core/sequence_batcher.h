@@ -2,7 +2,10 @@
 
 #include "dataset_batcher.h"
 #include "batch_uploads.h"
+#include "token_lengths.h"
 #include "cyxwiz/portable_random.h"
+
+#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -59,7 +62,8 @@ inline std::vector<int64_t> PackWordPosIds(const std::vector<int64_t>& words, co
 }
 
 // Token sequences as batches (Batch::data the ids, Batch::labels the tags
-// or the next tokens), padded at the end to one length.
+// or the next tokens, Batch::lengths each row's real tokens), padded at the
+// end to one length.
 class SequenceBatcher : public IBatcher {
 public:
     SequenceBatcher(std::vector<SequenceSample> samples,
@@ -75,6 +79,11 @@ public:
           rng_(config_.seed) {
         config_.batch_size = std::max<size_t>(1, config_.batch_size);
         sequence_length_ = ResolveSequenceLength();
+        const size_t empty = static_cast<size_t>(std::count_if(
+            samples_.begin(), samples_.end(), [&](const SequenceSample& sample) { return RealTokens(sample) == 0; }));
+        if (empty > 0 && sequence_length_ > 0)
+            spdlog::warn("SequenceBatcher: {} of {} sequences hold no tokens: each reads as one token (its first pad)",
+                         empty, samples_.size());
 
         indices_.resize(samples_.size());
         std::iota(indices_.begin(), indices_.end(), 0);
@@ -108,10 +117,12 @@ public:
         bool has_pos = false;
         bool has_tags = false;
         std::vector<int64_t> row_ids(actual_size);
+        std::vector<int32_t> lengths(actual_size);
         for (size_t row = 0; row < actual_size; ++row) {
             const size_t index = active_indices[current_index_ + row];
             const auto& sample = samples_[index];
             row_ids[row] = sample.row >= 0 ? sample.row : static_cast<int64_t>(index);
+            lengths[row] = ClampedTokenLength(RealTokens(sample), sequence_length_);
             if (config_.create_causal_lm_targets) {
                 CopyCausalLmSequence(sample.word_ids, sample.target_mask, word_data, target_data, row);
             } else {
@@ -146,6 +157,7 @@ public:
         } else if (has_tags) {
             batch.labels = HostBatchTensor("SequenceBatcher", "tag ids", shape, tag_data.data(), DataType::Int64);
         }
+        batch.lengths = HostBatchTensor("SequenceBatcher", "lengths", {actual_size}, lengths.data(), DataType::Int32);
         batch.size = actual_size;
         batch.row_ids = std::move(row_ids);
         // Last when nothing is left, or only a remainder drop_last leaves out
@@ -247,6 +259,16 @@ private:
             max_length = std::max(max_length, sample.word_ids.size());
         }
         return max_length;
+    }
+
+    // A sample's real tokens in its row (TOFIX242 2.5d): a tagged sentence's
+    // words, a causal LM window's tokens up to its last that is not the pad
+    // id; at most the row's length.
+    size_t RealTokens(const SequenceSample& sample) const {
+        size_t tokens = std::min(sequence_length_, sample.word_ids.size());
+        if (config_.create_causal_lm_targets)
+            while (tokens > 0 && sample.word_ids[tokens - 1] == config_.word_pad_id) --tokens;
+        return tokens;
     }
 
     void CopySequence(const std::vector<int64_t>& source,

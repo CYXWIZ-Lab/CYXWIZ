@@ -4404,7 +4404,12 @@ void NodeMetadataRegistry::InitializeTextNodes() {
          {"min_word_freq", "int", "2", "Minimum token frequency", {}, ""},
          {"max_vocab_size", "int", "10000", "Vocabulary cap", {}, ""},
          {"vocab_file", "string", "", "Vocabulary file", {}, ""},
-         {"pad_value", "int", "0", "Padding token id", {}, ""},
+         {"pad_value", "int", "0", "Padding token id", {},
+          "The id after each row's tokens, up to Max length (the vocabulary's [PAD], 0, by default). Training counts "
+          "each row's real tokens up to its first pad, so a row with a token after a pad (padded at the front, or a "
+          "pad inside the text) stops the run with its row, and a row of pads only reads as one token. It cannot be "
+          "a real token's id (such as [UNK]'s): that value is refused, since padding and the token would read the "
+          "same; use the vocabulary's pad id or an id no token has."},
          {"vocab_build_if_missing", "bool", "false", "Build and save a missing vocabulary", {}, ""},
          {"source_csv", "file", "", "Optional corpus used by the vocabulary builder", {}, "*.csv", "", "", false, false,
           ParameterConsumption::UiOnly}},

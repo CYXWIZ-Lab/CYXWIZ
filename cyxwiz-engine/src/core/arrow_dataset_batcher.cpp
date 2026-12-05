@@ -19,7 +19,6 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <cctype>
 #include <limits>
 #include <map>
 #include <memory>
@@ -36,16 +35,6 @@ namespace {
 constexpr size_t kBatchInspectionColumnPreviewLimit = 32;
 // The copy budget's name for this batcher's uploads (batch_uploads.h).
 constexpr const char* kUploader = "ArrowDatasetBatcher";
-
-bool IsTokenSlotColumnName(const std::string& name) {
-    if (name.rfind("tok_", 0) != 0 || name.size() == 4) {
-        return false;
-    }
-    return std::all_of(
-        name.begin() + 4,
-        name.end(),
-        [](unsigned char ch) { return std::isdigit(ch) != 0; });
-}
 
 bool TryIsNullAt(const std::shared_ptr<arrow::ChunkedArray>& column,
                  int64_t global_row,
@@ -90,11 +79,9 @@ void PopulateBatchInspection(
         feature_columns.size() > kBatchInspectionColumnPreviewLimit;
     inspection.label_columns_truncated =
         label_columns.size() > kBatchInspectionColumnPreviewLimit;
-    inspection.token_sequence_columns = !feature_columns.empty();
 
     const auto append_preview = [&](const std::vector<int>& columns,
-                                    std::vector<BatchColumnInspection>& preview,
-                                    bool inspect_token_names) {
+                                    std::vector<BatchColumnInspection>& preview) {
         const size_t count = std::min(
             columns.size(), kBatchInspectionColumnPreviewLimit);
         preview.reserve(count);
@@ -106,19 +93,9 @@ void PopulateBatchInspection(
             const auto& field = schema->field(column_index);
             preview.push_back({field->name(), field->type()->ToString()});
         }
-        if (inspect_token_names) {
-            for (int column_index : columns) {
-                if (column_index < 0 || column_index >= schema->num_fields() ||
-                    !IsTokenSlotColumnName(schema->field(column_index)->name())) {
-                    inspection.token_sequence_columns = false;
-                    break;
-                }
-            }
-        }
     };
-    append_preview(
-        feature_columns, inspection.feature_columns_preview, true);
-    append_preview(label_columns, inspection.label_columns_preview, false);
+    append_preview(feature_columns, inspection.feature_columns_preview);
+    append_preview(label_columns, inspection.label_columns_preview);
 
     inspection.null_summary_available = true;
     const auto count_nulls = [&](const std::vector<int>& columns,
@@ -440,12 +417,18 @@ void ArrowDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
     num_classes_ = transform.classes;
     target_offsets_ = transform.target_offsets;
     target_scales_ = transform.target_scales;
+    std::vector<std::string> feature_names;
+    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
+    for (const int col : feature_cols_)
+        feature_names.push_back(schema && col >= 0 && col < schema->num_fields() ? schema->field(col)->name() : "");
+    token_lengths_.Configure(transform.token_padding, feature_names, kUploader, BatcherPhaseName(split_phase_));
     if (transform.normalize) {
         normalize_ = true;
         norm_mean_ = transform.norm_mean;
         norm_std_ = transform.norm_std;
-        DropResidentFeatures();
     }
+    // The resident rows are prepared with the role's normalisation and lengths.
+    if (transform.normalize || token_lengths_.Active()) DropResidentFeatures();
 }
 
 std::vector<std::string> ArrowDatasetBatcher::ClassNames() const {
@@ -475,6 +458,7 @@ Batch ArrowDatasetBatcher::GetNextBatch() {
     Batch batch = AssembleBatch(indices_.data() + batch_start, batch_end - batch_start);
     current_index_ = batch_end;
     batch.last = IsEpochComplete();
+    if (batch.last) token_lengths_.EndPass();
     return batch;
 }
 
@@ -586,6 +570,12 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
                 resident = position >= 0;
                 positions[b] = position;
             }
+            if (resident && token_lengths_.Active()) {
+                std::vector<int32_t> lengths(actual_batch_size);
+                for (size_t b = 0; b < actual_batch_size; ++b)
+                    lengths[b] = resident_lengths_[static_cast<size_t>(positions[b])];
+                batch.lengths = token_lengths_.Upload(lengths);
+            }
             if (resident && !resident_host_.empty()) {
                 // ArrayFire's CPU backend: the rows are already float and
                 // normalised in memory; one contiguous copy per row.
@@ -609,6 +599,10 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
         if (!resident) {
             batch_data.assign(actual_batch_size * num_features_, 0.0f);
             GatherFeatures(table, batch_rows, actual_batch_size, batch_data.data());
+            // The real tokens of each row, from the ids before Normalize
+            if (token_lengths_.Active())
+                batch.lengths = token_lengths_.Upload(
+                    token_lengths_.Count(batch_data.data(), actual_batch_size, num_features_, batch_rows));
         }
 
         // The label and any further regression targets through the one typed
@@ -791,6 +785,7 @@ void ArrowDatasetBatcher::DropResidentFeatures() {
     resident_host_.clear();
     resident_host_.shrink_to_fit();
     resident_position_.clear();
+    resident_lengths_.clear();
 }
 
 bool ArrowDatasetBatcher::PrepareResidentFeatures(const std::shared_ptr<arrow::Table>& table) {
@@ -815,6 +810,8 @@ bool ArrowDatasetBatcher::PrepareResidentFeatures(const std::shared_ptr<arrow::T
     try {
         std::vector<float> values(rows * num_features_, 0.0f);
         GatherFeatures(table, base_indices_.data(), rows, values.data());
+        if (token_lengths_.Active())
+            resident_lengths_ = token_lengths_.Count(values.data(), rows, num_features_, base_indices_.data());
         NormalizeInPlace(values);
         std::vector<int32_t> position(static_cast<size_t>(table->num_rows()), -1);
         for (size_t i = 0; i < rows; ++i) {
@@ -841,6 +838,8 @@ bool ArrowDatasetBatcher::PrepareResidentFeatures(const std::shared_ptr<arrow::T
             spdlog::info("ArrowDatasetBatcher: {} rows x {} features ({:.1f} MB) on the device for the run",
                          rows, num_features_, bytes / 1048576.0);
         return true;
+    } catch (const TokenPaddingError&) {
+        throw;
     } catch (const std::exception& e) {
         spdlog::warn("ArrowDatasetBatcher: the features could not stay on the device ({}); batches are "
                      "prepared per batch", e.what());
