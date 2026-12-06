@@ -116,7 +116,7 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/layers/normalization.h` |  | `BatchNorm2DLayer`, `LayerNormLayer`, `RMSNormLayer`, `InstanceNorm2DLayer`, `GroupNormLayer` |
 | `cyxwiz/layers/pooling.h` |  | `MaxPool2DLayer`, `AvgPool2DLayer`, `GlobalAvgPool2DLayer`, `GlobalMaxPool2DLayer`, `AdaptiveAvgPool2DLayer` |
 | `cyxwiz/layers/recurrent.h` |  | `LSTMLayer`, `RNNLayer`, `GRULayer` |
-| `cyxwiz/layers/transformer.h` |  | `TransformerEncoderLayer`, `TransformerBlockOptions`, `TransformerDecoderLayer`, `TransformerNormType`, `TransformerPositionEncoding`, `TransformerBlockLayout`, `TransformerFeedForwardType` |
+| `cyxwiz/layers/transformer.h` |  | `TransformerEncoderLayer`, `TransformerBlockOptions`, `TransformerDecoderLayer`, `TransformerNormType`, `TransformerPositionEncoding`, `TransformerBlockLayout`, `TransformerFeedForwardType`, `TransformerStepSignal` |
 | `cyxwiz/layers/upsampling.h` |  | `Upsample2DLayer`, `PixelShuffleLayer`, `UpsampleMode` |
 | `cyxwiz/losses/classification.h` |  | `CrossEntropyLoss`, `NLLLoss`, `FocalLoss` |
 | `cyxwiz/losses/loss_base.h` |  | `Loss`, `LossType`, `Reduction` |

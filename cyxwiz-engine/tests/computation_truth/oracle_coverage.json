@@ -1893,7 +1893,7 @@
    "gap": "forward only; no backward / parameter-gradient oracle"
   },
   "TransformerDecoderLayer": {
-   "checks": "causal forward, cross-attention backward, two-block causal stack backward; LibTorch block oracle over every block option (RMSNorm, gated FFN, 12 FFN activations, RoPE, ALiBi, GQA/MQA, qk-norm, softcap, parallel/sandwich), output, input and parameter gradients; inline reference: live LibTorch in Release builds with CYXWIZ_HAS_PYTORCH, else torch-derived constants; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "causal forward, cross-attention backward, two-block causal stack backward; LibTorch block oracle over every block option (RMSNorm, gated FFN, 12 FFN activations, RoPE, ALiBi, GQA/MQA, qk-norm, softcap, parallel/sandwich), output, input and parameter gradients; looped block (repeat, step_signal none/step_embedding/input_injection; TOFIX124): LibTorch oracle of output, input gradient, weight gradients summed over the passes, step_embedding gradient and the output after an SGD step through SetParameters, plus refusals and replica start without LibTorch; inline reference: live LibTorch in Release builds with CYXWIZ_HAS_PYTORCH, else torch-derived constants; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
    "evidence": [
     {
      "test": "test_computation_truth_transformer_primitives"
@@ -1902,7 +1902,7 @@
    "gap": "the block-option oracle runs only in LibTorch Release builds; no training trajectory"
   },
   "TransformerDecoderModule": {
-   "checks": "causal forward and two-block causal stack backward vs PyTorch; inline reference: live LibTorch in Release builds with CYXWIZ_HAS_PYTORCH, else torch-derived constants; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "causal forward and two-block causal stack backward vs PyTorch; inline reference: live LibTorch in Release builds with CYXWIZ_HAS_PYTORCH, else torch-derived constants; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); a looped block (TOFIX124) through its TransformerDecoderLayer oracle; its KV cache against full recompute in test_language_model_generation",
    "evidence": [
     {
      "test": "test_computation_truth_transformer_primitives"

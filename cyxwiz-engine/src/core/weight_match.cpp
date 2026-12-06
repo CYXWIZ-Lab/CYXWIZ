@@ -169,8 +169,19 @@ Report Match(const weight_file::WeightFile& file, const std::vector<LayerSlot>& 
         std::vector<std::string> taken;
         for (const auto& [key, shape] : layer.parameters) {
             const FileSource source = SourceOf(key);
-            const std::string name = layer.node_name + "." + source.name;
-            const auto found = by_name.find(name);
+            std::string name = layer.node_name + "." + source.name;
+            auto found = by_name.find(name);
+            // A Cyx Transformer Decoder with repeat > 1 exports as
+            // RepeatedDecoderBlock(block, ...): its block's weights sit under
+            // "block."; its step_embedding stays at the top (TOFIX124).
+            if (found == by_name.end() && layer.type == gui::NodeType::CyxTransformerDecoder &&
+                key != "step_embedding") {
+                const std::string wrapped = layer.node_name + ".block." + source.name;
+                if (const auto it = by_name.find(wrapped); it != by_name.end()) {
+                    name = wrapped;
+                    found = it;
+                }
+            }
             if (found == by_name.end()) {
                 if (row.reason.empty()) row.reason = "the file has no " + name;
                 continue;

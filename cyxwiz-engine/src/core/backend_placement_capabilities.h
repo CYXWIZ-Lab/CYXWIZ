@@ -77,6 +77,7 @@ inline const char* LayerTypeName(gui::NodeType type) {
         case gui::NodeType::TransformerEncoder: return "TransformerEncoder";
         case gui::NodeType::PositionalEncoding: return "PositionalEncoding";
         case gui::NodeType::TransformerDecoder: return "TransformerDecoder";
+        case gui::NodeType::CyxTransformerDecoder: return "CyxTransformerDecoder";
         case gui::NodeType::LSTM: return "LSTM";
         case gui::NodeType::GRU: return "GRU";
         case gui::NodeType::RNN: return "RNN";
@@ -166,6 +167,7 @@ inline bool IsKnownArrayFireTensorLayer(gui::NodeType type) {
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::CrossAttention:
         case gui::NodeType::TransformerEncoder:
+        case gui::NodeType::CyxTransformerDecoder:
         case gui::NodeType::TransformerDecoder:
         case gui::NodeType::PositionalEncoding:
         case gui::NodeType::ReLU:

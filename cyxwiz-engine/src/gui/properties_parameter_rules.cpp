@@ -128,6 +128,16 @@ bool ShouldHideGenericParameter(
         return it == node.parameters.end() || it->second != "true";
     }
 
+    if (type == NodeType::CyxTransformerDecoder && param.name == "step_signal") {
+        // Step Signal only matters when the block repeats (TOFIX124 mockup).
+        // A hand-set signal with Repeat 1 stays visible so it can be cleared.
+        const auto repeat = node.parameters.find("repeat");
+        const bool repeats = repeat != node.parameters.end() && std::atoi(repeat->second.c_str()) > 1;
+        const auto signal = node.parameters.find("step_signal");
+        const bool none = signal == node.parameters.end() || signal->second.empty() || signal->second == "none";
+        return !repeats && none;
+    }
+
     if (type == NodeType::TD3 && param.name == "action_noise_std") {
         // The noise's std: only with Gaussian noise
         const auto it = node.parameters.find("action_noise");

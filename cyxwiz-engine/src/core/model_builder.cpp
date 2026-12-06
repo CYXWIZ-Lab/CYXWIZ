@@ -56,6 +56,11 @@ cyxwiz::TransformerBlockOptions ToTransformerBlockOptions(const cyxwiz::Transfor
     options.attn_logit_softcap = c.attn_logit_softcap;
     options.sliding_window = static_cast<int>(c.sliding_window);
     options.num_kv_heads = static_cast<int>(c.num_kv_heads);
+    // Cyx Transformer Decoder (TOFIX124); the classic node leaves these at 1 / none.
+    options.repeat = static_cast<int>(c.repeat);
+    if (!cyxwiz::TransformerStepSignalFromName(c.step_signal, options.step_signal)) {
+        throw std::runtime_error("CyxTransformerDecoder step_signal '" + c.step_signal + "' is not mapped");
+    }
     return options;
 }
 
@@ -661,7 +666,7 @@ bool BuildSequential(
                         nt == gui::NodeType::CrossAttention ||
                         nt == gui::NodeType::LinearAttention ||
                         nt == gui::NodeType::TransformerEncoder ||
-                        nt == gui::NodeType::TransformerDecoder ||
+                        gui::IsDecoderBlockNode(nt) ||
                         nt == gui::NodeType::TimeDistributed) {
                         next_is_recurrent = true;
                     }
@@ -858,7 +863,7 @@ bool BuildSequential(
                 if (i + 1 < config.layers.size()) {
                     next_is_transformer =
                         NextConsumerType(config, i) == gui::NodeType::TransformerEncoder ||
-                        NextConsumerType(config, i) == gui::NodeType::TransformerDecoder ||
+                        gui::IsDecoderBlockNode(NextConsumerType(config, i)) ||
                         NextConsumerType(config, i) == gui::NodeType::MultiHeadAttention ||
                         NextConsumerType(config, i) == gui::NodeType::LinearAttention ||
                         NextConsumerType(config, i) == gui::NodeType::LayerNorm ||
@@ -936,7 +941,7 @@ bool BuildSequential(
                 if (i + 1 < config.layers.size()) {
                     next_is_sequence_layer =
                         NextConsumerType(config, i) == gui::NodeType::TransformerEncoder ||
-                        NextConsumerType(config, i) == gui::NodeType::TransformerDecoder ||
+                        gui::IsDecoderBlockNode(NextConsumerType(config, i)) ||
                         NextConsumerType(config, i) == gui::NodeType::MultiHeadAttention ||
                         NextConsumerType(config, i) == gui::NodeType::LinearAttention ||
                         NextConsumerType(config, i) == gui::NodeType::LayerNorm ||
@@ -976,7 +981,7 @@ bool BuildSequential(
                 if (i + 1 < config.layers.size()) {
                     next_is_sequence_layer =
                         NextConsumerType(config, i) == gui::NodeType::TransformerEncoder ||
-                        NextConsumerType(config, i) == gui::NodeType::TransformerDecoder ||
+                        gui::IsDecoderBlockNode(NextConsumerType(config, i)) ||
                         NextConsumerType(config, i) == gui::NodeType::MultiHeadAttention ||
                         NextConsumerType(config, i) == gui::NodeType::LinearAttention ||
                         NextConsumerType(config, i) == gui::NodeType::LayerNorm ||
@@ -1023,6 +1028,7 @@ bool BuildSequential(
                 break;
             }
 
+            case gui::NodeType::CyxTransformerDecoder:
             case gui::NodeType::TransformerDecoder: {
                 current_input_size = SequenceInputFeatures(layer_cfg, current_input_size);
                 const size_t d_model = current_input_size > 0
@@ -1052,7 +1058,7 @@ bool BuildSequential(
                 if (i + 1 < config.layers.size()) {
                     next_is_transformer =
                         NextConsumerType(config, i) == gui::NodeType::TransformerEncoder ||
-                        NextConsumerType(config, i) == gui::NodeType::TransformerDecoder ||
+                        gui::IsDecoderBlockNode(NextConsumerType(config, i)) ||
                         NextConsumerType(config, i) == gui::NodeType::MultiHeadAttention ||
                         NextConsumerType(config, i) == gui::NodeType::LinearAttention ||
                         NextConsumerType(config, i) == gui::NodeType::LayerNorm ||
@@ -1060,11 +1066,15 @@ bool BuildSequential(
                 }
 
                 const size_t downstream_features = current_sequence_length * d_model;
-                CYXWIZ_BUILDER_INFO("  [{}] TransformerDecoder(d_model={}, heads={}, "
-                             "ff={}, dropout={}) - output [batch, {}, {}]",
-                             i, d_model, transformer_configuration.num_heads,
+                CYXWIZ_BUILDER_INFO("  [{}] {}(d_model={}, heads={}, "
+                             "ff={}, dropout={}, repeat={}, step_signal={}) - output [batch, {}, {}]",
+                             i, layer_cfg.type == gui::NodeType::CyxTransformerDecoder
+                                 ? "CyxTransformerDecoder" : "TransformerDecoder",
+                             d_model, transformer_configuration.num_heads,
                              transformer_configuration.feedforward_width,
                              transformer_configuration.dropout,
+                             transformer_configuration.repeat,
+                             transformer_configuration.step_signal,
                              current_sequence_length, d_model);
                 current_input_size = next_is_transformer
                     ? d_model
@@ -1674,7 +1684,7 @@ bool BuildSequential(
                 if (i + 1 < config.layers.size()) {
                     next_is_sequence_layer =
                         NextConsumerType(config, i) == gui::NodeType::TransformerEncoder ||
-                        NextConsumerType(config, i) == gui::NodeType::TransformerDecoder ||
+                        gui::IsDecoderBlockNode(NextConsumerType(config, i)) ||
                         NextConsumerType(config, i) == gui::NodeType::MultiHeadAttention ||
                         NextConsumerType(config, i) == gui::NodeType::LinearAttention ||
                         NextConsumerType(config, i) == gui::NodeType::LayerNorm ||

@@ -572,6 +572,16 @@ void TestKvCacheMatchesFullRecompute() {
     parallel.num_kv_heads = 1;
     parallel.rope_fraction = 0.5f;
     variants.push_back({"parallel + mqa + partial rope + learned positions + tied head", parallel, true, 2});
+    // Cyx Transformer Decoder (TOFIX124): every pass keeps its own cache.
+    TransformerBlockOptions looped_step = llama;
+    looped_step.qk_norm = true;
+    looped_step.repeat = 3;
+    looped_step.step_signal = cyxwiz::TransformerStepSignal::StepEmbedding;
+    variants.push_back({"looped x3 + step_embedding (A2 block)", looped_step, true, 0});
+    TransformerBlockOptions looped_injection;
+    looped_injection.repeat = 2;
+    looped_injection.step_signal = cyxwiz::TransformerStepSignal::InputInjection;
+    variants.push_back({"looped x2 + input_injection + sinusoidal", looped_injection, false, 1});
 
     for (const auto& variant : variants) {
         cyxwiz::SequentialModel model;
@@ -588,6 +598,16 @@ void TestKvCacheMatchesFullRecompute() {
                 *dynamic_cast<cyxwiz::EmbeddingModule*>(model.GetModule(0)), false);
         } else {
             model.Add<cyxwiz::TimeDistributedDenseModule>(kWidth, kVocab);
+        }
+        // Give a looped block's step embedding (zero at start) values, so the
+        // cached path must add the right row on every pass.
+        for (size_t m = 0; m < model.Size(); ++m) {
+            auto params = model.GetModule(m)->GetParameters();
+            const auto it = params.find("step_embedding");
+            if (it == params.end()) continue;
+            float* e = it->second.MutableData<float>();
+            for (size_t i = 0; i < it->second.NumElements(); ++i) e[i] = 0.2f * std::sin(static_cast<float>(i + m));
+            model.GetModule(m)->SetParameters(params);
         }
         model.SetTraining(false);
         Check(model.SupportsIncrementalDecoding(), variant.label + ": model should support KV-cached decoding");

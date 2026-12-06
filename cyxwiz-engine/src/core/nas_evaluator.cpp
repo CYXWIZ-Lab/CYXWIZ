@@ -135,6 +135,7 @@ bool NASEvaluator::IsTrainableLayer(gui::NodeType type) {
         case gui::NodeType::SqueezeExcitation:
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::TransformerEncoder:
+        case gui::NodeType::CyxTransformerDecoder:
         case gui::NodeType::TransformerDecoder:
             return true;
         default:

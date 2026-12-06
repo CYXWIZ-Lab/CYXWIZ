@@ -2604,6 +2604,28 @@ void NodeEditor::RenderNodes() {
             ImVec2 node_pos = ImNodes::GetNodeScreenSpacePos(node.id);
             ImVec2 node_dims = ImNodes::GetNodeDimensions(node.id);
             ImDrawList* draw_list = ImGui::GetWindowDrawList();
+            // Badges sit at the header's right edge, right to left.
+            float badge_right = node_pos.x + node_dims.x - 8.0f * zoom_;
+
+            // Cyx Transformer Decoder: "×N" while its block repeats (TOFIX124 mockup).
+            if (node.type == NodeType::CyxTransformerDecoder) {
+                const auto repeat = node.parameters.find("repeat");
+                const int passes = repeat == node.parameters.end() ? 1 : std::atoi(repeat->second.c_str());
+                if (passes > 1) {
+                    const std::string text = "\xC3\x97" + std::to_string(passes);  // U+00D7
+                    const ImVec2 text_size = ImGui::CalcTextSize(text.c_str());
+                    const float pad_x = 7.0f * zoom_;
+                    const float pad_y = 2.0f * zoom_;
+                    const ImVec2 repeat_min(badge_right - text_size.x - pad_x * 2.0f, node_pos.y + 6.0f * zoom_);
+                    const ImVec2 repeat_max(badge_right, repeat_min.y + text_size.y + pad_y * 2.0f);
+                    draw_list->AddRectFilled(repeat_min, repeat_max,
+                                             ui::ToU32(ui::WithAlpha(t.bg_raised, 235.0f / 255.0f)),
+                                             9.0f * zoom_);
+                    draw_list->AddText(ImVec2(repeat_min.x + pad_x, repeat_min.y + pad_y),
+                                       ui::ToU32(t.accent_text), text.c_str());
+                    badge_right = repeat_min.x - 4.0f * zoom_;
+                }
+            }
 
             if (is_training_) {
                 const bool is_active_trace_node =
@@ -2623,7 +2645,7 @@ void NodeEditor::RenderNodes() {
                 const float pad_x = 7.0f * zoom_;
                 const float pad_y = 3.0f * zoom_;
                 ImVec2 badge_min(
-                    node_pos.x + node_dims.x - text_size.x - pad_x * 2.0f - 8.0f * zoom_,
+                    badge_right - text_size.x - pad_x * 2.0f,
                     node_pos.y + 6.0f * zoom_);
                 ImVec2 badge_max(
                     badge_min.x + text_size.x + pad_x * 2.0f,

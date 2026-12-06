@@ -683,9 +683,18 @@ enum class NodeType {
     TD3,                // Twin Delayed DDPG over an environment, a deterministic policy and twin Q networks
     DQN,                // Deep Q-Network over an environment with a choice of actions and one Q network
 
+    // ===== Appended Cyx blocks (TOFIX124) =====
+    CyxTransformerDecoder,  // TransformerDecoder whose block can run `repeat` times with one set of weights
+
     // Special sentinel value
     Unknown
 };
+
+// The decoder-only transformer block nodes: Transformer Decoder and Cyx
+// Transformer Decoder (the same block plus repeat and step_signal, TOFIX124).
+inline bool IsDecoderBlockNode(NodeType type) {
+    return type == NodeType::TransformerDecoder || type == NodeType::CyxTransformerDecoder;
+}
 
 // Attribute for node pins (inputs/outputs)
 enum class PinType {
