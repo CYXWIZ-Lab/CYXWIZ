@@ -13,6 +13,7 @@ related:
   - linux.md
   - macos.md
   - gpu-packs.md
+  - supported-gpus.md
   - first-launch.md
 redirect_from: []
 ---
@@ -42,7 +43,8 @@ flowchart LR
   runtime and a Python 3.12 runtime for embedded scripting. Every machine
   can train on the CPU.
 - **GPU packs.** Optional add-ons that let the Engine compute on a GPU. They
-  are published for Windows only. See [GPU packs](gpu-packs.md).
+  are published for Windows only. See [GPU packs](gpu-packs.md) and
+  [Supported GPUs](supported-gpus.md).
 - **Add-ons.** Optional features, such as Simulation (MuJoCo), delivered as
   signed packages like the GPU packs. See [Add-ons](add-ons.md).
 - **CyxWiz Installer.** Stays installed. You use it later to add or remove

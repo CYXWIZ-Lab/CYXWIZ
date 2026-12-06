@@ -12,6 +12,7 @@ related:
   - windows.md
   - update-and-uninstall.md
   - ../concepts/gpu-providers.md
+  - supported-gpus.md
 redirect_from: []
 ---
 
@@ -36,7 +37,8 @@ are CPU only until their packs can be verified on real hardware.
 A pack is published only after its routes pass on real hardware. The Windows
 packs are verified on NVIDIA GeForce (CUDA, OpenCL) and Intel UHD 630 and
 Iris Xe (OpenCL, oneAPI). On Intel GPUs the Engine recommends OpenCL;
-oneAPI is known to fail on Intel UHD 630.
+oneAPI is known to fail on Intel UHD 630. Which route suits your GPU is in
+[Supported GPUs](supported-gpus.md).
 
 ## Before you start
 
@@ -125,4 +127,5 @@ runtime problems are listed in
 ## Related
 
 - [Update or uninstall](update-and-uninstall.md) (remove one pack)
+- [Supported GPUs](supported-gpus.md)
 - [What runs where on a GPU](../concepts/gpu-providers.md)
