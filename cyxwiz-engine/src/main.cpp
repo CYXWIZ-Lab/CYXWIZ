@@ -3,6 +3,7 @@
 #include "runtime_layout.h"
 #include "backend_pack_platform.h"
 #include "plugin/plugin_manager.h"
+#include "plugin/plugin_pack_trust.h"
 #include "plugin/plugin_data_formats.h"
 #include "plugin/plugin_session.h"
 #include "plugin/engine_plugin_context.h"
@@ -95,15 +96,6 @@ bool IsPackageSmokeRequested(int argc, char** argv) {
 const char* EnvironmentValue(const char* name) {
     const char* value = std::getenv(name);
     return value != nullptr ? value : "";
-}
-
-std::filesystem::path EnvironmentRuntimeRoot() {
-#ifdef _WIN32
-    const auto* value = ::_wgetenv(L"CYXWIZ_ACTIVE_RUNTIME_ROOT");
-    return value ? std::filesystem::path(value) : std::filesystem::path{};
-#else
-    return EnvironmentValue("CYXWIZ_ACTIVE_RUNTIME_ROOT");
-#endif
 }
 
 int RunPackageSmoke() {
@@ -199,7 +191,7 @@ int main(int argc, char** argv) {
     std::string ownership_error;
     if (!cyxwiz::runtime::AcquirePackagedEngineOwnership(
             cyxwiz::core::ExecutableDirectory() / cyxwiz::runtime::CurrentEngineExecutableName(),
-            EnvironmentRuntimeRoot(), engine_ownership, ownership_error)) {
+            cyxwiz::ActiveRuntimeRootFromEnvironment(), engine_ownership, ownership_error)) {
         std::cerr << "CyxWiz Engine launch is blocked: " << ownership_error << '\n';
         return 78;
     }
@@ -270,6 +262,8 @@ int main(int argc, char** argv) {
         logger->set_level(spdlog::level::info);
         spdlog::set_default_logger(logger);
         spdlog::flush_on(spdlog::level::info);
+        // The backend's lines go to the same sinks, at the same level.
+        cyxwiz::UseHostLogger(logger);
     } catch (const spdlog::spdlog_ex& ex) {
         std::cerr << "Log initialization failed: " << ex.what() << std::endl;
     }
@@ -422,25 +416,14 @@ int main(int argc, char** argv) {
             if (!user_dir.empty()) search_paths.push_back(user_dir);
             pm.SetSearchPaths(search_paths);
             spdlog::debug("Plugin system: {} search paths configured", search_paths.size());
-            // An installed Engine also loads the plugin packs active in its
-            // runtime (runtime/active-plugins.json), from their exact folders.
-            if (const auto runtime_root = EnvironmentRuntimeRoot(); !runtime_root.empty()) {
-                cyxwiz::runtime::ActiveRuntimeState active;
-                std::vector<cyxwiz::runtime::ActivePluginPack> packs;
-                std::vector<std::string> skipped;
-                std::string error;
-                if (cyxwiz::runtime::LoadActiveRuntimeState(runtime_root / "active-runtime.json",
-                                                            active, error) &&
-                    cyxwiz::runtime::ResolveActivePluginPacks(runtime_root, active.base_pack_id,
-                                                              packs, skipped, error)) {
-                    std::vector<std::pair<std::string, std::filesystem::path>> pack_plugins;
-                    for (auto& pack : packs) pack_plugins.emplace_back(pack.plugin_id, pack.directory);
-                    pm.SetPackPlugins(std::move(pack_plugins));
-                    for (const auto& reason : skipped)
-                        spdlog::warn("Plugin pack not loaded: {}", reason);
-                } else {
-                    spdlog::warn("Installed plugin packs were not read: {}", error);
-                }
+            // An installed Engine also loads the add-ons (plugin packs) active
+            // in its runtime (runtime/active-plugins.json), from their exact
+            // folders, each checked against its signed inventory first.
+            // Also when the installed Engine was started directly (a shortcut,
+            // a double-click in the install folder): the same add-ons and the
+            // same checks as through the bootstrapper.
+            if (const auto runtime_root = cyxwiz::core::InstalledRuntimeRoot(); !runtime_root.empty()) {
+                cyxwiz::plugin::ConfigureInstalledPluginPacks(pm, runtime_root);
             }
             // Plugins loaded in an earlier session and set to load at startup
             // (TOFIX125 step 2.9); others load from the Plugin Manager.

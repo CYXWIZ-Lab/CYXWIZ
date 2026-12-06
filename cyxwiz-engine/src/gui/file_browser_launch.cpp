@@ -1,5 +1,7 @@
 #include "file_browser_launch.h"
 
+#include "../core/child_process.h"
+
 #include <filesystem>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -56,6 +58,23 @@ bool LaunchAssetInFileBrowser(const std::string& absolute_path, bool is_director
     int status = 0;
     return pid > 0 && waitpid(pid, &status, 0) == pid &&
            WIFEXITED(status) && WEXITSTATUS(status) == 0;
+#endif
+}
+
+bool LaunchTerminalInFolder(const std::string& directory) {
+    if (directory.empty()) {
+        return false;
+    }
+
+#ifdef _WIN32
+    // The folder is the new window's working folder, not part of a command
+    const HINSTANCE result = ShellExecuteA(
+        nullptr, "open", "cmd.exe", nullptr, directory.c_str(), SW_SHOWNORMAL);
+    return reinterpret_cast<INT_PTR>(result) > 32;
+#elif defined(__APPLE__)
+    return core::RunHidden({"open", "-a", "Terminal", directory}) == 0;
+#else
+    return core::RunHidden({"gnome-terminal", "--working-directory=" + directory}) == 0;
 #endif
 }
 

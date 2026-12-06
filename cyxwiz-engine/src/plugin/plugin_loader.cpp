@@ -1,12 +1,17 @@
 #include "plugin_loader.h"
 #include "security/plugin_signature.h"
 #include "../core/user_folders.h"
+#include "../../../redist/bootstrapper/backend_pack_path.h"
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cctype>
+#include <cwctype>
 #include <chrono>
 #include <fstream>
+#include <functional>
+#include <memory>
+#include <set>
 #include <system_error>
 
 #ifdef _WIN32
@@ -50,11 +55,18 @@ std::vector<std::filesystem::path> LibraryFolderFiles(const std::filesystem::pat
     return files;
 }
 
-// The library's content (SHA-512, first 16 bytes) and, for the libraries
-// beside it, name, size and time: a rebuild of any of them is a new copy.
-std::string LibraryContentKey(const std::vector<std::filesystem::path>& files) {
-    const auto hash = security::PluginSignature::HashFile(files.front());
-    std::string key = security::PluginSignature::ToHex(hash.data(), std::min<size_t>(hash.size(), 16));
+// The library's content (SHA-512, first 16 bytes, hex): the start of its
+// copy's key, and what a reused copy is compared with. Empty when unreadable.
+std::string LibraryContentHex(const std::filesystem::path& library) {
+    const auto hash = security::PluginSignature::HashFile(library);
+    return hash.empty() ? std::string{}
+                        : security::PluginSignature::ToHex(hash.data(), std::min<size_t>(hash.size(), 16));
+}
+
+// The library's content and, for the libraries beside it, name, size and
+// time: a rebuild of any of them is a new copy.
+std::string LibraryContentKey(const std::string& library_hex, const std::vector<std::filesystem::path>& files) {
+    std::string key = library_hex;
     uint64_t others = 1469598103934665603ull;  // FNV-1a over the others
     const auto mix = [&others](const std::string& text) {
         for (unsigned char c : text) others = (others ^ c) * 1099511628211ull;
@@ -71,6 +83,58 @@ std::string LibraryContentKey(const std::vector<std::filesystem::path>& files) {
     return key;
 }
 
+// Copies `files` into `folder` (<cache>/<plugin id>/<content key>/). When
+// the folder exists (this build was copied before and may be loaded), a file
+// `keep` accepts stays and the others are copied again; a file in use is the
+// same bytes. Otherwise the files are staged, then renamed into place: a
+// reader never sees half a copy. False with `error` when a copy fails.
+bool PlaceLibraryCopies(const std::filesystem::path& folder, const std::vector<std::filesystem::path>& files,
+                        const std::function<bool(const std::filesystem::path& file,
+                                                 const std::filesystem::path& target)>& keep,
+                        std::string& error) {
+    std::error_code ec;
+    if (std::filesystem::is_directory(folder, ec)) {
+        for (const auto& file : files) {
+            const auto target = folder / file.filename();
+            if (keep(file, target)) continue;
+            std::filesystem::copy_file(file, target, std::filesystem::copy_options::overwrite_existing, ec);
+            if (ec) {
+                error = "cannot copy " + file.string() + ": " + ec.message();
+                return false;
+            }
+        }
+        return true;
+    }
+    const auto staging = folder.parent_path() / (folder.filename().string() + ".staging-" +
+                                                  std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::remove_all(staging, ec);
+    std::filesystem::create_directories(staging, ec);
+    if (ec) {
+        error = "cannot create " + staging.string() + ": " + ec.message();
+        return false;
+    }
+    for (const auto& file : files) {
+        std::filesystem::copy_file(file, staging / file.filename(),
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+            error = "cannot copy " + file.string() + ": " + ec.message();
+            std::filesystem::remove_all(staging, ec);
+            return false;
+        }
+    }
+    std::filesystem::rename(staging, folder, ec);
+    if (ec) {
+        std::error_code ignored;
+        std::filesystem::remove_all(staging, ignored);
+        // Not copied by another Engine meanwhile
+        if (!std::filesystem::is_regular_file(folder / files.front().filename(), ignored)) {
+            error = "cannot place the copy in " + folder.string() + ": " + ec.message();
+            return false;
+        }
+    }
+    return true;
+}
+
 // Copies the plugin's library and the shared libraries beside it into
 // <cache>/<plugin id>/<content key>/ and returns the copy of the library.
 // The Engine loads the copy, so the build output is never locked: a
@@ -79,7 +143,8 @@ std::string LibraryContentKey(const std::vector<std::filesystem::path>& files) {
 std::filesystem::path ShadowCopyLibrary(const std::string& plugin_id, const std::filesystem::path& library,
                                         std::string& error) {
     const auto files = LibraryFolderFiles(library);
-    if (security::PluginSignature::HashFile(library).empty()) {
+    const std::string library_hex = LibraryContentHex(library);
+    if (library_hex.empty()) {
         error = "cannot read " + library.string();
         return {};
     }
@@ -88,54 +153,189 @@ std::filesystem::path ShadowCopyLibrary(const std::string& plugin_id, const std:
         error = "no user cache folder to copy the library into";
         return {};
     }
-    const auto folder = cache_root / SafeFolderName(plugin_id) / LibraryContentKey(files);
-    const auto copy = folder / library.filename();
-    std::error_code ec;
-    if (std::filesystem::is_directory(folder, ec)) {
-        // This build was copied before (and may be loaded): fill in what is
-        // missing; a file in use is the same bytes.
-        for (const auto& file : files) {
-            const auto target = folder / file.filename();
-            std::error_code size_error;
-            if (std::filesystem::file_size(target, size_error) == std::filesystem::file_size(file, size_error) &&
-                !size_error)
-                continue;
-            std::filesystem::copy_file(file, target, std::filesystem::copy_options::overwrite_existing, ec);
-            if (ec) {
-                error = "cannot copy " + file.string() + ": " + ec.message();
-                return {};
+    const auto folder = cache_root / SafeFolderName(plugin_id) / LibraryContentKey(library_hex, files);
+    // A reused copy must still hold the content of the build: a copy changed
+    // in place keeps its size, so every copy (the library and the libraries
+    // beside it) is hashed, not compared by size.
+    const auto keep = [&](const std::filesystem::path& file, const std::filesystem::path& target) {
+        std::error_code size_error;
+        const bool same_size =
+            std::filesystem::file_size(target, size_error) == std::filesystem::file_size(file, size_error) &&
+            !size_error;
+        return same_size && LibraryContentHex(target) == (file == library ? library_hex : LibraryContentHex(file));
+    };
+    if (!PlaceLibraryCopies(folder, files, keep, error)) return {};
+    return folder / library.filename();
+}
+
+// ---------------------------------------------------------------------------
+// Installed add-ons: the copies that load are checked against the signed
+// inventory and held against writes until they are loaded.
+// ---------------------------------------------------------------------------
+
+const PackComponent* FindPackComponent(const std::vector<PackComponent>& components,
+                                       const std::filesystem::path& relative) {
+    const std::string wanted = runtime::FoldBackendPackPath(relative.lexically_normal().generic_string());
+    for (const auto& component : components) {
+        if (runtime::FoldBackendPackPath(component.path) == wanted) return &component;
+    }
+    return nullptr;
+}
+
+// Open handles that let others read but not change or delete the copies,
+// until they are loaded (a mapped library is protected by the system then).
+class CopyLock {
+public:
+    CopyLock() = default;
+    CopyLock(const CopyLock&) = delete;
+    CopyLock& operator=(const CopyLock&) = delete;
+    ~CopyLock() {
+#ifdef _WIN32
+        for (HANDLE handle : handles_) ::CloseHandle(handle);
+#endif
+    }
+
+    bool Hold(const std::filesystem::path& file, std::string& error) {
+#ifdef _WIN32
+        HANDLE handle = ::CreateFileW(file.wstring().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) {
+            error = "cannot hold " + file.filename().string() + " against changes (Windows error " +
+                    std::to_string(::GetLastError()) + ")";
+            return false;
+        }
+        handles_.push_back(handle);
+        return true;
+#else
+        // Packs are Windows-only for now; elsewhere the copy is read, not locked.
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(file, ec)) {
+            error = "cannot open " + file.filename().string();
+            return false;
+        }
+        return true;
+#endif
+    }
+
+private:
+#ifdef _WIN32
+    std::vector<HANDLE> handles_;
+#endif
+};
+
+// The library and the shared libraries beside it in the pack, from the
+// signed inventory (the folder holds exactly those files: checked before).
+std::vector<const PackComponent*> PackLibraryComponents(const PackLoadCheck& pack, const PackComponent& library) {
+    std::vector<const PackComponent*> result{&library};
+    const auto folder = std::filesystem::path(library.path).parent_path();
+    for (const auto& component : pack.components) {
+        const std::filesystem::path path(component.path);
+        if (&component != &library && path.parent_path() == folder && IsSharedLibraryName(path))
+            result.push_back(&component);
+    }
+    return result;
+}
+
+// The copy's key from the signed digests: no hashing of the originals.
+std::string PackContentKey(const std::vector<const PackComponent*>& libraries) {
+    std::string key = "pack-" + libraries.front()->sha256.substr(0, 32);
+    uint64_t others = 1469598103934665603ull;  // FNV-1a over the others' names and digests
+    for (size_t i = 1; i < libraries.size(); ++i) {
+        for (unsigned char c : libraries[i]->path + ":" + libraries[i]->sha256)
+            others = (others ^ c) * 1099511628211ull;
+    }
+    if (libraries.size() > 1)
+        key += "-" + security::PluginSignature::ToHex(reinterpret_cast<const uint8_t*>(&others), sizeof(others));
+    return key;
+}
+
+// Removes every entry of `folder` but `keep` (file names), then lists it again:
+// the folder the library loads from (its dependencies are searched there
+// first) holds nothing unverified. False, with the entries, when one stays.
+bool RemoveUnlistedCopies(const std::filesystem::path& folder, const std::set<std::string>& keep,
+                          std::vector<PackFileIssue>& issues, std::string& error) {
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<std::filesystem::path> unlisted;
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+            if (!keep.count(entry.path().filename().string())) unlisted.push_back(entry.path());
+        }
+        if (ec) {
+            error = "cannot list " + folder.string() + ": " + ec.message();
+            return false;
+        }
+        if (unlisted.empty()) return true;
+        for (const auto& path : unlisted) {
+            std::error_code remove_error;
+            std::filesystem::remove_all(path, remove_error);
+            if (pass == 1 || remove_error) {
+                issues.push_back({path.filename().string(), PackFileProblem::NotListed});
+                error = path.filename().string() + " in the library copies is not part of the signed package" +
+                        (remove_error ? " and cannot be removed: " + remove_error.message() : std::string{});
             }
         }
-        return copy;
+        if (!issues.empty()) return false;
     }
-    // Staged, then renamed into place: a reader never sees half a copy.
-    const auto staging = folder.parent_path() / (folder.filename().string() + ".staging-" +
-                                                  std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    std::filesystem::remove_all(staging, ec);
-    std::filesystem::create_directories(staging, ec);
-    if (ec) {
-        error = "cannot create " + staging.string() + ": " + ec.message();
+    return true;
+}
+
+// Copies an add-on's libraries into the cache, then holds every copy against
+// writes and checks it against its signed size and SHA-256. A copy that
+// differs (changed in the cache) is copied again once; a second difference
+// refuses the load. Any other file in that folder is removed (a library the
+// plugin loads later would be found there first); one that cannot be removed
+// refuses the load. On success `lock` holds the copies.
+std::filesystem::path ShadowCopyPackLibrary(const std::string& plugin_id, const std::filesystem::path& plugin_dir,
+                                            const PackLoadCheck& pack, const PackComponent& library,
+                                            std::unique_ptr<CopyLock>& lock, std::vector<PackFileIssue>& issues,
+                                            std::vector<std::filesystem::path>& copies, std::string& error) {
+    const auto libraries = PackLibraryComponents(pack, library);
+    const auto cache_root = LibraryCacheRoot();
+    if (cache_root.empty()) {
+        error = "no user cache folder to copy the library into";
         return {};
     }
-    for (const auto& file : files) {
-        std::filesystem::copy_file(file, staging / file.filename(),
-                                   std::filesystem::copy_options::overwrite_existing, ec);
+    const auto folder = cache_root / SafeFolderName(plugin_id) / PackContentKey(libraries);
+    std::vector<std::filesystem::path> files;
+    for (const auto* component : libraries) files.push_back(plugin_dir / std::filesystem::path(component->path));
+    const auto keep = [](const std::filesystem::path& file, const std::filesystem::path& target) {
+        std::error_code size_error;
+        return std::filesystem::file_size(target, size_error) == std::filesystem::file_size(file, size_error) &&
+               !size_error;
+    };
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!PlaceLibraryCopies(folder, files, keep, error)) return {};
+        lock = std::make_unique<CopyLock>();
+        issues.clear();
+        for (const auto* component : libraries) {
+            const auto copy = folder / std::filesystem::path(component->path).filename();
+            PackFileProblem problem = PackFileProblem::ContentDiffers;
+            std::string file_error;
+            if (!lock->Hold(copy, file_error) || !pack.checks.check_file(copy, *component, problem, file_error)) {
+                issues.push_back({component->path, problem});
+                error = file_error;
+            }
+        }
+        if (issues.empty()) {
+            std::set<std::string> names;
+            for (const auto& file : files) names.insert(file.filename().string());
+            if (!RemoveUnlistedCopies(folder, names, issues, error)) return {};
+            copies.clear();
+            for (const auto& file : files) copies.push_back(folder / file.filename());
+            return copies.front();
+        }
+        // Changed in the cache: start again from the checked pack folder.
+        lock.reset();
+        std::error_code ec;
+        std::filesystem::remove_all(folder, ec);
         if (ec) {
-            error = "cannot copy " + file.string() + ": " + ec.message();
-            std::filesystem::remove_all(staging, ec);
+            error = "a copy in " + folder.string() + " differs from the signed package and cannot be removed: " +
+                    ec.message();
             return {};
         }
     }
-    std::filesystem::rename(staging, folder, ec);
-    if (ec) {
-        std::error_code ignored;
-        std::filesystem::remove_all(staging, ignored);
-        if (!std::filesystem::is_regular_file(copy, ignored)) {  // not copied by another Engine meanwhile
-            error = "cannot place the copy in " + folder.string() + ": " + ec.message();
-            return {};
-        }
-    }
-    return copy;
+    error = "its library copies still differ from the signed package after copying them again: " + error;
+    return {};
 }
 
 // plugin.json -> manifest. In the Engine, not in plugin_types.h, so the
@@ -280,6 +480,55 @@ void* PluginLoader::LoadDLL(const std::filesystem::path& path, std::string& erro
 #endif
 }
 
+void* PluginLoader::LoadPackDLL(const std::vector<std::filesystem::path>& copies,
+                                std::shared_ptr<void>& dependencies, std::string& error_out) {
+#ifdef _WIN32
+    // The libraries (.dll) beside the library by full path, in as many
+    // passes as their own imports of each other need; then the library, whose
+    // import of each is satisfied by the module of that name already loaded.
+    // Only the default folders (the Engine's, System32) are ever searched, so
+    // a file that does not load (data, or a library it does not use) is left
+    // alone: the library loads without it or names what it misses.
+    DWORD previous_mode = 0;
+    ::SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &previous_mode);
+    auto loaded = std::make_shared<std::vector<HMODULE>>();
+    std::vector<std::filesystem::path> pending;
+    for (auto it = copies.begin() + 1; it != copies.end(); ++it) {
+        auto extension = it->extension().wstring();
+        std::transform(extension.begin(), extension.end(), extension.begin(), ::towlower);
+        if (extension == L".dll") pending.push_back(*it);
+    }
+    bool progress = true;
+    while (!pending.empty() && progress) {
+        progress = false;
+        for (auto it = pending.begin(); it != pending.end();) {
+            if (HMODULE module = ::LoadLibraryExW(it->wstring().c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)) {
+                loaded->push_back(module);
+                it = pending.erase(it);
+                progress = true;
+            } else {
+                ++it;
+            }
+        }
+    }
+    HMODULE library = ::LoadLibraryExW(copies.front().wstring().c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (!library) {
+        error_out = GetLastDLLError();
+        if (!pending.empty()) error_out += " (" + pending.front().filename().string() + " beside it did not load)";
+    }
+    ::SetThreadErrorMode(previous_mode, nullptr);
+    // Freed after the library, in reverse order.
+    dependencies = std::shared_ptr<void>(loaded.get(), [loaded](void*) {
+        for (auto it = loaded->rbegin(); it != loaded->rend(); ++it) ::FreeLibrary(*it);
+    });
+    if (!library) dependencies.reset();
+    return library;
+#else
+    dependencies.reset();
+    return LoadDLL(copies.front(), error_out);  // packs are Windows-only for now
+#endif
+}
+
 void PluginLoader::UnloadDLL(void* handle) {
     if (!handle) return;
 #ifdef _WIN32
@@ -396,10 +645,41 @@ bool PluginLoader::ValidateApiVersion(const PluginVersion& plugin_api, std::stri
 
 std::unique_ptr<LoadedPlugin> PluginLoader::LoadFromDirectory(
     const std::filesystem::path& plugin_dir,
-    std::string& error_out
+    std::string& error_out,
+    const PackLoadCheck* pack,
+    PackLoadResult* pack_result
 ) {
     auto loaded = std::make_unique<LoadedPlugin>();
     loaded->plugin_dir = plugin_dir;
+    const auto check_started = std::chrono::steady_clock::now();
+    const auto refuse_pack = [&](std::vector<PackFileIssue> issues, const std::string& reason) {
+        error_out = reason;
+        if (pack_result) {
+            pack_result->refused = true;
+            pack_result->issues = std::move(issues);
+        }
+        return nullptr;
+    };
+
+    // 0. An installed add-on: every file of its folder against the signed
+    // inventory (the exact file set, sizes, SHA-256) before plugin.json is read.
+    // plugin.json is held against writes from before its check until it is
+    // parsed, so the bytes parsed are the bytes checked.
+    PackFolderCheck folder_check;
+    CopyLock manifest_lock;
+    if (pack) {
+        if (!pack->checks.check_folder || !pack->checks.check_file)
+            return refuse_pack({}, "its files cannot be checked against its signed package");
+        std::string hold_error;
+        if (!manifest_lock.Hold(plugin_dir / "plugin.json", hold_error))
+            return refuse_pack({{"plugin.json", PackFileProblem::Unreadable}}, hold_error);
+        folder_check = pack->checks.check_folder(plugin_dir, pack->components);
+        if (!folder_check.ok()) {
+            return refuse_pack(folder_check.issues,
+                               folder_check.issues.empty() ? folder_check.error
+                                                           : PackRefusalReason(folder_check.issues));
+        }
+    }
 
     // 1. Parse manifest
     if (!ParseManifest(plugin_dir, loaded->manifest, error_out)) {
@@ -417,6 +697,19 @@ std::unique_ptr<LoadedPlugin> PluginLoader::LoadFromDirectory(
         loaded->state = PluginState::Failed;
         loaded->error_message = error_out;
         return nullptr;
+    }
+
+    // 2b. An add-on loads its native library, one of its signed files (a
+    // Python-only add-on is not supported).
+    const PackComponent* pack_library = nullptr;
+    if (pack) {
+        pack_library = loaded->manifest.library.empty()
+            ? nullptr
+            : FindPackComponent(pack->components, std::filesystem::path(loaded->manifest.library));
+        if (!pack_library) {
+            return refuse_pack({{loaded->manifest.library, PackFileProblem::NotListed}},
+                               "plugin.json names no library of its signed package");
+        }
     }
 
     // 3. Resolve library path
@@ -466,8 +759,19 @@ std::unique_ptr<LoadedPlugin> PluginLoader::LoadFromDirectory(
     loaded->dll_path = dll_path;
 
     // 3a. Load a private copy (see ShadowCopyLibrary); the signature is
-    // checked on the copy, the bytes that run.
-    std::filesystem::path load_path = ShadowCopyLibrary(loaded->manifest.id, dll_path, error_out);
+    // checked on the copy, the bytes that run. An add-on's copies are checked
+    // against its signed inventory and held against writes until loaded.
+    std::unique_ptr<CopyLock> copy_lock;
+    std::vector<std::filesystem::path> pack_copies;
+    std::filesystem::path load_path;
+    if (pack) {
+        std::vector<PackFileIssue> copy_issues;
+        load_path = ShadowCopyPackLibrary(loaded->manifest.id, plugin_dir, *pack, *pack_library, copy_lock,
+                                          copy_issues, pack_copies, error_out);
+        if (load_path.empty()) return refuse_pack(std::move(copy_issues), error_out);
+    } else {
+        load_path = ShadowCopyLibrary(loaded->manifest.id, dll_path, error_out);
+    }
     if (load_path.empty()) {
         error_out = "Cannot copy the plugin library for loading: " + error_out;
         loaded->state = PluginState::Failed;
@@ -475,9 +779,20 @@ std::unique_ptr<LoadedPlugin> PluginLoader::LoadFromDirectory(
         return nullptr;
     }
     loaded->loaded_from = load_path;
+    if (pack) {
+        // The signed inventory supersedes the manifest's own signature field.
+        loaded->origin = LoadedPlugin::Origin::SignedPack;
+        loaded->pack_id = pack->pack_id;
+        loaded->package_version = pack->package_version;
+        loaded->pack_files_checked = folder_check.files_checked;
+        loaded->pack_bytes_checked = folder_check.bytes_checked;
+        loaded->pack_check_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - check_started).count();
+        loaded->pack_checked_at = std::chrono::system_clock::now();
+    }
 
-    // 3b. Verify Ed25519 signature
-    {
+    // 3b. Verify Ed25519 signature (a developer plugin)
+    if (!pack) {
         auto sig_result = security::PluginSignature::Verify(load_path, loaded->manifest.signature);
         switch (sig_result.status) {
             case security::SignatureStatus::Valid:
@@ -499,7 +814,11 @@ std::unique_ptr<LoadedPlugin> PluginLoader::LoadFromDirectory(
     }
 
     // 4. Load DLL
-    loaded->dll_handle = LoadDLL(load_path, error_out);
+    loaded->dll_handle = pack ? LoadPackDLL(pack_copies, loaded->pack_dependencies, error_out)
+                              : LoadDLL(load_path, error_out);
+    // The copies stay held while the plugin is loaded: a library it loads
+    // later (delay-loaded) is read from them then.
+    loaded->copy_lock = std::shared_ptr<void>(std::move(copy_lock));
     if (!loaded->dll_handle) {
         error_out = "Failed to load DLL: " + error_out;
         loaded->state = PluginState::Failed;
@@ -562,6 +881,12 @@ std::unique_ptr<LoadedPlugin> PluginLoader::LoadFromDirectory(
     }
 
     loaded->state = PluginState::Loaded;
+    if (pack) {
+        spdlog::info("Plugin {}: signed add-on verified ({})", loaded->manifest.id, pack->pack_id);
+        spdlog::debug("Plugin {}: {} files, {:.1f} MB checked in {:.0f} ms", loaded->manifest.id,
+                      loaded->pack_files_checked, static_cast<double>(loaded->pack_bytes_checked) / 1e6,
+                      loaded->pack_check_ms);
+    }
     spdlog::debug("Plugin loaded: {} v{}", loaded->manifest.id, loaded->manifest.version.ToString());
     return loaded;
 }
@@ -666,6 +991,8 @@ void PluginLoader::Unload(LoadedPlugin& plugin) {
         UnloadDLL(plugin.dll_handle);
         plugin.dll_handle = nullptr;
     }
+    plugin.pack_dependencies.reset();
+    plugin.copy_lock.reset();
 
     plugin.state = PluginState::Unloaded;
 }

@@ -7,6 +7,65 @@ private Data Studio tickets (`tofix*/track*`).
 
 ### Changed
 
+- **Background Tasks, redesigned.** One name everywhere (messages that said
+  "Task View" now say Background Tasks). Running tasks are listed first in
+  the order they started, then the last 20 finished on their own count, so
+  ten running tasks no longer hide every finished one. With **Show finished**
+  off the window says how many are hidden instead of going blank; its
+  default is in Preferences > Tools. **Cancel all** is off, with the reason,
+  when nothing can be cancelled. The last training run is one line (outcome,
+  device, time) with **Open in Training Dashboard**, where its placement and
+  residency already are; the developer codes left this window. The status
+  bar shows *N tasks running* once (its width now fits the text).
+- **Plugin Manager, redesigned.** Plugins and Python node bundles share one
+  card. Each card says its state and why: a plugin waiting for another one
+  now says so (it only offered Initialize before), a failure says why. Under
+  its name a card says where the plugin comes from, *Signed add-on, verified
+  at start* or *Developer plugin, not signed*, and **Details** lists the
+  facts behind it (the pack, what the check read, the folder). One main
+  button for the state (Disable, Start, Try again, Enable); **Actions**
+  holds Open the plugin folder, Copy its id and **Unload...**, which says
+  what goes and asks first. An installed add-on the Engine refused comes
+  first, as **Not loaded**, with **Repair add-on...** and **Open Installed
+  packs**; the plugins follow in name order and keep their place. The status
+  line under the list counts every state that has a plugin (it left out
+  loaded ones), the add-ons the check refused and the signed add-ons
+  verified. A card's buttons wrap in a narrow window instead of being cut
+  off. **Apps > a plugin** with no nodes opens its card. See
+  [Plugin Manager](main-window/plugin-manager.md).
+- **Plugin permissions you can see and change.** A card's **Permissions**
+  lists what the plugin asked for and your answer; the ones that need an
+  answer can be set to Allowed, Denied or Ask again. The request when a
+  plugin starts says the plugin starts either way, opens once per plugin
+  (a second Start no longer stacked a second request whose answer overwrote
+  the first), keeps **Allow selected** off until something is ticked (it did
+  the same as Deny All before) and takes Esc as Start without these.
+- **Install a plugin keeps its dialog.** A problem (no folder, no
+  plugin.json, already installed) and a partial install show inside the
+  dialog under the path you typed; before, an error popup replaced the
+  dialog and the path was lost.
+- **Interactive Tutorials match today's Engine.** The step card sits beside
+  the window it points at, which is outlined only while it is shown (Training
+  Basics pointed at a "Node Editor" window that does not exist, and a closed
+  or hidden window could be outlined). The text names today's menus and keys
+  (F5 trains, the Data menu, the 12 menus). The list shows each description,
+  **Resume** for a tutorial closed before its end and **Reset progress...**;
+  while the step card has the focus, Esc closes the tutorial and the arrow
+  keys step. Progress is kept with your settings (see the user files entry
+  below); progress saved next to the program before is not read.
+- **Installed add-ons are checked against their signed package before they
+  load.** The Engine loaded an add-on's files (Simulation (MuJoCo)) without
+  comparing them with anything signed, so a damaged or changed library loaded,
+  and the Plugin Manager called every plugin unsigned. Now every file of an
+  installed add-on (none missing or added, each one's size and SHA-256) and
+  the library copies the Engine loads (held against changes until loaded) are
+  checked first. A damaged add-on is not loaded: the log names the file, the
+  Plugin Manager shows it as **Not loaded** with **Repair add-on...**, and its
+  card in **Preferences > Installed packs** and in the CyxWiz Installer reads
+  **Damaged**; ticked, the installer repairs it from its signed package
+  (**Review & repair**). Plugin Manager cards say *Signed add-on, verified at
+  start* or *Developer plugin, not signed*, and the add-on is called
+  **Simulation (MuJoCo)** there too. See [Add-ons](install/add-ons.md).
 - **The installed Engine no longer writes into its own folder.** Its log,
   layout (`imgui.ini`), tutorial state, Python bytecode and MuJoCo's warnings
   were written into the installed base folder, where an update or a rollback
@@ -26,7 +85,7 @@ private Data Studio tickets (`tofix*/track*`).
   CyxCloud dataset cache moves from `.cyxwiz/cloud_cache` in your home folder
   to `cloud/` in your cache folder (it is filled again when needed). Your layout
   starts from the default once after this update. See
-  [Where the Engine keeps your files](usage/user_files.md).
+  [Where the Engine keeps your files](reference/user-files.md).
 - **Closing while a node is being made asks first, then waits.** A Check
   or Create still running in Make a Python node or Create node from script
   is listed in the close dialog under **Making a node**. Close waits for
@@ -43,7 +102,7 @@ private Data Studio tickets (`tofix*/track*`).
   graph inserted onto a canvas that has nodes asks first: Replace the canvas
   (Undo brings it back), Add beside it, or Cancel; it used to land on top of
   the graph. A double-click on a Nodes panel example opens it in the
-  browser. See [Patterns](usage/patterns.md).
+  browser. See [Patterns](main-window/pattern-browser.md).
 - **A pattern with a link to a missing pin is refused.** The link was
   skipped and the rest inserted, leaving a hole in the graph; now nothing is
   added and the browser names the pin and the node.
@@ -57,7 +116,7 @@ private Data Studio tickets (`tofix*/track*`).
   Block input node. The GAN, autoencoder, VAE, U-Net and sequence-to-sequence
   patterns need training the Engine does not have yet: inserting one is
   refused with the reason. The old "Phase 3 Demo" is now "Skip Connections
-  and Merges". See [Patterns](usage/patterns.md).
+  and Merges". See [Patterns](main-window/pattern-browser.md).
 - **An RNN layer reads its nonlinearity in any case.** "Tanh" passed the
   compile check but stopped the model build with "RNNLayer nonlinearity must
   be tanh or relu"; it now means tanh.
@@ -363,7 +422,7 @@ private Data Studio tickets (`tofix*/track*`).
   - A node inside a frame keeps its own clicks and right-click menu.
   - **Generate** says why when the graph cannot be turned into code,
     instead of only writing it to the log.
-  - Guide: `docs/usage/canvas_groups_frames.md`.
+  - Guide: `docs/user-guide/graph-editor/groups-frames-and-names.md`.
 - **Studio Debugger Local Debug runs the sample you pick**, item N of your
   data prepared the way validation sees it (fixed steps and Normalize, no
   random augmentation), for images, tables in memory or on disk, sparse
@@ -400,7 +459,7 @@ private Data Studio tickets (`tofix*/track*`).
   node's noise, time stretch and pitch shift used to alter validation and
   test clips too, so their metrics changed from run to run.
 - **The CyxWiz Studio bar is one row that never hides Train** (guide in
-  `docs/usage/studio_toolbar.md`). What does not fit folds into **More**
+  `docs/main-window/toolbar.md`). What does not fit folds into **More**
   instead of being cut off; Compile and Local Debug keep their names.
   - **Code** (Generate into Script Editor, Save as .py) replaces the gear
     and Export icons. It says why when the graph cannot be turned into
@@ -441,7 +500,7 @@ private Data Studio tickets (`tofix*/track*`).
     keeps its state on the bar.
   - Undoing back to the saved layout clears the unsaved dot (positions are
     saved to a hundredth of a grid unit).
-- **The menu bar's right end** (guide in `docs/usage/menu_bar.md`): your
+- **The menu bar's right end** (guide in `docs/main-window/menus.md`): your
   account sits in the window's top-right corner as initials, name and plan
   (it was a bare icon with the email as a tooltip), its menu says who you are
   and adds **Servers...**; the project name opens Show in Explorer, Copy Path
@@ -449,7 +508,7 @@ private Data Studio tickets (`tofix*/track*`).
   Screen (F11), Help > Documentation (F1), API Reference, What's New, Known
   Issues and Open Logs Folder (the first two were planned).
 - **Studio Debugger > Runtime > Timeline zooms and clusters** (guide in
-  `docs/usage/monitoring.md`): drag across the lanes to zoom, **Whole run**
+  `docs/main-window/monitor.md`): drag across the lanes to zoom, **Whole run**
   to go back; short events that would overlap merge into a bar with their
   count (hover lists them, click zooms in); a long event others happened
   during is a band under them; only failed events are red and warnings
@@ -471,7 +530,7 @@ private Data Studio tickets (`tofix*/track*`).
   - Plugin SDK: new header `cyxwiz/portable_random.h` (shuffle and draws
     that are the same with every compiler).
 - **Tools > Monitoring is one Monitor window** (guide in
-  `docs/usage/monitoring.md`, example `examples/python/system_memory.py`)
+  `docs/main-window/monitor.md`, example `examples/python/system_memory.py`)
   with tabs System, Memory, Loaded data and Frames. It replaces Memory
   Visualization and System Monitor.
   - Every figure is measured, on Windows, Linux and macOS. The old System
@@ -545,7 +604,7 @@ private Data Studio tickets (`tofix*/track*`).
   `GradCAMResult`, must be rebuilt against these headers.
 
 - **Tools > Optimization and Calculus is one window** (guide in
-  `docs/usage/optimization_calculus.md`). Its six menu items open it on
+  `docs/main-window/optimization-and-calculus.md`). Its six menu items open it on
   Optimizers, Curvature, Linear, Quadratic, Derivative or Integral. It takes
   typed formulas with exact derivatives, follows the training optimizers on
   a formula's contour map, solves linear and quadratic programs of any size
@@ -710,14 +769,14 @@ private Data Studio tickets (`tofix*/track*`).
   saved in `%APPDATA%\CyxWiz\patterns` (`~/.cyxwiz/patterns` on Linux and
   macOS) whatever folder the Engine starts in, with Show in folder and
   Delete (to the Recycle Bin or Trash). See
-  [Patterns](usage/patterns.md#my-patterns-saving-your-own).
+  [Patterns](main-window/pattern-browser.md#my-patterns-saving-your-own).
 
 - **ResNet-18, MobileNetV2 and MobileNetV3 Small patterns.** Full graphs of
   torchvision's networks, every layer named as torchvision names it, so
   torchvision's ImageNet weight files fill them through **Start from > A
   weights file**. **num_classes** sets the head (other than 1000, it starts
   fresh) and **freeze_backbone** trains only the head. See
-  [Patterns](usage/patterns.md#starting-from-torchvisions-weights).
+  [Patterns](main-window/pattern-browser.md#starting-from-torchvisions-weights).
 - **CyxWiz Cream theme.** A warm light theme beside CyxWiz Light: a cream
   window, ivory fields and menus, warm brown text, the CyxWiz purple accent
   (View > Theme or Preferences > Appearance; the Theme Editor changes any
@@ -839,7 +898,7 @@ private Data Studio tickets (`tofix*/track*`).
   lists the last nodes you added, newest first, as chips to click or drag.
   The filter gains *Favourites*. Both are saved with your Engine settings
   (every project); **Preferences > Nodes panel** turns Recent off, sets how
-  many it shows and clears it. Guide: `docs/usage/node_palette.md`.
+  many it shows and clears it. Guide: `docs/main-window/nodes-panel.md`.
 - **Layer capture for the Studio Debugger** (Preferences > Studio Debugger,
   off to start). Local Debug and training can keep every layer's input and
   output, weights and gradients. Training takes a snapshot every N epochs and
@@ -850,7 +909,7 @@ private Data Studio tickets (`tofix*/track*`).
   feature-map colour (Heat or Grayscale) are kept in Preferences; Layer
   capture in the debugger's toolbar changes them for the session, shows one
   snapshot's size for the model on the canvas and saves them as your
-  defaults. Guide: `docs/usage/studio_toolbar.md`, "Layer capture".
+  defaults. Guide: `docs/user-guide/training/studio-debugger.md`, "Layer capture".
 - **Studio Debugger Full size**: a toolbar button hides the side panels
   while the debugger is shown and brings them back afterwards.
 - **Studio Debugger > Model > Layers**: every captured layer with the views
@@ -893,7 +952,7 @@ private Data Studio tickets (`tofix*/track*`).
   **Unit weights** draws each unit of a Dense layer that reads the image
   flattened as the picture of what it looks for, the strongest units first;
   click one for it large with its bias, value and top images.
-  Guide: `docs/usage/studio_toolbar.md`, "Model > Layers".
+  Guide: `docs/user-guide/training/studio-debugger.md`, "Model > Layers".
 - **The Portfolio Weights node** (Analytics): the least risky mix of assets
   from a table of returns, with an optional target return and long only,
   fitted on the Train rows; one row per asset with its weight, mean, sd and
@@ -924,7 +983,7 @@ private Data Studio tickets (`tofix*/track*`).
   `examples/python/text_words_and_sentiment.py`).
 - **Example: cats vs dogs ResNet from scratch**
   (`examples/cyxgraph/cats_dogs_resnet_scratch.cyxgraph`, guide in
-  `docs/usage/image_classifier_resnet.md`): 92.6 % test accuracy on one
+  `docs/tutorials/image-classifier-resnet.md`): 92.6 % test accuracy on one
   GTX 1050 Ti.
 - **Python: `BCEWithLogitsLoss(reduction, pos_weight, label_smoothing)`** and
   a `label_smoothing` property.

@@ -1,0 +1,133 @@
+{
+  "id": "blobs_remote",
+  "name": "Small classifier for a first remote job",
+  "description": "A small classifier that a server node can train: the Data Input feeds the split and the Data Loader directly, with no data preparation step and no extension node. Data: examples/datasets/metric_blobs.csv (480 rows, 8 number columns f0..f7, the class 0..3). Apply the Data Input, Compile (F7) and Train (F5) here first, then train it remotely from Deploy > Connect to Server...",
+  "category": "Classification",
+  "tags": ["remote", "server-node", "classification", "tabular", "csv"],
+  "parameters": [
+    {
+      "name": "hidden_units",
+      "type": "int",
+      "default_value": "32",
+      "description": "Width of the hidden layer"
+    },
+    {
+      "name": "learning_rate",
+      "type": "float",
+      "default_value": "0.005",
+      "description": "Adam learning rate"
+    },
+    {
+      "name": "epochs",
+      "type": "int",
+      "default_value": "20",
+      "description": "Number of training epochs"
+    }
+  ],
+  "template": {
+    "nodes": [
+      {
+        "id": "in",
+        "type": "DataInput",
+        "name": "Metric blobs",
+        "pos": [0, 240],
+        "params": {
+          "source_type": "file",
+          "file_path": "examples/datasets/metric_blobs.csv",
+          "file_category": "tabular",
+          "file_type": "csv",
+          "has_header": "true",
+          "label_column": "class",
+          "dataset_name": "metric_blobs"
+        }
+      },
+      {
+        "id": "split",
+        "type": "DataSplit",
+        "name": "Split 70 / 15 / 15",
+        "pos": [260, 240],
+        "params": {
+          "train_ratio": "0.7",
+          "val_ratio": "0.15",
+          "test_ratio": "0.15",
+          "seed": "42",
+          "stratified": "true"
+        }
+      },
+      {
+        "id": "loader",
+        "type": "DataLoader",
+        "name": "Loader",
+        "pos": [520, 240],
+        "params": {
+          "batch_size": "32",
+          "epochs": "$epochs",
+          "shuffle": "true",
+          "drop_last": "false",
+          "num_workers": "0"
+        }
+      },
+      {
+        "id": "hidden",
+        "type": "Dense",
+        "name": "Dense",
+        "pos": [780, 160],
+        "params": {
+          "units": "$hidden_units"
+        }
+      },
+      {
+        "id": "relu",
+        "type": "ReLU",
+        "name": "ReLU",
+        "pos": [1000, 160],
+        "params": {}
+      },
+      {
+        "id": "head",
+        "type": "Dense",
+        "name": "Classes (4)",
+        "pos": [1220, 160],
+        "params": {
+          "units": "4"
+        }
+      },
+      {
+        "id": "loss",
+        "type": "CrossEntropyLoss",
+        "name": "Cross Entropy",
+        "pos": [1440, 240],
+        "params": {}
+      },
+      {
+        "id": "adam",
+        "type": "Adam",
+        "name": "Adam",
+        "pos": [1660, 240],
+        "params": {
+          "learning_rate": "$learning_rate"
+        }
+      },
+      {
+        "id": "out",
+        "type": "Output",
+        "name": "Output",
+        "pos": [1880, 240],
+        "params": {
+          "num_classes": "4"
+        }
+      }
+    ],
+    "links": [
+      { "from": "in", "to": "split" },
+      { "from": "split", "to": "loader" },
+      { "from": "loader", "to": "hidden" },
+      { "from": "hidden", "to": "relu" },
+      { "from": "relu", "to": "head" },
+      { "from": "head", "to": "loss" },
+      { "from": "loader", "to": "loss", "from_pin": 1, "to_pin": 1 },
+      { "from": "loss", "to": "adam" },
+      { "from": "adam", "to": "out" }
+    ]
+  }
+}

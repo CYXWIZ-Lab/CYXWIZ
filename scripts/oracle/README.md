@@ -2,7 +2,7 @@
 
 `nightly_oracle.py` runs the oracle tests on one machine's devices, in a
 clone of its own, and writes a dated report. It is the nightly half of the
-oracle harness (TOFIX228 1.7, owner decision P2): a local scheduled script on
+oracle harness: a local scheduled script on
 each lab machine, not a GitHub self-hosted runner (a public repository's
 runner would run code from any pull request on the owner's machines). The
 per-push half is `.github/workflows/oracle-cpu.yml` (ArrayFire CPU).
@@ -30,19 +30,16 @@ only when every step passed.
 
 ## One machine
 
-| Machine | Devices | Notes |
-|---------|---------|-------|
-| Dev PC | `cpu;cuda;opencl` | GTX 1050 Ti (CUDA, OpenCL), Intel UHD (OpenCL 1) |
-| Dell | `cpu;oneapi` | Intel Iris Xe: float32 only, oneAPI |
-| Mac Intel / Linux hosts | `cpu` (+ `opencl` where present) | |
+Pass the devices the machine has, for example `cpu;cuda;opencl` on an NVIDIA
+PC, `cpu;oneapi` on an Intel GPU (Iris Xe runs float32 only), `cpu` elsewhere.
 
-Example (Dev PC):
+Example (Windows, with an existing vcpkg tree at `<vcpkg>`):
 
 ```
-py -3.12 scripts/oracle/nightly_oracle.py --clone D:/oracle-nightly/CyxWiz ^
-  --reports D:/oracle-nightly/reports --devices "cpu;cuda;opencl" --live ^
-  --cmake-arg=-DCMAKE_TOOLCHAIN_FILE=D:/Dev/CyxWiz_Engine/vcpkg/scripts/buildsystems/vcpkg.cmake ^
-  --cmake-arg=-DVCPKG_INSTALLED_DIR=D:/Dev/CyxWiz_Engine/vcpkg_installed ^
+py -3.12 scripts/oracle/nightly_oracle.py --clone <work>/CyxWiz ^
+  --reports <work>/reports --devices "cpu;cuda;opencl" --live ^
+  --cmake-arg=-DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake ^
+  --cmake-arg=-DVCPKG_INSTALLED_DIR=<vcpkg_installed> ^
   --cmake-arg=-DVCPKG_MANIFEST_INSTALL=OFF
 ```
 
@@ -52,10 +49,10 @@ again; the first run of a new clone still compiles the Engine's oracle targets.
 ## Scheduling (not set up by the script)
 
 Windows, Task Scheduler, every night at 02:00 (put the command above in
-`D:\oracle-nightly\run.cmd` first):
+`<work>\run.cmd` first):
 
 ```
-schtasks /Create /TN "CyxWiz oracle nightly" /SC DAILY /ST 02:00 /TR "D:\oracle-nightly\run.cmd"
+schtasks /Create /TN "CyxWiz oracle nightly" /SC DAILY /ST 02:00 /TR "<work>\run.cmd"
 ```
 
 Linux / macOS, cron (`crontab -e`):

@@ -253,7 +253,7 @@ const std::vector<ShortcutEntry>& ShortcutTable() {
         add(script, "script.debug", "Start debugging", "F10", "", true);
         add(script, "script.completion", "Completion (with the list open: show or hide details)", "Ctrl+Space", "", true);
         add(script, "editor.go_to_definition", "Go to definition (also Ctrl+click)", "F12", "", true);
-        add(script, "editor.signature_help", "Show the signature of the call (also opens when you type ( or ,)", "Ctrl+Shift+Space", "", true);
+        add(script, "editor.signature_help", "Show the signature of the call (also opens when you type an opening bracket or a comma)", "Ctrl+Shift+Space", "", true);
         add(script, "editor.go_to_definition_click", "Go to the definition of the name clicked", "Ctrl+Click", "", true);
         add(script, "edit.find", "Find...", "Ctrl+F", "Edit");
         add(script, "edit.replace", "Replace...", "Ctrl+H", "Edit");
@@ -277,7 +277,7 @@ const std::vector<ShortcutEntry>& ShortcutTable() {
         add(script, "editor.cursor_above", "Add a cursor on the line above", "Ctrl+Alt+Up", "", true);
         add(script, "editor.cursor_below", "Add a cursor on the line below", "Ctrl+Alt+Down", "", true);
         add(script, "editor.select_occurrences", "Select every occurrence of the word", "Ctrl+Shift+L", "", true);
-        add(script, "editor.single_cursor", "Back to one cursor; close the completion list or signature", "Escape", "", true);
+        add(script, "editor.single_cursor", "Back to one cursor; close the completion list or signature", "Esc", "", true);
         add(script, "editor.fold", "Fold the block at the cursor", "Ctrl+Shift+[", "", true);
         add(script, "editor.unfold", "Unfold the block at the cursor", "Ctrl+Shift+]", "", true);
         add(script, "editor.add_cursor_click", "Add a cursor where you click", "Alt+Click", "", true);
@@ -297,7 +297,7 @@ const std::vector<ShortcutEntry>& ShortcutTable() {
         // Script Editor in notebook mode: the notebook handles these. The
         // letters work in command mode (no cell being edited).
         add(notebook, "notebook.edit_cell", "Edit the selected cell", "Enter", "", true);
-        add(notebook, "notebook.command_mode", "Stop editing (command mode)", "Escape", "", true);
+        add(notebook, "notebook.command_mode", "Stop editing (command mode)", "Esc", "", true);
         add(notebook, "notebook.run_cell", "Run cell and select the next", "Shift+Enter", "", true);
         add(notebook, "notebook.run_cell_stay", "Run cell and stay on it", "Ctrl+Enter", "", true);
         add(notebook, "notebook.previous_cell", "Select the cell above", "Up", "", true);
@@ -320,14 +320,14 @@ const std::vector<ShortcutEntry>& ShortcutTable() {
 
         // Table Viewer (and the Data Viewer's tabs of Python values): the viewer handles these.
         add(viewer, "table.save", "Save the table's edits", "Ctrl+S", "", true);
-        add(viewer, "table.cancel_edit", "Cancel editing a cell", "Escape", "", true);
+        add(viewer, "table.cancel_edit", "Cancel editing a cell", "Esc", "", true);
         add(viewer, "table.edit_cell", "Edit a cell", "Double-click", "", true);
         add(viewer, "table.add_selection", "Add a cell to the selection", "Ctrl+Click", "", true);
         add(viewer, "table.extend_selection", "Extend the selection", "Shift+Click", "", true);
         add(viewer, "table.slice_step", "Step the first index of an array slice", "Up, Down", "", true);
 
         // Data Studio: the Query tab handles these while its editor has focus.
-        add(studio, "datastudio.run_query", "Run the query", "Ctrl+Enter", "", true);
+        add(studio, "datastudio.run_query", "Run the query (Query tab, editor focused)", "Ctrl+Enter", "", true);
         // While a code cell is being edited, the language keys work as in a script.
         add(notebook, "script.completion", "Completion in the cell (with the list open: details)", "Ctrl+Space", "", true);
         add(notebook, "editor.signature_help", "Show the signature of the call in the cell", "Ctrl+Shift+Space", "", true);
@@ -406,8 +406,8 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
         i.push_back(Action(f, "file.save", "Save", "Saves the graph, every open script, the layout and the project settings.",
                            Opts{need_project}));
         i.push_back(Action(f, "file.save_as", "Save As...", "Saves the project under a new name.", Opts{need_project}));
-        i.push_back(Action(f, "file.save_all", "Save All", "Saves every open script."));
-        i.push_back(Toggle(f, "file.auto_save", "Auto Save", "Saves open scripts every 60 seconds.", in.auto_save));
+        i.push_back(Action(f, "file.save_all", "Save All", "Saves every open script and the graph."));
+        i.push_back(Toggle(f, "file.auto_save", "Auto Save", "Saves open scripts, and a graph that has a file, every 60 seconds.", in.auto_save));
         i.push_back(Sep());
         i.push_back(Action(f, "file.import_model", "Open Model File...",
                            "Reads a model file and opens its graph, without its weights."));
@@ -1008,6 +1008,17 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
         i.push_back(Sep());
         i.push_back(Action(f, "file.close_project", "Close Project", "Saves settings and closes the project."));
         model.project = std::move(m);
+    }
+
+    // Plugin commands that name an Engine menu go at its end, after a
+    // separator (Simulation places its own above)
+    for (auto& menu : model.menus) {
+        if (menu.label == "Simulation" || !IsMenuTitle(menu.label)) continue;
+        const bool named = std::any_of(in.plugin_commands.begin(), in.plugin_commands.end(),
+                                       [&menu](const PluginCommandEntry& c) { return c.menu == menu.label; });
+        if (!named) continue;
+        if (!menu.items.empty()) menu.items.push_back(Sep());
+        AppendPluginCommands(f, in.plugin_commands, menu.label, menu.items);
     }
 
     return model;

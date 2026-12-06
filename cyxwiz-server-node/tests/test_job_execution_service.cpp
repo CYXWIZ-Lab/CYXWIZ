@@ -4,6 +4,7 @@
 #include <thread>
 #include <fstream>
 #include <chrono>
+#include <condition_variable>
 #include <jwt-cpp/jwt.h>
 #include <jwt-cpp/traits/nlohmann-json/traits.h>
 

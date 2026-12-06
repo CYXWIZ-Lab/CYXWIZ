@@ -6,19 +6,6 @@
 namespace cyxwiz {
 namespace {
 
-struct AddOnIdentity {
-    std::string_view plugin_id;
-    std::string_view title;
-    std::string_view short_name;
-    std::string_view description;
-};
-
-constexpr AddOnIdentity kKnownAddOns[] = {
-    {"com.cyxwiz.simulation.mujoco", "Simulation (MuJoCo)", "MuJoCo",
-     "Physics simulation for reinforcement learning: MuJoCo environments, "
-     "the 3D viewport and the Environment Library."},
-};
-
 // Third-party components named in a pack's signed licence list, in words.
 // The pack's own licence and notice files stay in Details.
 struct LicencePhrase {
@@ -30,13 +17,6 @@ constexpr LicencePhrase kLicencePhrases[] = {
     {"mujoco", "MuJoCo by Google DeepMind (Apache-2.0 licence)"},
     {"gymnasium", "Gymnasium task models (MIT licence)"},
 };
-
-const AddOnIdentity* FindIdentity(const std::string& plugin_id) {
-    for (const auto& identity : kKnownAddOns) {
-        if (identity.plugin_id == plugin_id) return &identity;
-    }
-    return nullptr;
-}
 
 std::string Join(const std::vector<std::string>& values,
                  std::string_view separator) {
@@ -255,6 +235,64 @@ void BuildAfterBaseUpdateCard(AddOnCardView& card, AddOnCardContext context,
     card.can_install = false;
 }
 
+// Why a damaged add-on is not loaded: the file that differs (a path keeps
+// its spelling), or its signed record.
+std::string DamageReason(const BackendPackManagerRecord& record) {
+    return record.file_issues.empty()
+        ? std::string("Its signed package record could not be verified")
+        : plugin::PackRefusalReason(record.file_issues);
+}
+
+// "1 of 15 differs: bin\mujoco.dll"
+std::string DamagedFiles(const BackendPackManagerRecord& record) {
+    if (record.file_issues.empty()) return {};
+    std::size_t differing = 0;
+    std::string names;
+    for (const auto& issue : record.file_issues) {
+        if (issue.problem != plugin::PackFileProblem::NotListed) ++differing;
+        names += (names.empty() ? "" : ", ") + plugin::PackDisplayPath(issue.path);
+    }
+    const std::size_t unlisted = record.file_issues.size() - differing;
+    std::string text;
+    if (differing > 0) {
+        text = std::to_string(differing) + " of " + std::to_string(record.files_listed) +
+               (differing == 1 ? " differs" : " differ");
+    }
+    if (unlisted > 0) {
+        text += (text.empty() ? "" : ", ") + std::to_string(unlisted) +
+                " not in the signed list";
+    }
+    return text + ": " + names;
+}
+
+// An installed add-on whose files differ from its signed package: the
+// Engine does not load it. Ticked (the Installer) it is repaired from its
+// signed pack; the Engine's card opens the Installer with it ticked.
+void BuildDamagedCard(AddOnCardView& card, const BackendPackManagerRecord& record,
+                      bool picked, bool selectable, AddOnCardContext context) {
+    Status(card, AddOnCardStatus::Damaged, picked ? "Repair selected" : "Damaged",
+           picked ? InstallerPackPresentationTone::Accent
+                  : InstallerPackPresentationTone::Danger);
+    const std::string reason = DamageReason(record);
+    card.explanation =
+        context == AddOnCardContext::Installer
+            ? reason + ", so the Engine does not load this add-on. Review & "
+                       "repair puts the signed files back."
+            : reason + ", so the Engine does not load it. Repair puts the "
+                       "signed files back once the Engine is closed; your "
+                       "graphs and projects are not touched.";
+    card.checked = picked;
+    card.can_select = selectable;
+    card.can_repair = selectable;
+    card.can_install = false;
+    card.can_uninstall = true;
+    if (!selectable) {
+        card.select_disabled_reason =
+            "Repair needs its signed pack in the catalog; it is not offered "
+            "now.";
+    }
+}
+
 void BuildInstalledCard(AddOnCardView& card) {
     Status(card, AddOnCardStatus::Installed, "Installed",
            InstallerPackPresentationTone::Success);
@@ -277,7 +315,7 @@ AddOnCardView BuildCard(const std::string& plugin_id,
                         AddOnCardContext context) {
     AddOnCardView card;
     card.key = plugin_id;
-    const auto* identity = FindIdentity(plugin_id);
+    const auto* identity = FindAddOnIdentity(plugin_id);
     card.title = AddOnTitle(plugin_id);
     card.description = identity
         ? std::string(identity->description)
@@ -327,6 +365,32 @@ AddOnCardView BuildCard(const std::string& plugin_id,
         AddDetail(card.details, "Update", AddOnUpdateWords(*record));
     }
     AddDetail(card.details, "Signed metadata", record->delivery_metadata_error);
+    if (installed && installed->files_check_pending) {
+        card.files_note = "Checking its files against the signed package...";
+        AddDetail(card.details, "Files", "Checking...");
+    } else if (installed && !installed->files_check_note.empty()) {
+        card.files_note = installed->files_check_note;
+    }
+    if (installed && installed->files_checked) {
+        if (record->delivery_metadata_error.empty()) {
+            AddDetail(card.details, "Signed metadata",
+                      installed->files_error.empty() ? "Verified"
+                                                     : installed->files_error);
+        } else {
+            AddDetail(card.details, "Installed metadata", installed->files_error);
+        }
+        if (installed->files_error.empty() || !installed->file_issues.empty()) {
+            AddDetail(card.details, "Files",
+                      installed->file_issues.empty()
+                          ? std::to_string(installed->files_listed) +
+                                " match the signed list"
+                          : DamagedFiles(*installed));
+        }
+        AddDetail(card.details, "Checked",
+                  installed->files_checked_at.empty()
+                      ? std::string{}
+                      : "at " + installed->files_checked_at);
+    }
 
     if (next && installed) {
         BuildBaseUpdateCard(card, context);
@@ -357,6 +421,13 @@ AddOnCardView BuildCard(const std::string& plugin_id,
 
     const bool selectable = IsBackendPackSelectableForInstaller(*record);
     const bool picked = selected_pack_ids.contains(record->pack_id);
+
+    // Damaged: the installed pack itself (not an update to another pack).
+    if (record->installed && record->active && !record->update_available &&
+        IsDamagedAddOn(*record)) {
+        BuildDamagedCard(card, *record, picked, selectable, context);
+        return card;
+    }
 
     if (record->installed && record->update_decision &&
         record->update_decision->disposition !=
@@ -437,22 +508,6 @@ AddOnCardView BuildCard(const std::string& plugin_id,
 
 }  // namespace
 
-const std::vector<std::string>& KnownAddOnPluginIds() {
-    static const std::vector<std::string> ids = [] {
-        std::vector<std::string> result;
-        for (const auto& identity : kKnownAddOns) {
-            result.emplace_back(identity.plugin_id);
-        }
-        return result;
-    }();
-    return ids;
-}
-
-std::string AddOnTitle(const std::string& plugin_id) {
-    const auto* identity = FindIdentity(plugin_id);
-    return identity ? std::string(identity->title) : plugin_id;
-}
-
 std::vector<AddOnCardView> BuildAddOnCards(
     const std::vector<BackendPackManagerRecord>& records,
     const std::set<std::string>& selected_pack_ids, AddOnCardContext context,
@@ -508,7 +563,13 @@ std::vector<std::string> PlannedAddOnLines(
                        candidate.plugin_id == record->plugin_id &&
                        candidate.installed;
             });
-        if (installed != records.end()) {
+        const bool repair =
+            std::find(plan.repair_plugin_pack_ids.begin(),
+                      plan.repair_plugin_pack_ids.end(),
+                      pack_id) != plan.repair_plugin_pack_ids.end();
+        if (repair) {
+            line += ", repaired";
+        } else if (installed != records.end()) {
             line += plan.update_base ? ", reinstalled for the new CPU Engine"
                     : installed->installed_for_other_base
                         ? ", reinstalled for this CPU Engine"

@@ -296,8 +296,8 @@ bool ONNXLoader::Load(const std::string& model_path) {
 }
 
 bool ONNXLoader::Infer(
-    const std::unordered_map<std::string, cyxwiz::Tensor>& inputs,
-    std::unordered_map<std::string, cyxwiz::Tensor>& outputs) {
+    [[maybe_unused]] const std::unordered_map<std::string, cyxwiz::Tensor>& inputs,
+    [[maybe_unused]] std::unordered_map<std::string, cyxwiz::Tensor>& outputs) {
 
     if (!impl_->loaded) {
         spdlog::error("ONNX model not loaded");

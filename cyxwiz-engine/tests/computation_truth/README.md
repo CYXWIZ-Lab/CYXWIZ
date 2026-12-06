@@ -204,11 +204,6 @@ Initial target cases:
 - Classification decisions, reports, ROC/AUC, PR/AP, and threshold selection.
 - Training lifecycle: configured epochs vs completed/stopped/cancelled reason.
 
-The broad tracking ticket is:
-
-`internal/repository-private/engineering/Data Studio/Done work/done39.md`
-(the Engine 2.0 oracle harness: TOFIX228)
-
 ## Current tests
 
 `test_computation_truth_text_vectorizers`

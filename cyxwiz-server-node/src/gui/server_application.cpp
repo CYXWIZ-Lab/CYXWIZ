@@ -4,7 +4,6 @@
 #include "gui/server_main_window.h"
 #include "gui/theme.h"
 #include "gui/icons.h"
-#include "gui/IconsFontAwesome6.h"
 #include "gui/texture.h"
 #include "ipc/daemon_client.h"
 #include "core/backend_manager.h"

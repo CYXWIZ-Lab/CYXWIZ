@@ -35,7 +35,7 @@ graph (choose the hidden width and the activation when you insert it).
 
 | Node | What it does |
 |---|---|
-| **Environment** | Picks an environment (the built-in CartPole-v1, or one a loaded plugin offers, such as the MuJoCo Simulation plugin's InvertedPendulum-v5 and HalfCheetah-v5; see [Environments](rl_environments.md)) and how many **Copies** step side by side. Properties lists the environment's facts (observation, actions, episode limit, step time) and its own settings, with the plugin's labels and checks. **Observation** feeds both networks; **Environment** goes to PPO. |
+| **Environment** | Picks an environment (the built-in CartPole-v1, or one a loaded plugin offers, such as the Simulation (MuJoCo) plugin's InvertedPendulum-v5 and HalfCheetah-v5; see [Environments](rl_environments.md)) and how many **Copies** step side by side. Properties lists the environment's facts (observation, actions, episode limit, step time) and its own settings, with the plugin's labels and checks. **Observation** feeds both networks; **Environment** goes to PPO. |
 | Layers | Ordinary layer nodes, the ones supervised graphs use: Dense, the activations, Layer Norm, Dropout. The policy and the value network are separate chains, as in SB3's MlpPolicy. |
 | **Policy Head** | Ends the policy layers. Adds the output layer sized from the environment: one logit per choice (categorical) for discrete actions, one mean per action (Gaussian, with one learned log standard deviation per action, **Log std at start**) for continuous ones. Properties shows what it adds. Do not put a Softmax before it. |
 | **Value Head** | Ends the value layers: adds the one-output layer (the expected return). |
@@ -231,7 +231,7 @@ the operation and the part that failed; under Compatibility that part goes on
 with ArrayFire operations on the same device and the run's trace records the
 failure (for the networks, **Run details** also says how they now compute).
 Every provider call is counted in the run's trace (Studio Debugger, Runtime:
-provider groups), as in [Strict and the providers](gpu_providers.md#strict-and-the-providers).
+provider groups), as in [Strict and the providers](../concepts/gpu-providers.md#strict-and-the-providers).
 
 Where the run actually trains is shown on every surface:
 
@@ -257,18 +257,18 @@ train faster on the CPU: each environment step runs many small GPU
 operations, and some graphics drivers struggle under that load. Only then
 does Compile add an Info line saying so, and the dashboard repeats it once
 the run reports how it computes; the Engine never switches devices for you.
-See [Why small networks are slow on a GPU](gpu_providers.md#why-small-networks-are-slow-on-a-gpu-and-what-cyxwiz-does-about-it). While a PPO
+See [Why small networks are slow on a GPU](../concepts/gpu-providers.md#why-small-networks-are-slow-on-a-gpu). While a PPO
 run is active, the device choices in Preferences are disabled until it ends,
 and a second training run (Train on a model graph) is refused. A run on a GPU
 that another training run (another Engine, a tool) is using waits for it:
 the toolbar says "PPO waiting for the GPU" and the dashboard says why;
-Stop ends the wait. See [What runs where on a GPU](gpu_providers.md).
+Stop ends the wait. See [What runs where on a GPU](../concepts/gpu-providers.md).
 
 ## The RL Training Dashboard
 
 It opens with **Train** on an RL graph, and from **Train > RL Training
 Dashboard** at any time (with no run it says how to start one). It uses the
-same parts and words as the [Training Dashboard](training_dashboard.md).
+same parts and words as the [Training Dashboard](../main-window/training-dashboard.md).
 
 **Header.** A pill says what is happening: **Starting**, **Training**,
 **Paused**, **Waiting for the GPU**, and after the run **Reached its target**
@@ -342,7 +342,7 @@ wheel** zooms a chart (in a chart's own window the wheel zooms).
   rate and mean Q.
 
 A script can report to the same window with `pycyxwiz.rl_update_metric`
-(see [Plotting](plotting.md#rl-training-dashboard)): the pill reads
+(see [Plotting](../user-guide/evaluation/plots-from-python.md#report-reinforcement-learning-metrics-from-a-script)): the pill reads
 **Reporting** while values arrive, then **From a script**; the cards show the
 last episode reward (best, mean), episode length and policy loss.
 
@@ -461,5 +461,14 @@ its last 5,000 steps).
   dueling DQN and prioritised replay, are not offered);
   learning-rate schedules (RL Zoo's CartPole settings use linear ones, the
   preset uses them as constants).
-- Training on a MuJoCo Plant model with a reward graph (the environments are
-  the plugin's fixed tasks).
+- Training a model that has no task. The Engine trains CartPole-v1 (built
+  in), Inverted Pendulum and Half Cheetah (the Simulation (MuJoCo) add-on).
+  Cart-Pole Swing-Up (the MuJoCo model, not CartPole-v1), Hopper, Walker 2D,
+  Reacher 2D, Pusher and every Menagerie robot (the Google Robot, the Unitree
+  humanoids, ...) load and run in the [MuJoCo Viewport](mujoco_viewport.md),
+  but have no task: nothing says what the policy observes, what earns reward
+  and when an episode ends.
+- Building a task from the MuJoCo Plant, Observation Filter and Reward
+  Function nodes, or writing one in Python, for these learners. Meanwhile you
+  can train such a model from a script: see
+  [Your own task in Python](rl_environments.md#your-own-task-in-python).

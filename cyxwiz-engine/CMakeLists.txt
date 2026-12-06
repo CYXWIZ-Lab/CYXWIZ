@@ -138,7 +138,7 @@ add_library(cyxwiz-plugin-host STATIC
     src/plugin/registries/plugin_data_loader_registry.cpp
     src/plugin/registries/plugin_analytics_registry.cpp
     src/plugin/security/permission_store.cpp
-    src/plugin/security/permission_dialog.cpp
+    src/plugin/security/permission_requests.cpp
     src/plugin/security/plugin_signature.cpp
     src/plugin/security/safe_execute.cpp
     src/plugin/security/tweetnacl.c
@@ -293,6 +293,7 @@ set(ENGINE_SOURCES
     src/core/backend_pack_catalog_adapter.cpp
     src/core/backend_pack_manager_model.cpp
     src/core/addon_pack_presentation.cpp  # add-on cards (Installer + Backend Manager)
+    src/core/addon_pack_files.cpp  # the add-on cards' check of the installed files (Damaged)
     src/core/runtime_console_commands.cpp
     src/core/runtime_truth_query.cpp
     src/core/runtime_log_filter.cpp
@@ -311,6 +312,8 @@ set(ENGINE_SOURCES
     src/core/rl/training_watch.cpp
     src/core/rl_playback_presentation.cpp
     src/core/rl_device_presentation.cpp
+    src/core/task_list_presentation.cpp
+    src/core/tutorial_content.cpp
     src/core/rl_dashboard_presentation.cpp
     src/core/project_session.cpp
     src/core/python_package_list.cpp
@@ -419,6 +422,7 @@ set(ENGINE_SOURCES
     # Plugin system (loader/manager only; host sources in cyxwiz-plugin-host)
     src/plugin/plugin_loader.cpp
     src/plugin/plugin_manager.cpp
+    src/plugin/plugin_pack_trust.cpp
     src/plugin/engine_plugin_context.cpp
     src/plugin/plugin_data_formats.cpp
     # Preprocessing system
@@ -638,6 +642,7 @@ set(ENGINE_SOURCES
     src/gui/ui_buttons.cpp
     src/gui/ui_tokens.cpp
     src/gui/ui_widgets.cpp
+    src/gui/plugin_permission_request.cpp
     src/gui/plugin_ui_kit.cpp
     src/gui/frame_metrics.cpp
     src/gui/panel_memory.cpp
@@ -1401,7 +1406,7 @@ if(TARGET pycyxwiz)
         $<TARGET_FILE_DIR:cyxwiz-engine>/${_cyxwiz_pycyxwiz_name}
         COMMENT "Copying pycyxwiz Python module..."
     )
-    # The extension docs against the code (TOFIX125): the generated reference
+    # The SDK and Python library docs (docs/sdk, docs/python) against the code (TOFIX125): the generated reference
     # pages match pycyxwiz and the SDK headers, and the guides' samples run,
     # their excerpts match, their version line is current and links resolve.
     if(Python3_EXECUTABLE)
@@ -1470,12 +1475,11 @@ set_target_properties(test_child_process PROPERTIES
 add_test(NAME test_child_process COMMAND test_child_process)
 
 # ===== Test: Sandbox Timeout =====
-if(CYXWIZ_HAS_PYTHON)
+# Starts its own interpreter on the Python the build uses.
+if(CYXWIZ_HAS_PYTHON AND Python3_EXECUTABLE)
+get_filename_component(_cyxwiz_sandbox_test_python_home "${Python3_EXECUTABLE}" DIRECTORY)
 add_executable(test_sandbox_timeout
     tests/test_sandbox_timeout.cpp
-    src/core/executable_directory.cpp
-    src/scripting/python_engine.cpp
-    src/scripting/python_environment.cpp
     src/scripting/python_sandbox.cpp
 )
 
@@ -1496,11 +1500,16 @@ if(WIN32)
     )
     target_link_libraries(test_sandbox_timeout PRIVATE psapi)
 endif()
+target_compile_definitions(test_sandbox_timeout PRIVATE
+    CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_sandbox_test_python_home}")
 
 # Set output directory
 set_target_properties(test_sandbox_timeout PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+add_test(NAME sandbox_timeout COMMAND test_sandbox_timeout)
+# A watchdog that fails would loop for ever: stop the test instead.
+set_tests_properties(sandbox_timeout PROPERTIES TIMEOUT 60)
 endif()
 
 # ===== Test: plot source from an Arrow table (TOFIX134 P2) =====
@@ -3047,6 +3056,83 @@ set_target_properties(test_node_contract_gates PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Tool: the Node reference of the docs =====
+# Dumps the node contract inventory plus the palette placement and the Node
+# Documentation text as JSON; scripts/docs/generate_node_reference.py turns it
+# into docs/reference/nodes, and node_reference_docs fails when those pages
+# no longer match the code.
+add_executable(tool_node_reference_dump
+    tests/tool_node_reference_dump.cpp
+    tests/node_contract_inventory.cpp
+    tests/node_workflow_evidence.cpp
+    src/gui/node_type_import_registry.cpp
+    src/gui/node_editor_nodes.cpp
+    src/gui/properties_contract.cpp
+    src/gui/node_documentation.cpp
+    src/gui/ui_tokens.cpp
+    src/core/appearance_options.cpp
+    src/core/node_palette.cpp
+    src/core/preparation_recipe.cpp
+)
+target_include_directories(tool_node_reference_dump PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/external/imnodes
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+)
+target_link_libraries(tool_node_reference_dump PRIVATE
+    cyxwiz-training-core
+    imgui::imgui
+    nlohmann_json::nlohmann_json
+    spdlog::spdlog
+    fmt::fmt
+    cyxwiz-backend
+)
+target_compile_definitions(tool_node_reference_dump PRIVATE
+    CYXWIZ_NODE_FACTORY_ONLY
+    CYXWIZ_NODE_REFERENCE_REPOSITORY_ROOT="${CMAKE_SOURCE_DIR}"
+)
+if(WIN32)
+    target_compile_definitions(tool_node_reference_dump PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(tool_node_reference_dump PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+# The registry reads template nodes beside the executable (not the working
+# folder): copy them, so a build of only this tool still sees every node.
+add_custom_command(TARGET tool_node_reference_dump POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+    ${CMAKE_CURRENT_SOURCE_DIR}/resources/node_templates
+    $<TARGET_FILE_DIR:tool_node_reference_dump>/resources/node_templates
+)
+if(Python3_EXECUTABLE)
+    add_test(NAME node_reference_docs
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/docs/generate_node_reference.py"
+                $<TARGET_FILE:tool_node_reference_dump> --check)
+endif()
+
+# ===== Tool: the menu and shortcut reference of the docs =====
+# Dumps the menu bar model and the shortcut table (core/menu_presentation) as
+# JSON; scripts/docs/generate_menu_reference.py turns it into
+# docs/reference/menus.md and the tables of docs/reference/shortcuts.md.
+add_executable(tool_menu_reference_dump
+    tests/tool_menu_reference_dump.cpp
+    src/core/menu_presentation.cpp
+)
+target_include_directories(tool_menu_reference_dump PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(tool_menu_reference_dump PRIVATE nlohmann_json::nlohmann_json)
+if(WIN32)
+    target_compile_definitions(tool_menu_reference_dump PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(tool_menu_reference_dump PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+if(Python3_EXECUTABLE)
+    # docs/reference/menus.md and the shortcut tables match the menu model and the shortcut table.
+    add_test(NAME menu_reference_docs
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/docs/generate_menu_reference.py"
+                $<TARGET_FILE:tool_menu_reference_dump> --check)
+endif()
+
 # ===== Test: Built-in scalar simulation runtime contract =====
 add_executable(test_graph_executor_simulation
     tests/test_graph_executor_simulation.cpp
@@ -3281,6 +3367,22 @@ target_compile_definitions(test_plugin_fingerprint PRIVATE
 add_dependencies(test_plugin_fingerprint fingerprint_ok_plugin fingerprint_other_plugin fingerprint_missing_plugin)
 set_target_properties(test_plugin_fingerprint PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME plugin_fingerprint COMMAND test_plugin_fingerprint)
+
+# ===== Test: an installed add-on is checked against its signed inventory before it loads =====
+add_executable(test_plugin_pack_load
+    tests/test_plugin_pack_load.cpp
+    src/plugin/plugin_manager.cpp
+    src/plugin/engine_plugin_context.cpp
+    src/plugin/plugin_loader.cpp
+    src/plugin/plugin_pack_trust.cpp
+)
+target_include_directories(test_plugin_pack_load PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_plugin_pack_load PRIVATE cyxwiz-plugin-host cyxwiz-backend cyxwiz-backend-pack-service
+    cyxwiz-runtime-bootstrap OpenSSL::Crypto imgui::imgui spdlog::spdlog nlohmann_json::nlohmann_json)
+target_compile_definitions(test_plugin_pack_load PRIVATE OK_PLUGIN="$<TARGET_FILE:fingerprint_ok_plugin>")
+add_dependencies(test_plugin_pack_load fingerprint_ok_plugin)
+set_target_properties(test_plugin_pack_load PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME plugin_pack_load COMMAND test_plugin_pack_load)
 
 # ===== Test: unloading a plugin removes its registrations (TOFIX125) =====
 add_executable(test_plugin_unload_registrations
@@ -5203,6 +5305,23 @@ if(Python3_EXECUTABLE)
     add_test(NAME icon_headers_check
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_icon_headers.py" "${CMAKE_SOURCE_DIR}")
     set_tests_properties(icon_headers_check PROPERTIES SKIP_RETURN_CODE 77)
+    # docs/internals/test-index.md lists every test and whether ctest runs it,
+    # read from the test sources and these CMake files; it fails when a test is
+    # added, renamed, registered or re-described without regenerating the page.
+    add_test(NAME test_index_docs
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/docs/generate_test_index.py" --check)
+    # docs/sdk/cpp-api is the C++ API reference Doxygen reads from the plugin SDK
+    # headers; it fails when a header's declarations or comments change without
+    # regenerating the pages. Skipped where Doxygen (pinned 1.9.8) is missing.
+    find_program(DOXYGEN_EXECUTABLE doxygen)
+    set(_cyxwiz_doxygen_arg "")
+    if(DOXYGEN_EXECUTABLE)
+        set(_cyxwiz_doxygen_arg "--doxygen=${DOXYGEN_EXECUTABLE}")
+    endif()
+    add_test(NAME cpp_api_docs
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/docs/generate_cpp_api.py" --check
+                ${_cyxwiz_doxygen_arg})
+    set_tests_properties(cpp_api_docs PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # ===== Test: the missing-values fix card and its steps (TOFIX223 0.3) =====
@@ -8236,6 +8355,27 @@ if(WIN32)
 endif()
 add_test(NAME rl_device_presentation COMMAND test_rl_device_presentation)
 
+# ===== Test: what the Background Tasks window says (TOFIX129 C6) =====
+add_executable(test_task_list_presentation
+    tests/test_task_list_presentation.cpp
+    src/core/task_list_presentation.cpp
+    src/core/rl_device_presentation.cpp
+)
+if(WIN32)
+    target_compile_definitions(test_task_list_presentation PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+add_test(NAME task_list_presentation COMMAND test_task_list_presentation)
+
+# ===== Test: the built-in tutorials and their step card (TOFIX129 C6) =====
+add_executable(test_tutorial_content
+    tests/test_tutorial_content.cpp
+    src/core/tutorial_content.cpp
+)
+if(WIN32)
+    target_compile_definitions(test_tutorial_content PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+add_test(NAME tutorial_content COMMAND test_tutorial_content)
+
 # ===== Test: the Policy Playback panel's words (TOFIX195 S5.3) =====
 add_executable(test_rl_playback_presentation
     tests/test_rl_playback_presentation.cpp
@@ -8880,6 +9020,18 @@ target_include_directories(test_html_document_text_unavailable PRIVATE ${CMAKE_C
 target_link_libraries(test_html_document_text_unavailable PRIVATE Arrow::arrow_shared nlohmann_json::nlohmann_json)
 set_target_properties(test_html_document_text_unavailable PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# NodeType numbers are saved in every graph: the test fails to compile when one moves.
+add_executable(test_node_type_numbers tests/test_node_type_numbers.cpp)
+target_include_directories(test_node_type_numbers PRIVATE src)
+set_target_properties(test_node_type_numbers PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_node_type_numbers COMMAND test_node_type_numbers)
+
+# The backend's log lines reach the host's logger (cyxwiz::UseHostLogger).
+add_executable(test_backend_host_logger tests/test_backend_host_logger.cpp)
+target_link_libraries(test_backend_host_logger PRIVATE cyxwiz-backend spdlog::spdlog)
+set_target_properties(test_backend_host_logger PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_backend_host_logger COMMAND test_backend_host_logger)
+
 # Visual subgraph persistence uses the actual node factory, without renderer startup.
 add_executable(test_subgraph_document tests/test_subgraph_document.cpp
     src/gui/subgraph_document.cpp src/gui/node_editor_nodes.cpp src/core/graph_node_factory.cpp
@@ -9217,10 +9369,13 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
     pybind11_add_module(_cyxwiz_envs
         src/plugin/environment_host_module.cpp
         src/plugin/plugin_manager.cpp
+        src/plugin/plugin_pack_trust.cpp
         src/plugin/engine_plugin_context.cpp
         src/plugin/plugin_loader.cpp
     )
-    target_link_libraries(_cyxwiz_envs PRIVATE cyxwiz-training-core cyxwiz-plugin-host imgui::imgui)
+    # An installed runtime's add-ons load checked against their signed inventory.
+    target_link_libraries(_cyxwiz_envs PRIVATE cyxwiz-training-core cyxwiz-plugin-host imgui::imgui
+        cyxwiz-backend-pack-service cyxwiz-runtime-bootstrap)
     # Beside pycyxwiz and the backend DLLs it loads
     set_target_properties(_cyxwiz_envs PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     if(WIN32)
@@ -9793,6 +9948,9 @@ set_tests_properties(oracle_rl_provider_dispatch_cpu PROPERTIES
     LABELS "oracle;cpu"
     ENVIRONMENT "CYXWIZ_TEST_ARRAYFIRE_BACKEND=cpu")
 add_dependencies(cyxwiz-oracle-tests test_rl_provider_dispatch)
+# Not an oracle test: built here so the per-push Linux job can run it beside
+# its check that our binaries export no spdlog.
+add_dependencies(cyxwiz-oracle-tests test_backend_host_logger)
 foreach(_oracle_test IN LISTS CYXWIZ_ORACLE_HOST_TESTS)
     if(NOT _oracle_test IN_LIST CYXWIZ_ORACLE_TESTS)
         message(FATAL_ERROR "CYXWIZ_ORACLE_HOST_TESTS names ${_oracle_test}, which is not in CYXWIZ_ORACLE_TESTS")
@@ -9807,3 +9965,6 @@ if(_cyxwiz_engine_tests)
     set_property(TEST ${_cyxwiz_engine_tests} APPEND PROPERTY ENVIRONMENT
         "CYXWIZ_DEBUG_RUN_ROOT=${CMAKE_BINARY_DIR}/test_debug_runs")
 endif()
+
+# Test executables of this folder use a scratch user folder (cmake/CyxWizTestScratchUserFolders.cmake).
+cyxwiz_scratch_user_folders_for_tests()

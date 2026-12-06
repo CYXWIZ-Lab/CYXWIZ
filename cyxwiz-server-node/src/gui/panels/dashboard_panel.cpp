@@ -319,7 +319,7 @@ void DashboardPanel::RenderResourceItem(ResourceType type, const char* name, con
 }
 
 void DashboardPanel::RenderResourceItemClickable(const char* name, const char* subtitle,
-                                                  float usage, const std::vector<float>& history,
+                                                  float /*usage*/, const std::vector<float>& history,
                                                   bool selected, ImVec4 color,
                                                   std::function<void()> on_click) {
     ImVec2 item_size(ImGui::GetContentRegionAvail().x, 70.0f);
@@ -496,7 +496,6 @@ void DashboardPanel::RenderCoreGraphGrid() {
 
     for (int i = 0; i < num_cores; ++i) {
         int col = i % cols;
-        int row = i / cols;
 
         if (col > 0) ImGui::SameLine();
 
@@ -615,7 +614,7 @@ void DashboardPanel::RenderGPUGraphGrid() {
     ImPlot::PopStyleColor(5);
 }
 
-void DashboardPanel::RenderLargeAreaChart(const char* title, const char* subtitle,
+void DashboardPanel::RenderLargeAreaChart(const char* /*title*/, const char* /*subtitle*/,
                                            const std::vector<float>& data, ImVec4 color,
                                            float min_val, float max_val) {
     ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -662,7 +661,7 @@ void DashboardPanel::RenderLargeAreaChart(const char* title, const char* subtitl
 
         // Y axis label at top right
         ImPlot::PushStyleColor(ImPlotCol_InlayText, Colors::TextSecondary);
-        ImPlot::PlotText("100%", data.size() - 5, max_val - 0.05);
+        ImPlot::PlotText("100%", static_cast<double>(data.size() - 5), max_val - 0.05);
         ImPlot::PopStyleColor();
 
         ImPlot::EndPlot();

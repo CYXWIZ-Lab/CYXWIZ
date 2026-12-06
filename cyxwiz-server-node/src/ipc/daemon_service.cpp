@@ -91,8 +91,8 @@ void DaemonServiceImpl::Stop() {
 // ============================================================================
 
 grpc::Status DaemonServiceImpl::GetStatus(
-    grpc::ServerContext* context,
-    const GetStatusRequest* request,
+    grpc::ServerContext* /*context*/,
+    const GetStatusRequest* /*request*/,
     GetStatusResponse* response) {
 
     response->set_node_id(node_id_);
@@ -114,10 +114,10 @@ grpc::Status DaemonServiceImpl::GetStatus(
 
     // Job/deployment counts
     if (job_executor_) {
-        response->set_active_jobs(job_executor_->GetActiveJobCount());
+        response->set_active_jobs(static_cast<int32_t>(job_executor_->GetActiveJobCount()));
     }
     if (deployment_manager_) {
-        response->set_active_deployments(deployment_manager_->GetActiveDeploymentCount());
+        response->set_active_deployments(static_cast<int32_t>(deployment_manager_->GetActiveDeploymentCount()));
     }
 
     // Metrics
@@ -170,8 +170,8 @@ grpc::Status DaemonServiceImpl::GetStatus(
 }
 
 grpc::Status DaemonServiceImpl::GetMetrics(
-    grpc::ServerContext* context,
-    const GetMetricsRequest* request,
+    grpc::ServerContext* /*context*/,
+    const GetMetricsRequest* /*request*/,
     GetMetricsResponse* response) {
 
     if (!metrics_) {
@@ -258,8 +258,8 @@ grpc::Status DaemonServiceImpl::StreamMetrics(
 // ============================================================================
 
 grpc::Status DaemonServiceImpl::ListJobs(
-    grpc::ServerContext* context,
-    const ListJobsRequest* request,
+    grpc::ServerContext* /*context*/,
+    const ListJobsRequest* /*request*/,
     ListJobsResponse* response) {
 
     spdlog::info("DaemonServiceImpl::ListJobs called");
@@ -289,8 +289,8 @@ grpc::Status DaemonServiceImpl::ListJobs(
         job_pb->set_progress(job.progress);
         job_pb->set_current_epoch(job.current_epoch);
         job_pb->set_total_epochs(job.total_epochs);
-        job_pb->set_loss(job.loss);
-        job_pb->set_accuracy(job.accuracy);
+        job_pb->set_loss(static_cast<float>(job.loss));
+        job_pb->set_accuracy(static_cast<float>(job.accuracy));
         // Convert time_point to timestamp
         auto started_ts = std::chrono::duration_cast<std::chrono::seconds>(
             job.start_time.time_since_epoch()).count();
@@ -303,16 +303,16 @@ grpc::Status DaemonServiceImpl::ListJobs(
 }
 
 grpc::Status DaemonServiceImpl::GetJob(
-    grpc::ServerContext* context,
-    const GetJobRequest* request,
-    GetJobResponse* response) {
+    grpc::ServerContext* /*context*/,
+    const GetJobRequest* /*request*/,
+    GetJobResponse* /*response*/) {
 
     // TODO: Implement job lookup
     return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "Not implemented");
 }
 
 grpc::Status DaemonServiceImpl::CancelJob(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const CancelJobRequest* request,
     CancelJobResponse* response) {
 
@@ -333,8 +333,8 @@ grpc::Status DaemonServiceImpl::CancelJob(
 
 grpc::Status DaemonServiceImpl::StreamJobUpdates(
     grpc::ServerContext* context,
-    const StreamJobUpdatesRequest* request,
-    grpc::ServerWriter<JobUpdate>* writer) {
+    const StreamJobUpdatesRequest* /*request*/,
+    grpc::ServerWriter<JobUpdate>* /*writer*/) {
 
     // TODO: Implement job update streaming via StateManager observer
     while (!context->IsCancelled() && running_.load()) {
@@ -349,8 +349,8 @@ grpc::Status DaemonServiceImpl::StreamJobUpdates(
 // ============================================================================
 
 grpc::Status DaemonServiceImpl::ListDeployments(
-    grpc::ServerContext* context,
-    const ListDeploymentsRequest* request,
+    grpc::ServerContext* /*context*/,
+    const ListDeploymentsRequest* /*request*/,
     ListDeploymentsResponse* response) {
 
     if (!state_) {
@@ -382,8 +382,8 @@ grpc::Status DaemonServiceImpl::ListDeployments(
 }
 
 grpc::Status DaemonServiceImpl::DeployModel(
-    grpc::ServerContext* context,
-    const DeployModelRequest* request,
+    grpc::ServerContext* /*context*/,
+    const DeployModelRequest* /*request*/,
     DeployModelResponse* response) {
 
     if (!deployment_manager_) {
@@ -400,8 +400,8 @@ grpc::Status DaemonServiceImpl::DeployModel(
 }
 
 grpc::Status DaemonServiceImpl::UndeployModel(
-    grpc::ServerContext* context,
-    const UndeployModelRequest* request,
+    grpc::ServerContext* /*context*/,
+    const UndeployModelRequest* /*request*/,
     UndeployModelResponse* response) {
 
     if (!deployment_manager_) {
@@ -417,9 +417,9 @@ grpc::Status DaemonServiceImpl::UndeployModel(
 }
 
 grpc::Status DaemonServiceImpl::GetDeploymentStatus(
-    grpc::ServerContext* context,
-    const GetDeploymentStatusRequest* request,
-    GetDeploymentStatusResponse* response) {
+    grpc::ServerContext* /*context*/,
+    const GetDeploymentStatusRequest* /*request*/,
+    GetDeploymentStatusResponse* /*response*/) {
 
     // TODO: Implement
     return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "Not implemented");
@@ -430,17 +430,17 @@ grpc::Status DaemonServiceImpl::GetDeploymentStatus(
 // ============================================================================
 
 grpc::Status DaemonServiceImpl::ListLocalModels(
-    grpc::ServerContext* context,
-    const ListLocalModelsRequest* request,
-    ListLocalModelsResponse* response) {
+    grpc::ServerContext* /*context*/,
+    const ListLocalModelsRequest* /*request*/,
+    ListLocalModelsResponse* /*response*/) {
 
     // TODO: Scan model directories
     return grpc::Status::OK;
 }
 
 grpc::Status DaemonServiceImpl::ScanModels(
-    grpc::ServerContext* context,
-    const ScanModelsRequest* request,
+    grpc::ServerContext* /*context*/,
+    const ScanModelsRequest* /*request*/,
     ScanModelsResponse* response) {
 
     // TODO: Implement model scanning
@@ -449,8 +449,8 @@ grpc::Status DaemonServiceImpl::ScanModels(
 }
 
 grpc::Status DaemonServiceImpl::DeleteModel(
-    grpc::ServerContext* context,
-    const DeleteModelRequest* request,
+    grpc::ServerContext* /*context*/,
+    const DeleteModelRequest* /*request*/,
     DeleteModelResponse* response) {
 
     // TODO: Implement model deletion
@@ -464,17 +464,17 @@ grpc::Status DaemonServiceImpl::DeleteModel(
 // ============================================================================
 
 grpc::Status DaemonServiceImpl::ListAPIKeys(
-    grpc::ServerContext* context,
-    const ListAPIKeysRequest* request,
-    ListAPIKeysResponse* response) {
+    grpc::ServerContext* /*context*/,
+    const ListAPIKeysRequest* /*request*/,
+    ListAPIKeysResponse* /*response*/) {
 
     // TODO: Get from APIKeyManager
     return grpc::Status::OK;
 }
 
 grpc::Status DaemonServiceImpl::CreateAPIKey(
-    grpc::ServerContext* context,
-    const CreateAPIKeyRequest* request,
+    grpc::ServerContext* /*context*/,
+    const CreateAPIKeyRequest* /*request*/,
     CreateAPIKeyResponse* response) {
 
     // TODO: Create via APIKeyManager
@@ -485,8 +485,8 @@ grpc::Status DaemonServiceImpl::CreateAPIKey(
 }
 
 grpc::Status DaemonServiceImpl::RevokeAPIKey(
-    grpc::ServerContext* context,
-    const RevokeAPIKeyRequest* request,
+    grpc::ServerContext* /*context*/,
+    const RevokeAPIKeyRequest* /*request*/,
     RevokeAPIKeyResponse* response) {
 
     // TODO: Revoke via APIKeyManager
@@ -499,8 +499,8 @@ grpc::Status DaemonServiceImpl::RevokeAPIKey(
 // ============================================================================
 
 grpc::Status DaemonServiceImpl::GetConfig(
-    grpc::ServerContext* context,
-    const GetConfigRequest* request,
+    grpc::ServerContext* /*context*/,
+    const GetConfigRequest* /*request*/,
     GetConfigResponse* response) {
 
     if (!config_) {
@@ -522,7 +522,7 @@ grpc::Status DaemonServiceImpl::GetConfig(
 }
 
 grpc::Status DaemonServiceImpl::SetConfig(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const SetConfigRequest* request,
     SetConfigResponse* response) {
 
@@ -559,8 +559,8 @@ grpc::Status DaemonServiceImpl::SetConfig(
 // ============================================================================
 
 grpc::Status DaemonServiceImpl::GetEarnings(
-    grpc::ServerContext* context,
-    const GetEarningsRequest* request,
+    grpc::ServerContext* /*context*/,
+    const GetEarningsRequest* /*request*/,
     GetEarningsResponse* response) {
 
     if (!state_) {
@@ -586,7 +586,7 @@ grpc::Status DaemonServiceImpl::GetEarnings(
 // ============================================================================
 
 grpc::Status DaemonServiceImpl::GetLogs(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const GetLogsRequest* request,
     GetLogsResponse* response) {
 
@@ -607,8 +607,8 @@ grpc::Status DaemonServiceImpl::GetLogs(
 
 grpc::Status DaemonServiceImpl::StreamLogs(
     grpc::ServerContext* context,
-    const StreamLogsRequest* request,
-    grpc::ServerWriter<cyxwiz::daemon::LogEntry>* writer) {
+    const StreamLogsRequest* /*request*/,
+    grpc::ServerWriter<cyxwiz::daemon::LogEntry>* /*writer*/) {
 
     // TODO: Implement log streaming with spdlog sink
     while (!context->IsCancelled() && running_.load()) {
@@ -623,7 +623,7 @@ grpc::Status DaemonServiceImpl::StreamLogs(
 // ============================================================================
 
 grpc::Status DaemonServiceImpl::Shutdown(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const ShutdownRequest* request,
     ShutdownResponse* response) {
 
@@ -641,8 +641,8 @@ grpc::Status DaemonServiceImpl::Shutdown(
 }
 
 grpc::Status DaemonServiceImpl::Restart(
-    grpc::ServerContext* context,
-    const RestartRequest* request,
+    grpc::ServerContext* /*context*/,
+    const RestartRequest* /*request*/,
     RestartResponse* response) {
 
     // TODO: Implement restart logic
@@ -656,7 +656,7 @@ grpc::Status DaemonServiceImpl::Restart(
 // ============================================================================
 
 grpc::Status DaemonServiceImpl::SetAllocations(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const SetAllocationsRequest* request,
     SetAllocationsResponse* response) {
 
@@ -778,8 +778,8 @@ grpc::Status DaemonServiceImpl::SetAllocations(
 }
 
 grpc::Status DaemonServiceImpl::DisconnectFromCentral(
-    grpc::ServerContext* context,
-    const DisconnectFromCentralRequest* request,
+    grpc::ServerContext* /*context*/,
+    const DisconnectFromCentralRequest* /*request*/,
     DisconnectFromCentralResponse* response) {
 
     spdlog::info("DisconnectFromCentral called");

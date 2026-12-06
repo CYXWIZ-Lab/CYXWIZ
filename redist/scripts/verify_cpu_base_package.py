@@ -464,7 +464,14 @@ def base_inventory_from_package(
     }
 
 
-def require_base_unchanged(base: Path, before: dict[str, str]) -> None:
+def note_symbol_store(base: Path, step: str, first_step: list[str]) -> None:
+    """Windows symbol-server downloads land in sym/ of the working folder (the
+    base): remember the first check after which it exists, so a failure names it."""
+    if not first_step and (base / "sym").exists():
+        first_step.append(step)
+
+
+def require_base_unchanged(base: Path, before: dict[str, str], symbol_step: list[str]) -> None:
     """The base is a signed package: running it must add, change or remove nothing."""
     after = base_inventory(base)
     added = sorted(set(after) - set(before))
@@ -479,6 +486,7 @@ def require_base_unchanged(base: Path, before: dict[str, str]) -> None:
         raise CpuBaseSmokeError(
             "Running the installed base changed it: " + "; ".join(problems[:20])
             + (f" (and {len(problems) - 20} more)" if len(problems) > 20 else "")
+            + (f"; sym/ first seen after: {symbol_step[0]}" if symbol_step else "")
         )
 
 
@@ -534,6 +542,8 @@ def verify(
         60,
     )
     parse_engine_smoke(engine_output, declared_python_version(base))
+    symbol_step: list[str] = []
+    note_symbol_store(base, "the Engine package smoke", symbol_step)
 
     # cyxwiz-cli reaches the base's plugin check tool with the runtime's
     # library path: with no folder the tool starts (its libraries load) and
@@ -554,6 +564,7 @@ def verify(
             f"cyxwiz-cli plugin-check did not reach the plugin check tool "
             f"(exit {cli_result.returncode}): {cli_result.stdout.strip()}"
         )
+    note_symbol_store(base, "cyxwiz-cli plugin-check", symbol_step)
 
     probe = base / f"cyxwiz-route-probe{suffix}"
     if not probe.is_file():
@@ -580,6 +591,7 @@ def verify(
                 "median_iteration_ms": float(timing.group(1)),
             }
         checks.append(check)
+        note_symbol_store(base, f"the route probe's {operation}", symbol_step)
 
     if platform.system() == "Darwin":
         module_paths = audit_macos_dependencies(base)
@@ -589,7 +601,7 @@ def verify(
         )
     # Nothing the checks ran wrote into the base; the Engine's log is in the
     # user's log folder.
-    require_base_unchanged(base, base_before)
+    require_base_unchanged(base, base_before, symbol_step)
     engine_log = require_engine_log(profile)
     signed = manifest["signed"]
     return {

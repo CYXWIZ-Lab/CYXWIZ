@@ -14,17 +14,17 @@
 
 namespace gui {
 
-// Node category for organization and UI display (Unified Canvas Phase 1)
+// Node category for organization and UI display
 enum class NodeCategory {
     // Data I/O (Read & Write)
     DataSources,      // CSV, SQL, HDF5, API + Export CSV, Parquet, SQL, JSON
-    Database,         // PostgreSQL, MySQL, SQLite, MongoDB (Coming Soon)
-    CloudStorage,     // AWS S3, Azure Blob, Google Cloud (Coming Soon)
+    Database,         // PostgreSQL, MySQL, SQLite, MongoDB (nodes can't run yet)
+    CloudStorage,     // AWS S3, Azure Blob, Google Cloud (nodes can't run yet)
     DataTransform,    // Filter, Join, GroupBy, Sort, etc.
 
     // Analytics & Visualization
     Analytics,        // Stats, Visualize, Sample, Correlation
-    Visualization,    // 3D Scatter, Maps, Network Graphs (Coming Soon)
+    Visualization,    // Plot and Dashboard
 
     // ML Layers
     Layers,           // Dense, Conv2D, LSTM, etc. (ML layers)
@@ -40,9 +40,9 @@ enum class NodeCategory {
     // Training & Models
     Training,         // Optimizer, Loss, LR Scheduler
     Regularization,   // L1, L2, Dropout
-    ModelIO,          // Model Reader/Writer, Checkpoints (Coming Soon)
-    MLServices,       // AutoML, MLflow (Coming Soon)
-    Explainability,   // SHAP, LIME (Coming Soon)
+    ModelIO,          // Model Reader/Writer, Checkpoints (nodes can't run yet)
+    MLServices,       // AutoML, MLflow (nodes can't run yet)
+    Explainability,   // SHAP, LIME (nodes can't run yet)
 
     // Data Processing
     Preprocessing,    // Normalize, Scale, Encode (existing nodes)
@@ -50,17 +50,17 @@ enum class NodeCategory {
     TextProcessing,   // Tokenizer, Vocabulary, Padding
     TimeSeries,       // Window, Features, Split
     Audio,            // AudioInput, Spectrogram, MFCC
-    JsonXml,          // JSON Path, XML Reader (Coming Soon)
+    JsonXml,          // JSON Path, XML Reader (nodes can't run yet)
 
     // Specialized
     DNN,              // Pre-trained models, detection, pose
     RL,               // Environment, Policy Head, Value Head, PPO
-    BigData,          // Spark, Dask, Ray, Kafka (Coming Soon)
+    BigData,          // Spark, Dask, Ray, Kafka (nodes can't run yet)
 
     // Workflow & UI
-    Workflow,         // Loop, IF Switch, Try/Catch (Coming Soon)
-    Widgets,          // Interactive inputs (Coming Soon)
-    Reporting,        // PDF, HTML Reports (Coming Soon)
+    Workflow,         // Loop, IF Switch, Try/Catch (nodes can't run yet; Subgraph is made from other nodes)
+    Widgets,          // Interactive inputs (nodes can't run yet)
+    Reporting,        // PDF, HTML Reports (nodes can't run yet)
     Utility,          // Lambda, Identity, Constant
     Signal,           // Sliders, Sine, Scope (for simulation)
 
@@ -229,7 +229,7 @@ enum class NodeType {
     Normalize,          // Normalize values (mean/std, domain-aware)
     OneHotEncode,       // Label encoding
 
-    // ===== Image Transform Nodes (Phase 1) =====
+    // ===== Image Transform Nodes =====
     // Single-responsibility preprocessing nodes for image data. Each
     // handles one transform. The graph compiler extracts them in order
     // and builds an ImageTransformPipeline passed to the image batcher.
@@ -335,7 +335,7 @@ enum class NodeType {
     TimeSeriesCSV,      // Time series CSV with windowing
     TextCorpusDataset,  // Text corpus for NLP
 
-    // ===== Data Transform Nodes (Unified Canvas Phase 1) =====
+    // ===== Data Transform Nodes =====
     FilterRows,         // Filter rows by SQL WHERE condition
     SelectColumns,      // Select specific columns
     JoinTables,         // Join two datasets (inner/left/right/outer)
@@ -347,7 +347,7 @@ enum class NodeType {
     UnionTables,        // Stack multiple datasets (UNION ALL)
     RenameColumns,      // Rename columns
 
-    // ===== Analytics Nodes (Unified Canvas Phase 1) =====
+    // ===== Analytics Nodes =====
     DescribeStats,      // Compute statistical summary (count, mean, std, etc.)
     VisualizeData,      // Create plots (scatter, bar, line, histogram)
     SampleRows,         // Sample random rows from dataset
@@ -355,7 +355,7 @@ enum class NodeType {
     ValueCounts,        // Count unique values per column
     CrossTabulation,    // Cross-tabulation (contingency table)
 
-    // ===== Data Export Nodes (Unified Canvas Phase 1) =====
+    // ===== Data Export Nodes =====
     ExportCSV,          // Export dataset to CSV
     ExportParquet,      // Export dataset to Parquet
     ExportSQL,          // Write dataset to SQL database
@@ -375,7 +375,7 @@ enum class NodeType {
     MathFormula,        // Apply math formula to columns
     RuleEngine,         // Apply if-then-else rules to create/modify columns
 
-    // ===== Machine Learning Algorithms (Phase 4 - Tool-to-Node Migration) =====
+    // ===== Machine Learning Algorithms =====
     // Clustering
     KMeansCluster,      // K-Means clustering algorithm
     DBSCANCluster,      // DBSCAN density-based clustering
@@ -401,7 +401,7 @@ enum class NodeType {
     PolynomialRegressionNode, // Polynomial Regression
     SVMRegressor,       // Support Vector Regression
 
-    // ===== Model Evaluation Nodes (Phase 4) =====
+    // ===== Model Evaluation Nodes =====
     ConfusionMatrixNode,    // Confusion matrix visualization
     ROCCurveNode,       // ROC curve and AUC computation
     PRCurveNode,        // Precision-Recall curve
@@ -410,7 +410,7 @@ enum class NodeType {
     CrossValidationNode,   // K-Fold cross-validation
     RegressionMetricsNode,  // Regression metrics (MSE, RMSE, MAE, R²)
 
-    // ===== Data Preprocessing Nodes (Phase 4) =====
+    // ===== Data Preprocessing Nodes =====
     StandardScaler,     // Z-score standardization (mean=0, std=1)
     MinMaxScaler,       // Min-Max scaling to [0,1]
     RobustScaler,       // Robust scaling using median/IQR
@@ -421,14 +421,14 @@ enum class NodeType {
     PolynomialFeaturesNode, // Generate polynomial features for one numeric column
     // (TrainTestSplit removed — use DataSplit, which supports 3-way train/val/test)
 
-    // ===== Advanced Preprocessing Nodes (Phase 3 - UI Consolidation) =====
+    // ===== Advanced Preprocessing Nodes =====
     OutlierDetector,    // Detect/remove outliers (IQR, Z-score, Isolation Forest)
     ImagePreprocessor,  // Retired (Resize and Normalize replaced it): the slot stays so later ids
                         // do not move; a saved graph with one fails to load.
     QualityAnalyzer,    // Image quality filtering (blur, brightness, contrast)
     DataValidator,      // Schema validation and data quality checks
 
-    // ===== Dataset Source Nodes (Phase 4 - UI Consolidation) =====
+    // ===== Dataset Source Nodes =====
     ImageFolderDataset, // Load images from folder with class labels
     MNISTDataset,       // Load MNIST handwritten digits dataset
     CIFAR10Dataset,     // Load CIFAR-10 image classification dataset
@@ -436,7 +436,7 @@ enum class NodeType {
                         // stays so later ids do not move; a saved graph with one fails to load.
     KaggleDataset,      // Load dataset from Kaggle
 
-    // ===== Advanced Augmentation Nodes (Phase 6 - UI Consolidation) =====
+    // ===== Advanced Augmentation Nodes =====
     AugmentationPreset, // Predefined augmentation pipelines (ImageNet, CIFAR, Medical, Self-Supervised)
     GeometricTransform,  // Retired (Random Crop, Image Rotate and the flips replaced it): the slot stays so later ids
                          // do not move; a saved graph with one fails to load.
@@ -445,21 +445,21 @@ enum class NodeType {
     MorphologyTransform,// Morphological operations (dilate, erode, blur, sharpen, edge)
     AdvancedAugment,    // Advanced augmentation (Cutout, MixUp, CutMix, RandAugment, AutoAugment)
 
-    // ===== Signal Processing Nodes (Phase 4) =====
+    // ===== Signal Processing Nodes =====
     FFTNode,            // Fast Fourier Transform
     IFFTNode,           // Inverse FFT
     FilterDesigner,     // Design FIR/IIR filters
     Convolution1D,      // 1D signal convolution
     WaveletTransform,   // Discrete Wavelet Transform
 
-    // ===== Text Analytics Nodes (Phase 4) =====
+    // ===== Text Analytics Nodes =====
     TFIDFVectorizer,    // TF-IDF text vectorization
     CountVectorizer,    // Bag-of-words vectorization
     WordEmbeddings,     // Word embeddings (Word2Vec, GloVe)
     SentimentAnalyzer,  // Sentiment analysis
     NamedEntityRecognizer, // NER extraction
 
-    // ===== Utility Nodes (Phase 4) =====
+    // ===== Utility Nodes =====
     CalculatorNode,     // Math expression calculator
     UnitConverter,      // Unit conversion utility
     RegexTester,        // Regular expression tester
@@ -479,7 +479,7 @@ enum class NodeType {
     EigenDecomposition,
     MatrixCalculator,
 
-    // ===== Time Series Analysis Nodes (Phase 5) =====
+    // ===== Time Series Analysis Nodes =====
     TimeSeriesDecomposition, // Trend/Seasonal/Residual decomposition
     ACFNode,            // Autocorrelation function
     PACFNode,           // Partial autocorrelation function
@@ -488,7 +488,7 @@ enum class NodeType {
     ARIMAForecaster,    // ARIMA time series forecasting
     ExponentialSmoothing, // Holt-Winters forecasting
 
-    // ===== Statistics Nodes (Phase 5) =====
+    // ===== Statistics Nodes =====
     HypothesisTest,     // t-test, ANOVA, Chi-Square
     DistributionFitter, // Fit probability distributions
 
@@ -756,7 +756,7 @@ struct NodePin {
 struct MLNode {
     int id;
     NodeType type;
-    NodeCategory category;  // Unified Canvas Phase 1: Category for UI organization
+    NodeCategory category;  // Category for UI organization
     std::string name;
     std::string description;  // KNIME-style: bound text displayed below node, moves with node
     std::vector<NodePin> inputs;

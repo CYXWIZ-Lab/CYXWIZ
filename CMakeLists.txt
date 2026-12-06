@@ -17,6 +17,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Add custom cmake modules path (for FindONNXRuntime, etc.)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(CyxWizWindowsResources)
+include(CyxWizTestScratchUserFolders)
 include(CyxWizHttplib)
 
 # Build options
@@ -38,12 +39,11 @@ if(CYXWIZ_ENABLE_SENTENCEPIECE)
         "SentencePiece tokenizer provider requested. Configure vcpkg with "
         "--x-feature=sentencepiece or set SentencePiece_DIR to the official C++ package.")
 endif()
-option(CYXWIZ_BUILD_DOCS "Build documentation" OFF)
 option(CYXWIZ_ENABLE_CUDA "Enable CUDA support for ArrayFire" ON)
 option(CYXWIZ_ENABLE_OPENCL "Enable OpenCL support for ArrayFire" ON)
 option(CYXWIZ_ENABLE_ONNX "Enable ONNX Runtime support" ON)
 option(CYXWIZ_ENABLE_GGUF "Enable GGUF/llama.cpp support for LLMs" ON)
-option(CYXWIZ_ENABLE_PYTORCH "Enable LibTorch for the PyTorch parity oracle tests and the server node's optional TorchScript model import; never an engine compute dependency (docs/architecture/backend-compute-frameworks.md)" ON)
+option(CYXWIZ_ENABLE_PYTORCH "Enable LibTorch for the PyTorch parity oracle tests and the server node's optional TorchScript model import; never an engine compute dependency (docs/internals/architecture/compute-back-ends.md)" ON)
 option(CYXWIZ_ENABLE_ASAN "Enable AddressSanitizer for memory error detection" OFF)
 option(CYXWIZ_BUILD_ASSISTANT_PLUGIN "Build the experimental CyxWiz assistant plugin" OFF)
 option(CYXWIZ_BUILD_MUJOCO_PLUGIN "Build the optional MuJoCo simulation plugin" OFF)
@@ -58,6 +58,22 @@ elseif(APPLE)
 elseif(UNIX)
     set(CYXWIZ_PLATFORM "Linux")
     add_compile_definitions(CYXWIZ_PLATFORM_LINUX)
+    # Keep our static spdlog and fmt out of every dynamic symbol table.
+    # ArrayFire's backends carry their own spdlog with default visibility; an
+    # executable that exports ours (it does, because libcyxwiz-backend.so
+    # defines the same symbols) makes ld.so bind ArrayFire's calls to our
+    # copy, a different version, and the first device query aborts with
+    # "free(): invalid pointer". Each library and plugin then keeps its own
+    # spdlog and fmt (on Windows they share vcpkg's spdlog.dll); the Engine
+    # hands its logger to the backend (cyxwiz::UseHostLogger) so the
+    # backend's lines still reach the Engine's log.
+    # FFTW likewise: ArrayFire's CPU backend calls fftw_* from its own FFTW,
+    # and our static copy (audio processing) must not take those calls.
+    # Only archives whose state no library of ours shares across a library
+    # boundary are listed, not ALL: protobuf, for one, is shared between the
+    # Engine and the backend today, and splitting it would need its own check.
+    add_link_options(
+        "LINKER:--exclude-libs,libspdlog.a:libspdlogd.a:libfmt.a:libfmtd.a:libfftw3.a:libfftw3f.a:libfftw3l.a:libfftw3_threads.a:libfftw3f_threads.a:libfftw3l_threads.a")
 endif()
 
 message(STATUS "Building CyxWiz for ${CYXWIZ_PLATFORM}")
@@ -155,6 +171,7 @@ if(CYXWIZ_BUILD_INSTALLER_ONLY)
             COMMAND test_installer_verification_summary
         )
     endif()
+    cyxwiz_scratch_user_folders_for_tests()
 
     message(STATUS "Configured standalone CyxWiz installer targets")
     return()
@@ -379,7 +396,7 @@ endif()
 
 # LibTorch: PyTorch parity ORACLE for tests, plus the server node's optional
 # TorchScript model import (cyxwiz-server-node/src/model_loader.cpp).
-# Ruling 2026-09-24 (tofix114, docs/architecture/backend-compute-frameworks.md):
+# Ruling 2026-09-24 (tofix114, docs/internals/architecture/compute-back-ends.md):
 # LibTorch is not a backend compute framework of the engine. No engine
 # compute target (cyxwiz-backend, cyxwiz-engine, pycyxwiz) may link
 # ${TORCH_LIBRARIES}; GPU execution of CyxWiz graphs belongs to ArrayFire
@@ -550,14 +567,6 @@ if(CYXWIZ_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
-# Documentation
-if(CYXWIZ_BUILD_DOCS)
-    find_package(Doxygen)
-    if(DOXYGEN_FOUND)
-        add_subdirectory(docs)
-    endif()
-endif()
-
 # Print configuration summary
 message(STATUS "")
 message(STATUS "========== CyxWiz Configuration ==========")
@@ -581,3 +590,6 @@ message(STATUS "  GGUF/llama.cpp: ${CYXWIZ_HAS_GGUF}")
 message(STATUS "  PyTorch/LibTorch: ${CYXWIZ_HAS_PYTORCH}")
 message(STATUS "==========================================")
 message(STATUS "")
+
+# The smoke test executables of this folder use a scratch user folder too.
+cyxwiz_scratch_user_folders_for_tests()

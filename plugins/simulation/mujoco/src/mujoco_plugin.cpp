@@ -5,7 +5,6 @@
 #include "rl/observation_filter.h"
 #include "env/mj_env_batch.h"
 
-#include <spdlog/spdlog.h>
 #include <mujoco/mujoco.h>
 #include <GLFW/glfw3.h>
 
@@ -61,9 +60,9 @@ bool MuJoCoPlugin::OnLoad(PluginContext& ctx) {
     // First: MuJoCo's warnings go to the Engine log, not MUJOCO_LOG.TXT in
     // the working folder.
     InstallMuJoCoLogHandlers(ctx);
-    ctx.LogInfo("MuJoCo Simulation: OnLoad");
+    ctx.LogInfo("Simulation (MuJoCo): OnLoad");
 
-    ctx.LogInfo(std::string("MuJoCo Simulation: Using MuJoCo version ") + mj_versionString());
+    ctx.LogInfo(std::string("Simulation (MuJoCo): Using MuJoCo version ") + mj_versionString());
 
     // Capture main GLFW window for renderer context management.
     main_window_ = glfwGetCurrentContext();
@@ -116,7 +115,7 @@ bool MuJoCoPlugin::OnLoad(PluginContext& ctx) {
 }
 
 bool MuJoCoPlugin::OnInitialize(PluginContext& ctx) {
-    ctx.LogInfo("MuJoCo Simulation: OnInitialize");
+    ctx.LogInfo("Simulation (MuJoCo): OnInitialize");
 
     // Note: Registration of interfaces (IPanelProvider, INodeProvider)
     // is handled engine-side via QueryInterface in PluginManager to avoid DLL singleton
@@ -127,7 +126,7 @@ bool MuJoCoPlugin::OnInitialize(PluginContext& ctx) {
 }
 
 void MuJoCoPlugin::OnShutdown(PluginContext& ctx) {
-    ctx.LogInfo("MuJoCo Simulation: OnShutdown");
+    ctx.LogInfo("Simulation (MuJoCo): OnShutdown");
     sim_executor_.Stop();  // Must stop before freeing model/renderer
     // A running download reports to the library panel: finish it while the panel exists
     menagerie_downloader_.CancelDownload();
@@ -141,7 +140,7 @@ void MuJoCoPlugin::OnShutdown(PluginContext& ctx) {
 }
 
 void MuJoCoPlugin::OnUnload(PluginContext& ctx) {
-    ctx.LogInfo("MuJoCo Simulation: OnUnload");
+    ctx.LogInfo("Simulation (MuJoCo): OnUnload");
     ctx_ = nullptr;
     state_ = PluginState::Unloaded;
     RemoveMuJoCoLogHandlers();  // last: MuJoCo's own handlers back before the library goes
@@ -226,10 +225,10 @@ bool MuJoCoPlugin::LoadEnvironment(const std::string& mjcf_path) {
     // directly (avoids cross-DLL glad/GL function pointer issues).
     renderer_needs_init_ = true;
 
-    spdlog::info("[MuJoCo] Environment loaded — obs_dim={}, act_dim={}, max_steps={}",
-                 env_manager_.GetObservationDim(),
-                 env_manager_.GetActionDim(),
-                 env_manager_.GetMaxEpisodeSteps());
+    LogInfo("[MuJoCo] Environment loaded — obs_dim={}, act_dim={}, max_steps={}",
+            env_manager_.GetObservationDim(),
+            env_manager_.GetActionDim(),
+            env_manager_.GetMaxEpisodeSteps());
     return true;
 }
 
@@ -337,7 +336,7 @@ void MuJoCoPlugin::SyncPlayback() {
         }
         if (loaded_mjcf_path_ != path) {
             if (!LoadEnvironment(path)) {
-                spdlog::warn("[MuJoCo] Policy playback: the model {} did not load", path);
+                LogWarn("[MuJoCo] Policy playback: the model {} did not load", path);
                 return;
             }
             state.clear();
@@ -422,7 +421,7 @@ void MuJoCoPlugin::RenderPanel(const std::string& panel_id, bool* visible) {
         renderer_needs_init_ = false;
         renderer_.SetPhysicsMutex(&env_manager_.GetPhysicsMutex());
         if (!renderer_.Initialize(env_manager_.GetModel(), 640, 480, main_window_)) {
-            spdlog::warn("[MuJoCo] Renderer initialization failed — viewport disabled");
+            LogWarn("[MuJoCo] Renderer initialization failed — viewport disabled");
         } else {
             renderer_.ResetCamera(env_manager_.GetModel());
             viewport_panel_.OnRendererReady();
@@ -454,7 +453,7 @@ bool MuJoCoPlugin::ReloadModel(std::string& error) {
     local_episodes_seen_ = 0;
     viewport_panel_.ResetStress();
     if (renderer_.IsInitialized() && !renderer_.ChangeModel(env_manager_.GetModel())) renderer_needs_init_ = true;
-    spdlog::info("[MuJoCo] Reloaded {}", loaded_mjcf_path_);
+    LogInfo("[MuJoCo] Reloaded {}", loaded_mjcf_path_);
     return true;
 }
 
@@ -464,7 +463,7 @@ void MuJoCoPlugin::MirrorPlaybackScene(const MjScene& scene) {
         std::lock_guard phys_lock(env_manager_.GetPhysicsMutex());
         std::string error;
         built = env_manager_.ChangeScene(scene, error);
-        if (!built) spdlog::warn("[MuJoCo] Policy playback: the stress scene did not build here: {}", error);
+        if (!built) LogWarn("[MuJoCo] Policy playback: the stress scene did not build here: {}", error);
     }
     // Not tried again until the played copy's scene changes
     if (built) failed_scene_.reset();
@@ -832,7 +831,7 @@ std::vector<PluginEnvironmentInfo> MuJoCoPlugin::GetEnvironments() {
             }
             environments.push_back(std::move(info));
         } else if (ctx_) {
-            ctx_->LogWarn("MuJoCo Simulation: " + task.id + " is not offered: " + error);
+            ctx_->LogWarn("Simulation (MuJoCo): " + task.id + " is not offered: " + error);
         }
     }
     return environments;
@@ -1107,7 +1106,7 @@ DynamicPinResult MuJoCoPlugin::ResolveDynamicPins(
     // Parse the MJCF file to discover actuators and sensors
     MjcfModelInfo info = ParseMjcfFile(mjcf_path);
     if (!info.valid) {
-        spdlog::warn("MuJoCoPlant: Failed to parse MJCF '{}': {}", mjcf_path, info.error);
+        LogWarn("MuJoCoPlant: Failed to parse MJCF '{}': {}", mjcf_path, info.error);
         result.metadata["model_status"] = "missing";
         result.metadata["model_note"] = "The model file does not read: " + info.error;
         return result;
@@ -1166,8 +1165,8 @@ DynamicPinResult MuJoCoPlugin::ResolveDynamicPins(
     result.metadata["nsensor"] = std::to_string(info.nsensor);
     result.metadata["timestep"] = std::to_string(info.timestep);
 
-    spdlog::info("MuJoCoPlant: Resolved {} pins for '{}' ({})",
-                 result.pins.size(), mjcf_path, info.model_name);
+    LogInfo("MuJoCoPlant: Resolved {} pins for '{}' ({})",
+            result.pins.size(), mjcf_path, info.model_name);
     return result;
 }
 

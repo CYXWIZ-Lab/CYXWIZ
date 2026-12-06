@@ -57,7 +57,7 @@ Release builds are produced on Windows Server 2022, Ubuntu 22.04, and macOS 15 r
 
 1. Download and extract `cyxwiz-setup-windows-x64.zip`, then run `cyxwiz-setup.exe`.
 2. Choose what to install. Per-user installs go to `%LOCALAPPDATA%\Programs\CyxWiz`, and the installer only accepts an empty folder or an existing CyxWiz install.
-3. Start CyxWiz from the Start Menu. **CyxWiz Installer** (same Start Menu folder) modifies, repairs, or uninstalls it; it is also listed under Settings > Apps. Uninstalling removes the install folder and keeps your Engine settings and data in `%LOCALAPPDATA%\CyxWiz`.
+3. Start CyxWiz from the Start Menu. **CyxWiz Installer** (same Start Menu folder) modifies, repairs, or uninstalls it; it is also listed under Settings > Apps. Uninstalling removes the install folder and keeps your Engine settings (`%APPDATA%\CyxWiz`) and data (`%LOCALAPPDATA%\CyxWiz`).
 
 The Microsoft Visual C++ runtime ships with CyxWiz; no separate redistributable is needed.
 
@@ -74,7 +74,7 @@ The binaries are not Apple-notarized. If macOS blocks the setup, allow it under 
 
 **Verify downloads.** Release metadata and packs are Ed25519-signed and checked by the setup and installer. Windows binaries are not Authenticode-signed; compare files against the release's `SHA256SUMS.txt` if you download them manually.
 
-**Which release?** Use the newest alpha. Alphas 1.0.3 and 1.0.4 have a Windows uninstall defect described in their release notes; if you still have one of them, back up `%LOCALAPPDATA%\CyxWiz` before uninstalling it.
+**Which release?** Use the newest alpha. Alphas 1.0.3 and 1.0.4 have a Windows uninstall defect described in their release notes; if you still have one of them, back up `%APPDATA%\CyxWiz` and `%LOCALAPPDATA%\CyxWiz` before uninstalling it.
 
 ## Use GPUs
 
@@ -113,10 +113,10 @@ You can add layers, activations and losses that CyxWiz does not ship, and train 
 
 | Route | How | Start here |
 | --- | --- | --- |
-| **Python node** | Write a class with `pycyxwiz`, describe it with `@nodes.node` (a layer), `@nodes.activation` or `@nodes.loss`, bundle it into a `.cyxnode` folder in your project (or use **Create node from script** in the Script Editor), approve it once, then use it from the node palette | [Writing a module in Python](docs/extending/python-modules.md), then [Python nodes](docs/extending/python-nodes.md) |
-| **C++ plugin** | Build a shared library against the plugin SDK that every installation carries in its `sdk/` folder (`find_package(CyxWizSDK)`, a template, Apache-2.0), check it with `cyxwiz-plugin-check`, and load it from the Plugin Manager | [Plugin quickstart](docs/extending/plugin-quickstart.md), then the [developer guide](docs/extending/plugin-developer-guide.md) and [API reference](docs/extending/plugin-api-reference.md) |
+| **Python node** | Write a class with `pycyxwiz`, describe it with `@nodes.node` (a layer), `@nodes.activation` or `@nodes.loss`, bundle it into a `.cyxnode` folder in your project (or use **Create node from script** in the Script Editor), approve it once, then use it from the node palette | [Writing a module in Python](docs/sdk/guides/python-modules.md), then [Python nodes](docs/sdk/guides/python-nodes.md) |
+| **C++ plugin** | Build a shared library against the plugin SDK that every installation carries in its `sdk/` folder (`find_package(CyxWizSDK)`, a template, Apache-2.0), check it with `cyxwiz-plugin-check`, and load it from the Plugin Manager | [Plugin quickstart](docs/sdk/get-started/first-cpp-plugin.md), then the [developer guide](docs/sdk/guides/trainable-nodes.md) and [API reference](docs/sdk/plugin-api-reference.md) |
 
-The SDK in every installation carries ten built-in layers and four losses written as Python nodes (with an example graph), and a C++ plugin template with one trainable node (Bent Identity). The source tree adds a C++ example plugin with trainable Softsign and Snake nodes (`plugins/examples/activation_nodes`). Using extension nodes in the Engine (installing, approving, saving, exporting) is described in [Your own nodes](docs/usage/extension_nodes.md). All pages, the [node contract](docs/extending/node-contract.md) and [troubleshooting](docs/extending/troubleshooting.md) are listed in [Extending CyxWiz](docs/extending/README.md).
+The SDK in every installation carries ten built-in layers and four losses written as Python nodes (with an example graph), and a C++ plugin template with one trainable node (Bent Identity). The source tree adds a C++ example plugin with trainable Softsign and Snake nodes (`plugins/examples/activation_nodes`). Using extension nodes in the Engine (installing, approving, saving, exporting) is described in [Your own nodes](docs/usage/extension_nodes.md). All pages, the [node contract](docs/reference/graph-spec/node-contract.md) and [troubleshooting](docs/sdk/guides/troubleshooting.md) are listed in [Extending CyxWiz](docs/sdk/index.md).
 
 Limits today: one tensor in and one out (a loss takes predictions and targets), no autograd, local training only (a remote Server Node refuses graphs with extension nodes), no ONNX or Python-code export of extension nodes, and losses only from Python.
 
@@ -260,7 +260,7 @@ The Engine owns interaction and orchestration, the Backend owns computation, the
 | `docs/` | Public technical documentation |
 | `CMakeLists.txt`, `CMakePresets.json`, `cmake/`, `vcpkg.json`, `vcpkg-ports/` | Build definition, presets, package discovery, and project-specific packages |
 
-See [Project structure](docs/project-structure.md) for ownership and dependency boundaries.
+See [Code layout](docs/internals/code-layout.md) for ownership and dependency boundaries.
 
 ## Current capability scope
 
@@ -293,10 +293,10 @@ Keep changes scoped, preserve component boundaries (extend the shared backend in
 
 - [Building from source (detailed)](INSTALL.md)
 - [Contributing](CONTRIBUTING.md)
-- [Project structure](docs/project-structure.md)
+- [Code layout](docs/internals/code-layout.md)
 - [Examples](examples/README.md)
 - [User guide](docs/usage/README.md)
-- [Extending CyxWiz: Python nodes and C++ plugins](docs/extending/README.md)
+- [Extending CyxWiz: Python nodes and C++ plugins](docs/sdk/index.md)
 - [Backend overview](cyxwiz-backend/README.md)
 - [Server Node overview](cyxwiz-server-node/README.md)
 - [Known issues](KNOWN_ISSUES.md)

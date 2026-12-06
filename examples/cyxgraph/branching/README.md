@@ -23,4 +23,4 @@ the graph's `sample_shape` (`[8]`), and compares the parameter count with the
 model the Engine builds. The TensorFlow and Keras exports write a straight
 chain only and refuse both graphs, naming the node where they branch.
 
-More: [Branched graphs](../../../docs/usage/branched_graphs.md).
+More: [Branched graphs](../../../docs/user-guide/graph-editor/branched-graphs.md).

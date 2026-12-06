@@ -3532,7 +3532,11 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Concatenate, NodeCategory::MergeOps, "Concatenate", ICON_FA_CODE_BRANCH,
-        {"concatenate", "concat", "cat", "merge", "tensor"}, 0, false, "Concatenate tensors along a dimension", "", "",
+        {"concatenate", "concat", "cat", "merge", "tensor"}, 0, false, "Concatenate tensors along a dimension",
+        "Word + part-of-speech tagging: a Word Embedding into Input 1 and a POS Embedding into Input 2, both reading "
+        "the DataLoader's Data output and feeding only this node, with dim = -1 and the POS column set in the Data "
+        "Input's Sequence columns, train as one fused word + POS layer. Any other Concatenate fed by an Embedding is "
+        "refused, and Properties says what to rewire.", "",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Concatenated"}},
@@ -4774,7 +4778,7 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         {"environment", "gym", "gymnasium", "rl", "reinforcement", "mujoco", "cartpole"}, 0, false,
         "N copies of an environment to train in",
         "Picks an environment from the ones the Engine and the loaded plugins offer (CartPole-v1 is built in; "
-        "the MuJoCo Simulation plugin adds InvertedPendulum-v5 and HalfCheetah-v5) and steps several copies "
+        "the Simulation (MuJoCo) plugin adds InvertedPendulum-v5 and HalfCheetah-v5) and steps several copies "
         "side by side. Its observation feeds the policy and value (or Q) layers; its Environment pin goes to the "
         "learner, PPO, SAC, TD3 or DQN. "
         "The environment's own settings come from its plugin.",

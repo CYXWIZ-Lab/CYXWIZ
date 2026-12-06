@@ -15,8 +15,9 @@ namespace cyxwiz::plugin {
 
 struct PluginCommandInfo {
     std::string command_id;  // unique within the plugin ("run")
-    // The top menu, by its title ("Simulation"). A title the Engine has no
-    // menu for puts the command in Apps, under a heading of that title.
+    // The top menu, by its title ("Simulation", "Tools"): the command goes at
+    // the end of that menu, after a separator. A title the Engine has no menu
+    // for puts the command in Apps, under a heading of that title.
     std::string menu;
     std::string group;  // commands of one group sit together, a separator between groups
     std::string label;  // "Run Simulation"; end it with "..." when it opens a dialog

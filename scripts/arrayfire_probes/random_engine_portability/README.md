@@ -27,8 +27,7 @@ Bit-level check: the probe also hashes the bits of a 65,536-value draw.
 - `randn` is never bit-identical, not even between Windows CPU and Linux CPU.
 
 So the only seeded ArrayFire draw that is the same everywhere is Philox
-`randu`. Normal values built from it (Box-Muller) agree to float rounding
-(TOFIX205).
+`randu`. Normal values built from it (Box-Muller) agree to float rounding.
 
 ```
 cmake -S . -B build -DArrayFire_DIR=<ArrayFire>/cmake

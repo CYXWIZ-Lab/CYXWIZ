@@ -50,12 +50,13 @@ target_include_directories(mujoco_plugin PRIVATE
     ${Stb_INCLUDE_DIR}
 )
 
-# cyxwiz-plugin-sdk is headers only; this plugin logs, draws and reads JSON,
-# so it links spdlog, ImGui and nlohmann_json itself
+# cyxwiz-plugin-sdk is headers only; this plugin formats its log lines (it
+# logs through its plugin context, mj_log.h), draws and reads JSON, so it
+# links fmt, ImGui and nlohmann_json itself
 # We additionally need glad (OpenGL loader) and glfw (context management)
 target_link_libraries(mujoco_plugin PRIVATE
     cyxwiz-plugin-sdk
-    spdlog::spdlog
+    fmt::fmt
     imgui::imgui
     nlohmann_json::nlohmann_json
     mujoco::mujoco
@@ -83,7 +84,7 @@ set_target_properties(mujoco_plugin PROPERTIES
 add_custom_command(TARGET mujoco_plugin POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CYXWIZ_MUJOCO_RUNTIME}" "${CMAKE_CURRENT_SOURCE_DIR}/bin/"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CYXWIZ_MUJOCO_SDK_DIR}/LICENSE" "${CMAKE_CURRENT_SOURCE_DIR}/bin/MUJOCO_LICENSE.txt"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CYXWIZ_MUJOCO_SDK_DIR}/THIRD_PARTY_NOTICES.txt" "${CMAKE_CURRENT_SOURCE_DIR}/bin/MUJOCO_THIRD_PARTY_NOTICES.txt"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CYXWIZ_MUJOCO_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/bin/MUJOCO_THIRD_PARTY_NOTICES.txt"
     COMMENT "Copying MuJoCo ${CYXWIZ_MUJOCO_VERSION} runtime and licence")
 
 # =============================================================================
@@ -131,34 +132,44 @@ add_executable(test_mujoco_viewport
     src/env/mj_model_ref.cpp
     src/mj_env_manager.cpp
     src/mj_env_library.cpp
+    src/mj_log.cpp
 )
 target_include_directories(test_mujoco_viewport PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${Stb_INCLUDE_DIR})
 target_link_libraries(test_mujoco_viewport PRIVATE cyxwiz-plugin-sdk mujoco::mujoco nlohmann_json::nlohmann_json
-    spdlog::spdlog)
+    fmt::fmt)
 target_compile_definitions(test_mujoco_viewport PRIVATE CYXWIZ_MUJOCO_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
 add_custom_command(TARGET test_mujoco_viewport POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CYXWIZ_MUJOCO_RUNTIME}" "$<TARGET_FILE_DIR:test_mujoco_viewport>/"
     COMMENT "Copying the MuJoCo runtime next to test_mujoco_viewport")
 add_test(NAME mujoco_viewport COMMAND test_mujoco_viewport)
 
-# MuJoCo's warnings reach the Engine log once each; no MUJOCO_LOG.TXT
+# MuJoCo's warnings reach the Engine log once each, and the plugin's own
+# lines go through its context; no MUJOCO_LOG.TXT
 add_executable(test_mujoco_log tests/test_mujoco_log.cpp src/mj_log.cpp)
 target_include_directories(test_mujoco_log PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(test_mujoco_log PRIVATE cyxwiz-plugin-sdk mujoco::mujoco)
+target_link_libraries(test_mujoco_log PRIVATE cyxwiz-plugin-sdk mujoco::mujoco fmt::fmt)
 add_custom_command(TARGET test_mujoco_log POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CYXWIZ_MUJOCO_RUNTIME}" "$<TARGET_FILE_DIR:test_mujoco_log>/"
     COMMENT "Copying the MuJoCo runtime next to test_mujoco_log")
 add_test(NAME mujoco_log COMMAND test_mujoco_log)
 # The Gymnasium replay needs CYXWIZ_RL_ORACLE_PYTHON (cyxwiz-engine) to have
-# mujoco of the plugin's version too (the Engine's python-embed does).
+# gymnasium and mujoco of the plugin's version; the test checks the version and
+# fails naming the pip line when it differs.
 if(CYXWIZ_RL_ORACLE_PYTHON)
     add_test(NAME mujoco_gymnasium_parity
              COMMAND ${CYXWIZ_RL_ORACLE_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/mujoco_gymnasium_parity.py
-                     $<TARGET_FILE:test_mujoco_environments> ${CMAKE_CURRENT_BINARY_DIR}/parity)
+                     $<TARGET_FILE:test_mujoco_environments> ${CMAKE_CURRENT_BINARY_DIR}/parity
+                     ${CYXWIZ_MUJOCO_VERSION})
 endif()
 # pycyxwiz.rl over _cyxwiz_envs (the Engine's module) with the same Python
 if(CYXWIZ_RL_ORACLE_PYTHON AND TARGET _cyxwiz_envs)
     add_test(NAME mujoco_python_envs
              COMMAND ${CYXWIZ_RL_ORACLE_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mujoco_python_envs.py
                      $<TARGET_FILE_DIR:_cyxwiz_envs> ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
+
+# Test executables use a scratch user folder (cmake/CyxWizTestScratchUserFolders.cmake in the
+# Engine tree; a plugin built on its own has no such folder to protect).
+if(COMMAND cyxwiz_scratch_user_folders_for_tests)
+    cyxwiz_scratch_user_folders_for_tests()
 endif()

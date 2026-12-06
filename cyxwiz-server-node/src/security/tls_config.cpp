@@ -276,7 +276,7 @@ bool TLSConfig::GenerateSelfSigned(const std::string& cert_path,
     SYSTEMTIME startTime, endTime;
     GetSystemTime(&startTime);
     endTime = startTime;
-    endTime.wYear += validity_days / 365;
+    endTime.wYear = static_cast<WORD>(endTime.wYear + validity_days / 365);
 
     pCertContext = CertCreateSelfSignCertificate(
         hProv, &nameBlob, 0, &keyProvInfo, &sigAlgo,

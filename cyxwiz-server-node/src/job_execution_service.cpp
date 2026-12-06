@@ -1193,7 +1193,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
 }
 
 grpc::Status JobExecutionServiceImpl::DownloadWeights(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const cyxwiz::protocol::DownloadRequest* request,
     grpc::ServerWriter<cyxwiz::protocol::WeightsChunk>* writer) {
 
@@ -1730,7 +1730,7 @@ std::string JobExecutionServiceImpl::SavePartialModel(const std::string& job_id)
 // ========== P2P Training Control RPCs ==========
 
 grpc::Status JobExecutionServiceImpl::PauseTraining(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const cyxwiz::protocol::PauseTrainingRequest* request,
     cyxwiz::protocol::PauseTrainingResponse* response) {
 
@@ -1803,7 +1803,7 @@ grpc::Status JobExecutionServiceImpl::PauseTraining(
 }
 
 grpc::Status JobExecutionServiceImpl::ResumeTraining(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const cyxwiz::protocol::ResumeTrainingRequest* request,
     cyxwiz::protocol::ResumeTrainingResponse* response) {
 
@@ -1871,7 +1871,7 @@ grpc::Status JobExecutionServiceImpl::ResumeTraining(
 }
 
 grpc::Status JobExecutionServiceImpl::CancelTraining(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const cyxwiz::protocol::CancelTrainingRequest* request,
     cyxwiz::protocol::CancelTrainingResponse* response) {
 
@@ -1939,7 +1939,7 @@ grpc::Status JobExecutionServiceImpl::CancelTraining(
 }
 
 grpc::Status JobExecutionServiceImpl::StartNewJob(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const cyxwiz::protocol::StartNewJobRequest* request,
     cyxwiz::protocol::StartNewJobResponse* response) {
 

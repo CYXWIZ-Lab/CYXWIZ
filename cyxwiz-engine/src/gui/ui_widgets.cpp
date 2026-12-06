@@ -276,10 +276,20 @@ void Chip(const char* text, const ImVec4& colour) {
     const float dot = 6.0f;
     const float inset = t.space_md * 2.0f + dot + t.space_sm;
     ImVec2 text_size = ImGui::CalcTextSize(text);
+    float avail = ImGui::GetContentRegionAvail().x;
+    // After SameLine with too little room left: the next line, when a whole
+    // line holds it (a pill wrapped beside a name broke its word).
+    const ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (window->DC.IsSameLine && inset + text_size.x > avail) {
+        const float line_start = window->Pos.x + window->DC.Indent.x + window->DC.ColumnsOffset.x;
+        if (inset + text_size.x <= avail + (window->DC.CursorPos.x - line_start)) {
+            ImGui::NewLine();
+            avail = ImGui::GetContentRegionAvail().x;
+        }
+    }
     // Wider than the room left: the text wraps inside a taller pill (a narrow
     // panel cut the chip off at its edge).
     float wrap = 0.0f;
-    const float avail = ImGui::GetContentRegionAvail().x;
     if (inset + text_size.x > avail && avail > inset + ImGui::GetFontSize() * 2.0f) {
         wrap = avail - inset;
         text_size = ImGui::CalcTextSize(text, nullptr, false, wrap);
