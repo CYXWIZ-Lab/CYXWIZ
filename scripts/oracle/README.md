@@ -134,6 +134,7 @@ Linux / macOS, cron (`crontab -e`):
 0 2 * * * cd $HOME/oracle-nightly && python3 CyxWiz/scripts/oracle/nightly_oracle.py --clone $HOME/oracle-nightly/CyxWiz --reports $HOME/oracle-nightly/reports --devices cpu >> nightly.log 2>&1
 ```
 
-The GPU entries take a lock per device (ctest `RESOURCE_LOCK`), and a training
+The GPU entries take one GPU lock (ctest `RESOURCE_LOCK gpu`, and the test
+device switch's machine-wide lock), so one GPU test runs at a time, and a training
 run holds its GPU's lease (`GpuRunLease`), so the nightly waits for, rather
 than collides with, another training run on the same GPU.

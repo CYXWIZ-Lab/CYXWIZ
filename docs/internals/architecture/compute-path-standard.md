@@ -203,8 +203,8 @@ names the provider every reinforcement-learning operation must have run on.
 With it set, `test_ppo_trainer`, `test_fused_ppo` and
 `cyxwiz-rl-stability-gate` fail, naming the operation and the reason,
 instead of skipping or passing on another path. It is read beside
-`CYXWIZ_TEST_ARRAYFIRE_BACKEND`, which picks the device
-(`cyxwiz-engine/tests/computation_truth/`). Unset, the tests behave as
+`CYXWIZ_TEST_ARRAYFIRE_BACKEND`, which picks the device for every test
+([Tests and checks](../testing.md#devices)). Unset, the tests behave as
 before.
 
 ## Related

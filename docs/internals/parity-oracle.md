@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-06
 related:
   - testing.md
   - architecture/compute-back-ends.md
@@ -100,7 +100,9 @@ device: cpu 0 (float64)
   build tree shows as such.
 - `CYXWIZ_TEST_ARRAYFIRE_BACKEND=cpu|cuda|opencl|oneapi` picks the device;
   `CYXWIZ_OPENCL_TEST_DEVICE=N` picks the OpenCL device. The test runs on
-  exactly that device or fails. Unset, it says it uses the default device.
+  exactly that device or fails. Unset, it runs on the CPU; `default` leaves
+  the choice to ArrayFire and says so. It is the switch every test obeys
+  ([Tests and checks](testing.md#devices)).
 - Tests that train pin every run to that device with the Strict policy and
   check at the end that every run used it:
   `training device: every run (N) on arrayfire_cpu 0, strict`.
@@ -108,8 +110,8 @@ device: cpu 0 (float64)
 
 CMake registers each test once per device in `CYXWIZ_ORACLE_DEVICES` as
 `oracle_<test>_<device>` with labels `oracle;<device>` (host tests once, as
-`oracle_<test>`, labels `oracle;cpu;host`). GPU entries take a lock per
-device, so a parallel ctest runs one test at a time on each GPU.
+`oracle_<test>`, labels `oracle;cpu;host`). GPU entries take the `gpu`
+lock, so a parallel ctest runs one GPU test at a time, whatever its device.
 
 ```powershell
 cmake --build build --config Release --target cyxwiz-oracle-tests

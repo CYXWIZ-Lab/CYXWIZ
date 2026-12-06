@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-06
 related:
   - test-index.md
   - parity-oracle.md
@@ -56,7 +56,9 @@ ctest --test-dir build -C Debug --output-on-failure
 ```
 
 On Linux and macOS drop `-C Debug`. Labels select a group, for example
-`ctest -L oracle` for the oracle tests.
+`ctest -L oracle` for the oracle tests or `ctest -L gpu` for the tests that
+can run on a GPU. The tests run on the CPU unless you set the device switch
+(see [Devices](#devices)).
 
 **ctest does not run every test.** Each Engine test is its own executable,
 and only part of them are registered with `add_test`; the
@@ -116,19 +118,86 @@ python scripts/checks/check_random_sources.py .    # also ctest random_sources_c
 
 ## Devices
 
-A test proves only the devices it ran on. Pick the ArrayFire back end with
-`CYXWIZ_TEST_ARRAYFIRE_BACKEND=cpu|cuda|opencl|oneapi` (and
-`CYXWIZ_OPENCL_TEST_DEVICE=N` for an OpenCL device). Oracle tests print a
-`device:` line first; check it before trusting a result. An unavailable GPU
-route is a skip, never a pass on another device. When you report results
-for device-sensitive work, give the requested back end, the resolved back
-end, the physical device and any fallback reason.
+A test proves only the devices it ran on. One switch picks the ArrayFire
+back end for every test, C++ and Python alike:
+
+| `CYXWIZ_TEST_ARRAYFIRE_BACKEND` | The tests run on |
+| --- | --- |
+| unset, empty or `cpu` | The ArrayFire CPU back end. Every GPU stack is hidden |
+| `cuda` | CUDA device 0. OpenCL and oneAPI are hidden |
+| `opencl` | OpenCL device `CYXWIZ_OPENCL_TEST_DEVICE` (default 0). oneAPI is hidden; CUDA stays visible, because NVIDIA's OpenCL lists the CUDA driver's devices |
+| `oneapi` | oneAPI device 0. CUDA and OpenCL are hidden |
+| `default` | Whatever ArrayFire picks; nothing is hidden or selected |
+
+The CPU is the default so that a machine with a GPU never computes on it by
+accident, and so that a test run without a GPU (CI) behaves the same.
+
+How it works:
+
+- CMake adds `cyxwiz-engine/tests/support/test_device_switch.cpp` to every
+  test, benchmark and tool executable that links ArrayFire
+  (`cyxwiz_test_device_switch_for_tests()` in
+  `cmake/CyxWizTestDeviceSwitch.cmake`). A new test gets it without asking.
+- Before `main()` it hides the GPU stacks the switch does not name from the
+  process and the programs it starts (`CUDA_VISIBLE_DEVICES`,
+  `AF_OPENCL_DEVICE_TYPE`, `ONEAPI_DEVICE_SELECTOR`), so ArrayFire does not
+  load those back ends at all: a thread that never selects a device still
+  computes on the switch's device, and a test that asks for a hidden back
+  end gets an error instead of a GPU.
+- It then activates the device, records it as the process device (worker
+  threads follow it) and prints one line on stderr:
+
+  ```text
+  test device: cpu Intel (float64)
+  ```
+
+  Check that line before you trust a result. Oracle tests also print their
+  `device:` line ([The parity oracle](parity-oracle.md)).
+- The Python tests do the same through
+  `cyxwiz-backend/python/tests/pycyxwiz_test_env.py` before they import
+  `pycyxwiz`.
+- Under ctest, every test also gets the same hiding variables in its
+  environment (`ENVIRONMENT_MODIFICATION`, from the switch in the test's own
+  `ENVIRONMENT` or the one ctest runs with). So a program that ships and has
+  no switch of its own, such as `cyxwiz-plugin-check` started by a test
+  script, also stays off the hidden GPUs. It prints no `test device:` line.
+
+A test reads the switch through `test_device_switch.h`
+(`ProcessTestDevice()`, `TestDeviceAllows(type)`), never from the
+environment. A test that needs a back end or provider the switch does not
+allow ends as skipped:
+
+```cpp
+cyxwiz::test::SkipUnlessTestDeviceAllows(cyxwiz::DeviceType::CUDA, "the NVIDIA provider's kernels");
+```
+
+It prints `skipped: <reason>` and exits with 77, which ctest reports as a
+skip. A switch device that is not on the machine skips the test the same
+way. An unavailable GPU route is a skip, never a pass on another device.
+
+**One GPU test at a time.** Several GPU tests at once can bring down the
+display driver. When the switch names a GPU, or is `default`, each test
+takes a machine-wide GPU lock before it starts, and waits for it
+(`test device: waiting for the GPU test that runs now to finish`). ctest
+also gives those tests `RESOURCE_LOCK gpu`, so `ctest -j` runs them one
+after another while CPU runs stay parallel. Tests that can run on a GPU
+(their command or one of its arguments is a program that links ArrayFire)
+carry the label `gpu`:
+
+```powershell
+$env:CYXWIZ_TEST_ARRAYFIRE_BACKEND = "cuda"
+ctest --test-dir build -C Release -L gpu --output-on-failure
+```
+
+When you report results for device-sensitive work, give the requested back
+end, the resolved back end, the physical device and any fallback reason.
 
 ## Source checks
 
 | Check | Runs as | Catches |
 | --- | --- | --- |
 | `scripts/checks/check_random_sources.py` | ctest `random_sources_check` | `std::shuffle`, `std::*_distribution` and non-Philox ArrayFire engines, which differ between compilers or devices |
+| `scripts/checks/check_test_device_switch.py` | ctest `test_device_switch_check` | A folder with tests that does not add the test device switch, a test that runs another program directly, a test that reads `CYXWIZ_TEST_ARRAYFIRE_BACKEND` or sets the GPU-hiding variables itself, and a C++ switch, Python switch and ctest rules that hide different stacks |
 | `scripts/checks/check_icon_headers.py` | ctest `icon_headers_check` | An icon macro that does not draw the glyph its comment names |
 | `scripts/checks/check_oracle_coverage.py`, `check_oracle_fixtures.py` | ctest `oracle_coverage`, `oracle_fixture_manifest` | A public component with no oracle row; a fixture changed by hand |
 | `scripts/compiler_warnings/report.py` | CI | New compiler warnings against `baseline.json` |

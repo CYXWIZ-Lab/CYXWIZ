@@ -46,7 +46,9 @@ device: cpu 0 (float64)
   visible as such.
 - `CYXWIZ_TEST_ARRAYFIRE_BACKEND=cpu|cuda|opencl|oneapi` picks the device
   (`CYXWIZ_OPENCL_TEST_DEVICE=N` the OpenCL device). The test runs on exactly
-  that device or fails; unset, it says it uses the default device.
+  that device or fails; unset, it runs on the CPU, and `default` leaves the
+  choice to ArrayFire. It is the switch every test obeys
+  (`../support/test_device_switch.h`).
 - Tests that train through the training executor pin every run to that
   device (CPU when nothing is asked) with the Strict policy, and check at the
   end that every training and test run bound it, Strict:

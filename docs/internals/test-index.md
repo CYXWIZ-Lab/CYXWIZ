@@ -258,7 +258,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_language_model_chat` | LM Generation panel core: conversation rendering, the tokenizer wrapper, prompts trimmed to the context, replies and their reports. | no |
 | `test_language_model_inference_contract` | Checks `inference/bert_encoder_inference_contract.h` *(no description in the source yet)* | no |
 | `test_mnist_onnx` | Tests the mnist.onnx model using our ONNXLoader. | no |
-| `test_model_builder_upsampling` | *No description in the source yet.* | yes |
+| `test_model_builder_upsampling` | The main of the Catch2 suites. | yes |
 | `test_model_explain` | The Model window's Explain tab against PyTorch (generate_model_explain_fixtures.py). | yes |
 | `test_model_memory_estimate` | The training-step memory estimate for every layer kind. | yes |
 | `test_model_summary_presentation` | The Model window's Summary against PyTorch. | yes |
@@ -581,7 +581,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_linear_layer.cpp` | Cases "LinearLayer matches PyTorch forward and backward fixtures", "LinearLayer GPU forward keeps output device resident until host read", "LinearLayer GPU backward keeps gradients device resident until host read" |
 | `tests/unit/test_loaded_library.cpp` | The lookup the backend uses to reach ArrayFire's per-backend functions (afcl_*, afcu_*) in libraries the unified loader already opened, by stem, whatever versioned file name and folder they were ... |
 | `tests/unit/test_loss.cpp` | The host-sync observer exists in debug builds only, like its test below. |
-| `tests/unit/test_main.cpp` | *No description in the source yet.* |
+| `tests/unit/test_main.cpp` | The main of the Catch2 suites. |
 | `tests/unit/test_model_builder_upsampling.cpp` | Cases "Upsampling configuration rejects malformed persisted values", "Upsampling config uses persisted keys or exact legacy fields", "Upsampling sample inference validates metadata without allocation" and 1 more |
 | `tests/unit/test_model_evaluation.cpp` | Cases "Regression evaluation metrics match scikit-learn fixtures", "Regression evaluation rejects invalid public inputs", "Classification reports match sklearn fixtures" and 5 more |
 | `tests/unit/test_neural_device_resident.cpp` | Device-resident provider execution. |
