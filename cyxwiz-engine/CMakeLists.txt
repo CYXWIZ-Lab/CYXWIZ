@@ -6144,6 +6144,10 @@ configure_training_executor_harness(test_training_scheduler_lifecycle)
 add_executable(test_training_manager_session
     tests/test_training_manager_session.cpp
     src/core/training_manager.cpp
+    src/core/test_executor.cpp  # Run Test of a loaded checkpoint
+    src/core/test_metrics.cpp
+    src/core/one_vs_rest_curves.cpp
+    src/core/test_executor_sequence.cpp
     src/core/async_task_manager.cpp
     src/gui/panels/training_plot_panel.cpp
     src/core/training_dashboard_presentation.cpp

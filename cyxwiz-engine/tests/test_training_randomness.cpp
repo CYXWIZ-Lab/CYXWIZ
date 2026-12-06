@@ -110,7 +110,8 @@ Result Run(const std::filesystem::path& path,DeviceType device,int seed,int data
         Require(!saved.empty(),"checkpoint write");
         const auto loaded=checkpoints.LoadCheckpoint(*executor.GetModel(),nullptr,"provenance");
         Require(loaded&&loaded->randomness.model_seed==expected_seed&&loaded->randomness.dataloader_seed==data_seed,"checkpoint seed roundtrip");
-        Require(!checkpoints.InspectCheckpoint("provenance").can_exact_resume,"seed must not advertise exact resume");
+        {std::string open_error;const auto view=OpenCheckpoint(saved,open_error);
+         Require(view&&!view->Summary().can_resume,"seed must not advertise exact resume: "+open_error);}
         const auto metadata_path=std::filesystem::path(saved)/"metadata.json";
         nlohmann::json metadata;
         {std::ifstream file(metadata_path);file>>metadata;}

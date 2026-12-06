@@ -42,11 +42,14 @@ struct ActiveModelInfo {
     // first. Empty when unknown.
     std::optional<ProcessDeviceSelection> model_device;
     // The trained run's label policy (TOFIX242 2.4e, owner Q16 / Q17): kept
-    // for a model trained in this session (null: the run read no class
-    // label), so Run Test reads its classes and class weights. A model loaded
-    // from a file keeps none (checkpoint v2 will): Run Test rebuilds it from
-    // the training data's Train rows.
+    // for a model trained in this session and read from a loaded checkpoint
+    // v2 (null: the run read no class label), so Run Test reads its classes
+    // and class weights. A checkpoint of format 1.0 keeps none: Run Test
+    // rebuilds it from the training data's Train rows.
     std::shared_ptr<const LabelPolicy> label_policy;
+    // A loaded checkpoint v2's Train role transform (TOFIX242 2.6c): Run
+    // Test refuses a graph that reads the rows otherwise.
+    std::optional<RoleTransform> trained_role_transform;
 };
 
 struct CheckpointEvaluationLoadResult {
@@ -68,6 +71,11 @@ struct CheckpointModel {
     std::string error_message;       // Empty when the model is ready.
     // The tokenizer came from the checkpoint (TOFIX159), not the training data.
     bool tokenizer_from_checkpoint = false;
+    // The checkpoint's format (2, or 1 for format 1.0) and, in format 2, the
+    // run's label policy and Train role transform (preparation.json).
+    int format = 2;
+    std::shared_ptr<const LabelPolicy> label_policy;
+    std::optional<RoleTransform> role_transform;
 };
 CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
                                          std::shared_ptr<ArrowDataset> dataset,

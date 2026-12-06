@@ -58,10 +58,16 @@ with CrossEntropy). Train again, or load the matching checkpoint.* It also
 refuses when the training data's Train rows now give other classes than the
 model trained on (*the training data changed since training*), naming both.
 
-A checkpoint does not keep the run's classes or class weights: for a model
-loaded with **Load Checkpoint for Testing**, Run Test works them out again
-from the training data's Train rows, as training did, and the log says so.
-With the same data they are the run's own.
+A checkpoint keeps the run's classes, their numbering and its class weights
+(`preparation.json`, see [Checkpoints](user_files.md#checkpoints)): for a
+model loaded with **Load Checkpoint for Testing**, Run Test reads them from
+it, as for a model trained in this session, and refuses a graph whose
+targets, Normalize or excluded columns changed since (*The graph changed
+since the checkpoint was trained (the Normalize node's settings changed).
+Load a checkpoint of this graph, or train again.*). A checkpoint from an
+older Engine (a `metadata.json` folder) keeps none: Run Test works them out
+again from the training data's Train rows, as training did, and the log says
+so. With the same data they are the run's own.
 
 The test runs in the background (Task View) and, when it ends, Data Studio
 opens **Results > Test** on it. **Train > Test > View Test Results** opens it
@@ -78,7 +84,11 @@ Drop-Column; see feature_importance.md).
 **Train > Test > Load Checkpoint for Testing...** opens a folder picker in
 the project's `checkpoints` folder, in front of the Engine, listing each
 training run (`train-<id>`). Pick a run (its best checkpoint is used) or a
-checkpoint folder. The graph on the canvas must compile with its Data Inputs
+checkpoint folder: a best or a resume checkpoint, or a checkpoint from an
+older Engine, which opens read only (its weights, Data Split, tokenizer and
+kept decision). A checkpoint from an older Engine whose BatchNorm layers did
+not save their running statistics is refused with that reason: train the
+model again. The graph on the canvas must compile with its Data Inputs
 applied; otherwise the load stops and lists what to fix. Every file and
 folder picker in the Engine opens where the Engine asks (the project's folder
 for that kind of file, or the project's own folder), not in the folder

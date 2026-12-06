@@ -2325,11 +2325,13 @@ bool TrainingExecutor::RunGenerationPreview(GenerationPreviewPoint point) {
     if (config_.generation_preview.weights == GenerationPreviewWeights::Best &&
         generation_preview_checkpoints_ && !generation_preview_checkpoints_->GetBestCheckpoint().empty()) {
         current_weights = model_->GetParameters();
-        if (generation_preview_checkpoints_->LoadCheckpoint(*model_, nullptr, "best")) {
+        std::string best_error;
+        const auto best = OpenCheckpoint(generation_preview_checkpoints_->GetBestCheckpoint(), best_error);
+        if (best && best->LoadModel(*model_, best_error)) {
             point.weights = "best";
         } else {
             spdlog::warn("Generation preview at {}: the best checkpoint could not be loaded ({}); using the current "
-                         "weights", where, generation_preview_checkpoints_->GetLastError());
+                         "weights", where, best_error);
             model_->SetParameters(*current_weights);
             current_weights.reset();
         }

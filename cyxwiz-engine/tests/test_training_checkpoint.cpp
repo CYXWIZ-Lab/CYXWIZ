@@ -8,6 +8,7 @@
 // replaces were only ever used by tests).
 
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/checkpoint_manager.h"
 #include "../src/core/checkpoint_manifest.h"
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/executable_model.h"
@@ -398,6 +399,42 @@ void TestRunCheckpoint(const fs::path& work) {
     std::cout << "PASS: a run's checkpoint holds its preparation, plan and position\n";
 }
 
+// A checkpoint of format 1.0 (metadata.json) opens read only: its weights
+// load for testing, it never resumes, a run folder's best/ is found.
+void TestFormatOne(const fs::path& work) {
+    const auto config = MakeConfig(work / "format_one_checkpoints");
+    auto built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), "the model builds: " + built.error_message);
+    if (!built.ok()) return;
+    {
+        cyxwiz::CheckpointManager older((work / "format_one").string());
+        cyxwiz::TrainingMetrics metrics;
+        metrics.current_epoch = 3;
+        metrics.val_loss = 0.75f;
+        Check(!older.SaveCheckpoint(*built.model, nullptr, metrics, "best").empty(), "a format 1.0 checkpoint saves");
+    }
+    const auto best = cyxwiz::FindRunCheckpoint(work / "format_one", cyxwiz::RunCheckpoint::Best);
+    Check(best && *best == work / "format_one" / "best", "a run folder's format 1.0 best/ is its best");
+    Check(cyxwiz::ResolveCheckpointFolder(work / "format_one") == work / "format_one" / "best",
+          "a run folder resolves to its best");
+    std::string error;
+    const auto view = cyxwiz::OpenCheckpoint(work / "format_one" / "best", error);
+    Check(view && view->Summary().format == 1 && view->Summary().kind == cyxwiz::CheckpointKind::Best &&
+              view->Summary().completed_epoch == 3 && !view->Summary().can_resume && !view->Preparation().label_policy,
+          "format 1.0 opens read only, without a label policy: " + error);
+    if (!view) return;
+    auto target = cyxwiz::BuildExecutableFromConfig(config);
+    Check(target.ok() && view->LoadModel(*target.model, error), "its weights load for testing: " + error);
+    const auto summary = cyxwiz::ReadCheckpointSummary(work / "format_one" / "best", error);
+    Check(summary && summary->format == 1 && summary->completed_epoch == 3 && summary->val_loss == 0.75f,
+          "its summary reads without loading: " + error);
+    cyxwiz::TrainingCheckpointState state;
+    Check(!view->LoadTrainingState(*target.model, *target.optimizer, state, error) &&
+              error.find("format 1.0") != std::string::npos,
+          "format 1.0 never continues a run: " + error);
+    std::cout << "PASS: format 1.0 opens read only\n";
+}
+
 }  // namespace
 
 int main() {
@@ -410,6 +447,7 @@ int main() {
     TestPreparationRoundTrip();
     TestSchedulerJson();
     TestRunCheckpoint(work);
+    TestFormatOne(work);
 
     fs::remove_all(work);
     if (g_failures > 0) {

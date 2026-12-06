@@ -63,6 +63,26 @@ RoleTransform BuildRoleTransform(const TrainingConfiguration& config, std::share
     return transform;
 }
 
+std::string RoleTransformChange(const RoleTransform& trained, const RoleTransform& now) {
+    if (trained.form != now.form)
+        return "the targets the loss reads changed (class indices, one-hot rows or values)";
+    if (trained.classes != now.classes)
+        return "the One-Hot node's class count is now " + std::to_string(now.classes) + "; the model trained with " +
+               std::to_string(trained.classes);
+    if (trained.target_width != now.target_width)
+        return "the target's width is now " + std::to_string(now.target_width) + "; the model trained with " +
+               std::to_string(trained.target_width);
+    if (trained.normalize != now.normalize || trained.norm_mean != now.norm_mean || trained.norm_std != now.norm_std ||
+        trained.channel_mean != now.channel_mean || trained.channel_std != now.channel_std)
+        return "the Normalize node's settings changed";
+    if (trained.excluded_columns != now.excluded_columns)
+        return "the columns kept out of the features (the Data Input's roles) changed";
+    const bool trained_pad = trained.token_padding.has_value(), now_pad = now.token_padding.has_value();
+    if (trained_pad != now_pad || (trained_pad && trained.token_padding->pad_id != now.token_padding->pad_id))
+        return "the Text Tokenizer's pad id changed";
+    return {};
+}
+
 RoleTransform ItemRoleTransform(const TrainingConfiguration& config, std::shared_ptr<const LabelPolicy> labels,
                                 const std::vector<std::string>& class_names, const std::string& data_kind) {
     RoleTransform transform = BuildRoleTransform(config, std::move(labels));

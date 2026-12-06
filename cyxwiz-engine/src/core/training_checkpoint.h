@@ -28,6 +28,7 @@
 #include "label_policy.h"
 #include "role_transform.h"
 #include "sequence_tag_metrics.h"
+#include "training_randomness.h"
 #include "training_scheduler_controller.h"
 
 #include <cstdint>
@@ -76,7 +77,6 @@ struct TrainingEpochProgress {
 
 // runtime.json: where the run is and what it has done.
 struct TrainingResumeRuntime {
-    int runtime_schema_version = kTrainingRuntimeSchemaVersion;  // as read: 1 for an older folder
     TrainingRunPlan plan;
     int completed_epoch = 0;
     int optimizer_step_count = 0;
@@ -123,6 +123,41 @@ struct CheckpointDataSplit {
     bool shuffle{true};
 };
 
+// What a checkpoint records about its run, as dialogs and Run Test show it:
+// from a format 1.0 folder's metadata.json, or from a checkpoint v2's
+// runtime.json, preparation.json, tokenizer and decision.
+struct CheckpointMetadata {
+    TrainingRandomness randomness;  // seed provenance
+    int epoch = 0;
+    int global_step = 0;
+    float train_loss = 0.0f;
+    float train_accuracy = 0.0f;
+    float train_mae = 0.0f;
+    float train_rmse = 0.0f;
+    float val_loss = 0.0f;
+    float val_accuracy = 0.0f;
+    float val_mae = 0.0f;
+    float val_rmse = 0.0f;
+    std::string model_name;
+    std::string optimizer_type;
+    float learning_rate = 0.0f;
+    std::vector<float> loss_history;
+    std::vector<float> accuracy_history;
+    std::vector<float> mae_history;
+    std::vector<float> rmse_history;
+    std::vector<float> val_loss_history;
+    std::vector<float> val_accuracy_history;
+    std::vector<float> val_mae_history;
+    std::vector<float> val_rmse_history;
+    std::string timestamp;
+    std::string version = "1.0";
+    std::string tokenizer_sha256;   // sha256 of the training token-window vocabulary
+    int context = 0;                // training sequence length
+    std::string initialized_from;   // warm-start checkpoint this run started from
+    CheckpointDataSplit split;      // the Data Split training used
+    std::string decision_json;      // the kept decision (ModelDecision JSON), or empty
+};
+
 // preparation.json: how the run read its data (the run-level part of the
 // preparation manifest). The role transform is the Train role's; its labels
 // are `label_policy`.
@@ -148,6 +183,9 @@ bool SaveTrainingCheckpoint(const std::filesystem::path& directory, CheckpointKi
 // What a checkpoint is, without loading tensors (listings and dialogs).
 struct CheckpointSummary {
     CheckpointKind kind = CheckpointKind::Resume;
+    // 2: checkpoint v2 (manifest.json); 1: format 1.0 (metadata.json), read
+    // only: its weights, split, tokenizer and decision, no label policy.
+    int format = 2;
     int runtime_schema_version = 0;
     std::string run_id;
     int completed_epoch = 0;
@@ -161,7 +199,9 @@ struct CheckpointSummary {
 };
 
 // An opened checkpoint: every payload's SHA-256 verified, runtime.json,
-// preparation.json and the tokenizer read.
+// preparation.json and the tokenizer read. A format 1.0 folder opens read
+// only: weights, data split, tokenizer and decision; it never resumes a run,
+// and a model whose BatchNorm running statistics it lacks is refused.
 class CheckpointView {
 public:
     const std::filesystem::path& Path() const { return path_; }
@@ -178,6 +218,8 @@ public:
     const CheckpointTokenizer& Tokenizer() const { return state_.tokenizer; }
     const RunIdentity& Identity() const { return state_.identity; }
     const TrainingResumeRuntime& Runtime() const { return state_.runtime; }
+    // What the checkpoint records about its run (both formats).
+    const CheckpointMetadata& Record() const { return record_; }
     // The kept decision (ModelDecision JSON), or empty.
     std::string Decision() const;
 
@@ -187,13 +229,31 @@ private:
     CheckpointManifestV2 manifest_;
     CheckpointSummary summary_;
     TrainingCheckpointState state_;
+    CheckpointMetadata record_;
 };
 
 std::optional<CheckpointView> OpenCheckpoint(const std::filesystem::path& path, std::string& error);
 
-// A run folder's checkpoint: the newest complete resume checkpoint.
-enum class RunCheckpoint { LatestResume };
+// A run folder's checkpoint: its best (the newest best-EEEE, else a format
+// 1.0 best/), or the newest complete resume checkpoint.
+enum class RunCheckpoint { Best, LatestResume };
 std::optional<std::filesystem::path> FindRunCheckpoint(const std::filesystem::path& run_folder, RunCheckpoint which);
+// A checkpoint folder as it is, or a run folder's best; empty when it is
+// neither.
+std::filesystem::path ResolveCheckpointFolder(const std::filesystem::path& path);
+// The summary alone, without verifying or loading the weights (listings).
+std::optional<CheckpointSummary> ReadCheckpointSummary(const std::filesystem::path& path, std::string& error);
+
+// Warm start: only the weights of one checkpoint (either format, or a run
+// folder's best) into a new run's model; optimizer, schedule, data order and
+// epochs start fresh. Names, shapes and types must match exactly. With
+// expected_tokenizer_sha256 set (language-model runs) the checkpoint's
+// tokenizer must be that one: the checkpoint's own, or for a format 1.0
+// folder that recorded none, the same run's generation previews'.
+std::optional<CheckpointMetadata> LoadWarmStartCheckpoint(const std::filesystem::path& checkpoint,
+                                                          IExecutableModel& model,
+                                                          const std::string& expected_tokenizer_sha256,
+                                                          std::string& error);
 // Keeps the newest `keep_resume` resume checkpoints of a run folder.
 void PruneRunCheckpoints(const std::filesystem::path& run_folder, int keep_resume);
 

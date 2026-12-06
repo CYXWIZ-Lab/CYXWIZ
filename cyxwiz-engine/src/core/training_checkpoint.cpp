@@ -3,6 +3,7 @@
 #include "checkpoint_payload_io.h"
 #include "executable_model.h"
 #include "sha256_digest.h"
+#include "tensor_file.h"
 
 #include <cyxwiz/cyxwiz.h>
 #include <cyxwiz/optimizer.h>
@@ -177,7 +178,6 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
 
 TrainingResumeRuntime RuntimeFromJson(const json& j) {
     TrainingResumeRuntime r;
-    r.runtime_schema_version = j.at("runtime_schema_version").get<int>();
     r.plan = PlanFromJson(j.at("plan"));
     const auto& position = j.at("position");
     r.completed_epoch = position.at("completed_epoch").get<int>();
@@ -386,6 +386,200 @@ CheckpointDataSplit DataSplitFromJson(const json& j) {
     return s;
 }
 
+// ---- checkpoint format 1.0 (metadata.json), read only ----
+
+constexpr const char* kFormatOneVersion = "1.0";
+
+bool ReadFormatOneMetadata(const fs::path& dir, CheckpointMetadata& m, std::string& error) {
+    const fs::path path = dir / "metadata.json";
+    std::ifstream file(path);
+    if (!file.is_open()) {
+        error = "the checkpoint's metadata.json cannot be read: " + path.string();
+        return false;
+    }
+    const json j = json::parse(file, nullptr, false);
+    if (!j.is_object()) {
+        error = "the checkpoint's metadata.json is not valid JSON: " + path.string();
+        return false;
+    }
+    m.version = j.value("version", std::string(kFormatOneVersion));
+    if (m.version != kFormatOneVersion) {
+        error = "unsupported checkpoint format '" + m.version + "' (" + path.string() + ")";
+        return false;
+    }
+    try {
+        m.epoch = j.value("epoch", 0);
+        m.global_step = j.value("global_step", 0);
+        m.train_loss = j.value("train_loss", 0.0f);
+        m.train_accuracy = j.value("train_accuracy", 0.0f);
+        m.train_mae = j.value("train_mae", 0.0f);
+        m.train_rmse = j.value("train_rmse", 0.0f);
+        m.val_loss = j.value("val_loss", 0.0f);
+        m.val_accuracy = j.value("val_accuracy", 0.0f);
+        m.val_mae = j.value("val_mae", 0.0f);
+        m.val_rmse = j.value("val_rmse", 0.0f);
+        m.model_name = j.value("model_name", std::string());
+        m.optimizer_type = j.value("optimizer_type", std::string());
+        m.learning_rate = j.value("learning_rate", 0.0f);
+        if (j.contains("randomness")) m.randomness = j.at("randomness").get<TrainingRandomness>();
+        m.timestamp = j.value("timestamp", std::string());
+        m.tokenizer_sha256 = j.value("tokenizer_sha256", std::string());
+        m.context = j.value("context", 0);
+        m.initialized_from = j.value("initialized_from", std::string());
+        if (j.contains("decision") && j["decision"].is_object()) m.decision_json = j["decision"].dump();
+        if (j.contains("data_split") && j["data_split"].is_object()) {
+            const auto& s = j["data_split"];
+            m.split.known = true;
+            m.split.train = s.value("train", 0.8f);
+            m.split.val = s.value("val", 0.1f);
+            m.split.test = s.value("test", 0.1f);
+            m.split.stratified = s.value("stratified", false);
+            m.split.seed = s.value("seed", 42);
+            m.split.shuffle = s.value("shuffle", true);
+            if (s.contains("excluded_files") && s["excluded_files"].is_array())
+                m.split.excluded_files = s["excluded_files"].get<std::vector<std::string>>();
+        }
+        const auto floats = [&j](const char* key) {
+            return j.contains(key) ? j[key].get<std::vector<float>>() : std::vector<float>{};
+        };
+        m.loss_history = floats("loss_history");
+        m.accuracy_history = floats("accuracy_history");
+        m.mae_history = floats("mae_history");
+        m.rmse_history = floats("rmse_history");
+        m.val_loss_history = floats("val_loss_history");
+        m.val_accuracy_history = floats("val_accuracy_history");
+        m.val_mae_history = floats("val_mae_history");
+        m.val_rmse_history = floats("val_rmse_history");
+    } catch (const std::exception& e) {
+        error = std::string("the checkpoint's metadata.json is invalid: ") + e.what();
+        return false;
+    }
+    return true;
+}
+
+// model/manifest.json (file -> parameter name) and one tensor file per
+// parameter. The model is changed only when every tensor matches.
+bool LoadFormatOneModel(const fs::path& dir, IExecutableModel& model, std::string& error) {
+    try {
+        const fs::path model_dir = dir / "model";
+        std::ifstream manifest_file(model_dir / "manifest.json");
+        if (!manifest_file.is_open()) {
+            error = "the checkpoint's parameter list was not found: " + (model_dir / "manifest.json").string();
+            return false;
+        }
+        const json manifest = json::parse(manifest_file, nullptr, false);
+        if (!manifest.is_object()) {
+            error = "the checkpoint's parameter list is not a JSON object: " + (model_dir / "manifest.json").string();
+            return false;
+        }
+        std::map<std::string, Tensor> params;
+        for (auto item = manifest.begin(); item != manifest.end(); ++item) {
+            const std::string name = item.value().get<std::string>();
+            std::string read_error;
+            auto tensor = ReadTensorFile(model_dir / item.key(), &read_error);
+            if (!tensor) {
+                error = "could not load checkpoint parameter '" + name + "': " + read_error;
+                return false;
+            }
+            params[name] = std::move(*tensor);
+        }
+        const auto expected = model.GetParameters();
+        const auto state_names = model.GetStateParameterNames();
+        for (const auto& [name, expected_tensor] : expected) {
+            const auto found = params.find(name);
+            if (found == params.end()) {
+                const bool running_statistic = name.ends_with(".running_mean") || name.ends_with(".running_var");
+                error = running_statistic && state_names.count(name)
+                            ? "the checkpoint was saved before BatchNorm kept its running statistics ('" + name +
+                                  "' is missing); train the model again"
+                            : "the checkpoint is missing model parameter '" + name + "'";
+                return false;
+            }
+            if (found->second.Shape() != expected_tensor.Shape()) {
+                error = "checkpoint shape mismatch for parameter '" + name + "'";
+                return false;
+            }
+            if (found->second.GetDataType() != expected_tensor.GetDataType()) {
+                error = "checkpoint data type mismatch for parameter '" + name + "'";
+                return false;
+            }
+        }
+        if (expected.size() != params.size()) {
+            error = "checkpoint parameter count (" + std::to_string(params.size()) +
+                    ") does not match the graph's model (" + std::to_string(expected.size()) + ")";
+            return false;
+        }
+        model.SetParameters(params);
+        return true;
+    } catch (const std::exception& e) {
+        error = std::string("checkpoint parameter loading failed: ") + e.what();
+        return false;
+    }
+}
+
+// Checkpoints written before tokenizer identity was recorded carry none; the
+// same run's generation previews recorded it next to them. Every preview of
+// the run must agree, otherwise the identity is unknown.
+std::string TokenizerFromRunPreviews(const fs::path& checkpoint, std::string& error) {
+    const fs::path previews = checkpoint.parent_path() / "generation_previews";
+    std::string found;
+    std::error_code ec;
+    if (!fs::is_directory(previews, ec)) return found;
+    for (const auto& entry : fs::directory_iterator(previews, ec)) {
+        if (entry.path().extension() != ".json") continue;
+        std::ifstream file(entry.path());
+        const json preview = json::parse(file, nullptr, false);
+        const std::string sha = preview.is_object() ? preview.value("tokenizer_sha256", "") : "";
+        if (sha.empty()) continue;
+        if (!found.empty() && found != sha) {
+            error = "the run's generation previews record different tokenizers";
+            return {};
+        }
+        found = sha;
+    }
+    return found;
+}
+
+// The record of a checkpoint v2: its last epoch's figures and its provenance.
+CheckpointMetadata RecordOf(const CheckpointManifestV2& manifest, const TrainingCheckpointState& state,
+                            const std::string& decision_json) {
+    CheckpointMetadata m;
+    const auto& r = state.runtime;
+    const auto last = [](const std::vector<float>& history) { return history.empty() ? 0.0f : history.back(); };
+    m.version = "2";
+    m.epoch = manifest.completed_epoch;
+    m.global_step = manifest.optimizer_step;
+    m.train_loss = last(r.loss_history);
+    m.train_accuracy = last(r.accuracy_history);
+    m.train_mae = last(r.mae_history);
+    m.train_rmse = last(r.rmse_history);
+    m.val_loss = last(r.val_loss_history);
+    m.val_accuracy = last(r.val_accuracy_history);
+    m.val_mae = last(r.val_mae_history);
+    m.val_rmse = last(r.val_rmse_history);
+    m.optimizer_type = manifest.optimizer_type;
+    if (!r.learning_rate_history.empty()) m.learning_rate = static_cast<float>(r.learning_rate_history.back());
+    m.loss_history = r.loss_history;
+    m.accuracy_history = r.accuracy_history;
+    m.mae_history = r.mae_history;
+    m.rmse_history = r.rmse_history;
+    m.val_loss_history = r.val_loss_history;
+    m.val_accuracy_history = r.val_accuracy_history;
+    m.val_mae_history = r.val_mae_history;
+    m.val_rmse_history = r.val_rmse_history;
+    m.randomness.model_seed = static_cast<int>(r.model_seed);
+    m.randomness.dataloader_seed = static_cast<int>(r.dataloader_seed);
+    m.randomness.model_seed_drawn = r.model_seed_drawn;
+    m.randomness.dataloader_seed_drawn = r.dataloader_seed_drawn;
+    m.timestamp = manifest.created_at;
+    m.tokenizer_sha256 = state.tokenizer.Sha256();
+    m.context = static_cast<int>(state.tokenizer.sequence_length);
+    m.initialized_from = r.initialized_from;
+    m.split = state.preparation.data_split;
+    m.decision_json = decision_json;
+    return m;
+}
+
 bool ParseJson(const std::string& text, const char* what, json& out, std::string& error) {
     out = json::parse(text, nullptr, false);
     if (out.is_discarded()) {
@@ -549,6 +743,29 @@ std::optional<CheckpointView> OpenCheckpoint(const fs::path& path, std::string& 
         error = "checkpoint folder not found: " + path.string();
         return std::nullopt;
     }
+    if (!fs::exists(path / "manifest.json", ec) && fs::exists(path / "metadata.json", ec)) {
+        // Format 1.0: read only.
+        CheckpointView view;
+        view.path_ = path;
+        if (!ReadFormatOneMetadata(path, view.record_, error)) return std::nullopt;
+        auto& summary = view.summary_;
+        summary.format = 1;
+        summary.kind = CheckpointKind::Best;  // the only kind format 1.0 wrote
+        summary.runtime_schema_version = 0;
+        summary.run_id = path.parent_path().filename().string();
+        summary.completed_epoch = view.record_.epoch;
+        summary.val_loss = view.record_.val_loss;
+        summary.val_loss_known = view.record_.val_loss > 0.0f;
+        summary.saved_at = view.record_.timestamp;
+        summary.resume_refusal =
+            "it is a checkpoint of format 1.0, which holds the weights and a learning rate but not the optimizer, "
+            "the schedule or the run's position; it opens for testing and warm start only";
+        view.state_.preparation.data_split = view.record_.split;
+        auto tokenizer = ReadCheckpointTokenizer(path, error);
+        if (!error.empty()) return std::nullopt;
+        if (tokenizer) view.state_.tokenizer = std::move(*tokenizer);
+        return view;
+    }
     auto manifest = LoadCheckpointManifestV2(path, error);
     if (!manifest) return std::nullopt;
     for (const auto& descriptor : manifest->payloads) {
@@ -634,11 +851,13 @@ std::optional<CheckpointView> OpenCheckpoint(const fs::path& path, std::string& 
     if (const auto* datasets = FindPayload(*manifest, CheckpointPayloadKind::DatasetManifest)) {
         if (!ReadTextPayload(path, *datasets, state.identity.dataset_manifest_json, error)) return std::nullopt;
     }
+    view.record_ = RecordOf(*manifest, state, view.Decision());
     view.manifest_ = std::move(*manifest);
     return view;
 }
 
 bool CheckpointView::LoadModel(IExecutableModel& model, std::string& error) const {
+    if (summary_.format == 1) return LoadFormatOneModel(path_, model, error);
     const auto* payload = FindPayload(manifest_, CheckpointPayloadKind::ModelParameters);
     if (!payload) {
         error = "the checkpoint has no model parameters: " + path_.string();
@@ -666,6 +885,7 @@ bool CheckpointView::LoadTrainingState(IExecutableModel& model, Optimizer& optim
 }
 
 std::string CheckpointView::Decision() const {
+    if (summary_.format == 1) return record_.decision_json;
     std::ifstream in(path_ / kDecisionPath, std::ios::binary);
     if (!in.is_open()) return {};
     const json decision = json::parse(in, nullptr, false);
@@ -723,12 +943,13 @@ std::string TrainingResumeCheckpointName(int epoch, int next_batch) {
 
 namespace {
 
-// The run folder's complete resume checkpoints, oldest first.
-std::vector<fs::path> ResumeCheckpoints(const fs::path& run_folder) {
+// The run folder's complete checkpoints whose names start with `prefix`
+// ("resume-", "best-"), oldest first (the names order by position).
+std::vector<fs::path> RunCheckpoints(const fs::path& run_folder, const char* prefix) {
     std::error_code ec;
     std::vector<fs::path> found;
     for (const auto& entry : fs::directory_iterator(run_folder, ec)) {
-        if (entry.is_directory() && entry.path().filename().string().rfind("resume-", 0) == 0 &&
+        if (entry.is_directory() && entry.path().filename().string().rfind(prefix, 0) == 0 &&
             fs::exists(entry.path() / "manifest.json", ec)) {
             found.push_back(entry.path());
         }
@@ -737,18 +958,124 @@ std::vector<fs::path> ResumeCheckpoints(const fs::path& run_folder) {
     return found;
 }
 
+bool IsCheckpointFolder(const fs::path& path) {
+    std::error_code ec;
+    return fs::exists(path / "manifest.json", ec) || fs::exists(path / "metadata.json", ec);
+}
+
 }  // namespace
 
 std::optional<fs::path> FindRunCheckpoint(const fs::path& run_folder, RunCheckpoint which) {
-    (void)which;  // LatestResume
-    const auto found = ResumeCheckpoints(run_folder);
+    if (which == RunCheckpoint::Best) {
+        const auto bests = RunCheckpoints(run_folder, "best-");
+        if (!bests.empty()) return bests.back();
+        std::error_code ec;
+        if (fs::exists(run_folder / "best" / "metadata.json", ec)) return run_folder / "best";
+        return std::nullopt;
+    }
+    const auto found = RunCheckpoints(run_folder, "resume-");
     if (found.empty()) return std::nullopt;
     return found.back();
 }
 
+fs::path ResolveCheckpointFolder(const fs::path& path) {
+    const fs::path folder = path.lexically_normal();
+    const fs::path trimmed = folder.filename().empty() ? folder.parent_path() : folder;
+    if (IsCheckpointFolder(trimmed)) return trimmed;
+    return FindRunCheckpoint(trimmed, RunCheckpoint::Best).value_or(fs::path{});
+}
+
+std::optional<CheckpointSummary> ReadCheckpointSummary(const fs::path& path, std::string& error) {
+    error.clear();
+    std::error_code ec;
+    if (!fs::exists(path / "manifest.json", ec)) {
+        // Format 1.0: its metadata.json is all there is to read.
+        CheckpointMetadata record;
+        if (!ReadFormatOneMetadata(path, record, error)) return std::nullopt;
+        CheckpointSummary summary;
+        summary.format = 1;
+        summary.kind = CheckpointKind::Best;
+        summary.run_id = path.parent_path().filename().string();
+        summary.completed_epoch = record.epoch;
+        summary.val_loss = record.val_loss;
+        summary.val_loss_known = record.val_loss > 0.0f;
+        summary.saved_at = record.timestamp;
+        return summary;
+    }
+    const auto manifest = LoadCheckpointManifestV2(path, error);
+    if (!manifest) return std::nullopt;
+    CheckpointSummary summary;
+    summary.kind = manifest->kind == "best" ? CheckpointKind::Best : CheckpointKind::Resume;
+    summary.run_id = manifest->run_id;
+    summary.completed_epoch = manifest->completed_epoch;
+    summary.next_batch = manifest->next_batch;
+    summary.saved_at = manifest->created_at;
+    const auto* runtime_payload = FindPayload(*manifest, CheckpointPayloadKind::RuntimeState);
+    std::string text;
+    json runtime;
+    if (!runtime_payload || !ReadTextPayload(path, *runtime_payload, text, error) ||
+        !ParseJson(text, "runtime state", runtime, error)) {
+        if (error.empty()) error = "the checkpoint has no runtime state: " + path.string();
+        return std::nullopt;
+    }
+    summary.runtime_schema_version = runtime.contains("runtime_schema_version")
+                                         ? runtime.at("runtime_schema_version").get<int>()
+                                         : 1;
+    summary.can_resume = summary.runtime_schema_version == kTrainingRuntimeSchemaVersion &&
+                         summary.kind == CheckpointKind::Resume;
+    if (summary.runtime_schema_version == kTrainingRuntimeSchemaVersion) {
+        const auto& early = runtime.at("early_stopping");
+        const auto& history = runtime.at("histories").at("val_loss");
+        if (summary.kind == CheckpointKind::Best && !early.at("best_val_loss").is_null()) {
+            summary.val_loss = early.at("best_val_loss").get<float>();
+            summary.val_loss_known = true;
+        } else if (!history.empty()) {
+            summary.val_loss = history.back().get<float>();
+            summary.val_loss_known = std::isfinite(summary.val_loss);
+        }
+    }
+    return summary;
+}
+
+std::optional<CheckpointMetadata> LoadWarmStartCheckpoint(const fs::path& checkpoint, IExecutableModel& model,
+                                                          const std::string& expected_tokenizer_sha256,
+                                                          std::string& error) {
+    error.clear();
+    const fs::path folder = ResolveCheckpointFolder(checkpoint);
+    if (folder.empty()) {
+        error = "checkpoint folder not found: " + checkpoint.string();
+        return std::nullopt;
+    }
+    const auto view = OpenCheckpoint(folder, error);
+    if (!view) return std::nullopt;
+    if (!expected_tokenizer_sha256.empty()) {
+        // Before the model is touched: a tokenizer mismatch leaves it as it is.
+        std::string recorded = view->Record().tokenizer_sha256;
+        std::string origin = view->Summary().format == 1 ? "metadata.json" : "the checkpoint's tokenizer";
+        if (recorded.empty() && view->Summary().format == 1) {
+            recorded = TokenizerFromRunPreviews(folder, error);
+            if (!error.empty()) return std::nullopt;
+            origin = "the run's generation previews";
+        }
+        if (recorded.empty()) {
+            error = "the checkpoint records no tokenizer identity, so its token IDs cannot be matched to this run's "
+                    "vocabulary";
+            return std::nullopt;
+        }
+        if (recorded != expected_tokenizer_sha256) {
+            error = "tokenizer differs: checkpoint " + recorded.substr(0, 12) + "... (" + origin +
+                    ") vs training windows " + expected_tokenizer_sha256.substr(0, 12) + "...";
+            return std::nullopt;
+        }
+    }
+    // The weights alone: the optimizer, schedule and data order start fresh.
+    if (!view->LoadModel(model, error)) return std::nullopt;
+    return view->Record();
+}
+
 void PruneRunCheckpoints(const fs::path& run_folder, int keep_resume) {
     std::error_code ec;
-    const auto found = ResumeCheckpoints(run_folder);
+    const auto found = RunCheckpoints(run_folder, "resume-");
     for (size_t i = 0; i + static_cast<size_t>(std::max(0, keep_resume)) < found.size(); ++i) {
         fs::remove_all(found[i], ec);
     }

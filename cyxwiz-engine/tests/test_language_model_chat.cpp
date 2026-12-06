@@ -5,6 +5,8 @@
 #include "core/generation_preview_presentation.h"
 #include "core/language_model_chat.h"
 #include "core/language_model_checkpoints.h"
+#include "core/training_checkpoint.h"
+#include <cyxwiz/optimizers/sgd.h>
 
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tokenizer.h>
@@ -221,13 +223,27 @@ void TestCheckpointHelpers() {
     write(dir / "train-1" / "best" / "metadata.json",
           R"({"epoch":4,"val_loss":3.42,"timestamp":"2026-10-14T13:26:55Z"})");
     write(dir / "train-1" / "best" / "model" / "w.bin", "x");
-    write(dir / "train-2" / "latest" / "metadata.json", R"({"epoch":1,"val_loss":0,"timestamp":"2026-10-15T09:00:00Z"})");
+    // A checkpoint v2 of another run: its newest resume checkpoint is listed.
+    {
+        auto layers = std::make_shared<cyxwiz::SequentialModel>();
+        layers->Add<cyxwiz::LinearModule>(2, 2);
+        cyxwiz::SequentialExecutableModel model(layers);
+        cyxwiz::SGDOptimizer optimizer(0.1);
+        cyxwiz::TrainingCheckpointState state;
+        state.identity.run_id = "train-2";
+        state.runtime.completed_epoch = 1;
+        std::string error;
+        Require(cyxwiz::SaveTrainingCheckpoint(dir / "train-2" / cyxwiz::TrainingResumeCheckpointName(2, 0),
+                                               cyxwiz::CheckpointKind::Resume, model, optimizer, state, error),
+                "a checkpoint v2 saves: " + error);
+    }
     write(dir / "notes" / "readme.txt", "not a run");
-    fs::last_write_time(dir / "train-1" / "best" / "metadata.json",
-                        fs::last_write_time(dir / "train-2" / "latest" / "metadata.json") - std::chrono::hours(1));
+    fs::last_write_time(dir / "train-1" / "best",
+                        fs::last_write_time(dir / "train-2" / "resume-0002-0000000") - std::chrono::hours(1));
     const auto rows = cyxwiz::ListCheckpointRuns(dir);
-    Require(rows.size() == 2 && rows[0].run == "train-2" && rows[0].weights == "latest" && !rows[0].validation_loss,
-            "runs newest first; a zero validation loss is not shown");
+    Require(rows.size() == 2 && rows[0].run == "train-2" && rows[0].weights == "resume-0002-0000000" &&
+                rows[0].epoch == 1 && !rows[0].validation_loss,
+            "runs newest first, a checkpoint v2 with them; no validation loss is not shown");
     Require(rows[1].run == "train-1" && rows[1].epoch == 4 && rows[1].validation_loss &&
                 *rows[1].validation_loss > 3.41 && rows[1].saved == "2026-10-14 13:26" &&
                 rows[1].folder == dir / "train-1" / "best",

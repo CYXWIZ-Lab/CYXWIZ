@@ -6003,12 +6003,25 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     // The threshold / calibration kept with the model (Results > Test).
     config.decision = active_model_info.evaluation_config ? active_model_info.evaluation_config->decision
                                                           : cyxwiz::ModelDecision{};
-    // A model trained in this session is tested with its run (owner Q16):
-    // its classes and class weights, and only on the graph it trained with.
-    // A loaded checkpoint keeps no run: its label policy is rebuilt from the
-    // training data's Train rows (Q17).
+    // A model trained in this session, or loaded from a checkpoint v2, is
+    // tested with its run (owner Q16, Q17): its classes and class weights,
+    // and only on the graph it trained with. A checkpoint of format 1.0 keeps
+    // no run: its label policy is rebuilt from the training data's Train rows.
     std::optional<cyxwiz::TrainedRun> trained_run;
-    if (active_model_info.origin == cyxwiz::ActiveModelOrigin::TrainedInSession &&
+    if (active_model_info.origin == cyxwiz::ActiveModelOrigin::LoadedCheckpoint &&
+        active_model_info.trained_role_transform) {
+        const std::string changed = cyxwiz::RoleTransformChange(
+            *active_model_info.trained_role_transform,
+            cyxwiz::BuildRoleTransform(config, active_model_info.label_policy));
+        if (!changed.empty()) {
+            ShowOperationError("Cannot run test", "The graph changed since the checkpoint was trained (" + changed +
+                                                      "). Load a checkpoint of this graph, or train again.");
+            return;
+        }
+    }
+    const bool loaded_with_run = active_model_info.origin == cyxwiz::ActiveModelOrigin::LoadedCheckpoint &&
+                                 active_model_info.label_policy != nullptr;
+    if ((active_model_info.origin == cyxwiz::ActiveModelOrigin::TrainedInSession || loaded_with_run) &&
         active_model_info.evaluation_config) {
         trained_run = cyxwiz::TrainedRun{*active_model_info.evaluation_config, active_model_info.label_policy};
         if (const std::string changed = cyxwiz::TrainedGraphChange(trained_run->config, config); !changed.empty()) {

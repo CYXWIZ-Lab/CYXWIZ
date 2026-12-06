@@ -1,7 +1,13 @@
 // Warm start from a checkpoint (TOFIX143 P2): weights only, tokenizer identity,
 // exact parameter compatibility, and provenance written by later checkpoints.
+// One reader (TOFIX242 2.6c): a checkpoint of format 1.0 or a checkpoint v2
+// (a resume checkpoint too), or a run folder's best; a format 1.0 checkpoint
+// saved before BatchNorm kept its running statistics is refused, not filled.
 #include "core/checkpoint_manager.h"
+#include "core/executable_model.h"
 #include "core/model_builder.h"
+#include "core/training_checkpoint.h"
+#include <cyxwiz/optimizers/adam.h>
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include <fstream>
@@ -31,10 +37,17 @@ TrainingConfiguration Config(int hidden) {
     return cfg;
 }
 
-std::unique_ptr<SequentialModel> Model(int hidden) {
+std::shared_ptr<SequentialModel> Model(int hidden) {
     auto built = BuildSequentialFromConfig(Config(hidden));
     Require(built.ok(), "model build");
-    return std::move(built.model);
+    return std::shared_ptr<SequentialModel>(std::move(built.model));
+}
+
+// Warm start into a layer stack (through the executable model it trains as).
+std::optional<CheckpointMetadata> WarmStart(const fs::path& checkpoint, const std::shared_ptr<SequentialModel>& model,
+                                            const std::string& tokenizer_sha256, std::string& error) {
+    SequentialExecutableModel executable(model);
+    return LoadWarmStartCheckpoint(checkpoint, static_cast<IExecutableModel&>(executable), tokenizer_sha256, error);
 }
 
 std::map<std::string, std::vector<float>> Weights(SequentialModel& model) {
@@ -70,39 +83,66 @@ int main() {
         std::string error;
         auto target = Model(3);
         Require(Weights(*target) != Weights(*source), "fresh model differs before warm start");
-        auto loaded = LoadWarmStartCheckpoint(best, *target, "abc123", error);
+        auto loaded = WarmStart(best, target, "abc123", error);
         Require(loaded.has_value(), "warm start: " + error);
         Require(Weights(*target) == Weights(*source), "weights copied exactly");
         auto trailing = Model(3);
-        Require(LoadWarmStartCheckpoint(best.string() + "/", *trailing, "abc123", error).has_value(), "trailing slash: " + error);
+        Require(WarmStart(best.string() + "/", trailing, "abc123", error).has_value(), "trailing slash: " + error);
 
         // A tokenizer mismatch fails before the model is touched.
         auto untouched = Model(3);
         const auto before = Weights(*untouched);
-        Require(!LoadWarmStartCheckpoint(best, *untouched, "xyz789", error), "tokenizer mismatch must fail");
+        Require(!WarmStart(best, untouched, "xyz789", error), "tokenizer mismatch must fail");
         Require(error.find("tokenizer differs") != std::string::npos, "mismatch message: " + error);
         Require(Weights(*untouched) == before, "failed warm start leaves the model unchanged");
 
         // Shape and existence errors name the problem.
         auto wider = Model(5);
-        Require(!LoadWarmStartCheckpoint(best, *wider, "abc123", error), "shape mismatch must fail");
+        Require(!WarmStart(best, wider, "abc123", error), "shape mismatch must fail");
         Require(error.find("shape mismatch") != std::string::npos || error.find("count") != std::string::npos,
                 "shape message: " + error);
-        Require(!LoadWarmStartCheckpoint(run / "missing", *target, "abc123", error), "missing folder must fail");
+        Require(!WarmStart(run / "missing", target, "abc123", error), "missing folder must fail");
 
         // Checkpoints from before TOFIX143: identity from the same run's previews.
         metadata.erase("tokenizer_sha256");
         WriteJson(best / "metadata.json", metadata);
-        Require(!LoadWarmStartCheckpoint(best, *Model(3), "abc123", error), "no identity must fail");
+        Require(!WarmStart(best, Model(3), "abc123", error), "no identity must fail");
         Require(error.find("no tokenizer identity") != std::string::npos, "no-identity message: " + error);
         fs::create_directories(run / "generation_previews");
         WriteJson(run / "generation_previews" / "epoch_1.json", {{"tokenizer_sha256", "abc123"}});
-        Require(LoadWarmStartCheckpoint(best, *Model(3), "abc123", error).has_value(), "preview identity: " + error);
-        Require(!LoadWarmStartCheckpoint(best, *Model(3), "xyz789", error), "preview identity mismatch must fail");
+        Require(WarmStart(best, Model(3), "abc123", error).has_value(), "preview identity: " + error);
+        Require(!WarmStart(best, Model(3), "xyz789", error), "preview identity mismatch must fail");
         WriteJson(run / "generation_previews" / "epoch_2.json", {{"tokenizer_sha256", "other"}});
-        Require(!LoadWarmStartCheckpoint(best, *Model(3), "abc123", error), "disagreeing previews must fail");
+        Require(!WarmStart(best, Model(3), "abc123", error), "disagreeing previews must fail");
         // Runs without a tokenizer (non-language models) need no identity.
-        Require(LoadWarmStartCheckpoint(best, *Model(3), "", error).has_value(), "no tokenizer expected: " + error);
+        Require(WarmStart(best, Model(3), "", error).has_value(), "no tokenizer expected: " + error);
+
+        // A run folder means its best.
+        Require(WarmStart(run, Model(3), "", error).has_value(), "a run folder warm-starts from its best: " + error);
+
+        // A checkpoint v2 (here a resume checkpoint): the same weights; its
+        // tokenizer is its identity.
+        {
+            CheckpointTokenizer tokenizer;
+            tokenizer.config_json = "{\"type\": \"word\"}";
+            tokenizer.vocabulary = "[PAD]\n[UNK]\nthe\n";
+            tokenizer.sequence_length = 8;
+            TrainingCheckpointState state;
+            state.identity.run_id = "train-v2";
+            state.runtime.plan.epochs = 1;
+            state.tokenizer = tokenizer;
+            SequentialExecutableModel executable(source);
+            AdamOptimizer optimizer(0.01);
+            const fs::path v2 = run.parent_path() / "train-v2" / TrainingResumeCheckpointName(2, 0);
+            Require(SaveTrainingCheckpoint(v2, CheckpointKind::Resume, executable, optimizer, state, error),
+                    "save a checkpoint v2: " + error);
+            auto from_v2 = Model(3);
+            const auto v2_loaded = WarmStart(v2, from_v2, tokenizer.Sha256(), error);
+            Require(v2_loaded.has_value(), "a checkpoint v2 warm-starts: " + error);
+            Require(Weights(*from_v2) == Weights(*source), "its weights copied exactly");
+            Require(!WarmStart(v2, Model(3), "xyz789", error) && error.find("tokenizer differs") != std::string::npos,
+                    "a checkpoint v2's tokenizer is its identity: " + error);
+        }
 
         // The new run records where it started.
         {
@@ -114,8 +154,8 @@ int main() {
                     reloaded->tokenizer_sha256 == "abc123", "provenance round trip");
         }
         // BatchNorm's running statistics are state, not trained: named as
-        // such, saved with the weights, and a checkpoint from before they
-        // were saved still loads (the state starts from the model's own).
+        // such, saved with the weights; a checkpoint from before they were
+        // saved is refused (no loader fills them in).
         {
             const auto bn_model = [] {
                 auto model = std::make_unique<SequentialModel>();
@@ -136,8 +176,12 @@ int main() {
             manifest.erase("layer1_running_mean.bin");
             manifest.erase("layer1_running_var.bin");
             WriteJson(manifest_path, manifest);
-            Require(manager.LoadCheckpoint(*bn_model(), nullptr, "best").has_value(),
-                    "a checkpoint without the running statistics loads");
+            const std::shared_ptr<SequentialModel> bn_target = bn_model();
+            const auto bn_before = Weights(*bn_target);
+            Require(!WarmStart(bn_run / "best", bn_target, "", error) &&
+                        error.find("running statistics") != std::string::npos,
+                    "a checkpoint saved before BatchNorm kept its running statistics is refused, naming why: " + error);
+            Require(Weights(*bn_target) == bn_before, "the refused checkpoint leaves the model unchanged");
         }
         // A frozen layer stays part of the model: saved and loaded with the
         // rest, never stepped (weight decay included), and without a gradient.

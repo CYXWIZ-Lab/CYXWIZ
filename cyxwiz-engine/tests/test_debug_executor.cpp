@@ -27,6 +27,7 @@
 #include "../src/core/checkpoint_manifest.h"
 #include "../src/core/checkpoint_payload_io.h"
 #include "../src/core/checkpoint_manager.h"
+#include "../src/core/executable_model.h"
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/layer_capture_store.h"
 #include "../src/core/layer_tensor_reader.h"
@@ -1011,25 +1012,23 @@ void TestBatchNormCheckpointRoundTrip() {
         std::ofstream output_stream(manifest_path, std::ios::trunc);
         output_stream << manifest.dump(2);
     }
-    const auto legacy_loaded =
-        manager.LoadCheckpoint(*legacy_target.model, nullptr, "batchnorm");
-    ExpectTrue(legacy_loaded.has_value(),
-               "legacy BatchNorm checkpoint without running statistics should load");
-    const auto legacy_state = legacy_target.model->GetParameters();
-    const float* legacy_mean =
-        legacy_state.at("layer0.running_mean").ReadData<float>();
-    const float* legacy_var =
-        legacy_state.at("layer0.running_var").ReadData<float>();
-    for (size_t i = 0; i < 2; ++i) {
-        ExpectNear(legacy_mean[i], 0.0f, 1e-6f,
-                   "legacy BatchNorm checkpoint should initialize running mean");
-        ExpectNear(legacy_var[i], 1.0f, 1e-6f,
-                   "legacy BatchNorm checkpoint should initialize running variance");
-    }
+    // Saved before BatchNorm kept its running statistics: refused with the
+    // reason (no loader fills them in), the model left as it was.
+    std::string legacy_error;
+    const auto legacy_view = OpenCheckpoint(root / "batchnorm", legacy_error);
+    ExpectTrue(legacy_view.has_value(), "a format 1.0 checkpoint opens: " + legacy_error);
+    SequentialExecutableModel legacy_executable(
+        std::shared_ptr<SequentialModel>(std::move(legacy_target.model)));
+    const auto legacy_before = legacy_executable.GetParameters();
+    ExpectTrue(legacy_view && !legacy_view->LoadModel(legacy_executable, legacy_error) &&
+                   legacy_error.find("running statistics") != std::string::npos,
+               "a checkpoint without BatchNorm's running statistics is refused, naming why: " + legacy_error);
+    ExpectTrue(legacy_executable.GetParameters().size() == legacy_before.size(),
+               "the refused checkpoint leaves the model unchanged");
 
     std::filesystem::remove_all(root);
     spdlog::info(
-        "  OK: BatchNorm state round-trips and legacy checkpoints migrate");
+        "  OK: BatchNorm state round-trips; a checkpoint without it is refused");
 }
 
 void TestCheckpointRejectsIncompatibleModelWithoutMutation() {
@@ -1096,18 +1095,13 @@ void TestCheckpointFormatCapabilitiesFailClosed() {
         manager.SaveCheckpoint(*source.model, nullptr, metrics, "format");
     ExpectTrue(!saved.empty(), "format checkpoint should save");
 
-    const auto v1 = manager.InspectCheckpoint("format");
-    ExpectTrue(v1.valid, "v1 checkpoint metadata should be valid");
-    ExpectTrue(v1.format_version == "1.0",
-               "v1 checkpoint format should be explicit");
-    ExpectTrue(v1.can_load_for_testing,
-               "v1 should support loading for testing");
-    ExpectTrue(v1.can_warm_start, "v1 should support warm start");
-    ExpectTrue(!v1.can_exact_resume,
-               "v1 must not claim exact-resume capability");
-    ExpectTrue(v1.exact_resume_reason.find("optimizer tensors") !=
-                   std::string::npos,
-               "v1 inspection should explain missing exact-resume state");
+    std::string open_error;
+    const auto v1 = OpenCheckpoint(root / "format", open_error);
+    ExpectTrue(v1.has_value(), "a format 1.0 checkpoint opens: " + open_error);
+    ExpectTrue(v1 && v1->Summary().format == 1, "its format is named");
+    ExpectTrue(v1 && !v1->Summary().can_resume, "format 1.0 must not claim exact resume");
+    ExpectTrue(v1 && v1->Summary().resume_refusal.find("optimizer") != std::string::npos,
+               "format 1.0 explains what an exact resume misses");
 
     const auto before = target.model->GetParameters();
     const auto metadata_path = root / "format" / "metadata.json";
@@ -1120,13 +1114,9 @@ void TestCheckpointFormatCapabilitiesFailClosed() {
         output << metadata.dump(2);
     }
 
-    const auto unsupported = manager.InspectCheckpoint("format");
-    ExpectTrue(!unsupported.valid,
-               "unimplemented future checkpoint format must be invalid");
-    ExpectTrue(!unsupported.can_load_for_testing &&
-                   !unsupported.can_warm_start &&
-                   !unsupported.can_exact_resume,
-               "unsupported checkpoint format must expose no capabilities");
+    ExpectTrue(!OpenCheckpoint(root / "format", open_error) &&
+                   open_error.find("unsupported checkpoint format") != std::string::npos,
+               "an unknown checkpoint format does not open: " + open_error);
 
     const auto loaded =
         manager.LoadCheckpoint(*target.model, nullptr, "format");

@@ -368,14 +368,19 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
                                checkpoint_path;
         return result;
     }
-    if (!fs::exists(resolved / "metadata.json", ec) &&
-        fs::exists(resolved / "best" / "metadata.json", ec)) {
-        resolved /= "best";
-    }
-    if (!fs::exists(resolved / "metadata.json", ec)) {
+    // One reader (TOFIX242 2.6c): a checkpoint folder of either format, or a
+    // training-run folder (its best).
+    resolved = ResolveCheckpointFolder(resolved);
+    if (resolved.empty()) {
         result.error_message =
-            "Select a checkpoint directory containing metadata.json, or a "
-            "training-run directory containing best/metadata.json.";
+            "Select a checkpoint folder (it holds manifest.json, or metadata.json from an older Engine), or a "
+            "training-run folder that has a best checkpoint.";
+        return result;
+    }
+    std::string open_error;
+    const auto checkpoint = OpenCheckpoint(resolved, open_error);
+    if (!checkpoint) {
+        result.error_message = open_error;
         return result;
     }
 
@@ -386,14 +391,9 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
     // (token-window metadata), so Run Test can verify that test data uses the
     // model's vocabulary.
     result.prepared = config;
-    std::string tokenizer_error;
-    const auto stored = ReadCheckpointTokenizer(resolved, tokenizer_error);
-    if (!tokenizer_error.empty()) {
-        result.error_message = "The checkpoint's tokenizer cannot be read: " + tokenizer_error;
-        return result;
-    }
-    if (stored && config.sequence_batch.enabled) {
-        ApplyCheckpointTokenizer(*stored, result.prepared);
+    const CheckpointTokenizer& stored = checkpoint->Tokenizer();
+    if (!stored.empty() && config.sequence_batch.enabled) {
+        ApplyCheckpointTokenizer(stored, result.prepared);
         result.tokenizer_from_checkpoint = true;
     }
     if (!PrepareSequenceEvaluationVocabulary(result.prepared, dataset, result.error_message)) {
@@ -402,7 +402,8 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
 
     // The graph's own model: a layer stack, or a graph with branches
     // (TOFIX157; its layers alone were tested as a stack before).
-    auto built = BuildExecutableFromConfig(result.prepared);
+    const auto& preparation = checkpoint->Preparation();
+    auto built = BuildExecutableFromConfig(result.prepared, preparation.label_policy.get());
     if (!built.ok() || !built.model) {
         result.error_message = built.error_message.empty()
             ? "The active graph could not build a model for this checkpoint."
@@ -415,22 +416,21 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
         return result;
     }
 
-    CheckpointManager manager(resolved.parent_path().string());
-    auto metadata = manager.LoadCheckpoint(
-        *built.model, nullptr, resolved.filename().string());
-    if (!metadata) {
-        result.error_message = manager.GetLastError().empty()
-            ? "Checkpoint loading failed."
-            : manager.GetLastError();
-        return result;
-    }
-    if (stored && !metadata->tokenizer_sha256.empty() && stored->Sha256() != metadata->tokenizer_sha256) {
+    if (!checkpoint->LoadModel(*built.model, result.error_message)) return result;
+    const CheckpointMetadata& record = checkpoint->Record();
+    // Format 1.0 names its tokenizer in metadata.json; v2's identity is the
+    // stored tokenizer itself.
+    if (checkpoint->Summary().format == 1 && !stored.empty() && !record.tokenizer_sha256.empty() &&
+        stored.Sha256() != record.tokenizer_sha256) {
         result.error_message = "The checkpoint's stored tokenizer is not the one its metadata names.";
         return result;
     }
     result.model = std::move(built.model);
     result.resolved_checkpoint_path = resolved.string();
-    result.metadata = *metadata;
+    result.metadata = record;
+    result.format = checkpoint->Summary().format;
+    result.label_policy = preparation.label_policy;
+    result.role_transform = preparation.role_transform;
     return result;
 }
 
@@ -522,6 +522,14 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
                 : config.dataset_roles.train.label_column;
         active_model_info_.checkpoint_metadata = *metadata;
         active_model_info_.evaluation_config = prepared;
+        // The trained run's classes and class weights (checkpoint v2's
+        // preparation.json); format 1.0 kept none: Run Test rebuilds them
+        // from the training data's Train rows (owner Q17).
+        active_model_info_.label_policy = built.label_policy;
+        active_model_info_.trained_role_transform = built.role_transform;
+        if (built.format == 1)
+            spdlog::info("TrainingManager: the checkpoint is of format 1.0 and keeps no label policy; Run Test "
+                         "rebuilds the classes and class weights from the training data's Train rows");
         // The threshold / calibration kept with this checkpoint (TOFIX129 D11).
         active_model_info_.evaluation_config->decision = ModelDecision{};
         if (!metadata->decision_json.empty() &&

@@ -387,19 +387,20 @@ bool DataLoaderGenerationTab::RenderSchedule() {
 
 namespace {
 
-// The newest training run under `root` with a best/ checkpoint.
+// The best checkpoint of the newest training run under `root` that has one.
 std::filesystem::path NewestBestCheckpoint(const std::filesystem::path& root) {
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::path newest;
     fs::file_time_type newest_time{};
     for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
-        const auto metadata = it->path() / "best" / "metadata.json";
         std::error_code inner;
-        if (!it->is_directory(inner) || !fs::exists(metadata, inner)) continue;
-        const auto time = fs::last_write_time(metadata, inner);
+        if (!it->is_directory(inner)) continue;
+        const auto best = cyxwiz::FindRunCheckpoint(it->path(), cyxwiz::RunCheckpoint::Best);
+        if (!best) continue;
+        const auto time = fs::last_write_time(*best, inner);
         if (newest.empty() || time > newest_time) {
-            newest = it->path() / "best";
+            newest = *best;
             newest_time = time;
         }
     }

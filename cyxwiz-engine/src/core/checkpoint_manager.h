@@ -16,71 +16,6 @@ namespace cyxwiz {
 class IExecutableModel;
 
 /**
- * Checkpoint metadata stored alongside model weights (CheckpointDataSplit:
- * training_checkpoint.h)
- */
-struct CheckpointMetadata {
-    TrainingRandomness randomness; // Seed provenance, not random-stream continuation.
-    // Training state
-    int epoch = 0;
-    int global_step = 0;
-
-    // Metrics at checkpoint time
-    float train_loss = 0.0f;
-    float train_accuracy = 0.0f;
-    float train_mae = 0.0f;
-    float train_rmse = 0.0f;
-    float val_loss = 0.0f;
-    float val_accuracy = 0.0f;
-    float val_mae = 0.0f;
-    float val_rmse = 0.0f;
-
-    // Model architecture info
-    std::string model_name;
-    std::string optimizer_type;
-    float learning_rate = 0.0f;
-
-    // History
-    std::vector<float> loss_history;
-    std::vector<float> accuracy_history;
-    std::vector<float> mae_history;
-    std::vector<float> rmse_history;
-    std::vector<float> val_loss_history;
-    std::vector<float> val_accuracy_history;
-    std::vector<float> val_mae_history;
-    std::vector<float> val_rmse_history;
-
-    // Timestamp
-    std::string timestamp;
-    std::string version = "1.0";
-
-    // Provenance (optional; empty/0 in checkpoints written before TOFIX143)
-    std::string tokenizer_sha256;   // sha256 of the training token-window vocabulary
-    int context = 0;                // training sequence length
-    std::string initialized_from;   // warm-start checkpoint this run started from
-    CheckpointDataSplit split;      // the Data Split training used
-    // The decision kept with the model (TOFIX129 D11): ModelDecision JSON, or empty.
-    std::string decision_json;
-};
-
-/**
- * Read-only capability classification for one checkpoint.
- *
- * Loading weights for testing, warm-starting, and exact resume are distinct
- * operations. Callers must not infer exact-resume support from the mere
- * presence of model parameters or a learning rate.
- */
-struct CheckpointInspection {
-    bool valid = false;
-    std::string format_version;
-    bool can_load_for_testing = false;
-    bool can_warm_start = false;
-    bool can_exact_resume = false;
-    std::string exact_resume_reason;
-    std::string error;
-};
-
-/**
  * CheckpointManager - Handles model checkpoint save/load operations
  *
  * Checkpoint format:
@@ -133,15 +68,6 @@ public:
     std::optional<CheckpointMetadata> LoadCheckpoint(
         Model& model,
         Optimizer* optimizer = nullptr,
-        const std::string& checkpoint_name = ""
-    );
-
-    /**
-     * Inspect checkpoint format and supported operations without mutating a
-     * model or optimizer. Version 1 checkpoints are intentionally classified
-     * as test-load/warm-start only.
-     */
-    CheckpointInspection InspectCheckpoint(
         const std::string& checkpoint_name = ""
     );
 
@@ -267,20 +193,5 @@ private:
      */
     std::filesystem::path GetCheckpointPath(const std::string& name) const;
 };
-
-/**
- * Warm start (TOFIX143): load only the model parameters of one checkpoint
- * folder into a new run's model. Optimizer, schedule, RNG, data cursor and
- * epochs stay fresh. Names, shapes and dtypes must match exactly. When
- * expected_tokenizer_sha256 is set (language-model runs) the checkpoint's
- * tokenizer must match it: from metadata.json, or for checkpoints written
- * before TOFIX143 from the same run's generation_previews JSON files.
- */
-template <typename Model>
-std::optional<CheckpointMetadata> LoadWarmStartCheckpoint(
-    const std::filesystem::path& checkpoint,
-    Model& model,
-    const std::string& expected_tokenizer_sha256,
-    std::string& error);
 
 } // namespace cyxwiz

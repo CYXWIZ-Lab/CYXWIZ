@@ -105,6 +105,13 @@ RoleTransform ItemRoleTransform(const TrainingConfiguration& config, std::shared
 // copy budget and in messages.
 Tensor ItemTargets(const RoleTransform& transform, const std::vector<int>& classes, const char* batcher);
 
+// What differs between the role transform a model trained with and the one
+// a graph gives now (the target form, the One-Hot count, the target width,
+// Normalize, the columns kept out of the features, the token pad id); empty
+// when nothing does. Run Test on a loaded checkpoint refuses a graph that
+// would read its rows otherwise than the model trained on.
+std::string RoleTransformChange(const RoleTransform& trained, const RoleTransform& now);
+
 // The role transform of a supplied Validation or Test dataset that is not
 // joined to the training rows (`role_name`: "Validation" or "Test"): Train's
 // (`train`), and for a continuous target with a fitted target transform that

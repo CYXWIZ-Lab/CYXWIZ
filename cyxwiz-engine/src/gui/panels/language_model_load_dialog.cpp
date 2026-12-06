@@ -293,9 +293,11 @@ void LanguageModelLoadDialog::RenderCheckpoint() {
         if (auto chosen = FileDialogs::SelectFolder("Checkpoint folder", start.empty() ? nullptr : start.c_str())) {
             std::filesystem::path picked = *chosen;
             // A run or a checkpoint itself: list its parent's runs.
-            if (std::filesystem::exists(picked / "metadata.json", ec)) picked = picked.parent_path();
-            if (std::filesystem::exists(picked / "best" / "metadata.json", ec) ||
-                std::filesystem::exists(picked / "latest" / "metadata.json", ec))
+            if (std::filesystem::exists(picked / "manifest.json", ec) ||
+                std::filesystem::exists(picked / "metadata.json", ec))
+                picked = picked.parent_path();
+            if (cyxwiz::FindRunCheckpoint(picked, cyxwiz::RunCheckpoint::Best) ||
+                cyxwiz::FindRunCheckpoint(picked, cyxwiz::RunCheckpoint::LatestResume))
                 picked = picked.parent_path();
             runs_folder_ = picked;
             runs_folder_chosen_ = true;

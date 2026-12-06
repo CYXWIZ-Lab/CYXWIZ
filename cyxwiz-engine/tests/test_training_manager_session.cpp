@@ -2,6 +2,8 @@
 #include "../src/core/async_task_manager.h"
 #include "../src/core/crash_run_recorder.h"
 #include "../src/core/debug_run_paths.h"
+#include "../src/core/test_executor.h"
+#include "../src/core/training_checkpoint.h"
 #include "../src/core/training_manager.h"
 #include "../src/core/training_recipe.h"
 #include "../src/core/training_trace_collector.h"
@@ -13,6 +15,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -376,6 +379,50 @@ int main(int argc, char** argv) {
                   stopped_metrics.terminal_status + ", " + std::to_string(manager_epochs.load()) + " epochs)");
         manager.ClearTrainedModel();
         std::cout << "PASS: a stop before Train is kept; an executor trains once\n";
+    }
+
+    // Load Checkpoint for Testing reads a checkpoint v2 (TOFIX242 2.6c): the
+    // run's label policy and Train role transform come with it, and Run Test
+    // with them gives the run's own test loss. It once needed metadata.json.
+    {
+        auto config = MakeConfig(work_dir / "v2_for_testing");
+        config.train_ratio = 0.5f;
+        config.val_ratio = 1.0f / 6.0f;
+        config.test_ratio = 1.0f / 3.0f;
+        config.target.required_by_objective = true;
+        config.target.origin = cyxwiz::TargetOrigin::DatasetColumn;
+        config.dataset_roles.train = {"training_manager_session", "label", 1, true};
+        std::string error;
+        auto executor = cyxwiz::ArrowTrainingRecipe(MakeDataset(), "label").make(config, 2, error);
+        Check(executor != nullptr, "the run is made: " + error);
+        cyxwiz::RunIdentity identity;
+        identity.run_id = "v2-for-testing";
+        executor->EnableResumeCheckpoints(work_dir / "v2_for_testing_run", identity, 5);
+        cyxwiz::TrainingMetrics trained;
+        executor->Train(2, 2, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { trained = m; });
+        Check(trained.terminal_status == "completed" && trained.has_test_metrics,
+              "the run trains and tests its held-out rows: " + trained.terminal_reason);
+        const auto checkpoint =
+            cyxwiz::FindRunCheckpoint(work_dir / "v2_for_testing_run", cyxwiz::RunCheckpoint::LatestResume);
+        Check(checkpoint.has_value(), "the run's last checkpoint");
+        const auto loaded =
+            manager.LoadCheckpointForEvaluation(executor->GetConfig(), MakeDataset(), checkpoint->string());
+        Check(loaded.success, "a checkpoint v2 loads for testing: " + loaded.error_message);
+        const auto info = manager.GetActiveModelInfo();
+        const auto run_policy = executor->GetLabelPolicy();
+        Check(info.label_policy && run_policy && info.label_policy->train_counts == run_policy->train_counts &&
+                  info.label_policy->class_weights == run_policy->class_weights && info.trained_role_transform,
+              "the loaded checkpoint keeps the run's classes, class weights and Train role transform");
+        cyxwiz::TestExecutor tester(*info.evaluation_config, cyxwiz::ArrowTrainingRecipe(MakeDataset(), "label").make_test);
+        tester.SetModel(manager.GetActiveModel());
+        tester.SetTrainedRun(cyxwiz::TrainedRun{*info.evaluation_config, info.label_policy});
+        tester.Test(2);
+        const auto tested = tester.GetMetrics();
+        Check(tested.is_complete && std::fabs(tested.test_loss - trained.test_loss) <= 1e-6,
+              "Run Test of the loaded checkpoint gives the run's test loss (Run Test " +
+                  std::to_string(tested.test_loss) + ", run " + std::to_string(trained.test_loss) + ")");
+        manager.ClearTrainedModel();
+        std::cout << "PASS: a checkpoint v2 loads for testing with the run's classes; Run Test gives its loss\n";
     }
 
     std::atomic<int> start_callbacks{0};
