@@ -28,7 +28,7 @@ add_executable(cyxwiz-tests
     unit/test_gpu_execution_modes.cpp
     unit/test_neural_provider_registry.cpp
     unit/test_attention_contract.cpp
-    unit/test_ppo_gae_contract.cpp
+    unit/test_ppo_contract.cpp
     unit/test_nvidia_provider_rnn_parity.cpp
     unit/test_opencl_provider_parity.cpp
     unit/test_neural_device_resident.cpp

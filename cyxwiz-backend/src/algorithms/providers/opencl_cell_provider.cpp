@@ -11,7 +11,7 @@
 //   No BLAS library dependency (CLBlast is the documented upgrade if the
 //   GEMMs become the bottleneck).
 // - Device-resident ops (the device probe, fused attention and PPO's
-//   advantages, GAE): kernels that run in ArrayFire's own context and queue
+//   sampling, loss and advantages, GAE): kernels that run in ArrayFire's own context and queue
 //   on ArrayFire's memory, with no host copy (ExecuteDevice,
 //   neural_device_interop.cpp).
 // Honours the tofix68 rules: capability answers per full tuple, typed
@@ -35,7 +35,7 @@
 
 #include "cyxwiz/neural_provider.h"
 #include "neural_attention_contract.h"
-#include "neural_ppo_gae_contract.h"
+#include "neural_ppo_contract.h"
 
 #define CL_TARGET_OPENCL_VERSION 120
 #define CL_USE_DEPRECATED_OPENCL_1_2_APIS
@@ -70,7 +70,7 @@ namespace cyxwiz {
 namespace {
 
 constexpr const char* kProviderId = "cyxwiz.opencl-cell";
-constexpr const char* kProviderSemver = "0.5.0-ppo-gae";
+constexpr const char* kProviderSemver = "0.6.0-ppo";
 // Owner ruling 2026-09-23 (track68): below this hidden size the tenant is
 // slower than native CPU (0.82x at hidden=8; 2.4x at hidden=16), so it
 // declines and the layer keeps the portable path. Test-overridable only
@@ -775,12 +775,217 @@ void cyx_attention_backward_dkdv(__global const float* Q, __global const float* 
 }
 )CLC";
 
-constexpr const char* kPpoGaeKernelSource = R"CLC(
-// PPO's advantages (GAE), the CUDA tenant's algorithm: one work-item per
-// copy, backwards over the steps [t_begin, t_end) of [steps, copies] arrays
-// (steps fastest). A call is split into launches from the last step back (see
-// ExecutePpoGae); a launch that does not end at the last step starts from the
-// advantage and value one step later, which the launch before it wrote.
+// PPO's kernels, the CUDA tenant's algorithms (nvidia_cublas_provider.cpp,
+// kPpoKernelSource) in OpenCL C: the rollout step's sampling (one work-item
+// per row), the minibatch loss with every gradient and the six statistics
+// (one work-group: its sums run in a fixed order) and the advantages, GAE
+// (one work-item per copy). Arrays are semantic, the first dimension fastest:
+// head [rows, W] is head[r + k * rows]. The draws use the CUDA tenant's
+// counter-based hash, so a seed gives both the same uniforms bit for bit.
+constexpr const char* kPpoKernelSource = R"CLC(
+#define PPO_LOG_SQRT_2PI 0.91893853320467274178f
+
+ulong ppo_mix(ulong z) {
+    z += 0x9E3779B97F4A7C15UL;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+    return z ^ (z >> 31);
+}
+// Uniform in (0, 1): 24 bits, never 0 or 1
+float ppo_uniform(ulong seed, ulong i) {
+    const ulong h = ppo_mix(seed ^ ppo_mix(i));
+    return ((float)(h >> 40) + 0.5f) * (1.0f / 16777216.0f);
+}
+
+// out: the values [rows], the log-probabilities [rows], then the actions row
+// by row ([rows] indices, or [rows, width] with the actions fastest).
+// log_std is unused (may be null) for a categorical policy.
+__kernel void cyx_ppo_sample(__global const float* head, __global const float* value,
+                             __global const float* log_std, __global float* out,
+                             const int rows, const int width, const int discrete, const ulong seed) {
+    const int r = get_global_id(0);
+    if (r >= rows) return;
+    out[r] = value[r];
+    if (discrete) {
+        float m = -FLT_MAX;
+        for (int k = 0; k < width; ++k) m = fmax(m, head[r + k * rows]);
+        float s = 0.0f;
+        for (int k = 0; k < width; ++k) s += exp(head[r + k * rows] - m);
+        const float lse = log(s);
+        int best = 0;
+        float best_score = -FLT_MAX;
+        for (int k = 0; k < width; ++k) {
+            // Gumbel-max: argmax(log p - log(-log u)) is a draw from p
+            const float u = ppo_uniform(seed, (ulong)r * width + k);
+            const float score = (head[r + k * rows] - m - lse) - log(-log(u));
+            if (score > best_score) { best_score = score; best = k; }
+        }
+        out[rows + r] = head[r + best * rows] - m - lse;
+        out[2 * rows + r] = (float)best;
+    } else {
+        float lp = 0.0f;
+        for (int j = 0; j < width; ++j) {
+            // Box-Muller from two hashed uniforms
+            const ulong i = 2UL * ((ulong)r * width + j);
+            const float u1 = ppo_uniform(seed, i), u2 = ppo_uniform(seed, i + 1);
+            const float z = sqrt(-2.0f * log(u1)) * cospi(2.0f * u2);
+            const float ls = log_std[j];
+            out[2 * rows + r * width + j] = head[r + j * rows] + z * exp(ls);
+            lp += -0.5f * z * z - ls - PPO_LOG_SQRT_2PI;
+        }
+        out[rows + r] = lp;
+    }
+}
+
+// The work-group's sum of v; every work-item calls it (it holds barriers).
+// The group's size is a power of two.
+float ppo_group_sum(float v, __local float* sh) {
+    const int t = get_local_id(0);
+    sh[t] = v;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int s = get_local_size(0) / 2; s > 0; s >>= 1) {
+        if (t < s) sh[t] += sh[t + s];
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    const float total = sh[0];
+    barrier(CLK_LOCAL_MEM_FENCE);
+    return total;
+}
+
+// d(policy_loss) / d(log_prob) of one row, with the clipped surrogate's
+// terms: torch.minimum sends a tie's gradient half to each side; clamp passes
+// it inside [1 - c, 1 + c], ends included
+float ppo_dlogp(float adv, float ratio, float clip, float b) {
+    const float s1 = adv * ratio;
+    const float s2 = adv * fmin(fmax(ratio, 1.0f - clip), 1.0f + clip);
+    const float tie = s1 == s2 ? 1.0f : 0.0f;
+    const float w1 = (s1 < s2 ? 1.0f : 0.0f) + 0.5f * tie;
+    const float w2 = (s2 < s1 ? 1.0f : 0.0f) + 0.5f * tie;
+    const float inside = (ratio >= 1.0f - clip && ratio <= 1.0f + clip) ? 1.0f : 0.0f;
+    return -(adv * (w1 + w2 * inside) * ratio) / b;
+}
+
+// One work-group. stats: loss, policy_loss, value_loss, entropy_loss,
+// approx_kl, clip_fraction. log_std and grad_log_std are unused (may be null)
+// for a categorical policy.
+__kernel void cyx_ppo_loss(__global const float* head, __global const float* value,
+                           __global const float* actions, __global const float* old_lp,
+                           __global const float* adv_in, __global const float* returns,
+                           __global const float* old_values, __global const float* log_std,
+                           __global float* grad_head, __global float* grad_value,
+                           __global float* log_prob, __global float* stats,
+                           __global float* grad_log_std, const int rows, const int width, const int discrete,
+                           const float clip, const float clip_vf, const float ent_coef, const float vf_coef,
+                           const int normalize, __local float* sh) {
+    const int t = get_local_id(0), threads = get_local_size(0);
+    const float b = (float)rows;
+    // Advantage normalisation (unbiased std), as SB3
+    float mean = 0.0f, inv_std = 1.0f;
+    if (normalize && rows > 1) {
+        float s = 0.0f;
+        for (int r = t; r < rows; r += threads) s += adv_in[r];
+        mean = ppo_group_sum(s, sh) / b;
+        float q = 0.0f;
+        for (int r = t; r < rows; r += threads) { const float c = adv_in[r] - mean; q += c * c; }
+        inv_std = 1.0f / (sqrt(ppo_group_sum(q, sh) / (b - 1.0f)) + 1e-8f);
+    }
+    float pol = 0.0f, val = 0.0f, kl = 0.0f, clipped_rows = 0.0f, ent = 0.0f;
+    for (int r = t; r < rows; r += threads) {
+        const float adv = (adv_in[r] - mean) * inv_std;
+        float lp = 0.0f, m = 0.0f, lse = 0.0f, h = 0.0f;
+        int a = 0;
+        if (discrete) {
+            m = -FLT_MAX;
+            for (int k = 0; k < width; ++k) m = fmax(m, head[r + k * rows]);
+            float s = 0.0f;
+            for (int k = 0; k < width; ++k) s += exp(head[r + k * rows] - m);
+            lse = log(s);
+            a = (int)rint(actions[r]);
+            // An index outside the choices has no probability (the ArrayFire path's one-hot is all zero)
+            lp = (a >= 0 && a < width) ? head[r + a * rows] - m - lse : 0.0f;
+            for (int k = 0; k < width; ++k) {
+                const float lpk = head[r + k * rows] - m - lse;
+                h -= exp(lpk) * lpk;
+            }
+            ent += h;
+        } else {
+            for (int j = 0; j < width; ++j) {
+                const float ls = log_std[j];
+                const float d = actions[r + j * rows] - head[r + j * rows];
+                lp += -0.5f * d * d * exp(-2.0f * ls) - ls - PPO_LOG_SQRT_2PI;
+            }
+        }
+        log_prob[r] = lp;
+        const float log_ratio = lp - old_lp[r];
+        const float ratio = exp(log_ratio);
+        pol += fmin(adv * ratio, adv * fmin(fmax(ratio, 1.0f - clip), 1.0f + clip));
+        const float dlogp = ppo_dlogp(adv, ratio, clip, b);
+        kl += (ratio - 1.0f) - log_ratio;
+        clipped_rows += fabs(ratio - 1.0f) > clip ? 1.0f : 0.0f;
+        float predicted = value[r], pass = 1.0f;
+        if (clip_vf > 0.0f) {
+            const float delta = value[r] - old_values[r];
+            predicted = old_values[r] + fmin(fmax(delta, -clip_vf), clip_vf);
+            pass = (delta >= -clip_vf && delta <= clip_vf) ? 1.0f : 0.0f;
+        }
+        const float error = predicted - returns[r];
+        val += error * error;
+        grad_value[r] = vf_coef * 2.0f * error * pass / b;
+        if (discrete) {
+            for (int k = 0; k < width; ++k) {
+                const float lpk = head[r + k * rows] - m - lse;
+                const float p = exp(lpk);
+                const float onehot = k == a ? 1.0f : 0.0f;
+                // d log_prob / d logits = one_hot - p; d entropy / d logits = -p (log p + H)
+                grad_head[r + k * rows] = dlogp * (onehot - p) + ent_coef * p * (lpk + h) / b;
+            }
+        } else {
+            for (int j = 0; j < width; ++j) {
+                const float d = actions[r + j * rows] - head[r + j * rows];
+                grad_head[r + j * rows] = dlogp * d * exp(-2.0f * log_std[j]);
+            }
+        }
+    }
+    const float policy_loss = -ppo_group_sum(pol, sh) / b;
+    const float value_loss = ppo_group_sum(val, sh) / b;
+    const float approx_kl = ppo_group_sum(kl, sh) / b;
+    const float clip_fraction = ppo_group_sum(clipped_rows, sh) / b;
+    float entropy_loss = 0.0f;
+    if (discrete) {
+        entropy_loss = -ppo_group_sum(ent, sh) / b;
+    } else {
+        float e = 0.0f;
+        for (int j = 0; j < width; ++j) e += 0.5f + PPO_LOG_SQRT_2PI + log_std[j];
+        entropy_loss = -e;
+        // d loss / d log_std_j = sum over rows of dlogp (d^2 / var - 1), minus ent_coef
+        for (int j = 0; j < width; ++j) {
+            float g = 0.0f;
+            for (int r = t; r < rows; r += threads) {
+                const float adv = (adv_in[r] - mean) * inv_std;
+                const float ratio = exp(log_prob[r] - old_lp[r]);
+                const float dlogp = ppo_dlogp(adv, ratio, clip, b);
+                const float d = actions[r + j * rows] - head[r + j * rows];
+                g += dlogp * (d * d * exp(-2.0f * log_std[j]) - 1.0f);
+            }
+            const float total = ppo_group_sum(g, sh);
+            if (t == 0) grad_log_std[j] = total - ent_coef;
+        }
+    }
+    if (t == 0) {
+        stats[0] = policy_loss + ent_coef * entropy_loss + vf_coef * value_loss;
+        stats[1] = policy_loss;
+        stats[2] = value_loss;
+        stats[3] = entropy_loss;
+        stats[4] = approx_kl;
+        stats[5] = clip_fraction;
+    }
+}
+
+// The advantages: one work-item per copy, backwards over the steps
+// [t_begin, t_end) of [steps, copies] arrays (steps fastest). A call is split
+// into launches from the last step back (see ExecutePpoGae); a launch that
+// does not end at the last step starts from the advantage and value one step
+// later, which the launch before it wrote.
 __kernel void cyx_ppo_gae(__global const float* rewards, __global const float* values,
                           __global const float* dones, __global const float* last_values,
                           __global float* advantages, __global float* returns,
@@ -808,7 +1013,7 @@ class DeviceResidentProgram {
 public:
     ~DeviceResidentProgram() {
         ReleaseAttention();
-        ReleasePpoGae();
+        ReleasePpo();
         if (probe_) clReleaseKernel(probe_);
         if (program_) clReleaseProgram(program_);
     }
@@ -873,24 +1078,38 @@ public:
         return &(attention_[head_dim] = kernels);
     }
 
-    // PPO's advantage kernel for ArrayFire's context/device, in its own
-    // program built on first use, so the device probe and attention do not
-    // pay for its compile. Caller holds Mutex().
-    cl_kernel PpoGae(cl_context context, cl_device_id device, std::string& failure) {
-        if (ppo_gae_ && context == ppo_gae_context_ && device == ppo_gae_device_) return ppo_gae_;
-        ReleasePpoGae();
-        ppo_gae_program_ = Build(context, device, kPpoGaeKernelSource, "-cl-std=CL1.2", "ppo_gae", failure);
-        if (!ppo_gae_program_) return nullptr;
+    struct PpoKernels {
+        cl_kernel sample = nullptr;
+        cl_kernel loss = nullptr;
+        cl_kernel gae = nullptr;
+        size_t loss_group = 0;  // the loss kernel's work-group size: a power of two
+    };
+    // PPO's kernels for ArrayFire's context/device, in their own program
+    // built on first use, so the device probe and attention do not pay for
+    // its compile. Caller holds Mutex().
+    const PpoKernels* Ppo(cl_context context, cl_device_id device, std::string& failure) {
+        if (ppo_program_ && context == ppo_context_ && device == ppo_device_) return &ppo_;
+        ReleasePpo();
+        ppo_program_ = Build(context, device, kPpoKernelSource, "-cl-std=CL1.2", "ppo", failure);
+        if (!ppo_program_) return nullptr;
         cl_int err = CL_SUCCESS;
-        ppo_gae_ = clCreateKernel(ppo_gae_program_, "cyx_ppo_gae", &err);
-        if (err != CL_SUCCESS) {
-            ReleasePpoGae();
-            failure = "OpenCL device kernel lookup failed: cyx_ppo_gae";
+        ppo_.sample = clCreateKernel(ppo_program_, "cyx_ppo_sample", &err);
+        if (err == CL_SUCCESS) ppo_.loss = clCreateKernel(ppo_program_, "cyx_ppo_loss", &err);
+        if (err == CL_SUCCESS) ppo_.gae = clCreateKernel(ppo_program_, "cyx_ppo_gae", &err);
+        // The loss runs as one work-group of up to 256 work-items, the
+        // largest power of two the kernel takes on this device
+        size_t most = 0;
+        if (err == CL_SUCCESS)
+            err = clGetKernelWorkGroupInfo(ppo_.loss, device, CL_KERNEL_WORK_GROUP_SIZE, sizeof(most), &most, nullptr);
+        if (err != CL_SUCCESS || most == 0) {
+            ReleasePpo();
+            failure = "OpenCL device kernel lookup failed: the PPO kernels";
             return nullptr;
         }
-        ppo_gae_context_ = context;
-        ppo_gae_device_ = device;
-        return ppo_gae_;
+        for (ppo_.loss_group = 1; ppo_.loss_group * 2 <= std::min<size_t>(most, 256);) ppo_.loss_group *= 2;
+        ppo_context_ = context;
+        ppo_device_ = device;
+        return &ppo_;
     }
 
 private:
@@ -916,18 +1135,18 @@ private:
         return program;
     }
 
-    void ReleasePpoGae() {
-        if (ppo_gae_) clReleaseKernel(ppo_gae_);
-        if (ppo_gae_program_) clReleaseProgram(ppo_gae_program_);
-        ppo_gae_ = nullptr;
-        ppo_gae_program_ = nullptr;
-        ppo_gae_context_ = nullptr;
-        ppo_gae_device_ = nullptr;
+    void ReleasePpo() {
+        for (cl_kernel kernel : {ppo_.sample, ppo_.loss, ppo_.gae}) if (kernel) clReleaseKernel(kernel);
+        if (ppo_program_) clReleaseProgram(ppo_program_);
+        ppo_ = {};
+        ppo_program_ = nullptr;
+        ppo_context_ = nullptr;
+        ppo_device_ = nullptr;
     }
-    cl_program ppo_gae_program_ = nullptr;
-    cl_kernel ppo_gae_ = nullptr;
-    cl_context ppo_gae_context_ = nullptr;
-    cl_device_id ppo_gae_device_ = nullptr;
+    cl_program ppo_program_ = nullptr;
+    PpoKernels ppo_;
+    cl_context ppo_context_ = nullptr;
+    cl_device_id ppo_device_ = nullptr;
 
     void ReleaseAttention() {
         for (auto& [dim, k] : attention_) {
@@ -1188,8 +1407,8 @@ public:
             capability.reason = BackendFallbackReason::BackendInternalError;
             return capability;
         }
-        if (request.op == NeuralOp::PpoGae) {
-            capability.detail = ppo_gae_contract::Error(request);
+        if (request.op == NeuralOp::PpoSample || request.op == NeuralOp::PpoLoss || request.op == NeuralOp::PpoGae) {
+            capability.detail = ppo_contract::Error(request);
             if (!capability.detail.empty()) return capability;
             capability.supported = true;
             capability.reason = BackendFallbackReason::BackendInternalError;
@@ -1197,7 +1416,7 @@ public:
         }
         if (request.op == NeuralOp::DeviceProbe || request.device_resident) {
             if (request.op != NeuralOp::DeviceProbe || !request.device_resident) {
-                capability.detail = "device-resident execution covers device_probe, attention and ppo_gae";
+                capability.detail = "device-resident execution covers device_probe, attention, ppo_sample, ppo_loss and ppo_gae";
                 return capability;
             }
             if (request.dtype != DataType::Float32 || request.elements == 0 ||
@@ -1996,59 +2215,105 @@ private:
         return ok ? Ok() : ExecFail("attention_backward launch failed");
     }
 
-    // One launch covers at most this many steps of every copy, and at most
-    // kGaeLaunchElements steps times copies (at least one step): each copy's
-    // steps run one after another in one work-item, so a launch over all of a
-    // long call could outlast the operating system's GPU time limit
+    // One GAE launch covers at most this many steps of every copy, and at
+    // most kGaeLaunchElements steps times copies (at least one step): each
+    // copy's steps run one after another in one work-item, so a launch over
+    // all of a long call could outlast the operating system's GPU time limit
     static constexpr size_t kGaeLaunchSteps = 2048;
     static constexpr size_t kGaeLaunchElements = size_t{1} << 22;
 
-    NeuralOpStatus ExecutePpoGae(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+    // PPO's sampling, loss or advantages on ArrayFire's queue. Barriers order
+    // the launches against ArrayFire's work and each other on an
+    // out-of-order queue; they are free on an in-order queue.
+    NeuralOpStatus ExecutePpo(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const std::string mismatch = ppo_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::OpenclProviderUnsupportedContract, mismatch);
         const auto& in = buffers.inputs;
         const auto& out = buffers.outputs;
-        const size_t n = r.batch * r.ppo_steps;
-        if (in.size() != 4 || out.size() != 2 || in[0].elements != n || in[1].elements != n || in[2].elements != n ||
-            in[3].elements != r.batch || out[0].elements != n || out[1].elements != n) {
-            return Fail(BackendFallbackReason::OpenclProviderUnsupportedContract,
-                        "ppo_gae buffers do not match (rewards, values, dones, last_values -> advantages, returns)");
-        }
         const auto context = static_cast<cl_context>(buffers.queue.cl_context);
         const auto device = static_cast<cl_device_id>(buffers.queue.cl_device);
         const auto queue = static_cast<cl_command_queue>(buffers.queue.cl_queue);
         std::lock_guard<std::mutex> lock(device_program_.Mutex());
         std::string failure;
-        cl_kernel kernel = device_program_.PpoGae(context, device, failure);
-        if (!kernel) return ExecFail(failure);
+        const DeviceResidentProgram::PpoKernels* kernels = device_program_.Ppo(context, device, failure);
+        if (!kernels) return ExecFail(failure);
         const auto mem = [](const NeuralDeviceBuffer& b) { return static_cast<cl_mem>(b.handle); };
-        const int steps = static_cast<int>(r.ppo_steps), copies = static_cast<int>(r.batch);
-        const float gamma = r.ppo_gamma, lambda = r.ppo_gae_lambda;
+        const bool discrete = r.ppo_discrete;
+        const int rows = static_cast<int>(r.batch), width = static_cast<int>(r.ppo_width);
+        const int discrete_flag = discrete ? 1 : 0;
         bool ok = true;
+        cl_kernel kernel = nullptr;
         cl_uint arg = 0;
         const auto set = [&](size_t size, const void* value) {
             ok = ok && clSetKernelArg(kernel, arg++, size, value) == CL_SUCCESS;
         };
-        for (const cl_mem m : {mem(in[0]), mem(in[1]), mem(in[2]), mem(in[3]), mem(out[0]), mem(out[1])})
-            set(sizeof(cl_mem), &m);
+        // A buffer argument; null for one the kernel does not read (a
+        // categorical policy's log_std and grad_log_std)
+        const auto set_mem = [&](cl_mem m) { set(sizeof(cl_mem), m ? &m : nullptr); };
+        const auto launch = [&](size_t global, size_t local) {
+            ok = ok && clEnqueueNDRangeKernel(queue, kernel, 1, nullptr, &global, &local, 0, nullptr, nullptr) ==
+                           CL_SUCCESS &&
+                 clEnqueueBarrierWithWaitList(queue, 0, nullptr, nullptr) == CL_SUCCESS;
+        };
+        const auto groups_of = [](size_t n, size_t local) { return ((n + local - 1) / local) * local; };
+        ok = clEnqueueBarrierWithWaitList(queue, 0, nullptr, nullptr) == CL_SUCCESS;
+
+        if (r.op == NeuralOp::PpoSample) {
+            kernel = kernels->sample;
+            const cl_ulong seed = r.ppo_seed;
+            set_mem(mem(in[0]));
+            set_mem(mem(in[1]));
+            set_mem(discrete ? nullptr : mem(in[2]));
+            set_mem(mem(out[0]));
+            set(sizeof(int), &rows);
+            set(sizeof(int), &width);
+            set(sizeof(int), &discrete_flag);
+            set(sizeof(cl_ulong), &seed);
+            launch(groups_of(r.batch, 128), 128);
+            return ok ? Ok() : ExecFail("ppo_sample launch failed");
+        }
+        if (r.op == NeuralOp::PpoLoss) {
+            kernel = kernels->loss;
+            const float clip = r.ppo_clip_range, clip_vf = r.ppo_clip_range_vf;
+            const float ent = r.ppo_ent_coef, vf = r.ppo_vf_coef;
+            const int normalize = r.ppo_normalize_advantage ? 1 : 0;
+            for (size_t i = 0; i < 7; ++i) set_mem(mem(in[i]));
+            set_mem(discrete ? nullptr : mem(in[7]));
+            for (size_t i = 0; i < 4; ++i) set_mem(mem(out[i]));
+            set_mem(discrete ? nullptr : mem(out[4]));
+            set(sizeof(int), &rows);
+            set(sizeof(int), &width);
+            set(sizeof(int), &discrete_flag);
+            set(sizeof(float), &clip);
+            set(sizeof(float), &clip_vf);
+            set(sizeof(float), &ent);
+            set(sizeof(float), &vf);
+            set(sizeof(int), &normalize);
+            set(kernels->loss_group * sizeof(float), nullptr);  // the group's sums, in local memory
+            launch(kernels->loss_group, kernels->loss_group);
+            return ok ? Ok() : ExecFail("ppo_loss launch failed");
+        }
+
+        // PpoGae, from the last step back
+        kernel = kernels->gae;
+        const int steps = static_cast<int>(r.ppo_steps);
+        const float gamma = r.ppo_gamma, lambda = r.ppo_gae_lambda;
+        for (size_t i = 0; i < 4; ++i) set_mem(mem(in[i]));
+        set_mem(mem(out[0]));
+        set_mem(mem(out[1]));
         set(sizeof(int), &steps);
-        set(sizeof(int), &copies);
+        set(sizeof(int), &rows);  // the copies
         const cl_uint range_arg = arg;  // t_begin, t_end: set per launch
         arg += 2;
         set(sizeof(float), &gamma);
         set(sizeof(float), &lambda);
         const size_t span = std::max<size_t>(1, std::min(kGaeLaunchSteps, kGaeLaunchElements / r.batch));
-        const size_t local = 64;
-        const size_t global = ((r.batch + local - 1) / local) * local;
-        // Barriers order the launches against ArrayFire's work and each other
-        // on an out-of-order queue (each launch reads the one before it); they
-        // are free on an in-order queue.
-        ok = ok && clEnqueueBarrierWithWaitList(queue, 0, nullptr, nullptr) == CL_SUCCESS;
         for (size_t end = r.ppo_steps; ok && end > 0;) {
             const size_t begin = end > span ? end - span : 0;
             const int t_begin = static_cast<int>(begin), t_end = static_cast<int>(end);
             ok = clSetKernelArg(kernel, range_arg, sizeof(int), &t_begin) == CL_SUCCESS &&
-                 clSetKernelArg(kernel, range_arg + 1, sizeof(int), &t_end) == CL_SUCCESS &&
-                 clEnqueueNDRangeKernel(queue, kernel, 1, nullptr, &global, &local, 0, nullptr, nullptr) == CL_SUCCESS &&
-                 clEnqueueBarrierWithWaitList(queue, 0, nullptr, nullptr) == CL_SUCCESS;
+                 clSetKernelArg(kernel, range_arg + 1, sizeof(int), &t_end) == CL_SUCCESS;
+            launch(groups_of(r.batch, 64), 64);
             end = begin;
         }
         return ok ? Ok() : ExecFail("ppo_gae launch failed");
@@ -2075,7 +2340,8 @@ private:
         if (request.op == NeuralOp::AttentionForward || request.op == NeuralOp::AttentionBackward) {
             return ExecuteAttention(request, buffers);
         }
-        if (request.op == NeuralOp::PpoGae) return ExecutePpoGae(request, buffers);
+        if (request.op == NeuralOp::PpoSample || request.op == NeuralOp::PpoLoss || request.op == NeuralOp::PpoGae)
+            return ExecutePpo(request, buffers);
         if (buffers.inputs.size() != 1 || buffers.outputs.size() != 1 ||
             buffers.inputs[0].elements != request.elements ||
             buffers.outputs[0].elements != request.elements) {

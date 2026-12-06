@@ -9,8 +9,8 @@
 // checks both paths against PyTorch.
 //
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND names, op by op: an op no
-// provider runs there (all of them on the CPU; sampling and the loss on
-// OpenCL) has nothing to compare and it says so. With CYXWIZ_EXPECT_PATH set
+// provider runs there (all of them on the CPU and on oneAPI) has nothing to
+// compare and it says so. With CYXWIZ_EXPECT_PATH set
 // (computation_truth/expected_compute_path.h), an op that must run on a
 // provider there and did not is a failure instead.
 
@@ -146,8 +146,14 @@ void CompareLoss(bool discrete, float clip_vf, bool normalize, size_t rows) {
     double d = 0.0;
     for (const auto& [name, diff] : parts) {
         // grad_log_std sums the rows' mixed-sign terms: the two paths' summation
-        // orders differ by up to a few 1e-5 of it (both pass the PyTorch oracle)
-        const double bound = std::string(name) == "grad_log_std" ? 5e-5 : 1e-5;
+        // orders differ by up to a few 1e-5 of it (both pass the PyTorch oracle).
+        // A Gaussian policy's gradient carries exp(log_prob - old_log_prob) of
+        // log-probabilities in the hundreds here, so the device's exp and log
+        // rounding shows at 1e-5: the same OpenCL kernel is within 6e-6 of
+        // ArrayFire on an NVIDIA GPU and 1.5e-5 on an Intel one at 1,000 rows
+        const std::string part = name;
+        const double bound =
+            part == "grad_log_std" || (!discrete && part == "grad_policy_output") ? 5e-5 : 1e-5;
         Check(diff < bound, what + ": " + name + " differs by " + std::to_string(diff));
         d = std::max(d, diff);
     }

@@ -17,7 +17,7 @@
 #include "cyxwiz/neural_provider.h"
 #include "neural_attention_contract.h"
 #include "neural_conv2d_contract.h"
-#include "neural_ppo_gae_contract.h"
+#include "neural_ppo_contract.h"
 
 #include <cublas_v2.h>
 #include <cuda.h>
@@ -1401,17 +1401,6 @@ extern "C" __global__ void cyxwiz_ppo_gae(const float* __restrict__ rewards, con
 }
 )";
 
-std::string PpoContractError(const NeuralOpRequest& r) {
-    if (r.op == NeuralOp::PpoGae) return ppo_gae_contract::Error(r);
-    if (!r.device_resident) return "ppo ops run device-resident only";
-    if (r.dtype != DataType::Float32) return "ppo ops are Float32 only";
-    if (r.batch < 1 || r.batch > (r.op == NeuralOp::PpoLoss ? (1u << 16) : (1u << 20)))
-        return "ppo_sample takes up to 2^20 rows, ppo_loss up to 65,536";
-    if (r.ppo_width < 1 || r.ppo_width > (r.ppo_discrete ? 64u : 32u))
-        return "ppo ops take up to 64 choices or 32 actions";
-    return {};
-}
-
 struct NvidiaRuntimeProbe {
     bool ok = false;
     int device_count = 0;
@@ -1840,7 +1829,7 @@ public:
         }
         // PPO's sampling, loss and GAE (TOFIX206 3.2 B).
         if (request.op == NeuralOp::PpoSample || request.op == NeuralOp::PpoLoss || request.op == NeuralOp::PpoGae) {
-            capability.detail = PpoContractError(request);
+            capability.detail = ppo_contract::Error(request);
             if (!capability.detail.empty()) return capability;
             capability.supported = true;
             capability.reason = BackendFallbackReason::BackendInternalError;
@@ -3003,17 +2992,11 @@ private:
         const auto& out = buffers.outputs;
         const auto stream = static_cast<CUstream>(buffers.queue.cuda_stream);
         const auto f = [](const NeuralDeviceBuffer& b) { return static_cast<float*>(b.handle); };
-        const auto bad = [](const char* what) {
-            return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract, what);
-        };
+        const std::string mismatch = ppo_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract, mismatch);
         int rows = static_cast<int>(r.batch), width = static_cast<int>(r.ppo_width);
         int discrete = r.ppo_discrete ? 1 : 0;
-        const size_t R = r.batch, W = r.ppo_width;
         if (r.op == NeuralOp::PpoGae) {
-            const size_t n = r.batch * r.ppo_steps;
-            if (in.size() != 4 || out.size() != 2 || in[0].elements != n || in[1].elements != n || in[2].elements != n ||
-                in[3].elements != r.batch || out[0].elements != n || out[1].elements != n)
-                return bad("ppo_gae buffers do not match (rewards, values, dones, last_values -> advantages, returns)");
             float *rw = f(in[0]), *v = f(in[1]), *d = f(in[2]), *last = f(in[3]), *adv = f(out[0]), *ret = f(out[1]);
             int steps = static_cast<int>(r.ppo_steps);
             float gamma = r.ppo_gamma, lambda = r.ppo_gae_lambda;
@@ -3023,11 +3006,7 @@ private:
                 return Fail(BackendFallbackReason::NvidiaProviderExecutionFailed, "ppo_gae launch failed");
             return Ok();
         }
-        const size_t act = discrete ? 1 : W;
         if (r.op == NeuralOp::PpoSample) {
-            if (in.size() != (discrete ? 2u : 3u) || out.size() != 1 || in[0].elements != R * W || in[1].elements != R ||
-                (!discrete && in[2].elements != W) || out[0].elements != R * (2 + act))
-                return bad("ppo_sample buffers do not match (head, value[, log_std] -> packed)");
             float *head = f(in[0]), *value = f(in[1]), *ls = discrete ? nullptr : f(in[2]), *packed = f(out[0]);
             unsigned long long seed = r.ppo_seed;
             void* args[] = {&head, &value, &ls, &packed, &rows, &width, &discrete, &seed};
@@ -3037,13 +3016,6 @@ private:
             return Ok();
         }
         // PpoLoss
-        if (in.size() != (discrete ? 7u : 8u) || out.size() != (discrete ? 4u : 5u) || in[0].elements != R * W ||
-            in[1].elements != R || in[2].elements != R * act || in[3].elements != R || in[4].elements != R ||
-            in[5].elements != R || in[6].elements != R || (!discrete && in[7].elements != W) ||
-            out[0].elements != R * W || out[1].elements != R || out[2].elements != R || out[3].elements != 6 ||
-            (!discrete && out[4].elements != W))
-            return bad("ppo_loss buffers do not match (head, value, actions, old_log_prob, advantages, returns, "
-                       "old_values[, log_std] -> grad_head, grad_value, log_prob, statistics[, grad_log_std])");
         float *head = f(in[0]), *value = f(in[1]), *actions = f(in[2]), *old_lp = f(in[3]), *adv = f(in[4]);
         float *ret = f(in[5]), *old_v = f(in[6]), *ls = discrete ? nullptr : f(in[7]);
         float *g_head = f(out[0]), *g_value = f(out[1]), *lp = f(out[2]), *stats = f(out[3]);

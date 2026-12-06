@@ -26,6 +26,8 @@
 #include <cstdlib>
 #include <cstdint>
 #include <initializer_list>
+#include <iterator>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -948,14 +950,18 @@ TEST_CASE("One provider call beside one ArrayFire op at small sizes", "[.][dispa
     }
 }
 
-// PPO's advantages (GAE) on the device's provider beside the same call on
-// ArrayFire (providers turned off), through rl::ComputeGae as a trainer calls
-// it: the registry of record's reference shape (256 steps of 8 copies) and a
-// larger one. Each shape's results are compared first. A measurement, hidden
-// from ordinary runs:
-//   cyxwiz-tests "[gae_cost]"   (CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl
-//   restricts it to one device family)
-TEST_CASE("PPO's advantages on a provider beside ArrayFire", "[.][gae_cost]") {
+// The PPO measurements below, hidden from ordinary runs:
+//   cyxwiz-tests "[gae_cost]", "[ppo_sample_cost]", "[ppo_loss_cost]"
+// (CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl restricts them to one device
+// family). Each runs an operation through its public rl:: entry point as a
+// trainer calls it, on the device's provider and on ArrayFire (providers
+// turned off), compares the results first and then times both.
+namespace {
+
+// `measure(route name)` on each GPU route CYXWIZ_TEST_ARRAYFIRE_BACKEND
+// allows whose device 0 a provider serves, with ArrayFire on that device
+template <typename F>
+void ForEachMeasuredRoute(F measure) {
     const char* only = std::getenv("CYXWIZ_TEST_ARRAYFIRE_BACKEND");
     const std::string want = only ? only : "";
     struct Route {
@@ -979,18 +985,109 @@ TEST_CASE("PPO's advantages on a provider beside ArrayFire", "[.][gae_cost]") {
             WARN(route.name << ": no provider runs device-resident work on device 0; not measured");
             continue;
         }
+        measure(std::string(route.name));
+    }
+}
+
+// `request` (its PPO fields set) has a provider on the active device
+bool ProviderTakes(cyxwiz::NeuralOpRequest request) {
+    request.target = cyxwiz::CaptureCurrentNeuralDeviceTarget();
+    request.device_resident = true;
+    return cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(request) != nullptr;
+}
+
+template <typename F>
+void OnArrayFire(const F& run) {
+    cyxwiz::SetNeuralProvidersDisabledForTesting(true);
+    run();
+    cyxwiz::SetNeuralProvidersDisabledForTesting(false);
+}
+
+// The time of one `call` in milliseconds, and the calls timed: warmed up,
+// repeated for about two seconds (at least ten calls), the queue finished
+// every ten calls and at the end. On ArrayFire unless `provider`.
+template <typename F>
+std::pair<double, int> MillisecondsEach(const F& call, bool provider) {
+    const auto timed = [&]() {
+        for (int i = 0; i < 3; ++i) call();
+        af::sync();
+        int calls = 0;
+        const auto start = std::chrono::steady_clock::now();
+        std::chrono::duration<double, std::milli> spent{};
+        do {
+            call();
+            ++calls;
+            if (calls % 10 == 0) {
+                af::sync();
+                spent = std::chrono::steady_clock::now() - start;
+            }
+        } while (calls < 10 || spent.count() < 2000.0);
+        af::sync();
+        spent = std::chrono::steady_clock::now() - start;
+        return std::make_pair(spent.count() / calls, calls);
+    };
+    std::pair<double, int> result;
+    if (provider) {
+        result = timed();
+    } else {
+        OnArrayFire([&]() { result = timed(); });
+    }
+    return result;
+}
+
+void ReportCost(const std::string& route, const std::string& shape, const std::pair<double, int>& provider,
+                const std::pair<double, int>& arrayfire, const std::string& compared) {
+    char line[320];
+    std::snprintf(line, sizeof(line),
+                  "%s, %s: provider %.3f ms per call (%d calls), ArrayFire %.3f ms per call (%d calls), %.1fx; %s",
+                  route.c_str(), shape.c_str(), provider.first, provider.second, arrayfire.first, arrayfire.second,
+                  arrayfire.first / provider.first, compared.c_str());
+    WARN(line);
+}
+
+// Normal values from the host's generator: the same on every route
+cyxwiz::Tensor HostNormal(const std::vector<size_t>& shape, unsigned seed, float scale, float offset = 0.0f) {
+    size_t n = 1;
+    for (const size_t d : shape) n *= d;
+    std::vector<float> v(n);
+    std::mt19937 rng(seed);
+    std::normal_distribution<float> dist(offset, scale);
+    for (float& f : v) f = dist(rng);
+    return cyxwiz::Tensor(shape, v.data(), cyxwiz::DataType::Float32);
+}
+
+std::vector<float> HostValues(const cyxwiz::Tensor& t) {
+    const float* d = t.ReadData<float>();
+    return std::vector<float>(d, d + t.NumElements());
+}
+
+// The largest difference of `got` from `want`, relative to want's largest value
+double RelativeDifference(const std::vector<float>& got, const std::vector<float>& want) {
+    if (got.size() != want.size()) return 1e30;
+    double d = 0.0, scale = 1e-6;
+    for (size_t i = 0; i < got.size(); ++i) {
+        d = std::max(d, static_cast<double>(std::fabs(got[i] - want[i])));
+        scale = std::max(scale, static_cast<double>(std::fabs(want[i])));
+    }
+    return d / scale;
+}
+
+}  // namespace
+
+// PPO's advantages (GAE): the registry of record's reference shape (256 steps
+// of 8 copies) and a larger one
+TEST_CASE("PPO's advantages on a provider beside ArrayFire", "[.][gae_cost]") {
+    ForEachMeasuredRoute([](const std::string& route) {
         struct Shape {
             size_t steps, copies;
         };
         for (const Shape shape : {Shape{256, 8}, Shape{2048, 64}}) {
             cyxwiz::NeuralOpRequest request;
             request.op = cyxwiz::NeuralOp::PpoGae;
-            request.target = cyxwiz::CaptureCurrentNeuralDeviceTarget();
-            request.device_resident = true;
             request.batch = shape.copies;
             request.ppo_steps = shape.steps;
-            if (!cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(request)) {
-                WARN(route.name << ": no provider runs PPO's advantages here; not measured");
+            if (!ProviderTakes(request)) {
+                WARN(route << ": no provider runs PPO's advantages here; not measured");
                 break;
             }
             const std::vector<size_t> dims{shape.steps, shape.copies};
@@ -1011,11 +1108,6 @@ TEST_CASE("PPO's advantages on a provider beside ArrayFire", "[.][gae_cost]") {
                 advantages.GetSemanticArray().eval();
                 returns.GetSemanticArray().eval();
             };
-            const auto on_arrayfire = [&](const auto& run) {
-                cyxwiz::SetNeuralProvidersDisabledForTesting(true);
-                run();
-                cyxwiz::SetNeuralProvidersDisabledForTesting(false);
-            };
 
             // The same results first: the provider's, then ArrayFire's
             const auto before = cyxwiz::rl::PpoProviderCountsForTesting();
@@ -1025,54 +1117,197 @@ TEST_CASE("PPO's advantages on a provider beside ArrayFire", "[.][gae_cost]") {
             REQUIRE(after.failed == before.failed);
             const af::array device_advantages = advantages.GetSemanticArray().copy();
             const af::array device_returns = returns.GetSemanticArray().copy();
-            on_arrayfire(call);
+            OnArrayFire(call);
             const auto relative = [](const af::array& got, const af::array& reference) {
                 const float scale = std::max(1e-6f, af::max<float>(af::abs(reference)));
                 return af::max<float>(af::abs(got - reference)) / scale;
             };
             const float difference = std::max(relative(device_advantages, advantages.GetSemanticArray()),
                                               relative(device_returns, returns.GetSemanticArray()));
-            INFO(route.name << " " << shape.steps << " steps x " << shape.copies << " copies: differs by " << difference);
+            INFO(route << " " << shape.steps << " steps x " << shape.copies << " copies: differs by " << difference);
             CHECK(difference < 1e-5f);
 
-            // Then the time of one call: warmed up, repeated for about two
-            // seconds (at least ten calls), the queue finished at the end
-            const auto milliseconds_each = [&](bool provider) {
-                const auto timed = [&]() {
-                    for (int i = 0; i < 3; ++i) call();
-                    af::sync();
-                    int calls = 0;
-                    const auto start = std::chrono::steady_clock::now();
-                    std::chrono::duration<double, std::milli> spent{};
-                    do {
-                        call();
-                        ++calls;
-                        if (calls % 10 == 0) {
-                            af::sync();
-                            spent = std::chrono::steady_clock::now() - start;
-                        }
-                    } while (calls < 10 || spent.count() < 2000.0);
-                    af::sync();
-                    spent = std::chrono::steady_clock::now() - start;
-                    return std::make_pair(spent.count() / calls, calls);
-                };
-                std::pair<double, int> result;
-                if (provider) {
-                    result = timed();
-                } else {
-                    on_arrayfire([&]() { result = timed(); });
-                }
-                return result;
-            };
-            const auto provider_ms = milliseconds_each(true);
-            const auto arrayfire_ms = milliseconds_each(false);
-            char line[240];
-            std::snprintf(line, sizeof(line),
-                          "%s, %zu steps x %zu copies: provider %.3f ms per call (%d calls), ArrayFire %.3f ms per call "
-                          "(%d calls), %.1fx; results differ by %.2g",
-                          route.name, shape.steps, shape.copies, provider_ms.first, provider_ms.second,
-                          arrayfire_ms.first, arrayfire_ms.second, arrayfire_ms.first / provider_ms.first, difference);
-            WARN(line);
+            char compared[64];
+            std::snprintf(compared, sizeof(compared), "results differ by %.2g", difference);
+            ReportCost(route, std::to_string(shape.steps) + " steps x " + std::to_string(shape.copies) + " copies",
+                       MillisecondsEach(call, true), MillisecondsEach(call, false), compared);
         }
+    });
+}
+
+// PPO's rollout step (sampling) at a trainer's shapes: CartPole's (8 copies,
+// 2 choices) and a continuous one (64 rows, 6 actions). The provider draws
+// from its own generator, which ArrayFire's sampling does not reproduce, so
+// what is compared is what can be: the values passed through, and the
+// log-probabilities of the provider's draws against ArrayFire's of the same
+// actions. A call is timed as a trainer makes it, with its host read. Where
+// both routes run, their draws for the same seed are compared too.
+TEST_CASE("PPO's sampling on a provider beside ArrayFire", "[.][ppo_sample_cost]") {
+    struct Shape {
+        size_t rows, width;
+        bool discrete;
+    };
+    const Shape shapes[] = {{8, 2, true}, {64, 6, false}};
+    std::vector<std::vector<std::vector<float>>> draws(std::size(shapes));  // per shape, per route
+    ForEachMeasuredRoute([&](const std::string& route) {
+        for (size_t s = 0; s < std::size(shapes); ++s) {
+            const Shape shape = shapes[s];
+            const std::string name = std::to_string(shape.rows) + " rows x " + std::to_string(shape.width) +
+                                     (shape.discrete ? " choices" : " actions");
+            cyxwiz::NeuralOpRequest request;
+            request.op = cyxwiz::NeuralOp::PpoSample;
+            request.batch = shape.rows;
+            request.ppo_width = shape.width;
+            request.ppo_discrete = shape.discrete;
+            if (!ProviderTakes(request)) {
+                WARN(route << ": no provider runs PPO's sampling at " << name << "; not measured");
+                continue;
+            }
+            const cyxwiz::Tensor head = HostNormal({shape.rows, shape.width}, 1, 1.0f);
+            const cyxwiz::Tensor value = HostNormal({shape.rows, 1}, 2, 1.0f);
+            const cyxwiz::Tensor log_std =
+                shape.discrete ? cyxwiz::Tensor() : HostNormal({shape.width}, 3, 0.3f, -0.5f);
+            uint64_t seed = 77;
+            std::vector<float> packed;
+            const auto call = [&]() {
+                packed = HostValues(cyxwiz::rl::PpoSampleStep(head, value, log_std, shape.discrete, seed));
+            };
+
+            const auto before = cyxwiz::rl::PpoProviderCountsForTesting();
+            call();
+            const auto after = cyxwiz::rl::PpoProviderCountsForTesting();
+            REQUIRE(after.ran - before.ran == 1);
+            REQUIRE(after.failed == before.failed);
+            const size_t rows = shape.rows, act = shape.discrete ? 1 : shape.width;
+            REQUIRE(packed.size() == rows * (2 + act));
+            draws[s].push_back(packed);
+            const auto at = [&packed](size_t offset) { return packed.begin() + static_cast<std::ptrdiff_t>(offset); };
+            const std::vector<float> values(at(0), at(rows)), log_prob(at(rows), at(2 * rows));
+            const std::vector<float> actions(at(2 * rows), packed.end());
+            CHECK(values == HostValues(value));
+            std::vector<float> reference;
+            OnArrayFire([&]() {
+                const cyxwiz::Tensor drawn = shape.discrete
+                                                 ? cyxwiz::Tensor({rows}, actions.data(), cyxwiz::DataType::Float32)
+                                                 : cyxwiz::Tensor({rows, act}, actions.data(), cyxwiz::DataType::Float32);
+                reference = HostValues(shape.discrete ? cyxwiz::rl::CategoricalLogProb(head, drawn)
+                                                      : cyxwiz::rl::GaussianLogProb(head, log_std, drawn));
+            });
+            const double difference = RelativeDifference(log_prob, reference);
+            INFO(route << " " << name << ": the draws' log-probabilities differ by " << difference);
+            CHECK(difference < 1e-5);
+
+            // A new seed per call, as a trainer's steps
+            const auto timed_call = [&]() {
+                ++seed;
+                call();
+            };
+            char compared[96];
+            std::snprintf(compared, sizeof(compared), "the draws' log-probabilities differ by %.2g", difference);
+            ReportCost(route, name, MillisecondsEach(timed_call, true), MillisecondsEach(timed_call, false), compared);
+        }
+    });
+    for (size_t s = 0; s < std::size(shapes); ++s) {
+        if (draws[s].size() != 2) continue;
+        const auto& cuda = draws[s][0];
+        const auto& opencl = draws[s][1];
+        size_t different = 0;
+        for (size_t i = 0; i < cuda.size(); ++i) different += cuda[i] != opencl[i] ? 1 : 0;
+        char line[200];
+        std::snprintf(line, sizeof(line),
+                      "%zu rows x %zu: the CUDA and OpenCL providers' first draws differ in %zu of %zu values, "
+                      "largest relative difference %.2g",
+                      shapes[s].rows, shapes[s].width, different, cuda.size(), RelativeDifference(opencl, cuda));
+        WARN(line);
     }
+}
+
+// PPO's minibatch loss at a trainer's shapes: minibatches of 64, 256 (the
+// CartPole trainer's) and 512 rows, categorical (2 choices, CartPole's) and
+// Gaussian (6 actions). Every output is compared with ArrayFire's.
+TEST_CASE("PPO's loss on a provider beside ArrayFire", "[.][ppo_loss_cost]") {
+    ForEachMeasuredRoute([](const std::string& route) {
+        for (const bool discrete : {true, false}) {
+            for (const size_t rows : {size_t{64}, size_t{256}, size_t{512}}) {
+                const size_t width = discrete ? 2 : 6;
+                const std::string name = std::to_string(rows) + " rows x " + std::to_string(width) +
+                                         (discrete ? " choices" : " actions");
+                cyxwiz::NeuralOpRequest request;
+                request.op = cyxwiz::NeuralOp::PpoLoss;
+                request.batch = rows;
+                request.ppo_width = width;
+                request.ppo_discrete = discrete;
+                if (!ProviderTakes(request)) {
+                    WARN(route << ": no provider runs PPO's loss at " << name << "; not measured");
+                    continue;
+                }
+                const cyxwiz::Tensor head = HostNormal({rows, width}, 11, 1.0f);
+                const cyxwiz::Tensor log_std = HostNormal({width}, 12, 0.3f, -0.5f);
+                const cyxwiz::Tensor value = HostNormal({rows, 1}, 13, 1.0f);
+                cyxwiz::rl::PpoBatch batch;
+                if (discrete) {
+                    std::vector<float> indices(rows);
+                    std::mt19937 rng(14);
+                    for (float& f : indices) f = static_cast<float>(rng() % width);
+                    batch.actions = cyxwiz::Tensor({rows}, indices.data(), cyxwiz::DataType::Float32);
+                } else {
+                    batch.actions = HostNormal({rows, width}, 14, 1.0f);
+                }
+                // old log-probabilities near the current ones, so some ratios clip and some do not
+                std::vector<float> old_log_prob = HostValues(
+                    discrete ? cyxwiz::rl::CategoricalLogProb(head, batch.actions)
+                             : cyxwiz::rl::GaussianLogProb(head, log_std, batch.actions));
+                const std::vector<float> noise = HostValues(HostNormal({rows}, 15, 0.3f));
+                for (size_t i = 0; i < rows; ++i) old_log_prob[i] += noise[i];
+                batch.old_log_prob = cyxwiz::Tensor({rows}, old_log_prob.data(), cyxwiz::DataType::Float32);
+                batch.advantages = HostNormal({rows}, 16, 2.0f, 0.3f);
+                batch.returns = HostNormal({rows}, 17, 1.0f);
+                batch.old_values = HostNormal({rows}, 18, 1.0f);
+                cyxwiz::rl::PpoLossSettings settings;
+                settings.ent_coef = 0.01f;
+                cyxwiz::rl::PpoLossResult result;
+                const auto call = [&]() {
+                    result = discrete ? cyxwiz::rl::PpoCategoricalLoss(head, value, batch, settings)
+                                      : cyxwiz::rl::PpoGaussianLoss(head, log_std, value, batch, settings);
+                    result.statistics.GetSemanticArray().eval();
+                    result.grad_policy_output.GetSemanticArray().eval();
+                    result.grad_value_output.GetSemanticArray().eval();
+                    if (!discrete) result.grad_log_std.GetSemanticArray().eval();
+                };
+                const auto outputs = [&]() {
+                    std::vector<std::vector<float>> o{HostValues(result.statistics), HostValues(result.log_prob),
+                                                      HostValues(result.grad_policy_output),
+                                                      HostValues(result.grad_value_output)};
+                    if (!discrete) o.push_back(HostValues(result.grad_log_std));
+                    return o;
+                };
+
+                const auto before = cyxwiz::rl::PpoProviderCountsForTesting();
+                call();
+                const auto after = cyxwiz::rl::PpoProviderCountsForTesting();
+                REQUIRE(after.ran - before.ran == 1);
+                REQUIRE(after.failed == before.failed);
+                const auto device = outputs();
+                OnArrayFire(call);
+                const auto reference = outputs();
+                double difference = 0.0, log_std_difference = 0.0;
+                for (size_t i = 0; i < device.size(); ++i) {
+                    const double d = RelativeDifference(device[i], reference[i]);
+                    // grad_log_std sums the rows' mixed-sign terms in another order (as test_fused_ppo)
+                    if (i == 4)
+                        log_std_difference = d;
+                    else
+                        difference = std::max(difference, d);
+                }
+                INFO(route << " " << name << ": differs by " << difference << ", grad_log_std by " << log_std_difference);
+                CHECK(difference < 1e-5);
+                CHECK(log_std_difference < 5e-5);
+
+                char compared[96];
+                std::snprintf(compared, sizeof(compared), "results differ by %.2g (grad_log_std %.2g)", difference,
+                              log_std_difference);
+                ReportCost(route, name, MillisecondsEach(call, true), MillisecondsEach(call, false), compared);
+            }
+        }
+    });
 }

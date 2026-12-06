@@ -353,15 +353,15 @@ inline constexpr DeclaredComputePath kDeclaredComputePaths[] = {
     // PpoSample, PpoLoss, PpoGae
     CYXWIZ_COMPUTE_PATH(PpoSample, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_ppo.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(PpoSample, CUDA, NativeProvider, Nvidia, Shipped, PpoSample, "cyxwiz-engine/tests/test_fused_ppo.cpp", "CartPole to a mean return of 475 in 7.9 s, against 31.9 s on ArrayFire", "Up to 64 choices or 32 actions."),
-    CYXWIZ_COMPUTE_PATH(PpoSample, OPENCL, NativeProvider, Opencl, Planned, PpoSample, "", "", "ArrayFire runs it today."),
+    CYXWIZ_COMPUTE_PATH(PpoSample, OPENCL, NativeProvider, Opencl, Experimental, PpoSample, "cyxwiz-engine/tests/test_fused_ppo.cpp", "0.09 ms against 1.0 ms on ArrayFire at 8 rows of 2 choices on a GTX 1050 Ti", "On an OpenCL GPU. Up to 64 choices or 32 actions."),
     CYXWIZ_COMPUTE_PATH(PpoSample, ONEAPI, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_ppo.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(PpoLoss, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_ppo.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(PpoLoss, CUDA, NativeProvider, Nvidia, Shipped, PpoLoss, "cyxwiz-engine/tests/test_fused_ppo.cpp", "CartPole to a mean return of 475 in 7.9 s, against 31.9 s on ArrayFire", "Minibatches up to 65,536 rows; up to 64 choices or 32 actions."),
-    CYXWIZ_COMPUTE_PATH(PpoLoss, OPENCL, NativeProvider, Opencl, Planned, PpoLoss, "", "", "ArrayFire runs it today."),
+    CYXWIZ_COMPUTE_PATH(PpoLoss, OPENCL, NativeProvider, Opencl, Experimental, PpoLoss, "cyxwiz-engine/tests/test_fused_ppo.cpp", "0.08 ms against 1.6 ms on ArrayFire at 256 rows of 2 choices on a GTX 1050 Ti", "On an OpenCL GPU. Minibatches up to 65,536 rows; up to 64 choices or 32 actions."),
     CYXWIZ_COMPUTE_PATH(PpoLoss, ONEAPI, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_ppo.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(PpoGae, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_ppo.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(PpoGae, CUDA, NativeProvider, Nvidia, Shipped, PpoGae, "cyxwiz-engine/tests/test_fused_ppo.cpp", "CartPole to a mean return of 475 in 7.9 s, against 31.9 s on ArrayFire", "Up to 67,108,864 steps times copies in one call."),
-    CYXWIZ_COMPUTE_PATH(PpoGae, OPENCL, NativeProvider, Opencl, Experimental, PpoGae, "cyxwiz-engine/tests/test_fused_ppo.cpp", "0.05 ms against 25 ms on ArrayFire at 256 steps of 8 copies on a GTX 1050 Ti", "On an OpenCL GPU. Up to 67,108,864 steps times copies in one call, run as several launches when long. PPO's sampling and loss stay on ArrayFire."),
+    CYXWIZ_COMPUTE_PATH(PpoGae, OPENCL, NativeProvider, Opencl, Experimental, PpoGae, "cyxwiz-engine/tests/test_fused_ppo.cpp", "0.05 ms against 25 ms on ArrayFire at 256 steps of 8 copies on a GTX 1050 Ti", "On an OpenCL GPU. Up to 67,108,864 steps times copies in one call, run as several launches when long."),
     CYXWIZ_COMPUTE_PATH(PpoGae, ONEAPI, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_ppo.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     // DeviceProbe: the provider interface's own check, in no model
     CYXWIZ_COMPUTE_PATH(DeviceProbe, CPU, Unsupported, NoProvider, Shipped, NoReference, "", "", "No provider serves the CPU."),
