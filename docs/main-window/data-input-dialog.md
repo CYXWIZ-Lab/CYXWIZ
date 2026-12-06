@@ -18,8 +18,9 @@ redirect_from: []
 
 **Data Input** is the one way data enters a graph. It reads a file or a
 folder: a table (CSV, TSV, JSON Lines, Parquet, Feather, Arrow / IPC, a ZIP
-of text documents, a dataset in an HDF5 file), text, a token-tagging table,
-a time series, a folder of images or a folder of audio. Databases come in
+of text documents, a dataset in an HDF5 file), text, one long text file cut
+into documents, a token-tagging table, a time series, a folder of images or
+a folder of audio. Databases come in
 through Data Studio's [SQL Workbench](../user-guide/data-studio/sql-workbench.md),
 not through Data Input. Open the dialog by double-clicking the node; the
 buttons every dialog shares are in [Node dialogs](node-dialogs.md).
@@ -48,6 +49,12 @@ and **Browse folder...**. Under it, **Detected** says what it is:
   delimiter, header row, decimal separator, quote character, missing
   values; a ZIP's member list). Change the format only when the extension
   is wrong.
+- a text file: a `.txt`, a file of plain UTF-8 text whose name has no known
+  extension (such as `enwik8`), or a ZIP holding one file (*Text file, in a
+  ZIP, 34.8 MB, enwik8*). Its **Format options** are the file in the ZIP
+  and what to do with bytes that are not UTF-8; in place of **2. Use the
+  rows as** it has **2. Cut the text into rows**. See
+  [A text file cut into documents](data-input-formats.md#a-text-file-cut-into-documents).
 - a folder: what its files are (*Image folder: flat folder, 25,000
   images*, or *2 class folders (cat, dog)*), with **Scan again**.
 

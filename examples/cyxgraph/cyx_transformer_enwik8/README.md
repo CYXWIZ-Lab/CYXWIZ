@@ -10,19 +10,28 @@ walks through it.
 
 | File | What it is |
 | --- | --- |
-| `prepare_enwik8.py` | Downloads `enwik8.zip` (or reads `--source`) and writes `data/enwik8_corpus.csv`: the first 5,000,000 characters (`--chars`, 0 = all) as rows of about 2,000 characters, columns `document_id, split, text` |
-| `make_graph.py` | Writes `cyx_transformer_enwik8.cyxgraph`; options `--repeat --step-signal --layout --epochs --width --heads --context --batch --vocab` |
+| `make_graph.py` | Writes `cyx_transformer_enwik8.cyxgraph`; options `--repeat --step-signal --layout --blocks --epochs --width --heads --context --batch --vocab --chars --doc-chars --corpus` |
 | `cyx_transformer_enwik8.cyxgraph` | The graph, `make_graph.py` with its defaults (13 nodes) |
-| `data/` | Made by `prepare_enwik8.py`; ignored by git (enwik8 is not shipped) |
+| `plain_decoder_6.cyxgraph` | Baseline: 6 ordinary Transformer Decoder blocks (`--layout plain --blocks 6`): the Cyx model's computation, twice its block weights |
+| `plain_decoder_3.cyxgraph` | Baseline: 3 ordinary Transformer Decoder blocks (`--layout plain --blocks 3`): the Cyx model's block weights, half its computation |
+| `data/` | Where you put `enwik8.zip`; ignored by git (enwik8 is not shipped) |
 
 ## Run it
 
+Download `enwik8.zip` (36 MB) from
+[the benchmark site](http://mattmahoney.net/dc/textdata.html) into `data/`:
+
 ```
-py -3 -I prepare_enwik8.py            # or: --source <your enwik8 or enwik8.zip>
+curl -o data/enwik8.zip http://mattmahoney.net/dc/enwik8.zip
 ```
 
 Then open `cyx_transformer_enwik8.cyxgraph` in any project of the Engine and
-click **Train**. The headless `cyxwiz-training-profile` cannot run this
+click **Train**. No preparation step: the **enwik8 corpus** Data Input reads
+the ZIP's one file as a **Text file** and cuts the first 5,000,000
+characters into 2,809 rows of about 2,000 characters, each ending at a line
+end (`document_id, split, text`). Its dialog sets how much of the text to
+use and the row length; a copy of enwik8 elsewhere works too (point the
+Data Input at it, or `make_graph.py --corpus <path>`). The headless `cyxwiz-training-profile` cannot run this
 graph: it refuses graphs with a data-preparation node (the Tokenizer).
 
 ## The graph
@@ -44,6 +53,17 @@ except norms, biases, embeddings and the step embedding.
 
 `--layout cyx-stack` writes three Cyx nodes of Repeat 2 in a row instead
 (the same 6 passes; each Cyx node has its own weights).
+
+## Compare with a normal decoder
+
+The two `plain_decoder_*` graphs are the same graph with ordinary
+Transformer Decoder nodes in place of the entry block, Cyx loop and exit
+block: the same data, block settings, optimizer, seed, split and generation
+prompts (sampling seed 7), so their losses and generated text compare
+directly with the Cyx model's. Each saves its checkpoints in its own folder
+(`checkpoints/plain_decoder_6`, `checkpoints/plain_decoder_3`). Train one,
+then compare validation loss after the same epoch, and the generation
+previews for the same prompt.
 
 ## A run
 

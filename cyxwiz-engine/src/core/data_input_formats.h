@@ -40,8 +40,9 @@ inline constexpr std::array<SourceFormatCapability, 12> kSourceFormats{{
      SourceDependency::Hdf5},
     {7, "feather", "Feather", {"feather"}, {"feather", "fea"}, true, SourcePreview::RegisteredDataset},
     {8, "arrow", "Arrow / IPC", {"arrow", "ipc"}, {"arrow", "ipc"}, true, SourcePreview::RegisteredDataset},
-    {9, "txt", "TXT", {"txt"}, {"txt"}, false, SourcePreview::Unsupported,
-     SourceDependency::None, "Tabular TXT loading is not supported on this path; use Text source for text files"},
+    // One UTF-8 text (a .txt, a file with no extension, or the one file in a
+    // .zip) cut into rows of document_id, split, text (plain_text_source.h).
+    {9, "txt", "Text file", {"txt"}, {"txt"}, true, SourcePreview::RegisteredDataset},
     {10, "arff", "ARFF", {"arff"}, {"arff"}, false, SourcePreview::Unsupported,
      SourceDependency::None, "Tabular ARFF loading is not supported yet"},
     {11, "zip_text", "ZIP text document", {"zip_text"}, {"zip"}, true, SourcePreview::RegisteredDataset},

@@ -22,8 +22,8 @@ Decoder block that the model runs several times in a row, with the same
 weights every time. Four passes through one Cyx node cost the computation of
 four blocks but only the parameters of one.
 
-**You need:** lessons 1 to 5 done, Python 3 to prepare the data, and the
-example folder `examples/cyxgraph/cyx_transformer_enwik8/`. A GPU helps: on
+**You need:** lessons 1 to 5 done and the example folder
+`examples/cyxgraph/cyx_transformer_enwik8/` (Python 3 only for step 5). A GPU helps: on
 a GTX 1050 Ti one epoch takes about 21 minutes; on a CPU it is much slower.
 
 ## What the Cyx Transformer Decoder is
@@ -50,23 +50,25 @@ download. In our tests on enwik8 the loop beat a stack with the same number
 of parameters, and lost to a stack with the same computation (which has more
 parameters). To spend fewer passes, train with a lower Repeat.
 
-## 1. Prepare the data
+## 1. Get the data
 
 enwik8 is the first 100 million bytes of an English Wikipedia dump (XML and
-wiki markup). It is not shipped with the Engine. In the example folder run:
+wiki markup). It is not shipped with the Engine. Download `enwik8.zip`
+(36 MB) from [the benchmark site](http://mattmahoney.net/dc/textdata.html)
+into the example folder's `data/` folder, for example:
 
 ```
-py -3 -I prepare_enwik8.py
+curl -o data/enwik8.zip http://mattmahoney.net/dc/enwik8.zip
 ```
 
-The script downloads `enwik8.zip` (36 MB) from
-[the benchmark site](http://mattmahoney.net/dc/textdata.html) into the
-folder's `data/` folder, or uses a copy you already have
-(`--source <path to enwik8 or enwik8.zip>`). It writes
-`data/enwik8_corpus.csv`: the first 5,000,000 characters cut into about
-2,800 rows of about 2,000 characters, each ending at a line end, with the
-columns `document_id`, `split` (always `train`) and `text`. Use
-`--chars 0` for all of enwik8 (20 times longer to train).
+Nothing to unzip or convert: the graph's **enwik8 corpus** Data Input
+reads the ZIP's one file as a **Text file** and cuts the first 5,000,000
+characters into 2,809 rows of about 2,000 characters, each ending at a line
+end, with the columns `document_id`, `split` (always `train`) and `text`.
+Double-click it to see the rows: **Use the first** sets how much of the
+text to use (0 for all of enwik8, 20 times longer to train) and **Piece
+length** the row length. See
+[A text file cut into documents](../main-window/data-input-formats.md#a-text-file-cut-into-documents).
 
 ## 2. Open the graph
 
@@ -167,6 +169,14 @@ py -3 -I make_graph.py --epochs 4 --width 256
 ```
 
 Compare two runs by their validation loss after the same number of epochs.
+
+To compare with a normal decoder, the example folder also has
+`plain_decoder_6.cyxgraph` (6 ordinary Transformer Decoder blocks: the same
+computation as the Cyx model, twice its block weights) and
+`plain_decoder_3.cyxgraph` (3 blocks: the same weights, half the
+computation). Everything else is the same, including the generation
+prompts and seed, so the generated text compares directly
+(`make_graph.py --layout plain --blocks N` writes them).
 
 ## Export
 

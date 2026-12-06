@@ -596,6 +596,7 @@ set(ENGINE_SOURCES
     src/gui/data_input_dialog_summary.cpp
     src/gui/data_input_dialog_sequence.cpp
     src/gui/data_input_dialog_source_options.cpp
+    src/gui/data_input_dialog_text_cut.cpp
     src/gui/data_input_dialog_cloud_source.cpp
     src/gui/data_input_dialog_apply.cpp
     src/gui/data_input_dialog_hdf5_restore.cpp
@@ -9061,10 +9062,25 @@ foreach(archive_input_target IN ITEMS cyxwiz-engine test_data_convert_pipeline_i
         test_pipeline_executor_operator_routing test_plugin_data_formats_input test_explore_plugins test_pipeline_operator_materializer_parity test_column_transform_operators test_fit_on_train_rows test_oracle_data test_portfolio_weights bench_linear_steps
         cyxwiz-bench-out-of-core test_text_arrow_materializer test_text_arrow_training_launch
         test_text_gui_training_launch)
-    target_sources(${archive_input_target} PRIVATE src/core/archive_text_source.cpp)
+    # A plain text file cut into documents (TOFIX248) reads ZIPs through it.
+    target_sources(${archive_input_target} PRIVATE src/core/archive_text_source.cpp src/core/plain_text_source.cpp)
     target_link_libraries(${archive_input_target} PRIVATE LibArchive::LibArchive)
 endforeach()
 set_target_properties(test_archive_text_source PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# A plain text file read as a table of documents (TOFIX248).
+add_executable(test_plain_text_source
+    tests/test_plain_text_source.cpp
+    src/core/plain_text_source.cpp
+    src/core/archive_text_source.cpp)
+target_compile_features(test_plain_text_source PRIVATE cxx_std_20)
+target_include_directories(test_plain_text_source PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_plain_text_source PRIVATE Arrow::arrow_shared LibArchive::LibArchive cyxwiz-backend)
+if(WIN32)
+    target_compile_definitions(test_plain_text_source PRIVATE NOMINMAX)
+endif()
+set_target_properties(test_plain_text_source PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME plain_text_source COMMAND test_plain_text_source)
 
 # Optional HTML provider is shared by all executables owning pipeline execution.
 foreach(html_target IN ITEMS cyxwiz-engine test_data_convert_pipeline_input test_pipeline_run_release

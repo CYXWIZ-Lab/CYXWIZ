@@ -12,6 +12,7 @@
 #include "sql_transform.h"
 #include "filter_condition.h"
 #include "archive_text_source.h"
+#include "plain_text_source.h"
 #include "html_document_text.h"
 #include "error_codes.h"
 #include "data_registry.h"
@@ -2480,6 +2481,10 @@ bool HasSupportedParameterValues(
             error = "DataInput skip_rows must be a non-negative integer";
             return false;
         }
+        if (source_type == "file" && file_type == "txt") {
+            PlainTextOptions text_options;
+            if (!ReadPlainTextOptions(parameters, text_options, error)) return false;
+        }
         if (source_type == "file" && file_type == "zip_text") {
             const auto member = parameters.find("archive_member");
             if (member == parameters.end() || member->second.empty()) {
@@ -4304,6 +4309,25 @@ bool PipelineExecutor::ExecuteDataInput(const Node& node, ExecutionContext& ctx)
                 auto table = LoadZipTextSelection(file_path, member->second, {},
                     [this] { return cancel_requested_.load(); });
                 arrow_dataset = register_projected(table, "DataInput ZIP text");
+            } else if (file_type == "txt") {
+                // One text cut into document_id, split, text rows: the same
+                // reader as the dialog's Apply, so both make this table.
+                PlainTextOptions text_options;
+                std::string text_error;
+                if (!ReadPlainTextOptions(node.parameters, text_options, text_error)) {
+                    ReportError(text_error);
+                    return false;
+                }
+                auto text = LoadPlainTextTable(file_path, text_options,
+                    [this] { return cancel_requested_.load(); });
+                spdlog::info("[Pipeline] DataInput text file {}{}: {} rows from {} of {} characters{}",
+                             std::filesystem::path(file_path).filename().string(),
+                             text.summary.member.empty() ? "" : " (" + text.summary.member + ")",
+                             text.summary.rows, text.summary.characters_used, text.summary.characters_total,
+                             text.summary.replaced ? ", " + std::to_string(text.summary.replaced) +
+                                                         " invalid byte sequences replaced"
+                                                   : "");
+                arrow_dataset = register_projected(text.table, "DataInput text file");
             } else if (file_type == "parquet") {
                 std::string load_status;
                 const auto backend = registry.LoadTabularParquet(

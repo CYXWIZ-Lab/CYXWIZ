@@ -10,6 +10,7 @@
 #include "core/async_task_manager.h"
 #include "core/csv_ingestion_options.h"
 #include "core/data_input_formats.h"
+#include "core/plain_text_source.h"
 #include "core/pipeline_runtime_capabilities.h"
 #include "core/project_data_path.h"
 #include "core/preparation_recipe.h"
@@ -1942,6 +1943,51 @@ void CheckTokenizerProjectVocabulary() {
     std::cout<<"Tokenizer project vocabulary passed\n";
 }
 
+// TOFIX248: a plain text file runs through Data Input as a Text file, cut
+// into document_id, split, text rows the Tokenizer's causal windows read,
+// the same table the dialog's reader makes; a .txt resolves to it by name.
+void CheckPlainTextDataInput() {
+    namespace fs=std::filesystem;
+    const auto dir=fs::temp_directory_path()/"cyxwiz_plain_text_input";
+    fs::remove_all(dir); fs::create_directories(dir);
+    std::string text;
+    for (int i=0;i<200;++i) text+="line "+std::to_string(i)+" of the corpus\n";
+    const auto bare=dir/"corpus", txt=dir/"corpus.txt";
+    { std::ofstream file(bare,std::ios::binary); file<<text; }
+    { std::ofstream file(txt,std::ios::binary); file<<text; }
+    const auto graph=[](const fs::path& path, const std::string& type, const std::string& split) {
+        return R"({"nodes":[{"id":94001,"type":"DataInput","name":"Text","parameters":{"source_type":"file","file_type":")"+type+
+            R"(","file_path":")"+JsonEscapePath(path.string())+R"(","text_piece_chars":"300","text_max_chars":"5000","text_split_label":")"+split+
+            R"("}},{"id":94002,"type":"TextTokenizer","name":"Windows","parameters":{"text_col":"text","document_id_col":"document_id","split_col":"split","output_mode":"causal_windows","tokenizer_type":"2","lowercase":"false","max_length":"16","max_vocab_size":"64","min_word_freq":"1","vocab_build_if_missing":"false","vocab_file":""}}],"links":[{"start_node":94001,"end_node":94002}]})";
+    };
+    cyxwiz::PlainTextOptions options;
+    options.piece_chars=300; options.max_chars=5000;
+    const auto expected=cyxwiz::BuildPlainTextTable(text,options).table;
+    for (const auto& [path,type] : std::vector<std::pair<fs::path,std::string>>{{bare,"txt"},{txt,"auto"}}) {
+        cyxwiz::PipelineExecutor executor;
+        Check(executor.ExecutePipeline(graph(path,type,"train")),
+              "text file -> Tokenizer causal windows ("+type+"): "+executor.GetLastError());
+        auto& registry=cyxwiz::DataRegistry::Instance();
+        const auto input=registry.GetArrowDataset("ds_datainput_94001");
+        Check(input && input->GetArrowTable()->Equals(*expected),
+              "Train's table equals the dialog reader's ("+type+")");
+        const auto windows=registry.GetArrowDataset("ds_operator_TextTokenizer_94002");
+        Check(windows && windows->GetArrowTable()->num_rows()>0 && windows->GetArrowTable()->GetColumnByName("token_ids"),
+              "causal windows from the cut text ("+type+")");
+        registry.UnloadDataset("ds_datainput_94001");
+        registry.UnloadDataset("ds_operator_TextTokenizer_94002");
+    }
+    {
+        cyxwiz::PipelineExecutor executor;
+        Check(!executor.ExecutePipeline(graph(bare,"txt","training")) &&
+                  executor.GetLastError().find("text_split_label")!=std::string::npos,
+              "a bad split label is named (got: "+executor.GetLastError()+")");
+    }
+    fs::remove_all(dir);
+    cyxwiz::AsyncTaskManager::Instance().Shutdown();
+    std::cout<<"Plain text Data Input passed\n";
+}
+
 void CheckExportPathBase() {
     // New export nodes resolve a relative path against the project root, like
     // Data Input; nodes without path_base (older graphs) keep the exports folder.
@@ -2953,6 +2999,8 @@ int main(int argc, char** argv) {
     if(argc==1) { CheckNodeRunFacts(); CheckSqlPartQueries(); CheckGuidedOperations(); }
     if(argc==1) CheckExportPathBase();
     if(argc==1) CheckTokenizerProjectVocabulary();
+    if(argc==2 && std::string(argv[1])=="--plain-text") { CheckPlainTextDataInput(); return 0; }
+    if(argc==1) CheckPlainTextDataInput();
     if (argc == 2 &&
         std::string(argv[1]) == "--async-task-terminal-contract") {
         CheckAsyncTaskTerminalContract();
