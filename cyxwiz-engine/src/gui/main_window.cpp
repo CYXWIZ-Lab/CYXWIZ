@@ -741,7 +741,11 @@ MainWindow::MainWindow()
             else if (node->type == gui::NodeType::PluginCustom && !node->extension_type_id.empty())
                 node_info_panel_->ShowCanvasExtension(node->extension_type_id);
             else
-                node_info_panel_->ShowCanvasNode(node->type);
+                node_info_panel_->ShowCanvasNode(node->type, node->id);
+        });
+        // The Info panel reads the shown node's values each frame (TOFIX249).
+        node_info_panel_->SetNodeLookup([this](int id) -> const gui::MLNode* {
+            return node_editor_ ? node_editor_->GetNodeForConfiguration(id) : nullptr;
         });
     }
     cloud_dataset_manager_panel_ = std::make_unique<gui::CloudDatasetManagerPanel>();

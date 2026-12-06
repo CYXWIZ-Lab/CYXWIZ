@@ -91,13 +91,27 @@ panel** has **Show Recent**, **Show the last** N **nodes** (8 by default,
 ## The Info panel
 
 The **Info** panel (menu name **Node Info**: **View > Panels > Workspace >
-Node Info**) shows a node's description, support, ports with their types,
-parameters and an example. Hover a card to preview a node there ("Preview -
-click the node to keep it here"); click a card, or a node on the canvas, to
-keep it. A canvas node that is removed leaves the Info panel.
+Node Info**) shows a node's name, its labels (workflow, training role,
+support state) and its one-line description. Hover a card to preview a node
+there ("Preview - click the node to keep it here"); click a card, or a node
+on the canvas, to keep it. A canvas node that is removed leaves the Info
+panel.
 
-The Info panel lists parameters by their stored key (for example `units`),
-while Properties shows the readable name ("Units").
+- **More about this node** (closed until you click it): the full
+  description, support, ports with their types, parameters and an example.
+- **How it works** (only on some nodes; the first is the Cyx Transformer
+  Decoder): an animation of what the node does inside the Engine, with that
+  node's own settings. **Training** and **Generating** switch what it shows;
+  the buttons start it again, pause it and go one step at a time. A caption
+  says what each step does, and the facts under it (weights, compute,
+  caches) are worked out from the node's settings. They change as you edit
+  the node in Properties. A hover in the Nodes panel, where there is no node
+  yet, shows an example and says so.
+
+For a node on the canvas, the parameters show that node's values, with
+the default beside each one you changed. For a card in the Nodes panel they
+show the defaults. The Info panel lists parameters by their stored key (for
+example `units`), while Properties shows the readable name ("Units").
 
 ## Limits
 

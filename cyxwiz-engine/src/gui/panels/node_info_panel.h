@@ -1,12 +1,18 @@
 #pragma once
 
 #include "../../core/extension_node_presentation.h"
+#include <map>
 #include <optional>
 #include <string>
 #include "../panel.h"
 #include "../../core/node_metadata.h"
+#include "node_info_explainer.h"
 #include <imgui.h>
 #include <functional>
+
+namespace gui {
+struct MLNode;
+}
 
 namespace cyxwiz {
 
@@ -57,9 +63,13 @@ public:
      * and cleared by CanvasNodeRemoved when that node is gone (deleted,
      * undone). A click in the Nodes panel since then is kept.
      */
-    void ShowCanvasNode(NodeType type);
+    // `node_id`: the canvas node, read each frame through the node lookup so
+    // its parameters and "How it works" follow Properties edits (TOFIX249).
+    void ShowCanvasNode(NodeType type, int node_id = -1);
     void ShowCanvasExtension(const std::string& type_id);
     void CanvasNodeRemoved();
+    // Finds a canvas node by id (nullptr when it is gone).
+    void SetNodeLookup(std::function<const gui::MLNode*(int)> lookup) { node_lookup_ = std::move(lookup); }
 
     /**
      * Clear the current selection (show placeholder)
@@ -79,7 +89,6 @@ public:
 private:
     // Render sections
     void RenderHeader();
-    void RenderDescription();
     void RenderSupport();
     void RenderPorts();
     void RenderParameters();
@@ -112,6 +121,18 @@ private:
     int preview_extension_frame_ = -10;
     const ExtensionInfoFacts* facts_ = nullptr;  // this frame's, when an extension node is shown
     bool from_canvas_ = false;  // the pinned node is a canvas node's
+
+    // The canvas node shown (TOFIX249): its values over the type's defaults,
+    // rebuilt each frame; null values_ = no node (a hover or a Nodes panel
+    // click), so parameters show their defaults and How it works an example.
+    int canvas_node_id_ = -1;
+    std::function<const gui::MLNode*(int)> node_lookup_;
+    const std::map<std::string, std::string>* values_ = nullptr;
+    std::map<std::string, std::string> node_values_;
+    void RenderMore();
+    bool more_open_ = false;        // "More about this node": closed (owner 2026-12-06)
+    bool how_open_ = true;          // "How it works"
+    NodeInfoExplainer explainer_;
 };
 
 } // namespace cyxwiz

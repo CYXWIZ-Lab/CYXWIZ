@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 409 | 269 |
+| Engine tests | 410 | 270 |
 | Backend unit tests (`cyxwiz-tests`) | 69 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 9 modules | see below |
@@ -453,6 +453,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_live_graph_compile` | LiveGraphCompile scheduling: a compile made while training ran skips the parameter count. | yes |
 | `test_ml_primitive_coverage_matrix` | Checks `core/metric_learning_metrics.h` *(no description in the source yet)* | no |
 | `test_node_contract_gates` | Checks `core/node_metadata_registry.h` *(no description in the source yet)* | no |
+| `test_node_explainer_cyx_decoder` | The Cyx Transformer Decoder's "How it works" in the Info panel. | yes |
 | `test_node_palette` | Where the palettes put a node. | yes |
 | `test_node_presets` | Node presets: built-ins, the saved store's round trip, replacement by name, and applying a preset to a node. | yes |
 | `test_node_result_plan` | Plot node result lane plan. | yes |
