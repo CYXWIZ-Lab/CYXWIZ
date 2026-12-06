@@ -86,6 +86,43 @@ in `/blobs/labels`; `make_metric_blobs_h5.py` beside it writes it with
 h5py. The template `examples/cyxgraph/blobs_hdf5_classifier.cyxgraph`
 trains a classifier from it.
 
+## A text file cut into documents
+
+A language model trains on one long text (a book, a dump such as enwik8).
+Data Input reads it as **Text file**: a `.txt`, a file of plain UTF-8 text
+whose name has no known extension, or the one file in a ZIP (read in
+place, not unpacked to disk). It cuts the text into rows of
+`document_id` (`doc000001`, `doc000002`, ...), `split` and `text`: the table
+a **Text Tokenizer** in character or causal-window mode reads.
+
+In **Format options**:
+
+- **File in the ZIP**: the file to read; a ZIP holding one file has it
+  chosen. A ZIP of several files is read as *ZIP text document* (one row per
+  file) unless you choose **Text file** in **Format**.
+- **Bytes that are not UTF-8**: **Stop with an error** (the default: the
+  file is not loaded, and the error gives the first such byte) or
+  **Replace them** (each such byte sequence becomes the replacement
+  character U+FFFD, and the load says how many). Under it the dialog says
+  whether this text has any.
+
+In **2. Cut the text into rows**:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Use the first** N characters | 0 (all) | Reads only the start of the text; *of 99,621,832* says how much there is. |
+| **Piece length** | 2,000 characters | Each row's length. A row ends after the last line end in its second half, so lines stay whole; 0 puts the whole text in one row. |
+| **Split label** | train | The `split` value of every row. A Tokenizer that builds its vocabulary needs train rows; the graph's **Data Split** makes validation and test from the windows. |
+
+**Result** reads the file with these settings and shows the row count
+(*2,809 rows, about 1,780 characters each*) and the first three rows.
+Apply and Train cut the file the same way, so a run gets this table.
+
+Characters are counted as characters, not bytes. The whole text is read
+into memory: a text larger than a quarter of the data budget is refused
+with both sizes. A ZIP's file is not held to the 16 MiB limit of *ZIP text
+document*.
+
 ## Text needs a node that turns it into numbers
 
 Data Input loads text and its label; a node after it turns the text into

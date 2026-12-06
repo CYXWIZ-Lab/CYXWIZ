@@ -140,8 +140,8 @@ int main() {
         // Decoder-only causal LM on token windows (text corpus -> Tokenizer)
         root / "text" / "causal_lm_decoder_generation_experiment.cyxgraph",
         root / "task50_gpt_generation_controls" / "causal_lm_decoder_generation_experiment.cyxgraph",
-        // The Cyx Transformer Decoder on enwik8 (TOFIX124); its data is
-        // prepared by the folder's prepare_enwik8.py, not shipped.
+        // The Cyx Transformer Decoder on enwik8 (TOFIX124); it reads
+        // data/enwik8.zip as a Text file (TOFIX248), not shipped.
         root / "cyx_transformer_enwik8" / "cyx_transformer_enwik8.cyxgraph",
         root / "cats_dogs_resnet_scratch.cyxgraph",
         root / "cats_dogs_image_filter.cyxgraph",

@@ -1,7 +1,8 @@
 """Writes cyx_transformer_enwik8.cyxgraph: a character-level enwik8 model built
 around the Cyx Transformer Decoder.
 
-  Data Input (data/enwik8_corpus.csv) -> Tokenizer (characters, causal windows)
+  Data Input (data/enwik8.zip as a Text file: the first --chars characters
+  cut into rows of about 2,000) -> Tokenizer (characters, causal windows)
   -> Data Split 90/5/5 -> Data Loader -> Embedding
   -> Transformer Decoder -> Cyx Transformer Decoder (Repeat 4, step embedding)
   -> Transformer Decoder
@@ -24,7 +25,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-parser.add_argument("--corpus", type=Path, default=HERE / "data" / "enwik8_corpus.csv")
+parser.add_argument("--corpus", type=Path, default=HERE / "data" / "enwik8.zip",
+                    help="enwik8.zip as downloaded, or the unzipped enwik8")
+parser.add_argument("--chars", type=int, default=5_000_000, help="characters used from the start of enwik8; 0 = all")
+parser.add_argument("--doc-chars", type=int, default=2000, help="characters per row (document)")
 parser.add_argument("--out", type=Path, default=HERE / "cyx_transformer_enwik8.cyxgraph")
 parser.add_argument("--epochs", type=int, default=2)
 parser.add_argument("--batch", type=int, default=32)
@@ -62,9 +66,14 @@ block = {
 looped = dict(block, repeat=str(args.repeat), step_signal=args.step_signal)
 
 nodes = [
+    # A Text file (TOFIX248): the Engine reads the ZIP's one file and cuts it
+    # into document_id, split, text rows, each ending at a line end.
     (1, DATA_INPUT, 0, "enwik8 corpus", {
-        "configured": "true", "dataset_name": "enwik8_corpus", "delimiter": ",", "file_category": "text",
-        "file_path": corpus_path, "file_type": "csv", "has_header": "true", "source_type": "file",
+        "configured": "true", "dataset_name": "enwik8", "file_category": "text",
+        "file_path": corpus_path, "file_type": "txt", "source_type": "file",
+        "archive_member": "enwik8" if corpus.suffix.lower() == ".zip" else "",
+        "text_max_chars": str(args.chars), "text_piece_chars": str(args.doc_chars),
+        "text_split_label": "train", "text_invalid_utf8": "stop",
         "text_column": "text", "text_label_column": "", "text_layout": "0", "token_column": "token_ids",
         "sentence_id_column": "document_id"}),
     (2, TOKENIZER, 22, "Characters (causal windows)", {

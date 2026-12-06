@@ -47,7 +47,8 @@ struct Documents { std::vector<std::string> texts; std::string archive_hash; };
 Documents ReadDocuments(const std::filesystem::path& path,
                              const std::vector<std::string>& members,
                              const ArchiveTextLimits& limits,
-                             const std::function<bool()>& cancelled) {
+                             const std::function<bool()>& cancelled,
+                             bool require_utf8 = true) {
     const auto check_cancel = [&] {
         if (cancelled && cancelled()) throw std::runtime_error("Archive text: cancelled");
     };
@@ -132,7 +133,7 @@ Documents ReadDocuments(const std::filesystem::path& path,
         if (!found[i]) throw std::runtime_error("Archive text: selected member not found: " + members[i]);
     static const bool initialized = [] { arrow::util::InitializeUTF8(); return true; }();
     (void)initialized;
-    for (size_t i = 0; i < results.size(); ++i) {
+    for (size_t i = 0; i < results.size() && require_utf8; ++i) {
         check_cancel();
         if (results[i].find('\0') != std::string::npos || !arrow::util::ValidateUTF8(results[i]))
             throw std::runtime_error("Archive text: selected member must be UTF-8 text without NUL: " + members[i]);
@@ -147,6 +148,37 @@ std::string ReadZipTextMember(const std::filesystem::path& path,
                              const ArchiveTextLimits& limits,
                              const std::function<bool()>& cancelled) {
     return ReadDocuments(path, {member}, limits, cancelled).texts.front();
+}
+
+std::string ReadZipMemberBytes(const std::filesystem::path& path,
+                               const std::string& member,
+                               const ArchiveTextLimits& limits,
+                               const std::function<bool()>& cancelled) {
+    return ReadDocuments(path, {member}, limits, cancelled, false).texts.front();
+}
+
+std::vector<std::string> ListZipFileMembers(const std::filesystem::path& path, size_t max_entries) {
+    std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), archive_read_free);
+    if (!reader) throw std::runtime_error("Archive text: cannot allocate ZIP reader");
+    Require(archive_read_support_format_zip(reader.get()), reader.get(), "enable ZIP");
+#ifdef _WIN32
+    Require(archive_read_open_filename_w(reader.get(), path.c_str(), 65536), reader.get(), "open ZIP");
+#else
+    Require(archive_read_open_filename(reader.get(), path.c_str(), 65536), reader.get(), "open ZIP");
+#endif
+    std::vector<std::string> files;
+    size_t entries = 0;
+    archive_entry* entry = nullptr;
+    for (;;) {
+        const auto status = archive_read_next_header(reader.get(), &entry);
+        if (status == ARCHIVE_EOF) break;
+        Require(status, reader.get(), "read header");
+        if (++entries > max_entries) throw std::runtime_error("Archive text: entry limit exceeded");
+        const char* name = archive_entry_pathname_utf8(entry);
+        if (name && archive_entry_filetype(entry) == AE_IFREG) files.emplace_back(name);
+        Require(archive_read_data_skip(reader.get()), reader.get(), "skip member");
+    }
+    return files;
 }
 
 namespace {

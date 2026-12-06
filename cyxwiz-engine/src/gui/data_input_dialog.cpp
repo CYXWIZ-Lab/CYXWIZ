@@ -209,6 +209,22 @@ DataInputDialog::DataInputDialog(MLNode* node)
                 node_->parameters["file_category"],
                 file_category_);
         }
+        // A Text file (TOFIX248): its cut settings; it is always text.
+        if (IsTextFileSource()) {
+            cyxwiz::PlainTextOptions text_options;
+            std::string text_error;
+            if (cyxwiz::ReadPlainTextOptions(node_->parameters, text_options, text_error)) {
+                text_max_chars_ = text_options.max_chars;
+                text_piece_chars_ = text_options.piece_chars;
+                text_replace_invalid_ = text_options.replace_invalid;
+                const auto& labels = cyxwiz::PlainTextSplitLabels();
+                for (size_t i = 0; i < labels.size(); ++i)
+                    if (text_options.split == labels[i]) text_split_idx_ = static_cast<int>(i);
+            }
+            file_category_ = FileCategory::Text;
+            text_layout_ = TextLayout::SingleFile;
+            format_options_open_ = true;
+        }
         LoadSequenceSettings();
         if (strlen(file_path_) > 0) {
             RefreshColumnList();
