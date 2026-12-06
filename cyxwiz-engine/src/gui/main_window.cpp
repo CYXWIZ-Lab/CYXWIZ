@@ -53,6 +53,7 @@
 #include "../core/compute_runtime_paths.h"
 #include "../core/user_folders.h"
 #include "../core/execution_device_preferences.h"
+#include <cyxwiz/gpu_execution_modes.h>
 #include "../core/keyboard_shortcuts.h"
 #include "../extension/python/python_node_factory.h"
 #include "../extension/python/python_node_provider.h"
@@ -5666,6 +5667,11 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
     }
 
     try {
+        // The selected route's resolution, before the compiler asks the
+        // providers about it: the compiler and the readiness preview below
+        // read this one answer. The devices are enumerated only when none was
+        // read since the selection changed, never on each Compile.
+        (void)cyxwiz::EnsureExecutionRouteResolution();
         cyxwiz::GraphCompiler compiler;
         cyxwiz::TrainingConfiguration config = compiler.Compile(nodes, links);
 
@@ -5675,15 +5681,34 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         compile_result_rl_ = config.rl;
         // Launch readiness (data columns, device qualification, row limits):
         // reported by Compile, and therefore also before Train starts.
-        // An RL graph on a GPU route with small networks: advice, never a switch (TOFIX206)
+        // An RL graph on a GPU route: how its networks will compute and why
+        // (a missing provider with what to do, or the small-network advice
+        // where that is the cause); a note, never a switch (TOFIX206)
         if (config.is_valid && config.rl) {
             const auto [first_units, second_units] = cyxwiz::RLNetworkUnits(*config.rl);
             const auto route = cyxwiz::PreviewRequestedRouteTrainingReadiness();
+            if (route.route_unresolved) {
+                // A model graph reads it in its launch readiness (below)
+                cyxwiz::ValidationIssue issue;
+                issue.level = cyxwiz::IssueLevel::Warning;
+                issue.node_id = config.rl->learner_node_id;
+                issue.node_name = cyxwiz::RLAlgorithmName(config.rl->algorithm);
+                issue.message = route.message;
+                compile_result_issues_.push_back(std::move(issue));
+            }
+            // Strict + path, where the networks' expected path on the route is a shipped provider
+            const cyxwiz::DeclaredComputePath* networks_path =
+                cyxwiz::FindDeclaredComputePath(cyxwiz::GpuOperationFamily::FusedMlp, route.type);
+            const bool path_required =
+                cyxwiz::RequiresExpectedComputePath(
+                    cyxwiz::GetSessionExecutionPolicy().value_or(cyxwiz::ExecutionPolicy::Compatibility)) &&
+                networks_path && cyxwiz::ComputePathRunsOnProvider(*networks_path) &&
+                networks_path->status == cyxwiz::ComputePathStatus::Shipped;
             const std::string advice = route.route_available
                 ? cyxwiz::rl_device::CompileAdvice(
                       cyxwiz::rl_device::BackendWord(cyxwiz::ExecutionDeviceSelectionBackendName(route.type)),
                       first_units, second_units,
-                      cyxwiz::FusedNetworksExpected(*config.rl, route.type, route.device_id))
+                      cyxwiz::ForecastRLNetworks(*config.rl, route.type, route.device_id), path_required)
                 : std::string();
             if (!advice.empty()) {
                 cyxwiz::ValidationIssue issue;

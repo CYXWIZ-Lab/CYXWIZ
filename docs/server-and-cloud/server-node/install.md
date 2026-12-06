@@ -7,9 +7,10 @@ audience: operator
 status: experimental
 since: 1.0.8
 owner: server-and-cloud
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-06
 related:
   - run-a-server-node.md
+  - ../../concepts/provider-checks.md
   - sign-in.md
   - ../ports.md
   - ../../install/gpu-packs.md
@@ -92,6 +93,59 @@ the node can take training jobs:
 Then run `--benchmark` once. It measures training throughput on every
 verified route and saves the result; the node reports it when it
 registers, so nodes are ranked by measured speed.
+
+## GPU provider checks
+
+When the Engine's or the installer's **Verify** has checked the GPU providers
+of a device (see [Verify checks the GPU providers](../../concepts/provider-checks.md)),
+`--doctor` prints one `Provider check` line per check:
+
+```text
+  OK    Provider check: arrayfire_cuda:0 recurrent: cyxwiz.nvidia-cublas-cell verified
+  WARN  Provider check: arrayfire_cuda:0 attention_normalization: cyxwiz.nvidia-cublas-cell failed - provider_failed_verification at parity: largest difference 0.31
+```
+
+Each line names the route, the operation family, the provider and the result
+(verified, failed, timed out, crashed, absent, not checked), and for any
+result but verified the reason code, the check step and what it found. A
+provider line is never a FAIL: the node still takes jobs, and ArrayFire runs
+what a provider left out would have. A route with no provider results prints
+no provider line.
+
+A check counts for this node only when it was made with the provider module
+the node loads (same file, version and SHA-256). A check made with another
+module, for example by an Engine installed elsewhere on the machine, is a
+WARN that says so and what differs, even when its result was verified:
+
+```text
+  WARN  Provider check: arrayfire_cuda:0 recurrent: cyxwiz.nvidia-cublas-cell verified with another provider module than this node loads (the module's SHA-256 differs from the one checked); not verified for this node's module
+```
+
+A check on a route whose evidence is no longer current (a new driver, a
+changed GPU pack) is a WARN that names the reason.
+
+The daemon applies the same results when it starts, after it has loaded the
+route evidence and found its devices, and logs one line at Info ("Provider
+checks applied: ..."): a provider whose check failed, timed out or crashed
+on a device, for the provider module the daemon loads, is left out on that
+device for every operation. Results checked against another module (after a
+GPU pack or node update) change nothing, and a provider with no results is
+used. The `--benchmark` route measurement applies them the same way, so it
+measures the path jobs take.
+
+## What the node reports at registration
+
+Per verified route: the backend and device, the device's identity, driver
+and runtime, whether every route operation passed, the training benchmark,
+and each provider check of the route (operation family, provider, the
+entry's status, the provider module's version and SHA-256, the result, and
+the reason when not verified). The environment fingerprint, also attached to
+every job result, covers the build, the OS, each route's identity, driver,
+runtime and verdict, and each provider check's module (file, version, ABI,
+SHA-256) and result. It changes when a provider module is updated or a check
+gives another result; the time a check took, its measured difference and its
+wording do not change it, and a route with no provider results adds nothing
+to it. The central server does not choose nodes by provider checks.
 
 ## Next
 

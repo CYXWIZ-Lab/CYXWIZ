@@ -109,6 +109,9 @@ struct RunFacts {
     bool has_policy = false;  // a trained policy to play or save
     rl_device::RunDevice device;
     std::string compute_path;  // "ArrayFire operations (...)"
+    // The run's record against the expected path, in one line
+    // (ComputePathRecordLine): "Compute path as expected on CUDA: ..."
+    std::string compute_record;
     std::string device_note;   // rl_device::DashboardNote
     std::string reference_label;  // "SB3 2.7.1, 3 seeds"; empty: none for these settings
     std::optional<double> reference_now;  // the reference's return at the last update's step

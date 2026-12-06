@@ -231,3 +231,5 @@ shuts the plugins down, unloads them, and shuts the backend down last.
 - [Plugin system](plugin-system.md)
 - [The protocol](../protocol.md)
 - [Compute back ends and neural providers](compute-back-ends.md)
+- [The compute path standard](compute-path-standard.md)
+

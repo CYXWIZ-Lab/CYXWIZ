@@ -65,6 +65,7 @@ int main() {
         Require(metadata.value("tokenizer_sha256", "") == "abc123", "tokenizer provenance written");
         Require(metadata.value("context", 0) == 256, "context provenance written");
         Require(!metadata.contains("initialized_from"), "no warm-start provenance on a fresh run");
+        Require(!metadata.contains("compute_path"), "no compute path record when the run set none");
 
         // Weights arrive exactly; the source checkpoint's learning rate is not applied.
         std::string error;
@@ -108,10 +109,19 @@ int main() {
         {
             CheckpointManager manager((run.parent_path() / "train-2").string());
             manager.SetProvenance("abc123", 512, best.string());
+            // The run's compute path record so far, as the executor sets it before each save
+            manager.SetComputePath(
+                R"({"policy":"strict_path","requested_device":"cuda:0","parts":[{"family":"recurrent","expected":"cyxwiz.nvidia-cublas-cell","ran":"cyxwiz.nvidia-cublas-cell"}]})");
             Require(!manager.SaveCheckpoint(*target, nullptr, TrainingMetrics{}, "best").empty(), "save warm-started");
             const auto reloaded = manager.LoadCheckpoint(*Model(3), nullptr, "best");
             Require(reloaded && reloaded->initialized_from == best.string() && reloaded->context == 512 &&
                     reloaded->tokenizer_sha256 == "abc123", "provenance round trip");
+            const auto written = ReadJson(run.parent_path() / "train-2" / "best" / "metadata.json");
+            Require(written.contains("compute_path") && written["compute_path"]["policy"] == "strict_path" &&
+                        written["compute_path"]["parts"][0]["family"] == "recurrent",
+                    "the compute path record is written into the checkpoint's metadata");
+            const auto record = nlohmann::json::parse(reloaded->compute_path_json, nullptr, false);
+            Require(record.is_object() && record == written["compute_path"], "and comes back with the checkpoint");
         }
         // BatchNorm's running statistics are state, not trained: named as
         // such, saved with the weights, and a checkpoint from before they

@@ -56,7 +56,9 @@ SDK installs, with the types it declares, is listed in
 Namespaces: `cyxwiz::plugin` for the plugin API, `cyxwiz` for `Module`,
 `Tensor` and `ExtensionShapeResult`.
 
-The SDK has no ArrayFire, ImGui, spdlog or JSON headers. Members whose
+The SDK has no ArrayFire, spdlog or JSON headers. It carries the Engine's own
+Dear ImGui (`include/imgui`, `lib/imgui`) for plugins with panels, as the
+CMake target `CyxWiz::PluginImGui` (section 9). Members whose
 signature uses `af::` types are declared in `cyxwiz/tensor.h` but cannot be
 called from a plugin built against the SDK.
 
@@ -348,8 +350,50 @@ not trainable tensors.
 
 A panel draws with ImGui inside the Engine's ImGui context
 (`SetImGuiContext`, section 4), so the plugin must be compiled against
-exactly the ImGui version and configuration the Engine uses. The SDK has no
-ImGui: panels can only be built inside the CyxWiz source tree.
+exactly the ImGui version and configuration the Engine uses. The SDK ships
+that ImGui: link `CyxWiz::PluginImGui` beside `CyxWiz::PluginSDK`.
+
+<!-- excerpt: plugins/examples/panel_example/CMakeLists.txt -->
+```cmake
+target_link_libraries(panel_example PRIVATE CyxWiz::PluginSDK CyxWiz::PluginImGui)
+```
+
+Linking `CyxWiz::PluginImGui` defines `CYXWIZ_PLUGIN_IMGUI`, and the build
+fingerprint then names the ImGui the plugin was built with (`imgui=`: its
+version, docking, and the sizes of the structures a configuration change
+alters). The Engine refuses a plugin built with another ImGui, with both
+values in the message, instead of loading it and crashing as it draws. An
+Engine release that moves to another ImGui makes plugins with panels rebuild
+against its SDK; its release notes say so. A plugin that does not link
+`CyxWiz::PluginImGui` has no `imgui` value and is not affected, whatever
+ImGui is on its include path.
+
+With `CYXWIZ_PLUGIN_IMGUI` defined, the plugin headers include `<imgui.h>`
+before your own includes. To use ImGui's vector operators
+(`imgui_internal.h`), set `IMGUI_DEFINE_MATH_OPERATORS` as a compile
+definition, not with `#define` in a source file:
+
+<!-- not compiled: one line of a plugin's own CMakeLists -->
+```cmake
+target_compile_definitions(my_plugin PRIVATE IMGUI_DEFINE_MATH_OPERATORS)
+```
+
+Rules for drawing:
+
+- Draw only inside `RenderPanel` (and `RenderPreferences`), on the UI thread.
+- Set the context in `SetImGuiContext` with
+  `ImGui::SetCurrentContext(static_cast<ImGuiContext*>(ctx))`. Never create
+  or destroy an ImGui context.
+- Use `PluginUi` for buttons and number fields, so the panel looks like the
+  Engine's.
+- An OpenGL texture you create is drawn with `ImGui::Image`; create and
+  delete it inside `RenderPanel`, where the Engine's OpenGL context is
+  current. A plugin that makes its own OpenGL context (for drawing off
+  screen) makes the Engine's current again before it returns.
+
+The example plugin `plugins/examples/panel_example` (a damped spring with
+typed fields and a plot) is built from the installed SDK alone by
+`scripts/sdk/check_plugin_sdk.sh`.
 
 #### Drawing with the Engine's widgets: `PluginUi` (API 1.4)
 
@@ -666,8 +710,13 @@ plugin_sdk --prefix <folder>` installs the SDK.
 ## 12. `cyxwiz-plugin-check`
 
 ```
-cyxwiz-plugin-check [--open <file>]... <plugin folder> [<plugin folder> ...]
+cyxwiz-plugin-check [--scratch] [--open <file>]... <plugin folder> [<plugin folder> ...]
 ```
+
+Loading a plugin copies its library into your plugin cache and reads your
+plugin settings, as the Engine does. `--scratch` runs the check in a user
+profile of its own, removed at the end, so your cache, settings and
+permissions stay as they were: use it in scripts and CI.
 
 The tool is `runtime/base/<base>/cyxwiz-plugin-check` (`.exe`). Start it
 with `cyxwiz-cli plugin-check <plugin folder> ...` from the installation
@@ -695,9 +744,13 @@ For each folder it:
    prints *ok node ...* or *FAIL node ...* (*refuses every input shape the
    check uses* when it accepts neither);
 6. lists the plugin's dataset formats and analytics (*ok dataset format
-   ...*, *ok analytic ...*), prints *FAIL not added: &lt;reason&gt;* for each
-   node, format or analytic the Engine refused, and *FAIL the plugin
-   registered no nodes, dataset formats or analytics* when there is none;
+   ...*, *ok analytic ...*); creates two copies of each environment, resets
+   them and steps them with mid-range actions, every value finite (*ok
+   environment ...*); lists its panels (*ok panel &lt;id&gt; (&lt;title&gt;), not
+   drawn here*: the check has no window); prints *FAIL not added:
+   &lt;reason&gt;* for each node, format or analytic the Engine refused, and
+   *FAIL the plugin registered no nodes, dataset formats, analytics,
+   environments or panels* when there is none;
 7. for each `--open <file>`, when the plugin adds a dataset format: picks
    the format as Data Input does (extension, then `CanLoad`), reads every
    batch, validates the table, prints *ok open &lt;file&gt; as &lt;format&gt;:

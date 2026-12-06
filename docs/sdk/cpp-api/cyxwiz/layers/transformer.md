@@ -70,6 +70,16 @@ Sequential: x + attn, then + ffn. Parallel (GPT-J, PaLM; pre-norm only): y = x +
 - `Mlp`: down(act(up(x)))
 - `Gated`: down(act(gate(x)) \* up(x)): sigmoid=GLU, ReLU=ReGLU, GELU=GEGLU, SiLU=SwiGLU
 
+## TransformerStepSignal
+
+`enum class cyxwiz::TransformerStepSignal`
+
+What tells a repeated block (repeat > 1) which pass it is on: None: x_{k+1} = block(x_k). StepEmbedding: a learned [repeat, d_model] table, zero at start; row k is added before pass k. InputInjection: the block's own input is added again before passes 2..repeat (no parameters).
+
+- `None`
+- `StepEmbedding`
+- `InputInjection`
+
 ## TransformerBlockOptions
 
 `struct cyxwiz::TransformerBlockOptions`
@@ -90,6 +100,8 @@ Sequential: x + attn, then + ffn. Parallel (GPT-J, PaLM; pre-norm only): y = x +
 - `float attn_logit_softcap = 0.0f`: Self-attention logit soft-cap (Gemma 2); 0 disables.
 - `int sliding_window = 0`: Each position attends to at most this many most recent positions including itself (Mistral); 0 = full causal attention.
 - `int num_kv_heads = 0`: Key/value heads for grouped-query attention; 0 = num_heads (standard).
+- `int repeat = 1`: Looped block (Cyx Transformer Decoder): apply the block this many times with one set of weights; 1 = one pass. Decoder-only path.
+- `TransformerStepSignal step_signal = TransformerStepSignal::None`: Needs repeat > 1.
 - `bool IsClassic() const`
 
 ## TransformerDecoderLayer
@@ -119,4 +131,12 @@ Sequential: x + attn, then + ffn. Parallel (GPT-J, PaLM; pre-norm only): y = x +
 
 In `cyxwiz`:
 
+- `bool TransformerStepSignalFromName(const std::string& name, TransformerStepSignal& out)`: Step signal names shared by the Engine, pycyxwiz and exports: none, step_embedding, input_injection. FromName returns false for others.
+- `const char* TransformerStepSignalName(TransformerStepSignal signal)`
 - `bool TransformerFfnActivationFromName(const std::string& name, ActivationType& out)`: Feed-forward activation names shared by the Engine, pycyxwiz and exports: relu, gelu (tanh approximation), gelu_exact (erf), silu, mish, elu, selu, leaky_relu, sigmoid, tanh, hardswish, squared_relu. Returns false for others.
+
+## Constants and variables
+
+In `cyxwiz`:
+
+- `constexpr int kTransformerMaxRepeat = 64`: Largest repeat a block accepts.

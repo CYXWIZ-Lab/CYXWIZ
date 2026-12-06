@@ -19,6 +19,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(CyxWizWindowsResources)
 include(CyxWizTestScratchUserFolders)
 include(CyxWizHttplib)
+include(CyxWizProviderTable)
 
 # Build options
 option(CYXWIZ_BUILD_ENGINE "Build CyxWiz Engine (Desktop Client)" ON)
@@ -538,6 +539,8 @@ if(CYXWIZ_BUILD_ENGINE)
     add_subdirectory(plugins/examples/image_nodes)
     add_subdirectory(plugins/examples/activation_nodes)
     add_subdirectory(plugins/examples/data_formats)
+    # A plugin with a panel, also built from the installed SDK by scripts/sdk/check_plugin_sdk.sh
+    add_subdirectory(plugins/examples/panel_example)
     # The SDK's template plugin, built here so it always compiles.
     add_subdirectory(plugins/template)
     if(CYXWIZ_BUILD_MUJOCO_PLUGIN)
@@ -588,6 +591,8 @@ message(STATUS "  ONNX Runtime: ${CYXWIZ_HAS_ONNX}")
 message(STATUS "  ONNX Export: ${CYXWIZ_HAS_ONNX_EXPORT}")
 message(STATUS "  GGUF/llama.cpp: ${CYXWIZ_HAS_GGUF}")
 message(STATUS "  PyTorch/LibTorch: ${CYXWIZ_HAS_PYTORCH}")
+message(STATUS "")
+cyxwiz_print_provider_table()
 message(STATUS "==========================================")
 message(STATUS "")
 

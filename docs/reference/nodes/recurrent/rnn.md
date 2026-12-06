@@ -17,7 +17,7 @@ related:
 
 Trainable simple (Elman) recurrent sequence layer.
 
-Engine training supports stacked simple RNN with tanh or relu nonlinearity and dropout=0.0, unidirectional or split-path bidirectional, on ArrayFire (the selected device) or the native neural provider (CUDA/OpenCL).
+Engine training supports stacked simple RNN with tanh or relu nonlinearity and dropout=0.0, unidirectional or split-path bidirectional, on ArrayFire (the selected device) or the native neural provider (CUDA/OpenCL). When no provider serves the device, Compile says why and what to do (for example: install the CUDA GPU pack). Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.
 
 | | |
 | --- | --- |
@@ -82,5 +82,6 @@ Runs on the native neural provider (CUDA/OpenCL) when one serves the run's devic
 
 ## Tips
 
-- Trains on the CPU reference path unless a native provider serves the run's device.
-- The placement audit shows which path was selected for the run.
+- Trains on ArrayFire on the run's device (the CPU included), or on a native provider where one serves it: CUDA, or an OpenCL GPU for hidden sizes of 16 and more.
+- The placement audit shows which path was selected for the run, and the path expected on the device.
+- Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.

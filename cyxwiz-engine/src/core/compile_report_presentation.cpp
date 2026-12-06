@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <sstream>
+#include <string_view>
 
 namespace cyxwiz::compile_report {
 
@@ -69,10 +70,18 @@ Tone RunsOnTone(const std::string& status) {
     return Tone::Warning;  // CPU, mixed, at risk: worth a look
 }
 
-// The engine a layer runs on, in words: "ArrayFire", "native provider X".
+// The engine a layer runs on, in words: "ArrayFire", "NVIDIA provider". A
+// provider's id stays in the row's details (Expected backend, Expected path).
 std::string Engine(const BackendPlacementEntry& p) {
     const std::string& expected = p.expected_backend;
-    if (expected.rfind("native provider ", 0) == 0) return expected;
+    static constexpr std::string_view kProvider = "native provider ";
+    if (expected.rfind(kProvider, 0) == 0) {
+        // "the NVIDIA provider" -> "NVIDIA provider"; a plugin's: "Provider <id>"
+        std::string name = ComputeProviderDisplayName(expected.substr(kProvider.size()));
+        if (name.rfind("the ", 0) == 0) name.erase(0, 4);
+        if (!name.empty() && name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
+        return name;
+    }
     if (expected.find("ArrayFire") != std::string::npos) return "ArrayFire";
     if (expected == BackendPlacementStatus::Unknown || expected.empty()) return "";
     return expected;
@@ -84,14 +93,29 @@ std::string Why(const BackendPlacementEntry& p) {
     if (p.reason_code == ArrayFireTensorOpCapable) why = "ArrayFire tensor operations on the selected device.";
     else if (p.reason_code == GraphRuntimeArrayFire) why = "An ArrayFire graph operation on the selected device.";
     else if (p.reason_code == NativeProviderSelected)
-        why = "A native provider is installed and selected; ArrayFire runs it if the provider fails.";
+        // True under every policy: Compile does not know which the run will use
+        why = "A native provider is installed and selected. If the provider fails, a Compatibility run continues on "
+              "ArrayFire and a Strict or Strict + path run stops.";
     else if (p.reason_code == BackendCapabilityUnclassified) why = "No placement rule exists for this layer yet.";
     else if (p.reason_code == TimeDistributedSequenceWrapper)
         why = "Runs inside a time-distributed wrapper on the sequence path.";
     else if (p.reason_code == UnsupportedSequentialModelLayer) why = "The sequential model does not support this layer.";
     else why = p.explanation;
+    // The layer asked for a native provider and none serves the device: the
+    // actual path is ArrayFire, with the reason and what to do
+    if (!p.missing_provider.empty() && why.find(p.missing_provider) == std::string::npos)
+        why += (why.empty() ? "" : " ") + ("No native provider runs it: " + p.missing_provider);
     if (p.NeedsUserAttention() && !p.suggested_action.empty() && p.suggested_action != "No action needed.")
         why += (why.empty() ? "" : " ") + p.suggested_action;
+    // The registry of record expects a provider here and the layer is placed
+    // on something else: what each policy does about it
+    if (IsProviderComputePath(p.expected_path) && !p.planned_path.empty() && p.planned_path != p.expected_path) {
+        why += (why.empty() ? "" : " ") +
+               ("The expected path on this device is " + ComputeProviderDisplayName(p.expected_path));
+        why += p.expected_path_status == "shipped"
+                   ? ": a Compatibility or Strict run goes on on ArrayFire, and a Strict + path run is refused."
+                   : " (experimental: no policy requires it).";
+    }
     return why;
 }
 
@@ -108,6 +132,15 @@ std::vector<std::pair<std::string, std::string>> PlacementDetails(const BackendP
     add("Explanation", p.explanation);
     add("Suggested action", p.suggested_action);
     add("Execution mode", p.declared_execution_mode);
+    // The compute path standard: expected (the registry of record), planned, and why they differ
+    add("Operation family", p.compute_family);
+    if (!p.expected_path.empty())
+        add("Expected path", p.expected_path + (p.expected_path_status.empty() ? "" : " (" + p.expected_path_status + ")"));
+    if (!p.compute_family.empty()) add("Planned path", p.planned_path.empty() ? "decided at run time" : p.planned_path);
+    add("Path reason", p.path_reason);
+    add("Path detail", p.path_detail);
+    add("Physical device", p.physical_device);
+    add("Runtime device", p.runtime_device);
     add("Observed device", p.observation_device);
     add("Observed dtype", p.observation_dtype);
     add("Probe outcome", p.observation_probe_outcome);

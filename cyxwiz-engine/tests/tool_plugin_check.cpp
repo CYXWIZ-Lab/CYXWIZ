@@ -1,7 +1,7 @@
 // cyxwiz-plugin-check: load C++ plugin folders the way the Engine does and
 // check their trainable nodes (TOFIX125 P5 step 5.3, Part D8).
 //
-//   cyxwiz-plugin-check [--open <file>]... <plugin folder> [<plugin folder> ...]
+//   cyxwiz-plugin-check [--scratch] [--open <file>]... <plugin folder> [<plugin folder> ...]
 //
 // For each folder: read plugin.json, load the library (the build fingerprint
 // is checked before the plugin is created; the library's static
@@ -11,39 +11,60 @@
 // its gradients with the node's default settings, as the Plugin Manager's
 // "Check gradient" does; list its dataset formats and analytics (TOFIX181);
 // create two copies of each environment it offers, reset them and step them
-// with mid-range actions, every value finite (TOFIX195).
+// with mid-range actions, every value finite (TOFIX195); list its panels
+// (they are not drawn: the check has no window).
 // With --open, read each file through the plugin's dataset format as Data
 // Input's Apply does (the format its extension and CanLoad pick, every batch,
 // the data validated), and run each of its analytics on the columns that
 // analytic reads, as Explore > Plugins does.
-// Exit code 0 when every folder loads, registers something, every node and
+// With --scratch, the run uses a user profile of its own (the plugin cache,
+// settings and permissions), removed at the end: scripts and CI pass it.
+// Exit code 0 when every folder loads, registers something (a panel counts), every node and
 // environment passes, and every file opens and every analytic answers.
 #include <cyxwiz/gradient_check.h>
 #include "../src/core/extension_node_registry.h"
+#include "../src/core/user_folders.h"
 #include "../src/plugin/plugin_loader.h"
 #include "../src/plugin/plugin_manager.h"
 #include "../src/plugin/registries/plugin_analytics_registry.h"
 #include "../src/plugin/registries/plugin_data_loader_registry.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
+#include "../src/plugin/registries/plugin_panel_registry.h"
 #include "../src/plugin/security/permission_store.h"
 
 #include <arrow/api.h>
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
 
 namespace fs = std::filesystem;
 
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace {
+
+long CurrentProcessId() {
+#if defined(_WIN32)
+    return static_cast<long>(::_getpid());
+#else
+    return static_cast<long>(::getpid());
+#endif
+}
 
 std::string ShapeText(const std::vector<size_t>& shape) {
     std::string text;
@@ -353,8 +374,20 @@ bool CheckFolder(const fs::path& folder, const std::vector<fs::path>& files) {
             ok = false;
         }
     }
-    if (nodes + formats + analytics + environments == 0) {
-        std::cout << "  FAIL the plugin registered no nodes, dataset formats, analytics or environments\n";
+    // Panels (SDK-10): listed, not drawn. The check has no window and no
+    // Engine widgets (PluginContext::GetUi() is null here).
+    const size_t panels = cyxwiz::plugin::PluginPanelRegistry::Instance().CountForPlugin(manifest.id);
+    if (panels > 0) {
+        if (const auto* loaded = manager.GetLoadedPlugin(manifest.id); loaded && loaded->instance) {
+            if (auto* provider =
+                    static_cast<cyxwiz::plugin::IPanelProvider*>(loaded->instance->QueryInterface("IPanelProvider"))) {
+                for (const auto& panel : provider->GetPanels())
+                    std::cout << "  ok   panel " << panel.panel_id << " (" << panel.title << "), not drawn here\n";
+            }
+        }
+    }
+    if (nodes + formats + analytics + environments + panels == 0) {
+        std::cout << "  FAIL the plugin registered no nodes, dataset formats, analytics, environments or panels\n";
         ok = false;
     }
     for (const auto& file : files) ok = OpenThrough(manifest.id, file) && ok;
@@ -367,10 +400,13 @@ bool CheckFolder(const fs::path& folder, const std::vector<fs::path>& files) {
 int main(int argc, char** argv) {
     std::vector<fs::path> folders;
     std::vector<fs::path> files;
+    bool scratch = false;
     for (int i = 1; i < argc; ++i) {
         const std::string argument = argv[i];
         if (argument == "--open" && i + 1 < argc) {
             files.push_back(fs::absolute(argv[++i]));
+        } else if (argument == "--scratch") {
+            scratch = true;
         } else if (argument.rfind("--", 0) == 0) {
             folders.clear();
             break;
@@ -379,12 +415,46 @@ int main(int argc, char** argv) {
         }
     }
     if (folders.empty()) {
-        std::cout << "usage: cyxwiz-plugin-check [--open <file>]... <plugin folder> [<plugin folder> ...]\n"
-                     "  --open <file>  read the file through the plugin's dataset format and run its analytics\n";
+        std::cout << "usage: cyxwiz-plugin-check [--scratch] [--open <file>]... <plugin folder> [<plugin folder> ...]\n"
+                     "  --open <file>  read the file through the plugin's dataset format and run its analytics\n"
+                     "  --scratch      use a user profile of its own for this run (removed at the end), so the\n"
+                     "                 user's plugin cache, settings and permissions are not touched\n";
         return 2;
+    }
+    // Loading a plugin copies its library into the user's plugin cache and
+    // reads and writes plugin settings. A scripted check (the SDK check, CI)
+    // must leave the user's folders as they were.
+    std::optional<cyxwiz::ScopedUserFoldersOverrideForTesting> scratch_profile;
+    fs::path scratch_root;
+    if (scratch) {
+        std::error_code ec;
+        const fs::path temp = fs::temp_directory_path(ec);
+        if (ec || temp.empty()) {
+            std::cout << "FAIL --scratch: no temporary folder (" << ec.message() << ")\n";
+            return EXIT_FAILURE;
+        }
+        // Profiles an earlier run could not remove (a library still mapped
+        // when it ended) go once they are a day old.
+        const auto day_ago = fs::file_time_type::clock::now() - std::chrono::hours(24);
+        for (const auto& entry : fs::directory_iterator(temp, ec)) {
+            std::error_code item_ec;
+            if (entry.path().filename().string().rfind("cyxwiz-plugin-check-", 0) == 0 &&
+                entry.is_directory(item_ec) && entry.last_write_time(item_ec) < day_ago && !item_ec) {
+                fs::remove_all(entry.path(), item_ec);
+            }
+        }
+        scratch_root = temp / ("cyxwiz-plugin-check-" + std::to_string(CurrentProcessId()));
+        fs::create_directories(scratch_root, ec);
+        scratch_profile.emplace(scratch_root);
+        std::cout << "user profile for this run: " << scratch_root.string() << "\n";
     }
     bool ok = true;
     for (const auto& folder : folders) ok = CheckFolder(folder, files) && ok;
     std::cout << (ok ? "cyxwiz-plugin-check: all plugins pass\n" : "cyxwiz-plugin-check: FAILED\n");
+    if (scratch) {
+        scratch_profile.reset();
+        std::error_code ec;
+        fs::remove_all(scratch_root, ec);  // what cannot go now goes with a later run's day-old cleanup
+    }
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

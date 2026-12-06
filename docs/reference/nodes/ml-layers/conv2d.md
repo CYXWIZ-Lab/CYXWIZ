@@ -17,7 +17,7 @@ related:
 
 2D convolution over an image feature map.
 
-Slides filters x kernel x kernel windows over the [H, W, C] sample; the output has 'filters' channels and, with padding 'same' at stride 1, the same height and width (PyTorch Conv2d rules). Put an activation node after it. Runs on ArrayFire; the shapes on the As compiled card are the training shapes.
+Slides filters x kernel x kernel windows over the [H, W, C] sample; the output has 'filters' channels and, with padding 'same' at stride 1, the same height and width (PyTorch Conv2d rules). Put an activation node after it. Runs on ArrayFire, or on the NVIDIA provider on an NVIDIA GPU (CUDA); the shapes on the As compiled card are the training shapes. Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.
 
 | | |
 | --- | --- |

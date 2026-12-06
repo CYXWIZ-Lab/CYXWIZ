@@ -312,6 +312,23 @@ inline constexpr const char* ExtensionModuleCode =
     "extension_module_code";
 } // namespace BackendPlacementReason
 
+// Whether a compute path (an entry's expected or planned path, a record's
+// ran path) is a provider: its id, as against "arrayfire", "host" and "none".
+// The one predicate for it.
+inline bool IsProviderComputePath(const std::string& path) {
+    return !path.empty() && path != "arrayfire" && path != "host" && path != "none";
+}
+
+// A provider in the words a person reads first ("the NVIDIA provider"); its
+// id stays in the details, the log and the record. A provider this Engine
+// does not ship (a plugin's) is named by its id.
+inline std::string ComputeProviderDisplayName(const std::string& provider_id) {
+    if (provider_id == "cyxwiz.nvidia-cublas-cell") return "the NVIDIA provider";
+    if (provider_id == "cyxwiz.opencl-cell") return "the OpenCL provider";
+    if (provider_id == "cyxwiz.oneapi-sycl-attention") return "the oneAPI provider";
+    return "the provider " + provider_id;
+}
+
 struct BackendPlacementEntry {
     int node_id = -1;
     std::string node_name;
@@ -323,6 +340,11 @@ struct BackendPlacementEntry {
     std::string reason_code;
     std::string explanation;
     std::string suggested_action;
+    // "<name>. <fix>" when the layer asks a native provider and none serves
+    // the device because it is missing and can be supplied ("NVIDIA provider
+    // not installed. Install the CUDA GPU pack."); the layer runs on
+    // ArrayFire. Empty otherwise. Shown with the row's reason, not persisted.
+    std::string missing_provider;
     // Run-time metadata of execution-plan entries (execution_placement_plan.h).
     std::string observation_device;
     std::string observation_dtype;
@@ -332,6 +354,26 @@ struct BackendPlacementEntry {
     // (cyxwiz/gpu_execution_modes.h); empty when the node has no audited
     // family yet.
     std::string declared_execution_mode;
+    // The compute path standard. The operation family of the registry of
+    // record this entry belongs to (GpuOperationFamilyName; empty when it has
+    // none), the path the registry expects for it on the device family the
+    // run was ASKED for, and the path this entry is placed on. A CUDA request
+    // that recovered on the CPU is still judged as a CUDA run.
+    std::string compute_family;
+    std::string expected_path;         // a provider id, "arrayfire" or "host"
+    std::string expected_path_status;  // "shipped", "experimental" or "planned"
+    std::string planned_path;          // a provider id, "arrayfire", "host"; "" when the run decides
+    // Why the planned path is not the expected one: a BackendFallbackReason
+    // name, and its plain words with what to do (no ids or codes: a person
+    // reads them first). Empty when it is the expected one.
+    std::string path_reason;
+    std::string path_detail;
+    // Execution-plan entries: the device's physical identity (its
+    // fingerprint; empty when unknown) and the device as the runtime that
+    // computes the entry numbers it ("cuda:0"; for the OpenCL provider's own
+    // GPU list, "opencl:1, provider GPU 0").
+    std::string physical_device;
+    std::string runtime_device;
 
     bool NeedsUserAttention() const {
         return status == BackendPlacementStatus::Cpu ||

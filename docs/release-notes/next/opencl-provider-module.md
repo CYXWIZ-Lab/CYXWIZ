@@ -1,0 +1,5 @@
+kind: changed
+area: training
+page: concepts/gpu-providers.md
+
+The OpenCL GPU provider (`cyxwiz.opencl-cell`, recurrent layers and attention on an OpenCL GPU) is now a module of its own, `cyxwiz-opencl-provider`, as the NVIDIA provider is: the Engine's core library no longer needs an OpenCL library to start. When a build made the module and it is missing, an OpenCL run says "OpenCL provider not installed. Install the OpenCL GPU pack." and runs on ArrayFire, as before. The Engine also finds the oneAPI kernel library on the library path, where a oneAPI GPU pack puts it, as well as beside its core library. A GPU pack now carries the providers that the Engine's table of expected compute paths names for its device family, when the build made them: the OpenCL GPU pack the OpenCL provider, the oneAPI GPU pack the oneAPI kernel library. A pack without a provider that ships for its family fails to package, and an experimental provider that is missing is listed in the pack summary. The released OpenCL and oneAPI packs do not carry their providers yet, because both are experimental.

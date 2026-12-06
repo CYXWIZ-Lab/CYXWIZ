@@ -40,6 +40,10 @@ parts are.
 - [Compute back ends and neural providers](architecture/compute-back-ends.md):
   ArrayFire, the native providers, and why LibTorch is only the test
   oracle.
+- [The compute path standard](architecture/compute-path-standard.md): the
+  provider table at configure, the registry of record, the placement and
+  compute path records, the provider checks and the test switches.
+
 - [The protocol](protocol.md): every gRPC service, who serves and calls it,
   and the rules for changing a message.
 - [Decision records](decisions/README.md): why things are the way they are.

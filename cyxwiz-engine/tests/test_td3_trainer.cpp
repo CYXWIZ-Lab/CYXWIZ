@@ -442,6 +442,12 @@ int main(int argc, char** argv) {
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
     }
+    // Every joint Adam step the learner made had the tensor count the placement plan asks with
+    if (cyxwiz::rl::JointAdamStepMismatchesForTesting() != 0) {
+        std::printf("FAIL: %lld joint Adam steps differ from the count in rl/joint_adam_steps.h\n",
+                    cyxwiz::rl::JointAdamStepMismatchesForTesting());
+        ++failures;
+    }
     if (failures == 0) std::printf("test_td3_trainer: all checks passed\n");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

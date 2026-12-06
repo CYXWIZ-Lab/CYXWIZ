@@ -17,7 +17,7 @@ related:
 
 Trainable self-attention over a sequence tensor.
 
-Connect one sequence tensor to Query. Studio uses it as query, key, and value. For attention over another sequence use the Cross Attention node; attention masks remain fail-closed.
+Connect one sequence tensor to Query. Studio uses it as query, key, and value. For attention over another sequence use the Cross Attention node; attention masks remain fail-closed. On a GPU its attention runs on the device's provider where one takes it. Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.
 
 | | |
 | --- | --- |

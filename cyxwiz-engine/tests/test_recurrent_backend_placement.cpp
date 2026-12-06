@@ -1,14 +1,17 @@
 #include "../src/core/graph_compiler.h"
 #include "../src/core/backend_placement_capabilities.h"
+#include "../src/core/execution_device_preferences.h"
 #include "../src/core/execution_placement_plan.h"
 #include "../src/core/provider_placement.h"
 #include "../src/gui/loaders/data_loader.h"
 #include "../../cyxwiz-backend/src/algorithms/arrayfire_backend_utils.h"
+#include "../../cyxwiz-backend/src/core/device_enumeration_count.h"
 #include "cyxwiz/recurrent_cuda_placement.h"
 
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -282,6 +285,26 @@ public:
     }
 };
 
+// Compile asks the providers about the selected route without enumerating
+// devices: enumeration probes every ArrayFire backend (one crashes on
+// activation on some machines), and Compile runs on the GUI thread, in NAS,
+// model import and the server node's graph jobs. A saved physical device
+// identity used to make every Compile enumerate.
+void TestCompileNeverEnumeratesDevices() {
+    {
+        std::lock_guard<std::mutex> lock(cyxwiz::PendingExecutionDeviceSelectionMutex());
+        cyxwiz::SavedExecutionDeviceSelectionSlot() =
+            cyxwiz::PendingExecutionDeviceSelection{cyxwiz::DeviceType::CPU, 0, "test-physical-identity"};
+    }
+    const uint64_t before = cyxwiz::detail::DeviceEnumerationCount();
+    const auto config = CompileRecurrentGraph(gui::NodeType::LSTM, 32, false);
+    const uint64_t enumerated = cyxwiz::detail::DeviceEnumerationCount() - before;
+    cyxwiz::ClearSavedExecutionDeviceSelection();
+    Check(config.is_valid && config.backend_placements.size() == 3,
+          "the LSTM graph compiles with its placements under a saved device identity");
+    Check(enumerated == 0, "Compile enumerated the devices " + std::to_string(enumerated) + " times");
+}
+
 void TestNativeProviderSelectionPlacement() {
     cyxwiz::NeuralProviderRegistry::Instance().Register(
         std::make_shared<StubSelectingProvider>());
@@ -300,7 +323,7 @@ void TestNativeProviderSelectionPlacement() {
     request.input = 8;
     request.hidden = 7777;
     request.layers = 3;
-    cyxwiz::ApplyProviderPlacement(placement, {request});
+    cyxwiz::ApplyProviderPlacement(placement, gui::NodeType::LSTM, request.target, {request});
 
     Check(placement.status == cyxwiz::BackendPlacementStatus::Gpu,
           "provider-supported tuple should place as gpu");
@@ -324,18 +347,27 @@ void TestNativeProviderSelectionPlacement() {
     opencl_placement.explanation = "base explanation.";
     auto opencl_request = request;
     opencl_request.target = {cyxwiz::DeviceType::OPENCL, 0};
-    cyxwiz::ApplyProviderPlacement(opencl_placement, {opencl_request});
+    cyxwiz::ApplyProviderPlacement(opencl_placement, gui::NodeType::LSTM, opencl_request.target, {opencl_request});
+    // The registry of record's expectation for the layer's family on each device family
+    Check(placement.compute_family == "recurrent" && placement.expected_path == "cyxwiz.nvidia-cublas-cell" &&
+              placement.expected_path_status == "shipped" && placement.planned_path == "cyxwiz.test-stub",
+          "a recurrent layer on CUDA expects the NVIDIA provider (shipped) and records what it is placed on");
+    Check(opencl_placement.compute_family == "recurrent" && opencl_placement.expected_path == "cyxwiz.opencl-cell" &&
+              opencl_placement.expected_path_status == "experimental" && opencl_placement.planned_path == "arrayfire" &&
+              !opencl_placement.path_reason.empty(),
+          "on OpenCL it expects the OpenCL provider (experimental); off it, the entry says why: " +
+              opencl_placement.path_reason);
     Check(opencl_placement.status == cyxwiz::BackendPlacementStatus::Cpu,
           "opencl-targeted run must not be placed on a cuda provider");
     Check(opencl_placement.reason_code == "base_reason",
           "opencl-targeted run must keep its portable placement reason");
     Check(opencl_placement.expected_backend == "CPU",
           "opencl-targeted run must keep its portable expected backend");
-    // Either no tenant serves OpenCL (mismatch note) or the OpenCL tenant
-    // is registered and declines the fixture tuple itself; both are
-    // explained, and neither selects the CUDA stub.
-    Check(opencl_placement.explanation.find("do not serve the run's target "
-                                            "device (opencl)") !=
+    // Either no tenant serves OpenCL (the OpenCL provider module is not
+    // there: the note says why) or the OpenCL tenant is registered and
+    // declines the fixture tuple itself; both are explained, and neither
+    // selects the CUDA stub.
+    Check(opencl_placement.explanation.find("No native provider serves the run's device (opencl") !=
                   std::string::npos ||
               opencl_placement.explanation.find(
                   "Native provider (cyxwiz.opencl-cell) declined") !=
@@ -806,6 +838,7 @@ int main() {
           "Supported TimeDistributed should not count as unknown");
 
     cyxwiz::SetNeuralProvidersDisabledForTesting(false);
+    TestCompileNeverEnumeratesDevices();
     TestNativeProviderSelectionPlacement();
 
     std::cout << "Recurrent backend placement tests passed\n";

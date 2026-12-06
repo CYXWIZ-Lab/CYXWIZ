@@ -67,6 +67,11 @@ Devices and numbers:
   OpenCL and oneAPI, GPU packs, and the CPU fallback.
 - [What runs where on a GPU](gpu-providers.md): CyxWiz's own GPU providers
   beside ArrayFire.
+- [The expected compute path and Strict + path](expected-compute-path.md):
+  how every run is compared with the path expected on its device.
+- [Verify checks the GPU providers](provider-checks.md): the provider checks,
+  the GPU provider line, and a provider left out after a failed check.
+
 - [Numerical accuracy](numerical-accuracy.md): float32 and float64, device
   differences, and how results are checked against PyTorch.
 

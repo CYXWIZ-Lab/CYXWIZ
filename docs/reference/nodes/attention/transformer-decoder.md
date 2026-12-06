@@ -17,7 +17,7 @@ related:
 
 One decoder-only causal transformer block containing masked self-attention and an internal Dense/FC feed-forward path.
 
-Connect Float32 [batch, sequence, d_model]. Internal Q/K/V/output projections and the feed-forward path (Dense -> activation -> Dense, or a gated GLU-family FFN) are owned by this composite node. Change dim_feedforward for its hidden width; stack TransformerDecoder nodes to add depth. Connected Memory remains fail-closed until seq2seq cross-attention has a graph owner.
+Connect Float32 [batch, sequence, d_model]. Internal Q/K/V/output projections and the feed-forward path (Dense -> activation -> Dense, or a gated GLU-family FFN) are owned by this composite node. Change dim_feedforward for its hidden width; stack TransformerDecoder nodes to add depth. Connected Memory remains fail-closed until seq2seq cross-attention has a graph owner. On a GPU its self-attention runs on the device's provider where one takes it. Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.
 
 | | |
 | --- | --- |

@@ -96,7 +96,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_ppo_trainer` | The Engine's PPO trainer (core/rl/ppo_trainer) learns, headless. | yes |
 | `test_python_environment_switch` | A running interpreter moves to another project's environment: two venvs on the Python the build uses, each with its own site-packages. | yes |
 | `test_rl_dashboard_presentation` | What the RL Training Dashboard says: the header in plain words, the figure cards, the updates CSV. | yes |
-| `test_rl_device_presentation` | What the RL surfaces say about a PPO run's device: the device route and dashboard note, the toolbar word, Compile's small-network advice. | yes |
+| `test_rl_device_presentation` | What the RL surfaces say about a PPO run's device. | yes |
 | `test_rl_graph_compile` | A reinforcement learning graph compiles. | yes |
 | `test_rl_graph_training` | Train on an RL graph, as the Engine's Train does it. | yes |
 | `test_rl_playback_presentation` | The Policy Playback panel's words: status, buttons, facts, where the copy is seen, the action in words, the policy's line. | yes |
@@ -565,14 +565,14 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_data_loader.cpp` | Helper to create a test CSV file |
 | `tests/unit/test_debug.cpp` | *No description in the source yet.* |
 | `tests/unit/test_dense_layer.cpp` | Cases "DenseLayer supports unbiased rank-1 affine gradients", "DenseLayer rejects invalid state before compute", "DenseLayer with one input feature keeps [out, 1] weights through an optimizer step" and 21 more |
-| `tests/unit/test_device.cpp` | Cases "Device kind and identity names preserve unknown values", "Physical identity uses stable provider fields and never names", "PCI identity is backend independent and requires vendor evidence" and 40 more |
+| `tests/unit/test_device.cpp` | Cases "Device kind and identity names preserve unknown values", "Physical identity uses stable provider fields and never names", "PCI identity is backend independent and requires vendor evidence" and 42 more |
 | `tests/unit/test_device_memory.cpp` | The CPU backend, whatever the machine's default is: these checks are about the bookkeeping, not about a graphics card. |
 | `tests/unit/test_device_process_selection.cpp` | The process-wide selected device vs ArrayFire's thread-local active backend. |
 | `tests/unit/test_dropout_layer.cpp` | Cases "Dropout eval and boundary probabilities match PyTorch", "Dropout backward follows the exact forward mask contract", "Dropout distribution matches PyTorch and backend seed replays" and 1 more |
 | `tests/unit/test_engine.cpp` | Cases "Backend lifecycle tolerates concurrent initialize calls" |
 | `tests/unit/test_flatten_layer.cpp` | Cases "FlattenLayer matches PyTorch forward and backward", "FlattenModule matches configured PyTorch start dimensions", "Flatten rejects invalid forward and backward contracts" and 3 more |
 | `tests/unit/test_fused_attention_benchmark.cpp` | Fused attention vs the ArrayFire path. |
-| `tests/unit/test_gpu_execution_modes.cpp` | Cases "GPU execution mode and family names pin the declared spellings", "Declared execution modes record the audited truth" |
+| `tests/unit/test_gpu_execution_modes.cpp` | Cases "GPU execution mode and family names pin the declared spellings", "Declared execution modes record the audited truth", "The registry of record has one entry per family and device family" and 8 more |
 | `tests/unit/test_gui_tensor_shape_inference.cpp` | Cases "GUI pooling shape matches the runtime valid-window contract", "GUI reshape inference preserves the input element count" |
 | `tests/unit/test_language_model_training.cpp` | Cases "Causal LM batch shifts next-token targets", "Causal LM batch pads short sequences and ignores missing targets", "Causal LM batch ignores padding-token targets" and 33 more |
 | `tests/unit/test_linear_algebra.cpp` | Host LinearAlgebra on the ArrayFire device; PyTorch parity is in cyxwiz-engine/tests/computation_truth/test_computation_truth_linear_algebra.cpp. |
@@ -630,7 +630,7 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_cyxwiz_loader_extension` | A model with an extension node (a user's C++ plugin or Python node) runs the extension's own code, which the Server Node does not have. | no |
 | `test_daemon_client_reconnect` | The GUI's daemon client finds its daemon again after the daemon restarts, and finds a daemon that starts after the GUI. | yes |
 | `test_grpc_listen` | A daemon's gRPC port cannot be taken by a second daemon. | yes |
-| `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "JobExecutionService - SendJob" and 15 more | yes |
+| `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "JobExecutionService - SendJob" and 17 more | yes |
 | `test_node_job_route` | The route a node trains on comes from what the process chose, on any thread. | yes |
 | `test_onnx_loader` | Tests for ONNXLoader class in model_loader.cpp Verifies loading, inference, and resource management for ONNX models. | yes |
 | `test_secret_file` | The P2P secret comes from a file kept to its owner, never the command line. | yes |

@@ -7,9 +7,10 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-06
 related:
   - overview.md
+  - compute-path-standard.md
   - ../parity-oracle.md
   - ../../concepts/compute-back-ends.md
 redirect_from:
@@ -36,13 +37,14 @@ by the device the run targets:
 
 | Provider id | Serves | Selected when | Build option |
 | --- | --- | --- | --- |
-| ArrayFire (no provider) | Every layer it can run: dense, convolution, normalisation, transformer blocks | Default | always |
-| `cyxwiz.nvidia-cublas-cell` | Recurrent training (RNN, LSTM, GRU, stacked, bidirectional) and Conv2D forward and backward on CUDA | The run targets a CUDA device and the module is installed | `CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER` (OFF) |
-| `cyxwiz.opencl-cell` | The same recurrent contract on OpenCL GPUs | The run targets an OpenCL device and the hidden size is 16 or more | `CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER` (OFF); `CYXWIZ_ENABLE_OPENCL_CLBLAST` adds CLBlast GEMMs |
-| `cyxwiz.oneapi-sycl-attention` | Fused attention on ArrayFire's oneAPI back end | The run targets a oneAPI device | `CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER` (OFF) |
+| ArrayFire (no provider) | Every layer, loss, optimizer and normalisation on every device, the CPU included (the CPU route is ArrayFire's CPU back end; there is no native CPU path) | Default for everything, and whatever no provider runs | always |
+| `cyxwiz.nvidia-cublas-cell` | Recurrent training (RNN, LSTM, GRU, stacked, bidirectional), Conv2D forward and backward, attention, and for RL the fused small networks (Dense + activations), PPO's sampling, loss and GAE and the joint Adam step, on CUDA | The run targets a CUDA device and the `cyxwiz-nvidia-provider` module is installed | `CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER` (OFF) |
+| `cyxwiz.opencl-cell` | Recurrent training and attention on OpenCL GPUs | The run targets an OpenCL GPU and the `cyxwiz-opencl-provider` module is installed; recurrent hidden size 16 or more | `CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER` (OFF); `CYXWIZ_ENABLE_OPENCL_CLBLAST` adds CLBlast GEMMs |
+| `cyxwiz.oneapi-sycl-attention` | Fused attention on ArrayFire's oneAPI back end | The run targets a oneAPI device and `cyxwiz-oneapi-kernels` of this version is installed (on the library path, as a GPU pack's `runtime/` is, or beside `cyxwiz-backend`) | `CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER` (OFF) |
 
-Below a hidden size of 16 the OpenCL provider declines, because it is slower
-than the portable path there, and the layer keeps the ArrayFire route.
+Below a hidden size of 16 the OpenCL provider declines recurrent layers,
+because it is slower than the portable path there, and the layer keeps the
+ArrayFire route.
 
 `CYXWIZ_DISABLE_NEURAL_PROVIDERS=1` hides every provider for one process (the
 portable path everywhere), for diagnosis and tests.
@@ -58,9 +60,12 @@ flowchart LR
   C -- no, Strict policy --> X[Run refused with the reason]
 ```
 
-The execution policy (`core/execution_policy.h`) is **Compatibility** or
-**Strict**. Under Compatibility a run that cannot stay on its device moves to
-ArrayFire CPU and says why; under Strict it refuses. The oracle tests run
+The execution policy (`core/execution_policy.h`) is one setting with three
+levels: **Compatibility**, **Strict** and **Strict + path**. Under
+Compatibility a run that cannot stay on its device moves to ArrayFire CPU and
+says why; under Strict it refuses. Strict + path also refuses a run whose
+part should run on a shipped provider and is placed elsewhere (see
+[The compute path standard](compute-path-standard.md)). The oracle tests run
 Strict, so a test can never pass by silently changing device.
 
 ## The NVIDIA provider
@@ -86,15 +91,49 @@ the matrix multiplies.
 - **Loading.** The provider registry loads it at start, by name (the pack's
   `runtime/` is on the Engine's library path), then from beside
   `cyxwiz-backend`. The module exports `cyxwiz_nvidia_provider_abi` (must
-  equal `CYXWIZ_NEURAL_PROVIDER_MODULE_ABI`, currently 3),
+  equal `CYXWIZ_NEURAL_PROVIDER_MODULE_ABI`, currently 4),
   `cyxwiz_nvidia_provider_register` and
-  `cyxwiz_nvidia_provider_device_memory`. A missing module, or one that
-  cannot load because there is no NVIDIA driver, counts as not installed. A
-  loaded one logs `NVIDIA neural provider module loaded: <path>`.
+  `cyxwiz_nvidia_provider_device_memory`. A missing module counts as not
+  found: one Info log line per process in a build with the CUDA route, with
+  the reason (`provider_not_installed` when this build made the module,
+  `provider_not_built` otherwise) and what to do. A module file that is there
+  and does not load (a library it needs is missing, such as the NVIDIA
+  driver's `nvcuda.dll`, or the file is damaged) is `provider_load_failed`, a
+  warning whose words name the file and the system's error, and say to check
+  the driver or reinstall the pack rather than to install it. The loader
+  shows no system dialog for such a file. A module with another ABI number is
+  not used (`provider_abi_mismatch`, a warning). A loaded one logs
+  `NVIDIA neural provider module loaded: <path>`.
 - **Without it**, a CUDA run of a model with Conv2D does not stay on CUDA:
   Compatibility moves it to ArrayFire CPU and says why, Strict refuses.
 
 ## The OpenCL and oneAPI providers
+
+The OpenCL provider is a module of its own too, `cyxwiz-opencl-provider`
+(`.dll` / `.so`), built with `CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER=ON` and an
+OpenCL SDK (headers and the `OpenCL` import library; the vcpkg port `opencl`
+or a GPU toolkit's). `cyxwiz-backend` imports no OpenCL library: the module
+imports the system's OpenCL ICD loader, which the GPU driver installs.
+
+- **One loader for both modules.** The registry loads each module once per
+  process, at its first use, from a two-row table
+  (`neural_provider_registry.cpp`, `neural_provider_modules.h`): by name,
+  then from beside the backend. The OpenCL module exports
+  `cyxwiz_opencl_provider_abi` (the same `CYXWIZ_NEURAL_PROVIDER_MODULE_ABI`),
+  `cyxwiz_opencl_provider_register`, and optional entry points for its own
+  GPU index of ArrayFire's device (the runtime-local device in the placement
+  record) and its retention floor (`OpenclProviderRetentionFloorHidden`
+  reads it through the module; 16 while the module is not loaded). The
+  absence reasons are the NVIDIA module's: `provider_not_installed` ("OpenCL
+  provider not installed. Install the OpenCL GPU pack.") when this build made
+  the module and it is not there, `provider_not_built`,
+  `provider_load_failed` when its file is there and does not load (no OpenCL
+  ICD loader, `OpenCL.dll`, for example), `provider_abi_mismatch`, and
+  `opencl_provider_unavailable` when it loaded and found no OpenCL GPU.
+- **The oneAPI kernels** (`cyxwiz-oneapi-kernels`) are loaded by the oneAPI
+  provider in the backend. It looks for them where the modules are looked
+  for: on the library search path (the oneAPI GPU pack's `runtime/`), then
+  beside `cyxwiz-backend`.
 
 - `cyxwiz.opencl-cell` uses hand-written tiled OpenCL GEMM kernels and the
   same fused cell kernels ported to OpenCL C. Its only requirement is an
@@ -109,6 +148,29 @@ the matrix multiplies.
   builds with the host compiler. ArrayFire 3.10 exposes no SYCL queue to
   share, so data is staged through the host while the kernels run on the
   device.
+
+## Which pack carries which module
+
+`redist/scripts/package_release.py` reads the registry of record
+(`kDeclaredComputePaths`, through `scripts/docs/generate_compute_paths.py`)
+for the GPU pack it builds: every provider of a row of the pack's device
+family that runs on a provider goes into the pack's `runtime/` when the build
+made its module. A provider of a **shipped** row that the build did not make
+fails the pack (today the NVIDIA module in the CUDA pack); one of an
+**experimental** row is printed in the pack summary (`[PROVIDER] opencl pack:
+cyxwiz.opencl-cell (experimental) not carried: ...`) and the pack goes
+without it. The only hand-kept piece is the map from a provider id to its
+module file (`PROVIDER_MODULES`); a provider the registry names that is not
+in it fails packaging. The CPU base never carries a provider module or the
+oneAPI kernels; the full package puts them beside ArrayFire's libraries, as
+the packs do. The release workflow that makes the packs
+(`cpu-base-native.yml`) builds the NVIDIA module; it does not build the
+OpenCL module or the oneAPI kernels (both experimental), so its OpenCL and
+oneAPI packs go without them.
+
+How a build says which providers it made, the registry of record, the
+placement record, the provider checks of Verify and the test switches are in
+[The compute path standard](compute-path-standard.md).
 
 ## Decision: LibTorch is not an Engine back end
 
@@ -179,5 +241,7 @@ Put `<libtorch>/libtorch/lib` on the library path when you run
 ## Related
 
 - [Architecture overview](overview.md)
+- [The compute path standard](compute-path-standard.md)
+
 - [The parity oracle](../parity-oracle.md)
 - [Compute back ends (user view)](../../concepts/compute-back-ends.md)

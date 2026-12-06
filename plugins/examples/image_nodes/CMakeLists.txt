@@ -9,7 +9,7 @@ add_library(image_nodes SHARED
 
 # The plugin SDK (headers); this plugin draws, so ImGui too (it logs through
 # its plugin context)
-target_link_libraries(image_nodes PRIVATE cyxwiz-plugin-sdk imgui::imgui)
+target_link_libraries(image_nodes PRIVATE cyxwiz-plugin-sdk CyxWiz::PluginImGui)
 
 # Output to bin/ subdirectory
 set_target_properties(image_nodes PROPERTIES

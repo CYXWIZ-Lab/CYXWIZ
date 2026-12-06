@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
+import os
 import shutil
 import stat
 import subprocess
@@ -13,6 +15,7 @@ from unittest import mock
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "package_release.py"
+REGISTRY_OF_RECORD = Path(__file__).resolve().parents[2] / "cyxwiz-backend" / "include" / "cyxwiz" / "gpu_execution_modes.h"
 SPEC = importlib.util.spec_from_file_location("package_release", SCRIPT)
 assert SPEC and SPEC.loader
 package_release = importlib.util.module_from_spec(SPEC)
@@ -23,6 +26,12 @@ REAL_INSTALL_PLUGIN_SDK = package_release.install_plugin_sdk
 # The built data plugin example the SDK carries (TOFIX181).
 EXAMPLE_LIBRARY = "examples/plugins/data-formats/built/bin/" + {
     "win32": "data_formats.dll", "darwin": "libdata_formats.dylib"}.get(sys.platform, "libdata_formats.so")
+
+# A plugin manifest Python packaged and signed, with a name that is not ASCII:
+# the bootstrapper's verifier test accepts it (the cross-language round trip).
+PLUGIN_MANIFEST_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "plugin-manifest-non-ascii"
+NON_ASCII_PLUGIN_NAME = "Simulaci\u00f3n \u00fc"
+NON_ASCII_PLUGIN_DESCRIPTION = "F\u00edsica para rob\u00f3tica: p\u00e9ndulos, \u6d41\u4f53 \U0001F30A."
 
 SIGN_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "sign_pack_manifest.py"
 SIGN_SPEC = importlib.util.spec_from_file_location("sign_pack_manifest", SIGN_SCRIPT)
@@ -107,6 +116,9 @@ class PackageReleaseTests(unittest.TestCase):
             "#define CYXWIZ_VERSION_PATCH 3\n",
             encoding="ascii",
         )
+
+        # The registry of record: which provider modules a GPU pack carries
+        shutil.copy2(REGISTRY_OF_RECORD, include / "gpu_execution_modes.h")
 
         # The plugin SDK comes from `cmake --install --component plugin_sdk`
         # of a real build; here a minimal SDK stands in for it.
@@ -711,6 +723,8 @@ class PackageReleaseTests(unittest.TestCase):
         for name in ("mujoco_plugin.dll", "mujoco.dll", "fmt.dll"):
             (plugin / "bin" / name).write_bytes(name.encode("ascii"))
         (plugin / "bin" / "MUJOCO_LICENSE.txt").write_text("apache", encoding="ascii")
+        # The plugin's own licence: not the Engine's (self.root / "LICENSE")
+        (plugin / "LICENSE").write_text("the plugin's own licence", encoding="ascii")
         (plugin / "assets" / "cartpole.xml").write_text("<mujoco/>", encoding="ascii")
         # fmt.dll is a vcpkg runtime library the base build output carries
         vcpkg_bin = self.root / "build" / "vcpkg_installed" / "x64-windows" / "bin"
@@ -746,6 +760,9 @@ class PackageReleaseTests(unittest.TestCase):
         signed = manifest["signed"]
         self.assertEqual("plugin_pack", signed["pack_kind"])
         self.assertEqual("com.cyxwiz.simulation.mujoco", signed["plugin_id"])
+        # This plugin.json has no name or description: the manifest has neither
+        self.assertNotIn("plugin_name", signed)
+        self.assertNotIn("plugin_description", signed)
         self.assertEqual("cyxwiz-base-1.2.3-1-windows-x86_64", signed["companion_base_id"])
         self.assertEqual("diagnostic", signed["support_status"])
         sources = {item["path"]: item["source"] for item in signed["components"]}
@@ -753,7 +770,173 @@ class PackageReleaseTests(unittest.TestCase):
         self.assertEqual("cyxwiz-plugin", sources["bin/mujoco_plugin.dll"])
         self.assertIn({"component": "mujoco", "path": "THIRD_PARTY_LICENSES/MuJoCo/MUJOCO_LICENSE.txt"},
                       signed["licenses"])
+        # The pack's LICENSE is the plugin's own, signed as such; the Engine's is not shipped
+        self.assertEqual("the plugin's own licence", (stage / "LICENSE").read_text(encoding="ascii"))
+        self.assertNotEqual((self.root / "LICENSE").read_bytes(), (stage / "LICENSE").read_bytes())
+        self.assertEqual("plugin-license", sources["LICENSE"])
+        self.assertIn({"component": "plugin-license", "path": "LICENSE"}, signed["licenses"])
         package_release.validate_pack_manifest(manifest)
+
+    @unittest.skipUnless(sys.platform == "win32", "Plugin packs are qualified on Windows first")
+    def test_plugin_pack_needs_the_plugins_own_licence(self) -> None:
+        plugin = self.create_plugin()
+        (plugin / "LICENSE").unlink()
+        # The Engine's LICENSE exists (setUp) and is never used in its place
+        self.assertTrue((self.root / "LICENSE").is_file())
+        with self.assertRaisesRegex(package_release.PackageError, r"has no LICENSE \(or LICENSE\.txt\)"):
+            package_release.build_package(self.plugin_pack_args(plugin), self.script)
+        (plugin / "LICENSE").write_bytes(b"")
+        with self.assertRaisesRegex(package_release.PackageError, "LICENSE is empty"):
+            package_release.build_package(self.plugin_pack_args(plugin), self.script)
+        (plugin / "LICENSE").unlink()
+
+        # LICENSE.txt is the plugin's licence too; the pack calls it LICENSE
+        (plugin / "LICENSE.txt").write_text("the plugin's licence, as a .txt", encoding="ascii")
+        stage, archive = package_release.build_package(self.plugin_pack_args(plugin), self.script)
+        self.assertEqual("the plugin's licence, as a .txt", (stage / "LICENSE").read_text(encoding="ascii"))
+        self.assertFalse((stage / "LICENSE.txt").exists())
+        manifest = json.loads(archive.with_suffix(".zip.manifest.json").read_text(encoding="utf-8"))
+        self.assertIn({"component": "plugin-license", "path": "LICENSE"}, manifest["signed"]["licenses"])
+        package_release.validate_pack_manifest(manifest)
+
+    def test_the_mujoco_plugin_folder_carries_the_licence_its_plugin_json_declares(self) -> None:
+        folder = Path(__file__).resolve().parents[2] / "plugins" / "simulation" / "mujoco"
+        declared = json.loads((folder / "plugin.json").read_text(encoding="utf-8"))["license"]
+        text = package_release.plugin_license_file(folder).read_text(encoding="utf-8")
+        self.assertEqual("Apache-2.0", declared)
+        self.assertIn("Apache License", text)
+        self.assertIn("Version 2.0, January 2004", text)
+
+    def plugin_pack_args(self, plugin: Path) -> argparse.Namespace:
+        return self.artifact_args(
+            "plugin", "--plugin-dir", str(plugin),
+            "--base-pack-id", "cyxwiz-base-1.2.3-1-windows-x86_64",
+            "--third-party-license", "MuJoCo=bin/MUJOCO_LICENSE.txt",
+            "--generated-utc", "2026-11-06T12:00:00Z",
+            "--signing-key-id", "release-2026", "--signature", "A" * 86,
+        )
+
+    def set_plugin_json(self, plugin: Path, **fields: object) -> None:
+        path = plugin / "plugin.json"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document.update(fields)
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+    @unittest.skipUnless(sys.platform == "win32", "Plugin packs are qualified on Windows first")
+    def test_plugin_pack_manifest_carries_the_plugins_name_and_description(self) -> None:
+        plugin = self.create_plugin()
+        self.set_plugin_json(
+            plugin, id="org.example.fluid-lab", name="Fluid Lab",
+            description="Fluid simulation: tanks, pipes and pumps.",
+        )
+
+        _, archive = package_release.build_package(self.plugin_pack_args(plugin), self.script)
+
+        manifest = json.loads(archive.with_suffix(".zip.manifest.json").read_text(encoding="utf-8"))
+        signed = manifest["signed"]
+        self.assertEqual("org.example.fluid-lab", signed["plugin_id"])
+        self.assertEqual("Fluid Lab", signed["plugin_name"])
+        self.assertEqual("Fluid simulation: tanks, pipes and pumps.", signed["plugin_description"])
+        package_release.validate_pack_manifest(manifest)
+
+    @unittest.skipUnless(sys.platform == "win32", "Plugin packs are qualified on Windows first")
+    def test_packaging_signs_a_plugin_manifest_with_a_non_ascii_name(self) -> None:
+        """Python's half of the cross-language round trip.
+
+        Packaging and the release signing step sign a plugin manifest whose
+        name and description are not ASCII; the bytes signed are the canonical
+        bytes. The C++ half (test_backend_pack_metadata_verifier.cpp) verifies
+        the committed copy of such a manifest,
+        fixtures/plugin-manifest-non-ascii, with the bootstrapper's verifier.
+        CYXWIZ_WRITE_PLUGIN_MANIFEST_FIXTURE=1 rewrites that copy from this
+        run (a key made for the run and thrown away; only its public half is
+        kept, in the fixture's trust file).
+        """
+        openssl = shutil.which("openssl")
+        if openssl is None:
+            self.skipTest("OpenSSL is not available")
+        plugin = self.create_plugin()
+        self.set_plugin_json(
+            plugin, id="org.example.simulacion", name=NON_ASCII_PLUGIN_NAME,
+            description=NON_ASCII_PLUGIN_DESCRIPTION,
+        )
+        args = self.artifact_args(
+            "plugin", "--plugin-dir", str(plugin),
+            "--base-pack-id", "cyxwiz-base-1.2.3-1-windows-x86_64",
+            "--third-party-license", "MuJoCo=bin/MUJOCO_LICENSE.txt",
+            "--generated-utc", "2026-11-06T12:00:00Z",
+        )
+        _, archive = package_release.build_package(args, self.script)
+        assert archive is not None
+        manifest_path = archive.with_suffix(".zip.manifest.json")
+        private_key = self.root / "fixture-ed25519.pem"
+        subprocess.run(
+            [openssl, "genpkey", "-algorithm", "ED25519", "-out", str(private_key)],
+            check=True, capture_output=True,
+        )
+        self.assertEqual(0, sign_pack_manifest.main([
+            str(manifest_path), "--private-key", str(private_key),
+            "--key-id", "pack-fixture", "--openssl", openssl,
+        ]))
+
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        package_release.validate_pack_manifest(manifest)
+        self.assertEqual(NON_ASCII_PLUGIN_NAME, manifest["signed"]["plugin_name"])
+        self.assertEqual(NON_ASCII_PLUGIN_DESCRIPTION, manifest["signed"]["plugin_description"])
+        signed_bytes = archive.with_suffix(".zip.signed.json").read_bytes()
+        self.assertEqual(package_release.canonical_json_bytes(manifest["signed"]), signed_bytes)
+        # The canonical bytes carry the text as UTF-8, not as \u escapes
+        self.assertIn(NON_ASCII_PLUGIN_NAME.encode("utf-8"), signed_bytes)
+
+        if os.environ.get("CYXWIZ_WRITE_PLUGIN_MANIFEST_FIXTURE") == "1":
+            public_der = subprocess.run(
+                [openssl, "pkey", "-in", str(private_key), "-pubout", "-outform", "DER"],
+                check=True, capture_output=True,
+            ).stdout
+            public_key = base64.urlsafe_b64encode(public_der[-32:]).decode("ascii").rstrip("=")
+            PLUGIN_MANIFEST_FIXTURE.mkdir(parents=True, exist_ok=True)
+            (PLUGIN_MANIFEST_FIXTURE / "manifest.json").write_bytes(manifest_path.read_bytes())
+            (PLUGIN_MANIFEST_FIXTURE / "signed.json").write_bytes(signed_bytes)
+            (PLUGIN_MANIFEST_FIXTURE / "trusted-keys.json").write_text(json.dumps({
+                "schema_version": 1,
+                "keys": [{"key_id": "pack-fixture", "algorithm": "ed25519", "public_key": public_key,
+                          "roles": ["pack"], "revoked": False}],
+            }, indent=2) + "\n", encoding="ascii", newline="\n")
+
+    def test_the_committed_non_ascii_plugin_manifest_is_what_python_signs(self) -> None:
+        # The copy the C++ verifier test accepts: its signed bytes are still
+        # the canonical bytes of its signed body, as this Python writes them.
+        manifest = json.loads((PLUGIN_MANIFEST_FIXTURE / "manifest.json").read_text(encoding="utf-8"))
+        package_release.validate_pack_manifest(manifest)
+        self.assertEqual(2, manifest["schema_version"])
+        self.assertEqual(NON_ASCII_PLUGIN_NAME, manifest["signed"]["plugin_name"])
+        self.assertEqual(NON_ASCII_PLUGIN_DESCRIPTION, manifest["signed"]["plugin_description"])
+        self.assertEqual(
+            (PLUGIN_MANIFEST_FIXTURE / "signed.json").read_bytes(),
+            package_release.canonical_json_bytes(manifest["signed"]),
+        )
+        self.assertEqual("pack-fixture", manifest["signatures"][0]["key_id"])
+        trust = json.loads((PLUGIN_MANIFEST_FIXTURE / "trusted-keys.json").read_text(encoding="ascii"))
+        self.assertEqual(["pack-fixture"], [key["key_id"] for key in trust["keys"]])
+
+    @unittest.skipUnless(sys.platform == "win32", "Plugin packs are qualified on Windows first")
+    def test_plugin_pack_refuses_a_name_it_cannot_sign(self) -> None:
+        plugin = self.create_plugin()
+        for fields, message in (
+            ({"name": "Fluid\nLab"}, "plugin.json name contains a control character"),
+            ({"name": "Fluid\u0085Lab"}, "plugin.json name contains a control character"),
+            # A lone surrogate ("\ud800" in plugin.json): refused, not a traceback
+            ({"name": "Fluid\ud800Lab"}, "plugin.json name is not valid Unicode text"),
+            ({"name": "\u00a0  "}, "plugin.json name is blank"),
+            ({"description": " "}, "plugin.json description is blank"),
+            ({"name": "Fluid\u202eLab"}, "plugin.json name contains an invisible or direction-changing character"),
+            ({"description": "Fluids\u200b."}, "plugin.json description contains an invisible"),
+            ({"name": ["Fluid Lab"]}, "plugin.json name must be a non-empty string"),
+            ({"description": "x" * 600}, "plugin.json description is longer than"),
+        ):
+            self.set_plugin_json(plugin, **{"name": "Fluid Lab", "description": "Fluids.", **fields})
+            with self.assertRaisesRegex(package_release.PackageError, message):
+                package_release.build_package(self.plugin_pack_args(plugin), self.script)
 
     @unittest.skipUnless(sys.platform == "win32", "Plugin packs are qualified on Windows first")
     def test_plugin_pack_needs_the_vcpkg_root_to_leave_libraries_to_the_base(self) -> None:
@@ -874,16 +1057,102 @@ class PackageReleaseTests(unittest.TestCase):
         self.assertEqual(b"provider", (stage / "runtime" / "cyxwiz-nvidia-provider.dll").read_bytes())
 
     def test_cuda_pack_without_the_nvidia_provider_module_fails(self) -> None:
+        # The registry of record ships the NVIDIA provider on CUDA
         with self.assertRaisesRegex(package_release.PackageError, "CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER=ON"):
             package_release.build_package(self.cuda_pack_args(), self.script)
 
-    def test_minimal_leaves_the_nvidia_provider_module_to_the_cuda_pack(self) -> None:
-        (self.root / "build" / "bin" / "Release" / "cyxwiz-nvidia-provider.dll").write_bytes(b"provider")
+    def opencl_pack_args(self):
+        return self.args("pack", "--backend", "opencl", "--arrayfire-dir", str(self.create_arrayfire(opencl=True)))
+
+    def oneapi_pack_args(self):
+        return self.args(
+            "pack", "--backend", "oneapi", "--arrayfire-dir", str(self.create_arrayfire(oneapi=True)),
+            "--intel-runtime-license-dir", str(self.create_runtime_licenses()),
+        )
+
+    def test_opencl_pack_carries_the_opencl_provider_module_when_built(self) -> None:
+        # A module of its own since the compute path standard's S3
+        (self.root / "build" / "bin" / "Release" / "cyxwiz-opencl-provider.dll").write_bytes(b"opencl provider")
+
+        with mock.patch("builtins.print") as printed:
+            stage, _archive = package_release.build_package(self.opencl_pack_args(), self.script)
+
+        self.assertEqual(b"opencl provider", (stage / "runtime" / "cyxwiz-opencl-provider.dll").read_bytes())
+        self.assertFalse((stage / "runtime" / "cyxwiz-nvidia-provider.dll").exists())
+        lines = [call.args[0] for call in printed.call_args_list]
+        self.assertIn(
+            "[PROVIDER] opencl pack: cyxwiz.opencl-cell (experimental) from cyxwiz-opencl-provider.dll", lines
+        )
+
+    def test_opencl_pack_without_its_experimental_provider_says_so(self) -> None:
+        # Its registry rows are experimental: the pack goes without it, and says so
+        with mock.patch("builtins.print") as printed:
+            stage, _archive = package_release.build_package(self.opencl_pack_args(), self.script)
+
+        self.assertTrue((stage / "runtime" / "afopencl.dll").is_file())
+        self.assertFalse((stage / "runtime" / "cyxwiz-opencl-provider.dll").exists())
+        lines = [call.args[0] for call in printed.call_args_list]
+        self.assertTrue(
+            any(line.startswith("[PROVIDER] opencl pack: cyxwiz.opencl-cell (experimental) not carried: this build "
+                                "did not make cyxwiz-opencl-provider") for line in lines),
+            lines,
+        )
+
+    def test_oneapi_pack_carries_the_oneapi_kernels_when_built(self) -> None:
+        (self.root / "build" / "bin" / "Release" / "cyxwiz-oneapi-kernels.dll").write_bytes(b"kernels")
+
+        stage, _archive = package_release.build_package(self.oneapi_pack_args(), self.script)
+
+        self.assertTrue((stage / "runtime" / "afoneapi.dll").is_file())
+        self.assertEqual(b"kernels", (stage / "runtime" / "cyxwiz-oneapi-kernels.dll").read_bytes())
+
+    def test_a_shipped_registry_row_makes_its_module_required(self) -> None:
+        # The rule is read from the registry of record, not from a list: make
+        # one OpenCL row shipped and the OpenCL pack must carry the module
+        header = self.root / "cyxwiz-backend" / "include" / "cyxwiz" / "gpu_execution_modes.h"
+        text = header.read_text(encoding="utf-8")
+        row = "CYXWIZ_COMPUTE_PATH(Recurrent, OPENCL, NativeProvider, Opencl, Experimental,"
+        self.assertIn(row, text)
+        header.write_text(text.replace(row, row.replace("Experimental", "Shipped")), encoding="utf-8")
+
+        with self.assertRaisesRegex(
+            package_release.PackageError,
+            "ships it on OPENCL, so the opencl pack must carry it; configure the build with "
+            "-DCYXWIZ_ENABLE_OPENCL_DNN_PROVIDER=ON",
+        ):
+            package_release.build_package(self.opencl_pack_args(), self.script)
+
+    def test_a_provider_without_a_known_module_fails_packaging(self) -> None:
+        header = self.root / "cyxwiz-backend" / "include" / "cyxwiz" / "gpu_execution_modes.h"
+        text = header.read_text(encoding="utf-8")
+        constant = 'Opencl = "cyxwiz.opencl-cell";'
+        self.assertIn(constant, text)
+        header.write_text(text.replace(constant, 'Opencl = "cyxwiz.another-cell";'), encoding="utf-8")
+
+        with self.assertRaisesRegex(package_release.PackageError, "cyxwiz.another-cell.*PROVIDER_MODULES"):
+            package_release.build_package(self.opencl_pack_args(), self.script)
+
+    def test_pack_providers_follow_the_registry_of_record(self) -> None:
+        # The real registry: NVIDIA shipped on CUDA; OpenCL and oneAPI experimental
+        providers = {
+            backend: [(entry.provider, entry.status) for entry in package_release.pack_providers(self.root, backend)]
+            for backend in ("cuda", "opencl", "oneapi", "cpu")
+        }
+        self.assertEqual([("cyxwiz.nvidia-cublas-cell", "Shipped")], providers["cuda"])
+        self.assertEqual([("cyxwiz.opencl-cell", "Experimental")], providers["opencl"])
+        self.assertEqual([("cyxwiz.oneapi-sycl-attention", "Experimental")], providers["oneapi"])
+        self.assertEqual([], providers["cpu"])
+
+    def test_minimal_leaves_every_provider_module_to_its_pack(self) -> None:
+        build = self.root / "build" / "bin" / "Release"
+        for name in ("cyxwiz-nvidia-provider.dll", "cyxwiz-opencl-provider.dll", "cyxwiz-oneapi-kernels.dll"):
+            (build / name).write_bytes(b"provider")
 
         stage, _archive = package_release.build_package(self.args("minimal"), self.script)
 
         self.assertTrue((stage / "cyxwiz-backend.dll").is_file())
-        self.assertFalse((stage / "cyxwiz-nvidia-provider.dll").exists())
+        for name in ("cyxwiz-nvidia-provider.dll", "cyxwiz-opencl-provider.dll", "cyxwiz-oneapi-kernels.dll"):
+            self.assertFalse((stage / name).exists(), name)
 
     def test_pack_profile_requires_one_optional_backend(self) -> None:
         args = self.args("pack", "--arrayfire-dir", str(self.create_arrayfire()))

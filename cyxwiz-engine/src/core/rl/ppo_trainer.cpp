@@ -1,5 +1,7 @@
 #include "ppo_trainer.h"
 
+#include "joint_adam_steps.h"
+
 #include "../optimizer_step.h"
 #include "rl_common.h"
 
@@ -18,6 +20,7 @@
 #include <limits>
 #include <numeric>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz::rl {
@@ -174,17 +177,28 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
     // few launches per forward and backward instead of several per layer
     // (TOFIX206 3.2). Otherwise, or when a fused call fails, the layers run
     // as ArrayFire operations.
-    std::string policy_why, value_why;
-    policy_fused_ = FuseNetwork(*policy_, policy_why);
-    value_fused_ = FuseNetwork(*value_, value_why);
+    // What this run's provider calls did, per op, for the compute path each
+    // update reports; the run's own observer (its trace) still sees them all
+    const NeuralDispatchTally tally;
+    // The device family its calls ask for: the run's bound device
+    const DeviceType device = CaptureCurrentNeuralDeviceTarget().platform;
+    // This run's latch for PPO's own ops (sampling, loss, GAE): one that
+    // fails stays on ArrayFire until the run ends, as a fused network and the
+    // joint Adam step do. The next run starts on the provider again.
+    const ScopedPpoProviderRun ppo_run;
+    FusedMlp::Refusal policy_refusal, value_refusal;
+    policy_fused_ = FuseNetwork(*policy_, policy_refusal);
+    value_fused_ = FuseNetwork(*value_, value_refusal);
     if (policy_fused_ && value_fused_) {
-        network_path_ = "fused small-network kernels (" + policy_fused_->ProviderId() + ")";
+        network_route_ = FusedNetworkRoute(*policy_fused_);
     } else {
+        const bool policy_refused = !policy_fused_;
         policy_fused_.reset();  // both or neither: one path to report
         value_fused_.reset();
-        network_path_ = "ArrayFire operations (" + (policy_why.empty() ? "value: " + value_why : "policy: " + policy_why) + ")";
+        network_route_ = policy_refused ? ArrayFireNetworkRoute(policy_refusal, "policy network")
+                                        : ArrayFireNetworkRoute(value_refusal, "value network");
     }
-    spdlog::info("PPO: the networks run as {}", network_path_);
+    spdlog::info("PPO: the networks run as {}", network_route_.text);
     const auto forward = [this](IExecutableModel& model, std::unique_ptr<FusedMlp>& fused, const Tensor& x,
                                 bool keep) -> Tensor {
         if (fused) {
@@ -194,7 +208,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                 RethrowProviderRouteError(e);
                 spdlog::warn("PPO: the fused network failed ({}); ArrayFire operations from now on", e.what());
                 fused.reset();  // this network only: its forward and backward stay on one path
-                network_path_ = std::string("ArrayFire operations (the fused kernels failed: ") + e.what() + ")";
+                network_route_ = FailedNetworkRoute(e);
             }
         }
         return model.Forward(x);
@@ -205,7 +219,9 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
     auto* policy_adam = dynamic_cast<AdamOptimizer*>(policy_optimizer_.get());
     auto* value_adam = dynamic_cast<AdamOptimizer*>(value_optimizer_.get());
     auto* log_std_adam = dynamic_cast<AdamOptimizer*>(log_std_optimizer_.get());
-    bool adam_together = policy_adam && value_adam && log_std_adam;
+    AdamRoute adam_route;
+    adam_route.together = policy_adam && value_adam && log_std_adam;
+    if (!adam_route.together) adam_route.why = "only plain Adam steps together";
     // x: the minibatch's input, to run the layers' own forward when the
     // fused backward fails (the layers have no forward of it cached)
     const auto backward = [this](IExecutableModel& model, std::unique_ptr<FusedMlp>& fused, const Tensor& x,
@@ -217,7 +233,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                 RethrowProviderRouteError(e);
                 spdlog::warn("PPO: the fused network failed ({}); ArrayFire operations from now on", e.what());
                 fused.reset();
-                network_path_ = std::string("ArrayFire operations (the fused kernels failed: ") + e.what() + ")";
+                network_route_ = FailedNetworkRoute(e);
                 model.Forward(x);
             }
         }
@@ -401,13 +417,17 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                     std::map<std::string, Tensor> log_std_grads;
                     if (!discrete) log_std_grads["log_std"] = r.grad_log_std;
                     bool stepped = false;
-                    if (adam_together) {
+                    if (adam_route.together) {
                         auto policy_params = policy_->GetParameters();
                         auto value_params = value_->GetParameters();
                         std::map<std::string, Tensor> log_std_params{{"log_std", log_std_}};
                         std::vector<AdamOptimizer::Group> groups{{policy_adam, &policy_params, &policy_grads},
                                                                  {value_adam, &value_params, &value_grads}};
                         if (!discrete) groups.push_back({log_std_adam, &log_std_params, &log_std_grads});
+                        // The step it makes against the count the placement plan asks with
+                        NoteJointAdamStep("PPO",
+                                          policy_grads.size() + value_grads.size() + (discrete ? 0 : log_std_grads.size()),
+                                          PpoAdamTensors(policy_params.size(), value_params.size(), !discrete));
                         std::string why;
                         if (AdamOptimizer::StepTogether(groups, config_.max_grad_norm, why)) {
                             policy_->SetParameters(policy_params);
@@ -415,7 +435,8 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                             if (!discrete) log_std_ = log_std_params.at("log_std");
                             stepped = true;
                         } else {
-                            adam_together = false;
+                            adam_route.together = false;
+                            adam_route.why = why;
                             spdlog::info("PPO: the optimizers step per tensor ({})", why);
                         }
                     }
@@ -447,7 +468,23 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
 
             if (stop_) break;  // a stopped update is not reported as one
             ++metrics.update;
-            metrics.compute_path = network_path_ + (adam_together ? "" : ", optimizers per tensor");
+            // The path as it ran: the networks, then each op with the provider
+            // the dispatch counted for it, or ArrayFire with the reason
+            {
+                // After an update the optimizers have stepped: the Adam part is known
+                std::vector<ComputePathPart> ops;
+                if (const auto adam = AdamPart(tally, device, adam_route)) ops.push_back(*adam);
+                const std::pair<const char*, NeuralOp> ppo_ops[] = {
+                    {"PPO sample", NeuralOp::PpoSample}, {"PPO loss", NeuralOp::PpoLoss}, {"PPO GAE", NeuralOp::PpoGae}};
+                for (int k = 0; k < 3; ++k) {
+                    ComputePathPart part = DispatchedPart(ppo_ops[k].first, tally, "PPO", ppo_ops[k].second, device);
+                    if (ppo_run.IsOff(k)) MarkProviderLatched(part);  // this run's latch turned it off
+                    ops.push_back(std::move(part));
+                }
+                metrics.compute_path = FormatComputePath(network_route_, ops);
+                metrics.compute_parts = ComputePathParts(network_route_, ops, tally, device);
+                metrics.missing_provider = network_route_.missing_provider;
+            }
             if (minibatches > 0) {  // the minibatches' mean, and the last one's loss
                 const PpoLossStatistics mean = ReadPpoLossStatistics(statistics_sum, static_cast<float>(minibatches));
                 metrics.policy_loss = mean.policy_loss;

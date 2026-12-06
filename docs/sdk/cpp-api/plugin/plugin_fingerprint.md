@@ -35,7 +35,7 @@ In `cyxwiz::plugin`:
 
 - `std::string CurrentBuildFingerprint()`
 - `std::vector<std::pair<std::string, std::string>> ParseBuildFingerprint(const std::string& text)`: key=value pairs in order.
-- `std::vector<FingerprintDifference> CompareBuildFingerprints(const std::string& engine, const std::string& plugin)`: What differs in a way that matters. Equal: sdk (major.minor), compiler, stdlib, build, ptr, arrayfire (when both name one), api major; the plugin's api minor may not be newer than the Engine's.
+- `std::vector<FingerprintDifference> CompareBuildFingerprints(const std::string& engine, const std::string& plugin)`: What differs in a way that matters. Equal: sdk (major.minor), compiler, stdlib, build, ptr, arrayfire and imgui (each when both name one), api major; the plugin's api minor may not be newer than the Engine's.
 - `std::string DescribeFingerprintMismatch(const std::vector<FingerprintDifference>& differences)`: "The plugin was built with build=debug, arrayfire=3.9; this Engine with build=release, arrayfire=3.10. Rebuild the plugin against the CyxWiz SDK 0.2 with the same settings."
 - `std::string MissingFingerprintMessage(const std::string& engine)`: The loader's message for a plugin that exports no fingerprint.
 

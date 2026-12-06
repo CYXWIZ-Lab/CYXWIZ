@@ -16,6 +16,8 @@
 namespace cyxwiz {
 
 struct MachineRouteCapability {
+    // The route's evidence as recorded, with Verify's provider checks
+    // (route.compute_paths, GPU routes only)
     RouteQualificationRecord route;
     std::optional<TrainingBenchmarkResult> benchmark;  // absent: never benchmarked
     // The benchmark was measured by this build on this physical device.
@@ -28,8 +30,9 @@ struct MachineEnvironment {
     std::string route_matrix_id;
     std::string compute_contract_id;
     // SHA-256 over the build, OS, route matrix and each route's identity,
-    // driver and runtime: equal fingerprints mean the same software on the
-    // same devices.
+    // driver, runtime and verdict, and each provider check's module (file,
+    // version, ABI, SHA-256) and result: equal fingerprints mean the same
+    // software on the same devices.
     std::string fingerprint;
 };
 

@@ -219,19 +219,41 @@ PPO, SAC, TD3 and DQN train on the device chosen in **Preferences > Devices**, t
 and the same policy as any other training run (the replay buffer lives
 there too: on the CPU, in the computer's memory):
 
-- **Strict residency**: the chosen device must start, or the run stops with the reason.
+- **Strict**: the chosen device must start, or the run stops with the reason.
+- **Strict + path**: Strict, and the run is refused before its first
+  step when its networks, its Adam step or one of PPO's steps would not run on
+  the provider expected on the device (on CUDA: the NVIDIA provider). The
+  message names the parts, where they should run, where they would run, why
+  and what to do, in one sentence for the parts that share a cause: "The run
+  was refused before it started (policy Strict + path): The networks, the Adam
+  step, PPO's sampling, PPO's loss and PPO's advantages (GAE) should run on the
+  NVIDIA provider on CUDA, but would run on ArrayFire: NVIDIA provider not
+  installed. Install the CUDA GPU pack." On the CPU it asks nothing more than
+  Strict. Networks that are not a
+  chain of Dense layers and activations (with a Layer Norm or a Dropout) run
+  on ArrayFire by design and are not refused.
 - **Compatibility**: if the chosen device fails its check, the run trains on
   the CPU and says so (the dashboard's "Runs on" line turns to the caution
   colour and names the device that failed; the note under it gives the reason).
 
+Before its first step a run plans where each of its parts computes (its
+placement plan, as a model graph's run has one) and compares the plan with
+the path expected on the device. **Run details > Expected path** on the RL
+Training Dashboard shows the result in one line, and follows the run: what
+was expected, what was planned and what ran. See
+[The expected compute path and Strict + path](../concepts/expected-compute-path.md).
+
 The policy also decides what happens when a GPU provider's kernel fails
 during the run (the fused networks, the joint Adam step, PPO's sampling, loss
-and advantage kernels): under Strict the run stops and names the provider,
+and advantage kernels): under Strict and Strict + path the run
+stops and names the provider,
 the operation and the part that failed; under Compatibility that part goes on
 with ArrayFire operations on the same device and the run's trace records the
 failure (for the networks, **Run details** also says how they now compute).
 Every provider call is counted in the run's trace (Studio Debugger, Runtime:
 provider groups), as in [Strict and the providers](../concepts/gpu-providers.md#strict-and-the-providers).
+Playing a trained policy and its stress test follow the same policy: under
+Strict a provider failure stops them with the same message.
 
 Where the run actually trains is shown on every surface:
 
@@ -251,12 +273,25 @@ target), which trains several times
 faster than layer by layer, when the networks fit them: Dense layers (at most 8, each at most 512 units) with ReLU, Leaky
 ReLU, ELU, SELU, GELU, Swish, Tanh or Sigmoid between them. Otherwise (other
 layers such as Dropout or LayerNorm, OpenCL, oneAPI, or CUDA without the
-pack) it runs layer by layer, and small networks
-(every hidden layer at most 256 units, such as the 64-64 pattern) usually
-train faster on the CPU: each environment step runs many small GPU
-operations, and some graphics drivers struggle under that load. Only then
-does Compile add an Info line saying so, and the dashboard repeats it once
-the run reports how it computes; the Engine never switches devices for you.
+pack) it runs layer by layer.
+
+On a GPU, Compile adds a note saying how the networks will compute and why,
+and the dashboard says it again under the header once the run reports how it
+computes. The note names the actual cause:
+
+- **The provider runs them**: "The networks run as fused small-network
+  kernels on cyxwiz.nvidia-cublas-cell."
+- **The provider is missing** (CUDA without the CUDA GPU pack): "The networks
+  run as ArrayFire operations on CUDA, not as fused kernels: NVIDIA provider
+  not installed. Install the CUDA GPU pack." See
+  [When a provider is missing](../concepts/gpu-providers.md#when-a-provider-is-missing).
+- **The provider declines these networks, or none is offered for them on the
+  device** (OpenCL, oneAPI): the reason, and for small networks (every hidden
+  layer at most 256 units, such as the 64-64 pattern) the advice that they
+  usually train faster on the CPU: each environment step runs many small GPU
+  operations, and some graphics drivers struggle under that load.
+
+The Engine never switches devices for you.
 See [Why small networks are slow on a GPU](../concepts/gpu-providers.md#why-small-networks-are-slow-on-a-gpu). While a PPO
 run is active, the device choices in Preferences are disabled until it ends,
 and a second training run (Train on a model graph) is refused. A run on a GPU
@@ -282,9 +317,12 @@ after the run the steps and the time it took. Then the progress bar, a line
 for the run and its target ("PPO on CartPole-v1 × 8 · stops early at a mean return of
 475 over the last 100 episodes"), a line for where it runs, and when it ends
 a sentence saying how ("Reached its target: mean return 477.4 ... at update
-254"). **Run details** folds out the device route, how the networks compute
-(fused kernels or ArrayFire operations), the steps per update (SAC, TD3, DQN:
-the steps between reports and the updates so far) and the reference.
+254"). **Run details** folds out the device route, how the run computes
+(**Computes as**: the networks as fused kernels or ArrayFire operations with
+the reason, then the Adam step and, for PPO, its sampling, loss and
+advantages, each with the provider that runs it or ArrayFire), the steps per
+update (SAC, TD3, DQN: the steps between reports and the updates so far) and
+the reference.
 
 Buttons: **Pause** / **Resume** and **Stop** while it runs; **Play policy**
 and **Save policy...** after it; **More** has **Export updates (CSV)...**

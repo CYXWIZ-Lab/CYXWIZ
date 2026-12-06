@@ -222,7 +222,7 @@ void TestExecutor::Test(
                     static_cast<int>(owner->type), owner->device_id, activation.message));
             }
         }
-        // The policy a training run resolves too (the queued next-run policy,
+        // The policy a training run resolves too (the session's execution policy,
         // else the graph's): a test after a Strict training run is Strict.
         const auto policy = ResolveRunExecutionPolicy(config_.strict_execution, "TestExecutor");
         const auto context = CaptureCurrentExecutionDeviceContext(policy);
@@ -240,8 +240,8 @@ void TestExecutor::Test(
         // instead of changing its route (TOFIX232).
         const ScopedNeuralDispatchObserver provider_observer(&RecordNeuralDispatchForActiveTrace);
         const ScopedNeuralProviderFailurePolicy provider_policy(
-            policy == ExecutionPolicy::Strict ? NeuralProviderFailurePolicy::Fail
-                                              : NeuralProviderFailurePolicy::FallBack);
+            IsStrictExecutionPolicy(policy) ? NeuralProviderFailurePolicy::Fail
+                                            : NeuralProviderFailurePolicy::FallBack);
         spdlog::info(
             "TestExecutor: model device activated; owner={}:{} effective={}:{} "
             "device='{}' execution_policy={} selection_fallback=false",

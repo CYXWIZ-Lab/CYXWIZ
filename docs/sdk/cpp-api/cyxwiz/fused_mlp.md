@@ -28,7 +28,8 @@ Backend header of the plugin SDK; [every header](../index.md).
 - `~FusedMlp()`
 - `FusedMlp(const FusedMlp&) = delete`
 - `FusedMlp& operator=(const FusedMlp&) = delete`
-- `static std::unique_ptr<FusedMlp> For(SequentialModel& model, std::string& why)`: The fused form of `model` on the active device, or null with the reason: not a Dense/activation chain (another layer, a layer without bias, two activations in a row), outside the provider's limits (at most 8 layers, inputs up to 1024, layers up to 512 units), or no provider serves it on this device.
+- `static std::unique_ptr<FusedMlp> For(SequentialModel& model, Refusal& refusal)`: The fused form of `model` on the active device, or null with the reason: not a Dense/activation chain (another layer, a layer without bias, two activations in a row), outside the provider's limits (at most 8 layers, inputs up to 1024, layers up to 512 units), or no provider serves it on this device. When a provider was asked and none takes the network, the thread's dispatch observer is told (layer "fused MLP").
+- `static std::unique_ptr<FusedMlp> For(SequentialModel& model, std::string& why)`: The same, with the reason in words only.
 - `Tensor Forward(const Tensor& x, bool keep)`: Y [rows, outputs] for X [rows, inputs]. `keep` keeps what Backward needs. Each call goes through DispatchNeuralProviderOp (the run's dispatch observer sees it, layer "fused MLP"). Throws std::runtime_error when the call did not run (the provider failed or declined it): the caller then runs the model's layers. Under the Fail provider policy (a Strict run) a failure throws NeuralProviderRouteError instead, which the caller lets through.
 - `std::map<std::string, Tensor> Backward(const Tensor& dy)`: The parameters' gradients for dY [rows, outputs] after a kept Forward, each summed over the rows. Throws as Forward does.
 - `Tensor InputGradient(const Tensor& dy)`: The input's gradient dX [rows, inputs] for dY after a kept Forward, without the parameters' (SAC's actor loss reaches the action through the critics' input). Throws as Forward does.
@@ -37,3 +38,18 @@ Backend header of the plugin SDK; [every header](../index.md).
 - `static std::pair<Gradients, Gradients> BackwardPair(FusedMlp& first, const Tensor& dy_first, FusedMlp& second, const Tensor& dy_second)`: After a kept ForwardPair of the same two.
 - `static std::pair<Tensor, Tensor> InputGradientPair(FusedMlp& first, const Tensor& dy_first, FusedMlp& second, const Tensor& dy_second)`: Each one's InputGradient, in one launch (SAC's twin critics)
 - `std::string ProviderId() const`: The provider For found to run it ("cyxwiz.nvidia-cublas-cell"). Each call asks the dispatch again; with two providers on one platform a forward and its backward could run on different ones (the kept forward follows the request contract, so either can read it).
+
+## FusedMlp::Refusal
+
+`struct cyxwiz::FusedMlp::Refusal`
+
+Why For gave no fused form. The three causes are told apart:
+
+- the model is not a fusable chain: `text` says what is in the way;
+- a provider serves the device and declines this network: `text` names it and gives its reason, `reason` is its reason code;
+- no provider serves the device: `no_provider` is set, `absence` is WhyNoNeuralProviderServes' answer (not built, not installed, another ABI, turned off, or none offered), `reason` its code, and `text` its name with what to do.
+
+- `std::string text`
+- `std::string reason`: BackendFallbackReasonName; empty for a chain that is not fusable.
+- `bool no_provider = false`
+- `NeuralProviderAbsence absence`

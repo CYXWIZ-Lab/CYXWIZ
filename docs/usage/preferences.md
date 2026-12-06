@@ -133,6 +133,13 @@ way.
 - **Python console > Commands kept**: how many commands, each with its
   output, the Python console keeps (100 to 10,000; 500 by default).
 
+## Devices
+
+**Execution Policy > Next runs** (Compatibility, Strict, Strict + path), the
+compute devices and their **GPU provider** line are described in
+[Devices](../main-window/devices.md); what Strict + path checks is in
+[The expected compute path](../concepts/expected-compute-path.md).
+
 ## Training
 
 - **Fine-tuning > A frozen BatchNorm**: what a new BatchNorm node's "When

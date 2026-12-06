@@ -99,26 +99,33 @@ void PolyakUpdate(IExecutableModel& network, IExecutableModel& target, float tau
 
 float FirstValue(const Tensor& t) { return Host(t).at(0); }
 
-void StepOffPolicyOptimizers(const std::vector<OffPolicyUpdate>& updates, bool& together, const char* learner,
-                              float max_grad_norm) {
-    if (together) {
+void StepOffPolicyOptimizers(const std::vector<OffPolicyUpdate>& updates, AdamRoute& adam, const char* learner,
+                              size_t planned_tensors, float max_grad_norm) {
+    if (adam.together) {
+        size_t tensors = 0;
+        for (const OffPolicyUpdate& u : updates) tensors += u.gradients ? u.gradients->size() : 0;
+        NoteJointAdamStep(learner, tensors, planned_tensors);
         std::vector<std::map<std::string, Tensor>> params(updates.size());
         std::vector<AdamOptimizer::Group> groups;
+        bool plain_adam = true;
         for (size_t i = 0; i < updates.size(); ++i) {
             const OffPolicyUpdate& u = updates[i];
             params[i] = u.model ? u.model->GetParameters() : *u.parameters;
-            groups.push_back({dynamic_cast<AdamOptimizer*>(u.optimizer), &params[i], u.gradients});
+            auto* optimizer = dynamic_cast<AdamOptimizer*>(u.optimizer);
+            plain_adam = plain_adam && optimizer != nullptr;
+            groups.push_back({optimizer, &params[i], u.gradients});
         }
-        std::string why;
-        if (AdamOptimizer::StepTogether(groups, max_grad_norm, why)) {
+        std::string why = "only plain Adam steps together";
+        if (plain_adam && AdamOptimizer::StepTogether(groups, max_grad_norm, why)) {
             for (size_t i = 0; i < updates.size(); ++i) {
                 if (updates[i].model) updates[i].model->SetParameters(params[i]);
                 else *updates[i].parameters = params[i];
             }
             return;
         }
-        together = false;
-        spdlog::debug("{}: the optimizers step per tensor ({})", learner, why);
+        adam.together = false;
+        adam.why = why;
+        spdlog::info("{}: the optimizers step per tensor ({})", learner, why);
     }
     // One global norm over every gradient, as one optimizer over all of them clips
     if (max_grad_norm > 0.0f) {
@@ -189,6 +196,11 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
     std::deque<std::pair<float, int>> recent;  // the last 100 episodes
     OffPolicyUpdateMetrics metrics;
 
+    // What the run's provider calls did, for the compute path each report
+    // carries; the run's own observer (its trace) still sees them all
+    const NeuralDispatchTally tally;
+    // The device family its calls ask for: the run's bound device
+    const DeviceType device = CaptureCurrentNeuralDeviceTarget().platform;
     try {
         spdlog::info("{}: the networks run as {}", algorithm_, learner.NetworkPath());
         ReplayBuffer buffer(s.buffer_size, obs_size, act_size, algorithm_);
@@ -212,7 +224,15 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
         const auto report = [&]() {
             ++metrics.report;
             learner.Report(metrics);
-            metrics.compute_path = learner.NetworkPath();
+            {
+                // The joint Adam step, also when it was refused before any
+                // provider call; before the first gradient step nothing is known
+                std::vector<ComputePathPart> ops;
+                if (const auto adam = AdamPart(tally, device, learner.Adam())) ops.push_back(*adam);
+                metrics.compute_path = FormatComputePath(learner.Route(), ops);
+                metrics.compute_parts = ComputePathParts(learner.Route(), ops, tally, device);
+                metrics.missing_provider = learner.Route().missing_provider;
+            }
             if (recent.empty()) {
                 metrics.mean_episode_return = metrics.mean_episode_length = std::numeric_limits<float>::quiet_NaN();
             } else {

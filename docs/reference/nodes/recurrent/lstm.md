@@ -17,7 +17,7 @@ related:
 
 Trainable long short-term memory sequence layer.
 
-Engine training supports unidirectional and split-path bidirectional LSTM with dropout=0.0; each direction runs as an independent single-direction LSTM on ArrayFire (the selected device), or on the native neural provider when one serves the run's device.
+Engine training supports unidirectional and split-path bidirectional LSTM with dropout=0.0; each direction runs as an independent single-direction LSTM on ArrayFire (the selected device), or on the native neural provider when one serves the run's device. When none does, Compile says why and what to do (for example: install the CUDA GPU pack). Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.
 
 | | |
 | --- | --- |

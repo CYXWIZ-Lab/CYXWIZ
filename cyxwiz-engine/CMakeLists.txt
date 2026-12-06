@@ -155,6 +155,10 @@ target_link_libraries(cyxwiz-plugin-host PUBLIC
     nlohmann_json::nlohmann_json
     imgui::imgui
 )
+# The Engine's build fingerprint names its ImGui (plugin_fingerprint.h), so a
+# plugin with panels built with another ImGui is refused. Every target that
+# loads plugins links this library.
+target_compile_definitions(cyxwiz-plugin-host PUBLIC CYXWIZ_PLUGIN_IMGUI=1)
 set_target_properties(cyxwiz-plugin-host PROPERTIES
     CXX_STANDARD 20
     POSITION_INDEPENDENT_CODE ON
@@ -8344,6 +8348,20 @@ endif()
 if(MSVC)
     target_link_options(cyxwiz-rl-stability-gate PRIVATE /STACK:4194304)
 endif()
+# The gate's protocol does not drift: what the tool would run for every task
+# and learner (it prints it and trains nothing, so no GPU is needed) against
+# the stored copy. The MuJoCo tasks are checked when the plugin is built.
+if(Python3_EXECUTABLE)
+    set(_cyxwiz_rl_gate_plugin_args)
+    if(CYXWIZ_BUILD_MUJOCO_PLUGIN)
+        set(_cyxwiz_rl_gate_plugin_args --plugin-dir "${CMAKE_SOURCE_DIR}/plugins/simulation/mujoco")
+    endif()
+    add_test(NAME rl_gate_configs
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_rl_gate_configs.py"
+                "$<TARGET_FILE:cyxwiz-rl-stability-gate>"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/rl_gate_configs.json"
+                ${_cyxwiz_rl_gate_plugin_args})
+endif()
 
 # ===== Test: what the RL surfaces say about a PPO run's device (TOFIX206) =====
 add_executable(test_rl_device_presentation
@@ -9928,7 +9946,12 @@ if(Python3_EXECUTABLE)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_oracle_coverage.py" "${CMAKE_SOURCE_DIR}")
     add_test(NAME oracle_fixture_manifest
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_oracle_fixtures.py" "${CMAKE_SOURCE_DIR}")
-    set_tests_properties(oracle_coverage oracle_fixture_manifest PROPERTIES LABELS "oracle;cpu;host")
+    # The nightly's compute path record and its --merge matrix, from fixtures
+    add_test(NAME oracle_nightly_compute_record
+        COMMAND "${Python3_EXECUTABLE}" -m unittest scripts.oracle.test_nightly_oracle
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    set_tests_properties(oracle_coverage oracle_fixture_manifest oracle_nightly_compute_record
+        PROPERTIES LABELS "oracle;cpu;host")
 else()
     message(WARNING "No Python interpreter: the oracle coverage and fixture checks are not registered")
 endif()

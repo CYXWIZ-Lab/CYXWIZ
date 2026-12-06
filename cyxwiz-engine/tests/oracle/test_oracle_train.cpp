@@ -25,6 +25,7 @@
 #include "train_oracle_support.h"
 #include "../../src/core/arrow_dataset.h"
 #include "../../src/core/code_export.h"
+#include "../../src/core/compute_path_record.h"
 #include "../../src/core/debug_run_paths.h"
 #include "../../src/core/graph_compiler.h"
 #include "../../src/core/graph_compiler_dataset_hooks.h"
@@ -477,6 +478,107 @@ Trajectory Train(const cyxwiz::TrainingConfiguration& config, const json& c, int
     return out;
 }
 
+// The compute path standard end to end, through the training executor: a
+// model graph with a provider layer (the GRU) trained for the fixture's rows
+// under each policy level.
+//  - Strict + path, with the device's provider: the run completes and its
+//    record says it kept to the expected path.
+//  - Strict + path, providers turned off: where the registry of record expects
+//    a shipped provider for the layer (CUDA), the run is refused before it
+//    starts, in plain words; elsewhere it runs.
+//  - Strict, providers turned off: the run completes and its record names the
+//    deviation (with no call counts: a training recurrent layer asks no
+//    provider when none serves its backward, so nothing is dispatched).
+// On a device whose expected path is ArrayFire (the CPU) all three complete
+// on it. Where the expected provider is not in this build or on this machine
+// the provider cases are not checked, and say so; CYXWIZ_EXPECT_PATH=registry
+// makes that a failure.
+void CheckComputePathEndToEnd(const cyxwiz::TrainingConfiguration& config, const json& c, int batch_size) {
+    using cyxwiz::ExecutionPolicy;
+    // The GRU layer as the compiled graph names it
+    std::string layer = "GRU";
+    for (const auto& compiled : config.layers)
+        if (compiled.type == NodeType::GRU) layer = compiled.name;
+    const cyxwiz::test::RequestedTestDevice device = cyxwiz::test::TrainingTestDevice();
+    const cyxwiz::DeclaredComputePath* expected =
+        cyxwiz::FindDeclaredComputePath(cyxwiz::GpuOperationFamily::Recurrent, device.type);
+    const bool provider_expected = expected && cyxwiz::ComputePathRunsOnProvider(*expected);
+    const bool provider_required = provider_expected && expected->status == cyxwiz::ComputePathStatus::Shipped;
+    const bool provider_here = !cyxwiz::NeuralProviderRegistry::Instance().ListServing({device.type, device.id}).empty();
+    const char* expect_path = std::getenv("CYXWIZ_EXPECT_PATH");
+    const bool registry_required = expect_path && std::string(expect_path) == "registry";
+    std::cout << "compute path end to end: " << cyxwiz::ExecutionDeviceSelectionBackendName(device.type) << ", expected "
+              << (expected ? cyxwiz::DeclaredComputePathName(*expected) : "arrayfire") << "\n";
+
+    // One epoch over the fixture's rows under `policy`; the run's last metrics
+    const auto run = [&](ExecutionPolicy policy, bool providers_off) {
+        cyxwiz::test::PinTrainingDevice();
+        cyxwiz::ClearSessionExecutionPolicy();
+        cyxwiz::SetSessionExecutionPolicy(policy);
+        cyxwiz::SetNeuralProvidersDisabledForTesting(providers_off);
+        cyxwiz::TrainingMetrics metrics;
+        try {
+            const auto made = MakeExecutor(config, c, batch_size);
+            made->Train(1, batch_size, [](int, int, int, float, float) {});
+            metrics = made->GetMetrics();
+        } catch (const std::exception& e) {
+            metrics.terminal_status = "failed";
+            metrics.terminal_reason = e.what();
+        }
+        cyxwiz::SetNeuralProvidersDisabledForTesting(false);
+        cyxwiz::test::PinTrainingDevice();  // back to the test's Strict policy
+        return metrics;
+    };
+    const std::string off = "Neural providers turned off. Unset CYXWIZ_DISABLE_NEURAL_PROVIDERS and start again to use them.";
+
+    if (provider_required && !provider_here) {
+        const cyxwiz::NeuralProviderAbsence absence =
+            cyxwiz::WhyNoNeuralProviderServes({device.type, device.id}, cyxwiz::NeuralOp::GruForward);
+        Check(!registry_required, std::string("CYXWIZ_EXPECT_PATH=registry, but the provider the registry of record "
+                                              "ships for this device is absent: ") + absence.Sentence());
+        std::cout << "    with the provider: not checked, " << expected->provider_id << " cannot be asked here ("
+                  << absence.Sentence() << ")\n";
+    } else {
+        const cyxwiz::TrainingMetrics with = run(ExecutionPolicy::StrictPath, false);
+        std::cout << "    Strict + path: " << with.terminal_status << "; " << with.compute_path << "\n";
+        Check(with.terminal_status == "completed",
+              "Strict + path with the device's provider: the run completes (" + with.terminal_reason + ")");
+        Check(!with.compute_path_off_expected && with.compute_path.find("Compute path as expected on ") == 0,
+              "and its record says it kept to the expected path: " + with.compute_path);
+        if (provider_required)
+            Check(with.compute_path.find(" on the NVIDIA provider.") != std::string::npos &&
+                      with.compute_path.find(layer) != std::string::npos,
+                  "naming the layer on its provider: " + with.compute_path);
+    }
+
+    const cyxwiz::TrainingMetrics refused = run(ExecutionPolicy::StrictPath, true);
+    std::cout << "    Strict + path, providers off: " << refused.terminal_status << "; " << refused.terminal_reason << "\n";
+    if (provider_required) {
+        Check(refused.terminal_status == "failed" &&
+                  refused.terminal_reason ==
+                      "The run was refused before it started (policy Strict + path): The recurrent layer " + layer +
+                          " should run on the NVIDIA provider on CUDA, but would run on ArrayFire: " + off,
+              "Strict + path with providers off is refused before it starts, in plain words: " + refused.terminal_reason);
+        Check(refused.current_epoch == 0 && refused.loss_history.empty(), "and trains nothing");
+    } else {
+        Check(refused.terminal_status == "completed",
+              "where no shipped provider is expected, Strict + path runs with providers off (" + refused.terminal_reason + ")");
+    }
+
+    const cyxwiz::TrainingMetrics strict = run(ExecutionPolicy::Strict, true);
+    std::cout << "    Strict, providers off: " << strict.terminal_status << "; " << strict.compute_path << "\n";
+    Check(strict.terminal_status == "completed", "Strict with providers off runs (" + strict.terminal_reason + ")");
+    if (provider_required) {
+        Check(strict.compute_path_off_expected &&
+                  strict.compute_path ==
+                      "Compute path off the expected path on CUDA (1 of 1 provider parts): " + layer +
+                          ": expected the NVIDIA provider, planned ArrayFire, ran ArrayFire: " + off,
+              "and its record names the deviation: " + strict.compute_path);
+    } else if (!provider_expected) {
+        Check(!strict.compute_path_off_expected, "on its expected ArrayFire path: " + strict.compute_path);
+    }
+}
+
 void RunModel(const ZooModel& model, const json& c, const json& tolerance) {
     std::cout << model.name << ": " << model.summary << "\n";
     const auto exported = Export(model);
@@ -551,6 +653,8 @@ void RunModel(const ZooModel& model, const json& c, const json& tolerance) {
     const Trajectory miss = Train(mutated, c, model.batch_size, atol, rtol, noise_atol, false);
     Check(miss.worst.excess > 10.0, model.name + ": learning rate x 1.1 misses (" +
                                         std::to_string(miss.worst.excess) + " tolerances at " + miss.worst.where + ")");
+    // The model with a provider layer also runs the compute path standard end to end
+    if (model.name == "gru_regressor") CheckComputePathEndToEnd(config, c, model.batch_size);
     fs::remove_all(work);
 }
 

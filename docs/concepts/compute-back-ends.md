@@ -73,6 +73,8 @@ cannot run something is set by the **execution policy**:
 | --- | --- |
 | **Compatibility (may finish on ArrayFire CPU)** (the default) | The run, or the stage the GPU cannot take, continues on ArrayFire's CPU back end, and the Engine says so with the reason. |
 | **Strict (stays on the selected device)** | The run refuses to start, or stops, with the reason. Nothing moves to the CPU. |
+| **Strict + path (stays on the device and on the expected compute path)** | As Strict, and the run is also refused before it starts when a part that should run on a GPU provider would run on ArrayFire. See [The expected compute path](expected-compute-path.md). |
+
 
 The CPU fallback is the same ArrayFire code on the CPU back end, not a
 second implementation, so results agree with the GPU's to the usual

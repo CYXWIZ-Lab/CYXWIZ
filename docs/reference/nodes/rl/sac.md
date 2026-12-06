@@ -17,7 +17,7 @@ related:
 
 Soft Actor-Critic: trains the policy and twin Q networks from a replay buffer.
 
-Stable-Baselines3's SAC for continuous actions: keeps the last steps in a replay buffer on the training device, and after the random steps first updates the twin Q networks, the policy (a tanh-squashed Gaussian) and the entropy weight from minibatches drawn from it, with Polyak-averaged target Q networks. The defaults are SB3's; Tuned for loads RL Zoo's values for the environment.
+Stable-Baselines3's SAC for continuous actions: keeps the last steps in a replay buffer on the training device, and after the random steps first updates the twin Q networks, the policy (a tanh-squashed Gaussian) and the entropy weight from minibatches drawn from it, with Polyak-averaged target Q networks. The defaults are SB3's; Tuned for loads RL Zoo's values for the environment. Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations run on ArrayFire by design and are not refused.
 
 | | |
 | --- | --- |

@@ -8,6 +8,8 @@
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/tensor.h>
 
+#include "core/loaded_library.h"
+
 #ifndef NOMINMAX
 #define NOMINMAX  // arrayfire.h pulls windows.h; keep std::max usable
 #endif
@@ -20,6 +22,147 @@
 #include <string>
 #include <vector>
 
+#include "algorithms/providers/opencl_device_match.h"
+
+// How the OpenCL provider finds ArrayFire's device among its GPUs, with
+// injected descriptors (no OpenCL device needed). A cl_device_id from another
+// OpenCL loader or a layered driver is not pointer-equal to the provider's,
+// and a GPU that worked before must not be declined for the process.
+TEST_CASE("OpenCL provider matches ArrayFire's device by identity, then hardware, then index",
+          "[neural_provider][opencl]") {
+    using cyxwiz::opencl_match::DeviceDescriptor;
+    using cyxwiz::opencl_match::DeviceKind;
+    using cyxwiz::opencl_match::MatchArrayFireDevice;
+    using cyxwiz::opencl_match::MatchedBy;
+    int a = 0, b = 0, other = 0;
+    const std::vector<DeviceDescriptor> gpus = {
+        {&a, "NVIDIA GeForce GTX 1050 Ti", "NVIDIA Corporation", "0:1:0.0", ""},
+        {&b, "Intel(R) UHD Graphics 630", "Intel(R) Corporation", "", ""},
+    };
+
+    // The same cl_device_id
+    auto match = MatchArrayFireDevice(1, DeviceKind::Gpu, {&b, "renamed", "", "", ""}, gpus);
+    CHECK(match.index == 1);
+    CHECK(match.by == MatchedBy::Identity);
+
+    // Another loader's handle for the same hardware: PCI address, then name and vendor
+    match = MatchArrayFireDevice(1, DeviceKind::Gpu, {&other, "NVIDIA GeForce GTX 1050 Ti", "NVIDIA Corporation", "0:1:0.0", ""},
+                                 gpus);
+    CHECK(match.index == 0);
+    CHECK(match.by == MatchedBy::PciOrUuid);
+    match = MatchArrayFireDevice(0, DeviceKind::Gpu, {&other, "Intel(R) UHD Graphics 630", "Intel(R) Corporation", "", ""},
+                                 gpus);
+    CHECK(match.index == 1);
+    CHECK(match.by == MatchedBy::NameAndVendor);
+
+    // A device ArrayFire says is not a GPU is the only decline by kind
+    match = MatchArrayFireDevice(2, DeviceKind::NotGpu, {&other, "Intel(R) Core(TM) i7", "Intel(R) Corporation", "", ""},
+                                 gpus);
+    CHECK(match.index == -1);
+    CHECK(match.by == MatchedBy::NotGpu);
+    CHECK(match.why.find("not one of the provider's GPU devices") != std::string::npos);
+
+    // Read, and it matches no provider GPU: declined with why, never the GPU at its position
+    match = MatchArrayFireDevice(1, DeviceKind::Gpu, {&other, "Unknown GPU", "Vendor", "", ""}, gpus);
+    CHECK(match.index == -1);
+    CHECK(match.by == MatchedBy::None);
+    CHECK(match.why.find("matches none of the provider's 2 GPU devices") != std::string::npos);
+    // A name that matches but a PCI address that contradicts it is another device
+    match = MatchArrayFireDevice(0, DeviceKind::Gpu, {&other, "NVIDIA GeForce GTX 1050 Ti", "NVIDIA Corporation", "0:2:0.0", ""},
+                                 gpus);
+    CHECK(match.index == -1);
+    CHECK(match.by == MatchedBy::None);
+
+    // ArrayFire could not report the kind (afcl_get_device_type missing) and
+    // the handle could not be read: it may not be a GPU, so no position is taken
+    match = MatchArrayFireDevice(1, DeviceKind::Unknown, {nullptr, "", "", "", ""}, gpus);
+    CHECK(match.index == -1);
+    CHECK(match.why.find("may not be a GPU") != std::string::npos);
+    // Unknown kind, read, but no name and vendor match: declined too
+    match = MatchArrayFireDevice(1, DeviceKind::Unknown, {&other, "Intel(R) Core(TM) i7", "Intel(R) Corporation", "", ""},
+                                 gpus);
+    CHECK(match.index == -1);
+    CHECK(match.by == MatchedBy::None);
+    // Unknown kind with a name and vendor match: that GPU
+    match = MatchArrayFireDevice(0, DeviceKind::Unknown, {&other, "Intel(R) UHD Graphics 630", "Intel(R) Corporation", "", ""},
+                                 gpus);
+    CHECK(match.index == 1);
+    CHECK(match.by == MatchedBy::NameAndVendor);
+
+    // A GPU whose handle could not be read: its position, marked uncertain
+    match = MatchArrayFireDevice(1, DeviceKind::Gpu, {nullptr, "", "", "", ""}, gpus);
+    CHECK(match.index == 1);
+    CHECK(match.by == MatchedBy::Index);
+    CHECK(match.uncertain.find("could not be read") != std::string::npos);
+    // ... and past the provider's GPUs: none
+    match = MatchArrayFireDevice(5, DeviceKind::Gpu, {nullptr, "", "", "", ""}, gpus);
+    CHECK(match.index == -1);
+
+    // Identical twins with no PCI address or UUID: the position decides, uncertain
+    const std::vector<DeviceDescriptor> twins = {{&a, "Same GPU", "Vendor", "", ""}, {&b, "Same GPU", "Vendor", "", ""}};
+    match = MatchArrayFireDevice(1, DeviceKind::Gpu, {&other, "Same GPU", "Vendor", "", ""}, twins);
+    CHECK(match.index == 1);
+    CHECK(match.by == MatchedBy::Index);
+    CHECK(match.uncertain.find("2 GPUs are named Same GPU") != std::string::npos);
+    const std::string warning = cyxwiz::opencl_match::UncertainMatchWarning(1, match, twins);
+    CHECK(warning.find("GPU 1 (Same GPU) by its position") != std::string::npos);
+    CHECK(warning.find("which physical GPU runs it is uncertain") != std::string::npos);
+    // ... past them: none
+    match = MatchArrayFireDevice(3, DeviceKind::Gpu, {&other, "Same GPU", "Vendor", "", ""}, twins);
+    CHECK(match.index == -1);
+    // Twins with distinct PCI addresses are told apart, whatever the positions
+    const std::vector<DeviceDescriptor> pci_twins = {{&a, "Same GPU", "Vendor", "0:3:0.0", ""},
+                                                     {&b, "Same GPU", "Vendor", "0:4:0.0", ""}};
+    match = MatchArrayFireDevice(0, DeviceKind::Gpu, {&other, "Same GPU", "Vendor", "0:4:0.0", ""}, pci_twins);
+    CHECK(match.index == 1);
+    CHECK(match.by == MatchedBy::PciOrUuid);
+    CHECK(match.uncertain.empty());
+    // ... and a twin whose PCI address is neither of theirs is declined
+    match = MatchArrayFireDevice(0, DeviceKind::Gpu, {&other, "Same GPU", "Vendor", "0:5:0.0", ""}, pci_twins);
+    CHECK(match.index == -1);
+}
+
+// The provider's memory of its answers (IdentifiedDevices, what
+// ProbeIndexFor keeps): a device is identified once and then looked up, and an
+// uncertain match is warned about once, by the call that keeps it. No GPU
+// needed: the provider's wiring is this class.
+TEST_CASE("OpenCL provider keeps each device's match and warns once about an uncertain one",
+          "[neural_provider][opencl]") {
+    using cyxwiz::opencl_match::DeviceDescriptor;
+    using cyxwiz::opencl_match::DeviceKind;
+    using cyxwiz::opencl_match::IdentifiedDevices;
+    using cyxwiz::opencl_match::MatchArrayFireDevice;
+    int a = 0, b = 0, other = 0;
+    const std::vector<DeviceDescriptor> twins = {{&a, "Same GPU", "Vendor", "", ""}, {&b, "Same GPU", "Vendor", "", ""}};
+    IdentifiedDevices identified;
+    std::vector<std::string> warnings;
+    const auto warn = [&](const std::string& warning) { warnings.push_back(warning); };
+    CHECK_FALSE(identified.Find(1).has_value());
+
+    const auto uncertain = MatchArrayFireDevice(1, DeviceKind::Gpu, {&other, "Same GPU", "Vendor", "", ""}, twins);
+    auto kept = identified.Keep(1, uncertain, twins, warn);
+    CHECK(kept.index == 1);
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("which physical GPU runs it is uncertain") != std::string::npos);
+    // Another call that identified it meanwhile: the first answer stays, no second warning
+    kept = identified.Keep(1, MatchArrayFireDevice(1, DeviceKind::Gpu, {&a, "", "", "", ""}, twins), twins, warn);
+    CHECK(kept.index == 1);
+    CHECK_FALSE(kept.uncertain.empty());
+    CHECK(warnings.size() == 1);
+    const auto found = identified.Find(1);
+    REQUIRE(found.has_value());
+    CHECK(found->index == 1);
+
+    // A certain match and a decline are kept without a warning
+    CHECK(identified.Keep(0, MatchArrayFireDevice(0, DeviceKind::Gpu, {&a, "", "", "", ""}, twins), twins, warn).index == 0);
+    const auto declined = identified.Keep(2, MatchArrayFireDevice(2, DeviceKind::Unknown, {}, twins), twins, warn);
+    CHECK(declined.index == -1);
+    CHECK_FALSE(declined.why.empty());
+    REQUIRE(identified.Find(2).has_value());
+    CHECK(identified.Find(2)->why == declined.why);
+    CHECK(warnings.size() == 1);
+}
+
 #ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
 
 namespace {
@@ -27,8 +170,8 @@ namespace {
 // Which enumerated OpenCL GPU the suite targets. Default 0 (the first GPU,
 // NVIDIA on the dev box); CYXWIZ_OPENCL_TEST_DEVICE=1 runs the same gates
 // on the second GPU (the Intel UHD 630 on the dev box) for the AMD/Intel
-// platform gate. The provider and ArrayFire both enumerate GPUs in
-// platform order, so one index serves both.
+// platform gate. The index is ArrayFire's device id; the provider maps it
+// to its own GPU by identity (on the dev box the two orders agree).
 int OpenclTestDeviceIndex() {
     static const int index = [] {
         const char* value = std::getenv("CYXWIZ_OPENCL_TEST_DEVICE");
@@ -140,6 +283,54 @@ TEST_CASE("OpenCL provider registers as the opencl tenant and serves only opencl
     CHECK_FALSE(no_device.supported);
     CHECK(no_device.reason ==
           cyxwiz::BackendFallbackReason::OpenclProviderUnavailable);
+}
+
+// ArrayFire orders its OpenCL devices itself (GPUs first, CPU devices after,
+// its own ranking among GPUs); the provider lists GPUs in platform order. A
+// request's device id is ArrayFire's, so the provider maps it by identity:
+// every ArrayFire GPU is served, an OpenCL CPU device is declined with why.
+TEST_CASE("OpenCL provider maps ArrayFire's device to its own GPU by identity",
+          "[gpu_execution][neural_provider][opencl]") {
+    auto provider = OpenclProvider();
+    if (!provider) {
+        WARN("no OpenCL GPU device on this machine; opencl provider not registered");
+        return;
+    }
+    const af::Backend backend = af::getActiveBackend();
+    const int device = af::getDevice();
+    try {
+        af::setBackend(AF_BACKEND_OPENCL);
+    } catch (const af::exception&) {
+        WARN("ArrayFire's OpenCL backend does not start here");
+        return;
+    }
+    // Loaded once ArrayFire's OpenCL backend is
+    using GetType = af_err (*)(int*);
+    const auto get_type =
+        reinterpret_cast<GetType>(cyxwiz::detail::FindLoadedSymbol("afopencl", "afcl_get_device_type"));
+    REQUIRE(get_type != nullptr);
+    int gpus = 0;
+    for (int k = 0; k < af::getDeviceCount(); ++k) {
+        af::setDevice(k);
+        int type = 0;
+        REQUIRE(get_type(&type) == AF_SUCCESS);
+        auto request = OpenclRequest(cyxwiz::NeuralOp::LstmForward, 4, 10, 6, 16);
+        request.target = {cyxwiz::DeviceType::OPENCL, k};
+        const auto capability = provider->QueryCapability(request);
+        char name[256] = {}, platform[256] = {}, toolkit[256] = {}, compute[256] = {};
+        af::deviceInfo(name, platform, toolkit, compute);
+        INFO("ArrayFire OpenCL device " << k << ": " << name << " (" << capability.detail << ")");
+        if (type == 4) {  // AFCL_DEVICE_TYPE_GPU
+            ++gpus;
+            CHECK(capability.supported);
+        } else {
+            CHECK_FALSE(capability.supported);
+            CHECK(capability.detail.find("not one of the provider's GPU devices") != std::string::npos);
+        }
+    }
+    CHECK(gpus > 0);
+    af::setBackend(backend);
+    af::setDevice(device);
 }
 
 TEST_CASE("OpenCL provider rnn/lstm/gru forward match the reference layers",

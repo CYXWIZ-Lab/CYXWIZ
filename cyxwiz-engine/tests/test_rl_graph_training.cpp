@@ -15,7 +15,7 @@
 // reports and epsilon, a preview of its Q network, its Q network and target
 // saved and loaded, greedy and epsilon-greedy choices, a ghost.
 // The device (TOFIX206): every run takes the route chosen the Engine's way
-// (the pending selection + the next-run policy, here the ArrayFire CPU), and
+// (the pending selection + the session's execution policy, here the ArrayFire CPU), and
 // reports it; Strict refuses a route that cannot start, Compatibility falls
 // back to the CPU and says so.
 //
@@ -61,8 +61,8 @@ void CheckTd3(const rl_graph_test::Graph& ppo_graph);
 void SelectRoute(cyxwiz::DeviceType type, int device_id, cyxwiz::ExecutionPolicy policy) {
     cyxwiz::ClearPendingExecutionDeviceSelection();
     cyxwiz::SetPendingExecutionDeviceSelection(type, device_id);
-    cyxwiz::ClearNextRunExecutionPolicy();
-    cyxwiz::SetNextRunExecutionPolicy(policy);
+    cyxwiz::ClearSessionExecutionPolicy();
+    cyxwiz::SetSessionExecutionPolicy(policy);
 }
 
 void SelectCpu() { SelectRoute(cyxwiz::DeviceType::CPU, 0, cyxwiz::ExecutionPolicy::Strict); }
@@ -142,6 +142,13 @@ void CheckSaveAndLoad(cyxwiz::rl::TrainedPolicy& trained, const std::string& fil
     Check(loaded != nullptr, "the policy loads: " + error);
     Check(loaded == nullptr || (loaded->device_type == cyxwiz::DeviceType::CPU && loaded->device_id == 0),
           "the loaded policy acts on the chosen device");
+    // Its provenance: the compute path record of the run that trained it comes back as saved
+    if (loaded && !trained.compute_path_json.empty()) {
+        const auto before = nlohmann::json::parse(trained.compute_path_json, nullptr, false);
+        const auto after = nlohmann::json::parse(loaded->compute_path_json, nullptr, false);
+        Check(!before.is_discarded() && !after.is_discarded() && before == after,
+              "the saved policy keeps its run's compute path record");
+    }
     if (loaded) {
         const size_t width = trained.config.observation_size;
         const auto obs = SampleObservations(32, width);
@@ -242,23 +249,23 @@ void CheckCartPole() {
     // Compile's prediction of the fused small-network kernels: never on the
     // CPU; on CUDA exactly when a provider serves CUDA; not for a layer
     // wider than the kernels take
-    Check(!cyxwiz::FusedNetworksExpected(*config, cyxwiz::DeviceType::CPU, 0), "no fused kernels on the CPU");
+    Check(!cyxwiz::ForecastRLNetworks(*config, cyxwiz::DeviceType::CPU, 0).fused, "no fused kernels on the CPU");
     const bool cuda_provider = !cyxwiz::NeuralProviderRegistry::Instance().ListServing({cyxwiz::DeviceType::CUDA, 0}).empty();
-    Check(cyxwiz::FusedNetworksExpected(*config, cyxwiz::DeviceType::CUDA, 0) == cuda_provider,
+    Check(cyxwiz::ForecastRLNetworks(*config, cyxwiz::DeviceType::CUDA, 0).fused == cuda_provider,
           "CartPole's 64-64 networks are expected fused on CUDA exactly when a provider serves CUDA");
     auto wide = *config;
     wide.policy_layers.front().units = 600;  // the kernels take up to 512 units
-    Check(!cyxwiz::FusedNetworksExpected(wide, cyxwiz::DeviceType::CUDA, 0), "a 600-unit layer is not expected fused");
+    Check(!cyxwiz::ForecastRLNetworks(wide, cyxwiz::DeviceType::CUDA, 0).fused, "a 600-unit layer is not expected fused");
     if (cuda_provider) {
         auto mixed = *config;  // two LeakyReLU slopes in one network: FusedMlp refuses them
         for (auto& layer : mixed.policy_layers)
             if (layer.type != gui::NodeType::Dense) layer.type = gui::NodeType::LeakyReLU;
         mixed.policy_layers.back().negative_slope = 0.2f;
-        Check(!cyxwiz::FusedNetworksExpected(mixed, cyxwiz::DeviceType::CUDA, 0),
+        Check(!cyxwiz::ForecastRLNetworks(mixed, cyxwiz::DeviceType::CUDA, 0).fused,
               "LeakyReLU layers with different slopes are not expected fused");
         auto huge = *config;  // a minibatch past the backward's rows
         huge.ppo.batch_size = 70000;
-        Check(!cyxwiz::FusedNetworksExpected(huge, cyxwiz::DeviceType::CUDA, 0),
+        Check(!cyxwiz::ForecastRLNetworks(huge, cyxwiz::DeviceType::CUDA, 0).fused,
               "a minibatch past the backward's 65,536 rows is not expected fused");
     }
 
@@ -277,6 +284,27 @@ void CheckCartPole() {
     for (const auto& event : cyxwiz::TrainingTraceCollector::Instance().Snapshot().recent_events)
         path_traced |= event.stage == "PPO.ComputePath" && !updates.empty() && event.message == updates.back().compute_path;
     Check(path_traced, "the run's trace records how it computes");
+    // The run's record: its plan joined with what ran, in its trace's summary
+    // and with the trained policy
+    {
+        const cyxwiz::ComputePathRecord record = run.ComputeRecord();
+        const std::string line = cyxwiz::ComputePathRecordLine(record);
+        bool has_networks = false, has_ppo_loss = false;
+        for (const auto& row : record.rows) {
+            has_networks |= row.family == "fused_mlp" && row.what == "networks" && !row.expected.empty() && !row.ran.empty();
+            has_ppo_loss |= row.family == "ppo_loss" && !row.ran.empty();
+        }
+        Check(record.ended && has_networks && has_ppo_loss && record.rows.size() == 5,
+              "the run's record lists its networks, Adam and PPO's ops with what was expected and what ran: " + line);
+        Check(!record.requested_device.empty() && !record.runtime_device.empty() && !record.policy.empty(),
+              "with the requested and the runtime device and the policy");
+        Check(cyxwiz::TrainingTraceCollector::Instance().Snapshot().compute_path_summary == line && !line.empty(),
+              "the trace's summary holds the record's line: " + line);
+        const auto policy = run.Trained();
+        const auto saved = policy ? nlohmann::json::parse(policy->compute_path_json, nullptr, false) : nlohmann::json();
+        Check(policy && saved.is_object() && saved.value("summary", "") == line && saved["parts"].size() == 5,
+              "the trained policy carries the record as its provenance");
+    }
     Check(!updates.empty() && updates.back().reached_target && updates.back().mean_episode_return >= 475.0f,
           "the graph's PPO reaches CartPole's 475 and stops there");
     if (!updates.empty())

@@ -96,6 +96,17 @@ Device family a provider serves and a request targets (device-keyed dispatch rul
 - `DeviceType platform = DeviceType::CPU`
 - `int device_id = 0`
 
+## ScopedNeuralRunTarget
+
+`class cyxwiz::ScopedNeuralRunTarget`
+
+The device the calling thread's run bound, as a provider target. A run's target is the device the run selected and bound (its ExecutionDeviceContext), never a thread's incidental ArrayFire state. The Engine opens this scope wherever it binds a run's device: training, Run Test, RL training, policy playback and the stress test. Nested scopes restore the outer target.
+
+- `explicit ScopedNeuralRunTarget(NeuralDeviceTarget target)`
+- `~ScopedNeuralRunTarget()`
+- `ScopedNeuralRunTarget(const ScopedNeuralRunTarget&) = delete`
+- `ScopedNeuralRunTarget& operator=(const ScopedNeuralRunTarget&) = delete`
+
 ## NeuralOpRequest
 
 `struct cyxwiz::NeuralOpRequest`
@@ -249,6 +260,18 @@ One caller-owned device buffer, locked for the duration of the call. CUDA: a flo
 - `virtual NeuralOpStatus Execute(const NeuralOpRequest& request, NeuralOpBuffers& buffers) = 0`
 - `virtual NeuralOpStatus ExecuteDevice(const NeuralOpRequest& request, NeuralDeviceOpBuffers& buffers)`: v2: execute on caller-owned device buffers on buffers.queue. Enqueue only - no host synchronization; the caller's queue orders later work. Providers that do not implement it answer unsupported for requests with device_resident=true and keep this default.
 
+## NeuralProviderAbsence
+
+`struct cyxwiz::NeuralProviderAbsence`
+
+Why no provider serves a device family, with the words shown wherever the reason is shown: a display name ("NVIDIA provider not installed") and one sentence saying what to do ("Install the CUDA GPU pack."). `fixable` is false when there is nothing to do: no provider is offered for the operation on that family, and ArrayFire is the designed path.
+
+- `BackendFallbackReason reason = BackendFallbackReason::ProviderNotOffered`
+- `bool fixable = false`
+- `std::string name`
+- `std::string fix`
+- `std::string Sentence() const`: "&lt;name>. &lt;fix>"
+
 ## NeuralProviderRegistry
 
 `class cyxwiz::NeuralProviderRegistry`
@@ -259,8 +282,11 @@ The single provider registry (no parallel provider lists anywhere else). Built-i
 - `void Register(std::shared_ptr<INeuralNetworkProvider> provider)`
 - `void UnregisterForTesting(const std::string& provider_id)`: Test-only: removes the providers registered under `provider_id`, so a test's stub does not outlive the test (the registry is process-wide and tests run in random order). Never called in production code.
 - `std::vector<std::shared_ptr<INeuralNetworkProvider>> List() const`
-- `std::vector<std::shared_ptr<INeuralNetworkProvider>> ListServing(const NeuralDeviceTarget& target) const`: Registered providers whose Platform() serves the target's device family (device-keyed dispatch: stage 1 of lookup).
-- `std::shared_ptr<INeuralNetworkProvider> FindSupporting(const NeuralOpRequest& request) const`: First provider SERVING request.target that reports Supported for the exact tuple (stage 2), or nullptr — the caller (compiler placement, layer dispatch) owns the fallback decision. Providers on other device families are never consulted.
+- `std::vector<std::shared_ptr<INeuralNetworkProvider>> ListServing(const NeuralDeviceTarget& target) const`: Registered providers whose Platform() serves the target's device family (device-keyed dispatch: stage 1 of lookup), less those that failed their check on the target's device (MarkFailedVerification).
+- `std::shared_ptr<INeuralNetworkProvider> FindSupporting(const NeuralOpRequest& request) const`: First provider SERVING request.target that reports Supported for the exact tuple (stage 2), or nullptr — the caller (compiler placement, layer dispatch) owns the fallback decision. Providers on other device families, and a provider that failed its check on the target's device, are never consulted.
+- `void MarkFailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target, const std::string& detail)`: A provider that failed its check (Verify) on one device: from then on ListServing and FindSupporting leave it out for that device only (the platform and the device id), so placement, Strict + path, the dispatch and the run record follow, and WhyNoNeuralProviderServes answers provider_failed_verification there. Another device of the same family keeps it. `detail` is what the check found. Marking again replaces the detail; the mark lasts until cleared or the process ends.
+- `void ClearFailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target)`: Takes the mark off (a later check passed); nothing when there is none.
+- `bool FailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target, std::string* detail = nullptr) const`: Whether `provider_id` failed its check on `target`; `detail`, when given, gets what the check found.
 - `NeuralProviderRegistry(const NeuralProviderRegistry&) = delete`
 - `NeuralProviderRegistry& operator=(const NeuralProviderRegistry&) = delete`
 
@@ -269,12 +295,42 @@ The single provider registry (no parallel provider lists anywhere else). Built-i
 In `cyxwiz`:
 
 - `const char* NeuralOpName(NeuralOp op)`
-- `NeuralDeviceTarget CaptureCurrentNeuralDeviceTarget()`: The run's current target: the active ArrayFire backend and device (the same source ExecutionDeviceContext reads); CPU when ArrayFire is absent or the query fails.
+
+- `bool SameNeuralDeviceTarget(const NeuralDeviceTarget& a, const NeuralDeviceTarget& b)`
+
+- `bool BoundNeuralRunTarget(NeuralDeviceTarget& target)`: The target this thread's run bound; false outside a run.
+
+- `bool QueryArrayFireNeuralTarget(NeuralDeviceTarget& target, std::string& error)`: The calling thread's active ArrayFire backend and device; false, with why, when the query fails.
+
+- `NeuralDeviceTarget CaptureCurrentNeuralDeviceTarget()`: The target of a request made now: the run's bound device inside a run (ScopedNeuralRunTarget), else the thread's active ArrayFire backend and device. A failed query outside a run is logged as a warning (once per process, reason target_mismatch) and gives the CPU target, which no provider serves; inside a run the dispatch reports a thread whose ArrayFire state differs from the bound device as target_mismatch.
+
 - `const char* NeuralDevicePlatformName(DeviceType platform)`: Stable lowercase names ("cpu", "cuda", "opencl", "oneapi", ...) matching CurrentArrayFireBackendName's vocabulary.
+
 - `NeuralOpStatus ExecuteNeuralOpOnDevice(INeuralNetworkProvider& provider, const NeuralOpRequest& request, const std::vector<const Tensor *>& inputs, const std::vector<std::vector<size_t>>& output_shapes, std::vector<Tensor>& outputs)`: Runs a device-resident op on CyxWiz Tensors that live in ArrayFire memory: locks each tensor's device buffer, captures ArrayFire's native queue for the active backend, calls provider.ExecuteDevice, then unlocks. Output tensors are allocated here with the given shapes (Float32) and returned through `outputs`. No host copies or synchronization.
+
 - `void SetNeuralProvidersDisabledForTesting(bool disabled)`: Test-only: makes the registry answer as if no providers were registered (List() empty, FindSupporting() null), so AF-vs-native oracle tests and legacy placement-policy tests keep measuring what they measure; a call through a provider found before (ExecuteNeuralOpOnDevice) fails, as a provider failing mid-run does. Never set in production code.
+
 - `bool NeuralProvidersDisabledForTesting()`
+
+- `bool NeuralProviderOfferedFor(DeviceType platform, NeuralOp op)`: Whether any provider implements `op` for a device family, in any build: every op on CUDA, recurrent layers and attention on OpenCL, attention on oneAPI, nothing on the CPU. It says what exists, not what is installed. Read from the registry of record (gpu_execution_modes.h): the op's family has a shipped or experimental provider entry on that device family.
+
+- `NeuralProviderAbsence WhyNoNeuralProviderServes(const NeuralDeviceTarget& target, NeuralOp op)`: Why no registered provider serves `target` (a device of a family) for `op` in this process, decided in this order:
+
+  - no provider is offered for the op on that family: provider_not_offered;
+  - providers are turned off for the process: provider_disabled;
+  - a registered provider of the family failed its check on this device (NeuralProviderRegistry::MarkFailedVerification): provider_failed_verification;
+  - NVIDIA (CUDA): the module file is there and the system could not load it (a library it needs is missing): provider_load_failed, its words naming the file and the system's error; it was found with another ABI or without its entry points: provider_abi_mismatch; it loaded and found no CUDA device: nvidia_provider_unavailable; it was not found: provider_not_installed when this build made the module (CYXWIZ_HAS_NVIDIA_DNN_PROVIDER), else provider_not_built. A module that is found is used whatever the build flag says, so "built" is judged by the define only when none is found;
+  - OpenCL: the same as NVIDIA, for its module (cyxwiz-opencl-provider, CYXWIZ_HAS_OPENCL_DNN_PROVIDER), with opencl_provider_unavailable when it loaded and found no OpenCL GPU;
+  - oneAPI: compiled out: provider_not_built; the kernel library is absent: provider_not_installed; it has another ABI: provider_abi_mismatch. Meant for the case where ListServing(target) is empty; when a provider does serve the device, ask its QueryCapability instead.
+
+- `NeuralProviderAbsence DescribeNeuralProviderAbsence(BackendFallbackReason reason, DeviceType platform)`: The words of `reason` on a device family, for any of the reasons above. For provider_load_failed these are the general words; the file and the system's error are in WhyNoNeuralProviderServes' answer.
+
+## Constants and variables
+
+In `cyxwiz`:
+
+- `constexpr int kNeuralOpCount = static_cast<int>(NeuralOp::PpoGae) + 1`: How many provider ops there are: one past the last value of NeuralOp. A constant beside the enum, not a sentinel value in it, so plugins that switch over NeuralOp see no new case. When an op is appended, raise this with it: NeuralOpFamily (neural_provider_dispatch.h) must then give the op a family and gpu_execution_modes.h an entry, or the [gpu_execution] tests fail (an op past the count with a name, or an op in the count without a family).
 
 ## Macros
 
-- `#define CYXWIZ_NEURAL_PROVIDER_MODULE_ABI 4`: The run-time interface of a provider module (cyxwiz-nvidia-provider): it exports cyxwiz_&lt;name>_abi() returning this number and cyxwiz_&lt;name>_register(NeuralProviderRegistry\*). A module with another number is not loaded. Raise it when the provider interface changes. 2: the small-MLP, Adam and PPO ops (MlpForward/Backward, AdamStep, PpoSample/Loss/Gae), their request fields and NeuralActivation::LeakyRelu. 3: one or two networks per MLP launch (mlp_networks, mlp2_\*: the request's later fields moved). 4: MlpBackward's input gradient, with or without the parameters' (mlp_input_gradient, mlp_parameter_gradients: the request's later fields moved).
+- `#define CYXWIZ_NEURAL_PROVIDER_MODULE_ABI 4`: The run-time interface of a provider module (cyxwiz-nvidia-provider, cyxwiz-opencl-provider): it exports cyxwiz_&lt;name>_abi() returning this number and cyxwiz_&lt;name>_register(NeuralProviderRegistry\*). A module with another number is not loaded. Raise it when the provider interface changes. 2: the small-MLP, Adam and PPO ops (MlpForward/Backward, AdamStep, PpoSample/Loss/Gae), their request fields and NeuralActivation::LeakyRelu. 3: one or two networks per MLP launch (mlp_networks, mlp2_\*: the request's later fields moved). 4: MlpBackward's input gradient, with or without the parameters' (mlp_input_gradient, mlp_parameter_gradients: the request's later fields moved).

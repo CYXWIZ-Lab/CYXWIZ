@@ -2813,8 +2813,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "2D convolution over an image feature map",
         "Slides filters x kernel x kernel windows over the [H, W, C] sample; the output has "
         "'filters' channels and, with padding 'same' at stride 1, the same height and width "
-        "(PyTorch Conv2d rules). Put an activation node after it. Runs on ArrayFire; the "
-        "shapes on the As compiled card are the training shapes.",
+        "(PyTorch Conv2d rules). Put an activation node after it. Runs on ArrayFire, or on "
+        "the NVIDIA provider on an NVIDIA GPU (CUDA); the shapes on the As compiled card are the training shapes. "
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.",
         "Data Input (images) -> Resize -> Conv2D -> ReLU -> MaxPool2D -> Flatten -> Dense -> Output",
         {{"Input", PinType::Tensor, true,
           "Image feature map [H, W, C] per sample (from the Data Input or a spatial layer)."}},
@@ -2916,7 +2917,10 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "Engine training supports unidirectional and split-path bidirectional "
         "LSTM with dropout=0.0; each direction runs as an independent "
         "single-direction LSTM on ArrayFire (the selected device), or on the "
-        "native neural provider when one serves the run's device.", "",
+        "native neural provider when one serves the run's device. When none "
+        "does, Compile says why and what to do (for example: install the CUDA "
+        "GPU pack). "
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
         {{"Input", PinType::Tensor, true,
           "Sequence tensor [batch, sequence, features]; features is derived as input_size."}},
         {{"Output", PinType::Tensor, true,
@@ -2943,7 +2947,10 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "Engine training supports unidirectional and split-path bidirectional "
         "GRU with dropout=0.0; each direction runs as an independent "
         "single-direction GRU on ArrayFire (the selected device), or on the "
-        "native neural provider when one serves the run's device.", "",
+        "native neural provider when one serves the run's device. When none "
+        "does, Compile says why and what to do (for example: install the CUDA "
+        "GPU pack). "
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
         {{"Input", PinType::Tensor, true,
           "Sequence tensor [batch, sequence, features]; features is derived as input_size."}},
         {{"Output", PinType::Tensor, true,
@@ -2970,7 +2977,10 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "Engine training supports stacked simple RNN with tanh or relu "
         "nonlinearity and dropout=0.0, unidirectional or split-path "
         "bidirectional, on ArrayFire (the selected device) or the native "
-        "neural provider (CUDA/OpenCL).", "",
+        "neural provider (CUDA/OpenCL). When no provider serves the device, "
+        "Compile says why and what to do (for example: install the CUDA GPU "
+        "pack). "
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
         {{"Input", PinType::Tensor, true,
           "Sequence tensor [batch, sequence, features]; features is derived as input_size."}},
         {{"Output", PinType::Tensor, true,
@@ -3121,7 +3131,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "Trainable self-attention over a sequence tensor",
         "Connect one sequence tensor to Query. Studio uses it as query, key, and value. "
         "For attention over another sequence use the Cross Attention node; attention masks "
-        "remain fail-closed.",
+        "remain fail-closed. On a GPU its attention runs on the device's provider where one takes it. "
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.",
         "",
         {{"Query", PinType::Tensor, true,
           "Sequence tensor [batch, sequence, features], used as query, key, and value."},
@@ -3244,7 +3255,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "and the feed-forward path (Dense -> activation -> Dense, or a gated GLU-family FFN) "
         "are owned by this composite node. Change dim_feedforward for its hidden width; "
         "stack TransformerDecoder nodes to add depth. "
-        "Connected Memory remains fail-closed until seq2seq cross-attention has a graph owner.", "",
+        "Connected Memory remains fail-closed until seq2seq cross-attention has a graph owner. On a GPU its "
+        "self-attention runs on the device's provider where one takes it. "
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
         decoder_block_inputs, decoder_block_outputs, decoder_block_parameters,
         NodeImplementationStatus::Implemented});
 
@@ -4829,7 +4842,8 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         "Stable-Baselines3's PPO: collects steps per copy from every copy, estimates advantages with GAE, then "
         "updates both networks for several epochs of minibatches with the clipped objective (Adam, eps 1e-5). "
         "Optionally normalises observations and rewards as VecNormalize does. The defaults are SB3's; "
-        "Tuned for loads RL Zoo's values for the environment.",
+        "Tuned for loads RL Zoo's values for the environment. "
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks, its Adam step or one of PPO's steps (sampling, loss, advantages) would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations run on ArrayFire by design and are not refused.",
         "Environment -> ... -> Policy Head / Value Head -> PPO",
         {{"Policy", PinType::Tensor, true, "From the Policy Head."},
          {"Environment", PinType::Environment, true, "From the Environment's Environment pin."},
@@ -4901,7 +4915,8 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         "Stable-Baselines3's SAC for continuous actions: keeps the last steps in a replay buffer on the training "
         "device, and after the random steps first updates the twin Q networks, the policy (a tanh-squashed "
         "Gaussian) and the entropy weight from minibatches drawn from it, with Polyak-averaged target Q networks. "
-        "The defaults are SB3's; Tuned for loads RL Zoo's values for the environment.",
+        "The defaults are SB3's; Tuned for loads RL Zoo's values for the environment. "
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations run on ArrayFire by design and are not refused.",
         "Environment -> ... -> Policy Head / Q Head -> SAC",
         {{"Policy", PinType::Tensor, true, "From the Policy Head."},
          {"Environment", PinType::Environment, true, "From the Environment's Environment pin."},
@@ -4942,7 +4957,8 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         "device, and after the random steps updates the twin Q networks every step and the policy (a tanh "
         "action) every Policy every steps from minibatches drawn from it, with Polyak-averaged target networks "
         "and smoothed target actions. It explores with Gaussian noise on its actions. The defaults are SB3's "
-        "except the noise (RL Zoo's 0.1); Tuned for loads RL Zoo's values for the environment.",
+        "except the noise (RL Zoo's 0.1); Tuned for loads RL Zoo's values for the environment. "
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations run on ArrayFire by design and are not refused.",
         "Environment -> ... -> Policy Head / Q Head -> TD3",
         {{"Policy", PinType::Tensor, true, "From the Policy Head."},
          {"Environment", PinType::Environment, true, "From the Environment's Environment pin."},
@@ -4981,7 +4997,8 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         "clipped), moving a target network to it every Target every steps. The policy picks the choice with the "
         "highest Q value; while training it picks at random a share of the time (epsilon), falling from Start to "
         "End over the first part of the run. The defaults are SB3's; Tuned for loads RL Zoo's values for the "
-        "environment.",
+        "environment. "
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations run on ArrayFire by design and are not refused.",
         "Environment -> ... -> Q Head -> DQN",
         {{"Q", PinType::Tensor, true, "From the Q Head."},
          {"Environment", PinType::Environment, true, "From the Environment's Environment pin."}},

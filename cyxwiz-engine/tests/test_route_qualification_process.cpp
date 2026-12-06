@@ -1,5 +1,8 @@
 #include "core/route_qualification_service.h"
 
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -236,6 +239,85 @@ int main(int argc, char** argv) {
                      std::string::npos,
                  "output-limit failure did not retain its reason")) {
         return 1;
+    }
+
+    // The whole manifest in one child, as Verify runs it: on a CPU route
+    // no provider is checked
+    {
+        cyxwiz::RouteProbeInvocation batch = invocation;
+        batch.operation.clear();
+        for (const auto operation : cyxwiz::RequiredRouteQualificationOperations()) {
+            if (!batch.operation.empty()) batch.operation += ',';
+            batch.operation += operation;
+        }
+        batch.timeout = std::chrono::seconds(120);
+        batch.per_operation_timeout = std::chrono::seconds(60);
+        batch.output_limit_bytes = 1024 * 1024;
+        const auto cpu_batch = cyxwiz::RunIsolatedRouteProbe(batch, [] { return false; });
+        if (!Require(cpu_batch.status == cyxwiz::RouteProbeStatus::Passed,
+                     "the CPU route's whole manifest did not pass in one child") ||
+            !Require(cpu_batch.output.find("provider_plan_json=") == std::string::npos &&
+                         cpu_batch.output.find("provider_result_json=") == std::string::npos,
+                     "a CPU route ran provider checks")) {
+            std::cerr << cpu_batch.output << '\n' << cpu_batch.infrastructure_error << '\n';
+            return 1;
+        }
+    }
+
+    // On a GPU route (CYXWIZ_TEST_PROVIDER_ROUTE=cuda or opencl, device 0):
+    // Verify as the Engine runs it, through a real child. The route is
+    // certified, every provider entry has a result from the child (none ended
+    // the process), no shipped entry failed, and the time the checks took is
+    // printed (the budget is a few seconds per route).
+    if (const char* gpu = std::getenv("CYXWIZ_TEST_PROVIDER_ROUTE"); gpu && *gpu) {
+        const std::string backend = gpu;
+        cyxwiz::DeviceInfo route;
+        route.type = backend == "opencl" ? cyxwiz::DeviceType::OPENCL : cyxwiz::DeviceType::CUDA;
+        route.device_id = 0;
+        const auto cache = std::filesystem::temp_directory_path() / "cyxwiz-provider-route-process" /
+            "route-qualification.json";
+        cyxwiz::RouteQualificationOptions options;
+        options.probe_executable = std::filesystem::absolute(probe);
+        options.cache_path = cache;
+        options.matrix_id = cyxwiz::kRouteQualificationMatrixId;
+        options.pack_id = "local-build";
+        options.batch_operations = true;
+        cyxwiz::RouteQualificationService service;
+        const auto started = std::chrono::steady_clock::now();
+        const auto verified = service.VerifyRoute(route, options);
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        if (!Require(verified.published && verified.snapshot.has_value(),
+                     "Verify of the " + backend + " route did not publish: " + verified.message)) {
+            return 1;
+        }
+        const auto record = std::find_if(
+            verified.snapshot->routes.begin(), verified.snapshot->routes.end(),
+            [&](const cyxwiz::RouteQualificationRecord& candidate) { return candidate.type == route.type; });
+        if (!Require(record != verified.snapshot->routes.end() && record->certified,
+                     "the " + backend + " route is not certified") ||
+            !Require(!record->compute_paths.empty(), "no provider entry was checked on the " + backend + " route")) {
+            return 1;
+        }
+        double checks_ms = 0.0;
+        bool ok = true;
+        for (const auto& entry : record->compute_paths) {
+            checks_ms += entry.check_ms;
+            std::cout << "provider check " << entry.family << " " << entry.provider_id << " (" << entry.status
+                      << "): " << cyxwiz::ComputePathEvidenceResultName(entry.result) << " " << entry.stage << " "
+                      << entry.reason << " " << entry.detail << ", largest difference " << entry.largest_difference
+                      << ", " << entry.check_ms << " ms, module " << entry.module_file << " " << entry.module_version
+                      << " abi " << entry.module_abi << " sha256 " << entry.module_sha256 << '\n';
+            ok = Require(entry.result != cyxwiz::ComputePathEvidenceResult::Crashed &&
+                             entry.result != cyxwiz::ComputePathEvidenceResult::TimedOut,
+                         entry.family + " ended the probe process") && ok;
+            ok = Require(!(entry.status == "shipped" && entry.result == cyxwiz::ComputePathEvidenceResult::Failed),
+                         "the shipped " + entry.family + " entry failed") && ok;
+        }
+        std::cout << "Verify of " << backend << " device 0 took " << seconds << " s; its provider checks "
+                  << checks_ms << " ms together\n";
+        std::error_code ignored;
+        std::filesystem::remove_all(cache.parent_path(), ignored);
+        if (!ok) return 1;
     }
 
     std::cout << "Route qualification process contracts passed\n";

@@ -147,6 +147,7 @@ set(BACKEND_SOURCES
     src/algorithms/providers/neural_provider_registry.cpp
     src/algorithms/providers/neural_device_interop.cpp
     src/algorithms/providers/neural_provider_dispatch.cpp
+    src/algorithms/providers/compute_path_qualification.cpp
     src/algorithms/optimizers/optimizer_utils.cpp
     src/algorithms/optimizers/sgd.cpp
     src/algorithms/optimizers/adam_family.cpp
@@ -439,23 +440,55 @@ target_link_libraries(cyxwiz-backend PRIVATE highs::highs)
 # installer (route qualification) still test it.
 target_compile_definitions(cyxwiz-backend PUBLIC CYXWIZ_HAS_ARRAYFIRE)
 
+# A neural provider module: a shared library of its own that the backend
+# loads at run time when it is installed (its GPU pack, or beside the backend
+# in a build), so cyxwiz-backend itself never imports the provider's toolkit
+# (the NVIDIA module since TOFIX178 1.0(c), the OpenCL one since TOFIX116 S3).
+# It links only the backend's headers and import library: the backend's link
+# interface carries static libraries (cyxwiz-protocol, gRPC) that must exist
+# once per process - a second copy in a module registers the same .proto files
+# again in libprotobuf.dll, and protobuf aborts when the module loads in the
+# Engine. The loader is provider_modules::Load (neural_provider_registry.cpp);
+# package_release.py puts each module in its GPU pack.
+function(cyxwiz_add_neural_provider_module target)
+    cmake_parse_arguments(PARSE_ARGV 1 arg "" "" "SOURCES;LIBRARIES")
+    if(CMAKE_VERSION VERSION_LESS 3.27)
+        message(FATAL_ERROR "The neural provider modules need CMake 3.27 or newer ($<COMPILE_ONLY>)")
+    endif()
+    add_library(${target} SHARED ${arg_SOURCES})
+    target_include_directories(${target} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/algorithms/providers)
+    target_link_libraries(${target} PRIVATE
+        $<COMPILE_ONLY:cyxwiz-backend> $<TARGET_LINKER_FILE:cyxwiz-backend>
+        spdlog::spdlog ${arg_LIBRARIES})
+    add_dependencies(${target} cyxwiz-backend)
+    set_target_properties(${target} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+endfunction()
+
 # Optional OpenCL neural-network provider (tofix68, device-keyed dispatch
 # tenant #2): hand-written tiled OpenCL GEMMs + fused cell kernels behind
 # the same INeuralNetworkProvider boundary as the NVIDIA provider. OFF by
-# default; independent of CUDA (an OpenCL ICD is the only requirement).
+# default; independent of CUDA (an OpenCL ICD is the only requirement). A
+# module of its own, cyxwiz-opencl-provider (TOFIX116 S3), shipped in the
+# OpenCL GPU pack: cyxwiz-backend imports no OpenCL library.
+# CYXWIZ_HAS_OPENCL_DNN_PROVIDER says the build made the module (tests and
+# the absence reasons use it).
 option(CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER
-       "Enable the optional OpenCL neural-network provider" OFF)
+       "Build the optional OpenCL neural-network provider module" OFF)
 if(CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER)
     find_package(OpenCL QUIET)
     if(OpenCL_FOUND)
-        message(STATUS "OpenCL DNN provider enabled (OpenCL ${OpenCL_VERSION_STRING})")
-        target_sources(cyxwiz-backend PRIVATE
-            src/algorithms/providers/opencl_cell_provider.cpp
-        )
-        target_link_libraries(cyxwiz-backend PUBLIC OpenCL::OpenCL)
+        message(STATUS "OpenCL DNN provider module enabled (OpenCL ${OpenCL_VERSION_STRING})")
+        cyxwiz_add_neural_provider_module(cyxwiz-opencl-provider
+            SOURCES src/algorithms/providers/opencl_cell_provider.cpp
+            LIBRARIES OpenCL::OpenCL ArrayFire::af)
         target_compile_definitions(cyxwiz-backend PUBLIC
             CYXWIZ_HAS_OPENCL_DNN_PROVIDER)
         set(CYXWIZ_HAS_OPENCL_DNN_PROVIDER TRUE)
+        cyxwiz_record_provider("OpenCL (cyxwiz.opencl-cell)" BUILT
+            "OpenCL ${OpenCL_VERSION_STRING}, module cyxwiz-opencl-provider")
         # Optional CLBlast GEMMs (vcpkg manifest feature `opencl-clblast`).
         # OFF by default; the provider's built-in tiled kernels remain the
         # fallback at runtime even when CLBlast is linked.
@@ -465,8 +498,8 @@ if(CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER)
             find_package(CLBlast CONFIG QUIET)
             if(CLBlast_FOUND)
                 message(STATUS "OpenCL DNN provider: CLBlast GEMMs enabled")
-                target_link_libraries(cyxwiz-backend PRIVATE clblast)
-                target_compile_definitions(cyxwiz-backend PRIVATE
+                target_link_libraries(cyxwiz-opencl-provider PRIVATE clblast)
+                target_compile_definitions(cyxwiz-opencl-provider PRIVATE
                     CYXWIZ_HAS_OPENCL_CLBLAST)
             else()
                 message(WARNING
@@ -480,7 +513,12 @@ if(CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER)
             "CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER=ON but no OpenCL SDK was "
             "found - provider disabled")
         set(CYXWIZ_HAS_OPENCL_DNN_PROVIDER FALSE)
+        cyxwiz_record_provider("OpenCL (cyxwiz.opencl-cell)" NOT_BUILT
+            "no OpenCL SDK was found")
     endif()
+else()
+    cyxwiz_record_provider("OpenCL (cyxwiz.opencl-cell)" NOT_BUILT
+        "CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER is OFF; the gpu-dev preset turns it on")
 endif()
 
 # Optional oneAPI (SYCL) neural provider (tofix112 phase 5b, tenant #3):
@@ -492,28 +530,27 @@ endif()
 option(CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER
        "Enable the optional oneAPI (SYCL) neural-network provider" OFF)
 if(CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER)
-    set(_cyxwiz_oneapi_default "")
-    if(DEFINED ENV{CMPLR_ROOT})
-        set(_cyxwiz_oneapi_default "$ENV{CMPLR_ROOT}")
-    elseif(DEFINED ENV{ONEAPI_ROOT})
-        set(_cyxwiz_oneapi_default "$ENV{ONEAPI_ROOT}/compiler/latest")
-    endif()
-    set(CYXWIZ_ONEAPI_COMPILER_ROOT "${_cyxwiz_oneapi_default}" CACHE PATH
-        "Intel oneAPI DPC++ compiler root (holds bin/icx and the env script), e.g. D:/Intel/oneAPI/2025.1")
+    # The compiler root: this variable when it is set; when it is empty, the
+    # environment's CMPLR_ROOT, then ONEAPI_ROOT/compiler/latest, read at every
+    # configure (cyxwiz_resolve_oneapi_compiler_root). A root cached empty by
+    # an earlier configure therefore follows the environment once it is set.
+    set(CYXWIZ_ONEAPI_COMPILER_ROOT "" CACHE PATH
+        "Intel oneAPI DPC++ compiler root (holds bin/icx and the env script), e.g. D:/Intel/oneAPI/2025.1. Empty: CMPLR_ROOT, then ONEAPI_ROOT/compiler/latest, from the environment")
+    cyxwiz_resolve_oneapi_compiler_root(_cyxwiz_oneapi_root "${CYXWIZ_ONEAPI_COMPILER_ROOT}")
     if(WIN32)
-        set(_cyxwiz_icx "${CYXWIZ_ONEAPI_COMPILER_ROOT}/bin/icx.exe")
-        set(_cyxwiz_oneapi_env "${CYXWIZ_ONEAPI_COMPILER_ROOT}/oneapi-vars.bat")
+        set(_cyxwiz_icx "${_cyxwiz_oneapi_root}/bin/icx.exe")
+        set(_cyxwiz_oneapi_env "${_cyxwiz_oneapi_root}/oneapi-vars.bat")
         if(NOT EXISTS "${_cyxwiz_oneapi_env}")
-            set(_cyxwiz_oneapi_env "${CYXWIZ_ONEAPI_COMPILER_ROOT}/env/vars.bat")
+            set(_cyxwiz_oneapi_env "${_cyxwiz_oneapi_root}/env/vars.bat")
         endif()
         set(_cyxwiz_oneapi_kernels_name "cyxwiz-oneapi-kernels.dll")
     else()
-        set(_cyxwiz_icx "${CYXWIZ_ONEAPI_COMPILER_ROOT}/bin/icpx")
-        set(_cyxwiz_oneapi_env "${CYXWIZ_ONEAPI_COMPILER_ROOT}/env/vars.sh")
+        set(_cyxwiz_icx "${_cyxwiz_oneapi_root}/bin/icpx")
+        set(_cyxwiz_oneapi_env "${_cyxwiz_oneapi_root}/env/vars.sh")
         set(_cyxwiz_oneapi_kernels_name "libcyxwiz-oneapi-kernels.so")
     endif()
-    if(EXISTS "${_cyxwiz_icx}" AND EXISTS "${_cyxwiz_oneapi_env}")
-        message(STATUS "oneAPI DNN provider enabled (DPC++ at ${CYXWIZ_ONEAPI_COMPILER_ROOT})")
+    if(NOT _cyxwiz_oneapi_root STREQUAL "" AND EXISTS "${_cyxwiz_icx}" AND EXISTS "${_cyxwiz_oneapi_env}")
+        message(STATUS "oneAPI DNN provider enabled (DPC++ at ${_cyxwiz_oneapi_root})")
         set(_cyxwiz_oneapi_src "${CMAKE_CURRENT_SOURCE_DIR}/oneapi/cyxwiz_oneapi_kernels.cpp")
         set(_cyxwiz_oneapi_hdr "${CMAKE_CURRENT_SOURCE_DIR}/oneapi/cyxwiz_oneapi_kernels.h")
         set(_cyxwiz_oneapi_out_dir "${CMAKE_CURRENT_BINARY_DIR}/oneapi")
@@ -550,7 +587,8 @@ if(CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER)
             VERBATIM)
         add_custom_target(cyxwiz-oneapi-kernels ALL DEPENDS "${_cyxwiz_oneapi_out}")
         add_dependencies(cyxwiz-backend cyxwiz-oneapi-kernels)
-        # The provider looks for the kernels next to the backend library.
+        # The provider looks for the kernels on the library search path (the
+        # oneAPI GPU pack), then next to the backend library.
         add_custom_command(TARGET cyxwiz-backend POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     "${_cyxwiz_oneapi_out}" "$<TARGET_FILE_DIR:cyxwiz-backend>"
@@ -562,13 +600,24 @@ if(CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER)
         target_compile_definitions(cyxwiz-backend PUBLIC
             CYXWIZ_HAS_ONEAPI_DNN_PROVIDER)
         set(CYXWIZ_HAS_ONEAPI_DNN_PROVIDER TRUE)
+        cyxwiz_record_provider("oneAPI (cyxwiz.oneapi-sycl-attention)" BUILT
+            "DPC++ at ${_cyxwiz_oneapi_root}, kernels in ${_cyxwiz_oneapi_kernels_name}")
     else()
+        if(_cyxwiz_oneapi_root STREQUAL "")
+            set(_cyxwiz_oneapi_why "no DPC++ compiler root is set")
+        else()
+            set(_cyxwiz_oneapi_why "no DPC++ compiler under '${_cyxwiz_oneapi_root}' (looked for ${_cyxwiz_icx} and its environment script)")
+        endif()
         message(WARNING
-            "CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER=ON but the DPC++ compiler was not "
-            "found under CYXWIZ_ONEAPI_COMPILER_ROOT='${CYXWIZ_ONEAPI_COMPILER_ROOT}' "
-            "- provider disabled")
+            "CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER=ON but ${_cyxwiz_oneapi_why}: the oneAPI "
+            "provider is not built. To build it, ${CYXWIZ_ONEAPI_ROOT_HINT}.")
         set(CYXWIZ_HAS_ONEAPI_DNN_PROVIDER FALSE)
+        cyxwiz_record_provider("oneAPI (cyxwiz.oneapi-sycl-attention)" NOT_BUILT
+            "${_cyxwiz_oneapi_why}; ${CYXWIZ_ONEAPI_ROOT_HINT}")
     endif()
+else()
+    cyxwiz_record_provider("oneAPI (cyxwiz.oneapi-sycl-attention)" NOT_BUILT
+        "CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER is OFF; the gpu-dev preset turns it on")
 endif()
 
 if(CYXWIZ_ENABLE_CUDA)
@@ -590,43 +639,32 @@ if(CYXWIZ_ENABLE_CUDA)
         find_package(CUDAToolkit QUIET)
         if(CUDAToolkit_FOUND)
             message(STATUS "NVIDIA DNN provider module enabled (CUDA Toolkit ${CUDAToolkit_VERSION})")
-            add_library(cyxwiz-nvidia-provider SHARED
-                src/algorithms/providers/nvidia_cublas_provider.cpp
-            )
-            target_include_directories(cyxwiz-nvidia-provider PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/algorithms/providers)
             # The CUDA runtime is linked statically: the pack ships cuBLAS
             # and NVRTC (ArrayFire's CUDA backend needs them too); the driver
             # API comes with the NVIDIA driver.
-            # Only the backend's headers and its import library: its link
-            # interface carries static libraries (cyxwiz-protocol, gRPC) that
-            # must exist once per process - a second copy in the module
-            # registers the same .proto files again in libprotobuf.dll, and
-            # protobuf aborts when the module loads in the Engine.
-            if(CMAKE_VERSION VERSION_LESS 3.27)
-                message(FATAL_ERROR "The NVIDIA provider module needs CMake 3.27 or newer ($<COMPILE_ONLY>)")
-            endif()
-            target_link_libraries(cyxwiz-nvidia-provider PRIVATE
-                $<COMPILE_ONLY:cyxwiz-backend> $<TARGET_LINKER_FILE:cyxwiz-backend>
-                CUDA::cudart_static CUDA::cublas CUDA::nvrtc CUDA::cuda_driver
-                spdlog::spdlog)
-            add_dependencies(cyxwiz-nvidia-provider cyxwiz-backend)
+            cyxwiz_add_neural_provider_module(cyxwiz-nvidia-provider
+                SOURCES src/algorithms/providers/nvidia_cublas_provider.cpp
+                LIBRARIES CUDA::cudart_static CUDA::cublas CUDA::nvrtc CUDA::cuda_driver)
             if(MSVC)
                 # cudart_static.lib names the static CRT; the module uses the DLL CRT.
                 target_link_options(cyxwiz-nvidia-provider PRIVATE /NODEFAULTLIB:LIBCMT)
             endif()
-            set_target_properties(cyxwiz-nvidia-provider PROPERTIES
-                RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-                LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
             target_compile_definitions(cyxwiz-backend PUBLIC
                 CYXWIZ_HAS_NVIDIA_DNN_PROVIDER)
             set(CYXWIZ_HAS_NVIDIA_DNN_PROVIDER TRUE)
+            cyxwiz_record_provider("NVIDIA (cyxwiz.nvidia-cublas-cell)" BUILT
+                "CUDA Toolkit ${CUDAToolkit_VERSION}, module cyxwiz-nvidia-provider")
         else()
             message(WARNING
                 "CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER=ON but the CUDA "
                 "Toolkit was not found - provider disabled")
             set(CYXWIZ_HAS_NVIDIA_DNN_PROVIDER FALSE)
+            cyxwiz_record_provider("NVIDIA (cyxwiz.nvidia-cublas-cell)" NOT_BUILT
+                "the CUDA Toolkit was not found")
         endif()
+    else()
+        cyxwiz_record_provider("NVIDIA (cyxwiz.nvidia-cublas-cell)" NOT_BUILT
+            "CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER is OFF; the gpu-dev preset turns it on")
     endif()
 
     # NCCL for distributed GPU training (optional).
@@ -657,6 +695,9 @@ if(CYXWIZ_ENABLE_CUDA)
             set(CYXWIZ_HAS_NCCL FALSE)
         endif()
     endif()
+else()
+    cyxwiz_record_provider("NVIDIA (cyxwiz.nvidia-cublas-cell)" NOT_BUILT
+        "CYXWIZ_ENABLE_CUDA is OFF")
 endif()
 
 if(CYXWIZ_ENABLE_OPENCL)

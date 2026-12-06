@@ -89,6 +89,47 @@ struct RouteFailureDiagnostic {
     std::string evidence_id;
 };
 
+// What Verify found for one provider entry of the registry of record on a
+// GPU route (a Shipped or Experimental entry that names a provider), checked
+// in the same probe process after every route operation passed. Never part
+// of the route's own verdict: a provider that fails, hangs or crashes there
+// leaves the route certified.
+enum class ComputePathEvidenceResult {
+    Verified,    // took its reference requests and matched ArrayFire's CPU backend
+    Failed,      // served the device and did not meet the entry
+    TimedOut,    // its check did not finish in time
+    Crashed,     // its check ended the probe process
+    Absent,      // no provider serves the device for the family (reason says why)
+    NotChecked,  // the check could not be made, or the probe ended before it
+};
+
+struct ComputePathEvidence {
+    std::string family;       // GpuOperationFamilyName ("recurrent")
+    std::string provider_id;  // the entry's provider
+    std::string status;       // ComputePathStatusName ("shipped", "experimental")
+    ComputePathEvidenceResult result = ComputePathEvidenceResult::NotChecked;
+    std::string reason;       // BackendFallbackReasonName; empty when Verified
+    std::string stage;        // the check step that decided; empty when Verified
+    std::string detail;
+    double largest_difference = 0.0;  // relative to the reference's largest value
+    double check_ms = 0.0;
+    // The provider module checked: its file name, Version(), ABI and SHA-256
+    std::string module_file;
+    std::string module_version;
+    int module_abi = 0;
+    std::string module_sha256;
+};
+
+const char* ComputePathEvidenceResultName(ComputePathEvidenceResult result);
+// The result a name stands for; NotChecked for a name this build does not
+// know (a newer Engine's), so such evidence is never read as a pass or a veto.
+ComputePathEvidenceResult ParseComputePathEvidenceResult(std::string_view name);
+// One entry as a JSON object on one line: its form in the evidence file's
+// compute_paths and on the probe's provider_result_json lines.
+std::string ComputePathEvidenceJson(const ComputePathEvidence& evidence);
+// Parses one entry; false with why when `text` is not one.
+bool ParseComputePathEvidenceJson(std::string_view text, ComputePathEvidence& evidence, std::string& error);
+
 struct RouteQualificationRecord {
     DeviceType type = DeviceType::CPU;
     int device_id = 0;
@@ -117,6 +158,9 @@ struct RouteQualificationRecord {
     int benchmark_iterations_per_sample = 0;
     double benchmark_median_iteration_ms = 0.0;
     std::string benchmark_message;
+    // One per provider entry checked on this route (GPU routes only). An
+    // optional key of the evidence file: older files have none.
+    std::vector<ComputePathEvidence> compute_paths;
 };
 
 struct BackendPackQualificationIdentity {

@@ -31,6 +31,7 @@ namespace cyxwiz {
     enum class DeviceType;
     struct DeviceInfo;
     class RouteQualificationService;
+    struct RouteQualificationProgress;
     namespace runtime {
         class BackendPackLifecycleService;
     }
@@ -388,6 +389,8 @@ private:
         std::function<void(size_t)> request_device;
     };
     void RenderComputeDeviceCards(const ComputeDeviceCardsContext& context);
+    // The line under Verify all while it runs (the shared presentation's words)
+    static std::string VerificationProgressText(const RouteQualificationProgress& progress);
 
     // Command Palette functionality
     void RenderCommandPalette();
@@ -640,6 +643,12 @@ private:
     std::shared_ptr<RouteQualificationService> route_qualification_service_;
     uint64_t route_qualification_task_id_ = 0;
     bool route_qualification_task_refreshed_ = true;
+    // Set by a Verify that published new evidence; its provider checks are
+    // applied on the next frame no run holds a device (a run keeps the
+    // providers it started with)
+    std::shared_ptr<std::atomic<bool>> compute_path_evidence_pending_ =
+        std::make_shared<std::atomic<bool>>(false);
+    void ApplyVerifiedComputePathEvidence();
     std::string backend_pack_details_id_;
     // Set by a route's Verify or a pack's "Verify routes"; consumed where the
     // verification service is started (single route or one backend, merged).

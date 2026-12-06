@@ -17,7 +17,7 @@ related:
 
 Deep Q-Network: trains a Q network over a choice of actions from a replay buffer.
 
-Stable-Baselines3's DQN for environments with a choice of actions: keeps the last steps in a replay buffer on the training device and, after the random steps, updates the Q network every Train every steps from minibatches drawn from it toward the best target Q of the next state (Huber loss, the gradients' norm clipped), moving a target network to it every Target every steps. The policy picks the choice with the highest Q value; while training it picks at random a share of the time (epsilon), falling from Start to End over the first part of the run. The defaults are SB3's; Tuned for loads RL Zoo's values for the environment.
+Stable-Baselines3's DQN for environments with a choice of actions: keeps the last steps in a replay buffer on the training device and, after the random steps, updates the Q network every Train every steps from minibatches drawn from it toward the best target Q of the next state (Huber loss, the gradients' norm clipped), moving a target network to it every Target every steps. The policy picks the choice with the highest Q value; while training it picks at random a share of the time (epsilon), falling from Start to End over the first part of the run. The defaults are SB3's; Tuned for loads RL Zoo's values for the environment. Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations run on ArrayFire by design and are not refused.
 
 | | |
 | --- | --- |

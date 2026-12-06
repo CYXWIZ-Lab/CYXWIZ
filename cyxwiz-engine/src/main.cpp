@@ -16,6 +16,7 @@
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include "core/runtime_log_sink.h"
 #include "core/arrayfire_backend_discovery_isolation.h"
+#include "core/compute_path_evidence.h"
 #include "core/compute_runtime_config.h"
 #include "core/compute_runtime_paths.h"
 #include "core/execution_device_preferences.h"
@@ -391,6 +392,9 @@ int main(int argc, char** argv) {
     // The devices: one line each at Debug with its backend and index (the
     // number used to be the backend's enum value); one count per backend at Info.
     auto devices = cyxwiz::Device::GetAvailableDevices();
+    // The saved choice resolved against them now, so the first Compile and
+    // the ones after it report the same device
+    cyxwiz::RefreshExecutionRouteResolution(devices);
     std::map<std::string, int> per_backend;
     for (const auto& device : devices) {
         const std::string backend = cyxwiz::ExecutionDeviceSelectionBackendName(device.type);
@@ -401,6 +405,13 @@ int main(int argc, char** argv) {
     for (const auto& [backend, count] : per_backend)
         counts += (counts.empty() ? "" : ", ") + backend + " " + std::to_string(count);
     spdlog::info("Compute devices: {} ({})", devices.size(), counts);
+
+    // Verify's provider checks, for the provider modules loaded now: a
+    // provider whose check failed on a device is left out there
+    if (const auto snapshot = cyxwiz::GetRouteQualificationSnapshot()) {
+        const auto applied = cyxwiz::ApplyComputePathEvidence(*snapshot, devices);
+        if (!applied.entries.empty()) spdlog::info("{}", applied.OutcomeLine());
+    }
 
     // Create and run application
     try {

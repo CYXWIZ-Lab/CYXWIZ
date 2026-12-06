@@ -48,6 +48,7 @@ on:
       - "redist/tests/test_pe_runtime_closure.py"
       - "redist/tests/test_python_runtime_package.py"
       - "redist/tests/test_verify_cpu_base_package.py"
+      - "scripts/docs/generate_compute_paths.py"
       - "tests/smoke/test_oneapi_operation_probe.cpp"
       - "vcpkg-ci.json"
       - "vcpkg-ports/**"
@@ -83,6 +84,7 @@ on:
       - "redist/tests/test_pe_runtime_closure.py"
       - "redist/tests/test_python_runtime_package.py"
       - "redist/tests/test_verify_cpu_base_package.py"
+      - "scripts/docs/generate_compute_paths.py"
       - "tests/smoke/test_oneapi_operation_probe.cpp"
       - "vcpkg-ci.json"
       - "vcpkg-ports/**"
@@ -503,7 +505,11 @@ jobs:
       # qualify them (no GPUs): they ship only after route verification on
       # real hardware, and only for Windows for now.
       # The CUDA pack carries the NVIDIA provider module built above: keep it
-      # aside before the build folder goes.
+      # aside before the build folder goes. package_release.py reads which
+      # provider modules a pack carries from the registry of record
+      # (gpu_execution_modes.h): a shipped provider (NVIDIA on CUDA) is
+      # required; the experimental OpenCL provider and oneAPI kernels are not
+      # built here, and the OpenCL and oneAPI packs' summaries say so.
       - name: Free build space before accelerator packs
         shell: pwsh
         run: |

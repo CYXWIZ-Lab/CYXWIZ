@@ -111,7 +111,7 @@ struct Route {
     std::string effective_backend;  // "arrayfire_cpu"
     int effective_device_id = 0;
     std::string device_name;
-    std::string policy;  // "compatibility", "strict"
+    std::string policy;  // ExecutionPolicyName: "compatibility", "strict", "strict_path"
     bool fallback = false;  // the chosen device failed its check
 };
 

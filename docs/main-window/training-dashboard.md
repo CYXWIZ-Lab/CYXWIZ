@@ -45,7 +45,10 @@ The first card says what the run is doing, in plain words.
 - **Where it runs**: "Runs on the CPU (ArrayFire CPU) · compatibility policy",
   or a GPU with its name ("CUDA (GeForce GTX 1050 Ti) · strict policy"). When
   the chosen GPU failed its check and the run moved to the CPU, the line says
-  so. Hover it for the backend and device codes.
+  so. Hover it for the backend and device codes. Once the run has ended, the
+  **Expected path** row under **Run details > Where it ran** says whether each part of the run took
+  the path expected on the device, and why when one did not: see
+  [The expected compute path and Strict + path](../concepts/expected-compute-path.md).
 - **The data**: the dataset, its training, validation and test rows and the
   batch size ("digits_8x8 · 1,433 training, 176 validation, 188 test rows ·
   batches of 128").

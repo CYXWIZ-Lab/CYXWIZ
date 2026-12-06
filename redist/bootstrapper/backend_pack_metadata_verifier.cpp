@@ -57,10 +57,15 @@ bool IsUtc(const std::string& value) {
     return true;
 }
 
+// optional_present: how many optional keys the caller found and checks itself.
 bool HasExactKeys(
     const Json& object,
-    std::initializer_list<const char*> expected) {
-    if (!object.is_object() || object.size() != expected.size()) return false;
+    std::initializer_list<const char*> expected,
+    std::size_t optional_present = 0) {
+    if (!object.is_object() ||
+        object.size() != expected.size() + optional_present) {
+        return false;
+    }
     return std::all_of(expected.begin(), expected.end(),
                        [&](const char* key) { return object.contains(key); });
 }
@@ -129,6 +134,74 @@ bool ReadString(
         return false;
     }
     output = object[key].get<std::string>();
+    return true;
+}
+
+struct CodePointRange {
+    char32_t first;
+    char32_t last;
+};
+
+bool InRanges(char32_t code_point, std::initializer_list<CodePointRange> ranges) {
+    return std::any_of(ranges.begin(), ranges.end(), [&](const CodePointRange& range) {
+        return range.first <= code_point && code_point <= range.last;
+    });
+}
+
+// The next code point of well-formed UTF-8 (shortest form, no surrogate, at
+// most U+10FFFF); false at anything else.
+bool NextCodePoint(std::string_view text, std::size_t& offset, char32_t& code_point) {
+    const auto byte = [&](std::size_t index) {
+        return static_cast<unsigned char>(text[index]);
+    };
+    const unsigned char lead = byte(offset);
+    std::size_t length = 0;
+    char32_t minimum = 0;
+    if (lead < 0x80) {
+        code_point = lead;
+        ++offset;
+        return true;
+    } else if ((lead & 0xE0) == 0xC0) {
+        length = 2;
+        minimum = 0x80;
+        code_point = static_cast<char32_t>(lead & 0x1F);
+    } else if ((lead & 0xF0) == 0xE0) {
+        length = 3;
+        minimum = 0x800;
+        code_point = static_cast<char32_t>(lead & 0x0F);
+    } else if ((lead & 0xF8) == 0xF0) {
+        length = 4;
+        minimum = 0x10000;
+        code_point = static_cast<char32_t>(lead & 0x07);
+    } else {
+        return false;
+    }
+    if (text.size() - offset < length) return false;
+    for (std::size_t index = 1; index < length; ++index) {
+        const unsigned char next = byte(offset + index);
+        if ((next & 0xC0) != 0x80) return false;
+        code_point = (code_point << 6) | static_cast<char32_t>(next & 0x3F);
+    }
+    if (code_point < minimum || code_point > 0x10FFFF ||
+        (code_point >= 0xD800 && code_point <= 0xDFFF)) {
+        return false;
+    }
+    offset += length;
+    return true;
+}
+
+// A plugin's name or description: absent, or text IsPluginDisplayText accepts.
+bool ReadOptionalDisplayText(
+    const Json& object,
+    const char* key,
+    std::size_t maximum_bytes,
+    std::string& output) {
+    output.clear();
+    if (!object.is_object() || !object.contains(key)) return true;
+    if (!object[key].is_string()) return false;
+    const auto& text = object[key].get_ref<const std::string&>();
+    if (!IsPluginDisplayText(text, maximum_bytes)) return false;
+    output = text;
     return true;
 }
 
@@ -586,12 +659,24 @@ bool VerifyPluginManifestBody(
     const std::string& client_version, const std::string& platform,
     const std::string& architecture) {
     std::string pack_kind;
+    // The plugin's own name and description are additive: a pack made before
+    // them has neither. Every other field is exact.
+    const std::size_t optional_fields =
+        (signed_body.is_object() && signed_body.contains("plugin_name") ? 1 : 0) +
+        (signed_body.is_object() && signed_body.contains("plugin_description") ? 1 : 0);
     if (!HasExactKeys(
             signed_body,
             {"pack_id", "pack_kind", "plugin_id", "package_version", "platform",
              "architecture", "cyxwiz_release", "companion_base_id", "conflicts",
              "support_status", "components", "licenses", "archive",
-             "generated_utc"}) ||
+             "generated_utc"},
+            optional_fields) ||
+        !ReadOptionalDisplayText(
+            signed_body, "plugin_name", kMaximumPluginNameBytes,
+            output.plugin_name) ||
+        !ReadOptionalDisplayText(
+            signed_body, "plugin_description", kMaximumPluginDescriptionBytes,
+            output.plugin_description) ||
         !ReadIdentifier(signed_body, "pack_id", output.pack_id, error) ||
         output.pack_id != catalog_entry.pack_id ||
         !ReadString(signed_body, "pack_kind", pack_kind, error) ||
@@ -634,6 +719,38 @@ bool VerifyPluginManifestBody(
 }
 
 }  // namespace
+
+// The same fixed lists as display_text in backend_pack_contract.py: change
+// both together.
+bool IsPluginDisplayText(std::string_view text, std::size_t maximum_bytes) {
+    if (text.empty() || text.size() > maximum_bytes) return false;
+    bool blank = true;
+    for (std::size_t offset = 0; offset < text.size();) {
+        char32_t code_point = 0;
+        if (!NextCodePoint(text, offset, code_point)) return false;
+        // C0, DEL and C1 controls
+        if (InRanges(code_point, {{0x0000, 0x001F}, {0x007F, 0x009F}})) return false;
+        // Format characters (Unicode Cf) and the line and paragraph separators
+        if (InRanges(code_point,
+                     {{0x00AD, 0x00AD}, {0x0600, 0x0605}, {0x061C, 0x061C},
+                      {0x06DD, 0x06DD}, {0x070F, 0x070F}, {0x0890, 0x0891},
+                      {0x08E2, 0x08E2}, {0x180E, 0x180E}, {0x200B, 0x200F},
+                      {0x2028, 0x202E}, {0x2060, 0x206F}, {0xFEFF, 0xFEFF},
+                      {0xFFF9, 0xFFFB}, {0x110BD, 0x110BD}, {0x110CD, 0x110CD},
+                      {0x13430, 0x1343F}, {0x1BCA0, 0x1BCA3}, {0x1D173, 0x1D17A},
+                      {0xE0001, 0xE0001}, {0xE0020, 0xE007F}})) {
+            return false;
+        }
+        // Spaces (Unicode Zs) are allowed inside; text of nothing else is blank
+        if (!InRanges(code_point,
+                      {{0x0020, 0x0020}, {0x00A0, 0x00A0}, {0x1680, 0x1680},
+                       {0x2000, 0x200A}, {0x202F, 0x202F}, {0x205F, 0x205F},
+                       {0x3000, 0x3000}})) {
+            blank = false;
+        }
+    }
+    return !blank;
+}
 
 VerifiedBackendPackPayload VerifiedBackendPackManifest::BindExtractedDirectory(
     std::filesystem::path source_directory) const {

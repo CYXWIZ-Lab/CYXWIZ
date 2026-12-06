@@ -5,13 +5,16 @@
 
 #include "../icons.h"
 #include "../ui_buttons.h"
+#include "../ui_widgets.h"
 #include "../../core/backend_pack_manager_model.h"
 #include "../../core/compute_device_presentation.h"
+#include "../../core/compute_path_evidence.h"
 #include "../../core/route_qualification_service.h"
 #include "../../core/route_recommendation.h"
 #include "../ui_tokens.h"
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -60,7 +63,131 @@ void RenderStatus(ComputeRouteStatus status) {
                        ComputeRouteStatusName(status));
 }
 
+ComputeVerifyProgress ComputeVerifyProgressOf(const RouteQualificationProgress& p) {
+    ComputeVerifyProgress progress;
+    progress.backend = p.backend;
+    progress.device_id = p.device_id;
+    progress.route_index = p.route_index;
+    progress.route_count = p.route_count;
+    progress.operation_index = p.operation_index;
+    progress.operation_count = p.operation_count;
+    progress.operation = p.operation;
+    progress.provider_id = p.provider_id;
+    progress.provider_family = p.provider_family;
+    progress.provider_check_index = p.provider_check_index;
+    progress.provider_check_count = p.provider_check_count;
+    return progress;
+}
+
+// Puts the next item on this line when `text` fits there, else on the next;
+// true when it stayed on the line
+bool SameLineIfFits(const char* text) {
+    ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x >= ImGui::CalcTextSize(text).x) return true;
+    ImGui::NewLine();
+    return false;
+}
+
+// The route's GPU provider line, under its summary: an icon, "GPU provider",
+// the name, the state, and one wrapped line of what it runs or what failed
+void RenderProviderLine(const ComputeProviderView& provider) {
+    const ui::Tokens& t = ui::CurrentTokens();
+    const auto style = StyleFor(provider.status);
+    ImGui::TextColored(style.color, "%s", style.icon);
+    ImGui::SameLine();
+    ImGui::BeginGroup();
+    ImGui::TextDisabled("GPU provider");
+    SameLineIfFits(provider.name.c_str());
+    ImGui::TextColored(t.text_bright, "%s", provider.name.c_str());
+    const std::string state = "\xC2\xB7 " + provider.state_text;
+    // The separator dot only joins the state to the name on one line
+    const bool joined = SameLineIfFits(state.c_str());
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(style.color, "%s", joined ? state.c_str() : provider.state_text.c_str());
+    if (!provider.text.empty()) ImGui::TextDisabled("%s", provider.text.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+}
+
+// Under Details: the provider's module and one row per check, in a tinted
+// block one step from the card
+void RenderProviderDetails(const ComputeProviderView& provider) {
+    const ui::Tokens& t = ui::CurrentTokens();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_raised);
+    ImGui::BeginChild("provider", ImVec2(0.0f, 0.0f),
+                      ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::TextColored(t.text_bright, "GPU provider");
+    if (ImGui::BeginTable("module", 4, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("k1", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+        ImGui::TableSetupColumn("v1", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+        ImGui::TableSetupColumn("k2", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+        ImGui::TableSetupColumn("v2", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+        for (size_t d = 0; d < provider.details.size(); ++d) {
+            if (d % 2 == 0) ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("%s", provider.details[d].first.c_str());
+            ImGui::TableNextColumn();
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(provider.details[d].second.c_str());
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::EndTable();
+    }
+    if (!provider.checks.empty() && ImGui::BeginTable("checks", 4, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("what", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+        ImGui::TableSetupColumn("check", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("difference", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+        ImGui::TableSetupColumn("time", ImGuiTableColumnFlags_WidthStretch, 0.7f);
+        const auto right_aligned = [](const char* text, bool dim) {
+            const float width = ImGui::CalcTextSize(text).x;
+            const float avail = ImGui::GetContentRegionAvail().x;
+            if (avail > width) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - width);
+            if (dim) ImGui::TextDisabled("%s", text);
+            else ImGui::TextUnformatted(text);
+        };
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled("What it runs");
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled("Check");
+        ImGui::TableNextColumn();
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("Largest difference from ArrayFire");
+        ImGui::PopTextWrapPos();
+        ImGui::TableNextColumn();
+        right_aligned("Check time", true);
+        for (const auto& check : provider.checks) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(check.what.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::TableNextColumn();
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextColored(StyleFor(check.status).color, "%s", check.result.c_str());
+            ImGui::PopTextWrapPos();
+            if (!check.detail.empty()) ui::Tooltip(check.detail.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(check.largest_difference.c_str());
+            ImGui::TableNextColumn();
+            right_aligned(check.check_time.c_str(), false);
+        }
+        ImGui::EndTable();
+    }
+    if (!provider.checks_note.empty()) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("%s", provider.checks_note.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+}
+
 }  // namespace
+
+std::string ToolbarPanel::VerificationProgressText(const RouteQualificationProgress& progress) {
+    return ComputeVerifyProgressText(ComputeVerifyProgressOf(progress));
+}
 
 void ToolbarPanel::RenderComputeDeviceCards(
     const ComputeDeviceCardsContext& context) {
@@ -68,11 +195,15 @@ void ToolbarPanel::RenderComputeDeviceCards(
     const auto snapshot = GetRouteQualificationSnapshot();
     std::string verifying_backend;
     int verifying_device = -1;
+    std::optional<ComputeVerifyProgress> verify_progress;
     if (context.verification_running && route_qualification_service_) {
-        const auto progress = route_qualification_service_->GetProgress();
-        verifying_backend = progress.backend;
-        verifying_device = progress.device_id;
+        verify_progress = ComputeVerifyProgressOf(route_qualification_service_->GetProgress());
+        verifying_backend = verify_progress->backend;
+        verifying_device = verify_progress->device_id;
     }
+    // What the Engine did with Verify's provider checks (applied at start and
+    // after each Verify)
+    const auto provider_use = LastAppliedComputePathEvidence();
 
     std::vector<ComputeRouteInput> inputs;
     std::vector<size_t> input_index;
@@ -120,8 +251,14 @@ void ToolbarPanel::RenderComputeDeviceCards(
                 if (record.type == input.type &&
                     record.device_id == input.device_id) {
                     input.evidence = record;
+                    input.checked_at = snapshot->captured_at;
                     break;
                 }
+            }
+        }
+        for (const auto& applied : provider_use) {
+            if (applied.type == input.type && applied.device_id == input.device_id) {
+                input.provider_use.push_back(applied);
             }
         }
 
@@ -159,6 +296,7 @@ void ToolbarPanel::RenderComputeDeviceCards(
 
         input.verifying = verifying_device == cached.device_id &&
             verifying_backend == BackendKey(input.type);
+        if (input.verifying) input.verify_progress = verify_progress;
         input.verification_allowed =
             !context.training_active && !context.verification_running;
         inputs.push_back(std::move(input));
@@ -262,6 +400,7 @@ void ToolbarPanel::RenderComputeDeviceCards(
                 ImGui::TableNextColumn();
                 ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextDisabled("%s", route.summary.c_str());
+                const std::string provider_badge = route.provider ? route.provider->badge : std::string();
                 if (!route.badges.empty()) {
                     std::string badges;
                     for (const auto& badge : route.badges) {
@@ -269,8 +408,13 @@ void ToolbarPanel::RenderComputeDeviceCards(
                     }
                     ImGui::TextColored(t.accent_text, "%s",
                                        badges.c_str());
+                    if (!provider_badge.empty()) SameLineIfFits(provider_badge.c_str());
+                }
+                if (!provider_badge.empty()) {
+                    ImGui::TextColored(t.caution, "%s", provider_badge.c_str());
                 }
                 ImGui::PopTextWrapPos();
+                if (route.provider) RenderProviderLine(*route.provider);
 
                 ImGui::TableNextColumn();
                 if (route.can_verify) {
@@ -278,7 +422,7 @@ void ToolbarPanel::RenderComputeDeviceCards(
                         pending_route_verify_index_ = index;
                     }
                     if (ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("Verify only this route; other results are kept");
+                        ImGui::SetTooltip("%s", route.verify_hover.c_str());
                     }
                     ImGui::SameLine();
                 }
@@ -306,6 +450,9 @@ void ToolbarPanel::RenderComputeDeviceCards(
                     ImGui::PopTextWrapPos();
                 }
                 ImGui::EndTable();
+            }
+            if (compute_route_details_open_.count(row_key) > 0 && route.provider) {
+                RenderProviderDetails(*route.provider);
             }
             ImGui::PopID();
         }

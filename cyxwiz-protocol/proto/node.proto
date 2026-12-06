@@ -68,6 +68,23 @@ message RouteCapability {
   int32 operations_passed = 10;
   int32 operation_count = 11;
   TrainingBenchmark benchmark = 12;  // unset: never benchmarked
+  // What Verify found for each GPU provider entry on this route, as recorded
+  // in the route evidence (GPU routes only; empty when never checked).
+  repeated ComputePathCapability compute_paths = 13;
+}
+
+// One provider entry Verify checked on a GPU route: the provider module it
+// checked and the result. As recorded on the node; a failed, timed out or
+// crashed check leaves the provider out on that device when the module named
+// is the one the node loads.
+message ComputePathCapability {
+  string family = 1;          // operation family, e.g. recurrent, attention_normalization
+  string provider_id = 2;     // e.g. cyxwiz.nvidia-cublas-cell
+  string status = 3;          // the entry's status: shipped, experimental
+  string module_version = 4;  // the provider module's version as checked
+  string module_sha256 = 5;   // the provider module file's SHA-256 as checked
+  string result = 6;          // verified, failed, timed_out, crashed, absent, not_checked
+  string reason = 7;          // why, when not verified (a fallback reason code); "" when verified
 }
 
 // The standard training benchmark (cyxwiz-causal-lm-train-v1) on one route.

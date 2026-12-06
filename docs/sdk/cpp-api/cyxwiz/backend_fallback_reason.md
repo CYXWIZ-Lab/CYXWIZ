@@ -26,27 +26,77 @@ Backend header of the plugin SDK; [every header](../index.md).
 Single authority for the GPU/backend failure taxonomy. The typed enum is the source of truth; every string form of a reason code (placement observation records, logs, cache JSON, UI text) must be derived through BackendFallbackReasonName. Do not define these strings anywhere else — a source-scan test enforces that this header stays the only definition site.
 
 - `BackendUnavailable`
+
 - `GpuBackendException`
+
 - `ArrayFireJitCompileFailure`
+
 - `CudaJitParamOverflow`
+
 - `GpuOutOfMemory`
+
 - `UnsupportedDtype`
+
 - `UnsupportedShape`
+
 - `UnsupportedOperation`
+
 - `BackendCompileTimeout`
+
 - `BackendInternalError`
+
 - `NvidiaProviderUnavailable`: Native neural-network provider reasons. Provider failures must never be described as generic GPU-memory exhaustion unless the workspace failure proves it.
+
 - `NvidiaProviderUnsupportedContract`
+
 - `NvidiaProviderWorkspaceExhausted`
+
 - `NvidiaProviderExecutionFailed`
+
 - `OpenclProviderUnavailable`: OpenCL provider (device-keyed dispatch tenant #2), same four shapes.
+
 - `OpenclProviderUnsupportedContract`
+
 - `OpenclProviderWorkspaceExhausted`
+
 - `OpenclProviderExecutionFailed`
+
 - `OpenclProviderBelowRetentionFloor`: Owner ruling 2026-09-23: the OpenCL tenant declines tuples it measured slower than native CPU on (hidden below the retention floor). Not a contract failure, so it gets its own persisted name.
+
 - `OneapiProviderUnavailable`: oneAPI (SYCL) provider, device-resident attention.
+
 - `OneapiProviderUnsupportedContract`
+
 - `OneapiProviderExecutionFailed`
+
+- `ProviderNotBuilt`: Why no provider serves a device family at all (the compute path standard). Before these, an absent provider had no reason: the operation ran on ArrayFire and nothing said why.
+
+  - NotBuilt: this build made no provider for the family (its compile define is off) and none is installed beside it.
+  - NotInstalled: the build has the provider, its module or kernel library is absent at run time.
+  - AbiMismatch: the module or kernel library was found and belongs to another version of the provider interface.
+  - Disabled: providers are turned off for the process (CYXWIZ_DISABLE_NEURAL_PROVIDERS, or a test).
+  - NotOffered: no provider implements this operation for this device family, in any build. ArrayFire is the designed path; nothing to fix.
+  - TargetMismatch: the request's device, or the thread's ArrayFire device, is not the device the run bound (or ArrayFire's active device could not be read): no provider is asked, ArrayFire runs it where its data is. An Engine fault, never a user's choice.
+  - Latched: an earlier provider failure in this run turned the provider off for the op (a Compatibility run's per-run latch: a fused network, the joint Adam step, a PPO kernel); ArrayFire runs it for the rest of the run, and the next run asks the provider again.
+
+- `ProviderNotInstalled`
+
+- `ProviderAbiMismatch`
+
+- `ProviderDisabled`
+
+- `ProviderNotOffered`
+
+- `TargetMismatch`
+
+- `ProviderLatched`
+
+- `ProviderFailedVerification`: Appended (the compute path standard, qualification):
+
+  - FailedVerification: the provider is installed and loaded, and failed its check (Verify) on this device: it is left out on this device only, and another device of the family keeps it.
+  - LoadFailed: the provider's module file is installed, and the system could not load it (a library it needs is missing, or the file is damaged). Not "not installed": the fix is not to install a pack.
+
+- `ProviderLoadFailed`
 
 ## Functions
 

@@ -808,6 +808,10 @@ Node types for ML model building.
 - `SAC`: Soft Actor-Critic over an environment, a policy and twin Q networks.
 - `TD3`: Twin Delayed DDPG over an environment, a deterministic policy and twin Q networks.
 - `DQN`: Deep Q-Network over an environment with a choice of actions and one Q network.
+
+**Appended Cyx blocks**
+
+- `CyxTransformerDecoder`: TransformerDecoder whose block can run `repeat` times with one set of weights.
 - `Unknown`: Special sentinel value.
 
 ## PinType
@@ -942,6 +946,7 @@ Subgraph data for encapsulated node groups.
 
 In `gui`:
 
+- `bool IsDecoderBlockNode(NodeType type)`: The decoder-only transformer block nodes: Transformer Decoder and Cyx Transformer Decoder (the same block plus repeat and step_signal).
 - `const char* PinTypeName(PinType type)`: What a pin carries, in words: the canvas pin tooltip, the Info panel and the Nodes panel's tooltip say the same thing.
 - `bool IsGeneratedDenseName(const std::string& name)`
 - `std::string EffectiveNodeName(const MLNode& node)`

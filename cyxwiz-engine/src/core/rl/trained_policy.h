@@ -18,6 +18,7 @@
 #include "dqn_trainer.h"
 
 #include <cyxwiz/device.h>
+#include <cyxwiz/neural_provider.h>
 
 #include <cstdint>
 #include <filesystem>
@@ -59,6 +60,11 @@ struct TrainedPolicy {
     bool IsTd3() const { return config.algorithm == RLAlgorithm::TD3; }
     bool IsDqn() const { return config.algorithm == RLAlgorithm::DQN; }
     bool IsOffPolicy() const { return cyxwiz::IsOffPolicy(config.algorithm); }
+    // The run's compute path record as JSON (compute_path_record.h): per part,
+    // the path expected on the device, the path planned and what ran. Kept
+    // with the saved policy as its provenance; empty when not recorded (a
+    // policy saved before the record existed).
+    std::string compute_path_json;
     // Steps trained and the last mean return of 100 episodes
     int64_t steps = 0;
     float mean_return = std::numeric_limits<float>::quiet_NaN();
@@ -71,7 +77,8 @@ struct TrainedPolicy {
 // ArrayFire arrays belong to the backend that made them: work on a policy's
 // networks happens on its device, whatever this thread was on; the thread's
 // device comes back after (and nothing changes when it already matches).
-// Throws when the device does not start.
+// The policy's device is also the provider target of the work done in the
+// scope (ScopedNeuralRunTarget). Throws when the device does not start.
 class PolicyDeviceScope {
 public:
     explicit PolicyDeviceScope(const TrainedPolicy& p);
@@ -81,6 +88,7 @@ public:
     PolicyDeviceScope& operator=(const PolicyDeviceScope&) = delete;
 
 private:
+    ScopedNeuralRunTarget target_;
     std::optional<std::pair<DeviceType, int>> previous_;
     bool switched_ = false;
 };

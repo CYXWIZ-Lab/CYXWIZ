@@ -350,6 +350,8 @@ std::vector<training_dashboard::DetailRow> TraceRows(const TrainingTraceSummary&
         std::string placement = trace.placement_fingerprint;
         if (!placement.empty()) placement += " | " + std::to_string(trace.placement_entry_count) + " entries";
         add("Placement", placement);
+        // The record against the expected path, as the RL Training Dashboard names it
+        if (!trace.compute_path_summary.empty()) add("Expected path", trace.compute_path_summary);
         add("Host boundaries", std::to_string(trace.declared_output_boundary_count));
         add("Transfers", std::to_string(trace.transfer_event_count) + " events | " +
                              FormatTraceBytes(trace.transfer_known_bytes));

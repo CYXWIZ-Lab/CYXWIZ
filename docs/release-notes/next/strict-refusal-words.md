@@ -1,0 +1,5 @@
+kind: changed
+area: training
+page: concepts/expected-compute-path.md
+
+A run refused before it starts under Strict or Strict + path now says so in plain words, for a model graph as for a reinforcement learning run: "The run was refused before it started (policy Strict + path): ...", in place of a leading code. Parts that are off their expected path for the same cause are named together in one sentence ("The networks, the Adam step, PPO's sampling, PPO's loss and PPO's advantages (GAE) should run on the NVIDIA provider on CUDA, but would run on ArrayFire: ..."), instead of one sentence per part. The second level of the execution policy in Preferences > Devices is labelled **Strict**, as the dashboards and the Console call it. On the Training Dashboard the record of a run against its expected path is the row **Expected path** under Run details > Where it ran, as on the RL Training Dashboard. Compile > Where each layer runs names a provider in words ("NVIDIA provider"); its id stays in the row's details.

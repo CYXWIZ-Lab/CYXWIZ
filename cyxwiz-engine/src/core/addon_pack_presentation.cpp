@@ -315,15 +315,18 @@ AddOnCardView BuildCard(const std::string& plugin_id,
                         AddOnCardContext context) {
     AddOnCardView card;
     card.key = plugin_id;
-    const auto* identity = FindAddOnIdentity(plugin_id);
-    card.title = AddOnTitle(plugin_id);
-    card.description = identity
-        ? std::string(identity->description)
-        : "An optional add-on from the signed catalog.";
+    if (!record) record = stale;
+    // The add-on's words, as every screen has them (AddOnWordsFor): not the
+    // shown pack's own, so a card for an update or a CPU Engine update and
+    // the plan beside it name the add-on alike.
+    auto words = AddOnWordsFor(records, plugin_id);
+    card.title = std::move(words.title);
+    card.description = std::move(words.description);
     AddDetail(card.details, "Plugin", plugin_id);
 
-    if (!record) record = stale;
     if (!record) {
+        // No pack: only an add-on this release expects gets here.
+        const auto* identity = FindAddOnIdentity(plugin_id);
         Status(card, AddOnCardStatus::NotPublished, "Not published",
                InstallerPackPresentationTone::Neutral);
         card.explanation =
@@ -556,7 +559,7 @@ std::vector<std::string> PlannedAddOnLines(
             lines.push_back(pack_id);
             continue;
         }
-        std::string line = AddOnTitle(record->plugin_id);
+        std::string line = AddOnWordsFor(records, record->plugin_id).title;
         const auto installed = std::find_if(
             records.begin(), records.end(), [&](const auto& candidate) {
                 return IsAddOn(candidate) &&
@@ -592,7 +595,7 @@ std::vector<std::string> SummaryAddOnLines(
                 return IsAddOn(candidate) && candidate.pack_id == pack_id;
             });
         if (record != records.end()) {
-            lines.push_back(AddOnTitle(record->plugin_id));
+            lines.push_back(AddOnWordsFor(records, record->plugin_id).title);
         }
     }
     return lines;
@@ -634,7 +637,7 @@ PackRemovalWording BuildPackRemovalWording(
                 "CyxWiz removes this add-on's files and its downloaded "
                 "package. The Engine stops loading it at its next start; your "
                 "projects are not changed.",
-                "Add-on: " + AddOnTitle(add_on->plugin_id),
+                "Add-on: " + AddOnWordsFor(records, add_on->plugin_id).title,
                 "Uninstall add-on", "Keep add-on"};
     }
     return {"Uninstall backend component",

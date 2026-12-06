@@ -13,6 +13,7 @@
 #include "error_codes.h"
 #include "backend_placement_capabilities.h"
 #include "execution_placement_plan.h"
+#include "execution_device_preferences.h"
 #include "provider_placement.h"
 #include "extension_node_registry.h"
 #include "guarded_extension_module.h"
@@ -2106,9 +2107,11 @@ size_t ParseSizeParam(const std::map<std::string, std::string>& params,
 }
 
 void AddBackendPlacementReports(TrainingConfiguration& config) {
-    // The Compile report asks the providers about the device active now; the
-    // executable plan asks again for the device the run binds.
-    const NeuralDeviceTarget compile_target = CaptureCurrentNeuralDeviceTarget();
+    // The Compile report asks the providers about the device a run would
+    // bind (the route chosen in Preferences > Devices), not about the calling
+    // thread's ArrayFire state; the executable plan asks again for the device
+    // the run binds.
+    const NeuralDeviceTarget compile_target = RequestedRouteNeuralTarget();
     for (size_t layer_index = 0; layer_index < config.layers.size(); ++layer_index) {
         const auto& layer = config.layers[layer_index];
         if (layer.type == gui::NodeType::PluginCustom) {
@@ -2123,7 +2126,9 @@ void AddBackendPlacementReports(TrainingConfiguration& config) {
                 auto placement =
                     backend_placement::BuildArrayFireTensorPlacement(layer);
                 // Conv2D and attention ask a provider at run time too.
-                ApplyProviderPlacement(placement, ProviderRequestsForLayer(config, layer_index, compile_target));
+                ApplyProviderPlacement(placement, layer.type, compile_target,
+                                       ProviderRequestsForLayer(config, layer_index, compile_target),
+                                       LayerProviderShapesKnown(config, layer_index));
                 config.backend_placements.push_back(placement);
                 if (placement.status == BackendPlacementStatus::Cpu) {
                     AddIssue(config, IssueLevel::Warning,
@@ -2184,7 +2189,9 @@ void AddBackendPlacementReports(TrainingConfiguration& config) {
                 " Bidirectional runs as split forward/reverse branches; "
                 "the native provider verdict below applies per branch.";
         }
-        ApplyProviderPlacement(placement, ProviderRequestsForLayer(config, layer_index, compile_target));
+        ApplyProviderPlacement(placement, layer.type, compile_target,
+                               ProviderRequestsForLayer(config, layer_index, compile_target),
+                               LayerProviderShapesKnown(config, layer_index));
         config.backend_placements.push_back(placement);
     }
 
