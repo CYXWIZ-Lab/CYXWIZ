@@ -1420,6 +1420,9 @@ if(TARGET pycyxwiz)
         add_test(NAME extension_docs_samples
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/docs/check_extension_docs.py"
                     $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:cyxwiz-engine>)
+        # The samples compute through pycyxwiz on the test device switch's
+        # device: a GPU test (cmake/CyxWizTestDeviceSwitch.cmake).
+        set_tests_properties(extension_docs_samples PROPERTIES LABELS gpu)
     endif()
 endif()
 
@@ -9904,8 +9907,9 @@ endforeach()
 # Links the commit, passes the source root (tests read examples/ and fixtures
 # from it, not from the working directory: ORA-10) and registers one ctest
 # entry per device: oracle_<test>_<device>, labels "oracle;<device>", with
-# CYXWIZ_TEST_ARRAYFIRE_BACKEND set to that device. GPU entries take a lock
-# per device, so a parallel ctest runs one test at a time on each GPU.
+# CYXWIZ_TEST_ARRAYFIRE_BACKEND set to that device. GPU entries take the gpu
+# lock, so a parallel ctest runs one GPU test at a time, whatever its device
+# (two backends can share one card).
 function(cyxwiz_oracle_test target)
     target_link_libraries(${target} PRIVATE cyxwiz-build-info)
     get_target_property(_defs ${target} COMPILE_DEFINITIONS)
@@ -9936,7 +9940,7 @@ function(cyxwiz_oracle_test target)
             LABELS "oracle;${_device}"
             ENVIRONMENT "CYXWIZ_TEST_ARRAYFIRE_BACKEND=${_device}")
         if(NOT _device STREQUAL "cpu")
-            set_tests_properties(${_name} PROPERTIES RESOURCE_LOCK "arrayfire_${_device}")
+            set_tests_properties(${_name} PROPERTIES RESOURCE_LOCK gpu)
         endif()
     endforeach()
 endfunction()
@@ -10007,5 +10011,7 @@ if(_cyxwiz_engine_tests)
         "CYXWIZ_DEBUG_RUN_ROOT=${CMAKE_BINARY_DIR}/test_debug_runs")
 endif()
 
-# Test executables of this folder use a scratch user folder (cmake/CyxWizTestScratchUserFolders.cmake).
+# Test executables of this folder use a scratch user folder (cmake/CyxWizTestScratchUserFolders.cmake)
+# and obey the test device switch (cmake/CyxWizTestDeviceSwitch.cmake).
 cyxwiz_scratch_user_folders_for_tests()
+cyxwiz_test_device_switch_for_tests()

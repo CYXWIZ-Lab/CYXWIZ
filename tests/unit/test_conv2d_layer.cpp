@@ -292,12 +292,11 @@ TEST_CASE("Conv2D remains ArrayFire resident under strict fallback policy",
         }
     } restore{original_type, original_id};
 
-    const char* requested_value =
-        std::getenv("CYXWIZ_TEST_ARRAYFIRE_BACKEND");
+    const cyxwiz::test::TestDeviceRequest& requested_device =
+        cyxwiz::test::ProcessTestDevice();
     const std::string requested_backend =
-        requested_value != nullptr && requested_value[0] != '\0'
-            ? requested_value
-            : cyxwiz::CurrentArrayFireBackendName();
+        requested_device.is_default ? cyxwiz::CurrentArrayFireBackendName()
+                                    : requested_device.name;
     size_t exercised_backends = 0;
     for (const cyxwiz::DeviceInfo& info :
          cyxwiz::Device::GetAvailableDevices()) {

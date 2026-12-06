@@ -169,7 +169,9 @@ if(CYXWIZ_RL_ORACLE_PYTHON AND TARGET _cyxwiz_envs)
 endif()
 
 # Test executables use a scratch user folder (cmake/CyxWizTestScratchUserFolders.cmake in the
-# Engine tree; a plugin built on its own has no such folder to protect).
+# Engine tree; a plugin built on its own has no such folder to protect) and obey
+# the test device switch (cmake/CyxWizTestDeviceSwitch.cmake).
 if(COMMAND cyxwiz_scratch_user_folders_for_tests)
     cyxwiz_scratch_user_folders_for_tests()
+    cyxwiz_test_device_switch_for_tests()
 endif()

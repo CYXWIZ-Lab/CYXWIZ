@@ -622,7 +622,9 @@ if(CYXWIZ_BUILD_TESTS)
     )
 endif()
 
-# Test executables of this folder use a scratch user folder (cmake/CyxWizTestScratchUserFolders.cmake).
+# Test executables of this folder use a scratch user folder (cmake/CyxWizTestScratchUserFolders.cmake)
+# and obey the test device switch (cmake/CyxWizTestDeviceSwitch.cmake).
 if(COMMAND cyxwiz_scratch_user_folders_for_tests)
     cyxwiz_scratch_user_folders_for_tests()
+    cyxwiz_test_device_switch_for_tests()
 endif()

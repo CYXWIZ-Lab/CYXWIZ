@@ -1,4 +1,5 @@
 #pragma once
+#include "../../cyxwiz-engine/tests/support/test_device_switch.h"
 #include "algorithms/arrayfire_backend_utils.h"
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -122,8 +123,9 @@ private:
 class BackendLane {
 public:
   BackendLane() : original_(af::getActiveBackend()), device_(af::getDevice()) {
-    const char *value = std::getenv("CYXWIZ_TEST_ARRAYFIRE_BACKEND");
-    const std::string requested = value ? value : "cpu";
+    const auto &device = ProcessTestDevice();
+    const std::string requested =
+        device.is_default ? CurrentArrayFireBackendName() : device.name;
     if (requested == "oneapi" && !IsUncertifiedOneAPITrainingEnabled()) {
       SKIP("oneAPI skipped by existing uncertified-training policy");
     }

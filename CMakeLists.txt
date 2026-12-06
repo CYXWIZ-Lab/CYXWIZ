@@ -18,6 +18,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(CyxWizWindowsResources)
 include(CyxWizTestScratchUserFolders)
+include(CyxWizTestDeviceSwitch)
 include(CyxWizHttplib)
 include(CyxWizProviderTable)
 
@@ -173,6 +174,7 @@ if(CYXWIZ_BUILD_INSTALLER_ONLY)
         )
     endif()
     cyxwiz_scratch_user_folders_for_tests()
+    cyxwiz_test_device_switch_for_tests()
 
     message(STATUS "Configured standalone CyxWiz installer targets")
     return()
@@ -596,5 +598,12 @@ cyxwiz_print_provider_table()
 message(STATUS "==========================================")
 message(STATUS "")
 
-# The smoke test executables of this folder use a scratch user folder too.
+# The smoke test executables of this folder use a scratch user folder and the
+# test device switch too.
 cyxwiz_scratch_user_folders_for_tests()
+cyxwiz_test_device_switch_for_tests()
+
+# Last: the test device switch's ctest rules, read after every folder with tests.
+if(CYXWIZ_BUILD_TESTS)
+    add_subdirectory(cmake/test_device_switch)
+endif()
