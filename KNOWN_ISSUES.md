@@ -5,7 +5,7 @@ CyxWiz documentation: `docs/known-issues.md` in the source repository
 (https://github.com/CYXWIZ-Lab/CYXWIZ/blob/HEAD/docs/known-issues.md). This file ships with every
 release package, next to `LICENSE`, so the short list below is here when you are offline.
 
-Last updated: 2026-12-03.
+Last updated: 2026-12-06.
 
 ## GPU runtimes
 
@@ -22,6 +22,12 @@ Last updated: 2026-12-03.
 
 - **GPUs without float64 compute analysis in float32** (for example Intel Iris Xe). Results agree
   with the references to float32 precision. For float64, use NVIDIA CUDA or OpenCL, or the CPU.
+
+## Training
+
+- **A graph with a BatchNorm stops after some epochs on NVIDIA OpenCL** ("BatchNormModule::Forward
+  failed on the ArrayFire device", a `ptxas` "Kernel parameter size" message; seen on a GeForce
+  GTX 1050 Ti). Train such a graph on the CPU route (File > Preferences... > Devices).
 
 ## Text
 

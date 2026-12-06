@@ -92,6 +92,25 @@ limits of a feature are described on the feature's page.
   CUDA or OpenCL, or the CPU route). See
   [Numerical accuracy](concepts/numerical-accuracy.md).
 
+## Training
+
+### A graph with a BatchNorm stops after some epochs on NVIDIA OpenCL
+
+- **Affects:** the OpenCL route on NVIDIA GPUs, a dense graph with a
+  **BatchNorm** after **Flatten** (seen with the example
+  `call_center_sentiment.cyxgraph`) on a GeForce GTX 1050 Ti. The CPU route
+  trains the same graph to the end, with the same numbers epoch for epoch.
+- **What happens:** training stops at a validation pass with
+  "BatchNormModule::Forward failed on the ArrayFire device" and a `ptxas`
+  message "Kernel parameter size larger than 4352 bytes requires .target
+  sm_70 or higher". The longer the epochs, the sooner it stops: at epoch 5
+  with 82 batches per epoch, at epoch 15 with 12.
+- **What to do:** train on the CPU route: in **File > Preferences... >
+  Devices**, select the circle in front of the CPU, then **Use this
+  device**.
+- **Also seen:** on the CPU route, each validation pass of such a graph takes
+  longer than the one before.
+
 ## Text
 
 ### Right-to-left text is joined only in the dashboard and plots
