@@ -184,7 +184,8 @@ is offered for these kernels: PPO runs layer by layer and the advice above
 holds, small networks may train as fast on the CPU. On an OpenCL GPU the
 OpenCL provider (experimental) computes PPO's advantages (GAE) in one call
 per update instead of a few ArrayFire operations per step of the rollout
-(0.2 ms against 77 ms for 256 steps of 8 copies on a GTX 1050 Ti);
+(0.05 ms against 25 ms for 256 steps of 8 copies on a GTX 1050 Ti; a
+CartPole run to a mean return of 475 took 48 s against 55 s);
 the networks, the Adam step, the sampling and the loss run layer by layer
 on ArrayFire, so small networks may still train as fast on the CPU. The
 **Computes as** row names each part:

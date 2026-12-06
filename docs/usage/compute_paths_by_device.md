@@ -78,7 +78,7 @@ Every other operation runs on ArrayFire.
 |---|---|---|---|---|---|
 | RNN, LSTM and GRU layers | `cyxwiz.opencl-cell` (experimental) | batch 32, 64 steps, 64 inputs, hidden size 128, 1 layer | Hidden size 16 or more: smaller layers stay on ArrayFire. | `tests/unit/test_opencl_provider_parity.cpp` | 0.82x at hidden size 8, 2.4x at 16 and up to 146x over the CPU path it replaced |
 | Attention with a declared mask (MultiHeadAttention with a causal or no mask, a decoder block's self-attention) | `cyxwiz.opencl-cell` (experimental) | batch 8, 256 tokens, 8 heads of 64 | On an OpenCL GPU. Head size up to 128; positions none or ALiBi. | `tests/unit/test_neural_device_resident.cpp` | `tests/unit/test_fused_attention_benchmark.cpp` |
-| PPO advantages (GAE) | `cyxwiz.opencl-cell` (experimental) | 256 steps of 8 copies | On an OpenCL GPU. Up to 67,108,864 steps times copies in one call, run as several launches when long. PPO's sampling and loss stay on ArrayFire. | `cyxwiz-engine/tests/test_fused_ppo.cpp` | 0.2 ms against 77 ms on ArrayFire at 256 steps of 8 copies on a GTX 1050 Ti |
+| PPO advantages (GAE) | `cyxwiz.opencl-cell` (experimental) | 256 steps of 8 copies | On an OpenCL GPU. Up to 67,108,864 steps times copies in one call, run as several launches when long. PPO's sampling and loss stay on ArrayFire. | `cyxwiz-engine/tests/test_fused_ppo.cpp` | 0.05 ms against 25 ms on ArrayFire at 256 steps of 8 copies on a GTX 1050 Ti |
 
 Every other operation runs on ArrayFire.
 
