@@ -35,6 +35,7 @@ constexpr auto kNodeTypeImportNames = std::to_array<NodeTypeImportName>({
         {"LinearAttention", NodeType::LinearAttention},
         {"TransformerEncoder", NodeType::TransformerEncoder},
         {"TransformerDecoder", NodeType::TransformerDecoder},
+        {"CyxTransformerDecoder", NodeType::CyxTransformerDecoder},
         {"PositionalEncoding", NodeType::PositionalEncoding},
         {"ReLU", NodeType::ReLU},
         {"LeakyReLU", NodeType::LeakyReLU},

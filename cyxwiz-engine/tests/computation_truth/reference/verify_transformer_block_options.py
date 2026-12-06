@@ -46,10 +46,11 @@ D_MODEL, HEADS, FF = 16, 4, 12
 CODEGEN = Path(__file__).resolve().parents[3] / 'src' / 'core' / 'code_export.cpp'
 
 
-def exported_block_source():
-    """The PyTorch text the Engine's export emits for the configurable block."""
+def exported_block_source(first_line='code += "class SquaredReLU(nn.Module):\\n";'):
+    """The PyTorch text the Engine's export emits, from `first_line` to the
+    last consecutive `code += "...";` line."""
     lines = CODEGEN.read_text(encoding='utf-8').splitlines()
-    first = next(i for i, l in enumerate(lines) if l.strip() == 'code += "class SquaredReLU(nn.Module):\\n";')
+    first = next(i for i, l in enumerate(lines) if l.strip() == first_line)
     out = []
     for line in lines[first:]:
         text = line.strip()
@@ -62,6 +63,9 @@ def exported_block_source():
 # The reference IS the exported code: parity here also proves the export.
 EXPORTED_BLOCK = exported_block_source()
 exec(compile(EXPORTED_BLOCK, str(CODEGEN) + ' (exported ConfigurableCausalDecoderBlock)', 'exec'), globals())
+# The Cyx Transformer Decoder's wrapper (TOFIX124), emitted only for repeat > 1.
+EXPORTED_LOOP = exported_block_source('code += "class RepeatedDecoderBlock(nn.Module):\\n";')
+exec(compile(EXPORTED_LOOP, str(CODEGEN) + ' (exported RepeatedDecoderBlock)', 'exec'), globals())
 
 def tensor(a):
     return cx.Tensor.from_numpy(np.ascontiguousarray(a, dtype=np.float32))
@@ -268,6 +272,71 @@ def attention_module_case(options):
         errors[name] = compare(grads[name].to_numpy(), value)
     return {'options': options, 'max_abs_error': max(errors.values()), 'errors': errors}
 
+
+def looped_case(options, pre, repeat, step_signal):
+    """Cyx Transformer Decoder (TOFIX124): the exported RepeatedDecoderBlock
+    around the exported block against the backend layer with repeat and
+    step_signal. Every weight gradient is summed over the passes."""
+    torch.manual_seed(53)
+    block = ConfigurableCausalDecoderBlock(D_MODEL, HEADS, FF, 0.0, pre, 0.0, **options)
+    with torch.no_grad():
+        for norm in (block.norm1, block.norm2, block.post_attn_norm, block.post_ffn_norm,
+                     block.self_attn.q_norm, block.self_attn.k_norm):
+            if norm is not None:
+                norm.weight.uniform_(0.5, 1.5)
+                if getattr(norm, 'bias', None) is not None:
+                    norm.bias.uniform_(-0.2, 0.2)
+    ref = RepeatedDecoderBlock(block, repeat, step_signal, D_MODEL)
+    if ref.step_embedding is not None:
+        with torch.no_grad():
+            ref.step_embedding.uniform_(-0.3, 0.3)  # zero at start; values exercise the gradient
+    layer = cx.TransformerDecoderLayer(D_MODEL, HEADS, FF, 0.0, pre, 0.0, **options,
+                                       repeat=repeat, step_signal=step_signal)
+    layer.set_training(True)
+    reference = mapping(block)
+    if ref.step_embedding is not None:
+        reference['step_embedding'] = ref.step_embedding
+    params = {k: tensor(v.detach().numpy()) for k, v in reference.items()}
+    layer.set_parameters(params)
+    used = {k for k in layer.get_parameters()
+            if '.grad_' not in k and not k.startswith(('grad_', 'cross_attn.', 'norm3.'))}
+    assert used == set(params), ('parameter names differ', sorted(used ^ set(params)))
+    x = torch.randn(2, 5, D_MODEL, requires_grad=True)
+    upstream = torch.randn_like(x)
+    expected = ref(x)
+    errors = {'output': compare(layer.forward(tensor(x.detach().numpy())).to_numpy(), expected)}
+    expected.backward(upstream)
+    errors['input_gradient'] = compare(layer.backward(tensor(upstream.numpy())).to_numpy(), x.grad)
+    grads = layer.get_parameters()
+    for name, value in reference.items():
+        prefix, _, suffix = name.rpartition('.')
+        key = f'{prefix}.grad_{suffix}' if prefix else f'grad_{suffix}'
+        errors[name] = compare(grads[key].to_numpy(), value.grad)
+    return {'options': options, 'norm_first': pre, 'repeat': repeat, 'step_signal': step_signal,
+            'max_abs_error': max(errors.values()), 'comparisons': len(errors), 'errors': errors}
+
+
+A2_BLOCK = {'norm_type': 'rms_norm', 'ffn_type': 'gated', 'ffn_activation': 'silu', 'ffn_bias': False,
+            'position_encoding': 'rope', 'attention_bias': False, 'qk_norm': True}
+for loop_options, loop_pre, loop_repeat, loop_signal in [
+    ({}, False, 2, 'none'),
+    ({}, True, 3, 'step_embedding'),
+    ({}, False, 3, 'input_injection'),
+    (A2_BLOCK, True, 4, 'step_embedding'),       # the CyxBlock A2 block
+    (A2_BLOCK, True, 3, 'input_injection'),
+    ({'num_kv_heads': 2, 'sliding_window': 3}, True, 2, 'step_embedding'),
+]:
+    run_extra(f'looped x{loop_repeat} {loop_signal} {json.dumps(loop_options)} norm_first={loop_pre}',
+              lambda o=loop_options, p=loop_pre, r=loop_repeat, s=loop_signal: looped_case(o, p, r, s))
+# Every block option above also as a looped block (the Cyx Transformer Decoder
+# offers every Transformer Decoder setting), the step signals in turn.
+LOOP_SIGNALS = (('step_embedding', 3), ('input_injection', 2), ('none', 2))
+for index, block_options in enumerate(CASES):
+    block_options = dict(block_options)
+    pre = True if block_options.pop('pre_only', False) else bool(index % 2)
+    signal, repeat = LOOP_SIGNALS[index % len(LOOP_SIGNALS)]
+    run_extra(f'looped x{repeat} {signal} {json.dumps(block_options)} norm_first={pre}',
+              lambda o=block_options, p=pre, r=repeat, s=signal: looped_case(o, p, r, s))
 
 run_extra('learned positions', learned_positions_case)
 for attention_options in [

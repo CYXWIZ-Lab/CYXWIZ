@@ -315,6 +315,11 @@ Core layers:
 - `MultiHeadAttention(embed_dim, num_heads, dropout=0.0, use_bias=True)`
 - `TransformerEncoderLayer(d_model, nhead, dim_feedforward=2048, dropout=0.1, norm_first=False)`
 - `TransformerDecoderLayer(d_model, nhead, dim_feedforward=2048, dropout=0.1, norm_first=False)`
+- `TransformerDecoderLayer(d_model, nhead, dim_feedforward, dropout, norm_first, ffn_dropout, *, ..., repeat=1, step_signal='none')`:
+  the configurable block. `repeat` (1-64) applies it that many times with one set of weights, as the
+  Cyx Transformer Decoder node does; `step_signal` is `none`, `step_embedding` (a learned
+  `[repeat, d_model]` table, parameter `step_embedding`) or `input_injection`, and needs `repeat` above 1.
+  A looped layer has no `forward_with_memory`.
 - `Flatten()`
 - `Dropout(p=0.5)`
 - `ConvTranspose2D(in_channels, out_channels, kernel_size, stride=1, padding=0, output_padding=0, use_bias=True)`

@@ -2,6 +2,7 @@ void RunGraphCompileTaskTests();
 #include "../src/core/graph_compiler.h"
 #include "../src/gui/loaders/data_loader.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -244,6 +245,40 @@ int main() {
     const auto missing_artifact = compiler.Compile(seeded_nodes, seeded_links, true);
     Check(!missing_artifact.is_valid && HasErrorText(missing_artifact, "vocabulary metadata"),
           "enabled previews must reject a dataset without the training vocabulary artifact");
+    // TOFIX124 B10: a Tokenizer in causal_windows mode makes the windows when
+    // Train prepares the data, so the vocabulary comes from them at run time.
+    {
+        auto windowed_nodes = seeded_nodes;
+        auto windowed_links = seeded_links;
+        auto tokenizer = Node(80, gui::NodeType::TextTokenizer, "Characters",
+            {Pin(801, gui::PinType::Tensor, "Input", true)},
+            {Pin(802, gui::PinType::Tensor, "Output", false)});
+        tokenizer.parameters["tokenizer_type"] = "2";
+        tokenizer.parameters["output_mode"] = "causal_windows";
+        tokenizer.parameters["text_col"] = "text";
+        tokenizer.parameters["document_id_col"] = "document_id";
+        tokenizer.parameters["split_col"] = "split";
+        tokenizer.parameters["max_length"] = "7";
+        windowed_nodes.push_back(tokenizer);
+        windowed_links[0] = Link(1, 1, 101, 80, 801);
+        windowed_links.push_back(Link(80, 80, 802, 90, 901));
+        const auto deferred = compiler.Compile(windowed_nodes, windowed_links, true);
+        const bool told = std::any_of(deferred.issues.begin(), deferred.issues.end(), [](const auto& issue) {
+            return issue.level == cyxwiz::IssueLevel::Info &&
+                   issue.message.find("Generation previews decode with the vocabulary 'Characters'") != std::string::npos;
+        });
+        Check(!HasErrorText(deferred, "Generation preview") && told,
+              "previews wait for the windows an in-graph causal_windows Tokenizer makes, and say so");
+        windowed_nodes.back().parameters["max_length"] = "5";
+        const auto short_windows = compiler.Compile(windowed_nodes, windowed_links, true);
+        Check(!short_windows.is_valid &&
+                  HasErrorText(short_windows, "'Characters' makes windows of 5 tokens, the Data Loader trains on 7"),
+              "previews still refuse windows shorter than the training context");
+        windowed_nodes.back().parameters["output_mode"] = "padded";
+        windowed_nodes.back().parameters["max_length"] = "7";
+        Check(HasErrorText(compiler.Compile(windowed_nodes, windowed_links, true), "vocabulary metadata"),
+              "a Tokenizer that makes no causal windows does not stand in for the vocabulary");
+    }
     RunGraphCompileTaskTests();
     std::cout << "Graph compiler causal LM shape test passed\n";
     return 0;

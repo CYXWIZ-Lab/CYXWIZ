@@ -151,7 +151,7 @@ inline std::vector<NeuralOpRequest> AttentionRequests(const TrainingConfiguratio
     if (ResolveTransformerConfiguration(layer.type, layer.parameters, c)) return {};
     const size_t embed = layer.input_shape[1];
     if (c.num_heads == 0 || embed % c.num_heads != 0) return {};
-    const bool decoder = layer.type == gui::NodeType::TransformerDecoder;
+    const bool decoder = gui::IsDecoderBlockNode(layer.type);
     AttentionProviderShape shape;
     shape.batch = static_cast<size_t>(std::max(1, config.batch_size));
     shape.seq = layer.input_shape[0];
@@ -188,6 +188,7 @@ inline std::vector<NeuralOpRequest> ProviderRequestsForLayer(const TrainingConfi
         case gui::NodeType::Conv2D:
             return provider_placement_detail::Conv2dRequests(config, index, target);
         case gui::NodeType::MultiHeadAttention:
+        case gui::NodeType::CyxTransformerDecoder:
         case gui::NodeType::TransformerDecoder:
             return provider_placement_detail::AttentionRequests(config, layer, target);
         default:

@@ -89,6 +89,11 @@ LayerCost Attention(const LayerCostInput& layer, bool feedforward) {
         value += factor * length * width * layer.feedforward;
         formula += " + " + std::to_string(factor) + "·" + std::to_string(length) + "·" + std::to_string(width) + "·" +
                    std::to_string(layer.feedforward) + (layer.gated ? " gated feed-forward" : " feed-forward");
+        // A looped block (Cyx Transformer Decoder) runs the same block `stacked` times.
+        if (layer.stacked > 1) {
+            value *= layer.stacked;
+            formula = std::to_string(layer.stacked) + " passes · (" + formula + ")";
+        }
     }
     return Counted(value, formula);
 }
@@ -273,6 +278,7 @@ LayerCostInput TransformerDecoderModule::CostInput(const std::vector<size_t>& in
     cost.kv_heads = options.num_kv_heads;
     cost.feedforward = static_cast<long long>(dim_feedforward_);
     cost.gated = options.ffn_type == TransformerFeedForwardType::Gated;
+    cost.stacked = options.repeat;
     return cost;
 }
 

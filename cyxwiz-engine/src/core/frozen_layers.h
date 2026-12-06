@@ -38,6 +38,7 @@ inline bool LayerNodeHoldsWeights(gui::NodeType type) {
         case gui::NodeType::CrossAttention:
         case gui::NodeType::LinearAttention:
         case gui::NodeType::TransformerEncoder:
+        case gui::NodeType::CyxTransformerDecoder:
         case gui::NodeType::TransformerDecoder:
             return true;
         default:

@@ -184,6 +184,13 @@ std::map<std::string, Tensor> TransformerDecoderModule::GetGradients() {
 }
 
 std::string TransformerDecoderModule::GetName() const {
+    const auto& options = layer_->GetBlockOptions();
+    if (options.repeat > 1) {
+        return "CyxTransformerDecoder(d_model=" + std::to_string(d_model_) +
+               ", heads=" + std::to_string(num_heads_) +
+               ", repeat=" + std::to_string(options.repeat) +
+               ", step_signal=" + TransformerStepSignalName(options.step_signal) + ")";
+    }
     return "TransformerDecoder(d_model=" + std::to_string(d_model_) +
            ", heads=" + std::to_string(num_heads_) + ")";
 }

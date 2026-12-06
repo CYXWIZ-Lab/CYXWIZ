@@ -177,6 +177,13 @@ void CheckExternalRolesAndMetadata() {
     ApplySequenceBatcherBuildResultToTrainingConfig(built,cfg);
     REQUIRE(cfg.sequence_batch.tokenizer_vocabulary_artifact==*all->schema()->metadata()->Get("cyxwiz.token_windows.vocabulary"));
     REQUIRE(!cfg.sequence_batch.tokenizer_config_json.empty());
+    // Generation previews decode with the windows' own tokenizer (TOFIX124 B10):
+    // a graph whose Tokenizer makes the windows gets it here, not at compile.
+    const auto stored=all->schema()->metadata();
+    REQUIRE(cfg.generation_preview.vocabulary_artifact==*stored->Get("cyxwiz.token_windows.vocabulary"));
+    REQUIRE(cfg.generation_preview.context==std::stoi(*stored->Get("cyxwiz.token_windows.context")));
+    REQUIRE(cfg.generation_preview.tokenizer_type==std::stoi(*stored->Get("cyxwiz.token_windows.tokenizer_type")));
+    REQUIRE(cfg.generation_preview.lowercase==(*stored->Get("cyxwiz.token_windows.lowercase")=="true"));
     for(auto phase : {BatcherPhase::Val, BatcherPhase::Test}) {
         built.batcher->SetPhase(phase); built.batcher->Reset();
         REQUIRE(built.batcher->GetNumSamples()==1); REQUIRE(built.batcher->GetNumBatches()==1);

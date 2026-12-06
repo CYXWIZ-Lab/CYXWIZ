@@ -740,7 +740,9 @@ size_t TransformerEncoderModule::CachedElementsPerSample(const std::vector<size_
 }
 
 size_t TransformerDecoderModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
-    return TransformerBlockCache(SequenceLength(sample_input_shape), d_model_, num_heads_, dim_feedforward_,
+    // A looped block (repeat > 1) keeps one block's caches per pass.
+    return static_cast<size_t>(layer_->GetBlockOptions().repeat) *
+           TransformerBlockCache(SequenceLength(sample_input_shape), d_model_, num_heads_, dim_feedforward_,
                                  dropout_ > 0.0f);
 }
 

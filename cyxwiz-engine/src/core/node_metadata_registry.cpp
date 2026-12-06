@@ -1207,6 +1207,7 @@ void NodeMetadataRegistry::InitializeCatalogPreviewNodes() {
     const std::initializer_list<PreviewDefinition> previews = {
         {NodeType::TransformerEncoder, NodeCategory::Attention, "Transformer Encoder", {"transformer", "attention", "encoder"}},
         {NodeType::TransformerDecoder, NodeCategory::Attention, "Transformer Decoder", {"transformer", "attention", "decoder"}},
+        {NodeType::CyxTransformerDecoder, NodeCategory::Attention, "Cyx Transformer Decoder", {"transformer", "attention", "decoder", "cyx", "loop"}},
         {NodeType::PositionalEncoding, NodeCategory::Attention, "Positional Encoding", {"transformer", "position", "encoding"}},
         {NodeType::ELU, NodeCategory::Activation, "ELU", {"activation"}},
         {NodeType::Swish, NodeCategory::Activation, "Swish", {"activation"}},
@@ -2661,7 +2662,7 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"state_overwrite", "bool", "false", "Allow replacing an existing state artifact", {}, "", "Allow state overwrite", "Fitted preprocessing state", false, true}},
         NodeImplementationStatus::Implemented});
 
-    // (TrainTestSplit registration removed — use NodeType::DataSplit, which
+    // (TrainTestSplit registration removed â€” use NodeType::DataSplit, which
     //  supports 3-way train/val/test split and is the single source of truth
     //  for dataset partitioning. See node_editor_add_search.cpp for its entry.)
 
@@ -3180,18 +3181,10 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Pre-Norm", "Transformer", false, true}},
         NodeImplementationStatus::Implemented});
 
-    RegisterNode({NodeType::TransformerDecoder, NodeCategory::Attention, "Transformer Decoder", ICON_FA_BULLSEYE,
-        {"transformer", "attention", "decoder", "causal"}, 0, false,
-        "One decoder-only causal transformer block containing masked self-attention "
-        "and an internal Dense/FC feed-forward path.",
-        "Connect Float32 [batch, sequence, d_model]. Internal Q/K/V/output projections "
-        "and the feed-forward path (Dense -> activation -> Dense, or a gated GLU-family FFN) "
-        "are owned by this composite node. Change dim_feedforward for its hidden width; "
-        "stack TransformerDecoder nodes to add depth. "
-        "Connected Memory remains fail-closed until seq2seq cross-attention has a graph owner.", "",
-        {{"Input", PinType::Tensor, true, "Target Float32 sequence [batch, sequence, d_model]."},
-         {"Memory", PinType::Tensor, false, "Reserved optional encoder memory; a connected pin is rejected."}},
-        {{"Output", PinType::Tensor, true, "Same-shape decoded Float32 sequence."}},
+    // The decoder block's settings, shared by Transformer Decoder and Cyx
+    // Transformer Decoder (which adds repeat and step_signal), so the two
+    // nodes cannot drift apart.
+    const std::vector<ParameterDefinition> decoder_block_parameters =
         {{"d_model", "int", "512", "Required input/output feature width", {}, "1-65536",
           "Model Width", "Transformer", true, false},
          {"num_heads", "int", "8", "Attention heads; d_model must divide evenly", {}, "1-4096",
@@ -3237,7 +3230,62 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
          {"attn_logit_softcap", "float", "0", "Attention logit soft-cap (Gemma 2): scores = cap * tanh(scores / cap) keeps logits bounded. 0 = off; Gemma 2 uses 50.", {}, "0.0-1000.0",
           "Attention Logit Soft-cap", "Attention", false, true},
          {"residual_init_scale", "float", "1.0", "Multiplies the starting weights of the attention output and feed-forward down projections. GPT-2 uses 1/sqrt(2 x number of blocks) so deep stacks start stable (e.g. 0.354 for 4 blocks, 0.204 for 12). Affects initialization only.", {}, "0.001-10.0",
-          "Residual Init Scale", "Block", false, true}},
+          "Residual Init Scale", "Block", false, true}};
+    const std::vector<PortDefinition> decoder_block_inputs =
+        {{"Input", PinType::Tensor, true, "Target Float32 sequence [batch, sequence, d_model]."},
+         {"Memory", PinType::Tensor, false, "Reserved optional encoder memory; a connected pin is rejected."}};
+    const std::vector<PortDefinition> decoder_block_outputs =
+        {{"Output", PinType::Tensor, true, "Same-shape decoded Float32 sequence."}};
+    RegisterNode({NodeType::TransformerDecoder, NodeCategory::Attention, "Transformer Decoder", ICON_FA_BULLSEYE,
+        {"transformer", "attention", "decoder", "causal"}, 0, false,
+        "One decoder-only causal transformer block containing masked self-attention "
+        "and an internal Dense/FC feed-forward path.",
+        "Connect Float32 [batch, sequence, d_model]. Internal Q/K/V/output projections "
+        "and the feed-forward path (Dense -> activation -> Dense, or a gated GLU-family FFN) "
+        "are owned by this composite node. Change dim_feedforward for its hidden width; "
+        "stack TransformerDecoder nodes to add depth. "
+        "Connected Memory remains fail-closed until seq2seq cross-attention has a graph owner.", "",
+        decoder_block_inputs, decoder_block_outputs, decoder_block_parameters,
+        NodeImplementationStatus::Implemented});
+
+    // Cyx Transformer Decoder (TOFIX124): the same block, applied `repeat`
+    // times with one set of weights (a looped block, CyxBlock experiment A2).
+    std::vector<ParameterDefinition> cyx_decoder_parameters = decoder_block_parameters;
+    const auto after_width = std::find_if(cyx_decoder_parameters.begin(), cyx_decoder_parameters.end(),
+        [](const ParameterDefinition& p) { return p.name == "dim_feedforward"; });
+    cyx_decoder_parameters.insert(after_width == cyx_decoder_parameters.end() ? after_width : after_width + 1,
+        {{"repeat", "int", "1", "Apply this block N times with one set of weights (a looped block). 1 = a normal block. Parameters stay those of one block; compute, activations and the generation cache grow N times. To add depth with separate weights, stack nodes instead.", {}, "1-64",
+          "Repeat", "Transformer", false, false},
+         {"step_signal", "enum", "none", "What tells the repeated block which pass it is on. none: nothing, the weights are simply shared (ALBERT). step_embedding: a learned vector per pass, added before each pass (Universal Transformer); better than none in the CyxBlock enwik8 test (A2b), but Huginn reports it stops extrapolation to more passes than trained. input_injection: the node's input added again before passes 2..N (Huginn); no extra parameters. Needs Repeat above 1.", {"none", "step_embedding", "input_injection"}, "",
+          "Step Signal", "Transformer", false, false}});
+    RegisterNode({NodeType::CyxTransformerDecoder, NodeCategory::Attention, "Cyx Transformer Decoder", ICON_FA_BULLSEYE,
+        {"transformer", "attention", "decoder", "causal", "cyx", "cyxblock", "loop", "looped", "repeat", "shared weights"}, 0, false,
+        "One Transformer Decoder block run Repeat times in a row with one set of weights (a looped, weight-tied "
+        "block).",
+        "The parts:\n"
+        "- Block: every Transformer Decoder setting (width, heads, normalization, feed-forward, positions, "
+        "attention options). Every pass runs this same block.\n"
+        "- Repeat: how many passes. Parameters stay those of one block; compute, activations and the generation "
+        "cache grow Repeat times. Repeat 1 computes exactly what a Transformer Decoder with the same settings "
+        "computes.\n"
+        "- Step Signal: how the shared block tells its passes apart. none: nothing, the weights are simply shared "
+        "(as in ALBERT). step_embedding: a learned vector per pass, added before the pass (as the Universal "
+        "Transformer's step embedding); Repeat x Model Width extra parameters. input_injection: the node's input "
+        "added again before passes 2..N (as Huginn re-injects its input); no extra parameters.\n\n"
+        "Layouts: between ordinary Transformer Decoder nodes (an untied entry block, the looped core, an untied "
+        "exit block: the prelude / core / coda of Huginn and Mixture-of-Recursions), or several Cyx nodes in a "
+        "row, each with its own weights. Looped transformers are published work: Universal Transformer (2018), "
+        "Huginn (2025), Ouro (2025), Mixture-of-Recursions (2025).\n\n"
+        "Measured (CyxBlock A2b, enwik8, 3 seeds, bits per byte, lower is better): with the same parameters a "
+        "loop beat separate blocks (1.858 against 1.924); with the same compute it lost to separate blocks "
+        "(1.858 against 1.817); the step embedding helped (1.858 against 1.890 without). So a loop saves "
+        "parameters, not compute. Huginn reports that a step embedding stops a model extrapolating to more passes "
+        "than it was trained with; input_injection avoids that.\n\n"
+        "Per-token exits (a token stops looping when it is done) were tested in CyxBlock A3 and are not "
+        "in this node: they routed well, but a loop trained for fewer passes was as good at the same mean "
+        "depth. To spend fewer passes, train with a lower Repeat. Two-path attention is still being tested. "
+        "Connected Memory is rejected, as on Transformer Decoder.", "",
+        decoder_block_inputs, decoder_block_outputs, cyx_decoder_parameters,
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::PositionalEncoding, NodeCategory::Attention, "Positional Encoding", ICON_FA_BULLSEYE,
@@ -4019,7 +4067,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
           "Minimum LR Ratio", "Schedule", false, false},
          {"grad_clip_norm", "float", "0", "Clip gradients by their global L2 norm before each update (1.0 is the usual LLM value); 0 = off. Language-model (sequence) training shows the norm in its training log.", {}, "0.0-1000000.0",
           "Gradient Clip Norm", "Schedule", false, false},
-         {"weight_decay_exclude", "enum", "none", "Parameters that skip weight decay. norms_and_biases (standard for transformers): every 1-D tensor - biases and normalization scales. norms_biases_embeddings: also token and learned-position embedding tables. none: decay everything (previous behaviour).", {"none", "norms_and_biases", "norms_biases_embeddings"}, "",
+         {"weight_decay_exclude", "enum", "none", "Parameters that skip weight decay. norms_and_biases (standard for transformers): every 1-D tensor - biases and normalization scales. norms_biases_embeddings: also token and learned-position embedding tables and a Cyx Transformer Decoder's step embedding. none: decay everything (previous behaviour).", {"none", "norms_and_biases", "norms_biases_embeddings"}, "",
           "Weight Decay Exclude", "Schedule", false, false}},
         NodeImplementationStatus::Implemented});
 
@@ -5549,11 +5597,11 @@ void NodeMetadataRegistry::InitializeStatisticsNodes() {
 }
 
 // =============================================================================
-// Visualization Nodes — chart framework lives in
+// Visualization Nodes â€” chart framework lives in
 // cyxwiz-engine/src/gui/visualization/. Register metadata here so nodes
 // show up in the Node Browser + search. BarChart is Cat 2 inspection
 // (no output pin, rich dialog on double-click). Histogram / LinePlot /
-// ScatterPlot / PieChart follow the same shape — add them as they get
+// ScatterPlot / PieChart follow the same shape â€” add them as they get
 // implementations.
 // =============================================================================
 void NodeMetadataRegistry::InitializeVisualizationNodes() {

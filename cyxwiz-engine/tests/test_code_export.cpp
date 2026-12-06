@@ -617,6 +617,47 @@ void CheckSplitAndChainOnlyExports() {
     }
 }
 
+// Cyx Transformer Decoder (TOFIX124): with repeat > 1 the PyTorch export
+// defines RepeatedDecoderBlock and wraps the block in it; norms_biases_embeddings
+// keeps its step embedding out of decay (E7); pycyxwiz gets repeat and
+// step_signal. With repeat 1 the export is the plain block, no wrapper class.
+void CheckCyxTransformerDecoder() {
+    const auto graph = [](const std::string& repeat, const std::string& signal) {
+        Graph g;
+        const int data = g.Add(gui::NodeType::DataInput, "Data", {{"shape", "[16, 32]"}});
+        const int block = g.Add(gui::NodeType::CyxTransformerDecoder, "Looped",
+                                {{"d_model", "32"}, {"num_heads", "4"}, {"dim_feedforward", "64"},
+                                 {"repeat", repeat}, {"step_signal", signal}});
+        const int loss = g.Add(gui::NodeType::CrossEntropyLoss, "Loss");
+        const int opt = g.Add(gui::NodeType::AdamW, "AdamW",
+                              {{"weight_decay", "0.1"}, {"weight_decay_exclude", "norms_biases_embeddings"}});
+        g.Connect(data, block);
+        g.Connect(block, loss);
+        g.Connect(loss, opt);
+        return g;
+    };
+    cyxwiz::CodeExportOptions plain;
+    plain.timestamp = false;
+    const Graph looped = graph("3", "step_embedding");
+    const auto torch_code = cyxwiz::ExportGraphCode(looped.nodes, looped.links, cyxwiz::CodeFramework::PyTorch, plain).code;
+    Check(Contains(torch_code, "class RepeatedDecoderBlock(nn.Module):"), "Cyx decoder: RepeatedDecoderBlock is defined");
+    Check(Contains(torch_code, "RepeatedDecoderBlock(CausalTransformerDecoderBlock(d_model=32") &&
+              Contains(torch_code, "repeat=3, step_signal='step_embedding', d_model=32)"),
+          "Cyx decoder: the block is wrapped with its repeat and step signal");
+    Check(Contains(torch_code, "embedding_ids |= {id(m.step_embedding)"),
+          "Cyx decoder: norms_biases_embeddings keeps the step embedding out of decay");
+    const auto py_code = cyxwiz::ExportGraphCode(looped.nodes, looped.links, cyxwiz::CodeFramework::PyCyxWiz, plain).code;
+    Check(Contains(py_code, "repeat=3, step_signal='step_embedding')"), "Cyx decoder: pycyxwiz gets repeat and step_signal");
+
+    const Graph once = graph("1", "none");
+    const auto once_code = cyxwiz::ExportGraphCode(once.nodes, once.links, cyxwiz::CodeFramework::PyTorch, plain).code;
+    Check(!Contains(once_code, "RepeatedDecoderBlock") && Contains(once_code, "CausalTransformerDecoderBlock(d_model=32"),
+          "Cyx decoder: repeat 1 exports the plain block and no wrapper class");
+    Check(!Contains(cyxwiz::ExportGraphCode(once.nodes, once.links, cyxwiz::CodeFramework::PyCyxWiz, plain).code,
+                    "repeat="),
+          "Cyx decoder: repeat 1 gives pycyxwiz no repeat argument");
+}
+
 }  // namespace
 
 int main() {
@@ -630,6 +671,7 @@ int main() {
         CheckWidthsAndNoModel();
         CheckPoolsAndUnwrittenLayers();
         CheckSplitAndChainOnlyExports();
+        CheckCyxTransformerDecoder();
     } catch (const std::exception& e) {
         std::cout << "  FAIL exception: " << e.what() << "\n";
         ++g_failures;
