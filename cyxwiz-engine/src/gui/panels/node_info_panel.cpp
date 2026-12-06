@@ -82,6 +82,43 @@ std::string SupportAxisValueLabel(const std::string& value) {
     return label;
 }
 
+// A section that folds (Blender-style): a chevron and the label; a click
+// toggles `open`. `link`: drawn as a link in the accent text colour (the
+// "More about this node" line under the brief); otherwise a section heading.
+void Disclosure(const char* id, const char* label, bool* open, bool link) {
+    const ui::Tokens& t = ui::CurrentTokens();
+    ImGui::PushID(id);
+    const float icon_w = ImGui::CalcTextSize(ICON_FA_CHEVRON_DOWN).x;
+    const float gap = t.space_sm;
+    const ImVec2 label_size = ImGui::CalcTextSize(label);
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const ImVec2 size(icon_w + gap + label_size.x, ImGui::GetTextLineHeight());
+    if (ImGui::InvisibleButton("##disclosure", size)) *open = !*open;
+    const bool hovered = ImGui::IsItemHovered();
+    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec4 text = link ? t.accent_text : t.text_bright;
+    const float icon_scale = 0.75f;
+    const float icon_px = ImGui::GetFontSize() * icon_scale;
+    dl->AddText(ImGui::GetFont(), icon_px,
+                ImVec2(at.x, at.y + (ImGui::GetTextLineHeight() - icon_px) * 0.5f),
+                ui::ToU32(link ? t.accent_text : t.text_dim), *open ? ICON_FA_CHEVRON_DOWN : ICON_FA_CHEVRON_RIGHT);
+    dl->AddText(ImVec2(at.x + icon_w + gap, at.y), ui::ToU32(text), label);
+    if (link && hovered) {
+        const float y = at.y + label_size.y;
+        dl->AddLine(ImVec2(at.x + icon_w + gap, y), ImVec2(at.x + icon_w + gap + label_size.x, y),
+                    ui::ToU32(t.accent_text));
+    }
+    ImGui::PopID();
+}
+
+// The header's labels follow one another and wrap to a new line instead of
+// running past the panel's edge (frontend skill; the approved mock wraps).
+void SameLineOrWrap(const std::string& text) {
+    ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(text.c_str()).x) ImGui::NewLine();
+}
+
 bool ShouldShowSupportReason(const SupportAxisDefinition& axis) {
     if (axis.reason.empty()) return false;
     if (!axis.supported) return true;
@@ -129,25 +166,42 @@ void NodeInfoPanel::Render() {
             } else {
                 ImGui::TextDisabled(ICON_FA_CIRCLE_CHECK " Selected node");
             }
+            // The canvas node's own values over the type's defaults (TOFIX249).
+            values_ = nullptr;
+            const gui::MLNode* node = !previewing && !extension && canvas_node_id_ >= 0 && node_lookup_
+                                          ? node_lookup_(canvas_node_id_)
+                                          : nullptr;
+            if (node && node->type == metadata_->type) {
+                node_values_.clear();
+                for (const auto& param : metadata_->parameters) node_values_[param.name] = param.default_value;
+                for (const auto& [key, value] : node->parameters) node_values_[key] = value;
+                values_ = &node_values_;
+            }
+
             RenderHeader();
             ImGui::Separator();
-            RenderDescription();
-            if (!metadata_->support_axes.empty()) {
-                ImGui::Separator();
-                RenderSupport();
+            // Shown at once: the brief and How it works; everything longer
+            // under "More about this node", closed (owner 2026-12-06).
+            if (!metadata_->brief_description.empty()) {
+                ImGui::Spacing();
+                ImGui::TextWrapped("%s", metadata_->brief_description.c_str());
             }
-            ImGui::Separator();
-            RenderPorts();
-            ImGui::Separator();
-            RenderParameters();
+            ImGui::Spacing();
+            Disclosure("more", "More about this node", &more_open_, true);
+            if (more_open_) RenderMore();
 
-            if (!metadata_->example_usage.empty()) {
+            if (!extension && NodeInfoExplainer::Has(metadata_->type)) {
+                ImGui::Spacing();
                 ImGui::Separator();
-                RenderExamples();
-            }
-            if (facts_) {
-                ImGui::Separator();
-                RenderProvidedBy();
+                ImGui::Spacing();
+                Disclosure("how", "How it works", &how_open_, false);
+                if (how_open_) {
+                    std::map<std::string, std::string> defaults;
+                    if (!values_) {
+                        for (const auto& param : metadata_->parameters) defaults[param.name] = param.default_value;
+                    }
+                    explainer_.Render(metadata_->type, values_ ? *values_ : defaults, values_ == nullptr);
+                }
             }
         } else {
             RenderPlaceholder();
@@ -162,6 +216,7 @@ const char* NodeInfoPanel::GetIcon() const {
 
 void NodeInfoPanel::SetSelectedNode(NodeType type) {
     from_canvas_ = false;
+    canvas_node_id_ = -1;
     pinned_extension_.reset();
     selected_type_ = type;
     pinned_metadata_ = type != NodeType::Unknown
@@ -191,14 +246,16 @@ std::optional<NodeInfoPanel::ExtensionView> NodeInfoPanel::BuildExtensionView(co
 
 void NodeInfoPanel::SetSelectedExtension(const std::string& type_id) {
     from_canvas_ = false;
+    canvas_node_id_ = -1;
     pinned_extension_ = BuildExtensionView(type_id);
     selected_type_ = NodeType::Unknown;
     pinned_metadata_ = nullptr;
 }
 
-void NodeInfoPanel::ShowCanvasNode(NodeType type) {
+void NodeInfoPanel::ShowCanvasNode(NodeType type, int node_id) {
     SetSelectedNode(type);
     from_canvas_ = true;
+    canvas_node_id_ = node_id;
 }
 
 void NodeInfoPanel::ShowCanvasExtension(const std::string& type_id) {
@@ -248,6 +305,7 @@ void NodeInfoPanel::PreviewNode(NodeType type) {
 
 void NodeInfoPanel::ClearSelection() {
     from_canvas_ = false;
+    canvas_node_id_ = -1;
     pinned_extension_.reset();
     selected_type_ = NodeType::Unknown;
     pinned_metadata_ = nullptr;
@@ -297,9 +355,9 @@ void NodeInfoPanel::RenderHeader() {
     ImGui::TextDisabled("%s", GetCategoryDisplayName(metadata_->category).c_str());
 
     if (const auto* workflow_lane = FindSupportAxis(metadata_, "Workflow Lane")) {
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, t.series[0]);
         const std::string label = SupportAxisValueLabel(workflow_lane->value);
+        SameLineOrWrap(std::string(ICON_FA_ROUTE " ") + label);
+        ImGui::PushStyleColor(ImGuiCol_Text, t.series[0]);
         ImGui::Text("%s %s", ICON_FA_ROUTE, label.c_str());
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered() && !workflow_lane->reason.empty()) {
@@ -308,9 +366,9 @@ void NodeInfoPanel::RenderHeader() {
     }
 
     if (const auto* training_role = FindSupportAxis(metadata_, "Training Role")) {
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, t.series[3]);
         const std::string label = SupportAxisValueLabel(training_role->value);
+        SameLineOrWrap(std::string(ICON_FA_MICROCHIP " ") + label);
+        ImGui::PushStyleColor(ImGuiCol_Text, t.series[3]);
         ImGui::Text("%s %s", ICON_FA_MICROCHIP, label.c_str());
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered() && !training_role->reason.empty()) {
@@ -319,9 +377,9 @@ void NodeInfoPanel::RenderHeader() {
     }
 
     if (const auto* task_type = FindSupportAxis(metadata_, "Task Type")) {
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, t.series[1]);
         const std::string label = SupportAxisValueLabel(task_type->value);
+        SameLineOrWrap(std::string(ICON_FA_BULLSEYE " ") + label);
+        ImGui::PushStyleColor(ImGuiCol_Text, t.series[1]);
         ImGui::Text("%s %s", ICON_FA_BULLSEYE, label.c_str());
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered() && !task_type->reason.empty()) {
@@ -330,9 +388,9 @@ void NodeInfoPanel::RenderHeader() {
     }
 
     if (const auto* owner = FindSupportAxis(metadata_, "Implementation Owner")) {
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, t.text_dim);
         const std::string label = SupportAxisValueLabel(owner->value);
+        SameLineOrWrap(std::string(ICON_FA_CODE_BRANCH " ") + label);
+        ImGui::PushStyleColor(ImGuiCol_Text, t.text_dim);
         ImGui::Text("%s %s", ICON_FA_CODE_BRANCH, label.c_str());
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered() && !owner->reason.empty()) {
@@ -341,7 +399,7 @@ void NodeInfoPanel::RenderHeader() {
     }
 
     if (const auto* support_state = FindSupportState(metadata_)) {
-        ImGui::SameLine();
+        SameLineOrWrap(std::string(ICON_FA_CIRCLE_CHECK " ") + SupportStateLabel(support_state->value));
         ImGui::PushStyleColor(
             ImGuiCol_Text,
             SupportStateColor(support_state->value));
@@ -358,37 +416,36 @@ void NodeInfoPanel::RenderHeader() {
 
     // Status badge (if template or deprecated)
     if (metadata_->IsTemplate()) {
-        ImGui::SameLine();
+        SameLineOrWrap(ICON_FA_CLOCK " Coming Soon");
         ImGui::PushStyleColor(ImGuiCol_Text, t.pending);
         ImGui::Text("%s Coming Soon", ICON_FA_CLOCK);
         ImGui::PopStyleColor();
     } else if (metadata_->IsDeprecated()) {
-        ImGui::SameLine();
+        SameLineOrWrap(ICON_FA_TRIANGLE_EXCLAMATION " Deprecated");
         ImGui::PushStyleColor(ImGuiCol_Text, t.warning);
         ImGui::Text("%s Deprecated", ICON_FA_TRIANGLE_EXCLAMATION);
         ImGui::PopStyleColor();
     }
 }
 
-void NodeInfoPanel::RenderDescription() {
+// Everything longer than the brief, in today's order: the help text, support,
+// pins, parameters, the example and (extension nodes) who provides it.
+void NodeInfoPanel::RenderMore() {
     if (!metadata_) return;
-
-    ImGui::Spacing();
-
-    // Brief description
-    if (!metadata_->brief_description.empty()) {
-        ImGui::TextWrapped("%s", metadata_->brief_description.c_str());
-        ImGui::Spacing();
-    }
-
-    // Detailed help text
+    ImGui::Indent(ImGui::GetStyle().IndentSpacing * 0.5f);
     if (!metadata_->help_text.empty()) {
+        ImGui::Spacing();
         ImGui::PushStyleColor(ImGuiCol_Text, ui::CurrentTokens().text_dim);
         ImGui::TextWrapped("%s", metadata_->help_text.c_str());
         ImGui::PopStyleColor();
     }
-
     ImGui::Spacing();
+    if (!metadata_->support_axes.empty()) RenderSupport();
+    RenderPorts();
+    RenderParameters();
+    if (!metadata_->example_usage.empty()) RenderExamples();
+    if (facts_) RenderProvidedBy();
+    ImGui::Unindent(ImGui::GetStyle().IndentSpacing * 0.5f);
 }
 
 void NodeInfoPanel::RenderSupport() {
@@ -510,12 +567,32 @@ void NodeInfoPanel::RenderParameters() {
         ImGui::SameLine();
         ImGui::TextDisabled("(%s)", param.type.c_str());
 
-        // Default value
-        if (!param.default_value.empty()) {
+        // The canvas node's value, with the default beside it when they
+        // differ (TOFIX249); without a node, the default.
+        std::string value = param.default_value;
+        if (values_) {
+            const auto it = values_->find(param.name);
+            if (it != values_->end()) value = it->second;
+        }
+        if (!value.empty()) {
             ImGui::SameLine();
             ImGui::PushStyleColor(ImGuiCol_Text, ui::CurrentTokens().accent_text);
-            ImGui::Text("= %s", param.default_value.c_str());
+            ImGui::Text("= %s", value.c_str());
             ImGui::PopStyleColor();
+        }
+        if (values_ && value != param.default_value) {
+            const std::string note =
+                "default " + (param.default_value.empty() ? std::string("(none)") : param.default_value);
+            ImGui::SameLine();
+            // Never past the right edge: a long note starts its own line.
+            if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(note.c_str()).x) {
+                ImGui::NewLine();
+                ImGui::Indent(16.0f);
+                ImGui::TextDisabled("%s", note.c_str());
+                ImGui::Unindent(16.0f);
+            } else {
+                ImGui::TextDisabled("%s", note.c_str());
+            }
         }
 
         // Description
@@ -549,9 +626,9 @@ void NodeInfoPanel::RenderExamples() {
     ImGui::Text("%s Example", ICON_FA_CODE);
     ImGui::Indent(16.0f);
 
-    // Code block styling
+    // Code block: a tinted area, no outline (frontend skill; TOFIX249).
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::CurrentTokens().bg_input);
-    ImGui::BeginChild("ExampleCode", ImVec2(0, 80), true);
+    ImGui::BeginChild("ExampleCode", ImVec2(0, 80), ImGuiChildFlags_None);
 
     ImGui::PushStyleColor(ImGuiCol_Text, ui::CurrentTokens().text);
     ImGui::TextWrapped("%s", metadata_->example_usage.c_str());

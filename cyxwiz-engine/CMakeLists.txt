@@ -522,6 +522,8 @@ set(ENGINE_SOURCES
     src/gui/properties_truth.cpp
     src/gui/properties_compiled_card.cpp
     src/core/compiled_node_presentation.cpp
+    src/core/node_explainer_cyx_decoder.cpp
+    src/gui/panels/node_info_explainer.cpp
     src/core/model_summary_presentation.cpp
     src/core/model_explain.cpp
     src/core/model_projector.cpp
@@ -5162,6 +5164,23 @@ set_target_properties(test_model_summary_presentation PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 add_test(NAME model_summary_pytorch_parity COMMAND test_model_summary_presentation)
+
+# ===== Test: the Info panel's "How it works" for the Cyx Transformer Decoder (TOFIX249) =====
+# Steps, captions and facts from the node's settings; the weight counts are
+# checked against the Engine's own decoder layer.
+add_executable(test_node_explainer_cyx_decoder
+    tests/test_node_explainer_cyx_decoder.cpp
+    src/core/node_explainer_cyx_decoder.cpp
+)
+target_include_directories(test_node_explainer_cyx_decoder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_node_explainer_cyx_decoder PRIVATE cyxwiz-backend)
+if(WIN32)
+    target_compile_definitions(test_node_explainer_cyx_decoder PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_node_explainer_cyx_decoder PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME node_explainer_cyx_decoder COMMAND test_node_explainer_cyx_decoder)
 
 # ===== Test: the Model window's Explain against PyTorch (TOFIX129 D11) =====
 add_executable(test_model_explain
