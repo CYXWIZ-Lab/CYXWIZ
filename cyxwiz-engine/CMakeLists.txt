@@ -5312,6 +5312,11 @@ if(Python3_EXECUTABLE)
     # updated, and no af::eval takes two or more arrays (use EvalArrays).
     add_test(NAME carried_state_eval_check
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_carried_state_eval.py" "${CMAKE_SOURCE_DIR}")
+    # Every test obeys the one test device switch (CYXWIZ_TEST_ARRAYFIRE_BACKEND,
+    # cmake/CyxWizTestDeviceSwitch.cmake): every test folder adds it, only the
+    # switch reads it, and the C++ and Python switches hide the same GPU stacks.
+    add_test(NAME test_device_switch_check
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_test_device_switch.py" "${CMAKE_SOURCE_DIR}")
     # Every icon macro (icons.h and the node icon pack headers) draws the glyph
     # its comment names in its font file; skipped where fontTools is missing.
     add_test(NAME icon_headers_check
