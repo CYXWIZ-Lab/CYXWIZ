@@ -9,6 +9,8 @@
 #include <cyxwiz/layers/attention.h>
 #include <cyxwiz/layers/transformer.h>
 #include <cyxwiz/neural_provider.h>
+#include <cyxwiz/optimizers/adam.h>
+#include <cyxwiz/optimizers/gradient_clipping.h>
 #include <cyxwiz/rl/ppo.h>
 #include <cyxwiz/tensor.h>
 #include "algorithms/arrayfire_backend_utils.h"
@@ -27,6 +29,8 @@
 #include <cstdint>
 #include <initializer_list>
 #include <iterator>
+#include <map>
+#include <memory>
 #include <random>
 #include <string>
 #include <utility>
@@ -951,9 +955,10 @@ TEST_CASE("One provider call beside one ArrayFire op at small sizes", "[.][dispa
 }
 
 // The PPO measurements below, hidden from ordinary runs:
-//   cyxwiz-tests "[gae_cost]", "[ppo_sample_cost]", "[ppo_loss_cost]"
+//   cyxwiz-tests "[gae_cost]", "[ppo_sample_cost]", "[ppo_loss_cost]",
+//   "[adam_cost]"
 // (CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl restricts them to one device
-// family). Each runs an operation through its public rl:: entry point as a
+// family). Each runs an operation through its public entry point as a
 // trainer calls it, on the device's provider and on ArrayFire (providers
 // turned off), compares the results first and then times both.
 namespace {
@@ -1308,6 +1313,127 @@ TEST_CASE("PPO's loss on a provider beside ArrayFire", "[.][ppo_loss_cost]") {
                               log_std_difference);
                 ReportCost(route, name, MillisecondsEach(call, true), MillisecondsEach(call, false), compared);
             }
+        }
+    });
+}
+
+namespace {
+
+// A trainer's networks and their Adam optimizers, stepped as the PPO trainer
+// steps them: all together (AdamOptimizer::StepTogether) while that runs;
+// once it does not, one global-norm clip on the device and each optimizer's
+// own Step, from then on.
+struct AdamLearner {
+    std::vector<std::map<std::string, cyxwiz::Tensor>> parameters;
+    std::vector<std::unique_ptr<cyxwiz::AdamOptimizer>> optimizers;
+    bool together = true;
+
+    void Step(const std::vector<std::map<std::string, cyxwiz::Tensor>>& gradients, float max_norm) {
+        if (together) {
+            std::vector<cyxwiz::AdamOptimizer::Group> groups;
+            for (size_t i = 0; i < parameters.size(); ++i)
+                groups.push_back({optimizers[i].get(), &parameters[i], &gradients[i]});
+            std::string why;
+            if (cyxwiz::AdamOptimizer::StepTogether(groups, max_norm, why)) return;
+            together = false;
+        }
+        std::map<std::string, cyxwiz::Tensor> all;
+        for (size_t i = 0; i < gradients.size(); ++i)
+            for (const auto& [name, g] : gradients[i]) all[std::to_string(i) + ":" + name] = g;
+        cyxwiz::ClipGradientsByGlobalNormOnDevice(all, max_norm);
+        for (size_t i = 0; i < gradients.size(); ++i) {
+            std::map<std::string, cyxwiz::Tensor> clipped;
+            for (const auto& [name, g] : gradients[i]) clipped[name] = all.at(std::to_string(i) + ":" + name);
+            optimizers[i]->Step(parameters[i], clipped);
+        }
+    }
+
+    // Every parameter and moment, in a fixed order
+    std::vector<std::vector<float>> Values() const {
+        std::vector<std::vector<float>> values;
+        for (size_t i = 0; i < parameters.size(); ++i) {
+            for (const auto& [name, p] : parameters[i]) values.push_back(HostValues(p));
+            cyxwiz::OptimizerState state;
+            std::string error;
+            if (!optimizers[i]->ExportState(state, error)) continue;
+            for (const auto& [key, t] : state.tensors)
+                if (t.GetDataType() == cyxwiz::DataType::Float32) values.push_back(HostValues(t));
+        }
+        return values;
+    }
+};
+
+// One network's six tensors (input -> hidden -> hidden -> output), as a
+// trainer's Linear layers name them
+std::map<std::string, cyxwiz::Tensor> AdamNetwork(size_t in, size_t hidden, size_t out, unsigned seed, float scale) {
+    return {{"layer0.weight", HostNormal({hidden, in}, seed, scale)},
+            {"layer0.bias", HostNormal({hidden}, seed + 1, scale)},
+            {"layer2.weight", HostNormal({hidden, hidden}, seed + 2, scale)},
+            {"layer2.bias", HostNormal({hidden}, seed + 3, scale)},
+            {"layer4.weight", HostNormal({out, hidden}, seed + 4, scale)},
+            {"layer4.bias", HostNormal({out}, seed + 5, scale)}};
+}
+
+}  // namespace
+
+// The joint Adam step with PPO's clip (0.5) at the CartPole trainer's size
+// (a 4-64-64-2 policy and a 4-64-64-1 value network, 12 tensors in one step)
+// and a larger one (two 17-256-256-6 networks): the provider's step against
+// the per-tensor ArrayFire path a trainer takes without it. Both start from
+// the same parameters and are compared after one step; the timed calls then
+// keep stepping with the same gradients.
+TEST_CASE("The joint Adam step on a provider beside ArrayFire", "[.][adam_cost]") {
+    ForEachMeasuredRoute([](const std::string& route) {
+        struct Shape {
+            const char* name;
+            size_t in, hidden, policy_out, value_out;
+        };
+        for (const Shape shape : {Shape{"CartPole, 4-64-64-2 and 4-64-64-1", 4, 64, 2, 1},
+                                  Shape{"two 17-256-256-6 networks", 17, 256, 6, 6}}) {
+            cyxwiz::NeuralOpRequest request;
+            request.op = cyxwiz::NeuralOp::AdamStep;
+            request.adam_tensors = 12;
+            request.adam_bias_correction1 = 1.0f - request.adam_beta1;
+            request.adam_bias_correction2 = 1.0f - request.adam_beta2;
+            request.adam_max_norm = 0.5f;
+            if (!ProviderTakes(request)) {
+                WARN(route << ": no provider runs the joint Adam step here; not measured");
+                break;
+            }
+            const auto learner = [&shape]() {
+                AdamLearner l;
+                l.parameters = {AdamNetwork(shape.in, shape.hidden, shape.policy_out, 21, 0.2f),
+                                AdamNetwork(shape.in, shape.hidden, shape.value_out, 31, 0.2f)};
+                for (int i = 0; i < 2; ++i)
+                    l.optimizers.push_back(std::make_unique<cyxwiz::AdamOptimizer>(3e-4, 0.9, 0.999, 1e-5));
+                return l;
+            };
+            // Gradients whose norm is above the clip, so every step clips
+            const std::vector<std::map<std::string, cyxwiz::Tensor>> gradients{
+                AdamNetwork(shape.in, shape.hidden, shape.policy_out, 41, 0.1f),
+                AdamNetwork(shape.in, shape.hidden, shape.value_out, 51, 0.1f)};
+            constexpr float kMaxNorm = 0.5f;
+            AdamLearner on_provider = learner(), on_arrayfire = learner();
+
+            // The same results first: one step each way
+            on_provider.Step(gradients, kMaxNorm);
+            REQUIRE(on_provider.together);
+            OnArrayFire([&]() { on_arrayfire.Step(gradients, kMaxNorm); });
+            REQUIRE_FALSE(on_arrayfire.together);
+            const auto device = on_provider.Values(), reference = on_arrayfire.Values();
+            REQUIRE(device.size() == reference.size());
+            double difference = 0.0;
+            for (size_t i = 0; i < device.size(); ++i)
+                difference = std::max(difference, RelativeDifference(device[i], reference[i]));
+            INFO(route << " " << shape.name << ": differs by " << difference);
+            CHECK(difference < 1e-5);
+
+            char compared[64];
+            std::snprintf(compared, sizeof(compared), "results differ by %.2g", difference);
+            const auto provider_cost = MillisecondsEach([&]() { on_provider.Step(gradients, kMaxNorm); }, true);
+            REQUIRE(on_provider.together);
+            ReportCost(route, std::string(shape.name) + ", 12 tensors", provider_cost,
+                       MillisecondsEach([&]() { on_arrayfire.Step(gradients, kMaxNorm); }, false), compared);
         }
     });
 }

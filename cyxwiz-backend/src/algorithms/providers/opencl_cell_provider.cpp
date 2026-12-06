@@ -10,10 +10,10 @@
 //   in the provider's own context with explicit host boundary copies (v1).
 //   No BLAS library dependency (CLBlast is the documented upgrade if the
 //   GEMMs become the bottleneck).
-// - Device-resident ops (the device probe, fused attention and PPO's
-//   sampling, loss and advantages, GAE): kernels that run in ArrayFire's own context and queue
-//   on ArrayFire's memory, with no host copy (ExecuteDevice,
-//   neural_device_interop.cpp).
+// - Device-resident ops (the device probe, fused attention, the joint Adam
+//   step and PPO's sampling, loss and advantages, GAE): kernels that run in
+//   ArrayFire's own context and queue on ArrayFire's memory, with no host copy
+//   (ExecuteDevice, neural_device_interop.cpp).
 // Honours the tofix68 rules: capability answers per full tuple, typed
 // failures.
 //
@@ -34,6 +34,7 @@
 #ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
 
 #include "cyxwiz/neural_provider.h"
+#include "neural_adam_contract.h"
 #include "neural_attention_contract.h"
 #include "neural_ppo_contract.h"
 
@@ -70,7 +71,7 @@ namespace cyxwiz {
 namespace {
 
 constexpr const char* kProviderId = "cyxwiz.opencl-cell";
-constexpr const char* kProviderSemver = "0.6.0-ppo";
+constexpr const char* kProviderSemver = "0.7.0-adam";
 // Owner ruling 2026-09-23 (track68): below this hidden size the tenant is
 // slower than native CPU (0.82x at hidden=8; 2.4x at hidden=16), so it
 // declines and the layer keeps the portable path. Test-overridable only
@@ -983,7 +984,7 @@ __kernel void cyx_ppo_loss(__global const float* head, __global const float* val
 
 // The advantages: one work-item per copy, backwards over the steps
 // [t_begin, t_end) of [steps, copies] arrays (steps fastest). A call is split
-// into launches from the last step back (see ExecutePpoGae); a launch that
+// into launches from the last step back (see ExecutePpo); a launch that
 // does not end at the last step starts from the advantage and value one step
 // later, which the launch before it wrote.
 __kernel void cyx_ppo_gae(__global const float* rewards, __global const float* values,
@@ -1009,11 +1010,113 @@ __kernel void cyx_ppo_gae(__global const float* rewards, __global const float* v
 }
 )CLC";
 
+// The joint Adam step, the CUDA tenant's algorithm (nvidia_cublas_provider.cpp,
+// kAdamKernelSource) in OpenCL C. An OpenCL 1.2 kernel takes each buffer as
+// an argument of its own (no table of pointers), and its arguments may be
+// held to 1,024 bytes in all: so the sum of squares takes every gradient (up
+// to 32, two arguments each) in one launch, and the update up to
+// kAdamApplyTensors tensors (eight arguments each) per launch. The sum of
+// squares leaves one partial per work-group of each tensor, from a fixed
+// range, so its order does not change between runs; every work-group of the
+// update adds the partials in the same order and takes the clip's scale.
+// Arrays are flat; a tensor's seven arrays have the same count.
+constexpr size_t kAdamSumsqTensors = 32;  // the gradients cyx_adam_sumsq lists
+constexpr size_t kAdamApplyTensors = 8;   // the tensors cyx_adam_apply lists
+constexpr size_t kAdamSumsqGroups = 8;    // work-groups per tensor in the sum of squares
+constexpr size_t kAdamApplyGroups = 64;   // at most, per tensor in the update
+constexpr size_t kAdamPartials = kAdamSumsqTensors * kAdamSumsqGroups;
+static_assert(kAdamSumsqTensors == NeuralOpRequest::kMaxAdamTensors, "kernel and request limits differ");
+constexpr const char* kAdamKernelSource = R"CLC(
+// The work-group's sum of v; every work-item calls it (it holds barriers).
+// The group's size is a power of two.
+float adam_group_sum(float v, __local float* sh) {
+    const int t = get_local_id(0);
+    sh[t] = v;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int s = get_local_size(0) / 2; s > 0; s >>= 1) {
+        if (t < s) sh[t] += sh[t + s];
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    const float total = sh[0];
+    barrier(CLK_LOCAL_MEM_FENCE);
+    return total;
+}
+
+#define ADAM_G(i) __global const float* g##i, const long n##i
+#define ADAM_PICK_G(i) case i: g = g##i; n = n##i; break;
+
+// Range [groups x local, tensors], work-groups [local, 1]: one partial sum of
+// squares per work-group of each tensor, partial[t * groups + group]. Unused
+// gradients are null with a count of 0.
+__kernel void cyx_adam_sumsq(ADAM_G(0), ADAM_G(1), ADAM_G(2), ADAM_G(3), ADAM_G(4), ADAM_G(5), ADAM_G(6), ADAM_G(7),
+                             ADAM_G(8), ADAM_G(9), ADAM_G(10), ADAM_G(11), ADAM_G(12), ADAM_G(13), ADAM_G(14),
+                             ADAM_G(15), ADAM_G(16), ADAM_G(17), ADAM_G(18), ADAM_G(19), ADAM_G(20), ADAM_G(21),
+                             ADAM_G(22), ADAM_G(23), ADAM_G(24), ADAM_G(25), ADAM_G(26), ADAM_G(27), ADAM_G(28),
+                             ADAM_G(29), ADAM_G(30), ADAM_G(31), __global float* partial, __local float* sh) {
+    const int t = (int)get_group_id(1);
+    __global const float* g = 0;
+    long n = 0;
+    switch (t) {
+        ADAM_PICK_G(0) ADAM_PICK_G(1) ADAM_PICK_G(2) ADAM_PICK_G(3) ADAM_PICK_G(4) ADAM_PICK_G(5) ADAM_PICK_G(6)
+        ADAM_PICK_G(7) ADAM_PICK_G(8) ADAM_PICK_G(9) ADAM_PICK_G(10) ADAM_PICK_G(11) ADAM_PICK_G(12) ADAM_PICK_G(13)
+        ADAM_PICK_G(14) ADAM_PICK_G(15) ADAM_PICK_G(16) ADAM_PICK_G(17) ADAM_PICK_G(18) ADAM_PICK_G(19) ADAM_PICK_G(20)
+        ADAM_PICK_G(21) ADAM_PICK_G(22) ADAM_PICK_G(23) ADAM_PICK_G(24) ADAM_PICK_G(25) ADAM_PICK_G(26) ADAM_PICK_G(27)
+        ADAM_PICK_G(28) ADAM_PICK_G(29) ADAM_PICK_G(30) ADAM_PICK_G(31)
+    }
+    float acc = 0.0f;
+    for (long k = get_global_id(0); k < n; k += get_global_size(0)) {
+        const float x = g[k];
+        acc += x * x;
+    }
+    const float total = adam_group_sum(acc, sh);
+    if (get_local_id(0) == 0) partial[t * get_num_groups(0) + get_group_id(0)] = total;
+}
+
+#define ADAM_T(i) __global const float* p##i, __global const float* g##i, __global const float* m##i, \
+                  __global const float* v##i, __global float* po##i, __global float* mo##i, __global float* vo##i, \
+                  const long n##i
+#define ADAM_PICK_T(i) case i: p = p##i; g = g##i; m = m##i; v = v##i; po = po##i; mo = mo##i; vo = vo##i; n = n##i; break;
+
+// Range [groups x local, tensors of this launch], work-groups [local, 1].
+// `partials` sums of squares from cyx_adam_sumsq when max_norm > 0 (else
+// none, and no clip). Unused tensors are null with a count of 0.
+__kernel void cyx_adam_apply(ADAM_T(0), ADAM_T(1), ADAM_T(2), ADAM_T(3), ADAM_T(4), ADAM_T(5), ADAM_T(6), ADAM_T(7),
+                             __global const float* partial, const int partials, const float max_norm, const float lr,
+                             const float b1, const float b2, const float eps, const float bc1, const float bc2,
+                             __local float* sh) {
+    float scale = 1.0f;
+    if (max_norm > 0.0f) {
+        float s = 0.0f;
+        for (int i = get_local_id(0); i < partials; i += get_local_size(0)) s += partial[i];
+        const float sum = adam_group_sum(s, sh);
+        // As torch's clip_grad_norm_: coef clamped at 1, a NaN kept (fmin would turn NaN into 1)
+        const float coef = max_norm / (sqrt(sum) + 1e-6f);
+        scale = coef >= 1.0f ? 1.0f : coef;
+    }
+    __global const float *p = 0, *g = 0, *m = 0, *v = 0;
+    __global float *po = 0, *mo = 0, *vo = 0;
+    long n = 0;
+    switch (get_group_id(1)) {
+        ADAM_PICK_T(0) ADAM_PICK_T(1) ADAM_PICK_T(2) ADAM_PICK_T(3) ADAM_PICK_T(4) ADAM_PICK_T(5) ADAM_PICK_T(6)
+        ADAM_PICK_T(7)
+    }
+    for (long k = get_global_id(0); k < n; k += get_global_size(0)) {
+        const float gk = g[k] * scale;
+        const float mk = b1 * m[k] + (1.0f - b1) * gk;
+        const float vk = b2 * v[k] + (1.0f - b2) * gk * gk;
+        mo[k] = mk;
+        vo[k] = vk;
+        po[k] = p[k] - lr * (mk / bc1) / (sqrt(vk / bc2) + eps);
+    }
+}
+)CLC";
+
 class DeviceResidentProgram {
 public:
     ~DeviceResidentProgram() {
         ReleaseAttention();
         ReleasePpo();
+        ReleaseAdam();
         if (probe_) clReleaseKernel(probe_);
         if (program_) clReleaseProgram(program_);
     }
@@ -1112,6 +1215,43 @@ public:
         return &ppo_;
     }
 
+    struct AdamKernels {
+        cl_kernel sumsq = nullptr;
+        cl_kernel apply = nullptr;
+        size_t group = 0;          // both kernels' work-group size: a power of two
+        cl_mem partial = nullptr;  // kAdamPartials sums of squares; the queue's barriers order its use
+    };
+    // The joint Adam step's kernels for ArrayFire's context/device, in their
+    // own program built on first use. Caller holds Mutex().
+    const AdamKernels* Adam(cl_context context, cl_device_id device, std::string& failure) {
+        if (adam_program_ && context == adam_context_ && device == adam_device_) return &adam_;
+        ReleaseAdam();
+        adam_program_ = Build(context, device, kAdamKernelSource, "-cl-std=CL1.2", "adam", failure);
+        if (!adam_program_) return nullptr;
+        cl_int err = CL_SUCCESS;
+        adam_.sumsq = clCreateKernel(adam_program_, "cyx_adam_sumsq", &err);
+        if (err == CL_SUCCESS) adam_.apply = clCreateKernel(adam_program_, "cyx_adam_apply", &err);
+        if (err == CL_SUCCESS)
+            adam_.partial = clCreateBuffer(context, CL_MEM_READ_WRITE, kAdamPartials * sizeof(float), nullptr, &err);
+        // Up to 256 work-items, the largest power of two both kernels take on this device
+        size_t most = 256;
+        for (cl_kernel kernel : {adam_.sumsq, adam_.apply}) {
+            size_t here = 0;
+            if (err == CL_SUCCESS)
+                err = clGetKernelWorkGroupInfo(kernel, device, CL_KERNEL_WORK_GROUP_SIZE, sizeof(here), &here, nullptr);
+            most = std::min(most, here);
+        }
+        if (err != CL_SUCCESS || most == 0) {
+            ReleaseAdam();
+            failure = "OpenCL device kernel lookup failed: the Adam kernels";
+            return nullptr;
+        }
+        for (adam_.group = 1; adam_.group * 2 <= most;) adam_.group *= 2;
+        adam_context_ = context;
+        adam_device_ = device;
+        return &adam_;
+    }
+
 private:
     // A program from `source` for `device`; null with why (the build log)
     static cl_program Build(cl_context context, cl_device_id device, const char* source, const char* options,
@@ -1147,6 +1287,20 @@ private:
     PpoKernels ppo_;
     cl_context ppo_context_ = nullptr;
     cl_device_id ppo_device_ = nullptr;
+
+    void ReleaseAdam() {
+        for (cl_kernel kernel : {adam_.sumsq, adam_.apply}) if (kernel) clReleaseKernel(kernel);
+        if (adam_.partial) clReleaseMemObject(adam_.partial);
+        if (adam_program_) clReleaseProgram(adam_program_);
+        adam_ = {};
+        adam_program_ = nullptr;
+        adam_context_ = nullptr;
+        adam_device_ = nullptr;
+    }
+    cl_program adam_program_ = nullptr;
+    AdamKernels adam_;
+    cl_context adam_context_ = nullptr;
+    cl_device_id adam_device_ = nullptr;
 
     void ReleaseAttention() {
         for (auto& [dim, k] : attention_) {
@@ -1414,9 +1568,17 @@ public:
             capability.reason = BackendFallbackReason::BackendInternalError;
             return capability;
         }
+        if (request.op == NeuralOp::AdamStep) {
+            capability.detail = adam_contract::Error(request);
+            if (!capability.detail.empty()) return capability;
+            capability.supported = true;
+            capability.reason = BackendFallbackReason::BackendInternalError;
+            return capability;
+        }
         if (request.op == NeuralOp::DeviceProbe || request.device_resident) {
             if (request.op != NeuralOp::DeviceProbe || !request.device_resident) {
-                capability.detail = "device-resident execution covers device_probe, attention, ppo_sample, ppo_loss and ppo_gae";
+                capability.detail =
+                    "device-resident execution covers device_probe, attention, adam_step, ppo_sample, ppo_loss and ppo_gae";
                 return capability;
             }
             if (request.dtype != DataType::Float32 || request.elements == 0 ||
@@ -2319,6 +2481,85 @@ private:
         return ok ? Ok() : ExecFail("ppo_gae launch failed");
     }
 
+    // The joint Adam step on ArrayFire's queue: with the clip, one launch for
+    // every gradient's sum of squares, then one update launch per
+    // kAdamApplyTensors tensors (the update launches are independent of each
+    // other). Barriers order them against ArrayFire's work and the partial
+    // sums' reuse on an out-of-order queue; they are free on an in-order queue.
+    NeuralOpStatus ExecuteAdamStep(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const std::string mismatch = adam_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::OpenclProviderUnsupportedContract, mismatch);
+        const auto& in = buffers.inputs;
+        const auto& out = buffers.outputs;
+        const auto context = static_cast<cl_context>(buffers.queue.cl_context);
+        const auto device = static_cast<cl_device_id>(buffers.queue.cl_device);
+        const auto queue = static_cast<cl_command_queue>(buffers.queue.cl_queue);
+        std::lock_guard<std::mutex> lock(device_program_.Mutex());
+        std::string failure;
+        const DeviceResidentProgram::AdamKernels* kernels = device_program_.Adam(context, device, failure);
+        if (!kernels) return ExecFail(failure);
+        const size_t tensors = r.adam_tensors;
+        const size_t local = kernels->group;
+        const auto mem = [](const NeuralDeviceBuffer& b) { return static_cast<cl_mem>(b.handle); };
+        bool ok = true;
+        cl_kernel kernel = nullptr;
+        cl_uint arg = 0;
+        const auto set = [&](size_t size, const void* value) {
+            ok = ok && clSetKernelArg(kernel, arg++, size, value) == CL_SUCCESS;
+        };
+        // A buffer argument; null for a tensor slot the call does not fill
+        const auto set_mem = [&](cl_mem m) { set(sizeof(cl_mem), m ? &m : nullptr); };
+        const auto set_count = [&](size_t n) {
+            const cl_long count = static_cast<cl_long>(n);
+            set(sizeof(cl_long), &count);
+        };
+        const auto launch = [&](size_t groups, size_t rows) {
+            const size_t global[2] = {groups * local, rows};
+            const size_t group[2] = {local, 1};
+            ok = ok && clEnqueueNDRangeKernel(queue, kernel, 2, nullptr, global, group, 0, nullptr, nullptr) == CL_SUCCESS;
+        };
+        const auto barrier = [&]() { ok = ok && clEnqueueBarrierWithWaitList(queue, 0, nullptr, nullptr) == CL_SUCCESS; };
+        barrier();
+
+        const float max_norm = r.adam_max_norm;
+        int partials = 0;
+        if (max_norm > 0.0f) {
+            kernel = kernels->sumsq;
+            arg = 0;
+            for (size_t t = 0; t < kAdamSumsqTensors; ++t) {
+                set_mem(t < tensors ? mem(in[4 * t + 1]) : nullptr);
+                set_count(t < tensors ? in[4 * t + 1].elements : 0);
+            }
+            set_mem(kernels->partial);
+            set(local * sizeof(float), nullptr);  // the group's sums, in local memory
+            launch(kAdamSumsqGroups, tensors);
+            barrier();
+            partials = static_cast<int>(tensors * kAdamSumsqGroups);
+        }
+        const float lr = r.adam_learning_rate, b1 = r.adam_beta1, b2 = r.adam_beta2, eps = r.adam_epsilon;
+        const float bc1 = r.adam_bias_correction1, bc2 = r.adam_bias_correction2;
+        kernel = kernels->apply;
+        for (size_t first = 0; ok && first < tensors; first += kAdamApplyTensors) {
+            const size_t here = std::min(kAdamApplyTensors, tensors - first);
+            size_t most = 0;
+            arg = 0;
+            for (size_t i = 0; i < kAdamApplyTensors; ++i) {
+                const size_t t = first + i;
+                for (size_t b = 0; b < 4; ++b) set_mem(i < here ? mem(in[4 * t + b]) : nullptr);
+                for (size_t b = 0; b < 3; ++b) set_mem(i < here ? mem(out[3 * t + b]) : nullptr);
+                set_count(i < here ? in[4 * t].elements : 0);
+                if (i < here) most = std::max(most, in[4 * t].elements);
+            }
+            set_mem(kernels->partial);
+            set(sizeof(int), &partials);
+            for (const float* value : {&max_norm, &lr, &b1, &b2, &eps, &bc1, &bc2}) set(sizeof(float), value);
+            set(local * sizeof(float), nullptr);
+            launch(std::min(kAdamApplyGroups, (most + local - 1) / local), here);
+        }
+        barrier();
+        return ok ? Ok() : ExecFail("adam_step launch failed");
+    }
+
     NeuralOpStatus ExecuteDevice(const NeuralOpRequest& request,
                                  NeuralDeviceOpBuffers& buffers) override {
         const NeuralCapability capability = QueryCapability(request);
@@ -2342,6 +2583,7 @@ private:
         }
         if (request.op == NeuralOp::PpoSample || request.op == NeuralOp::PpoLoss || request.op == NeuralOp::PpoGae)
             return ExecutePpo(request, buffers);
+        if (request.op == NeuralOp::AdamStep) return ExecuteAdamStep(request, buffers);
         if (buffers.inputs.size() != 1 || buffers.outputs.size() != 1 ||
             buffers.inputs[0].elements != request.elements ||
             buffers.outputs[0].elements != request.elements) {

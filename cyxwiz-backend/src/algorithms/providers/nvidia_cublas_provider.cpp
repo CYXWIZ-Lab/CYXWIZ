@@ -15,6 +15,7 @@
 #ifdef CYXWIZ_HAS_NVIDIA_DNN_PROVIDER
 
 #include "cyxwiz/neural_provider.h"
+#include "neural_adam_contract.h"
 #include "neural_attention_contract.h"
 #include "neural_conv2d_contract.h"
 #include "neural_ppo_contract.h"
@@ -1173,14 +1174,6 @@ struct AdamTableArg {
 };
 static_assert(static_cast<size_t>(kAdamMaxTensors) == NeuralOpRequest::kMaxAdamTensors, "kernel and request limits differ");
 
-std::string AdamContractError(const NeuralOpRequest& r) {
-    if (!r.device_resident) return "adam_step runs device-resident only";
-    if (r.dtype != DataType::Float32) return "adam_step is Float32 only";
-    if (r.adam_tensors < 1 || r.adam_tensors > NeuralOpRequest::kMaxAdamTensors) return "adam_step takes 1 to 32 tensors";
-    if (!(r.adam_bias_correction1 > 0.0f) || !(r.adam_bias_correction2 > 0.0f)) return "adam_step needs positive bias corrections";
-    return {};
-}
-
 // PPO's pieces, one launch each (TOFIX206 3.2 B): the per-step sampling
 // (log-softmax or Gaussian, the draw, its log-probability, packed for the one
 // host read of the step), the minibatch loss with every gradient and the six
@@ -1837,7 +1830,7 @@ public:
         }
         // One Adam step over many tensors (TOFIX206 3.2 C).
         if (request.op == NeuralOp::AdamStep) {
-            capability.detail = AdamContractError(request);
+            capability.detail = adam_contract::Error(request);
             if (!capability.detail.empty()) return capability;
             capability.supported = true;
             capability.reason = BackendFallbackReason::BackendInternalError;
@@ -3030,23 +3023,16 @@ private:
     }
 
     NeuralOpStatus ExecuteAdamStep(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const std::string mismatch = adam_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract, mismatch);
         const size_t T = r.adam_tensors;
         const auto& in = buffers.inputs;
         const auto& out = buffers.outputs;
-        if (in.size() != 4 * T || out.size() != 3 * T) {
-            return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
-                        "adam_step buffers do not match the request (param, grad, m, v -> param', m', v' per tensor)");
-        }
         AdamTableArg table;
         table.tensors = static_cast<int>(T);
         long long total = 0;
         for (size_t t = 0; t < T; ++t) {
             const size_t n = in[4 * t].elements;
-            if (n == 0 || in[4 * t + 1].elements != n || in[4 * t + 2].elements != n || in[4 * t + 3].elements != n ||
-                out[3 * t].elements != n || out[3 * t + 1].elements != n || out[3 * t + 2].elements != n) {
-                return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
-                            "adam_step: a tensor's param, grad, m, v and outputs differ in size");
-            }
             table.p[t] = static_cast<const float*>(in[4 * t].handle);
             table.g[t] = static_cast<const float*>(in[4 * t + 1].handle);
             table.m[t] = static_cast<const float*>(in[4 * t + 2].handle);

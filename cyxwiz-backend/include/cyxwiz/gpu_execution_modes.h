@@ -348,7 +348,7 @@ inline constexpr DeclaredComputePath kDeclaredComputePaths[] = {
     // JointAdam: one Adam step over all of a learner's tensors
     CYXWIZ_COMPUTE_PATH(JointAdam, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_adam.cpp", "", "Each optimizer steps tensor by tensor. No provider is offered."),
     CYXWIZ_COMPUTE_PATH(JointAdam, CUDA, NativeProvider, Nvidia, Shipped, Adam, "cyxwiz-engine/tests/test_fused_adam.cpp", "two GPU launches for every tensor of an update, in place of several per tensor", "Plain Adam with the same settings for every tensor, up to 32 tensors."),
-    CYXWIZ_COMPUTE_PATH(JointAdam, OPENCL, NativeProvider, Opencl, Planned, Adam, "", "", "ArrayFire runs it today, tensor by tensor."),
+    CYXWIZ_COMPUTE_PATH(JointAdam, OPENCL, NativeProvider, Opencl, Experimental, Adam, "cyxwiz-engine/tests/test_fused_adam.cpp", "0.95 ms against 6.2 ms on ArrayFire for CartPole's 12 tensors, clipped, on a GTX 1050 Ti", "On an OpenCL GPU. Plain Adam with the same settings for every tensor, up to 32 tensors."),
     CYXWIZ_COMPUTE_PATH(JointAdam, ONEAPI, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_adam.cpp", "", "Each optimizer steps tensor by tensor. No provider is offered."),
     // PpoSample, PpoLoss, PpoGae
     CYXWIZ_COMPUTE_PATH(PpoSample, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_ppo.cpp", "", "No provider is offered: ArrayFire runs it by design."),

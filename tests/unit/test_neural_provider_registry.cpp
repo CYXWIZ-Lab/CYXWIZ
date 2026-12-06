@@ -395,7 +395,7 @@ TEST_CASE("An absent neural provider has a reason",
         facts.opencl_module = ModuleState::Present;
         CHECK(Reason(DeviceType::OPENCL, NeuralOp::AttentionForward, facts) ==
               BackendFallbackReason::ProviderFailedVerification);
-        CHECK(Reason(DeviceType::OPENCL, NeuralOp::AdamStep, facts) == BackendFallbackReason::ProviderNotOffered);
+        CHECK(Reason(DeviceType::OPENCL, NeuralOp::MlpBackward, facts) == BackendFallbackReason::ProviderNotOffered);
         facts.disabled = true;
         CHECK(Reason(DeviceType::CUDA, NeuralOp::GruForward, facts) == BackendFallbackReason::ProviderDisabled);
     }
@@ -422,7 +422,8 @@ TEST_CASE("What each provider family offers is declared",
         const bool attention =
             op == NeuralOp::AttentionForward || op == NeuralOp::AttentionBackward || op == NeuralOp::DeviceProbe;
         const bool ppo = op == NeuralOp::PpoSample || op == NeuralOp::PpoLoss || op == NeuralOp::PpoGae;
-        CHECK(NeuralProviderOfferedFor(DeviceType::OPENCL, op) == (recurrent || attention || ppo));
+        CHECK(NeuralProviderOfferedFor(DeviceType::OPENCL, op) ==
+              (recurrent || attention || ppo || op == NeuralOp::AdamStep));
         CHECK(NeuralProviderOfferedFor(DeviceType::ONEAPI, op) == attention);
     }
     // No registered provider claims an op its family does not declare: the
@@ -545,7 +546,7 @@ TEST_CASE("The registry says why no provider serves a device in this process",
 
     CHECK(WhyNoNeuralProviderServes({DeviceType::CPU, 0}, NeuralOp::LstmForward).reason ==
           BackendFallbackReason::ProviderNotOffered);
-    CHECK(WhyNoNeuralProviderServes({DeviceType::OPENCL, 0}, NeuralOp::AdamStep).reason ==
+    CHECK(WhyNoNeuralProviderServes({DeviceType::OPENCL, 0}, NeuralOp::MlpForward).reason ==
           BackendFallbackReason::ProviderNotOffered);
 
     struct Restore {

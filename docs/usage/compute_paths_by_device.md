@@ -32,7 +32,7 @@ and checks every run against it: see [Strict + path](gpu_providers.md#strict--pa
 | Attention with a declared mask (MultiHeadAttention with a causal or no mask, a decoder block's self-attention) | ArrayFire | `cyxwiz.nvidia-cublas-cell` | `cyxwiz.opencl-cell` (experimental) | `cyxwiz.oneapi-sycl-attention` (experimental) |
 | Conv2D | ArrayFire | `cyxwiz.nvidia-cublas-cell` | ArrayFire | ArrayFire |
 | Reinforcement learning networks (Dense layers and activations) | ArrayFire | `cyxwiz.nvidia-cublas-cell` | ArrayFire | ArrayFire |
-| Reinforcement learning Adam step | ArrayFire | `cyxwiz.nvidia-cublas-cell` | ArrayFire | ArrayFire |
+| Reinforcement learning Adam step | ArrayFire | `cyxwiz.nvidia-cublas-cell` | `cyxwiz.opencl-cell` (experimental) | ArrayFire |
 | PPO sampling | ArrayFire | `cyxwiz.nvidia-cublas-cell` | `cyxwiz.opencl-cell` (experimental) | ArrayFire |
 | PPO loss | ArrayFire | `cyxwiz.nvidia-cublas-cell` | `cyxwiz.opencl-cell` (experimental) | ArrayFire |
 | PPO advantages (GAE) | ArrayFire | `cyxwiz.nvidia-cublas-cell` | `cyxwiz.opencl-cell` (experimental) | ArrayFire |
@@ -78,6 +78,7 @@ Every other operation runs on ArrayFire.
 |---|---|---|---|---|---|
 | RNN, LSTM and GRU layers | `cyxwiz.opencl-cell` (experimental) | batch 32, 64 steps, 64 inputs, hidden size 128, 1 layer | Hidden size 16 or more: smaller layers stay on ArrayFire. | `tests/unit/test_opencl_provider_parity.cpp` | 0.82x at hidden size 8, 2.4x at 16 and up to 146x over the CPU path it replaced |
 | Attention with a declared mask (MultiHeadAttention with a causal or no mask, a decoder block's self-attention) | `cyxwiz.opencl-cell` (experimental) | batch 8, 256 tokens, 8 heads of 64 | On an OpenCL GPU. Head size up to 128; positions none or ALiBi. | `tests/unit/test_neural_device_resident.cpp` | `tests/unit/test_fused_attention_benchmark.cpp` |
+| Reinforcement learning Adam step | `cyxwiz.opencl-cell` (experimental) | 13 tensors in one step | On an OpenCL GPU. Plain Adam with the same settings for every tensor, up to 32 tensors. | `cyxwiz-engine/tests/test_fused_adam.cpp` | 0.95 ms against 6.2 ms on ArrayFire for CartPole's 12 tensors, clipped, on a GTX 1050 Ti |
 | PPO sampling | `cyxwiz.opencl-cell` (experimental) | 8 rows, 6 actions | On an OpenCL GPU. Up to 64 choices or 32 actions. | `cyxwiz-engine/tests/test_fused_ppo.cpp` | 0.09 ms against 1.0 ms on ArrayFire at 8 rows of 2 choices on a GTX 1050 Ti |
 | PPO loss | `cyxwiz.opencl-cell` (experimental) | 64 rows, 6 actions | On an OpenCL GPU. Minibatches up to 65,536 rows; up to 64 choices or 32 actions. | `cyxwiz-engine/tests/test_fused_ppo.cpp` | 0.08 ms against 1.6 ms on ArrayFire at 256 rows of 2 choices on a GTX 1050 Ti |
 | PPO advantages (GAE) | `cyxwiz.opencl-cell` (experimental) | 256 steps of 8 copies | On an OpenCL GPU. Up to 67,108,864 steps times copies in one call, run as several launches when long. | `cyxwiz-engine/tests/test_fused_ppo.cpp` | 0.05 ms against 25 ms on ArrayFire at 256 steps of 8 copies on a GTX 1050 Ti |

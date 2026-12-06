@@ -15,7 +15,7 @@ changes for you.
 | Attention on an OpenCL GPU | `cyxwiz.opencl-cell` |
 | Attention on oneAPI | `cyxwiz.oneapi-sycl-attention` |
 | PPO's networks (Dense + activations, up to 256 units), its sampling, loss, GAE and Adam on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` |
-| PPO's sampling, loss and advantages (GAE) on an OpenCL GPU | `cyxwiz.opencl-cell` |
+| PPO's sampling, loss and advantages (GAE), and the reinforcement learning Adam step, on an OpenCL GPU | `cyxwiz.opencl-cell` |
 
 The full table, per device family, with the request each path is promised
 for and its limits, is [What runs on my hardware](compute_paths_by_device.md).
@@ -182,17 +182,23 @@ What is left is the environment's round trip: the actions go back to the CPU
 every step, as in any framework with CPU environments. On oneAPI no provider
 is offered for these kernels: PPO runs layer by layer and the advice above
 holds, small networks may train as fast on the CPU. On an OpenCL GPU the
-OpenCL provider (experimental) runs three of these steps as one launch each:
-PPO's sampling, its loss and its advantages (GAE). Measured on a GTX 1050 Ti
-through OpenCL, one call against the same step on ArrayFire:
+OpenCL provider (experimental) runs three of these steps as one launch each,
+PPO's sampling, its loss and its advantages (GAE), and the Adam step over
+every tensor of both networks in a few launches: one for the gradient norm
+used by clipping, and one update launch for each eight tensors. Measured on a
+GTX 1050 Ti through OpenCL, one call against the same step on ArrayFire:
 
 | Step | Size | Provider | ArrayFire |
 |---|---|---|---|
 | Sampling | 8 rows, 2 choices | 0.09 ms | 1.0 ms |
 | Loss | 256 rows, 2 choices | 0.08 ms | 1.6 ms |
 | Advantages (GAE) | 256 steps of 8 copies | 0.05 ms | 25 ms |
+| Adam, clipped | CartPole's 12 tensors (4-64-64-2 and 4-64-64-1) | 0.92-0.97 ms | 6.1-6.3 ms |
+| Adam, clipped | 12 tensors of two 17-256-256-6 networks | 0.90-0.98 ms | 6.4-6.7 ms |
 
-The networks and the Adam step still run layer by layer on ArrayFire there,
+The Adam step is compared with ArrayFire's path as a trainer takes it without
+the provider: one clip over every gradient, then each optimizer's step,
+tensor by tensor. The networks still run layer by layer on ArrayFire there,
 and they are most of an update, so small networks may still train as fast on
 the CPU. The advantages are a few percent of an update at short rollouts, so
 a run's time changes little from them alone. The sampling draws come from the
@@ -200,7 +206,7 @@ provider's own generator, as on CUDA: a seed gives the same run again on the
 same device and provider, but not the run ArrayFire's generator gives. The
 **Computes as** row names each part:
 
-> ArrayFire operations (...); Adam: ArrayFire, per tensor; PPO sample, PPO loss, PPO GAE: cyxwiz.opencl-cell
+> ArrayFire operations (...); Adam: cyxwiz.opencl-cell; PPO sample, PPO loss, PPO GAE: cyxwiz.opencl-cell
 
 On CUDA without the NVIDIA provider PPO runs layer by layer too, and the cause is the
 missing provider, not the size of the networks: install the CUDA GPU pack
@@ -399,7 +405,7 @@ an earlier Engine has no provider results and loads as before.
 
 Each GPU route row has one **GPU provider** line under its summary: the
 provider's name and short version (for example "NVIDIA provider 0.8.0" or
-"OpenCL provider 0.6.0 (experimental)"), a status word, and one more line. A
+"OpenCL provider 0.7.0 (experimental)"), a status word, and one more line. A
 processor route, also OpenCL on a processor, has no provider line. The line
 names what the provider runs, never the individual checks:
 

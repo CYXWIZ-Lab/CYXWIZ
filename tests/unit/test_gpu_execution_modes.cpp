@@ -248,14 +248,13 @@ TEST_CASE("The registry of record says which path each family takes per device",
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::ONEAPI) == GpuExecutionMode::DirectArrayFire);
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::CPU) == GpuExecutionMode::DirectArrayFire);
     }
-    // The networks and the joint Adam step: planned on OpenCL, ArrayFire runs them today
-    for (const auto family : {GpuOperationFamily::FusedMlp, GpuOperationFamily::JointAdam}) {
-        INFO(GpuOperationFamilyName(family));
-        CHECK(DeclaredGpuExecutionMode(family, DeviceType::OPENCL) == GpuExecutionMode::DirectArrayFire);
-        CHECK(FindDeclaredComputePath(family, DeviceType::OPENCL)->status == ComputePathStatus::Planned);
-    }
-    // PPO's sampling, loss and advantages on OpenCL: the OpenCL provider, experimental
-    for (const auto family : {GpuOperationFamily::PpoSample, GpuOperationFamily::PpoLoss, GpuOperationFamily::PpoGae}) {
+    // The networks: planned on OpenCL, ArrayFire runs them today
+    CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::FusedMlp, DeviceType::OPENCL) == GpuExecutionMode::DirectArrayFire);
+    CHECK(FindDeclaredComputePath(GpuOperationFamily::FusedMlp, DeviceType::OPENCL)->status == ComputePathStatus::Planned);
+    // The joint Adam step and PPO's sampling, loss and advantages on OpenCL:
+    // the OpenCL provider, experimental
+    for (const auto family : {GpuOperationFamily::JointAdam, GpuOperationFamily::PpoSample, GpuOperationFamily::PpoLoss,
+                              GpuOperationFamily::PpoGae}) {
         INFO(GpuOperationFamilyName(family));
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::OPENCL) == GpuExecutionMode::NativeProvider);
         CHECK(FindDeclaredComputePath(family, DeviceType::OPENCL)->status == ComputePathStatus::Experimental);
