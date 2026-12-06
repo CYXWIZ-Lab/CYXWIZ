@@ -183,16 +183,11 @@ def drop_tickets(text):
 # ---------------------------------------------------------------- pycyxwiz --
 
 def import_pycyxwiz(folder, dll_folder):
-    dirs = [folder, dll_folder, r"C:\Program Files\ArrayFire\v3\lib"]
-    if os.environ.get("CUDA_PATH"):
-        dirs.append(os.path.join(os.environ["CUDA_PATH"], "bin"))
-    for d in dirs:
-        if os.path.isdir(d) and hasattr(os, "add_dll_directory"):
-            os.add_dll_directory(d)
-    os.environ["PATH"] = os.pathsep.join(dirs) + os.pathsep + os.environ.get("PATH", "")
-    sys.path.insert(0, folder)
-    import pycyxwiz
-    return pycyxwiz
+    # The pycyxwiz tests' importer: the same DLL folders, on the test device
+    # switch's device (CYXWIZ_TEST_ARRAYFIRE_BACKEND, unset: cpu).
+    sys.path.insert(0, os.path.join(REPO, "cyxwiz-backend", "python", "tests"))
+    from pycyxwiz_test_env import import_pycyxwiz as import_under_test
+    return import_under_test(folder, dll_folder)
 
 
 _TYPE_WORDS = [
