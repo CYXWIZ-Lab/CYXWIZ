@@ -19,7 +19,8 @@
 #include "route_qualification_test_fixture.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/training_executor.h"
-#include "../src/core/checkpoint_manager.h"
+#include "../src/core/training_checkpoint.h"
+#include <cyxwiz/optimizers/sgd.h>
 #include "../src/gui/node_import_guardrails.h"
 #include "../src/core/formats/cyxmodel_format.h"
 #include "../src/core/test_executor.h"
@@ -557,17 +558,22 @@ void CheckGraphPackageRoundTrip() {
 
     // A checkpoint of the graph model loads into the model its graph builds
     // (Load Checkpoint for Testing does the same): the same outputs.
-    cyxwiz::CheckpointManager saving((dir / "checkpoints").string());
-    cyxwiz::TrainingMetrics metrics;
-    metrics.current_epoch = 1;
-    const std::string saved = saving.SaveCheckpoint(*trained, nullptr, metrics, "graph_epoch_1");
-    Check(!saved.empty(), "a graph model's checkpoint saves: " + saving.GetLastError());
+    const auto saved = dir / "checkpoints" / cyxwiz::TrainingBestCheckpointName(1);
+    std::filesystem::remove_all(saved);  // a checkpoint is written once: an earlier run's goes
+    std::string checkpoint_error;
+    cyxwiz::SGDOptimizer checkpoint_optimizer(0.1);
+    cyxwiz::TrainingCheckpointState checkpoint_state;
+    checkpoint_state.identity.run_id = "graph-model";
+    checkpoint_state.runtime.completed_epoch = 1;
+    const bool checkpoint_saved = cyxwiz::SaveTrainingCheckpoint(saved, cyxwiz::CheckpointKind::Best, *trained,
+                                                                 checkpoint_optimizer, checkpoint_state, checkpoint_error);
+    Check(checkpoint_saved, "a graph model's checkpoint saves: " + checkpoint_error);
     auto rebuilt = cyxwiz::BuildExecutableFromConfig(config);
     Check(rebuilt.ok(), "the graph builds again: " + rebuilt.error_message);
-    if (rebuilt.ok() && !saved.empty()) {
-        cyxwiz::CheckpointManager loading((dir / "checkpoints").string());
-        const auto metadata = loading.LoadCheckpoint(*rebuilt.model, nullptr, "graph_epoch_1");
-        Check(metadata.has_value(), "the checkpoint loads into the graph model: " + loading.GetLastError());
+    if (rebuilt.ok() && checkpoint_saved) {
+        const auto view = cyxwiz::OpenCheckpoint(saved, checkpoint_error);
+        Check(view && view->LoadModel(*rebuilt.model, checkpoint_error),
+              "the checkpoint loads into the graph model: " + checkpoint_error);
         rebuilt.model->SetTraining(false);
         const cyxwiz::Tensor output = rebuilt.model->Forward(input);
         bool same = output.Shape() == expected.Shape();

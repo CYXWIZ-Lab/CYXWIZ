@@ -6,9 +6,15 @@
 // (written before this format) opens for testing and is refused for resume.
 // The scheduler state's JSON keeps a schedule exact (the payload functions it
 // replaces were only ever used by tests).
+//
+// The best (2.6d, TRN-06 / TRN-20): a checkpoint v2 best-EEEE in the run
+// folder, restored whole at the end (the optimizer's moments too); a run
+// resumed after its best ends on the first part's best; one step from the
+// restored best is PyTorch's after load_state_dict
+// (fixtures/best_restore_pytorch.json, reference/generate_best_restore_fixtures.py).
 
 #include "../src/core/arrow_dataset.h"
-#include "../src/core/checkpoint_manager.h"
+#include "oracle/training_oracle_test.h"
 #include "../src/core/checkpoint_manifest.h"
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/executable_model.h"
@@ -16,15 +22,21 @@
 #include "../src/core/sha256_digest.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
+#include "format_one_checkpoint_fixture.h"
 #include "route_qualification_test_fixture.h"
 
+#include <cyxwiz/optimizers/adam.h>
 #include <cyxwiz/optimizers/sgd.h>
 #include <cyxwiz/scheduler.h>
 
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -292,7 +304,8 @@ void TestRunCheckpoint(const fs::path& work) {
     identity.run_id = "checkpoint-v2";
     identity.graph_json = "{\"nodes\": []}";
     identity.dataset_manifest_json = "{}";
-    executor.EnableResumeCheckpoints(work / "resume", identity, 5);
+    executor.SetRunFolder(work / "resume");
+    executor.EnableResumeCheckpoints(identity, 5);
     cyxwiz::TrainingMetrics trained;
     executor.Train(2, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { trained = m; });
     Check(trained.terminal_status == "completed", "the run trains: " + trained.terminal_status + " " +
@@ -406,13 +419,9 @@ void TestFormatOne(const fs::path& work) {
     auto built = cyxwiz::BuildExecutableFromConfig(config);
     Check(built.ok(), "the model builds: " + built.error_message);
     if (!built.ok()) return;
-    {
-        cyxwiz::CheckpointManager older((work / "format_one").string());
-        cyxwiz::TrainingMetrics metrics;
-        metrics.current_epoch = 3;
-        metrics.val_loss = 0.75f;
-        Check(!older.SaveCheckpoint(*built.model, nullptr, metrics, "best").empty(), "a format 1.0 checkpoint saves");
-    }
+    Check(cyxwiz::test::WriteFormatOneCheckpoint(work / "format_one" / "best", built.model->GetParameters(),
+                                                 {{"epoch", 3}, {"val_loss", 0.75}}),
+          "a format 1.0 checkpoint is written as an older Engine wrote it");
     const auto best = cyxwiz::FindRunCheckpoint(work / "format_one", cyxwiz::RunCheckpoint::Best);
     Check(best && *best == work / "format_one" / "best", "a run folder's format 1.0 best/ is its best");
     Check(cyxwiz::ResolveCheckpointFolder(work / "format_one") == work / "format_one" / "best",
@@ -435,21 +444,309 @@ void TestFormatOne(const fs::path& work) {
     std::cout << "PASS: format 1.0 opens read only\n";
 }
 
+// Labels the features cannot predict (a fixed LCG): the validation loss is
+// lowest early, and early stopping (patience 2) ends the run.
+std::shared_ptr<cyxwiz::ArrowDataset> MakeNoiseDataset() {
+    arrow::FloatBuilder x0, x1;
+    arrow::Int32Builder label;
+    uint32_t state = 12345u;
+    const auto next = [&state]() {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    for (int i = 0; i < 48; ++i) {
+        (void)x0.Append(static_cast<float>(next() % 1000) / 1000.0f);
+        (void)x1.Append(static_cast<float>(next() % 1000) / 1000.0f);
+        (void)label.Append(static_cast<int32_t>(next() % 2));
+    }
+    std::shared_ptr<arrow::Array> a0, a1, al;
+    (void)x0.Finish(&a0);
+    (void)x1.Finish(&a1);
+    (void)label.Finish(&al);
+    auto schema = arrow::schema(
+        {arrow::field("x0", arrow::float32()), arrow::field("x1", arrow::float32()), arrow::field("label", arrow::int32())});
+    return std::make_shared<cyxwiz::ArrowDataset>(arrow::Table::Make(schema, {a0, a1, al}, 48), "checkpoint_noise");
+}
+
+cyxwiz::TrainingConfiguration MakeNoiseConfig() {
+    cyxwiz::TrainingConfiguration config;
+    config.is_valid = true;
+    config.dataset_name = "checkpoint_noise";
+    config.input_size = 2;
+    config.input_shape = {2};
+    config.output_size = 2;
+    config.loss_type = gui::NodeType::CrossEntropyLoss;
+    config.optimizer_type = gui::NodeType::Adam;
+    config.learning_rate = 0.05f;
+    config.train_ratio = 0.75f;
+    config.val_ratio = 0.25f;
+    config.test_ratio = 0.0f;
+    config.has_data_split = true;
+    config.dataset_roles.policy.shuffle = false;
+    config.shuffle = true;
+    config.model_seed = 9;
+    config.dataloader_seed = 4;
+    config.num_workers = 0;
+    config.prefetch_factor = 0;
+    config.batch_size = 6;
+    config.epochs = 40;
+    config.log_interval = 0;
+    config.save_best_checkpoint = true;
+    config.early_stopping_patience = 2;
+    config.target.required_by_objective = true;
+    config.target.origin = cyxwiz::TargetOrigin::DatasetColumn;
+    config.target.primary_column = "label";
+    config.dataset_roles.train = {"checkpoint_noise", "label", 1, true};
+    cyxwiz::CompiledLayer hidden;
+    hidden.type = gui::NodeType::Dense;
+    hidden.units = 16;
+    config.layers.push_back(hidden);
+    cyxwiz::CompiledLayer relu;
+    relu.type = gui::NodeType::ReLU;
+    config.layers.push_back(relu);
+    cyxwiz::CompiledLayer out;
+    out.type = gui::NodeType::Dense;
+    out.units = 2;
+    config.layers.push_back(out);
+    return config;
+}
+
+// The same shape, type and bytes (the optimizer's step counts are not floats).
+bool SameTensor(const cyxwiz::Tensor& a, const cyxwiz::Tensor& b) {
+    if (a.Shape() != b.Shape() || a.GetDataType() != b.GetDataType()) return false;
+    const auto type = a.GetDataType();
+    const size_t width = type == cyxwiz::DataType::Float64 || type == cyxwiz::DataType::Int64 ? 8
+                         : type == cyxwiz::DataType::UInt8                                     ? 1
+                                                                                               : 4;
+    return std::memcmp(a.ReadData(), b.ReadData(), a.NumElements() * width) == 0;
+}
+
+std::map<std::string, std::vector<float>> Values(const std::map<std::string, cyxwiz::Tensor>& tensors) {
+    std::map<std::string, std::vector<float>> out;
+    for (const auto& [name, tensor] : tensors) {
+        const float* data = tensor.ReadData<float>();
+        out[name] = std::vector<float>(data, data + tensor.NumElements());
+    }
+    return out;
+}
+
+// TRN-06 / TRN-20 (2.6d): the best epoch is a checkpoint v2 in the run folder.
+// The run restores it whole at the end (the optimizer's moments too), and a
+// run resumed after its best epoch ends on that best, as the run that was
+// never interrupted does.
+void TestBestAcrossResume(const fs::path& work) {
+    const auto config = MakeNoiseConfig();
+    const auto dataset = MakeNoiseDataset();
+    // Never interrupted.
+    cyxwiz::TrainingExecutor straight(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+    straight.SetRunFolder(work / "straight");
+    straight.EnableResumeCheckpoints({"straight"}, 100);
+    cyxwiz::TrainingMetrics c;
+    straight.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { c = m; });
+    const int best_epoch = c.restored_checkpoint_epoch;
+    Check(c.terminal_status == "early_stopped" && best_epoch >= 1 && c.last_executed_epoch == best_epoch + 2,
+          "the straight run stops early two epochs after its best (best " + std::to_string(best_epoch) + ", last " +
+              std::to_string(c.last_executed_epoch) + ", " + c.terminal_status + ")");
+    if (best_epoch < 1) return;
+    const auto best_name = cyxwiz::TrainingBestCheckpointName(best_epoch);
+    Check(fs::exists(work / "straight" / best_name / "manifest.json") &&
+              c.checkpoint_used == (work / "straight" / best_name).string(),
+          "the best is a checkpoint v2 in the run folder: " + c.checkpoint_used);
+    const auto straight_weights = Values(straight.GetModel()->GetParameters());
+
+    // After the restore the optimizer is the best epoch's (its moments and
+    // steps), not the last epoch's.
+    cyxwiz::OptimizerState restored_optimizer, saved_optimizer;
+    std::string error;
+    Check(straight.GetOptimizer()->ExportState(restored_optimizer, error), "the restored optimizer exports: " + error);
+    const auto best = cyxwiz::OpenCheckpoint(work / "straight" / best_name, error);
+    auto fresh = cyxwiz::BuildExecutableFromConfig(config, straight.GetLabelPolicy().get());
+    cyxwiz::TrainingCheckpointState best_state;
+    Check(best && fresh.ok() && best->LoadTrainingState(*fresh.model, *fresh.optimizer, best_state, error) &&
+              fresh.optimizer->ExportState(saved_optimizer, error),
+          "the best checkpoint's optimizer loads: " + error);
+    bool same_moments = restored_optimizer.step_count == saved_optimizer.step_count &&
+                        restored_optimizer.tensors.size() == saved_optimizer.tensors.size() &&
+                        !saved_optimizer.tensors.empty();
+    for (const auto& [name, tensor] : saved_optimizer.tensors) {
+        const auto it = restored_optimizer.tensors.find(name);
+        same_moments = same_moments && it != restored_optimizer.tensors.end() && SameTensor(it->second, tensor);
+    }
+    Check(same_moments, "after the restore the optimizer's moments and steps are those saved at the best epoch (" +
+                            std::to_string(restored_optimizer.step_count) + " vs " +
+                            std::to_string(saved_optimizer.step_count) + " steps)");
+
+    // Interrupted after the epoch past the best, then resumed: the resumed
+    // run finds the first part's best in its run folder and ends on it.
+    {
+        cyxwiz::TrainingExecutor first(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+        first.SetRunFolder(work / "split");
+        first.EnableResumeCheckpoints({"split"}, 100);
+        first.Train(best_epoch + 1, config.batch_size, nullptr, nullptr, nullptr);
+    }
+    cyxwiz::TrainingExecutor resumed(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+    resumed.EnableResumeCheckpoints({"split"}, 100);
+    resumed.SetResumeFrom(work / "split" / cyxwiz::TrainingResumeCheckpointName(best_epoch + 2, 0));
+    cyxwiz::TrainingMetrics b;
+    resumed.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { b = m; });
+    Check(b.terminal_status == "early_stopped" && b.restored_checkpoint_epoch == best_epoch,
+          "the resumed run restores the first part's best, epoch " + std::to_string(best_epoch) + " (restored " +
+              std::to_string(b.restored_checkpoint_epoch) + ", " + b.terminal_status + ": " + b.terminal_reason + ")");
+    Check(resumed.GetModel() && Values(resumed.GetModel()->GetParameters()) == straight_weights,
+          "the resumed run's final weights are the straight run's, bit for bit");
+
+    // A resume checkpoint whose best is gone refuses to continue the run.
+    fs::remove_all(work / "split" / best_name);
+    cyxwiz::TrainingExecutor orphan(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+    orphan.SetResumeFrom(work / "split" / cyxwiz::TrainingResumeCheckpointName(best_epoch + 2, 0));
+    cyxwiz::TrainingMetrics o;
+    orphan.Train(config.epochs, config.batch_size, nullptr, nullptr, nullptr);
+    o = orphan.GetMetrics();
+    Check(o.terminal_status == "failed" && o.terminal_reason.find(best_name + " is missing") != std::string::npos,
+          "a resume checkpoint whose best is missing is refused, naming it: " + o.terminal_reason);
+    std::cout << "PASS: the best is restored whole and survives a resume\n";
+}
+
+// PyTorch (2.6d): save the model's and the optimizer's state_dict at the best
+// step, train on, load_state_dict both and take one more step. The Engine does
+// the same through a best checkpoint (SaveTrainingCheckpoint, then
+// OpenCheckpoint and LoadTrainingState into a new model and optimizer): the
+// parameters after that step and the optimizer's state at the best step are
+// torch's, within the optimizer fixture's float32 tolerance.
+void TestBestRestoreAgainstPyTorch(const fs::path& work, const fs::path& fixture_path) {
+    std::ifstream in(fixture_path);
+    Check(in.good(), "best_restore_pytorch.json is readable: " + fixture_path.string());
+    if (!in.good()) return;
+    const json fixture = json::parse(in);
+    const double atol = fixture.at("tolerance").at("atol").get<double>();
+    const double rtol = fixture.at("tolerance").at("rtol").get<double>();
+    const int steps = fixture.at("steps").get<int>();
+    // A Linear(4, 3): its weight (12 values) and bias (3) are the fixture's
+    // weight and bias, element for element (the optimizers are element-wise).
+    const auto make_model = [] {
+        auto layers = std::make_shared<cyxwiz::SequentialModel>();
+        layers->Add<cyxwiz::LinearModule>(4, 3);
+        return std::make_shared<cyxwiz::SequentialExecutableModel>(layers);
+    };
+    const auto fixture_name = [](const std::string& engine_name) {
+        return engine_name.size() >= 4 && engine_name.compare(engine_name.size() - 4, 4, "bias") == 0 ? "bias"
+                                                                                                    : "weight";
+    };
+    const auto tensors_of = [&](cyxwiz::IExecutableModel& model, const json& values) {
+        std::map<std::string, cyxwiz::Tensor> out;
+        for (const auto& [name, tensor] : model.GetParameters()) {
+            const auto v = values.at(fixture_name(name)).get<std::vector<float>>();
+            Check(v.size() == tensor.NumElements(), name + " has the fixture's size");
+            out[name] = cyxwiz::Tensor(tensor.Shape(), v.data(), cyxwiz::DataType::Float32);
+        }
+        return out;
+    };
+    const auto excess = [&](const std::vector<float>& actual, const std::vector<float>& expected) {
+        double worst = 0.0;
+        for (size_t i = 0; i < expected.size() && i < actual.size(); ++i)
+            worst = std::max(worst, std::abs(double(actual[i]) - expected[i]) / (atol + rtol * std::abs(expected[i])));
+        return actual.size() == expected.size() ? worst : 1e300;
+    };
+    for (const auto& c : fixture.at("cases")) {
+        const std::string name = c.at("name").get<std::string>();
+        const auto& h = c.at("hyperparameters");
+        const auto make_optimizer = [&]() -> std::unique_ptr<cyxwiz::Optimizer> {
+            if (name == "adam")
+                return std::make_unique<cyxwiz::AdamOptimizer>(h.at("learning_rate").get<double>(), h.at("beta1").get<double>(),
+                                                               h.at("beta2").get<double>(), h.at("epsilon").get<double>());
+            return std::make_unique<cyxwiz::SGDOptimizer>(h.at("learning_rate").get<double>(), h.at("momentum").get<double>());
+        };
+        auto model = make_model();
+        model->SetParameters(tensors_of(*model, fixture.at("initial_parameters")));
+        auto optimizer = make_optimizer();
+        const fs::path best = work / ("pytorch_" + name) / cyxwiz::TrainingBestCheckpointName(c.at("best_step").get<int>());
+        std::string error;
+        for (int step = 1; step <= steps; ++step) {
+            auto parameters = model->GetParameters();
+            optimizer->ZeroGrad();
+            optimizer->Step(parameters, tensors_of(*model, fixture.at("gradients").at(step - 1)));
+            model->SetParameters(parameters);
+            if (step == c.at("best_step").get<int>()) {
+                cyxwiz::TrainingCheckpointState state;
+                state.identity.run_id = "pytorch-" + name;
+                state.runtime.completed_epoch = step;
+                Check(cyxwiz::SaveTrainingCheckpoint(best, cyxwiz::CheckpointKind::Best, *model, *optimizer, state, error),
+                      name + ": the best checkpoint saves: " + error);
+            }
+        }
+        double last_worst = 0.0;
+        for (const auto& [pname, tensor] : model->GetParameters())
+            last_worst = std::max(last_worst, excess(Values({{pname, tensor}}).begin()->second,
+                                                     c.at("last_parameters").at(fixture_name(pname)).get<std::vector<float>>()));
+        Check(last_worst <= 1.0, name + ": the run to the last step is torch's (" + std::to_string(last_worst) + " tolerances)");
+
+        // The restore into a new model and optimizer of the same run, then one more step.
+        auto restored = make_model();
+        auto restored_optimizer = make_optimizer();
+        cyxwiz::TrainingCheckpointState state;
+        const auto view = cyxwiz::OpenCheckpoint(best, error);
+        Check(view && view->LoadTrainingState(*restored, *restored_optimizer, state, error),
+              name + ": the best checkpoint restores: " + error);
+        cyxwiz::OptimizerState exported;
+        Check(restored_optimizer->ExportState(exported, error), name + ": the restored optimizer exports: " + error);
+        double state_worst = 0.0;
+        for (const auto& [pname, tensor] : restored->GetParameters()) {
+            const auto& expected = c.at("best_state").at(fixture_name(pname));
+            for (const auto& [torch_key, engine_key] :
+                 std::vector<std::pair<std::string, std::string>>{{"exp_avg", "first_moment/"},
+                                                                  {"exp_avg_sq", "second_moment/"},
+                                                                  {"momentum_buffer", "velocity/"}}) {
+                if (!expected.contains(torch_key)) continue;
+                const auto it = exported.tensors.find(engine_key + pname);
+                state_worst = std::max(state_worst, it == exported.tensors.end()
+                                                        ? 1e300
+                                                        : excess(Values({{pname, it->second}}).begin()->second,
+                                                                 expected.at(torch_key).get<std::vector<float>>()));
+            }
+        }
+        Check(state_worst <= 1.0, name + ": the restored optimizer state is torch's at the best step (" +
+                                      std::to_string(state_worst) + " tolerances)");
+        auto parameters = restored->GetParameters();
+        restored_optimizer->ZeroGrad();
+        restored_optimizer->Step(parameters, tensors_of(*restored, fixture.at("extra_gradients")));
+        restored->SetParameters(parameters);
+        double worst = 0.0;
+        for (const auto& [pname, tensor] : restored->GetParameters())
+            worst = std::max(worst, excess(Values({{pname, tensor}}).begin()->second,
+                                           c.at("after_restore_step").at(fixture_name(pname)).get<std::vector<float>>()));
+        Check(worst <= 1.0, name + ": one step from the restored best is torch's after load_state_dict (" +
+                                std::to_string(worst) + " tolerances)");
+        std::printf("  %-14s last %.3g, state at best %.3g, step after restore %.3g tolerances\n", name.c_str(),
+                    last_worst, state_worst, worst);
+    }
+    std::cout << "PASS: a restored best continues as PyTorch's load_state_dict does\n";
+}
+
+std::filesystem::path FixturePath(const char* argv0) {
+    const auto beside = std::filesystem::path(argv0).parent_path() / "computation_truth_fixtures" /
+                        "best_restore_pytorch.json";
+    if (std::filesystem::exists(beside)) return beside;
+    return CYXWIZ_BEST_RESTORE_FIXTURE;
+}
+
 }  // namespace
 
-int main() {
+int main(int, char** argv) {
+    if (!cyxwiz::test::BeginTrainingOracleTest("test_training_checkpoint")) return 1;
     const fs::path work = fs::temp_directory_path() / "cyxwiz_training_checkpoint";
     fs::remove_all(work);
     fs::create_directories(work);
     const cyxwiz::ScopedDebugRunRootOverrideForTesting debug_root(work / "debug_runs");
-    cyxwiz::test::InstallQualifiedRouteSnapshot();
-
     TestPreparationRoundTrip();
     TestSchedulerJson();
     TestRunCheckpoint(work);
     TestFormatOne(work);
+    TestBestAcrossResume(work);
+    TestBestRestoreAgainstPyTorch(work, FixturePath(argv[0]));
 
     fs::remove_all(work);
+    const std::string device_problem = cyxwiz::test::TrainingDeviceProblem();
+    Check(device_problem.empty(), "every run on the requested device: " + device_problem);
     if (g_failures > 0) {
         std::cout << g_failures << " check(s) failed\n";
         return 1;

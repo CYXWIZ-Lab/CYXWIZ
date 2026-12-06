@@ -1,7 +1,7 @@
 #pragma once
 
 #include "training_executor.h"
-#include "checkpoint_manager.h"
+#include "training_checkpoint.h"
 #include "graph_compiler.h"
 #include "data_registry.h"
 #include "async_task_manager.h"

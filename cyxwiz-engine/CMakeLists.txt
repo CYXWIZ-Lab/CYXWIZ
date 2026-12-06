@@ -985,7 +985,7 @@ set(ENGINE_HEADERS
     src/core/test_manager.h
     src/core/checkpoint_manifest.h
     src/core/checkpoint_payload_io.h
-    src/core/checkpoint_manager.h
+    src/core/training_checkpoint.h
     src/core/model_format.h
     src/core/model_exporter.h
     src/core/model_importer.h
@@ -6066,11 +6066,26 @@ configure_training_executor_harness(test_warm_start_checkpoint)
 add_test(NAME WarmStartCheckpoint COMMAND test_warm_start_checkpoint)
 
 # ===== Test: checkpoint v2, one format for best and resume (TOFIX242 2.6) =====
+# An oracle test (the restored best against PyTorch's load_state_dict).
+set(CYXWIZ_BEST_RESTORE_PYTORCH_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/best_restore_pytorch.json")
 add_executable(test_training_checkpoint
     tests/test_training_checkpoint.cpp
     ${CYXWIZ_TRAINING_EXECUTOR_HARNESS_SOURCES})
 configure_training_executor_harness(test_training_checkpoint)
-add_test(NAME TrainingCheckpoint COMMAND test_training_checkpoint)
+target_compile_definitions(test_training_checkpoint PRIVATE
+    CYXWIZ_BEST_RESTORE_FIXTURE="${CYXWIZ_BEST_RESTORE_PYTORCH_FIXTURE}"
+)
+add_custom_target(copy_test_training_checkpoint_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_training_checkpoint>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_BEST_RESTORE_PYTORCH_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_training_checkpoint>/computation_truth_fixtures/best_restore_pytorch.json"
+    SOURCES "${CYXWIZ_BEST_RESTORE_PYTORCH_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_training_checkpoint copy_test_training_checkpoint_fixture)
 
 # ===== Test: the tokenizer kept in every checkpoint (TOFIX159) =====
 add_executable(test_checkpoint_tokenizer
@@ -9940,6 +9955,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_token_lengths
     test_sparse_feature_dataset_batcher
     test_sparse_training_executor
+    test_training_checkpoint
     test_training_batcher_setup
     test_training_executor_arrow_parquet
     test_training_executor_one_entry

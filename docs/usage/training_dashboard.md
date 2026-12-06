@@ -45,7 +45,12 @@ The first card says what the run is doing, in plain words.
     [the compile report](studio_toolbar.md#missing-values-the-fix-in-the-report));
   - the active model, the one the Engine keeps for testing and export: "the
     best validation checkpoint, epoch 10 (validation loss 0.2554, accuracy
-    92.61%)", or "the final state of the run" when no checkpoint was kept;
+    92.61%)", or "the final state of the run" when no checkpoint was kept.
+    The best is put back whole: its weights with the optimizer and the
+    learning rate schedule as they were at that epoch, so training on from it
+    continues from the best epoch, not from the last one. A run continued
+    from a resume checkpoint ends on the best of the whole run, the epochs
+    before the stop included;
   - the held-out test, when the split has test rows: "Held-out test:
     accuracy 94.15%, loss 0.2220 (188 rows the model never saw)". A
     regression run shows the loss and the mean absolute error.

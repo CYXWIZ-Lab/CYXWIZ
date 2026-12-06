@@ -2434,7 +2434,8 @@ void TestSequenceNaNNoCheckpoint() {
     cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Sequence(std::move(batcher), built.tag_vocabulary.Values()));
     cyxwiz::RunIdentity identity;
     identity.run_id = "sequence-nan-checkpoint";
-    executor.EnableResumeCheckpoints(work / "resume", identity, 20, 1);
+    executor.SetRunFolder(work / "resume");
+    executor.EnableResumeCheckpoints(identity, 20, 1);
     constexpr int kPoisonAfter = 4;
     std::vector<int> saved_at;  // the next batch each checkpoint inside the epoch resumes at
     executor.SetResumeCheckpointCallback([&](const std::filesystem::path&, int, int next_batch) {
@@ -4399,6 +4400,9 @@ void TestLifecycleControlAcrossDataKinds(
         3,
         true);
 
+    // The runs above write no checkpoint (no validation), so nothing made
+    // the folder.
+    std::filesystem::create_directories(work_dir);
     const auto parquet_path = work_dir / "paused-control.parquet";
     WriteParquetWithRowGroupSize(*dataset, parquet_path.string(), 1);
     const auto parquet_dataset = cyxwiz::ParquetBackedDataset::Open(

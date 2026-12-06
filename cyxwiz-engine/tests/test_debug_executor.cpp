@@ -26,7 +26,9 @@
 #include "../src/core/graph_document.h"
 #include "../src/core/checkpoint_manifest.h"
 #include "../src/core/checkpoint_payload_io.h"
-#include "../src/core/checkpoint_manager.h"
+#include "../src/core/training_checkpoint.h"
+#include "../src/core/training_executor.h"
+#include "format_one_checkpoint_fixture.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/layer_capture_store.h"
@@ -720,6 +722,38 @@ void TestBuildSequentialMultiHeadAttention() {
     spdlog::info("  OK: MultiHeadAttention builds, runs, and exposes gradients");
 }
 
+// Checkpoints of format 1.0, the tensor-file folders an older Engine wrote
+// (format_one_checkpoint_fixture.h), opened by the one reader
+// (OpenCheckpoint, read only): its tensor files, metadata and refusals.
+class FormatOneFolder {
+public:
+    explicit FormatOneFolder(std::filesystem::path root) : root_(std::move(root)) {}
+
+    std::string SaveCheckpoint(SequentialModel& model, std::nullptr_t, const TrainingMetrics& metrics,
+                               const std::string& name) {
+        const auto folder = root_ / name;
+        const nlohmann::json metadata{{"epoch", metrics.current_epoch}, {"global_step", metrics.current_batch},
+                                      {"train_loss", metrics.train_loss}, {"val_loss", metrics.val_loss}};
+        return test::WriteFormatOneCheckpoint(folder, model.GetParameters(), metadata) ? folder.string()
+                                                                                       : std::string();
+    }
+
+    std::optional<CheckpointMetadata> LoadCheckpoint(SequentialModel& model, std::nullptr_t, const std::string& name) {
+        last_error_.clear();
+        const auto view = OpenCheckpoint(root_ / name, last_error_);
+        if (!view) return std::nullopt;
+        SequentialExecutableModel executable(std::shared_ptr<SequentialModel>(&model, [](SequentialModel*) {}));
+        if (!view->LoadModel(executable, last_error_)) return std::nullopt;
+        return view->Record();
+    }
+
+    const std::string& GetLastError() const { return last_error_; }
+
+private:
+    std::filesystem::path root_;
+    std::string last_error_;
+};
+
 void TestLayerNormCheckpointRoundTrip() {
     spdlog::info("--- TestLayerNormCheckpointRoundTrip ---");
     auto source = BuildSequentialFromConfig(MakeLayerNormConfig());
@@ -740,7 +774,7 @@ void TestLayerNormCheckpointRoundTrip() {
         std::filesystem::temp_directory_path() /
         "cyxwiz_layernorm_checkpoint_test";
     std::filesystem::remove_all(root);
-    CheckpointManager manager(root.string());
+    FormatOneFolder manager(root);
 
     TrainingMetrics metrics;
     metrics.current_epoch = 3;
@@ -817,7 +851,7 @@ void CheckCheckpointParameterRoundTrip(
         std::filesystem::temp_directory_path() /
         ("cyxwiz_checkpoint_" + label + "_compatibility_test");
     std::filesystem::remove_all(root);
-    CheckpointManager manager(root.string());
+    FormatOneFolder manager(root);
 
     TrainingMetrics metrics;
     metrics.current_epoch = 4;
@@ -871,7 +905,7 @@ void TestCheckpointTensorSerializationCompatibility() {
         std::filesystem::temp_directory_path() /
         "cyxwiz_checkpoint_tensor_corruption_test";
     std::filesystem::remove_all(root);
-    CheckpointManager manager(root.string());
+    FormatOneFolder manager(root);
     SequentialModel source;
     source.AddModule(std::make_unique<CheckpointParameterModule>(
         Tensor({source_values.size()}, source_values.data(), DataType::Float64)));
@@ -964,7 +998,7 @@ void TestBatchNormCheckpointRoundTrip() {
         std::filesystem::temp_directory_path() /
         "cyxwiz_batchnorm_checkpoint_test";
     std::filesystem::remove_all(root);
-    CheckpointManager manager(root.string());
+    FormatOneFolder manager(root);
     TrainingMetrics metrics;
     metrics.current_epoch = 4;
     const std::string saved =
@@ -1045,7 +1079,7 @@ void TestCheckpointRejectsIncompatibleModelWithoutMutation() {
         std::filesystem::temp_directory_path() /
         "cyxwiz_checkpoint_shape_guard_test";
     std::filesystem::remove_all(root);
-    CheckpointManager manager(root.string());
+    FormatOneFolder manager(root);
 
     TrainingMetrics metrics;
     metrics.current_epoch = 2;
@@ -1087,7 +1121,7 @@ void TestCheckpointFormatCapabilitiesFailClosed() {
         std::filesystem::temp_directory_path() /
         "cyxwiz_checkpoint_format_capabilities_test";
     std::filesystem::remove_all(root);
-    CheckpointManager manager(root.string());
+    FormatOneFolder manager(root);
 
     TrainingMetrics metrics;
     metrics.current_epoch = 2;
@@ -1122,7 +1156,7 @@ void TestCheckpointFormatCapabilitiesFailClosed() {
         manager.LoadCheckpoint(*target.model, nullptr, "format");
     ExpectTrue(!loaded.has_value(),
                "future checkpoint format must fail closed before loading");
-    ExpectTrue(manager.GetLastError().find("Unsupported checkpoint format") !=
+    ExpectTrue(manager.GetLastError().find("unsupported checkpoint format") !=
                    std::string::npos,
                "future format rejection should be corrective");
 
@@ -1482,7 +1516,7 @@ void TestTransformerDecoderCheckpointRoundTrip() {
         std::filesystem::temp_directory_path() /
         "cyxwiz_transformer_decoder_checkpoint_test";
     std::filesystem::remove_all(root);
-    CheckpointManager manager(root.string());
+    FormatOneFolder manager(root);
 
     TrainingMetrics metrics;
     metrics.current_epoch = 4;

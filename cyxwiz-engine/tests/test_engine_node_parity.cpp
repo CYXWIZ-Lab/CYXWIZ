@@ -206,11 +206,12 @@ int main() {
     {
         fs::path best;
         for (const auto& entry : fs::recursive_directory_iterator(work / "engine_checkpoints", ec))
-            if (entry.path().filename() == "best" && fs::exists(entry.path() / "metadata.json")) best = entry.path();
+            if (entry.path().filename().string().rfind("best-", 0) == 0 && fs::exists(entry.path() / "manifest.json"))
+                best = entry.path();
         Check(!best.empty(), "the Engine run saved a best checkpoint");
         std::string error;
         const auto stored = cyxwiz::ReadCheckpointTokenizer(best, error);
-        Check(stored.has_value() && error.empty(), "best/tokenizer is there and reads " + error);
+        Check(stored.has_value() && error.empty(), "the best checkpoint's tokenizer is there and reads " + error);
         Check(stored && !stored->labels.empty() && stored->sequence_length > 0 && stored->token_vocabulary_size > 0,
               "with the vocabulary, the context and the output size");
 

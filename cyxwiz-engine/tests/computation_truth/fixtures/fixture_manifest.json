@@ -11,6 +11,11 @@
    "generator": "reference/generate_batchnorm1d_fixtures.py",
    "generator_sha256": "1d6035d926b69a537214434165de1091d05f77bbe94e85e67c033c611efe24c2"
   },
+  "best_restore_pytorch.json": {
+   "fixture_sha256": "7b90854e0bd15b8c0e3a72dd4689533da11b146d8e6e4141b122e6494a2824fe",
+   "generator": "reference/generate_best_restore_fixtures.py",
+   "generator_sha256": "7e869e58b2c20127b91fe0d7ef0d4fe6aeb954bb897921d6addd9a4d14840421"
+  },
   "branch_graph_pytorch.json": {
    "fixture_sha256": "738244e7bab6ad5e7950473b49b2ddccc4bef1688b7d65444d842b1e68273afc",
    "generator": "reference/generate_branch_graph_fixtures.py",

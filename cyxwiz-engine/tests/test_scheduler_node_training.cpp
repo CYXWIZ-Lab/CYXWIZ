@@ -391,7 +391,8 @@ void CheckResume(const json& step_case, const std::shared_ptr<cyxwiz::ArrowDatas
     std::map<int, std::filesystem::path> checkpoints;
     {
         cyxwiz::TrainingExecutor first(config, cyxwiz::RunBatchers::Table(dataset, "label"));
-        first.EnableResumeCheckpoints(work_dir / "resume", identity, 10);
+        first.SetRunFolder(work_dir / "resume");
+        first.EnableResumeCheckpoints(identity, 10);
         first.SetResumeCheckpointCallback([&](const std::filesystem::path& path, int epoch, int) {
             checkpoints[epoch] = path;
         });
@@ -445,7 +446,8 @@ void CheckResume(const json& step_case, const std::shared_ptr<cyxwiz::ArrowDatas
     {
         auto plain = CompileValid(BuildGraph({}), "no scheduler");
         cyxwiz::TrainingExecutor first(plain, cyxwiz::RunBatchers::Table(dataset, "label"));
-        first.EnableResumeCheckpoints(work_dir / "plain", identity, 10);
+        first.SetRunFolder(work_dir / "plain");
+        first.EnableResumeCheckpoints(identity, 10);
         first.SetResumeCheckpointCallback([&](const std::filesystem::path& path, int epoch, int) {
             plain_checkpoints[epoch] = path;
         });

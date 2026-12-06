@@ -307,8 +307,10 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
             if (!hasher.Update(*text, hash_error) || !hasher.Finish(*digest, hash_error)) digest->clear();
         }
         if (!request.resume_checkpoint_root.empty()) {
-            executor->EnableResumeCheckpoints(request.resume_checkpoint_root, identity, 2,
-                                              request.resume_checkpoint_every_steps);
+            // The job's folder is its run folder: its best and its resume
+            // checkpoints (TOFIX242 2.6d).
+            executor->SetRunFolder(request.resume_checkpoint_root);
+            executor->EnableResumeCheckpoints(identity, 2, request.resume_checkpoint_every_steps);
             if (callbacks.on_checkpoint) {
                 executor->SetResumeCheckpointCallback(
                     [&callbacks](const std::filesystem::path& checkpoint, int epoch, int next_batch) {

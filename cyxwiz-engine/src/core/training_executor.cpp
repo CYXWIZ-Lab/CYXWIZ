@@ -12,7 +12,7 @@
 #include "classification_decision.h"
 #include "metric_learning_evaluation.h"
 #include "metric_learning_sampling.h"
-#include "checkpoint_manager.h"
+#include "sha256_digest.h"
 #include "weight_start.h"
 #include "layer_capture_store.h"
 #include "sequence_arrow_batcher.h"
@@ -1123,8 +1123,6 @@ void TrainingExecutor::Train(
     gradient_accumulation_device_weight_ = Tensor();
     gradient_accumulation_device_weight_initialized_ = false;
 
-    std::unique_ptr<CheckpointManager> checkpoint_manager;
-    std::optional<TrainingSchedulerResumeState> best_scheduler_state;
     float best_val_loss = std::numeric_limits<float>::infinity();
     int epochs_without_improvement = 0;
     const int early_stopping_patience = std::max(0, config_.early_stopping_patience);
@@ -1148,13 +1146,28 @@ void TrainingExecutor::Train(
     std::string terminal_status;
     std::string terminal_reason;
 
-    // No folder given (no project open): the user's no-project folder, never
-    // the working folder (an installed Engine's base is read-only).
-    std::filesystem::path checkpoint_root = config_.checkpoint_dir.empty()
-        ? RequireNoProjectRunDir("checkpoints")
-        : std::filesystem::path(config_.checkpoint_dir);
-    checkpoint_root /= last_run ? last_run->run_id : "training-run";
-    checkpoint_manager = std::make_unique<CheckpointManager>(checkpoint_root.string());
+    // The run folder (TOFIX242 2.6d, TRN-06): the run's best and resume
+    // checkpoints. A resumed run continues in its checkpoint's folder and
+    // adopts its run id, so it keeps the best of its first part; a job names
+    // its folder; else checkpoint_dir/<run id>. No folder given (no project
+    // open): the user's no-project folder, never the working folder (an
+    // installed Engine's base is read-only).
+    std::string checkpoint_run_id =
+        !resume_identity_.run_id.empty() ? resume_identity_.run_id : (last_run ? last_run->run_id : "training-run");
+    best_record_.reset();
+    if (!resume_from_.empty()) {
+        const std::filesystem::path from = resume_from_.lexically_normal();
+        run_folder_ = (from.filename().empty() ? from.parent_path() : from).parent_path();
+        std::string summary_error;
+        if (const auto summary = ReadCheckpointSummary(from, summary_error)) checkpoint_run_id = summary->run_id;
+    } else if (!run_folder_override_.empty()) {
+        run_folder_ = run_folder_override_;
+    } else {
+        run_folder_ = (config_.checkpoint_dir.empty() ? RequireNoProjectRunDir("checkpoints")
+                                                      : std::filesystem::path(config_.checkpoint_dir)) /
+                      checkpoint_run_id;
+    }
+    resume_identity_.run_id = checkpoint_run_id;
 
     // Warm start (TOFIX143): a new run that begins from another run's weights.
     // Unlike resume, the optimizer, schedule, data order and epochs start fresh.
@@ -1206,31 +1219,20 @@ void TrainingExecutor::Train(
         }
         TrainingTraceCollector::Instance().RecordRuntimeEvent("WeightsFile", initialized_from + ": " + summary);
     }
-    checkpoint_manager->SetProvenance(tokenizer_sha256,
-                                      static_cast<int>(config_.sequence_batch.enabled ? config_.input_size : 0),
-                                      initialized_from);
-    checkpoint_manager->SetTokenizer(CheckpointTokenizerFromConfig(config_));
-    checkpoint_manager->SetDataSplit(CheckpointPreparation().data_split);
-
     generation_preview_.reset();
-    generation_preview_checkpoints_ = nullptr;
     last_generation_preview_step_ = -1;
     if (config_.generation_preview.enabled) {
         if (!config_.sequence_batch.create_causal_lm_targets || !model_->AsSequentialModel())
             throw std::invalid_argument("Generation previews require a causal SequentialModel");
         generation_preview_ = std::make_unique<TrainingGenerationPreview>(
             config_.generation_preview, config_.output_size);
-        generation_preview_dir_ = checkpoint_root / "generation_previews";
+        generation_preview_dir_ = run_folder_ / "generation_previews";
         generation_preview_run_id_ = training_run_id;
-        generation_preview_checkpoints_ = checkpoint_manager.get();
     }
-    // The checkpoint manager is local to this call.
+    // The preview is local to this call.
     struct GenerationPreviewRelease {
         TrainingExecutor& executor;
-        ~GenerationPreviewRelease() {
-            executor.generation_preview_.reset();
-            executor.generation_preview_checkpoints_ = nullptr;
-        }
+        ~GenerationPreviewRelease() { executor.generation_preview_.reset(); }
     } generation_preview_release{*this};
 
     // Resume (TOFIX118 P4e): restore the checkpoint into the model and
@@ -1260,6 +1262,24 @@ void TrainingExecutor::Train(
             checkpoint_identity.graph_fingerprint != resume_identity_.graph_fingerprint) {
             fail_run("resume_failed: the checkpoint belongs to a different graph");
             return;
+        }
+        // The run's best (TRN-06): the very checkpoint the first part saved,
+        // verified by its manifest's SHA-256; without it the resumed run
+        // could not end on the first part's best.
+        if (restored.best) {
+            const std::filesystem::path best_manifest = run_folder_ / restored.best->folder / "manifest.json";
+            std::string digest, digest_error;
+            std::error_code exists_error;
+            if (!std::filesystem::exists(best_manifest, exists_error)) {
+                fail_run("resume_failed: the run's best checkpoint " + restored.best->folder + " is missing");
+                return;
+            }
+            if (!Sha256File(best_manifest, digest, digest_error) || digest != restored.best->manifest_sha256) {
+                fail_run("resume_failed: the run's best checkpoint " + restored.best->folder +
+                         " changed after the resume checkpoint was saved");
+                return;
+            }
+            best_record_ = restored.best;
         }
         if (scheduler_controller_) {
             // Attached at build (a scheduler node or one set on the executor):
@@ -1602,33 +1622,17 @@ void TrainingExecutor::Train(
             if (current.val_loss < best_val_loss) {
                 best_val_loss = current.val_loss;
                 epochs_without_improvement = 0;
-                if (checkpoint_manager && save_best_checkpoint) {
-                    // Any model: a checkpoint holds its parameter map (a graph
-                    // with branches too, TOFIX157).
-                    // The whole record (its per-epoch histories), once per improvement
-                    if (checkpoint_manager->SaveBestModel(
-                            *model_,
-                            optimizer_.get(),
-                            GetMetrics(),
-                            current.val_loss)) {
-                        if (scheduler_controller_) {
-                            TrainingSchedulerResumeState scheduler_state;
-                            std::string scheduler_error;
-                            if (!scheduler_controller_->ExportResumeState(
-                                    scheduler_state,
-                                    scheduler_error)) {
-                                throw std::runtime_error(
-                                    "TrainingExecutor: best checkpoint "
-                                    "scheduler state export failed: " +
-                                    scheduler_error);
-                            }
-                            best_scheduler_state =
-                                std::move(scheduler_state);
-                        }
+                if (save_best_checkpoint) {
+                    // A checkpoint v2 (TRN-20): the weights with the optimizer
+                    // and the scheduler of this epoch, so the end-of-run
+                    // restore puts back all three.
+                    resume_best_val_loss_ = best_val_loss;
+                    resume_epochs_without_improvement_ = 0;
+                    if (SaveBestCheckpoint(epoch, current.val_loss)) {
                         TrainingTraceCollector::Instance()
                             .RecordCheckpointSaved(
                                 epoch,
-                                checkpoint_manager->GetBestCheckpoint(),
+                                (run_folder_ / best_record_->folder).string(),
                                 current.val_loss,
                                 current.val_accuracy,
                                 true);
@@ -1719,7 +1723,7 @@ void TrainingExecutor::Train(
         // save is reported, not fatal: training continues.
         resume_best_val_loss_ = best_val_loss;
         resume_epochs_without_improvement_ = epochs_without_improvement;
-        if (!resume_root_.empty() && !ShouldStop()) {
+        if (resume_enabled_ && !ShouldStop()) {
             SaveResumeCheckpoint(epoch, std::nullopt);
         }
 
@@ -1792,16 +1796,24 @@ void TrainingExecutor::Train(
     // The best restore and the held-out test follow a training run; a stop
     // skips them, and a range test (which trains a throwaway copy) by intent.
     const bool after_training = !stop_requested_.load() && !range_test_;
-    if (after_training && checkpoint_manager && save_best_checkpoint) {
-        const std::string best_checkpoint = checkpoint_manager->GetBestCheckpoint();
-        if (!best_checkpoint.empty()) {
-            const std::optional<CheckpointMetadata> restored =
-                checkpoint_manager->LoadCheckpoint(*model_, optimizer_.get(), "best");
-            if (restored) {
-                if (scheduler_controller_ && best_scheduler_state) {
+    // The best is restored whole (TRN-20): the weights, the optimizer's
+    // moments and steps, and the scheduler, as saved at the best epoch.
+    if (after_training && save_best_checkpoint && best_record_) {
+        const std::string best_checkpoint = (run_folder_ / best_record_->folder).string();
+        std::string best_error;
+        const auto best = OpenCheckpoint(best_checkpoint, best_error);
+        TrainingCheckpointState best_state;
+        if (!best || !best->LoadTrainingState(*model_, *optimizer_, best_state, best_error)) {
+            spdlog::warn("TrainingExecutor: the best checkpoint {} could not be restored ({}); the final weights are "
+                         "the last epoch's", best_checkpoint, best_error);
+        } else {
+            const CheckpointMetadata restored_record = best->Record();
+            const CheckpointMetadata* restored = &restored_record;
+            {
+                if (scheduler_controller_ && best_state.scheduler) {
                     std::string scheduler_error;
                     if (!scheduler_controller_->Restore(
-                            *best_scheduler_state,
+                            *best_state.scheduler,
                             scheduler_error)) {
                         throw std::runtime_error(
                             "TrainingExecutor: best checkpoint scheduler "
@@ -2323,10 +2335,10 @@ bool TrainingExecutor::RunGenerationPreview(GenerationPreviewPoint point) {
     // current weights back afterwards; until a best exists, current is used.
     std::optional<std::map<std::string, Tensor>> current_weights;
     if (config_.generation_preview.weights == GenerationPreviewWeights::Best &&
-        generation_preview_checkpoints_ && !generation_preview_checkpoints_->GetBestCheckpoint().empty()) {
+        best_record_) {
         current_weights = model_->GetParameters();
         std::string best_error;
-        const auto best = OpenCheckpoint(generation_preview_checkpoints_->GetBestCheckpoint(), best_error);
+        const auto best = OpenCheckpoint(run_folder_ / best_record_->folder, best_error);
         if (best && best->LoadModel(*model_, best_error)) {
             point.weights = "best";
         } else {
@@ -2392,9 +2404,8 @@ void TrainingExecutor::ConfigureWeightDecayExclusions() {
     else sgd->SetNoDecayParameters(std::move(excluded));
 }
 
-void TrainingExecutor::EnableResumeCheckpoints(std::filesystem::path root, RunIdentity identity,
-                                               int keep, int every_optimizer_steps) {
-    resume_root_ = std::move(root);
+void TrainingExecutor::EnableResumeCheckpoints(RunIdentity identity, int keep, int every_optimizer_steps) {
+    resume_enabled_ = true;
     resume_identity_ = std::move(identity);
     resume_keep_ = std::max(1, keep);
     resume_every_steps_ = std::max(0, every_optimizer_steps);
@@ -2416,8 +2427,8 @@ PreparationManifest TrainingExecutor::CheckpointPreparation() const {
     return preparation;
 }
 
-bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
-                                            const std::optional<TrainingEpochProgress>& in_epoch) {
+TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch,
+                                                            const std::optional<TrainingEpochProgress>& in_epoch) {
     const TrainingMetrics snapshot = GetMetrics();
     TrainingCheckpointState state;
     TrainingResumeRuntime& runtime = state.runtime;
@@ -2450,12 +2461,14 @@ bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
     runtime.val_rmse_history = snapshot.val_rmse_history;
     runtime.learning_rate_history = snapshot.learning_rate_history;
     runtime.in_epoch = in_epoch;
-    std::string save_error;
+    runtime.best = best_record_;
     if (scheduler_controller_) {
         TrainingSchedulerResumeState scheduler_state;
-        if (scheduler_controller_->ExportResumeState(scheduler_state, save_error)) {
-            state.scheduler = std::move(scheduler_state);
-        }
+        std::string scheduler_error;
+        if (!scheduler_controller_->ExportResumeState(scheduler_state, scheduler_error))
+            throw std::runtime_error("TrainingExecutor: the scheduler's state could not be exported for a "
+                                     "checkpoint: " + scheduler_error);
+        state.scheduler = std::move(scheduler_state);
     }
     RunIdentity& identity = state.identity;
     identity = resume_identity_;
@@ -2467,14 +2480,47 @@ bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
         identity.partition_fingerprint = config_.dataset_roles.manifest.manifest_fingerprint;
     state.preparation = CheckpointPreparation();
     state.tokenizer = CheckpointTokenizerFromConfig(config_);
-    const auto directory = resume_root_ / (in_epoch ? TrainingResumeCheckpointName(in_epoch->epoch, in_epoch->next_batch)
+    return state;
+}
+
+bool TrainingExecutor::SaveBestCheckpoint(int epoch, float val_loss) {
+    const std::string name = TrainingBestCheckpointName(epoch);
+    const auto directory = run_folder_ / name;
+    std::string save_error;
+    TrainingCheckpointState state = CheckpointStateNow(epoch, std::nullopt);
+    state.runtime.best.reset();  // it is the best
+    std::string digest;
+    if (!SaveTrainingCheckpoint(directory, CheckpointKind::Best, *model_, *optimizer_, state, save_error) ||
+        !Sha256File(directory / "manifest.json", digest, save_error)) {
+        spdlog::warn("TrainingExecutor: best checkpoint {} not saved: {}", directory.string(), save_error);
+        TrainingTraceCollector::Instance().RecordRuntimeEvent("BestCheckpoint.Failed", save_error);
+        return false;
+    }
+    best_record_ = TrainingBestRecord{name, state.identity.run_id + "-" + name, digest, epoch, val_loss};
+    // The older best goes unless a kept resume checkpoint names it; without
+    // resume checkpoints, every resume checkpoint already there stays.
+    PruneRunCheckpoints(run_folder_, resume_enabled_ ? resume_keep_ : std::numeric_limits<int>::max());
+    return true;
+}
+
+bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
+                                            const std::optional<TrainingEpochProgress>& in_epoch) {
+    std::string save_error;
+    TrainingCheckpointState state;
+    try {
+        state = CheckpointStateNow(completed_epoch, in_epoch);
+    } catch (const std::exception& e) {
+        save_error = e.what();
+    }
+    const auto directory = run_folder_ / (in_epoch ? TrainingResumeCheckpointName(in_epoch->epoch, in_epoch->next_batch)
                                                     : TrainingResumeCheckpointName(completed_epoch + 1, 0));
-    if (!SaveTrainingCheckpoint(directory, CheckpointKind::Resume, *model_, *optimizer_, state, save_error)) {
+    if (!save_error.empty() ||
+        !SaveTrainingCheckpoint(directory, CheckpointKind::Resume, *model_, *optimizer_, state, save_error)) {
         spdlog::warn("TrainingExecutor: resume checkpoint {} not saved: {}", directory.string(), save_error);
         TrainingTraceCollector::Instance().RecordRuntimeEvent("ResumeCheckpoint.Failed", save_error);
         return false;
     }
-    PruneRunCheckpoints(resume_root_, resume_keep_);
+    PruneRunCheckpoints(run_folder_, resume_keep_);
     UpdateMetrics([&](TrainingMetrics& m) { m.last_resume_checkpoint = directory.string(); });
     TrainingTraceCollector::Instance().RecordRuntimeEvent("ResumeCheckpoint.Saved", directory.string());
     if (resume_checkpoint_callback_) {
@@ -2803,7 +2849,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         if (ShouldStop()) {
             // Keep the work done so far in this epoch (TOFIX118 gap 6): only
             // on a completed optimizer step, like the periodic checkpoint.
-            if (checkpoint_on_stop_.load() && batches.CanSkip() && !resume_root_.empty() && batch_num > 0 &&
+            if (checkpoint_on_stop_.load() && batches.CanSkip() && resume_enabled_ && batch_num > 0 &&
                 gradient_accumulated_batches_ == 0) {
                 SaveResumeCheckpoint(epoch - 1, progress_now());
             }
@@ -2956,7 +3002,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         // steps, only on a completed step (no accumulated gradients pending),
         // not on the epoch's last batch (the epoch-end checkpoint covers it),
         // and only for data a resume can skip into.
-        if (resume_every_steps_ > 0 && batches.CanSkip() && !resume_root_.empty() &&
+        if (resume_every_steps_ > 0 && batches.CanSkip() && resume_enabled_ &&
             gradient_accumulated_batches_ == 0 && !step.last && !ShouldStop()) {
             const int steps = OptimizerSteps();
             if (steps > 0 && steps % resume_every_steps_ == 0 && steps != last_mid_epoch_checkpoint_step_) {

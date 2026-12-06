@@ -151,7 +151,7 @@ scikit-learn and scipy (ctest `threshold_calibration_sklearn_parity`).
 **Keep 0.500 with the model** (the threshold shown) and **Keep the temperature
 with the model** (or Platt's sigmoid, the isotonic fit) keep the decision with the
 trained model: the next test applies it and says so ("This test used the
-model's kept temperature 0.804"), the checkpoint's `metadata.json` and an
+model's kept temperature 0.804"), the checkpoint (its `decision.json`) and an
 export carry it (`decision`), and the local inference server's
 `/v1/predict` returns each row's calibrated `probabilities` and its
 `predicted` class by the kept threshold (`/v1/model` shows the decision).

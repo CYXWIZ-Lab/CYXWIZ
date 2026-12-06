@@ -1,6 +1,8 @@
 #include "core/training_executor.h"
 #include "core/training_randomness.h"
-#include "core/checkpoint_manager.h"
+#include "core/executable_model.h"
+#include "core/training_checkpoint.h"
+#include "format_one_checkpoint_fixture.h"
 #include "core/debug_run_paths.h"
 #include "core/ner_sequence_builder.h"
 #include "core/execution_device_preferences.h"
@@ -105,22 +107,28 @@ Result Run(const std::filesystem::path& path,DeviceType device,int seed,int data
                 "seed provenance must survive event eviction and trace reload");
         std::filesystem::copy_file(GetDebugRunRoot()/"current_training_trace.json",path/"training_trace.json",
                                    std::filesystem::copy_options::overwrite_existing);
-        CheckpointManager checkpoints(path.string());
-        const auto saved=checkpoints.SaveCheckpoint(*executor.GetModel(),nullptr,result.metrics,"provenance");
-        Require(!saved.empty(),"checkpoint write");
-        const auto loaded=checkpoints.LoadCheckpoint(*executor.GetModel(),nullptr,"provenance");
-        Require(loaded&&loaded->randomness.model_seed==expected_seed&&loaded->randomness.dataloader_seed==data_seed,"checkpoint seed roundtrip");
-        {std::string open_error;const auto view=OpenCheckpoint(saved,open_error);
-         Require(view&&!view->Summary().can_resume,"seed must not advertise exact resume: "+open_error);}
-        const auto metadata_path=std::filesystem::path(saved)/"metadata.json";
-        nlohmann::json metadata;
-        {std::ifstream file(metadata_path);file>>metadata;}
-        auto legacy=metadata;legacy.erase("randomness");
-        {std::ofstream file(metadata_path);file<<legacy.dump(2);Require(file.good(),"legacy fixture write");}
-        const auto historical=checkpoints.LoadCheckpoint(*executor.GetModel(),nullptr,"provenance");
-        Require(historical&&historical->randomness.model_seed==-1&&historical->randomness.dataloader_seed==-1,
-                "historical checkpoints must load with unknown/unset seed provenance");
-        {std::ofstream file(metadata_path);file<<metadata.dump(2);Require(file.good(),"restore fixture provenance");}
+        // A best checkpoint records the run's seeds (randomness is derived
+        // from them; a checkpoint never stores generator state).
+        SequentialExecutableModel checkpointed(std::shared_ptr<SequentialModel>(executor.GetModel(),[](SequentialModel*){}));
+        TrainingCheckpointState state;
+        state.identity.run_id="provenance";
+        state.runtime.model_seed=result.metrics.randomness.model_seed;
+        state.runtime.dataloader_seed=result.metrics.randomness.dataloader_seed;
+        state.runtime.model_seed_drawn=result.metrics.randomness.model_seed_drawn;
+        std::string checkpoint_error;
+        const auto saved=path/TrainingBestCheckpointName(2);
+        Require(SaveTrainingCheckpoint(saved,CheckpointKind::Best,checkpointed,*executor.GetOptimizer(),state,checkpoint_error),
+                "checkpoint write: "+checkpoint_error);
+        const auto view=OpenCheckpoint(saved,checkpoint_error);
+        Require(view&&view->Record().randomness.model_seed==expected_seed&&view->Record().randomness.dataloader_seed==data_seed,
+                "checkpoint seed roundtrip: "+checkpoint_error);
+        Require(view&&!view->Summary().can_resume,"a best checkpoint must not advertise exact resume");
+        // A format 1.0 checkpoint from before seeds were recorded.
+        const auto historical_folder=path/"historical"/"best";
+        Require(test::WriteFormatOneCheckpoint(historical_folder,executor.GetModel()->GetParameters()),"legacy fixture write");
+        const auto historical=OpenCheckpoint(historical_folder,checkpoint_error);
+        Require(historical&&historical->Record().randomness.model_seed==-1&&historical->Record().randomness.dataloader_seed==-1,
+                "historical checkpoints must load with unknown/unset seed provenance: "+checkpoint_error);
     }catch(...){error=std::current_exception();}});
     worker.join();plugin::PluginTrainingHookManager::Instance().RemoveByPlugin("model-seed-test");
     if(error)std::rethrow_exception(error);

@@ -1,5 +1,7 @@
 #include "core/arrow_dataset.h"
-#include "core/checkpoint_manager.h"
+#include "core/executable_model.h"
+#include "core/training_checkpoint.h"
+#include <cyxwiz/optimizers/sgd.h>
 #include "core/sequence_arrow_batcher.h"
 #include "core/test_executor.h"
 #include "core/test_manager.h"
@@ -69,13 +71,25 @@ int main(int argc, char** argv) {
         const auto directory = std::filesystem::temp_directory_path() /
             ("cyxwiz_test_device_" + std::to_string(
                 std::chrono::steady_clock::now().time_since_epoch().count()));
-        cyxwiz::CheckpointManager checkpoint(directory.string());
         auto initial = MakeModel(config.output_size);
-        cyxwiz::TrainingMetrics saved;
-        saved.current_epoch = 1;
-        Check(!checkpoint.SaveCheckpoint(*initial, nullptr, saved, "best").empty(), "checkpoint save");
+        std::string checkpoint_error;
+        {
+            cyxwiz::SequentialExecutableModel saving(initial);
+            cyxwiz::SGDOptimizer optimizer(0.1);
+            cyxwiz::TrainingCheckpointState state;
+            state.identity.run_id = "device-handoff";
+            state.runtime.completed_epoch = 1;
+            Check(cyxwiz::SaveTrainingCheckpoint(directory / cyxwiz::TrainingBestCheckpointName(1),
+                                                 cyxwiz::CheckpointKind::Best, saving, optimizer, state,
+                                                 checkpoint_error),
+                  ("checkpoint save: " + checkpoint_error).c_str());
+        }
         auto model = MakeModel(config.output_size);
-        Check(checkpoint.LoadCheckpoint(*model, nullptr, "best").has_value(), "checkpoint load");
+        {
+            cyxwiz::SequentialExecutableModel loading(model);
+            const auto view = cyxwiz::OpenCheckpoint(directory / cyxwiz::TrainingBestCheckpointName(1), checkpoint_error);
+            Check(view && view->LoadModel(loading, checkpoint_error), ("checkpoint load: " + checkpoint_error).c_str());
+        }
         cyxwiz::TestExecutor reference(config, dataset, "", cyxwiz::TestDatasetScope::EntireProvidedDataset);
         reference.SetModel(model);
         reference.Test(2);

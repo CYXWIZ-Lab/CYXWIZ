@@ -29,7 +29,6 @@
 
 namespace cyxwiz {
 
-class CheckpointManager;
 class TrainingGenerationPreview;
 struct GenerationPreviewPoint;
 
@@ -309,14 +308,19 @@ public:
     // when a node's reservation ends (TOFIX118 gap 6).
     void StopWithCheckpoint();
 
+    // The run folder (TOFIX242 2.6d) holds the run's checkpoints, its best
+    // (best-EEEE) and its resume checkpoints: checkpoint_dir/<run id>, a
+    // resumed run's own folder (it adopts the run id), or this folder (a
+    // job's). Set before Train.
+    void SetRunFolder(std::filesystem::path folder) { run_folder_override_ = std::move(folder); }
     // Resume checkpoints (TOFIX118 P4e). Enable before Train: a checkpoint is
-    // written under `root` at every epoch end (the newest `keep` are kept).
-    // With `every_optimizer_steps` > 0, sequence (language-model) epochs are
-    // also checkpointed every that many optimizer steps (P4e-2).
-    void EnableResumeCheckpoints(std::filesystem::path root, RunIdentity identity, int keep = 2,
-                                 int every_optimizer_steps = 0);
+    // written in the run folder at every epoch end (the newest `keep` are
+    // kept). With `every_optimizer_steps` > 0, sequence (language-model)
+    // epochs are also checkpointed every that many optimizer steps (P4e-2).
+    void EnableResumeCheckpoints(RunIdentity identity, int keep = 2, int every_optimizer_steps = 0);
     // Continue from a checkpoint: Train restores it after building the model
-    // and starts at the epoch after it (refused for a different graph).
+    // and starts at the epoch after it (refused for a different graph), in
+    // the checkpoint's run folder, with the run's best.
     void SetResumeFrom(std::filesystem::path checkpoint);
     // Called after each resume checkpoint is written: its folder, the epoch it
     // belongs to (the completed epoch at an epoch end, the epoch in progress
@@ -482,8 +486,11 @@ private:
     // Graph lr_schedule (optimizer node): attached when the first epoch knows
     // its batch count, because the schedule is defined over optimizer updates.
     bool graph_schedule_pending_ = false;
-    // Resume checkpoints (TOFIX118 P4e).
-    std::filesystem::path resume_root_;
+    // Resume checkpoints (TOFIX118 P4e) and the run folder (2.6d).
+    bool resume_enabled_ = false;
+    std::filesystem::path run_folder_override_;
+    std::filesystem::path run_folder_;
+    std::optional<TrainingBestRecord> best_record_;  // the run's best checkpoint so far
     RunIdentity resume_identity_;
     int resume_keep_ = 2;
     std::filesystem::path resume_from_;
@@ -510,7 +517,6 @@ private:
     double range_batch_loss_ = 0.0;
     std::filesystem::path generation_preview_dir_;
     std::string generation_preview_run_id_;
-    CheckpointManager* generation_preview_checkpoints_ = nullptr;
     long long last_generation_preview_step_ = -1;
     // Runs one pass, with the best checkpoint's weights swapped in when asked
     // and available; returns false when cancelled.
@@ -528,8 +534,14 @@ private:
     // The run's preparation a checkpoint keeps: its label policy, the Train
     // role's transform and the Data Split (TOFIX242 2.6b, 2.4 Q17).
     PreparationManifest CheckpointPreparation() const;
-    // Writes resume-<epoch>-<batch> under resume_root_; false = not saved.
+    // The run's state for a checkpoint taken now (both kinds).
+    TrainingCheckpointState CheckpointStateNow(int completed_epoch, const std::optional<TrainingEpochProgress>& in_epoch);
+    // Writes resume-<epoch>-<batch> in the run folder; false = not saved.
     bool SaveResumeCheckpoint(int completed_epoch, const std::optional<TrainingEpochProgress>& in_epoch);
+    // Writes best-<epoch> in the run folder and makes it the run's best (the
+    // older best goes unless a kept resume checkpoint names it); false = not
+    // saved.
+    bool SaveBestCheckpoint(int epoch, float val_loss);
     bool empty_validation_reported_ = false;  // warned once per run
     int training_epochs_ = 1;
     void AttachGraphScheduleIfPending(size_t batches_per_epoch);

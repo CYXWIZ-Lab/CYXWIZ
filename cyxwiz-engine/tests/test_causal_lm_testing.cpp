@@ -4,7 +4,8 @@
 #include "core/test_executor.h"
 #include "core/arrow_dataset.h"
 #include "core/sequence_arrow_batcher.h"
-#include "core/checkpoint_manager.h"
+#include "core/executable_model.h"
+#include "core/training_checkpoint.h"
 #include "core/node_executors/text_tokenizer_operator.h"
 #include <filesystem>
 #include <map>
@@ -140,8 +141,12 @@ int main(int argc, char** argv) {
             Check(built.ok(),"checkpoint model build");
             auto model=std::shared_ptr<cyxwiz::SequentialModel>(std::move(built.model));
             const std::filesystem::path checkpoint=fixture.at("checkpoint").get<std::string>();
-            cyxwiz::CheckpointManager manager(checkpoint.parent_path().string());
-            Check(manager.LoadCheckpoint(*model,nullptr,checkpoint.filename().string()).has_value(),"checkpoint load");
+            {
+                std::string load_error;
+                cyxwiz::SequentialExecutableModel loading(model);
+                const auto view=cyxwiz::OpenCheckpoint(checkpoint,load_error);
+                Check(view && view->LoadModel(loading,load_error),("checkpoint load: "+load_error).c_str());
+            }
             Json results=Json::array();
             for(int batch_size:{2,7}) {
                 cyxwiz::TestExecutor test(config,dataset,"target_ids",cyxwiz::TestDatasetScope::ConfiguredTestSplit);

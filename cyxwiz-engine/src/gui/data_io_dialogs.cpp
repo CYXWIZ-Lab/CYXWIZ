@@ -1219,13 +1219,13 @@ void DataLoaderDialog::RenderStartFrom() {
                 const std::string& root = cyxwiz::ProjectManager::Instance().GetProjectRoot();
                 if (!root.empty()) start = (std::filesystem::path(root) / "checkpoints").string();
             }
-            if (auto picked = cyxwiz::FileDialogs::SelectFolder("Choose a checkpoint folder (.../train-<id>/best)",
+            if (auto picked = cyxwiz::FileDialogs::SelectFolder("Choose a checkpoint or run folder (.../train-<id>)",
                                                                 start.empty() ? nullptr : start.c_str())) {
                 CopyToBuffer(initialize_from_checkpoint_, sizeof(initialize_from_checkpoint_), *picked);
                 has_changes_ = true;
             }
         }
-        hint = "A checkpoint folder from an earlier run (e.g. .../train-<id>/best). Its weights are this model's "
+        hint = "A checkpoint folder from an earlier run (e.g. .../train-<id>/best-0007), or the run's folder (its best). Its weights are this model's "
                "starting point and every layer keeps training on this data. Optimizer, schedule, epochs and seed "
                "start fresh. Layer names, shapes and the tokenizer must match.";
     } else if (start_from_ == 2) {

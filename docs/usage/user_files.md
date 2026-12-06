@@ -49,8 +49,12 @@ used for your files: uninstalling removes it.
 
 ## Checkpoints
 
-A resume checkpoint is a folder such as `resume-0004-0000000` (continue at
-epoch 4, batch 0). It holds everything the run needs to continue exactly:
+A run's checkpoints are folders in its run folder, `checkpoints/<run>/`: its
+best (`best-0003`, the epoch it holds; a newer best replaces it) and its
+resume checkpoints (`resume-0004-0000000`: continue at epoch 4, batch 0).
+Both have the same layout, and a resume checkpoint names the run's best, so a
+continued run ends on the best of the whole run. A checkpoint holds
+everything the run needs to continue exactly:
 
 | File | What it is |
 | --- | --- |
@@ -58,7 +62,7 @@ epoch 4, batch 0). It holds everything the run needs to continue exactly:
 | `model/parameters.bin` | The model's weights, BatchNorm's running statistics too |
 | `optimizer/state.bin` | The optimizer's whole state (Adam's moments, the step counts) |
 | `scheduler.json` | The learning rate schedule's state (a run with a schedule) |
-| `runtime.json` | The plan (epochs, batch size, gradient accumulation, device), where the run is (epoch, batch, optimizer step), the seeds, early stopping and the metric histories |
+| `runtime.json` | The plan (epochs, batch size, gradient accumulation, device), where the run is (epoch, batch, optimizer step), the seeds, early stopping, the run's best checkpoint so far and the metric histories |
 | `preparation.json` | How the run read its data: the classes and their numbering, the class weights, the target transform and Normalize, the Data Split |
 | `tokenizer/` | Text runs: the tokenizer the model was trained with |
 | `graph.cyxgraph`, `datasets.json` | The graph and the data files the run trained on |
@@ -68,7 +72,9 @@ The random draws are not stored: every epoch and batch draws from the run's
 seeds, so the seeds are enough. A file that changed after the checkpoint was
 written (its SHA-256 differs) stops the checkpoint from opening.
 
-A resume checkpoint written by an older Engine cannot continue a run exactly:
+A checkpoint written by an older Engine (a `best` folder with a
+`metadata.json`) opens read only: for testing and as a start point. A resume
+checkpoint written by an older Engine cannot continue a run exactly:
 resuming from it is refused with the reason. A server node that finds one in a job's folder starts the
 job fresh and keeps the folder as `older-<name>`.
 

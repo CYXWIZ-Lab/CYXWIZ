@@ -75,6 +75,16 @@ struct TrainingEpochProgress {
     SequenceTagMetrics metrics;
 };
 
+// The run's best checkpoint as a resume checkpoint names it: a resumed run
+// adopts it and verifies it is still the same (its manifest's SHA-256).
+struct TrainingBestRecord {
+    std::string folder;           // best-EEEE, in the run folder
+    std::string checkpoint_id;
+    std::string manifest_sha256;
+    int epoch = 0;
+    float val_loss = 0.0f;
+};
+
 // runtime.json: where the run is and what it has done.
 struct TrainingResumeRuntime {
     TrainingRunPlan plan;
@@ -94,6 +104,7 @@ struct TrainingResumeRuntime {
     std::vector<float> val_loss_history, val_accuracy_history, val_mae_history, val_rmse_history;
     std::vector<double> learning_rate_history;
     std::optional<TrainingEpochProgress> in_epoch;  // set: taken inside an epoch
+    std::optional<TrainingBestRecord> best;         // the run's best so far (resume checkpoints)
 };
 
 // Who the checkpoint belongs to; resume refuses a different graph or data.
@@ -254,12 +265,13 @@ std::optional<CheckpointMetadata> LoadWarmStartCheckpoint(const std::filesystem:
                                                           IExecutableModel& model,
                                                           const std::string& expected_tokenizer_sha256,
                                                           std::string& error);
-// Keeps the newest `keep_resume` resume checkpoints of a run folder.
+// Keeps the newest `keep_resume` resume checkpoints of a run folder, its
+// newest best, and every best a kept resume checkpoint names.
 void PruneRunCheckpoints(const std::filesystem::path& run_folder, int keep_resume);
 
 // Writes (an empty `decision_json`: removes) the kept decision of a
 // checkpoint folder: decision.json beside the manifest. "" when written,
-// else why not.
+// else why not (a checkpoint of format 1.0 is read only).
 std::string WriteCheckpointDecision(const std::filesystem::path& checkpoint, const std::string& decision_json);
 
 // The scheduler payload's JSON (scheduler.json).
@@ -274,6 +286,8 @@ std::optional<PreparationManifest> PreparationManifestFromJson(const std::string
 // = continue at epoch EEEE, batch BBBBBBB (an epoch-end checkpoint of epoch
 // e is resume-(e+1)-0000000).
 std::string TrainingResumeCheckpointName(int epoch, int next_batch);
+// A best checkpoint's folder: best-EEEE, the epoch it holds.
+std::string TrainingBestCheckpointName(int epoch);
 
 // Epoch seed derived from a run seed (SplitMix64 of seed and epoch).
 std::uint64_t TrainingEpochSeed(std::uint64_t run_seed, int epoch);

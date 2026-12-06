@@ -3,7 +3,7 @@
 // One reader (TOFIX242 2.6c): a checkpoint of format 1.0 or a checkpoint v2
 // (a resume checkpoint too), or a run folder's best; a format 1.0 checkpoint
 // saved before BatchNorm kept its running statistics is refused, not filled.
-#include "core/checkpoint_manager.h"
+#include "format_one_checkpoint_fixture.h"
 #include "core/executable_model.h"
 #include "core/model_builder.h"
 #include "core/training_checkpoint.h"
@@ -68,16 +68,12 @@ int main() {
         const fs::path run = fs::temp_directory_path() / "cyxwiz_warm_start_test" / "train-1";
         fs::remove_all(run.parent_path());
         auto source = Model(3);
-        {
-            CheckpointManager manager(run.string());
-            manager.SetProvenance("abc123", 256, "");
-            Require(!manager.SaveCheckpoint(*source, nullptr, TrainingMetrics{}, "best").empty(), "save");
-        }
+        // A format 1.0 best, as an older Engine wrote it, naming its tokenizer.
         const fs::path best = run / "best";
+        Require(test::WriteFormatOneCheckpoint(best, source->GetParameters(),
+                                               {{"tokenizer_sha256", "abc123"}, {"context", 256}}),
+                "save");
         auto metadata = ReadJson(best / "metadata.json");
-        Require(metadata.value("tokenizer_sha256", "") == "abc123", "tokenizer provenance written");
-        Require(metadata.value("context", 0) == 256, "context provenance written");
-        Require(!metadata.contains("initialized_from"), "no warm-start provenance on a fresh run");
 
         // Weights arrive exactly; the source checkpoint's learning rate is not applied.
         std::string error;
@@ -144,14 +140,18 @@ int main() {
                     "a checkpoint v2's tokenizer is its identity: " + error);
         }
 
-        // The new run records where it started.
+        // The new run records where it started (runtime.json).
         {
-            CheckpointManager manager((run.parent_path() / "train-2").string());
-            manager.SetProvenance("abc123", 512, best.string());
-            Require(!manager.SaveCheckpoint(*target, nullptr, TrainingMetrics{}, "best").empty(), "save warm-started");
-            const auto reloaded = manager.LoadCheckpoint(*Model(3), nullptr, "best");
-            Require(reloaded && reloaded->initialized_from == best.string() && reloaded->context == 512 &&
-                    reloaded->tokenizer_sha256 == "abc123", "provenance round trip");
+            TrainingCheckpointState state;
+            state.identity.run_id = "train-2";
+            state.runtime.initialized_from = best.string();
+            SequentialExecutableModel executable(target);
+            AdamOptimizer optimizer(0.01);
+            const fs::path warm = run.parent_path() / "train-2" / TrainingBestCheckpointName(1);
+            Require(SaveTrainingCheckpoint(warm, CheckpointKind::Best, executable, optimizer, state, error),
+                    "save warm-started: " + error);
+            const auto reloaded = OpenCheckpoint(warm, error);
+            Require(reloaded && reloaded->Record().initialized_from == best.string(), "provenance round trip: " + error);
         }
         // BatchNorm's running statistics are state, not trained: named as
         // such, saved with the weights; a checkpoint from before they were
@@ -169,8 +169,7 @@ int main() {
             Require(bn->GetParameters().count("layer1.running_mean") == 1, "state is saved with the weights");
             Require(bn->GetGradients().count("layer1.running_mean") == 0, "state has no gradient");
             const fs::path bn_run = run.parent_path() / "train-bn";
-            CheckpointManager manager(bn_run.string());
-            Require(!manager.SaveCheckpoint(*bn, nullptr, TrainingMetrics{}, "best").empty(), "save BatchNorm model");
+            Require(test::WriteFormatOneCheckpoint(bn_run / "best", bn->GetParameters()), "save BatchNorm model");
             const fs::path manifest_path = bn_run / "best" / "model" / "manifest.json";
             auto manifest = ReadJson(manifest_path);
             manifest.erase("layer1_running_mean.bin");
@@ -215,12 +214,19 @@ int main() {
             }
             Require(others_moved, "the layers that are not frozen still train");
 
-            const fs::path frozen_run = run.parent_path() / "train-frozen";
-            CheckpointManager manager(frozen_run.string());
-            Require(!manager.SaveCheckpoint(*frozen, nullptr, TrainingMetrics{}, "best").empty(), "save frozen model");
+            const fs::path frozen_best = run.parent_path() / "train-frozen" / TrainingBestCheckpointName(3);
+            {
+                SequentialExecutableModel executable(frozen);
+                AdamWOptimizer frozen_optimizer(0.05, 0.9, 0.999, 1e-8, 0.1);
+                Require(SaveTrainingCheckpoint(frozen_best, CheckpointKind::Best, executable, frozen_optimizer,
+                                               TrainingCheckpointState{RunIdentity{"train-frozen"}}, error),
+                        "save frozen model: " + error);
+            }
             auto reloaded = Model(3);
-            Require(manager.LoadCheckpoint(*reloaded, nullptr, "best").has_value(),
-                    "the checkpoint loads into a model with nothing frozen: " + manager.GetLastError());
+            SequentialExecutableModel reloaded_executable(reloaded);
+            const auto frozen_view = OpenCheckpoint(frozen_best, error);
+            Require(frozen_view && frozen_view->LoadModel(reloaded_executable, error),
+                    "the checkpoint loads into a model with nothing frozen: " + error);
             Require(Weights(*reloaded) == after, "the checkpoint holds the frozen layer's weights too");
         }
         fs::remove_all(run.parent_path());

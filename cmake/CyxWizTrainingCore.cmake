@@ -70,7 +70,6 @@ set(CYXWIZ_TRAINING_EXECUTOR_HARNESS_SOURCES
     ${_cyxwiz_engine_src}/core/cache_prune.cpp
     ${_cyxwiz_engine_src}/core/parquet_arrow_batcher.cpp
     ${_cyxwiz_engine_src}/core/dataset_base.cpp
-    ${_cyxwiz_engine_src}/core/checkpoint_manager.cpp
     ${_cyxwiz_engine_src}/core/weight_file.cpp
     ${_cyxwiz_engine_src}/core/weight_match.cpp
     ${_cyxwiz_engine_src}/core/weight_start.cpp

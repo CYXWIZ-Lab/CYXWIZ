@@ -20,6 +20,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <set>
 #include <sstream>
 
 namespace cyxwiz {
@@ -143,6 +144,12 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
              {"dataloader_seed_drawn", r.dataloader_seed_drawn}}},
            {"data_order_exact", r.data_order_exact},
            {"initialized_from", r.initialized_from},
+           {"best", r.best ? json{{"folder", r.best->folder},
+                                  {"checkpoint_id", r.best->checkpoint_id},
+                                  {"manifest_sha256", r.best->manifest_sha256},
+                                  {"epoch", r.best->epoch},
+                                  {"val_loss", r.best->val_loss}}
+                           : json(nullptr)},
            {"early_stopping",
             {{"best_val_loss", r.best_val_loss_set ? json(r.best_val_loss) : json(nullptr)},
              {"epochs_without_improvement", r.epochs_without_improvement}}},
@@ -191,6 +198,16 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     r.dataloader_seed_drawn = rng.at("dataloader_seed_drawn").get<bool>();
     r.data_order_exact = j.at("data_order_exact").get<bool>();
     r.initialized_from = j.at("initialized_from").get<std::string>();
+    if (!j.at("best").is_null()) {
+        const auto& b = j.at("best");
+        TrainingBestRecord best;
+        best.folder = b.at("folder").get<std::string>();
+        best.checkpoint_id = b.at("checkpoint_id").get<std::string>();
+        best.manifest_sha256 = b.at("manifest_sha256").get<std::string>();
+        best.epoch = b.at("epoch").get<int>();
+        best.val_loss = b.at("val_loss").get<float>();
+        r.best = best;
+    }
     const auto& early = j.at("early_stopping");
     r.best_val_loss_set = !early.at("best_val_loss").is_null();
     r.best_val_loss = r.best_val_loss_set ? early.at("best_val_loss").get<float>()
@@ -912,27 +929,18 @@ std::string WriteCheckpointDecision(const fs::path& checkpoint, const std::strin
             fs::rename(temporary, path);
             return "";
         }
-        // A checkpoint of format 1.0: the decision inside its metadata.json.
-        const fs::path path = dir / "metadata.json";
-        json j;
-        {
-            std::ifstream in(path);
-            if (!in.is_open()) return "the checkpoint has no readable metadata.json (" + path.string() + ")";
-            in >> j;
-        }
-        if (decision_json.empty()) j.erase("decision");
-        else j["decision"] = json::parse(decision_json);
-        const fs::path temporary = dir / "metadata.json.tmp";
-        {
-            std::ofstream out(temporary);
-            out << j.dump(2);
-            if (!out.good()) return "could not write " + temporary.string();
-        }
-        fs::rename(temporary, path);
-        return "";
+        if (fs::exists(dir / "metadata.json", ec))
+            return "a checkpoint from an older Engine (format 1.0) is read only";
+        return "no checkpoint at " + dir.string();
     } catch (const std::exception& error) {
         return error.what();
     }
+}
+
+std::string TrainingBestCheckpointName(int epoch) {
+    char name[24];
+    std::snprintf(name, sizeof(name), "best-%04d", epoch);
+    return name;
 }
 
 std::string TrainingResumeCheckpointName(int epoch, int next_batch) {
@@ -1076,8 +1084,19 @@ std::optional<CheckpointMetadata> LoadWarmStartCheckpoint(const fs::path& checkp
 void PruneRunCheckpoints(const fs::path& run_folder, int keep_resume) {
     std::error_code ec;
     const auto found = RunCheckpoints(run_folder, "resume-");
-    for (size_t i = 0; i + static_cast<size_t>(std::max(0, keep_resume)) < found.size(); ++i) {
-        fs::remove_all(found[i], ec);
+    const size_t keep = std::min(found.size(), static_cast<size_t>(std::max(0, keep_resume)));
+    for (size_t i = 0; i + keep < found.size(); ++i) fs::remove_all(found[i], ec);
+    // The bests the kept resume checkpoints name stay, and the newest.
+    std::set<std::string> named;
+    for (size_t i = found.size() - keep; i < found.size(); ++i) {
+        std::ifstream in(found[i] / kRuntimePath, std::ios::binary);
+        const json runtime = json::parse(in, nullptr, false);
+        if (runtime.is_object() && runtime.contains("best") && runtime["best"].is_object())
+            named.insert(runtime["best"].value("folder", std::string()));
+    }
+    const auto bests = RunCheckpoints(run_folder, "best-");
+    for (size_t i = 0; i + 1 < bests.size(); ++i) {
+        if (!named.count(bests[i].filename().string())) fs::remove_all(bests[i], ec);
     }
 }
 

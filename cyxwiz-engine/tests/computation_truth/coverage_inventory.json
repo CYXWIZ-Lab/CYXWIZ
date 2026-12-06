@@ -66,7 +66,7 @@
    "kind": "optimizer",
    "header": "cyxwiz-backend/include/cyxwiz/optimizers/adam.h",
    "status": "covered",
-   "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss; 3-step fixture; Adam after global-norm clipping (host, device, fused StepTogether) incl. NaN/Inf norms; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export",
+   "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss; 3-step fixture; Adam after global-norm clipping (host, device, fused StepTogether) incl. NaN/Inf norms; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export; the restored best checkpoint (weights + optimizer state) continues as torch.optim after load_state_dict, one step, and holds its state at the best step",
    "evidence": [
     {
      "test": "test_computation_truth_optimizer_trajectory",
@@ -100,6 +100,13 @@
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
       "models/gru_regressor"
+     ]
+    },
+    {
+     "test": "test_training_checkpoint",
+     "fixture": "best_restore_pytorch.json",
+     "cases": [
+      "cases/adam"
      ]
     }
    ],
@@ -2289,7 +2296,7 @@
    "kind": "optimizer",
    "header": "cyxwiz-backend/include/cyxwiz/optimizers/sgd.h",
    "status": "covered",
-   "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss (momentum; Nesterov + weight decay); 3-step momentum fixture; Linear/Dense SGD updates; regularization-node SGD runs (weight decay, Nesterov) through TrainingExecutor; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export",
+   "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss (momentum; Nesterov + weight decay); 3-step momentum fixture; Linear/Dense SGD updates; regularization-node SGD runs (weight decay, Nesterov) through TrainingExecutor; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export; the restored best checkpoint (weights + optimizer state) continues as torch.optim after load_state_dict, one step, and holds its state at the best step",
    "evidence": [
     {
      "test": "test_computation_truth_optimizer_trajectory",
@@ -2327,6 +2334,13 @@
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
       "models/mlp_batchnorm"
+     ]
+    },
+    {
+     "test": "test_training_checkpoint",
+     "fixture": "best_restore_pytorch.json",
+     "cases": [
+      "cases/sgd_momentum"
      ]
     }
    ],

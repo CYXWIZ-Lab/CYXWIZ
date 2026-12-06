@@ -397,7 +397,8 @@ int main(int argc, char** argv) {
         Check(executor != nullptr, "the run is made: " + error);
         cyxwiz::RunIdentity identity;
         identity.run_id = "v2-for-testing";
-        executor->EnableResumeCheckpoints(work_dir / "v2_for_testing_run", identity, 5);
+        executor->SetRunFolder(work_dir / "v2_for_testing_run");
+        executor->EnableResumeCheckpoints(identity, 5);
         cyxwiz::TrainingMetrics trained;
         executor->Train(2, 2, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { trained = m; });
         Check(trained.terminal_status == "completed" && trained.has_test_metrics,
