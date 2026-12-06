@@ -531,11 +531,13 @@ void CheckComputePathEndToEnd(const cyxwiz::TrainingConfiguration& config, const
     };
     const std::string off = "Neural providers turned off. Unset CYXWIZ_DISABLE_NEURAL_PROVIDERS and start again to use them.";
 
-    if (provider_required && !provider_here) {
+    // Shipped or experimental: a build without the provider (OpenCL's is not
+    // released) cannot keep to its path, and says so in the record.
+    if (provider_expected && !provider_here) {
         const cyxwiz::NeuralProviderAbsence absence =
             cyxwiz::WhyNoNeuralProviderServes({device.type, device.id}, cyxwiz::NeuralOp::GruForward);
         Check(!registry_required, std::string("CYXWIZ_EXPECT_PATH=registry, but the provider the registry of record "
-                                              "ships for this device is absent: ") + absence.Sentence());
+                                              "expects for this device is absent: ") + absence.Sentence());
         std::cout << "    with the provider: not checked, " << expected->provider_id << " cannot be asked here ("
                   << absence.Sentence() << ")\n";
     } else {
