@@ -85,4 +85,8 @@ heard before you trust it.
 - Split audio by speaker or by file: [Split images and audio](../user-guide/data-studio/split-images-and-audio.md)
 - Early stopping and the best checkpoint: [Checkpoints, early stopping and resume](../user-guide/training/checkpoints-and-early-stopping.md)
 - Look at signals in Data Studio: [Signal processing](../user-guide/data-studio/signal-processing.md)
+- Tell positive, neutral and negative speakers apart by their tone: the
+  example `examples/cyxgraph/call_center_sentiment.cyxgraph` trains this kind
+  of graph on acted emotional speech (CREMA-D); `call_center_sentiment.md`
+  beside it says how to download and sort the clips
 - [Train a time-series forecaster](time-series-forecasting.md)

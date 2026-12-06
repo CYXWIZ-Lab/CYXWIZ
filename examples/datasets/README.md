@@ -35,3 +35,15 @@ measure a model: point the graph's Data Input at the full dataset for that.
 - `patients_missing.csv` (`make_patients_missing.py`): 300 made-up rows with
   empty cells, NaN and rows without a label, for the missing-values example
   (`cyxgraph/missing_values_fix.cyxgraph`).
+
+## Downloaded, not shipped
+
+- `speech_sentiment/` (`make_speech_sentiment.py`): acted emotional speech
+  from CREMA-D (91 actors, 16 kHz WAV; github.com/CheyneyComputerScience/CREMA-D,
+  ODbL 1.0, clips under DbCL 1.0), sorted into `positive/` (happy),
+  `neutral/` and `negative/` (anger, disgust, fear, sadness), 1,087 clips per
+  class by default (about 250 MB; `--max-per-class N` for less, `--all` for
+  all 7,442). For the call-centre sentiment example
+  (`cyxgraph/call_center_sentiment.cyxgraph`, see `call_center_sentiment.md`
+  there). The folder is git-ignored and not in release packages: run the
+  script once.
