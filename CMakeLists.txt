@@ -502,7 +502,7 @@ endif()
 if(CYXWIZ_BUILD_ENGINE)
     add_subdirectory(redist/bootstrapper)
     add_subdirectory(cyxwiz-engine)
-    target_link_libraries(cyxwiz-engine PRIVATE
+    target_link_libraries(cyxwiz-engine-objects PUBLIC
         cyxwiz-backend-pack-maintenance
         cyxwiz-backend-pack-service
         cyxwiz-runtime-bootstrap
