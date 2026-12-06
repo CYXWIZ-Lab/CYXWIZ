@@ -5304,6 +5304,11 @@ set_target_properties(test_device_random PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${
 if(Python3_EXECUTABLE)
     add_test(NAME random_sources_check
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_random_sources.py" "${CMAKE_SOURCE_DIR}")
+    # ArrayFire state carried from one training step to the next (running
+    # statistics, optimizer state, accumulators) is evaluated where it is
+    # updated, and no af::eval takes two or more arrays (use EvalArrays).
+    add_test(NAME carried_state_eval_check
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_carried_state_eval.py" "${CMAKE_SOURCE_DIR}")
     # Every icon macro (icons.h and the node icon pack headers) draws the glyph
     # its comment names in its font file; skipped where fontTools is missing.
     add_test(NAME icon_headers_check
@@ -8183,6 +8188,19 @@ target_compile_definitions(test_computation_truth_batchnorm1d PRIVATE
     CYXWIZ_BATCHNORM1D_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/batchnorm1d_pytorch.json"
     NOMINMAX)
 set_target_properties(test_computation_truth_batchnorm1d PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+
+# ===== Test: validation passes keep their time over a long run (state carried across steps is evaluated) =====
+add_executable(test_carried_state_long_run
+    tests/test_carried_state_long_run.cpp
+    src/core/training_health.cpp
+)
+target_link_libraries(test_carried_state_long_run PRIVATE cyxwiz-backend)
+target_include_directories(test_carried_state_long_run PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
+target_compile_definitions(test_carried_state_long_run PRIVATE NOMINMAX)
+set_target_properties(test_carried_state_long_run PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME carried_state_long_run COMMAND test_carried_state_long_run)
+set_tests_properties(carried_state_long_run PROPERTIES ENVIRONMENT "CYXWIZ_TEST_ARRAYFIRE_BACKEND=cpu")
 
 # ===== Test: observation/reward normalisation vs Stable-Baselines3's VecNormalize (TOFIX195 S4.3a) =====
 add_executable(test_computation_truth_vec_normalize
