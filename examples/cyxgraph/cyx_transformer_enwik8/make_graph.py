@@ -16,6 +16,12 @@ The committed graph is this script's output with its defaults; run it again
 to change a setting.
 
   py -3.12 -I make_graph.py [--epochs 2] [--width 192] [--repeat 4] [--layout entry-exit|cyx-stack]
+
+The baselines beside it, ordinary Transformer Decoder nodes with everything
+else the same:
+
+  py -3.12 -I make_graph.py --layout plain --blocks 6 --out plain_decoder_6.cyxgraph
+  py -3.12 -I make_graph.py --layout plain --blocks 3 --out plain_decoder_3.cyxgraph
 """
 import argparse
 import json
@@ -35,8 +41,10 @@ parser.add_argument("--batch", type=int, default=32)
 parser.add_argument("--context", type=int, default=128)
 parser.add_argument("--width", type=int, default=192)
 parser.add_argument("--heads", type=int, default=4)
-parser.add_argument("--layout", choices=["entry-exit", "cyx-stack"], default="entry-exit")
+parser.add_argument("--layout", choices=["entry-exit", "cyx-stack", "plain"], default="entry-exit",
+                    help="plain: --blocks ordinary Transformer Decoder nodes, the baseline to compare with")
 parser.add_argument("--cyx-nodes", type=int, default=3, help="Cyx nodes in the cyx-stack layout")
+parser.add_argument("--blocks", type=int, default=6, help="Transformer Decoder nodes in the plain layout")
 parser.add_argument("--repeat", type=int, default=None,
                     help="passes per Cyx node (default: 4 for entry-exit, 2 for cyx-stack; both are 6 block passes)")
 parser.add_argument("--step-signal", choices=["step_embedding", "input_injection", "none"], default="step_embedding")
@@ -44,6 +52,8 @@ parser.add_argument("--vocab", type=int, default=256, help="vocabulary cap: 4 sp
 args = parser.parse_args()
 if args.repeat is None:
     args.repeat = 4 if args.layout == "entry-exit" else 2
+# Each layout keeps its checkpoints apart, so a baseline never overwrites the Cyx model.
+run_name = f"plain_decoder_{args.blocks}" if args.layout == "plain" else "cyx_transformer_enwik8"
 
 # A path inside the repository is written relative to it, as the other
 # examples do; the Engine finds it from the graph's folder.
@@ -88,7 +98,7 @@ nodes = [
         "batch_size": str(args.batch), "epochs": str(args.epochs), "shuffle": "true", "seed": "42",
         "drop_last": "false", "num_workers": "0", "grad_accum_steps": "1", "log_interval": "50",
         "validation_freq": "1", "early_stopping_patience": "5", "save_best_checkpoint": "true",
-        "checkpoint_dir": "checkpoints/cyx_transformer_enwik8", "create_causal_lm_targets": "true",
+        "checkpoint_dir": f"checkpoints/{run_name}", "create_causal_lm_targets": "true",
         "max_sequence_length": str(args.context), "sentence_id_column": "document_id",
         # Generation previews: the untrained model, then after every epoch.
         # Prompt + new characters stay inside the context.
@@ -109,6 +119,8 @@ if args.layout == "entry-exit":
     blocks = [(DECODER, "Entry block", dict(block)),
               (CYX_DECODER, f"Cyx loop x{args.repeat} ({args.step_signal})", looped),
               (DECODER, "Exit block", dict(block))]
+elif args.layout == "plain":
+    blocks = [(DECODER, f"Block {k}", dict(block)) for k in range(1, args.blocks + 1)]
 else:
     blocks = [(CYX_DECODER, f"Cyx {k} x{args.repeat} ({args.step_signal})", dict(looped))
               for k in range(1, args.cyx_nodes + 1)]
@@ -137,7 +149,10 @@ links.append({"id": len(links) + 1, "from_node": 4, "from_pin": 0, "from_pin_ind
 
 graph = {
     "version": "2.1", "framework": 0, "execution_mode": 0,
-    "workflow_description": "Character-level enwik8 with the Cyx Transformer Decoder (one block looped, one set of weights)",
+    "workflow_description": (
+        f"Character-level enwik8 with {args.blocks} ordinary Transformer Decoder blocks (the baseline)"
+        if args.layout == "plain" else
+        "Character-level enwik8 with the Cyx Transformer Decoder (one block looped, one set of weights)"),
     "data_boundary_version": 2, "classical_tree_table_contract_version": 2,
     "data_validator_contract_version": 2, "evaluation_table_contract_version": 2,
     "groups": [], "annotations": [],

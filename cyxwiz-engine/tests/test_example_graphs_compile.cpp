@@ -143,6 +143,8 @@ int main() {
         // The Cyx Transformer Decoder on enwik8 (TOFIX124); it reads
         // data/enwik8.zip as a Text file (TOFIX248), not shipped.
         root / "cyx_transformer_enwik8" / "cyx_transformer_enwik8.cyxgraph",
+        root / "cyx_transformer_enwik8" / "plain_decoder_6.cyxgraph",
+        root / "cyx_transformer_enwik8" / "plain_decoder_3.cyxgraph",
         root / "cats_dogs_resnet_scratch.cyxgraph",
         root / "cats_dogs_image_filter.cyxgraph",
         root / "cats_dogs_edges_channel.cyxgraph",

@@ -10,8 +10,10 @@ walks through it.
 
 | File | What it is |
 | --- | --- |
-| `make_graph.py` | Writes `cyx_transformer_enwik8.cyxgraph`; options `--repeat --step-signal --layout --epochs --width --heads --context --batch --vocab --chars --doc-chars --corpus` |
+| `make_graph.py` | Writes `cyx_transformer_enwik8.cyxgraph`; options `--repeat --step-signal --layout --blocks --epochs --width --heads --context --batch --vocab --chars --doc-chars --corpus` |
 | `cyx_transformer_enwik8.cyxgraph` | The graph, `make_graph.py` with its defaults (13 nodes) |
+| `plain_decoder_6.cyxgraph` | Baseline: 6 ordinary Transformer Decoder blocks (`--layout plain --blocks 6`): the Cyx model's computation, twice its block weights |
+| `plain_decoder_3.cyxgraph` | Baseline: 3 ordinary Transformer Decoder blocks (`--layout plain --blocks 3`): the Cyx model's block weights, half its computation |
 | `data/` | Where you put `enwik8.zip`; ignored by git (enwik8 is not shipped) |
 
 ## Run it
@@ -51,6 +53,17 @@ except norms, biases, embeddings and the step embedding.
 
 `--layout cyx-stack` writes three Cyx nodes of Repeat 2 in a row instead
 (the same 6 passes; each Cyx node has its own weights).
+
+## Compare with a normal decoder
+
+The two `plain_decoder_*` graphs are the same graph with ordinary
+Transformer Decoder nodes in place of the entry block, Cyx loop and exit
+block: the same data, block settings, optimizer, seed, split and generation
+prompts (sampling seed 7), so their losses and generated text compare
+directly with the Cyx model's. Each saves its checkpoints in its own folder
+(`checkpoints/plain_decoder_6`, `checkpoints/plain_decoder_3`). Train one,
+then compare validation loss after the same epoch, and the generation
+previews for the same prompt.
 
 ## A run
 

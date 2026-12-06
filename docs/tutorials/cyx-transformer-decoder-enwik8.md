@@ -170,6 +170,14 @@ py -3 -I make_graph.py --epochs 4 --width 256
 
 Compare two runs by their validation loss after the same number of epochs.
 
+To compare with a normal decoder, the example folder also has
+`plain_decoder_6.cyxgraph` (6 ordinary Transformer Decoder blocks: the same
+computation as the Cyx model, twice its block weights) and
+`plain_decoder_3.cyxgraph` (3 blocks: the same weights, half the
+computation). Everything else is the same, including the generation
+prompts and seed, so the generated text compares directly
+(`make_graph.py --layout plain --blocks N` writes them).
+
 ## Export
 
 **PyTorch** export writes the Cyx node as a `RepeatedDecoderBlock` that
