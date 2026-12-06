@@ -74,9 +74,40 @@ elseif(CMAKE_BUILD_TYPE MATCHES Release)
     message(STATUS "Release build - Optimizations enabled")
 endif()
 
+# Build speed (TOFIX242 step B). Committed here so every branch builds the same way.
+# CYXWIZ_COMPILE_JOBS caps the compiler processes of one build, so the machine
+# stays usable while it builds: logical processors - 4 on machines with more
+# than 8, every processor on smaller ones (build servers).
+cmake_host_system_information(RESULT _cyxwiz_cores QUERY NUMBER_OF_LOGICAL_CORES)
+if(_cyxwiz_cores GREATER 8)
+    math(EXPR _cyxwiz_compile_jobs "${_cyxwiz_cores} - 4")
+else()
+    set(_cyxwiz_compile_jobs ${_cyxwiz_cores})
+endif()
+set(CYXWIZ_COMPILE_JOBS ${_cyxwiz_compile_jobs} CACHE STRING
+    "Compiler processes one build runs at once (default: logical processors - 4 above 8)")
+set(CYXWIZ_LINK_JOBS 2 CACHE STRING "Ninja generators: links one build runs at once")
+# Visual Studio: one pool of CYXWIZ_COMPILE_JOBS compiler processes for the
+# whole solution (MSBuild's MultiToolTask), however many projects MSBuild builds
+# at once (-m), instead of /MP in every project times the MSBuild nodes.
+if(CMAKE_GENERATOR MATCHES "^Visual Studio")
+    list(APPEND CMAKE_VS_GLOBALS
+        "UseMultiToolTask=true"
+        "EnforceProcessCountAcrossBuilds=true"
+        "CL_MPCount=${CYXWIZ_COMPILE_JOBS}")
+endif()
+# Ninja: compiles and links in their own pools (a test links the whole Engine
+# library; links are memory heavy).
+if(CMAKE_GENERATOR MATCHES "Ninja")
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS
+        cyxwiz_compile=${CYXWIZ_COMPILE_JOBS} cyxwiz_link=${CYXWIZ_LINK_JOBS})
+    set(CMAKE_JOB_POOL_COMPILE cyxwiz_compile)
+    set(CMAKE_JOB_POOL_LINK cyxwiz_link)
+endif()
+
 # Compiler-specific flags
 if(MSVC)
-    add_compile_options(/W4 /WX- /MP)
+    add_compile_options(/W4 /WX- /MP${CYXWIZ_COMPILE_JOBS})
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 else()
     add_compile_options(-Wall -Wextra -Wpedantic)
