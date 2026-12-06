@@ -51,6 +51,7 @@ public:
     // indices, one-hot rows, or their numbers for a continuous loss) and
     // Normalize (a mean and std, or one pair per channel, TOFIX178 1.4).
     void SetRoleTransform(const RoleTransform& transform) override;
+    const RoleTransform* GetRoleTransform() const override { return targets_ ? &*targets_ : nullptr; }
     void SetFlatten(bool flatten) override;
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     void SetPhase(BatcherPhase phase) override;

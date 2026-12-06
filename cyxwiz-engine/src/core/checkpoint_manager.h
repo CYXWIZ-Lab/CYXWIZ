@@ -16,21 +16,9 @@ namespace cyxwiz {
 class IExecutableModel;
 
 /**
- * Checkpoint metadata stored alongside model weights
+ * Checkpoint metadata stored alongside model weights (CheckpointDataSplit:
+ * training_checkpoint.h)
  */
-// The Data Split a run trained with (absent in older checkpoints). Run Test
-// reads the test part from it, so a model is never tested on rows or images
-// it trained on when the graph's Data Split changed since.
-struct CheckpointDataSplit {
-    bool known = false;
-    float train = 0.8f, val = 0.1f, test = 0.1f;
-    bool stratified = false;
-    int seed = 42;
-    std::vector<std::string> excluded_files;  // images a Quality node left out
-    // The Data Split's own Shuffle (on in checkpoints that did not record it).
-    bool shuffle{true};
-};
-
 struct CheckpointMetadata {
     TrainingRandomness randomness; // Seed provenance, not random-stream continuation.
     // Training state
@@ -74,11 +62,6 @@ struct CheckpointMetadata {
     // The decision kept with the model (TOFIX129 D11): ModelDecision JSON, or empty.
     std::string decision_json;
 };
-
-// Writes (or with an empty `decision_json`, removes) the kept decision in a
-// checkpoint folder's metadata.json, leaving its other entries as they are.
-// "" when written, else why not.
-std::string WriteCheckpointDecision(const std::filesystem::path& checkpoint, const std::string& decision_json);
 
 /**
  * Read-only capability classification for one checkpoint.

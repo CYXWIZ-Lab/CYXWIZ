@@ -3,7 +3,7 @@
 #include "node_job_timing.h"
 #include "node_job_route.h"
 #include "node_data_dir.h"
-#include "core/training_resume_checkpoint.h"
+#include "core/training_checkpoint.h"
 #include "core/training_progress_estimate.h"
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
@@ -662,9 +662,25 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
                          "settings are used", job_id, key);
         }
     }
-    if (const auto latest = cyxwiz::FindLatestTrainingResumeCheckpoint(checkpoint_dir)) {
-        request.resume_from = "latest";
-        spdlog::info("Job {}: resuming from {}", job_id, latest->string());
+    // A checkpoint an older Engine wrote (runtime schema 1) cannot continue
+    // the job exactly (TOFIX242 2.6b): the job starts fresh, and the folder is
+    // kept aside as older-<name> so the new run's checkpoints are the ones
+    // found after the next restart.
+    while (const auto latest = cyxwiz::FindRunCheckpoint(checkpoint_dir, cyxwiz::RunCheckpoint::LatestResume)) {
+        std::string open_error;
+        const auto view = cyxwiz::OpenCheckpoint(*latest, open_error);
+        if (view && view->Summary().can_resume) {
+            request.resume_from = "latest";
+            spdlog::info("Job {}: resuming from {}", job_id, latest->string());
+            break;
+        }
+        const auto aside = latest->parent_path() / ("older-" + latest->filename().string());
+        std::error_code moved;
+        std::filesystem::rename(*latest, aside, moved);
+        spdlog::warn("Job {}: the checkpoint {} cannot continue the job: {}; the job starts fresh{}", job_id,
+                     latest->string(), view ? view->Summary().resume_refusal : open_error,
+                     moved ? "" : " (the folder is kept as " + aside.filename().string() + ")");
+        if (moved) break;
     }
 
     cyxwiz::GraphTrainingJobCallbacks callbacks;

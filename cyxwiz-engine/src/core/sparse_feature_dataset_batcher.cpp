@@ -585,6 +585,7 @@ std::vector<std::string> SparseFeatureDatasetBatcher::ClassNames() const {
 }
 
 void SparseFeatureDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
+    role_transform_ = transform;
     if (transform.form == TargetForm::OneHot && transform.classes == 0) {
         throw std::invalid_argument(
             "SparseFeatureDatasetBatcher one-hot width must be positive");

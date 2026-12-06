@@ -361,31 +361,6 @@ std::string CheckpointManager::GenerateCheckpointName(const TrainingMetrics& met
     return ss.str();
 }
 
-std::string WriteCheckpointDecision(const fs::path& checkpoint, const std::string& decision_json) {
-    try {
-        const fs::path dir = fs::is_directory(checkpoint) ? checkpoint : checkpoint.parent_path();
-        const fs::path path = dir / "metadata.json";
-        json j;
-        {
-            std::ifstream in(path);
-            if (!in.is_open()) return "the checkpoint has no readable metadata.json (" + path.string() + ")";
-            in >> j;
-        }
-        if (decision_json.empty()) j.erase("decision");
-        else j["decision"] = json::parse(decision_json);
-        const fs::path temporary = dir / "metadata.json.tmp";
-        {
-            std::ofstream out(temporary);
-            out << j.dump(2);
-            if (!out.good()) return "could not write " + temporary.string();
-        }
-        fs::rename(temporary, path);
-        return "";
-    } catch (const std::exception& error) {
-        return error.what();
-    }
-}
-
 bool CheckpointManager::SaveMetadata(const fs::path& dir, const CheckpointMetadata& metadata) {
     try {
         json j;

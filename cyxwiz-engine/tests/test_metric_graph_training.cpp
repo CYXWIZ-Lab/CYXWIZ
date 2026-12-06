@@ -26,7 +26,7 @@
 #include "../src/core/test_executor.h"
 #include "../src/core/training_export_metadata.h"
 #include "../src/core/training_executor.h"
-#include "../src/core/training_resume_checkpoint.h"
+#include "../src/core/training_checkpoint.h"
 #include "route_qualification_test_fixture.h"
 
 #include <cyxwiz/device.h>

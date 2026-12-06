@@ -165,6 +165,10 @@ public:
     // normalised. A batcher that reads a label refuses its first batch
     // without one.
     virtual void SetRoleTransform(const RoleTransform& transform) = 0;
+    // The role transform the batcher reads with (SetRoleTransform's), or
+    // null: none set, or a batcher that takes none (token windows). A run's
+    // checkpoint keeps its Train role's (TOFIX242 2.6b).
+    virtual const RoleTransform* GetRoleTransform() const { return nullptr; }
     virtual void SetFlatten(bool flatten) = 0;
     virtual void SetBatchInspectionEnabled(bool /*enable*/) {}
     virtual void SetDropLast(bool /*drop_last*/) {}
@@ -307,6 +311,7 @@ public:
     // Normalize. Its label policy must be the one the batcher was made with.
     // Throws when a continuous target's column is missing.
     void SetRoleTransform(const RoleTransform& transform) override;
+    const RoleTransform* GetRoleTransform() const override { return role_transform_ ? &*role_transform_ : nullptr; }
     // The classes in label order (TOFIX242 2.4e, L5): the label policy's
     // (texts, renumbered numbers), else the names a label column of class
     // numbers carries (a Text Tokenizer's); none for a continuous target.
@@ -341,6 +346,7 @@ private:
     std::shared_ptr<class ArrowDataset> dataset_;
     std::string label_column_;
     std::shared_ptr<const LabelPolicy> label_policy_;
+    std::optional<RoleTransform> role_transform_;  // SetRoleTransform's
     size_t batch_size_;
     bool shuffle_;
     bool is_training_;

@@ -121,6 +121,7 @@ public:
     // (a continuous target's ordered columns), the excluded columns and
     // Normalize. Its label policy must be the one the batcher was made with.
     void SetRoleTransform(const RoleTransform& transform) override;
+    const RoleTransform* GetRoleTransform() const override { return role_transform_ ? &*role_transform_ : nullptr; }
     // The classes in label order, as ArrowDatasetBatcher names them.
     std::vector<std::string> ClassNames() const override;
     void SetFlatten(bool flatten) override { flatten_ = flatten; }
@@ -247,6 +248,7 @@ private:
     // class through it (a text label too, which needs one). Null: a number
     // label read as a whole class number.
     std::shared_ptr<const LabelPolicy> label_policy_;
+    std::optional<RoleTransform> role_transform_;  // SetRoleTransform's
 };
 
 } // namespace cyxwiz

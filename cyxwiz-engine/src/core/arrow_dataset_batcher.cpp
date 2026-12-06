@@ -400,6 +400,7 @@ void ArrowDatasetBatcher::SetTargetColumns(size_t width) {
 }
 
 void ArrowDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
+    role_transform_ = transform;
     if (transform.labels && transform.labels != label_policy_)
         throw std::logic_error("ArrowDatasetBatcher: the role transform's label policy is not the run's policy "
                                "this batcher was made with");

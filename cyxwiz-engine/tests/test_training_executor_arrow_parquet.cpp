@@ -2432,7 +2432,7 @@ void TestSequenceNaNNoCheckpoint() {
 
     auto batcher = std::make_unique<cyxwiz::SequenceBatcher>(built.samples, built.batcher_config);
     cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Sequence(std::move(batcher), built.tag_vocabulary.Values()));
-    cyxwiz::TrainingResumeIdentity identity;
+    cyxwiz::RunIdentity identity;
     identity.run_id = "sequence-nan-checkpoint";
     executor.EnableResumeCheckpoints(work / "resume", identity, 20, 1);
     constexpr int kPoisonAfter = 4;

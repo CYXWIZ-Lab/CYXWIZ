@@ -123,6 +123,7 @@ public:
         StopWorker();
         source_->SetRoleTransform(transform);
     }
+    const RoleTransform* GetRoleTransform() const override { return source_->GetRoleTransform(); }
 
     void SetFlatten(bool flatten) override {
         StopWorker();

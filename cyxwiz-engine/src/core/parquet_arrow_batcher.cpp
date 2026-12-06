@@ -788,6 +788,7 @@ size_t ParquetArrowBatcher::GetNumBatches() const {
 // -----------------------------------------------------------------------------
 
 void ParquetArrowBatcher::SetRoleTransform(const RoleTransform& transform) {
+    role_transform_ = transform;
     if (transform.labels && transform.labels != label_policy_)
         throw std::logic_error("ParquetArrowBatcher: the role transform's label policy is not the run's policy "
                                "this batcher was made with");

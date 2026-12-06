@@ -1,5 +1,5 @@
 #include "../src/core/arrow_dataset.h"
-#include "../src/core/checkpoint_payload_io.h"
+#include "../src/core/training_checkpoint.h"
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/execution_device_context.h"
 #include "../src/core/execution_device_preferences.h"
@@ -258,34 +258,16 @@ void TestEpochCadencePersistedResume(
               source_state->scheduler_state.last_step == 2,
           "StepLR lifecycle state should retain absolute cursors");
 
-    const auto payload_root = work_dir / "scheduler-payload";
-    cyxwiz::CheckpointPayloadDescriptor descriptor;
-    const auto* source_scheduler = source.GetScheduler();
-    Check(source_scheduler != nullptr,
-          "configured executor should expose its scheduler state owner");
-    Check(cyxwiz::SaveSchedulerPayloadV2(
-              payload_root,
-              "scheduler/state.bin",
-              *source_scheduler,
-              descriptor,
-              error),
-          "StepLR scheduler payload should save: " + error);
-
+    // Through a checkpoint's scheduler.json (training_checkpoint.h).
+    const auto loaded = cyxwiz::SchedulerResumeStateFromJson(
+        cyxwiz::SchedulerResumeStateJson(*source_state), error);
+    Check(loaded.has_value(), "StepLR state should read back from scheduler.json: " + error);
     cyxwiz::SGDOptimizer payload_optimizer(
         static_cast<double>(config.learning_rate));
     cyxwiz::StepLR payload_scheduler(&payload_optimizer, 1, 0.5);
-    Check(cyxwiz::LoadSchedulerPayloadV2(
-              payload_root, descriptor, payload_scheduler, error),
-          "StepLR scheduler payload should load: " + error);
-    cyxwiz::SchedulerState loaded_scheduler_state;
-    Check(payload_scheduler.ExportState(loaded_scheduler_state, error),
-          "loaded StepLR state should export: " + error);
-
-    cyxwiz::TrainingSchedulerResumeState resume_state;
-    resume_state.scheduler_state = std::move(loaded_scheduler_state);
-    resume_state.completed_epochs = source_state->completed_epochs;
-    resume_state.completed_optimizer_steps =
-        source_state->completed_optimizer_steps;
+    Check(payload_scheduler.ImportState(loaded->scheduler_state, error),
+          "StepLR state from scheduler.json should import: " + error);
+    const cyxwiz::TrainingSchedulerResumeState& resume_state = *loaded;
 
     auto resumed_config = MakeConfig(work_dir / "resumed-checkpoints");
     cyxwiz::TrainingExecutor resumed(resumed_config, cyxwiz::RunBatchers::Table(dataset, "label"));

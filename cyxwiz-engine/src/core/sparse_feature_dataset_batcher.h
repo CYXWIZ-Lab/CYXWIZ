@@ -86,6 +86,7 @@ public:
     // a label set 1..K is numbered from 0; none: the label is read as a
     // whole class number). Throws for a Normalize std of 0.
     void SetRoleTransform(const RoleTransform& transform) override;
+    const RoleTransform* GetRoleTransform() const override { return role_transform_ ? &*role_transform_ : nullptr; }
     // The classes in label order (TOFIX242 2.4e, L5): the set's names of its
     // label codes, in the label policy's order when it numbered them; none
     // for a continuous target.
@@ -151,6 +152,7 @@ private:
     bool batch_inspection_enabled_ = false;
     bool sparse_feature_output_ = false;
     std::shared_ptr<const LabelPolicy> label_policy_;
+    std::optional<RoleTransform> role_transform_;  // SetRoleTransform's
 
     MaterializationMemoryContext memory_context_;
     MaterializationMemoryEstimate dense_batch_memory_estimate_;

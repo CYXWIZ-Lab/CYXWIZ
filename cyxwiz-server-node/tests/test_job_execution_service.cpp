@@ -23,7 +23,7 @@
 #include "core/job_admission.h"
 #include "../src/node_data_dir.h"
 #include "../src/node_doctor.h"
-#include "core/training_resume_checkpoint.h"
+#include "core/training_checkpoint.h"
 #include "../src/node_job_timing.h"
 #include "core/compute_runtime_paths.h"
 #include "core/training_benchmark.h"
@@ -961,7 +961,7 @@ TEST_CASE("A job re-sent after an interruption resumes from its checkpoints", "[
     run_job(interrupted, true);
     CHECK_FALSE(interrupted.success);
     CHECK(interrupted.checkpoints_reported >= 1);
-    CHECK(cyxwiz::FindLatestTrainingResumeCheckpoint(checkpoints).has_value());
+    CHECK(cyxwiz::FindRunCheckpoint(checkpoints, cyxwiz::RunCheckpoint::LatestResume).has_value());
 
     Run resent;
     run_job(resent, false);

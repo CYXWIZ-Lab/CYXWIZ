@@ -6065,6 +6065,13 @@ add_executable(test_warm_start_checkpoint
 configure_training_executor_harness(test_warm_start_checkpoint)
 add_test(NAME WarmStartCheckpoint COMMAND test_warm_start_checkpoint)
 
+# ===== Test: checkpoint v2, one format for best and resume (TOFIX242 2.6) =====
+add_executable(test_training_checkpoint
+    tests/test_training_checkpoint.cpp
+    ${CYXWIZ_TRAINING_EXECUTOR_HARNESS_SOURCES})
+configure_training_executor_harness(test_training_checkpoint)
+add_test(NAME TrainingCheckpoint COMMAND test_training_checkpoint)
+
 # ===== Test: the tokenizer kept in every checkpoint (TOFIX159) =====
 add_executable(test_checkpoint_tokenizer
     tests/test_checkpoint_tokenizer.cpp

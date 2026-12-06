@@ -77,6 +77,7 @@ public:
     // indices, one-hot rows, or their numbers for a continuous loss) and the
     // Normalize node's mean and std (after each clip's own z-score).
     void SetRoleTransform(const RoleTransform& transform) override;
+    const RoleTransform* GetRoleTransform() const override { return targets_ ? &*targets_ : nullptr; }
     void SetFlatten(bool flatten) override;
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     void SetPhase(BatcherPhase phase) override;

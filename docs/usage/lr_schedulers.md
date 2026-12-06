@@ -72,9 +72,10 @@ Each refusal is reported on the scheduler node.
 
 ## Resume and export
 
-- Resume checkpoints store the scheduler's state; a resumed run continues the
+- Resume checkpoints store the scheduler's state (`scheduler.json`, with how
+  many epochs and optimizer steps it has counted); a resumed run continues the
   schedule where it stopped. A checkpoint from a run without a scheduler cannot
-  resume a run that has one.
+  resume a run that has one. See [Checkpoints](user_files.md#checkpoints).
 - The PyTorch export writes the scheduler (`scheduler = optim.lr_scheduler...`)
   and steps it once per epoch (`scheduler.step(val_loss)` for Reduce LR). The
   TensorFlow and Keras exports do not write the graph's optimizer yet, so they

@@ -678,6 +678,8 @@ void TrainingExecutor::Train(
     CrashRunRecorder::Instance().MarkBackendEvent(
         "ExecutionDeviceContext.Bind", execution_context.Describe());
     RecordRunExecutionDeviceBind(execution_context, training_run_id, "TrainingExecutor");
+    resume_execution_device_ =
+        execution_context.effective_backend + ":" + std::to_string(execution_context.effective_device_id);
     const auto execution_placement_plan =
         BuildExecutionPlacementPlan(config_, execution_context);
     training_trace.RecordPlacementPlan(
@@ -885,6 +887,12 @@ void TrainingExecutor::Train(
     // with (RunIgnoreIndex); the loss and the metrics read it here.
     label_policy_ =
         batchers_.sequences ? SequenceLabelPolicy(config_, batchers_.sequence_labels.size()) : roles.labels;
+    train_role_transform_.reset();
+    if (active_train_ibatcher) {
+        if (const RoleTransform* transform = active_train_ibatcher->GetRoleTransform()) {
+            train_role_transform_ = *transform;
+        }
+    }
     try {
         if (IsBalancedClassWeightRequest(config_) && (!label_policy_ || label_policy_->class_weights.empty()))
             throw std::runtime_error(
@@ -1202,16 +1210,7 @@ void TrainingExecutor::Train(
                                       static_cast<int>(config_.sequence_batch.enabled ? config_.input_size : 0),
                                       initialized_from);
     checkpoint_manager->SetTokenizer(CheckpointTokenizerFromConfig(config_));
-    CheckpointDataSplit split;
-    split.known = true;
-    split.train = config_.train_ratio;
-    split.val = config_.val_ratio;
-    split.test = config_.test_ratio;
-    split.stratified = config_.stratified;
-    split.seed = config_.split_seed;
-    split.shuffle = config_.dataset_roles.policy.shuffle;
-    split.excluded_files = config_.image_excluded_files;
-    checkpoint_manager->SetDataSplit(std::move(split));
+    checkpoint_manager->SetDataSplit(CheckpointPreparation().data_split);
 
     generation_preview_.reset();
     generation_preview_checkpoints_ = nullptr;
@@ -1239,20 +1238,24 @@ void TrainingExecutor::Train(
     int start_epoch = 1;
     int run_model_seed = GetLiveMetrics().randomness.model_seed;
     resume_total_epochs_ = epochs;
+    resume_batch_size_ = batch_size;
     resume_model_seed_ = run_model_seed;
     resume_best_val_loss_ = best_val_loss;
     resume_epochs_without_improvement_ = epochs_without_improvement;
     pending_epoch_resume_.reset();
     last_mid_epoch_checkpoint_step_ = -1;
     if (!resume_from_.empty()) {
-        TrainingResumeRuntime restored;
-        TrainingResumeIdentity checkpoint_identity;
+        // One reader (TOFIX242 2.6b): a checkpoint of runtime schema 1 is
+        // refused here with the reason (it opens for testing only).
         std::string resume_error;
-        if (!LoadTrainingResumeCheckpoint(resume_from_, *model_, *optimizer_, restored, checkpoint_identity,
-                                          resume_error)) {
+        const auto checkpoint = OpenCheckpoint(resume_from_, resume_error);
+        TrainingCheckpointState resumed_state;
+        if (!checkpoint || !checkpoint->LoadTrainingState(*model_, *optimizer_, resumed_state, resume_error)) {
             fail_run("resume_failed: " + resume_error);
             return;
         }
+        const TrainingResumeRuntime& restored = resumed_state.runtime;
+        const RunIdentity& checkpoint_identity = resumed_state.identity;
         if (!resume_identity_.graph_fingerprint.empty() && checkpoint_identity.graph_fingerprint != "unrecorded" &&
             checkpoint_identity.graph_fingerprint != resume_identity_.graph_fingerprint) {
             fail_run("resume_failed: the checkpoint belongs to a different graph");
@@ -1262,11 +1265,11 @@ void TrainingExecutor::Train(
             // Attached at build (a scheduler node or one set on the executor):
             // continue from the checkpoint's scheduler state.
             std::string scheduler_error;
-            if (!restored.scheduler) {
+            if (!resumed_state.scheduler) {
                 fail_run("resume_failed: the checkpoint has no scheduler state, but this run has a scheduler");
                 return;
             }
-            if (!scheduler_controller_->Restore(*restored.scheduler, scheduler_error)) {
+            if (!scheduler_controller_->Restore(*resumed_state.scheduler, scheduler_error)) {
                 fail_run("resume_failed: the scheduler state does not match this run's scheduler: " +
                          scheduler_error);
                 return;
@@ -1274,7 +1277,7 @@ void TrainingExecutor::Train(
             const double resumed_lr = scheduler_controller_->GetScheduler()->GetLR();
             UpdateMetrics([resumed_lr](TrainingMetrics& m) { m.learning_rate = resumed_lr; });
         } else {
-            graph_schedule_resume_ = restored.scheduler;
+            graph_schedule_resume_ = resumed_state.scheduler;
         }
         // A run that drew its own seeds continues the checkpoint's, so the
         // resumed epochs draw what the original run would have (TOFIX242 2.1b)
@@ -2387,7 +2390,7 @@ void TrainingExecutor::ConfigureWeightDecayExclusions() {
     else sgd->SetNoDecayParameters(std::move(excluded));
 }
 
-void TrainingExecutor::EnableResumeCheckpoints(std::filesystem::path root, TrainingResumeIdentity identity,
+void TrainingExecutor::EnableResumeCheckpoints(std::filesystem::path root, RunIdentity identity,
                                                int keep, int every_optimizer_steps) {
     resume_root_ = std::move(root);
     resume_identity_ = std::move(identity);
@@ -2395,12 +2398,35 @@ void TrainingExecutor::EnableResumeCheckpoints(std::filesystem::path root, Train
     resume_every_steps_ = std::max(0, every_optimizer_steps);
 }
 
+PreparationManifest TrainingExecutor::CheckpointPreparation() const {
+    PreparationManifest preparation;
+    preparation.label_policy = label_policy_;
+    preparation.role_transform = train_role_transform_;
+    auto& split = preparation.data_split;
+    split.known = true;
+    split.train = config_.train_ratio;
+    split.val = config_.val_ratio;
+    split.test = config_.test_ratio;
+    split.stratified = config_.stratified;
+    split.seed = config_.split_seed;
+    split.shuffle = config_.dataset_roles.policy.shuffle;
+    split.excluded_files = config_.image_excluded_files;
+    return preparation;
+}
+
 bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
                                             const std::optional<TrainingEpochProgress>& in_epoch) {
     const TrainingMetrics snapshot = GetMetrics();
-    TrainingResumeRuntime runtime;
+    TrainingCheckpointState state;
+    TrainingResumeRuntime& runtime = state.runtime;
+    runtime.plan.epochs = resume_total_epochs_;
+    runtime.plan.batch_size = resume_batch_size_;
+    runtime.plan.grad_accum_steps = training_contract::ClampGradientAccumulationSteps(config_.grad_accum_steps);
+    runtime.plan.validation_freq = std::max(1, config_.validation_freq);
+    runtime.plan.patience = std::max(0, config_.early_stopping_patience);
+    runtime.plan.execution_device = resume_execution_device_;
+    runtime.plan.strict = config_.strict_execution;
     runtime.completed_epoch = completed_epoch;
-    runtime.total_epochs = resume_total_epochs_;
     runtime.optimizer_step_count = snapshot.optimizer_step_count;
     runtime.scheduler_step_count = snapshot.scheduler_step_count;
     runtime.best_val_loss_set = std::isfinite(resume_best_val_loss_);
@@ -2408,7 +2434,10 @@ bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
     runtime.epochs_without_improvement = resume_epochs_without_improvement_;
     runtime.model_seed = resume_model_seed_;
     runtime.dataloader_seed = config_.dataloader_seed;
+    runtime.model_seed_drawn = snapshot.randomness.model_seed_drawn;
+    runtime.dataloader_seed_drawn = snapshot.randomness.dataloader_seed_drawn;
     runtime.data_order_exact = data_order_exact_;
+    runtime.initialized_from = snapshot.initialized_from;
     runtime.loss_history = snapshot.loss_history;
     runtime.accuracy_history = snapshot.accuracy_history;
     runtime.mae_history = snapshot.mae_history;
@@ -2423,22 +2452,27 @@ bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
     if (scheduler_controller_) {
         TrainingSchedulerResumeState scheduler_state;
         if (scheduler_controller_->ExportResumeState(scheduler_state, save_error)) {
-            runtime.scheduler = std::move(scheduler_state);
+            state.scheduler = std::move(scheduler_state);
         }
     }
-    TrainingResumeIdentity identity = resume_identity_;
+    RunIdentity& identity = state.identity;
+    identity = resume_identity_;
     if (identity.loss_type.empty() && loss_) identity.loss_type = loss_->GetName();
     if (identity.optimizer_type.empty()) {
         identity.optimizer_type = "node_type_" + std::to_string(static_cast<int>(config_.optimizer_type));
     }
+    if (identity.partition_fingerprint.empty())
+        identity.partition_fingerprint = config_.dataset_roles.manifest.manifest_fingerprint;
+    state.preparation = CheckpointPreparation();
+    state.tokenizer = CheckpointTokenizerFromConfig(config_);
     const auto directory = resume_root_ / (in_epoch ? TrainingResumeCheckpointName(in_epoch->epoch, in_epoch->next_batch)
                                                     : TrainingResumeCheckpointName(completed_epoch + 1, 0));
-    if (!SaveTrainingResumeCheckpoint(directory, identity, *model_, *optimizer_, runtime, save_error)) {
+    if (!SaveTrainingCheckpoint(directory, CheckpointKind::Resume, *model_, *optimizer_, state, save_error)) {
         spdlog::warn("TrainingExecutor: resume checkpoint {} not saved: {}", directory.string(), save_error);
         TrainingTraceCollector::Instance().RecordRuntimeEvent("ResumeCheckpoint.Failed", save_error);
         return false;
     }
-    PruneTrainingResumeCheckpoints(resume_root_, resume_keep_);
+    PruneRunCheckpoints(resume_root_, resume_keep_);
     UpdateMetrics([&](TrainingMetrics& m) { m.last_resume_checkpoint = directory.string(); });
     TrainingTraceCollector::Instance().RecordRuntimeEvent("ResumeCheckpoint.Saved", directory.string());
     if (resume_checkpoint_callback_) {

@@ -14,7 +14,7 @@
 #include "arrow_dataset.h"
 #include "training_scheduler_controller.h"
 #include "training_randomness.h"
-#include "training_resume_checkpoint.h"
+#include "training_checkpoint.h"
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/optimizer.h>
 #include <cyxwiz/sequential.h>
@@ -313,7 +313,7 @@ public:
     // written under `root` at every epoch end (the newest `keep` are kept).
     // With `every_optimizer_steps` > 0, sequence (language-model) epochs are
     // also checkpointed every that many optimizer steps (P4e-2).
-    void EnableResumeCheckpoints(std::filesystem::path root, TrainingResumeIdentity identity, int keep = 2,
+    void EnableResumeCheckpoints(std::filesystem::path root, RunIdentity identity, int keep = 2,
                                  int every_optimizer_steps = 0);
     // Continue from a checkpoint: Train restores it after building the model
     // and starts at the epoch after it (refused for a different graph).
@@ -456,12 +456,6 @@ public:
     std::optional<TrainingSchedulerResumeState>
     ExportSchedulerResumeState(std::string& error) const;
 
-    const LRScheduler* GetScheduler() const {
-        return scheduler_controller_
-            ? scheduler_controller_->GetScheduler()
-            : nullptr;
-    }
-
 private:
     TrainingConfiguration config_;
     RunBatchers batchers_;
@@ -490,7 +484,7 @@ private:
     bool graph_schedule_pending_ = false;
     // Resume checkpoints (TOFIX118 P4e).
     std::filesystem::path resume_root_;
-    TrainingResumeIdentity resume_identity_;
+    RunIdentity resume_identity_;
     int resume_keep_ = 2;
     std::filesystem::path resume_from_;
     std::optional<TrainingSchedulerResumeState> graph_schedule_resume_;
@@ -527,6 +521,13 @@ private:
     int resume_model_seed_ = -1;
     float resume_best_val_loss_ = 0.0f;
     int resume_epochs_without_improvement_ = 0;
+    int resume_batch_size_ = 0;
+    std::string resume_execution_device_;  // backend:device the run trains on
+    // The Train role's transform (its batcher's), kept in checkpoints.
+    std::optional<RoleTransform> train_role_transform_;
+    // The run's preparation a checkpoint keeps: its label policy, the Train
+    // role's transform and the Data Split (TOFIX242 2.6b, 2.4 Q17).
+    PreparationManifest CheckpointPreparation() const;
     // Writes resume-<epoch>-<batch> under resume_root_; false = not saved.
     bool SaveResumeCheckpoint(int completed_epoch, const std::optional<TrainingEpochProgress>& in_epoch);
     bool empty_validation_reported_ = false;  // warned once per run

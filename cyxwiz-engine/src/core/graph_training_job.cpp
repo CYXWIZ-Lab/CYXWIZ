@@ -12,7 +12,7 @@
 #include "pipeline_runtime_capabilities.h"
 #include "run_resolver.h"
 #include "sha256_digest.h"
-#include "training_resume_checkpoint.h"
+#include "training_checkpoint.h"
 
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
@@ -290,7 +290,7 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
     // Resume checkpoints (TOFIX118 P4e): the graph and data files identify the
     // run, so a checkpoint cannot be resumed into a different job.
     if (!request.resume_checkpoint_root.empty() || !request.resume_from.empty()) {
-        TrainingResumeIdentity identity;
+        RunIdentity identity;
         identity.run_id = "graph-job";
         identity.graph_json = request.graph_json;
         nlohmann::json files = nlohmann::json::object();
@@ -319,7 +319,7 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
         if (!request.resume_from.empty()) {
             std::filesystem::path from = request.resume_from;
             if (request.resume_from == "latest") {
-                const auto latest = FindLatestTrainingResumeCheckpoint(request.resume_checkpoint_root);
+                const auto latest = FindRunCheckpoint(request.resume_checkpoint_root, RunCheckpoint::LatestResume);
                 if (!latest) {
                     return Fail(TrainingFailureKind::DataError,
                                 "no resume checkpoint under " + request.resume_checkpoint_root);

@@ -60,6 +60,7 @@ public:
     size_t GetNumSamples() const override { return source_->GetNumSamples(); }
 
     void SetRoleTransform(const RoleTransform& transform) override { source_->SetRoleTransform(transform); }
+    const RoleTransform* GetRoleTransform() const override { return source_->GetRoleTransform(); }
     void SetFlatten(bool flatten) override { source_->SetFlatten(flatten); }
     void SetBatchInspectionEnabled(bool enable) override { source_->SetBatchInspectionEnabled(enable); }
     void SetDropLast(bool drop_last) override { source_->SetDropLast(drop_last); }

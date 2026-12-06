@@ -43,7 +43,7 @@
 #include "../../src/core/split_partitioning.h"
 #include "../../src/core/training_batcher_setup.h"
 #include "../../src/core/training_executor.h"
-#include "../../src/core/training_resume_checkpoint.h"
+#include "../../src/core/training_checkpoint.h"
 #include "../../src/core/training_trace_collector.h"
 
 #include <arrow/api.h>

@@ -47,6 +47,31 @@ With a project open, runs write into the project folder as before
 On Linux the per-user installation folder (`~/.local/share/cyxwiz`) is never
 used for your files: uninstalling removes it.
 
+## Checkpoints
+
+A resume checkpoint is a folder such as `resume-0004-0000000` (continue at
+epoch 4, batch 0). It holds everything the run needs to continue exactly:
+
+| File | What it is |
+| --- | --- |
+| `manifest.json` | The checkpoint's kind (`best` or `resume`), run, Engine and ArrayFire versions, the graph's, data's and Data Split's fingerprints, and every file below with its size and SHA-256. It is written last, so a checkpoint is complete or absent, and never changed |
+| `model/parameters.bin` | The model's weights, BatchNorm's running statistics too |
+| `optimizer/state.bin` | The optimizer's whole state (Adam's moments, the step counts) |
+| `scheduler.json` | The learning rate schedule's state (a run with a schedule) |
+| `runtime.json` | The plan (epochs, batch size, gradient accumulation, device), where the run is (epoch, batch, optimizer step), the seeds, early stopping and the metric histories |
+| `preparation.json` | How the run read its data: the classes and their numbering, the class weights, the target transform and Normalize, the Data Split |
+| `tokenizer/` | Text runs: the tokenizer the model was trained with |
+| `graph.cyxgraph`, `datasets.json` | The graph and the data files the run trained on |
+| `decision.json` | The threshold or calibration kept with the model (Results > Test); the one file that changes after training |
+
+The random draws are not stored: every epoch and batch draws from the run's
+seeds, so the seeds are enough. A file that changed after the checkpoint was
+written (its SHA-256 differs) stops the checkpoint from opening.
+
+A resume checkpoint written by an older Engine cannot continue a run exactly:
+resuming from it is refused with the reason. A server node that finds one in a job's folder starts the
+job fresh and keeps the folder as `older-<name>`.
+
 ## An installed Engine
 
 An installed Engine (started from the CyxWiz launcher, or from
