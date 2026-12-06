@@ -3296,7 +3296,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "than it was trained with; input_injection avoids that.\n\n"
         "Per-token exits (a token stops looping when it is done) were tested in CyxBlock A3 and are not "
         "in this node: they routed well, but a loop trained for fewer passes was as good at the same mean "
-        "depth. To spend fewer passes, train with a lower Repeat. Two-path attention is still being tested. "
+        "depth. To spend fewer passes, train with a lower Repeat. Two-path attention (a short window plus "
+        "a running summary of the text before it) was tested in CyxBlock A1 and is not in this node: it "
+        "was worse than full attention and added nothing over the window alone. "
         "Connected Memory is rejected, as on Transformer Decoder. On a GPU each pass's self-attention runs on "
         "the device's provider where one takes it. "
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",

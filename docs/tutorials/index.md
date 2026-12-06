@@ -72,6 +72,10 @@ These go further than the learning path. Take lessons 1 to 5 first.
 - [Compare two TF-IDF text classifiers](sentiment-text-classification.md):
   unigrams against unigrams and bigrams, stop words and negation, and a fair
   comparison. Needs your own labelled text CSV.
+- [Train a looped language model with the Cyx Transformer Decoder](cyx-transformer-decoder-enwik8.md):
+  a character-level model of Wikipedia text whose core is one decoder block
+  run four times with one set of weights. Downloads enwik8 with a script;
+  in practice needs a GPU.
 
 ## What the lessons use
 
@@ -86,6 +90,7 @@ These go further than the learning path. Take lessons 1 to 5 first.
 | Customer segments | `analysis/customer_segments_analysis.cyxgraph` | `customer_segments.csv` beside the graph: 248 made-up customers |
 | ResNet | `cats_dogs_resnet_scratch.cyxgraph` | Not shipped: a two-class image folder of your own |
 | TF-IDF | The two TF-IDF graphs in `Sentiment analysis/` | Not shipped: a labelled text CSV of your own |
+| Cyx Transformer Decoder | `cyx_transformer_enwik8/cyx_transformer_enwik8.cyxgraph` | Not shipped: enwik8, downloaded by the folder's `prepare_enwik8.py` |
 
 The samples are small so that every lesson trains in seconds to a few
 minutes on a CPU. They are for learning the Engine, not for judging a
