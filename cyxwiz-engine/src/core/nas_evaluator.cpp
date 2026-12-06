@@ -3,6 +3,7 @@
 #include "graph_compiler.h"
 #include "model_builder.h"
 #include "model_summary_presentation.h"
+#include <cyxwiz/portable_random.h>
 #include <cyxwiz/device.h>
 #include <spdlog/spdlog.h>
 #include <cmath>
@@ -171,8 +172,7 @@ gui::NodeType NASEvaluator::GetRandomLayerType(std::mt19937& rng, gui::NodeType 
     std::vector<gui::NodeType> types = {spatial ? neighbour : gui::NodeType::Dense, gui::NodeType::BatchNorm,
                                         gui::NodeType::Dropout};
     std::erase(types, except);
-    std::uniform_int_distribution<int> dist(0, static_cast<int>(types.size()) - 1);
-    return types[dist(rng)];
+    return types[cyxwiz::portable::UniformInt<int>(rng, 0, static_cast<int>(types.size()) - 1)];
 }
 
 gui::NodeType NASEvaluator::GetRandomActivation(std::mt19937& rng) {
@@ -183,8 +183,7 @@ gui::NodeType NASEvaluator::GetRandomActivation(std::mt19937& rng) {
         gui::NodeType::Swish,
         gui::NodeType::Mish
     };
-    std::uniform_int_distribution<int> dist(0, static_cast<int>(types.size()) - 1);
-    return types[dist(rng)];
+    return types[cyxwiz::portable::UniformInt<int>(rng, 0, static_cast<int>(types.size()) - 1)];
 }
 
 // ============================================================================
@@ -511,8 +510,7 @@ std::pair<std::vector<gui::MLNode>, std::vector<gui::NodeLink>> NASEvaluator::Mu
             MutationType::ChangeUnits,
             MutationType::ChangeActivation
         };
-        std::uniform_int_distribution<int> dist(0, static_cast<int>(types.size()) - 1);
-        mutation = types[dist(rng)];
+        mutation = types[cyxwiz::portable::UniformInt<int>(rng, 0, static_cast<int>(types.size()) - 1)];
     }
 
     std::vector<int> trainable = FindTrainableLayers(mutated_nodes);
@@ -523,15 +521,13 @@ std::pair<std::vector<gui::MLNode>, std::vector<gui::NodeLink>> NASEvaluator::Mu
         case MutationType::AddLayer: {
             // Add a new layer before a random trainable layer
             if (!trainable.empty()) {
-                std::uniform_int_distribution<int> dist(0, static_cast<int>(trainable.size()) - 1);
-                int target_idx = trainable[dist(rng)];
+                int target_idx = trainable[cyxwiz::portable::UniformInt<int>(rng, 0, static_cast<int>(trainable.size()) - 1)];
 
                 int new_node_id = GetNextNodeId(mutated_nodes);
                 int pin_id = GetNextPinId(mutated_nodes);
 
                 gui::NodeType new_type = GetRandomLayerType(rng, mutated_nodes[target_idx].type);
-                std::uniform_int_distribution<int> units_dist(32, 256);
-                gui::MLNode new_node = CreateLayerNode(new_type, new_node_id, pin_id, units_dist(rng));
+                gui::MLNode new_node = CreateLayerNode(new_type, new_node_id, pin_id, cyxwiz::portable::UniformInt<int>(rng, 32, 256));
                 const int target_id = mutated_nodes[target_idx].id;
 
                 // Splice the new layer into the links that fed the target:
@@ -555,8 +551,7 @@ std::pair<std::vector<gui::MLNode>, std::vector<gui::NodeLink>> NASEvaluator::Mu
         case MutationType::RemoveLayer: {
             // Remove a random trainable layer other than the head
             if (!body.empty()) {
-                std::uniform_int_distribution<int> dist(0, static_cast<int>(body.size()) - 1);
-                int remove_idx = body[dist(rng)];
+                int remove_idx = body[cyxwiz::portable::UniformInt<int>(rng, 0, static_cast<int>(body.size()) - 1)];
 
                 int node_id = mutated_nodes[remove_idx].id;
 
@@ -589,22 +584,19 @@ std::pair<std::vector<gui::MLNode>, std::vector<gui::NodeLink>> NASEvaluator::Mu
         case MutationType::ChangeUnits: {
             // Change units/filters of a random trainable layer other than the head
             if (!body.empty()) {
-                std::uniform_int_distribution<int> dist(0, static_cast<int>(body.size()) - 1);
-                int target_idx = body[dist(rng)];
+                int target_idx = body[cyxwiz::portable::UniformInt<int>(rng, 0, static_cast<int>(body.size()) - 1)];
 
                 auto& node = mutated_nodes[target_idx];
 
                 // Modify units or filters
                 if (node.parameters.count("units")) {
                     const int current = std::max(1, std::atoi(node.parameters["units"].c_str()));
-                    std::uniform_real_distribution<double> factor(0.5, 2.0);
-                    int new_units = static_cast<int>(current * factor(rng));
+                    int new_units = static_cast<int>(current * cyxwiz::portable::Uniform(rng, 0.5, 2.0));
                     new_units = std::max(16, std::min(1024, new_units));
                     node.parameters["units"] = std::to_string(new_units);
                 } else if (node.parameters.count("filters")) {
                     const int current = std::max(1, std::atoi(node.parameters["filters"].c_str()));
-                    std::uniform_real_distribution<double> factor(0.5, 2.0);
-                    int new_filters = static_cast<int>(current * factor(rng));
+                    int new_filters = static_cast<int>(current * cyxwiz::portable::Uniform(rng, 0.5, 2.0));
                     new_filters = std::max(8, std::min(512, new_filters));
                     node.parameters["filters"] = std::to_string(new_filters);
                 }
@@ -616,8 +608,7 @@ std::pair<std::vector<gui::MLNode>, std::vector<gui::NodeLink>> NASEvaluator::Mu
             // Replace a layer other than the head with another type that fits
             // there; it keeps its id and its pins, so its links stay.
             if (!body.empty()) {
-                std::uniform_int_distribution<int> dist(0, static_cast<int>(body.size()) - 1);
-                auto& node = mutated_nodes[body[dist(rng)]];
+                auto& node = mutated_nodes[body[cyxwiz::portable::UniformInt<int>(rng, 0, static_cast<int>(body.size()) - 1)]];
                 const gui::NodeType new_type = GetRandomLayerType(rng, node.type, node.type);
                 int units = 64;
                 const auto units_it = node.parameters.find("units");
@@ -643,8 +634,7 @@ std::pair<std::vector<gui::MLNode>, std::vector<gui::NodeLink>> NASEvaluator::Mu
             }
 
             if (!activation_indices.empty()) {
-                std::uniform_int_distribution<int> dist(0, static_cast<int>(activation_indices.size()) - 1);
-                int target_idx = activation_indices[dist(rng)];
+                int target_idx = activation_indices[cyxwiz::portable::UniformInt<int>(rng, 0, static_cast<int>(activation_indices.size()) - 1)];
 
                 gui::NodeType new_activation = GetRandomActivation(rng);
                 if (mutated_nodes[target_idx].type != new_activation) mutated_nodes[target_idx].parameters.clear();
@@ -684,9 +674,8 @@ std::pair<std::vector<gui::MLNode>, std::vector<gui::NodeLink>> NASEvaluator::Cr
     // Keeps one parent whole, chosen at random: splicing halves of two graphs
     // would need their links rewired, which this does not do.
     std::mt19937 rng(seed);
-    std::uniform_real_distribution<double> prob(0, 1);
 
-    if (prob(rng) < 0.5) {
+    if (cyxwiz::portable::Uniform01(rng) < 0.5) {
         return {parent1_nodes, parent1_links};
     } else {
         return {parent2_nodes, parent2_links};
@@ -768,18 +757,16 @@ NASSearchResult NASEvaluator::EvolveArchitecture(
         }
 
         // Fill rest with mutations and crossover
-        std::uniform_real_distribution<double> prob(0, 1);
 
         while (new_population.size() < static_cast<size_t>(config.population_size)) {
             // Tournament selection
-            std::uniform_int_distribution<int> select(0, static_cast<int>(scores.size()) / 2);
-            int parent1_idx = scores[select(rng)].second;
-            int parent2_idx = scores[select(rng)].second;
+            int parent1_idx = scores[cyxwiz::portable::UniformInt<int>(rng, 0, static_cast<int>(scores.size()) / 2)].second;
+            int parent2_idx = scores[cyxwiz::portable::UniformInt<int>(rng, 0, static_cast<int>(scores.size()) / 2)].second;
 
             auto [child_nodes, child_links] = population[parent1_idx];
 
             // Crossover
-            if (prob(rng) < config.crossover_rate) {
+            if (cyxwiz::portable::Uniform01(rng) < config.crossover_rate) {
                 std::tie(child_nodes, child_links) = Crossover(
                     population[parent1_idx].first, population[parent1_idx].second,
                     population[parent2_idx].first, population[parent2_idx].second,
@@ -787,7 +774,7 @@ NASSearchResult NASEvaluator::EvolveArchitecture(
             }
 
             // Mutation
-            if (prob(rng) < config.mutation_rate) {
+            if (cyxwiz::portable::Uniform01(rng) < config.mutation_rate) {
                 std::tie(child_nodes, child_links) = MutateArchitecture(
                     child_nodes, child_links, MutationType::Random, rng());
             }
