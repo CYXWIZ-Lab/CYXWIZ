@@ -771,11 +771,11 @@ int main() {
             std::ifstream input(path, std::ios::binary);
             return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
         };
-        const auto manifest_bytes = read(fixture / "manifest.json");
+        const auto python_manifest_bytes = read(fixture / "manifest.json");
         const auto signed_bytes = read(fixture / "signed.json");
-        const Json document = Json::parse(manifest_bytes, nullptr, false);
+        const Json document = Json::parse(python_manifest_bytes, nullptr, false);
         auto python_trust = BackendPackTrustStore::Load(fixture / "trusted-keys.json", error);
-        if (!Expect(!manifest_bytes.empty() && !signed_bytes.empty() && document.is_object(),
+        if (!Expect(!python_manifest_bytes.empty() && !signed_bytes.empty() && document.is_object(),
                     "the Python-signed plugin manifest fixture could not be read") ||
             !Expect(python_trust.has_value(), error.c_str()) ||
             !Expect(document["signed"].dump() == signed_bytes,
@@ -785,7 +785,7 @@ int main() {
         BackendPackCatalogEntry entry;
         entry.pack_id = document["signed"]["pack_id"].get<std::string>();
         entry.manifest_url = "https://downloads.cyxwiz.com/" + entry.pack_id + ".json";
-        entry.manifest_sha256 = Sha256(manifest_bytes);
+        entry.manifest_sha256 = Sha256(python_manifest_bytes);
         entry.signing_key_id = "pack-fixture";
         entry.support_status = BackendPackSupportStatus::Diagnostic;
         VerifiedBackendPackManifest python_manifest;

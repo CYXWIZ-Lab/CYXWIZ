@@ -218,6 +218,7 @@ inline bool LayerProviderShapesKnown(const TrainingConfiguration& config, size_t
         case gui::NodeType::RNN:
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::TransformerDecoder:
+        case gui::NodeType::CyxTransformerDecoder:
             return layer.input_shape.size() == 2;
         case gui::NodeType::Conv2D:
             return provider_placement_detail::SpatialInputShape(config, index).has_value();

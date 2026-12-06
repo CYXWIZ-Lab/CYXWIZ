@@ -129,6 +129,7 @@ inline std::optional<cyxwiz::GpuOperationFamily> OperationFamilyOfLayer(gui::Nod
             return F::Convolution2d;
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::TransformerDecoder:
+        case gui::NodeType::CyxTransformerDecoder:
             return ask == LayerProviderAsk::Never ? F::AttentionNormalization : F::FusedAttention;
         case gui::NodeType::Dense:
             return F::DenseMatmul;

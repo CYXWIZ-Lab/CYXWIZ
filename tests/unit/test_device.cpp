@@ -2968,7 +2968,7 @@ TEST_CASE("Run preflight never activates a stale saved hardware ordinal",
     CHECK(compatible.effective_backend == "arrayfire_cpu");
     CHECK(compatible.selection_fallback_applied);
     CHECK(compatible.error.find(
-              "physical device identity could not be resolved") !=
+              "is not among this machine's devices") !=
           std::string::npos);
     CHECK_FALSE(cyxwiz::GetPendingExecutionDeviceSelection().has_value());
     REQUIRE(cyxwiz::GetSavedExecutionDeviceSelection().has_value());
