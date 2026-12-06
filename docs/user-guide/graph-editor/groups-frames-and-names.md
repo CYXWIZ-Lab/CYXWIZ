@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-06
 related:
   - canvas.md
   - ../../main-window/nodes-panel.md
@@ -49,10 +49,9 @@ remove the whole group, right-click its name band and choose **Ungroup**,
 or select its nodes and press **Ctrl+Shift+G**. The nodes stay on the
 canvas.
 
-Groups are not undo steps. **Ctrl+Z** does not bring back a group you
-removed or renamed, and after **Clear the canvas** followed by **Ctrl+Z**
-the nodes come back without their groups. Make the group again if you
-need it.
+Making a group, renaming it, taking a node out of it and ungrouping are
+each one **Ctrl+Z** step, and **Ctrl+Y** redoes them. After **Clear the
+canvas**, **Ctrl+Z** brings the nodes back with their groups.
 
 ### Group names in the Studio Debugger
 
@@ -96,6 +95,9 @@ for the frame.
 
 A node inside a frame keeps its own clicks: click it to select it,
 right-click it for its own menu.
+
+Adding, editing, cutting and deleting a frame are each one **Ctrl+Z** step.
+Moving or resizing a frame is not an undo step yet.
 
 ## Add a note
 

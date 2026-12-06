@@ -24,7 +24,23 @@ GraphSnapshot NodeEditor::CaptureSnapshot() const {
     snapshot.next_link_id = next_link_id_;
     snapshot.annotations = annotations_;
     snapshot.next_annotation_id = next_annotation_id_;
+    snapshot.frames = frames_;
+    snapshot.next_frame_id = next_frame_id_;
+    snapshot.groups = groups_;
+    snapshot.next_group_id = next_group_id_;
     return snapshot;
+}
+
+void NodeEditor::RestoreFramesAndGroups(const GraphSnapshot& snapshot) {
+    frames_ = snapshot.frames;
+    next_frame_id_ = snapshot.next_frame_id;
+    groups_ = snapshot.groups;
+    next_group_id_ = snapshot.next_group_id;
+    selected_frame_id_ = -1;
+    dragging_frame_id_ = -1;
+    resizing_frame_id_ = -1;
+    editing_frame_ = false;
+    editing_frame_id_ = -1;
 }
 
 void NodeEditor::SaveUndoState() { PushUndoSnapshot(CaptureSnapshot()); }
@@ -76,6 +92,7 @@ void NodeEditor::Undo() {
     next_link_id_ = previous.next_link_id;
     annotations_ = previous.annotations;
     next_annotation_id_ = previous.next_annotation_id;
+    RestoreFramesAndGroups(previous);
     selected_annotation_id_ = -1;
     dragging_annotation_id_ = -1;
     editing_annotation_ = false;
@@ -126,6 +143,7 @@ void NodeEditor::Redo() {
     next_link_id_ = next.next_link_id;
     annotations_ = next.annotations;
     next_annotation_id_ = next.next_annotation_id;
+    RestoreFramesAndGroups(next);
     selected_annotation_id_ = -1;
     dragging_annotation_id_ = -1;
     editing_annotation_ = false;
