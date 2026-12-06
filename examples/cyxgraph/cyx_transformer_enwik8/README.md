@@ -1,0 +1,70 @@
+# Cyx Transformer Decoder on enwik8
+
+A character-level language model of Wikipedia text built around the **Cyx
+Transformer Decoder** node: one Transformer Decoder block run Repeat times
+in a row with one set of weights. The lesson
+[Train a looped language model with the Cyx Transformer Decoder](../../../docs/tutorials/cyx-transformer-decoder-enwik8.md)
+walks through it.
+
+## Files
+
+| File | What it is |
+| --- | --- |
+| `prepare_enwik8.py` | Downloads `enwik8.zip` (or reads `--source`) and writes `data/enwik8_corpus.csv`: the first 5,000,000 characters (`--chars`, 0 = all) as rows of about 2,000 characters, columns `document_id, split, text` |
+| `make_graph.py` | Writes `cyx_transformer_enwik8.cyxgraph`; options `--repeat --step-signal --layout --epochs --width --heads --context --batch --vocab` |
+| `cyx_transformer_enwik8.cyxgraph` | The graph, `make_graph.py` with its defaults (13 nodes) |
+| `data/` | Made by `prepare_enwik8.py`; ignored by git (enwik8 is not shipped) |
+
+## Run it
+
+```
+py -3 -I prepare_enwik8.py            # or: --source <your enwik8 or enwik8.zip>
+```
+
+Then open `cyx_transformer_enwik8.cyxgraph` in any project of the Engine and
+click **Train**. The headless `cyxwiz-training-profile` cannot run this
+graph: it refuses graphs with a data-preparation node (the Tokenizer).
+
+## The graph
+
+```
+enwik8 corpus -> Characters (causal windows of 128, vocabulary 256) -> Split 90/5/5
+-> Causal LM loader (batch 32, 2 epochs, generation previews)
+-> Character embedding 256x192
+-> Entry block (Transformer Decoder)
+-> Cyx loop x4 (Cyx Transformer Decoder, Repeat 4, Step Signal step_embedding)
+-> Exit block (Transformer Decoder)
+-> Final norm -> Character logits 256 -> Causal LM output -> cross entropy -> AdamW
+```
+
+3 blocks of weights run as 6 block passes. Every block: width 192, 4 heads,
+pre-norm RMSNorm, SwiGLU feed-forward 512, RoPE, QK-norm, no biases. AdamW:
+learning rate 1e-3, warmup and cosine, gradient clip 1.0, weight decay 0.1
+except norms, biases, embeddings and the step embedding.
+
+`--layout cyx-stack` writes three Cyx nodes of Repeat 2 in a row instead
+(the same 6 passes; each Cyx node has its own weights).
+
+## A run
+
+2026-12-06, the defaults above, GTX 1050 Ti (6 of 6 layers on the GPU):
+40,478 windows (1,141 batches per epoch), about 21 minutes per epoch.
+
+| | Train loss | Validation loss | Validation accuracy |
+| --- | --- | --- | --- |
+| Epoch 1 | 1.927 | 1.598 | 53.9% |
+| Epoch 2 | 1.505 | 1.505 | 56.4% |
+
+Test: loss 1.449, 58.5% of characters right. Losses are nats per character.
+
+Generation previews (sampling, temperature 0.8, top-k 40):
+
+| Prompt | Before training | After epoch 2 |
+| --- | --- | --- |
+| `  <page>\n    <title>` | `чρัל°Cnεyل)eáäUúOgW'ī$z...` | `American Football</title>\n    <id>983</id>\n    <revision>\n      <id>654</id>` |
+| `The history of the` | `рMίDーçАνQrsïمeأ}2ั...` | ` ball point of generally, sometimes for central control as the most person and realition` |
+| `[[Category:` | `הOهzlγั์-աOá0Éνф-åé...` | `Mac systems]]\n[[Category:Academy Andrew as at the Overline de Arabic]]` |
+
+The validation windows come from the same 5,000,000 characters as the
+training windows (the split is by window), so these numbers are not
+comparable with published enwik8 results.

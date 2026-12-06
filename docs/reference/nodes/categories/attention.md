@@ -42,6 +42,10 @@ a Multi-Head Attention model's numbers.
 [Transformer Encoder](../attention/transformer-encoder.md) and
 [Transformer Decoder](../attention/transformer-decoder.md) are whole blocks
 (attention, feed-forward, normalisation) in one node;
+[Cyx Transformer Decoder](../attention/cyx-transformer-decoder.md) is a
+Transformer Decoder block run Repeat times with one set of weights (the
+lesson [Train a looped language model](../../../tutorials/cyx-transformer-decoder-enwik8.md)
+builds one on enwik8);
 [Positional Encoding](../attention/positional-encoding.md) gives the
 sequence its order before the first of them.
 
