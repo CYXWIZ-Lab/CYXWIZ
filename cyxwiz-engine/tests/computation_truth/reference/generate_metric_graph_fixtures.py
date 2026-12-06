@@ -66,7 +66,7 @@ def mix(value: int) -> int:
 
 
 def training_epoch_seed(run_seed: int, epoch: int) -> int:
-    # training_resume_checkpoint.cpp TrainingEpochSeed
+    # training_checkpoint.cpp TrainingEpochSeed
     z = (run_seed + 0x9E3779B97F4A7C15 * (epoch + 1)) & MASK
     z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & MASK
     z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & MASK

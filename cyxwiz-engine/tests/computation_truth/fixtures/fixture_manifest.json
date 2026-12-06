@@ -94,7 +94,7 @@
   "data_parity_tabular_pytorch.json": {
    "fixture_sha256": "4e00c0516b9ff8caf965c1b92fcddbed7b5d34461bc30a2a0eb2eec42865f836",
    "generator": "reference/generate_data_parity_fixtures.py",
-   "generator_sha256": "d6b6f8f279ea9d983940ca8f5f05390ce9c87139ebcd4d45cd92c1ced2bf4ed0",
+   "generator_sha256": "fa78472f64f6f4ca12a962aacd90c0685fac754a651266a09c9ca6c40c596179",
    "note": "also writes data_parity/tabular.csv and tabular_mlp_init.pth; made from the committed export data_parity/tabular_mlp.py (test_oracle_data --write-exports)"
   },
   "data_parity_text.json": {
@@ -166,7 +166,7 @@
   "metric_graph_pytorch.json": {
    "fixture_sha256": "21ebfe9470feb0cd0c53910828602c2c748d2b586690526e5d169d98a06220b5",
    "generator": "reference/generate_metric_graph_fixtures.py",
-   "generator_sha256": "82646948c8787a1e4621231e4c5b56e1b221c8ec621adbcf92e7ea0165b4cc61"
+   "generator_sha256": "0b35478055e8c852f62ff6ac3b99865ec6fc24756dea0d3e593641da57171afe"
   },
   "mobilenet_v2_imagenet.cyxgraph": {
    "fixture_sha256": "22bfd1d23ef0ed6a9f086b9832ba8afee530f11536ad3a103f9cccfb0587b87a",
