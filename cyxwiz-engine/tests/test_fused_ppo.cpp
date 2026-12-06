@@ -8,10 +8,11 @@
 // same seed draws the same. The PyTorch oracle (test_computation_truth_ppo)
 // checks both paths against PyTorch.
 //
-// Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND names; without a provider
-// for it (the CPU) there is nothing to compare and it says so. With
-// CYXWIZ_EXPECT_PATH set (computation_truth/expected_compute_path.h) that is
-// a failure instead, and every PPO op must have run on the named provider.
+// Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND names, op by op: an op no
+// provider runs there (all of them on the CPU; sampling and the loss on
+// OpenCL) has nothing to compare and it says so. With CYXWIZ_EXPECT_PATH set
+// (computation_truth/expected_compute_path.h), an op that must run on a
+// provider there and did not is a failure instead.
 
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/neural_provider_dispatch.h>
@@ -263,43 +264,59 @@ void CheckSampleStep() {
 int main() {
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) return EXIT_FAILURE;
     const cyxwiz::test::ExpectedComputePath expected = cyxwiz::test::ReadExpectedComputePath();
-    const std::vector<std::pair<const char*, cyxwiz::NeuralOp>> ppo_ops{
-        {"PPO", cyxwiz::NeuralOp::PpoLoss}, {"PPO", cyxwiz::NeuralOp::PpoSample}, {"PPO", cyxwiz::NeuralOp::PpoGae}};
+    const cyxwiz::DeviceType platform = cyxwiz::CaptureCurrentNeuralDeviceTarget().platform;
     // Every provider call of the comparisons below, for CYXWIZ_EXPECT_PATH
     const cyxwiz::NeuralDispatchTally tally;
-    const bool served = ProviderServes(cyxwiz::NeuralOp::PpoLoss, true) && ProviderServes(cyxwiz::NeuralOp::PpoLoss, false) &&
-                        ProviderServes(cyxwiz::NeuralOp::PpoSample, true) && ProviderServes(cyxwiz::NeuralOp::PpoGae, true);
-    // The provider PPO's kernels must run on here: the one named, or with
-    // CYXWIZ_EXPECT_PATH=registry the registry of record's shipped provider
-    // for them on this device ("" where it requires none: the CPU, OpenCL)
-    const std::string required = cyxwiz::test::RequiredProvider(expected, cyxwiz::GpuOperationFamily::PpoLoss,
-                                                                cyxwiz::CaptureCurrentNeuralDeviceTarget().platform);
-    if (!served) {
-        if (!required.empty()) {
-            // A required path that did not run is a failure, not a skip
-            cyxwiz::test::ReportComputePathViolations(
-                expected, cyxwiz::test::DispatchViolations(tally, required, ppo_ops), "test_fused_ppo");
-            return EXIT_FAILURE;
-        }
-        std::printf("no provider runs PPO's kernels on this device: nothing to compare\n");
-        std::printf("test_fused_ppo: all checks passed\n");
-        return EXIT_SUCCESS;
+    // Each op on its own: a device's provider may run some of PPO's ops and
+    // leave the others on ArrayFire. `required`: the provider the op must run
+    // on here, the one named, or with CYXWIZ_EXPECT_PATH=registry the registry
+    // of record's shipped provider for it on this device ("" where it
+    // requires none)
+    struct PpoOp {
+        const char* name;
+        cyxwiz::NeuralOp op;
+        cyxwiz::GpuOperationFamily family;
+        bool served;
+        std::string required;
+    };
+    std::vector<PpoOp> ops{
+        {"PPO loss", cyxwiz::NeuralOp::PpoLoss, cyxwiz::GpuOperationFamily::PpoLoss,
+         ProviderServes(cyxwiz::NeuralOp::PpoLoss, true) && ProviderServes(cyxwiz::NeuralOp::PpoLoss, false), {}},
+        {"PPO sample", cyxwiz::NeuralOp::PpoSample, cyxwiz::GpuOperationFamily::PpoSample,
+         ProviderServes(cyxwiz::NeuralOp::PpoSample, true) && ProviderServes(cyxwiz::NeuralOp::PpoSample, false), {}},
+        {"PPO GAE", cyxwiz::NeuralOp::PpoGae, cyxwiz::GpuOperationFamily::PpoGae,
+         ProviderServes(cyxwiz::NeuralOp::PpoGae, true), {}}};
+    for (auto& op : ops) op.required = cyxwiz::test::RequiredProvider(expected, op.family, platform);
+
+    if (ops[0].served) {
+        for (const bool discrete : {true, false})
+            for (const float clip_vf : {0.0f, 0.2f})
+                for (const bool normalize : {true, false}) CompareLoss(discrete, clip_vf, normalize, 64);
+        CompareLoss(true, 0.0f, true, 1);
+        CompareLoss(false, 0.0f, true, 1000);
     }
-    for (const bool discrete : {true, false})
-        for (const float clip_vf : {0.0f, 0.2f})
-            for (const bool normalize : {true, false}) CompareLoss(discrete, clip_vf, normalize, 64);
-    CompareLoss(true, 0.0f, true, 1);
-    CompareLoss(false, 0.0f, true, 1000);
-    CompareGae(32, 8);
-    CompareGae(512, 1);
-    CompareGae(7, 33);
-    CheckSampleStep();
-    if (!required.empty() &&
-        !cyxwiz::test::ReportComputePathViolations(
-            expected, cyxwiz::test::DispatchViolations(tally, required, ppo_ops), "test_fused_ppo"))
-        ++failures;
-    if (!required.empty() && failures == 0)
-        std::printf("compute path: PPO loss, PPO sample, PPO GAE ran on %s, as required\n", required.c_str());
+    if (ops[1].served) CheckSampleStep();
+    if (ops[2].served) {
+        CompareGae(32, 8);
+        CompareGae(512, 1);
+        CompareGae(7, 33);
+        CompareGae(256, 8);  // the registry of record's reference shape
+        // Long enough that a provider may split the steps over several launches
+        CompareGae(5000, 3);
+        CompareGae(1100, 4096);
+    }
+    for (const auto& op : ops)
+        if (!op.served) std::printf("%s: no provider runs it on this device; nothing to compare\n", op.name);
+
+    for (const auto& op : ops) {
+        if (op.required.empty()) continue;
+        // A required path that did not run is a failure, not a skip
+        if (!cyxwiz::test::ReportComputePathViolations(
+                expected, cyxwiz::test::DispatchViolations(tally, op.required, {{"PPO", op.op}}), "test_fused_ppo"))
+            ++failures;
+        else
+            std::printf("compute path: %s ran on %s, as required\n", op.name, op.required.c_str());
+    }
     if (failures == 0) std::printf("test_fused_ppo: all checks passed\n");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

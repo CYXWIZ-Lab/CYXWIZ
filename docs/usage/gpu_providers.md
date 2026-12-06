@@ -15,6 +15,7 @@ changes for you.
 | Attention on an OpenCL GPU | `cyxwiz.opencl-cell` |
 | Attention on oneAPI | `cyxwiz.oneapi-sycl-attention` |
 | PPO's networks (Dense + activations, up to 256 units), its sampling, loss, GAE and Adam on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` |
+| PPO's advantages (GAE) on an OpenCL GPU | `cyxwiz.opencl-cell` |
 
 The full table, per device family, with the request each path is promised
 for and its limits, is [What runs on my hardware](compute_paths_by_device.md).
@@ -178,10 +179,19 @@ HalfCheetah's 1,000,000 steps take 10-13 minutes on that GPU with the
 kernels (about 77 minutes on the CPU, with three runs sharing the computer).
 
 What is left is the environment's round trip: the actions go back to the CPU
-every step, as in any framework with CPU environments. On OpenCL and oneAPI
-no provider is offered for these kernels: PPO runs layer by layer and the
-advice above holds, small networks may train as fast on the CPU. On CUDA
-without the NVIDIA provider PPO runs layer by layer too, and the cause is the
+every step, as in any framework with CPU environments. On oneAPI no provider
+is offered for these kernels: PPO runs layer by layer and the advice above
+holds, small networks may train as fast on the CPU. On an OpenCL GPU the
+OpenCL provider (experimental) computes PPO's advantages (GAE) in one call
+per update instead of a few ArrayFire operations per step of the rollout
+(0.2 ms against 77 ms for 256 steps of 8 copies on a GTX 1050 Ti);
+the networks, the Adam step, the sampling and the loss run layer by layer
+on ArrayFire, so small networks may still train as fast on the CPU. The
+**Computes as** row names each part:
+
+> ArrayFire operations (...); Adam: ArrayFire, per tensor; PPO sample, PPO loss: ArrayFire; PPO GAE: cyxwiz.opencl-cell
+
+On CUDA without the NVIDIA provider PPO runs layer by layer too, and the cause is the
 missing provider, not the size of the networks: install the CUDA GPU pack
 (see [When a provider is missing](#when-a-provider-is-missing)).
 
@@ -378,13 +388,13 @@ an earlier Engine has no provider results and loads as before.
 
 Each GPU route row has one **GPU provider** line under its summary: the
 provider's name and short version (for example "NVIDIA provider 0.8.0" or
-"OpenCL provider 0.4.0 (experimental)"), a status word, and one more line. A
+"OpenCL provider 0.5.0 (experimental)"), a status word, and one more line. A
 processor route, also OpenCL on a processor, has no provider line. The line
 names what the provider runs, never the individual checks:
 
 | Status | What the line says |
 |---|---|
-| **verified** | What the provider runs on this device, for example "Runs recurrent layers and attention on this device." |
+| **verified** | What the provider runs on this device, for example "Runs recurrent layers, attention and PPO advantages on this device." PPO's sampling, loss and advantages read "PPO" together when the provider runs all three, and are named one by one when it runs only some. |
 | **failed its check**, **timed out** or **crashed** | What went wrong (for example "Attention gave a wrong result (largest difference 0.31, limit 0.0001)."), that the provider is left out on this device for every operation and ArrayFire runs them instead, which is slower, and the fix: update the GPU pack, then Verify again. The route stays verified and ready for training, with a **Provider failed** badge. |
 | **not checked yet** | The route was verified before provider checks existed. Verify again to check the provider; until then it is used as before. |
 | **checked when you verify the route** | The route is not verified yet. |

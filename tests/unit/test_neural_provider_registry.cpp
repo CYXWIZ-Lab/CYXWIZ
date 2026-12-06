@@ -421,7 +421,7 @@ TEST_CASE("What each provider family offers is declared",
                                op == NeuralOp::GruForward || op == NeuralOp::GruBackward;
         const bool attention =
             op == NeuralOp::AttentionForward || op == NeuralOp::AttentionBackward || op == NeuralOp::DeviceProbe;
-        CHECK(NeuralProviderOfferedFor(DeviceType::OPENCL, op) == (recurrent || attention));
+        CHECK(NeuralProviderOfferedFor(DeviceType::OPENCL, op) == (recurrent || attention || op == NeuralOp::PpoGae));
         CHECK(NeuralProviderOfferedFor(DeviceType::ONEAPI, op) == attention);
     }
     // No registered provider claims an op its family does not declare: the

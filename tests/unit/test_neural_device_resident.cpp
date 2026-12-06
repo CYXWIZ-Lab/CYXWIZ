@@ -9,6 +9,7 @@
 #include <cyxwiz/layers/attention.h>
 #include <cyxwiz/layers/transformer.h>
 #include <cyxwiz/neural_provider.h>
+#include <cyxwiz/rl/ppo.h>
 #include <cyxwiz/tensor.h>
 #include "algorithms/arrayfire_backend_utils.h"
 #include "oneapi_attention_floor_override.h"
@@ -26,6 +27,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -941,6 +943,135 @@ TEST_CASE("One provider call beside one ArrayFire op at small sizes", "[.][dispa
             std::snprintf(line, sizeof(line),
                           "%s, %zu values, %d calls each: one provider call %.1f us, one ArrayFire op %.1f us", route.name,
                           elements, calls, provider_us, arrayfire_us);
+            WARN(line);
+        }
+    }
+}
+
+// PPO's advantages (GAE) on the device's provider beside the same call on
+// ArrayFire (providers turned off), through rl::ComputeGae as a trainer calls
+// it: the registry of record's reference shape (256 steps of 8 copies) and a
+// larger one. Each shape's results are compared first. A measurement, hidden
+// from ordinary runs:
+//   cyxwiz-tests "[gae_cost]"   (CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl
+//   restricts it to one device family)
+TEST_CASE("PPO's advantages on a provider beside ArrayFire", "[.][gae_cost]") {
+    const char* only = std::getenv("CYXWIZ_TEST_ARRAYFIRE_BACKEND");
+    const std::string want = only ? only : "";
+    struct Route {
+        af::Backend backend;
+        const char* name;
+    };
+    for (const Route route : {Route{AF_BACKEND_CUDA, "cuda"}, Route{AF_BACKEND_OPENCL, "opencl"}}) {
+        if (!want.empty() && want != route.name) continue;
+        BackendGuard guard;
+        try {
+            guard.previous = af::getActiveBackend();
+            guard.previous_device = af::getDevice();
+            af::setBackend(route.backend);
+            af::setDevice(0);
+            guard.active = true;
+        } catch (...) {
+            WARN(route.name << ": ArrayFire backend not available in this process; not measured");
+            continue;
+        }
+        if (!ActiveDeviceServed()) {
+            WARN(route.name << ": no provider runs device-resident work on device 0; not measured");
+            continue;
+        }
+        struct Shape {
+            size_t steps, copies;
+        };
+        for (const Shape shape : {Shape{256, 8}, Shape{2048, 64}}) {
+            cyxwiz::NeuralOpRequest request;
+            request.op = cyxwiz::NeuralOp::PpoGae;
+            request.target = cyxwiz::CaptureCurrentNeuralDeviceTarget();
+            request.device_resident = true;
+            request.batch = shape.copies;
+            request.ppo_steps = shape.steps;
+            if (!cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(request)) {
+                WARN(route.name << ": no provider runs PPO's advantages here; not measured");
+                break;
+            }
+            const std::vector<size_t> dims{shape.steps, shape.copies};
+            const auto tensor = [&dims](const af::array& values) {
+                values.eval();
+                return cyxwiz::Tensor::FromSemanticArray(values, dims);
+            };
+            const dim_t steps = static_cast<dim_t>(shape.steps), copies = static_cast<dim_t>(shape.copies);
+            const cyxwiz::Tensor rewards = tensor(af::randn(steps, copies));
+            const cyxwiz::Tensor values = tensor(af::randn(steps, copies));
+            const cyxwiz::Tensor dones = tensor((af::randu(steps, copies) < 1.0f / 7.0f).as(f32));
+            const af::array last_array = af::randn(copies);
+            last_array.eval();
+            const cyxwiz::Tensor last = cyxwiz::Tensor::FromSemanticArray(last_array, {shape.copies});
+            cyxwiz::Tensor advantages, returns;
+            const auto call = [&]() {
+                cyxwiz::rl::ComputeGae(rewards, values, dones, last, 0.99f, 0.95f, advantages, returns);
+                advantages.GetSemanticArray().eval();
+                returns.GetSemanticArray().eval();
+            };
+            const auto on_arrayfire = [&](const auto& run) {
+                cyxwiz::SetNeuralProvidersDisabledForTesting(true);
+                run();
+                cyxwiz::SetNeuralProvidersDisabledForTesting(false);
+            };
+
+            // The same results first: the provider's, then ArrayFire's
+            const auto before = cyxwiz::rl::PpoProviderCountsForTesting();
+            call();
+            const auto after = cyxwiz::rl::PpoProviderCountsForTesting();
+            REQUIRE(after.ran - before.ran == 1);
+            REQUIRE(after.failed == before.failed);
+            const af::array device_advantages = advantages.GetSemanticArray().copy();
+            const af::array device_returns = returns.GetSemanticArray().copy();
+            on_arrayfire(call);
+            const auto relative = [](const af::array& got, const af::array& reference) {
+                const float scale = std::max(1e-6f, af::max<float>(af::abs(reference)));
+                return af::max<float>(af::abs(got - reference)) / scale;
+            };
+            const float difference = std::max(relative(device_advantages, advantages.GetSemanticArray()),
+                                              relative(device_returns, returns.GetSemanticArray()));
+            INFO(route.name << " " << shape.steps << " steps x " << shape.copies << " copies: differs by " << difference);
+            CHECK(difference < 1e-5f);
+
+            // Then the time of one call: warmed up, repeated for about two
+            // seconds (at least ten calls), the queue finished at the end
+            const auto milliseconds_each = [&](bool provider) {
+                const auto timed = [&]() {
+                    for (int i = 0; i < 3; ++i) call();
+                    af::sync();
+                    int calls = 0;
+                    const auto start = std::chrono::steady_clock::now();
+                    std::chrono::duration<double, std::milli> spent{};
+                    do {
+                        call();
+                        ++calls;
+                        if (calls % 10 == 0) {
+                            af::sync();
+                            spent = std::chrono::steady_clock::now() - start;
+                        }
+                    } while (calls < 10 || spent.count() < 2000.0);
+                    af::sync();
+                    spent = std::chrono::steady_clock::now() - start;
+                    return std::make_pair(spent.count() / calls, calls);
+                };
+                std::pair<double, int> result;
+                if (provider) {
+                    result = timed();
+                } else {
+                    on_arrayfire([&]() { result = timed(); });
+                }
+                return result;
+            };
+            const auto provider_ms = milliseconds_each(true);
+            const auto arrayfire_ms = milliseconds_each(false);
+            char line[240];
+            std::snprintf(line, sizeof(line),
+                          "%s, %zu steps x %zu copies: provider %.3f ms per call (%d calls), ArrayFire %.3f ms per call "
+                          "(%d calls), %.1fx; results differ by %.2g",
+                          route.name, shape.steps, shape.copies, provider_ms.first, provider_ms.second,
+                          arrayfire_ms.first, arrayfire_ms.second, arrayfire_ms.first / provider_ms.first, difference);
             WARN(line);
         }
     }

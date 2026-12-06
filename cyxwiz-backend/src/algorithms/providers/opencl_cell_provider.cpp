@@ -10,9 +10,10 @@
 //   in the provider's own context with explicit host boundary copies (v1).
 //   No BLAS library dependency (CLBlast is the documented upgrade if the
 //   GEMMs become the bottleneck).
-// - Device-resident ops (the device probe and fused attention): kernels that
-//   run in ArrayFire's own context and queue on ArrayFire's memory, with no
-//   host copy (ExecuteDevice, neural_device_interop.cpp).
+// - Device-resident ops (the device probe, fused attention and PPO's
+//   advantages, GAE): kernels that run in ArrayFire's own context and queue
+//   on ArrayFire's memory, with no host copy (ExecuteDevice,
+//   neural_device_interop.cpp).
 // Honours the tofix68 rules: capability answers per full tuple, typed
 // failures.
 //
@@ -34,6 +35,7 @@
 
 #include "cyxwiz/neural_provider.h"
 #include "neural_attention_contract.h"
+#include "neural_ppo_gae_contract.h"
 
 #define CL_TARGET_OPENCL_VERSION 120
 #define CL_USE_DEPRECATED_OPENCL_1_2_APIS
@@ -68,7 +70,7 @@ namespace cyxwiz {
 namespace {
 
 constexpr const char* kProviderId = "cyxwiz.opencl-cell";
-constexpr const char* kProviderSemver = "0.4.0-retention-floor";
+constexpr const char* kProviderSemver = "0.5.0-ppo-gae";
 // Owner ruling 2026-09-23 (track68): below this hidden size the tenant is
 // slower than native CPU (0.82x at hidden=8; 2.4x at hidden=16), so it
 // declines and the layer keeps the portable path. Test-overridable only
@@ -773,10 +775,40 @@ void cyx_attention_backward_dkdv(__global const float* Q, __global const float* 
 }
 )CLC";
 
+constexpr const char* kPpoGaeKernelSource = R"CLC(
+// PPO's advantages (GAE), the CUDA tenant's algorithm: one work-item per
+// copy, backwards over the steps [t_begin, t_end) of [steps, copies] arrays
+// (steps fastest). A call is split into launches from the last step back (see
+// ExecutePpoGae); a launch that does not end at the last step starts from the
+// advantage and value one step later, which the launch before it wrote.
+__kernel void cyx_ppo_gae(__global const float* rewards, __global const float* values,
+                          __global const float* dones, __global const float* last_values,
+                          __global float* advantages, __global float* returns,
+                          const int steps, const int copies, const int t_begin, const int t_end,
+                          const float gamma, const float lambda) {
+    const int n = get_global_id(0);
+    if (n >= copies) return;
+    const int base = n * steps;
+    float next_value = t_end == steps ? last_values[n] : values[base + t_end];
+    float gae = t_end == steps ? 0.0f : advantages[base + t_end];
+    for (int t = t_end - 1; t >= t_begin; --t) {
+        const int i = base + t;
+        const float value = values[i];
+        const float not_done = 1.0f - dones[i];
+        const float delta = rewards[i] + gamma * next_value * not_done - value;
+        gae = delta + gamma * lambda * not_done * gae;
+        advantages[i] = gae;
+        returns[i] = gae + value;
+        next_value = value;
+    }
+}
+)CLC";
+
 class DeviceResidentProgram {
 public:
     ~DeviceResidentProgram() {
         ReleaseAttention();
+        ReleasePpoGae();
         if (probe_) clReleaseKernel(probe_);
         if (program_) clReleaseProgram(program_);
     }
@@ -789,23 +821,9 @@ public:
         probe_ = nullptr;
         program_ = nullptr;
         ready_ = false;
+        program_ = Build(context, device, kDeviceKernelSource, "-cl-std=CL1.2", "device", failure);
+        if (!program_) return false;
         cl_int err = CL_SUCCESS;
-        const char* source = kDeviceKernelSource;
-        const size_t length = std::strlen(kDeviceKernelSource);
-        program_ = clCreateProgramWithSource(context, 1, &source, &length, &err);
-        if (err != CL_SUCCESS) {
-            failure = "OpenCL device program creation failed (" + std::to_string(err) + ")";
-            return false;
-        }
-        err = clBuildProgram(program_, 1, &device, "-cl-std=CL1.2", nullptr, nullptr);
-        if (err != CL_SUCCESS) {
-            size_t log_size = 0;
-            clGetProgramBuildInfo(program_, device, CL_PROGRAM_BUILD_LOG, 0, nullptr, &log_size);
-            std::string log(log_size, '\0');
-            clGetProgramBuildInfo(program_, device, CL_PROGRAM_BUILD_LOG, log_size, log.data(), nullptr);
-            failure = "OpenCL device program build failed: " + log;
-            return false;
-        }
         probe_ = clCreateKernel(program_, "cyx_device_probe", &err);
         if (err != CL_SUCCESS) {
             failure = "OpenCL device kernel lookup failed: cyx_device_probe";
@@ -837,26 +855,11 @@ public:
         }
         auto found = attention_.find(head_dim);
         if (found != attention_.end()) return &found->second;
-        cl_int err = CL_SUCCESS;
-        const char* source = kAttentionKernelSource;
-        const size_t length = std::strlen(kAttentionKernelSource);
         AttentionKernels kernels;
-        kernels.program = clCreateProgramWithSource(context, 1, &source, &length, &err);
-        if (err != CL_SUCCESS) {
-            failure = "OpenCL attention program creation failed (" + std::to_string(err) + ")";
-            return nullptr;
-        }
         const std::string options = "-cl-std=CL1.2 -DHEAD_DIM=" + std::to_string(head_dim);
-        err = clBuildProgram(kernels.program, 1, &device, options.c_str(), nullptr, nullptr);
-        if (err != CL_SUCCESS) {
-            size_t log_size = 0;
-            clGetProgramBuildInfo(kernels.program, device, CL_PROGRAM_BUILD_LOG, 0, nullptr, &log_size);
-            std::string log(log_size, '\0');
-            clGetProgramBuildInfo(kernels.program, device, CL_PROGRAM_BUILD_LOG, log_size, log.data(), nullptr);
-            clReleaseProgram(kernels.program);
-            failure = "OpenCL attention program build failed: " + log;
-            return nullptr;
-        }
+        kernels.program = Build(context, device, kAttentionKernelSource, options.c_str(), "attention", failure);
+        if (!kernels.program) return nullptr;
+        cl_int err = CL_SUCCESS;
         kernels.forward = clCreateKernel(kernels.program, "cyx_attention_forward", &err);
         if (err == CL_SUCCESS) kernels.delta = clCreateKernel(kernels.program, "cyx_attention_backward_delta", &err);
         if (err == CL_SUCCESS) kernels.dq = clCreateKernel(kernels.program, "cyx_attention_backward_dq", &err);
@@ -870,7 +873,62 @@ public:
         return &(attention_[head_dim] = kernels);
     }
 
+    // PPO's advantage kernel for ArrayFire's context/device, in its own
+    // program built on first use, so the device probe and attention do not
+    // pay for its compile. Caller holds Mutex().
+    cl_kernel PpoGae(cl_context context, cl_device_id device, std::string& failure) {
+        if (ppo_gae_ && context == ppo_gae_context_ && device == ppo_gae_device_) return ppo_gae_;
+        ReleasePpoGae();
+        ppo_gae_program_ = Build(context, device, kPpoGaeKernelSource, "-cl-std=CL1.2", "ppo_gae", failure);
+        if (!ppo_gae_program_) return nullptr;
+        cl_int err = CL_SUCCESS;
+        ppo_gae_ = clCreateKernel(ppo_gae_program_, "cyx_ppo_gae", &err);
+        if (err != CL_SUCCESS) {
+            ReleasePpoGae();
+            failure = "OpenCL device kernel lookup failed: cyx_ppo_gae";
+            return nullptr;
+        }
+        ppo_gae_context_ = context;
+        ppo_gae_device_ = device;
+        return ppo_gae_;
+    }
+
 private:
+    // A program from `source` for `device`; null with why (the build log)
+    static cl_program Build(cl_context context, cl_device_id device, const char* source, const char* options,
+                            const char* what, std::string& failure) {
+        cl_int err = CL_SUCCESS;
+        const size_t length = std::strlen(source);
+        cl_program program = clCreateProgramWithSource(context, 1, &source, &length, &err);
+        if (err != CL_SUCCESS) {
+            failure = std::string("OpenCL ") + what + " program creation failed (" + std::to_string(err) + ")";
+            return nullptr;
+        }
+        if (clBuildProgram(program, 1, &device, options, nullptr, nullptr) != CL_SUCCESS) {
+            size_t log_size = 0;
+            clGetProgramBuildInfo(program, device, CL_PROGRAM_BUILD_LOG, 0, nullptr, &log_size);
+            std::string log(log_size, '\0');
+            clGetProgramBuildInfo(program, device, CL_PROGRAM_BUILD_LOG, log_size, log.data(), nullptr);
+            clReleaseProgram(program);
+            failure = std::string("OpenCL ") + what + " program build failed: " + log;
+            return nullptr;
+        }
+        return program;
+    }
+
+    void ReleasePpoGae() {
+        if (ppo_gae_) clReleaseKernel(ppo_gae_);
+        if (ppo_gae_program_) clReleaseProgram(ppo_gae_program_);
+        ppo_gae_ = nullptr;
+        ppo_gae_program_ = nullptr;
+        ppo_gae_context_ = nullptr;
+        ppo_gae_device_ = nullptr;
+    }
+    cl_program ppo_gae_program_ = nullptr;
+    cl_kernel ppo_gae_ = nullptr;
+    cl_context ppo_gae_context_ = nullptr;
+    cl_device_id ppo_gae_device_ = nullptr;
+
     void ReleaseAttention() {
         for (auto& [dim, k] : attention_) {
             for (cl_kernel kernel : {k.forward, k.delta, k.dq, k.dkdv}) if (kernel) clReleaseKernel(kernel);
@@ -1130,9 +1188,16 @@ public:
             capability.reason = BackendFallbackReason::BackendInternalError;
             return capability;
         }
+        if (request.op == NeuralOp::PpoGae) {
+            capability.detail = ppo_gae_contract::Error(request);
+            if (!capability.detail.empty()) return capability;
+            capability.supported = true;
+            capability.reason = BackendFallbackReason::BackendInternalError;
+            return capability;
+        }
         if (request.op == NeuralOp::DeviceProbe || request.device_resident) {
             if (request.op != NeuralOp::DeviceProbe || !request.device_resident) {
-                capability.detail = "device-resident execution covers device_probe and attention";
+                capability.detail = "device-resident execution covers device_probe, attention and ppo_gae";
                 return capability;
             }
             if (request.dtype != DataType::Float32 || request.elements == 0 ||
@@ -1931,6 +1996,64 @@ private:
         return ok ? Ok() : ExecFail("attention_backward launch failed");
     }
 
+    // One launch covers at most this many steps of every copy, and at most
+    // kGaeLaunchElements steps times copies (at least one step): each copy's
+    // steps run one after another in one work-item, so a launch over all of a
+    // long call could outlast the operating system's GPU time limit
+    static constexpr size_t kGaeLaunchSteps = 2048;
+    static constexpr size_t kGaeLaunchElements = size_t{1} << 22;
+
+    NeuralOpStatus ExecutePpoGae(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const auto& in = buffers.inputs;
+        const auto& out = buffers.outputs;
+        const size_t n = r.batch * r.ppo_steps;
+        if (in.size() != 4 || out.size() != 2 || in[0].elements != n || in[1].elements != n || in[2].elements != n ||
+            in[3].elements != r.batch || out[0].elements != n || out[1].elements != n) {
+            return Fail(BackendFallbackReason::OpenclProviderUnsupportedContract,
+                        "ppo_gae buffers do not match (rewards, values, dones, last_values -> advantages, returns)");
+        }
+        const auto context = static_cast<cl_context>(buffers.queue.cl_context);
+        const auto device = static_cast<cl_device_id>(buffers.queue.cl_device);
+        const auto queue = static_cast<cl_command_queue>(buffers.queue.cl_queue);
+        std::lock_guard<std::mutex> lock(device_program_.Mutex());
+        std::string failure;
+        cl_kernel kernel = device_program_.PpoGae(context, device, failure);
+        if (!kernel) return ExecFail(failure);
+        const auto mem = [](const NeuralDeviceBuffer& b) { return static_cast<cl_mem>(b.handle); };
+        const int steps = static_cast<int>(r.ppo_steps), copies = static_cast<int>(r.batch);
+        const float gamma = r.ppo_gamma, lambda = r.ppo_gae_lambda;
+        bool ok = true;
+        cl_uint arg = 0;
+        const auto set = [&](size_t size, const void* value) {
+            ok = ok && clSetKernelArg(kernel, arg++, size, value) == CL_SUCCESS;
+        };
+        for (const cl_mem m : {mem(in[0]), mem(in[1]), mem(in[2]), mem(in[3]), mem(out[0]), mem(out[1])})
+            set(sizeof(cl_mem), &m);
+        set(sizeof(int), &steps);
+        set(sizeof(int), &copies);
+        const cl_uint range_arg = arg;  // t_begin, t_end: set per launch
+        arg += 2;
+        set(sizeof(float), &gamma);
+        set(sizeof(float), &lambda);
+        const size_t span = std::max<size_t>(1, std::min(kGaeLaunchSteps, kGaeLaunchElements / r.batch));
+        const size_t local = 64;
+        const size_t global = ((r.batch + local - 1) / local) * local;
+        // Barriers order the launches against ArrayFire's work and each other
+        // on an out-of-order queue (each launch reads the one before it); they
+        // are free on an in-order queue.
+        ok = ok && clEnqueueBarrierWithWaitList(queue, 0, nullptr, nullptr) == CL_SUCCESS;
+        for (size_t end = r.ppo_steps; ok && end > 0;) {
+            const size_t begin = end > span ? end - span : 0;
+            const int t_begin = static_cast<int>(begin), t_end = static_cast<int>(end);
+            ok = clSetKernelArg(kernel, range_arg, sizeof(int), &t_begin) == CL_SUCCESS &&
+                 clSetKernelArg(kernel, range_arg + 1, sizeof(int), &t_end) == CL_SUCCESS &&
+                 clEnqueueNDRangeKernel(queue, kernel, 1, nullptr, &global, &local, 0, nullptr, nullptr) == CL_SUCCESS &&
+                 clEnqueueBarrierWithWaitList(queue, 0, nullptr, nullptr) == CL_SUCCESS;
+            end = begin;
+        }
+        return ok ? Ok() : ExecFail("ppo_gae launch failed");
+    }
+
     NeuralOpStatus ExecuteDevice(const NeuralOpRequest& request,
                                  NeuralDeviceOpBuffers& buffers) override {
         const NeuralCapability capability = QueryCapability(request);
@@ -1952,6 +2075,7 @@ private:
         if (request.op == NeuralOp::AttentionForward || request.op == NeuralOp::AttentionBackward) {
             return ExecuteAttention(request, buffers);
         }
+        if (request.op == NeuralOp::PpoGae) return ExecutePpoGae(request, buffers);
         if (buffers.inputs.size() != 1 || buffers.outputs.size() != 1 ||
             buffers.inputs[0].elements != request.elements ||
             buffers.outputs[0].elements != request.elements) {

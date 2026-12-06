@@ -244,11 +244,19 @@ TEST_CASE("The registry of record says which path each family takes per device",
                               GpuOperationFamily::PpoLoss, GpuOperationFamily::PpoGae}) {
         INFO(GpuOperationFamilyName(family));
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::CUDA) == GpuExecutionMode::NativeProvider);
-        // Planned on OpenCL, not offered on oneAPI or the CPU: ArrayFire runs it there today
-        CHECK(DeclaredGpuExecutionMode(family, DeviceType::OPENCL) == GpuExecutionMode::DirectArrayFire);
+        // Planned on OpenCL (GAE excepted, below), not offered on oneAPI or the
+        // CPU: ArrayFire runs it there today
+        if (family != GpuOperationFamily::PpoGae)
+            CHECK(DeclaredGpuExecutionMode(family, DeviceType::OPENCL) == GpuExecutionMode::DirectArrayFire);
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::ONEAPI) == GpuExecutionMode::DirectArrayFire);
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::CPU) == GpuExecutionMode::DirectArrayFire);
     }
+    // PPO's advantages on OpenCL: the OpenCL provider, experimental
+    CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::PpoGae, DeviceType::OPENCL) == GpuExecutionMode::NativeProvider);
+    CHECK(FindDeclaredComputePath(GpuOperationFamily::PpoGae, DeviceType::OPENCL)->status ==
+          ComputePathStatus::Experimental);
+    CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::PpoGae, DeviceType::OPENCL))) ==
+          "cyxwiz.opencl-cell");
     // A graph's Dense layers on CUDA: a provider is planned, ArrayFire runs them
     CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::DenseMatmul, DeviceType::CUDA) == GpuExecutionMode::DirectArrayFire);
     CHECK(FindDeclaredComputePath(GpuOperationFamily::DenseMatmul, DeviceType::CUDA)->status == ComputePathStatus::Planned);

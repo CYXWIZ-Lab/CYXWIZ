@@ -17,6 +17,7 @@
 #include "cyxwiz/neural_provider.h"
 #include "neural_attention_contract.h"
 #include "neural_conv2d_contract.h"
+#include "neural_ppo_gae_contract.h"
 
 #include <cublas_v2.h>
 #include <cuda.h>
@@ -1401,12 +1402,9 @@ extern "C" __global__ void cyxwiz_ppo_gae(const float* __restrict__ rewards, con
 )";
 
 std::string PpoContractError(const NeuralOpRequest& r) {
+    if (r.op == NeuralOp::PpoGae) return ppo_gae_contract::Error(r);
     if (!r.device_resident) return "ppo ops run device-resident only";
     if (r.dtype != DataType::Float32) return "ppo ops are Float32 only";
-    if (r.op == NeuralOp::PpoGae) {
-        if (r.batch < 1 || r.ppo_steps < 1 || r.batch * r.ppo_steps > (1u << 26)) return "ppo_gae needs 1 to 2^26 steps x copies";
-        return {};
-    }
     if (r.batch < 1 || r.batch > (r.op == NeuralOp::PpoLoss ? (1u << 16) : (1u << 20)))
         return "ppo_sample takes up to 2^20 rows, ppo_loss up to 65,536";
     if (r.ppo_width < 1 || r.ppo_width > (r.ppo_discrete ? 64u : 32u))
