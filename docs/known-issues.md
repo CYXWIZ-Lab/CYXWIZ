@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-06
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md
@@ -105,11 +105,16 @@ limits of a feature are described on the feature's page.
   message "Kernel parameter size larger than 4352 bytes requires .target
   sm_70 or higher". The longer the epochs, the sooner it stops: at epoch 5
   with 82 batches per epoch, at epoch 15 with 12.
-- **What to do:** train on the CPU route: in **File > Preferences... >
-  Devices**, select the circle in front of the CPU, then **Use this
-  device**.
-- **Also seen:** on the CPU route, each validation pass of such a graph takes
-  longer than the one before.
+- **Cause and status:** the BatchNorm kept its running mean and variance as
+  a calculation that grew with every training batch instead of as values, so
+  the GPU program built from it grew until the driver refused it. This
+  version keeps them as values (the same numbers); on the CPU route that
+  ended the slowdown it also caused, where each validation pass took longer
+  than the one before. Whether it also ends the stop on NVIDIA OpenCL is not
+  yet confirmed on that GPU.
+- **What to do:** until it is, train on the CPU route: in **File >
+  Preferences... > Devices**, select the circle in front of the CPU, then
+  **Use this device**.
 
 ## Text
 

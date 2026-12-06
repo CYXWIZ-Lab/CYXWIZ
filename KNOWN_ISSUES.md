@@ -27,7 +27,8 @@ Last updated: 2026-12-06.
 
 - **A graph with a BatchNorm stops after some epochs on NVIDIA OpenCL** ("BatchNormModule::Forward
   failed on the ArrayFire device", a `ptxas` "Kernel parameter size" message; seen on a GeForce
-  GTX 1050 Ti). Train such a graph on the CPU route (File > Preferences... > Devices).
+  GTX 1050 Ti). This version fixes the cause found, not yet confirmed on that GPU; until it is,
+  train such a graph on the CPU route (File > Preferences... > Devices).
 
 ## Text
 
