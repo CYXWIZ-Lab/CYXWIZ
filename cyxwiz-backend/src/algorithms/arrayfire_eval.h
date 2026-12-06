@@ -1,0 +1,33 @@
+#pragma once
+
+// Evaluating several ArrayFire arrays at once. Use EvalArrays instead of
+// af::eval with two or more arrays (scripts/checks/check_carried_state_eval.py
+// fails on such a call).
+//
+// af::eval(a, b, ...) evaluates a and b themselves only when every argument is
+// a non-const af::array and there are at most six. Otherwise (one const array,
+// a temporary, seven arrays) ArrayFire 3.10's variadic overload takes the
+// arrays by value: it evaluates copies and leaves a and b lazy expressions, so
+// whatever reads them later computes them again. BatchNorm's running statistics
+// updated that way stayed an expression over every training batch so far:
+// validation passes got slower epoch after epoch (CPU, 2026-12-06), and a
+// kernel built from such an expression can pass a GPU's parameter limit (the
+// NVIDIA OpenCL stop with "Kernel parameter size larger than 4352 bytes").
+
+#include <arrayfire.h>
+
+#include <type_traits>
+
+namespace cyxwiz {
+
+// Evaluates the given arrays in place, together (one kernel where they share
+// work). An evaluated array keeps its values; only its lazy form goes.
+template <typename... Arrays>
+inline void EvalArrays(const Arrays&... arrays) {
+    static_assert(sizeof...(Arrays) > 0, "EvalArrays needs at least one array");
+    static_assert((std::is_same_v<Arrays, af::array> && ...), "EvalArrays takes af::array values");
+    af::array* list[] = {const_cast<af::array*>(&arrays)...};
+    af::eval(static_cast<int>(sizeof...(Arrays)), list);
+}
+
+}  // namespace cyxwiz

@@ -3,6 +3,7 @@
 #include "cyxwiz/neural_provider_dispatch.h"
 #include "cyxwiz/tensor.h"
 #include "../arrayfire_backend_utils.h"
+#include "../arrayfire_eval.h"
 #include "optimizer_utils.h"
 
 #include <algorithm>
@@ -269,7 +270,7 @@ void AdamOptimizer::StepImpl(
             param_gpu = param_gpu - lr * m_hat / (af::sqrt(v_hat) + eps);
             // One kernel writes all three: a small network's step is bound by
             // launches, not arithmetic
-            af::eval(m_gpu, v_gpu, param_gpu);
+            EvalArrays(m_gpu, v_gpu, param_gpu);
 
             param.SetFromSemanticArray(param_gpu, param.Shape());
             m_[name].SetFromSemanticArray(m_gpu, m_[name].Shape());
