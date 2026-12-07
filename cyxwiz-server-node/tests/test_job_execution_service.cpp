@@ -591,6 +591,11 @@ TEST_CASE("The node stops a job when its reservation ends", "[p2p][reservation]"
     // the Engine is told why, and the stream closes.
     JobExecutionServiceTest test;
     const std::string job_id = "test_job_expiry";
+    // A fresh job: the stop keeps the job's checkpoints by design, and a job
+    // sent again with the same id resumes them, so a checkpoint an earlier
+    // run of this test left could finish the job within the reservation.
+    std::error_code cleared;
+    std::filesystem::remove_all(cyxwiz::servernode::NodeJobCheckpointDir(job_id), cleared);
 
     ConnectRequest conn_req;
     conn_req.set_job_id(job_id);
