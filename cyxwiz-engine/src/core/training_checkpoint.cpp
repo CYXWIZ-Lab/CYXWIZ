@@ -165,8 +165,16 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
              {"learning_rate", r.learning_rate_history}}}};
     if (r.in_epoch) {
         const auto& e = *r.in_epoch;
-        j["in_epoch"] = {{"epoch_loss", e.epoch_loss},
-                         {"loss_weight_sum", e.loss_weight_sum},
+        const MetricTotals& t = e.totals;
+        j["in_epoch"] = {{"sums",
+                          {{"loss_sum", t.loss_sum},
+                           {"weight_sum", t.weight_sum},
+                           {"correct", t.correct},
+                           {"total", t.total},
+                           {"absolute_error_sum", t.absolute_error_sum},
+                           {"squared_error_sum", t.squared_error_sum},
+                           {"regression_values", t.regression_values},
+                           {"batches", t.batches}}},
                          {"sample_count", e.sample_count},
                          {"correct_tokens", e.metrics.correct_tokens},
                          {"total_tokens", e.metrics.total_tokens},
@@ -228,8 +236,15 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
         TrainingEpochProgress p;
         p.epoch = r.completed_epoch + 1;
         p.next_batch = next_batch;
-        p.epoch_loss = e.at("epoch_loss").get<float>();
-        p.loss_weight_sum = e.at("loss_weight_sum").get<float>();
+        const auto& sums = e.at("sums");
+        p.totals.loss_sum = sums.at("loss_sum").get<double>();
+        p.totals.weight_sum = sums.at("weight_sum").get<double>();
+        p.totals.correct = sums.at("correct").get<std::uint64_t>();
+        p.totals.total = sums.at("total").get<std::uint64_t>();
+        p.totals.absolute_error_sum = sums.at("absolute_error_sum").get<double>();
+        p.totals.squared_error_sum = sums.at("squared_error_sum").get<double>();
+        p.totals.regression_values = sums.at("regression_values").get<std::uint64_t>();
+        p.totals.batches = sums.at("batches").get<std::uint64_t>();
         p.sample_count = e.at("sample_count").get<std::uint64_t>();
         p.metrics.correct_tokens = e.at("correct_tokens").get<size_t>();
         p.metrics.total_tokens = e.at("total_tokens").get<size_t>();

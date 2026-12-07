@@ -152,12 +152,16 @@ public:
     virtual bool IsEpochComplete() const = 0;
     virtual size_t GetNumBatches() const = 0;
     virtual size_t GetNumSamples() const = 0;
-    // Pass over the next `batches` batches of this epoch without producing
-    // them (a resumed epoch continues where its checkpoint was taken). The
-    // token batchers can; a row batcher cannot yet (the run's resume work,
-    // TOFIX242 2.6), and says so.
-    virtual void SkipBatches(size_t /*batches*/) {
-        throw std::runtime_error("TrainingExecutor: this data cannot continue inside an epoch");
+    // Pass over the next `batches` batches of this epoch, up to its end (a
+    // run resumed inside an epoch continues where its checkpoint was taken,
+    // TOFIX242 2.6e). By default they are read and discarded, so every draw
+    // they make (augmentation, balancing, metric picks) is consumed as in the
+    // uninterrupted epoch; a batcher whose batches draw nothing moves its
+    // cursor instead.
+    virtual void SkipBatches(size_t batches) {
+        for (size_t i = 0; i < batches && !IsEpochComplete(); ++i) {
+            if (!GetNextBatch().IsValid()) break;
+        }
     }
 
     // The run's role transform (role_transform.h), once, before the first
@@ -298,6 +302,9 @@ public:
     bool IsEpochComplete() const override;
     size_t GetNumBatches() const override;
     size_t GetNumSamples() const override { return indices_.size(); }
+    // The cursor moves: the epoch's order and balancing are made at its start
+    // and a batch draws nothing.
+    void SkipBatches(size_t batches) override;
     // Rows of the table by number, as validation sees them (TOFIX178 6.0b).
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
     size_t SourceSampleCount() const override;

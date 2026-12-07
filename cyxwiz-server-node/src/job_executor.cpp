@@ -647,10 +647,10 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
         }
     }
 
-    // Resume checkpoints (TOFIX118 P4e-3): every epoch end, and inside
-    // language-model epochs every N optimizer steps (the job's
-    // "resume_checkpoint_every_steps", default 500). A job that already has
-    // checkpoints (re-sent after a node restart or reconnect) resumes.
+    // Resume checkpoints (TOFIX118 P4e-3): every epoch end, and inside every
+    // epoch, any kind of data (TOFIX242 2.6e), every N optimizer steps (the
+    // job's "resume_checkpoint_every_steps", default 500). A job that already
+    // has checkpoints (re-sent after a node restart or reconnect) resumes.
     const auto checkpoint_dir = NodeJobCheckpointDir(job_id);
     request.resume_checkpoint_root = checkpoint_dir.string();
     request.resume_checkpoint_every_steps = 500;

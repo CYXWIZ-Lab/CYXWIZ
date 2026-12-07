@@ -93,6 +93,22 @@ public:
     size_t GetNumBatches() const override { return source_->GetNumBatches(); }
     size_t GetNumSamples() const override { return source_->GetNumSamples(); }
 
+    // Before the worker starts (an epoch just begun) the source skips, as
+    // reading would have; once batches are queued they are read and dropped.
+    void SkipBatches(size_t batches) override {
+        bool started = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            started = started_;
+        }
+        if (!started) {
+            std::lock_guard<std::mutex> source_lock(source_mutex_);
+            source_->SkipBatches(batches);
+            return;
+        }
+        IBatcher::SkipBatches(batches);
+    }
+
     // Items by number, their part, name and the classes come from the source
     // (TOFIX242 2.3d, TRN-15): without these, layer snapshots and sample
     // lookups switched off whenever prefetch was on. The queue is left alone

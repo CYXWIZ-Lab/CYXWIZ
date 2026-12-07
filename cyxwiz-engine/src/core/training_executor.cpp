@@ -1322,11 +1322,9 @@ void TrainingExecutor::Train(
             }
         }
         start_epoch = restored.completed_epoch + 1;
+        // Inside an epoch: any kind of data skips the batches it trained
+        // (TOFIX242 2.6e).
         if (restored.in_epoch) {
-            if (!active_sequence_batcher) {
-                fail_run("resume_failed: a checkpoint taken inside an epoch needs the sequence data path");
-                return;
-            }
             start_epoch = restored.in_epoch->epoch;
             pending_epoch_resume_ = restored.in_epoch;
         }
@@ -1451,7 +1449,19 @@ void TrainingExecutor::Train(
         const float pass_seconds =
             std::chrono::duration<float>(std::chrono::steady_clock::now() - epoch_start).count();
 
-        if (ShouldStop()) break;
+        // A stop after the epoch's last batch, before or during its
+        // validation (TOFIX242 2.6e, K6): with a checkpoint asked for, the
+        // trained epoch is kept at its end (every batch), and the resumed run
+        // runs the validation. A validation a stop cut short is not the
+        // epoch's: its figures are not used.
+        const auto stop_after_training_pass = [&]() {
+            if (checkpoint_on_stop_.load() && resume_enabled_ && trained_epoch_)
+                SaveResumeCheckpoint(epoch - 1, trained_epoch_);
+        };
+        if (ShouldStop()) {
+            stop_after_training_pass();
+            break;
+        }
 
         // Run validation (eval mode).
         //
@@ -1516,6 +1526,11 @@ void TrainingExecutor::Train(
         }
         if (should_validate_this_epoch) {
             model_->SetTraining(true);
+        }
+        if (ShouldStop()) {
+            if (observed) observed->SetForwardObserver({});
+            stop_after_training_pass();
+            break;
         }
 
         auto epoch_end = std::chrono::steady_clock::now();
@@ -1720,10 +1735,12 @@ void TrainingExecutor::Train(
         }
 
         // Resume checkpoint at the epoch boundary (TOFIX118 P4e). A failed
-        // save is reported, not fatal: training continues.
+        // save is reported, not fatal: training continues. The epoch is whole
+        // here, so a stop with a checkpoint that came after its validation
+        // keeps it too.
         resume_best_val_loss_ = best_val_loss;
         resume_epochs_without_improvement_ = epochs_without_improvement;
-        if (resume_enabled_ && !ShouldStop()) {
+        if (resume_enabled_ && (!ShouldStop() || checkpoint_on_stop_.load())) {
             SaveResumeCheckpoint(epoch, std::nullopt);
         }
 
@@ -2785,17 +2802,19 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     // The epoch so far, for a resume checkpoint saved inside it. The loss is
     // checked first: a non-finite one fails the run here, before a checkpoint
     // (or a generation preview) holds the weights it made.
-    const auto progress_now = [&]() {
-        read_epoch_sums();
-        check_finite();
+    const auto progress_read = [&]() {
         TrainingEpochProgress progress;
         progress.epoch = epoch;
         progress.next_batch = batch_num;
-        progress.epoch_loss = static_cast<float>(metrics.totals.loss_sum);
-        progress.loss_weight_sum = static_cast<float>(metrics.totals.weight_sum);
+        progress.totals = metrics.totals;
         progress.sample_count = sample_count;
         progress.metrics = metrics.tags;
         return progress;
+    };
+    const auto progress_now = [&]() {
+        read_epoch_sums();
+        check_finite();
+        return progress_read();
     };
     const auto publish = [&](TrainingMetrics& m) {
         m.train_loss = current_loss;
@@ -2823,39 +2842,43 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     const auto epoch_start_time = std::chrono::steady_clock::now();
     // The epoch began in Train (BeginEpoch with its seed, TOFIX242 2.1a): its
     // order comes from (run seed, epoch) alone. Resumed inside this epoch
-    // (TOFIX118 P4e-2): same order, so skip what the checkpoint already
-    // trained and continue its running sums.
+    // (TOFIX118 P4e-2; every kind of data, TOFIX242 2.6e): same order, so
+    // skip what the checkpoint already trained (a skip reads what a batch
+    // draws) and continue its running sums, whole.
+    trained_epoch_.reset();
     if (pending_epoch_resume_ && pending_epoch_resume_->epoch == epoch) {
         const auto resume_point = *pending_epoch_resume_;
         pending_epoch_resume_.reset();
+        if (resume_point.next_batch < 0 || static_cast<size_t>(resume_point.next_batch) > total_batches) {
+            throw std::runtime_error("the checkpoint was taken after batch " + std::to_string(resume_point.next_batch) +
+                                     " of epoch " + std::to_string(epoch) + ", but this epoch has " +
+                                     std::to_string(total_batches) + " batches");
+        }
         batches.Skip(static_cast<size_t>(resume_point.next_batch));
         batch_num = resume_point.next_batch;
         last_checked_batch = batch_num;
-        MetricAccumulator::Totals saved;
-        saved.loss_sum = resume_point.epoch_loss;
-        saved.weight_sum = resume_point.loss_weight_sum;
-        saved.batches = static_cast<uint64_t>(batch_num);
-        if (config_.sequence_batch.create_causal_lm_targets) {
-            saved.correct = resume_point.metrics.correct_tokens;
-            saved.total = resume_point.metrics.total_tokens;
-        }
-        metrics.Restore(saved, resume_point.metrics);
+        metrics.Restore(resume_point.totals, resume_point.metrics);
         sample_count = static_cast<size_t>(resume_point.sample_count);
     }
     const int run_model_seed = GetLiveMetrics().randomness.model_seed;
 
     TrainingStepInput step;
+    bool stopped = false;  // the pass ended before its last batch
     while (!batches.Complete()) {
         if (ShouldStop()) {
             // Keep the work done so far in this epoch (TOFIX118 gap 6): only
             // on a completed optimizer step, like the periodic checkpoint.
-            if (checkpoint_on_stop_.load() && batches.CanSkip() && resume_enabled_ && batch_num > 0 &&
+            if (checkpoint_on_stop_.load() && resume_enabled_ && batch_num > 0 &&
                 gradient_accumulated_batches_ == 0) {
                 SaveResumeCheckpoint(epoch - 1, progress_now());
             }
+            stopped = true;
             break;
         }
-        if (!WaitWhilePaused()) break;
+        if (!WaitWhilePaused()) {
+            stopped = true;
+            break;
+        }
 
         // Each batch draws from (seed, epoch, batch), every kind of data
         // (owner decision Q5): its dropout and noise do not depend on what
@@ -3000,9 +3023,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
 
         // Mid-epoch resume checkpoint (TOFIX118 P4e-2): every N optimizer
         // steps, only on a completed step (no accumulated gradients pending),
-        // not on the epoch's last batch (the epoch-end checkpoint covers it),
-        // and only for data a resume can skip into.
-        if (resume_every_steps_ > 0 && batches.CanSkip() && resume_enabled_ &&
+        // not on the epoch's last batch (the epoch-end checkpoint covers it).
+        if (resume_every_steps_ > 0 && resume_enabled_ &&
             gradient_accumulated_batches_ == 0 && !step.last && !ShouldStop()) {
             const int steps = OptimizerSteps();
             if (steps > 0 && steps % resume_every_steps_ == 0 && steps != last_mid_epoch_checkpoint_step_) {
@@ -3031,7 +3053,13 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         read_epoch_sums();
         check_finite();
     }
+    // A window still open when a stop came is dropped (CloseGradientWindow):
+    // the epoch is then not whole.
+    const bool window_dropped = gradient_accumulated_batches_ > 0 && ShouldStop();
     CloseGradientWindow(epoch, batch_num, total, current_loss, current_acc);
+    // The epoch trained to its end (its sums read above or on its last
+    // batch): what a stop that comes before its validation ends keeps (Train).
+    if (!stopped && !window_dropped && batch_num > 0) trained_epoch_ = progress_read();
 
     UpdateMetrics([&](TrainingMetrics& m) { publish(m); });
     if (batch_num > 0) {

@@ -66,10 +66,8 @@ public:
     size_t NumBatches() const { return batcher_->GetNumBatches(); }
     bool Complete() const { return batcher_->IsEpochComplete(); }
     void Reset() { batcher_->Reset(); }
-    // A mid-epoch resume, and a checkpoint on stop, skip the batches the
-    // checkpoint trained: a token batcher can (a row batcher's skip comes
-    // with the run's resume work).
-    bool CanSkip() const { return Sequences(); }
+    // A run resumed inside an epoch skips the batches its checkpoint trained
+    // (every kind of data, TOFIX242 2.6e).
     void Skip(size_t batches) { batcher_->SkipBatches(batches); }
     // The next batch into step; false at the pass's end.
     bool Next(TrainingStepInput& step);

@@ -235,40 +235,56 @@ void TestFusionWithoutPos(const fs::path& work, const std::shared_ptr<cyxwiz::Ar
           "a fusion batch without POS ids is refused (got '" + error + "')");
 }
 
-// A row batcher cannot continue inside an epoch yet (the run's resume work):
-// IBatcher's SkipBatches says so; the token batchers skip.
+// Every batcher continues inside an epoch (TOFIX242 2.6e): IBatcher's
+// SkipBatches reads and discards the batches it passes over, so every draw
+// they make is consumed, and stops at the epoch's end; the token batchers
+// skip too.
 class Rows final : public cyxwiz::IBatcher {
 public:
-    cyxwiz::Batch GetNextBatch() override { return {}; }
-    void Reset() override {}
-    bool IsEpochComplete() const override { return true; }
-    size_t GetNumBatches() const override { return 0; }
-    size_t GetNumSamples() const override { return 0; }
+    cyxwiz::Batch GetNextBatch() override {
+        if (IsEpochComplete()) return {};
+        cyxwiz::Batch batch;
+        batch.size = 1;
+        batch.row_ids = {static_cast<int64_t>(served_++)};
+        batch.last = IsEpochComplete();
+        return batch;
+    }
+    void Reset() override { served_ = 0; }
+    bool IsEpochComplete() const override { return served_ >= 5; }
+    size_t GetNumBatches() const override { return 5; }
+    size_t GetNumSamples() const override { return 5; }
     void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
     void SetFlatten(bool) override {}
+    size_t Served() const { return served_; }
+
+private:
+    size_t served_ = 0;
 };
 
 void TestSkipBatches(const fs::path& work, const std::shared_ptr<cyxwiz::ArrowDataset>& dataset) {
     Rows rows;
     std::string error;
+    cyxwiz::Batch third;
     try {
-        rows.SkipBatches(1);
+        rows.SkipBatches(2);
+        third = rows.GetNextBatch();
+        rows.SkipBatches(10);
     } catch (const std::exception& e) {
         error = e.what();
     }
-    Check(error.find("cannot continue inside an epoch") != std::string::npos,
-          "a row batcher refuses to skip batches (got '" + error + "')");
+    Check(error.empty() && third.row_ids == std::vector<int64_t>{2} && rows.Served() == 5 && rows.IsEpochComplete(),
+          "a row batcher skips by reading the batches it passes over, up to the epoch's end (got '" + error + "')");
     auto built = cyxwiz::BuildSequenceBatcherFromArrowDataset(dataset, Config(Kind::Tagger, work, "skip"), 1);
     if (!built.success()) return;
     // The same epoch twice (its seed alone orders it)
     built.batcher->BeginEpoch(5);
     built.batcher->SkipBatches(2);
-    const cyxwiz::Batch third = built.batcher->GetNextBatch();
+    const cyxwiz::Batch token_third = built.batcher->GetNextBatch();
     built.batcher->BeginEpoch(5);
     (void)built.batcher->GetNextBatch();
     (void)built.batcher->GetNextBatch();
     const cyxwiz::Batch read = built.batcher->GetNextBatch();
-    Check(third.row_ids == read.row_ids && !third.row_ids.empty(),
+    Check(token_third.row_ids == read.row_ids && !token_third.row_ids.empty(),
           "a token batcher's skip passes over the batches it skips");
 }
 

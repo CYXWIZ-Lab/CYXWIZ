@@ -52,6 +52,14 @@ used for your files: uninstalling removes it.
 A run's checkpoints are folders in its run folder, `checkpoints/<run>/`: its
 best (`best-0003`, the epoch it holds; a newer best replaces it) and its
 resume checkpoints (`resume-0004-0000000`: continue at epoch 4, batch 0).
+A run stopped with a checkpoint inside an epoch keeps the batches it trained
+(`resume-0004-0000120`: continue epoch 4 after its batch 120), for every kind
+of data: tables in memory or on disk, text, series, images, audio, sparse
+features and token windows. The resumed run reads past those batches (images
+and audio are loaded again, so their random augmentation draws what it drew)
+and goes on with the epoch's running loss and metrics where they were. A stop
+after an epoch's last batch, while the epoch is being validated, keeps the
+whole epoch; the resumed run validates it and continues.
 Both have the same layout, and a resume checkpoint names the run's best, so a
 continued run ends on the best of the whole run. A checkpoint holds
 everything the run needs to continue exactly:

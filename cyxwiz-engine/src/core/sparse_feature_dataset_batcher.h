@@ -75,6 +75,9 @@ public:
     bool IsEpochComplete() const override;
     size_t GetNumBatches() const override;
     size_t GetNumSamples() const override { return indices_.size(); }
+    // The cursor moves: the epoch's order and balancing are made at its start
+    // and a batch draws nothing.
+    void SkipBatches(size_t batches) override;
     // Rows of the dataset by number, as validation sees them (TOFIX178 6.0b).
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
     size_t SourceSampleCount() const override;

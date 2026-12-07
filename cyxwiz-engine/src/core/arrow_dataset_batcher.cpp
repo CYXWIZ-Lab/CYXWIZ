@@ -463,6 +463,12 @@ Batch ArrowDatasetBatcher::GetNextBatch() {
     return batch;
 }
 
+void ArrowDatasetBatcher::SkipBatches(size_t batches) {
+    if (IsEpochComplete()) return;
+    current_index_ = std::min(indices_.size(), current_index_ + batches * batch_size_);
+    if (IsEpochComplete()) token_lengths_.EndPass();
+}
+
 size_t ArrowDatasetBatcher::SourceSampleCount() const {
     return dataset_ ? static_cast<size_t>(dataset_->GetNumRows()) : 0;
 }

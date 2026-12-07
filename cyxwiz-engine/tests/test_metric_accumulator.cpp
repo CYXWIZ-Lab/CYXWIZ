@@ -144,6 +144,23 @@ int main() {
                   totals.batches == 4,
               "a restored pass continues its sums");
     }
+    // A pass resumed from its saved totals continues them bit for bit as the
+    // uninterrupted pass does (TOFIX242 2.6e): the saved sums seed the
+    // device's, so the same additions happen in the same order. Kept apart,
+    // 1 + (6e-17 + 6e-17) rounds up where (1 + 6e-17) + 6e-17 does not.
+    {
+        const std::vector<float> losses = {1.0f, 6e-17f, 6e-17f};
+        cyxwiz::MetricAccumulator straight, first, resumed;
+        for (const float loss : losses) straight.AddLoss(Scalar(loss), nullptr, 1.0f);
+        first.AddLoss(Scalar(losses[0]), nullptr, 1.0f);
+        resumed.Restore(first.Read("test", "test"));
+        for (size_t i = 1; i < losses.size(); ++i) resumed.AddLoss(Scalar(losses[i]), nullptr, 1.0f);
+        const auto whole = straight.Read("test", "test");
+        const auto continued = resumed.Read("test", "test");
+        Check(continued.loss_sum == whole.loss_sum && continued.weight_sum == whole.weight_sum &&
+                  continued.batches == whole.batches,
+              "a restored pass's sums are the uninterrupted pass's, bit for bit");
+    }
     // Nothing added: zeros, finite
     {
         cyxwiz::MetricAccumulator sums;

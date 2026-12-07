@@ -135,11 +135,6 @@ public:
         return phase == BatcherPhase::Train || !phases_[Index(phase)].Empty();
     }
 
-    // Batch by batch: the windows load as the skipped batches pass.
-    void SkipBatches(size_t batches) override {
-        for (size_t i = 0; i < batches && !IsEpochComplete(); ++i) (void)GetNextBatch();
-    }
-
     // As SequenceBatcher: the targets are the run's policy's, ids are never
     // flattened or normalised.
     void SetRoleTransform(const RoleTransform& /*transform*/) override {}

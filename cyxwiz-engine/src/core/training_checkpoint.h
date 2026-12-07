@@ -26,6 +26,7 @@
 #include "checkpoint_manifest.h"
 #include "checkpoint_tokenizer.h"
 #include "label_policy.h"
+#include "metric_totals.h"
 #include "role_transform.h"
 #include "sequence_tag_metrics.h"
 #include "training_randomness.h"
@@ -63,16 +64,17 @@ struct TrainingRunPlan {
     bool strict = false;
 };
 
-// A checkpoint taken inside an epoch: the batches of the epoch already
-// trained and the epoch's running sums, so the resumed epoch reports the same
-// totals as an uninterrupted one.
+// A checkpoint taken inside an epoch, for any kind of data (TOFIX242 2.6e):
+// the batches of the epoch already trained (all of them when the run stopped
+// after its last batch, before or during its validation, which the resumed
+// run then runs) and the epoch's running sums whole, so the resumed epoch
+// reports the same figures as an uninterrupted one, bit for bit.
 struct TrainingEpochProgress {
     int epoch = 0;        // the epoch in progress
     int next_batch = 0;   // batches of it already trained
-    float epoch_loss = 0.0f;
-    float loss_weight_sum = 0.0f;
+    MetricTotals totals;  // the loss, weights, counts and regression errors so far
     std::uint64_t sample_count = 0;
-    SequenceTagMetrics metrics;
+    SequenceTagMetrics metrics;  // token tagging's counts (made on the host)
 };
 
 // The run's best checkpoint as a resume checkpoint names it: a resumed run

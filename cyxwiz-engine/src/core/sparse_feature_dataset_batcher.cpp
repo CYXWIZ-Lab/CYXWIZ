@@ -365,6 +365,10 @@ Batch SparseFeatureDatasetBatcher::GetNextBatch() {
     return batch;
 }
 
+void SparseFeatureDatasetBatcher::SkipBatches(size_t batches) {
+    current_index_ = std::min(indices_.size(), current_index_ + batches * batch_size_);
+}
+
 size_t SparseFeatureDatasetBatcher::SourceSampleCount() const {
     return dataset_ ? static_cast<size_t>(dataset_->GetNumRows()) : 0;
 }

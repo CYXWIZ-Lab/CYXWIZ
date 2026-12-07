@@ -53,6 +53,7 @@
 #include <parquet/arrow/writer.h>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 
 #include <iostream>
@@ -480,6 +481,147 @@ void CheckNaNStops(const std::string& kind, cyxwiz::TrainingConfiguration config
     fs::remove_all(work);
 }
 
+// A run stopped inside an epoch and resumed (TOFIX242 2.6e: K1, K2, K6), for
+// every kind of data. StopWithCheckpoint after epoch 2's batch 3 (the
+// epoch's middle when it is shorter), or after its last batch (the stop
+// lands before validation, which the resumed run then runs), writes a resume
+// checkpoint at that batch; a new run resumed from it trains the rest as the
+// run that was never stopped: every later batch's running loss and accuracy,
+// every epoch's figures (loss, accuracy or MAE / RMSE, validation) and the
+// final weights. Bit for bit on the CPU; on a GPU within the exactness
+// promise's tolerance (atol 1e-6, rtol 1e-5), the worst printed.
+struct ResumeRun {
+    std::map<std::pair<int, int>, std::pair<float, float>> batches;  // (epoch, batch) -> running loss, accuracy
+    cyxwiz::TrainingMetrics metrics;
+    std::map<std::string, std::vector<float>> weights;
+    int epoch_two_batches = 0;
+};
+
+ResumeRun TrainForResume(const cyxwiz::TrainingConfiguration& config,
+                         const std::function<cyxwiz::RoleBatchers(const cyxwiz::TrainingConfiguration&)>& make,
+                         const fs::path& run_folder, const fs::path& resume_from,
+                         const std::function<bool(int epoch, int batch, int total)>& stop_at) {
+    ResumeRun out;
+    cyxwiz::test::PinTrainingDevice();
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Roles(make(config)));
+    if (resume_from.empty()) executor.SetRunFolder(run_folder);
+    else executor.SetResumeFrom(resume_from);
+    executor.EnableResumeCheckpoints({"resume-inside"}, 100);
+    executor.Train(config.epochs, config.batch_size, [&](int epoch, int batch, int total, float loss, float accuracy) {
+        out.batches[{epoch, batch}] = {loss, accuracy};
+        if (epoch == 2) out.epoch_two_batches = total;
+        if (stop_at && stop_at(epoch, batch, total)) executor.StopWithCheckpoint();
+    });
+    out.metrics = executor.GetMetrics();
+    if (cyxwiz::IExecutableModel* model = executor.GetExecutableModel()) {
+        for (const auto& [name, tensor] : model->GetParameters()) {
+            const float* data = tensor.ReadData<float>();
+            out.weights[name].assign(data, data + tensor.NumElements());
+        }
+    }
+    return out;
+}
+
+void CheckMidEpochResume(const std::string& kind, const std::string& slug, cyxwiz::TrainingConfiguration config,
+                         const std::function<cyxwiz::RoleBatchers(const cyxwiz::TrainingConfiguration&)>& make) {
+    config.batch_size = 1;
+    config.epochs = 3;
+    config.log_interval = 1;  // every batch's running loss and accuracy
+    config.validation_freq = 1;
+    config.model_seed = 13;
+    config.initialize_from_weights_file.clear();  // a resume cannot also start from a weights file
+    config.save_best_checkpoint = false;
+    config.early_stopping_patience = 0;
+    const fs::path work = fs::temp_directory_path() / ("cyxwiz_oracle_resume_inside_" + slug);
+    fs::remove_all(work);
+    config.checkpoint_dir = (work / "checkpoints").string();
+    const bool cpu = cyxwiz::test::TrainingTestDevice().name == "cpu";
+    const ResumeRun straight = TrainForResume(config, make, work / "straight", {}, nullptr);
+    const int total = straight.epoch_two_batches;
+    Check(straight.metrics.terminal_status == "completed" && total >= 2,
+          kind + ": the uninterrupted run completes (" + straight.metrics.terminal_status + ", " +
+              std::to_string(total) + " batches an epoch)");
+    if (total < 2) return;
+    for (const bool at_end : {false, true}) {
+        const int stop_batch = at_end ? total : std::min(3, total - 1);
+        const std::string where = at_end ? "after epoch 2's last batch (" + std::to_string(total) + ")"
+                                         : "after epoch 2's batch " + std::to_string(stop_batch);
+        const fs::path folder = work / (at_end ? "end" : "inside");
+        const ResumeRun stopped = TrainForResume(config, make, folder, {}, [&](int epoch, int batch, int) {
+            return epoch == 2 && batch == stop_batch;
+        });
+        const fs::path checkpoint = folder / cyxwiz::TrainingResumeCheckpointName(2, stop_batch);
+        const bool saved = fs::exists(checkpoint / "manifest.json");
+        Check(saved && stopped.metrics.terminal_status == "cancelled",
+              kind + ": a stop " + where + " keeps the epoch's work in " + checkpoint.filename().string() + " (" +
+                  stopped.metrics.terminal_status + ", last checkpoint '" +
+                  fs::path(stopped.metrics.last_resume_checkpoint).filename().string() + "')");
+        if (!saved) continue;
+        const ResumeRun resumed = TrainForResume(config, make, {}, checkpoint, nullptr);
+        size_t compared = 0, differ = 0;
+        double worst = 0.0;
+        std::string worst_at;
+        const auto compare = [&](double got, double want, const std::string& what) {
+            ++compared;
+            if (got == want) return;
+            ++differ;
+            const double excess = std::abs(got - want) / (1e-6 + 1e-5 * std::abs(want));
+            if (!(excess <= worst)) {
+                worst = excess;
+                worst_at = what;
+            }
+        };
+        size_t missing = 0;
+        for (const auto& [key, value] : straight.batches) {
+            if (key.first < 2 || (key.first == 2 && key.second <= stop_batch)) continue;
+            const auto it = resumed.batches.find(key);
+            if (it == resumed.batches.end()) {
+                ++missing;
+                continue;
+            }
+            const std::string at = "epoch " + std::to_string(key.first) + " batch " + std::to_string(key.second);
+            compare(it->second.first, value.first, at + " running loss");
+            compare(it->second.second, value.second, at + " running accuracy");
+        }
+        const auto series = [&](const std::vector<float>& got, const std::vector<float>& want, const char* name) {
+            if (got.size() != want.size()) {
+                ++missing;
+                return;
+            }
+            for (size_t i = 0; i < want.size(); ++i) compare(got[i], want[i], std::string(name) + " " + std::to_string(i + 1));
+        };
+        const auto& a = resumed.metrics;
+        const auto& b = straight.metrics;
+        series(a.loss_history, b.loss_history, "loss of epoch");
+        series(a.accuracy_history, b.accuracy_history, "accuracy of epoch");
+        series(a.mae_history, b.mae_history, "MAE of epoch");
+        series(a.rmse_history, b.rmse_history, "RMSE of epoch");
+        series(a.val_loss_history, b.val_loss_history, "validation loss of epoch");
+        series(a.val_accuracy_history, b.val_accuracy_history, "validation accuracy of epoch");
+        series(a.val_mae_history, b.val_mae_history, "validation MAE of epoch");
+        for (const auto& [name, values] : straight.weights) {
+            const auto it = resumed.weights.find(name);
+            if (it == resumed.weights.end()) {
+                ++missing;
+                continue;
+            }
+            series(it->second, values, name.c_str());
+        }
+        Check(a.terminal_status == "completed" && a.resume_exact,
+              kind + ": the run resumed from the stop " + where + " completes, exact (" + a.terminal_status + ": " +
+                  a.terminal_reason + ")");
+        Check(missing == 0 && compared > 0 && (cpu ? differ == 0 : worst <= 1.0),
+              kind + ": resumed from the stop " + where +
+                  ", every later batch's running loss and accuracy, every epoch's figures and the final weights are "
+                  "the uninterrupted run's (" + std::to_string(compared) + " values, " + std::to_string(differ) +
+                  " differ" + (differ ? ", worst " + std::to_string(worst) + " tolerances at " + worst_at : std::string()) +
+                  (missing ? ", " + std::to_string(missing) + " missing" : std::string()) + ")");
+        std::cout << "    " << kind << " resumed " << where << ": " << compared << " values, " << differ
+                  << " differ (worst " << worst << " tolerances)\n";
+    }
+    fs::remove_all(work);
+}
+
 std::string PipelineJson(const fs::path& csv) {
     json j;
     j["nodes"] = json::array(
@@ -521,19 +663,22 @@ std::vector<double> ColumnValues(const std::shared_ptr<arrow::Table>& table, con
 constexpr int kReplayEpochs = 3;
 
 struct ServedEpoch {
-    std::vector<int64_t> rows;   // as served
-    std::vector<double> values;  // the features (a sequence's token ids), as served
+    std::vector<int64_t> rows;       // as served
+    std::vector<double> values;      // the features (a sequence's token ids), as served
+    std::vector<size_t> batch_rows;  // the rows of each batch, in order
+    std::vector<size_t> batch_values;  // the values of each batch (a sparse row holds its non-zeros)
 };
 
 uint64_t ReplaySeed(int epoch) { return cyxwiz::TrainingEpochSeed(static_cast<uint64_t>(kLoaderSeed), epoch); }
 
-ServedEpoch Serve(cyxwiz::IBatcher& batcher, int epoch, bool& exact) {
-    exact = batcher.BeginEpoch(ReplaySeed(epoch)) && exact;
-    ServedEpoch out;
+// The epoch's batches from where the batcher is to the epoch's end.
+void ServeRest(cyxwiz::IBatcher& batcher, ServedEpoch& out) {
     while (!batcher.IsEpochComplete()) {
         const cyxwiz::Batch batch = batcher.GetNextBatch();
         if (!batch.IsValid()) break;
         out.rows.insert(out.rows.end(), batch.row_ids.begin(), batch.row_ids.end());
+        out.batch_rows.push_back(batch.row_ids.size());
+        const size_t values_before = out.values.size();
         if (batch.HasSparseFeatures()) {
             const auto& csr = *batch.sparse_features;
             out.values.insert(out.values.end(), csr.values.begin(), csr.values.end());
@@ -541,7 +686,14 @@ ServedEpoch Serve(cyxwiz::IBatcher& batcher, int epoch, bool& exact) {
             const auto values = Values(batch.data);
             out.values.insert(out.values.end(), values.begin(), values.end());
         }
+        out.batch_values.push_back(out.values.size() - values_before);
     }
+}
+
+ServedEpoch Serve(cyxwiz::IBatcher& batcher, int epoch, bool& exact) {
+    exact = batcher.BeginEpoch(ReplaySeed(epoch)) && exact;
+    ServedEpoch out;
+    ServeRest(batcher, out);
     return out;
 }
 
@@ -594,6 +746,41 @@ void CheckReplay(const std::string& kind, const std::function<std::shared_ptr<Ba
                   " as the uninterrupted run, rows and values" +
                   (differs ? " (epoch " + std::to_string(differs) + " differs)" : std::string()));
     }
+    // A run resumed inside an epoch (TOFIX242 2.6e): a new batcher begun at
+    // epoch 2 passes over the batches its checkpoint trained (SkipBatches) and
+    // serves the rest of that epoch, then epoch 3, as the uninterrupted run:
+    // the same rows and values, so a skip consumes every draw the skipped
+    // batches made (augmentation, balancing, metric picks).
+    const ServedEpoch& whole = epochs[1];
+    const size_t skip = whole.batch_rows.size() / 2;
+    size_t first_row = 0, first_value = 0;
+    for (size_t b = 0; b < skip; ++b) {
+        first_row += whole.batch_rows[b];
+        first_value += whole.batch_values[b];
+    }
+    ServedEpoch rest, next;
+    bool skipped_exact = true;
+    std::string error;
+    try {
+        const auto resumed = make();
+        skipped_exact = resumed->BeginEpoch(ReplaySeed(2));
+        resumed->SkipBatches(skip);
+        ServeRest(*resumed, rest);
+        next = Serve(*resumed, 3, skipped_exact);
+    } catch (const std::exception& e) {
+        error = e.what();
+    }
+    const bool same_rest =
+        first_row <= whole.rows.size() &&
+        rest.rows == std::vector<int64_t>(whole.rows.begin() + static_cast<std::ptrdiff_t>(first_row), whole.rows.end()) &&
+        rest.values == std::vector<double>(whole.values.begin() + static_cast<std::ptrdiff_t>(first_value),
+                                           whole.values.end());
+    Check(error.empty() && skip > 0 && skipped_exact && same_rest && next.rows == epochs[2].rows &&
+              next.values == epochs[2].values,
+          "replay, " + kind + ": a run resumed inside epoch 2 skips its first " + std::to_string(skip) + " of " +
+              std::to_string(whole.batch_rows.size()) +
+              " batches and serves the rest, then epoch 3, as the uninterrupted run, rows and values" +
+              (error.empty() ? std::string() : " (" + error + ")"));
 }
 
 template <typename Batcher>
@@ -649,6 +836,9 @@ void RunTabularReplays(cyxwiz::TrainingConfiguration config, const std::shared_p
         return cyxwiz::TakeRoleBatchers(cyxwiz::BuildParquetTrainingBatchers(config, disk, "segment", kBatch))
             .train;
     }, false);
+    CheckMidEpochResume("tabular on disk (Parquet)", "parquet", config, [disk](const cyxwiz::TrainingConfiguration& c) {
+        return cyxwiz::TakeRoleBatchers(cyxwiz::BuildParquetTrainingBatchers(c, disk, "segment", c.batch_size));
+    });
     cyxwiz::SetDataBudgetBytes(0);
 }
 
@@ -929,6 +1119,7 @@ void Run(const json& fixture) {
     };
     CheckReadBudget("tabular (classification)", config, make_tabular);
     CheckNaNStops("tabular", config, make_tabular);
+    CheckMidEpochResume("tabular", "tabular", config, make_tabular);
     RunTabularReplays(config, scaled, work);
     fs::remove_all(work);
 }
@@ -1215,6 +1406,7 @@ void RunText() {
     const auto trained = TrainKind("text", f, TextModel(), "text_model",
                                    [](cyxwiz::TrainingConfiguration& c) { ShuffledSplit(c, 0.7f, 0.15f, 0.15f); }, make);
     if (trained) CheckNaNStops("text", *trained, make);
+    if (trained) CheckMidEpochResume("text", "text", *trained, make);
 }
 
 // Time series: Data Input -> TimeSeriesWindow -> TimeSeriesSplit
@@ -1263,6 +1455,7 @@ void RunSeries() {
                                    make);
     if (trained) CheckReadBudget("series (regression)", *trained, make);
     if (trained) CheckNaNStops("series", *trained, make);
+    if (trained) CheckMidEpochResume("series (regression)", "series", *trained, make);
 }
 
 // One batcher serves an image / audio set's three parts (SetPhase), as the
@@ -1326,6 +1519,7 @@ void RunImage() {
     };
     const auto trained = TrainKind("image", f, ImageModel(), "image_model", [](cyxwiz::TrainingConfiguration&) {}, make);
     if (trained) CheckNaNStops("image", *trained, make);
+    if (trained) CheckMidEpochResume("image", "image", *trained, make);
 }
 
 // Audio: a class-per-folder set of 16-bit mono WAVs, the magnitude
@@ -1369,6 +1563,7 @@ void RunAudio() {
     };
     const auto trained = TrainKind("audio", f, AudioModel(), "audio_model", [](cyxwiz::TrainingConfiguration&) {}, make);
     if (trained) CheckNaNStops("audio", *trained, make);
+    if (trained) CheckMidEpochResume("audio", "audio", *trained, make);
 }
 
 // Sparse: the text CSV through TFIDFVectorizer (sparse output, vocabulary
@@ -1425,6 +1620,7 @@ void RunSparse() {
     const auto trained = TrainKind("sparse", f, SparseModel(), "sparse_linear",
                                    [](cyxwiz::TrainingConfiguration& c) { ShuffledSplit(c, 0.7f, 0.15f, 0.15f); }, make);
     if (trained) CheckNaNStops("sparse", *trained, make);
+    if (trained) CheckMidEpochResume("sparse", "sparse", *trained, make);
 }
 
 }  // namespace

@@ -13,6 +13,7 @@
 // A non-finite loss shows in the summed loss (NaN and infinity propagate), so
 // Read() says whether every loss added so far was finite.
 
+#include "metric_totals.h"
 #include "regression_target_transform.h"
 
 #include <cyxwiz/loss.h>
@@ -28,23 +29,7 @@ namespace cyxwiz {
 
 class MetricAccumulator {
 public:
-    struct Totals {
-        double loss_sum = 0.0;    // the weighted loss sum (Sum reduction: the losses' sum)
-        double weight_sum = 0.0;  // the weights summed (host and device)
-        uint64_t correct = 0;
-        uint64_t total = 0;
-        double absolute_error_sum = 0.0;
-        double squared_error_sum = 0.0;
-        uint64_t regression_values = 0;
-        bool finite = true;  // every loss added was finite
-        uint64_t batches = 0;
-
-        // The pass's loss: the weighted mean (Mean), or the sum (Sum).
-        double Loss(Reduction reduction) const;
-        double Accuracy() const { return total > 0 ? static_cast<double>(correct) / static_cast<double>(total) : 0.0; }
-        double Mae() const { return regression_values > 0 ? absolute_error_sum / static_cast<double>(regression_values) : 0.0; }
-        double Rmse() const;
-    };
+    using Totals = MetricTotals;
 
     // `loss` is the batch's scalar loss on the device. `device_weight` (may be
     // null) is the loss's mean denominator on the device; otherwise
@@ -58,7 +43,8 @@ public:
     // A regression batch: predictions and targets hold rows x width values.
     void AddRegression(const Tensor& predictions, const Tensor& targets, size_t rows, size_t width,
                        const RegressionTargetTransform& transform);
-    // Continues a pass from saved totals (a run resumed inside an epoch).
+    // Continues a pass from saved totals (a run resumed inside an epoch): the
+    // sums then read as the uninterrupted pass's, bit for bit.
     void Restore(const Totals& totals);
 
     // The sums so far: at most two small device reads, named in the trace
@@ -77,10 +63,6 @@ private:
     uint64_t host_total_ = 0;
     uint64_t regression_values_ = 0;
     uint64_t batches_ = 0;
-    // Restored totals the device sums continue from
-    double restored_loss_sum_ = 0.0;
-    double restored_absolute_error_ = 0.0;
-    double restored_squared_error_ = 0.0;
 
     void AddSums(const af::array& values);  // 4 values in sums_'s order
 };

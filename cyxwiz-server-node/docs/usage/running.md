@@ -106,8 +106,9 @@ Ports the daemon opens (from the config file):
 2. The Engine connects to port 50052 with that token; the node checks it with the
    P2P secret.
 3. Jobs run until the reservation ends. If time runs out mid-job, the node saves a
-   checkpoint, stops the job and tells the Engine "Reservation ended"; the job can
-   be resumed in a new reservation. Extending the reservation in the Engine moves
+   checkpoint at the batch the job stops on (any kind of data), stops the job and
+   tells the Engine "Reservation ended"; the job can be resumed in a new
+   reservation and continues from that batch. Extending the reservation in the Engine moves
    the node's deadline.
 4. The node reports each job's result and the end of the reservation to the
    central server.

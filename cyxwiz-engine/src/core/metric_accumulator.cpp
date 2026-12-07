@@ -24,12 +24,12 @@ af::array Scalar(const Tensor& value, const char* what) {
 
 }  // namespace
 
-double MetricAccumulator::Totals::Loss(Reduction reduction) const {
+double MetricTotals::Loss(Reduction reduction) const {
     if (reduction == Reduction::Sum) return loss_sum;
     return weight_sum > 0.0 ? loss_sum / weight_sum : 0.0;
 }
 
-double MetricAccumulator::Totals::Rmse() const {
+double MetricTotals::Rmse() const {
     return regression_values > 0 ? std::sqrt(squared_error_sum / static_cast<double>(regression_values)) : 0.0;
 }
 
@@ -110,12 +110,21 @@ void MetricAccumulator::AddRegression(const Tensor& predictions, const Tensor& t
 }
 
 void MetricAccumulator::Restore(const Totals& totals) {
-    restored_loss_sum_ = totals.loss_sum;
-    host_weight_sum_ += totals.weight_sum;
+    // The saved sums seed the device's (TOFIX242 2.6e): the batches after
+    // them add in the order the uninterrupted pass added them, so its sums
+    // come out bit for bit (kept apart, (a + b) + (c + d) is not
+    // ((a + b) + c) + d). They were read from the device in its own
+    // precision, so they go back exactly. The weights all go to the device's
+    // slot; a pass weighs by host weights only when they are whole counts
+    // (rows, tokens, 1), which add exactly in any order.
+    try {
+        AddSums(HostValuesToDevice(
+            {totals.loss_sum, totals.weight_sum, totals.absolute_error_sum, totals.squared_error_sum}));
+    } catch (const af::exception& e) {
+        throw std::runtime_error(DeviceError("MetricAccumulator::Restore", e));
+    }
     host_correct_ += totals.correct;
     host_total_ += totals.total;
-    restored_absolute_error_ = totals.absolute_error_sum;
-    restored_squared_error_ = totals.squared_error_sum;
     regression_values_ += totals.regression_values;
     batches_ += totals.batches;
 }
@@ -123,12 +132,9 @@ void MetricAccumulator::Restore(const Totals& totals) {
 MetricAccumulator::Totals MetricAccumulator::Read(std::string_view sums_operation,
                                                   std::string_view counts_operation) {
     Totals out;
-    out.loss_sum = restored_loss_sum_;
     out.weight_sum = host_weight_sum_;
     out.correct = host_correct_;
     out.total = host_total_;
-    out.absolute_error_sum = restored_absolute_error_;
-    out.squared_error_sum = restored_squared_error_;
     out.regression_values = regression_values_;
     out.batches = batches_;
     try {
@@ -145,10 +151,10 @@ MetricAccumulator::Totals MetricAccumulator::Read(std::string_view sums_operatio
                                            std::string(sums_operation), "arrayfire_column_major");
                 for (int i = 0; i < 4; ++i) sums[i] = narrow[i];
             }
-            out.loss_sum += sums[0];
+            out.loss_sum = sums[0];
             out.weight_sum += sums[1];
-            out.absolute_error_sum += sums[2];
-            out.squared_error_sum += sums[3];
+            out.absolute_error_sum = sums[2];
+            out.squared_error_sum = sums[3];
         }
         if (has_counts_) {
             int64_t counts[4] = {0, 0, 0, 0};

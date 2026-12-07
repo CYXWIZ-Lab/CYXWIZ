@@ -302,10 +302,12 @@ public:
         std::function<bool()> should_cancel;
     };
     void SetGpuWaitHooks(GpuWaitHooks hooks) { gpu_wait_hooks_ = std::move(hooks); }
-    // Stop, first writing a resume checkpoint at the batch it stops on where
-    // the loop supports mid-epoch resume (sequence batches); the other loops
-    // keep their epoch-end checkpoint. Needs EnableResumeCheckpoints. Used
-    // when a node's reservation ends (TOFIX118 gap 6).
+    // Stop, first writing a resume checkpoint at the batch it stops on, for
+    // every kind of data (TOFIX242 2.6e): on a completed optimizer step; a
+    // stop after an epoch's last batch, before or during its validation,
+    // keeps the whole epoch (the resumed run validates it). Needs
+    // EnableResumeCheckpoints. Used when a node's reservation ends (TOFIX118
+    // gap 6).
     void StopWithCheckpoint();
 
     // The run folder (TOFIX242 2.6d) holds the run's checkpoints, its best
@@ -315,8 +317,9 @@ public:
     void SetRunFolder(std::filesystem::path folder) { run_folder_override_ = std::move(folder); }
     // Resume checkpoints (TOFIX118 P4e). Enable before Train: a checkpoint is
     // written in the run folder at every epoch end (the newest `keep` are
-    // kept). With `every_optimizer_steps` > 0, sequence (language-model)
-    // epochs are also checkpointed every that many optimizer steps (P4e-2).
+    // kept). With `every_optimizer_steps` > 0, epochs are also checkpointed
+    // every that many optimizer steps (P4e-2; every kind of data since
+    // TOFIX242 2.6e).
     void EnableResumeCheckpoints(RunIdentity identity, int keep = 2, int every_optimizer_steps = 0);
     // Continue from a checkpoint: Train restores it after building the model
     // and starts at the epoch after it (refused for a different graph), in
@@ -500,6 +503,9 @@ private:
     ResumeCheckpointCallback resume_checkpoint_callback_;
     int last_mid_epoch_checkpoint_step_ = -1;
     std::optional<TrainingEpochProgress> pending_epoch_resume_;
+    // The epoch just trained to its end, until its validation ends (a stop
+    // then keeps it whole, TOFIX242 2.6e).
+    std::optional<TrainingEpochProgress> trained_epoch_;
     std::optional<LayerSnapshotSchedule> layer_snapshot_schedule_;
     std::vector<BuiltModuleProvenance> module_provenance_;
     mutable std::mutex layer_snapshots_mutex_;
