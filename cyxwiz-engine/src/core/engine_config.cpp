@@ -307,6 +307,9 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             studio_.plot_gallery_per_page = s.value("plot_gallery_per_page", defaults.plot_gallery_per_page);
             studio_.plot_gallery_tile = s.value("plot_gallery_tile", defaults.plot_gallery_tile);
             studio_.plot_image_random = s.value("plot_image_random", defaults.plot_image_random);
+            studio_.plot_boundary_grid = s.value("plot_boundary_grid", defaults.plot_boundary_grid);
+            studio_.plot_boundary_probability = s.value("plot_boundary_probability", defaults.plot_boundary_probability);
+            studio_.plot_boundary_test_rows = s.value("plot_boundary_test_rows", defaults.plot_boundary_test_rows);
         }
         training_dashboard_ = TrainingDashboardConfig{};
         if (config.contains("training_dashboard") && config["training_dashboard"].is_object()) {
@@ -695,7 +698,10 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
                             {"plot_image_size", studio_.plot_image_size},
                             {"plot_gallery_per_page", studio_.plot_gallery_per_page},
                             {"plot_gallery_tile", studio_.plot_gallery_tile},
-                            {"plot_image_random", studio_.plot_image_random}};
+                            {"plot_image_random", studio_.plot_image_random},
+                            {"plot_boundary_grid", studio_.plot_boundary_grid},
+                            {"plot_boundary_probability", studio_.plot_boundary_probability},
+                            {"plot_boundary_test_rows", studio_.plot_boundary_test_rows}};
         config["training_dashboard"] = {{"auto_scale", training_dashboard_.auto_scale},
                                         {"follow_current_epoch", training_dashboard_.follow_current_epoch},
                                         {"epoch_window", training_dashboard_.epoch_window},

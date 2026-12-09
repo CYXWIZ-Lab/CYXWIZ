@@ -23,7 +23,14 @@
 
 namespace cyxwiz::plot {
 
-BoundaryDefaults UserBoundaryDefaults() { return BoundaryDefaults{}; }
+BoundaryDefaults UserBoundaryDefaults() {
+    const core::StudioConfig studio = core::EngineConfig::Instance().GetStudio();
+    BoundaryDefaults d;
+    d.grid = studio.plot_boundary_grid;
+    d.probability = studio.plot_boundary_probability;
+    d.test_rows = studio.plot_boundary_test_rows;
+    return d;
+}
 
 void PlotWindow::SetBoundarySource(std::shared_ptr<const BoundarySource> source) { boundary_ = std::move(source); }
 

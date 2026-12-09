@@ -136,6 +136,11 @@ struct StudioConfig {
     int plot_gallery_per_page = 24;   // gallery: images a page
     int plot_gallery_tile = 96;       // gallery: a picture's side, px
     bool plot_image_random = false;   // which images: random (seeded), else in file order
+    // A Plot node's decision boundary (TOFIX134 slice S1): what a new one
+    // draws until the node's own settings change it.
+    int plot_boundary_grid = 200;            // grid points a side (50 to 300)
+    bool plot_boundary_probability = true;   // shading: how sure the model is, else the class
+    bool plot_boundary_test_rows = true;     // rows on top: the test rows, else a training sample
     bool operator==(const StudioConfig&) const = default;
 };
 

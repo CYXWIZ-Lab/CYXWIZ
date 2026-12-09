@@ -67,6 +67,29 @@ void ToolbarPanel::RenderStudioPreferences() {
     ImGui::TextDisabled("What a Plot node on images shows when opened. Each node's Plot window can change its own.");
     ImGui::PopTextWrapPos();
 
+    // A Plot node's decision boundary (TOFIX134 slice S1).
+    ImGui::Spacing();
+    ImGui::Text("Plot node decision boundary");
+    ImGui::Separator();
+    ImGui::Spacing();
+    number("Grid points a side", "##plot_boundary_grid", &studio.plot_boundary_grid, plot::kBoundaryGridMin,
+           plot::kBoundaryGridMax, 50, "The model runs on every grid point: 200 a side is 40,000 points");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Shading");
+    ImGui::SameLine(200.0f);
+    static const char* const kShading[] = {"Class", "Probability"};
+    int shading = studio.plot_boundary_probability ? 1 : 0;
+    if (ui::SegmentedControl("##plot_boundary_shading", kShading, 2, &shading)) studio.plot_boundary_probability = shading == 1;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Rows on top");
+    ImGui::SameLine(200.0f);
+    static const char* const kRowsOnTop[] = {"Test rows", "Training sample"};
+    int rows_on_top = studio.plot_boundary_test_rows ? 0 : 1;
+    if (ui::SegmentedControl("##plot_boundary_rows", kRowsOnTop, 2, &rows_on_top)) studio.plot_boundary_test_rows = rows_on_top == 0;
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("What a Plot node's Decision boundary draws when opened. Each node's Plot window can change its own.");
+    ImGui::PopTextWrapPos();
+
     ImGui::Spacing();
     ImGui::Text("Before Train");
     ImGui::Separator();
