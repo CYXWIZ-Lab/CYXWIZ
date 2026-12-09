@@ -15,7 +15,8 @@ namespace cyxwiz::rl {
 
 // ---------------------------------------------------------------- SacLearner
 
-SacLearner::SacLearner(SacNetworks networks, size_t observation_size, size_t action_size, const SacConfig& config)
+SacLearner::SacLearner(SacNetworks networks, size_t observation_size, size_t action_size, const SacConfig& config,
+                       int copies)
     : networks_(std::move(networks)), observation_size_(observation_size), action_size_(action_size),
       config_(config) {
     if (!networks_.actor || !networks_.q1 || !networks_.q2 || !networks_.q1_target || !networks_.q2_target)
@@ -35,27 +36,20 @@ SacLearner::SacLearner(SacNetworks networks, size_t observation_size, size_t act
     if (config_.ent_coef_auto) ent_coef_optimizer_ = OffPolicyAdam(config_.learning_rate);
 
     // The five networks fused on the device's provider, or none of them (one
-    // path to report)
-    // The path and its reason are logged by the loop when the run starts
-    // (Info, as PPO logs its own)
-    FusedMlp::Refusal why;
-    const char* refused = "actor";
-    actor_fused_ = FuseNetwork(*networks_.actor, why);
-    if (actor_fused_) {
-        refused = "critic";
-        q1_fused_ = FuseNetwork(*networks_.q1, why);
-    }
-    if (q1_fused_) q2_fused_ = FuseNetwork(*networks_.q2, why);
-    if (q2_fused_) q1_target_fused_ = FuseNetwork(*networks_.q1_target, why);
-    if (q1_target_fused_) q2_target_fused_ = FuseNetwork(*networks_.q2_target, why);
-    if (q2_target_fused_) {
-        network_route_ = FusedNetworkRoute(*actor_fused_);
-    } else {
-        actor_fused_.reset();
-        q1_fused_.reset();
-        q2_fused_.reset();
-        q1_target_fused_.reset();
-        network_route_ = ArrayFireNetworkRoute(why, refused);
+    // path to report), planned once from every call the run sends
+    // (learner_networks.h). The path and its reason are logged by the loop
+    // when the run starts (Info, as PPO logs its own)
+    auto& n = networks_;
+    PlannedNetworks planned =
+        PlanNetworks(SacNetworkCalls(static_cast<size_t>(std::max(copies, 1)), static_cast<size_t>(std::max(config_.batch_size, 1))),
+                     {n.actor.get(), n.q1.get(), n.q2.get(), n.q1_target.get(), n.q2_target.get()});
+    network_route_ = planned.route;
+    if (!planned.fused.empty()) {
+        actor_fused_ = std::move(planned.fused[0]);
+        q1_fused_ = std::move(planned.fused[1]);
+        q2_fused_ = std::move(planned.fused[2]);
+        q1_target_fused_ = std::move(planned.fused[3]);
+        q2_target_fused_ = std::move(planned.fused[4]);
     }
 }
 
@@ -347,7 +341,7 @@ bool SacTrainer::CheckSetup(std::string& error) const {
 std::unique_ptr<SacLearner> SacTrainer::MakeLearner(SacNetworks networks) {
     const auto& info = loop_.Environment().info;
     return std::make_unique<SacLearner>(std::move(networks), static_cast<size_t>(info.observation_size),
-                                        static_cast<size_t>(info.action_size), config_);
+                                        static_cast<size_t>(info.action_size), config_, loop_.Environment().count);
 }
 
 void SacTrainer::TakeMore(SacLearner& learner, SacTrainedState& out) { out.log_ent_coef = learner.LogEntCoef(); }

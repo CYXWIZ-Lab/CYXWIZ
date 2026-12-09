@@ -399,8 +399,8 @@ bool NvidiaProviderDeviceMemoryForTesting(size_t& free_bytes, size_t& total_byte
 }
 #endif
 #ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
-// The floor is the OpenCL module's (its policy): read and set there; the
-// default when the module is not loaded.
+// The floor and the small-network ceiling are the OpenCL module's (its
+// policy): read and set there; the defaults when the module is not loaded.
 size_t OpenclProviderRetentionFloorHidden() {
     const auto floor = reinterpret_cast<provider_modules::OpenclRetentionFloorFn>(
         provider_modules::Symbol(provider_modules::Module::Opencl, provider_modules::kOpenclRetentionFloor));
@@ -411,6 +411,18 @@ void SetOpenclProviderRetentionFloorForTesting(size_t hidden_floor) {
     const auto set_floor = reinterpret_cast<provider_modules::OpenclSetRetentionFloorFn>(
         provider_modules::Symbol(provider_modules::Module::Opencl, provider_modules::kOpenclSetRetentionFloor));
     if (set_floor) set_floor(hidden_floor);
+}
+
+size_t OpenclProviderMlpCeilingWork() {
+    const auto ceiling = reinterpret_cast<provider_modules::OpenclMlpCeilingFn>(
+        provider_modules::Symbol(provider_modules::Module::Opencl, provider_modules::kOpenclMlpCeiling));
+    return ceiling ? ceiling() : provider_modules::kOpenclMlpCeilingWorkDefault;
+}
+
+void SetOpenclProviderMlpCeilingForTesting(size_t ceiling_work) {
+    const auto set_ceiling = reinterpret_cast<provider_modules::OpenclSetMlpCeilingFn>(
+        provider_modules::Symbol(provider_modules::Module::Opencl, provider_modules::kOpenclSetMlpCeiling));
+    if (set_ceiling) set_ceiling(ceiling_work);
 }
 #endif
 #ifdef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER

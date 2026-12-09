@@ -8,6 +8,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -15,7 +16,8 @@ namespace cyxwiz::rl {
 
 // ---------------------------------------------------------------- Td3Learner
 
-Td3Learner::Td3Learner(Td3Networks networks, size_t observation_size, size_t action_size, const Td3Config& config)
+Td3Learner::Td3Learner(Td3Networks networks, size_t observation_size, size_t action_size, const Td3Config& config,
+                       int copies)
     : networks_(std::move(networks)), observation_size_(observation_size), action_size_(action_size),
       config_(config) {
     auto& n = networks_;
@@ -32,29 +34,20 @@ Td3Learner::Td3Learner(Td3Networks networks, size_t observation_size, size_t act
     q2_optimizer_ = OffPolicyAdam(config_.learning_rate);
 
     // The six networks fused on the device's provider, or none of them (one
-    // path to report)
-    // The path and its reason are logged by the loop when the run starts
-    // (Info, as PPO logs its own)
-    FusedMlp::Refusal why;
-    const char* refused = "actor";
-    actor_fused_ = FuseNetwork(*n.actor, why);
-    if (actor_fused_) actor_target_fused_ = FuseNetwork(*n.actor_target, why);
-    if (actor_target_fused_) {
-        refused = "critic";
-        q1_fused_ = FuseNetwork(*n.q1, why);
-    }
-    if (q1_fused_) q2_fused_ = FuseNetwork(*n.q2, why);
-    if (q2_fused_) q1_target_fused_ = FuseNetwork(*n.q1_target, why);
-    if (q1_target_fused_) q2_target_fused_ = FuseNetwork(*n.q2_target, why);
-    if (q2_target_fused_) {
-        network_route_ = FusedNetworkRoute(*actor_fused_);
-    } else {
-        actor_fused_.reset();
-        actor_target_fused_.reset();
-        q1_fused_.reset();
-        q2_fused_.reset();
-        q1_target_fused_.reset();
-        network_route_ = ArrayFireNetworkRoute(why, refused);
+    // path to report), planned once from every call the run sends
+    // (learner_networks.h). The path and its reason are logged by the loop
+    // when the run starts (Info, as PPO logs its own)
+    PlannedNetworks planned = PlanNetworks(
+        Td3NetworkCalls(static_cast<size_t>(std::max(copies, 1)), static_cast<size_t>(std::max(config_.batch_size, 1))),
+        {n.actor.get(), n.actor_target.get(), n.q1.get(), n.q2.get(), n.q1_target.get(), n.q2_target.get()});
+    network_route_ = planned.route;
+    if (!planned.fused.empty()) {
+        actor_fused_ = std::move(planned.fused[0]);
+        actor_target_fused_ = std::move(planned.fused[1]);
+        q1_fused_ = std::move(planned.fused[2]);
+        q2_fused_ = std::move(planned.fused[3]);
+        q1_target_fused_ = std::move(planned.fused[4]);
+        q2_target_fused_ = std::move(planned.fused[5]);
     }
 }
 
@@ -280,7 +273,7 @@ bool Td3Trainer::CheckSetup(std::string& error) const {
 std::unique_ptr<Td3Learner> Td3Trainer::MakeLearner(Td3Networks networks) {
     const auto& info = loop_.Environment().info;
     return std::make_unique<Td3Learner>(std::move(networks), static_cast<size_t>(info.observation_size),
-                                        static_cast<size_t>(info.action_size), config_);
+                                        static_cast<size_t>(info.action_size), config_, loop_.Environment().count);
 }
 
 }  // namespace cyxwiz::rl

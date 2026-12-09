@@ -15,9 +15,11 @@
 #include "../src/core/compute_path_record.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/rl/ppo_trainer.h"
+#include "../src/core/rl_graph_compile.h"
 #include "../src/core/rl_placement_plan.h"
 #include "../src/plugin/plugin_manager.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
+#include "../../tests/unit/opencl_mlp_ceiling_override.h"
 #include "algorithms/arrayfire_backend_utils.h"
 #include "computation_truth/expected_compute_path.h"
 #include "computation_truth/test_device_selection.h"
@@ -291,6 +293,65 @@ void CheckFallbackMidRun() {
     Check(finite, "every update's losses stay finite across the fallback");
 }
 
+// On OpenCL, the provider's ceiling (rows x weights) set below CartPole's
+// minibatch: the run plans its networks once, from every call it will send,
+// and never fails a call. Set below the pair's minibatch but above each
+// network's own: the networks run fused one by one. Set below a network's own
+// minibatch (its rollout forwards still under it): the run is on ArrayFire
+// from the start, in the "declined" words with the provider's detail, never
+// "failed" and no latch; Compile's forecast for the same graph says the same.
+void CheckCeilingPlans() {
+#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
+    const NeuralDeviceTarget target = CaptureCurrentNeuralDeviceTarget();
+    if (target.platform != DeviceType::OPENCL || NeuralProviderRegistry::Instance().ListServing(target).empty()) {
+        std::printf("ceiling plans not checked: no OpenCL provider on this device\n");
+        return;
+    }
+    auto config = CartPoleConfig(3);
+    config.total_timesteps = 2 * 8 * 32;
+    const RLTrainingConfiguration graph = CartPolePlanConfig(config, 8);
+    const auto run = [&](size_t ceiling, rl_device::NetworkForecast& forecast) {
+        const OpenclMlpCeilingOverride low(ceiling);
+        forecast = ForecastRLNetworks(graph, target.platform, target.device_id);
+        return Train("cyxwiz.builtin:CartPole-v1", 8, config, 1e9f, 3);
+    };
+    // The pair's minibatch is 2,277,376 rows x weights; the policy's alone
+    // 1,146,880, the value network's 1,130,496
+    rl_device::NetworkForecast split_forecast;
+    const auto split = run(1500000, split_forecast);
+    Check(split.ok && split.updates.size() == 2, "a run with the pair declined trains: " + split.error);
+    if (!split.updates.empty()) {
+        const std::string& path = split.updates.back().compute_path;
+        std::printf("ceiling 1,500,000: %s\n", path.c_str());
+        Check(path.rfind("fused small-network kernels (cyxwiz.opencl-cell)", 0) == 0,
+              "the pair declined, each network taken: the networks run fused, one by one: " + path);
+    }
+    Check(split_forecast.fused && split_forecast.provider_id == "cyxwiz.opencl-cell",
+          "and Compile forecasts them fused: " + split_forecast.why);
+
+    rl_device::NetworkForecast forecast;
+    const auto declined = run(100000, forecast);
+    Check(declined.ok && declined.updates.size() == 2, "a run whose minibatch is declined trains: " + declined.error);
+    if (declined.updates.empty()) return;
+    const auto& last = declined.updates.back();
+    std::printf("ceiling 100,000: %s\n", last.compute_path.c_str());
+    const std::string words = "ArrayFire operations (policy network: cyxwiz.opencl-cell declined this network: this "
+                              "call is 1,146,880 rows x weights; above 100,000 the provider is slower than ArrayFire";
+    Check(declined.updates.front().compute_path.rfind(words, 0) == 0 && last.compute_path.rfind(words, 0) == 0,
+          "from the first update on, the networks are on ArrayFire in the declined words: " + last.compute_path);
+    Check(last.compute_path.find("failed") == std::string::npos &&
+              last.compute_path.find("turned off for this run") == std::string::npos,
+          "a declined call is not a failure and latches nothing: " + last.compute_path);
+    Check(!last.compute_parts.empty() && last.compute_parts.front().reason == "opencl_provider_above_retention_ceiling",
+          "the networks' part carries the provider's reason: " +
+              (last.compute_parts.empty() ? std::string() : last.compute_parts.front().reason));
+    std::printf("forecast: %s\n  %s\n", forecast.why.c_str(), forecast.detail.c_str());
+    Check(!forecast.fused && forecast.reason == "opencl_provider_above_retention_ceiling" &&
+              last.compute_path.rfind("ArrayFire operations (" + forecast.why + ")", 0) == 0,
+          "Compile's forecast names the same network, provider and detail as the run: " + forecast.why);
+#endif
+}
+
 void CheckRefusals() {
     auto batch = Make("cyxwiz.builtin:CartPole-v1", 2);
     if (!batch) return;
@@ -344,6 +405,7 @@ int main(int argc, char** argv) {
     CheckRefusals();
     CheckCartPole();
     CheckFallbackMidRun();
+    CheckCeilingPlans();
     if (argc > 1) CheckPendulum(std::filesystem::absolute(argv[1]));
     // Every joint Adam step the learner made had the tensor count the placement plan asks with
     if (cyxwiz::rl::JointAdamStepMismatchesForTesting() != 0) {

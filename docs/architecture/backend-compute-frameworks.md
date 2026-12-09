@@ -95,8 +95,16 @@ imports the system's OpenCL ICD loader, which the GPU driver installs.
   `cyxwiz_opencl_provider_abi` (the same `CYXWIZ_NEURAL_PROVIDER_MODULE_ABI`),
   `cyxwiz_opencl_provider_register`, and optional entry points for its own
   GPU index of ArrayFire's device (the runtime-local device in the placement
-  record) and its retention floor (`OpenclProviderRetentionFloorHidden`
-  reads it through the module; 16 while the module is not loaded). The
+  record), its retention floor (`OpenclProviderRetentionFloorHidden`
+  reads it through the module; 16 while the module is not loaded) and its
+  small-network ceiling (`opencl_mlp_ceiling.h`: a small-network call above
+  5,000,000 rows x weights is declined with
+  `opencl_provider_above_retention_ceiling`; `OpenclProviderMlpCeilingWork`
+  reads it, 5,000,000 while the module is not loaded, and tests set it with
+  `SetOpenclProviderMlpCeilingForTesting`, 0 for none). The learners plan
+  their networks against it once per run (`FusedMlp::PlanFor` with the calls
+  in `rl/learner_networks.h`), and Compile's forecast asks the same
+  (`FusedMlp::PlanChains`). The
   absence reasons are the NVIDIA module's: `provider_not_installed` ("OpenCL
   provider not installed. Install the OpenCL GPU pack.") when this build made
   the module and it is not there, `provider_not_built`,

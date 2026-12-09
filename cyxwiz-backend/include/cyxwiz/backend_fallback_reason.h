@@ -83,6 +83,11 @@ enum class BackendFallbackReason {
     // measured slower than ArrayFire. Like the OpenCL floor, not a contract
     // failure: the op stays on ArrayFire by design.
     OneapiProviderBelowRetentionFloor,
+    // Appended: the OpenCL provider declines a small-network call (MlpForward,
+    // MlpBackward) whose work, rows times the weights of its networks, is
+    // above its ceiling, where it measured slower than ArrayFire. Not a
+    // contract failure: the networks stay on ArrayFire by design.
+    OpenclProviderAboveRetentionCeiling,
 };
 
 constexpr const char* BackendFallbackReasonName(BackendFallbackReason reason) {
@@ -151,6 +156,8 @@ constexpr const char* BackendFallbackReasonName(BackendFallbackReason reason) {
         return "provider_load_failed";
     case BackendFallbackReason::OneapiProviderBelowRetentionFloor:
         return "oneapi_provider_below_retention_floor";
+    case BackendFallbackReason::OpenclProviderAboveRetentionCeiling:
+        return "opencl_provider_above_retention_ceiling";
     }
     return "backend_internal_error";
 }

@@ -464,6 +464,17 @@ CYXWIZ_API size_t OpenclProviderRetentionFloorHidden();
 // keep exercising the provider math; no effect while the module is not
 // loaded. Never set in production code.
 CYXWIZ_API void SetOpenclProviderRetentionFloorForTesting(size_t hidden_floor);
+// OpenCL provider small-network ceiling: an MlpForward or MlpBackward call
+// whose work (rows times the sum over its networks and layers of inputs times
+// units) is above this is declined with OpenclProviderAboveRetentionCeiling
+// and the networks stay on ArrayFire, where the provider measured slower
+// (0.3x to 0.9x of ArrayFire on an Intel Iris Xe above it). The value is the
+// OpenCL provider module's; 5,000,000 while the module is not loaded.
+CYXWIZ_API size_t OpenclProviderMlpCeilingWork();
+// Test-only: override the ceiling (0 disables it) so parity tests and
+// benchmarks can run larger networks on the provider; no effect while the
+// module is not loaded. Never set in production code.
+CYXWIZ_API void SetOpenclProviderMlpCeilingForTesting(size_t ceiling_work);
 #endif
 
 #ifdef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER

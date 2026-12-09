@@ -6,15 +6,18 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cyxwiz/fused_mlp.h>
 #include <cyxwiz/layers/attention.h>
 #include <cyxwiz/layers/transformer.h>
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/optimizers/adam.h>
 #include <cyxwiz/optimizers/gradient_clipping.h>
 #include <cyxwiz/rl/ppo.h>
+#include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
 #include "algorithms/arrayfire_backend_utils.h"
 #include "oneapi_attention_floor_override.h"
+#include "opencl_mlp_ceiling_override.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -858,6 +861,96 @@ TEST_CASE("The oneAPI provider declines attention under its floor on the device"
     }
 }
 
+namespace {
+
+// CartPole's policy and value networks (4-64-64-2, 4-64-64-1, tanh), or two
+// 17-256-256-6 networks, at `rows` rows: one small-network call on two networks
+cyxwiz::NeuralOpRequest PairRequest(cyxwiz::NeuralOp op, size_t rows, bool wide) {
+    cyxwiz::NeuralOpRequest r;
+    r.op = op;
+    r.target = cyxwiz::CaptureCurrentNeuralDeviceTarget();
+    r.device_resident = true;
+    r.dtype = cyxwiz::DataType::Float32;
+    r.batch = rows;
+    r.training = op == cyxwiz::NeuralOp::MlpBackward;
+    const size_t in = wide ? 17 : 4, hidden = wide ? 256 : 64;
+    r.mlp_networks = 2;
+    r.mlp_layers = r.mlp2_layers = 3;
+    const size_t a[] = {in, hidden, hidden, wide ? size_t{6} : size_t{2}};
+    const size_t b[] = {in, hidden, hidden, wide ? size_t{6} : size_t{1}};
+    for (size_t l = 0; l < 4; ++l) {
+        r.mlp_widths[l] = a[l];
+        r.mlp2_widths[l] = b[l];
+    }
+    r.mlp_activations[0] = r.mlp_activations[1] = cyxwiz::NeuralActivation::Tanh;
+    r.mlp2_activations[0] = r.mlp2_activations[1] = cyxwiz::NeuralActivation::Tanh;
+    return r;
+}
+
+}  // namespace
+
+TEST_CASE("The OpenCL provider declines small-network calls above its ceiling on the device",
+          "[neural_provider][device_resident][mlp][opencl]") {
+    BackendGuard guard;
+    try {
+        guard.previous = af::getActiveBackend();
+        guard.previous_device = af::getDevice();
+        af::setBackend(AF_BACKEND_OPENCL);
+        af::setDevice(0);
+        guard.active = true;
+    } catch (...) {
+        WARN("ArrayFire OpenCL backend not available; the small-network ceiling not exercised");
+        return;
+    }
+    const auto serving = cyxwiz::NeuralProviderRegistry::Instance().ListServing(cyxwiz::CaptureCurrentNeuralDeviceTarget());
+    if (serving.empty()) {
+        WARN("no OpenCL provider serves device 0; the small-network ceiling not exercised");
+        return;
+    }
+    REQUIRE(std::string(serving.front()->ProviderId()) == "cyxwiz.opencl-cell");
+#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
+    REQUIRE(cyxwiz::OpenclProviderMlpCeilingWork() == 5000000u);
+#endif
+    auto& registry = cyxwiz::NeuralProviderRegistry::Instance();
+    for (const cyxwiz::NeuralOp op : {cyxwiz::NeuralOp::MlpForward, cyxwiz::NeuralOp::MlpBackward}) {
+        INFO(cyxwiz::NeuralOpName(op));
+        // CartPole's minibatch (2,277,376 rows x weights): taken
+        const auto under = PairRequest(op, 256, false);
+        const cyxwiz::NeuralCapability taken = serving.front()->QueryCapability(under);
+        INFO("256 rows: " << taken.detail);
+        if (!taken.supported && taken.reason == cyxwiz::BackendFallbackReason::OpenclProviderUnsupportedContract) {
+            WARN("device 0 is not a GPU the provider serves; the small-network ceiling not exercised");
+            return;
+        }
+        CHECK(taken.supported);
+        CHECK(registry.FindSupporting(under) == serving.front());
+        // Two 17-256-256-6 networks at 256 rows (36,569,088): declined, and the
+        // registry routes it to ArrayFire
+        const auto over = PairRequest(op, 256, true);
+        const cyxwiz::NeuralCapability declined = serving.front()->QueryCapability(over);
+        INFO("17-256-256-6 x256: " << declined.detail);
+        CHECK_FALSE(declined.supported);
+        CHECK(declined.reason == cyxwiz::BackendFallbackReason::OpenclProviderAboveRetentionCeiling);
+        CHECK(declined.detail.find("this call is 36,569,088 rows x weights; above 5,000,000") != std::string::npos);
+        CHECK(registry.FindSupporting(over) == nullptr);
+        // Called anyway, it refuses before touching any buffer
+        cyxwiz::NeuralDeviceOpBuffers no_buffers;
+        const cyxwiz::NeuralOpStatus refused = serving.front()->ExecuteDevice(over, no_buffers);
+        CHECK_FALSE(refused.ok);
+        CHECK(refused.reason == cyxwiz::BackendFallbackReason::OpenclProviderAboveRetentionCeiling);
+#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
+        // A policy knob, not a contract limit: lifted (test hook), the same call
+        // is taken, and the ceiling comes back on scope exit
+        {
+            const OpenclMlpCeilingOverride no_ceiling(0);
+            CHECK(serving.front()->QueryCapability(over).supported);
+            CHECK(registry.FindSupporting(over) == serving.front());
+        }
+        CHECK_FALSE(serving.front()->QueryCapability(over).supported);
+#endif
+    }
+}
+
 TEST_CASE("Device-resident requests fail closed without a serving provider",
           "[neural_provider][device_resident]") {
     cyxwiz::NeuralOpRequest request;
@@ -956,7 +1049,7 @@ TEST_CASE("One provider call beside one ArrayFire op at small sizes", "[.][dispa
 
 // The PPO measurements below, hidden from ordinary runs:
 //   cyxwiz-tests "[gae_cost]", "[ppo_sample_cost]", "[ppo_loss_cost]",
-//   "[adam_cost]"
+//   "[adam_cost]", "[mlp_cost]"
 // (CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl restricts them to one device
 // family). Each runs an operation through its public entry point as a
 // trainer calls it, on the device's provider and on ArrayFire (providers
@@ -1012,7 +1105,7 @@ void OnArrayFire(const F& run) {
 // repeated for about two seconds (at least ten calls), the queue finished
 // every ten calls and at the end. On ArrayFire unless `provider`.
 template <typename F>
-std::pair<double, int> MillisecondsEach(const F& call, bool provider) {
+std::pair<double, int> MillisecondsEach(const F& call, bool provider, double budget_ms = 2000.0) {
     const auto timed = [&]() {
         for (int i = 0; i < 3; ++i) call();
         af::sync();
@@ -1026,7 +1119,7 @@ std::pair<double, int> MillisecondsEach(const F& call, bool provider) {
                 af::sync();
                 spent = std::chrono::steady_clock::now() - start;
             }
-        } while (calls < 10 || spent.count() < 2000.0);
+        } while (calls < 10 || spent.count() < budget_ms);
         af::sync();
         spent = std::chrono::steady_clock::now() - start;
         return std::make_pair(spent.count() / calls, calls);
@@ -1434,6 +1527,133 @@ TEST_CASE("The joint Adam step on a provider beside ArrayFire", "[.][adam_cost]"
             REQUIRE(on_provider.together);
             ReportCost(route, std::string(shape.name) + ", 12 tensors", provider_cost,
                        MillisecondsEach([&]() { on_arrayfire.Step(gradients, kMaxNorm); }, false), compared);
+        }
+    });
+}
+
+namespace {
+
+// A trainer's network: Dense + tanh, in -> hidden -> hidden -> out
+cyxwiz::SequentialModel MlpNetwork(size_t in, size_t hidden, size_t out) {
+    cyxwiz::SequentialModel m;
+    m.Add<cyxwiz::LinearModule>(in, hidden, true);
+    m.Add<cyxwiz::TanhModule>();
+    m.Add<cyxwiz::LinearModule>(hidden, hidden, true);
+    m.Add<cyxwiz::TanhModule>();
+    m.Add<cyxwiz::LinearModule>(hidden, out, true);
+    m.SetTraining(true);
+    return m;
+}
+
+// The largest relative difference between two networks' gradients, by name
+double GradientsDifference(const std::map<std::string, cyxwiz::Tensor>& got,
+                           const std::map<std::string, cyxwiz::Tensor>& want) {
+    if (got.size() != want.size()) return 1e30;
+    double difference = 0.0;
+    for (const auto& [name, g] : want) {
+        const auto it = got.find(name);
+        difference = std::max(difference, it == got.end() ? 1e30 : RelativeDifference(HostValues(it->second), HostValues(g)));
+    }
+    return difference;
+}
+
+}  // namespace
+
+// The small networks as the PPO trainer runs them: a policy and a value
+// network over the same rows, both in one call each way on the provider
+// (FusedMlp::ForwardPair / BackwardPair), and each network's own layers on
+// ArrayFire without it (Forward, then Backward and GetGradients). At each
+// size, a forward with nothing kept (a rollout step) and a forward that
+// keeps its pre-activations with the backward (a minibatch). A sweep over
+// rows and widths, each line with its work (rows times the sum over both
+// networks' layers of inputs times units), to find where the provider stops
+// being faster. The results are compared first. About a second per timing.
+TEST_CASE("The small networks on a provider beside ArrayFire", "[.][mlp_cost]") {
+#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
+    // The sweep runs past the OpenCL provider's ceiling: that is what it measures
+    const OpenclMlpCeilingOverride no_ceiling(0);
+#endif
+    ForEachMeasuredRoute([](const std::string& route) {
+        struct Shape {
+            const char* name;
+            size_t in, hidden, policy_out, value_out;
+            std::vector<size_t> rows;
+        };
+        const std::vector<Shape> shapes{{"CartPole, 4-64-64-2 and 4-64-64-1", 4, 64, 2, 1, {8, 256, 1024, 4096}},
+                                        {"two 17-128-128-6 networks", 17, 128, 6, 6, {256, 512}},
+                                        {"two 17-256-256-6 networks", 17, 256, 6, 6, {32, 64, 128, 256}}};
+        constexpr double kBudgetMs = 1000.0;
+        for (const Shape& shape : shapes) {
+            cyxwiz::SequentialModel policy = MlpNetwork(shape.in, shape.hidden, shape.policy_out);
+            cyxwiz::SequentialModel value = MlpNetwork(shape.in, shape.hidden, shape.value_out);
+            std::string why;
+            auto fused_policy = cyxwiz::FusedMlp::For(policy, why);
+            auto fused_value = fused_policy ? cyxwiz::FusedMlp::For(value, why) : nullptr;
+            if (!fused_policy || !fused_value) {
+                WARN(route << ": no provider runs the small networks here (" << why << "); not measured");
+                break;
+            }
+            // Per row: inputs times units over both networks' layers
+            const size_t weights = 2 * (shape.in * shape.hidden + shape.hidden * shape.hidden) +
+                                   shape.hidden * (shape.policy_out + shape.value_out);
+            char compared[64];
+            for (const size_t rows : shape.rows) {
+                const std::string sized = std::string(shape.name) + ", " + std::to_string(rows) + " rows (work " +
+                                          std::to_string(rows * weights) + ")";
+                const cyxwiz::Tensor x = HostNormal({rows, shape.in}, 71, 1.0f);
+
+                // Forward alone, nothing kept
+                const auto [policy_y, value_y] = cyxwiz::FusedMlp::ForwardPair(*fused_policy, *fused_value, x, false);
+                cyxwiz::Tensor want_policy, want_value;
+                OnArrayFire([&]() {
+                    want_policy = policy.Forward(x);
+                    want_value = value.Forward(x);
+                });
+                const double forward_difference =
+                    std::max(RelativeDifference(HostValues(policy_y), HostValues(want_policy)),
+                             RelativeDifference(HostValues(value_y), HostValues(want_value)));
+                INFO(route << " " << sized << " forward: differs by " << forward_difference);
+                CHECK(forward_difference < 1e-5);
+                std::snprintf(compared, sizeof(compared), "results differ by %.2g", forward_difference);
+                ReportCost(route, sized + ", forward",
+                           MillisecondsEach(
+                               [&]() { cyxwiz::FusedMlp::ForwardPair(*fused_policy, *fused_value, x, false); }, true,
+                               kBudgetMs),
+                           MillisecondsEach(
+                               [&]() {
+                                   policy.Forward(x);
+                                   value.Forward(x);
+                               },
+                               false, kBudgetMs),
+                           compared);
+
+                // Forward kept, then both backwards
+                const cyxwiz::Tensor dy_policy = HostNormal({rows, shape.policy_out}, 72, 0.1f);
+                const cyxwiz::Tensor dy_value = HostNormal({rows, shape.value_out}, 73, 0.1f);
+                const auto on_provider = [&]() {
+                    cyxwiz::FusedMlp::ForwardPair(*fused_policy, *fused_value, x, true);
+                    return cyxwiz::FusedMlp::BackwardPair(*fused_policy, dy_policy, *fused_value, dy_value);
+                };
+                const auto on_arrayfire = [&]() {
+                    policy.Forward(x);
+                    value.Forward(x);
+                    policy.Backward(dy_policy);
+                    auto policy_grads = policy.GetGradients();
+                    value.Backward(dy_value);
+                    return std::make_pair(std::move(policy_grads), value.GetGradients());
+                };
+                const auto got = on_provider();
+                std::pair<std::map<std::string, cyxwiz::Tensor>, std::map<std::string, cyxwiz::Tensor>> want;
+                OnArrayFire([&]() { want = on_arrayfire(); });
+                const double difference =
+                    std::max(GradientsDifference(got.first, want.first), GradientsDifference(got.second, want.second));
+                INFO(route << " " << sized << " forward + backward: differs by " << difference);
+                CHECK(difference < 1e-4);
+                std::snprintf(compared, sizeof(compared), "gradients differ by %.2g", difference);
+                ReportCost(route, sized + ", forward + backward",
+                           MillisecondsEach([&]() { on_provider(); }, true, kBudgetMs),
+                           MillisecondsEach([&]() { on_arrayfire(); }, false, kBudgetMs), compared);
+            }
         }
     });
 }

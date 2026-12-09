@@ -30,6 +30,7 @@ add_executable(cyxwiz-tests
     unit/test_attention_contract.cpp
     unit/test_ppo_contract.cpp
     unit/test_adam_contract.cpp
+    unit/test_mlp_contract.cpp
     unit/test_nvidia_provider_rnn_parity.cpp
     unit/test_opencl_provider_parity.cpp
     unit/test_neural_device_resident.cpp

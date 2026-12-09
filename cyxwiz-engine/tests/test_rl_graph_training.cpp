@@ -263,8 +263,9 @@ void CheckCartPole() {
         mixed.policy_layers.back().negative_slope = 0.2f;
         Check(!cyxwiz::ForecastRLNetworks(mixed, cyxwiz::DeviceType::CUDA, 0).fused,
               "LeakyReLU layers with different slopes are not expected fused");
-        auto huge = *config;  // a minibatch past the backward's rows
+        auto huge = *config;  // a minibatch past the backward's rows (a minibatch is at most the rollout)
         huge.ppo.batch_size = 70000;
+        huge.ppo.n_steps = 70000;
         Check(!cyxwiz::ForecastRLNetworks(huge, cyxwiz::DeviceType::CUDA, 0).fused,
               "a minibatch past the backward's 65,536 rows is not expected fused");
     }

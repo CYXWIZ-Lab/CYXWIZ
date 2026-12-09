@@ -650,6 +650,36 @@ void CheckSac() {
             Check(!cyxwiz::ForecastRLNetworks(huge, cyxwiz::DeviceType::CUDA, 0).fused,
                   "a SAC batch past the backward's 65,536 rows is not expected fused");
         }
+        // A HalfCheetah-sized SAC (17 observations, 6 actions, 256-wide
+        // networks, batch 256): fused on CUDA; on OpenCL above the provider's
+        // ceiling, so on ArrayFire, the actor named with the provider's detail
+        auto cheetah = rl;
+        cheetah.observation_size = 17;
+        cheetah.policy_outputs = 6;
+        const auto [policy_units, q_units] = cyxwiz::RLNetworkUnits(cheetah);
+        for (const auto device : {cyxwiz::DeviceType::OPENCL, cyxwiz::DeviceType::CUDA}) {
+            const bool opencl = device == cyxwiz::DeviceType::OPENCL;
+            if (cyxwiz::NeuralProviderRegistry::Instance().ListServing({device, 0}).empty()) {
+                std::printf("SAC 17-256-256-6 at 256 on %s: no provider serves it here; not checked\n",
+                            opencl ? "OpenCL" : "CUDA");
+                continue;
+            }
+            const auto forecast = cyxwiz::ForecastRLNetworks(cheetah, device, 0);
+            std::printf("Compile, SAC 17-256-256-6 at 256 on %s: %s\n", opencl ? "OpenCL" : "CUDA",
+                        cyxwiz::rl_device::CompileAdvice(opencl ? "OpenCL" : "CUDA", policy_units, q_units, forecast,
+                                                         false)
+                            .c_str());
+            if (!opencl) {
+                Check(forecast.fused, "a HalfCheetah-sized SAC is expected fused on CUDA: " + forecast.why);
+                continue;
+            }
+            Check(!forecast.fused && forecast.reason == "opencl_provider_above_retention_ceiling" &&
+                      forecast.why.rfind("actor: cyxwiz.opencl-cell declined this network: this call is 18,677,760 "
+                                         "rows x weights; above 5,000,000",
+                                         0) == 0,
+                  "a HalfCheetah-sized SAC on OpenCL is above the provider's ceiling, the actor first: " +
+                      forecast.why);
+        }
 
         g.At(id.ppo).parameters["ent_coef_mode"] = "fixed";
         g.At(id.ppo).parameters["ent_coef"] = "0.2";

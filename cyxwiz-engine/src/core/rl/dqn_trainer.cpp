@@ -27,17 +27,17 @@ DqnLearner::DqnLearner(DqnNetworks networks, size_t choices, const DqnConfig& co
     n.q_target->SetTraining(false);
     optimizer_ = OffPolicyAdam(config_.learning_rate);
 
-    // Both networks fused on the device's provider, or neither (one path to report)
-    // The path and its reason are logged by the loop when the run starts
-    // (Info, as PPO logs its own)
-    FusedMlp::Refusal why;
-    q_fused_ = FuseNetwork(*n.q, why);
-    if (q_fused_) q_target_fused_ = FuseNetwork(*n.q_target, why);
-    if (q_target_fused_) {
-        network_route_ = FusedNetworkRoute(*q_fused_);
-    } else {
-        q_fused_.reset();
-        network_route_ = ArrayFireNetworkRoute(why, "Q network");
+    // Both networks fused on the device's provider, or neither (one path to
+    // report), planned once from every call the run sends
+    // (learner_networks.h). The path and its reason are logged by the loop
+    // when the run starts (Info, as PPO logs its own)
+    PlannedNetworks planned = PlanNetworks(
+        DqnNetworkCalls(static_cast<size_t>(std::max(copies, 1)), static_cast<size_t>(std::max(config_.batch_size, 1))),
+        {n.q.get(), n.q_target.get()});
+    network_route_ = planned.route;
+    if (!planned.fused.empty()) {
+        q_fused_ = std::move(planned.fused[0]);
+        q_target_fused_ = std::move(planned.fused[1]);
     }
 }
 

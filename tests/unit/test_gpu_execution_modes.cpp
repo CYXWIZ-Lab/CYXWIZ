@@ -176,7 +176,8 @@ bool SupportedOnSomeDevice(const cyxwiz::INeuralNetworkProvider& provider, cyxwi
                          capability.reason == R::OpenclProviderUnsupportedContract ||
                          capability.reason == R::OneapiProviderUnsupportedContract ||
                          capability.reason == R::OpenclProviderBelowRetentionFloor ||
-                         capability.reason == R::OneapiProviderBelowRetentionFloor))
+                         capability.reason == R::OneapiProviderBelowRetentionFloor ||
+                         capability.reason == R::OpenclProviderAboveRetentionCeiling))
             *contract = true;
     }
     return false;
@@ -248,13 +249,10 @@ TEST_CASE("The registry of record says which path each family takes per device",
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::ONEAPI) == GpuExecutionMode::DirectArrayFire);
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::CPU) == GpuExecutionMode::DirectArrayFire);
     }
-    // The networks: planned on OpenCL, ArrayFire runs them today
-    CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::FusedMlp, DeviceType::OPENCL) == GpuExecutionMode::DirectArrayFire);
-    CHECK(FindDeclaredComputePath(GpuOperationFamily::FusedMlp, DeviceType::OPENCL)->status == ComputePathStatus::Planned);
-    // The joint Adam step and PPO's sampling, loss and advantages on OpenCL:
-    // the OpenCL provider, experimental
-    for (const auto family : {GpuOperationFamily::JointAdam, GpuOperationFamily::PpoSample, GpuOperationFamily::PpoLoss,
-                              GpuOperationFamily::PpoGae}) {
+    // The networks, the joint Adam step and PPO's sampling, loss and
+    // advantages on OpenCL: the OpenCL provider, experimental
+    for (const auto family : {GpuOperationFamily::FusedMlp, GpuOperationFamily::JointAdam, GpuOperationFamily::PpoSample,
+                              GpuOperationFamily::PpoLoss, GpuOperationFamily::PpoGae}) {
         INFO(GpuOperationFamilyName(family));
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::OPENCL) == GpuExecutionMode::NativeProvider);
         CHECK(FindDeclaredComputePath(family, DeviceType::OPENCL)->status == ComputePathStatus::Experimental);
@@ -272,7 +270,7 @@ TEST_CASE("The registry of record says which path each family takes per device",
           "cyxwiz.nvidia-cublas-cell");
     CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::Recurrent, DeviceType::CPU))) ==
           "arrayfire");
-    CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::FusedMlp, DeviceType::OPENCL))) ==
+    CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::Convolution2d, DeviceType::OPENCL))) ==
           "arrayfire");
     CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::Evaluation, DeviceType::CUDA))) ==
           "host");

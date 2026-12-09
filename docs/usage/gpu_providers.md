@@ -15,7 +15,7 @@ changes for you.
 | Attention on an OpenCL GPU | `cyxwiz.opencl-cell` |
 | Attention on oneAPI | `cyxwiz.oneapi-sycl-attention` |
 | PPO's networks (Dense + activations, up to 256 units), its sampling, loss, GAE and Adam on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` |
-| PPO's sampling, loss and advantages (GAE), and the reinforcement learning Adam step, on an OpenCL GPU | `cyxwiz.opencl-cell` |
+| Reinforcement learning networks (Dense + activations, up to 512 units), PPO's sampling, loss and advantages (GAE), and the Adam step, on an OpenCL GPU | `cyxwiz.opencl-cell` |
 
 The full table, per device family, with the request each path is promised
 for and its limits, is [What runs on my hardware](compute_paths_by_device.md).
@@ -30,11 +30,14 @@ what to do: see [When a provider is missing](#when-a-provider-is-missing).
 
 Two providers keep a floor: under it they were measured slower than the path
 they replace, so they decline the layer and ArrayFire runs it on the same
-device. Nothing is wrong and there is nothing to do.
+device. The OpenCL provider also keeps a ceiling for the reinforcement
+learning networks: above it ArrayFire was measured faster. Nothing is wrong
+and there is nothing to do.
 
 | Provider | Leaves to ArrayFire | Measured | Reason code |
 |---|---|---|---|
 | `cyxwiz.opencl-cell` | RNN, LSTM and GRU with a hidden size under 16 | 0.82x of the CPU path at hidden size 8, 2.4x at 16 | `opencl_provider_below_retention_floor` |
+| `cyxwiz.opencl-cell` | Reinforcement learning network calls above 5,000,000 rows x weights (the call's rows times the sum, over its networks and layers, of inputs x units), forward and backward alike | 0.3x to 0.9x of ArrayFire above it on an Intel Iris Xe | `opencl_provider_above_retention_ceiling` |
 | `cyxwiz.oneapi-sycl-attention` | Attention under 1,024 x 1,024 tokens (query tokens times key tokens under 1,048,576) | 0.45x of ArrayFire at 256 tokens, 0.57x at 512, 1.3x at 1,024 and 3.1x at 2,048 on an integrated GPU (one decoder layer, batch 4, 8 heads of 32, forward and backward) | `oneapi_provider_below_retention_floor` |
 
 The oneAPI provider is host-staged: each call copies its inputs to the host
@@ -43,6 +46,19 @@ earn that copy back. Compile's row for such a layer says the provider
 declined it, with the sizes and the measurements, and the run's record shows
 it off its expected path with the same reason. Both providers are experimental,
 so Strict + path does not refuse such a run.
+
+A reinforcement learning run decides its networks' path once, when it
+starts: it asks the provider about every call it will send, at the most rows
+it sends it with (a rollout step's copies, a minibatch or batch). PPO runs
+its two networks in one launch when every call is taken, one network at a
+time when only the pair is too large, and on ArrayFire when a network's own
+minibatch is; SAC, TD3 and DQN run all their networks on the provider or
+none. Compile asks the same questions, so its forecast is the run's path:
+
+> The networks run as ArrayFire operations on OpenCL: actor: cyxwiz.opencl-cell declined this network: this call is 18,677,760 rows x weights; above 5,000,000 the provider is slower than ArrayFire (measured 0.3x to 0.9x on an Intel Iris Xe), so it stays on ArrayFire.
+
+The **Computes as** row says the same in brackets. A short last minibatch is
+always served: fewer rows are never refused.
 
 ## The NVIDIA provider
 
@@ -68,7 +84,7 @@ and the RL Training Dashboard says it under **Run details**, in the row
 **Computes as**. The row lists each part of the run with what computes it:
 the networks, the Adam step, and PPO's sampling, loss and advantages (GAE):
 
-> fused small-network kernels (cyxwiz.nvidia-cublas-cell); Adam: cyxwiz.nvidia-cublas-cell; PPO sample, PPO loss, PPO GAE: cyxwiz.nvidia-cublas-cell
+> fused small-network kernels (cyxwiz.nvidia-cublas-cell); Adam, PPO sample, PPO loss, PPO GAE: cyxwiz.nvidia-cublas-cell
 
 On a CUDA device without the provider the same row reads:
 
@@ -182,11 +198,31 @@ What is left is the environment's round trip: the actions go back to the CPU
 every step, as in any framework with CPU environments. On oneAPI no provider
 is offered for these kernels: PPO runs layer by layer and the advice above
 holds, small networks may train as fast on the CPU. On an OpenCL GPU the
-OpenCL provider (experimental) runs three of these steps as one launch each,
-PPO's sampling, its loss and its advantages (GAE), and the Adam step over
-every tensor of both networks in a few launches: one for the gradient norm
-used by clipping, and one update launch for each eight tensors. Measured on a
-GTX 1050 Ti through OpenCL, one call against the same step on ArrayFire:
+OpenCL provider (experimental) runs the same pieces as on CUDA: the policy
+and value networks whole and together (one launch forward for both, two
+backward), PPO's sampling, its loss and its advantages (GAE) as one launch
+each, and the Adam step over every tensor of both networks in a few
+launches: one for the gradient norm used by clipping, and one update launch
+for each eight tensors. The networks, one call against the same step on
+ArrayFire:
+
+| Step | Size | GTX 1050 Ti: provider | ArrayFire | Intel Iris Xe: provider | ArrayFire |
+|---|---|---|---|---|---|
+| Networks, forward | CartPole's two (4-64-64-2 and 4-64-64-1), 8 rows | 0.14-0.17 ms | 1.0-1.1 ms | 0.24-0.26 ms | 0.80-0.86 ms |
+| Networks, forward and backward | CartPole's two, 256 rows | 0.32-0.43 ms | 2.8-3.3 ms | 0.9-1.0 ms | 1.4-1.7 ms |
+
+The provider's lead shrinks as a call grows: forward and backward, ArrayFire
+catches up near 36,000,000 rows x weights on the GTX 1050 Ti, and between
+5,000,000 and 9,000,000 on the Iris Xe, where above that the provider runs
+at 0.3x to 0.9x of ArrayFire. So the provider takes calls up to 5,000,000
+rows x weights (see [Sizes a provider leaves to
+ArrayFire](#sizes-a-provider-leaves-to-arrayfire)). CartPole's pair at a
+256-row minibatch is 2,277,376 and runs on the provider. Standard SAC and
+TD3 sizes, 256-wide networks at a batch of 256, stay on ArrayFire on OpenCL:
+a 17-256-256-12 SAC actor alone is 18,677,760 at 256 rows, its two critics
+together 36,700,160.
+
+The other steps, measured on a GTX 1050 Ti through OpenCL:
 
 | Step | Size | Provider | ArrayFire |
 |---|---|---|---|
@@ -196,17 +232,18 @@ GTX 1050 Ti through OpenCL, one call against the same step on ArrayFire:
 | Adam, clipped | CartPole's 12 tensors (4-64-64-2 and 4-64-64-1) | 0.92-0.97 ms | 6.1-6.3 ms |
 | Adam, clipped | 12 tensors of two 17-256-256-6 networks | 0.90-0.98 ms | 6.4-6.7 ms |
 
-The Adam step is compared with ArrayFire's path as a trainer takes it without
-the provider: one clip over every gradient, then each optimizer's step,
-tensor by tensor. The networks still run layer by layer on ArrayFire there,
-and they are most of an update, so small networks may still train as fast on
-the CPU. The advantages are a few percent of an update at short rollouts, so
-a run's time changes little from them alone. The sampling draws come from the
-provider's own generator, as on CUDA: a seed gives the same run again on the
-same device and provider, but not the run ArrayFire's generator gives. The
-**Computes as** row names each part:
+Each step is compared with ArrayFire's path as a trainer takes it without the
+provider: the networks layer by layer, each network's own forward and
+backward; for Adam, one clip over every gradient, then each optimizer's step,
+tensor by tensor. The networks take the same Dense layers and activations as
+on CUDA, up to 8 layers of up to 512 units. The advantages are a few percent
+of an update at short rollouts, so a run's time changes little from them
+alone. The sampling draws come from the provider's own generator, as on
+CUDA: a seed gives the same run again on the same device and provider, but
+not the run ArrayFire's generator gives. The **Computes as** row names each
+part:
 
-> ArrayFire operations (...); Adam: cyxwiz.opencl-cell; PPO sample, PPO loss, PPO GAE: cyxwiz.opencl-cell
+> fused small-network kernels (cyxwiz.opencl-cell); Adam, PPO sample, PPO loss, PPO GAE: cyxwiz.opencl-cell
 
 On CUDA without the NVIDIA provider PPO runs layer by layer too, and the cause is the
 missing provider, not the size of the networks: install the CUDA GPU pack
@@ -405,7 +442,7 @@ an earlier Engine has no provider results and loads as before.
 
 Each GPU route row has one **GPU provider** line under its summary: the
 provider's name and short version (for example "NVIDIA provider 0.8.0" or
-"OpenCL provider 0.7.0 (experimental)"), a status word, and one more line. A
+"OpenCL provider 0.8.0 (experimental)"), a status word, and one more line. A
 processor route, also OpenCL on a processor, has no provider line. The line
 names what the provider runs, never the individual checks:
 

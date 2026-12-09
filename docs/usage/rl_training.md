@@ -266,14 +266,22 @@ Where the run actually trains is shown on every surface:
 - Policy Playback's source line (`policy from this session's run (67,584 steps) · on CPU`):
   a trained policy acts on the device it trained on.
 
-On an NVIDIA GPU with the CUDA GPU pack, PPO, SAC, TD3 and DQN run their networks as
+On an NVIDIA GPU with the CUDA GPU pack, and on an OpenCL GPU with the OpenCL
+provider (experimental, in builds that have it), PPO, SAC, TD3 and DQN run
+their networks as
 fused kernels (SAC and TD3: the actor, both Q networks and their targets, with
 the Q networks' input gradient for the actor's loss; DQN: the Q network and its
 target), which trains several times
 faster than layer by layer, when the networks fit them: Dense layers (at most 8, each at most 512 units) with ReLU, Leaky
-ReLU, ELU, SELU, GELU, Swish, Tanh or Sigmoid between them. Otherwise (other
-layers such as Dropout or LayerNorm, OpenCL, oneAPI, or CUDA without the
-pack) it runs layer by layer.
+ReLU, ELU, SELU, GELU, Swish, Tanh or Sigmoid between them. On OpenCL the
+calls must also be at most 5,000,000 rows x weights, where the provider was
+measured faster than ArrayFire: CartPole-sized PPO runs fused, standard SAC
+and TD3 sizes (256-wide networks at a batch of 256) run on ArrayFire (see
+[Sizes a provider leaves to ArrayFire](gpu_providers.md#sizes-a-provider-leaves-to-arrayfire)).
+The run decides this once, when it starts, from every call it will send.
+Otherwise (other
+layers such as Dropout or LayerNorm, oneAPI, OpenCL or CUDA without their
+provider) it runs layer by layer.
 
 On a GPU, Compile adds a note saying how the networks will compute and why,
 and the dashboard says it again under the header once the run reports how it
@@ -286,7 +294,7 @@ computes. The note names the actual cause:
   not installed. Install the CUDA GPU pack." See
   [When a provider is missing](gpu_providers.md#when-a-provider-is-missing).
 - **The provider declines these networks, or none is offered for them on the
-  device** (OpenCL, oneAPI): the reason, and for small networks (every hidden
+  device** (oneAPI, OpenCL without its provider): the reason, and for small networks (every hidden
   layer at most 256 units, such as the 64-64 pattern) the advice that they
   usually train faster on the CPU: each environment step runs many small GPU
   operations, and some graphics drivers struggle under that load.

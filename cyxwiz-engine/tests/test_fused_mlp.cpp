@@ -5,14 +5,20 @@
 // refuses (a layer it does not fuse, too wide, two activations in a row),
 // and the time of one forward + backward both ways.
 //
-// Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND names. Without the NVIDIA
-// provider (another device), it checks the refusals and says the fused
-// comparison was not run.
+// Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND names, wherever a provider
+// takes the networks (the NVIDIA provider on CUDA, the OpenCL provider on an
+// OpenCL GPU). Without one (the CPU, oneAPI) it checks the refusals and says
+// the fused comparison was not run. With CYXWIZ_EXPECT_PATH set
+// (computation_truth/expected_compute_path.h), a forward or backward that
+// must run on a provider there and did not is a failure instead.
 
 #include <cyxwiz/fused_mlp.h>
 #include <cyxwiz/neural_provider.h>
+#include <cyxwiz/neural_provider_dispatch.h>
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
+#include "../../tests/unit/opencl_mlp_ceiling_override.h"
+#include "computation_truth/expected_compute_path.h"
 #include "oracle/oracle_test.h"
 
 #include <algorithm>
@@ -414,15 +420,55 @@ int CountMode(int argc, char** argv) {
     return EXIT_SUCCESS;
 }
 
+// Whether a provider takes `op` on this device for CartPole's policy
+// (4-64-64-2, tanh): one rollout step forward, a 64-row minibatch backward
+bool ProviderServes(cyxwiz::NeuralOp op) {
+    cyxwiz::NeuralOpRequest r;
+    r.op = op;
+    r.target = cyxwiz::CaptureCurrentNeuralDeviceTarget();
+    r.device_resident = true;
+    r.dtype = cyxwiz::DataType::Float32;
+    r.batch = op == cyxwiz::NeuralOp::MlpForward ? 1 : 64;
+    r.training = op == cyxwiz::NeuralOp::MlpBackward;
+    r.mlp_layers = 3;
+    const size_t widths[] = {4, 64, 64, 2};
+    for (size_t l = 0; l < 4; ++l) r.mlp_widths[l] = widths[l];
+    r.mlp_activations[0] = r.mlp_activations[1] = cyxwiz::NeuralActivation::Tanh;
+    return cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(r) != nullptr;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     if (!cyxwiz::test::BeginOracleTest("test_fused_mlp")) return EXIT_FAILURE;
     if (argc >= 4 && std::string(argv[1]) == "count") return CountMode(argc, argv);
+    const cyxwiz::test::ExpectedComputePath expected = cyxwiz::test::ReadExpectedComputePath();
+    const cyxwiz::DeviceType platform = cyxwiz::CaptureCurrentNeuralDeviceTarget().platform;
+    // The refusals first: their declined probes (a 600-unit layer) are the
+    // point of the check, not calls off the required path
     CheckRefusals();
+    // Every provider call below, for CYXWIZ_EXPECT_PATH
+    const cyxwiz::NeuralDispatchTally tally;
+    // Each op on its own: FusedMlp takes a network only when one provider
+    // runs both its forward and its backward
+    const bool forward_served = ProviderServes(cyxwiz::NeuralOp::MlpForward);
+    const bool backward_served = ProviderServes(cyxwiz::NeuralOp::MlpBackward);
+    if (!forward_served) std::printf("mlp_forward: no provider runs it on this device\n");
+    if (!backward_served) std::printf("mlp_backward: no provider runs it on this device\n");
     auto probe = Chain(4, {64, 64}, 2, Activations()[0].add);
     std::string why;
-    if (cyxwiz::FusedMlp::For(probe, why)) {
+    const bool fused = cyxwiz::FusedMlp::For(probe, why) != nullptr;
+    // A provider that takes the networks and is not used is a failure, not a skip
+    Check(fused == (forward_served && backward_served), "FusedMlp runs where a provider takes the networks: " + why);
+    if (fused) {
+#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
+        // Parity past the OpenCL provider's ceiling (5,000,000 rows x weights)
+        // too: TD3's actor 17-400-300-6 x256 (32.9M), and the pairs HalfCheetah
+        // policy + value x64 (9.1M), SAC's critics x256 (36.7M) and TD3's
+        // critics x256 (66.3M), and the timed HalfCheetah pair x64 (9.1M), are
+        // above it and would stay on ArrayFire
+        const OpenclMlpCeilingOverride no_ceiling(0);
+#endif
         CheckParity();
         CheckViews();
         CheckPairs();
@@ -435,6 +481,19 @@ int main(int argc, char** argv) {
         TimePair("HalfCheetah pair x64", 17, 256, 6, 64);
     } else {
         std::printf("fused comparison not run: %s\n", why.c_str());
+    }
+    const std::string required = cyxwiz::test::RequiredProvider(expected, cyxwiz::GpuOperationFamily::FusedMlp, platform);
+    if (!required.empty()) {
+        // A required path that did not run is a failure, not a skip
+        if (!cyxwiz::test::ReportComputePathViolations(
+                expected,
+                cyxwiz::test::DispatchViolations(tally, required,
+                                                 {{"fused MLP", cyxwiz::NeuralOp::MlpForward},
+                                                  {"fused MLP", cyxwiz::NeuralOp::MlpBackward}}),
+                "test_fused_mlp"))
+            ++failures;
+        else
+            std::printf("compute path: the networks ran on %s, as required\n", required.c_str());
     }
     if (failures == 0) std::printf("test_fused_mlp: all checks passed\n");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

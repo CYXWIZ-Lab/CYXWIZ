@@ -247,7 +247,9 @@ constexpr const char* ComputePathStatusName(ComputePathStatus status) {
 // a provider that keeps a floor in code (the OpenCL provider declines a
 // hidden size under 16, the oneAPI provider attention under 1,024 x 1,024
 // tokens) is promised from this shape up, so its entry's reference is at its
-// floor or above (AttentionLong for the oneAPI provider). Zero: not used by the
+// floor or above (AttentionLong for the oneAPI provider); one that keeps a
+// ceiling (the OpenCL provider's small networks above 5,000,000 rows x
+// weights) is promised up to it, so the reference is under it (Mlp). Zero: not used by the
 // family. The backend turns it into the provider requests the layers make
 // (ReferenceProviderRequests, neural_provider_dispatch.h).
 //   recurrent        batch x seq x input -> hidden, `layers` stacked
@@ -343,7 +345,7 @@ inline constexpr DeclaredComputePath kDeclaredComputePaths[] = {
     // FusedMlp: the reinforcement learning networks
     CYXWIZ_COMPUTE_PATH(FusedMlp, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_mlp.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(FusedMlp, CUDA, NativeProvider, Nvidia, Shipped, Mlp, "cyxwiz-engine/tests/test_fused_mlp.cpp", "5.2x to 5.9x over the layers on ArrayFire at CartPole sizes", "Up to 8 Dense layers with a bias, an input up to 1,024 wide and layers up to 512 wide."),
-    CYXWIZ_COMPUTE_PATH(FusedMlp, OPENCL, NativeProvider, Opencl, Planned, Mlp, "", "", "ArrayFire runs it today."),
+    CYXWIZ_COMPUTE_PATH(FusedMlp, OPENCL, NativeProvider, Opencl, Experimental, Mlp, "cyxwiz-engine/tests/test_fused_mlp.cpp", "0.15 ms against 1.0 ms on ArrayFire for CartPole's two networks at a rollout step, 0.4 ms against 3.0 ms forward and backward at a 256-row minibatch, on a GTX 1050 Ti", "On an OpenCL GPU. Up to 8 Dense layers with a bias, an input up to 1,024 wide and layers up to 512 wide. Calls above 5,000,000 rows times weights stay on ArrayFire."),
     CYXWIZ_COMPUTE_PATH(FusedMlp, ONEAPI, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_mlp.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     // JointAdam: one Adam step over all of a learner's tensors
     CYXWIZ_COMPUTE_PATH(JointAdam, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_adam.cpp", "", "Each optimizer steps tensor by tensor. No provider is offered."),

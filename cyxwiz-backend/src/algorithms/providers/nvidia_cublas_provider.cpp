@@ -18,6 +18,7 @@
 #include "neural_adam_contract.h"
 #include "neural_attention_contract.h"
 #include "neural_conv2d_contract.h"
+#include "neural_mlp_contract.h"
 #include "neural_ppo_contract.h"
 
 #include <cublas_v2.h>
@@ -1011,53 +1012,9 @@ struct MlpNetsArg {
     int tiles0 = 0;
 };
 
-// Network n's chain of a request (0: mlp_*, 1: mlp2_*)
-struct MlpChain {
-    size_t layers;
-    const size_t* widths;
-    const NeuralActivation* acts;
-    float slope;
-    float alpha;
-};
-MlpChain MlpChainOf(const NeuralOpRequest& r, size_t n) {
-    if (n == 0) return {r.mlp_layers, r.mlp_widths, r.mlp_activations, r.mlp_negative_slope, r.mlp_elu_alpha};
-    return {r.mlp2_layers, r.mlp2_widths, r.mlp2_activations, r.mlp2_negative_slope, r.mlp2_elu_alpha};
-}
 static_assert(static_cast<size_t>(kMlpMaxLayers) == NeuralOpRequest::kMaxMlpLayers, "kernel and request limits differ");
 
-// Why the request is outside the small-MLP contract, or "" when it fits.
-std::string MlpContractError(const NeuralOpRequest& r) {
-    if (!r.device_resident) return "mlp ops run device-resident only";
-    if (r.dtype != DataType::Float32) return "mlp ops are Float32 only";
-    if (r.mlp_networks < 1 || r.mlp_networks > 2) return "mlp runs one or two networks per launch";
-    if (r.batch < 1 || r.batch > (1u << 20)) return "mlp needs 1 to 1,048,576 rows";
-    // The backward's gradient threads each sum every row: past 65,536 rows a
-    // launch could outlast the display driver's watchdog
-    if (r.op == NeuralOp::MlpBackward && r.batch > (1u << 16)) return "mlp_backward takes up to 65,536 rows";
-    if (r.op == NeuralOp::MlpBackward && !r.mlp_parameter_gradients && !r.mlp_input_gradient)
-        return "mlp_backward gives the parameters' gradients, the input's, or both";
-    if (r.mlp_networks == 2 && r.mlp2_widths[0] != r.mlp_widths[0]) return "two mlp networks need the same input width";
-    for (size_t n = 0; n < r.mlp_networks; ++n) {
-        const MlpChain c = MlpChainOf(r, n);
-        if (c.layers < 1 || c.layers > NeuralOpRequest::kMaxMlpLayers) return "mlp needs 1 to 8 layers";
-        if (c.widths[0] < 1 || c.widths[0] > 1024) return "mlp input width must be 1 to 1024";
-        for (size_t l = 1; l <= c.layers; ++l)
-            if (c.widths[l] < 1 || c.widths[l] > 512) return "mlp layer widths must be 1 to 512";
-        for (size_t l = 0; l < c.layers; ++l) {
-            switch (c.acts[l]) {
-            case NeuralActivation::None: case NeuralActivation::Relu: case NeuralActivation::Gelu:
-            case NeuralActivation::Swish: case NeuralActivation::Elu: case NeuralActivation::Selu:
-            case NeuralActivation::Tanh: case NeuralActivation::Sigmoid: case NeuralActivation::LeakyRelu:
-                break;
-            default:
-                return "mlp activation not supported (none, relu, leaky relu, elu, selu, gelu, swish, tanh, sigmoid)";
-            }
-        }
-    }
-    return {};
-}
-
-MlpShapeArg MlpShapeOf(const MlpChain& c, size_t& z_width, int& max_width) {
+MlpShapeArg MlpShapeOf(const mlp_contract::Chain& c, size_t& z_width, int& max_width) {
     MlpShapeArg s;
     s.layers = static_cast<int>(c.layers);
     s.slope = c.slope;
@@ -1838,7 +1795,7 @@ public:
         }
         // A whole small MLP (TOFIX206 3.2).
         if (request.op == NeuralOp::MlpForward || request.op == NeuralOp::MlpBackward) {
-            capability.detail = MlpContractError(request);
+            capability.detail = mlp_contract::Error(request);
             if (!capability.detail.empty()) return capability;
             capability.supported = true;
             capability.reason = BackendFallbackReason::BackendInternalError;
@@ -2850,6 +2807,8 @@ private:
     }
 
     NeuralOpStatus ExecuteMlpForward(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const std::string mismatch = mlp_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract, mismatch);
         const size_t nets = r.mlp_networks, rows = r.batch;
         const auto& in = buffers.inputs;
         const auto& out = buffers.outputs;
@@ -2857,32 +2816,18 @@ private:
         size_t z_width[2] = {};
         int max_width = 0;
         unsigned threads = 32;
-        size_t weights_in = 0;
-        for (size_t n = 0; n < nets; ++n) {
+        for (size_t n = 0, i = 1; n < nets; ++n) {
+            const mlp_contract::Chain c = mlp_contract::ChainOf(r, n);
             int widest = 0;
-            P.s[n] = MlpShapeOf(MlpChainOf(r, n), z_width[n], widest);
+            P.s[n] = MlpShapeOf(c, z_width[n], widest);
             max_width = std::max(max_width, widest);
             threads = std::max(threads, MlpThreads(P.s[n]));
-            weights_in += 2 * MlpChainOf(r, n).layers;
-        }
-        bool ok = in.size() == 1 + weights_in && out.size() == nets * (r.training ? 2u : 1u) &&
-                  in[0].elements == rows * r.mlp_widths[0];
-        for (size_t n = 0, i = 1; ok && n < nets; ++n) {
-            const MlpChain c = MlpChainOf(r, n);
-            for (size_t l = 0; ok && l < c.layers; ++l, i += 2) {
-                ok = in[i].elements == c.widths[l + 1] * c.widths[l] && in[i + 1].elements == c.widths[l + 1];
+            for (size_t l = 0; l < c.layers; ++l, i += 2) {
                 P.p[n].w[l] = static_cast<const float*>(in[i].handle);
                 P.p[n].b[l] = static_cast<const float*>(in[i + 1].handle);
             }
-            ok = ok && out[n].elements == rows * c.widths[c.layers] &&
-                 (!r.training || out[nets + n].elements == rows * z_width[n]);
-            if (!ok) break;
             P.y[n] = static_cast<float*>(out[n].handle);
             P.z[n] = r.training ? static_cast<float*>(out[nets + n].handle) : nullptr;
-        }
-        if (!ok) {
-            return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
-                        "mlp_forward buffers do not match the request (X, each network's W_1, b_1 ... -> each Y[, each Z])");
         }
         const float* x = static_cast<const float*>(in[0].handle);
         int rows_arg = static_cast<int>(rows);
@@ -2897,6 +2842,8 @@ private:
     }
 
     NeuralOpStatus ExecuteMlpBackward(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const std::string mismatch = mlp_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract, mismatch);
         const size_t nets = r.mlp_networks, rows = r.batch;
         const auto& in = buffers.inputs;
         const auto& out = buffers.outputs;
@@ -2905,27 +2852,18 @@ private:
         int tiles[2] = {};  // the gradient kernel's blocks per network
         int max_hidden = 1;
         unsigned threads = 32;
-        size_t inputs = 1, outputs = 0;
-        for (size_t n = 0; n < nets; ++n) {
+        size_t gradients = 0;  // the dX outputs follow the parameters' gradients
+        for (size_t n = 0; n < nets; ++n)
+            if (r.mlp_parameter_gradients) gradients += 2 * mlp_contract::ChainOf(r, n).layers;
+        for (size_t n = 0, i = 1, o = 0; n < nets; ++n) {
+            const mlp_contract::Chain c = mlp_contract::ChainOf(r, n);
             int widest = 0;
-            P.s[n] = MlpShapeOf(MlpChainOf(r, n), z_width[n], widest);
+            P.s[n] = MlpShapeOf(c, z_width[n], widest);
             threads = std::max(threads, MlpThreads(P.s[n]));
-            const MlpChain c = MlpChainOf(r, n);
             for (size_t l = 1; l <= c.layers; ++l) max_hidden = std::max(max_hidden, static_cast<int>(c.widths[l]));
-            inputs += c.layers + 2;
-            if (r.mlp_parameter_gradients) outputs += 2 * c.layers;
-        }
-        const size_t gradients = outputs;  // the dX outputs follow the parameters' gradients
-        if (r.mlp_input_gradient) outputs += nets;
-        bool ok = in.size() == inputs && out.size() == outputs && in[0].elements == rows * r.mlp_widths[0];
-        for (size_t n = 0, i = 1, o = 0; ok && n < nets; ++n) {
-            const MlpChain c = MlpChainOf(r, n);
-            for (size_t l = 0; ok && l < c.layers; ++l, ++i) {
-                const size_t weights = c.widths[l + 1] * c.widths[l];
-                ok = in[i].elements == weights;
+            for (size_t l = 0; l < c.layers; ++l, ++i) {
                 P.p[n].w[l] = static_cast<const float*>(in[i].handle);
                 if (!r.mlp_parameter_gradients) continue;
-                ok = ok && out[o].elements == weights && out[o + 1].elements == c.widths[l + 1];
                 P.g[n].dw[l] = static_cast<float*>(out[o].handle);
                 P.g[n].db[l] = static_cast<float*>(out[o + 1].handle);
                 o += 2;
@@ -2933,20 +2871,10 @@ private:
                 tiles[n] += static_cast<int>((c.widths[l + 1] + kMlpGradTile - 1) / kMlpGradTile *
                                              ((c.widths[l] + kMlpGradTile) / kMlpGradTile));
             }
-            ok = ok && in[i].elements == rows * z_width[n] && in[i + 1].elements == rows * c.widths[c.layers];
-            if (!ok) break;
             P.z[n] = static_cast<float*>(in[i].handle);  // read only
             P.dy[n] = static_cast<const float*>(in[i + 1].handle);
             i += 2;
-            if (r.mlp_input_gradient) {
-                ok = out[gradients + n].elements == rows * r.mlp_widths[0];
-                P.dx[n] = static_cast<float*>(out[gradients + n].handle);
-            }
-        }
-        if (!ok) {
-            return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
-                        "mlp_backward buffers do not match the request (X, each network's W_1 ... W_L, Z, dY -> "
-                        "each network's dW_1, db_1 ...[, each dX])");
+            if (r.mlp_input_gradient) P.dx[n] = static_cast<float*>(out[gradients + n].handle);
         }
         const auto stream = static_cast<CUstream>(buffers.queue.cuda_stream);
         float* delta = device_state_.Workspace(rows * (z_width[0] + z_width[1]), stream);
