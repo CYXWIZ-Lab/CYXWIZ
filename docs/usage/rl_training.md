@@ -452,13 +452,17 @@ loaded), the script stops at its first line with the reasons.
 
 ## How well it learns
 
-On 2026-11-09 with the tuned settings:
+On 2026-11-09 with the tuned settings (SB3 recorded on MuJoCo 4.0.1, 2026-12-09):
 
-| Environment | Engine (test) | SB3 2.7.1 on the same environment, 3 seeds |
+| Environment | Engine (test) | SB3 2.7.1 on the same environment |
 |---|---|---|
-| CartPole-v1, mean return 475 | 69,376 steps (test_ppo_trainer); 88,320 from the graph (test_rl_graph_training) | 59,648 / 64,256 / 72,192 |
-| InvertedPendulum-v5, mean return 950 | 122,880 steps | 120,832 / 135,168 / 161,792 |
-| HalfCheetah-v5, final mean return after 1,000,000 steps (2026-11-11, seeds 1-3, CUDA) | 4,675.9 / 5,087.8 / 3,787.0 | 2,973.2 / 4,651.1 / 4,660.6 |
+| CartPole-v1, mean return 475 | 69,376 steps (test_ppo_trainer); 88,320 from the graph (test_rl_graph_training) | 3 seeds: 59,648 / 64,256 / 72,192 |
+| InvertedPendulum-v5, mean return 950 | 122,880 steps | 10 seeds: 9 reach it, from 116,736 to 196,608 steps (median 120,832) |
+| HalfCheetah-v5, final mean return after 1,000,000 steps (2026-11-11, seeds 1-3, CUDA, MuJoCo 3.17.0) | 4,675.9 / 5,087.8 / 3,787.0 | 3 seeds: 5,115.6 / 4,834.9 / 4,812.0 (on MuJoCo 3.17.0: 2,973.2 / 4,651.1 / 4,660.6) |
+
+The Engine's HalfCheetah runs above were made on MuJoCo 3.17.0 and are not yet
+repeated on 4.0.1. Against SB3's 4.0.1 runs the gate's bar is 3,936.7 (80 % of
+their mean, 4,920.8), and seed 3's 3,787.0 lies below it.
 
 SAC, 2026-11-18/19, seeds 1-3 on CUDA (a GTX 1050 Ti, `cyxwiz-rl-stability-gate --sac`):
 
@@ -514,7 +518,8 @@ group fails:
   SB3's, and the median step at which those seeds reach it lies inside SB3's
   range (its earliest to its latest reach). A single seed outside that range
   is printed as a report and does not fail the gate: at ten seeds, which seed
-  is slow is chance. Run InvertedPendulum on ten seeds.
+  is slow is chance. Run InvertedPendulum on ten seeds, as SB3's ten
+  recorded seeds are.
 - **HalfCheetah-v5** (the run goes its whole 1,000,000 steps) passes when
   every seed's final mean return is at least 80 % of SB3's mean final return
   and the seeds' mean is at least SB3's lowest seed.

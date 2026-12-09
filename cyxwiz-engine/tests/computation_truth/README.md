@@ -676,8 +676,10 @@ seeds 1-3 are bit-identical, update for update; InvertedPendulum's ten seeds
 reach 950 at 161,792 / 120,832 / 135,168 / 120,832 / 151,552 / - / 120,832 /
 116,736 / 120,832 / 196,608 (9 of 10, 116,736-196,608). HalfCheetah differs
 from the first rows on (seed 1's mean return at 26,112 steps: 229.08 on 4.0.1,
-242.36 on 3.17.0), so the file is replaced only with all three of its seeds
-recorded on 4.0.1; until then it records the 3.17.0 runs.
+242.36 on 3.17.0) and ends at 5,115.6 / 4,834.9 / 4,812.0 (3.17.0: 2,973.2 /
+4,651.1 / 4,660.6). ppo_sb3_curves.json holds the 4.0.1 runs, with the 3.17.0
+ones in its history. DQN's CartPole has no MuJoCo: its three seeds are
+bit-identical, and dqn_sb3_curves.json only names the new versions.
 
 generate_sac_sb3_curves.py does the same for SAC (SB3's SAC on the Engine's
 environments, a row every 1,000 steps: mean return of the last 100, critic and
