@@ -1025,9 +1025,13 @@ std::string DataFilesManifestJson(const std::map<std::string, std::string>& file
         const auto written = fs::last_write_time(path, time_error);
         std::int64_t modified_ns = -1;  // the file cannot be read: its size and time compare as unknown
         if (!time_error) {
-            modified_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                              std::chrono::clock_cast<std::chrono::system_clock>(written).time_since_epoch())
-                              .count();
+            // The file clock's own count, in nanoseconds: it is only compared
+            // with itself on the machine that wrote it (a fetched file
+            // compares by its SHA-256), so no wall-clock conversion
+            // (clock_cast is missing from libstdc++ and libc++ on the release
+            // runners).
+            modified_ns =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(written.time_since_epoch()).count();
         }
         out[name] = {{"path", path}, {"bytes", size_error ? std::uint64_t{0} : static_cast<std::uint64_t>(bytes)}};
         if (const auto digest = sha256.find(name); digest != sha256.end()) out[name]["sha256"] = digest->second;
