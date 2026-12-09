@@ -94,6 +94,7 @@ void PlotWindow::DrawBoundaryViews() {
                          : "The model has 2 features: the slice is the exact boundary.");
     if (view == 0) {
         ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();  // on the toggle's line, as View
         ImGui::TextColored(t.text_dim, "Shading");
         ImGui::SameLine();
         static const char* const kShading[] = {"Class", "Probability"};
