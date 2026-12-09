@@ -1699,6 +1699,94 @@ TEST_CASE("The small networks on a provider beside ArrayFire", "[.][mlp_cost]") 
     });
 }
 
+// A supervised model's Dense layers through the small-network kernels, hidden
+// from ordinary runs: cyxwiz-tests "[dense_cost]". One network (Dense + ReLU,
+// the last Dense without an activation: logits), FusedMlp::Forward / Backward
+// on the provider against the model's own layers on ArrayFire (Forward, then
+// Backward and GetGradients, as a training step runs them). Each line has its
+// work (rows times the sum over the layers of inputs times units).
+TEST_CASE("A supervised model's Dense layers on a provider beside ArrayFire", "[.][dense_cost]") {
+#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
+    const OpenclMlpCeilingOverride no_ceiling(0);
+#endif
+    ForEachMeasuredRoute([](const std::string& route) {
+        struct Shape {
+            const char* name;
+            std::vector<size_t> widths;
+        };
+        const std::vector<Shape> shapes{{"784-128-10", {784, 128, 10}},
+                                        {"784-256-128-10", {784, 256, 128, 10}},
+                                        {"784-512-512-10", {784, 512, 512, 10}},
+                                        {"64-64-1", {64, 64, 1}},
+                                        {"64-128-64-10", {64, 128, 64, 10}},
+                                        {"32-256-256-256-1", {32, 256, 256, 256, 1}}};
+        const std::vector<size_t> all_rows{32, 64, 128, 256, 512, 1024, 4096};
+        // CYXWIZ_DENSE_COST_DEVICE_INPUT=1: the input lives on the device only
+        // (no host copy for the model's Clone calls to repeat)
+        const char* device_input_flag = std::getenv("CYXWIZ_DENSE_COST_DEVICE_INPUT");
+        const bool device_input = device_input_flag && std::string(device_input_flag) == "1";
+        constexpr double kBudgetMs = 500.0;
+        for (const Shape& shape : shapes) {
+            cyxwiz::SequentialModel model;
+            size_t weights = 0;
+            for (size_t l = 0; l + 1 < shape.widths.size(); ++l) {
+                model.Add<cyxwiz::LinearModule>(shape.widths[l], shape.widths[l + 1], true);
+                if (l + 2 < shape.widths.size()) model.Add<cyxwiz::ReLUModule>();
+                weights += shape.widths[l] * shape.widths[l + 1];
+            }
+            model.SetTraining(true);
+            std::string why;
+            auto fused = cyxwiz::FusedMlp::For(model, why);
+            if (!fused) {
+                WARN(route << ": no provider runs " << shape.name << " (" << why << "); not measured");
+                continue;
+            }
+            const size_t in = shape.widths.front(), out = shape.widths.back();
+            char compared[64];
+            for (const size_t rows : all_rows) {
+                const std::string sized = std::string(shape.name) + ", " + std::to_string(rows) + " rows (work " +
+                                          std::to_string(rows * weights) + ")";
+                const cyxwiz::Tensor host_x = HostNormal({rows, in}, 81, 1.0f);
+                const cyxwiz::Tensor x =
+                    device_input ? cyxwiz::Tensor::FromArrayRowMajor2D(host_x.GetArrayRowMajor2D()) : host_x;
+                const cyxwiz::Tensor y = fused->Forward(x, false);
+                cyxwiz::Tensor want;
+                OnArrayFire([&]() { want = model.Forward(x); });
+                const double forward_difference = RelativeDifference(HostValues(y), HostValues(want));
+                INFO(route << " " << sized << " forward: differs by " << forward_difference);
+                CHECK(forward_difference < 1e-5);
+                std::snprintf(compared, sizeof(compared), "results differ by %.2g", forward_difference);
+                ReportCost(route, sized + ", forward",
+                           MillisecondsEach([&]() { fused->Forward(x, false); }, true, kBudgetMs),
+                           MillisecondsEach([&]() { model.Forward(x); }, false, kBudgetMs), compared);
+
+                const cyxwiz::Tensor host_dy = HostNormal({rows, out}, 82, 0.1f);
+                const cyxwiz::Tensor dy =
+                    device_input ? cyxwiz::Tensor::FromArrayRowMajor2D(host_dy.GetArrayRowMajor2D()) : host_dy;
+                const auto on_provider = [&]() {
+                    fused->Forward(x, true);
+                    return fused->Backward(dy);
+                };
+                const auto on_arrayfire = [&]() {
+                    model.Forward(x);
+                    model.Backward(dy);
+                    return model.GetGradients();
+                };
+                const auto got = on_provider();
+                std::map<std::string, cyxwiz::Tensor> grads;
+                OnArrayFire([&]() { grads = on_arrayfire(); });
+                const double difference = GradientsDifference(got, grads);
+                INFO(route << " " << sized << " forward + backward: differs by " << difference);
+                CHECK(difference < 1e-4);
+                std::snprintf(compared, sizeof(compared), "gradients differ by %.2g", difference);
+                ReportCost(route, sized + ", forward + backward",
+                           MillisecondsEach([&]() { on_provider(); }, true, kBudgetMs),
+                           MillisecondsEach([&]() { on_arrayfire(); }, false, kBudgetMs), compared);
+            }
+        }
+    });
+}
+
 // Where ArrayFire's Conv2D spends its time, hidden from ordinary runs:
 //   cyxwiz-tests "[conv_stages]"
 // The whole layer (forward + backward) on each GPU route, and on OpenCL, with
