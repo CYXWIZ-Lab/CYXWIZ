@@ -1,6 +1,7 @@
 // Plugin build fingerprint (TOFIX125 P5 step 5.1, decision D4): comparing
 // fingerprints, and the loader refusing a plugin built differently or built
-// before API 1.2, before any of its code runs.
+// before API 1.2, before any of its code runs. A plugin.json still carrying
+// the retired "signature" field loads (the field is ignored).
 #include "../src/plugin/plugin_fingerprint.h"
 #include "../src/plugin/plugin_loader.h"
 
@@ -43,13 +44,15 @@ std::string Lookup(const std::vector<std::pair<std::string, std::string>>& pairs
     return {};
 }
 
-// A plugin folder holding the library and a plugin.json naming it.
-fs::path PluginFolder(const fs::path& work, const std::string& name, const fs::path& library) {
+// A plugin folder holding the library and a plugin.json naming it (with
+// `extra` fields, each ending in a comma).
+fs::path PluginFolder(const fs::path& work, const std::string& name, const fs::path& library,
+                      const std::string& extra = {}) {
     const fs::path folder = work / name;
     fs::create_directories(folder);
     fs::copy_file(library, folder / library.filename(), fs::copy_options::overwrite_existing);
     std::ofstream(folder / "plugin.json") << R"({"id": "com.test.)" << name << R"(", "name": ")" << name
-                                          << R"(", "version": "1.0.0", "api_version": "1.3.0",
+                                          << R"(", "version": "1.0.0", "api_version": "1.3.0", )" << extra << R"(
         "platforms": {"windows": {"library": ")" << library.filename().string()
                                           << R"("}, "linux": {"library": ")" << library.filename().string()
                                           << R"("}, "macos": {"library": ")" << library.filename().string()
@@ -74,7 +77,8 @@ int main() {
     Check(CompareBuildFingerprints(engine, With(engine, "compiler", "gcc-13")).size() == 1, "compiler differs");
     Check(CompareBuildFingerprints(engine, With(engine, "ptr", "32")).size() == 1, "pointer size differs");
     Check(CompareBuildFingerprints(engine, With(engine, "sdk", "0.9")).size() == 1, "another SDK minor differs");
-    Check(CompareBuildFingerprints(engine, With(engine, "api", "1.1")).empty(), "an older API minor is accepted");
+    Check(CompareBuildFingerprints(engine, With(engine, "api", "1.4")).size() == 1,
+          "a plugin built before the manifest changed shape (API 1.5) is refused");
     Check(CompareBuildFingerprints(engine, With(engine, "api", "1.9")).size() == 1, "a newer API minor is refused");
     Check(CompareBuildFingerprints(engine, With(engine, "api", "2.0")).size() == 1, "another API major is refused");
     Check(CompareBuildFingerprints(engine, With(engine, "arrayfire", "none")).empty(),
@@ -105,6 +109,16 @@ int main() {
     const fs::path work = fs::temp_directory_path() / "cyxwiz_test_plugin_fingerprint";
     std::error_code ec;
     fs::remove_all(work, ec);
+    {
+        // plugin.json's "signature" field is retired: a manifest that still
+        // carries one (here one that never verified) loads, the field ignored
+        std::string error;
+        auto old = PluginLoader::LoadFromDirectory(
+            PluginFolder(work, "old_signature", OK_PLUGIN, R"("signature": "00ff",)"), error);
+        Check(old != nullptr && old->instance != nullptr,
+              "a plugin.json with the retired signature field loads" + (error.empty() ? std::string() : ": " + error));
+        if (old) PluginLoader::Unload(*old);
+    }
     {
         std::string error;
         auto ok = PluginLoader::LoadFromDirectory(PluginFolder(work, "ok", OK_PLUGIN), error);

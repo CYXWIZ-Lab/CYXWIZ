@@ -6181,9 +6181,13 @@ void MainWindow::SaveLayout() {
     // This ensures consistent layout across all projects
     // IniFilename is absolute (Application): a relative path would follow
     // the working directory, which script runs move to the project root.
-    if (const char* ini = ImGui::GetIO().IniFilename)
+    // A second running Engine has none: the first one keeps the layout
+    if (const char* ini = ImGui::GetIO().IniFilename) {
         ImGui::SaveIniSettingsToDisk(ini);
-    spdlog::info("Saved layout to imgui.ini");
+        spdlog::info("Saved layout to imgui.ini");
+    } else {
+        spdlog::debug("Layout not saved: another running Engine keeps imgui.ini");
+    }
 }
 
 void MainWindow::SaveProjectSettings() {

@@ -139,7 +139,7 @@ add_library(cyxwiz-plugin-host STATIC
     src/plugin/registries/plugin_analytics_registry.cpp
     src/plugin/security/permission_store.cpp
     src/plugin/security/permission_requests.cpp
-    src/plugin/security/plugin_signature.cpp
+    src/plugin/security/file_hash.cpp
     src/plugin/security/safe_execute.cpp
     src/plugin/security/tweetnacl.c
     src/plugin/plugin_fingerprint.cpp
@@ -177,6 +177,9 @@ set(ENGINE_SOURCES
     src/core/child_process.cpp
     src/core/python_package_smoke.cpp
     src/core/window_manager.cpp
+    src/core/installer_catalog_arguments.cpp
+    src/core/engine_instance.cpp
+    src/core/settings_folder_move.cpp
     src/core/arrayfire_backend_discovery_isolation.cpp
     src/core/route_qualification_service.cpp
     src/core/route_recommendation.cpp
@@ -6022,6 +6025,7 @@ add_executable(test_user_folders
     tests/test_user_folders.cpp
     src/core/user_folders.cpp
     src/core/executable_directory.cpp
+    src/core/engine_instance.cpp
 )
 target_include_directories(test_user_folders PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(test_user_folders PRIVATE cyxwiz-runtime-bootstrap)
@@ -6033,6 +6037,43 @@ set_target_properties(test_user_folders PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 add_test(NAME test_user_folders COMMAND test_user_folders)
+
+# ===== Test: the add-on catalog the Engine passes to the Installer =====
+add_executable(test_installer_catalog_arguments
+    tests/test_installer_catalog_arguments.cpp
+    src/core/installer_catalog_arguments.cpp
+)
+set_target_properties(test_installer_catalog_arguments PROPERTIES
+    CXX_STANDARD 20
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME test_installer_catalog_arguments COMMAND test_installer_catalog_arguments)
+
+# ===== Test: each running Engine's own log; only the first writes the layout =====
+add_executable(test_engine_instance
+    tests/test_engine_instance.cpp
+    src/core/engine_instance.cpp
+)
+set_target_properties(test_engine_instance PROPERTIES
+    CXX_STANDARD 20
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME test_engine_instance COMMAND test_engine_instance)
+
+# ===== Test: one settings folder on Linux and macOS, a one-time move =====
+add_executable(test_settings_folder_move
+    tests/test_settings_folder_move.cpp
+    src/core/settings_folder_move.cpp
+)
+target_include_directories(test_settings_folder_move PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_settings_folder_move PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_settings_folder_move PROPERTIES
+    CXX_STANDARD 20
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME test_settings_folder_move COMMAND test_settings_folder_move)
 
 # ===== Test: Runtime Console command registry and bounded log commands =====
 add_executable(test_runtime_console_commands

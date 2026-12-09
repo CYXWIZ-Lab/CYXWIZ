@@ -6,7 +6,7 @@
 //                                CreatePlugin / DestroyPlugin, as before API 1.2
 #ifdef FINGERPRINT_TEST_OTHER
 // "Built in Debug" (with no ArrayFire); defined here: CMake would split ';'.
-#define CYXWIZ_TEST_BUILD_FINGERPRINT     "sdk=0.2;api=1.2;compiler=msvc-19;stdlib=msvc-stl;build=debug;ptr=64;arrayfire=none"
+#define CYXWIZ_TEST_BUILD_FINGERPRINT     "sdk=0.2;api=1.5;compiler=msvc-19;stdlib=msvc-stl;build=debug;ptr=64;arrayfire=none"
 #endif
 #include "../src/plugin/plugin_types.h"
 

@@ -4,6 +4,7 @@
 #include "core/engine_config.h"
 #include "core/child_process.h"
 #include "core/python_detector.h"
+#include "core/settings_folder_move.h"
 #include "core/user_folders.h"
 #include <cstdlib>
 #include <filesystem>
@@ -909,19 +910,13 @@ void ProjectManager::ClearRecentProjects() {
 }
 
 std::string ProjectManager::GetRecentProjectsFilePath() const {
-    // The user's config folder; empty (nothing kept) when none is known.
-#ifdef _WIN32
-    const fs::path config_dir = UserConfigDir();
-#else
-    // Linux/Mac - ~/.config/cyxwiz/
-    const char* home = std::getenv("HOME");
-    const fs::path config_dir =
-        home && fs::path(home).is_absolute() ? fs::path(home) / ".config" / "cyxwiz" : fs::path{};
-#endif
-    if (config_dir.empty()) return {};
+    // The user's settings folder (~/.cyxwiz on Linux and macOS since the one-time
+    // move, core/settings_folder_move.h); empty (nothing kept) when none is known.
+    const fs::path file = core::RecentProjectsFile(CurrentUserFolders());
+    if (file.empty()) return {};
     std::error_code ec;
-    fs::create_directories(config_dir, ec);
-    return (config_dir / "recent_projects.json").string();
+    fs::create_directories(file.parent_path(), ec);
+    return file.string();
 }
 
 void ProjectManager::SetRecentProjectsLimit(size_t limit) {

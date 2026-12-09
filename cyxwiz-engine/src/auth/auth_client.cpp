@@ -2,6 +2,7 @@
 #include "auth/auth_client.h"
 #include "core/child_process.h"
 #include "core/jwt_expiry.h"
+#include "core/settings_folder_move.h"
 
 #include <httplib.h>
 #include <openssl/x509.h>
@@ -17,14 +18,6 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
-#include <shlobj.h>
-#elif defined(__APPLE__)
-#include <unistd.h>
-#include <pwd.h>
-#else
-// Linux
-#include <unistd.h>
-#include <pwd.h>
 #endif
 
 using json = nlohmann::json;
@@ -338,31 +331,16 @@ bool AuthClient::RefreshJwtToken() {
 }
 
 std::string AuthClient::GetTokenStoragePath() const {
-    std::string config_dir;
-
-#ifdef _WIN32
-    char path[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_APPDATA, nullptr, 0, path))) {
-        config_dir = std::string(path) + "\\CyxWiz\\Engine";
-    }
-#elif defined(__APPLE__)
-    const char* home = getenv("HOME");
-    if (!home) {
-        struct passwd* pw = getpwuid(getuid());
-        home = pw ? pw->pw_dir : "/tmp";
-    }
-    config_dir = std::string(home) + "/Library/Application Support/CyxWiz/Engine";
-#else
-    const char* home = getenv("HOME");
-    if (!home) {
-        struct passwd* pw = getpwuid(getuid());
-        home = pw ? pw->pw_dir : "/tmp";
-    }
-    config_dir = std::string(home) + "/.config/cyxwiz/engine";
-#endif
-
-    std::filesystem::create_directories(config_dir);
-    return config_dir + "/session.json";
+    // The settings folder on every platform (core/settings_folder_move.h):
+    // %APPDATA%/CyxWiz/Engine on Windows, ~/.cyxwiz/Engine elsewhere. Empty
+    // (no sign-in kept) when no settings folder is known.
+    const auto path = cyxwiz::core::SignInFile(cyxwiz::CurrentUserFolders());
+    if (path.empty()) return {};
+    std::string error;
+    static std::atomic<bool> folder_warned{false};  // called at each refresh: said once
+    if (!cyxwiz::core::PrepareOwnerOnlyFolder(path.parent_path(), error) && !folder_warned.exchange(true))
+        spdlog::warn("Sign-in folder: {}", error);
+    return path.string();
 }
 
 bool AuthClient::LoadSavedSession() {
@@ -429,7 +407,17 @@ bool AuthClient::SaveSession() {
             };
         }
 
-        std::ofstream file(path);
+        // Owner read/write only before the token is written (Linux, macOS). On
+        // a file system without Unix permissions (FAT, exFAT, some network
+        // shares) that cannot be done: the sign-in is then not kept, said once.
+        std::string private_error;
+        if (!cyxwiz::core::PrepareOwnerOnlyFile(path, private_error)) {
+            static std::atomic<bool> save_warned{false};
+            if (!save_warned.exchange(true))
+                spdlog::warn("The sign-in is not kept between starts: {}", private_error);
+            return false;
+        }
+        std::ofstream file(path, std::ios::trunc);
         if (!file.is_open()) {
             spdlog::error("Failed to open session file for writing: {}", path);
             return false;

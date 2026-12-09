@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 411 | 271 |
+| Engine tests | 414 | 274 |
 | Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 9 modules | see below |
@@ -503,6 +503,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_runtime_timeline_layout` | Where the Runtime Timeline draws its events: on a time axis when they carry their time, packed in order when they do not. | yes |
 | `test_separate_windows` | Windows of their own. | yes |
 | `test_sequence_fusion_presentation` | Word + POS fusion presentation: the verdict the compiler and the Properties panel share. | no |
+| `test_settings_folder_move` | One settings folder on Linux and macOS (core/settings_folder_move). | yes |
 | `test_start_page_presentation` | Start page and Create Project model: recent project grouping and search, time labels, templates, and Create validation. | yes |
 | `test_studio_toolbar_presentation` | The Studio window's words, rules and folding (core/studio_toolbar_presentation). | yes |
 | `test_task_list_presentation` | What the Background Tasks window says. | yes |
@@ -515,6 +516,7 @@ its own program and exits with a non-zero code when a check fails.
 
 | Test | What it checks | ctest |
 | --- | --- | --- |
+| `test_installer_catalog_arguments` | The add-on catalog the Engine was started with goes to the CyxWiz Installer its add-on buttons open (core/installer_catalog_arguments). | yes |
 | `test_installer_product_removal` | Checks `installer/installer_external_session.h` *(no description in the source yet)* | yes |
 | `test_installer_verification_summary` | Checks `core/backend_pack_decision_reconciliation.h` *(no description in the source yet)* | yes |
 
@@ -540,6 +542,7 @@ its own program and exits with a non-zero code when a check fails.
 | Test | What it checks | ctest |
 | --- | --- | --- |
 | `test_carried_state_long_run` | Validation passes keep their time over a long training run. | yes |
+| `test_engine_instance` | Each running Engine gets its own log. | yes |
 | `test_tutorial_content` | The built-in tutorials. | yes |
 | `test_user_folders` | Where the Engine writes (core/user_folders.h). | yes |
 
