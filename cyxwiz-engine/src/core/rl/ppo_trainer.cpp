@@ -296,6 +296,10 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
         if (!environment_.reset(config_.seed, obs.data(), error)) return false;
         normalizer_->Reset(obs.data());
         while (metrics.timesteps < config_.total_timesteps && !stop_) {
+            // The observation statistics before this update's rollout learns
+            // from it: a non-finite gradient in the update puts them back with
+            // the networks (the rollout's NaN observations or rewards are in them)
+            const VecNormalize normalizer_before = *normalizer_;
             const auto update_start = std::chrono::steady_clock::now();
             double paused_seconds = 0.0;  // left out of the update's speed
             policy_->SetTraining(false);
@@ -519,6 +523,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                     policy_->SetParameters(policy_before);
                     value_->SetParameters(value_before);
                     log_std_ = log_std_before;
+                    *normalizer_ = normalizer_before;
                     std::string import_error;
                     if (!policy_optimizer_->ImportState(optimizers_before.at("policy"), import_error) ||
                         !value_optimizer_->ImportState(optimizers_before.at("value"), import_error) ||

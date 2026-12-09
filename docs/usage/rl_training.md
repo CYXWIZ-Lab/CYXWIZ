@@ -217,8 +217,12 @@ A PPO run whose gradient becomes NaN or infinite (a learning rate too high,
 or NaN or infinite rewards or observations) ends there, as a supervised run
 ends on a NaN loss: the log and the dashboard say *The gradient became
 NaN/inf at update N*, and the networks stay as they were after the last good
-update. That policy is kept, so you can play or save it. The check is made
-once per update, so update N is not reported.
+update, with their optimizer state and the observation and reward
+statistics. That policy is kept, so you can play or save it. The check is
+made once per update, so update N is not reported. To put them back, each
+update keeps a copy of both networks' parameters and the Adam state (about
+three times the parameters' memory on the training device) and of the
+statistics until the update ends.
 
 ## Where it trains
 
