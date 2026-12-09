@@ -13,6 +13,7 @@
 #include "../src/core/node_executors/pca_operator.h"
 #include "../src/core/node_executors/projection_operators.h"
 #include "../src/core/session_query_engine.h"
+#include "computation_truth/test_device_selection.h"
 
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
@@ -42,6 +43,11 @@ void Check(bool condition, const std::string& message) {
 void Near(double a, double b, double tol, const std::string& what) {
     Check(std::fabs(a - b) <= tol * (1.0 + std::fabs(b)), what + ": " + std::to_string(a) + " vs " + std::to_string(b));
 }
+
+// Distances, PCA and the mixture run on the device: in float32 (a GPU without
+// float64) they agree to float32 precision, within 2e-6 on an Intel Iris Xe.
+double DeviceFine() { return cyxwiz::test::DeviceTolerance(1e-9, 5e-5); }
+double DeviceClose() { return cyxwiz::test::DeviceTolerance(1e-6, 5e-5); }
 
 void Contains(const std::string& text, const std::string& part, const std::string& what) {
     Check(text.find(part) != std::string::npos, what + ": \"" + part + "\" not in \"" + text + "\"");
@@ -147,7 +153,7 @@ int main() {
         Near(a.x[i], f["pca"]["x"][i].get<double>(), 1e-6, "scatter x is component 1");
         Near(a.y[i], f["pca"]["y"][i].get<double>(), 1e-6, "scatter y is component 2");
     }
-    Near(a.x_ratio, f["pca"]["ratio"][0].get<double>(), 1e-9, "component 1 share");
+    Near(a.x_ratio, f["pca"]["ratio"][0].get<double>(), DeviceFine(), "component 1 share");
 
     // The same seed, the same groups; scaling off reads the raw units.
     Check(groups::RunGroups("penguins", km, run, {}).labels == a.labels, "a run repeats");
@@ -196,8 +202,8 @@ int main() {
         Check(k.ok(), "k-distances " + metric + ": " + k.error);
         const auto truth = Doubles(f["dbscan"]["kdistances"][metric]["curve"]);
         Check(k.kdistances.size() == truth.size(), "k-distance curve length " + metric);
-        for (size_t i = 0; i < truth.size(); ++i) Near(k.kdistances[i], truth[i], 1e-9, "k-distance " + metric);
-        Near(k.knee, f["dbscan"]["kdistances"][metric]["knee"].get<double>(), 1e-9, "knee " + metric);
+        for (size_t i = 0; i < truth.size(); ++i) Near(k.kdistances[i], truth[i], DeviceFine(), "k-distance " + metric);
+        Near(k.knee, f["dbscan"]["kdistances"][metric]["knee"].get<double>(), DeviceFine(), "knee " + metric);
         if (metric == "euclidean") Contains(groups_view::HowManySentence(k), "The knee of the curve (Kneedle) is at", "knee words");
     }
 
@@ -207,7 +213,7 @@ int main() {
     const auto w = groups::RunGroups("penguins", ward, run, {});
     Check(w.ok(), "ward: " + w.error);
     Check(SamePartition(w.labels, Ints(f["ward"]["labels"])).size() == 3, "ward groups are scipy's");
-    Near(w.cophenetic, f["ward"]["cophenetic"].get<double>(), 1e-9, "cophenetic");
+    Near(w.cophenetic, f["ward"]["cophenetic"].get<double>(), DeviceFine(), "cophenetic");
     Contains(groups_view::MethodLine(w), "the tree keeps the rows' distances well", "cophenetic words");
     ward.metric = "manhattan";
     Contains(groups::RunGroups("penguins", ward, run, {}).error, "Ward linkage measures euclidean", "ward refuses manhattan");
@@ -219,8 +225,12 @@ int main() {
     Check(wh.ok(), "ward how many: " + wh.error);
     const auto Z = f["ward"]["linkage"].get<std::vector<std::vector<double>>>();
     Check(wh.linkage.size() == Z.size(), "linkage size");
+    // In float32 two merges at nearly the same height can come in the other order,
+    // which renumbers the clusters formed after them; the heights and sizes still
+    // agree, and so do the groups, the cophenetic correlation and the dendrogram.
+    const size_t first_column = cyxwiz::test::DeviceComputesInDouble() ? 0 : 2;
     for (size_t i = 0; i < Z.size(); ++i)
-        for (size_t c = 0; c < 4; ++c) Near(wh.linkage[i][c], Z[i][c], 1e-9, "linkage");
+        for (size_t c = first_column; c < 4; ++c) Near(wh.linkage[i][c], Z[i][c], DeviceFine(), "linkage");
     const auto cut = Doubles(f["ward"]["silhouette"]);
     for (size_t i = 0; i < cut.size(); ++i) Near(wh.silhouette[i], cut[i], 1e-6, "silhouette of the cut into " + std::to_string(wh.ks[i]));
     const auto top = groups::TopOfTree(Z, used, 12);
@@ -263,7 +273,7 @@ int main() {
     for (const auto& p : m.probabilities) {
         double sum = 0.0;
         for (const double v : p) sum += v;
-        Near(sum, 1.0, 1e-9, "probabilities sum to 1");
+        Near(sum, 1.0, cyxwiz::test::DeviceTolerance(1e-9, 1e-6), "probabilities sum to 1");
     }
 
     // ---- Projection
@@ -274,9 +284,9 @@ int main() {
     Check(p.ok(), "PCA: " + p.error);
     const auto ratio = Doubles(f["pca"]["ratio"]);
     Check(p.ratio.size() == ratio.size(), "every component's share");
-    for (size_t i = 0; i < ratio.size(); ++i) Near(p.ratio[i], ratio[i], 1e-9, "explained variance ratio");
+    for (size_t i = 0; i < ratio.size(); ++i) Near(p.ratio[i], ratio[i], DeviceFine(), "explained variance ratio");
     for (size_t c = 0; c < 2; ++c)
-        for (size_t j = 0; j < columns.size(); ++j) Near(p.loadings[c][j], f["pca"]["components"][c][j].get<double>(), 1e-9, "loading");
+        for (size_t j = 0; j < columns.size(); ++j) Near(p.loadings[c][j], f["pca"]["components"][c][j].get<double>(), DeviceFine(), "loading");
     Check(p.colour.size() == p.x.size() && p.colour[0] == "Adelie" && !p.colour_numeric, "coloured by species");
     Check(groups_view::AxisTitle(p, 0) == "component 1 (68.8%)", "axis title " + groups_view::AxisTitle(p, 0));
     Contains(groups_view::ProjectionSentence(p), "Two components keep 88% of the variation.", "PCA words");
@@ -381,7 +391,7 @@ int main() {
                    p2 = double_column(*mixed, "probability_2");
         Check(p0->null_count() == 2, "probabilities null where a feature is missing");
         for (int64_t row = 0; row < p0->length(); ++row)
-            if (p0->IsValid(row)) Near(p0->Value(row) + p1->Value(row) + p2->Value(row), 1.0, 1e-9, "node probabilities sum to 1");
+            if (p0->IsValid(row)) Near(p0->Value(row) + p1->Value(row) + p2->Value(row), 1.0, cyxwiz::test::DeviceTolerance(1e-9, 1e-6), "node probabilities sum to 1");
         Check(!mixture.Configure({{"probabilities", "maybe"}}, configure_error) && configure_error.find("probabilities") != std::string::npos,
               "probabilities must be true or false");
 
@@ -398,8 +408,8 @@ int main() {
         size_t at = 0;
         for (int64_t row = 0; row < pc0->length(); ++row) {
             if (!pc0->IsValid(row)) continue;
-            Near(pc0->Value(row), f["pca"]["x"][at].get<double>(), 1e-6, "PCA node pc_0 is scikit-learn's");
-            Near(pc1->Value(row), f["pca"]["y"][at].get<double>(), 1e-6, "PCA node pc_1 is scikit-learn's");
+            Near(pc0->Value(row), f["pca"]["x"][at].get<double>(), DeviceClose(), "PCA node pc_0 is scikit-learn's");
+            Near(pc1->Value(row), f["pca"]["y"][at].get<double>(), DeviceClose(), "PCA node pc_1 is scikit-learn's");
             ++at;
         }
 
