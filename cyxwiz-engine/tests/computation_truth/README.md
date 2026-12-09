@@ -650,11 +650,34 @@ statistics to float precision.
 generate_ppo_sb3_curves.py is not a test fixture generator but the reference
 the trainer is judged by: it trains SB3 PPO on the Engine's own environments
 (pycyxwiz.rl, the same MuJoCo build) with test_ppo_trainer's settings and
-copy counts for three seeds, and records every update in
-cyxwiz-engine/resources/rl_reference/ppo_sb3_curves.json, which the RL
-Training Dashboard draws under a run of the same environment and settings. On 2026-11-09 SB3 reached CartPole's 475 at 59,648 /
-64,256 / 72,192 steps and InvertedPendulum's 950 at 120,832 / 135,168 /
-161,792; the Engine's trainer reached them at 69,376 and 122,880.
+copy counts (three seeds; ten for InvertedPendulum, the stability gate's
+ten-seed task, judged by tests/judge_rl_stability_gate.py), and records every
+update in cyxwiz-engine/resources/rl_reference/ppo_sb3_curves.json, which the
+RL Training Dashboard draws under a run of the same environment and settings.
+On 2026-11-09 SB3 reached CartPole's 475 at 59,648 / 64,256 / 72,192 steps and
+InvertedPendulum's 950 at 120,832 / 135,168 / 161,792; the Engine's trainer
+reached them at 69,376 and 122,880.
+
+A reference file records the versions it was made with ("versions"); runs of
+other versions are never merged into it. When MuJoCo, SB3, gymnasium or torch
+moves, record every task and seed again (one seed per process, each with its
+own --output) and replace the file with `--merge <parts> --supersede`: the
+replaced runs stay in the file's "history" (versions, and per task and seed
+the step of first reaching the target and the final mean return). Run the
+PPO generator with torch's default thread count, as the recorded runs were
+made: one thread changes the rounding, and the curves drift from the fifth
+digit on (CartPole seed 1 differs from its fifth update). On a busy machine
+set `KMP_BLOCKTIME=0` and `OMP_WAIT_POLICY=PASSIVE`: the results stay
+bit-identical and the threads stop spinning.
+
+MuJoCo 4.0.1 against the recorded 3.17.0 runs (2026-12-09; SB3 2.7.1, torch
+2.10.0+cpu, gymnasium 1.2.3, Python 3.12.8): CartPole and InvertedPendulum
+seeds 1-3 are bit-identical, update for update; InvertedPendulum's ten seeds
+reach 950 at 161,792 / 120,832 / 135,168 / 120,832 / 151,552 / - / 120,832 /
+116,736 / 120,832 / 196,608 (9 of 10, 116,736-196,608). HalfCheetah differs
+from the first rows on (seed 1's mean return at 26,112 steps: 229.08 on 4.0.1,
+242.36 on 3.17.0), so the file is replaced only with all three of its seeds
+recorded on 4.0.1; until then it records the 3.17.0 runs.
 
 generate_sac_sb3_curves.py does the same for SAC (SB3's SAC on the Engine's
 environments, a row every 1,000 steps: mean return of the last 100, critic and
