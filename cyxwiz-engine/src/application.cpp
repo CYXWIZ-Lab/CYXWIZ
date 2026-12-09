@@ -229,7 +229,8 @@ void CyxWizApp::ProcessCommandLine(int argc, char** argv) {
     const std::vector<std::string> args(argv, argv + argc);
     std::vector<bool> catalog_args;
     std::string catalog_problem;
-    std::filesystem::path launch_dir = std::filesystem::current_path();
+    std::error_code cwd_error;
+    std::filesystem::path launch_dir = std::filesystem::current_path(cwd_error);  // empty when unknown
     if (const char* launch_cwd = std::getenv("CYXWIZ_LAUNCH_CWD")) launch_dir = launch_cwd;
     const auto catalog = cyxwiz::core::ReadInstallerCatalog(args, launch_dir, catalog_args, catalog_problem);
     if (!catalog_problem.empty()) spdlog::warn("Command line: {}", catalog_problem);

@@ -26,7 +26,11 @@ InstallerCatalog ReadInstallerCatalog(const std::vector<std::string>& args, cons
             consumed[++i] = true;
             std::filesystem::path root(args[i]);
             if (root.is_relative()) root = launch_dir / root;
-            catalog.metadata_root = root.lexically_normal();
+            root = root.lexically_normal();
+            // No trailing separator: a folder passed on as "D:\a folder\" would
+            // read back with its closing quote escaped
+            if (!root.has_filename() && root.has_relative_path()) root = root.parent_path();
+            catalog.metadata_root = root;
         }
     }
     if (catalog.offline && catalog.metadata_root.empty()) {

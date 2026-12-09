@@ -57,6 +57,13 @@ int main() {
     const InstallerCatalog online = cyxwiz::core::ReadInstallerCatalog(absolute, launch, consumed, problem);
     Check(online.metadata_root == elsewhere && !online.offline,
           "an absolute folder stays as it is");
+    // A folder given with a trailing separator (and a space) is passed without it
+    const fs::path trailing = fs::current_path() / "test catalog" / "";
+    const std::vector<std::string> with_separator = {"engine", "--metadata-root", trailing.string()};
+    const InstallerCatalog stripped = cyxwiz::core::ReadInstallerCatalog(with_separator, launch, consumed, problem);
+    Check(stripped.metadata_root == (fs::current_path() / "test catalog").lexically_normal() &&
+              stripped.metadata_root.has_filename(),
+          "a trailing separator is dropped: " + stripped.metadata_root.string());
     const auto online_args = cyxwiz::core::WithInstallerCatalog(Base(), online);
     Check(online_args.size() == 6 && online_args[4] == "--metadata-root", "without --offline only the folder is passed");
 

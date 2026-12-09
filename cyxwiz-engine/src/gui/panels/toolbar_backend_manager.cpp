@@ -9,6 +9,7 @@
 #include "../../core/backend_pack_manager_model.h"
 #include "../../core/backend_pack_qualification_adapter.h"
 #include "../../core/compute_runtime_paths.h"
+#include "../../core/installer_catalog_arguments.h"
 #include "../../core/route_qualification_snapshot.h"
 #include "../../core/window_manager.h"
 #include "backend_pack_maintenance_request.h"
@@ -374,9 +375,11 @@ bool ToolbarPanel::RenderBackendManagerSection(bool training_active) {
     if (ui::SecondaryButton(
             "Open CyxWiz Installer...", installer_manager_available,
             "The standalone installer is available in packaged desktop builds")) {
+        // With the catalog this Engine was started with (--metadata-root, --offline)
         core::WindowManager::LaunchExecutable(
             installer_manager.string(),
-            {"--runtime-root", runtime_root.string()});
+            core::WithInstallerCatalog({"--runtime-root", runtime_root.string()},
+                                       core::EngineInstallerCatalog()));
     }
     if (ImGui::IsItemHovered() && installer_manager_available) {
         ImGui::SetTooltip(
@@ -489,16 +492,18 @@ bool ToolbarPanel::RenderBackendManagerSection(bool training_active) {
                                   BackendPackAction::Install, context, &record))) {
                     core::WindowManager::LaunchExecutable(
                         installer_manager.string(),
-                        {"--runtime-root", runtime_root.string(),
-                         "--select", record.pack_id});
+                        core::WithInstallerCatalog(
+                            {"--runtime-root", runtime_root.string(), "--select", record.pack_id},
+                            core::EngineInstallerCatalog()));
                 }
                 if (menu_item("Update...",
                               EvaluateBackendPackAction(
                                   BackendPackAction::Update, context, &record))) {
                     core::WindowManager::LaunchExecutable(
                         installer_manager.string(),
-                        {"--runtime-root", runtime_root.string(),
-                         "--select", record.pack_id});
+                        core::WithInstallerCatalog(
+                            {"--runtime-root", runtime_root.string(), "--select", record.pack_id},
+                            core::EngineInstallerCatalog()));
                 }
                 if (menu_item("Repair...",
                               EvaluateBackendPackAction(
