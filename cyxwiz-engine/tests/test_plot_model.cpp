@@ -26,10 +26,12 @@ int main() {
     for (const auto& k : Kinds()) {
         Check(ids.insert(k.id).second, std::string("unique id ") + k.id);
         Check(FindKind(k.id) && FindKind(k.id)->kind == k.kind, std::string("find by id ") + k.id);
-        // A surface's columns depend on its source (X, Y, Z or grid columns): MissingEncoding.
-        Check(k.required != 0 || k.kind == Kind::Surface, std::string("kind needs at least one column: ") + k.id);
+        // A surface's columns depend on its source (X, Y, Z or grid columns):
+        // MissingEncoding. A decision boundary reads a model, not columns.
+        Check(k.required != 0 || k.kind == Kind::Surface || k.kind == Kind::DecisionBoundary,
+              std::string("kind needs at least one column: ") + k.id);
     }
-    Check(Kinds().size() == 41, "41 kinds (P1 13 + P2b groups 1 to 5 + P4 groups 1 and 2)");
+    Check(Kinds().size() == 42, "42 kinds (P1 13 + P2b groups 1 to 5 + P4 groups 1 and 2 + decision boundary)");
     {
         PlotSpec g;
         g.kind = Kind::Network;
@@ -309,7 +311,55 @@ int main() {
         Check(resolved.samples == 12 && resolved.size == 112 && resolved.per_page == 24 && resolved.tile == 96 && resolved.random,
               "resolved defaults");
     }
-    std::cout << "plot model: 38 kinds, colour scales, settings in words, spec JSON round trip and refusals, rows and colour mode, missing columns, labels, "
+    // Decision boundary (TOFIX134 slice S1): its settings round trip, 0 /
+    // "default" take the user's defaults, and they read in words.
+    {
+        PlotSpec b;
+        b.kind = Kind::DecisionBoundary;
+        Check(MissingEncoding(b).empty(), "a decision boundary needs no columns");
+        BoundaryDefaults defaults;
+        defaults.grid = 120;
+        defaults.probability = false;
+        defaults.test_rows = false;
+        BoundarySettings bs = ResolveBoundarySettings(b, defaults);
+        Check(bs.grid == 120 && bs.shading == BoundaryShading::Class && bs.rows == BoundaryRowsOnTop::Training, "the user's defaults");
+        b.x_column = "age";
+        b.y_columns = {"spend"};
+        b.boundary_view = BoundaryView::PcaMap;
+        b.boundary_shading = 2;
+        b.boundary_grid = 250;
+        b.boundary_rows = 1;
+        b.boundary_held = BoundaryHeld::Row;
+        b.boundary_held_row = 12;
+        b.boundary_held_values = {{"visits", 3.5}};
+        b.boundary_only_wrong = true;
+        PlotSpec read_back;
+        Check(SpecFromJson(SpecToJson(b), read_back) && SpecToJson(read_back) == SpecToJson(b), "decision boundary JSON round trip");
+        Check(read_back.boundary_view == BoundaryView::PcaMap && read_back.boundary_shading == 2 && read_back.boundary_grid == 250 &&
+                  read_back.boundary_rows == 1 && read_back.boundary_held == BoundaryHeld::Row && read_back.boundary_held_row == 12 &&
+                  read_back.boundary_held_values.size() == 1 && read_back.boundary_held_values[0].second == 3.5 && read_back.boundary_only_wrong,
+              "decision boundary settings read back");
+        bs = ResolveBoundarySettings(read_back, defaults);
+        Check(bs.grid == 250 && bs.shading == BoundaryShading::Probability && bs.rows == BoundaryRowsOnTop::Test && bs.x_feature == "age" &&
+                  bs.y_feature == "spend" && bs.held_row == 12,
+              "the spec's own settings over the defaults");
+        PlotSpec odd;
+        Check(!SpecFromJson(R"({"version":1,"kind":"decision_boundary","boundary":{"view":"sideways"}})", odd), "an unknown view is refused");
+        Check(SpecFromJson(R"({"version":1,"kind":"decision_boundary","boundary":{"grid":9999}})", odd) && odd.boundary_grid == kBoundaryGridMax,
+              "grid kept in range");
+        b.boundary_view = BoundaryView::Slice;
+        const auto rows = SpecSummary(b);
+        const auto find = [&rows](const std::string& key) {
+            for (const auto& [k, v] : rows)
+                if (k == key) return v;
+            return std::string();
+        };
+        Check(find("Type") == "Decision boundary (Model results)" && find("Features") == "age and spend" &&
+                  find("Others held at") == "training row 12, with typed values" && find("Grid") == "250 a side" &&
+                  find("Rows on top") == "Test rows, only the wrong ones",
+              "decision boundary settings in words");
+    }
+    std::cout << "plot model: 42 kinds, colour scales, settings in words, spec JSON round trip and refusals, rows and colour mode, missing columns, labels, "
                  "stats. OK\n";
     return 0;
 }

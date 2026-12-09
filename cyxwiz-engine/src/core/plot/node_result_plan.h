@@ -28,6 +28,15 @@ struct NodeResultPlan {
     // The output is a fitted model (a trainer's Model pin, TOFIX134 P4.7):
     // the run's model file is read as rows (plot_tree_model), not a table.
     bool model = false;
+    // A model (decision boundary, TOFIX134 slice S1): the trainer's target
+    // column (the rows' class), the first Classic Model Predictor whose Model
+    // input is this output (its test: it and the nodes above it join the run
+    // when all of them can run), and whether images are read above it (an
+    // image model has no decision boundary).
+    std::string model_target;
+    int test_id = -1;
+    std::string test_name;
+    bool image_data = false;
     // The feeder is a Count / TF-IDF Vectorizer with sparse output (TOFIX134
     // P3, board 19): the Data Studio run cannot make it, so the lane loads the
     // Data Input above (`input_pipeline_json`, or `dataset_name` when loaded)

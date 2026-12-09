@@ -443,6 +443,8 @@ const std::vector<WidgetKind>& WidgetKinds() {
         k.push_back({"table", "Table", "Summary", WidgetType::Table, plot::Kind::Line, FieldNeed::Any, FieldNeed::Any});
         k.push_back({"missing", "Missing values", "Summary", WidgetType::Missing, plot::Kind::Line, FieldNeed::Any, FieldNeed::Any});
         for (const auto& info : plot::Kinds()) {
+            // A decision boundary runs a fitted model; a dashboard reads tables.
+            if (info.kind == plot::Kind::DecisionBoundary) continue;
             WidgetKind w;
             w.id = std::string("plot.") + info.id;
             w.label = info.label;

@@ -8,6 +8,7 @@
 // data out of date; nothing re-runs by itself. UI thread only.
 
 #include "../../core/graph_model.h"
+#include "../../core/plot/decision_boundary_source.h"
 #include "../../core/plot/node_result_plan.h"
 
 #include <cstdint>
@@ -62,6 +63,9 @@ public:
         int feeder_id = -1;
         int image_input_id = -1;       // the image Data Input
         std::string image_input_name;
+        // A trainer's Model pin (decision boundary, TOFIX134 slice S1): the
+        // fitted model and its rows (the plot runs the model); null otherwise.
+        std::shared_ptr<const BoundarySource> boundary;
     };
 
     // Each frame: finishes runs, re-plans twice a second (out of date,

@@ -144,8 +144,14 @@ BoundaryMap BuildBoundary(const BoundaryModel& model, const BoundaryRows& fit, c
 
 // How strongly a cell's class colour is laid over the plot background
 // (0..1): Class shading draws every cell alike; Probability from faint near a
-// tie to strong where the model is sure.
-float BoundaryShadeAlpha(BoundaryShading shading, uint8_t shade);
+// tie to strong where the model is sure. Inline: the plot view and the SVG
+// export use it without the model code.
+inline float BoundaryShadeAlpha(BoundaryShading shading, uint8_t shade) {
+    if (shading == BoundaryShading::Class) return 0.42f;
+    float t = static_cast<float>(shade) / static_cast<float>(kBoundaryShadeLevels - 1);
+    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    return 0.10f + 0.55f * t;
+}
 
 // The median of each feature (numpy's: the middle two averaged for an even count).
 std::vector<double> FeatureMedians(const BoundaryMatrix& rows, size_t features);

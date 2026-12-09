@@ -52,6 +52,7 @@ const std::vector<KindInfo>& Kinds() {
          "X (training rows or epoch)", "Curves (train, validation)"},
         {Kind::Importance, "feature_importance", "Feature importance", Group::ModelResults, kEncX | kEncY, 0, false, "Feature",
          "Importance"},
+        {Kind::DecisionBoundary, "decision_boundary", "Decision boundary", Group::ModelResults, 0, 0, false, "", ""},
         {Kind::Sankey, "sankey", "Sankey", Group::FlowsHierarchies, kEncY, kEncValue, true, "", "Steps (two or more, left to right)",
          "Value (summed; empty: count rows)"},
         {Kind::Treemap, "treemap", "Treemap", Group::FlowsHierarchies, kEncY, kEncValue | kEncColor, true, "",
@@ -119,6 +120,27 @@ ImageSettings ResolveImageSettings(const PlotSpec& spec, const ImageDefaults& de
     return s;
 }
 
+BoundarySettings ResolveBoundarySettings(const PlotSpec& spec, const BoundaryDefaults& defaults) {
+    BoundarySettings s;
+    s.view = spec.boundary_view;
+    s.shading = spec.boundary_shading == 1   ? BoundaryShading::Class
+                : spec.boundary_shading == 2 ? BoundaryShading::Probability
+                : defaults.probability       ? BoundaryShading::Probability
+                                             : BoundaryShading::Class;
+    s.grid = std::clamp(spec.boundary_grid > 0 ? spec.boundary_grid : defaults.grid, kBoundaryGridMin, kBoundaryGridMax);
+    s.rows = spec.boundary_rows == 1   ? BoundaryRowsOnTop::Test
+             : spec.boundary_rows == 2 ? BoundaryRowsOnTop::Training
+             : defaults.test_rows      ? BoundaryRowsOnTop::Test
+                                       : BoundaryRowsOnTop::Training;
+    s.x_feature = spec.x_column;
+    s.y_feature = spec.y_columns.empty() ? std::string() : spec.y_columns.front();
+    s.held = spec.boundary_held;
+    s.held_row = std::max<size_t>(1, spec.boundary_held_row);
+    s.held_values = spec.boundary_held_values;
+    s.only_wrong = spec.boundary_only_wrong;
+    return s;
+}
+
 std::vector<std::pair<std::string, std::string>> ImageSpecSummary(const PlotSpec& spec, bool gallery,
                                                                   const ImageDefaults& defaults,
                                                                   const std::vector<std::string>& class_names) {
@@ -152,6 +174,27 @@ std::vector<std::pair<std::string, std::string>> SpecSummary(const PlotSpec& s) 
     std::vector<std::pair<std::string, std::string>> rows;
     const KindInfo& k = Info(s.kind);
     rows.push_back({"Type", std::string(k.label) + " (" + GroupLabel(k.group) + ")"});
+    if (s.kind == Kind::DecisionBoundary) {
+        // The model's settings in words; a 0 (default) says so.
+        const bool pca = s.boundary_view == BoundaryView::PcaMap;
+        rows.push_back({"View", pca ? "PCA map of the rows" : "Slice"});
+        if (!pca) {
+            const std::string y = s.y_columns.empty() ? std::string() : s.y_columns.front();
+            rows.push_back({"Features", s.x_column.empty() && y.empty() ? std::string("the model's first two")
+                                                                        : (s.x_column.empty() ? "first" : s.x_column) + " and " +
+                                                                              (y.empty() ? "second" : y)});
+            rows.push_back({"Shading", s.boundary_shading == 1 ? "Class" : s.boundary_shading == 2 ? "Probability" : "default"});
+            rows.push_back({"Others held at", s.boundary_held == BoundaryHeld::Median
+                                                  ? std::string("their training median")
+                                                  : "training row " + Thousands(static_cast<long long>(s.boundary_held_row)) +
+                                                        (s.boundary_held_values.empty() ? "" : ", with typed values")});
+            rows.push_back({"Grid", s.boundary_grid > 0 ? std::to_string(s.boundary_grid) + " a side" : std::string("default")});
+        }
+        rows.push_back({"Rows on top", std::string(s.boundary_rows == 1 ? "Test rows" : s.boundary_rows == 2 ? "Training sample" : "default") +
+                                           (s.boundary_only_wrong ? ", only the wrong ones" : "")});
+        if (!s.title.empty()) rows.push_back({"Title", s.title});
+        return rows;
+    }
     // Columns: up to four by name, a long list as first .. last (count).
     const auto list = [](const std::vector<std::string>& cols) {
         if (cols.size() > 4) return cols.front() + " .. " + cols.back() + " (" + std::to_string(cols.size()) + ")";
@@ -333,6 +376,18 @@ std::string SpecToJson(const PlotSpec& s) {
     for (const auto& c : s.conditions) rows["conditions"].push_back({{"column", c.column}, {"op", c.op}, {"value", c.value}});
     j["rows"] = rows;
     j["color_mode"] = ColourModeId(s.color_mode);
+    if (s.kind == Kind::DecisionBoundary) {
+        nlohmann::json held = nlohmann::json::object();
+        for (const auto& [name, value] : s.boundary_held_values) held[name] = value;
+        j["boundary"] = {{"view", s.boundary_view == BoundaryView::PcaMap ? "pca" : "slice"},
+                         {"shading", s.boundary_shading == 1 ? "class" : s.boundary_shading == 2 ? "probability" : "default"},
+                         {"grid", s.boundary_grid},
+                         {"rows", s.boundary_rows == 1 ? "test" : s.boundary_rows == 2 ? "training" : "default"},
+                         {"held", s.boundary_held == BoundaryHeld::Row ? "row" : "median"},
+                         {"held_row", s.boundary_held_row},
+                         {"held_values", held},
+                         {"only_wrong", s.boundary_only_wrong}};
+    }
     j["images"] = {{"file_list", s.image_file_list},
                    {"samples", s.image_samples},
                    {"size", s.image_size},
@@ -551,6 +606,38 @@ bool SpecFromJson(const std::string& text, PlotSpec& s, std::string* problem) {
         else if (order == "random") out.image_order = PlotSpec::ImageOrder::Random;
         else return fail("unknown image order '" + order + "'");
         out.image_page = std::max(0, im.value("page", 0));
+    }
+    // Decision boundary (TOFIX134 decision boundary S1); "default" and 0 keep the user's default.
+    if (j.contains("boundary") && j["boundary"].is_object()) {
+        const auto& b = j["boundary"];
+        const auto one_of = [&](const char* key, std::initializer_list<const char*> ids, int& index) {
+            const std::string v = b.value(key, std::string(*ids.begin()));
+            int i = 0;
+            for (const char* id : ids) {
+                if (v == id) {
+                    index = i;
+                    return true;
+                }
+                ++i;
+            }
+            return false;
+        };
+        int at = 0;
+        if (!one_of("view", {"slice", "pca"}, at)) return fail("unknown decision boundary view");
+        out.boundary_view = at == 1 ? BoundaryView::PcaMap : BoundaryView::Slice;
+        if (!one_of("shading", {"default", "class", "probability"}, at)) return fail("unknown decision boundary shading");
+        out.boundary_shading = at;
+        if (!one_of("rows", {"default", "test", "training"}, at)) return fail("unknown decision boundary rows");
+        out.boundary_rows = at;
+        if (!one_of("held", {"median", "row"}, at)) return fail("unknown decision boundary held values");
+        out.boundary_held = at == 1 ? BoundaryHeld::Row : BoundaryHeld::Median;
+        const int grid = b.value("grid", 0);
+        out.boundary_grid = grid <= 0 ? 0 : std::clamp(grid, kBoundaryGridMin, kBoundaryGridMax);
+        out.boundary_held_row = std::max<size_t>(1, b.value("held_row", size_t{1}));
+        if (b.contains("held_values") && b["held_values"].is_object())
+            for (const auto& [name, value] : b["held_values"].items())
+                if (value.is_number()) out.boundary_held_values.push_back({name, value.get<double>()});
+        out.boundary_only_wrong = b.value("only_wrong", false);
     }
     s = std::move(out);
     return true;

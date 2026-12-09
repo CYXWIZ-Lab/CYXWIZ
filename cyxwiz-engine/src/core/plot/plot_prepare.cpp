@@ -2510,6 +2510,7 @@ void PrepareMesh(Prepared& p, const SourceColumn* xcol, const SourceColumn* ycol
 
 std::vector<std::string> ColumnsNeeded(const PlotSpec& spec) {
     std::vector<std::string> out;
+    if (spec.kind == Kind::DecisionBoundary) return out;  // X and Y name the model's features, not table columns
     const auto add = [&](const std::string& name) {
         if (!name.empty() && std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
     };
@@ -2644,6 +2645,11 @@ std::string ColumnSummary::Text() const {
 Prepared Prepare(const PlotSpec& spec, const Source& all_rows) {
     Prepared p;
     p.spec = spec;
+    if (spec.kind == Kind::DecisionBoundary) {
+        // It runs a model (decision_boundary_source.h), not a table's columns.
+        p.problem = "A decision boundary needs a fitted classifier: link a Plot node to a classifier's Model output.";
+        return p;
+    }
     const KindInfo& kind = Info(spec.kind);
     p.problem = MissingEncoding(spec);
     if (!p.problem.empty()) return p;

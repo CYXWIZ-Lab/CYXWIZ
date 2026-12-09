@@ -689,8 +689,12 @@ set(ENGINE_SOURCES
     src/gui/plot/plot_view.cpp
     src/gui/plot/plot_view3d.cpp
     src/gui/plot/plot_view_graph.cpp
+    src/gui/plot/plot_view_boundary.cpp
     src/gui/plot/plot_window.cpp
     src/gui/plot/plot_window_images.cpp
+    src/gui/plot/plot_window_boundary.cpp
+    src/core/plot/decision_boundary.cpp
+    src/core/plot/decision_boundary_source.cpp
     src/gui/plot/plot_images_view.cpp
     src/gui/plot/column_picker.cpp
     src/core/plot/node_result_plan.cpp
@@ -2846,6 +2850,51 @@ set_target_properties(test_gradient_boosting_operator PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Test: Decision boundary of the classic models (TOFIX134 decision boundary S1) =====
+add_executable(test_decision_boundary_source
+    tests/test_decision_boundary_source.cpp
+    src/core/plot/decision_boundary.cpp
+    src/core/plot/decision_boundary_source.cpp
+    src/core/plot/plot_arrow_source.cpp
+    src/core/plot/plot_prepare.cpp
+    src/core/plot/plot_graph.cpp
+    src/core/plot/plot_image.cpp
+    src/core/plot/plot_presets.cpp
+    src/core/plot/plot_tree_model.cpp
+    src/core/plot/python_plot_request.cpp
+    src/core/plot/plot_layout.cpp
+    src/core/plot/world_map.cpp
+    src/core/plot/plot_model.cpp
+    src/core/plot/plot_scales.cpp
+    src/core/series_decimation.cpp
+    src/core/node_executors/tree_classification_utils.cpp
+    src/core/node_executors/classic_model_common.cpp
+    src/core/node_executors/classic_model_artifact.cpp
+    src/core/node_executors/classic_model_predictor_operator.cpp
+    src/core/node_executors/naive_bayes_operator.cpp
+    src/core/node_executors/knn_operator.cpp
+    src/core/node_executors/logistic_regression_operator.cpp
+    src/core/node_executors/svm_operators.cpp
+    src/core/node_executors/tree_model_artifact.cpp
+    src/core/node_executors/decision_tree_model.cpp
+    src/core/node_executors/random_forest_model.cpp
+    src/core/node_executors/gradient_boosting_model.cpp
+)
+target_include_directories(test_decision_boundary_source PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_decision_boundary_source PRIVATE
+    Arrow::arrow_shared
+    nlohmann_json::nlohmann_json
+    spdlog::spdlog
+    fmt::fmt
+    cyxwiz-backend
+)
+target_compile_definitions(test_decision_boundary_source PRIVATE CYXWIZ_EXAMPLES_DIR="${CMAKE_SOURCE_DIR}/examples")
+if(WIN32)
+    target_compile_definitions(test_decision_boundary_source PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_decision_boundary_source PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_decision_boundary_source COMMAND test_decision_boundary_source)
+
 # ===== Test: Tree Model Artifact Round Trip =====
 add_executable(test_tree_model_artifact
     tests/test_tree_model_artifact.cpp
@@ -4444,6 +4493,7 @@ add_executable(test_graph_training_sequence_preflight
     src/core/display_text.cpp
     src/gui/plot/plot_view3d.cpp
     src/gui/plot/plot_view_graph.cpp
+    src/gui/plot/plot_view_boundary.cpp
     src/gui/ui_buttons.cpp
     src/gui/ui_tokens.cpp
     src/core/appearance_options.cpp
@@ -4596,6 +4646,7 @@ add_executable(test_text_gui_training_launch
     src/core/display_text.cpp
     src/gui/plot/plot_view3d.cpp
     src/gui/plot/plot_view_graph.cpp
+    src/gui/plot/plot_view_boundary.cpp
     src/gui/ui_buttons.cpp
     src/gui/ui_tokens.cpp
     src/core/appearance_options.cpp
@@ -6308,6 +6359,7 @@ add_executable(test_training_manager_session
     src/core/display_text.cpp
     src/gui/plot/plot_view3d.cpp
     src/gui/plot/plot_view_graph.cpp
+    src/gui/plot/plot_view_boundary.cpp
     src/gui/ui_buttons.cpp
     src/gui/ui_tokens.cpp
     src/core/appearance_options.cpp
@@ -9680,6 +9732,7 @@ set(CYXWIZ_TRAIN_PATH_TEST_SOURCES
     src/core/display_text.cpp
     src/gui/plot/plot_view3d.cpp
     src/gui/plot/plot_view_graph.cpp
+    src/gui/plot/plot_view_boundary.cpp
     src/gui/ui_buttons.cpp
     src/gui/ui_tokens.cpp
     src/core/appearance_options.cpp

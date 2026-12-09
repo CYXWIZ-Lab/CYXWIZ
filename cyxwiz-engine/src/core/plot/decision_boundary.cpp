@@ -172,12 +172,6 @@ std::vector<double> FeatureMedians(const BoundaryMatrix& rows, size_t features) 
     return out;
 }
 
-float BoundaryShadeAlpha(BoundaryShading shading, uint8_t shade) {
-    if (shading == BoundaryShading::Class) return 0.42f;
-    const float t = std::clamp(static_cast<float>(shade) / static_cast<float>(kBoundaryShadeLevels - 1), 0.0f, 1.0f);
-    return 0.10f + 0.55f * t;
-}
-
 BoundaryMap BuildBoundary(const BoundaryModel& model, const BoundaryRows& fit, const BoundaryRows& test,
                           const BoundarySettings& settings, const BoundaryPcaFit& pca_fit, std::string& problem,
                           const std::function<bool()>& stop) {

@@ -115,6 +115,15 @@ void PlotWindow::SetArrowTable(const std::string& source_name, std::shared_ptr<a
             }
         }
     }
+    // A classic model (decision boundary, TOFIX134 slice S1): its boundary
+    // first. A tree model's table opens as its trees (below).
+    if (boundary_ && model_tree_names_.empty() && spec_.kind != Kind::DecisionBoundary && spec_.x_column.empty() &&
+        spec_.y_columns.empty()) {
+        spec_.kind = Kind::DecisionBoundary;
+        spec_.title = DefaultTitle(spec_);
+        std::snprintf(title_buf_, sizeof(title_buf_), "%s", spec_.title.c_str());
+        view_.RequestFit();
+    }
     // First plot of an evaluation table (Confusion Matrix, ROC, PR): its
     // preset (board 5).
     if (spec_.x_column.empty() && spec_.y_columns.empty() && arrow_table_) {
@@ -130,7 +139,7 @@ void PlotWindow::SetArrowTable(const std::string& source_name, std::shared_ptr<a
     }
     // First plot: a label column's counts, else a text column's counts, else
     // the first numeric column's histogram.
-    if (spec_.x_column.empty() && spec_.y_columns.empty() && !headers_.empty()) {
+    if (spec_.x_column.empty() && spec_.y_columns.empty() && !headers_.empty() && spec_.kind != Kind::DecisionBoundary) {
         int label = -1, text = -1, number = -1;
         for (size_t i = 0; i < headers_.size(); ++i) {
             std::string lower = headers_[i];
@@ -156,6 +165,7 @@ void PlotWindow::SetArrowTable(const std::string& source_name, std::shared_ptr<a
 
 void PlotWindow::ClearData(const std::string& source_name, const std::string& message) {
     source_name_ = source_name;
+    boundary_.reset();
     table_.reset();
     arrow_table_.reset();
     headers_.clear();
@@ -240,6 +250,10 @@ void PlotWindow::Rebuild() {
         dirty_ = true;
         return;
     }
+    if (spec_.kind == Kind::DecisionBoundary) {
+        RebuildBoundary();
+        return;
+    }
     const std::vector<std::string> needed = ColumnsNeeded(spec_);
     if (arrow_table_ && spec_.kind == Kind::Image) {
         // Image: the label and filter columns in full, then the pixels only
@@ -320,6 +334,8 @@ void PlotWindow::Render() {
     PlotView::Options vo;
     vo.export_name = spec_.title.empty() ? std::string("plot") : spec_.title;
     vo.python_script = [this]() { return PythonScript(); };
+    const bool boundary = spec_.kind == Kind::DecisionBoundary;
+    if (boundary) vo.toolbar_left = [this]() { DrawBoundaryViews(); };
     view_.DrawOwnWindow(vo);
     // Pictures are held only while they show.
     if (!visible || !ShowsImages()) images_->Release();
@@ -385,7 +401,9 @@ void PlotWindow::Render() {
     if (images) {
         images_changed |= images_->DrawCentre(spec_);
     } else {
-        {
+        if (boundary) {
+            DrawBoundaryHeading();
+        } else {
             ui::FontScope heading(ui::Font::Medium);
             ImGui::TextUnformatted(core::DisplayText(spec_.title).c_str());
         }
@@ -447,6 +465,12 @@ void PlotWindow::DrawKinds() {
 void PlotWindow::ChooseKind(const KindInfo& k) {
     const bool was_numeric = NumericX(spec_.kind);
     const bool auto_title = spec_.title == DefaultTitle(spec_);
+    // A decision boundary's X and Y are the model's features (empty: its
+    // first two), not the columns another plot used.
+    if (k.kind == Kind::DecisionBoundary || spec_.kind == Kind::DecisionBoundary) {
+        spec_.x_column.clear();
+        spec_.y_columns.clear();
+    }
     spec_.kind = k.kind;
     // Keep what still fits; Box/Violin read values from Y.
     if ((k.kind == Kind::Box || k.kind == Kind::Violin || k.kind == Kind::Kde || k.kind == Kind::Matrix ||
@@ -731,6 +755,11 @@ void PlotWindow::DrawSettings() {
     // An automatic title follows the columns until the user edits it.
     const bool auto_title = spec_.title == DefaultTitle(spec_);
     const float w = ImGui::GetContentRegionAvail().x;
+    // A decision boundary has its own settings (the model's, not columns).
+    if (spec_.kind == Kind::DecisionBoundary) {
+        if (DrawBoundarySettings(w)) Rebuild();
+        return;
+    }
 
     changed |= DrawRows(w);
     // Axis names set by a preset follow their column: a new column drops them.
@@ -1343,6 +1372,7 @@ void PlotWindow::DrawSettings() {
 }
 
 std::string PlotWindow::PythonScript() const {
+    if (spec_.kind == Kind::DecisionBoundary) return BoundaryScript();
     if (!view_.HasData() || !view_.Data().problem.empty() || view_.Data().series.empty()) return "";
     const Prepared& p = view_.Data();
     const Series& s = p.series.front();

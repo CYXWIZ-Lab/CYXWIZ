@@ -261,6 +261,20 @@ std::string ToCsv(const Prepared& p) {
                     out << CsvCell(Category(p, i)) << ',' << Num(p.series[0].y[i]) << ','
                         << (i < p.series[0].low.size() ? Num(p.series[0].low[i]) : std::string()) << '\n';
             break;
+        case Kind::DecisionBoundary:
+            // The rows on top; the grid is the model's, not data.
+            if (p.boundary) {
+                const BoundaryMap& m = *p.boundary;
+                out << CsvCell(m.test_rows ? "test_row" : "training_row") << ',' << CsvCell(m.x_label) << ',' << CsvCell(m.y_label)
+                    << ",true_class,predicted_class,wrong\n";
+                const auto name = [&m](int c) {
+                    return c >= 0 && static_cast<size_t>(c) < m.classes.size() ? m.classes[static_cast<size_t>(c)] : std::string();
+                };
+                for (const auto& pt : m.points)
+                    out << pt.row << ',' << Num(pt.x) << ',' << Num(pt.y) << ',' << CsvCell(name(pt.truth)) << ','
+                        << CsvCell(name(pt.predicted)) << ',' << (pt.Wrong() ? "true" : "false") << '\n';
+            }
+            break;
         case Kind::Sankey:
             out << "from_step,from,to_step,to,value\n";
             for (const auto& l : p.sankey_links) {
@@ -943,6 +957,41 @@ std::string ToSvg(const Prepared& p, const AxisRange& range, const SvgStyle& sty
                     if (k < s.low.size() && s.low[k] > 0)
                         o << "<line x1=\"" << f.X(s.y[k] - s.low[k]) << "\" y1=\"" << f.Y(y) << "\" x2=\"" << f.X(s.y[k] + s.high[k]) << "\" y2=\"" << f.Y(y)
                           << "\" stroke=\"" << st.text << "\" stroke-width=\"1.2\"/>\n";
+                }
+            }
+            break;
+        case Kind::DecisionBoundary:
+            // The cells (runs of one class and strength along each grid row),
+            // where the decision changes, then the rows with the wrong ones ringed.
+            if (p.boundary) {
+                const BoundaryMap& m = *p.boundary;
+                if (m.grid > 0) {
+                    const size_t g = static_cast<size_t>(m.grid);
+                    const double dx = (m.x_max - m.x_min) / m.grid, dy = (m.y_max - m.y_min) / m.grid;
+                    for (size_t r = 0; r < g; ++r)
+                        for (size_t c = 0; c < g;) {
+                            const size_t at = r * g + c;
+                            size_t end = c + 1;
+                            while (end < g && m.cell_class[r * g + end] == m.cell_class[at] && m.cell_shade[r * g + end] == m.cell_shade[at]) ++end;
+                            const double x0 = f.X(m.x_min + dx * static_cast<double>(c)), x1 = f.X(m.x_min + dx * static_cast<double>(end));
+                            const double y0 = f.Y(m.y_min + dy * static_cast<double>(r + 1)), y1 = f.Y(m.y_min + dy * static_cast<double>(r));
+                            o << "<rect x=\"" << x0 << "\" y=\"" << y0 << "\" width=\"" << x1 - x0 + 0.5 << "\" height=\"" << y1 - y0 + 0.5
+                              << "\" fill=\"" << Mix(st.background, colour(static_cast<size_t>(m.cell_class[at])), BoundaryShadeAlpha(m.shading, m.cell_shade[at]))
+                              << "\"/>\n";
+                            c = end;
+                        }
+                    for (size_t i = 0; i + 3 < m.edges.size(); i += 4)
+                        o << "<line x1=\"" << f.X(m.edges[i]) << "\" y1=\"" << f.Y(m.edges[i + 1]) << "\" x2=\"" << f.X(m.edges[i + 2]) << "\" y2=\""
+                          << f.Y(m.edges[i + 3]) << "\" stroke=\"" << st.text << "\" stroke-width=\"1.2\"/>\n";
+                }
+                const bool pca = m.view == BoundaryView::PcaMap;
+                for (const auto& pt : m.points) {
+                    const int cls = pca || pt.truth < 0 ? pt.predicted : pt.truth;
+                    o << "<circle cx=\"" << f.X(pt.x) << "\" cy=\"" << f.Y(pt.y) << "\" r=\"" << (m.test_rows ? 4.0 : 3.0) << "\" fill=\""
+                      << colour(static_cast<size_t>(cls)) << "\" stroke=\"" << st.background << "\" stroke-width=\"0.8\"/>\n";
+                    if (pt.Wrong())
+                        o << "<circle cx=\"" << f.X(pt.x) << "\" cy=\"" << f.Y(pt.y) << "\" r=\"8\" fill=\"none\" stroke=\"" << st.error
+                          << "\" stroke-width=\"1.6\"/>\n";
                 }
             }
             break;

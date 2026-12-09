@@ -1,0 +1,59 @@
+#pragma once
+
+// The decision boundary of the Engine's fitted classifiers (TOFIX134,
+// decision boundary slice S1): the model file a classic trainer saved (SVM,
+// KNN, Logistic Regression, Naive Bayes, Decision Tree, Random Forest,
+// Gradient Boosting) as a BoundaryModel, the rows of a table in the model's
+// feature order, and the plot prepared from both. Backend-linked: the models
+// predict and the PCA runs on the device (ArrayFire), off the UI thread.
+
+#include "decision_boundary.h"
+#include "plot_model.h"
+
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace arrow {
+class Table;
+}
+
+namespace cyxwiz::plot {
+
+// What the Plot node's lane hands the window for a trainer's Model pin.
+struct BoundarySource {
+    std::string model_path;                   // the fitted model's file (the run's artifact)
+    std::string model_node;                   // the trainer's name
+    std::string target_column;                // the trainer's target column ("" when unknown)
+    std::shared_ptr<arrow::Table> fit_rows;   // the rows it was fitted on (the trainer's result)
+    std::shared_ptr<arrow::Table> test_rows;  // the rows a Classic Model Predictor ran it on (null: none)
+    std::string test_node;                    // that predictor's name
+    std::string test_dataset;                 // its result's registry name (to open in Data Studio)
+    bool image_data = false;                  // the rows come from images
+};
+
+// Loads a classic or tree model file. False with `problem` in words when it
+// is not a classifier the plot can run (a regressor, an unknown file).
+bool LoadBoundaryModel(const std::string& path, const std::string& node_name, BoundaryModel& model, bool& numeric_labels,
+                       std::string& problem);
+
+// The rows of `table` in the model's feature order, with their class from
+// `target` (numbers match numeric labels by value, text by name). Rows with
+// a missing feature are left out. `problem` is set when a feature column is
+// missing or is not numbers.
+BoundaryRows ReadBoundaryRows(const arrow::Table& table, const BoundaryModel& model, const std::string& target,
+                              bool numeric_labels, std::string& problem);
+
+// The backend's PCA (DimensionalityReduction::ComputePCA) on rows already scaled.
+BoundaryPcaFit BackendPca();
+
+// The calling thread's compute backend and device, to use on a worker thread
+// (ArrayFire's are per thread).
+std::function<void()> CaptureComputeDevice();
+
+// The plot: the map, or the reason there is none (`problem`). Runs the model
+// many times: call it off the UI thread.
+Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& source, const BoundarySettings& settings,
+                                 const std::function<bool()>& stop = {});
+
+}  // namespace cyxwiz::plot

@@ -328,6 +328,7 @@ void PlotView::ExportMenu(const Options& o) {
             st.grid = HexColour(grid.x, grid.y, grid.z);
             st.text = HexColour(t.text.x, t.text.y, t.text.z);
             st.text_dim = HexColour(t.text_dim.x, t.text_dim.y, t.text_dim.z);
+            st.error = HexColour(t.error.x, t.error.y, t.error.z);
             for (int i = 0; i < 6; ++i) st.series[i] = HexColour(t.series[i].x, t.series[i].y, t.series[i].z);
             st.scale_low = HexColour(t.scale_sequential[0].x, t.scale_sequential[0].y, t.scale_sequential[0].z);
             st.scale_high = HexColour(t.scale_sequential[3].x, t.scale_sequential[3].y, t.scale_sequential[3].z);
@@ -453,7 +454,8 @@ void PlotView::DrawToolbar(const Options& o) {
     const bool can_log = usable && data_.spec.kind != Kind::Pie && data_.spec.kind != Kind::Polar && data_.spec.kind != Kind::Image &&
                          data_.spec.kind != Kind::PairPlot && data_.spec.kind != Kind::Parallel && !IsGridKind(data_.spec.kind) &&
                          !IsUnitKind(data_.spec.kind) && data_.spec.kind != Kind::Importance && data_.spec.kind != Kind::Residuals &&
-                         !IsPixelKind(data_.spec.kind) && data_.spec.kind != Kind::MapPoints && !three_d;
+                         !IsPixelKind(data_.spec.kind) && data_.spec.kind != Kind::MapPoints &&
+                         data_.spec.kind != Kind::DecisionBoundary && !three_d;
     if (o.tool_log && !three_d && !graph) {  // 3D and graphs: no log axis
         next_tool("Log Y");
         if (ui::GhostButton(("Log Y##" + id_).c_str(), can_log, "Not for this plot type", log_y_)) {
@@ -504,11 +506,15 @@ void PlotView::Draw(ImVec2 size, const Options& o) {
     if (!has_data_) {
         ImGui::Dummy(ImVec2(size.x, std::min(size.y, 40.0f)));
     } else if (!data_.problem.empty()) {
+        // Centred, wrapped to the plot's width (a long reason is never cut).
         const ImVec2 at = ImGui::GetCursorPos();
         ImGui::Dummy(size);
-        const ImVec2 ts = ImGui::CalcTextSize(data_.problem.c_str());
+        const float wrap = std::max(80.0f, size.x - 24.0f);
+        const ImVec2 ts = ImGui::CalcTextSize(data_.problem.c_str(), nullptr, false, wrap);
         ImGui::SetCursorPos(ImVec2(at.x + std::max(0.0f, (size.x - ts.x) * 0.5f), at.y + size.y * 0.4f));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ts.x + 1.0f);
         ImGui::TextDisabled("%s", data_.problem.c_str());
+        ImGui::PopTextWrapPos();
     } else {
         DrawPlot(size);
         if (pending_->action != Pending::Action::None && capture_frame_ > 0 && ImGui::GetFrameCount() >= capture_frame_) {
@@ -700,6 +706,10 @@ void PlotView::DrawPlot(ImVec2 size) {
     }
     if (kind == Kind::Network || kind == Kind::Tree) {
         DrawGraph(size);
+        return;
+    }
+    if (kind == Kind::DecisionBoundary) {
+        DrawBoundary(size);
         return;
     }
     const ui::Tokens& t = ui::CurrentTokens();

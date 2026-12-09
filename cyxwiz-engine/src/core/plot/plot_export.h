@@ -27,6 +27,8 @@ struct SvgStyle {
     std::string diverging_low = "#4a8fd9";
     std::string diverging_mid = "#262626";
     std::string diverging_high = "#e0704f";
+    // Marks a wrong prediction (decision boundary).
+    std::string error = "#ff7a73";
     // A scale picked in the plot (ToSvg sets these from the spec).
     const ScaleInfo* scale = nullptr;
     bool scale_reverse = false;

@@ -8,6 +8,7 @@
 #include "../../core/pipeline_executor.h"
 #include "../../core/training_input_preparation.h"
 #include "../graph_training_launcher.h"
+#include "../../core/node_executors/tree_model_artifact.h"
 #include "../../core/plot/plot_tree_model.h"
 #include "../../core/project_manager.h"
 
@@ -225,6 +226,7 @@ void PlotNodeLane::ReadLoaded(Entry& e) {
     s.table = table;
     s.source_rows = rows;
     s.dataset_name = e.plan.dataset_name;
+    s.boundary.reset();
     s.read_at = ClockNow();
     ++s.data_version;
     s.state = Status::State::Ready;
@@ -322,6 +324,7 @@ void PlotNodeLane::Finish(Entry& e) {
             // Sparse features: no table; a Dashboard reads the matrix by name.
             if (e.sparse_result && !e.sparse_result->empty()) {
                 s.table.reset();
+                s.boundary.reset();
                 s.sparse = true;
                 s.dataset_name = *e.sparse_result;
                 s.read_at = ClockNow();
@@ -333,20 +336,57 @@ void PlotNodeLane::Finish(Entry& e) {
                 s.error = e.plan.feeder_name + " gave no sparse features.";
             }
         } else if (e.plan.model) {
-            // A trainer's Model pin: its fitted model, as the nodes of its trees.
+            // A trainer's Model pin: a tree model as the nodes of its trees (a
+            // Tree plot), a classic model as the rows it was fitted on; either
+            // way the model and its rows for a decision boundary (TOFIX134 S1).
             const auto& models = e.executor->ModelArtifacts();
             auto it = models.find(e.plan.feeder_id);
+            const std::string path = it != models.end() ? it->second : std::string();
+            const auto& results = e.executor->NodeResults();
+            const auto result_of = [&results](int node_id, std::string* name, int64_t* rows) -> std::shared_ptr<arrow::Table> {
+                const auto r = results.find(node_id);
+                if (r == results.end()) return nullptr;
+                int64_t count = 0;
+                auto table = PlotTable(r->second, count);
+                if (name) *name = r->second;
+                if (rows) *rows = count;
+                return table;
+            };
             std::string error = e.plan.feeder_name + " gave no model to plot.";
-            auto table = it != models.end() ? TreeModelTable(it->second, &error) : nullptr;
-            const std::string name = "ds_plot_model_" + std::to_string(e.plan.feeder_id);
-            if (table && DataRegistry::Instance().RegisterArrowTable(table, name)) {
-                if (e.model_table != name) {
-                    const std::string previous = e.model_table;
-                    e.model_table = name;
-                    ReleaseModelTable(previous, -1);  // another feeder's model, no longer shown here
+            std::shared_ptr<arrow::Table> table;
+            std::string name;
+            int64_t rows = 0;
+            if (!path.empty() && !ReadTreeModelArtifactType(path).empty()) {
+                table = TreeModelTable(path, &error);
+                name = "ds_plot_model_" + std::to_string(e.plan.feeder_id);
+                if (table && DataRegistry::Instance().RegisterArrowTable(table, name)) {
+                    if (e.model_table != name) {
+                        const std::string previous = e.model_table;
+                        e.model_table = name;
+                        ReleaseModelTable(previous, -1);  // another feeder's model, no longer shown here
+                    }
+                    rows = table->num_rows();
+                } else {
+                    table.reset();
                 }
+            } else if (!path.empty()) {
+                table = result_of(e.plan.feeder_id, &name, &rows);
+                if (!table) error = e.plan.feeder_name + " gave no rows to plot.";
+            }
+            if (table) {
+                auto boundary = std::make_shared<BoundarySource>();
+                boundary->model_path = path;
+                boundary->model_node = e.plan.feeder_name;
+                boundary->target_column = e.plan.model_target;
+                boundary->fit_rows = result_of(e.plan.feeder_id, nullptr, nullptr);
+                if (e.plan.test_id >= 0) {
+                    boundary->test_rows = result_of(e.plan.test_id, &boundary->test_dataset, nullptr);
+                    boundary->test_node = e.plan.test_name;
+                }
+                boundary->image_data = e.plan.image_data;
+                s.boundary = std::move(boundary);
                 s.table = table;
-                s.source_rows = table->num_rows();
+                s.source_rows = rows;
                 s.dataset_name = name;
                 s.read_at = ClockNow();
                 ++s.data_version;
@@ -372,6 +412,7 @@ void PlotNodeLane::Finish(Entry& e) {
             int64_t rows = 0;
             auto table = result_name.empty() ? nullptr : PlotTable(result_name, rows);
             if (table) {
+                s.boundary.reset();
                 s.table = table;
                 s.source_rows = rows;
                 s.dataset_name = result_name;

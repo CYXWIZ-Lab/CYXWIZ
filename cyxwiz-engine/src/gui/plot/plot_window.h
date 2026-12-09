@@ -8,6 +8,7 @@
 #include "column_picker.h"
 #include "plot_image_source.h"
 #include "plot_view.h"
+#include "../../core/plot/decision_boundary_source.h"
 #include "../../core/plot/plot_prepare.h"
 
 #include <array>
@@ -30,6 +31,9 @@ class DataTable;
 namespace cyxwiz::plot {
 
 class PlotImagesView;
+
+// The user's decision boundary defaults (Preferences > Studio).
+BoundaryDefaults UserBoundaryDefaults();
 
 class PlotWindow {
 public:
@@ -62,6 +66,13 @@ public:
     // A Plot node on images (TOFIX137): its pictures instead of a table,
     // until File list asks for the images' list as a table. nullopt: a table.
     void SetImageSource(const std::optional<ImageSource>& source);
+    // A Plot node on a trainer's Model pin (decision boundary, TOFIX134
+    // slice S1): the fitted model and its rows; null for a table. Set before
+    // SetArrowTable: with no plot chosen yet a classic model opens as its
+    // decision boundary.
+    void SetBoundarySource(std::shared_ptr<const BoundarySource> source);
+    // Opens a dataset in Data Studio (the decision boundary's test results).
+    std::function<void(const std::string& dataset)> on_open_dataset;
     bool ShowsImages() const { return has_images_ && !spec_.image_file_list; }
     PlotImagesView& Images() { return *images_; }
 
@@ -94,6 +105,16 @@ private:
     size_t TableRows() const;
     std::string PythonScript() const;
     int ColumnIndex(const std::string& name) const;
+    // Decision boundary (plot_window_boundary.cpp): the model runs off the UI
+    // thread; the heading above the plot, View and Shading in the plot's
+    // toolbar, and the settings at the side (true when one changed).
+    void RebuildBoundary();
+    void DrawBoundaryHeading();
+    void DrawBoundaryViews();
+    bool DrawBoundarySettings(float width);
+    std::string BoundaryScript() const;
+    const BoundaryMap* ShownBoundary() const;
+    std::shared_ptr<const BoundarySource> boundary_;
 
     std::string id_;
     std::string source_name_;

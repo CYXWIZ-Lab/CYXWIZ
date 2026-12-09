@@ -224,6 +224,10 @@ void NodeEditor::OpenPlotNode(int node_id) {
             const auto& g = PlotGraph();
             plot_lane_->Refresh(node_id, g.nodes, g.links, task_owner_token_);
         };
+        // A decision boundary's test results open in Data Studio.
+        window->on_open_dataset = [this](const std::string& dataset) {
+            if (open_data_studio_profile_) open_data_studio_profile_(dataset);
+        };
         // The plot type, columns and labels are saved in the node.
         window->on_spec_changed = [this, node_id](const cyxwiz::plot::PlotSpec& spec) {
             if (MLNode* n = FindNodeById(node_id)) {
@@ -558,6 +562,7 @@ void NodeEditor::RenderPlotNodes() {
         uint64_t& shown = plot_window_data_versions_[id];
         const bool has_data = st.table && (st.state == State::Ready || st.state == State::OutOfDate || st.state == State::Running);
         if (has_data && shown != st.data_version) {
+            window->SetBoundarySource(st.boundary);  // a trainer's model: its decision boundary
             window->SetArrowTable(node->name + " \xC2\xB7 " + st.feeder_name, st.table);
             shown = st.data_version;
         } else if (!has_data && st.sparse) {

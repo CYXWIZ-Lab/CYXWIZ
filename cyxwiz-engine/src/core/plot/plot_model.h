@@ -5,8 +5,11 @@
 // and what the drawn data is (Prepared, with a label that says whether all
 // values are shown). Pure: no ImGui, no ImPlot; the renderer is gui/plot.
 
+#include "decision_boundary.h"
+
 #include <cmath>
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -49,6 +52,9 @@ enum class Kind {
     Residuals,
     LearningCurve,
     Importance,
+    // Decision boundary (TOFIX134 decision boundary S1): a fitted classifier
+    // run on a grid over two features; reads the model, not columns.
+    DecisionBoundary,
     // P2b group 5 (approved board 12): flows, hierarchies and maps.
     Sankey,
     Treemap,
@@ -249,7 +255,27 @@ struct PlotSpec {
     enum class ImageOrder { Default, FileOrder, Random };
     ImageOrder image_order = ImageOrder::Default;  // Random is seeded: the same images every time
     int image_page = 0;                    // the page (gallery) or the set of samples (Other samples)
+    // Decision boundary (TOFIX134 decision boundary S1): X and Y are
+    // x_column and y_columns[0] (two of the model's features; empty: its
+    // first two). 0 takes the user's default (Preferences > Studio).
+    BoundaryView boundary_view = BoundaryView::Slice;
+    int boundary_shading = 0;              // 0 default, 1 class, 2 probability
+    int boundary_grid = 0;                 // points a side; 0 default
+    int boundary_rows = 0;                 // rows on top: 0 default, 1 test rows, 2 training sample
+    BoundaryHeld boundary_held = BoundaryHeld::Median;
+    size_t boundary_held_row = 1;          // BoundaryHeld::Row: the training row (1-based)
+    std::vector<std::pair<std::string, double>> boundary_held_values;  // typed values of held features
+    bool boundary_only_wrong = false;
 };
+
+// The user's defaults for a decision boundary (Preferences > Studio).
+struct BoundaryDefaults {
+    int grid = kBoundaryGridDefault;
+    bool probability = true;   // shading by how sure the model is (else by class)
+    bool test_rows = true;     // test rows on top (else a training sample)
+};
+// The decision boundary settings in use: the spec's own, else the defaults, in range.
+BoundarySettings ResolveBoundarySettings(const PlotSpec& spec, const BoundaryDefaults& defaults);
 
 // The ranges of the image settings above (the Plot window and Preferences).
 constexpr int kImageSamplesMin = 1, kImageSamplesMax = 64;
@@ -504,6 +530,8 @@ struct Prepared {
     std::string colour_label;
     // Rows chosen by the spec's row selection, of all rows of the source.
     size_t rows_selected = 0, rows_total = 0;
+    // Decision boundary: the map (grid, rows on top, words); null otherwise.
+    std::shared_ptr<const BoundaryMap> boundary;
     DataLabel label;
     std::string problem;   // why nothing can be drawn ("" when fine)
 };

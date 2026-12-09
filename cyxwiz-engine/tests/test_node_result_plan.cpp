@@ -200,6 +200,45 @@ int main() {
     nodes[0].parameters["dataset_name"] = "mnist_784";
     nodes[0].parameters["file_path"] = "mnist_784.csv";
 
+    // A trainer's Model pin (decision boundary): the Classic Model Predictor
+    // that runs the model on other rows joins the run, with its Data Input.
+    {
+        MLNode train_in = Node(40, NodeType::DataInput, "Train rows", 0, 1);
+        train_in.parameters["file_path"] = "moons_train.csv";
+        MLNode svm = Node(41, NodeType::SVMClassifier, "SVM Classifier", 1, 2);
+        svm.parameters["target_col"] = "label";
+        svm.outputs[1].type = gui::PinType::Parameters;  // its Model output
+        MLNode test_in = Node(42, NodeType::DataInput, "Test rows", 0, 1);
+        test_in.parameters["file_path"] = "moons_test.csv";
+        MLNode predictor = Node(43, NodeType::ClassicModelPredictor, "Classic Model Predictor", 2, 1);
+        MLNode model_plot = Node(44, NodeType::DescribeStats, "Plot", 1, 0);
+        std::vector<MLNode> g = {train_in, svm, test_in, predictor, model_plot};
+        std::vector<NodeLink> l = {Link(50, train_in, 0, svm, 0), Link(51, svm, 1, predictor, 1), Link(52, test_in, 0, predictor, 0),
+                                   Link(53, svm, 1, model_plot, 0)};
+        p = PlanNodeResult(44, g, l, none_loaded);
+        Check(p.state == NodeResultPlan::State::Run && p.model && p.feeder_pin == 1, "the Model pin is a model");
+        Check(p.model_target == "label" && p.test_id == 43 && p.test_name == "Classic Model Predictor" && !p.image_data,
+              "the predictor is the model's test");
+        const auto mj = nlohmann::json::parse(p.pipeline_json);
+        Check(p.run_node_count == 4 && mj["nodes"].size() == 4 && mj["links"].size() == 3, "the test and its Data Input run too");
+        const std::string with_test = p.fingerprint;
+        // The test's input changes: the plot's data is out of date.
+        g[2].parameters["file_path"] = "other_test.csv";
+        Check(PlanNodeResult(44, g, l, none_loaded).fingerprint != with_test, "an edit above the test changes the fingerprint");
+        // A test whose input has no file cannot run: the model still plots, without it.
+        g[2].parameters.erase("file_path");
+        p = PlanNodeResult(44, g, l, none_loaded);
+        Check(p.state == NodeResultPlan::State::Run && p.test_id == -1 && p.run_node_count == 2, "no runnable test: the model alone");
+        // Rows from images: the plan says so.
+        g[0].parameters["file_category"] = "image";
+        Check(PlanNodeResult(44, g, l, none_loaded).image_data, "an image Data Input above the model");
+        // The predictor's Data input (not its Model input) is no test.
+        l[1] = Link(51, svm, 1, predictor, 0);
+        g[0].parameters.erase("file_category");
+        g[2].parameters["file_path"] = "moons_test.csv";
+        Check(PlanNodeResult(44, g, l, none_loaded).test_id == -1, "only the Model input makes a test");
+    }
+
     // Nothing wired in.
     p = PlanNodeResult(9, nodes, {}, none_loaded);
     Check(p.state == NodeResultPlan::State::NotConnected && p.feeder_id == -1, "not connected");

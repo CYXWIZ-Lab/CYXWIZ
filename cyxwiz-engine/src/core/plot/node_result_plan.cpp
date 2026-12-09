@@ -119,6 +119,44 @@ NodeResultPlan PlanNodeResult(int plot_node_id, const std::vector<gui::MLNode>& 
             if (l.to_node == id && !seen.count(l.from_node)) queue.push_back(l.from_node);
     }
 
+    // A model's test: a Classic Model Predictor running it on other rows
+    // (decision boundary, TOFIX134 slice S1). Its closure runs too, after
+    // the model's own (so a node above the model still decides below).
+    if (plan.model) {
+        plan.model_target = Param(*feeder, "target_col");
+        for (const auto& l : links) {
+            if (l.from_node != feeder->id || PinIndex(feeder->outputs, l.from_pin) != plan.feeder_pin) continue;
+            const gui::MLNode* predictor = Find(nodes, l.to_node);
+            if (!predictor || predictor->type != gui::NodeType::ClassicModelPredictor || PinIndex(predictor->inputs, l.to_pin) != 1)
+                continue;
+            std::vector<int> extra;
+            std::set<int> extra_seen = seen;
+            std::deque<int> up{predictor->id};
+            bool runnable = true;
+            while (!up.empty() && runnable) {
+                const int id = up.front();
+                up.pop_front();
+                if (!extra_seen.insert(id).second) continue;
+                extra.push_back(id);
+                const gui::MLNode* n = Find(nodes, id);
+                std::string why;
+                runnable = n && Runnable(*n, &why);
+                for (const auto& in : links)
+                    if (in.to_node == id && !extra_seen.count(in.from_node)) up.push_back(in.from_node);
+            }
+            if (!runnable) continue;
+            plan.test_id = predictor->id;
+            plan.test_name = predictor->name;
+            for (int id : extra) {
+                seen.insert(id);
+                order.push_back(id);
+            }
+            break;
+        }
+        for (int id : order)
+            if (const gui::MLNode* n = Find(nodes, id); n && IsImageInput(*n)) plan.image_data = true;
+    }
+
     // Fingerprint of the closure: types, names, parameters and links.
     std::string key;
     std::vector<int> sorted(order.begin(), order.end());

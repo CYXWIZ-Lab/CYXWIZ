@@ -1,0 +1,278 @@
+// The Plot window's decision boundary (TOFIX134, decision boundary slice S1,
+// approved mockup 2026-12-09): the fitted model is run on a grid off the UI
+// thread (decision_boundary_source.h); the heading says what is drawn, View
+// and Shading sit in the plot's toolbar, and the side holds the model, the
+// two features, what the others are held at, the grid, the rows on top and
+// the links. The drawing itself is PlotView's (plot_view_boundary.cpp).
+
+#include "plot_window.h"
+
+#include "../ui_buttons.h"
+#include "../ui_fonts.h"
+#include "../ui_tokens.h"
+#include "../ui_widgets.h"
+#include "../../core/engine_config.h"
+#include "../../core/plot/plot_export.h"
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <string>
+
+namespace cyxwiz::plot {
+
+BoundaryDefaults UserBoundaryDefaults() { return BoundaryDefaults{}; }
+
+void PlotWindow::SetBoundarySource(std::shared_ptr<const BoundarySource> source) { boundary_ = std::move(source); }
+
+const BoundaryMap* PlotWindow::ShownBoundary() const {
+    if (!view_.HasData() || !view_.Data().problem.empty() || view_.Data().spec.kind != Kind::DecisionBoundary) return nullptr;
+    return view_.Data().boundary.get();
+}
+
+void PlotWindow::RebuildBoundary() {
+    if (busy_) {  // run again when the running job is done
+        dirty_ = true;
+        return;
+    }
+    busy_ = true;
+    dirty_ = false;
+    // The model runs on the device chosen for this thread (ArrayFire's is per thread).
+    job_ = std::async(std::launch::async, [spec = spec_, source = boundary_, settings = ResolveBoundarySettings(spec_, UserBoundaryDefaults()),
+                                           stop = stop_, device = CaptureComputeDevice()]() {
+        device();
+        return PrepareDecisionBoundary(spec, source ? *source : BoundarySource{}, settings, [stop]() { return stop->load(); });
+    });
+}
+
+void PlotWindow::DrawBoundaryHeading() {
+    const ui::Tokens& t = ui::CurrentTokens();
+    const BoundaryMap* m = ShownBoundary();
+    ImGui::PushTextWrapPos(0.0f);
+    {
+        ui::FontScope heading(ui::Font::Medium);
+        ImGui::TextUnformatted(m ? m->header.c_str() : "Decision boundary");
+    }
+    if (m) {
+        ImGui::TextColored(t.text_dim, "%s%s", m->summary.c_str(), busy_ ? " \xC2\xB7 drawing..." : "");
+        if (!m->notice.empty()) ImGui::TextColored(t.warning, "%s", m->notice.c_str());
+    } else if (busy_) {
+        ImGui::TextColored(t.text_dim, "Running the model on the grid...");
+    }
+    ImGui::PopTextWrapPos();
+}
+
+void PlotWindow::DrawBoundaryViews() {
+    const ui::Tokens& t = ui::CurrentTokens();
+    const BoundaryMap* m = ShownBoundary();
+    const bool many = m && m->features > 2;
+    bool changed = false;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(t.text_dim, "View");
+    ImGui::SameLine();
+    static const char* const kViews[] = {"Slice", "PCA map"};
+    int view = spec_.boundary_view == BoundaryView::PcaMap && many ? 1 : 0;
+    ImGui::BeginDisabled(!many);
+    if (ui::SegmentedControl("##boundary_view", kViews, 2, &view)) {
+        spec_.boundary_view = view == 1 ? BoundaryView::PcaMap : BoundaryView::Slice;
+        view_.RequestFit();
+        changed = true;
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ui::Tooltip(many ? "Slice: the model over two features, the others held. PCA map: the rows by their two widest "
+                           "directions, coloured by the predicted class (a map of the rows, not a boundary)."
+                         : "The model has 2 features: the slice is the exact boundary.");
+    if (view == 0) {
+        ImGui::SameLine();
+        ImGui::TextColored(t.text_dim, "Shading");
+        ImGui::SameLine();
+        static const char* const kShading[] = {"Class", "Probability"};
+        const BoundarySettings resolved = ResolveBoundarySettings(spec_, UserBoundaryDefaults());
+        int shading = resolved.shading == BoundaryShading::Probability ? 1 : 0;
+        if (ui::SegmentedControl("##boundary_shading", kShading, 2, &shading)) {
+            spec_.boundary_shading = shading == 1 ? 2 : 1;
+            changed = true;
+        }
+        if (ImGui::IsItemHovered())
+            ui::Tooltip("Class: every cell in its predicted class's colour. Probability: strong where the model is sure, "
+                        "close to the background near a tie (models without probabilities draw classes).");
+    }
+    if (changed) Rebuild();
+}
+
+bool PlotWindow::DrawBoundarySettings(float w) {
+    const ui::Tokens& t = ui::CurrentTokens();
+    const BoundaryMap* m = ShownBoundary();
+    bool changed = false;
+    const auto heading = [&](const char* text) {
+        ImGui::Spacing();
+        ImGui::TextColored(t.text_dim, "%s", text);
+    };
+    ImGui::PushTextWrapPos(0.0f);
+
+    heading("MODEL");
+    if (m) {
+        ImGui::TextUnformatted(m->model_kind.c_str());
+        ImGui::TextColored(t.text_dim, "from node %s \xC2\xB7 fitted on %s rows", m->model_name.c_str(),
+                           Thousands(static_cast<long long>(m->fit_rows)).c_str());
+        if (boundary_ && !boundary_->test_node.empty())
+            ImGui::TextColored(t.text_dim, "tested by %s", boundary_->test_node.c_str());
+    } else if (!boundary_) {
+        ImGui::TextColored(t.text_dim, "Link this Plot to a classifier's Model output to draw its decision boundary.");
+    } else {
+        ImGui::TextColored(t.text_dim, "%s", boundary_->model_node.c_str());
+    }
+
+    const BoundarySettings resolved = ResolveBoundarySettings(spec_, UserBoundaryDefaults());
+    const bool pca = m && m->view == BoundaryView::PcaMap;
+    if (pca) {
+        heading("AXES");
+        ImGui::TextColored(t.text_dim, "PC1 and PC2 of all %zu features, scaled", m->features);
+    } else if (m) {
+        heading("FEATURES");
+        // X and Y: two of the model's features.
+        const auto pick = [&](const char* label, const char* id, bool is_x) {
+            const std::string& current = is_x ? m->x_feature : m->y_feature;
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(label);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x));
+            if (!ImGui::BeginCombo(id, current.c_str())) return;
+            for (const auto& f : m->feature_names) {
+                if (!ImGui::Selectable(f.c_str(), f == current) || f == current) continue;
+                // Picking the feature on the other axis swaps the two.
+                std::string x = m->x_feature, y = m->y_feature;
+                if (is_x) {
+                    if (f == y) y = x;
+                    x = f;
+                } else {
+                    if (f == x) x = y;
+                    y = f;
+                }
+                spec_.x_column = x;
+                spec_.y_columns.assign(1, y);
+                changed = true;
+            }
+            ImGui::EndCombo();
+        };
+        pick("X", "##boundary_x", true);
+        pick("Y", "##boundary_y", false);
+
+        if (m->features > 2) {
+            heading("THE OTHERS HELD AT");
+            static const char* const kHeld[] = {"Median", "A row"};
+            int held = spec_.boundary_held == BoundaryHeld::Row ? 1 : 0;
+            if (ui::SegmentedControl("##boundary_held", kHeld, 2, &held)) {
+                spec_.boundary_held = held == 1 ? BoundaryHeld::Row : BoundaryHeld::Median;
+                spec_.boundary_held_values.clear();
+                changed = true;
+            }
+            if (ImGui::IsItemHovered())
+                ui::Tooltip("Median: each feature not on X or Y at its median over the rows the model was fitted on. "
+                            "A row: at one training row's values; type a value to change one.");
+            // A label column as wide as the longest name (at most half the
+            // side); a longer name puts its field on the next line.
+            const float x0 = ImGui::GetCursorPosX();
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            float label_col = ImGui::CalcTextSize("Training row").x;
+            for (const auto& held_feature : m->held) label_col = std::max(label_col, ImGui::CalcTextSize(held_feature.first.c_str()).x);
+            label_col = std::min(label_col + gap * 2.0f, w * 0.5f);
+            const float buttons = 2.0f * (ImGui::GetFrameHeight() + gap);
+            const auto label = [&](const std::string& text) {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(text.c_str());
+                if (ImGui::CalcTextSize(text.c_str()).x + gap <= label_col) ImGui::SameLine(x0 + label_col);
+                return std::max(50.0f, w - (ImGui::GetCursorPosX() - x0) - buttons);  // the field's width
+            };
+            if (spec_.boundary_held == BoundaryHeld::Row) {
+                const float field_w = label("Training row");
+                int row = static_cast<int>(std::max<size_t>(1, spec_.boundary_held_row));
+                const size_t table_rows = boundary_ && boundary_->fit_rows ? static_cast<size_t>(boundary_->fit_rows->num_rows()) : m->fit_rows;
+                const int rows = static_cast<int>(std::max<size_t>(1, table_rows));
+                if (ui::NumberField("##boundary_row", &row, 1, rows, 1, field_w,
+                                    "The training row (its place in the table) whose values the other features take")) {
+                    spec_.boundary_held_row = static_cast<size_t>(row);
+                    spec_.boundary_held_values.clear();
+                    changed = true;
+                }
+            }
+            ImGui::BeginDisabled(spec_.boundary_held != BoundaryHeld::Row);
+            for (const auto& [name, value] : m->held) {
+                double v = value;
+                ui::NumberFieldOptions o;
+                o.format = "%.4g";
+                o.width = label(name);
+                // - / + move by about a tenth of the value's size (0.1 for 4.48, 1 for 47.8).
+                o.step = v != 0.0 && std::isfinite(v) ? std::pow(10.0, std::floor(std::log10(std::fabs(v))) - 1.0) : 0.1;
+                o.hint = "The value this feature is held at while X and Y vary";
+                if (ui::NumberField(("##held_" + name).c_str(), &v, o)) {
+                    auto& values = spec_.boundary_held_values;
+                    auto it = std::find_if(values.begin(), values.end(), [&](const auto& kv) { return kv.first == name; });
+                    if (it != values.end()) it->second = v;
+                    else values.push_back({name, v});
+                    changed = true;
+                }
+            }
+            ImGui::EndDisabled();
+        }
+
+        heading("GRID");
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Points a side");
+        ImGui::SameLine();
+        int grid = resolved.grid;
+        if (ui::NumberField("##boundary_grid", &grid, kBoundaryGridMin, kBoundaryGridMax, 50, 60.0f,
+                            "Grid points along each axis; the model runs on every one")) {
+            spec_.boundary_grid = grid;
+            changed = true;
+        }
+        ImGui::TextColored(t.text_dim, "%d to %d; %s grid points", kBoundaryGridMin, kBoundaryGridMax,
+                           Thousands(static_cast<long long>(resolved.grid) * resolved.grid).c_str());
+    }
+
+    if (m || boundary_) {
+        heading("ROWS ON TOP");
+        static const char* const kRows[] = {"Test rows", "Training sample"};
+        int rows = resolved.rows == BoundaryRowsOnTop::Training ? 1 : 0;
+        if (ui::SegmentedControl("##boundary_rows", kRows, 2, &rows, w)) {
+            spec_.boundary_rows = rows == 1 ? 2 : 1;
+            changed = true;
+        }
+        if (ImGui::IsItemHovered())
+            ui::Tooltip("Test rows: the rows a Classic Model Predictor ran this model on, the wrong ones ringed. Training "
+                        "sample: up to 400 of the rows it was fitted on.");
+        if (boundary_ && !boundary_->test_rows)
+            ImGui::TextColored(t.text_dim, "No test rows: link the Model output into a Classic Model Predictor that reads "
+                                           "other rows, then Refresh.");
+        if (ImGui::Checkbox("Only the wrong rows", &spec_.boundary_only_wrong)) changed = true;
+    }
+
+    if (boundary_ && !boundary_->test_dataset.empty() && on_open_dataset) {
+        ImGui::Spacing();
+        if (ui::LinkButton("Open the test results")) on_open_dataset(boundary_->test_dataset);
+        if (ImGui::IsItemHovered()) ui::Tooltip("The test rows with the model's predictions, in Data Studio");
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+    if (ui::SecondaryButton("Plot with Python (copy script)", m != nullptr, "Draw the plot first", ui::ButtonSize::Small, w)) {
+        const std::string script = BoundaryScript();
+        if (!script.empty()) ImGui::SetClipboardText(script.c_str());
+    }
+    return changed;
+}
+
+std::string PlotWindow::BoundaryScript() const {
+    const BoundaryMap* m = ShownBoundary();
+    if (!m) return "";
+    std::vector<std::string> colours;
+    for (size_t i = 0; i < m->classes.size(); ++i) {
+        const ImVec4 c = view_.DrawnColour(i);
+        colours.push_back(HexColour(c.x, c.y, c.z));
+    }
+    return BoundaryPythonScript(*m, m->header, colours);
+}
+
+}  // namespace cyxwiz::plot
