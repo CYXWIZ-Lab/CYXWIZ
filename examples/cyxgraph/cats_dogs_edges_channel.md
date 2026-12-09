@@ -29,6 +29,25 @@ saves no path.
    `channel 4 · edges`).
 4. **Train**. The images are prepared once with their four channels.
 
+## Look at the images on the canvas
+
+Two **Plot** nodes show what the graph does to the pictures (training skips
+them). Double-click one after step 2:
+
+- **Plot: the images**, on Cats_Dogs Data, is a **Gallery**: the images a
+  page at a time with their class, a class filter with counts, file order
+  or random, and the page size and picture size. Click a picture for full
+  size. **File list (table)** shows the list of files as a table instead.
+- **Plot: before and after Image Edges** shows 8 samples, each as the 64 x 64
+  picture entering Image Edges beside what it makes: with Keep image on,
+  the photo and its edge map as separate pictures (R, G, B and
+  `channel 4 · edges`). **Other samples** reads the next ones; change the
+  thresholds and the pictures say *Out of date* until **Refresh**.
+
+Before the images are loaded both say *Cats_Dogs Data is not loaded* and
+offer to open it. The defaults (images shown, picture size, page size) are
+in **Preferences > Studio > Plot node pictures**.
+
 ## Try
 
 - Turn **Keep image** off: the model sees the edge map alone, `[64, 64, 1]`.

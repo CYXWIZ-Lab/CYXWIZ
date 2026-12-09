@@ -2257,6 +2257,25 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Data Pipeline"
     };
 
+    docs_[NodeType::Plot] = {
+        "Plot",
+        "A chart of the data at this point, or on images the pictures: a gallery on an image-folder Data "
+        "Input, a few samples before and after on an image step.",
+        "Double-click to open the Plot window. Only the nodes above the plot run, in the background; "
+        "training skips the node. On an image step the samples go through the graph's own steps up to "
+        "the node; a graph edit marks them out of date until Refresh.",
+        {
+            {"plot_spec", "The plot type, columns, labels and the image settings (set in the Plot window)"}
+        },
+        {
+            "On an image step: 8 samples, each before beside after; Other samples reads the next ones",
+            "On the image folder: a gallery with a class filter, file order or random",
+            "File list (table) gives the images' list with every table plot",
+            "Defaults for images in Preferences > Studio > Plot node pictures",
+        },
+        "Visualization"
+    };
+
     docs_[NodeType::OneHotEncode] = {
         "One-Hot Encode",
         "Converts class indices to one-hot vectors. "

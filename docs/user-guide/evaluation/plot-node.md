@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: evaluation
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-09
 related:
   - plotting.md
   - model-result-plots.md
@@ -63,6 +63,49 @@ The node is not a pipeline step: training skips it.
 | The plot and its column ("Bar · class") | The rows and when they were read. |
 | *Out of date* | A node above changed; refresh in the plot. |
 | *Could not read the data* | The error is on the second line. |
+| *8 images · before and after*, *25,000 images · gallery* | Pictures (see [Plot images](#plot-images)). |
+| *Images not loaded* | Open the image-folder Data Input and Apply. |
+
+## Plot images
+
+On an image graph the node shows pictures, not a table:
+
+- Connected to an image-folder **Data Input**, it is a **Gallery**: the
+  images a page at a time with their class. In the settings at the right:
+  **Per page** and **Size (px)**, **Which** (*In file order* or *Random*,
+  seeded so it shows the same images each time) and **Class** with each
+  class's count. A **1 to 24 of 25,000** line pages through them; click a
+  picture for the full-size viewer.
+- Connected to an image step (Resize, Center Crop, Image Edges, a flip and
+  the other image steps), it is **Before and after**: **Images** samples
+  (8 by default), each the picture entering the step beside what it makes,
+  with its class, file name and size. The steps up to the node run on each
+  sample, as Data Studio's Prepare runs them. A picture of more than three
+  channels shows each channel on its own; a per-batch step shows four
+  draws. **Other samples** reads the next ones; click a pair for full size
+  with the details of each picture.
+- With no Resize in the graph the pictures are at the image's own size,
+  at most 256 px on the longest side, and the header says so.
+- The header reads *Images at &lt;node&gt;*, then *8 of 25,000 images
+  (sample) · 64 × 64 · read 16:42*. While the samples are read it says
+  *Reading 8 images through Resize 64 and Image Edges... 3 of 8*, and each
+  picture shows as it is done; **Cancel** stops it.
+- If a step fails on an image, that image shows the error; the others
+  still show.
+- **File list (table)** shows the list of images (path, class, size) as a
+  table with every table plot type. **Before and after** or **Gallery**
+  in the plot-type list goes back to the pictures; while they show, the
+  table types are listed but off (*Needs a table: this node gives images*).
+- **Open in Data Studio › Prepare** (or **› Explore › Images** for the
+  gallery) opens the same images there. **Plot with Python (copy script)**
+  copies a matplotlib script of the shown files, as they are on disk.
+- Not loaded yet: *Cats_Dogs Data is not loaded: open it and Apply, then
+  Refresh.*, with a button that opens the Data Input.
+- The status under the node reads *8 images · before and after* or
+  *25,000 images · gallery*.
+
+The first values come from **Preferences > Studio > Plot node pictures**;
+each node keeps its own once you change them in its window.
 
 ## Keep the plot current
 

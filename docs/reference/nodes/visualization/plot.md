@@ -17,13 +17,13 @@ related:
 
 A chart of the data at this point; double-click to open it and pick the plot type.
 
-Connect any table: a Data Input, a transform or an evaluation node. Only the nodes above the plot run, in the background; nodes that run only inside training cannot be plotted yet and the node says so. The plot type, columns and labels are saved in the node; the data is read again, never saved in the graph.
+Connect any table: a Data Input, a transform or an evaluation node. Only the nodes above the plot run, in the background; nodes that run only inside training cannot be plotted yet and the node says so. On images it shows pictures: on an image-folder Data Input a gallery (a page at a time, by class), on an image step a few samples before and after it; File list gives the images' list as a table. The plot type, columns and labels are saved in the node; the data is read again, never saved in the graph.
 
 | | |
 | --- | --- |
 | Category | [Visualization](../categories/visualization.md) |
 | Status | Runs |
-| Search words | plot, chart, graph, visualize, histogram, scatter, line, bar, pie, box, violin, heatmap, area, step, stem, error, distribution |
+| Search words | plot, chart, graph, visualize, histogram, scatter, line, bar, pie, box, violin, heatmap, area, step, stem, error, distribution, image, gallery, before, after |
 
 ## Inputs
 
@@ -52,3 +52,47 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 | Workflow Lane | visualization | Yes | Category-derived fallback used only when no narrower runtime workflow lane is declared. |
 | Implementation Owner | ui only | Yes | No graph runtime or training backend owner is registered; this node is currently a UI/panel workflow surface. |
 | Support State | partial | Yes | As above |
+
+## Usage
+
+```text
+Double-click to open the Plot window. Only the nodes above the plot run, in the background; training skips the node. On an image step the samples go through the graph's own steps up to the node; a graph edit marks them out of date until Refresh.
+```
+
+## Tips
+
+- On an image step: 8 samples, each before beside after; Other samples reads the next ones.
+- On the image folder: a gallery with a class filter, file order or random.
+- File list (table) gives the images' list with every table plot.
+- Defaults for images in Preferences > Studio > Plot node pictures.
+
+## Images
+
+On an image graph the Plot node shows pictures instead of a table:
+
+- **On the image-folder Data Input: Gallery.** The images a page at a
+  time with their class, a class filter with counts, in file order or
+  random (seeded: the same images each time), the page size and the
+  picture size. Hover a picture for its file and size; click it for the
+  full-size viewer.
+- **On an image step (Resize, Center Crop, Image Edges, Horizontal Flip,
+  the other image steps): Before and after.** A few samples (8 by
+  default), each as the picture entering the step beside what it makes,
+  through the graph's own steps up to that node, with the code Data
+  Studio's Prepare runs. An output that is neither grey nor RGB shows each
+  channel as its own picture; a per-batch step shows four draws. A strip
+  names the steps up to the node; the per-batch steps after it are dimmed.
+  **Other samples** reads the next ones; click a pair for full size.
+- **No Resize in the graph:** each image at its own size, its longest side
+  at most 256 px; the header says so.
+- **File list (table)** shows the images' list (path, class, size) as a
+  table with every table plot type; **Before and after** or **Gallery**
+  in the type list goes back. While pictures show, the table types are
+  listed but off.
+
+A graph edit marks the pictures out of date until **Refresh**. A step that
+fails on one image shows its error on that image; the others still show.
+Nodes that run only inside training (the layers) still cannot be plotted.
+The defaults (images shown, picture size, page size, picture size in the
+gallery, file order or random) are in **Preferences > Studio > Plot node
+pictures**; each node's window keeps its own in `plot_spec`.
