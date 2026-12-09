@@ -1,5 +1,7 @@
 #include "image_thumbnails.h"
 
+#include "icons.h"
+#include "ui_tokens.h"
 #include "../core/texture_manager.h"
 
 #include <opencv2/imgcodecs.hpp>
@@ -11,6 +13,80 @@ namespace gui {
 
 namespace {
 constexpr size_t kMaxQueued = 400;  // older requests (scrolled away) are dropped
+
+// A label on a wash of the window tone.
+void Label(ImDrawList* dl, const ImVec2& at, const std::string& text, const ImVec4& colour) {
+    const cyxwiz::ui::Tokens& t = cyxwiz::ui::CurrentTokens();
+    const ImVec2 size = ImGui::CalcTextSize(text.c_str());
+    dl->AddRectFilled(ImVec2(at.x - 3.0f, at.y - 1.0f), ImVec2(at.x + size.x + 3.0f, at.y + size.y + 1.0f),
+                      cyxwiz::ui::ToU32(cyxwiz::ui::WithAlpha(t.bg_window, 0.8f)), 3.0f);
+    dl->AddText(at, cyxwiz::ui::ToU32(colour), text.c_str());
+}
+}  // namespace
+
+void ThumbnailPlacement(const ImageThumbnails::Thumb& thumb, bool fill, const ImVec2& at, float size, ImVec2* p0, ImVec2* p1,
+                        ImVec2* uv0, ImVec2* uv1) {
+    *uv0 = ImVec2(0, 0);
+    *uv1 = ImVec2(1, 1);
+    *p0 = at;
+    *p1 = ImVec2(at.x + size, at.y + size);
+    if (thumb.width <= 0 || thumb.height <= 0) return;
+    const float aspect = static_cast<float>(thumb.width) / static_cast<float>(thumb.height);
+    if (fill) {
+        if (aspect > 1.0f) *uv0 = ImVec2((1.0f - 1.0f / aspect) * 0.5f, 0.0f), *uv1 = ImVec2(1.0f - uv0->x, 1.0f);
+        else *uv0 = ImVec2(0.0f, (1.0f - aspect) * 0.5f), *uv1 = ImVec2(1.0f, 1.0f - uv0->y);
+    } else {
+        const float w = aspect >= 1.0f ? size : size * aspect;
+        const float h = aspect >= 1.0f ? size / aspect : size;
+        *p0 = ImVec2(at.x + (size - w) * 0.5f, at.y + (size - h) * 0.5f);
+        *p1 = ImVec2(p0->x + w, p0->y + h);
+    }
+}
+
+bool ThumbnailTile(ImageThumbnails& thumbs, const cyxwiz::image_gallery::Row& row, float size, bool fill,
+                   const ThumbnailText& text, bool selected, bool* opened) {
+    const cyxwiz::ui::Tokens& t = cyxwiz::ui::CurrentTokens();
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::InvisibleButton("##tile", ImVec2(size, size));
+    const bool hovered = ImGui::IsItemHovered();
+    if (opened && hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) *opened = true;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 end(at.x + size, at.y + size);
+    const auto thumb = thumbs.Get(row.path);
+    dl->AddRectFilled(at, end, cyxwiz::ui::ToU32(t.bg_input), 4.0f);
+    if (thumb.texture) {
+        ImVec2 p0, p1, uv0, uv1;
+        ThumbnailPlacement(thumb, fill, at, size, &p0, &p1, &uv0, &uv1);
+        dl->AddImageRounded(thumb.texture, p0, p1, uv0, uv1, IM_COL32_WHITE, fill ? 4.0f : 0.0f);
+    } else if (thumb.failed || !row.readable) {
+        const ImVec2 icon = ImGui::CalcTextSize(ICON_FA_TRIANGLE_EXCLAMATION);
+        dl->AddText(ImVec2(at.x + (size - icon.x) * 0.5f, at.y + (size - icon.y) * 0.5f), cyxwiz::ui::ToU32(t.caution),
+                    ICON_FA_TRIANGLE_EXCLAMATION);
+    }
+    dl->PushClipRect(at, end, true);
+    const float line = ImGui::GetTextLineHeight();
+    if (text.size && !text.size->empty()) Label(dl, ImVec2(at.x + 5.0f, at.y + 4.0f), *text.size, t.text_dim);
+    if (text.flag && !text.flag->empty()) {
+        const float w = ImGui::CalcTextSize(text.flag->c_str()).x;
+        Label(dl, ImVec2(end.x - w - 7.0f, at.y + 4.0f), *text.flag, t.caution);
+    }
+    float tag_w = 0.0f;
+    if (text.tag && !text.tag->empty()) {
+        Label(dl, ImVec2(at.x + 5.0f, end.y - line - 5.0f), *text.tag, t.text);
+        tag_w = ImGui::CalcTextSize(text.tag->c_str()).x + 12.0f;
+    }
+    if (text.name && !text.name->empty()) {
+        const float w = ImGui::CalcTextSize(text.name->c_str()).x;
+        Label(dl, ImVec2(std::max(at.x + 5.0f + tag_w, end.x - w - 7.0f), end.y - line - 5.0f), *text.name, t.text_dim);
+    }
+    dl->PopClipRect();
+    if (selected) {
+        dl->AddRectFilled(at, end, cyxwiz::ui::ToU32(t.selection), 4.0f);
+        dl->AddRect(ImVec2(at.x + 1.0f, at.y + 1.0f), ImVec2(end.x - 1.0f, end.y - 1.0f), cyxwiz::ui::ToU32(t.accent), 4.0f, 0, 2.0f);
+    }
+    else if (hovered) dl->AddRectFilled(at, end, cyxwiz::ui::ToU32(t.hover), 4.0f);
+    if (hovered) ImGui::SetTooltip("%s", text.tooltip ? text.tooltip->c_str() : row.file.c_str());
+    return clicked;
 }
 
 ImageThumbnails::ImageThumbnails(int size, size_t capacity)

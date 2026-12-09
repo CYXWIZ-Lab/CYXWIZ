@@ -690,6 +690,8 @@ set(ENGINE_SOURCES
     src/gui/plot/plot_view3d.cpp
     src/gui/plot/plot_view_graph.cpp
     src/gui/plot/plot_window.cpp
+    src/gui/plot/plot_window_images.cpp
+    src/gui/plot/plot_images_view.cpp
     src/gui/plot/column_picker.cpp
     src/core/plot/node_result_plan.cpp
     src/core/plot/plot_arrow_source.cpp
@@ -3455,6 +3457,7 @@ add_test(NAME plugin_data_providers COMMAND test_plugin_data_providers WORKING_D
 # test and the out-of-core benchmark (TOFIX154) build from this one list.
 set(CYXWIZ_PIPELINE_EXECUTOR_SOURCES
     src/core/plot/node_result_plan.cpp
+    src/core/data_studio_presentation.cpp
     src/core/pipeline_type_names.cpp
     src/core/preparation_recipe.cpp
     src/core/data_registry.cpp

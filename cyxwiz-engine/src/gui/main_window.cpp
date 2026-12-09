@@ -796,6 +796,11 @@ MainWindow::MainWindow()
         node_editor_->SetOpenDataStudioProfileCallback([this](const std::string& dataset) {
             if (data_studio_panel_) data_studio_panel_->ShowProfile(dataset);
         });
+        node_editor_->SetOpenDataStudioImagesCallback([this](const std::string& dataset, bool prepare) {
+            if (!data_studio_panel_) return;
+            if (prepare) data_studio_panel_->ShowPrepare(dataset);
+            else data_studio_panel_->ShowExplore(dataset, cyxwiz::DataStudioPanel::ExploreTab::Images);
+        });
         node_editor_->SetOpenDataStudioQueryCallback([this](const std::string& dataset, const std::string& sql) {
             if (data_studio_panel_) data_studio_panel_->ShowQuery(dataset, sql);
         });

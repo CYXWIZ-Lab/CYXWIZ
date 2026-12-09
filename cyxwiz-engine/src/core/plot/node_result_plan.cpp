@@ -1,5 +1,6 @@
 #include "node_result_plan.h"
 
+#include "../data_studio_presentation.h"
 #include "../pipeline_runtime_capabilities.h"
 #include "../pipeline_type_names.h"
 
@@ -35,6 +36,16 @@ int FirstInput(int node_id, const std::vector<gui::NodeLink>& links) {
     return -1;
 }
 
+std::string Param(const gui::MLNode& n, const char* key) {
+    const auto it = n.parameters.find(key);
+    return it == n.parameters.end() ? std::string() : it->second;
+}
+
+// A Data Input of images (a folder, or a file listing them).
+bool IsImageInput(const gui::MLNode& n) {
+    return n.type == gui::NodeType::DataInput && Param(n, "file_category") == "image";
+}
+
 bool Runnable(const gui::MLNode& n, std::string* why) {
     // A Data Input with no file cannot be read (the run would fail with a
     // validation code): say what to do instead. A folder (images, sounds) is
@@ -42,18 +53,14 @@ bool Runnable(const gui::MLNode& n, std::string* why) {
     // its list of images (the lane's loaded check comes first), so before
     // it loads the plot says to load it.
     if (n.type == gui::NodeType::DataInput) {
-        const auto param = [&n](const char* key) {
-            auto it = n.parameters.find(key);
-            return it == n.parameters.end() ? std::string() : it->second;
-        };
-        const std::string file = param("file_path");
-        const std::string folder = param("folder_path");
+        const std::string file = Param(n, "file_path");
+        const std::string folder = Param(n, "folder_path");
         if (file.empty() && folder.empty()) {
             *why = n.name + " has no data yet: open it, choose a file or folder and Apply.";
             return false;
         }
         if (file.empty()) {
-            const std::string category = param("file_category");
+            const std::string category = Param(n, "file_category");
             *why = category == "image"
                        ? n.name + " is an image folder: open it and Apply, and the plot reads its list of images "
                                   "(file, class, size)."
@@ -133,6 +140,36 @@ NodeResultPlan PlanNodeResult(int plot_node_id, const std::vector<gui::MLNode>& 
     for (const auto& lk : link_keys) key += lk + "\n";
     key += "out " + std::to_string(plan.feeder_pin) + "\n";  // the trainer's table or its model
     plan.fingerprint = Hex(std::hash<std::string>{}(key));
+
+    // Images (TOFIX137): the image Data Input itself shows its images; an
+    // image step of its graph shows what it does to them. A Dashboard reads
+    // tables only.
+    const gui::MLNode* plot_node = Find(nodes, plot_node_id);
+    const bool dashboard = plot_node && plot_node->type == gui::NodeType::Dashboard;
+    const gui::MLNode* image_input = nullptr;
+    if (!dashboard && IsImageInput(*feeder)) {
+        image_input = feeder;
+    } else if (!dashboard && studio::IsImageStepType(feeder->type)) {
+        for (int id : order)
+            if (const gui::MLNode* n = Find(nodes, id); n && IsImageInput(*n)) {
+                image_input = n;
+                break;
+            }
+    }
+    if (image_input) {
+        plan.state = NodeResultPlan::State::Images;
+        plan.images_gallery = image_input == feeder;
+        plan.image_input_id = image_input->id;
+        plan.image_input_name = image_input->name;
+        const std::string dataset = Param(*image_input, "dataset_name");
+        plan.images_loaded = !dataset.empty() && dataset_loaded && dataset_loaded(dataset);
+        if (plan.images_loaded) plan.dataset_name = dataset;
+        else if (Param(*image_input, "folder_path").empty() && Param(*image_input, "file_path").empty())
+            plan.reason = image_input->name + " has no images yet: open it, choose the image folder and Apply.";
+        else
+            plan.reason = image_input->name + " is not loaded: open it and Apply, then Refresh.";
+        return plan;
+    }
 
     // A loaded Data Input is read as it is (no run).
     if (feeder->type == gui::NodeType::DataInput) {

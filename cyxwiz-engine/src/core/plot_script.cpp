@@ -72,4 +72,28 @@ std::string MatplotlibScript(Kind kind, const std::string& title, const std::vec
     return s.str();
 }
 
+std::string ImageGridScript(const std::string& title, const std::vector<std::string>& paths,
+                            const std::vector<std::string>& captions) {
+    std::ostringstream s;
+    s << "import math\n";
+    s << "import matplotlib.image as mpimg\n";
+    s << "import matplotlib.pyplot as plt\n\n";
+    s << "# The image files as they are on disk; the graph's image steps are not applied here.\n";
+    s << "images = [\n";
+    for (size_t i = 0; i < paths.size(); ++i)
+        s << "    (" << PythonStringLiteral(paths[i]) << ", "
+          << PythonStringLiteral(i < captions.size() ? captions[i] : std::string()) << "),\n";
+    s << "]\n\n";
+    s << "columns = min(4, max(1, len(images)))\n";
+    s << "rows = max(1, math.ceil(len(images) / columns))\n";
+    s << "fig, axes = plt.subplots(rows, columns, figsize=(3 * columns, 3 * rows), squeeze=False)\n";
+    s << "for axis in axes.flat:\n    axis.axis('off')\n";
+    s << "for axis, (path, caption) in zip(axes.flat, images):\n";
+    s << "    axis.imshow(mpimg.imread(path), cmap='gray')\n";
+    s << "    axis.set_title(caption, fontsize=9)\n";
+    s << "fig.suptitle(" << PythonStringLiteral(title) << ")\n";
+    s << "plt.tight_layout()\nplt.show()\n";
+    return s.str();
+}
+
 }  // namespace cyxwiz::plotscript

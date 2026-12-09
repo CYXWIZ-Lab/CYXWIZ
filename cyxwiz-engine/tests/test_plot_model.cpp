@@ -244,6 +244,34 @@ int main() {
               "scatter summary: " + rows[1].second);
         Check(SpecSummary(PlotSpec{})[1].second == "no columns chosen yet", "a new plot says so");
     }
+    {
+        // A Plot on images (TOFIX137): its settings round trip; 0 keeps the
+        // user's default; an old spec without them reads as the defaults.
+        PlotSpec im;
+        im.image_file_list = true;
+        im.image_samples = 12;
+        im.image_size = 140;
+        im.image_per_page = 48;
+        im.image_tile = 120;
+        im.image_class = 1;
+        im.image_order = PlotSpec::ImageOrder::Random;
+        im.image_page = 3;
+        PlotSpec ib;
+        Check(SpecFromJson(SpecToJson(im), ib) && ib.image_file_list && ib.image_samples == 12 && ib.image_size == 140 &&
+                  ib.image_per_page == 48 && ib.image_tile == 120 && ib.image_class == 1 &&
+                  ib.image_order == PlotSpec::ImageOrder::Random && ib.image_page == 3,
+              "image settings round trip");
+        PlotSpec old;
+        Check(SpecFromJson("{\"version\":1,\"kind\":\"bar\",\"x\":\"label\"}", old) && !old.image_file_list &&
+                  old.image_samples == 0 && old.image_size == 0 && old.image_class == -1 &&
+                  old.image_order == PlotSpec::ImageOrder::Default && old.image_page == 0,
+              "a spec from before reads the image defaults");
+        Check(SpecFromJson("{\"version\":1,\"kind\":\"bar\",\"images\":{\"samples\":500,\"size\":4,\"tile\":0,\"class\":-7}}", old) &&
+                  old.image_samples == kImageSamplesMax && old.image_size == kImageSizeMin && old.image_tile == 0 && old.image_class == -1,
+              "image numbers are clamped; 0 stays the default");
+        Check(!SpecFromJson("{\"version\":1,\"kind\":\"bar\",\"images\":{\"order\":\"shuffled\"}}", old), "unknown image order refused");
+        Check(std::string(Info(Kind::Image).label) == "Image (pixel columns)", "the pixel-column kind says what it reads");
+    }
     std::cout << "plot model: 38 kinds, colour scales, settings in words, spec JSON round trip and refusals, rows and colour mode, missing columns, labels, "
                  "stats. OK\n";
     return 0;

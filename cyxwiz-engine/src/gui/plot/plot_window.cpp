@@ -4,6 +4,7 @@
 #include "../ui_buttons.h"
 #include "../ui_fonts.h"
 #include "../ui_tokens.h"
+#include "plot_images_view.h"
 #include "plot_style.h"
 #include "../../core/display_text.h"
 #include "../../core/plot/plot_arrow_source.h"
@@ -50,7 +51,8 @@ std::string DefaultTitle(const PlotSpec& s) {
 
 }  // namespace
 
-PlotWindow::PlotWindow(std::string id) : id_(std::move(id)), view_(id_ + "_view") {
+PlotWindow::PlotWindow(std::string id)
+    : id_(std::move(id)), view_(id_ + "_view"), images_(std::make_unique<PlotImagesView>()) {
     // 3D: the view the user turned to is saved with the plot (no new data needed).
     view_.on_view_changed = [this](double elevation, double azimuth) {
         spec_.view_elevation = elevation;
@@ -319,6 +321,8 @@ void PlotWindow::Render() {
     vo.export_name = spec_.title.empty() ? std::string("plot") : spec_.title;
     vo.python_script = [this]() { return PythonScript(); };
     view_.DrawOwnWindow(vo);
+    // Pictures are held only while they show.
+    if (!visible || !ShowsImages()) images_->Release();
     if (!visible) return;
     ImGui::SetNextWindowSize(ImVec2(1200, 720), ImGuiCond_FirstUseEver);
     if (first_position.x >= 0.0f) ImGui::SetNextWindowPos(first_position, ImGuiCond_FirstUseEver);
@@ -334,8 +338,12 @@ void PlotWindow::Render() {
         return;
     }
     const ui::Tokens& t = ui::CurrentTokens();
+    const bool images = ShowsImages();
+    bool images_changed = false;
     // Source line (a Plot node draws its own status instead).
-    if (draw_header) {
+    if (images) {
+        images_changed |= images_->DrawHeader(spec_);
+    } else if (draw_header) {
         draw_header();
     } else if (table_) {
         ImGui::PushStyleColor(ImGuiCol_Text, t.success);
@@ -374,10 +382,28 @@ void PlotWindow::Render() {
     ImGui::BeginChild("##plot", ImVec2(ImGui::GetContentRegionAvail().x - settings_w - ImGui::GetStyle().ItemSpacing.x, h),
                       ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleColor();
-    {
-        ui::FontScope heading(ui::Font::Medium);
-        ImGui::TextUnformatted(core::DisplayText(spec_.title).c_str());
+    if (images) {
+        images_changed |= images_->DrawCentre(spec_);
+    } else {
+        {
+            ui::FontScope heading(ui::Font::Medium);
+            ImGui::TextUnformatted(core::DisplayText(spec_.title).c_str());
+        }
+        DrawTableArea(vo);
     }
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, t.plot_bg);
+    ImGui::BeginChild("##settings", ImVec2(0, h), ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleColor();
+    if (images) images_changed |= images_->DrawSettings(spec_);
+    else DrawSettings();
+    ImGui::EndChild();
+    ImGui::End();
+    if (images_changed && on_spec_changed) on_spec_changed(spec_);
+}
+
+void PlotWindow::DrawTableArea(const PlotView::Options& vo) {
     if (!table_ && !arrow_table_) {
         // No data: the reason where the plot would be.
         const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -388,60 +414,60 @@ void PlotWindow::Render() {
     } else {
         view_.Draw(ImVec2(0, 0), vo);
     }
-    ImGui::EndChild();
-    ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, t.plot_bg);
-    ImGui::BeginChild("##settings", ImVec2(0, h), ImGuiChildFlags_AlwaysUseWindowPadding);
-    ImGui::PopStyleColor();
-    DrawSettings();
-    ImGui::EndChild();
-    ImGui::End();
 }
 
 void PlotWindow::DrawKinds() {
     const ui::Tokens& t = ui::CurrentTokens();
     ImGui::TextColored(t.text_dim, "PLOT TYPE");
+    if (has_images_) DrawImageKinds();
     Group group = Group::Basic;
     bool first = true;
     for (const auto& k : Kinds()) {
+        if (has_images_ && k.group == Group::Images) continue;  // in the images group above
         if (first || k.group != group) {
             ImGui::Spacing();
             ImGui::TextColored(t.text_dim, "%s", GroupLabel(k.group));
             group = k.group;
             first = false;
         }
-        const bool selected = spec_.kind == k.kind;
-        if (ImGui::Selectable(k.label, selected)) {
-            if (!selected) {
-                const bool was_numeric = NumericX(spec_.kind);
-                const bool auto_title = spec_.title == DefaultTitle(spec_);
-                spec_.kind = k.kind;
-                // Keep what still fits; Box/Violin read values from Y.
-                if ((k.kind == Kind::Box || k.kind == Kind::Violin || k.kind == Kind::Kde || k.kind == Kind::Matrix ||
-                     k.kind == Kind::PairPlot || k.kind == Kind::Parallel || k.kind == Kind::Image) &&
-                    spec_.y_columns.empty() && !spec_.x_column.empty())
-                    spec_.y_columns = {spec_.x_column};
-                if ((k.required & kEncX) && spec_.x_column.empty() && !spec_.y_columns.empty())
-                    spec_.x_column = spec_.y_columns.front();
-                if (k.kind == Kind::Histogram && spec_.x_column.empty() && !spec_.y_columns.empty())
-                    spec_.x_column = spec_.y_columns.front();
-                if (NumericX(k.kind) && !was_numeric) {
-                    const int c = ColumnIndex(spec_.x_column);
-                    if (c >= 0 && !numeric_[static_cast<size_t>(c)]) spec_.x_column.clear();
-                }
-                if (!k.multi_y && spec_.y_columns.size() > 1) spec_.y_columns.resize(1);
-                if (auto_title) {
-                    spec_.title = DefaultTitle(spec_);
-                    std::snprintf(title_buf_, sizeof(title_buf_), "%s", spec_.title.c_str());
-                }
-                view_.RequestFit();
-                Rebuild();
-            }
-        }
+        const bool selected = spec_.kind == k.kind && !ShowsImages();
+        const bool enabled = !ShowsImages();  // a table kind needs a table
+        ImGui::BeginDisabled(!enabled);
+        const bool clicked = ImGui::Selectable(k.label, selected);
+        ImGui::EndDisabled();
+        if (!enabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Needs a table: this node gives images. Use File list for the table.");
+        if (clicked && !selected) ChooseKind(k);
     }
     ImGui::Spacing();
     ImGui::TextColored(t.text_faint, "More kinds: P2b");
     ImGui::TextColored(t.text_faint, "3D: P4");
+}
+
+void PlotWindow::ChooseKind(const KindInfo& k) {
+    const bool was_numeric = NumericX(spec_.kind);
+    const bool auto_title = spec_.title == DefaultTitle(spec_);
+    spec_.kind = k.kind;
+    // Keep what still fits; Box/Violin read values from Y.
+    if ((k.kind == Kind::Box || k.kind == Kind::Violin || k.kind == Kind::Kde || k.kind == Kind::Matrix ||
+         k.kind == Kind::PairPlot || k.kind == Kind::Parallel || k.kind == Kind::Image) &&
+        spec_.y_columns.empty() && !spec_.x_column.empty())
+        spec_.y_columns = {spec_.x_column};
+    if ((k.required & kEncX) && spec_.x_column.empty() && !spec_.y_columns.empty())
+        spec_.x_column = spec_.y_columns.front();
+    if (k.kind == Kind::Histogram && spec_.x_column.empty() && !spec_.y_columns.empty())
+        spec_.x_column = spec_.y_columns.front();
+    if (NumericX(k.kind) && !was_numeric) {
+        const int c = ColumnIndex(spec_.x_column);
+        if (c >= 0 && !numeric_[static_cast<size_t>(c)]) spec_.x_column.clear();
+    }
+    if (!k.multi_y && spec_.y_columns.size() > 1) spec_.y_columns.resize(1);
+    if (auto_title) {
+        spec_.title = DefaultTitle(spec_);
+        std::snprintf(title_buf_, sizeof(title_buf_), "%s", spec_.title.c_str());
+    }
+    view_.RequestFit();
+    Rebuild();
 }
 
 bool PlotWindow::DrawRows(float w) {

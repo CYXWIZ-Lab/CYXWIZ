@@ -19,6 +19,7 @@ struct NodeResultPlan {
         Loaded,        // a loaded Data Input: read dataset_name directly
         Run,           // run pipeline_json (only the nodes above the plot)
         Unavailable,   // a node above cannot run outside training (yet)
+        Images,        // pictures (TOFIX137): an image-folder Data Input, or an image step below one
     };
     State state = State::NotConnected;
     int feeder_id = -1;          // the node wired into the plot
@@ -41,12 +42,21 @@ struct NodeResultPlan {
     std::string reason;          // Unavailable: why, in words
     int alternative_id = -1;     // Unavailable: the blocking node's input
     std::string alternative_name;
+    // Images: the feeder is the image-folder Data Input itself (a gallery)
+    // or an image step of its graph (before and after); `image_input_id` is
+    // that Data Input. Loaded: `dataset_name` names its images (the lane
+    // reads their list too, for File list); not loaded: `reason` says so.
+    bool images_gallery = false;
+    int image_input_id = -1;
+    std::string image_input_name;
+    bool images_loaded = false;
     // Changes when any node above the plot (type, name, parameters) or a
     // link between them changes: a result made before is out of date.
     std::string fingerprint;
 };
 
-// `dataset_loaded(name)` says whether a dataset is in memory (Arrow).
+// `dataset_loaded(name)` says whether a dataset is in memory (Arrow). A
+// Dashboard node reads tables only: it never gets the Images state.
 NodeResultPlan PlanNodeResult(int plot_node_id, const std::vector<gui::MLNode>& nodes,
                               const std::vector<gui::NodeLink>& links,
                               const std::function<bool(const std::string&)>& dataset_loaded);

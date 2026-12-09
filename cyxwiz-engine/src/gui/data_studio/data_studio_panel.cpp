@@ -261,6 +261,13 @@ void DataStudioPanel::ShowExplore(const std::string& dataset_name, ExploreTab ta
     if (tab == ExploreTab::Regression && regression_) regression_->Select(column);
 }
 
+void DataStudioPanel::ShowPrepare(const std::string& dataset_name) {
+    SetActiveDataset(dataset_name);
+    visible_ = true;
+    ::gui::BringToFront("Data Studio");
+    job_ = studio::Job::Prepare;
+}
+
 void DataStudioPanel::ShowGroups(groups::Method method) {
     if (groups_) groups_->SelectMethod(method);
     ShowExplore(active_dataset_, ExploreTab::Groups);

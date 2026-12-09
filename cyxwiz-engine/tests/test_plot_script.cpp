@@ -57,6 +57,15 @@ int main() {
     Check(odd.find("float('nan'), float('inf'), float('-inf')") != std::string::npos, "nan and inf as Python");
     Compiles(odd, "nan and inf");
     for (Kind k : {Kind::Bar, Kind::Box, Kind::Pie, Kind::Stairs, Kind::Stem, Kind::Area}) Compiles(MatplotlibScript(k, "t", xs), "kind");
-    std::cout << "plot script: no '...', literal title, digits, scatter pairs, stated cut, nan/inf. OK\n";
+    // A Plot node's images (TOFIX137): the files in a grid with captions.
+    const std::string grid = ImageGridScript("Images at Image Edges", {"D:/data/cat's/cat.1.jpg", "D:\\data\\dog.2.jpg"},
+                                             {"0 \xC2\xB7 cat's", "1 \xC2\xB7 dog.2.jpg"});
+    Check(grid.find("('D:/data/cat\\'s/cat.1.jpg', ") != std::string::npos, "a path as a Python literal");
+    Check(grid.find("'D:\\\\data\\\\dog.2.jpg'") != std::string::npos, "backslashes kept");
+    Check(grid.find("graph's image steps are not applied") != std::string::npos, "the script says the steps are left out");
+    Check(grid.find("fig.suptitle('Images at Image Edges')") != std::string::npos, "the title");
+    Compiles(grid, "image grid");
+    Compiles(ImageGridScript("none", {}, {}), "no images");
+    std::cout << "plot script: no '...', literal title, digits, scatter pairs, stated cut, nan/inf, image grid. OK\n";
     return 0;
 }

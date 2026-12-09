@@ -111,18 +111,86 @@ int main() {
               p.reason == "Data Input has no data yet: open it, choose a file or folder and Apply." &&
               p.alternative_id == -1,
           "Data Input without a file: " + p.reason);
-    // An image folder not loaded yet: load it (the data run reads files only)
+    // An image folder plotted directly shows its images (TOFIX137): not
+    // loaded yet, it says how to load it.
     nodes[0].parameters["folder_path"] = "examples/datasets/cats_dogs_sample";
     nodes[0].parameters["file_category"] = "image";
     p = PlanNodeResult(9, nodes, direct, none_loaded);
-    Check(p.state == NodeResultPlan::State::Unavailable &&
-              p.reason == "Data Input is an image folder: open it and Apply, and the plot reads its list of images "
-                          "(file, class, size).",
+    Check(p.state == NodeResultPlan::State::Images && p.images_gallery && !p.images_loaded && p.image_input_id == 1 &&
+              p.image_input_name == "Data Input" && p.dataset_name.empty() &&
+              p.reason == "Data Input is not loaded: open it and Apply, then Refresh.",
           "image folder not loaded: " + p.reason);
-    // Loaded, it is read directly (the lane reads its list of images)
+    // Loaded: a gallery of its images (the lane reads their list for File list).
     nodes[0].parameters["dataset_name"] = "cats_dogs_sample";
-    p = PlanNodeResult(9, nodes, direct, [](const std::string& name) { return name == "cats_dogs_sample"; });
-    Check(p.state == NodeResultPlan::State::Loaded && p.dataset_name == "cats_dogs_sample", "loaded image folder: read");
+    const auto images_loaded = [](const std::string& name) { return name == "cats_dogs_sample"; };
+    p = PlanNodeResult(9, nodes, direct, images_loaded);
+    Check(p.state == NodeResultPlan::State::Images && p.images_gallery && p.images_loaded &&
+              p.dataset_name == "cats_dogs_sample" && p.reason.empty(),
+          "loaded image folder: a gallery");
+    {
+        // Data Input (images) -> Resize -> Image Edges -> Horizontal Flip -> Conv2D.
+        MLNode resize = Node(20, NodeType::Resize, "Resize 64", 1, 1);
+        MLNode edges = Node(21, NodeType::ImageEdges, "Image Edges", 1, 1);
+        edges.parameters["threshold1"] = "50";
+        MLNode flip = Node(22, NodeType::HorizontalFlip, "Horizontal Flip", 1, 1);
+        MLNode conv = Node(23, NodeType::Conv2D, "Conv 16", 1, 1);
+        MLNode image_plot = Node(24, NodeType::Plot, "Plot: the edges", 1, 0);
+        std::vector<MLNode> graph = {nodes[0], resize, edges, flip, conv, image_plot};
+        std::vector<NodeLink> chain = {Link(30, nodes[0], 0, resize, 0), Link(31, resize, 0, edges, 0), Link(32, edges, 0, flip, 0),
+                                       Link(33, flip, 0, conv, 0)};
+        const auto plotting = [&](const MLNode& at) {
+            std::vector<NodeLink> l = chain;
+            l.push_back(Link(34, at, 0, image_plot, 0));
+            return PlanNodeResult(24, graph, l, images_loaded);
+        };
+        p = plotting(edges);
+        Check(p.state == NodeResultPlan::State::Images && !p.images_gallery && p.images_loaded && p.image_input_id == 1 &&
+                  p.feeder_id == 21 && p.dataset_name == "cats_dogs_sample",
+              "an image step: before and after on the Data Input's images");
+        const std::string fingerprint = p.fingerprint;
+        graph[2].parameters["threshold1"] = "80";
+        Check(plotting(edges).fingerprint != fingerprint, "a step's setting changed: out of date");
+        p = plotting(flip);
+        Check(p.state == NodeResultPlan::State::Images && !p.images_gallery && p.feeder_id == 22, "a per-batch step too");
+        p = plotting(resize);
+        Check(p.state == NodeResultPlan::State::Images && p.feeder_id == 20, "the Resize too");
+        p = PlanNodeResult(24, graph, [&] {
+            std::vector<NodeLink> l = chain;
+            l.push_back(Link(34, edges, 0, image_plot, 0));
+            return l;
+        }(), none_loaded);
+        Check(p.state == NodeResultPlan::State::Images && !p.images_loaded &&
+                  p.reason == "Data Input is not loaded: open it and Apply, then Refresh.",
+              "images not loaded: " + p.reason);
+        // A model layer keeps its message: it runs only inside training.
+        p = plotting(conv);
+        Check(p.state == NodeResultPlan::State::Unavailable && p.reason.find("Conv 16 runs only inside training") == 0 &&
+                  p.alternative_id == 22,
+              "a layer: " + p.reason);
+        // A Dashboard reads tables only.
+        graph[5].type = NodeType::Dashboard;
+        p = plotting(edges);
+        Check(p.state == NodeResultPlan::State::Unavailable && p.reason.find("Image Edges runs only inside training") == 0,
+              "a Dashboard on an image step: " + p.reason);
+        p = plotting(nodes[0]);
+        Check(p.state == NodeResultPlan::State::Loaded && p.dataset_name == "cats_dogs_sample", "a Dashboard on the images: their list");
+        graph[5].type = NodeType::Plot;
+        // An image step over a table (no image Data Input) is as before.
+        graph[0].parameters["file_category"] = "csv";
+        p = plotting(edges);
+        Check(p.state == NodeResultPlan::State::Unavailable, "an image step over a table: not images");
+        // No images chosen yet.
+        graph[0].parameters["file_category"] = "image";
+        graph[0].parameters.erase("folder_path");
+        p = PlanNodeResult(24, graph, [&] {
+            std::vector<NodeLink> l = chain;
+            l.push_back(Link(34, graph[0], 0, image_plot, 0));
+            return l;
+        }(), none_loaded);
+        Check(p.state == NodeResultPlan::State::Images &&
+                  p.reason == "Data Input has no images yet: open it, choose the image folder and Apply.",
+              "no folder: " + p.reason);
+    }
     nodes[0].parameters["file_category"] = "audio";
     p = PlanNodeResult(9, nodes, direct, none_loaded);
     Check(p.reason == "Data Input is a folder of sounds: plots read tables, and a folder has none to plot.",

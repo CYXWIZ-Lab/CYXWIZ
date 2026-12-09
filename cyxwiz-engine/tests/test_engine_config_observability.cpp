@@ -152,6 +152,11 @@ int main() {
     cyxwiz::core::StudioConfig studio;
     studio.auto_save_at_start = true;
     studio.minimap = false;
+    studio.plot_image_samples = 12;  // a Plot node's image defaults
+    studio.plot_image_size = 160;
+    studio.plot_gallery_per_page = 48;
+    studio.plot_gallery_tile = 128;
+    studio.plot_image_random = true;
     config.SetStudio(studio);
     cyxwiz::core::TrainingDashboardConfig view;
     view.follow_current_epoch = true;

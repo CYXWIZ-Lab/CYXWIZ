@@ -156,6 +156,11 @@ void PlotNodeLane::Plan(int plot_id, Entry& e, const std::vector<gui::MLNode>& n
     e.plan = PlanNodeResult(plot_id, nodes, links, Loaded);
     Status& s = e.status;
     s.feeder_name = e.plan.feeder_name;
+    s.feeder_id = e.plan.feeder_id;
+    s.images = e.plan.state == NodeResultPlan::State::Images;
+    s.images_gallery = s.images && e.plan.images_gallery;
+    s.image_input_id = s.images ? e.plan.image_input_id : -1;
+    s.image_input_name = s.images ? e.plan.image_input_name : std::string();
     s.needs_run = e.plan.state == NodeResultPlan::State::Run;
     s.run_node_count = e.plan.run_node_count;
     if (s.state == Status::State::Running) return;  // finishes first
@@ -185,6 +190,19 @@ void PlotNodeLane::Plan(int plot_id, Entry& e, const std::vector<gui::MLNode>& n
         case NodeResultPlan::State::Loaded:
             // Cheap: read again whenever the Data Input changed.
             if (!s.table || e.result_fingerprint != e.plan.fingerprint) ReadLoaded(e);
+            break;
+        case NodeResultPlan::State::Images:
+            // The pictures are read by the Plot window; the lane holds the
+            // images' list (File list) while they are loaded.
+            if (!e.plan.images_loaded) {
+                s.state = Status::State::Unavailable;
+                drop_table();
+                s.reason = e.plan.reason;
+                s.alternative_id = -1;
+                s.alternative_name.clear();
+            } else if (!s.table || e.result_fingerprint != e.plan.fingerprint) {
+                ReadLoaded(e);
+            }
             break;
         case NodeResultPlan::State::Run:
             if (!s.table && !s.sparse) {
@@ -409,7 +427,9 @@ void PlotNodeLane::Refresh(int plot_id, const std::vector<gui::MLNode>& nodes, c
     Entry& e = entries_[plot_id];
     if (e.task_id != 0) return;  // running already
     Plan(plot_id, e, nodes, links);
-    if (e.plan.state == NodeResultPlan::State::Loaded) ReadLoaded(e);
+    if (e.plan.state == NodeResultPlan::State::Loaded ||
+        (e.plan.state == NodeResultPlan::State::Images && e.plan.images_loaded))
+        ReadLoaded(e);
     else if (e.plan.state == NodeResultPlan::State::Run) {
         if (e.plan.sparse) StartSparse(plot_id, e, nodes, links, owner);
         else Start(plot_id, e, owner);

@@ -237,7 +237,25 @@ struct PlotSpec {
     size_t row_from = 1, row_to = 1000;    // RowMode::Range: 1-based, inclusive
     std::vector<RowCondition> conditions;  // RowMode::Filter: all must match
     ColourMode color_mode = ColourMode::Auto;
+    // A Plot on images (TOFIX137): an image step's samples before and after
+    // it, or an image-folder Data Input's images a page at a time. A number
+    // of 0 takes the user's default (Preferences > Studio).
+    bool image_file_list = false;          // the images' file list as a table instead of the pictures
+    int image_samples = 0;                 // before and after: images shown
+    int image_size = 0;                    // before and after: a picture's longest side, px
+    int image_per_page = 0;                // gallery: images a page
+    int image_tile = 0;                    // gallery: a picture's side, px
+    int image_class = -1;                  // -1 every class, else the class index
+    enum class ImageOrder { Default, FileOrder, Random };
+    ImageOrder image_order = ImageOrder::Default;  // Random is seeded: the same images every time
+    int image_page = 0;                    // the page (gallery) or the set of samples (Other samples)
 };
+
+// The ranges of the image settings above (the Plot window and Preferences).
+constexpr int kImageSamplesMin = 1, kImageSamplesMax = 64;
+constexpr int kImageSizeMin = 32, kImageSizeMax = 512;
+constexpr int kImagePerPageMin = 4, kImagePerPageMax = 200;
+constexpr int kImageTileMin = 48, kImageTileMax = 256;
 
 // "class = 7 and pixel407 > 0" (the filter in words).
 std::string ConditionsText(const std::vector<RowCondition>& conditions);

@@ -109,6 +109,20 @@ int main() {
     const ImagePipelinePreview fixed_only = PreviewImagePipeline(file, spec, steps, {}, 4, 1);
     Check(fixed_only.error.empty() && fixed_only.draws.empty() && fixed_only.random_ops.empty(), "fixed only: no draws");
     Check(PreviewImagePipeline(file, {0, 0, ResizeMode::Exact}, steps, {}, 1, 1).error == "The graph has no Resize node.", "no Resize");
+    // No Resize in the graph (TOFIX137): the image at its own size, the
+    // longest side at most 256 px, never made larger.
+    const PreparedImageSpec big = OwnSizePreviewSpec(500, 370);
+    Check(big.width == 256 && big.height == 189 && big.mode == ResizeMode::Exact, "500 x 370 -> 256 x 189");
+    const PreparedImageSpec tall = OwnSizePreviewSpec(300, 1200);
+    Check(tall.width == 64 && tall.height == 256, "300 x 1200 -> 64 x 256");
+    const PreparedImageSpec small = OwnSizePreviewSpec(40, 30);
+    Check(small.width == 40 && small.height == 30, "a small image keeps its size");
+    Check(OwnSizePreviewSpec(0, 30).width == 0 && OwnSizePreviewSpec(-1, -1).height == 0, "no size known: none");
+    Check(OwnSizePreviewSpec(4000, 3, 256).height == 1, "a thin image keeps one row");
+    const ImagePipelinePreview own = PreviewImagePipeline(file, small, steps, {}, 0, 1);
+    Check(own.error.empty() && own.decoded.width == 40 && own.decoded.height == 30 && own.fixed.size() == 1 &&
+              own.fixed[0].width == 12,
+          "the steps run on the image at its own size: " + own.error);
     {
         std::ofstream broken(dir / "broken.png");
         broken << "not an image";

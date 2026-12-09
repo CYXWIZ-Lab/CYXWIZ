@@ -129,6 +129,13 @@ struct StudioDebuggerConfig {
 struct StudioConfig {
     bool auto_save_at_start = false;  // File > Auto Save on when the Engine starts
     bool minimap = true;              // the canvas minimap
+    // A Plot node on images (TOFIX137): what a new Plot window shows until the
+    // node's own settings change it.
+    int plot_image_samples = 8;       // before and after: images shown
+    int plot_image_size = 112;        // before and after: a picture's longest side, px
+    int plot_gallery_per_page = 24;   // gallery: images a page
+    int plot_gallery_tile = 96;       // gallery: a picture's side, px
+    bool plot_image_random = false;   // which images: random (seeded), else in file order
     bool operator==(const StudioConfig&) const = default;
 };
 

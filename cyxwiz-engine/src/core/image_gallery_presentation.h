@@ -29,14 +29,17 @@ struct Row {
 };
 
 // The first four are the grid's Sort buttons; the list's column headers
-// also sort by name, class and size on disk.
-enum class Sort { DatasetOrder, Smallest, Largest, Blurriest, Name, Class, LargestFile };
+// also sort by name, class and size on disk. Random (a Plot node's images,
+// TOFIX137) is a shuffle by `seed`: the same order for the same seed and
+// filter, on every platform.
+enum class Sort { DatasetOrder, Smallest, Largest, Blurriest, Name, Class, LargestFile, Random };
 
 struct Input {
     std::vector<Row> rows;
     std::vector<std::string> class_names;  // by class index (display names)
     std::string filter = "all";            // "all", "class:<index>", "unreadable", "fails", "reason:<reason>"
     Sort sort = Sort::DatasetOrder;
+    uint32_t seed = 0;                     // Sort::Random
     size_t page = 0;
     size_t per_page = 60;
     long long selected = -1;               // a row index, -1 none

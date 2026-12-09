@@ -8,6 +8,7 @@
 #include "../../core/arrow_dataset.h"
 #include "../../core/async_task_manager.h"
 #include "../../core/data_registry.h"
+#include "../../core/image_index.h"
 #include "../../core/live_graph_compile.h"
 #include "../../core/texture_manager.h"
 
@@ -32,102 +33,11 @@ constexpr float kDetailWidth = 300.0f;
 constexpr float kListThumb = 44.0f;
 constexpr size_t kMaxPerPage = 200;   // within the thumbnail cache
 
-std::shared_ptr<arrow::Array> Chunk(const std::shared_ptr<arrow::Table>& t, const char* name) {
-    const auto column = t->GetColumnByName(name);
-    return column && column->num_chunks() > 0 ? column->chunk(0) : nullptr;
-}
-
 // The next `width` px on this row when it fits before `right_edge`, else
 // on the next row: nothing runs off a narrow panel.
 void Flow(float width, float right_edge, float gap) {
     ImGui::SameLine(0.0f, gap);
     if (ImGui::GetCursorScreenPos().x + width > right_edge) ImGui::NewLine();
-}
-
-// What a tile shows over its picture.
-struct TileText {
-    const std::string* tag = nullptr;   // the class, bottom left
-    const std::string* name = nullptr;  // the file name, bottom right
-    const std::string* size = nullptr;  // "1023 x 768", top left
-    const std::string* flag = nullptr;  // a failed check, top right
-};
-
-// The texture coordinates that crop a thumbnail to the tile's square
-// (fill) or keep it whole (fit), and where it goes in the tile.
-void Placement(const gui::ImageThumbnails::Thumb& thumb, bool fill, const ImVec2& at, float size, ImVec2* p0, ImVec2* p1,
-               ImVec2* uv0, ImVec2* uv1) {
-    *uv0 = ImVec2(0, 0);
-    *uv1 = ImVec2(1, 1);
-    *p0 = at;
-    *p1 = ImVec2(at.x + size, at.y + size);
-    if (thumb.width <= 0 || thumb.height <= 0) return;
-    const float aspect = static_cast<float>(thumb.width) / static_cast<float>(thumb.height);
-    if (fill) {
-        if (aspect > 1.0f) *uv0 = ImVec2((1.0f - 1.0f / aspect) * 0.5f, 0.0f), *uv1 = ImVec2(1.0f - uv0->x, 1.0f);
-        else *uv0 = ImVec2(0.0f, (1.0f - aspect) * 0.5f), *uv1 = ImVec2(1.0f, 1.0f - uv0->y);
-    } else {
-        const float w = aspect >= 1.0f ? size : size * aspect;
-        const float h = aspect >= 1.0f ? size / aspect : size;
-        *p0 = ImVec2(at.x + (size - w) * 0.5f, at.y + (size - h) * 0.5f);
-        *p1 = ImVec2(p0->x + w, p0->y + h);
-    }
-}
-
-// A label on a wash of the window tone.
-void Label(ImDrawList* dl, const ImVec2& at, const std::string& text, const ImVec4& colour) {
-    const ui::Tokens& t = ui::CurrentTokens();
-    const ImVec2 size = ImGui::CalcTextSize(text.c_str());
-    dl->AddRectFilled(ImVec2(at.x - 3.0f, at.y - 1.0f), ImVec2(at.x + size.x + 3.0f, at.y + size.y + 1.0f),
-                      ui::ToU32(ui::WithAlpha(t.bg_window, 0.8f)), 3.0f);
-    dl->AddText(at, ui::ToU32(colour), text.c_str());
-}
-
-// A tile: the thumbnail (or its placeholder), its labels, hover and
-// selection washes. Returns true when clicked; `opened` on a double-click.
-bool Tile(gui::ImageThumbnails& thumbs, const ig::Row& row, float size, bool fill, const TileText& text, bool selected,
-          bool* opened = nullptr) {
-    const ui::Tokens& t = ui::CurrentTokens();
-    const ImVec2 at = ImGui::GetCursorScreenPos();
-    const bool clicked = ImGui::InvisibleButton("##tile", ImVec2(size, size));
-    const bool hovered = ImGui::IsItemHovered();
-    if (opened && hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) *opened = true;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 end(at.x + size, at.y + size);
-    const auto thumb = thumbs.Get(row.path);
-    dl->AddRectFilled(at, end, ui::ToU32(t.bg_input), 4.0f);
-    if (thumb.texture) {
-        ImVec2 p0, p1, uv0, uv1;
-        Placement(thumb, fill, at, size, &p0, &p1, &uv0, &uv1);
-        dl->AddImageRounded(thumb.texture, p0, p1, uv0, uv1, IM_COL32_WHITE, fill ? 4.0f : 0.0f);
-    } else if (thumb.failed || !row.readable) {
-        const ImVec2 icon = ImGui::CalcTextSize(ICON_FA_TRIANGLE_EXCLAMATION);
-        dl->AddText(ImVec2(at.x + (size - icon.x) * 0.5f, at.y + (size - icon.y) * 0.5f), ui::ToU32(t.caution),
-                    ICON_FA_TRIANGLE_EXCLAMATION);
-    }
-    dl->PushClipRect(at, end, true);
-    const float line = ImGui::GetTextLineHeight();
-    if (text.size && !text.size->empty()) Label(dl, ImVec2(at.x + 5.0f, at.y + 4.0f), *text.size, t.text_dim);
-    if (text.flag && !text.flag->empty()) {
-        const float w = ImGui::CalcTextSize(text.flag->c_str()).x;
-        Label(dl, ImVec2(end.x - w - 7.0f, at.y + 4.0f), *text.flag, t.caution);
-    }
-    float tag_w = 0.0f;
-    if (text.tag && !text.tag->empty()) {
-        Label(dl, ImVec2(at.x + 5.0f, end.y - line - 5.0f), *text.tag, t.text);
-        tag_w = ImGui::CalcTextSize(text.tag->c_str()).x + 12.0f;
-    }
-    if (text.name && !text.name->empty()) {
-        const float w = ImGui::CalcTextSize(text.name->c_str()).x;
-        Label(dl, ImVec2(std::max(at.x + 5.0f + tag_w, end.x - w - 7.0f), end.y - line - 5.0f), *text.name, t.text_dim);
-    }
-    dl->PopClipRect();
-    if (selected) {
-        dl->AddRectFilled(at, end, ui::ToU32(t.selection), 4.0f);
-        dl->AddRect(ImVec2(at.x + 1.0f, at.y + 1.0f), ImVec2(end.x - 1.0f, end.y - 1.0f), ui::ToU32(t.accent), 4.0f, 0, 2.0f);
-    }
-    else if (hovered) dl->AddRectFilled(at, end, ui::ToU32(t.hover), 4.0f);
-    if (hovered) ImGui::SetTooltip("%s", row.file.c_str());
-    return clicked;
 }
 
 }  // namespace
@@ -304,46 +214,7 @@ void ImageGalleryView::Refresh() {
     index_seen_ = table.get();
     ++rows_generation_;
     input_.class_names = entry ? entry->ShownClassNames() : std::vector<std::string>{};
-    input_.rows.clear();
-    if (!table) return;
-    const auto combined = table->CombineChunks().ValueOrDie();
-    const auto path = std::static_pointer_cast<arrow::StringArray>(Chunk(combined, "path"));
-    const auto file = std::static_pointer_cast<arrow::StringArray>(Chunk(combined, "file"));
-    const auto label = std::static_pointer_cast<arrow::Int32Array>(Chunk(combined, "label"));
-    const auto width = std::static_pointer_cast<arrow::Int32Array>(Chunk(combined, "width"));
-    const auto height = std::static_pointer_cast<arrow::Int32Array>(Chunk(combined, "height"));
-    const auto channels = std::static_pointer_cast<arrow::Int32Array>(Chunk(combined, "channels"));
-    const auto bytes = std::static_pointer_cast<arrow::Int64Array>(Chunk(combined, "bytes"));
-    const auto readable = std::static_pointer_cast<arrow::BooleanArray>(Chunk(combined, "readable"));
-    if (!path || !file || !label || !width || !height || !channels || !bytes || !readable) return;
-    // Quality columns, when measured.
-    const auto blur = std::static_pointer_cast<arrow::FloatArray>(Chunk(combined, "blur"));
-    const auto brightness = std::static_pointer_cast<arrow::FloatArray>(Chunk(combined, "brightness"));
-    const auto contrast = std::static_pointer_cast<arrow::FloatArray>(Chunk(combined, "contrast"));
-    const auto verdict = std::static_pointer_cast<arrow::StringArray>(Chunk(combined, "verdict"));
-    const auto duplicate_of = std::static_pointer_cast<arrow::StringArray>(Chunk(combined, "duplicate_of"));
-    const bool quality = blur && brightness && contrast && verdict && duplicate_of;
-    input_.rows.reserve(static_cast<size_t>(path->length()));
-    for (int64_t i = 0; i < path->length(); ++i) {
-        ig::Row row;
-        row.path = path->GetString(i);
-        row.file = file->GetString(i);
-        row.label = label->IsNull(i) ? -1 : label->Value(i);
-        row.width = width->IsNull(i) ? -1 : width->Value(i);
-        row.height = height->IsNull(i) ? -1 : height->Value(i);
-        row.channels = channels->IsNull(i) ? -1 : channels->Value(i);
-        row.bytes = bytes->Value(i);
-        row.readable = readable->Value(i);
-        if (quality && !verdict->IsNull(i)) {
-            row.measured = true;
-            row.blur = blur->Value(i);
-            row.brightness = brightness->Value(i);
-            row.contrast = contrast->Value(i);
-            row.verdict = verdict->GetString(i);
-            if (!duplicate_of->IsNull(i)) row.duplicate_of = duplicate_of->GetString(i);
-        }
-        input_.rows.push_back(std::move(row));
-    }
+    input_.rows = ImageGalleryRows(table);
 }
 
 const ig::View& ImageGalleryView::CurrentView() {
@@ -523,13 +394,13 @@ void ImageGalleryView::RenderGrid(const ig::View& view, float width, float heigh
         const size_t i = view.shown[k];
         if (k % static_cast<size_t>(columns_) != 0) ImGui::SameLine();
         ImGui::PushID(static_cast<int>(i));
-        TileText text;
+        ::gui::ThumbnailText text;
         text.tag = show_class_ ? &view.tags[k] : nullptr;
         text.name = show_name_ ? &input_.rows[i].file : nullptr;
         text.size = show_size_ ? &view.sizes[k] : nullptr;
         text.flag = show_flags_ ? &view.flags[k] : nullptr;
         bool opened = false;
-        if (Tile(tiles_, input_.rows[i], size, fill_, text, static_cast<long long>(i) == view.selected, &opened))
+        if (::gui::ThumbnailTile(tiles_, input_.rows[i], size, fill_, text, static_cast<long long>(i) == view.selected, &opened))
             input_.selected = static_cast<long long>(i);
         if (opened) {
             input_.selected = static_cast<long long>(i);
@@ -605,7 +476,7 @@ void ImageGalleryView::RenderList(const ig::View& view, float width, float heigh
         dl->AddRectFilled(at, ImVec2(at.x + kListThumb, at.y + kListThumb), ui::ToU32(t.bg_input), 4.0f);
         if (thumb.texture) {
             ImVec2 p0, p1, uv0, uv1;
-            Placement(thumb, true, at, kListThumb, &p0, &p1, &uv0, &uv1);
+            ::gui::ThumbnailPlacement(thumb, true, at, kListThumb, &p0, &p1, &uv0, &uv1);
             dl->AddImageRounded(thumb.texture, p0, p1, uv0, uv1, IM_COL32_WHITE, 4.0f);
         }
         const auto cell = [&](const std::string& text, const ImVec4& colour) {
@@ -688,7 +559,7 @@ void ImageGalleryView::RenderViewer(const ig::View& view) {
             if (k > 0) ImGui::SameLine();
             const size_t i = view.strip[k];
             ImGui::PushID(static_cast<int>(i));
-            if (Tile(tiles_, input_.rows[i], strip_tile, true, {}, static_cast<long long>(i) == view.selected))
+            if (::gui::ThumbnailTile(tiles_, input_.rows[i], strip_tile, true, {}, static_cast<long long>(i) == view.selected))
                 Pick(view, static_cast<long long>(i));
             ImGui::PopID();
         }
@@ -778,10 +649,10 @@ void ImageGalleryView::RenderStrip(size_t count) {
     for (size_t k = 0; k < view.shown.size(); ++k) {
         if (k % static_cast<size_t>(columns) != 0) ImGui::SameLine();
         ImGui::PushID(static_cast<int>(view.shown[k]));
-        TileText text;
+        ::gui::ThumbnailText text;
         text.tag = &view.tags[k];
         text.flag = &view.flags[k];
-        Tile(tiles_, input_.rows[view.shown[k]], kStripTile, true, text, false);
+        ::gui::ThumbnailTile(tiles_, input_.rows[view.shown[k]], kStripTile, true, text, false);
         ImGui::PopID();
     }
 }

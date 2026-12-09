@@ -6,6 +6,7 @@
 // the Dashboard (P3). Data is prepared off the UI thread.
 
 #include "column_picker.h"
+#include "plot_image_source.h"
 #include "plot_view.h"
 #include "../../core/plot/plot_prepare.h"
 
@@ -14,6 +15,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -26,6 +28,8 @@ class DataTable;
 }
 
 namespace cyxwiz::plot {
+
+class PlotImagesView;
 
 class PlotWindow {
 public:
@@ -55,6 +59,12 @@ public:
     // The plot type, columns or labels changed (saved in the node).
     std::function<void(const PlotSpec&)> on_spec_changed;
 
+    // A Plot node on images (TOFIX137): its pictures instead of a table,
+    // until File list asks for the images' list as a table. nullopt: a table.
+    void SetImageSource(const std::optional<ImageSource>& source);
+    bool ShowsImages() const { return has_images_ && !spec_.image_file_list; }
+    PlotImagesView& Images() { return *images_; }
+
     void Render();
     bool visible = false;
     // Where the window first opens (screen pixels; unset: ImGui's default),
@@ -67,6 +77,12 @@ private:
     void Rebuild();
     void Poll();
     void DrawKinds();
+    // The plot, or the reason there is none (no table).
+    void DrawTableArea(const PlotView::Options& vo);
+    // The plot types for images (plot_window_images.cpp): Before and after
+    // or Gallery, and the table kinds disabled while pictures show.
+    void DrawImageKinds();
+    void ChooseKind(const KindInfo& k);
     void DrawSettings();
     bool DrawColours(float width);
     // ROWS section (TOFIX134 P2 board 6); true when the selection changed.
@@ -97,6 +113,8 @@ private:
     size_t row_limit_ = 0, total_rows_ = 0;
     PlotSpec spec_;
     PlotView view_;
+    std::unique_ptr<PlotImagesView> images_;
+    bool has_images_ = false;
     std::future<Prepared> job_;
     // Set when the window goes: a long image job (mean per class) stops reading.
     std::shared_ptr<std::atomic<bool>> stop_ = std::make_shared<std::atomic<bool>>(false);

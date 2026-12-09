@@ -40,7 +40,7 @@ const std::vector<KindInfo>& Kinds() {
          "Y values", "Z (optional: density of rows)"},
         {Kind::Quiver, "quiver", "Quiver", Group::VectorFields, kEncX | kEncY | kEncVector, 0, false, "X values", "Y values"},
         {Kind::Stream, "stream", "Stream", Group::VectorFields, kEncX | kEncY | kEncVector, 0, false, "X values", "Y values"},
-        {Kind::Image, "image", "Image", Group::Images, kEncY, kEncColor, true, "", "Pixel columns"},
+        {Kind::Image, "image", "Image (pixel columns)", Group::Images, kEncY, kEncColor, true, "", "Pixel columns"},
         {Kind::Confusion, "confusion_matrix", "Confusion matrix", Group::ModelResults, kEncX | kEncY, 0, false, "Actual", "Predicted"},
         {Kind::Roc, "roc_curve", "ROC curve", Group::ModelResults, kEncX | kEncY, 0, false, "Actual", "Score (of the positive class)"},
         {Kind::PrCurve, "pr_curve", "Precision-recall curve", Group::ModelResults, kEncX | kEncY, 0, false, "Actual",
@@ -292,6 +292,16 @@ std::string SpecToJson(const PlotSpec& s) {
     for (const auto& c : s.conditions) rows["conditions"].push_back({{"column", c.column}, {"op", c.op}, {"value", c.value}});
     j["rows"] = rows;
     j["color_mode"] = ColourModeId(s.color_mode);
+    j["images"] = {{"file_list", s.image_file_list},
+                   {"samples", s.image_samples},
+                   {"size", s.image_size},
+                   {"per_page", s.image_per_page},
+                   {"tile", s.image_tile},
+                   {"class", s.image_class},
+                   {"order", s.image_order == PlotSpec::ImageOrder::FileOrder ? "file"
+                             : s.image_order == PlotSpec::ImageOrder::Random  ? "random"
+                                                                               : "default"},
+                   {"page", s.image_page}};
     return j.dump();
 }
 
@@ -481,6 +491,26 @@ bool SpecFromJson(const std::string& text, PlotSpec& s, std::string* problem) {
     else if (colour_mode == "groups") out.color_mode = ColourMode::Groups;
     else if (colour_mode == "scale") out.color_mode = ColourMode::Scale;
     else return fail("unknown colour mode '" + colour_mode + "'");
+    // A Plot on images (TOFIX137); 0 keeps the user's default.
+    if (j.contains("images") && j["images"].is_object()) {
+        const auto& im = j["images"];
+        const auto number = [&](const char* key, int lo, int hi) {
+            const int v = im.value(key, 0);
+            return v <= 0 ? 0 : std::clamp(v, lo, hi);
+        };
+        out.image_file_list = im.value("file_list", false);
+        out.image_samples = number("samples", kImageSamplesMin, kImageSamplesMax);
+        out.image_size = number("size", kImageSizeMin, kImageSizeMax);
+        out.image_per_page = number("per_page", kImagePerPageMin, kImagePerPageMax);
+        out.image_tile = number("tile", kImageTileMin, kImageTileMax);
+        out.image_class = std::max(-1, im.value("class", -1));
+        const std::string order = im.value("order", std::string("default"));
+        if (order == "default") out.image_order = PlotSpec::ImageOrder::Default;
+        else if (order == "file") out.image_order = PlotSpec::ImageOrder::FileOrder;
+        else if (order == "random") out.image_order = PlotSpec::ImageOrder::Random;
+        else return fail("unknown image order '" + order + "'");
+        out.image_page = std::max(0, im.value("page", 0));
+    }
     s = std::move(out);
     return true;
 }

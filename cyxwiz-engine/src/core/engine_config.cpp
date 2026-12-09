@@ -301,6 +301,12 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             const auto& s = config["studio"];
             studio_.auto_save_at_start = s.value("auto_save_at_start", false);
             studio_.minimap = s.value("minimap", true);
+            const StudioConfig defaults;
+            studio_.plot_image_samples = s.value("plot_image_samples", defaults.plot_image_samples);
+            studio_.plot_image_size = s.value("plot_image_size", defaults.plot_image_size);
+            studio_.plot_gallery_per_page = s.value("plot_gallery_per_page", defaults.plot_gallery_per_page);
+            studio_.plot_gallery_tile = s.value("plot_gallery_tile", defaults.plot_gallery_tile);
+            studio_.plot_image_random = s.value("plot_image_random", defaults.plot_image_random);
         }
         training_dashboard_ = TrainingDashboardConfig{};
         if (config.contains("training_dashboard") && config["training_dashboard"].is_object()) {
@@ -683,7 +689,13 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
         config["training_defaults"] = {
             {"frozen_batchnorm_keeps_statistics", training_defaults_.frozen_batchnorm_keeps_statistics}
         };
-        config["studio"] = {{"auto_save_at_start", studio_.auto_save_at_start}, {"minimap", studio_.minimap}};
+        config["studio"] = {{"auto_save_at_start", studio_.auto_save_at_start},
+                            {"minimap", studio_.minimap},
+                            {"plot_image_samples", studio_.plot_image_samples},
+                            {"plot_image_size", studio_.plot_image_size},
+                            {"plot_gallery_per_page", studio_.plot_gallery_per_page},
+                            {"plot_gallery_tile", studio_.plot_gallery_tile},
+                            {"plot_image_random", studio_.plot_image_random}};
         config["training_dashboard"] = {{"auto_scale", training_dashboard_.auto_scale},
                                         {"follow_current_epoch", training_dashboard_.follow_current_epoch},
                                         {"epoch_window", training_dashboard_.epoch_window},

@@ -3,7 +3,10 @@
 
 #include "toolbar.h"
 
+#include "../ui_buttons.h"
+#include "../ui_widgets.h"
 #include "../../core/engine_config.h"
+#include "../../core/plot/plot_model.h"
 
 #include <imgui.h>
 
@@ -33,6 +36,36 @@ void ToolbarPanel::RenderStudioPreferences() {
     ImGui::Spacing();
     ImGui::Checkbox("Show the canvas minimap", &studio.minimap);
     ImGui::TextDisabled("View > Minimaps > Studio Minimap (M) shows or hides it for the session.");
+
+    // A Plot node on images (TOFIX137): what a new Plot window shows; each
+    // node's window can change its own.
+    ImGui::Spacing();
+    ImGui::Text("Plot node pictures");
+    ImGui::Separator();
+    ImGui::Spacing();
+    const auto number = [](const char* label, const char* id, int* value, int min, int max, int step, const char* hint) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(label);
+        ImGui::SameLine(200.0f);
+        ui::NumberField(id, value, min, max, step, 60.0f, hint);
+    };
+    number("Before and after: images", "##plot_image_samples", &studio.plot_image_samples, plot::kImageSamplesMin,
+           plot::kImageSamplesMax, 1, "Samples a Plot node on an image step shows");
+    number("Before and after: size (px)", "##plot_image_size", &studio.plot_image_size, plot::kImageSizeMin,
+           plot::kImageSizeMax, 16, "A picture's longest side");
+    number("Gallery: images a page", "##plot_gallery_per_page", &studio.plot_gallery_per_page, plot::kImagePerPageMin,
+           plot::kImagePerPageMax, 4, "Images a Plot node on an image folder shows a page");
+    number("Gallery: size (px)", "##plot_gallery_tile", &studio.plot_gallery_tile, plot::kImageTileMin,
+           plot::kImageTileMax, 8, "A gallery picture's side");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Which images");
+    ImGui::SameLine(200.0f);
+    static const char* const kOrder[] = {"In file order", "Random"};
+    int order = studio.plot_image_random ? 1 : 0;
+    if (ui::SegmentedControl("##plot_image_order", kOrder, 2, &order)) studio.plot_image_random = order == 1;
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("What a Plot node on images shows when opened. Each node's Plot window can change its own.");
+    ImGui::PopTextWrapPos();
 
     ImGui::Spacing();
     ImGui::Text("Before Train");

@@ -550,6 +550,7 @@ if(CYXWIZ_BUILD_TESTS)
     add_executable(test_node_result_plan
         "${_cyxwiz_installer_engine_dir}/tests/test_node_result_plan.cpp"
         "${_cyxwiz_installer_engine_dir}/src/core/plot/node_result_plan.cpp"
+        "${_cyxwiz_installer_engine_dir}/src/core/data_studio_presentation.cpp"
         "${_cyxwiz_installer_engine_dir}/src/core/pipeline_type_names.cpp"
         "${_cyxwiz_installer_engine_dir}/src/core/pipeline_runtime_capabilities.cpp"
     )

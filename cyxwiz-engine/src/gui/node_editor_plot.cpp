@@ -5,16 +5,19 @@
 
 #include "icons.h"
 #include "plot/plot_node_lane.h"
+#include "plot/plot_images_view.h"
 #include "plot/plot_window.h"
 #include "dashboard/dashboard_links.h"
 #include "dashboard/dashboard_window.h"
 #include "../core/dashboard/dashboard_model.h"
+#include "../core/engine_config.h"
 #include "../core/preparation_recipe.h"
 #include "subgraph_document.h"
 #include "ui_buttons.h"
 #include "ui_tokens.h"
 
 #include <arrow/api.h>
+#include <algorithm>
 #include <imgui.h>
 #include <imnodes.h>
 #include <spdlog/spdlog.h>
@@ -38,8 +41,24 @@ ImVec4 StateColour(State s) {
     }
 }
 
+// The two lines under a Plot node on images (TOFIX137): "8 images · before
+// and after", "25,000 images · gallery".
+std::pair<std::string, std::string> ImageStatusLines(const Lane::Status& st, const cyxwiz::plot::PlotSpec& spec) {
+    if (st.state == State::Unavailable) return {"Images not loaded", st.reason};
+    const long long images = st.table ? st.table->num_rows() : 0;
+    const std::string read = st.read_at.empty() ? std::string() : " \xC2\xB7 read " + st.read_at;
+    if (st.images_gallery)
+        return {cyxwiz::plot::Thousands(images) + " images \xC2\xB7 gallery", st.feeder_name + read};
+    const int samples = std::clamp(spec.image_samples > 0 ? spec.image_samples
+                                                          : cyxwiz::core::EngineConfig::Instance().GetStudio().plot_image_samples,
+                                   cyxwiz::plot::kImageSamplesMin, cyxwiz::plot::kImageSamplesMax);
+    return {std::to_string(std::min<long long>(samples, images)) + " images \xC2\xB7 before and after",
+            "at " + st.feeder_name + ", of " + cyxwiz::plot::Thousands(images) + " in " + st.image_input_name + read};
+}
+
 // The two lines under a Plot node.
 std::pair<std::string, std::string> StatusLines(const Lane::Status& st, const cyxwiz::plot::PlotSpec& spec) {
+    if (st.images && !spec.image_file_list && st.state != State::Running) return ImageStatusLines(st, spec);
     switch (st.state) {
         case State::NotConnected: return {"Not connected", "Connect a table to plot it."};
         case State::Unavailable:
@@ -174,6 +193,19 @@ void NodeEditor::OpenPlotNode(int node_id) {
         window = std::make_shared<cyxwiz::plot::PlotWindow>("plot_node_" + std::to_string(node_id));
         window->SetSpec(SpecOf(*node));
         window->draw_header = [this, node_id]() { DrawPlotNodeHeader(node_id); };
+        // On images (TOFIX137): the graph's steps, the Data Input's dialog,
+        // Data Studio and the lane's read come from here.
+        auto& images = window->Images();
+        images.SetEditor(this);
+        images.open_node = [this](int id) { ConfigureNode(id); };
+        images.open_data_studio = [this](const std::string& dataset, bool prepare) {
+            if (open_data_studio_images_) open_data_studio_images_(dataset, prepare);
+        };
+        images.refresh_lane = [this, node_id]() {
+            if (!plot_lane_) return;
+            const auto& g = PlotGraph();
+            plot_lane_->Refresh(node_id, g.nodes, g.links, task_owner_token_);
+        };
         // The plot type, columns and labels are saved in the node.
         window->on_spec_changed = [this, node_id](const cyxwiz::plot::PlotSpec& spec) {
             if (MLNode* n = FindNodeById(node_id)) {
@@ -484,6 +516,20 @@ void NodeEditor::RenderPlotNodes() {
                 window->SetSpec(SpecOf(*node));
         }
         const Lane::Status& st = plot_lane_->StatusOf(id);
+        if (st.images) {
+            cyxwiz::plot::ImageSource source;
+            source.gallery = st.images_gallery;
+            source.node_id = st.feeder_id;
+            source.node_name = st.feeder_name;
+            source.input_id = st.image_input_id;
+            source.input_name = st.image_input_name;
+            const bool loaded = st.state != State::Unavailable && !st.dataset_name.empty();
+            source.dataset = loaded ? st.dataset_name : std::string();
+            source.reason = loaded ? std::string() : st.reason;
+            window->SetImageSource(source);
+        } else {
+            window->SetImageSource(std::nullopt);
+        }
         uint64_t& shown = plot_window_data_versions_[id];
         const bool has_data = st.table && (st.state == State::Ready || st.state == State::OutOfDate || st.state == State::Running);
         if (has_data && shown != st.data_version) {

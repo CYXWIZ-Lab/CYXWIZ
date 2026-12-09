@@ -348,6 +348,11 @@ public:
     void RunEditCommand(EditCommand command);
     // "Edit roles in Data Studio" in a Dashboard window (MainWindow opens the Profile tab).
     void SetOpenDataStudioProfileCallback(std::function<void(const std::string&)> cb) { open_data_studio_profile_ = std::move(cb); }
+    // A Plot node's images (TOFIX137): Data Studio on the images, Prepare
+    // (true: the image steps) or Explore > Images.
+    void SetOpenDataStudioImagesCallback(std::function<void(const std::string&, bool)> cb) {
+        open_data_studio_images_ = std::move(cb);
+    }
     // Shows a pattern in the Pattern Browser (the link after Save selection as pattern).
     void SetOpenPatternCallback(std::function<void(const std::string&)> cb) { open_pattern_ = std::move(cb); }
     // Add to Dashboard from Data Studio (TOFIX134 P3.11): the Dashboard nodes and
@@ -1537,6 +1542,7 @@ private:
     std::map<int, std::shared_ptr<cyxwiz::dashboard::DashboardWindow>> dashboard_windows_;
     std::map<int, uint64_t> dashboard_data_versions_;
     std::function<void(const std::string&)> open_data_studio_profile_;
+    std::function<void(const std::string&, bool)> open_data_studio_images_;
     std::function<void(const std::string&)> open_pattern_;
     struct SavePatternState {
         bool open_request = false;

@@ -55,6 +55,13 @@ public:
         bool sparse = false;           // dataset_name is sparse features (no `table`; a Dashboard reads them)
         std::string read_at;           // "16:42" when the table was read
         uint64_t data_version = 0;     // bumps when `table` changes
+        // Pictures (TOFIX137): the plot shows images, not `table` (which is
+        // then the images' file list). Not loaded: Unavailable with `reason`.
+        bool images = false;
+        bool images_gallery = false;   // the image-folder Data Input itself; else an image step (before and after)
+        int feeder_id = -1;
+        int image_input_id = -1;       // the image Data Input
+        std::string image_input_name;
     };
 
     // Each frame: finishes runs, re-plans twice a second (out of date,
