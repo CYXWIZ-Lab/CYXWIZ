@@ -3734,13 +3734,23 @@ void NodeMetadataRegistry::InitializeActivationNodes() {
         {}, NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Sigmoid, NodeCategory::Activation, "Sigmoid", ICON_FA_BOLT,
-        {"sigmoid", "logistic"}, 0, false, "Sigmoid activation", "", "",
+        {"sigmoid", "logistic"}, 0, false,
+        "Sigmoid activation: each value squeezed to 0..1",
+        "As the last operation before BCE with Logits it is left out of the trained model (the loss applies the "
+        "sigmoid itself); BCE Loss needs it right before; before Cross Entropy or Focal Loss it is warned (they "
+        "apply softmax themselves).",
+        "",
         {{"Input", PinType::Tensor, true, "Input"}},
         {{"Output", PinType::Tensor, true, "Activated"}},
         {}, NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Softmax, NodeCategory::Activation, "Softmax", ICON_FA_BOLT,
-        {"softmax", "probability"}, 0, false, "Softmax activation", "", "",
+        {"softmax", "probability"}, 0, false,
+        "Softmax activation: a probability distribution over the last axis",
+        "As the last operation before Cross Entropy or Focal Loss it is left out of the trained model (the loss "
+        "applies softmax itself); a Softmax inside the model stays. Softmax then Tensor Log gives the "
+        "log-probabilities NLL Loss takes. Over one output it is always 1, and the graph is refused.",
+        "",
         {{"Input", PinType::Tensor, true, "Input"}},
         {{"Output", PinType::Tensor, true, "Probabilities"}},
         {},
@@ -3818,7 +3828,8 @@ void NodeMetadataRegistry::InitializeActivationNodes() {
         {"hardsigmoid", "hard sigmoid", "h-sigmoid", "activation", "gate", "mobilenet"}, 0, false,
         "Hardsigmoid activation: relu6(x + 3) / 6",
         "A sigmoid made of straight pieces: 0 below -3, 1 above 3, (x + 3) / 6 between. "
-        "Cheap to compute; MobileNetV3 uses it as the gate of its Squeeze-Excitation blocks. Same as torch.nn.Hardsigmoid.",
+        "Cheap to compute; MobileNetV3 uses it as the gate of its Squeeze-Excitation blocks. Same as torch.nn.Hardsigmoid. "
+        "As the last operation before BCE with Logits it is left out of the trained model, as a Sigmoid is.",
         "Dense -> Hardsigmoid",
         {{"Input", PinType::Tensor, true, "Input"}},
         {{"Output", PinType::Tensor, true, "A value between 0 and 1"}},
@@ -3854,7 +3865,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          "optimization", "loss"},
         0, false,
         "Class or token-level cross-entropy loss", "", "",
-        {{"Logits", PinType::Tensor, true, "Class logits [N,C] or token logits [N,T,C]"},
+        {{"Logits", PinType::Tensor, true, "Raw class scores (logits) [N,C] or token scores [N,T,C]. Cross Entropy applies softmax itself: a Softmax right before it is left out of the trained model (the compile report says so on the Softmax), a Sigmoid before it is warned, and Softmax then Tensor Log trains the same. At least two outputs"},
          {"Labels", PinType::Labels, true, "Class labels [N] or token labels [N,T]"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
@@ -3869,7 +3880,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          "class imbalance", "criterion", "objective", "optimization", "loss"},
         0, false,
         "Focal loss for imbalanced multiclass classification logits", "", "",
-        {{"Logits", PinType::Tensor, true, "Class logits [N,C]"},
+        {{"Logits", PinType::Tensor, true, "Raw class scores (logits) [N,C]. Focal Loss applies softmax itself: a Softmax right before it is left out of the trained model (the compile report says so on the Softmax), and a Sigmoid before it is warned. At least two outputs"},
          {"Labels", PinType::Labels, true, "Class labels [N]"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
@@ -3920,7 +3931,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {"bce", "binary", "binary cross entropy", "classification", "criterion",
          "objective", "optimization", "loss"},
         0, false, "Binary cross-entropy loss for probability predictions", "", "",
-        {{"Predictions", PinType::Tensor, true, "Predicted probabilities"},
+        {{"Predictions", PinType::Tensor, true, "Probabilities 0..1, one per row: put a Sigmoid right before the loss. Raw scores (a layer, Tanh, ReLU) and log-probabilities are refused when the graph compiles; for raw scores use BCE with Logits"},
          {"Targets", PinType::Labels, true, "Same-shaped binary Float32 targets"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""}},
@@ -3931,7 +3942,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          "classification", "criterion", "objective", "optimization", "loss"},
         0, false,
         "Numerically stable binary cross-entropy loss for logits", "", "",
-        {{"Logits", PinType::Tensor, true, "Binary logits"},
+        {{"Logits", PinType::Tensor, true, "Raw scores (logits), one per row. BCE with Logits applies the sigmoid itself: a Sigmoid or Hardsigmoid right before it is left out of the trained model (the compile report says so on that node); Softmax then Tensor Log is refused"},
          {"Targets", PinType::Labels, true, "Same-shaped binary Float32 targets"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
@@ -3975,7 +3986,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {"nll", "negative log likelihood", "log likelihood", "classification",
          "multiclass", "criterion", "objective", "optimization", "loss"},
         0, false, "Negative log-likelihood loss for log-probability inputs", "", "",
-        {{"Log Probabilities", PinType::Tensor, true, "Log-probability predictions"},
+        {{"Log Probabilities", PinType::Tensor, true, "Log-probabilities: put Softmax then Tensor Log right before the loss. Raw scores, a Sigmoid or a Softmax alone are refused when the graph compiles; Cross Entropy does the same maths on raw scores. At least two outputs"},
          {"Labels", PinType::Labels, true, "Class labels"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},

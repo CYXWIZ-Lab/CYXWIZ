@@ -2345,11 +2345,37 @@ int main() {
     binary_dense.parameters["units"] = "1";
     nodes = {data, binary_dense, binary_loss, optimizer};
 
+    // BCE Loss takes probabilities: one raw score is refused (TOFIX242 2.7a;
+    // PyTorch refuses an input outside [0, 1]).
     config = compiler.Compile(nodes, links, true);
+    Check(!config.is_valid && HasIssueText(config, cyxwiz::IssueLevel::Error, "BCE Loss takes probabilities"),
+          "BCE loss on one raw score is refused, naming the Sigmoid it needs");
+    Check(!HasIssueText(config, "requires a single prediction output"),
+          "BCE loss on one raw score reports no output-size mismatch");
+
+    auto binary_sigmoid = Node(15,
+                               gui::NodeType::Sigmoid,
+                               "Binary Sigmoid",
+                               {Pin(1501, gui::PinType::Tensor, "Input", true)},
+                               {Pin(1502, gui::PinType::Tensor, "Output", false)});
+    const std::vector<gui::NodeLink> sigmoid_links = {
+        Link(1, 1, 101, 2, 201),
+        Link(2, 2, 202, 15, 1501),
+        Link(3, 15, 1502, 14, 1401),
+        Link(4, 1, 102, 14, 1402),
+        Link(5, 14, 1403, 5, 501),
+    };
+    config = compiler.Compile({data, binary_dense, binary_sigmoid, binary_loss, optimizer}, sigmoid_links, true);
     Check(config.is_valid,
           "BCE loss with one prediction output should compile");
     Check(!HasIssueText(config, "requires a single prediction output"),
           "BCE loss should not report output-size mismatch for one output");
+
+    // The graphs below read one raw score: BCE with Logits, the loss that
+    // takes it.
+    binary_loss.type = gui::NodeType::BCEWithLogits;
+    config = compiler.Compile({data, binary_dense, binary_loss, optimizer}, links, true);
+    Check(config.is_valid, "BCE with Logits on one raw score compiles");
 
     std::shared_ptr<arrow::Array> sensor_a;
     std::shared_ptr<arrow::Array> sensor_b;

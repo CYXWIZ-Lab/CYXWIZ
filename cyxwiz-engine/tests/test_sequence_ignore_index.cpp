@@ -84,18 +84,21 @@ size_t RealTokens() {
     return 4 + 2 + 6 + 3 + 6 + 2 + 4 + 5;
 }
 
-// Token ids -> Embedding -> LSTM over every step -> a Dense head per token,
-// the loss `loss` with ignore_index -100, Adam. The sequence contract is set
+// Token ids -> Embedding -> LSTM over every step -> a Dense head per token
+// (NLL: then Softmax and Tensor Log, the log-probabilities it takes;
+// TOFIX242 2.7a), the loss `loss` with ignore_index -100, Adam. The sequence contract is set
 // as a token-tagging Data Input and NER Sequence Builder set it, the
 // builder's ignore_index `builder_ignore`.
 cyxwiz::TrainingConfiguration TaggerConfig(NodeType loss, int builder_ignore, const fs::path& work,
                                            const std::string& name, bool loss_has_ignore = true) {
     cyxwiz::test::GraphBuilder g;
     const int data = g.Data({6}, "ner_ignore_index");
-    const int last = g.Chain(data, {g.Add(NodeType::Embedding, "Tokens", {{"num_embeddings", "32"}, {"embedding_dim", "4"}}),
-                                    g.Add(NodeType::LSTM, "Recurrent",
-                                          {{"input_size", "4"}, {"hidden_size", "3"}, {"return_sequences", "true"}}),
-                                    g.Add(NodeType::TimeDistributed, "Tags", {{"units", "3"}})});
+    int last = g.Chain(data, {g.Add(NodeType::Embedding, "Tokens", {{"num_embeddings", "32"}, {"embedding_dim", "4"}}),
+                              g.Add(NodeType::LSTM, "Recurrent",
+                                    {{"input_size", "4"}, {"hidden_size", "3"}, {"return_sequences", "true"}}),
+                              g.Add(NodeType::TimeDistributed, "Tags", {{"units", "3"}})});
+    if (loss == NodeType::NLLLoss)
+        last = g.Chain(last, {g.Add(NodeType::Softmax, "Tag probabilities"), g.Add(NodeType::TensorLog, "Log")});
     std::map<std::string, std::string> loss_params;
     if (loss_has_ignore) loss_params["ignore_index"] = "-100";
     const int loss_node = g.Add(loss, "Loss", loss_params);

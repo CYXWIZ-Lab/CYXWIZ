@@ -174,6 +174,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/run_resolver.cpp
     ${_cyxwiz_engine_src}/core/training_recipe.cpp
     ${_cyxwiz_engine_src}/core/compiled_graph_plan.cpp
+    ${_cyxwiz_engine_src}/core/loss_prediction_form.cpp
     ${_cyxwiz_engine_src}/core/code_export.cpp
     ${_cyxwiz_engine_src}/core/graph_topology_utils.cpp
     ${_cyxwiz_engine_src}/core/node_metadata_registry.cpp

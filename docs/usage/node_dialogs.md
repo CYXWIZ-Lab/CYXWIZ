@@ -441,3 +441,33 @@ manifest. Six tabs:
   the output path, rows written, columns, size and manifest. The write
   finishes even if the dialog closes; the footer's Apply saves the settings.
 - **Log**: the messages of this dialog session, with **Clear**.
+
+## Loss and last activation
+
+A loss node does not have a dialog: its settings are in Properties. What it
+takes depends on the loss, and compiling the graph checks it against the last
+operation before the loss (the last activation or layer, looking through
+**Output**, **Identity**, **Dropout**, **Flatten**, **Reshape**, **View**,
+**Squeeze** and **Unsqueeze**). The messages appear in the compile report and
+on the node.
+
+| Loss | Raw scores (a layer, Tanh, ReLU and the like) | Sigmoid, Hardsigmoid | Softmax | Softmax, then Tensor Log |
+|---|---|---|---|---|
+| Cross Entropy, Focal Loss | trains | warning: remove it | left out (info) | trains |
+| BCE with Logits | trains | left out (info) | refused | refused |
+| BCE Loss | refused: add a Sigmoid, or use BCE with Logits | trains | refused | refused |
+| NLL Loss | refused: add Softmax then Tensor Log, or use Cross Entropy | refused | refused | trains |
+| MSE, L1, Smooth L1, Huber | trains | trains | trains | trains |
+| Soft Dice, Tversky, Jaccard | warning: add a Sigmoid | trains | trains | warning |
+| Triplet, Contrastive, Cosine Embedding | no check | no check | no check | no check |
+
+- **Left out** means the loss applies that activation itself: the node stays
+  on the canvas, the trained model does not run it, and the compile report
+  says so on the node. Only the last operation is left out; a Softmax inside
+  the model (attention weights, a gate) is part of the model.
+- A Softmax over one output is always 1, so the model cannot learn: compiling
+  refuses it for every loss. Use a Sigmoid, or no activation.
+- A layer from an extension or a Python node, a merge (Add, Concatenate) or a
+  tensor operation as the last operation is not checked.
+- Cross Entropy, Focal Loss and NLL Loss need at least two outputs, and the
+  **Output** node's class count must equal the model's output width.

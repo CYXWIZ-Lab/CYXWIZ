@@ -416,6 +416,12 @@ struct TrainingConfiguration {
     // lands; `layers` remains the source for current SequentialModel training.
     CompiledGraphPlan graph_plan;
 
+    // The last activation the loss applies itself (a Softmax before Cross
+    // Entropy / Focal, a Sigmoid before BCE with Logits; loss_prediction_form.h),
+    // left out of `layers` with an Info issue on its node; -1 when none. Every
+    // code export leaves the same node out, so both train one model.
+    int output_activation_left_out_node_id = -1;
+
     // Opt-in graph-runtime nodes that are executable outside SequentialModel.
     // The compiler leaves this empty until a node group is deliberately
     // exposed. Focused backend tests may populate it directly.

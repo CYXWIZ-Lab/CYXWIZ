@@ -7,6 +7,7 @@
 #include "sample_split.h"
 #include "count_text.h"
 #include "classification_decision.h"
+#include "loss_prediction_form.h"
 #include "sequence_fusion_presentation.h"
 #include "quiet_build_log.h"
 #include "training_randomness.h"
@@ -5280,14 +5281,17 @@ TrainingConfiguration GraphCompiler::Compile(
                  errors::Compiler::UnsupportedTrainingNode);
     }
 
-    // CrossEntropy/Focal consume logits and apply softmax internally.
-    bool using_cross_entropy =
-        loss_node &&
-        (loss_node->type == gui::NodeType::CrossEntropyLoss ||
-         loss_node->type == gui::NodeType::FocalLoss);
+    // The loss against the last op on the prediction path (TOFIX242 2.7a,
+    // TRN-18): an activation the loss applies itself (a Softmax before Cross
+    // Entropy / Focal, a Sigmoid before BCE with Logits) is left out of the
+    // trained model; only that node, so a Softmax inside the model stays.
+    const LastPredictionOp last_prediction_op = FindLastPredictionOp(config.graph_plan);
+    if (loss_node && LossAppliesLastOp(loss_node->type, last_prediction_op)) {
+        config.output_activation_left_out_node_id = last_prediction_op.node_id;
+    }
 
     // Log all nodes in the graph for debugging
-    CYXWIZ_BUILDER_INFO("GraphCompiler: Processing {} nodes (using_cross_entropy={})", sorted_ids.size(), using_cross_entropy);
+    CYXWIZ_BUILDER_INFO("GraphCompiler: Processing {} nodes", sorted_ids.size());
     for (int node_id : sorted_ids) {
         const gui::MLNode* n = FindNodeById(node_id, nodes);
         if (n) {
@@ -5439,12 +5443,8 @@ TrainingConfiguration GraphCompiler::Compile(
             continue;
         }
 
-        // Skip Softmax when using a logits-based class loss.
-        // This prevents double-softmax which kills gradients
-        if (node->type == gui::NodeType::Softmax && using_cross_entropy) {
-            spdlog::warn(
-                "GraphCompiler: Softmax layer skipped - {} loss applies softmax internally",
-                config.GetLossName());
+        // The last activation the loss applies itself (an Info issue says so).
+        if (node->id == config.output_activation_left_out_node_id) {
             continue;
         }
 
@@ -5973,9 +5973,9 @@ TrainingConfiguration GraphCompiler::Compile(
     ExtractMetricSamplingConfiguration(nodes, training_path_ids, loss_node, config);
     ExtractMetricEvaluationConfiguration(nodes, links, loss_node, config);
 
-    // Set one-hot encoding if we have classification (CrossEntropy loss)
-    if (config.loss_type == gui::NodeType::CrossEntropyLoss ||
-        config.loss_type == gui::NodeType::FocalLoss) {
+    // The class-index losses (Cross Entropy, Focal, NLL): at least two
+    // outputs, and the Output node's class count is the output width.
+    if (UsesClassIndexTargets(config.loss_type)) {
         if (config.loss_type == gui::NodeType::CrossEntropyLoss) {
             config.preprocessing.has_onehot = true;
         }
@@ -6065,6 +6065,22 @@ TrainingConfiguration GraphCompiler::Compile(
         if (loss_node && loss_node->type == gui::NodeType::BCEWithLogits) {
             ValidateBCEWithLogitsPosWeight(config, *loss_node);
             ValidateLabelSmoothing(config, *loss_node);
+        }
+    }
+
+    // What the loss takes against what the last op gives (loss_prediction_form.h).
+    if (loss_node) {
+        const LossFormCheck form =
+            CheckLossPredictionForm(loss_node->type, last_prediction_op, config.output_size);
+        if (form.verdict == LossFormVerdict::LeftOut || form.verdict == LossFormVerdict::Warning ||
+            form.verdict == LossFormVerdict::Error) {
+            const IssueLevel level = form.verdict == LossFormVerdict::Error     ? IssueLevel::Error
+                                     : form.verdict == LossFormVerdict::Warning ? IssueLevel::Warning
+                                                                                : IssueLevel::Info;
+            AddIssue(config, level, form.message,
+                     form.on_last_op ? last_prediction_op.node_id : loss_node->id,
+                     form.on_last_op ? last_prediction_op.node_name : loss_node->name,
+                     errors::Compiler::LossPredictionForm);
         }
     }
 

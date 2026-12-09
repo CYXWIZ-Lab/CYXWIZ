@@ -23,6 +23,7 @@ inline constexpr const char* ColumnRolesKeepOut = "CW-C-0207";  // the Data Inpu
 inline constexpr const char* WeightColumnUnused = "CW-C-0208";  // a Weight column weighs no rows yet
 inline constexpr const char* TensorShapeMismatch = "CW-C-0301";
 inline constexpr const char* LabelOutputShapeMismatch = "CW-C-0302";
+inline constexpr const char* LossPredictionForm = "CW-C-0303";  // the loss against the last activation before it
 inline constexpr const char* InvalidParameter = "CW-C-0401";
 inline constexpr const char* InvariantViolation = "CW-C-0901";
 } // namespace Compiler
@@ -120,7 +121,7 @@ struct DiagnosticCodeDescriptor {
     const char* symbolic_name;
 };
 
-inline constexpr std::array<DiagnosticCodeDescriptor, 74> DiagnosticCodeCatalog{{
+inline constexpr std::array<DiagnosticCodeDescriptor, 75> DiagnosticCodeCatalog{{
     {Compiler::GenericIssue, "Compiler.GenericIssue"},
     {Compiler::MissingTrainingPathNode, "Compiler.MissingTrainingPathNode"},
     {Compiler::UnsupportedTrainingNode, "Compiler.UnsupportedTrainingNode"},
@@ -135,6 +136,7 @@ inline constexpr std::array<DiagnosticCodeDescriptor, 74> DiagnosticCodeCatalog{
     {Compiler::WeightColumnUnused, "Compiler.WeightColumnUnused"},
     {Compiler::TensorShapeMismatch, "Compiler.TensorShapeMismatch"},
     {Compiler::LabelOutputShapeMismatch, "Compiler.LabelOutputShapeMismatch"},
+    {Compiler::LossPredictionForm, "Compiler.LossPredictionForm"},
     {Compiler::InvalidParameter, "Compiler.InvalidParameter"},
     {Compiler::InvariantViolation, "Compiler.InvariantViolation"},
     {Runtime::PipelineMalformed, "Runtime.PipelineMalformed"},

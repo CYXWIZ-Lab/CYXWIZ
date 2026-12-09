@@ -1043,7 +1043,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Suffers from vanishing gradients in deep networks.",
         {},
         {
-            "Use only for output layer (binary)",
+            "Right before BCE Loss (which takes probabilities)",
+            "Right before BCE with Logits it is left out of the trained model: the loss applies it",
             "ReLU/GELU better for hidden layers"
         },
         "Activation"
@@ -1071,8 +1072,9 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"dim", "Dimension to apply softmax (default: -1)"}
         },
         {
-            "Use with CrossEntropyLoss (which includes Softmax)",
-            "Don't use Softmax + NLLLoss (redundant)"
+            "Right before Cross Entropy or Focal Loss it is left out of the trained model: the loss applies it",
+            "Softmax then Tensor Log gives the log-probabilities NLL Loss takes",
+            "Over one output it is always 1: use a Sigmoid for one output"
         },
         "Activation"
     };
@@ -1266,7 +1268,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
                              "replaces an NER Sequence Builder's or Data Loader's own value"}
         },
         {
-            "Don't apply Softmax before this loss",
+            "A Softmax right before it is left out of the trained model (the compile report says so)",
+            "A Sigmoid before it trains worse and is warned",
             "Use class weights for imbalanced datasets"
         },
         "Loss Functions"
@@ -1279,7 +1282,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Use BCEWithLogits for better numerical stability.",
         {},
         {
-            "Input must be in (0,1) - apply Sigmoid first",
+            "Input must be in (0,1): put a Sigmoid right before it; raw scores are refused",
             "Prefer BCEWithLogits in practice"
         },
         "Loss Functions"
@@ -1296,6 +1299,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         },
         {
             "Standard choice for binary classification",
+            "A Sigmoid right before it is left out of the trained model (the loss applies it)",
             "Works well for multi-label classification too"
         },
         "Loss Functions"
@@ -1345,8 +1349,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::NLLLoss] = {
         "Negative Log Likelihood Loss",
-        "Use with LogSoftmax output. For multi-class classification. "
-        "Usually prefer CrossEntropyLoss which combines both.",
+        "Takes log-probabilities: Softmax then Tensor Log right before it. For multi-class classification. "
+        "Usually prefer CrossEntropyLoss, the same maths on raw scores.",
         "Target: class indices (not one-hot).",
         {
             {"weight", "Class weights"},
@@ -1354,7 +1358,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
                              "metrics leave it out; it replaces an NER Sequence Builder's or Data Loader's own value"}
         },
         {
-            "Requires LogSoftmax activation before",
+            "Needs Softmax then Tensor Log right before it; anything else is refused",
             "CrossEntropyLoss is usually more convenient"
         },
         "Loss Functions"

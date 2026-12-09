@@ -3447,6 +3447,20 @@ set_target_properties(test_example_graphs_compile PROPERTIES
 )
 add_test(NAME example_graphs_compile COMMAND test_example_graphs_compile)
 
+# ===== Test: the loss against the model's last operation (TOFIX242 2.7a) =====
+add_executable(test_graph_compiler_loss_form tests/test_graph_compiler_loss_form.cpp)
+target_link_libraries(test_graph_compiler_loss_form PRIVATE cyxwiz-engine-lib cyxwiz-training-core cyxwiz-backend
+    nlohmann_json::nlohmann_json spdlog::spdlog fmt::fmt)
+target_include_directories(test_graph_compiler_loss_form PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MSVC)
+    target_link_options(test_graph_compiler_loss_form PRIVATE /STACK:4194304)
+endif()
+if(WIN32)
+    target_compile_definitions(test_graph_compiler_loss_form PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_graph_compiler_loss_form PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME graph_compiler_loss_form COMMAND test_graph_compiler_loss_form)
+
 # ===== Test: Remote job presentation (TOFIX118 P4 GUI) =====
 add_executable(test_remote_job_presentation
     tests/test_remote_job_presentation.cpp
