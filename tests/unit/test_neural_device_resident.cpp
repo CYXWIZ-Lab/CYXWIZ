@@ -1657,3 +1657,99 @@ TEST_CASE("The small networks on a provider beside ArrayFire", "[.][mlp_cost]") 
         }
     });
 }
+
+// Where ArrayFire's Conv2D spends its time, hidden from ordinary runs:
+//   cyxwiz-tests "[conv_stages]"
+// The whole layer (forward + backward) on each GPU route, and on OpenCL,
+// where no provider runs Conv2D, each stage of the layer's ArrayFire path
+// (layers/conv2d.cpp) alone: the same ArrayFire calls on the same sizes. On
+// CUDA the whole layer is the NVIDIA provider's.
+TEST_CASE("Where ArrayFire's Conv2D spends its time", "[.][conv_stages]") {
+    struct Shape {
+        const char* name;
+        int h, w, cin, cout, batch;
+    };
+    const Shape shapes[] = {
+        {"1 to 8 channels at 28x28, batch 64", 28, 28, 1, 8, 64},
+        {"3 to 16 channels at 64x64, batch 32", 64, 64, 3, 16, 32},
+        {"16 to 32 channels at 32x32, batch 32", 32, 32, 16, 32, 32},
+        {"32 to 64 channels at 16x16, batch 64", 16, 16, 32, 64, 64},
+    };
+    constexpr double kBudgetMs = 500.0;
+    constexpr int k = 3, pad = 1;
+    ForEachMeasuredRoute([&](const std::string& route) {
+        for (const Shape& s : shapes) {
+            const size_t h = static_cast<size_t>(s.h), w = static_cast<size_t>(s.w);
+            cyxwiz::Conv2DModule conv(s.cin, s.cout, k, 1, pad, true);
+            const cyxwiz::Tensor x = HostNormal({h, w, static_cast<size_t>(s.cin), static_cast<size_t>(s.batch)}, 1, 1.0f);
+            const cyxwiz::Tensor dy =
+                HostNormal({h, w, static_cast<size_t>(s.cout), static_cast<size_t>(s.batch)}, 2, 1.0f);
+            const bool provider = route == "cuda";
+            const double whole = MillisecondsEach(
+                                     [&]() {
+                                         conv.Forward(x);
+                                         conv.Backward(dy);
+                                     },
+                                     provider, kBudgetMs)
+                                     .first;
+            char line[640];
+            if (provider) {
+                std::snprintf(line, sizeof(line), "%s, %s: forward + backward %.2f ms (the provider)", route.c_str(),
+                              s.name, whole);
+                WARN(line);
+                continue;
+            }
+            const dim_t K = static_cast<dim_t>(k) * k * s.cin, P = static_cast<dim_t>(s.h) * s.w;
+            const dim_t columns_wide = P * s.batch;
+            const af::array ax = af::randn(s.h, s.w, s.cin, s.batch);
+            const af::array filters = af::randn(K, static_cast<dim_t>(s.cout));
+            const af::array ady = af::randn(s.h, s.w, s.cout, s.batch);
+            const af::array bias = af::randn(1, 1, s.cout, 1);
+            const auto columns_of = [&]() {
+                af::array patches = af::unwrap(
+                    af::pad(ax, af::dim4(pad, pad, 0, 0), af::dim4(pad, pad, 0, 0), AF_PAD_ZERO), k, k, 1, 1, 0, 0);
+                patches = af::reorder(patches, 0, 2, 1, 3);
+                return af::moddims(patches, K, columns_wide);
+            };
+            const auto gradient_columns_of = [&]() {
+                return af::moddims(af::reorder(ady, 2, 0, 1, 3), static_cast<dim_t>(s.cout), columns_wide);
+            };
+            af::array columns = columns_of();
+            af::array gradient_columns = gradient_columns_of();
+            af::array output_columns = af::matmulTN(filters, columns);
+            af::array input_columns = af::matmul(filters, gradient_columns);
+            columns.eval();
+            gradient_columns.eval();
+            output_columns.eval();
+            input_columns.eval();
+            const auto stage = [&](const auto& call) { return MillisecondsEach(call, false, kBudgetMs).first; };
+            const double unwrap_ms = stage([&]() { columns_of().eval(); });
+            const double forward_product = stage([&]() { af::matmulTN(filters, columns).eval(); });
+            const double output_ms = stage([&]() {
+                af::array output = af::reorder(af::moddims(output_columns, s.cout, s.h, s.w, s.batch), 1, 2, 0, 3);
+                output += af::tile(bias, af::dim4(s.h, s.w, 1, s.batch));
+                output.eval();
+            });
+            const double gradient_columns_ms = stage([&]() { gradient_columns_of().eval(); });
+            const double weight_product = stage([&]() { af::matmulNT(columns, gradient_columns).eval(); });
+            const double bias_ms = stage([&]() { af::sum(af::sum(af::sum(ady, 0), 1), 3).eval(); });
+            const double input_product = stage([&]() { af::matmul(filters, gradient_columns).eval(); });
+            const double fold_ms = stage([&]() {
+                const af::array patches =
+                    af::reorder(af::moddims(input_columns, static_cast<dim_t>(k) * k, s.cin, P, s.batch), 0, 2, 1, 3);
+                af::array folded = af::wrap(patches, s.h + 2 * pad, s.w + 2 * pad, k, k, 1, 1, 0, 0);
+                folded = folded(af::seq(pad, pad + s.h - 1), af::seq(pad, pad + s.w - 1), af::span, af::span);
+                folded.eval();
+            });
+            const double products = forward_product + weight_product + input_product;
+            const double rest = 2.0 * unwrap_ms + output_ms + gradient_columns_ms + bias_ms + fold_ms;
+            std::snprintf(line, sizeof(line),
+                          "%s, %s: forward + backward %.2f ms; stages %.2f ms: the three matrix products %.2f "
+                          "(forward %.2f, weight gradient %.2f, input gradient %.2f), the rest %.2f (columns %.2f "
+                          "twice, output reorder and bias %.2f, gradient columns %.2f, bias gradient %.2f, fold %.2f)",
+                          route.c_str(), s.name, whole, products + rest, products, forward_product, weight_product,
+                          input_product, rest, unwrap_ms, output_ms, gradient_columns_ms, bias_ms, fold_ms);
+            WARN(line);
+        }
+    });
+}
