@@ -141,6 +141,10 @@ struct KernelGrid {
 KernelGrid SplitKernelGrid(const std::string& text);
 // "a b c; d e f": the form ReadKernel reads.
 std::string JoinKernelGrid(const KernelGrid& grid);
+// The kernel as typed text, one row per line ("a b\nc d"), and back ("a b; c d"). Typed text is
+// stored as typed: a short row or a word stays, so validation names it instead of a 0 filling it.
+std::string KernelTextAsLines(const std::string& text);
+std::string KernelLinesAsText(const std::string& lines);
 // Keeps the top-left cells that still fit; new cells are "0". Sides 1 to kFilterKernelMaxSide.
 void ResizeKernelGrid(KernelGrid& grid, int rows, int cols);
 // The cell as a number; false when it is not one.

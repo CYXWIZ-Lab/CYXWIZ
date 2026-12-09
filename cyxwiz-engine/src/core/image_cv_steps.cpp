@@ -355,6 +355,31 @@ std::string JoinKernelGrid(const KernelGrid& grid) {
     return text;
 }
 
+std::string KernelTextAsLines(const std::string& text) {
+    std::string lines;
+    bool line_start = true;
+    for (const char ch : text) {
+        if (ch == ';' || ch == '\n') {
+            lines += '\n';
+            line_start = true;
+        } else if (!(line_start && (ch == ' ' || ch == '\t' || ch == '\r'))) {
+            lines += ch;
+            line_start = false;
+        }
+    }
+    return lines;
+}
+
+std::string KernelLinesAsText(const std::string& lines) {
+    std::string text;
+    for (const char ch : lines) {
+        if (ch == '\r') continue;
+        if (ch == '\n') text += "; ";
+        else text += ch;
+    }
+    return text;
+}
+
 void ResizeKernelGrid(KernelGrid& grid, int rows, int cols) {
     rows = std::clamp(rows, 1, kFilterKernelMaxSide);
     cols = std::clamp(cols, 1, kFilterKernelMaxSide);

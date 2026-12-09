@@ -103,16 +103,17 @@ void Properties::RenderKernelRows(MLNode& node, const cyxwiz::properties_view::S
             }
         }
     } else {
-        std::string text = cyxwiz::JoinKernelGrid(grid);
-        std::replace(text.begin(), text.end(), ';', '\n');
+        // The stored text as typed, not the grid: a short row or a word stays visible and
+        // validation names it, instead of a 0 quietly filling it.
+        const std::string text = cyxwiz::KernelTextAsLines(row.value);
         char buf[4096];
         std::strncpy(buf, text.c_str(), sizeof(buf) - 1);
         buf[sizeof(buf) - 1] = '\0';
         const float lines = static_cast<float>(std::clamp(grid.rows, 3, 8));
         if (ImGui::InputTextMultiline("##text", buf, sizeof(buf),
                                       ImVec2(avail, ImGui::GetTextLineHeight() * lines + 8.0f))) {
-            grid = cyxwiz::SplitKernelGrid(buf);
-            changed = true;
+            node.parameters[param.name] = cyxwiz::KernelLinesAsText(buf);
+            NotifyEdited();
         }
     }
     if (fits) {
@@ -121,7 +122,11 @@ void Properties::RenderKernelRows(MLNode& node, const cyxwiz::properties_view::S
             else kernel_as_text_.insert(text_key);
         }
     } else {
-        ImGui::TextColored(t.text_dim, "Too wide for a grid here: one row per line, numbers split by spaces");
+        ImGui::PushStyleColor(ImGuiCol_Text, t.text_dim);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted("Too wide for a grid here: one row per line, numbers split by spaces");
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
     }
     const std::string sum = cyxwiz::KernelSumText(grid);
     ImGui::PushStyleColor(ImGuiCol_Text, row.validation_error.empty() ? t.text_dim : t.error);

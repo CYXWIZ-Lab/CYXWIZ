@@ -290,6 +290,15 @@ int main() {
         Check(g.rows == 3 && g.cols == 3 && g.cells[5] == "0" && g.cells[6] == "6",
               "rows split by ';' or a new line, a short row padded with 0");
         Check(JoinKernelGrid(g) == "1 2 3; 4 5 0; 6 7 8", "joined in the form ReadKernel reads");
+        Check(KernelTextAsLines("1 2 3; 4 5 0;6 7 8") == "1 2 3\n4 5 0\n6 7 8",
+              "the text editor shows one row per line, no space before a row");
+        Check(KernelLinesAsText("1 2 3\r\n4 5\n") == "1 2 3; 4 5; ", "typed lines are stored as typed");
+        std::string typed_why;
+        FilterKernel typed;
+        Check(!ReadKernel(KernelLinesAsText("1 2 3\n4 5"), typed, typed_why) && typed_why.find("differ in length") != std::string::npos,
+              "a short typed row is refused, not padded");
+        Check(ReadKernel(KernelLinesAsText("1 2\n3 4\n"), typed, typed_why) && typed.rows == 2 && typed.cols == 2,
+              "an empty last line (Enter pressed) is no row");
         ResizeKernelGrid(g, 2, 4);
         Check(JoinKernelGrid(g) == "1 2 3 0; 4 5 0 0", "a resize keeps the top-left cells");
         ResizeKernelGrid(g, 0, 99);
