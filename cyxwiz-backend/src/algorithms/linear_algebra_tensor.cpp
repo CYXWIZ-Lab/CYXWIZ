@@ -4,6 +4,7 @@
 #endif
 
 #include "cyxwiz/linear_algebra.h"
+#include "arrayfire_host_values.h"
 #include "svd_device.h"
 #include <cmath>
 #include <string>
@@ -20,6 +21,17 @@
 #endif
 
 namespace cyxwiz {
+
+namespace {
+
+// An integer tensor computes in the device's floating precision: float64 where
+// the device has it, float32 otherwise (arrayfire_host_values.h).
+af::array Floating(const af::array& a) {
+    if (a.type() == af::dtype::f32 || a.type() == af::dtype::f64) return a;
+    return a.as(DeviceHasDouble() ? af::dtype::f64 : af::dtype::f32);
+}
+
+}  // namespace
 
 // ============================================================================
 // Tensor-First Operations
@@ -45,12 +57,8 @@ TensorResult LinearAlgebra::Multiply(const Tensor& A, const Tensor& B) {
     try {
         af::array aA = A.GetArrayRowMajor2D();
         af::array aB = B.GetArrayRowMajor2D();
-        if (aA.type() != af::dtype::f32 && aA.type() != af::dtype::f64) {
-            aA = aA.as(af::dtype::f64);
-        }
-        if (aB.type() != af::dtype::f32 && aB.type() != af::dtype::f64) {
-            aB = aB.as(af::dtype::f64);
-        }
+        aA = Floating(aA);
+        aB = Floating(aB);
 
         af::array aC = af::matmul(aA, aB);
         aC.eval();
@@ -75,9 +83,7 @@ TensorResult LinearAlgebra::Transpose(const Tensor& A) {
 
     try {
         af::array aA = A.GetArrayRowMajor2D();
-        if (aA.type() != af::dtype::f32 && aA.type() != af::dtype::f64) {
-            aA = aA.as(af::dtype::f64);
-        }
+        aA = Floating(aA);
 
         af::array aT = af::transpose(aA);
         aT.eval();
@@ -106,9 +112,7 @@ TensorResult LinearAlgebra::Inverse(const Tensor& A) {
 
     try {
         af::array aA = A.GetArrayRowMajor2D();
-        if (aA.type() != af::dtype::f32 && aA.type() != af::dtype::f64) {
-            aA = aA.as(af::dtype::f64);
-        }
+        aA = Floating(aA);
 
         af::array aInv = af::inverse(aA);
         aInv.eval();
@@ -132,9 +136,7 @@ ScalarResult LinearAlgebra::FrobeniusNorm(const Tensor& A) {
 
     try {
         af::array aA = A.GetArrayRowMajor2D();
-        if (aA.type() != af::dtype::f32 && aA.type() != af::dtype::f64) {
-            aA = aA.as(af::dtype::f64);
-        }
+        aA = Floating(aA);
         af::array sq = aA * aA;
         sq.eval();
         af::array flat_sq = af::flat(sq);
@@ -178,12 +180,8 @@ TensorResult LinearAlgebra::Solve(const Tensor& A, const Tensor& b) {
     try {
         af::array aA = A.GetArrayRowMajor2D();
         af::array aB = b.GetArrayRowMajor2D();
-        if (aA.type() != af::dtype::f32 && aA.type() != af::dtype::f64) {
-            aA = aA.as(af::dtype::f64);
-        }
-        if (aB.type() != af::dtype::f32 && aB.type() != af::dtype::f64) {
-            aB = aB.as(af::dtype::f64);
-        }
+        aA = Floating(aA);
+        aB = Floating(aB);
         if (b_was_vector) {
             aB = af::moddims(aB, static_cast<dim_t>(n), static_cast<dim_t>(1));
         }
@@ -232,12 +230,8 @@ TensorResult LinearAlgebra::LeastSquares(const Tensor& A, const Tensor& b) {
     try {
         af::array aA = A.GetArrayRowMajor2D();
         af::array aB = b.GetArrayRowMajor2D();
-        if (aA.type() != af::dtype::f32 && aA.type() != af::dtype::f64) {
-            aA = aA.as(af::dtype::f64);
-        }
-        if (aB.type() != af::dtype::f32 && aB.type() != af::dtype::f64) {
-            aB = aB.as(af::dtype::f64);
-        }
+        aA = Floating(aA);
+        aB = Floating(aB);
         if (b_was_vector) {
             aB = af::moddims(aB, static_cast<dim_t>(rowsB), static_cast<dim_t>(1));
         }
