@@ -337,7 +337,9 @@ bool IsInstalledRun();
 // directly (runtime::InstalledRuntimeRoot); empty for a development build.
 std::filesystem::path InstalledRuntimeRoot();
 RunFileLocations CurrentRunFileLocations();
-// engine_log.txt of this run (empty when no folder is known).
+// This Engine's own log: engine_log.txt, or engine_log-<n>.txt for the n-th
+// Engine running at the same time (core/engine_instance.h). Empty when no
+// folder is known.
 std::filesystem::path EngineLogPath();
 
 }  // namespace cyxwiz::core

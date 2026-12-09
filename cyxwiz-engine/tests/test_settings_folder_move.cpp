@@ -13,6 +13,10 @@
 #include <iterator>
 #include <string>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace {
 
 int failures = 0;
@@ -35,6 +39,15 @@ std::string Read(const fs::path& path) {
     std::ifstream file(path, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
 }
+
+#ifndef _WIN32
+// The permission bits others (group, world) have: none for a private file
+bool OwnerOnly(const fs::path& path) {
+    const auto perms = fs::status(path).permissions();
+    const auto others = fs::perms::group_all | fs::perms::others_all;
+    return (perms & others) == fs::perms::none;
+}
+#endif
 
 UserFolderEnvironment Home(const fs::path& home) {
     UserFolderEnvironment env;
@@ -81,6 +94,14 @@ int main() {
                   lines[1].find("moved the recent projects from") != std::string::npos,
               "one log line per file moved");
         Check(cyxwiz::core::MoveLegacySettingsFiles(files).empty(), "a second start moves and says nothing");
+#ifndef _WIN32
+        Check(OwnerOnly(home / ".cyxwiz" / "Engine") &&
+                  fs::status(home / ".cyxwiz" / "Engine").permissions() == fs::perms::owner_all,
+              "the moved sign-in's folder is owner-only (0700)");
+        Check(fs::status(home / ".cyxwiz" / "Engine" / "session.json").permissions() ==
+                  (fs::perms::owner_read | fs::perms::owner_write),
+              "the moved sign-in is owner read/write only (0600)");
+#endif
     }
 
     std::printf("macOS: the sign-in from Application Support\n");
@@ -102,12 +123,78 @@ int main() {
         const fs::path home = scratch / "both";
         Write(home / ".config" / "cyxwiz" / "engine" / "session.json", "old");
         Write(home / ".cyxwiz" / "Engine" / "session.json", "new");
+        Write(home / ".config" / "cyxwiz" / "recent_projects.json", "old recent");
+        Write(home / ".cyxwiz" / "recent_projects.json", "new recent");
         const auto lines = cyxwiz::core::MoveLegacySettingsFiles(
             cyxwiz::core::LegacySettingsFiles(UserFolderPlatform::Linux, Home(home)));
         Check(Read(home / ".cyxwiz" / "Engine" / "session.json") == "new", "the settings folder's sign-in is kept");
-        Check(Read(home / ".config" / "cyxwiz" / "engine" / "session.json") == "old", "the older one is left in place");
-        Check(lines.size() == 1 && lines[0].find("is left in place") != std::string::npos, "and the log says so");
+        Check(!fs::exists(home / ".config" / "cyxwiz" / "engine"),
+              "the older sign-in (a credential) is removed, with its emptied folder");
+        Check(Read(home / ".cyxwiz" / "recent_projects.json") == "new recent" &&
+                  Read(home / ".config" / "cyxwiz" / "recent_projects.json") == "old recent",
+              "the older recent projects list is left in place");
+        Check(lines.size() == 2 && lines[0].find("removed the older copy") != std::string::npos &&
+                  lines[1].find("is left in place") != std::string::npos,
+              "and the log says so for each");
     }
+
+    std::printf("a private file stays private\n");
+    {
+        const fs::path file = scratch / "private" / ".cyxwiz" / "Engine" / "session.json";
+        std::string error;
+        Check(cyxwiz::core::PrepareOwnerOnlyFile(file, error) && fs::is_regular_file(file),
+              "the sign-in file is made before it is written: " + error);
+#ifndef _WIN32
+        Check(fs::status(file.parent_path()).permissions() == fs::perms::owner_all, "its folder is 0700");
+        Check(fs::status(file).permissions() == (fs::perms::owner_read | fs::perms::owner_write), "it is 0600");
+        fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read |
+                                  fs::perms::others_read,
+                        fs::perm_options::replace);
+        fs::permissions(file.parent_path(), fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec |
+                                                fs::perms::others_read | fs::perms::others_exec,
+                        fs::perm_options::replace);
+        Write(file, "token");
+        Check(cyxwiz::core::PrepareOwnerOnlyFile(file, error) && OwnerOnly(file) && OwnerOnly(file.parent_path()) &&
+                  Read(file) == "token",
+              "an existing readable one (0644 in 0755) is made owner-only again, its content kept: " + error);
+#endif
+    }
+
+#ifndef _WIN32
+    std::printf("a link is not followed\n");
+    {
+        const fs::path home = scratch / "link";
+        Write(home / "elsewhere" / "session.json", "linked");
+        fs::create_directories(home / ".config" / "cyxwiz" / "engine");
+        fs::create_symlink(home / "elsewhere" / "session.json", home / ".config" / "cyxwiz" / "engine" / "session.json");
+        const auto lines = cyxwiz::core::MoveLegacySettingsFiles(
+            cyxwiz::core::LegacySettingsFiles(UserFolderPlatform::Linux, Home(home)));
+        Check(!fs::exists(home / ".cyxwiz" / "Engine" / "session.json") &&
+                  fs::is_symlink(home / ".config" / "cyxwiz" / "engine" / "session.json") &&
+                  Read(home / "elsewhere" / "session.json") == "linked",
+              "a linked older sign-in is left as it is");
+        Check(lines.size() == 1 && lines[0].find("is a link") != std::string::npos, "and the log says so");
+    }
+#else
+    std::printf("a move that cannot happen leaves nothing behind\n");
+    {
+        // The older file held open with no sharing: neither renamed nor copied
+        const fs::path home = scratch / "locked";
+        const fs::path old_file = home / ".config" / "cyxwiz" / "engine" / "session.json";
+        Write(old_file, "token");
+        HANDLE held = CreateFileW(old_file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                                  nullptr);
+        Check(held != INVALID_HANDLE_VALUE, "the older sign-in is held open");
+        const auto lines = cyxwiz::core::MoveLegacySettingsFiles(
+            cyxwiz::core::LegacySettingsFiles(UserFolderPlatform::Linux, Home(home)));
+        if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+        const fs::path engine = home / ".cyxwiz" / "Engine";
+        Check(!fs::exists(engine / "session.json") && !fs::exists(engine / "session.json.moving"),
+              "no sign-in, cut short or whole, and no temporary copy in the settings folder");
+        Check(Read(old_file) == "token", "the older sign-in is untouched");
+        Check(lines.size() == 1 && lines[0].find("could not be moved") != std::string::npos, "and the log says so");
+    }
+#endif
 
     std::printf("nothing to move\n");
     {

@@ -6025,6 +6025,7 @@ add_executable(test_user_folders
     tests/test_user_folders.cpp
     src/core/user_folders.cpp
     src/core/executable_directory.cpp
+    src/core/engine_instance.cpp
 )
 target_include_directories(test_user_folders PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(test_user_folders PRIVATE cyxwiz-runtime-bootstrap)

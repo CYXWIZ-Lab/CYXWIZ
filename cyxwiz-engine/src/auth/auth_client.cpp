@@ -336,8 +336,9 @@ std::string AuthClient::GetTokenStoragePath() const {
     // (no sign-in kept) when no settings folder is known.
     const auto path = cyxwiz::core::SignInFile(cyxwiz::CurrentUserFolders());
     if (path.empty()) return {};
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
+    std::string error;
+    if (!cyxwiz::core::PrepareOwnerOnlyFolder(path.parent_path(), error))
+        spdlog::warn("Sign-in folder: {}", error);
     return path.string();
 }
 
@@ -405,7 +406,13 @@ bool AuthClient::SaveSession() {
             };
         }
 
-        std::ofstream file(path);
+        // Owner read/write only before the token is written (Linux, macOS)
+        std::string private_error;
+        if (!cyxwiz::core::PrepareOwnerOnlyFile(path, private_error)) {
+            spdlog::error("The sign-in is not saved: {}", private_error);
+            return false;
+        }
+        std::ofstream file(path, std::ios::trunc);
         if (!file.is_open()) {
             spdlog::error("Failed to open session file for writing: {}", path);
             return false;

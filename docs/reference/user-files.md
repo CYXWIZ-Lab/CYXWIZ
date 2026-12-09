@@ -46,7 +46,7 @@ On Linux, `XDG_STATE_HOME` and `XDG_CACHE_HOME` replace `~/.local/state` and
 | `imgui.ini` | Settings | The window layout, the open panels and the windows of their own |
 | `tutorial_progress.json` | Settings | Which tutorials you finished |
 | `recent_projects.json`, `node_presets.json`, `node_approvals.json`, `plugin_startup.json`, `plugin_permissions.json` | Settings | Recent projects, node presets, approved Python nodes, plugins loaded at start and their permissions |
-| `Engine/session.json` | Settings | Your sign-in to the CyxWiz services, kept until you sign out |
+| `Engine/session.json` | Settings | Your sign-in to the CyxWiz services, kept until you sign out. On macOS and Linux only your user can read it (`Engine` is `0700`, the file `0600`) |
 | `python_scan.json` | Settings | The Python interpreters found at the last Python check |
 | `plugins/`, `nodes/`, `patterns/` | Settings | Your own plugins, Python nodes and patterns |
 | `engine_log.txt` | Logs | The log of this launch; `engine_log.1.txt` to `engine_log.4.txt` are the four launches before. A second Engine running at the same time writes `engine_log-2.txt` (and keeps its own four, `engine_log-2.1.txt` to `engine_log-2.4.txt`), a third `engine_log-3.txt` |
@@ -71,8 +71,10 @@ Older Engines kept two files elsewhere on macOS and Linux: the recent
 projects in `~/.config/cyxwiz`, and the sign-in in `~/.config/cyxwiz/engine`
 (Linux) or `~/Library/Application Support/CyxWiz/Engine` (macOS). The Engine
 moves them into `~/.cyxwiz` once, at start, and says so in its log. If
-`~/.cyxwiz` already has the file, it is kept and the older one is left where
-it is.
+`~/.cyxwiz` already has the file, it is kept; an older sign-in is then
+deleted, an older recent projects list is left where it is. An older file
+that is a link is not followed: it stays, and the log says so. Only the first
+running Engine moves files.
 
 ## An installed Engine
 
@@ -113,7 +115,15 @@ The first running Engine keeps `engine_log.txt` and saves the layout
 layout when it closes, so it never overwrites the first one's. The numbers
 are per log folder: two development builds in different folders are each a
 first Engine. Once the first Engine closes, the next one started is the first
-again.
+again. **Open log file** in the Console and **Help > Open Logs Folder** go to
+the Engine's own log.
+
+The lock files are how an Engine tells: each running Engine holds its own
+open, and the system lets it go when the Engine ends, also after a crash.
+They work on a local disk. On a network or synced folder (a log folder on a
+share, or synced by a cloud client) the lock may not hold across computers,
+and two Engines can then both be the first. When the Engine cannot make its
+lock file at all, it says so in the log and behaves as the first.
 
 ## Starting fresh
 
