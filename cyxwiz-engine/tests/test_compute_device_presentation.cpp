@@ -371,6 +371,54 @@ void TestRealEvidenceVerifiedProviders() {
     Check(uhd->provider->text.empty() && uhd->provider->checks.empty(), "one line, no checks");
 }
 
+const cyxwiz::ComputeDeviceCard* CardWithRoute(const std::vector<cyxwiz::ComputeDeviceCard>& cards,
+                                               cyxwiz::DeviceType type, int id) {
+    for (const auto& card : cards)
+        for (const auto& route : card.routes)
+            if (route.type == type && route.device_id == id) return &card;
+    return nullptr;
+}
+
+// A GPU below compute capability 7.5 (the GTX 1050 Ti's sm_61, read by Verify's
+// NVIDIA provider check): the reason says CUDA deprecates it; the recommended
+// route is the same as for a newer GPU.
+void TestCudaDeprecationSentence() {
+    using cyxwiz::DeviceType;
+    const std::string sentence =
+        "CUDA marks this GPU as deprecated (compute capability 6.1, below 7.5); OpenCL is the other route.";
+    const auto snapshot = RealSnapshot();
+    const auto cards = cyxwiz::BuildComputeDeviceCards(EngineInputs(snapshot));
+    const auto* gtx = CardWithRoute(cards, DeviceType::CUDA, 0);
+    Check(gtx != nullptr, "the GTX card");
+    Check(gtx->recommendation_reason.find(sentence) != std::string::npos,
+          "sm_61 is named deprecated: " + gtx->recommendation_reason);
+
+    // The same evidence for a compute capability 8.6 GPU, and for a provider that saw two CUDA devices
+    const auto rewrite = [&snapshot](const std::string& from, const std::string& to) {
+        auto inputs = EngineInputs(snapshot);
+        for (auto& input : inputs) {
+            if (!input.evidence) continue;
+            for (auto& entry : input.evidence->compute_paths) {
+                const size_t at = entry.module_version.find(from);
+                if (at != std::string::npos) entry.module_version.replace(at, from.size(), to);
+            }
+        }
+        return cyxwiz::BuildComputeDeviceCards(inputs);
+    };
+    const auto newer = rewrite("sm_61", "sm_86");
+    const auto* newer_card = CardWithRoute(newer, DeviceType::CUDA, 0);
+    Check(newer_card && newer_card->recommendation_reason.find("deprecated") == std::string::npos,
+          "no sentence at 8.6: " + (newer_card ? newer_card->recommendation_reason : std::string()));
+    Check(newer_card && newer_card->recommended_route == gtx->recommended_route && !gtx->recommended_route.empty(),
+          "the sentence leaves the recommended route as it is: " + gtx->recommended_route);
+    const auto two = rewrite("devices 1 /", "devices 2 /");
+    const auto* two_card = CardWithRoute(two, DeviceType::CUDA, 0);
+    Check(two_card && two_card->recommendation_reason.find("deprecated") == std::string::npos,
+          "no sentence when the provider read one of two CUDA devices");
+    const auto* uhd = CardWithRoute(cards, DeviceType::OPENCL, 1);
+    Check(uhd && uhd->recommendation_reason.find("deprecated") == std::string::npos, "not on another GPU's card");
+}
+
 void TestFailedCheckLeavesTheRouteVerified() {
     const auto snapshot = RealSnapshot();
     auto inputs = EngineInputs(snapshot);
@@ -593,6 +641,7 @@ int main() {
     TestEnumeratedUnverifiedRouteCanBeVerified();
     TestInstallerInputsAreReadOnly();
     TestRealEvidenceVerifiedProviders();
+    TestCudaDeprecationSentence();
     TestFailedCheckLeavesTheRouteVerified();
     TestTimedOutAndCrashedChecks();
     TestRouteVerifiedBeforeProviderChecks();
