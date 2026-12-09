@@ -125,14 +125,16 @@ void ImageRecipeView::UpdatePreviews(const TrainingConfiguration& config, const 
     const std::string key = path + "|" + ImageStepsKey(spec, config.image_augmentation, config.image_cv_steps);
     if (key == preview_key_ || task_) return;
     preview_key_ = key;
-    // Each per-batch row's draws come from the device steps up to it.
+    // Each row's picture done once (its number in the full preview), and each
+    // per-batch row's draws from the device steps up to it (ir::CutAt).
+    std::vector<std::pair<int, size_t>> once_pictures;
     std::vector<std::pair<int, image::ImageAugmentation>> cuts;
     for (const auto& row : view.rows) {
-        if (row.group != ir::Group::PerBatch || row.node_id < 0) continue;
-        image::ImageAugmentation up_to = config.image_augmentation;
-        up_to.ops.resize(std::min(up_to.ops.size(), row.ops_through));
-        if (row.node_id != config.image_mix_node_id) up_to.mix = image::BatchMix::None;
-        cuts.emplace_back(row.node_id, up_to);
+        if (row.node_id < 0 || (row.group != ir::Group::Once && row.group != ir::Group::PerBatch)) continue;
+        ir::StepCut cut = ir::CutAt(view, config, row.node_id);
+        if (!cut.found) continue;
+        if (cut.per_batch) cuts.emplace_back(row.node_id, std::move(cut.augmentation));
+        else once_pictures.emplace_back(row.node_id, cut.picture_after);
     }
     auto result = std::make_shared<Previews>();
     const image::ImageAugmentation steps = config.image_augmentation;
@@ -147,7 +149,7 @@ void ImageRecipeView::UpdatePreviews(const TrainingConfiguration& config, const 
                 result->per_row.emplace_back(node, PreviewImagePipeline(path, spec, up_to, cv_steps, kDraws, seed));
         },
         nullptr,
-        [this, alive, result, view](bool, const std::string&) {
+        [this, alive, result, view, once_pictures](bool, const std::string&) {
             if (alive.expired()) return;
             task_ = 0;
             ReleaseTextures();
@@ -169,24 +171,16 @@ void ImageRecipeView::UpdatePreviews(const TrainingConfiguration& config, const 
                 sheet_aspect_[first] = p.width > 0 ? static_cast<float>(p.height) / static_cast<float>(p.width) : 1.0f;
                 return tiles;
             };
-            // Pictures done once: one per merged step, in order; a row takes
-            // the last of its steps (a preset's ops share a row).
-            size_t picture = 0, ops_seen = 0;
-            for (const auto& row : view.rows) {
-                if (row.group == ir::Group::Resize) {
-                    if (row.node_id >= 0) row_texture_[row.node_id] = sample_texture_;
-                    continue;
-                }
-                if (row.group != ir::Group::Once) continue;
-                const size_t steps_in_row = row.opencv ? 1 : row.ops_through - ops_seen;
-                if (!row.opencv) ops_seen = row.ops_through;
-                picture += steps_in_row;
-                if (picture >= 1 && picture <= previews_->full.fixed.size() && row.node_id >= 0) {
-                    const PreviewPicture& p = previews_->full.fixed[picture - 1];
-                    const uint32_t first = keep(Upload(p));
-                    row_texture_[row.node_id] = first;
-                    if (auto tiles = sheet_of(p, first); !tiles.empty()) row_sheet_[row.node_id] = std::move(tiles);
-                }
+            // Pictures done once: a row takes the last of its steps (a
+            // preset's ops share a row).
+            for (const auto& row : view.rows)
+                if (row.group == ir::Group::Resize && row.node_id >= 0) row_texture_[row.node_id] = sample_texture_;
+            for (const auto& [node, picture] : once_pictures) {
+                if (picture < 1 || picture > previews_->full.fixed.size()) continue;
+                const PreviewPicture& p = previews_->full.fixed[picture - 1];
+                const uint32_t first = keep(Upload(p));
+                row_texture_[node] = first;
+                if (auto tiles = sheet_of(p, first); !tiles.empty()) row_sheet_[node] = std::move(tiles);
             }
             uint32_t model_input = sample_texture_;
             std::vector<ui::SheetTile> model_sheet;

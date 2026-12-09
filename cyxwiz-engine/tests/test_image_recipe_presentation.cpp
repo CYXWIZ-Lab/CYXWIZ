@@ -140,6 +140,69 @@ void CheckUnsizedStep() {
     Check(!v.known && v.rows.empty() && v.reason.find("larger") != std::string::npos, "unsized step: " + v.reason);
 }
 
+void CheckCuts() {
+    // The steps before and through a node (TOFIX137), as Prepare's pictures
+    // and the Plot node's before and after read them.
+    auto c = Graph();
+    // Image Edges (an OpenCV step) after the crop: node 8.
+    cyxwiz::CvImageStep edges;
+    edges.kind = cyxwiz::CvImageStepKind::Edges;
+    edges.position = 1;
+    edges.node_id = 8;
+    edges.node_name = "Image Edges";
+    c.image_cv_steps.push_back(edges);
+    const auto v = Build(c);
+    Check(v.known && v.rows.size() == 7 && v.rows[3].node_id == 8, "Image Edges after the crop");
+
+    const ir::StepCut resize = ir::CutAt(v, c, 1);
+    Check(resize.found && resize.group == ir::Group::Resize && resize.picture_before == 0 && resize.picture_after == 0 &&
+              resize.augmentation.ops.empty() && resize.cv_steps.empty(),
+          "Resize: the decoded picture, no steps");
+    const ir::StepCut clahe = ir::CutAt(v, c, 2);
+    Check(clahe.found && !clahe.per_batch && clahe.picture_before == 0 && clahe.picture_after == 1 &&
+              clahe.cv_steps.size() == 1 && clahe.augmentation.ops.empty(),
+          "CLAHE: from the decoded picture to the first done once");
+    const ir::StepCut crop = ir::CutAt(v, c, 3);
+    Check(crop.picture_before == 1 && crop.picture_after == 2 && crop.cv_steps.size() == 1 &&
+              crop.augmentation.ops.size() == 1,
+          "the crop: after CLAHE, its own op");
+    const ir::StepCut cut = ir::CutAt(v, c, 8);
+    Check(cut.found && cut.row == 3 && cut.group == ir::Group::Once && cut.picture_before == 2 && cut.picture_after == 3 &&
+              cut.cv_steps.size() == 2 && cut.cv_steps[1].node_id == 8 && cut.augmentation.ops.size() == 1,
+          "Image Edges: after the crop, both OpenCV steps and the crop");
+    const ir::StepCut flip = ir::CutAt(v, c, 4);
+    Check(flip.found && flip.per_batch && flip.picture_before == 3 && flip.picture_after == 3 &&
+              flip.augmentation.ops.size() == 2 && flip.cv_steps.size() == 2 &&
+              flip.augmentation.mix == img::BatchMix::None,
+          "the flip: per batch, after everything done once");
+    Check(ir::CutAt(v, c, 5).augmentation.ops.size() == 3, "the blur after the flip: three ops");
+    Check(!ir::CutAt(v, c, 99).found && !ir::CutAt(v, c, -1).found, "a node not in the image path");
+
+    // A batch mix: only its own cut keeps the mix.
+    c.image_augmentation.mix = img::BatchMix::CutMix;
+    c.image_mix_node_id = 7;
+    const auto mixed = Build(c);
+    const ir::StepCut mix = ir::CutAt(mixed, c, 7);
+    Check(mix.found && mix.mix && mix.per_batch && mix.augmentation.mix == img::BatchMix::CutMix &&
+              mix.augmentation.ops.size() == 3,
+          "the mix: every op and the mix");
+    Check(ir::CutAt(mixed, c, 4).augmentation.mix == img::BatchMix::None, "the flip leaves the mix out");
+
+    // No Resize: the steps cut the same, at the image's own size.
+    auto own = Graph();
+    own.image_preprocessing.resize_mode = cyxwiz::ResizeMode::None;
+    own.image_preprocessing.target_width = own.image_preprocessing.target_height = 0;
+    ir::Input in;
+    in.config = &own;
+    in.resize_node_id = 1;
+    Check(!ir::Build(in).known, "Build still asks for a Resize");
+    const auto steps = ir::StepsView(in);
+    Check(steps.known && steps.rows.size() == 5 && steps.rows.front().node_id == 2, "the steps without a Resize row");
+    const ir::StepCut no_resize = ir::CutAt(steps, own, 3);
+    Check(no_resize.found && no_resize.picture_before == 1 && no_resize.picture_after == 2, "the crop without a Resize");
+    Check(!ir::CutAt(steps, own, 1).found, "no Resize row to cut at");
+}
+
 void CheckNotReady() {
     ir::Input in;
     Check(!ir::Build(in).known, "no compile yet");
@@ -155,6 +218,7 @@ int main() {
     CheckMoves();
     CheckPresetAndMix();
     CheckUnsizedStep();
+    CheckCuts();
     CheckNotReady();
     std::cout << "Image recipe presentation passed\n";
     return 0;
