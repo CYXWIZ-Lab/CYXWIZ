@@ -179,6 +179,7 @@ set(ENGINE_SOURCES
     src/core/window_manager.cpp
     src/core/installer_catalog_arguments.cpp
     src/core/engine_instance.cpp
+    src/core/settings_folder_move.cpp
     src/core/arrayfire_backend_discovery_isolation.cpp
     src/core/route_qualification_service.cpp
     src/core/route_recommendation.cpp
@@ -6057,6 +6058,21 @@ set_target_properties(test_engine_instance PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 add_test(NAME test_engine_instance COMMAND test_engine_instance)
+
+# ===== Test: one settings folder on Linux and macOS, a one-time move =====
+add_executable(test_settings_folder_move
+    tests/test_settings_folder_move.cpp
+    src/core/settings_folder_move.cpp
+)
+target_include_directories(test_settings_folder_move PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_settings_folder_move PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_settings_folder_move PROPERTIES
+    CXX_STANDARD 20
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME test_settings_folder_move COMMAND test_settings_folder_move)
 
 # ===== Test: Runtime Console command registry and bounded log commands =====
 add_executable(test_runtime_console_commands

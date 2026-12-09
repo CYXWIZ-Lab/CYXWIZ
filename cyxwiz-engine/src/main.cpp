@@ -25,6 +25,7 @@
 #include "core/python_package_smoke.h"
 #include "core/user_folders.h"
 #include "core/engine_instance.h"
+#include "core/settings_folder_move.h"
 #include "gui/node_editor.h"
 #include <imgui.h>
 #include <imnodes.h>
@@ -315,6 +316,11 @@ int main(int argc, char** argv) {
     }
     if (!bytecode_set)
         spdlog::warn("Python's bytecode folder could not be set; Python may write __pycache__ beside its files");
+    // One settings folder on Linux and macOS (~/.cyxwiz): what an older Engine
+    // kept elsewhere moves once, before the sign-in and recent projects are read
+    for (const auto& line : cyxwiz::core::MoveLegacySettingsFiles(cyxwiz::core::LegacySettingsFiles(
+             cyxwiz::CurrentUserFolderPlatform(), cyxwiz::user_folders_detail::CurrentEnvironment())))
+        spdlog::info("{}", line);
     spdlog::debug("Launch working directory: {}", launch_cwd.string());
 
     spdlog::info("Starting CyxWiz Engine {} from {}", cyxwiz::GetVersionString(), exe_dir.string());

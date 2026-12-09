@@ -45,7 +45,8 @@ On Linux, `XDG_STATE_HOME` and `XDG_CACHE_HOME` replace `~/.local/state` and
 | `engine_config.json` | Settings | Your settings (Preferences). The only config file; on the first run it is seeded from the template beside the Engine when there is one |
 | `imgui.ini` | Settings | The window layout, the open panels and the windows of their own |
 | `tutorial_progress.json` | Settings | Which tutorials you finished |
-| `recent_projects.json`, `node_presets.json`, `node_approvals.json`, `plugin_startup.json`, `plugin_permissions.json` | Settings | Recent projects (on macOS and Linux in `~/.config/cyxwiz`), node presets, approved Python nodes, plugins loaded at start and their permissions |
+| `recent_projects.json`, `node_presets.json`, `node_approvals.json`, `plugin_startup.json`, `plugin_permissions.json` | Settings | Recent projects, node presets, approved Python nodes, plugins loaded at start and their permissions |
+| `Engine/session.json` | Settings | Your sign-in to the CyxWiz services, kept until you sign out |
 | `python_scan.json` | Settings | The Python interpreters found at the last Python check |
 | `plugins/`, `nodes/`, `patterns/` | Settings | Your own plugins, Python nodes and patterns |
 | `engine_log.txt` | Logs | The log of this launch; `engine_log.1.txt` to `engine_log.4.txt` are the four launches before. A second Engine running at the same time writes `engine_log-2.txt` (and keeps its own four, `engine_log-2.1.txt` to `engine_log-2.4.txt`), a third `engine_log-3.txt` |
@@ -65,6 +66,13 @@ described in [Disk caches](../concepts/disk-caches.md).
 
 On Linux the per-user installation folder (`~/.local/share/cyxwiz`) is never
 used for your files: uninstalling removes it.
+
+Older Engines kept two files elsewhere on macOS and Linux: the recent
+projects in `~/.config/cyxwiz`, and the sign-in in `~/.config/cyxwiz/engine`
+(Linux) or `~/Library/Application Support/CyxWiz/Engine` (macOS). The Engine
+moves them into `~/.cyxwiz` once, at start, and says so in its log. If
+`~/.cyxwiz` already has the file, it is kept and the older one is left where
+it is.
 
 ## An installed Engine
 
