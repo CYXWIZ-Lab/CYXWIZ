@@ -12,7 +12,7 @@
 // CYXWIZ_PLUGIN_ENTRY exports the fingerprint of the plugin's own build
 // (CyxwizPluginBuildFingerprint); the loader compares it with the Engine's
 // before any other plugin code runs. The text is
-//   "sdk=0.2;api=1.4;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=3.10"
+//   "sdk=0.2;api=1.5;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=3.10"
 // and is computed where this header is compiled: in the plugin for the
 // plugin, in the Engine for the Engine.
 
@@ -48,7 +48,15 @@ namespace cyxwiz::plugin {
 // plugin derives from change shape. A plugin whose minor is higher than the
 // Engine's is refused.
 inline constexpr int kFingerprintApiMajor = 1;
-inline constexpr int kFingerprintApiMinor = 4;
+inline constexpr int kFingerprintApiMinor = 5;
+// The oldest minor whose binary shape this Engine still reads. Raise it with
+// kFingerprintApiMinor when a type the Engine and a plugin pass to each other
+// by value changes layout (1.5: PluginManifest lost its signature field), so a
+// plugin built on the older headers is refused with "rebuild" instead of
+// being read wrongly.
+inline constexpr int kFingerprintOldestApiMinor = 5;
+static_assert(kFingerprintOldestApiMinor <= kFingerprintApiMinor,
+              "the oldest plugin API minor read cannot be newer than the one provided");
 
 inline std::string CurrentBuildFingerprint() {
 #ifdef CYXWIZ_TEST_BUILD_FINGERPRINT
@@ -125,7 +133,8 @@ std::vector<std::pair<std::string, std::string>> ParseBuildFingerprint(const std
 
 // What differs in a way that matters. Equal: sdk (major.minor), compiler,
 // stdlib, build, ptr, arrayfire and imgui (each when both name one), api
-// major; the plugin's api minor may not be newer than the Engine's.
+// major; the plugin's api minor may be neither newer than the Engine's nor
+// older than kFingerprintOldestApiMinor.
 std::vector<FingerprintDifference> CompareBuildFingerprints(const std::string& engine, const std::string& plugin);
 
 // "The plugin was built with build=debug, arrayfire=3.9; this Engine with

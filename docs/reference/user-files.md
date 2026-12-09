@@ -45,10 +45,12 @@ On Linux, `XDG_STATE_HOME` and `XDG_CACHE_HOME` replace `~/.local/state` and
 | `engine_config.json` | Settings | Your settings (Preferences). The only config file; on the first run it is seeded from the template beside the Engine when there is one |
 | `imgui.ini` | Settings | The window layout, the open panels and the windows of their own |
 | `tutorial_progress.json` | Settings | Which tutorials you finished |
-| `recent_projects.json`, `node_presets.json`, `node_approvals.json`, `plugin_startup.json`, `plugin_permissions.json` | Settings | Recent projects (on macOS and Linux in `~/.config/cyxwiz`), node presets, approved Python nodes, plugins loaded at start and their permissions |
+| `recent_projects.json`, `node_presets.json`, `node_approvals.json`, `plugin_startup.json`, `plugin_permissions.json` | Settings | Recent projects, node presets, approved Python nodes, plugins loaded at start and their permissions |
+| `Engine/session.json` | Settings | Your sign-in to the CyxWiz services, kept until you sign out. On macOS and Linux only your user can read it (`Engine` is `0700`, the file `0600`). Where the settings folder is on a file system without Unix permissions (FAT, exFAT, some network shares) it cannot be made private, so the sign-in is not kept: you sign in at each start, and the log says why once. A link in place of the file (for example from a dotfiles setup) is refused the same way: the Engine writes the sign-in only to a real file |
 | `python_scan.json` | Settings | The Python interpreters found at the last Python check |
 | `plugins/`, `nodes/`, `patterns/` | Settings | Your own plugins, Python nodes and patterns |
-| `engine_log.txt` | Logs | The log of this launch; `engine_log.1.txt` to `engine_log.4.txt` are the four launches before |
+| `engine_log.txt` | Logs | The log of this launch; `engine_log.1.txt` to `engine_log.4.txt` are the four launches before. A second Engine running at the same time writes `engine_log-2.txt` (and keeps its own four, `engine_log-2.1.txt` to `engine_log-2.4.txt`), a third `engine_log-3.txt` |
+| `engine_instance.lock`, `engine_instance-2.lock`, ... | Logs | Held by each running Engine, so the next one started knows which log is free. Leave them in place |
 | `compute/` | Machine state | The saved compute device and the route qualification evidence |
 | `Engine/debug_runs/` (`engine/debug_runs/` on Linux) | Machine state | Studio Debugger runs and the last training trace |
 | `cache/plugins/` | Caches | Copies of the plugin libraries the Engine loads |
@@ -64,6 +66,15 @@ described in [Disk caches](../concepts/disk-caches.md).
 
 On Linux the per-user installation folder (`~/.local/share/cyxwiz`) is never
 used for your files: uninstalling removes it.
+
+Older Engines kept two files elsewhere on macOS and Linux: the recent
+projects in `~/.config/cyxwiz`, and the sign-in in `~/.config/cyxwiz/engine`
+(Linux) or `~/Library/Application Support/CyxWiz/Engine` (macOS). The Engine
+moves them into `~/.cyxwiz` once, at start, and says so in its log. If
+`~/.cyxwiz` already has the file, it is kept; an older sign-in is then
+deleted, an older recent projects list is left where it is. An older file
+that is a link is not followed: it stays, and the log says so. Only the first
+running Engine moves files.
 
 ## An installed Engine
 
@@ -95,6 +106,24 @@ folder and works in it, so each build keeps its own log and layout. Python
 writes its bytecode as it always does (`__pycache__` beside the `.py`
 files). Your settings, presets, plugins and caches are in your user folders,
 as for an installed Engine.
+
+## Two Engines at once
+
+The first running Engine keeps `engine_log.txt` and saves the layout
+(`imgui.ini`). An Engine started while it runs is the second: it writes
+`engine_log-2.txt`, opens with the saved layout, and does not save its own
+layout when it closes, so it never overwrites the first one's. The numbers
+are per log folder: two development builds in different folders are each a
+first Engine. Once the first Engine closes, the next one started is the first
+again. **Open log file** in the Console and **Help > Open Logs Folder** go to
+the Engine's own log.
+
+The lock files are how an Engine tells: each running Engine holds its own
+open, and the system lets it go when the Engine ends, also after a crash.
+They work on a local disk. On a network or synced folder (a log folder on a
+share, or synced by a cloud client) the lock may not hold across computers,
+and two Engines can then both be the first. When the Engine cannot make its
+lock file at all, it says so in the log and behaves as the first.
 
 ## Starting fresh
 

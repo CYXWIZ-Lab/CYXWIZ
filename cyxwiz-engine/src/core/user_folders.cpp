@@ -2,6 +2,7 @@
 
 #include "backend_pack_platform.h"
 #include "core/engine_config.h"
+#include "core/engine_instance.h"
 #include "runtime_layout.h"
 
 namespace cyxwiz::core {
@@ -20,7 +21,7 @@ RunFileLocations CurrentRunFileLocations() {
 }
 
 std::filesystem::path EngineLogPath() {
-    return UserFile(CurrentRunFileLocations().log_dir, "engine_log.txt");
+    return UserFile(CurrentRunFileLocations().log_dir, EngineInstanceLogName(EngineInstanceNumber()));
 }
 
 }  // namespace cyxwiz::core

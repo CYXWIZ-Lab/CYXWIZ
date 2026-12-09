@@ -60,7 +60,7 @@ SB3's.
 | | Learning rate (`learning_rate`, Adam with eps 1e-5) | 0.0003 |
 | | Clip range (`clip_range`), Value clip (`clip_range_vf`, 0 off) | 0.2, 0 |
 | | Entropy weight (`ent_coef`), Value weight (`vf_coef`) | 0, 0.5 |
-| | Max gradient norm (`max_grad_norm`, over both networks; as PyTorch's `clip_grad_norm_`: a NaN norm is not refused and makes the step NaN) | 0.5 |
+| | Max gradient norm (`max_grad_norm`, over both networks, as PyTorch's `clip_grad_norm_`; 0 is off) | 0.5 |
 | | Normalise advantages (`normalize_advantage`) | on |
 | Normalise | Observations, Rewards: running statistics as SB3's VecNormalize (clip 10) | off |
 
@@ -212,6 +212,17 @@ the node it concerns:
 **Train** (F5) then runs PPO, SAC, TD3 or DQN on a worker: the toolbar shows the update and
 the steps with **Stop**, and the **RL Training Dashboard** opens. Local
 Debug does not apply to an RL graph (it runs one supervised batch).
+
+A PPO run whose gradient becomes NaN or infinite (a learning rate too high,
+or NaN or infinite rewards or observations) ends there, as a supervised run
+ends on a NaN loss: the log and the dashboard say *The gradient became
+NaN/inf at update N*, and the networks stay as they were after the last good
+update, with their optimizer state and the observation and reward
+statistics. That policy is kept, so you can play or save it. The check is
+made once per update, so update N is not reported. To put them back, each
+update keeps a copy of both networks' parameters and the Adam state (about
+three times the parameters' memory on the training device) and of the
+statistics until the update ends.
 
 ## Where it trains
 
@@ -452,13 +463,18 @@ loaded), the script stops at its first line with the reasons.
 
 ## How well it learns
 
-On 2026-11-09 with the tuned settings:
+On 2026-11-09 with the tuned settings (SB3 recorded on MuJoCo 4.0.1, 2026-12-09):
 
-| Environment | Engine (test) | SB3 2.7.1 on the same environment, 3 seeds |
+| Environment | Engine (test) | SB3 2.7.1 on the same environment |
 |---|---|---|
-| CartPole-v1, mean return 475 | 69,376 steps (test_ppo_trainer); 88,320 from the graph (test_rl_graph_training) | 59,648 / 64,256 / 72,192 |
-| InvertedPendulum-v5, mean return 950 | 122,880 steps | 120,832 / 135,168 / 161,792 |
-| HalfCheetah-v5, final mean return after 1,000,000 steps (2026-11-11, seeds 1-3, CUDA) | 4,675.9 / 5,087.8 / 3,787.0 | 2,973.2 / 4,651.1 / 4,660.6 |
+| CartPole-v1, mean return 475 | 69,376 steps (test_ppo_trainer); 88,320 from the graph (test_rl_graph_training) | 3 seeds: 59,648 / 64,256 / 72,192 |
+| InvertedPendulum-v5, mean return 950 | 122,880 steps | 10 seeds: 9 reach it, from 116,736 to 196,608 steps (median 120,832) |
+| HalfCheetah-v5, final mean return after 1,000,000 steps (2026-11-11, seeds 1-3, CUDA, MuJoCo 3.17.0) | 4,675.9 / 5,087.8 / 3,787.0 | 3 seeds: 5,115.6 / 4,834.9 / 4,812.0 (on MuJoCo 3.17.0: 2,973.2 / 4,651.1 / 4,660.6) |
+
+The Engine's HalfCheetah runs above were made on MuJoCo 3.17.0 and are not yet
+repeated on 4.0.1. Against SB3's 4.0.1 runs the gate's bar is 3,936.7 (80 % of
+their mean, 4,920.8), and seed 3's 3,787.0 lies below it; the seeds' mean,
+4,516.9, is also below SB3's lowest seed, 4,812.0.
 
 SAC, 2026-11-18/19, seeds 1-3 on CUDA (a GTX 1050 Ti, `cyxwiz-rl-stability-gate --sac`):
 
@@ -490,6 +506,44 @@ to 217.4). At these settings neither reaches a mean of 475 in 50,000 steps:
 the training episodes still explore 4 % of the time, and DQN on CartPole
 can lose what it learned late in a run (one SB3 seed fell from 252 to 42 in
 its last 5,000 steps).
+
+### The PPO stability gate
+
+Contributors check PPO against Stable-Baselines3 with two tools from a build
+tree: `cyxwiz-rl-stability-gate` trains one task and seed the way Train does
+and writes a report, and `cyxwiz-engine/tests/judge_rl_stability_gate.py`
+judges a set of reports against SB3's recorded runs in
+`ppo_sb3_curves.json`:
+
+```bash
+# InvertedPendulum needs the Simulation (MuJoCo) add-on's folder; CartPole does not
+cyxwiz-rl-stability-gate InvertedPendulum-v5 1 reports/ip_s1.json plugins/simulation/mujoco
+# ... seeds 2 to 10 the same way, then:
+python cyxwiz-engine/tests/judge_rl_stability_gate.py reports
+```
+
+The judge prints one line per task and device and exits with 1 when a
+group fails:
+
+- **CartPole-v1 and InvertedPendulum-v5** (the run stops at its target
+  return) pass when the share of seeds that reach the target is not below
+  SB3's, and the median step at which those seeds reach it lies inside SB3's
+  range (its earliest to its latest reach). A single seed outside that range
+  is printed as a report and does not fail the gate: at ten seeds, which seed
+  is slow is chance. Run InvertedPendulum on ten seeds, as SB3's ten
+  recorded seeds are.
+- **HalfCheetah-v5** (the run goes its whole 1,000,000 steps) passes when
+  every seed's final mean return is at least 80 % of SB3's mean final return
+  and the seeds' mean is at least SB3's lowest seed.
+- A group with fewer finished seeds than SB3 recorded fails, and so does a
+  run that left its expected compute path, failed or was stopped, or ran a
+  smaller step budget than SB3's. Two reports for one seed are refused.
+
+The judge takes PPO reports only. The SAC and TD3 gates are judged by hand
+from their reports: on InvertedPendulum the share of seeds reaching 950 is
+not below SB3's and no seed reaches it later than SB3's latest; on
+HalfCheetah the final-return rule above. The DQN gate compares the mean
+return over the second half of the run, as described above.
 
 ## Not yet
 

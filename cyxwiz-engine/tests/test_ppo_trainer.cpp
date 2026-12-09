@@ -4,7 +4,8 @@
 // normalised observations and rewards train, bad setups are refused with the
 // reason, and every update says how it ran (fused kernels on a provider, or
 // ArrayFire operations); a provider failing mid-run moves the run to ArrayFire
-// operations and it trains on. With a MuJoCo plugin folder as the argument it also
+// operations and it trains on; a gradient that becomes NaN ends the run with
+// the reason and the last good update's networks. With a MuJoCo plugin folder as the argument it also
 // trains InvertedPendulum-v5 (continuous) to 950. Stop is checked through
 // RLTrainingRun (test_rl_graph_training).
 //
@@ -33,6 +34,8 @@
 #include <optional>
 #include <filesystem>
 #include <functional>
+#include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -308,6 +311,140 @@ void CheckFallbackMidRun() {
     Check(finite, "every update's losses stay finite across the fallback");
 }
 
+// The values of a set of tensors, by name, read to the host
+std::map<std::string, std::vector<float>> Values(const std::map<std::string, Tensor>& tensors) {
+    std::map<std::string, std::vector<float>> out;
+    for (const auto& [name, tensor] : tensors) {
+        if (tensor.NumElements() == 0) {
+            out[name];
+            continue;
+        }
+        const float* data = tensor.ReadData<float>();
+        out[name].assign(data, data + tensor.NumElements());
+    }
+    return out;
+}
+
+// An optimizer's Adam moments (float tensors), without its per-tensor step
+// counters (compared through step_count)
+std::map<std::string, std::vector<float>> Moments(const OptimizerState& state) {
+    std::map<std::string, Tensor> moments;
+    for (const auto& [key, tensor] : state.tensors)
+        if (key.rfind("first_moment/", 0) == 0 || key.rfind("second_moment/", 0) == 0) moments.emplace(key, tensor);
+    return Values(moments);
+}
+
+bool SameStats(const rl::RunningMeanStd& a, const rl::RunningMeanStd& b) {
+    return a.mean == b.mean && a.var == b.var && a.count == b.count;
+}
+
+// A gradient that becomes NaN (rewards turned NaN from the third update's
+// rollout on) ends the run at update 3 with the reason, and everything the
+// trainer hands over stays as it was after update 2: both networks, the log
+// standard deviations, the three optimizers' state and the observation and
+// reward statistics (which the bad rollout had already learned from). A run of
+// exactly two updates with the same seeds is the reference for the networks
+// and optimizers (bit for bit on the CPU, CUDA and OpenCL; on oneAPI only the
+// step counts are compared); the policy and the statistics are compared with
+// this run's own copy at update 2, on every backend.
+void CheckNonFiniteGradientStops() {
+    auto batch = Make("cyxwiz.builtin:CartPole-v1", 4);
+    if (!batch) return;
+    // after_second / stats_after_second: the policy and its statistics as
+    // CopyPolicy gives them after update 2 of this run
+    const auto run = [&batch](int64_t timesteps, bool nan_after_two, std::map<std::string, std::vector<float>>* after_second,
+                              std::unique_ptr<rl::VecNormalize>* stats_after_second, int& updates, std::string& error,
+                              rl::PpoTrainedState& state, bool& ended_on_nan) {
+        auto config = CartPoleConfig(5);
+        config.total_timesteps = timesteps;
+        config.normalize_observations = true;
+        config.normalize_rewards = true;
+        rl::TrainingEnvironment env = Adapt(batch);
+        auto step = env.step;
+        auto steps = std::make_shared<int>(0);
+        env.step = [step, steps, nan_after_two](const float* actions,
+                                                const cyxwiz::plugin::PluginEnvironmentStepBuffers& out,
+                                                std::string& step_error) {
+            if (!step(actions, out, step_error)) return false;
+            if (nan_after_two && ++*steps > 2 * 32)
+                for (int i = 0; i < 4; ++i) out.rewards[i] = std::numeric_limits<float>::quiet_NaN();
+            return true;
+        };
+        SeedCurrentArrayFireRandomEngine(5);
+        rl::PpoTrainer trainer(std::move(env), Mlp(4, 2, 0.01f), Mlp(4, 1, 1.0f), config);
+        const bool ok = trainer.Train(
+            [&](const rl::PpoUpdateMetrics& m) {
+                updates = m.update;
+                if (m.update != 2 || !after_second) return;
+                rl::PpoPolicyCopy copy;
+                std::string copy_error;
+                Check(trainer.CopyPolicy(copy, copy_error), "the policy copies after update 2: " + copy_error);
+                *after_second = Values(copy.parameters);
+                if (stats_after_second) *stats_after_second = std::move(copy.normalizer);
+            },
+            error);
+        ended_on_nan = trainer.EndedOnNonFiniteGradient();
+        std::string take_error;
+        Check(trainer.TakeTrained(state, take_error), "the networks can be taken: " + take_error);
+        return ok;
+    };
+
+    std::map<std::string, std::vector<float>> after_second;
+    std::unique_ptr<rl::VecNormalize> stats_after_second;
+    int updates = 0;
+    std::string error;
+    rl::PpoTrainedState kept;
+    bool ended_on_nan = false;
+    const bool ok = run(5 * 4 * 32, true, &after_second, &stats_after_second, updates, error, kept, ended_on_nan);
+    Check(!ok && ended_on_nan, "a NaN gradient ends the run: " + error);
+    Check(error.find("gradient became NaN/inf at update 3") != std::string::npos,
+          "the reason names the update: " + error);
+    Check(updates == 2, "update 3 is not reported (" + std::to_string(updates) + " updates)");
+    if (!kept.policy || !kept.value || !kept.normalizer) return;
+    bool finite = true;
+    for (auto* network : {kept.policy.get(), kept.value.get()})
+        for (const auto& [name, values] : Values(network->GetParameters()))
+            for (const float v : values) finite = finite && std::isfinite(v);
+    Check(finite, "the kept networks are finite");
+    Check(!after_second.empty() && Values(kept.policy->GetParameters()) == after_second,
+          "the policy's weights stay as they were after update 2");
+    // The bad rollout's NaN rewards were learned into the reward statistics
+    // before the update failed; on every backend they are as at update 2
+    Check(stats_after_second &&
+              SameStats(kept.normalizer->ObservationStats(), stats_after_second->ObservationStats()) &&
+              SameStats(kept.normalizer->ReturnStats(), stats_after_second->ReturnStats()),
+          "the observation and reward statistics stay as they were after update 2");
+
+    int reference_updates = 0;
+    std::string reference_error;
+    rl::PpoTrainedState reference;
+    bool reference_nan = false;
+    Check(run(2 * 4 * 32, false, nullptr, nullptr, reference_updates, reference_error, reference, reference_nan) &&
+              reference_updates == 2,
+          "a run of two updates is the reference: " + reference_error);
+    if (!reference.value) return;
+
+    bool steps_same = !reference.optimizers.empty() && kept.optimizers.size() == reference.optimizers.size();
+    std::string steps;
+    for (const auto& [name, state] : reference.optimizers) {
+        const int kept_steps = kept.optimizers.count(name) ? kept.optimizers.at(name).step_count : -1;
+        steps_same = steps_same && kept_steps == state.step_count;
+        steps += " " + name + " " + std::to_string(kept_steps) + "/" + std::to_string(state.step_count);
+    }
+    Check(steps_same, "the optimizers' step counts are those after update 2 (kept/reference:" + steps + ")");
+    if (af::getActiveBackend() == AF_BACKEND_ONEAPI) return;  // not bit for bit there (see CheckCartPole)
+
+    Check(Values(kept.value->GetParameters()) == Values(reference.value->GetParameters()),
+          "the value network stays as it was after update 2");
+    Check(Values({{"log_std", kept.log_std}}) == Values({{"log_std", reference.log_std}}),
+          "the log standard deviations stay as they were after update 2");
+    bool optimizers_same = steps_same;
+    for (const auto& [name, state] : reference.optimizers)
+        optimizers_same = optimizers_same && kept.optimizers.count(name) &&
+                          !Moments(state).empty() && Moments(kept.optimizers.at(name)) == Moments(state);
+    Check(optimizers_same, "the optimizers' moments stay as they were after update 2");
+}
+
 void CheckRefusals() {
     auto batch = Make("cyxwiz.builtin:CartPole-v1", 2);
     if (!batch) return;
@@ -359,6 +496,7 @@ int main(int argc, char** argv) {
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) return EXIT_FAILURE;
     g_expected = cyxwiz::test::ReadExpectedComputePath();
     CheckRefusals();
+    CheckNonFiniteGradientStops();
     CheckCartPole();
     CheckFallbackMidRun();
     if (argc > 1) CheckPendulum(std::filesystem::absolute(argv[1]));

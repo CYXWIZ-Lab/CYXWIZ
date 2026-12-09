@@ -50,6 +50,23 @@ float ExplainedVariance(const std::vector<float>& values, const std::vector<floa
     return var_y == 0.0 ? std::numeric_limits<float>::quiet_NaN() : static_cast<float>(1.0 - variance(residual) / var_y);
 }
 
+// How many elements of the tensors are NaN or infinite, counted on the device: one read
+float NonFiniteCount(const std::vector<Tensor>& tensors) {
+    af::array count = af::constant(0.0f, 1);
+    for (const Tensor& t : tensors) {
+        if (t.NumElements() == 0) continue;
+        const af::array a = af::flat(t.GetSemanticArray());
+        count = count + af::count(af::isNaN(a) || af::isInf(a)).as(f32);
+    }
+    return Host(Tensor::FromSemanticArray(count, {1})).at(0);
+}
+
+std::map<std::string, Tensor> Clones(const std::map<std::string, Tensor>& tensors) {
+    std::map<std::string, Tensor> out;
+    for (const auto& [name, tensor] : tensors) out[name] = tensor.Clone();
+    return out;
+}
+
 }  // namespace
 
 void InitializeLikeStableBaselines3(IExecutableModel& model, float output_gain) {
@@ -144,6 +161,7 @@ bool PpoTrainer::CheckSetup(std::string& error) const {
 
 bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_update, std::string& error) {
     error.clear();
+    ended_on_nonfinite_gradient_ = false;
     if (!CheckSetup(error)) return false;
     const auto& info = environment_.info;
     const bool discrete = info.discrete_actions;
@@ -278,6 +296,10 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
         if (!environment_.reset(config_.seed, obs.data(), error)) return false;
         normalizer_->Reset(obs.data());
         while (metrics.timesteps < config_.total_timesteps && !stop_) {
+            // The observation statistics before this update's rollout learns
+            // from it: a non-finite gradient in the update puts them back with
+            // the networks (the rollout's NaN observations or rewards are in them)
+            const VecNormalize normalizer_before = *normalizer_;
             const auto update_start = std::chrono::steady_clock::now();
             double paused_seconds = 0.0;  // left out of the update's speed
             policy_->SetTraining(false);
@@ -385,6 +407,27 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
             }
             const af::array orders_device(static_cast<dim_t>(orders.size()), orders.data());
 
+            // ---- The networks and optimizers as this update starts, copied: a
+            // non-finite gradient in it puts them back (the weights stay at
+            // the last good update)
+            const auto policy_before = Clones(policy_->GetParameters());
+            const auto value_before = Clones(value_->GetParameters());
+            const Tensor log_std_before = log_std_.Clone();
+            std::map<std::string, OptimizerState> optimizers_before;
+            {
+                std::string export_error;
+                const std::pair<const char*, Optimizer*> optimizers[] = {
+                    {"policy", policy_optimizer_.get()}, {"value", value_optimizer_.get()}, {"log_std", log_std_optimizer_.get()}};
+                for (const auto& [name, optimizer] : optimizers) {
+                    OptimizerState& state = optimizers_before[name];
+                    if (!optimizer->ExportState(state, export_error)) {
+                        error = std::string("PPO: the ") + name + " optimizer's state cannot be kept: " + export_error;
+                        return false;
+                    }
+                    for (auto& [key, tensor] : state.tensors) tensor = tensor.Clone();
+                }
+            }
+
             // ---- K epochs of minibatches
             policy_->SetTraining(true);
             value_->SetTraining(true);
@@ -466,6 +509,35 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                 }
             }
 
+            // A NaN or infinite gradient norm ends the run, as a non-finite
+            // loss ends a supervised one. The weights are checked once per
+            // update, not each minibatch's norm (no read per minibatch): with
+            // Adam a non-finite gradient always leaves a non-finite weight
+            // (inf / sqrt(inf) is NaN; the clip of an infinite norm scales the
+            // infinite element by 0), and a finite one never does.
+            if (minibatches > 0) {
+                std::vector<Tensor> weights{log_std_};
+                for (IExecutableModel* network : {policy_.get(), value_.get()})
+                    for (const auto& [name, tensor] : network->GetParameters()) weights.push_back(tensor);
+                if (NonFiniteCount(weights) > 0.0f) {
+                    policy_->SetParameters(policy_before);
+                    value_->SetParameters(value_before);
+                    log_std_ = log_std_before;
+                    *normalizer_ = normalizer_before;
+                    std::string import_error;
+                    if (!policy_optimizer_->ImportState(optimizers_before.at("policy"), import_error) ||
+                        !value_optimizer_->ImportState(optimizers_before.at("value"), import_error) ||
+                        !log_std_optimizer_->ImportState(optimizers_before.at("log_std"), import_error))
+                        spdlog::warn("PPO: the optimizers' state was not put back: {}", import_error);
+                    const int bad = metrics.update + 1;
+                    error = "The gradient became NaN/inf at update " + std::to_string(bad) + "; the networks stay " +
+                            (bad == 1 ? std::string("as they started")
+                                      : "as they were after update " + std::to_string(bad - 1)) +
+                            " (a learning rate too high, or NaN or infinite rewards or observations).";
+                    ended_on_nonfinite_gradient_ = true;
+                    return false;
+                }
+            }
             if (stop_) break;  // a stopped update is not reported as one
             ++metrics.update;
             // The path as it ran: the networks, then each op with the provider

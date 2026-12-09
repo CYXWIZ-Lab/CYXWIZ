@@ -3,6 +3,7 @@
 // override, and the run files of an installed run and a development build.
 
 #include "core/user_folders.h"
+#include "core/engine_instance.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -227,6 +228,19 @@ void CheckInstalledRun() {
     SetVariable("CYXWIZ_ACTIVE_RUNTIME_ROOT", "");
 }
 
+// The log Console > Open log file and Help > Open logs open is this Engine's
+// own: a second running Engine's is engine_log-2.txt (core/engine_instance.h)
+void CheckEngineLogPathPerInstance() {
+    cyxwiz::core::SetEngineInstanceNumber(1);
+    const auto first = cyxwiz::core::EngineLogPath();
+    cyxwiz::core::SetEngineInstanceNumber(2);
+    const auto second = cyxwiz::core::EngineLogPath();
+    cyxwiz::core::SetEngineInstanceNumber(1);
+    Check(!first.empty() && first.filename() == "engine_log.txt", "the first Engine's log is engine_log.txt");
+    Check(second.filename() == "engine_log-2.txt" && second.parent_path() == first.parent_path(),
+          "a second running Engine's log is its own engine_log-2.txt");
+}
+
 }  // namespace
 
 int main() {
@@ -238,6 +252,7 @@ int main() {
     CheckNeverRelative();
     CheckOverrideAndRunFiles();
     CheckInstalledRun();
+    CheckEngineLogPathPerInstance();
     if (failures) {
         std::printf("%d user folder check(s) failed\n", failures);
         return 1;

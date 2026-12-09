@@ -139,7 +139,7 @@ add_library(cyxwiz-plugin-host STATIC
     src/plugin/registries/plugin_analytics_registry.cpp
     src/plugin/security/permission_store.cpp
     src/plugin/security/permission_requests.cpp
-    src/plugin/security/plugin_signature.cpp
+    src/plugin/security/file_hash.cpp
     src/plugin/security/safe_execute.cpp
     src/plugin/security/tweetnacl.c
     src/plugin/plugin_fingerprint.cpp
@@ -177,6 +177,9 @@ set(ENGINE_SOURCES
     src/core/child_process.cpp
     src/core/python_package_smoke.cpp
     src/core/window_manager.cpp
+    src/core/installer_catalog_arguments.cpp
+    src/core/engine_instance.cpp
+    src/core/settings_folder_move.cpp
     src/core/arrayfire_backend_discovery_isolation.cpp
     src/core/route_qualification_service.cpp
     src/core/route_recommendation.cpp
@@ -1301,6 +1304,24 @@ endif()
 if(UNIX AND NOT APPLE)
     target_link_libraries(cyxwiz-engine PRIVATE util)
 endif()
+
+# The node templates beside the executables (bin/ or bin/<config>/), kept equal
+# to the source before the Engine or tool_node_reference_dump builds: the
+# resource copy below never removes a template deleted from the source, which
+# would put retired nodes into the Engine and into the node reference.
+get_property(_cyxwiz_templates_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(_cyxwiz_templates_multi_config)
+    set(_cyxwiz_templates_dir "${CMAKE_BINARY_DIR}/bin/$<CONFIG>/resources/node_templates")
+else()
+    set(_cyxwiz_templates_dir "${CMAKE_BINARY_DIR}/bin/resources/node_templates")
+endif()
+add_custom_target(cyxwiz-node-templates
+    COMMAND ${CMAKE_COMMAND} "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/resources/node_templates"
+            "-DDEST=${_cyxwiz_templates_dir}" -P "${CMAKE_SOURCE_DIR}/cmake/CyxWizSyncFolder.cmake"
+    COMMENT "Syncing node templates..."
+    VERBATIM
+)
+add_dependencies(cyxwiz-engine cyxwiz-node-templates)
 
 # Copy resources to build directory (use cyxwiz-engine's resources, not root)
 add_custom_command(TARGET cyxwiz-engine POST_BUILD
@@ -3108,12 +3129,9 @@ set_target_properties(tool_node_reference_dump PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 # The registry reads template nodes beside the executable (not the working
-# folder): copy them, so a build of only this tool still sees every node.
-add_custom_command(TARGET tool_node_reference_dump POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-    ${CMAKE_CURRENT_SOURCE_DIR}/resources/node_templates
-    $<TARGET_FILE_DIR:tool_node_reference_dump>/resources/node_templates
-)
+# folder): cyxwiz-node-templates puts them there, so a build of only this
+# tool still sees every node, and never a template deleted from the source.
+add_dependencies(tool_node_reference_dump cyxwiz-node-templates)
 if(Python3_EXECUTABLE)
     add_test(NAME node_reference_docs
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/docs/generate_node_reference.py"
@@ -6007,6 +6025,7 @@ add_executable(test_user_folders
     tests/test_user_folders.cpp
     src/core/user_folders.cpp
     src/core/executable_directory.cpp
+    src/core/engine_instance.cpp
 )
 target_include_directories(test_user_folders PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(test_user_folders PRIVATE cyxwiz-runtime-bootstrap)
@@ -6018,6 +6037,43 @@ set_target_properties(test_user_folders PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 add_test(NAME test_user_folders COMMAND test_user_folders)
+
+# ===== Test: the add-on catalog the Engine passes to the Installer =====
+add_executable(test_installer_catalog_arguments
+    tests/test_installer_catalog_arguments.cpp
+    src/core/installer_catalog_arguments.cpp
+)
+set_target_properties(test_installer_catalog_arguments PROPERTIES
+    CXX_STANDARD 20
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME test_installer_catalog_arguments COMMAND test_installer_catalog_arguments)
+
+# ===== Test: each running Engine's own log; only the first writes the layout =====
+add_executable(test_engine_instance
+    tests/test_engine_instance.cpp
+    src/core/engine_instance.cpp
+)
+set_target_properties(test_engine_instance PROPERTIES
+    CXX_STANDARD 20
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME test_engine_instance COMMAND test_engine_instance)
+
+# ===== Test: one settings folder on Linux and macOS, a one-time move =====
+add_executable(test_settings_folder_move
+    tests/test_settings_folder_move.cpp
+    src/core/settings_folder_move.cpp
+)
+target_include_directories(test_settings_folder_move PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_settings_folder_move PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_settings_folder_move PROPERTIES
+    CXX_STANDARD 20
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME test_settings_folder_move COMMAND test_settings_folder_move)
 
 # ===== Test: Runtime Console command registry and bounded log commands =====
 add_executable(test_runtime_console_commands
@@ -8407,6 +8463,10 @@ if(Python3_EXECUTABLE)
                 "$<TARGET_FILE:cyxwiz-rl-stability-gate>"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/rl_gate_configs.json"
                 ${_cyxwiz_rl_gate_plugin_args})
+    # The PPO gate's judge keeps its rule (rate + median reach; a seed outside
+    # SB3's range is reported, not failing; TOFIX221). Python only, no build.
+    add_test(NAME rl_stability_gate_judge
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_judge_rl_stability_gate.py")
 endif()
 
 # ===== Test: what the RL surfaces say about a PPO run's device (TOFIX206) =====

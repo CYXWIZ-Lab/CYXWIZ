@@ -67,7 +67,8 @@ public:
     // An off-policy run's reports (SAC's, TD3's or DQN's) since the last call (UI thread)
     std::vector<OffPolicyUpdateMetrics> TakeOffPolicyReports();
 
-    // The policy of the last finished or stopped run (null otherwise)
+    // The policy of the last finished or stopped run, or of a PPO run that
+    // ended on a NaN or infinite gradient (its last good update); null otherwise
     std::shared_ptr<TrainedPolicy> Trained() const;
 
     // Watching the run while it trains (TOFIX212 P5), applied by the worker

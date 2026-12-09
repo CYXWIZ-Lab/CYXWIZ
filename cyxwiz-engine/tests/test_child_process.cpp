@@ -5,6 +5,11 @@
 
 #include "../src/core/child_process.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#include <shellapi.h>
+#endif
+
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -56,6 +61,24 @@ int main(int argc, char** argv) {
     Check(cyxwiz::core::RunHidden({"cyxwiz-no-such-program-for-this-test"}) == -1,
           "a program that does not exist gives -1");
     Check(cyxwiz::core::RunHidden({}) == -1, "no program gives -1");
+
+#ifdef _WIN32
+    // The same command line WindowManager::LaunchProcess builds for a detached
+    // Engine or Installer: read back by Windows as the same arguments
+    {
+        const std::vector<std::wstring> wide = {L"C:\\Program Files\\CyxWiz\\Installer.exe", L"--metadata-root",
+                                                L"D:\\test catalog\\", L"with \"quote\"", L"", L"plain",
+                                                L"a\\\\\"b", L"trailing\\"};
+        std::wstring command = cyxwiz::core::WindowsCommandLine(wide);
+        int count = 0;
+        LPWSTR* parsed = CommandLineToArgvW(command.c_str(), &count);
+        bool same = parsed && count == static_cast<int>(wide.size());
+        for (int i = 0; same && i < count; ++i) same = wide[static_cast<size_t>(i)] == parsed[i];
+        if (parsed) LocalFree(parsed);
+        Check(same, "a Windows command line reads back as the same arguments (a folder with a space and a trailing "
+                    "backslash stays one argument)");
+    }
+#endif
 
     if (failures) return 1;
     std::cout << "child process: arguments, stdout, exit code, missing program. OK\n";

@@ -306,7 +306,19 @@ bool RLTrainingRun::TrainPpo(const std::shared_ptr<plugin::EnvironmentBatch>& ba
         trainer_ = nullptr;
     }
     EndRawWatch(*batch, raw_shown);
-    if (!ok) return false;
+    if (!ok) {
+        // A gradient that became NaN or infinite ends the run with the last
+        // good update's networks: they stay for playback and Save
+        if (trainer.EndedOnNonFiniteGradient() && !history.empty()) {
+            PpoTrainedState state;
+            std::string take_error;
+            if (trainer.TakeTrained(state, take_error))
+                trained = MakeTrainedPolicy(c, graph_json_, std::move(state), std::move(history));
+            else
+                spdlog::warn("PPO: the last good networks are not kept: {}", take_error);
+        }
+        return false;
+    }
     // The policy stays for playback and Save (a run stopped before its first update has none)
     if (history.empty()) return true;
     PpoTrainedState state;
@@ -519,12 +531,19 @@ void RLTrainingRun::Run() {
         std::shared_ptr<TrainedPolicy> trained;
         const bool ok = off_policy ? TrainOffPolicy(batch, std::move(env), preview_network, trained, error)
                                    : TrainPpo(batch, std::move(env), preview_network, trained, error);
-        if (!ok) return fail(error);
         if (trained) {
             if (const auto* active = cyxwiz::Device::GetCurrentDevice()) {  // where its networks live
                 trained->device_type = active->GetType();
                 trained->device_id = active->GetDeviceId();
             }
+        }
+        if (!ok) {
+            // A failed run keeps a policy only when it ended on a non-finite gradient (its last good update)
+            if (trained) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                trained_ = std::move(trained);
+            }
+            return fail(error);
         }
         // The run's record: what was expected, what was planned and what ran.
         // One outcome line: information when the run kept to its expected

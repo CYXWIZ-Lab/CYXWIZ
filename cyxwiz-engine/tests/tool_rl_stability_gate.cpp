@@ -4,7 +4,9 @@
 // the run's reports and outcome as JSON; the gate compares them with
 // Stable-Baselines3 on the same environments
 // (resources/rl_reference/ppo_sb3_curves.json, sac_sb3_curves.json, td3_sb3_curves.json,
-// dqn_sb3_curves.json).
+// dqn_sb3_curves.json). tests/judge_rl_stability_gate.py judges a set of PPO
+// reports (rate + median reach on the tasks that stop at their target, the
+// final return on HalfCheetah; owner's rule of 2026-12-09, TOFIX221).
 //
 //   cyxwiz-rl-stability-gate [--sac | --td3 | --dqn] <task> <seed> <output.json> [<environment plugin folder>]
 //
