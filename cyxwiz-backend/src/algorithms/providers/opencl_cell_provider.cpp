@@ -2379,7 +2379,7 @@ public:
                 " is below the OpenCL tenant retention floor (hidden >= " +
                 std::to_string(retention_floor) +
                 "): the tenant measured 0.82x of native CPU at hidden=8 and "
-                "2.4x at hidden=16 (track68, 2026-09-23), so tiny layers stay "
+                "2.4x at hidden=16, so tiny layers stay "
                 "on the portable path";
             return capability;
         }
