@@ -41,9 +41,9 @@ None: the node starts a branch of the graph.
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| file_path | `file_path` | File | (empty) | `*.csv;*.tsv;*.parquet;*.feather;*.fea;*.arrow;*.ipc;*.zip` | The run | Initial file selected by the dialog. |
-| file_type | `file_type` | Choice | `auto` | `auto`, `csv`, `tsv`, `parquet`, `feather`, `arrow`, `ipc`, `zip_text` | The run | Input format. |
-| archive_member | `archive_member` | Text | (empty) |   | The run | Exact ZIP member paths, one per line; original UTF-8 rows in selection order with SHA-256 provenance; up to 4096 selections / 64 MiB combined text. |
+| file_path | `file_path` | File | (empty) | `*.csv;*.tsv;*.parquet;*.feather;*.fea;*.arrow;*.ipc;*.zip;*.txt` | The run | Initial file selected by the dialog. |
+| file_type | `file_type` | Choice | `auto` | `auto`, `csv`, `tsv`, `parquet`, `feather`, `arrow`, `ipc`, `zip_text`, `txt` | The run | Input format. |
+| archive_member | `archive_member` | Text | (empty) |   | The run | ZIP text: exact member paths, one per line; original UTF-8 rows in selection order with SHA-256 provenance; up to 4096 selections / 64 MiB combined text. Text file in a ZIP: the one file to read (empty = the ZIP's only file) |
 | configured | `configured` | On / off | `false` |   | The editor only | Whether the dialog has applied a source contract. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
