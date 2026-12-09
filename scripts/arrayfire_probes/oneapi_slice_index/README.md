@@ -4,6 +4,9 @@ A standalone reproducer for an ArrayFire oneAPI backend bug, filed upstream on 2
 https://github.com/arrayfire/arrayfire/issues/3733. It depends on ArrayFire only. When a release fixes
 it, run the probe with `oneapi`.
 
+Upstream closed the issue on 2026-12-08: fixed in ArrayFire 3.10.1 (commit `077b8b1d9`). The same
+commit fixes a second case, which is also wrong on OpenCL in 3.10.0: see `../index_array_slice`.
+
 ## Summary
 
 On the oneAPI backend, indexing a 1-D array that is a slice with a non-zero offset (for example

@@ -4,7 +4,7 @@ Problems we know about in CyxWiz Studio, mostly in the GPU runtimes it builds on
 which devices are affected, and what to do. Each entry says whether CyxWiz already works around it.
 This file ships with every release package, next to `LICENSE`.
 
-Last updated: 2026-11-25.
+Last updated: 2026-12-09.
 
 ## GPU runtimes
 
@@ -39,8 +39,26 @@ Last updated: 2026-11-25.
 - **If you write your own ArrayFire code** for oneAPI: index slices with `af::lookup`, or
   `copy()` the slice first.
 - **Status:** reported upstream as
-  [arrayfire/arrayfire#3733](https://github.com/arrayfire/arrayfire/issues/3733).
+  [arrayfire/arrayfire#3733](https://github.com/arrayfire/arrayfire/issues/3733) and fixed in
+  ArrayFire 3.10.1. CyxWiz still ships ArrayFire 3.10.0, so the workaround stays for now.
   The reproducer is in the source repository: `scripts/arrayfire_probes/oneapi_slice_index`.
+
+### ArrayFire OpenCL and oneAPI: an index array that is a slice is read from its start
+
+- **Affects:** the OpenCL and oneAPI compute routes, ArrayFire 3.10.0. Seen on Intel Iris Xe.
+  CUDA and the CPU route are not affected.
+- **What happens:** when an index array is itself a slice with a non-zero offset, such as
+  `order(af::seq(8, 11))` with `order` holding unsigned indices, using it as an index
+  (`data(part)`, `matrix(part, af::span)`, `target(part) = values`) takes the indices from the
+  start of the whole index array. `af::lookup(data, part)` is right.
+- **Effect in CyxWiz:** none found. CyxWiz picks rows with `af::lookup` wherever the index is a
+  slice (minibatches cut from a shuffled order in GloVe and PPO training, k-means' first centres).
+- **If you write your own ArrayFire code** (Python scripts, plugins): use `af::lookup`, or
+  `copy()` the index slice first. A typical place to meet it is cutting minibatches out of a
+  shuffled order.
+- **Status:** fixed in ArrayFire 3.10.1 by the same change as the issue above. CyxWiz still ships
+  ArrayFire 3.10.0. The reproducer is in the source repository:
+  `scripts/arrayfire_probes/index_array_slice`.
 
 ### oneAPI does not run on Intel UHD 630
 
