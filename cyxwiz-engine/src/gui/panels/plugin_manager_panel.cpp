@@ -10,6 +10,7 @@
 #include "../ui_buttons.h"
 #include "../ui_widgets.h"
 #include "../python_bundle_ui.h"
+#include "../../core/installer_catalog_arguments.h"
 #include "../../core/user_folders.h"
 #include "../../core/window_manager.h"
 #include "../../extension/python/python_node_provider.h"
@@ -22,6 +23,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -617,6 +619,8 @@ void PluginManagerPanel::RenderRefusedCard(const plugin::PackRefusal& refusal) {
             args.push_back("--select");
             args.push_back(refusal.pack_id);
         }
+        // An Engine started with a test or local catalog passes it on
+        args = core::WithInstallerCatalog(std::move(args), core::EngineInstallerCatalog());
         if (core::WindowManager::LaunchExecutable(installer.program, args)) {
             repair_problem_.erase(key);
             spdlog::info("Opened the CyxWiz Installer to repair add-on {}", refusal.title);

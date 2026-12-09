@@ -177,6 +177,7 @@ set(ENGINE_SOURCES
     src/core/child_process.cpp
     src/core/python_package_smoke.cpp
     src/core/window_manager.cpp
+    src/core/installer_catalog_arguments.cpp
     src/core/arrayfire_backend_discovery_isolation.cpp
     src/core/route_qualification_service.cpp
     src/core/route_recommendation.cpp
@@ -6033,6 +6034,17 @@ set_target_properties(test_user_folders PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 add_test(NAME test_user_folders COMMAND test_user_folders)
+
+# ===== Test: the add-on catalog the Engine passes to the Installer =====
+add_executable(test_installer_catalog_arguments
+    tests/test_installer_catalog_arguments.cpp
+    src/core/installer_catalog_arguments.cpp
+)
+set_target_properties(test_installer_catalog_arguments PROPERTIES
+    CXX_STANDARD 20
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME test_installer_catalog_arguments COMMAND test_installer_catalog_arguments)
 
 # ===== Test: Runtime Console command registry and bounded log commands =====
 add_executable(test_runtime_console_commands

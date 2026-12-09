@@ -33,6 +33,7 @@
 #include "core/training_manager.h"
 #include "plugin/engine_plugin_context.h"
 #include "core/engine_config.h"
+#include "core/installer_catalog_arguments.h"
 #include "core/user_folders.h"
 #include "core/project_session.h"
 #include "core/python_detector.h"
@@ -222,7 +223,21 @@ CyxWizApp::~CyxWizApp() {
 #endif
 
 void CyxWizApp::ProcessCommandLine(int argc, char** argv) {
+    // A test or local add-on catalog (--metadata-root, --offline) goes to the
+    // Installer the add-on buttons open; those arguments are not a project
+    const std::vector<std::string> args(argv, argv + argc);
+    std::vector<bool> catalog_args;
+    std::string catalog_problem;
+    std::filesystem::path launch_dir = std::filesystem::current_path();
+    if (const char* launch_cwd = std::getenv("CYXWIZ_LAUNCH_CWD")) launch_dir = launch_cwd;
+    const auto catalog = cyxwiz::core::ReadInstallerCatalog(args, launch_dir, catalog_args, catalog_problem);
+    if (!catalog_problem.empty()) spdlog::warn("Command line: {}", catalog_problem);
+    if (!catalog.metadata_root.empty())
+        spdlog::info("Add-on catalog for the Installer: {}{}", catalog.metadata_root.string(),
+                     catalog.offline ? " (offline)" : "");
+    cyxwiz::core::SetEngineInstallerCatalog(catalog);
     for (int i = 1; i < argc; i++) {
+        if (catalog_args[static_cast<size_t>(i)]) continue;
         std::string arg = argv[i];
         spdlog::debug("Command line arg: {}", arg);
         if (startup_project_path_.empty()) {
