@@ -193,6 +193,40 @@ After changing the model or the export: `test_oracle_data --write-exports
 <repo>/cyxwiz-engine/tests/computation_truth/fixtures/data_parity`, then the
 generator, then `check_oracle_fixtures.py . --update data_parity_tabular_pytorch.json`.
 
+## A resumed run: `test_oracle_resume`
+
+`test_oracle_resume` (`tests/oracle/test_oracle_resume.cpp`, ctest
+`oracle_oracle_resume_<device>`): a run resumed from a checkpoint is the run
+that was never stopped.
+
+- Against PyTorch (`fixtures/resume_pytorch.json`,
+  `reference/generate_resume_fixtures.py`): a Linear(4, 3) over a fixed
+  gradient stream, 4 epochs of 3 steps; Adam with ReduceLROnPlateau (each
+  epoch, fixed validation losses, `threshold_mode="abs"` as the Engine's) and
+  SGD with momentum and OneCycleLR (each step, `cycle_momentum=False`). torch
+  saves the model's, optimizer's and scheduler's `state_dict` after each epoch
+  k = 1..3 and resumes from it in new objects (the generator checks that is
+  its own straight run). The Engine saves a checkpoint v2 at k, restores it
+  into a new model, optimizer and TrainingSchedulerController and goes on: the
+  state at k (moments, steps, velocity; the scheduler's step, rate, best, bad
+  epochs) and every later step's parameters and rate within the optimizer
+  fixture's tolerance (atol 2e-6, rtol 2e-5); the resumed run equals the
+  Engine's straight run bit for bit on the CPU.
+- Engine against Engine, every kind of data (tabular with dropout, class
+  balancing, gradient accumulation 2 with a part window, Adam and a one-cycle
+  schedule; series with SGD momentum and a plateau schedule; text and sparse
+  with early stopping; images with flips; audio with noise; a causal LM and a
+  token tagger): a straight run of 4 epochs writes resume checkpoints at every
+  epoch end and every 2 optimizer steps; runs resumed from each epoch end and
+  from a point inside epoch 2 must give every later batch's running loss and
+  accuracy, the epochs' figures, the final weights (after the best is put
+  back), the best's epoch and the terminal status of the straight run. Bit for
+  bit on the CPU; on a GPU within atol 1e-6, rtol 1e-5 (measured: bit for bit
+  on CUDA and OpenCL too).
+
+After changing the generator: `py -3.12 reference/generate_resume_fixtures.py`,
+then `check_oracle_fixtures.py . --update resume_pytorch.json`.
+
 Initial target cases:
 
 - TF-IDF bounded materialization values and shape.

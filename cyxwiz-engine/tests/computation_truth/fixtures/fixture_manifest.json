@@ -295,6 +295,11 @@
    "generator": "reference/generate_pretrained_network_fixtures.py",
    "generator_sha256": "0f516ed0682fd1e66b3ee59acbf1c3ced6359987d0dc3b5185c005ca0196fe66"
   },
+  "resume_pytorch.json": {
+   "fixture_sha256": "e1752e13d4f805470e1a2b2ae59e2ba5c9aef02fe916de4a42a825104d7328be",
+   "generator": "reference/generate_resume_fixtures.py",
+   "generator_sha256": "ff95a5ace01e6ff077aa3f989f27bc3b813b7a2a81834a3e33b2d161d1e7f3eb"
+  },
   "roc_pr_sklearn.json": {
    "fixture_sha256": "8015f6b62cfeeabd1a222fcd7d6b3a6779c9769db0837390b3b2f3eb8225ab78",
    "generator": "reference/generate_roc_pr_fixtures.py",

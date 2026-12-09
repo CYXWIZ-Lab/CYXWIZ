@@ -47,7 +47,7 @@
    ]
   },
   "AdamOptimizer": {
-   "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss; 3-step fixture; Adam after global-norm clipping (host, device, fused StepTogether) incl. NaN/Inf norms; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export; the restored best checkpoint (weights + optimizer state) continues as torch.optim after load_state_dict, one step, and holds its state at the best step",
+   "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss; 3-step fixture; Adam after global-norm clipping (host, device, fused StepTogether) incl. NaN/Inf norms; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export; the restored best checkpoint (weights + optimizer state) continues as torch.optim after load_state_dict, one step, and holds its state at the best step; a run resumed from a checkpoint v2 after each epoch continues as torch.optim after load_state_dict (moments, steps, velocity at the checkpoint)",
    "evidence": [
     {
      "test": "test_computation_truth_optimizer_trajectory",
@@ -88,6 +88,13 @@
      "fixture": "best_restore_pytorch.json",
      "cases": [
       "cases/adam"
+     ]
+    },
+    {
+     "test": "test_oracle_resume",
+     "fixture": "resume_pytorch.json",
+     "cases": [
+      "cases/adam_plateau"
      ]
     }
    ]
@@ -1463,7 +1470,16 @@
    ]
   },
   "OneCycleLR": {
-   "gap": "no oracle test: one_cycle_two_phase_cosine_sequence (training_core scheduler_lr_sequences) is read only by the non-oracle tests/unit/test_scheduler.cpp; not a case of scheduler_node_pytorch.json"
+   "checks": "a run resumed from a checkpoint v2 after each epoch k = 1..3 (SGD with momentum, OneCycleLR each optimizer step through TrainingSchedulerController): the scheduler's step and rate at k and every later step's rate and parameters vs torch after load_state_dict; the resumed run equals the Engine's straight run bit for bit; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl)",
+   "evidence": [
+    {
+     "test": "test_oracle_resume",
+     "fixture": "resume_pytorch.json",
+     "cases": [
+      "cases/sgd_one_cycle"
+     ]
+    }
+   ]
   },
   "PReLUActivation": {
    "checks": "forward, input and alpha gradients, shared and per-channel (3 cases); ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); also via PReLUModule",
@@ -1746,7 +1762,16 @@
    "gap": "only inside graphs; no standalone case for the module (ReLUActivation has one)"
   },
   "ReduceLROnPlateau": {
-   "gap": "no oracle: test_scheduler_node_training replays the run's validation losses through the backend ReduceLROnPlateau (engine vs engine); the torch plateau sequences in training_core scheduler_lr_sequences are read only by the non-oracle tests/unit/test_scheduler.cpp"
+   "checks": "a run resumed from a checkpoint v2 after each epoch k = 1..3 (Adam, ReduceLROnPlateau each epoch on fixed validation losses, absolute threshold): the scheduler's step, rate, best and bad epochs at k and every later step's rate and parameters vs torch after load_state_dict (threshold_mode abs); the resumed run equals the Engine's straight run bit for bit; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl)",
+   "evidence": [
+    {
+     "test": "test_oracle_resume",
+     "fixture": "resume_pytorch.json",
+     "cases": [
+      "cases/adam_plateau"
+     ]
+    }
+   ]
   },
   "ReshapeModule": {
    "gap": "no oracle test drives this module; the tensor ops it calls have PyTorch fixtures (training_core tensor_* cases) read only by non-oracle tests"
@@ -1783,7 +1808,7 @@
    ]
   },
   "SGDOptimizer": {
-   "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss (momentum; Nesterov + weight decay); 3-step momentum fixture; Linear/Dense SGD updates; regularization-node SGD runs (weight decay, Nesterov) through TrainingExecutor; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export; the restored best checkpoint (weights + optimizer state) continues as torch.optim after load_state_dict, one step, and holds its state at the best step",
+   "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss (momentum; Nesterov + weight decay); 3-step momentum fixture; Linear/Dense SGD updates; regularization-node SGD runs (weight decay, Nesterov) through TrainingExecutor; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export; the restored best checkpoint (weights + optimizer state) continues as torch.optim after load_state_dict, one step, and holds its state at the best step; a run resumed from a checkpoint v2 after each epoch continues as torch.optim after load_state_dict (moments, steps, velocity at the checkpoint)",
    "evidence": [
     {
      "test": "test_computation_truth_optimizer_trajectory",
@@ -1828,6 +1853,13 @@
      "fixture": "best_restore_pytorch.json",
      "cases": [
       "cases/sgd_momentum"
+     ]
+    },
+    {
+     "test": "test_oracle_resume",
+     "fixture": "resume_pytorch.json",
+     "cases": [
+      "cases/sgd_one_cycle"
      ]
     }
    ]

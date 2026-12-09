@@ -7584,6 +7584,19 @@ target_link_libraries(test_oracle_data PRIVATE cyxwiz-engine-lib)
 configure_training_executor_harness(test_oracle_data)
 target_link_libraries(test_oracle_data PRIVATE duckdb cyxwiz-image-cv ${OpenCV_LIBS})
 
+# ===== Oracle: a resumed run is the run never stopped (TOFIX242 2.6g) =====
+# Every kind of data the executor trains, resumed at every epoch end and
+# inside an epoch, against its own straight run; the optimizer and scheduler
+# state after a resume against PyTorch's load_state_dict
+# (fixtures/resume_pytorch.json, reference/generate_resume_fixtures.py).
+add_executable(test_oracle_resume
+    tests/oracle/test_oracle_resume.cpp
+    tests/support/stb_image_impl.cpp
+)
+target_link_libraries(test_oracle_resume PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_oracle_resume)
+target_link_libraries(test_oracle_resume PRIVATE duckdb cyxwiz-image-cv ${OpenCV_LIBS})
+
 # ===== Benchmark: Conv2D provider vs ArrayFire/native (TOFIX140 A1b), not a ctest =====
 add_executable(benchmark_conv2d_provider
     tests/benchmarks_conv2d_provider.cpp
@@ -8632,6 +8645,7 @@ include(${CMAKE_SOURCE_DIR}/cmake/CyxWizBuildInfo.cmake)
 set(CYXWIZ_ORACLE_TESTS
     test_oracle_train
     test_oracle_data
+    test_oracle_resume
     test_computation_truth_batchnorm1d
     test_computation_truth_classic_ml
     test_computation_truth_clustering
