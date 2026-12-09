@@ -2671,17 +2671,10 @@ private:
     }
 
     NeuralOpStatus ExecuteConv2dForward(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const std::string mismatch = conv2d_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract, mismatch);
         const conv2d_contract::Geometry g = conv2d_contract::GeometryOf(r);
-        const size_t x_elems = static_cast<size_t>(g.H) * g.W * g.C * g.N;
-        const size_t w_elems = g.K * g.Cout;
-        const size_t y_elems = g.P * g.Cout * g.N;
-        if (buffers.inputs.size() != (r.conv_bias ? 3u : 2u) || buffers.outputs.size() != 1 ||
-            buffers.inputs[0].elements != x_elems || buffers.inputs[1].elements != w_elems ||
-            (r.conv_bias && buffers.inputs[2].elements != static_cast<size_t>(g.Cout)) ||
-            buffers.outputs[0].elements != y_elems) {
-            return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
-                        "conv2d_forward buffers do not match the request (X, Wt[, B] -> Y)");
-        }
+        const size_t y_elems = g.OutputElements();
         const auto stream = static_cast<CUstream>(buffers.queue.cuda_stream);
         const int chunk = conv2d_contract::Chunk(g);
         float* cols = device_state_.Workspace(g.K * g.P * static_cast<size_t>(chunk), stream);
@@ -2724,18 +2717,11 @@ private:
     }
 
     NeuralOpStatus ExecuteConv2dBackward(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const std::string mismatch = conv2d_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract, mismatch);
         const conv2d_contract::Geometry g = conv2d_contract::GeometryOf(r);
-        const size_t x_elems = static_cast<size_t>(g.H) * g.W * g.C * g.N;
-        const size_t w_elems = g.K * g.Cout;
-        const size_t y_elems = g.P * g.Cout * g.N;
         const auto& in = buffers.inputs;
         const auto& out = buffers.outputs;
-        if (in.size() != 3 || out.size() != (r.conv_bias ? 3u : 2u) || in[0].elements != x_elems ||
-            in[1].elements != w_elems || in[2].elements != y_elems || out[0].elements != x_elems ||
-            out[1].elements != w_elems || (r.conv_bias && out[2].elements != static_cast<size_t>(g.Cout))) {
-            return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
-                        "conv2d_backward buffers do not match the request (X, Wt, dY -> dX, dWt[, dB])");
-        }
         const auto stream = static_cast<CUstream>(buffers.queue.cuda_stream);
         const int chunk = conv2d_contract::Chunk(g);
         const size_t cols_floats = g.K * g.P * static_cast<size_t>(chunk);

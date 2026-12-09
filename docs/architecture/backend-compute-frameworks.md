@@ -15,7 +15,7 @@ and are selected per run by the device the run targets:
 | --- | --- | --- |
 | ArrayFire | every layer, loss, optimizer and normalisation on every device, the CPU included (the CPU route is ArrayFire's CPU backend; there is no native CPU path) | default for everything, and whatever no provider runs |
 | `cyxwiz.nvidia-cublas-cell` | recurrent training (RNN/LSTM/GRU, stacked, bidirectional), Conv2D forward / backward, attention, and for RL the fused small networks (Dense + activations), PPO's sampling, loss and GAE and the joint Adam step, on CUDA | run targets a CUDA device and the `cyxwiz-nvidia-provider` module is installed |
-| `cyxwiz.opencl-cell` | recurrent training and attention on OpenCL GPUs | run targets an OpenCL GPU and the `cyxwiz-opencl-provider` module is installed; recurrent hidden >= 16 |
+| `cyxwiz.opencl-cell` | recurrent training, attention and Conv2D on OpenCL GPUs, and for RL the fused small networks, PPO's sampling, loss and GAE and the joint Adam step | run targets an OpenCL GPU and the `cyxwiz-opencl-provider` module is installed; recurrent hidden >= 16; Conv2D kernel side <= 16 and <= 4G multiply-adds a call, its backward only up to k*k*Cin*Cout 8,192 (`opencl_conv2d_limits.h`) |
 | `cyxwiz.oneapi-sycl-attention` | attention on oneAPI | run targets a oneAPI device and `cyxwiz-oneapi-kernels` of this version is installed (on the library path, as a GPU pack's `runtime/` is, or beside `cyxwiz-backend`) |
 
 **LibTorch is not a backend compute framework of the engine.** It is the

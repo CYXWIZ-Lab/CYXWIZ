@@ -10,6 +10,7 @@ changes for you.
 | Every layer, by default | ArrayFire on the chosen device |
 | RNN / LSTM / GRU on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` |
 | Conv2D on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` |
+| Conv2D on an OpenCL GPU (its backward up to 8,192 weights) | `cyxwiz.opencl-cell` |
 | RNN / LSTM / GRU on an OpenCL GPU | `cyxwiz.opencl-cell` |
 | Attention (MultiHeadAttention with a causal or no mask, a decoder block's self-attention) on CUDA | `cyxwiz.nvidia-cublas-cell` |
 | Attention on an OpenCL GPU | `cyxwiz.opencl-cell` |
@@ -30,14 +31,15 @@ what to do: see [When a provider is missing](#when-a-provider-is-missing).
 
 Two providers keep a floor: under it they were measured slower than the path
 they replace, so they decline the layer and ArrayFire runs it on the same
-device. The OpenCL provider also keeps a ceiling for the reinforcement
-learning networks: above it ArrayFire was measured faster. Nothing is wrong
-and there is nothing to do.
+device. The OpenCL provider also keeps two ceilings, one for the
+reinforcement learning networks and one for Conv2D's backward: above them
+ArrayFire was measured faster. Nothing is wrong and there is nothing to do.
 
 | Provider | Leaves to ArrayFire | Measured | Reason code |
 |---|---|---|---|
 | `cyxwiz.opencl-cell` | RNN, LSTM and GRU with a hidden size under 16 | 0.82x of the CPU path at hidden size 8, 2.4x at 16 | `opencl_provider_below_retention_floor` |
 | `cyxwiz.opencl-cell` | Reinforcement learning network calls above 5,000,000 rows x weights (the call's rows times the sum, over its networks and layers, of inputs x units), forward and backward alike | 0.3x to 0.9x of ArrayFire above it on an Intel Iris Xe | `opencl_provider_above_retention_ceiling` |
+| `cyxwiz.opencl-cell` | Conv2D's backward above 8,192 weights (kernel side x kernel side x input channels x output channels); the forward stays on the provider | 0.7x to 0.9x of ArrayFire above it on a GTX 1050 Ti, forward and backward together | `opencl_provider_above_retention_ceiling` |
 | `cyxwiz.oneapi-sycl-attention` | Attention under 1,024 x 1,024 tokens (query tokens times key tokens under 1,048,576) | 0.45x of ArrayFire at 256 tokens, 0.57x at 512, 1.3x at 1,024 and 3.1x at 2,048 on an integrated GPU (one decoder layer, batch 4, 8 heads of 32, forward and backward) | `oneapi_provider_below_retention_floor` |
 
 The oneAPI provider is host-staged: each call copies its inputs to the host
@@ -93,6 +95,39 @@ On a CUDA device without the provider the same row reads:
 The run's trace (Studio Debugger, Runtime) records it as `PPO.ComputePath`
 at the start, and again as a warning if the run falls back to ArrayFire
 operations partway through.
+
+## Conv2D on an OpenCL GPU
+
+The OpenCL provider (`cyxwiz.opencl-cell`, experimental) runs Conv2D on an
+OpenCL GPU with its own kernels. It works on the GPU data ArrayFire already
+holds and reads the image and the weights where they are, so no data goes
+back to the host and no column matrix is built. The Console shows when it is
+used:
+
+> Conv2D: convolution via cyxwiz.opencl-cell (3 -> 16, kernel 3, stride 1, padding 1)
+
+The forward runs on the provider. The backward runs on the provider up to
+8,192 weights (kernel side x kernel side x input channels x output
+channels), and on ArrayFire above that, where the provider's backward was
+measured slower. Both give the same gradients. Compile's row for such a
+layer says the provider declined its backward, with the reason
+`opencl_provider_above_retention_ceiling`.
+
+Measured against ArrayFire's OpenCL path on a GTX 1050 Ti, the forward is
+1.2x to 4.0x faster, and the forward and backward together 1.1x to 4.4x
+(1.1x to 1.2x where the backward runs on ArrayFire). On an Intel Iris Xe the
+forward is up to 19x faster, and the forward and backward together up to
+13x.
+
+The provider leaves the whole layer to ArrayFire, with the reason
+`opencl_provider_unsupported_contract`, when:
+
+- the kernel side is above 16, or
+- one call is above 4,000,000,000 multiply-adds (kernel side x kernel side
+  x input channels x output pixels x batch x output channels). One GPU
+  launch that long could take longer than the system gives a GPU to answer.
+  A batch of 32 images of 56 x 56 with 64 channels in and out is about
+  3,700,000,000.
 
 ## When a provider is missing
 
@@ -442,7 +477,7 @@ an earlier Engine has no provider results and loads as before.
 
 Each GPU route row has one **GPU provider** line under its summary: the
 provider's name and short version (for example "NVIDIA provider 0.8.0" or
-"OpenCL provider 0.8.0 (experimental)"), a status word, and one more line. A
+"OpenCL provider 0.9.0 (experimental)"), a status word, and one more line. A
 processor route, also OpenCL on a processor, has no provider line. The line
 names what the provider runs, never the individual checks:
 
@@ -552,8 +587,10 @@ instead, and the Console says why:
 With the execution policy **Strict** or **Strict + path** in
 Preferences the run does not start and shows the same reason.
 
-ArrayFire OpenCL runs Conv2D on the same NVIDIA GPU without the provider;
-it is slower than the provider and faster than the CPU.
+ArrayFire OpenCL runs Conv2D on the same NVIDIA GPU without the NVIDIA
+provider; it is slower than the provider and faster than the CPU. A build
+with the OpenCL provider runs it there with that provider instead (see
+[Conv2D on an OpenCL GPU](#conv2d-on-an-opencl-gpu)).
 
 For diagnosis, `CYXWIZ_DISABLE_NEURAL_PROVIDERS=1` in the environment turns
 every provider off for that Engine (each layer then runs on ArrayFire alone).

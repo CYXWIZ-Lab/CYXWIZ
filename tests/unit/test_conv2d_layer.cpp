@@ -3,18 +3,25 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "algorithms/arrayfire_backend_utils.h"
+#include "algorithms/providers/opencl_conv2d_limits.h"
 
 #include <cyxwiz/device.h>
 #include <cyxwiz/layers/convolution.h>
+#include <cyxwiz/neural_provider.h>
+#include <cyxwiz/neural_provider_dispatch.h>
 #include <cyxwiz/optimizers/sgd.h>
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
 
 #include <arrayfire.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <memory>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -428,5 +435,358 @@ TEST_CASE("Convolutions built from their constructors keep trailing size-1 weigh
         REQUIRE(layer.GetParameters().at("weights").Shape() == std::vector<size_t>{3, 3, 1, 1});
         const cyxwiz::Tensor out = layer.Forward(random_input({5, 5, 1, 2}));
         REQUIRE(out.Shape() == std::vector<size_t>{3, 3, 1, 2});
+    }
+}
+
+namespace {
+
+// Normal values from the host's generator
+cyxwiz::Tensor NormalTensor(const std::vector<size_t>& shape, unsigned seed) {
+    size_t n = 1;
+    for (const size_t d : shape) n *= d;
+    std::vector<float> values(n);
+    std::mt19937 rng(seed);
+    std::normal_distribution<float> normal(0.0f, 1.0f);
+    for (float& v : values) v = normal(rng);
+    return cyxwiz::Tensor(shape, values.data(), cyxwiz::DataType::Float32);
+}
+
+// The largest difference of `got` from `want`, relative to want's largest value
+double RelativeDifference(const cyxwiz::Tensor& got, const cyxwiz::Tensor& want) {
+    if (got.Shape() != want.Shape()) return 1e30;
+    const float* g = got.ReadData<float>();
+    const float* w = want.ReadData<float>();
+    double difference = 0.0, scale = 1e-6;
+    for (size_t i = 0; i < want.NumElements(); ++i) {
+        difference = std::max(difference, static_cast<double>(std::fabs(g[i] - w[i])));
+        scale = std::max(scale, static_cast<double>(std::fabs(w[i])));
+    }
+    return difference / scale;
+}
+
+struct Conv2dRun {
+    cyxwiz::Tensor output, grad_input, grad_weights, grad_bias;
+};
+
+struct Conv2dCase {
+    const char* name;
+    size_t h, w, cin, cout, batch;
+    int k, stride, pad;
+    bool bias;
+};
+
+// One forward and backward of a fresh layer on `c`, from fixed values
+Conv2dRun RunConv2d(const Conv2dCase& c) {
+    const size_t k = static_cast<size_t>(c.k), stride = static_cast<size_t>(c.stride);
+    const size_t pad = static_cast<size_t>(c.pad);
+    const size_t oh = (c.h + 2 * pad - k) / stride + 1;
+    const size_t ow = (c.w + 2 * pad - k) / stride + 1;
+    std::map<std::string, cyxwiz::Tensor> parameters{{"weights", NormalTensor({k, k, c.cin, c.cout}, 1)}};
+    if (c.bias) parameters.emplace("bias", NormalTensor({c.cout}, 2));
+    const cyxwiz::Tensor x = NormalTensor({c.h, c.w, c.cin, c.batch}, 3);
+    const cyxwiz::Tensor dy = NormalTensor({oh, ow, c.cout, c.batch}, 4);
+    cyxwiz::Conv2DLayer layer(static_cast<int>(c.cin), static_cast<int>(c.cout), c.k, c.stride, c.pad, c.bias);
+    layer.SetParameters(parameters);
+    Conv2dRun result;
+    result.output = layer.Forward(x);
+    result.grad_input = layer.Backward(dy);
+    const std::map<std::string, cyxwiz::Tensor> after = layer.GetParameters();
+    result.grad_weights = after.at("grad_weights");
+    if (c.bias) result.grad_bias = after.at("grad_bias");
+    return result;
+}
+
+// The same with every provider turned off: the layer's own ArrayFire path
+Conv2dRun RunConv2dOnArrayFire(const Conv2dCase& c) {
+    struct Enable {
+        ~Enable() { cyxwiz::SetNeuralProvidersDisabledForTesting(false); }
+    } enable;
+    cyxwiz::SetNeuralProvidersDisabledForTesting(true);
+    return RunConv2d(c);
+}
+
+// The output and every gradient of `got` within 1e-4 of `want`
+void CheckSameConv2d(const Conv2dCase& c, const Conv2dRun& got, const Conv2dRun& want) {
+    CHECK(RelativeDifference(got.output, want.output) < 1e-4);
+    CHECK(RelativeDifference(got.grad_input, want.grad_input) < 1e-4);
+    CHECK(RelativeDifference(got.grad_weights, want.grad_weights) < 1e-4);
+    if (c.bias) CHECK(RelativeDifference(got.grad_bias, want.grad_bias) < 1e-4);
+    WARN(c.name << ": largest relative differences, output " << RelativeDifference(got.output, want.output)
+                << ", input gradient " << RelativeDifference(got.grad_input, want.grad_input)
+                << ", weight gradient " << RelativeDifference(got.grad_weights, want.grad_weights)
+                << ", bias gradient " << (c.bias ? RelativeDifference(got.grad_bias, want.grad_bias) : 0.0));
+}
+
+// Puts the thread's ArrayFire backend and device back
+struct RestoreBackend {
+    af::Backend backend = AF_BACKEND_CPU;
+    int device = 0;
+    bool active = false;
+    ~RestoreBackend() {
+        if (!active) return;
+        try {
+            af::setBackend(backend);
+            af::setDevice(device);
+        } catch (...) {
+        }
+    }
+};
+
+// Moves the thread to ArrayFire's OpenCL device 0 (`restore` moves it back),
+// or skips the test: when the test device switch does not ask for OpenCL (unset
+// is the processor), ArrayFire has no OpenCL backend, or no provider runs
+// device-resident work on that device (the OpenCL tenant declines an OpenCL
+// device that is a processor when it runs)
+void UseOpenclProviderDevice(RestoreBackend& restore) {
+    const char* requested = std::getenv("CYXWIZ_TEST_ARRAYFIRE_BACKEND");
+    if (requested == nullptr || std::string(requested) != "opencl") {
+        SKIP("the test device switch does not ask for OpenCL");
+    }
+    try {
+        restore.backend = af::getActiveBackend();
+        restore.device = af::getDevice();
+        af::setBackend(AF_BACKEND_OPENCL);
+        af::setDevice(0);
+        restore.active = true;
+    } catch (...) {
+        SKIP("ArrayFire's OpenCL backend is not available in this process");
+    }
+    cyxwiz::NeuralOpRequest probe;
+    probe.op = cyxwiz::NeuralOp::DeviceProbe;
+    probe.target = cyxwiz::CaptureCurrentNeuralDeviceTarget();
+    probe.device_resident = true;
+    probe.elements = 4;
+    auto provider = cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(probe);
+    const cyxwiz::Tensor input = cyxwiz::Tensor::FromSemanticArray(af::constant(1.0f, 4), {4});
+    std::vector<cyxwiz::Tensor> outputs;
+    if (!provider || !cyxwiz::ExecuteNeuralOpOnDevice(*provider, probe, {&input}, {{4}}, outputs).ok) {
+        SKIP("no provider runs device-resident work on OpenCL device 0");
+    }
+}
+
+cyxwiz::NeuralOpRequest LimitsRequest(cyxwiz::NeuralOp op, size_t h, size_t w, size_t cin, size_t cout,
+                                      size_t batch, size_t k, size_t stride = 1, size_t pad = 0) {
+    cyxwiz::Conv2dProviderShape shape;
+    shape.batch = batch;
+    shape.height = h;
+    shape.width = w;
+    shape.in_channels = cin;
+    shape.out_channels = cout;
+    shape.kernel = k;
+    shape.stride = stride;
+    shape.padding = pad;
+    shape.bias = true;
+    return cyxwiz::Conv2dProviderRequest(op, {cyxwiz::DeviceType::OPENCL, 0}, shape);
+}
+
+}  // namespace
+
+// The OpenCL provider's own limits, as its QueryCapability applies them after
+// the shared contract. No OpenCL device is needed: the rule is a function of
+// the request.
+TEST_CASE("The OpenCL provider's Conv2D limits", "[conv][conv2d][contract][neural_provider]") {
+    namespace limits = cyxwiz::opencl_conv2d_limits;
+    using cyxwiz::NeuralOp;
+    using R = cyxwiz::BackendFallbackReason;
+    CHECK(limits::kLargestKernelSide == 16u);
+    CHECK(limits::kBackwardCeilingWeights == 8192u);
+    CHECK(limits::kLaunchWorkBound == 4000000000u);
+    const auto declined = [](const cyxwiz::NeuralOpRequest& r, cyxwiz::NeuralCapability& capability) {
+        REQUIRE(cyxwiz::conv2d_contract::ContractError(r).empty());
+        capability.supported = true;
+        return limits::Declines(r, capability);
+    };
+
+    SECTION("kernel sides up to 16 are taken, larger ones declined forward and backward") {
+        for (const NeuralOp op : {NeuralOp::Conv2dForward, NeuralOp::Conv2dBackward}) {
+            INFO(cyxwiz::NeuralOpName(op));
+            cyxwiz::NeuralCapability capability;
+            CHECK_FALSE(declined(LimitsRequest(op, 20, 20, 2, 3, 2, 16), capability));
+            CHECK(capability.supported);
+            CHECK(capability.detail.empty());
+            REQUIRE(declined(LimitsRequest(op, 20, 20, 2, 3, 2, 17), capability));
+            CHECK_FALSE(capability.supported);
+            CHECK(capability.reason == R::OpenclProviderUnsupportedContract);
+            INFO(capability.detail);
+            CHECK(capability.detail.find("kernel side 17 is above 16") != std::string::npos);
+            CHECK(capability.detail.find("runs on ArrayFire") != std::string::npos);
+        }
+    }
+
+    SECTION("the backward is taken up to 8,192 weights; above, only the forward") {
+        cyxwiz::NeuralCapability capability;
+        // 4 x 4 x 16 x 32 = 8,192: taken both ways
+        CHECK_FALSE(declined(LimitsRequest(NeuralOp::Conv2dForward, 9, 9, 16, 32, 2, 4), capability));
+        CHECK_FALSE(declined(LimitsRequest(NeuralOp::Conv2dBackward, 9, 9, 16, 32, 2, 4), capability));
+        // 3 x 3 x 16 x 64 = 9,216: the forward taken, the backward declined
+        CHECK_FALSE(declined(LimitsRequest(NeuralOp::Conv2dForward, 8, 8, 16, 64, 4, 3), capability));
+        CHECK(capability.supported);
+        REQUIRE(declined(LimitsRequest(NeuralOp::Conv2dBackward, 8, 8, 16, 64, 4, 3), capability));
+        CHECK_FALSE(capability.supported);
+        CHECK(capability.reason == R::OpenclProviderAboveRetentionCeiling);
+        CHECK(std::string(cyxwiz::BackendFallbackReasonName(capability.reason)) ==
+              "opencl_provider_above_retention_ceiling");
+        INFO(capability.detail);
+        CHECK(capability.detail.find("has 9,216 weights") != std::string::npos);
+        CHECK(capability.detail.find("above 8,192") != std::string::npos);
+        CHECK(capability.detail.find("measured 0.7x to 0.9x") != std::string::npos);
+        CHECK(capability.detail.find("the forward stays on the provider") != std::string::npos);
+    }
+
+    SECTION("a launch of up to 4,000,000,000 multiply-adds is taken, a larger one declined") {
+        // 1 x 1 x 1 kernel on 100 x 100 pixels, 100 output channels: 1,000,000
+        // multiply-adds a sample
+        const auto at = LimitsRequest(NeuralOp::Conv2dBackward, 100, 100, 1, 100, 4000, 1);
+        const auto above = LimitsRequest(NeuralOp::Conv2dForward, 100, 100, 1, 100, 4001, 1);
+        CHECK(limits::LaunchWork(at) == 4000000000u);
+        CHECK(limits::LaunchWork(above) == 4001000000u);
+        cyxwiz::NeuralCapability capability;
+        CHECK_FALSE(declined(at, capability));
+        for (const NeuralOp op : {NeuralOp::Conv2dForward, NeuralOp::Conv2dBackward}) {
+            auto r = above;
+            r.op = op;
+            REQUIRE(declined(r, capability));
+            CHECK(capability.reason == R::OpenclProviderUnsupportedContract);
+            INFO(capability.detail);
+            CHECK(capability.detail.find("4,001,000,000 multiply-adds a launch; above 4,000,000,000") !=
+                  std::string::npos);
+        }
+        // Sizes whose product passes 64 bits count as the most there is, and
+        // are declined
+        const auto huge = LimitsRequest(NeuralOp::Conv2dForward, 23170, 23170, 1, 536870911, 536870911, 1);
+        CHECK(limits::LaunchWork(huge) == std::numeric_limits<size_t>::max());
+        CHECK(declined(huge, capability));
+    }
+}
+
+// The OpenCL provider's direct convolution kernels against the layer's own
+// ArrayFire path (providers turned off), on OpenCL device 0: the output and
+// every gradient, with the provider required to have run both ways.
+TEST_CASE("Conv2D on the OpenCL provider matches the layer's ArrayFire path",
+          "[conv][conv2d][opencl]") {
+    RestoreBackend restore;
+    UseOpenclProviderDevice(restore);
+    const Conv2dCase cases[] = {
+        {"3x3, padding 1", 9, 9, 3, 5, 2, 3, 1, 1, true},
+        {"5x5, padding 2", 11, 11, 2, 4, 2, 5, 1, 2, true},
+        {"stride 2", 10, 10, 3, 6, 2, 3, 2, 1, true},
+        {"padding 0", 8, 8, 4, 3, 2, 3, 1, 0, true},
+        {"no bias", 9, 9, 3, 5, 2, 3, 1, 1, false},
+        {"one channel in and out", 12, 12, 1, 1, 3, 3, 1, 1, true},
+        {"non-square image", 7, 13, 3, 10, 2, 3, 1, 1, true},
+        {"channels past one tile and one weight block", 6, 5, 40, 19, 3, 3, 1, 1, true},
+        {"many pixels", 28, 28, 1, 8, 16, 3, 1, 1, true},
+        {"kernel side 16, the largest taken", 20, 18, 2, 3, 2, 16, 1, 1, true},
+        {"8,192 weights, the backward's ceiling", 9, 9, 16, 32, 2, 4, 1, 1, true},
+    };
+    for (const Conv2dCase& c : cases) {
+        INFO(c.name);
+        Conv2dRun provider;
+        {
+            const cyxwiz::ScopedNeuralProviderFailurePolicy fail(cyxwiz::NeuralProviderFailurePolicy::Fail);
+            const cyxwiz::NeuralDispatchTally tally;
+            provider = RunConv2d(c);
+            for (const cyxwiz::NeuralOp op : {cyxwiz::NeuralOp::Conv2dForward, cyxwiz::NeuralOp::Conv2dBackward}) {
+                const auto* entry = tally.Find("Conv2D", op, cyxwiz::DeviceType::OPENCL);
+                INFO(cyxwiz::NeuralOpName(op));
+                REQUIRE(entry != nullptr);
+                CHECK(entry->provider_id == "cyxwiz.opencl-cell");
+                CHECK(entry->ran == 1);
+            }
+        }
+        CheckSameConv2d(c, provider, RunConv2dOnArrayFire(c));
+    }
+}
+
+// Above the backward's ceiling the provider runs the forward and declines the
+// backward, and the layer's ArrayFire backward reads only what both forwards
+// leave (the input, the weights and the output's gradient): the gradients
+// match a run on ArrayFire alone.
+TEST_CASE("A Conv2D backward above the OpenCL provider's ceiling runs on ArrayFire after the provider's forward",
+          "[conv][conv2d][opencl]") {
+    RestoreBackend restore;
+    UseOpenclProviderDevice(restore);
+    const Conv2dCase cases[] = {
+        {"16 to 64 channels at 8x8, 9,216 weights", 8, 8, 16, 64, 4, 3, 1, 1, true},
+        {"32 to 32 channels, stride 2, no bias, 9,216 weights", 9, 9, 32, 32, 2, 3, 2, 1, false},
+    };
+    for (const Conv2dCase& c : cases) {
+        INFO(c.name);
+        Conv2dRun mixed;
+        {
+            const cyxwiz::ScopedNeuralProviderFailurePolicy fail(cyxwiz::NeuralProviderFailurePolicy::Fail);
+            const cyxwiz::NeuralDispatchTally tally;
+            mixed = RunConv2d(c);
+            const auto* forward = tally.Find("Conv2D", cyxwiz::NeuralOp::Conv2dForward, cyxwiz::DeviceType::OPENCL);
+            REQUIRE(forward != nullptr);
+            CHECK(forward->provider_id == "cyxwiz.opencl-cell");
+            CHECK(forward->ran == 1);
+            const auto* backward =
+                tally.Find("Conv2D", cyxwiz::NeuralOp::Conv2dBackward, cyxwiz::DeviceType::OPENCL);
+            REQUIRE(backward != nullptr);
+            INFO(backward->detail);
+            CHECK(backward->ran == 0);
+            CHECK(backward->failed == 0);
+            CHECK(backward->declined == 1);
+            CHECK(backward->provider_id == "cyxwiz.opencl-cell");
+            CHECK(backward->reason == "opencl_provider_above_retention_ceiling");
+        }
+        CheckSameConv2d(c, mixed, RunConv2dOnArrayFire(c));
+    }
+}
+
+// What the provider's kernels cannot hold is declined before any launch, so
+// the layer runs on ArrayFire instead of failing: a kernel side above 16 both
+// ways, and a call above the work bound of one launch.
+TEST_CASE("The OpenCL provider declines Conv2D it cannot hold, and the layer runs on ArrayFire",
+          "[conv][conv2d][opencl]") {
+    RestoreBackend restore;
+    UseOpenclProviderDevice(restore);
+
+    const Conv2dCase wide = {"kernel side 17", 20, 18, 2, 3, 2, 17, 1, 1, true};
+    Conv2dRun declined;
+    {
+        const cyxwiz::ScopedNeuralProviderFailurePolicy fail(cyxwiz::NeuralProviderFailurePolicy::Fail);
+        const cyxwiz::NeuralDispatchTally tally;
+        declined = RunConv2d(wide);
+        for (const cyxwiz::NeuralOp op : {cyxwiz::NeuralOp::Conv2dForward, cyxwiz::NeuralOp::Conv2dBackward}) {
+            const auto* entry = tally.Find("Conv2D", op, cyxwiz::DeviceType::OPENCL);
+            INFO(cyxwiz::NeuralOpName(op));
+            REQUIRE(entry != nullptr);
+            INFO(entry->detail);
+            CHECK(entry->ran == 0);
+            CHECK(entry->failed == 0);
+            CHECK(entry->declined == 1);
+            CHECK(entry->reason == "opencl_provider_unsupported_contract");
+            CHECK(entry->detail.find("kernel side 17 is above 16") != std::string::npos);
+        }
+    }
+    CheckSameConv2d(wide, declined, RunConv2dOnArrayFire(wide));
+
+    // Above the work bound (a batch of 64 of 64 -> 64 channels at 224 x 224:
+    // 118,380,036,096 multiply-adds a launch): no provider is chosen, and a
+    // call made anyway is refused before it touches a buffer
+    const auto serving = cyxwiz::NeuralProviderRegistry::Instance().ListServing(cyxwiz::CaptureCurrentNeuralDeviceTarget());
+    REQUIRE_FALSE(serving.empty());
+    cyxwiz::Conv2dProviderShape shape;
+    shape.batch = 64;
+    shape.height = shape.width = 224;
+    shape.in_channels = shape.out_channels = 64;
+    shape.kernel = 3;
+    shape.padding = 1;
+    shape.bias = true;
+    for (const cyxwiz::NeuralOp op : {cyxwiz::NeuralOp::Conv2dForward, cyxwiz::NeuralOp::Conv2dBackward}) {
+        INFO(cyxwiz::NeuralOpName(op));
+        const auto request = cyxwiz::Conv2dProviderRequest(op, cyxwiz::CaptureCurrentNeuralDeviceTarget(), shape);
+        CHECK(cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(request) == nullptr);
+        const cyxwiz::NeuralCapability capability = serving.front()->QueryCapability(request);
+        INFO(capability.detail);
+        CHECK_FALSE(capability.supported);
+        CHECK(capability.reason == cyxwiz::BackendFallbackReason::OpenclProviderUnsupportedContract);
+        CHECK(capability.detail.find("118,380,036,096 multiply-adds a launch") != std::string::npos);
+        cyxwiz::NeuralDeviceOpBuffers no_buffers;
+        const cyxwiz::NeuralOpStatus refused = serving.front()->ExecuteDevice(request, no_buffers);
+        CHECK_FALSE(refused.ok);
+        CHECK(refused.reason == cyxwiz::BackendFallbackReason::OpenclProviderUnsupportedContract);
     }
 }

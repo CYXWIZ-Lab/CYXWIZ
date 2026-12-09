@@ -271,7 +271,7 @@ TEST_CASE("The registry of record says which path each family takes per device",
     CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::Recurrent, DeviceType::CPU))) ==
           "arrayfire");
     CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::Convolution2d, DeviceType::OPENCL))) ==
-          "arrayfire");
+          "cyxwiz.opencl-cell");
     CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::Evaluation, DeviceType::CUDA))) ==
           "host");
 

@@ -10,12 +10,14 @@
 #include <cyxwiz/layers/attention.h>
 #include <cyxwiz/layers/transformer.h>
 #include <cyxwiz/neural_provider.h>
+#include <cyxwiz/neural_provider_dispatch.h>
 #include <cyxwiz/optimizers/adam.h>
 #include <cyxwiz/optimizers/gradient_clipping.h>
 #include <cyxwiz/rl/ppo.h>
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
 #include "algorithms/arrayfire_backend_utils.h"
+#include "algorithms/providers/opencl_conv2d_limits.h"
 #include "oneapi_attention_floor_override.h"
 #include "opencl_mlp_ceiling_override.h"
 
@@ -1660,8 +1662,8 @@ TEST_CASE("The small networks on a provider beside ArrayFire", "[.][mlp_cost]") 
 
 // Where ArrayFire's Conv2D spends its time, hidden from ordinary runs:
 //   cyxwiz-tests "[conv_stages]"
-// The whole layer (forward + backward) on each GPU route, and on OpenCL,
-// where no provider runs Conv2D, each stage of the layer's ArrayFire path
+// The whole layer (forward + backward) on each GPU route, and on OpenCL, with
+// providers turned off, each stage of the layer's ArrayFire path
 // (layers/conv2d.cpp) alone: the same ArrayFire calls on the same sizes. On
 // CUDA the whole layer is the NVIDIA provider's.
 TEST_CASE("Where ArrayFire's Conv2D spends its time", "[.][conv_stages]") {
@@ -1750,6 +1752,118 @@ TEST_CASE("Where ArrayFire's Conv2D spends its time", "[.][conv_stages]") {
                           route.c_str(), s.name, whole, products + rest, products, forward_product, weight_product,
                           input_product, rest, unwrap_ms, output_ms, gradient_columns_ms, bias_ms, fold_ms);
             WARN(line);
+        }
+    });
+}
+
+// Conv2D on the OpenCL provider beside the layer's ArrayFire path, hidden from
+// ordinary runs:
+//   cyxwiz-tests "[conv_cost]"
+// On CUDA the NVIDIA provider serves Conv2D, so only the OpenCL route is
+// measured. For each shape, the forward alone and the forward + backward
+// through Conv2DModule, on the provider and on ArrayFire (providers turned
+// off), the results compared first. Each line carries the multiply-adds of one
+// of the three products (K x P x N x Cout: K = k*k*Cin, P the output pixels).
+// A shape above the backward's ceiling (k*k*Cin*Cout above 8,192) runs its
+// backward on ArrayFire on both sides, as a training run does.
+TEST_CASE("Conv2D on a provider beside ArrayFire", "[.][conv_cost]") {
+    struct Shape {
+        const char* name;
+        size_t h, w, cin, cout, batch;
+        int k, stride, pad;
+    };
+    const Shape shapes[] = {
+        {"1 to 8 channels at 28x28, batch 64", 28, 28, 1, 8, 64, 3, 1, 1},
+        {"3 to 16 channels at 64x64, batch 32", 64, 64, 3, 16, 32, 3, 1, 1},
+        {"3 to 32 channels at 32x32, batch 64", 32, 32, 3, 32, 64, 3, 1, 1},
+        {"3 to 16 channels at 128x128, batch 8", 128, 128, 3, 16, 8, 3, 1, 1},
+        {"8 to 16 channels at 32x32, batch 32", 32, 32, 8, 16, 32, 3, 1, 1},
+        {"16 to 32 channels at 32x32, batch 32", 32, 32, 16, 32, 32, 3, 1, 1},
+        {"16 to 16 channels at 16x16, batch 64", 16, 16, 16, 16, 64, 3, 1, 1},
+        {"32 to 64 channels at 16x16, batch 64", 16, 16, 32, 64, 64, 3, 1, 1},
+        {"64 to 64 channels at 8x8, batch 64", 8, 8, 64, 64, 64, 3, 1, 1},
+        {"3 to 16 channels at 64x64, batch 32, 5x5 kernel, padding 2", 64, 64, 3, 16, 32, 5, 1, 2},
+        {"3 to 16 channels at 64x64, batch 32, stride 2", 64, 64, 3, 16, 32, 3, 2, 1},
+    };
+    constexpr double kBudgetMs = 500.0;
+    ForEachMeasuredRoute([&](const std::string& route) {
+        if (route != "opencl") {
+            WARN(route << ": the NVIDIA provider serves Conv2D here; not measured");
+            return;
+        }
+        for (const Shape& s : shapes) {
+            const size_t k = static_cast<size_t>(s.k), stride = static_cast<size_t>(s.stride);
+            const size_t pad = static_cast<size_t>(s.pad);
+            const size_t oh = (s.h + 2 * pad - k) / stride + 1, ow = (s.w + 2 * pad - k) / stride + 1;
+            const size_t products = k * k * s.cin * oh * ow * s.batch * s.cout;
+            const std::string sized = std::string(s.name) + " (multiply-adds " + std::to_string(products) + ")";
+            cyxwiz::Conv2DModule conv(static_cast<int>(s.cin), static_cast<int>(s.cout), s.k, s.stride, s.pad, true);
+            const cyxwiz::Tensor x = HostNormal({s.h, s.w, s.cin, s.batch}, 1, 1.0f);
+            const cyxwiz::Tensor dy = HostNormal({oh, ow, s.cout, s.batch}, 2, 1.0f);
+            char compared[64];
+
+            // Forward alone
+            cyxwiz::Tensor y;
+            {
+                const cyxwiz::NeuralDispatchTally tally;
+                y = conv.Forward(x);
+                const auto* ran = tally.Find("Conv2D", cyxwiz::NeuralOp::Conv2dForward, cyxwiz::DeviceType::OPENCL);
+                INFO(route << " " << sized << ": the provider ran the forward");
+                CHECK((ran != nullptr && ran->ran == 1));
+            }
+            cyxwiz::Tensor want_y;
+            OnArrayFire([&]() { want_y = conv.Forward(x); });
+            const double forward_difference = RelativeDifference(HostValues(y), HostValues(want_y));
+            INFO(route << " " << sized << " forward: differs by " << forward_difference);
+            CHECK(forward_difference < 1e-4);
+            std::snprintf(compared, sizeof(compared), "results differ by %.2g", forward_difference);
+            ReportCost(route, sized + ", forward", MillisecondsEach([&]() { conv.Forward(x); }, true, kBudgetMs),
+                       MillisecondsEach([&]() { conv.Forward(x); }, false, kBudgetMs), compared);
+
+            // Forward, then backward, with the gradients
+            const auto both = [&]() {
+                conv.Forward(x);
+                const cyxwiz::Tensor dx = conv.Backward(dy);
+                std::map<std::string, cyxwiz::Tensor> gradients = conv.GetGradients();
+                gradients["input"] = dx;
+                return gradients;
+            };
+            // Above the backward's ceiling the provider declines it and
+            // ArrayFire runs it after the provider's forward
+            const bool backward_taken =
+                k * k * s.cin * s.cout <= cyxwiz::opencl_conv2d_limits::kBackwardCeilingWeights;
+            std::map<std::string, cyxwiz::Tensor> got;
+            {
+                const cyxwiz::NeuralDispatchTally tally;
+                got = both();
+                const auto* entry =
+                    tally.Find("Conv2D", cyxwiz::NeuralOp::Conv2dBackward, cyxwiz::DeviceType::OPENCL);
+                INFO(route << " " << sized << ": the backward on "
+                           << (backward_taken ? "the provider" : "ArrayFire (declined by the provider)"));
+                REQUIRE(entry != nullptr);
+                CHECK(entry->ran == (backward_taken ? 1u : 0u));
+                CHECK(entry->declined == (backward_taken ? 0u : 1u));
+            }
+            std::map<std::string, cyxwiz::Tensor> want;
+            OnArrayFire([&]() { want = both(); });
+            const double difference = GradientsDifference(got, want);
+            INFO(route << " " << sized << " forward + backward: differs by " << difference);
+            CHECK(difference < 1e-4);
+            std::snprintf(compared, sizeof(compared), "gradients differ by %.2g", difference);
+            ReportCost(route, sized + ", forward + backward",
+                       MillisecondsEach(
+                           [&]() {
+                               conv.Forward(x);
+                               conv.Backward(dy);
+                           },
+                           true, kBudgetMs),
+                       MillisecondsEach(
+                           [&]() {
+                               conv.Forward(x);
+                               conv.Backward(dy);
+                           },
+                           false, kBudgetMs),
+                       compared);
         }
     });
 }

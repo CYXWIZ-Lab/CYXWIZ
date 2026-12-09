@@ -363,7 +363,7 @@ TEST_CASE("An absent neural provider has a reason",
         everything.nvidia_built = everything.opencl_built = everything.oneapi_built = true;
         everything.disabled = true;
         CHECK(Reason(DeviceType::CPU, NeuralOp::LstmForward, everything) == BackendFallbackReason::ProviderNotOffered);
-        CHECK(Reason(DeviceType::OPENCL, NeuralOp::Conv2dForward, everything) == BackendFallbackReason::ProviderNotOffered);
+        CHECK(Reason(DeviceType::ONEAPI, NeuralOp::Conv2dForward, everything) == BackendFallbackReason::ProviderNotOffered);
         CHECK(Reason(DeviceType::ONEAPI, NeuralOp::LstmForward, everything) == BackendFallbackReason::ProviderNotOffered);
         CHECK(Reason(DeviceType::METAL, NeuralOp::AttentionForward, everything) ==
               BackendFallbackReason::ProviderNotOffered);
@@ -382,7 +382,7 @@ TEST_CASE("An absent neural provider has a reason",
         facts.opencl_module = ModuleState::LoadFailed;
         CHECK(Reason(DeviceType::OPENCL, NeuralOp::LstmForward, facts) == BackendFallbackReason::ProviderLoadFailed);
         // Nothing offered and turned off still come first
-        CHECK(Reason(DeviceType::OPENCL, NeuralOp::Conv2dForward, facts) == BackendFallbackReason::ProviderNotOffered);
+        CHECK(Reason(DeviceType::ONEAPI, NeuralOp::Conv2dForward, facts) == BackendFallbackReason::ProviderNotOffered);
         facts.disabled = true;
         CHECK(Reason(DeviceType::CUDA, NeuralOp::MlpForward, facts) == BackendFallbackReason::ProviderDisabled);
     }
@@ -395,7 +395,7 @@ TEST_CASE("An absent neural provider has a reason",
         facts.opencl_module = ModuleState::Present;
         CHECK(Reason(DeviceType::OPENCL, NeuralOp::AttentionForward, facts) ==
               BackendFallbackReason::ProviderFailedVerification);
-        CHECK(Reason(DeviceType::OPENCL, NeuralOp::Conv2dBackward, facts) == BackendFallbackReason::ProviderNotOffered);
+        CHECK(Reason(DeviceType::ONEAPI, NeuralOp::Conv2dBackward, facts) == BackendFallbackReason::ProviderNotOffered);
         facts.disabled = true;
         CHECK(Reason(DeviceType::CUDA, NeuralOp::GruForward, facts) == BackendFallbackReason::ProviderDisabled);
     }
@@ -424,7 +424,8 @@ TEST_CASE("What each provider family offers is declared",
         const bool ppo = op == NeuralOp::PpoSample || op == NeuralOp::PpoLoss || op == NeuralOp::PpoGae;
         const bool mlp = op == NeuralOp::MlpForward || op == NeuralOp::MlpBackward;
         CHECK(NeuralProviderOfferedFor(DeviceType::OPENCL, op) ==
-              (recurrent || attention || ppo || mlp || op == NeuralOp::AdamStep));
+              (recurrent || attention || ppo || mlp || op == NeuralOp::AdamStep || op == NeuralOp::Conv2dForward ||
+               op == NeuralOp::Conv2dBackward));
         CHECK(NeuralProviderOfferedFor(DeviceType::ONEAPI, op) == attention);
     }
     // No registered provider claims an op its family does not declare: the
@@ -547,7 +548,7 @@ TEST_CASE("The registry says why no provider serves a device in this process",
 
     CHECK(WhyNoNeuralProviderServes({DeviceType::CPU, 0}, NeuralOp::LstmForward).reason ==
           BackendFallbackReason::ProviderNotOffered);
-    CHECK(WhyNoNeuralProviderServes({DeviceType::OPENCL, 0}, NeuralOp::Conv2dForward).reason ==
+    CHECK(WhyNoNeuralProviderServes({DeviceType::ONEAPI, 0}, NeuralOp::Conv2dForward).reason ==
           BackendFallbackReason::ProviderNotOffered);
 
     struct Restore {
