@@ -10,6 +10,7 @@
 #include "../../cyxwiz-engine/src/core/execution_device_preferences.h"
 #include "../../cyxwiz-engine/src/core/route_qualification_service.h"
 #include "../../cyxwiz-engine/src/core/route_recommendation.h"
+#include "../../cyxwiz-engine/tests/support/test_device_switch.h"
 #ifdef CYXWIZ_HAS_BACKEND_PACK_QUALIFICATION_ADAPTER
 #include "../../cyxwiz-engine/src/core/backend_pack_qualification_adapter.h"
 #endif
@@ -47,6 +48,15 @@ private:
     af::Backend backend_;
     int device_;
 };
+
+// The test device switch hides oneAPI from this process unless it names
+// oneAPI (or `default`): say so instead of "not installed".
+void SkipWhenTheSwitchHidesOneApi() {
+    if (!cyxwiz::test::TestDeviceAllows(cyxwiz::DeviceType::ONEAPI)) {
+        SKIP("the test device switch hides oneAPI (CYXWIZ_TEST_ARRAYFIRE_BACKEND=" +
+             cyxwiz::test::ProcessTestDevice().name + ")");
+    }
+}
 }  // namespace
 
 namespace {
@@ -2857,6 +2867,7 @@ TEST_CASE("oneAPI discovery survives unsupported metadata",
     af::setBackend(original_backend);
     af::setDevice(original_device);
 
+    SkipWhenTheSwitchHidesOneApi();
     if (oneapi_count == 0) {
         SKIP("ArrayFire oneAPI backend is not installed on this machine");
     }
@@ -2918,6 +2929,7 @@ TEST_CASE("Exact activation validates CPU and rejects an invalid device",
 TEST_CASE("Exact activation switches CPU to oneAPI and back when installed",
           "[device][arrayfire][activation][oneapi]") {
     ArrayFireStateGuard restore;
+    SkipWhenTheSwitchHidesOneApi();
     int oneapi_count = 0;
     try {
         af::setBackend(AF_BACKEND_ONEAPI);
@@ -3030,6 +3042,7 @@ TEST_CASE("Failed exact oneAPI evidence follows compatibility and strict policy"
             return route.type == cyxwiz::DeviceType::ONEAPI &&
                    route.device_id == 0;
         })) {
+        SkipWhenTheSwitchHidesOneApi();
         SKIP("ArrayFire oneAPI route 0 is not installed on this machine");
     }
     auto snapshot = cyxwiz::GetRouteQualificationSnapshot();

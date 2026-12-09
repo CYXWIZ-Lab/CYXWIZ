@@ -130,6 +130,44 @@ const char* BackendName(af::Backend backend) {
     }
 }
 
+// The precision the device computes in, as DeviceInfo reports it (ArrayFire's
+// own answer, the one the analysis code reads).
+const char* PrecisionName(const DeviceInfo& info) {
+    if (!info.supports_fp64_known) return "precision unknown";
+    return info.supports_fp64 ? "float64" : "float32";
+}
+
+// Why the switch's GPU cannot be used here, in the words that are true: the
+// build leaves the backend out, ArrayFire cannot load it on this machine (no
+// driver or runtime, such as the CUDA backend without an NVIDIA GPU), or the
+// device number is not there.
+std::string UnavailableReason(const TestDeviceRequest& request, const DeviceActivationResult& activation) {
+    const af::Backend backend = request.type == DeviceType::CUDA     ? AF_BACKEND_CUDA
+                                : request.type == DeviceType::OPENCL ? AF_BACKEND_OPENCL
+                                                                     : AF_BACKEND_ONEAPI;
+    int available = 0;
+    try {
+        available = af::getAvailableBackends();
+    } catch (const af::exception&) {
+        available = 0;  // nothing loads: said below
+    }
+    std::string reason;
+    // Refused before ArrayFire was asked: the build has no such backend.
+    if (activation.stage == DeviceActivationStage::BackendSelection && activation.error_code == 0) {
+        reason = "this build has no " + request.name + " backend";
+    }
+    if ((available & backend) == 0) {
+        reason += reason.empty() ? "" : ", and ";
+        reason += "ArrayFire's " + request.name + " backend does not load on this machine (no " +
+                  (request.type == DeviceType::CUDA ? std::string("NVIDIA GPU or driver")
+                                                    : request.name + " device or runtime") +
+                  ")";
+    } else if (reason.empty() && activation.stage == DeviceActivationStage::DeviceSelection) {
+        reason = "no " + request.name + " device " + std::to_string(request.id) + " here";
+    }
+    return reason.empty() ? activation.message : reason;
+}
+
 class TestDeviceStartup {
 public:
     TestDeviceStartup() {
@@ -141,8 +179,9 @@ public:
         if (request.is_default) {
             const Device* current = Device::GetCurrentDevice();
             const DeviceInfo info = current ? current->GetInfo() : DeviceInfo{};
-            std::fprintf(stderr, "test device: default (%s) %s\n",
-                         current ? BackendName(af::getActiveBackend()) : "unknown", info.name.c_str());
+            std::fprintf(stderr, "test device: default (%s) %s (%s)\n",
+                         current ? BackendName(af::getActiveBackend()) : "unknown", info.name.c_str(),
+                         PrecisionName(info));
             std::fflush(stderr);
             return;
         }
@@ -150,8 +189,8 @@ public:
         const DeviceActivationResult activation = Device(request.type, request.id).ActivateExact(true);
         if (!activation.success) {
             if (request.type == DeviceType::CPU) FailBeforeMain("cpu could not be activated: " + activation.message);
-            std::fprintf(stderr, "skipped: test device %s %d is not available here (%s)\n", request.name.c_str(),
-                         request.id, activation.message.c_str());
+            std::fprintf(stderr, "skipped: test device %s %d is not available here: %s\n", request.name.c_str(),
+                         request.id, UnavailableReason(request, activation).c_str());
             std::fflush(stderr);
             std::_Exit(kTestSkipReturnCode);
         }
@@ -172,7 +211,7 @@ public:
         Device::RecordProcessDevice(request.type, request.id);
         const DeviceInfo info = Device(request.type, request.id).GetInfo();
         std::fprintf(stderr, "test device: %s %s (%s)\n", request.name.c_str(), info.name.c_str(),
-                     af::isDoubleAvailable(af::getDevice()) ? "float64" : "float32");
+                     PrecisionName(info));
         std::fflush(stderr);
     }
 

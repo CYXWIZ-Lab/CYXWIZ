@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-09
 related:
   - test-index.md
   - parity-oracle.md
@@ -151,6 +151,10 @@ How it works:
   test device: cpu Intel (float64)
   ```
 
+  The precision in brackets is the device's (`DeviceInfo::supports_fp64`):
+  float32 on a GPU without float64, such as Intel Iris Xe. `default` prints
+  it too.
+
   Check that line before you trust a result. Oracle tests also print their
   `device:` line ([The parity oracle](parity-oracle.md)).
 - The Python tests do the same through
@@ -173,7 +177,12 @@ cyxwiz::test::SkipUnlessTestDeviceAllows(cyxwiz::DeviceType::CUDA, "the NVIDIA p
 
 It prints `skipped: <reason>` and exits with 77, which ctest reports as a
 skip. A switch device that is not on the machine skips the test the same
-way. An unavailable GPU route is a skip, never a pass on another device.
+way, and the line says why: the build has no such back end, ArrayFire cannot
+load the back end on this machine (for `cuda`: no NVIDIA GPU or driver), or
+the device number is not there. An unavailable GPU route is a skip, never a
+pass on another device. A Catch2 case for a back end the switch hides (an
+`[oneapi]` case under `cpu`) skips with "the test device switch hides
+oneAPI", not "not installed".
 
 **One GPU test at a time.** Several GPU tests at once can bring down the
 display driver. When the switch names a GPU, or is `default`, each test
