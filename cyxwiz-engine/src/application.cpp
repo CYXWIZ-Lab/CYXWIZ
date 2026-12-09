@@ -34,6 +34,7 @@
 #include "plugin/engine_plugin_context.h"
 #include "core/engine_config.h"
 #include "core/installer_catalog_arguments.h"
+#include "core/engine_instance.h"
 #include "core/user_folders.h"
 #include "core/project_session.h"
 #include "core/python_detector.h"
@@ -448,7 +449,11 @@ bool CyxWizApp::Initialize() {
         if (!ini.empty()) std::filesystem::create_directories(ini.parent_path(), ec);
         imgui_ini_path_ = ini.string();
     }
-    io.IniFilename = imgui_ini_path_.empty() ? nullptr : imgui_ini_path_.c_str();
+    // Only the first running Engine writes the layout (core/engine_instance.h):
+    // a second one reads it below, once its settings handlers exist, and
+    // leaves IniFilename empty so ImGui never saves over the first's.
+    const bool writes_layout = cyxwiz::core::EngineInstanceWritesLayout(cyxwiz::core::EngineInstanceNumber());
+    io.IniFilename = imgui_ini_path_.empty() || !writes_layout ? nullptr : imgui_ini_path_.c_str();
     // Open panels are kept in imgui.ini next to the layout (TOFIX129 0.6).
     gui::InstallPanelMemory();
 
@@ -456,6 +461,10 @@ bool CyxWizApp::Initialize() {
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     // The big windows may become windows of their own (TOFIX129 A8).
     gui::InstallSeparateWindows();
+    if (!writes_layout && !imgui_ini_path_.empty()) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(imgui_ini_path_, ec)) ImGui::LoadIniSettingsFromDisk(imgui_ini_path_.c_str());
+    }
 
     // Engine-wide appearance (theme, code text size, sidebar) from the
     // Engine settings; the interface text size is used by LoadFonts.

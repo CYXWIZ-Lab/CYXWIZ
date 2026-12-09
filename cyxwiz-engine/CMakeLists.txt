@@ -178,6 +178,7 @@ set(ENGINE_SOURCES
     src/core/python_package_smoke.cpp
     src/core/window_manager.cpp
     src/core/installer_catalog_arguments.cpp
+    src/core/engine_instance.cpp
     src/core/arrayfire_backend_discovery_isolation.cpp
     src/core/route_qualification_service.cpp
     src/core/route_recommendation.cpp
@@ -6045,6 +6046,17 @@ set_target_properties(test_installer_catalog_arguments PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 add_test(NAME test_installer_catalog_arguments COMMAND test_installer_catalog_arguments)
+
+# ===== Test: each running Engine's own log; only the first writes the layout =====
+add_executable(test_engine_instance
+    tests/test_engine_instance.cpp
+    src/core/engine_instance.cpp
+)
+set_target_properties(test_engine_instance PROPERTIES
+    CXX_STANDARD 20
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME test_engine_instance COMMAND test_engine_instance)
 
 # ===== Test: Runtime Console command registry and bounded log commands =====
 add_executable(test_runtime_console_commands

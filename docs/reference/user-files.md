@@ -48,7 +48,8 @@ On Linux, `XDG_STATE_HOME` and `XDG_CACHE_HOME` replace `~/.local/state` and
 | `recent_projects.json`, `node_presets.json`, `node_approvals.json`, `plugin_startup.json`, `plugin_permissions.json` | Settings | Recent projects (on macOS and Linux in `~/.config/cyxwiz`), node presets, approved Python nodes, plugins loaded at start and their permissions |
 | `python_scan.json` | Settings | The Python interpreters found at the last Python check |
 | `plugins/`, `nodes/`, `patterns/` | Settings | Your own plugins, Python nodes and patterns |
-| `engine_log.txt` | Logs | The log of this launch; `engine_log.1.txt` to `engine_log.4.txt` are the four launches before |
+| `engine_log.txt` | Logs | The log of this launch; `engine_log.1.txt` to `engine_log.4.txt` are the four launches before. A second Engine running at the same time writes `engine_log-2.txt` (and keeps its own four, `engine_log-2.1.txt` to `engine_log-2.4.txt`), a third `engine_log-3.txt` |
+| `engine_instance.lock`, `engine_instance-2.lock`, ... | Logs | Held by each running Engine, so the next one started knows which log is free. Leave them in place |
 | `compute/` | Machine state | The saved compute device and the route qualification evidence |
 | `Engine/debug_runs/` (`engine/debug_runs/` on Linux) | Machine state | Studio Debugger runs and the last training trace |
 | `cache/plugins/` | Caches | Copies of the plugin libraries the Engine loads |
@@ -95,6 +96,16 @@ folder and works in it, so each build keeps its own log and layout. Python
 writes its bytecode as it always does (`__pycache__` beside the `.py`
 files). Your settings, presets, plugins and caches are in your user folders,
 as for an installed Engine.
+
+## Two Engines at once
+
+The first running Engine keeps `engine_log.txt` and saves the layout
+(`imgui.ini`). An Engine started while it runs is the second: it writes
+`engine_log-2.txt`, opens with the saved layout, and does not save its own
+layout when it closes, so it never overwrites the first one's. The numbers
+are per log folder: two development builds in different folders are each a
+first Engine. Once the first Engine closes, the next one started is the first
+again.
 
 ## Starting fresh
 
