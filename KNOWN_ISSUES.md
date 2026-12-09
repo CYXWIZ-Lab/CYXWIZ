@@ -5,7 +5,7 @@ CyxWiz documentation: `docs/known-issues.md` in the source repository
 (https://github.com/CYXWIZ-Lab/CYXWIZ/blob/HEAD/docs/known-issues.md). This file ships with every
 release package, next to `LICENSE`, so the short list below is here when you are offline.
 
-Last updated: 2026-12-06.
+Last updated: 2026-12-09.
 
 ## GPU runtimes
 
@@ -15,6 +15,10 @@ Last updated: 2026-12-06.
 - **ArrayFire oneAPI: indexing a slice with an index array ignores the slice's offset** (Intel
   GPUs, oneAPI, ArrayFire 3.10.0). No effect in CyxWiz. In your own code, use `af::lookup` or
   `copy()` the slice first. Upstream: arrayfire/arrayfire#3733.
+- **Intel GPUs: maximum, minimum and Clip turn NaN into a number** (OpenCL and oneAPI, ArrayFire
+  3.10.0, seen on Iris Xe). A NaN that reaches a Clip step comes out as the bound, and one that
+  reaches ReLU comes out as 0, where the CPU route shows NaN. Check the data for missing values, or
+  run once on the CPU route. Not worked around yet.
 - **oneAPI does not run on Intel UHD 630.** Use OpenCL on that GPU; the Engine recommends it on
   Intel GPUs.
 

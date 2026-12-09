@@ -3398,8 +3398,15 @@ void TestLayerEmbedding() {
         for (size_t i = 0; i < n; ++i)
             spread[labels[i]] = std::max(spread[labels[i]], std::hypot(p.x[i] - cx[labels[i]], p.y[i] - cy[labels[i]]));
         const double apart = std::hypot(cx[0] - cx[1], cy[0] - cy[1]);
+        size_t nearer_own = 0;  // items nearer their own cloud's centre than the other's
+        for (size_t i = 0; i < n; ++i) {
+            const int own = labels[i], other = 1 - own;
+            nearer_own += std::hypot(p.x[i] - cx[own], p.y[i] - cy[own]) < std::hypot(p.x[i] - cx[other], p.y[i] - cy[other]);
+        }
         ExpectTrue(apart > spread[0] && apart > spread[1],
-                   std::string(le::MethodName(method)) + " keeps the two clouds apart");
+                   std::string(le::MethodName(method)) + " keeps the two clouds apart (centres " + std::to_string(apart) +
+                       " apart, widest " + std::to_string(spread[0]) + " / " + std::to_string(spread[1]) + ", " +
+                       std::to_string(nearer_own) + " of " + std::to_string(n) + " items nearer their own centre)");
         ExpectTrue(!p.about.empty(), "the projection says how it was made");
     }
     const auto few = le::Project({1, 2}, 2, 1, le::Method::PCA);

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-09
 related:
   - gpu-providers.md
   - ../user-guide/training/checkpoints-and-early-stopping.md
@@ -47,10 +47,12 @@ marked not exact).
   sampler). These go through `log`, `exp` and `cos`, which each operating
   system and device may round differently in the last digit (about 1e-7 for
   float32 values on a GPU).
-- **Training as a whole** repeats exactly on the same device and build.
-  Across devices it starts from the same draws, but float sums on a GPU are
-  added in a different order than on a CPU, so losses after many steps agree
-  closely, not exactly.
+- **Training as a whole** repeats exactly on the same device and build on
+  the CPU, CUDA and OpenCL. On ArrayFire's oneAPI backend it agrees closely,
+  not exactly: some of its matrix products give different last bits from
+  one run to the next. Across devices it starts from the same draws, but
+  float sums on a GPU are added in a different order than on a CPU, so
+  losses after many steps agree closely, not exactly.
 
 ## Why the draws are portable
 
