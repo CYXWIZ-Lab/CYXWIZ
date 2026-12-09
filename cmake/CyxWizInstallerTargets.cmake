@@ -502,6 +502,12 @@ if(CYXWIZ_BUILD_TESTS)
         "${_cyxwiz_installer_engine_dir}/src/core/plot/plot_tree_model.cpp"
     )
     target_link_libraries(test_plot_tree_model PRIVATE nlohmann_json::nlohmann_json)
+    # Decision boundary: the grid, the held features, the rows on top and
+    # the PCA map (TOFIX134 decision boundary S1).
+    add_executable(test_decision_boundary
+        "${_cyxwiz_installer_engine_dir}/tests/test_decision_boundary.cpp"
+        "${_cyxwiz_installer_engine_dir}/src/core/plot/decision_boundary.cpp"
+    )
     # Plot exports: CSV and SVG (TOFIX134 P1).
     add_executable(test_plot_export
         "${_cyxwiz_installer_engine_dir}/tests/test_plot_export.cpp"
@@ -631,7 +637,7 @@ if(CYXWIZ_BUILD_TESTS)
             test_language_results test_variables_presentation test_breakpoint_lines
             test_paired_columns test_plot_script test_plot_inbox test_series_decimation
             test_plot_model test_plot_prepare test_plot_export test_plot_graph test_plot_tree_model test_python_plot_request test_sparse_summary
-            test_node_result_plan)
+            test_node_result_plan test_decision_boundary)
         set_target_properties(${_cyxwiz_p0_test} PROPERTIES
             CXX_STANDARD 20
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
@@ -644,6 +650,7 @@ if(CYXWIZ_BUILD_TESTS)
         # The generated plot scripts are compiled by Python too.
         set_tests_properties(test_plot_script_contract PROPERTIES ENVIRONMENT "CYXWIZ_TEST_PYTHON=${Python3_EXECUTABLE}")
         set_tests_properties(test_plot_export_contract PROPERTIES ENVIRONMENT "CYXWIZ_TEST_PYTHON=${Python3_EXECUTABLE}")
+        set_tests_properties(test_decision_boundary_contract PROPERTIES ENVIRONMENT "CYXWIZ_TEST_PYTHON=${Python3_EXECUTABLE}")
     endif()
 
     add_executable(test_installer_product_removal
