@@ -3,6 +3,8 @@
 // What a Plot node on images shows (TOFIX137): kept light, so the Plot
 // window's header does not bring in the image pipeline.
 
+#include "../../core/plot/plot_model.h"
+
 #include <string>
 
 namespace cyxwiz::plot {
@@ -18,5 +20,8 @@ struct ImageSource {
     std::string reason;       // not loaded: what to do
     bool operator==(const ImageSource&) const = default;
 };
+
+// The user's defaults for a Plot node's pictures (Preferences > Studio).
+ImageDefaults UserImageDefaults();
 
 }  // namespace cyxwiz::plot

@@ -2263,7 +2263,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Input, a few samples before and after on an image step.",
         "Double-click to open the Plot window. Only the nodes above the plot run, in the background; "
         "training skips the node. On an image step the samples go through the graph's own steps up to "
-        "the node; a graph edit marks them out of date until Refresh.",
+        "the node; a graph edit reads them again while the window is open.",
         {
             {"plot_spec", "The plot type, columns, labels and the image settings (set in the Plot window)"}
         },

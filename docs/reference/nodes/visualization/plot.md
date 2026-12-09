@@ -56,7 +56,7 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 ## Usage
 
 ```text
-Double-click to open the Plot window. Only the nodes above the plot run, in the background; training skips the node. On an image step the samples go through the graph's own steps up to the node; a graph edit marks them out of date until Refresh.
+Double-click to open the Plot window. Only the nodes above the plot run, in the background; training skips the node. On an image step the samples go through the graph's own steps up to the node; a graph edit reads them again while the window is open.
 ```
 
 ## Tips
@@ -90,7 +90,9 @@ On an image graph the Plot node shows pictures instead of a table:
   in the type list goes back. While pictures show, the table types are
   listed but off.
 
-A graph edit marks the pictures out of date until **Refresh**. A step that
+A graph edit reads the pictures again by itself while the window is open
+(a read still running is stopped and started again); a closed window reads
+when it opens. The header's time is that of the pictures shown. A step that
 fails on one image shows its error on that image; the others still show.
 Nodes that run only inside training (the layers) still cannot be plotted.
 The defaults (images shown, picture size, page size, picture size in the

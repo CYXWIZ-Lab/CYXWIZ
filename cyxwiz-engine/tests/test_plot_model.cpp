@@ -272,6 +272,43 @@ int main() {
         Check(!SpecFromJson("{\"version\":1,\"kind\":\"bar\",\"images\":{\"order\":\"shuffled\"}}", old), "unknown image order refused");
         Check(std::string(Info(Kind::Image).label) == "Image (pixel columns)", "the pixel-column kind says what it reads");
     }
+    // A Plot node on images in Properties (TOFIX137): the image kind and its
+    // settings, not the table spec's.
+    {
+        ImageDefaults defaults;
+        defaults.samples = 12;
+        defaults.random = true;
+        PlotSpec spec;  // nothing set: the defaults
+        const auto row = [](const std::vector<std::pair<std::string, std::string>>& rows, const std::string& key) {
+            for (const auto& [k, v] : rows)
+                if (k == key) return v;
+            return std::string("<none>");
+        };
+        auto pairs = ImageSpecSummary(spec, false, defaults, {"cat", "dog"});
+        Check(row(pairs, "Type") == "Before and after (images)", "before and after named");
+        Check(row(pairs, "Images") == "12 samples (default)" && row(pairs, "Size") == "112 px (default)", "defaults said");
+        Check(row(pairs, "Which") == "Random (seeded) (default)" && row(pairs, "Class") == "All", "order and class");
+        Check(row(pairs, "Data") == "<none>", "no table columns for pictures");
+        spec.image_per_page = 48;
+        spec.image_tile = 300;  // over the range
+        spec.image_order = PlotSpec::ImageOrder::FileOrder;
+        spec.image_class = 1;
+        auto gallery = ImageSpecSummary(spec, true, defaults, {"cat", "dog"});
+        Check(row(gallery, "Type") == "Gallery (images)" && row(gallery, "Images") == "48 a page", "gallery page");
+        Check(row(gallery, "Size") == "256 px" && row(gallery, "Which") == "In file order" && row(gallery, "Class") == "dog",
+              "gallery size clamped, order, class by name");
+        spec.image_class = 5;
+        Check(row(ImageSpecSummary(spec, true, defaults), "Class") == "class 5", "an unknown class by number");
+        spec.image_file_list = true;
+        spec.kind = Kind::Bar;
+        spec.x_column = "label";
+        auto list = ImageSpecSummary(spec, true, defaults);
+        Check(row(list, "Shows") == "the images' file list as a table" && row(list, "Type").rfind("Bar", 0) == 0,
+              "File list: the table summary");
+        const ImageSettings resolved = ResolveImageSettings(PlotSpec{}, defaults);
+        Check(resolved.samples == 12 && resolved.size == 112 && resolved.per_page == 24 && resolved.tile == 96 && resolved.random,
+              "resolved defaults");
+    }
     std::cout << "plot model: 38 kinds, colour scales, settings in words, spec JSON round trip and refusals, rows and colour mode, missing columns, labels, "
                  "stats. OK\n";
     return 0;

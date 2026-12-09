@@ -107,6 +107,47 @@ const std::vector<std::string>& ConditionOps() {
     return ops;
 }
 
+ImageSettings ResolveImageSettings(const PlotSpec& spec, const ImageDefaults& defaults) {
+    const auto pick = [](int own, int fallback, int lo, int hi) { return std::clamp(own > 0 ? own : fallback, lo, hi); };
+    ImageSettings s;
+    s.samples = pick(spec.image_samples, defaults.samples, kImageSamplesMin, kImageSamplesMax);
+    s.size = pick(spec.image_size, defaults.size, kImageSizeMin, kImageSizeMax);
+    s.per_page = pick(spec.image_per_page, defaults.per_page, kImagePerPageMin, kImagePerPageMax);
+    s.tile = pick(spec.image_tile, defaults.tile, kImageTileMin, kImageTileMax);
+    s.random = spec.image_order == PlotSpec::ImageOrder::Default ? defaults.random
+                                                                 : spec.image_order == PlotSpec::ImageOrder::Random;
+    return s;
+}
+
+std::vector<std::pair<std::string, std::string>> ImageSpecSummary(const PlotSpec& spec, bool gallery,
+                                                                  const ImageDefaults& defaults,
+                                                                  const std::vector<std::string>& class_names) {
+    std::vector<std::pair<std::string, std::string>> rows;
+    if (spec.image_file_list) {
+        rows.push_back({"Shows", "the images' file list as a table"});
+        for (auto& row : SpecSummary(spec)) rows.push_back(std::move(row));
+        return rows;
+    }
+    const ImageSettings s = ResolveImageSettings(spec, defaults);
+    const auto note = [](int own) { return own > 0 ? std::string() : std::string(" (default)"); };
+    rows.push_back({"Type", gallery ? "Gallery (images)" : "Before and after (images)"});
+    if (gallery) {
+        rows.push_back({"Images", std::to_string(s.per_page) + " a page" + note(spec.image_per_page)});
+        rows.push_back({"Size", std::to_string(s.tile) + " px" + note(spec.image_tile)});
+    } else {
+        rows.push_back({"Images", std::to_string(s.samples) + (s.samples == 1 ? " sample" : " samples") + note(spec.image_samples)});
+        rows.push_back({"Size", std::to_string(s.size) + " px" + note(spec.image_size)});
+    }
+    rows.push_back({"Which", std::string(s.random ? "Random (seeded)" : "In file order") +
+                                 (spec.image_order == PlotSpec::ImageOrder::Default ? " (default)" : "")});
+    std::string cls = "All";
+    if (spec.image_class >= 0)
+        cls = static_cast<size_t>(spec.image_class) < class_names.size() ? class_names[static_cast<size_t>(spec.image_class)]
+                                                                         : "class " + std::to_string(spec.image_class);
+    rows.push_back({"Class", cls});
+    return rows;
+}
+
 std::vector<std::pair<std::string, std::string>> SpecSummary(const PlotSpec& s) {
     std::vector<std::pair<std::string, std::string>> rows;
     const KindInfo& k = Info(s.kind);

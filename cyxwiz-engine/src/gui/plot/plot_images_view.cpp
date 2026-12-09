@@ -32,10 +32,12 @@ namespace ig = image_gallery;
 constexpr int kDraws = 4;              // a per-batch step: its draws beside the picture before it
 constexpr int kOwnSizeLongest = 256;   // no Resize: an image's longest side at most
 constexpr uint32_t kSampleSeed = 1;    // Random: one shuffle, so pages follow it
+constexpr double kStepsSettleSeconds = 0.4;  // a graph edit: read again once the steps keep still
 constexpr int kThumbSize = 256;        // the gallery's decoded thumbnails
 constexpr size_t kThumbCapacity = 400;
 const char* const kTimes = "\xC3\x97";
 const char* const kDot = " \xC2\xB7 ";
+const char* const kArrow = "\xE2\x86\x92";
 
 // A tinted box across the header: a state (not loaded, reading, out of date).
 void Banner(const char* id, const ImVec4& tint, const std::function<void()>& body) {
@@ -142,30 +144,22 @@ void PlotImagesView::SetSource(const ImageSource& source) {
     open_row_ = -1;
 }
 
-int PlotImagesView::Samples(const PlotSpec& spec) const {
-    const int v = spec.image_samples > 0 ? spec.image_samples : core::EngineConfig::Instance().GetStudio().plot_image_samples;
-    return std::clamp(v, kImageSamplesMin, kImageSamplesMax);
+ImageDefaults UserImageDefaults() {
+    const core::StudioConfig studio = core::EngineConfig::Instance().GetStudio();
+    ImageDefaults d;
+    d.samples = studio.plot_image_samples;
+    d.size = studio.plot_image_size;
+    d.per_page = studio.plot_gallery_per_page;
+    d.tile = studio.plot_gallery_tile;
+    d.random = studio.plot_image_random;
+    return d;
 }
 
-int PlotImagesView::PictureSize(const PlotSpec& spec) const {
-    const int v = spec.image_size > 0 ? spec.image_size : core::EngineConfig::Instance().GetStudio().plot_image_size;
-    return std::clamp(v, kImageSizeMin, kImageSizeMax);
-}
-
-int PlotImagesView::PerPage(const PlotSpec& spec) const {
-    const int v = spec.image_per_page > 0 ? spec.image_per_page : core::EngineConfig::Instance().GetStudio().plot_gallery_per_page;
-    return std::clamp(v, kImagePerPageMin, kImagePerPageMax);
-}
-
-int PlotImagesView::TileSize(const PlotSpec& spec) const {
-    const int v = spec.image_tile > 0 ? spec.image_tile : core::EngineConfig::Instance().GetStudio().plot_gallery_tile;
-    return std::clamp(v, kImageTileMin, kImageTileMax);
-}
-
-bool PlotImagesView::RandomOrder(const PlotSpec& spec) const {
-    if (spec.image_order == PlotSpec::ImageOrder::Default) return core::EngineConfig::Instance().GetStudio().plot_image_random;
-    return spec.image_order == PlotSpec::ImageOrder::Random;
-}
+int PlotImagesView::Samples(const PlotSpec& spec) const { return ResolveImageSettings(spec, UserImageDefaults()).samples; }
+int PlotImagesView::PictureSize(const PlotSpec& spec) const { return ResolveImageSettings(spec, UserImageDefaults()).size; }
+int PlotImagesView::PerPage(const PlotSpec& spec) const { return ResolveImageSettings(spec, UserImageDefaults()).per_page; }
+int PlotImagesView::TileSize(const PlotSpec& spec) const { return ResolveImageSettings(spec, UserImageDefaults()).tile; }
+bool PlotImagesView::RandomOrder(const PlotSpec& spec) const { return ResolveImageSettings(spec, UserImageDefaults()).random; }
 
 void PlotImagesView::ReadIndex() {
     const auto index = DataRegistry::Instance().GetArrowDataset(DataRegistry::ImageIndexName(source_.dataset));
@@ -177,7 +171,7 @@ void PlotImagesView::ReadIndex() {
     rows_.class_names = entry ? entry->ShownClassNames() : std::vector<std::string>();
     ++rows_generation_;
     picked_key_.clear();
-    read_at_ = LocalClockText("%H:%M");
+    index_read_at_ = LocalClockText("%H:%M");
 }
 
 const ig::View& PlotImagesView::Picked(const PlotSpec& spec) {
@@ -268,8 +262,18 @@ void PlotImagesView::Update(const PlotSpec& spec) {
     wanted_key_ = wanted;
     if (!steps_.ready || picked.shown.empty()) return;
     // Other samples (or a new count, class or order): read them now. A graph
-    // edit only marks the pictures out of date (Refresh reads them again).
-    if (wanted_key_ != read_key_ || refresh_) {
+    // edit reads them again by itself (tweak a threshold, see the edges),
+    // once the steps have kept still a moment: a running read is cancelled
+    // and started again, never stacked. Only while the window shows (a
+    // closed window is read when it opens).
+    const double now = ImGui::GetTime();
+    if (steps_.key != pending_steps_key_) {
+        pending_steps_key_ = steps_.key;
+        steps_changed_at_ = now;
+    }
+    const bool steps_settled = now - steps_changed_at_ >= kStepsSettleSeconds;
+    const bool steps_changed = !read_key_.empty() && read_steps_key_ != steps_.key && steps_settled;
+    if (wanted_key_ != read_key_ || refresh_ || steps_changed) {
         refresh_ = false;
         Start(steps_);
     }
@@ -282,6 +286,7 @@ void PlotImagesView::Start(const Steps& steps) {
     open_sample_ = -1;
     read_key_ = wanted_key_;
     read_steps_key_ = steps.key;
+    pictures_read_at_ = LocalClockText("%H:%M");
     struct Sample {
         std::string path;
         int width = -1, height = -1;
@@ -426,8 +431,6 @@ bool PlotImagesView::DrawHeader(PlotSpec& spec) {
     bool changed = false;
     const bool loaded = !source_.dataset.empty();
     const bool running = task_ != 0;
-    const bool out_of_date = loaded && !source_.gallery && !running && steps_.ready && !shown_.empty() &&
-                             read_steps_key_ != steps_.key;
 
     // Actions at the right: Other samples (before and after), Refresh or Cancel.
     const char* other = "Other samples";
@@ -438,7 +441,7 @@ bool PlotImagesView::DrawHeader(PlotSpec& spec) {
     const float text_w = std::max(160.0f, ImGui::GetContentRegionAvail().x - actions_w - gap * 2.0f);
 
     ImGui::BeginGroup();
-    ImGui::PushStyleColor(ImGuiCol_Text, !loaded ? t.warning : running ? t.running : out_of_date ? t.warning : t.success);
+    ImGui::PushStyleColor(ImGuiCol_Text, !loaded ? t.warning : running ? t.running : t.success);
     ImGui::Bullet();
     ImGui::PopStyleColor();
     ImGui::SameLine();
@@ -457,7 +460,9 @@ bool PlotImagesView::DrawHeader(PlotSpec& spec) {
                     : steps_.has_resize ? SizeText(steps_.resize.width, steps_.resize.height)
                                         : "own size, at most " + std::to_string(kOwnSizeLongest) + " px: the graph has no Resize";
         }
-        if (!read_at_.empty()) what += std::string(kDot) + "read " + read_at_;
+        // The time of what is shown: the pictures' read, or the list's.
+        const std::string& at = source_.gallery ? index_read_at_ : pictures_read_at_;
+        if (!at.empty()) what += std::string(kDot) + "read " + at;
     }
     if (!what.empty()) ImGui::TextColored(t.text_dim, "%s", what.c_str());
     ImGui::PopTextWrapPos();
@@ -500,38 +505,53 @@ bool PlotImagesView::DrawHeader(PlotSpec& spec) {
         });
     } else if (!source_.gallery && !steps_.ready) {
         Banner("##plot_images_steps", t.warning, [&]() { ImGui::TextUnformatted(steps_.message.c_str()); });
-    } else if (out_of_date) {
-        Banner("##plot_images_out_of_date", t.warning, [&]() {
-            ImGui::Text("Out of date: the graph's steps changed after %s.", read_at_.c_str());
-            ImGui::TextColored(t.text_dim, "The pictures show the steps of %s until you refresh.", read_at_.c_str());
-        });
     }
     return changed;
 }
 
 void PlotImagesView::DrawStrip() {
     const ui::Tokens& t = ui::CurrentTokens();
+    const float gap = 4.0f;
+    // The next item on this line when it fits, else on the next one.
+    const auto next = [&](float width) {
+        const float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+        ImGui::SameLine(0.0f, gap);
+        if (ImGui::GetCursorScreenPos().x + width > right) ImGui::NewLine();
+    };
+    const auto arrow_then = [&]() {
+        next(ImGui::CalcTextSize(kArrow).x);
+        ImGui::TextColored(t.text_faint, "%s", kArrow);
+    };
     ImGui::TextColored(t.text_dim, "STEPS");
+    // From the data source, through each step up to the node.
+    next(ui::ChipWidth(source_.input_name.c_str()));
+    ui::Chip(source_.input_name.c_str(), t.text_dim);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("The images, as read from their files");
     const auto& rows = steps_.view.rows;
-    for (size_t r = 0; r < rows.size(); ++r) {
-        const bool later = r > steps_.cut.row;
-        // After the node, only the per-batch steps matter to what the model
-        // gets; they are dimmed (not in these pictures).
-        if (later && rows[r].group != ir::Group::PerBatch) continue;
-        ImGui::SameLine(0.0f, r == 0 ? ImGui::GetStyle().ItemSpacing.x : 4.0f);
-        if (r > 0) {
-            ImGui::TextColored(t.text_faint, "\xE2\x86\x92");
-            ImGui::SameLine(0.0f, 4.0f);
+    for (size_t r = 0; r <= steps_.cut.row && r < rows.size(); ++r) {
+        const bool plotted = r == steps_.cut.row;
+        // The plotted node carries its settings ("Image Edges, Edges (Canny 80 / 150)").
+        const std::string label = plotted && !rows[r].what.empty() && rows[r].what != rows[r].name
+                                      ? rows[r].name + kDot + rows[r].what
+                                      : rows[r].name;
+        arrow_then();
+        next(ui::ChipWidth(label.c_str()));
+        ui::Chip(label.c_str(), plotted ? t.accent : rows[r].group == ir::Group::PerBatch ? t.warning : t.success);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", rows[r].what.c_str());
+    }
+    // After it, the steps drawn per batch: not in these pictures.
+    bool any_later = false;
+    for (size_t r = steps_.cut.row + 1; r < rows.size(); ++r) {
+        if (rows[r].group != ir::Group::PerBatch) continue;
+        if (!any_later) {
+            const char* after = "after it, per batch:";
+            next(ImGui::CalcTextSize(after).x);
+            ImGui::TextColored(t.text_faint, "%s", after);
+            any_later = true;
         }
-        if (later) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.45f);
-        const ImVec4 dot = r == steps_.cut.row ? t.accent
-                           : rows[r].group == ir::Group::PerBatch ? t.warning
-                                                                  : t.success;
-        ui::Chip(rows[r].name.c_str(), dot);
-        if (later) ImGui::PopStyleVar();
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s%s", rows[r].what.c_str(),
-                              later ? "\nDone after this node, per batch: not in these pictures." : "");
+        next(ImGui::CalcTextSize(rows[r].name.c_str()).x);
+        ImGui::TextColored(t.text_faint, "%s", rows[r].name.c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Random each batch: not part of this node's output");
     }
 }
 
@@ -543,7 +563,9 @@ std::vector<PlotImagesView::Shot> PlotImagesView::AfterShots(const Shown& s) {
         for (const auto& tile : tiles) {
             Shot shot;
             shot.texture = tile.texture;
-            shot.label = !tile.name.empty() && tiles.size() > 1 ? tile.name : s.after.size() > 1 ? p.title : std::string("After");
+            shot.label = !tile.name.empty() && tiles.size() > 1 ? "after" + std::string(kDot) + tile.name
+                         : s.after.size() > 1                      ? "after" + std::string(kDot) + p.title
+                                                                   : std::string("after");
             shot.width = p.width;
             shot.height = p.height;
             shots.push_back(std::move(shot));
@@ -566,9 +588,11 @@ void PlotImagesView::DrawPairs(const PlotSpec& spec) {
         const std::vector<Shot> after = AfterShots(s);
         const size_t pictures = 1 + std::max<size_t>(1, after.size());
         const float avail = ImGui::GetContentRegionAvail().x;
-        const float box = std::max(32.0f, std::min(size, (avail - pad * 2.0f - gap * static_cast<float>(pictures - 1)) /
+        // Before, an arrow, then what the node makes.
+        const float arrow_w = ImGui::CalcTextSize(kArrow).x + gap;
+        const float box = std::max(32.0f, std::min(size, (avail - pad * 2.0f - arrow_w - gap * static_cast<float>(pictures - 1)) /
                                                              static_cast<float>(pictures)));
-        const float card_w = pad * 2.0f + box * static_cast<float>(pictures) + gap * static_cast<float>(pictures - 1);
+        const float card_w = pad * 2.0f + arrow_w + box * static_cast<float>(pictures) + gap * static_cast<float>(pictures - 1);
         if (last_right >= 0.0f && last_right + gap + card_w <= right) ImGui::SameLine(0.0f, gap);
 
         ImGui::PushID(row.path.c_str());
@@ -585,17 +609,25 @@ void PlotImagesView::DrawPairs(const PlotSpec& spec) {
             if (ImGui::IsItemHovered())
                 ui::SheetTooltip(s.before_tiles, s.before.width > 0 ? static_cast<float>(s.before.height) / s.before.width : 1.0f);
         }
-        Caption("Before", box, t.text_dim);
+        Caption("before", box, t.text_dim);
         ImGui::EndGroup();
-        if (after.empty()) {
+        {
             ImGui::SameLine(0.0f, gap);
+            const float y = ImGui::GetCursorPosY();
+            ImGui::SetCursorPosY(y + (box - ImGui::GetTextLineHeight()) * 0.5f);
+            ImGui::TextColored(t.text_faint, "%s", kArrow);
+            ImGui::SameLine(0.0f, 0.0f);
+            ImGui::SetCursorPosY(y);
+        }
+        if (after.empty()) {
+            ImGui::SameLine(0.0f, gap * 0.5f);
             ImGui::BeginGroup();
             Picture("##after_wait", ImTextureID(), 0, 0, box);
             Caption(s.done ? "No picture" : task_ ? "Reading..." : "Not read: Refresh", box, t.text_faint);
             ImGui::EndGroup();
         }
         for (size_t a = 0; a < after.size(); ++a) {
-            ImGui::SameLine(0.0f, gap);
+            ImGui::SameLine(0.0f, a == 0 ? gap * 0.5f : gap);
             ImGui::BeginGroup();
             ImGui::PushID(static_cast<int>(a));
             open |= Picture("##after", after[a].texture, after[a].width, after[a].height, box);
@@ -671,7 +703,7 @@ void PlotImagesView::DrawPairDetail(const PlotSpec& spec) {
     facts.push_back({"Problem", s.error});
     facts.push_back({"Path", row.path});
     ImGui::Spacing();
-    ui::KeyValueTable("##pair_facts", facts, 1, true);
+    ui::FactsTable("##pair_facts", facts);
 }
 
 bool PlotImagesView::DrawGallery(PlotSpec& spec) {

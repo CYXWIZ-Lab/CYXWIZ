@@ -343,6 +343,14 @@ public:
     const std::vector<MLNode>& GetNodes() const { return nodes_; }
     // Configure a node as a double-click does (Properties "Open Dialog...").
     void OpenNodeConfiguration(int node_id) { ConfigureNode(node_id); }
+    // A Plot node on images (TOFIX137), for Properties: whether it shows
+    // pictures, a gallery (else before and after), and the images' dataset.
+    struct PlotImageInfo {
+        bool images = false;
+        bool gallery = false;
+        std::string dataset;  // "" while not loaded
+    };
+    PlotImageInfo PlotImageInfoOf(int node_id) const;
     // The Edit menu while the canvas has the focus: what the canvas's own keys do.
     enum class EditCommand { Undo, Redo, Cut, Copy, Paste, Delete, SelectAll, Find };
     void RunEditCommand(EditCommand command);

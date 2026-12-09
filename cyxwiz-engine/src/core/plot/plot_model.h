@@ -257,6 +257,26 @@ constexpr int kImageSizeMin = 32, kImageSizeMax = 512;
 constexpr int kImagePerPageMin = 4, kImagePerPageMax = 200;
 constexpr int kImageTileMin = 48, kImageTileMax = 256;
 
+// The user's defaults for the image settings (Preferences > Studio).
+struct ImageDefaults {
+    int samples = 8, size = 112, per_page = 24, tile = 96;
+    bool random = false;
+};
+// The image settings in use: the spec's own, else the defaults, in range.
+struct ImageSettings {
+    int samples = 8, size = 112, per_page = 24, tile = 96;
+    bool random = false;
+};
+ImageSettings ResolveImageSettings(const PlotSpec& spec, const ImageDefaults& defaults);
+// A Plot node on images (TOFIX137), for its Properties: ("Type", "Before
+// and after (images)" or "Gallery (images)"), ("Images", "8 samples" or "24
+// a page"), ("Size", "112 px"), ("Which", "In file order"), ("Class",
+// "cat"); a default says so. With File list on, the table's summary follows
+// a ("Shows", ...) row. `class_names` by index (may be empty).
+std::vector<std::pair<std::string, std::string>> ImageSpecSummary(const PlotSpec& spec, bool gallery,
+                                                                  const ImageDefaults& defaults,
+                                                                  const std::vector<std::string>& class_names = {});
+
 // "class = 7 and pixel407 > 0" (the filter in words).
 std::string ConditionsText(const std::vector<RowCondition>& conditions);
 

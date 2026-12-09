@@ -42,7 +42,7 @@ them). Double-click one after step 2:
   picture entering Image Edges beside what it makes: with Keep image on,
   the photo and its edge map as separate pictures (R, G, B and
   `channel 4 · edges`). **Other samples** reads the next ones; change the
-  thresholds and the pictures say *Out of date* until **Refresh**.
+  thresholds and the open window reads the pictures again by itself.
 
 Before the images are loaded both say *Cats_Dogs Data is not loaded* and
 offer to open it. The defaults (images shown, picture size, page size) are

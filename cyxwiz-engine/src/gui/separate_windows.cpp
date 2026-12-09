@@ -105,7 +105,12 @@ void RunFront(ImGuiContext& g) {
     ImGui::FocusWindow(w);
     ImGuiViewportP* viewport = w->Viewport;
     const ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
-    if (viewport && viewport != ImGui::GetMainViewport() && viewport->PlatformWindowCreated && pio.Platform_SetWindowFocus)
+    // The same for a window inside the main window when a window of its own
+    // has the platform focus (a dialog opened from a floating Plot window
+    // stayed behind that window).
+    const bool own_window = viewport && viewport != ImGui::GetMainViewport();
+    const bool main_behind = viewport && !own_window && pio.Platform_GetWindowFocus && !pio.Platform_GetWindowFocus(viewport);
+    if (viewport && (own_window || main_behind) && viewport->PlatformWindowCreated && pio.Platform_SetWindowFocus)
         pio.Platform_SetWindowFocus(viewport);
 }
 

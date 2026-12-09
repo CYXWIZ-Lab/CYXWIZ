@@ -136,7 +136,10 @@ private:
     std::string read_key_;        // the samples shown
     std::string read_steps_key_;  // the steps they went through
     bool refresh_ = false;        // Refresh asked: read when the running one ends
-    std::string read_at_;
+    std::string index_read_at_;     // the images' list read (gallery)
+    std::string pictures_read_at_;  // the samples shown read (before and after)
+    std::string pending_steps_key_; // the steps last seen, and since when
+    double steps_changed_at_ = 0.0;
     std::string reading_text_;    // "Reading 8 images through Resize 64 and Image Edges..."
     long long open_sample_ = -1;  // the pair shown full size (in shown_)
 

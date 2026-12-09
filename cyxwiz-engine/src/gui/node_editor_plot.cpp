@@ -10,7 +10,6 @@
 #include "dashboard/dashboard_links.h"
 #include "dashboard/dashboard_window.h"
 #include "../core/dashboard/dashboard_model.h"
-#include "../core/engine_config.h"
 #include "../core/preparation_recipe.h"
 #include "subgraph_document.h"
 #include "ui_buttons.h"
@@ -49,9 +48,7 @@ std::pair<std::string, std::string> ImageStatusLines(const Lane::Status& st, con
     const std::string read = st.read_at.empty() ? std::string() : " \xC2\xB7 read " + st.read_at;
     if (st.images_gallery)
         return {cyxwiz::plot::Thousands(images) + " images \xC2\xB7 gallery", st.feeder_name + read};
-    const int samples = std::clamp(spec.image_samples > 0 ? spec.image_samples
-                                                          : cyxwiz::core::EngineConfig::Instance().GetStudio().plot_image_samples,
-                                   cyxwiz::plot::kImageSamplesMin, cyxwiz::plot::kImageSamplesMax);
+    const int samples = cyxwiz::plot::ResolveImageSettings(spec, cyxwiz::plot::UserImageDefaults()).samples;
     return {std::to_string(std::min<long long>(samples, images)) + " images \xC2\xB7 before and after",
             "at " + st.feeder_name + ", of " + cyxwiz::plot::Thousands(images) + " in " + st.image_input_name + read};
 }
@@ -182,6 +179,16 @@ const NodeEditor::PlotLaneGraph& NodeEditor::PlotGraph(bool fresh) {
     g.nodes = std::move(nodes);
     g.links = std::move(links);
     return g;
+}
+
+NodeEditor::PlotImageInfo NodeEditor::PlotImageInfoOf(int node_id) const {
+    PlotImageInfo info;
+    if (!plot_lane_) return info;
+    const Lane::Status& st = plot_lane_->StatusOf(node_id);
+    info.images = st.images;
+    info.gallery = st.images_gallery;
+    if (st.images && st.state != State::Unavailable) info.dataset = st.dataset_name;
+    return info;
 }
 
 void NodeEditor::OpenPlotNode(int node_id) {

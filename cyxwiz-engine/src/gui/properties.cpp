@@ -22,6 +22,7 @@
 #include "../core/rl_graph_compile.h"
 #include "../core/dashboard/dashboard_model.h"
 #include "../core/plot/plot_model.h"
+#include "plot/plot_image_source.h"
 #include "../core/transformer_configuration_policy.h"
 #include "icons.h"
 #include "ui_buttons.h"
@@ -1129,9 +1130,21 @@ void Properties::RenderViewSettings(MLNode& node) {
     const std::string json = it != node.parameters.end() ? it->second : std::string();
     std::vector<std::pair<std::string, std::string>> rows;
     std::string problem;
+    bool image_plot = false;
     if (plot) {
         cyxwiz::plot::PlotSpec spec;
-        if (json.empty() || cyxwiz::plot::SpecFromJson(json, spec, &problem)) rows = cyxwiz::plot::SpecSummary(spec);
+        if (json.empty() || cyxwiz::plot::SpecFromJson(json, spec, &problem)) {
+            // On images (TOFIX137): the image kind and its settings.
+            const auto images = node_editor_ ? node_editor_->PlotImageInfoOf(node.id) : NodeEditor::PlotImageInfo{};
+            if (images.images) {
+                const auto* entry = cyxwiz::DataRegistry::Instance().GetImageDatasetEntry(images.dataset);
+                rows = cyxwiz::plot::ImageSpecSummary(spec, images.gallery, cyxwiz::plot::UserImageDefaults(),
+                                                      entry ? entry->ShownClassNames() : std::vector<std::string>());
+                image_plot = true;
+            } else {
+                rows = cyxwiz::plot::SpecSummary(spec);
+            }
+        }
     } else {
         cyxwiz::dashboard::DashboardSpec spec;
         if (json.empty() || cyxwiz::dashboard::DashboardFromJson(json, spec, &problem)) rows = cyxwiz::dashboard::DashboardSummary(spec);
@@ -1140,7 +1153,7 @@ void Properties::RenderViewSettings(MLNode& node) {
     if (!problem.empty()) {
         ImGui::TextColored(t.warning, "The saved settings could not be read: %s", problem.c_str());
         ImGui::TextColored(t.text_dim, "Opening the %s starts from the defaults.", plot ? "Plot window" : "Dashboard");
-    } else if (json.empty() && plot) {
+    } else if (json.empty() && plot && !image_plot) {
         ImGui::TextColored(t.text_dim, "Not set up yet: open the Plot window to pick the plot type and columns.");
     }
     if (!rows.empty() && ImGui::BeginTable("##view_settings", 2, ImGuiTableFlags_SizingStretchProp)) {

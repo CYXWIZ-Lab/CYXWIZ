@@ -90,6 +90,10 @@ On an image graph the node shows pictures, not a table:
   (sample) · 64 × 64 · read 16:42*. While the samples are read it says
   *Reading 8 images through Resize 64 and Image Edges... 3 of 8*, and each
   picture shows as it is done; **Cancel** stops it.
+- Change a step (an Image Edges threshold, a crop size) and the open window
+  reads the pictures again by itself, so you see the change at once; a read
+  still running is stopped and started again. A closed window reads when it
+  opens. The header's time is that of the pictures shown.
 - If a step fails on an image, that image shows the error; the others
   still show.
 - **File list (table)** shows the list of images (path, class, size) as a
@@ -112,7 +116,8 @@ each node keeps its own once you change them in its window.
 When a node above changes, the plot keeps its data and says *Out of date*;
 press **Refresh** to read again. Changes beside the plot (for example a
 Dense layer) do not make it out of date. An open Plot window follows Undo
-and Redo.
+and Redo. Pictures of images are the exception: an open window reads them
+again by itself (see [Plot images](#plot-images)).
 
 ## What Properties shows
 
