@@ -8,7 +8,7 @@ episodes, the last gradient step's loss and the exploration rate.
 
     python generate_dqn_sb3_curves.py <folder of pycyxwiz and _cyxwiz_envs> <MuJoCo plugin folder>
         [--seeds 1 2 3] [--threads 1] [--output <file>]
-    python generate_dqn_sb3_curves.py --merge <part.json> [<part.json> ...] [--output <file>]
+    python generate_dqn_sb3_curves.py --merge <part.json> [<part.json> ...] [--supersede] [--output <file>]
 
 DQN chooses among actions: CartPole-v1 (built in; the plugin folder is
 loaded as for the other learners and not used).

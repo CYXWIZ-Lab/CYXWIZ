@@ -130,6 +130,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::LinearAttention:
                 return ICON_TI_FOCUS_2;
             case NodeType::TransformerEncoder:
+            case NodeType::CyxTransformerDecoder:
             case NodeType::TransformerDecoder:
                 return ICON_TI_CPU;
             case NodeType::PositionalEncoding:
@@ -586,6 +587,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::KNNClassifier:
                 return ICON_RI_TARGET;
             case NodeType::TransformerEncoder:
+            case NodeType::CyxTransformerDecoder:
             case NodeType::TransformerDecoder:
                 return ICON_RI_CPU;
             case NodeType::PositionalEncoding:
@@ -969,6 +971,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::KNNClassifier:
                 return ICON_LU_TARGET;
             case NodeType::TransformerEncoder:
+            case NodeType::CyxTransformerDecoder:
             case NodeType::TransformerDecoder:
                 return ICON_LU_CPU;
             case NodeType::PositionalEncoding:
@@ -1298,6 +1301,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::KNNClassifier:
                 return ICON_IO_TARGET;
             case NodeType::TransformerEncoder:
+            case NodeType::CyxTransformerDecoder:
             case NodeType::TransformerDecoder:
                 return ICON_IO_CPU;
             case NodeType::PositionalEncoding:
@@ -1627,6 +1631,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::KNNClassifier:
                 return ICON_PH_TARGET;
             case NodeType::TransformerEncoder:
+            case NodeType::CyxTransformerDecoder:
             case NodeType::TransformerDecoder:
                 return ICON_PH_CPU;
             case NodeType::PositionalEncoding:
@@ -1905,6 +1910,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
         case NodeType::LinearAttention:
             return ICON_FA_BULLSEYE;
         case NodeType::TransformerEncoder:
+        case NodeType::CyxTransformerDecoder:
         case NodeType::TransformerDecoder:
             return ICON_FA_MICROCHIP;
         case NodeType::PositionalEncoding:

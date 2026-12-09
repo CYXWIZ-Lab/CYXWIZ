@@ -109,7 +109,7 @@ namespace {
 // Help > Documentation, API Reference, What's New: the guides online (only
 // KNOWN_ISSUES.md ships beside the Engine).
 constexpr const char* kDocsUrl = "https://github.com/CYXWIZ-Lab/CYXWIZ/blob/HEAD/docs/usage/README.md";
-constexpr const char* kApiUrl = "https://github.com/CYXWIZ-Lab/CYXWIZ/blob/HEAD/docs/extending/python-api-reference.md";
+constexpr const char* kApiUrl = "https://github.com/CYXWIZ-Lab/CYXWIZ/blob/HEAD/docs/python/reference/index.md";
 constexpr const char* kReleaseNotesUrl = "https://github.com/CYXWIZ-Lab/CYXWIZ/blob/HEAD/docs/RELEASE_NOTES.md";
 
 // KNOWN_ISSUES.md beside the Engine (a release), or up its folders (a
@@ -555,9 +555,9 @@ void ToolbarPanel::BuildActionHandlers() {
         spdlog::info("Auto-save {}", auto_save_enabled_ ? "enabled" : "disabled");
     };
     call("file.import_model", import_model_callback_);
-    h["export.cyxmodel"] = [this](const std::string&) { if (export_model_callback_) export_model_callback_(0); };
-    h["export.safetensors"] = [this](const std::string&) { if (export_model_callback_) export_model_callback_(1); };
-    h["export.onnx"] = [this](const std::string&) { if (export_model_callback_) export_model_callback_(2); };
+    h["export.cyxmodel"] = [this](const std::string&) { if (export_model_callback_) export_model_callback_(cyxwiz::ModelFormat::CyxModel); };
+    h["export.safetensors"] = [this](const std::string&) { if (export_model_callback_) export_model_callback_(cyxwiz::ModelFormat::Safetensors); };
+    h["export.onnx"] = [this](const std::string&) { if (export_model_callback_) export_model_callback_(cyxwiz::ModelFormat::ONNX); };
     h["file.preferences"] = [this](const std::string&) { OpenPreferences(); };
     h["file.restart"] = [this](const std::string&) {
         auto& pm = ProjectManager::Instance();
@@ -812,13 +812,13 @@ void ToolbarPanel::BuildActionHandlers() {
     h["apps.plugin"] = [this](const std::string& plugin_id) {
         if (show_plugin_nodes_callback_) show_plugin_nodes_callback_(plugin_id);
     };
-    h["apps.plugin_manager"] = [](const std::string&) { ShowSidebarPanel("Plugin Manager", false); };
+    h["apps.plugin_manager"] = [this](const std::string& plugin_id) {
+        if (show_plugin_manager_callback_) show_plugin_manager_callback_(plugin_id);
+        else ShowSidebarPanel("Plugin Manager", false);
+    };
 
     // Help
-    h["help.tutorial"] = [](const std::string& id) {
-        TutorialSystem::Instance().StartTutorial(id);
-        spdlog::info("Started tutorial: {}", id);
-    };
+    h["help.tutorial"] = [](const std::string& id) { TutorialSystem::Instance().StartTutorial(id); };
     h["help.browse_tutorials"] = [](const std::string&) { TutorialSystem::Instance().OpenTutorialBrowser(); };
     h["help.shortcuts"] = [this](const std::string&) { OpenPreferences("Shortcuts"); };
     h["help.report_issue"] = [](const std::string&) { ui::OpenUrl("https://github.com/CYXWIZ-Lab/CYXWIZ/issues"); };

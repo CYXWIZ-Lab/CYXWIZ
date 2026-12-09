@@ -14,6 +14,7 @@
 
 #include "cyxwiz/classic_ml.h"
 #include "analysis_device.h"
+#include "arrayfire_eval.h"
 #include "arrayfire_indexed.h"
 #include "classic_ml_detail.h"
 
@@ -178,7 +179,7 @@ LogisticModel ClassicML::FitLogistic(const ClassicMatrix& data, const std::vecto
             if (!accepted) break;  // no further decrease in float precision
             const af::array s = next_w - w;
             const af::array g_change = next_grad - grad;
-            af::eval(s, g_change);
+            EvalArrays(s, g_change);
             const double sy = Dot(s, g_change);
             if (sy > 1e-12 * Dot(g_change, g_change)) {
                 if (static_cast<int>(s_hist.size()) == kHistory) {

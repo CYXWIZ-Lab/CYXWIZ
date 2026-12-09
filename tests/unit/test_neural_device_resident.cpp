@@ -20,6 +20,7 @@
 #include "algorithms/providers/opencl_conv2d_limits.h"
 #include "oneapi_attention_floor_override.h"
 #include "opencl_mlp_ceiling_override.h"
+#include "../../cyxwiz-engine/tests/support/test_device_switch.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -60,6 +61,28 @@ struct BackendGuard {
     }
 };
 
+// Whether the test device switch lets this run compute on `backend`
+// (test_device_switch.h): the CPU always, a GPU backend only when the switch
+// names it or is `default`
+bool SwitchAllows(af::Backend backend) {
+    switch (backend) {
+        case AF_BACKEND_CUDA: return cyxwiz::test::TestDeviceAllows(cyxwiz::DeviceType::CUDA);
+        case AF_BACKEND_OPENCL: return cyxwiz::test::TestDeviceAllows(cyxwiz::DeviceType::OPENCL);
+        case AF_BACKEND_ONEAPI: return cyxwiz::test::TestDeviceAllows(cyxwiz::DeviceType::ONEAPI);
+        default: return true;
+    }
+}
+
+// The switch's value, for a message
+std::string SwitchName() {
+    return "CYXWIZ_TEST_ARRAYFIRE_BACKEND=" + cyxwiz::test::ProcessTestDevice().name;
+}
+
+// Ends the test case as skipped unless the switch allows `backend`
+void SkipUnlessSwitchAllows(af::Backend backend) {
+    if (!SwitchAllows(backend)) SKIP("the test device switch hides this backend (" << SwitchName() << ")");
+}
+
 // Device-resident calls never read back to the host, except on oneAPI,
 // whose tenant is host-staged: one attributed read per input.
 int ExpectedHostSyncs(size_t inputs) {
@@ -67,6 +90,11 @@ int ExpectedHostSyncs(size_t inputs) {
 }
 
 void RunProbe(af::Backend backend, int device, const char* label) {
+    if (!SwitchAllows(backend)) {
+        WARN(label << ": the test device switch hides this backend (" << SwitchName()
+                   << "); device probe not exercised");
+        return;
+    }
     BackendGuard guard;
     try {
         guard.previous = af::getActiveBackend();
@@ -134,6 +162,7 @@ TEST_CASE("Device-resident provider execution on ArrayFire CUDA memory",
 
 TEST_CASE("Device-resident provider execution on ArrayFire OpenCL memory",
           "[neural_provider][device_resident][opencl]") {
+    SkipUnlessSwitchAllows(AF_BACKEND_OPENCL);
     RunProbe(AF_BACKEND_OPENCL, 0, "opencl device 0");
     int count = 0;
     try {
@@ -453,6 +482,7 @@ void RunAttentionBackward(const AttentionCase& c) {
 
 TEST_CASE("Fused attention forward matches the materialized reference on CUDA",
           "[neural_provider][device_resident][attention][cuda]") {
+    SkipUnlessSwitchAllows(AF_BACKEND_CUDA);
     BackendGuard guard;
     try {
         guard.previous = af::getActiveBackend();
@@ -490,6 +520,7 @@ TEST_CASE("Fused attention forward matches the materialized reference on CUDA",
 
 TEST_CASE("Fused attention matches the materialized reference on OpenCL",
           "[neural_provider][device_resident][attention][opencl]") {
+    SkipUnlessSwitchAllows(AF_BACKEND_OPENCL);
     int count = 0;
     try {
         const af::Backend previous = af::getActiveBackend();
@@ -675,17 +706,25 @@ void RunDropoutCasesOn(af::Backend backend, int device) {
 
 TEST_CASE("Fused attention dropout matches a reference with the same mask",
           "[neural_provider][device_resident][attention][dropout]") {
-    try {
-        af::setBackend(AF_BACKEND_CUDA);
-        RunDropoutCasesOn(AF_BACKEND_CUDA, 0);
-    } catch (const af::exception&) {
-        WARN("ArrayFire CUDA backend not available");
+    if (!SwitchAllows(AF_BACKEND_CUDA)) {
+        WARN("the test device switch hides CUDA (" << SwitchName() << "); CUDA attention dropout not exercised");
+    } else {
+        try {
+            af::setBackend(AF_BACKEND_CUDA);
+            RunDropoutCasesOn(AF_BACKEND_CUDA, 0);
+        } catch (const af::exception&) {
+            WARN("ArrayFire CUDA backend not available");
+        }
     }
     int count = 0;
-    try {
-        af::setBackend(AF_BACKEND_OPENCL);
-        count = af::getDeviceCount();
-    } catch (const af::exception&) {
+    if (!SwitchAllows(AF_BACKEND_OPENCL)) {
+        WARN("the test device switch hides OpenCL (" << SwitchName() << "); OpenCL attention dropout not exercised");
+    } else {
+        try {
+            af::setBackend(AF_BACKEND_OPENCL);
+            count = af::getDeviceCount();
+        } catch (const af::exception&) {
+        }
     }
     for (int device = 0; device < count; ++device) RunDropoutCasesOn(AF_BACKEND_OPENCL, device);
     af::setBackend(AF_BACKEND_CPU);
@@ -693,6 +732,7 @@ TEST_CASE("Fused attention dropout matches a reference with the same mask",
 
 TEST_CASE("Attention layers with dropout train through the fused kernels",
           "[neural_provider][device_resident][attention][dropout]") {
+    SkipUnlessSwitchAllows(AF_BACKEND_CUDA);
     try {
         af::setBackend(AF_BACKEND_CUDA);
     } catch (const af::exception&) {
@@ -727,6 +767,7 @@ TEST_CASE("Attention layers with dropout train through the fused kernels",
 // CYXWIZ_ONEAPI_TEST_DEVICE=<ArrayFire oneAPI device index>.
 TEST_CASE("Fused attention matches the materialized reference on oneAPI",
           "[neural_provider][device_resident][attention][oneapi]") {
+    SkipUnlessSwitchAllows(AF_BACKEND_ONEAPI);
     const char* chosen = std::getenv("CYXWIZ_ONEAPI_TEST_DEVICE");
     if (!chosen || !*chosen) {
         WARN("CYXWIZ_ONEAPI_TEST_DEVICE is not set; oneAPI tenant not exercised");
@@ -802,6 +843,7 @@ TEST_CASE("Fused attention matches the materialized reference on oneAPI",
 // device, as above.
 TEST_CASE("The oneAPI provider declines attention under its floor on the device",
           "[neural_provider][device_resident][attention][oneapi]") {
+    SkipUnlessSwitchAllows(AF_BACKEND_ONEAPI);
     const char* chosen = std::getenv("CYXWIZ_ONEAPI_TEST_DEVICE");
     if (!chosen || !*chosen) {
         WARN("CYXWIZ_ONEAPI_TEST_DEVICE is not set; oneAPI attention floor not exercised");
@@ -893,6 +935,7 @@ cyxwiz::NeuralOpRequest PairRequest(cyxwiz::NeuralOp op, size_t rows, bool wide)
 
 TEST_CASE("The OpenCL provider declines small-network calls above its ceiling on the device",
           "[neural_provider][device_resident][mlp][opencl]") {
+    SkipUnlessSwitchAllows(AF_BACKEND_OPENCL);
     BackendGuard guard;
     try {
         guard.previous = af::getActiveBackend();
@@ -972,17 +1015,15 @@ TEST_CASE("Device-resident requests fail closed without a serving provider",
 // same device, at the sizes reinforcement learning uses (8 values). A fused
 // kernel only pays off where a provider call costs less than the ArrayFire
 // ops it replaces. A measurement, hidden from ordinary runs:
-//   cyxwiz-tests "[dispatch_cost]"   (CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl
-//   restricts it to one device family)
+//   cyxwiz-tests "[dispatch_cost]"   (with CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda
+//   or opencl: the test device switch picks the device family)
 TEST_CASE("One provider call beside one ArrayFire op at small sizes", "[.][dispatch_cost]") {
-    const char* only = std::getenv("CYXWIZ_TEST_ARRAYFIRE_BACKEND");
-    const std::string want = only ? only : "";
     struct Route {
         af::Backend backend;
         const char* name;
     };
     for (const Route route : {Route{AF_BACKEND_CUDA, "cuda"}, Route{AF_BACKEND_OPENCL, "opencl"}}) {
-        if (!want.empty() && want != route.name) continue;
+        if (!SwitchAllows(route.backend)) continue;  // the test device switch picks the family
         BackendGuard guard;
         try {
             guard.previous = af::getActiveBackend();
@@ -1052,8 +1093,8 @@ TEST_CASE("One provider call beside one ArrayFire op at small sizes", "[.][dispa
 // The PPO measurements below, hidden from ordinary runs:
 //   cyxwiz-tests "[gae_cost]", "[ppo_sample_cost]", "[ppo_loss_cost]",
 //   "[adam_cost]", "[mlp_cost]"
-// (CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl restricts them to one device
-// family). Each runs an operation through its public entry point as a
+// (with CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda or opencl: the test device switch
+// picks the device family). Each runs an operation through its public entry point as a
 // trainer calls it, on the device's provider and on ArrayFire (providers
 // turned off), compares the results first and then times both.
 namespace {
@@ -1062,14 +1103,12 @@ namespace {
 // allows whose device 0 a provider serves, with ArrayFire on that device
 template <typename F>
 void ForEachMeasuredRoute(F measure) {
-    const char* only = std::getenv("CYXWIZ_TEST_ARRAYFIRE_BACKEND");
-    const std::string want = only ? only : "";
     struct Route {
         af::Backend backend;
         const char* name;
     };
     for (const Route route : {Route{AF_BACKEND_CUDA, "cuda"}, Route{AF_BACKEND_OPENCL, "opencl"}}) {
-        if (!want.empty() && want != route.name) continue;
+        if (!SwitchAllows(route.backend)) continue;  // the test device switch picks the family
         BackendGuard guard;
         try {
             guard.previous = af::getActiveBackend();

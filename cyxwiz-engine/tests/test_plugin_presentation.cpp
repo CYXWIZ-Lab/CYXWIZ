@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -142,6 +143,119 @@ int main() {
         Check(cyxwiz::PluginsToLoadAtStartup(packs_list).size() == 1, "without packs the list is unchanged");
     }
 
+    // The Plugin Manager card (TOFIX129 C6): state words, reasons, actions, order, footer
+    {
+        using cyxwiz::PluginRunState;
+        cyxwiz::PluginCardFacts mujoco_card{kMuJoCo, "MuJoCo Simulation", PluginRunState::Running, "", false};
+        const auto active = cyxwiz::DescribePluginCard(mujoco_card);
+        Check(active.state_word == "Active" && active.reason.empty() && active.action_label == "Disable",
+              "an active plugin: no reason, Disable");
+
+        cyxwiz::PluginCardFacts waits{kActivation, "Activation nodes", PluginRunState::Loaded,
+                                      "waits for com.cyxwiz.simulation.mujoco_card, which has not started yet", false};
+        const auto waiting = cyxwiz::DescribePluginCard(waits);
+        Equal(waiting.state_word, "Waiting", "a plugin waiting for another says Waiting");
+        Equal(waiting.reason,
+              "Waits for com.cyxwiz.simulation.mujoco_card, which has not started yet. It starts by itself when that one does.",
+              "and why, in a sentence (today the card hid it)");
+        Check(waiting.action_label == "Start", "Start is still offered");
+
+        cyxwiz::PluginCardFacts asked{kActivation, "Activation nodes", PluginRunState::Loaded, "", true};
+        const auto answer = cyxwiz::DescribePluginCard(asked);
+        Check(answer.state_word == "Waiting" && answer.action == cyxwiz::PluginAction::None,
+              "waiting for a permission answer: no button that would ask again");
+
+        cyxwiz::PluginCardFacts fresh{kActivation, "Activation nodes", PluginRunState::Loaded, "", false};
+        Equal(cyxwiz::DescribePluginCard(fresh).state_word, "Not started", "loaded, not started");
+
+        cyxwiz::PluginCardFacts failed{kMuJoCo, "MuJoCo Simulation", PluginRunState::Failed, "mujoco.dll was not found", false};
+        const auto bad = cyxwiz::DescribePluginCard(failed);
+        Equal(bad.reason, "Failed to start: Mujoco.dll was not found.", "a failure says why");
+        Check(bad.action_label == "Try again" && bad.tone == cyxwiz::PluginTone::Problem, "Try again, problem tone");
+        failed.error.clear();
+        Equal(cyxwiz::DescribePluginCard(failed).reason, "Failed to start; the Console has the details.",
+              "a failure without a message points to the Console");
+
+        cyxwiz::PluginCardFacts off{kMuJoCo, "MuJoCo Simulation", PluginRunState::Disabled, "", false};
+        Check(cyxwiz::DescribePluginCard(off).action_label == "Enable", "disabled: Enable");
+
+        const std::vector<cyxwiz::PluginCardFacts> cards = {
+            {"com.z", "mujoco simulation", PluginRunState::Running, "", false},
+            {"com.a", "activation nodes", PluginRunState::Loaded, "", false},
+            {"com.b", "MuJoCo Simulation", PluginRunState::Failed, "x", false}};
+        // Case-sensitive it would be MuJoCo, activation, mujoco; ignoring case the two
+        // MuJoCo names tie and go by id (com.b before com.z)
+        const auto order = cyxwiz::PluginCardOrder(cards);
+        Check(order.size() == 3 && order[0] == 1 && order[1] == 2 && order[2] == 0,
+              "cards by name ignoring case, then by id");
+        // The status line under the list: every state that has a plugin, then the add-ons
+        const auto summary = cyxwiz::PluginListSummary(cards);
+        Check(summary.size() == 1, "no add-on line when no add-on was verified");
+        Equal(summary[0], "3 plugins: 1 active, 1 not started, 1 failed",
+              "the status line counts every state a plugin is in (today it left out loaded ones)");
+        Equal(cyxwiz::PluginListSummary({mujoco_card})[0], "1 plugin: 1 active", "one active plugin");
+        const auto none = cyxwiz::PluginListSummary({});
+        Check(none.size() == 1 && none[0] == "No plugins", "none");
+
+        // An add-on the check refused has a card, so it counts as a plugin, in its own words
+        const auto refused_only = cyxwiz::PluginListSummary({}, 1, 0);
+        Check(refused_only.size() == 1 && refused_only[0] == "1 plugin: 1 not loaded (check failed)",
+              "a refused add-on alone is not 'No plugins'");
+        Equal(cyxwiz::PluginListSummary({mujoco_card}, 1, 0)[0], "2 plugins: 1 active, 1 not loaded (check failed)",
+              "a refused add-on counted beside a loaded plugin");
+        const auto verified = cyxwiz::PluginListSummary({mujoco_card, off}, 0, 1);
+        Check(verified.size() == 2, "a verified add-on adds a line");
+        Equal(verified[0], "2 plugins: 1 active, 1 disabled", "the usual counts");
+        Equal(verified[1], "1 signed add-on verified", "the verified add-ons, however they were loaded");
+        Equal(cyxwiz::PluginListSummary({mujoco_card}, 0, 2)[1], "2 signed add-ons verified", "two of them");
+
+        const std::vector<cyxwiz::PluginCardFacts> every_state = {
+            mujoco_card, fresh, waits, asked, failed, off,
+            {"com.gone", "Gone", PluginRunState::Unloaded, "", false}};
+        Equal(cyxwiz::PluginListSummary(every_state, 1, 1)[0],
+              "8 plugins: 1 active, 1 not started, 2 waiting, 1 failed, 1 not loaded (check failed), 1 disabled, "
+              "1 unloaded",
+              "every state in its fixed order, the refused add-on after the failed plugins");
+    }
+    // Permissions on the card. MuJoCo asks for Training Hooks and UI Modification, both low
+    // risk: allowed without a question, nothing to change.
+    {
+        using cyxwiz::PermissionAnswer;
+        const std::vector<cyxwiz::PluginPermissionFacts> mujoco_perms = {
+            {"Training Hooks", "Hook into the training pipeline", false, PermissionAnswer::NotAsked},
+            {"UI Modification", "Add custom panels and nodes to the UI", false, PermissionAnswer::NotAsked}};
+        Equal(cyxwiz::PluginPermissionsLink(mujoco_perms), "Permissions (2 allowed)", "MuJoCo's two low-risk permissions");
+        Check(!cyxwiz::PluginPermissionRows(mujoco_perms)[0].can_change, "a low-risk permission has nothing to answer");
+        // A plugin asking for File System and Network (they need the user's answer)
+        std::vector<cyxwiz::PluginPermissionFacts> perms = {
+            {"File System", "Read and write files on your computer", true, PermissionAnswer::Allowed},
+            {"Network Access", "Make network connections", true, PermissionAnswer::Allowed}};
+        Equal(cyxwiz::PluginPermissionsLink(perms), "Permissions (2 allowed)", "both allowed");
+        perms[1].answer = PermissionAnswer::Denied;
+        Equal(cyxwiz::PluginPermissionsLink(perms), "Permissions (1 allowed, 1 denied)", "one denied");
+        perms[1].answer = PermissionAnswer::NotAsked;
+        Equal(cyxwiz::PluginPermissionsLink(perms), "Permissions (1 allowed, 1 not asked yet)", "one not asked yet");
+        perms.push_back({"GPU Compute", "Access GPU compute resources", false, PermissionAnswer::NotAsked});
+        const auto rows = cyxwiz::PluginPermissionRows(perms);
+        Check(rows.size() == 3 && rows[0].answer == "Allowed" && rows[0].can_change, "an answered one can change");
+        Check(rows[1].answer == "Not asked yet", "an unanswered one says so");
+        Check(rows[2].answer == "Allowed (low risk, not asked)" && !rows[2].can_change,
+              "a low-risk one is allowed without a question and has nothing to change");
+        Check(cyxwiz::PluginPermissionsLink({}).empty(), "no permissions: no link");
+    }
+    // The Unload question names what goes
+    {
+        cyxwiz::PluginContribution mujoco_adds;
+        mujoco_adds.windows = 2;
+        mujoco_adds.simulation_nodes = 5;
+        Equal(cyxwiz::PluginUnloadQuestion("MuJoCo Simulation", mujoco_adds),
+              "Unload MuJoCo Simulation? Its 2 windows close. Graphs that use its nodes cannot run until it is loaded again.",
+              "MuJoCo's windows and nodes");
+        cyxwiz::PluginContribution one_window;
+        one_window.windows = 1;
+        Equal(cyxwiz::PluginUnloadQuestion("X", one_window), "Unload X? Its 1 window closes.", "one window");
+    }
+
     // Where a plugin comes from (the Plugin Manager's trust line, mockup 2026-11-25).
     {
         using cyxwiz::PluginTrustKind;
@@ -224,12 +338,6 @@ int main() {
         Equal(detail(record, "Why"), "No trusted signature", "with the check's own words");
         Equal(detail(record, "Signed with"), "(none)", "no key to name when the record did not verify");
 
-        const auto summary = cyxwiz::PluginListSummary({2, 1, 0, 0, 1, 0});
-        Check(summary.size() == 1, "no verified add-on line when none verified");
-        Equal(summary[0], "2 plugins: 1 active, 1 not loaded (check failed), 0 disabled", "a refused add-on counted");
-        const auto clean = cyxwiz::PluginListSummary({2, 2, 0, 0, 0, 1});
-        Equal(clean[0], "2 plugins: 2 active, 0 failed, 0 disabled", "the usual counts");
-        Equal(clean[1], "1 signed add-on verified at start", "the verified add-ons");
         Equal(cyxwiz::FormatPackBytes(512000), "512 KB", "small sizes in KB");
     }
 

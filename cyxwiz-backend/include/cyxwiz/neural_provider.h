@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-// Native neural-network provider contract (tofix68 phase 2), implementing
+// Native neural-network provider contract, implementing
 // the boundary in backend_provider_boundary_design.md:
 //  - operation-level boundary; CyxWiz Tensors are the interchange type,
 //    explicit host copies in v1;
@@ -35,7 +35,7 @@ enum class NeuralOp {
     GruBackward,
     AttentionForward,
     AttentionBackward,
-    // Device-resident interface check (tofix112 phase 5b): outputs[0] =
+    // Device-resident interface check: outputs[0] =
     // 2 * inputs[0], elementwise. Exercises caller-owned device memory on the
     // caller's queue without any attention math.
     DeviceProbe,
@@ -188,7 +188,7 @@ struct NeuralOpRequest {
     // answer capability for this mode separately from host (v1) execution.
     bool device_resident = false;
     size_t elements = 0;  // DeviceProbe only
-    // Attention (device-resident) contract, tofix112 phase 5b:
+    // Attention (device-resident) contract:
     //   inputs  Q [head_dim, seq, batch, heads]            (head_dim fastest)
     //           K, V [head_dim, kv_seq, batch, kv_heads]
     //           slopes [heads] when position_strategy == Alibi
@@ -315,8 +315,7 @@ struct NeuralOpRequest {
 };
 
 // Host-side CyxWiz-owned buffers, explicit copies at the boundary (v1).
-// Per-op slot meaning is documented with each op's execution contract when
-// it lights up (phase 3+); the skeleton executes nothing.
+// Per-op slot meaning is documented with each op's execution contract.
 struct NeuralOpBuffers {
     std::vector<const Tensor*> inputs;
     std::vector<const Tensor*> weights;
@@ -324,7 +323,7 @@ struct NeuralOpBuffers {
     std::vector<Tensor*> gradients;
 };
 
-// v2 device-resident execution (tofix112 phase 5b). The caller's device
+// v2 device-resident execution. The caller's device
 // queue: ArrayFire's own CUDA stream, or its OpenCL context/queue/device, so
 // provider kernels are ordered with ArrayFire work without host syncs.
 struct NeuralDeviceQueue {
@@ -428,10 +427,9 @@ CYXWIZ_API void SetNeuralProvidersDisabledForTesting(bool disabled);
 CYXWIZ_API bool NeuralProvidersDisabledForTesting();
 
 // The run-time interface of a provider module (cyxwiz-nvidia-provider,
-// TOFIX178 1.0(c); cyxwiz-opencl-provider, TOFIX116 S3): it exports
-// cyxwiz_<name>_abi() returning this number and
-// cyxwiz_<name>_register(NeuralProviderRegistry*). A module with another
-// number is not loaded. Raise it when the provider interface changes.
+// cyxwiz-opencl-provider): it exports cyxwiz_<name>_abi() returning this
+// number and cyxwiz_<name>_register(NeuralProviderRegistry*). A module with
+// another number is not loaded. Raise it when the provider interface changes.
 // 2: the small-MLP, Adam and PPO ops (MlpForward/Backward, AdamStep,
 // PpoSample/Loss/Gae), their request fields and NeuralActivation::LeakyRelu
 // (TOFIX206 3.2).

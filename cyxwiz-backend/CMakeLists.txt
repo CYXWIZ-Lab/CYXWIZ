@@ -807,6 +807,9 @@ if(CYXWIZ_HAS_PYTHON AND pybind11_FOUND)
             add_test(NAME pycyxwiz_${_pycyxwiz_test}
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/tests/test_${_pycyxwiz_test}.py
                         $<TARGET_FILE_DIR:pycyxwiz> ${CMAKE_BINARY_DIR}/bin/$<CONFIG>)
+            # Computes through pycyxwiz on the test device switch's device
+            # (pycyxwiz_test_env.py): a GPU test (cmake/CyxWizTestDeviceSwitch.cmake).
+            set_tests_properties(pycyxwiz_${_pycyxwiz_test} PROPERTIES LABELS gpu)
         endforeach()
     endif()
 endif()
@@ -826,6 +829,14 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
     install(TARGETS pycyxwiz
         LIBRARY DESTINATION python
     )
+endif()
+
+# The pycyxwiz tests above follow the test device switch: ctest's rules for
+# them (cmake/CyxWizTestDeviceSwitch.cmake). This folder has no test
+# executables of its own.
+if(COMMAND cyxwiz_test_device_switch_for_tests)
+    cyxwiz_scratch_user_folders_for_tests()
+    cyxwiz_test_device_switch_for_tests()
 endif()
 
 

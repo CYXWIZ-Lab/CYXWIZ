@@ -15,6 +15,7 @@
 
 #include "cyxwiz/classic_ml.h"
 #include "analysis_device.h"
+#include "arrayfire_eval.h"
 #include "arrayfire_indexed.h"
 #include "classic_ml_svm_probability.h"
 #include "classic_ml_detail.h"
@@ -205,7 +206,7 @@ DualSolution SolveDual(const DualProblem& prob, double eps, const char* operatio
         alpha(i) = a_i;
         alpha(j) = a_j;
         grad += q_i * (a_i - old_i) + q_j * (a_j - old_j);
-        af::eval(alpha, grad);
+        EvalArrays(alpha, grad);
     }
 
     // rho (libsvm calculate_rho): the mean y G over free variables, else the

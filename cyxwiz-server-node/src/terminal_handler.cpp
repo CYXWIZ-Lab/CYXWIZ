@@ -289,7 +289,7 @@ TerminalServiceImpl::~TerminalServiceImpl() {
 }
 
 grpc::Status TerminalServiceImpl::CreateSession(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const protocol::CreateTerminalSessionRequest* request,
     protocol::CreateTerminalSessionResponse* response) {
 
@@ -398,7 +398,7 @@ grpc::Status TerminalServiceImpl::StreamTerminal(
 }
 
 grpc::Status TerminalServiceImpl::ResizeTerminal(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const protocol::TerminalResize* request,
     protocol::SimpleResponse* response) {
 
@@ -424,7 +424,7 @@ grpc::Status TerminalServiceImpl::ResizeTerminal(
 }
 
 grpc::Status TerminalServiceImpl::CloseSession(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const protocol::CloseTerminalSessionRequest* request,
     protocol::CloseTerminalSessionResponse* response) {
 

@@ -210,7 +210,7 @@ public:
         }
     }
 
-    void DownloadWeights(const std::string& job_id, const std::string& output_path) {
+    void DownloadWeights(const std::string& job_id) {
         DownloadRequest request;
         request.set_job_id(job_id);
         request.set_offset(0);
@@ -302,7 +302,7 @@ int main(int argc, char* argv[]) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
 
         // Test 4: Download Weights
-        client.DownloadWeights(job_id, "/tmp/model.pt");
+        client.DownloadWeights(job_id);
 
         std::cout << "\n[OK] All tests completed successfully!" << std::endl;
         return 0;

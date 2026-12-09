@@ -35,9 +35,11 @@ set(CYXWIZ_SHIPPED_EXECUTABLES
     cyxwiz-device-inventory
     CACHE INTERNAL "Programs that ship and use the user's real folders")
 
-function(cyxwiz_scratch_user_folders_for_tests)
-    set(_source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../cyxwiz-engine/tests/support/scratch_user_folders.cpp")
-    cmake_path(NORMAL_PATH _source)
+# The test, benchmark and tool executables of the calling directory: named
+# test_*, bench_*, benchmark_* or tool_*, or listed in CYXWIZ_SCRATCH_TEST_TOOLS.
+# A program that ships is never one (a fatal error if it matches).
+function(cyxwiz_test_executables out_var)
+    set(_executables)
     get_property(_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
     foreach(_target IN LISTS _targets)
         get_target_property(_type ${_target} TYPE)
@@ -47,9 +49,19 @@ function(cyxwiz_scratch_user_folders_for_tests)
         endif()
         if(_target MATCHES "^(test|bench|benchmark|tool)_" OR _target IN_LIST CYXWIZ_SCRATCH_TEST_TOOLS)
             if(_target IN_LIST CYXWIZ_SHIPPED_EXECUTABLES)
-                message(FATAL_ERROR "${_target} ships: it must not get the test scratch user folder")
+                message(FATAL_ERROR "${_target} ships: it must not get the test support sources")
             endif()
-            target_sources(${_target} PRIVATE "${_source}")
+            list(APPEND _executables ${_target})
         endif()
+    endforeach()
+    set(${out_var} ${_executables} PARENT_SCOPE)
+endfunction()
+
+function(cyxwiz_scratch_user_folders_for_tests)
+    set(_source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../cyxwiz-engine/tests/support/scratch_user_folders.cpp")
+    cmake_path(NORMAL_PATH _source)
+    cyxwiz_test_executables(_executables)
+    foreach(_target IN LISTS _executables)
+        target_sources(${_target} PRIVATE "${_source}")
     endforeach()
 endfunction()

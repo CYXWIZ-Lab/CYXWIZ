@@ -68,6 +68,68 @@ std::string PluginAddsLine(const PluginContribution& contribution);
 // The Apps menu entry's note: "2 nodes", "2 windows, 5 nodes", "1 format, 1 analytic".
 std::string PluginMenuDetail(const PluginContribution& contribution);
 
+// ---- The Plugin Manager card (TOFIX129 C6, approved mockup "Plugin Manager")
+
+enum class PluginRunState { Loaded, Running, Failed, Disabled, Unloaded };
+
+struct PluginCardFacts {
+    std::string id;
+    std::string name;
+    PluginRunState state = PluginRunState::Loaded;
+    std::string error;          // the manager's message: why it failed, or "waits for X, which ..."
+    bool awaiting_answer = false;  // a permission request for it is open or queued
+};
+
+enum class PluginTone { Good, Waiting, Problem, Off };
+enum class PluginAction { None, Disable, Start, TryAgain, Enable };
+
+struct PluginCardView {
+    std::string state_word;  // "Active", "Not started", "Waiting", "Failed", "Disabled", "Unloaded"
+    PluginTone tone = PluginTone::Off;
+    std::string reason;      // the sentence under the description; empty when Active
+    PluginAction action = PluginAction::None;
+    std::string action_label;
+};
+
+PluginCardView DescribePluginCard(const PluginCardFacts& facts);
+
+// The list in name order (case-insensitive, then id), so a card keeps its
+// place when another plugin loads or unloads.
+std::vector<size_t> PluginCardOrder(const std::vector<PluginCardFacts>& cards);
+
+// The Plugin Manager's status line, under the list. Its first line counts the
+// loaded plugins and the add-ons the check refused, every state that has
+// one, in a fixed order: "1 plugin: 1 active", "3 plugins: 1 active, 1
+// waiting, 1 failed", "2 plugins: 1 active, 1 not loaded (check failed)";
+// "No plugins" for none. A second line, "1 signed add-on verified", when any
+// loaded plugin is an installed add-on that passed its check.
+std::vector<std::string> PluginListSummary(const std::vector<PluginCardFacts>& cards,
+                                           std::size_t refused_add_ons = 0, std::size_t verified_add_ons = 0);
+
+// What a plugin asked for and what the user answered.
+enum class PermissionAnswer { NotAsked, Allowed, Denied };
+
+struct PluginPermissionFacts {
+    std::string name;          // "Training Hooks"
+    std::string description;   // "Hook into the training pipeline"
+    bool needs_answer = false; // a dangerous permission: the user decides
+    PermissionAnswer answer = PermissionAnswer::NotAsked;
+};
+
+struct PluginPermissionRow {
+    std::string name;
+    std::string description;
+    std::string answer;  // "Allowed", "Denied", "Not asked yet", "Allowed (low risk, not asked)"
+    bool can_change = false;
+};
+
+std::vector<PluginPermissionRow> PluginPermissionRows(const std::vector<PluginPermissionFacts>& permissions);
+// The card's link: "Permissions (2 allowed)", "Permissions (1 allowed, 1 denied)"; empty when it asks for none.
+std::string PluginPermissionsLink(const std::vector<PluginPermissionFacts>& permissions);
+
+// The Unload confirmation: what closes and what stops working.
+std::string PluginUnloadQuestion(const std::string& name, const PluginContribution& contribution);
+
 // ---- Where a plugin comes from, and whether it was checked (the Plugin
 // Manager's trust line, approved mockup of 2026-11-25) ----
 
@@ -113,18 +175,5 @@ std::string FormatPackBytes(std::uint64_t bytes);
 
 // One file's problem in words: "same size, different contents".
 std::string PackFileProblemText(plugin::PackFileProblem problem);
-
-// The Plugin Manager's status line: "2 plugins: 1 active, 1 not loaded
-// (check failed), 0 disabled", then "1 signed add-on verified at start" when
-// any is.
-struct PluginListCounts {
-    std::size_t plugins = 0;     // loaded plugins and refused add-ons
-    std::size_t active = 0;
-    std::size_t failed = 0;
-    std::size_t disabled = 0;
-    std::size_t refused = 0;     // add-ons the check refused
-    std::size_t verified = 0;    // add-ons loaded after their check
-};
-std::vector<std::string> PluginListSummary(const PluginListCounts& counts);
 
 }  // namespace cyxwiz

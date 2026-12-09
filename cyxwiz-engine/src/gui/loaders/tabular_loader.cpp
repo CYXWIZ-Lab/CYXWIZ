@@ -1,6 +1,8 @@
 #include <stdexcept>
 #include "tabular_loader.h"
 #include "../../core/archive_text_source.h"
+#include "../../core/data_input_presentation.h"
+#include "../../core/plain_text_source.h"
 
 #include "../../core/arrow_dataset.h"
 #include "../../core/async_task_manager.h"
@@ -189,6 +191,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
     const std::string file_type =
         ResolveTabularFileType(ctx.detected_file_type, path);
     const auto archive_member = ctx.archive_member;
+    const auto plain_text_parameters = ctx.plain_text_parameters;
     const bool json_lines        = ctx.json_lines;
     const bool has_header        = ctx.has_header;
     const char delim             = (file_type == "tsv") ? '\t' : ctx.delimiter;
@@ -224,7 +227,8 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
     auto& mgr = cyxwiz::AsyncTaskManager::Instance();
     return mgr.RunAsync(
         "Loading " + name,
-        [path, name, file_type, archive_member, json_lines, has_header, delim, decimal_point, quote_char,
+        [path, name, file_type, archive_member, plain_text_parameters, json_lines, has_header, delim,
+         decimal_point, quote_char,
          use_threads,
          missing_tokens, skip_rows, max_rows, force_disk, label_col, time_col,
          selected_columns, ingestion_cache_directory, state]
@@ -328,7 +332,23 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                     // Non-CSV supported formats go straight to Arrow
                     // in-memory on the AsyncTaskManager worker.
                     std::shared_ptr<cyxwiz::ArrowDataset> dataset;
-                    if (file_type == "zip_text") {
+                    std::string loaded_message;
+                    if (file_type == "txt") {
+                        // One text cut into document rows: the reader Train uses.
+                        cyxwiz::PlainTextOptions options;
+                        std::string options_error;
+                        if (!cyxwiz::ReadPlainTextOptions(plain_text_parameters, options, options_error))
+                            throw std::runtime_error(options_error);
+                        auto text = cyxwiz::LoadPlainTextTable(path, options, [&task] { return task.ShouldStop(); });
+                        loaded_message = "Cut " + cyxwiz::data_input_view::FormatCount(text.summary.characters_used) +
+                                         " characters into " + cyxwiz::data_input_view::FormatCount(text.summary.rows) +
+                                         " rows" +
+                                         (text.summary.replaced
+                                              ? "; " + cyxwiz::data_input_view::FormatCount(text.summary.replaced) +
+                                                    " bytes that are not UTF-8 replaced"
+                                              : std::string());
+                        dataset = reg.RegisterArrowTable(text.table, name);
+                    } else if (file_type == "zip_text") {
                         dataset = reg.RegisterArrowTable(
                             LoadZipTextSelection(path, archive_member, {},
                                 [&task] { return task.ShouldStop(); }), name);
@@ -361,7 +381,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                         state->rows    = dataset->GetNumRows();
                         state->cols    = dataset->GetNumColumns();
                         state->bytes   = dataset->GetMemoryUsage();
-                        state->message = "Loaded " + file_type;
+                        state->message = loaded_message.empty() ? "Loaded " + file_type : loaded_message;
                         auto audit = cyxwiz::DatasetAudit::AuditTabular(
                             name, dataset, label_col, audit_options);
                         state->audit_errors = audit.ErrorCount();

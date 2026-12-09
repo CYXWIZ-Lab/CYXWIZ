@@ -3,6 +3,7 @@
 #include <cyxwiz/gpu_execution_modes.h>
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/neural_provider_dispatch.h>
+#include "../../cyxwiz-engine/tests/support/test_device_switch.h"
 
 #include <arrayfire.h>
 
@@ -652,6 +653,11 @@ namespace {
 // Experimental entry must not fail. Prints each check's time (the Verify
 // budget is a few seconds per route).
 void QualifyEveryEntryOn(DeviceType device, af::Backend backend) {
+    if (!cyxwiz::test::TestDeviceAllows(device)) {
+        SKIP("the test device switch hides " << cyxwiz::NeuralDevicePlatformName(device)
+                                             << " (CYXWIZ_TEST_ARRAYFIRE_BACKEND="
+                                             << cyxwiz::test::ProcessTestDevice().name << ")");
+    }
     if (!DeviceFamilyPresent(device)) {
         WARN(cyxwiz::NeuralDevicePlatformName(device) << ": this machine has no ArrayFire backend for it; not checked");
         return;

@@ -205,6 +205,7 @@ void Viewport::Render() {
             const auto trace_type = has_run_bound_device
                 ? DeviceTypeFromExecutionBackend(trace.effective_backend)
                 : std::optional<int>{};
+            const int run_bound_type = trace_type.has_value() ? *trace_type : -1;
             const int pending_type = pending_selection.has_value()
                 ? static_cast<int>(pending_selection->type)
                 : -1;
@@ -463,7 +464,7 @@ void Viewport::Render() {
                 for (const auto& device : cached_devices_) {
                     const bool is_run_bound =
                         has_run_bound_device && trace_type.has_value() &&
-                        *trace_type == device.type &&
+                        run_bound_type == device.type &&
                         trace.effective_device_id == device.device_id;
                     const bool is_process_active =
                         !has_run_bound_device && process_device &&

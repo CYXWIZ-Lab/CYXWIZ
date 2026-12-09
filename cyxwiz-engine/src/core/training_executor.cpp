@@ -2646,6 +2646,13 @@ void TrainingExecutor::ConfigureWeightDecayExclusions() {
         ++total;
         bool embedding = false;
         for (const auto& prefix : embedding_prefixes) embedding = embedding || name.rfind(prefix, 0) == 0;
+        // A Cyx Transformer Decoder's step embedding is an embedding table too
+        // (TOFIX124 E7; the CyxBlock A2 run kept it out of decay).
+        static const std::string kStepEmbedding = ".step_embedding";
+        embedding = embedding || (config_.weight_decay_exclude == "norms_biases_embeddings" &&
+                                  name.size() > kStepEmbedding.size() &&
+                                  name.compare(name.size() - kStepEmbedding.size(), kStepEmbedding.size(),
+                                               kStepEmbedding) == 0);
         if (tensor.Shape().size() < 2 || embedding) excluded.insert(name);
     }
     spdlog::info("TrainingExecutor: {} weight decay skips {} of {} parameter tensors ({})", adam ? "AdamW" : "SGD",

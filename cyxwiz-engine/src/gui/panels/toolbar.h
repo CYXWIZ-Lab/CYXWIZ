@@ -8,6 +8,7 @@
 #include "common/server_ca_view.h"
 #include "../../core/backend_pack_manager_model.h"
 #include "../../core/menu_presentation.h"
+#include "../../core/model_format.h"
 #include "../../core/engine_config.h"
 #include "../dialogs/create_project_dialog.h"
 #include "../dialogs/new_file_dialog.h"
@@ -235,6 +236,8 @@ public:
     void SetOpenServingCallback(std::function<void()> cb) { open_serving_callback_ = cb; }
     // Apps > a loaded plugin: show its nodes in the Node Browser (TOFIX125).
     void SetShowPluginNodesCallback(std::function<void(const std::string&)> cb) { show_plugin_nodes_callback_ = std::move(cb); }
+    // Apps > Plugin Manager, or Apps > a plugin with no nodes (its id; empty for the window alone)
+    void SetShowPluginManagerCallback(std::function<void(const std::string&)> cb) { show_plugin_manager_callback_ = std::move(cb); }
 
     // Clustering callbacks (Phase 6A)
     void SetOpenKMeansCallback(std::function<void()> cb) { open_kmeans_callback_ = cb; }
@@ -291,7 +294,7 @@ public:
     void SetOpenUtilitiesCallback(std::function<void(const std::string&)> cb) { open_utilities_callback_ = std::move(cb); }
 
     // Export/Import callbacks
-    void SetExportModelCallback(std::function<void(int)> callback) { export_model_callback_ = callback; }  // int = format index
+    void SetExportModelCallback(std::function<void(cyxwiz::ModelFormat)> callback) { export_model_callback_ = callback; }
     void SetImportModelCallback(std::function<void()> callback) { import_model_callback_ = callback; }
 
     // Minimap visibility pointers (for View -> Minimaps menu)
@@ -720,6 +723,7 @@ private:
     std::function<void()> open_nas_callback_;
     std::function<void()> open_serving_callback_;
     std::function<void(const std::string&)> show_plugin_nodes_callback_;
+    std::function<void(const std::string&)> show_plugin_manager_callback_;
 
     // Clustering callbacks (Phase 6A)
     std::function<void()> open_kmeans_callback_;
@@ -773,7 +777,7 @@ private:
     std::function<void(const std::string&)> open_utilities_callback_;
 
     // Export/Import callbacks
-    std::function<void(int)> export_model_callback_;  // int = format index (0=CyxModel, 1=Safetensors, 2=ONNX, 3=GGUF)
+    std::function<void(cyxwiz::ModelFormat)> export_model_callback_;
     std::function<void()> import_model_callback_;
 
     // Minimap visibility pointers

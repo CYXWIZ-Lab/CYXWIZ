@@ -4,7 +4,9 @@
 // the run's reports and outcome as JSON; the gate compares them with
 // Stable-Baselines3 on the same environments
 // (resources/rl_reference/ppo_sb3_curves.json, sac_sb3_curves.json, td3_sb3_curves.json,
-// dqn_sb3_curves.json).
+// dqn_sb3_curves.json). tests/judge_rl_stability_gate.py judges a set of PPO
+// reports (rate + median reach on the tasks that stop at their target, the
+// final return on HalfCheetah; owner's rule of 2026-12-09, TOFIX221).
 //
 //   cyxwiz-rl-stability-gate [--sac | --td3 | --dqn] <task> <seed> <output.json> [<environment plugin folder>]
 //
@@ -75,6 +77,7 @@
 #include "computation_truth/expected_compute_path.h"
 #include "rl_graph_test_support.h"
 #include "route_qualification_test_fixture.h"
+#include "support/test_device_switch.h"
 
 #include <nlohmann/json.hpp>
 
@@ -107,18 +110,13 @@ int Fail(const std::string& why) {
 // The route asked for in CYXWIZ_TEST_ARRAYFIRE_BACKEND, chosen as Preferences
 // > Devices chooses it; Strict, so a route that cannot start fails the run
 bool SelectRequestedRoute() {
-    const char* backend = std::getenv("CYXWIZ_TEST_ARRAYFIRE_BACKEND");
-    const std::string name = backend != nullptr && backend[0] != '\0' ? backend : "cpu";
-    cyxwiz::DeviceType type = cyxwiz::DeviceType::CPU;
-    int id = 0;
-    if (name == "cuda") {
-        type = cyxwiz::DeviceType::CUDA;
-    } else if (name == "opencl") {
-        type = cyxwiz::DeviceType::OPENCL;
-        if (const char* index = std::getenv("CYXWIZ_OPENCL_TEST_DEVICE")) id = std::atoi(index);
-    } else if (name != "cpu") {
+    const cyxwiz::test::TestDeviceRequest& device = cyxwiz::test::ProcessTestDevice();
+    if (device.is_default || (device.type != cyxwiz::DeviceType::CPU && device.type != cyxwiz::DeviceType::CUDA &&
+                              device.type != cyxwiz::DeviceType::OPENCL)) {
         return false;
     }
+    const cyxwiz::DeviceType type = device.type;
+    const int id = device.id;
     cyxwiz::test::InstallQualifiedRouteSnapshot();
     cyxwiz::ClearPendingExecutionDeviceSelection();
     cyxwiz::SetPendingExecutionDeviceSelection(type, id);

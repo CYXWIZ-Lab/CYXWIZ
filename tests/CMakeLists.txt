@@ -357,5 +357,7 @@ if(CYXWIZ_HAS_ONNX_EXPORT)
     endif()
 endif()
 
-# Test executables of this folder use a scratch user folder (cmake/CyxWizTestScratchUserFolders.cmake).
+# Test executables of this folder use a scratch user folder (cmake/CyxWizTestScratchUserFolders.cmake)
+# and obey the test device switch (cmake/CyxWizTestDeviceSwitch.cmake).
 cyxwiz_scratch_user_folders_for_tests()
+cyxwiz_test_device_switch_for_tests()

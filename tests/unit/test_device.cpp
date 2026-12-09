@@ -10,6 +10,7 @@
 #include "../../cyxwiz-engine/src/core/execution_device_preferences.h"
 #include "../../cyxwiz-engine/src/core/route_qualification_service.h"
 #include "../../cyxwiz-engine/src/core/route_recommendation.h"
+#include "../../cyxwiz-engine/tests/support/test_device_switch.h"
 #ifdef CYXWIZ_HAS_BACKEND_PACK_QUALIFICATION_ADAPTER
 #include "../../cyxwiz-engine/src/core/backend_pack_qualification_adapter.h"
 #endif
@@ -47,6 +48,15 @@ private:
     af::Backend backend_;
     int device_;
 };
+
+// The test device switch hides oneAPI from this process unless it names
+// oneAPI (or `default`): say so instead of "not installed".
+void SkipWhenTheSwitchHidesOneApi() {
+    if (!cyxwiz::test::TestDeviceAllows(cyxwiz::DeviceType::ONEAPI)) {
+        SKIP("the test device switch hides oneAPI (CYXWIZ_TEST_ARRAYFIRE_BACKEND=" +
+             cyxwiz::test::ProcessTestDevice().name + ")");
+    }
+}
 }  // namespace
 
 namespace {
@@ -2747,6 +2757,13 @@ TEST_CASE("Device enumeration", "[device]") {
         }
         CHECK_FALSE(device.name.empty());
         CHECK(device.name_known != device.name_is_fallback);
+        // The precisions come from ArrayFire for every selectable device;
+        // ArrayFire's CPU backend always has float64.
+        CHECK(device.supports_fp64_known);
+        CHECK(device.supports_fp16_known);
+        if (device.type == cyxwiz::DeviceType::CPU) {
+            CHECK(device.supports_fp64);
+        }
         if (!device.memory_total_known) {
             CHECK(device.memory_total == 0);
         }
@@ -2817,8 +2834,23 @@ TEST_CASE("Direct device metadata query targets the requested backend and restor
     CHECK(info.device_id == other->device_id);
     CHECK(info.backend_available);
     CHECK(info.device_selectable);
+    CHECK(info.supports_fp64_known);
+    CHECK(info.supports_fp64 == other->supports_fp64);
     CHECK(af::getActiveBackend() == AF_BACKEND_CPU);
     CHECK(af::getDevice() == 0);
+}
+
+TEST_CASE("Device precision flags agree with ArrayFire on the active device",
+          "[device][arrayfire][precision]") {
+    const cyxwiz::Device* current = cyxwiz::Device::GetCurrentDevice();
+    REQUIRE(current != nullptr);
+    const bool has_double = af::isDoubleAvailable(af::getDevice());
+    const bool has_half = af::isHalfAvailable(af::getDevice());
+    const auto info = current->GetInfo();
+    CHECK(info.supports_fp64_known);
+    CHECK(info.supports_fp64 == has_double);
+    CHECK(info.supports_fp16_known);
+    CHECK(info.supports_fp16 == has_half);
 }
 
 TEST_CASE("oneAPI discovery survives unsupported metadata",
@@ -2835,6 +2867,7 @@ TEST_CASE("oneAPI discovery survives unsupported metadata",
     af::setBackend(original_backend);
     af::setDevice(original_device);
 
+    SkipWhenTheSwitchHidesOneApi();
     if (oneapi_count == 0) {
         SKIP("ArrayFire oneAPI backend is not installed on this machine");
     }
@@ -2896,6 +2929,7 @@ TEST_CASE("Exact activation validates CPU and rejects an invalid device",
 TEST_CASE("Exact activation switches CPU to oneAPI and back when installed",
           "[device][arrayfire][activation][oneapi]") {
     ArrayFireStateGuard restore;
+    SkipWhenTheSwitchHidesOneApi();
     int oneapi_count = 0;
     try {
         af::setBackend(AF_BACKEND_ONEAPI);
@@ -2968,7 +3002,7 @@ TEST_CASE("Run preflight never activates a stale saved hardware ordinal",
     CHECK(compatible.effective_backend == "arrayfire_cpu");
     CHECK(compatible.selection_fallback_applied);
     CHECK(compatible.error.find(
-              "physical device identity could not be resolved") !=
+              "is not among this machine's devices") !=
           std::string::npos);
     CHECK_FALSE(cyxwiz::GetPendingExecutionDeviceSelection().has_value());
     REQUIRE(cyxwiz::GetSavedExecutionDeviceSelection().has_value());
@@ -3008,6 +3042,7 @@ TEST_CASE("Failed exact oneAPI evidence follows compatibility and strict policy"
             return route.type == cyxwiz::DeviceType::ONEAPI &&
                    route.device_id == 0;
         })) {
+        SkipWhenTheSwitchHidesOneApi();
         SKIP("ArrayFire oneAPI route 0 is not installed on this machine");
     }
     auto snapshot = cyxwiz::GetRouteQualificationSnapshot();

@@ -108,6 +108,7 @@
 #include "../core/node_metadata.h"
 #include "panels/cloud_dataset_manager.h"
 #include "panels/plugin_manager_panel.h"
+#include "plugin_permission_request.h"
 #include "data_studio/data_studio_panel.h"
 #include "dashboard/dashboard_links.h"
 #include "../plugin/plugin_manager.h"
@@ -578,6 +579,12 @@ MainWindow::MainWindow()
     job_status_panel_ = std::make_unique<cyxwiz::JobStatusPanel>();
     p2p_training_panel_ = std::make_unique<cyxwiz::P2PTrainingPanel>();
     task_progress_panel_ = std::make_unique<cyxwiz::TaskProgressPanel>();
+    // Background Tasks' last-run line: the run's details are in the Training Dashboard
+    task_progress_panel_->SetOpenTrainingDashboard([this]() {
+        if (!training_plot_panel_) return;
+        training_plot_panel_->SetVisible(true);
+        ::gui::BringToFront(training_plot_panel_->GetName());
+    });
     // My patterns live with the user's settings, whatever folder the Engine starts in.
     // A folder whose name the system code page cannot spell leaves My patterns
     // off; it does not stop the Engine starting.
@@ -734,7 +741,11 @@ MainWindow::MainWindow()
             else if (node->type == gui::NodeType::PluginCustom && !node->extension_type_id.empty())
                 node_info_panel_->ShowCanvasExtension(node->extension_type_id);
             else
-                node_info_panel_->ShowCanvasNode(node->type);
+                node_info_panel_->ShowCanvasNode(node->type, node->id);
+        });
+        // The Info panel reads the shown node's values each frame (TOFIX249).
+        node_info_panel_->SetNodeLookup([this](int id) -> const gui::MLNode* {
+            return node_editor_ ? node_editor_->GetNodeForConfiguration(id) : nullptr;
         });
     }
     cloud_dataset_manager_panel_ = std::make_unique<gui::CloudDatasetManagerPanel>();
@@ -1545,7 +1556,7 @@ MainWindow::MainWindow()
     });
 
     // Set up Export Model callback
-    toolbar_->SetExportModelCallback([this](int format_index) { OpenModelExport(format_index); });
+    toolbar_->SetExportModelCallback([this](cyxwiz::ModelFormat format) { OpenModelExport(format); });
 
     export_dialog_->SetExportCompleteCallback(
         [this](const cyxwiz::ExportResult& result,
@@ -1982,6 +1993,12 @@ MainWindow::MainWindow()
         }
     });
 
+    toolbar_->SetShowPluginManagerCallback([this](const std::string& plugin_id) {
+        if (!plugin_manager_panel_) return;
+        if (plugin_id.empty()) plugin_manager_panel_->SetVisible(true);
+        else plugin_manager_panel_->ShowPlugin(plugin_id);
+        ::gui::BringToFront(plugin_manager_panel_->GetName());
+    });
     toolbar_->SetShowPluginNodesCallback([this](const std::string& plugin_id) {
         if (node_browser_panel_) node_browser_panel_->ShowPluginNodes(plugin_id);
     });
@@ -2458,22 +2475,14 @@ MainWindow::MainWindow()
 
     // Initialize Tutorial System
     auto& tutorial = cyxwiz::TutorialSystem::Instance();
+    // A step outlines its window only while that window is shown: not when it
+    // is closed, not drawn last frame or a tab behind another
     tutorial.SetWindowRectCallback([](const std::string& window_name) -> ImRect {
         ImGuiWindow* window = ImGui::FindWindowByName(window_name.c_str());
-        if (window) {
-            return ImRect(window->Pos, ImVec2(window->Pos.x + window->Size.x, window->Pos.y + window->Size.y));
-        }
-        return ImRect();
+        if (!window || !window->WasActive || window->Hidden) return ImRect();
+        if (window->DockIsActive && !window->DockTabIsVisible) return ImRect();
+        return ImRect(window->Pos, ImVec2(window->Pos.x + window->Size.x, window->Pos.y + window->Size.y));
     });
-    tutorial.LoadProgress();
-
-    // Check for first-launch welcome
-    if (tutorial.ShouldShowWelcome()) {
-        tutorial.MarkWelcomeShown();
-        tutorial.SaveProgress();
-        // Optionally start the getting started tutorial automatically
-        // tutorial.StartTutorial("getting_started");
-    }
 
     // Register panels with sidebar for hide/unhide toggles. Their state
     // now is the built-in default that Reset to Default returns to.
@@ -3012,7 +3021,7 @@ void MainWindow::Render() {
     }
 
     // Render permission approval dialogs
-    cyxwiz::plugin::PluginManager::Instance().RenderPermissionDialogs();
+    ::gui::RenderPluginPermissionRequest();
     cyxwiz::python_ui::RenderApprovalDialog();
 
     // Render original panels
@@ -3398,7 +3407,7 @@ void MainWindow::RegisterPanelsWithSidebar() {
     if (node_editor_)
         dock_style.RegisterPanel("Policy Playback", ICON_FA_PLAY, node_editor_->GetPolicyPlaybackVisiblePtr(), nullptr,
                                  "Training", "", false);
-    add("Tasks", ICON_FA_HOURGLASS_HALF, task_progress_panel_, "Training");
+    add("Background Tasks", ICON_FA_HOURGLASS_HALF, task_progress_panel_, "Training");
 
     // Network
     add("Jobs", ICON_FA_LIST_CHECK, job_status_panel_, "Network");
@@ -6447,21 +6456,15 @@ void MainWindow::RenderStatusBar() {
             ImGui::TextUnformatted(toolbar_->StatusHint().c_str());
         }
 
-        // Right side: Task indicator (if tasks are running)
-        if (task_progress_panel_ && task_progress_panel_->HasActiveTasks()) {
-            // Calculate position for right-aligned content
-            std::string status = task_progress_panel_->GetStatusSummary();
-            float text_width = ImGui::CalcTextSize(status.c_str()).x + 30; // + icon width
-
-            ImGui::SameLine(ImGui::GetWindowWidth() - text_width - 16);
-
-            // Show task indicator that opens the task panel when clicked
-            if (cyxwiz::TaskStatusIndicator::Render()) {
+        // Right side: the running tasks (a click opens Background Tasks), else Ready
+        const auto running_tasks = cyxwiz::AsyncTaskManager::Instance().GetActiveTasks();
+        if (const float tasks_width = cyxwiz::TaskStatusIndicator::Width(running_tasks);
+            tasks_width > 0.0f && task_progress_panel_) {
+            ImGui::SameLine(ImGui::GetWindowWidth() - tasks_width - 16);
+            if (cyxwiz::TaskStatusIndicator::Render(running_tasks)) {
                 task_progress_panel_->Show();
+                ::gui::BringToFront(task_progress_panel_->GetName());
             }
-
-            ImGui::SameLine();
-            ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s", status.c_str());
         } else {
             // Show ready status on the right
             float text_width = ImGui::CalcTextSize("Ready").x + 20;
@@ -6632,13 +6635,8 @@ void MainWindow::LoadCheckpointForTesting() {
         });
 }
 
-void MainWindow::OpenModelExport(int format_index) {
+void MainWindow::OpenModelExport(cyxwiz::ModelFormat requested_format) {
     if (export_dialog_) {
-        cyxwiz::ModelFormat requested_format = cyxwiz::ModelFormat::CyxModel;
-        if (format_index >= 0 && format_index <= 3) {
-            requested_format = static_cast<cyxwiz::ModelFormat>(format_index);
-        }
-
         // Get trained model from TrainingManager
         auto& tm = cyxwiz::TrainingManager::Instance();
         if (tm.HasTrainedModel()) {
@@ -6678,7 +6676,7 @@ void MainWindow::OpenModelExport(int format_index) {
 
         if (node_editor_) export_dialog_->SetSourceGraph(node_editor_->GetCurrentFilePath());
         export_dialog_->Open(requested_format);
-        spdlog::info("Opened Export Model dialog (format index: {})", format_index);
+        spdlog::info("Opened Export Model dialog ({})", cyxwiz::GetFormatName(requested_format));
     }
 }
 

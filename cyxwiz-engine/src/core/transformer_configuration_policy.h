@@ -165,6 +165,10 @@ struct TransformerConfiguration {
     float attn_logit_softcap = 0.0f;          // 0 = off
     size_t sliding_window = 0;                // 0 = full causal attention
     size_t num_kv_heads = 0;                  // 0 = num_heads
+    // Cyx Transformer Decoder only (TOFIX124): passes of the block with one set
+    // of weights, and what tells each pass apart.
+    size_t repeat = 1;
+    std::string step_signal = "none";         // none | step_embedding | input_injection
     bool causal = false;                      // MultiHeadAttention node only
     std::string encoding_type = "sinusoidal"; // PositionalEncoding node: sinusoidal | learned
 
@@ -173,9 +177,13 @@ struct TransformerConfiguration {
                ffn_activation == "relu" && ffn_bias && position_encoding == "external" &&
                attention_bias && !qk_norm && rope_fraction == 1.0f && block_layout == "sequential" &&
                !sandwich_norm && residual_init_scale == 1.0f && attn_logit_softcap == 0.0f &&
-               sliding_window == 0 && num_kv_heads == 0;
+               sliding_window == 0 && num_kv_heads == 0 && repeat == 1 && step_signal == "none";
     }
 };
+
+// Largest repeat on a Cyx Transformer Decoder (the backend's
+// kTransformerMaxRepeat; kept here so this header needs no backend include).
+inline constexpr size_t kCyxDecoderMaxRepeat = 64;
 
 // Decoder architecture presets (tofix112 phase 4). A preset only fills block
 // fields; widths, heads, dropout, norm_eps and rope_base stay the user's.
@@ -292,7 +300,8 @@ inline std::optional<std::string> ResolveTransformerConfiguration(
 
     const bool is_attention = node_type == gui::NodeType::MultiHeadAttention;
     const bool is_encoder = node_type == gui::NodeType::TransformerEncoder;
-    const bool is_decoder = node_type == gui::NodeType::TransformerDecoder;
+    const bool is_cyx_decoder = node_type == gui::NodeType::CyxTransformerDecoder;
+    const bool is_decoder = gui::IsDecoderBlockNode(node_type);
     const bool is_positional = node_type == gui::NodeType::PositionalEncoding;
     if (!is_attention && !is_encoder && !is_decoder && !is_positional) {
         return std::nullopt;
@@ -303,8 +312,9 @@ inline std::optional<std::string> ResolveTransformerConfiguration(
     const char* layer_name = is_attention
         ? "MultiHeadAttention"
         : (is_encoder ? "TransformerEncoder"
-                      : (is_decoder ? "TransformerDecoder"
-                                    : "PositionalEncoding"));
+                      : (is_cyx_decoder ? "CyxTransformerDecoder"
+                                        : (is_decoder ? "TransformerDecoder"
+                                                      : "PositionalEncoding")));
 
     long long model_width = 512;
     if (const auto error = ValidatePositiveIntegerAliases(
@@ -510,6 +520,27 @@ inline std::optional<std::string> ResolveTransformerConfiguration(
             }
         }
     }
+    // Looped block (TOFIX124): only the Cyx Transformer Decoder has it.
+    if (is_cyx_decoder) {
+        if (const std::string* text = FindNonEmpty(parameters, "repeat")) {
+            const auto value = ParseInteger(*text);
+            if (!value || *value < 1 || *value > static_cast<long long>(kCyxDecoderMaxRepeat)) {
+                return std::string(layer_name) + " repeat must be an integer from 1 to " +
+                    std::to_string(kCyxDecoderMaxRepeat) + ".";
+            }
+            configuration.repeat = static_cast<size_t>(*value);
+        }
+        if (const auto error = choose("step_signal", {"none", "step_embedding", "input_injection"},
+                                      configuration.step_signal)) {
+            return error;
+        }
+        if (configuration.repeat == 1 && configuration.step_signal != "none") {
+            return std::string(layer_name) + " step_signal needs repeat above 1.";
+        }
+    } else if (FindNonEmpty(parameters, "repeat") || FindNonEmpty(parameters, "step_signal")) {
+        return std::string(layer_name) +
+            " has no repeat or step_signal; use the Cyx Transformer Decoder node for a looped block.";
+    }
     if (is_encoder && !configuration.HasClassicBlock()) {
         return std::string(layer_name) +
             " supports only the classic block (layer_norm, mlp, relu, ffn_bias=true, external positions, "
@@ -534,7 +565,22 @@ inline std::optional<std::string> ResolveTransformerConfiguration(
 inline bool ApplyTransformerPresetEdit(gui::NodeType node_type,
                                        std::map<std::string, std::string>& parameters,
                                        const std::string& changed_key) {
-    if (node_type != gui::NodeType::TransformerDecoder) return false;
+    if (!gui::IsDecoderBlockNode(node_type)) return false;
+    if (node_type == gui::NodeType::CyxTransformerDecoder && changed_key == "repeat") {
+        // Back to one pass: Step Signal has nothing to tell apart (TOFIX124
+        // mockup); clear it so the node stays valid. Repeat is no preset field.
+        const auto repeat = parameters.find("repeat");
+        const auto passes = repeat == parameters.end()
+            ? std::optional<long long>(1)
+            : transformer_configuration_policy_detail::ParseInteger(repeat->second);
+        const auto signal = parameters.find("step_signal");
+        if (passes && *passes <= 1 && signal != parameters.end() && !signal->second.empty() &&
+            signal->second != "none") {
+            signal->second = "none";
+            return true;
+        }
+        return false;
+    }
     const auto preset_it = parameters.find("architecture_preset");
     const std::string preset = preset_it == parameters.end() ? "custom" : preset_it->second;
     const auto& presets = TransformerArchitecturePresets();

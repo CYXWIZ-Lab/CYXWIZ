@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace cyxwiz {
 
@@ -73,6 +74,15 @@ enum class TransformerFeedForwardType {
     Mlp,    // down(act(up(x)))
     Gated   // down(act(gate(x)) * up(x)): sigmoid=GLU, ReLU=ReGLU, GELU=GEGLU, SiLU=SwiGLU
 };
+// What tells a repeated block (repeat > 1) which pass it is on (TOFIX124):
+// None: x_{k+1} = block(x_k).
+// StepEmbedding: a learned [repeat, d_model] table, zero at start; row k is
+//   added before pass k.
+// InputInjection: the block's own input is added again before passes 2..repeat
+//   (no parameters).
+enum class TransformerStepSignal { None, StepEmbedding, InputInjection };
+// Largest repeat a block accepts.
+inline constexpr int kTransformerMaxRepeat = 64;
 
 struct CYXWIZ_API TransformerBlockOptions {
     TransformerNormType norm_type = TransformerNormType::LayerNorm;
@@ -102,6 +112,11 @@ struct CYXWIZ_API TransformerBlockOptions {
     int sliding_window = 0;
     // Key/value heads for grouped-query attention; 0 = num_heads (standard).
     int num_kv_heads = 0;
+    // Looped block (Cyx Transformer Decoder, TOFIX124): apply the block this
+    // many times with one set of weights; 1 = one pass. Decoder-only path.
+    int repeat = 1;
+    // Needs repeat > 1.
+    TransformerStepSignal step_signal = TransformerStepSignal::None;
 
     bool IsClassic() const {
         return norm_type == TransformerNormType::LayerNorm && norm_eps == 1e-5f &&
@@ -111,9 +126,15 @@ struct CYXWIZ_API TransformerBlockOptions {
                attention_bias && !qk_norm && rope_fraction == 1.0f &&
                block_layout == TransformerBlockLayout::Sequential && !sandwich_norm &&
                residual_init_scale == 1.0f && attn_logit_softcap == 0.0f &&
-               sliding_window == 0 && num_kv_heads == 0;
+               sliding_window == 0 && num_kv_heads == 0 &&
+               repeat == 1 && step_signal == TransformerStepSignal::None;
     }
 };
+
+// Step signal names shared by the Engine, pycyxwiz and exports: none,
+// step_embedding, input_injection. FromName returns false for others.
+CYXWIZ_API bool TransformerStepSignalFromName(const std::string& name, TransformerStepSignal& out);
+CYXWIZ_API const char* TransformerStepSignalName(TransformerStepSignal signal);
 
 // Feed-forward activation names shared by the Engine, pycyxwiz and exports:
 // relu, gelu (tanh approximation), gelu_exact (erf), silu, mish, elu, selu,
@@ -207,6 +228,24 @@ private:
     }
     Tensor ForwardModernPreNorm(const Tensor& input, const Tensor& mask);
     Tensor BackwardModernPreNorm(const Tensor& grad_output);
+
+    // Looped block (options_.repeat > 1, TOFIX124). Pass 1 runs this object's
+    // own sub-layers; passes 2..repeat run replicas built with the same
+    // options and repeat 1, each with its own caches, dropout masks and KV
+    // cache. Every SetParameters is pushed to the replicas, so all passes use
+    // one set of weights; Backward sums the parameter gradients of all passes.
+    std::vector<std::unique_ptr<TransformerDecoderLayer>> replicas_;
+    Tensor step_embedding_;                          // [repeat, d_model]
+    Tensor grad_step_embedding_;
+    std::map<std::string, Tensor> loop_gradients_;   // grad_* keys, summed over passes
+    bool IsLooped() const { return !replicas_.empty(); }
+    Tensor ForwardBlock(const Tensor& input);        // one pass (decoder-only)
+    Tensor BackwardBlock(const Tensor& grad_output);
+    Tensor ForwardIncrementalBlock(const Tensor& input, size_t position_offset);
+    std::map<std::string, Tensor> GetBlockParameters();
+    void SetBlockParameters(const std::map<std::string, Tensor>& params);
+    void PushToReplicas(const std::map<std::string, Tensor>& params);
+    Tensor AddStepSignal(const Tensor& x, const Tensor& block_input, size_t pass);
 };
 
 } // namespace cyxwiz

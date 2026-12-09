@@ -58,6 +58,7 @@ bool IsZeroCostLayer(gui::NodeType type) {
         case gui::NodeType::RNN:
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::TransformerEncoder:
+        case gui::NodeType::CyxTransformerDecoder:
         case gui::NodeType::TransformerDecoder:
         case gui::NodeType::LinearAttention:
         case gui::NodeType::CrossAttention:
@@ -150,6 +151,7 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
                 break;
             case gui::NodeType::MultiHeadAttention:
             case gui::NodeType::TransformerEncoder:
+            case gui::NodeType::CyxTransformerDecoder:
             case gui::NodeType::TransformerDecoder: {
                 const long long width = layer.input_shape.empty() ? 0 : static_cast<long long>(layer.input_shape.back());
                 if (width <= 0) return NotCounted("its input has no sequence shape yet");
@@ -163,6 +165,7 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
                 cost.kv_heads = static_cast<long long>(configuration.num_kv_heads);
                 cost.feedforward = static_cast<long long>(configuration.feedforward_width);
                 cost.gated = configuration.ffn_type == "gated";
+                cost.stacked = static_cast<long long>(configuration.repeat);  // Cyx Transformer Decoder passes
                 break;
             }
             case gui::NodeType::LinearAttention:

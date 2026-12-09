@@ -210,7 +210,7 @@ constexpr GpuExecutionMode DeclaredGpuExecutionMode(
 //    request, and for a Planned one no provider does;
 //  - every NeuralOp a provider accepts belongs to a family with an entry;
 //  - no provider op without an entry, a parity test and a benchmark record;
-//  - the page "What runs on my hardware" (docs/usage/compute_paths_by_device.md)
+//  - the page "What runs on my hardware" (docs/reference/compute-paths-by-device.md)
 //    is generated from this table by scripts/docs/generate_compute_paths.py,
 //    which reads the rows below as text. Keep each row on one line, as
 //    CYXWIZ_COMPUTE_PATH(family, device, mode, provider, status, reference,

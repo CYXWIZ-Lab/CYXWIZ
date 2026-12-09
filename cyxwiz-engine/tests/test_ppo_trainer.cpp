@@ -226,15 +226,32 @@ void CheckCartPole() {
                     outcome.updates.back().mean_episode_return, static_cast<long long>(outcome.updates.back().timesteps),
                     outcome.updates.back().update, seconds);
 
-    // The same seeds give the same first updates
+    // The same seeds give the same first updates: bit for bit on the CPU, CUDA and
+    // OpenCL. On oneAPI ArrayFire's a^T b matrix product gives different last bits run
+    // to run (scripts/arrayfire_probes/oneapi_signed_zero, Iris Xe), so there the
+    // updates agree closely: last-bit differences stay near 1e-5 over the updates, and
+    // one near-tie action flipped in a 256-step batch moves a loss by about 4e-3.
     auto short_config = CartPoleConfig(5);
     short_config.total_timesteps = 3 * 8 * 32;
     const auto a = Train(key, 8, short_config, 1e9f, 9);
     const auto b = Train(key, 8, short_config, 1e9f, 9);
+    const bool bitwise = af::getActiveBackend() != AF_BACKEND_ONEAPI;
+    const auto agree = [bitwise](float x, float y) {
+        return bitwise ? x == y : std::fabs(x - y) <= 1e-2f * std::fmax(1e-3f, std::fmax(std::fabs(x), std::fabs(y)));
+    };
     bool same = a.updates.size() == 3 && b.updates.size() == 3;
-    for (size_t i = 0; same && i < 3; ++i)
-        same = a.updates[i].policy_loss == b.updates[i].policy_loss && a.updates[i].value_loss == b.updates[i].value_loss;
-    Check(same, "the same seeds give the same first three updates");
+    std::string losses;
+    for (size_t i = 0; i < 3 && i < a.updates.size() && i < b.updates.size(); ++i) {
+        same = same && agree(a.updates[i].policy_loss, b.updates[i].policy_loss) &&
+               agree(a.updates[i].value_loss, b.updates[i].value_loss);
+        char line[160];
+        std::snprintf(line, sizeof line, " [%.9g %.9g | %.9g %.9g]", a.updates[i].policy_loss, b.updates[i].policy_loss,
+                      a.updates[i].value_loss, b.updates[i].value_loss);
+        losses += line;
+    }
+    Check(same, std::string(bitwise ? "the same seeds give the same first three updates"
+                                    : "the same seeds give closely the same first three updates (oneAPI)") +
+                    " (policy | value loss per update:" + losses + ")");
 
     // Normalised observations and rewards (VecNormalize) train too
     auto normalised = short_config;

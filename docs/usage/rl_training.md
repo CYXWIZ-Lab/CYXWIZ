@@ -241,7 +241,7 @@ placement plan, as a model graph's run has one) and compares the plan with
 the path expected on the device. **Run details > Expected path** on the RL
 Training Dashboard shows the result in one line, and follows the run: what
 was expected, what was planned and what ran. See
-[Strict + path and the expected path](gpu_providers.md#strict--path-and-the-expected-path).
+[The expected compute path and Strict + path](../concepts/expected-compute-path.md).
 
 The policy also decides what happens when a GPU provider's kernel fails
 during the run (the fused networks, the joint Adam step, PPO's sampling, loss
@@ -251,7 +251,7 @@ the operation and the part that failed; under Compatibility that part goes on
 with ArrayFire operations on the same device and the run's trace records the
 failure (for the networks, **Run details** also says how they now compute).
 Every provider call is counted in the run's trace (Studio Debugger, Runtime:
-provider groups), as in [Strict and the providers](gpu_providers.md#strict-and-the-providers).
+provider groups), as in [Strict and the providers](../concepts/gpu-providers.md#strict-and-the-providers).
 Playing a trained policy and its stress test follow the same policy: under
 Strict a provider failure stops them with the same message.
 
@@ -277,7 +277,7 @@ ReLU, ELU, SELU, GELU, Swish, Tanh or Sigmoid between them. On OpenCL the
 calls must also be at most 5,000,000 rows x weights, where the provider was
 measured faster than ArrayFire: CartPole-sized PPO runs fused, standard SAC
 and TD3 sizes (256-wide networks at a batch of 256) run on ArrayFire (see
-[Sizes a provider leaves to ArrayFire](gpu_providers.md#sizes-a-provider-leaves-to-arrayfire)).
+[Sizes a provider leaves to ArrayFire](../concepts/gpu-providers.md#sizes-a-provider-leaves-to-arrayfire)).
 The run decides this once, when it starts, from every call it will send.
 Otherwise (other
 layers such as Dropout or LayerNorm, oneAPI, OpenCL or CUDA without their
@@ -292,7 +292,7 @@ computes. The note names the actual cause:
 - **The provider is missing** (CUDA without the CUDA GPU pack): "The networks
   run as ArrayFire operations on CUDA, not as fused kernels: NVIDIA provider
   not installed. Install the CUDA GPU pack." See
-  [When a provider is missing](gpu_providers.md#when-a-provider-is-missing).
+  [When a provider is missing](../concepts/gpu-providers.md#when-a-provider-is-missing).
 - **The provider declines these networks, or none is offered for them on the
   device** (oneAPI, OpenCL without its provider): the reason, and for small networks (every hidden
   layer at most 256 units, such as the 64-64 pattern) the advice that they
@@ -300,18 +300,18 @@ computes. The note names the actual cause:
   operations, and some graphics drivers struggle under that load.
 
 The Engine never switches devices for you.
-See [Why small networks are slow on a GPU](gpu_providers.md#why-small-networks-are-slow-on-a-gpu-and-what-cyxwiz-does-about-it). While a PPO
+See [Why small networks are slow on a GPU](../concepts/gpu-providers.md#why-small-networks-are-slow-on-a-gpu). While a PPO
 run is active, the device choices in Preferences are disabled until it ends,
 and a second training run (Train on a model graph) is refused. A run on a GPU
 that another training run (another Engine, a tool) is using waits for it:
 the toolbar says "PPO waiting for the GPU" and the dashboard says why;
-Stop ends the wait. See [What runs where on a GPU](gpu_providers.md).
+Stop ends the wait. See [What runs where on a GPU](../concepts/gpu-providers.md).
 
 ## The RL Training Dashboard
 
 It opens with **Train** on an RL graph, and from **Train > RL Training
 Dashboard** at any time (with no run it says how to start one). It uses the
-same parts and words as the [Training Dashboard](training_dashboard.md).
+same parts and words as the [Training Dashboard](../main-window/training-dashboard.md).
 
 **Header.** A pill says what is happening: **Starting**, **Training**,
 **Paused**, **Waiting for the GPU**, and after the run **Reached its target**
@@ -388,7 +388,7 @@ wheel** zooms a chart (in a chart's own window the wheel zooms).
   rate and mean Q.
 
 A script can report to the same window with `pycyxwiz.rl_update_metric`
-(see [Plotting](plotting.md#rl-training-dashboard)): the pill reads
+(see [Plotting](../user-guide/evaluation/plots-from-python.md#report-reinforcement-learning-metrics-from-a-script)): the pill reads
 **Reporting** while values arrive, then **From a script**; the cards show the
 last episode reward (best, mean), episode length and policy loss.
 
@@ -460,13 +460,18 @@ loaded), the script stops at its first line with the reasons.
 
 ## How well it learns
 
-On 2026-11-09 with the tuned settings:
+On 2026-11-09 with the tuned settings (SB3 recorded on MuJoCo 4.0.1, 2026-12-09):
 
-| Environment | Engine (test) | SB3 2.7.1 on the same environment, 3 seeds |
+| Environment | Engine (test) | SB3 2.7.1 on the same environment |
 |---|---|---|
-| CartPole-v1, mean return 475 | 69,376 steps (test_ppo_trainer); 88,320 from the graph (test_rl_graph_training) | 59,648 / 64,256 / 72,192 |
-| InvertedPendulum-v5, mean return 950 | 122,880 steps | 120,832 / 135,168 / 161,792 |
-| HalfCheetah-v5, final mean return after 1,000,000 steps (2026-11-11, seeds 1-3, CUDA) | 4,675.9 / 5,087.8 / 3,787.0 | 2,973.2 / 4,651.1 / 4,660.6 |
+| CartPole-v1, mean return 475 | 69,376 steps (test_ppo_trainer); 88,320 from the graph (test_rl_graph_training) | 3 seeds: 59,648 / 64,256 / 72,192 |
+| InvertedPendulum-v5, mean return 950 | 122,880 steps | 10 seeds: 9 reach it, from 116,736 to 196,608 steps (median 120,832) |
+| HalfCheetah-v5, final mean return after 1,000,000 steps (2026-11-11, seeds 1-3, CUDA, MuJoCo 3.17.0) | 4,675.9 / 5,087.8 / 3,787.0 | 3 seeds: 5,115.6 / 4,834.9 / 4,812.0 (on MuJoCo 3.17.0: 2,973.2 / 4,651.1 / 4,660.6) |
+
+The Engine's HalfCheetah runs above were made on MuJoCo 3.17.0 and are not yet
+repeated on 4.0.1. Against SB3's 4.0.1 runs the gate's bar is 3,936.7 (80 % of
+their mean, 4,920.8), and seed 3's 3,787.0 lies below it; the seeds' mean,
+4,516.9, is also below SB3's lowest seed, 4,812.0.
 
 SAC, 2026-11-18/19, seeds 1-3 on CUDA (a GTX 1050 Ti, `cyxwiz-rl-stability-gate --sac`):
 
@@ -499,6 +504,44 @@ the training episodes still explore 4 % of the time, and DQN on CartPole
 can lose what it learned late in a run (one SB3 seed fell from 252 to 42 in
 its last 5,000 steps).
 
+### The PPO stability gate
+
+Contributors check PPO against Stable-Baselines3 with two tools from a build
+tree: `cyxwiz-rl-stability-gate` trains one task and seed the way Train does
+and writes a report, and `cyxwiz-engine/tests/judge_rl_stability_gate.py`
+judges a set of reports against SB3's recorded runs in
+`ppo_sb3_curves.json`:
+
+```bash
+# InvertedPendulum needs the Simulation (MuJoCo) add-on's folder; CartPole does not
+cyxwiz-rl-stability-gate InvertedPendulum-v5 1 reports/ip_s1.json plugins/simulation/mujoco
+# ... seeds 2 to 10 the same way, then:
+python cyxwiz-engine/tests/judge_rl_stability_gate.py reports
+```
+
+The judge prints one line per task and device and exits with 1 when a
+group fails:
+
+- **CartPole-v1 and InvertedPendulum-v5** (the run stops at its target
+  return) pass when the share of seeds that reach the target is not below
+  SB3's, and the median step at which those seeds reach it lies inside SB3's
+  range (its earliest to its latest reach). A single seed outside that range
+  is printed as a report and does not fail the gate: at ten seeds, which seed
+  is slow is chance. Run InvertedPendulum on ten seeds, as SB3's ten
+  recorded seeds are.
+- **HalfCheetah-v5** (the run goes its whole 1,000,000 steps) passes when
+  every seed's final mean return is at least 80 % of SB3's mean final return
+  and the seeds' mean is at least SB3's lowest seed.
+- A group with fewer finished seeds than SB3 recorded fails, and so does a
+  run that left its expected compute path, failed or was stopped, or ran a
+  smaller step budget than SB3's. Two reports for one seed are refused.
+
+The judge takes PPO reports only. The SAC and TD3 gates are judged by hand
+from their reports: on InvertedPendulum the share of seeds reaching 950 is
+not below SB3's and no seed reaches it later than SB3's latest; on
+HalfCheetah the final-return rule above. The DQN gate compares the mean
+return over the second half of the run, as described above.
+
 ## Not yet
 
 - Exporting the policy to ONNX, and continuing training from a
@@ -507,5 +550,14 @@ its last 5,000 steps).
   dueling DQN and prioritised replay, are not offered);
   learning-rate schedules (RL Zoo's CartPole settings use linear ones, the
   preset uses them as constants).
-- Training on a MuJoCo Plant model with a reward graph (the environments are
-  the plugin's fixed tasks).
+- Training a model that has no task. The Engine trains CartPole-v1 (built
+  in), Inverted Pendulum and Half Cheetah (the Simulation (MuJoCo) add-on).
+  Cart-Pole Swing-Up (the MuJoCo model, not CartPole-v1), Hopper, Walker 2D,
+  Reacher 2D, Pusher and every Menagerie robot (the Google Robot, the Unitree
+  humanoids, ...) load and run in the [MuJoCo Viewport](mujoco_viewport.md),
+  but have no task: nothing says what the policy observes, what earns reward
+  and when an episode ends.
+- Building a task from the MuJoCo Plant, Observation Filter and Reward
+  Function nodes, or writing one in Python, for these learners. Meanwhile you
+  can train such a model from a script: see
+  [Your own task in Python](rl_environments.md#your-own-task-in-python).

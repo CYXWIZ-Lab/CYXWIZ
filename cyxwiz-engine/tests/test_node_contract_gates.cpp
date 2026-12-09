@@ -32,14 +32,15 @@ std::string TypeId(gui::NodeType type) {
 void CheckGraphImportNameContract(
     const cyxwiz::NodeMetadataRegistry& registry) {
     const auto import_names = gui::GetNodeTypeImportNames();
-    Check(import_names.size() == 253,  // - DatasetInput and its "Input" alias (retired, TOFIX178 4f); + PortfolioWeights (TOFIX129 D10), + TruncatedSVD, Whitening, LinearSolve, LinearProjection (TOFIX129 D9), + ClassicModelPredictor (TOFIX145), ConvTranspose2D, WordEmbeddings (TOFIX152), TestEvaluationNode (TOFIX157),
+    Check(import_names.size() == 254,  // - DatasetInput and its "Input" alias (retired, TOFIX178 4f); + PortfolioWeights (TOFIX129 D10), + TruncatedSVD, Whitening, LinearSolve, LinearProjection (TOFIX129 D9), + ClassicModelPredictor (TOFIX145), ConvTranspose2D, WordEmbeddings (TOFIX152), TestEvaluationNode (TOFIX157),
                                        // MaxAbsScaler, QuantileTransform, PowerTransform (TOFIX129 D2), HypothesisTest (D3), TSNENode, UMAPNode (D5),
                                        // the seven OpenCV image steps (TOFIX178 1.3f), Random Resized Crop, Random Affine,
                                        // Random Perspective, Gaussian Noise, Random Grayscale (TOFIX178 1.6b), IFFTNode, WaveletTransform (TOFIX129 D7),
                                        // the five graph simulation nodes (TOFIX195), Environment, Policy Head,
                                        // Value Head and PPO (TOFIX195 S4.3), Image Filter, Image Gabor (TOFIX178 1.10),
                                        // Hardswish, Squeeze-Excitation, Hardsigmoid, ReLU6 (TOFIX178 1.7),
-                                       // Q Head and SAC (TOFIX216 S1), TD3 (TOFIX216 TD3 U1), DQN (TOFIX216 DQN V1)
+                                       // Q Head and SAC (TOFIX216 S1), TD3 (TOFIX216 TD3 U1), DQN (TOFIX216 DQN V1),
+                                       // CyxTransformerDecoder (TOFIX124)
           "accepted graph-import name count drifted");
 
     std::set<std::string> names;
@@ -480,7 +481,7 @@ int main(int argc, char** argv) {
                   cyxwiz::CanAddNodeToGraph(*resize) && !resize->parameters.empty(),
               "Resize must be an implemented, addable preprocessing node");
     }
-    for (const auto [type, expected_evidence] : {
+    for (const auto& [type, expected_evidence] : {
              std::pair{gui::NodeType::AudioAugmentation,
                        cyxwiz::PipelineBackendPrimitiveEvidence::
                            RelatedHelperOnly}}) {

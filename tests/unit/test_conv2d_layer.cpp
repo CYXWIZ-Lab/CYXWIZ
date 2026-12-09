@@ -299,12 +299,11 @@ TEST_CASE("Conv2D remains ArrayFire resident under strict fallback policy",
         }
     } restore{original_type, original_id};
 
-    const char* requested_value =
-        std::getenv("CYXWIZ_TEST_ARRAYFIRE_BACKEND");
+    const cyxwiz::test::TestDeviceRequest& requested_device =
+        cyxwiz::test::ProcessTestDevice();
     const std::string requested_backend =
-        requested_value != nullptr && requested_value[0] != '\0'
-            ? requested_value
-            : cyxwiz::CurrentArrayFireBackendName();
+        requested_device.is_default ? cyxwiz::CurrentArrayFireBackendName()
+                                    : requested_device.name;
     size_t exercised_backends = 0;
     for (const cyxwiz::DeviceInfo& info :
          cyxwiz::Device::GetAvailableDevices()) {
@@ -533,14 +532,14 @@ struct RestoreBackend {
 };
 
 // Moves the thread to ArrayFire's OpenCL device 0 (`restore` moves it back),
-// or skips the test: when the test device switch does not ask for OpenCL (unset
+// or skips the test: when the test device switch does not allow OpenCL (unset
 // is the processor), ArrayFire has no OpenCL backend, or no provider runs
 // device-resident work on that device (the OpenCL tenant declines an OpenCL
 // device that is a processor when it runs)
 void UseOpenclProviderDevice(RestoreBackend& restore) {
-    const char* requested = std::getenv("CYXWIZ_TEST_ARRAYFIRE_BACKEND");
-    if (requested == nullptr || std::string(requested) != "opencl") {
-        SKIP("the test device switch does not ask for OpenCL");
+    if (!cyxwiz::test::TestDeviceAllows(cyxwiz::DeviceType::OPENCL)) {
+        SKIP("the test device switch hides OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND=" +
+             cyxwiz::test::ProcessTestDevice().name + ")");
     }
     try {
         restore.backend = af::getActiveBackend();

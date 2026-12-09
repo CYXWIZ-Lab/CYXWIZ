@@ -1892,6 +1892,13 @@ void AddTransformerTruth(NodeTruthReport& report, const MLNode& node) {
                 report.properties.push_back(ResolveStringProperty(
                     node, label, key, fallback, TruthOwner::Runtime, true, false, false));
             }
+            if (node.type == NodeType::CyxTransformerDecoder) {
+                // Looped block (TOFIX124); validated by the shared transformer policy.
+                report.properties.push_back(ResolveStringProperty(
+                    node, "Repeat", "repeat", "1", TruthOwner::Runtime, true, false, false));
+                report.properties.push_back(ResolveStringProperty(
+                    node, "Step signal", "step_signal", "none", TruthOwner::Runtime, true, false, false));
+            }
 
             if (const std::string* layers = FindParameter(node, "num_layers")) {
                 auto layer_count = ResolveIntProperty(
@@ -2859,6 +2866,7 @@ const std::vector<NodeType>& SpecializedTruthCoverageNodeTypes() {
         NodeType::MultiHeadAttention,
         NodeType::TransformerEncoder,
         NodeType::TransformerDecoder,
+        NodeType::CyxTransformerDecoder,
         NodeType::PositionalEncoding,
         NodeType::Dropout,
         NodeType::BatchNorm,
@@ -3121,7 +3129,7 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
 
     if (node.type == NodeType::MultiHeadAttention ||
         node.type == NodeType::TransformerEncoder ||
-        node.type == NodeType::TransformerDecoder ||
+        IsDecoderBlockNode(node.type) ||
         node.type == NodeType::PositionalEncoding) {
         AddTransformerTruth(report, node);
         if (const auto* placement_fact =

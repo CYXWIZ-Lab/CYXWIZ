@@ -34,7 +34,28 @@ bool TransformerFfnActivationFromName(const std::string& name, ActivationType& o
     return true;
 }
 
+bool TransformerStepSignalFromName(const std::string& name, TransformerStepSignal& out) {
+    if (name == "none") { out = TransformerStepSignal::None; return true; }
+    if (name == "step_embedding") { out = TransformerStepSignal::StepEmbedding; return true; }
+    if (name == "input_injection") { out = TransformerStepSignal::InputInjection; return true; }
+    return false;
+}
+
+const char* TransformerStepSignalName(TransformerStepSignal signal) {
+    switch (signal) {
+        case TransformerStepSignal::StepEmbedding: return "step_embedding";
+        case TransformerStepSignal::InputInjection: return "input_injection";
+        case TransformerStepSignal::None: break;
+    }
+    return "none";
+}
+
 namespace {
+
+// Gradient entries of a layer's GetParameters map: "grad_x" or "prefix.grad_x".
+bool IsGradientKey(const std::string& key) {
+    return key.rfind("grad_", 0) == 0 || key.find(".grad_") != std::string::npos;
+}
 
 void ValidateTransformerSequence(const Tensor& input, int width) {
     const auto& shape = input.Shape();
@@ -344,6 +365,13 @@ TransformerDecoderLayer::TransformerDecoderLayer(int d_model, int nhead,
     if (options_.sliding_window < 0) {
         throw std::invalid_argument("Transformer sliding_window must be >= 0 (0 disables)");
     }
+    if (options_.repeat < 1 || options_.repeat > kTransformerMaxRepeat) {
+        throw std::invalid_argument("Transformer repeat must be in [1, " +
+                                    std::to_string(kTransformerMaxRepeat) + "]");
+    }
+    if (options_.repeat == 1 && options_.step_signal != TransformerStepSignal::None) {
+        throw std::invalid_argument("Transformer step_signal needs repeat > 1");
+    }
     const int kv_heads = options_.num_kv_heads > 0 ? options_.num_kv_heads : nhead;
     self_attn_ = std::make_unique<MultiHeadAttentionLayer>(d_model, nhead, dropout, options_.attention_bias, kv_heads);
     cross_attn_ = std::make_unique<MultiHeadAttentionLayer>(d_model, nhead, dropout, options_.attention_bias);
@@ -391,6 +419,57 @@ TransformerDecoderLayer::TransformerDecoderLayer(int d_model, int nhead,
         auto down = linear2_->GetParameters();
         linear2_->SetParameters({{"weights", down.at("weights") * options_.residual_init_scale}});
     }
+    if (options_.repeat > 1) {
+        // Built after every weight of the first pass, so a repeat-1 block's
+        // random stream is unchanged. The replicas then take this block's
+        // weights, so their own random draws are discarded.
+        TransformerBlockOptions one_pass = options_;
+        one_pass.repeat = 1;
+        one_pass.step_signal = TransformerStepSignal::None;
+        for (int pass = 1; pass < options_.repeat; ++pass) {
+            replicas_.push_back(std::make_unique<TransformerDecoderLayer>(
+                d_model, nhead, dim_feedforward, dropout, norm_first, ffn_dropout, one_pass));
+        }
+        PushToReplicas(GetBlockParameters());
+        if (options_.step_signal == TransformerStepSignal::StepEmbedding) {
+            const std::vector<size_t> shape{static_cast<size_t>(options_.repeat),
+                                            static_cast<size_t>(d_model)};
+            step_embedding_ = Tensor::Zeros(shape);
+            grad_step_embedding_ = Tensor::Zeros(shape);
+        }
+    }
+}
+
+void TransformerDecoderLayer::PushToReplicas(const std::map<std::string, Tensor>& params) {
+    std::map<std::string, Tensor> weights;
+    for (const auto& [key, value] : params) {
+        if (!IsGradientKey(key) && key != "step_embedding") weights[key] = value;
+    }
+    for (auto& replica : replicas_) replica->SetParameters(weights);
+}
+
+Tensor TransformerDecoderLayer::AddStepSignal(const Tensor& x, const Tensor& block_input, size_t pass) {
+    switch (options_.step_signal) {
+        case TransformerStepSignal::InputInjection:
+            return pass == 0 ? x : AddSameShape(x, block_input);
+        case TransformerStepSignal::StepEmbedding: {
+            const auto& shape = x.Shape();
+            try {
+                const double row = static_cast<double>(pass);
+                const af::array step = step_embedding_.GetSemanticArray()(af::seq(row, row), af::span);
+                const af::array out = x.GetSemanticArray() +
+                    af::tile(af::moddims(step, af::dim4(1, 1, static_cast<dim_t>(d_model_))),
+                             af::dim4(static_cast<dim_t>(shape[0]), static_cast<dim_t>(shape[1])));
+                out.eval();
+                return Tensor::FromSemanticArray(out, shape);
+            } catch (const af::exception& e) {
+                throw std::runtime_error(std::string("TransformerDecoderLayer step embedding failed on the ArrayFire device: ") + e.what());
+            }
+        }
+        case TransformerStepSignal::None:
+            break;
+    }
+    return x;
 }
 
 Tensor TransformerDecoderLayer::SequenceFeedForward(const Tensor& input) {
@@ -488,6 +567,17 @@ Tensor TransformerDecoderLayer::FeedForwardBackward(const Tensor& grad_flat) {
 }
 
 Tensor TransformerDecoderLayer::Forward(const Tensor& input) {
+    if (!IsLooped()) return ForwardBlock(input);
+    ValidateTransformerSequence(input, d_model_);
+    Tensor x = input;
+    for (size_t pass = 0; pass < replicas_.size() + 1; ++pass) {
+        Tensor pass_input = AddStepSignal(x, input, pass);
+        x = pass == 0 ? ForwardBlock(pass_input) : replicas_[pass - 1]->Forward(pass_input);
+    }
+    return x;
+}
+
+Tensor TransformerDecoderLayer::ForwardBlock(const Tensor& input) {
     // Decoder-only mode: causal self-attention + feed-forward, no encoder memory.
     const auto& shape = input.Shape();
     if (shape.size() != 3) {
@@ -565,6 +655,10 @@ Tensor TransformerDecoderLayer::Forward(const Tensor& tgt, const Tensor& memory,
     if (!cross_attn_) {
         throw std::logic_error(
             "TransformerDecoderLayer cross-attention was disabled (decoder-only block)");
+    }
+    if (IsLooped()) {
+        throw std::invalid_argument(
+            "TransformerDecoderLayer repeat > 1 supports the decoder-only path only");
     }
     if (UsesModernPreNormPath()) {
         throw std::invalid_argument(
@@ -646,6 +740,62 @@ Tensor TransformerDecoderLayer::Forward(const Tensor& tgt, const Tensor& memory,
 }
 
 Tensor TransformerDecoderLayer::Backward(const Tensor& grad_output) {
+    if (!IsLooped()) return BackwardBlock(grad_output);
+    const bool step_embedding = options_.step_signal == TransformerStepSignal::StepEmbedding;
+    const bool inject = options_.step_signal == TransformerStepSignal::InputInjection;
+    af::array step_grad;
+    if (step_embedding) {
+        step_grad = af::constant(0.0f, af::dim4(static_cast<dim_t>(options_.repeat),
+                                                static_cast<dim_t>(d_model_)));
+    }
+    Tensor grad = grad_output;
+    Tensor injected;
+    bool has_injected = false;
+    for (size_t pass = replicas_.size() + 1; pass-- > 0;) {
+        // grad becomes the gradient at this pass's input (x + step signal).
+        grad = pass == 0 ? BackwardBlock(grad) : replicas_[pass - 1]->Backward(grad);
+        if (step_embedding) {
+            try {
+                const double row = static_cast<double>(pass);
+                step_grad(af::seq(row, row), af::span) = af::moddims(
+                    af::sum(af::sum(grad.GetSemanticArray(), 0), 1),
+                    af::dim4(1, static_cast<dim_t>(d_model_)));
+            } catch (const af::exception& e) {
+                throw std::runtime_error(std::string("TransformerDecoderLayer step embedding backward failed on the ArrayFire device: ") + e.what());
+            }
+        }
+        if (inject && pass > 0) {
+            injected = has_injected ? AddSameShape(injected, grad) : grad;
+            has_injected = true;
+        }
+    }
+    if (step_embedding) {
+        step_grad.eval();
+        grad_step_embedding_ = Tensor::FromSemanticArray(
+            step_grad, {static_cast<size_t>(options_.repeat), static_cast<size_t>(d_model_)});
+    }
+    // One set of weights: each parameter's gradient is the sum over passes.
+    loop_gradients_.clear();
+    for (const auto& [key, value] : GetBlockParameters()) {
+        if (IsGradientKey(key) && !value.Shape().empty()) loop_gradients_[key] = value;
+    }
+    for (auto& replica : replicas_) {
+        for (const auto& [key, value] : replica->GetParameters()) {
+            if (!IsGradientKey(key) || value.Shape().empty()) continue;
+            auto found = loop_gradients_.find(key);
+            if (found == loop_gradients_.end()) {
+                loop_gradients_[key] = value;
+            } else if (found->second.Shape() == value.Shape()) {
+                found->second = found->second + value;
+            } else {
+                throw std::runtime_error("TransformerDecoderLayer repeat: gradient shape mismatch for '" + key + "'");
+            }
+        }
+    }
+    return has_injected ? AddSameShape(grad, injected) : grad;
+}
+
+Tensor TransformerDecoderLayer::BackwardBlock(const Tensor& grad_output) {
     if (!cached_has_cross_attention_ && UsesModernPreNormPath()) {
         return BackwardModernPreNorm(grad_output);
     }
@@ -720,9 +870,35 @@ Tensor TransformerDecoderLayer::GetLastMemoryGradient() const {
 void TransformerDecoderLayer::DisableCrossAttention() {
     cross_attn_.reset();
     norm3_.reset();
+    for (auto& replica : replicas_) replica->DisableCrossAttention();
 }
 
 std::map<std::string, Tensor> TransformerDecoderLayer::GetParameters() {
+    auto params = GetBlockParameters();
+    if (!IsLooped()) return params;
+    for (const auto& [key, value] : loop_gradients_) params[key] = value;
+    if (options_.step_signal == TransformerStepSignal::StepEmbedding) {
+        params["step_embedding"] = step_embedding_;
+        params["grad_step_embedding"] = grad_step_embedding_;
+    }
+    return params;
+}
+
+void TransformerDecoderLayer::SetParameters(const std::map<std::string, Tensor>& params) {
+    SetBlockParameters(params);
+    if (!IsLooped()) return;
+    PushToReplicas(params);
+    if (options_.step_signal != TransformerStepSignal::StepEmbedding) return;
+    const auto it = params.find("step_embedding");
+    if (it == params.end()) return;
+    const std::vector<size_t> shape{static_cast<size_t>(options_.repeat), static_cast<size_t>(d_model_)};
+    if (it->second.GetDataType() != DataType::Float32 || it->second.Shape() != shape) {
+        throw std::invalid_argument("TransformerDecoderLayer step_embedding must be Float32 [repeat, d_model]");
+    }
+    step_embedding_ = it->second;
+}
+
+std::map<std::string, Tensor> TransformerDecoderLayer::GetBlockParameters() {
     std::map<std::string, Tensor> params;
 
     auto self_attn_params = self_attn_->GetParameters();
@@ -773,7 +949,7 @@ std::map<std::string, Tensor> TransformerDecoderLayer::GetParameters() {
     return params;
 }
 
-void TransformerDecoderLayer::SetParameters(const std::map<std::string, Tensor>& params) {
+void TransformerDecoderLayer::SetBlockParameters(const std::map<std::string, Tensor>& params) {
     std::map<std::string, Tensor> self_attn_params, cross_attn_params;
     std::map<std::string, Tensor> norm1_params, norm2_params, norm3_params;
     std::map<std::string, Tensor> linear1_params, linear2_params, gate_params;
@@ -836,14 +1012,29 @@ void TransformerDecoderLayer::SetTraining(bool training) {
     dropout1_->SetTraining(training);
     dropout2_->SetTraining(training);
     dropout3_->SetTraining(training);
+    for (auto& replica : replicas_) replica->SetTraining(training);
 }
 
 Tensor TransformerDecoderLayer::ForwardIncremental(const Tensor& input, size_t position_offset) {
+    if (!IsLooped()) return ForwardIncrementalBlock(input, position_offset);
+    // Each pass keeps its own key/value cache (pass 1 here, the others in the
+    // replicas), so a looped block decodes like `repeat` stacked blocks.
+    ValidateTransformerSequence(input, d_model_);
+    Tensor x = input;
+    for (size_t pass = 0; pass < replicas_.size() + 1; ++pass) {
+        Tensor pass_input = AddStepSignal(x, input, pass);
+        x = pass == 0 ? ForwardIncrementalBlock(pass_input, position_offset)
+                      : replicas_[pass - 1]->ForwardIncremental(pass_input, position_offset);
+    }
+    return x;
+}
+
+Tensor TransformerDecoderLayer::ForwardIncrementalBlock(const Tensor& input, size_t position_offset) {
     // The normal decoder-only path runs unchanged; self-attention reads and
     // extends its key/value cache and builds the offset causal mask itself.
     self_attn_->BeginIncremental(position_offset, options_.sliding_window);
     try {
-        Tensor out = Forward(input);
+        Tensor out = ForwardBlock(input);
         self_attn_->EndIncremental();
         return out;
     } catch (...) {
@@ -854,6 +1045,7 @@ Tensor TransformerDecoderLayer::ForwardIncremental(const Tensor& input, size_t p
 
 void TransformerDecoderLayer::ResetIncrementalState() {
     self_attn_->ResetKvCache();
+    for (auto& replica : replicas_) replica->ResetIncrementalState();
 }
 
 Tensor TransformerDecoderLayer::GenerateCausalMask(int size, int window) {

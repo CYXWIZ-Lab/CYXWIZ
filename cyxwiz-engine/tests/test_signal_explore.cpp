@@ -10,6 +10,7 @@
 #include "../src/core/signal_explore.h"
 #include "../src/core/signal_presentation.h"
 #include "../src/core/session_query_engine.h"
+#include "computation_truth/test_device_selection.h"
 
 #include <arrow/api.h>
 
@@ -220,7 +221,10 @@ int main() {
     for (const auto& part : wv.parts) share += part.energy_share;
     Near(share, 1.0, 1e-9, "the energy shares sum to 1");
     Check(wv.parts[0].energy_share > 0.9, "the approximation holds most of the energy: " + std::to_string(wv.parts[0].energy_share));
-    Check(wv.reconstruction_error < 1e-9, "perfect reconstruction: " + std::to_string(wv.reconstruction_error));
+    // The transform runs on the device: float32 on a GPU without float64 rebuilds the column
+    // to float32 precision (as test_computation_truth_signal's waverec check).
+    const double rebuilt = cyxwiz::test::DeviceTolerance(1e-9, 1e-4);
+    Check(wv.reconstruction_error < rebuilt, "perfect reconstruction: " + std::to_string(wv.reconstruction_error));
     const auto& x = wv.data.series.values;
     double worst = 0.0;
     for (size_t i = 0; i < x.size(); ++i) {
@@ -228,7 +232,7 @@ int main() {
         for (const auto& part : wv.parts) sum += part.rows[i];
         worst = std::max(worst, std::fabs(sum - x[i]));
     }
-    Check(worst < 1e-9, "the parts brought back to the rows add up to the column: " + std::to_string(worst));
+    Check(worst < rebuilt, "the parts brought back to the rows add up to the column: " + std::to_string(worst));
     Check(signal_view::PartScale(wv.parts[0], wv.data) == "A4: 5.3 min and longer" && signal_view::PartScale(wv.parts[4], wv.data) == "D1: 20 s .. 40 s",
           "part scales: " + signal_view::PartScale(wv.parts[0], wv.data) + " / " + signal_view::PartScale(wv.parts[4], wv.data));
     Contains(signal_view::WaveletSentence(wv), "Most of Motor_current is slow: the approximation over 5.3 min and longer holds", signal_view::WaveletSentence(wv));

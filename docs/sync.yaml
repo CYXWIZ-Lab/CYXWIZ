@@ -12,32 +12,79 @@
 
 install:
   code: [installer/**, redist/**, cmake/CyxWizInstallerTargets.cmake, scripts/release/**]
-  synced_at:
+  synced_at: 202a19691
 
 main-window:
-  code: [cyxwiz-engine/src/gui/main_window*, cyxwiz-engine/src/gui/panels/toolbar*, cyxwiz-engine/src/gui/panels/menu*, cyxwiz-engine/src/gui/console*]
-  synced_at:
+  code: [cyxwiz-engine/src/gui/main_window*, cyxwiz-engine/src/gui/panels/toolbar*, cyxwiz-engine/src/gui/panels/menu*, cyxwiz-engine/src/gui/console*, cyxwiz-engine/src/gui/panels/asset_browser*, cyxwiz-engine/src/gui/panels/theme_editor*, cyxwiz-engine/src/gui/panels/monitor_panel*, cyxwiz-engine/src/gui/panels/utilities_panel*, cyxwiz-engine/src/gui/panels/linear_algebra_panel*, cyxwiz-engine/src/gui/panels/optimization_*, cyxwiz-engine/src/gui/panels/pattern_browser*, cyxwiz-engine/src/core/asset_preview*, cyxwiz-engine/src/core/monitor_*, cyxwiz-engine/src/core/utilities_presentation*, cyxwiz-engine/src/core/linear_algebra_presentation*, cyxwiz-engine/src/core/optimization_presentation*, cyxwiz-engine/src/core/pattern_browser_presentation*, cyxwiz-engine/src/core/appearance_options*, cyxwiz-engine/src/core/runtime_log_*]
+  synced_at: 202a19691
 
 graph-editor:
   code: [cyxwiz-engine/src/gui/node_editor*, cyxwiz-engine/src/gui/node_*, cyxwiz-engine/src/core/node_metadata*, cyxwiz-engine/src/gui/panels/node_*]
-  synced_at:
+  synced_at: 202a19691
 
 data-studio:
-  code: [cyxwiz-engine/src/gui/data_*, cyxwiz-engine/src/gui/panels/data_studio*, cyxwiz-engine/src/core/data_*, cyxwiz-engine/src/data/**]
-  synced_at:
+  code: [cyxwiz-engine/src/gui/data_*, cyxwiz-engine/src/gui/panels/data_studio*, cyxwiz-engine/src/gui/panels/table_viewer*, cyxwiz-engine/src/core/data_*, cyxwiz-engine/src/data/**]
+  synced_at: 202a19691
 
 training:
-  code: [cyxwiz-engine/src/core/training_*, cyxwiz-engine/src/core/graph_compiler*, cyxwiz-engine/src/gui/panels/training_*, cyxwiz-backend/src/**]
-  synced_at:
+  code: [cyxwiz-engine/src/core/training_*, cyxwiz-engine/src/core/graph_compiler*, cyxwiz-engine/src/core/checkpoint_*, cyxwiz-engine/src/gui/panels/training_*, cyxwiz-engine/src/gui/panels/studio_debugger*, cyxwiz-backend/src/**]
+  synced_at: 202a19691
+
+evaluation:
+  code: [cyxwiz-engine/src/gui/data_studio/results_view*, cyxwiz-engine/src/gui/data_studio/test_*, cyxwiz-engine/src/gui/data_studio/folds_view*, cyxwiz-engine/src/core/test_*, cyxwiz-engine/src/core/data_studio_results*, cyxwiz-engine/src/core/cross_validation_*, cyxwiz-engine/src/core/model_explain*, cyxwiz-engine/src/core/model_evaluation*, cyxwiz-engine/src/core/feature_importance*, cyxwiz-engine/src/core/language_model_generation*, cyxwiz-engine/src/core/plot/**, cyxwiz-engine/src/gui/panels/feature_importance*, cyxwiz-engine/src/gui/panels/language_model_generation*, cyxwiz-engine/src/gui/dashboard/**]
+  synced_at: 202a19691
+
+deployment:
+  code: [cyxwiz-engine/src/core/model_export*, cyxwiz-engine/src/core/model_importer*, cyxwiz-engine/src/gui/panels/export_dialog*, cyxwiz-engine/src/gui/panels/import_dialog*, cyxwiz-engine/src/core/code_export*]
+  synced_at: 202a19691
+
+simulation:
+  code: [cyxwiz-engine/src/core/simulation_*, cyxwiz-engine/src/core/graph_simulation_session*, cyxwiz-engine/src/gui/panels/simulation_monitor_panel*, cyxwiz-engine/src/gui/simulation_scope_plot*, cyxwiz-engine/src/plugin/interfaces/i_simulation_provider.h]
+  synced_at: 202a19691
 
 scripting:
   code: [cyxwiz-engine/src/scripting/**, cyxwiz-engine/src/gui/panels/script_editor*, cyxwiz-backend/python/**]
-  synced_at:
+  synced_at: 202a19691
+
+# The pycyxwiz library section (docs/python): the bindings and the C++ API
+# they wrap. Its reference pages are generated; the guides' samples run in
+# check_extension_docs.py.
+python:
+  code: [cyxwiz-backend/python/**, cyxwiz-backend/include/cyxwiz/**]
+  synced_at: e8ddc8408
 
 sdk:
-  code: [cyxwiz-backend/include/cyxwiz/**, cyxwiz-engine/src/plugin/**, cyxwiz-engine/src/extension/**]
-  synced_at:
+  code: [cyxwiz-backend/include/cyxwiz/**, cyxwiz-engine/src/plugin/**, cyxwiz-engine/src/extension/**, plugins/template/**, plugins/examples/**, cmake/CyxWizPluginSDK.cmake, scripts/docs/generate_extension_reference.py, scripts/docs/check_extension_docs.py]
+  synced_at: 202a19691
 
 server-and-cloud:
   code: [cyxwiz-server-node/**, cyxwiz-protocol/**, cyxwiz-engine/src/network/**]
-  synced_at:
+  synced_at: 202a19691
+
+# Remote jobs: the Engine side (network/, the remote training path) and the
+# node's job path. CyxCloud's code is in its own repository and is not tracked here.
+distributed-training:
+  code: [cyxwiz-engine/src/network/**, cyxwiz-server-node/src/job_execution_service*, cyxwiz-server-node/src/job_executor*, cyxwiz-server-node/src/node_job_*, cyxwiz-server-node/src/*dataset_fetcher*, cyxwiz-server-node/src/security/**, cyxwiz-protocol/proto/execution.proto, cyxwiz-protocol/proto/job.proto, cyxwiz-protocol/proto/reservation.proto, cyxwiz-protocol/proto/datastream.proto, cyxwiz-protocol/proto/cyxcloud_data.proto]
+  synced_at: 202a19691
+
+concepts:
+  code: [cyxwiz-engine/src/core/graph_compiler*, cyxwiz-engine/src/core/pipeline_executor*, cyxwiz-engine/src/core/training_executor*, cyxwiz-engine/src/core/data_registry*, cyxwiz-engine/src/core/error_codes*, cyxwiz-engine/src/data/**, cyxwiz-backend/src/core/**, cyxwiz-backend/include/cyxwiz/**, cyxwiz-engine/tests/computation_truth/**]
+  synced_at: 202a19691
+
+internals:
+  code: [CMakeLists.txt, CMakePresets.json, cmake/**, cyxwiz-engine/CMakeLists.txt, cyxwiz-engine/src/application*, cyxwiz-engine/src/main.cpp, cyxwiz-engine/src/core/async_task*, cyxwiz-engine/src/core/node_metadata_registry*, cyxwiz-engine/src/plugin/**, cyxwiz-protocol/proto/**, redist/**, scripts/**, tests/**, cyxwiz-engine/tests/**]
+  synced_at: 202a19691
+
+# The tutorials: the five task starters, the graph lessons 3 and 4 build, the
+# Python lesson's script, their sample data, and the start page that offers them.
+tutorials:
+  code: [examples/cyxgraph/mnist_mlp.cyxgraph, examples/cyxgraph/review_sentiment_classifier.cyxgraph, examples/cyxgraph/speech_command_classifier.cyxgraph, examples/cyxgraph/timeseries/airline_passengers_dense.cyxgraph, examples/cyxgraph/cats_dogs_classifier.cyxgraph, examples/cyxgraph/missing_values_fix.cyxgraph, examples/datasets/**, examples/python/digits_mlp.py, examples/cyxgraph/analysis/**, examples/cyxgraph/cats_dogs_resnet_scratch.cyxgraph, "examples/cyxgraph/Sentiment analysis/sentiment_analysis_tfidf_*", cyxwiz-engine/src/gui/starter_graphs*, cyxwiz-engine/src/gui/dialogs/start_page*, cyxwiz-engine/src/gui/data_studio/missing_view*, cyxwiz-engine/src/gui/panels/model_panel*, cyxwiz-engine/src/gui/panels/export_dialog*, cyxwiz-engine/src/core/code_export*]
+  synced_at: 202a19691
+
+# The generated Node reference (docs/reference/nodes): the node registry, the
+# Node Documentation text, the palette placement and the generator. ctest
+# node_reference_docs fails when the pages differ from the code; this marker
+# records when the hand notes in _notes/ were last checked.
+reference-nodes:
+  code: [cyxwiz-engine/src/core/node_metadata*, cyxwiz-engine/src/core/node_palette*, cyxwiz-engine/src/core/pipeline_runtime_capabilities*, cyxwiz-engine/src/gui/node_documentation*, cyxwiz-engine/resources/node_templates/**, cyxwiz-engine/tests/node_contract_inventory*, cyxwiz-engine/tests/tool_node_reference_dump.cpp, cyxwiz-engine/tests/workflow_evidence_manifest.json, scripts/docs/generate_node_reference.py]
+  synced_at: 49c4d9607

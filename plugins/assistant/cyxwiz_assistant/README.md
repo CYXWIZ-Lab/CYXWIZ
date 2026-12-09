@@ -51,5 +51,11 @@ The folder must contain:
 4. Use `Retrieval only` for source lookup, or leave it disabled for full local
    RAG synthesis.
 
-See `internal/repository-private/engineering/Data Studio/tofix42/engine_rag_quickstart.md`
-for the accepted model, proxy, plugin-install, test, and troubleshooting flow.
+## Knowledge pack
+
+Retrieval reads a knowledge pack (schema `cyxwiz.assistant.knowledge_pack.v1`:
+`manifest.json`, `chunks.jsonl`, `postings.json`, `lexicon.json`, `metadata.json`)
+from the folder named by the `CYXWIZ_ASSISTANT_PACK` environment variable, or
+else from `knowledge_pack/` beside the plugin. No pack is shipped and the tool
+that builds one is not public yet; without a pack, the Agent LLM session says
+the pack was not found.

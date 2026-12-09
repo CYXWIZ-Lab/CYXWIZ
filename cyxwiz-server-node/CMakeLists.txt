@@ -759,3 +759,9 @@ if(CYXWIZ_BUILD_TESTS)
     message(STATUS "Server Node P2P tests enabled")
     message(STATUS "Server Node Security tests enabled")
 endif()
+
+# Test executables of this folder obey the test device switch
+# (cmake/CyxWizTestDeviceSwitch.cmake); a node built on its own has none.
+if(COMMAND cyxwiz_test_device_switch_for_tests)
+    cyxwiz_test_device_switch_for_tests()
+endif()

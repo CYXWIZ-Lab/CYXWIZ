@@ -610,11 +610,37 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
     return result;
 }
 
+namespace {
+
+// Generation previews (and Try now) decode with the tokenizer that trains:
+// its vocabulary, its window length as the context, its strategy and case.
+// A graph whose Tokenizer makes the windows gets them here, when the run
+// prepares its data (TOFIX124 B10); a resumed run, from the checkpoint.
+void ApplyGenerationPreviewTokenizer(const std::string& vocabulary, const std::string& config_json,
+                                     size_t sequence_length, TrainingConfiguration& config) {
+    if (vocabulary.empty()) return;
+    auto& preview = config.generation_preview;
+    preview.vocabulary_artifact = vocabulary;
+    preview.context = static_cast<int>(sequence_length);
+    try {
+        const auto effective = nlohmann::json::parse(config_json).value("effective", nlohmann::json::object());
+        const std::string type = effective.value("tokenizer_type", std::string());
+        if (type.size() == 1 && type[0] >= '0' && type[0] <= '3') preview.tokenizer_type = type[0] - '0';
+        preview.lowercase = effective.value("lowercase", std::string()) == "true";
+    } catch (const std::exception&) {
+        // Settings that do not parse leave the preview's own (from the data).
+    }
+}
+
+}  // namespace
+
 void ApplySequenceBatcherBuildResultToTrainingConfig(
     const SequenceArrowBatcherBuildResult& build,
     TrainingConfiguration& config) {
     config.sequence_batch.tokenizer_config_json = build.tokenizer_config_json;
     config.sequence_batch.tokenizer_vocabulary_artifact = build.tokenizer_vocabulary_artifact;
+    ApplyGenerationPreviewTokenizer(build.tokenizer_vocabulary_artifact, build.tokenizer_config_json,
+                                    build.sequence_length, config);
     if (build.sequence_length > 0) {
         config.input_size = build.sequence_length;
         config.input_shape = {build.sequence_length};
@@ -699,20 +725,8 @@ void ApplyCheckpointTokenizer(const CheckpointTokenizer& tokenizer, TrainingConf
     build.id_to_label = tokenizer.labels;
     build.word_pad_id = tokenizer.word_pad_id;
     build.pos_pad_id = tokenizer.pos_pad_id;
+    // Also sets the generation preview's tokenizer (Try now decodes with it).
     ApplySequenceBatcherBuildResultToTrainingConfig(build, config);
-
-    // Generation previews (Try now) decode with the same tokenizer.
-    auto& preview = config.generation_preview;
-    preview.vocabulary_artifact = tokenizer.vocabulary;
-    preview.context = static_cast<int>(tokenizer.sequence_length);
-    try {
-        const auto effective = nlohmann::json::parse(tokenizer.config_json).value("effective", nlohmann::json::object());
-        const std::string type = effective.value("tokenizer_type", std::string());
-        if (type.size() == 1 && type[0] >= '0' && type[0] <= '3') preview.tokenizer_type = type[0] - '0';
-        preview.lowercase = effective.value("lowercase", std::string()) == "true";
-    } catch (const std::exception&) {
-        // Settings that do not parse leave the preview's own (from the data).
-    }
 }
 
 bool PrepareSequenceEvaluationVocabulary(

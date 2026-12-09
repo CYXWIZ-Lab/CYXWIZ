@@ -85,9 +85,10 @@ Tensor BatchClassIds(const Tensor& labels, size_t rows) {
         if (dtype == DataType::Float32) {
             const af::array bad = af::where(af::isNaN(ids) || af::isInf(ids) || (ids != af::round(ids)));
             if (bad.elements() > 0) {
-                const Tensor value = Tensor::FromRowMajorFlatArray(ids(af::array(bad(0))).as(f64), {1});
+                // The label as it is (float32): float64 is not on every device.
+                const Tensor value = Tensor::FromRowMajorFlatArray(ids(af::array(bad(0))), {1});
                 throw std::runtime_error(builder + " needs whole-number class ids; a label is " +
-                                         std::to_string(value.ReadData<double>()[0]));
+                                         std::to_string(value.ReadData<float>()[0]));
             }
         }
         af::array result = ids.as(s64);

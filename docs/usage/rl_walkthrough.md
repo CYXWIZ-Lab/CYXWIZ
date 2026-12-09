@@ -18,7 +18,7 @@ real robots). For every setting and panel, see
 - **A device.** Training runs on the device chosen in **Preferences >
   Devices**. On an NVIDIA GPU with the **CUDA GPU pack**, PPO and SAC run
   their small networks as fused GPU kernels and train several times faster
-  than on the CPU (see [What runs where on a GPU](gpu_providers.md)). On the CPU every
+  than on the CPU (see [What runs where on a GPU](../concepts/gpu-providers.md)). On the CPU every
   example still trains; it just takes longer.
 - **The Simulation (MuJoCo) plugin** (InvertedPendulum and HalfCheetah only).
   Open **Apps > Plugin Manager**:
@@ -80,8 +80,9 @@ cost for the effort, summed over 1,000 steps.
    HalfCheetah. It runs all 1,000,000 steps (no target stop).
 3. **Train** (F5). Measured: about 8-13 minutes on the GPU (over an hour on
    the CPU), ending at a mean return of about 3,800-5,100 depending on the
-   seed (4,675.9 with seed 1). Stable-Baselines3 with the same settings ends
-   at 2,970-4,660.
+   seed (4,675.9 with seed 1; measured on MuJoCo 3.17.0). Stable-Baselines3
+   with the same settings ends at about 4,810-5,120 on MuJoCo 4.0.1, the
+   version the add-on uses.
 4. **Play policy**. The MuJoCo Viewport shows the cheetah running, seen
    through the model's **track** camera, which runs beside it; the top left
    of the scene shows the episode, step, return and action. **Record >

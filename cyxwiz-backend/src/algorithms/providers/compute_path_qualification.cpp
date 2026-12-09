@@ -14,6 +14,7 @@
 #include "cyxwiz/sequential.h"
 #include "cyxwiz/tensor.h"
 #include "../arrayfire_host_materialization.h"
+#include "../device_random.h"
 #include "neural_provider_modules.h"
 
 #include <arrayfire.h>
@@ -63,8 +64,8 @@ size_t ElementCount(const std::vector<size_t>& shape) {
 // device under test, and given to both runs.
 HostTensor Random(std::vector<size_t> shape, unsigned long long seed, float scale, float shift = 0.0f) {
     const dim_t count = static_cast<dim_t>(ElementCount(shape));
-    af::randomEngine engine(AF_RANDOM_ENGINE_DEFAULT, seed);
-    af::array values = af::randn(af::dim4(count), f32, engine) * scale + shift;
+    af::randomEngine engine = DeviceRandomEngine(seed);
+    af::array values = DeviceNormal(af::dim4(count), f32, engine) * scale + shift;
     HostTensor host{std::move(shape), std::vector<float>(static_cast<size_t>(count))};
     values.eval();
     MaterializeArrayFireToHost(values, host.values.data(), ArrayFireHostSyncCategory::OutputMaterialization,
@@ -75,7 +76,7 @@ HostTensor Random(std::vector<size_t> shape, unsigned long long seed, float scal
 // 1 with the given probability, else 0 (episode ends for GAE)
 HostTensor RandomFlags(std::vector<size_t> shape, unsigned long long seed, float probability) {
     const dim_t count = static_cast<dim_t>(ElementCount(shape));
-    af::randomEngine engine(AF_RANDOM_ENGINE_DEFAULT, seed);
+    af::randomEngine engine = DeviceRandomEngine(seed);
     af::array flags = (af::randu(af::dim4(count), f32, engine) < probability).as(f32);
     HostTensor host{std::move(shape), std::vector<float>(static_cast<size_t>(count))};
     flags.eval();

@@ -656,7 +656,6 @@ std::vector<float> FineTuningPanel::ComputeLRSchedule(int total_epochs) const {
             lr = config_.initial_lr * (static_cast<float>(epoch + 1) / static_cast<float>(warmup));
         } else {
             int effective_epoch = epoch - warmup;
-            int effective_total = total_epochs - warmup;
 
             switch (config_.lr_schedule) {
                 case LRScheduleType::Constant:

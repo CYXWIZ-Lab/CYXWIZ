@@ -7,6 +7,8 @@
 
 #include <arrayfire.h>
 
+#include "../arrayfire_eval.h"
+
 namespace cyxwiz {
 // ============================================================================
 // BatchNormModule Implementation (BatchNorm1D for MLPs)
@@ -88,7 +90,7 @@ Tensor BatchNormModule::Forward(const Tensor& input) {
         const af::array inverse = inverse_wide.as(f32);
         mean = mean.as(f32);
         var = var.as(f32);
-        af::eval(y, normalized);
+        EvalArrays(y, normalized);
         // Publish state only once every device result exists.
         if (is_training_) {
             // PyTorch keeps the unbiased batch variance in the running estimate
@@ -96,10 +98,15 @@ Tensor BatchNormModule::Forward(const Tensor& input) {
             const float unbiased = batch_size > 1
                 ? static_cast<float>(batch_size) / static_cast<float>(batch_size - 1) : 1.0f;
             const std::vector<size_t> feature_shape{num_features_};
-            running_mean_ = Tensor::FromSemanticArray(
-                af::flat((1.0f - momentum_) * FeatureRow(running_mean_) + momentum_ * mean), feature_shape);
-            running_var_ = Tensor::FromSemanticArray(
-                af::flat((1.0f - momentum_) * FeatureRow(running_var_) + momentum_ * unbiased * var), feature_shape);
+            const af::array next_mean = af::flat((1.0f - momentum_) * FeatureRow(running_mean_) + momentum_ * mean);
+            const af::array next_var =
+                af::flat((1.0f - momentum_) * FeatureRow(running_var_) + momentum_ * unbiased * var);
+            // Evaluated here: left lazy, each estimate is an expression over
+            // the previous one, a kernel that grows every batch (slower, then
+            // over a GPU's kernel parameter limit).
+            EvalArrays(next_mean, next_var);
+            running_mean_ = Tensor::FromSemanticArray(next_mean, feature_shape);
+            running_var_ = Tensor::FromSemanticArray(next_var, feature_shape);
         }
         // Kept in eval too: a gradient through the evaluated model (saliency)
         // goes back through the running statistics.
@@ -138,7 +145,7 @@ Tensor BatchNormModule::Backward(const Tensor& grad_output) {
         const af::array grad_gamma = af::flat(af::sum(dy * normalized, 0)).as(f32);
         const af::array grad_beta = af::flat(af::sum(dy, 0)).as(f32);
         dx.eval();
-        af::eval(grad_gamma, grad_beta);
+        EvalArrays(grad_gamma, grad_beta);
         const std::vector<size_t> feature_shape{num_features_};
         grad_gamma_ = Tensor::FromSemanticArray(grad_gamma, feature_shape);
         grad_beta_ = Tensor::FromSemanticArray(grad_beta, feature_shape);

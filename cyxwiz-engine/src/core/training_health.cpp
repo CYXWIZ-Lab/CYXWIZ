@@ -55,8 +55,11 @@ void TrainingHealthRecorder::OnStep(const std::map<std::string, Tensor>& gradien
         const af::array g = gradient.GetRowMajorFlatArray();
         const af::array norm = af::sqrt(af::sum(g * g));
         auto found = state_->gradient_norm_sums.find(name);
-        if (found == state_->gradient_norm_sums.end()) state_->gradient_norm_sums.emplace(name, norm);
+        if (found == state_->gradient_norm_sums.end()) found = state_->gradient_norm_sums.emplace(name, norm).first;
         else found->second += norm;
+        // Evaluated each step: a lazy sum is one expression over every step
+        // of the epoch, a kernel that grows until a device refuses it.
+        found->second.eval();
     }
     ++state_->steps;
 }
@@ -65,11 +68,9 @@ void TrainingHealthRecorder::OnValidationOutput(size_t module_index, const Modul
     if (module.GetName() != "ReLU") return;
     const af::array unit_max = UnitMax(output);
     if (unit_max.isempty()) return;
-    auto found = state_->relu_max.find(module_index);
-    if (found == state_->relu_max.end() || found->second.elements() != unit_max.elements())
-        state_->relu_max[module_index] = unit_max;
-    else
-        found->second = af::max(found->second, unit_max);
+    af::array& kept = state_->relu_max[module_index];
+    kept = kept.isempty() || kept.elements() != unit_max.elements() ? unit_max : af::max(kept, unit_max);
+    kept.eval();  // as the gradient sums: not one expression over the whole pass
 }
 
 // One device read per weight tensor (its norm, range, histogram and mean

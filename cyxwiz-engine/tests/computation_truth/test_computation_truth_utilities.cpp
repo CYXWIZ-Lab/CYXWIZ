@@ -152,9 +152,21 @@ void CheckJson(const json& fixture) {
 }
 
 void CheckRegex(const json& fixture) {
+    // MSVC's standard library before toolset 14.50 anchors ^ and $ at every
+    // line even without the m flag (listed in KNOWN_ISSUES.md). On such a build
+    // an anchored pattern without m cannot match Python's re: skip it, visibly.
+    const bool anchors_every_line = Utilities::TestRegex("^b", "a\nb", "").matches.size() == 1;
     const std::string text = fixture.at("text").get<std::string>();
     for (const auto& c : fixture.at("cases")) {
         const std::string pattern = c.at("pattern").get<std::string>(), flags = c.at("flags").get<std::string>();
+        const bool anchored = !pattern.empty() &&
+                              (pattern.front() == '^' ||
+                               (pattern.back() == '$' && (pattern.size() < 2 || pattern[pattern.size() - 2] != '\\')));
+        if (anchors_every_line && flags.find('m') == std::string::npos && anchored) {
+            std::cout << "skipped regex " << pattern << " /" << flags
+                      << ": this build's regex library anchors ^ and $ at every line (MSVC before 14.50)\n";
+            continue;
+        }
         const auto r = Utilities::TestRegex(pattern, text, flags);
         const auto& want = c.at("matches");
         Check(r.success && r.is_valid_pattern, "regex " + pattern + ": " + r.error_message + r.pattern_error);

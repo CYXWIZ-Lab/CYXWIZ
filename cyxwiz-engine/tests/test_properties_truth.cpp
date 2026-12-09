@@ -182,8 +182,9 @@ int main() {
         const auto& covered = gui::properties_truth::SpecializedTruthCoverageNodeTypes();
         // 76 tofix48 baseline nodes + RNN (tofix68 Studio RNN wiring) +
         // WordEmbeddings (TOFIX152) + Max-Abs Scaler, Quantile Transform and
-        // Power Transform (TOFIX129 D2) + Hardswish and Hardsigmoid (TOFIX178 1.7) + ReLU6 (TOFIX178 1.9).
-        Check(covered.size() == 84,
+        // Power Transform (TOFIX129 D2) + Hardswish and Hardsigmoid (TOFIX178 1.7) + ReLU6 (TOFIX178 1.9)
+        // + Cyx Transformer Decoder (TOFIX124).
+        Check(covered.size() == 85,
               "tofix48 baseline should record each specialized truth-covered node");
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::RNN),
               "RNN should be in specialized truth coverage");
@@ -276,6 +277,30 @@ int main() {
               "TransformerDecoder should expose its executable transformer contract");
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::PositionalEncoding),
               "PositionalEncoding should expose its executable transformer contract");
+        Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::CyxTransformerDecoder),
+              "CyxTransformerDecoder should expose its executable transformer contract");
+
+        // Cyx Transformer Decoder (TOFIX124): Repeat and Step Signal are
+        // reported; an invalid pair is rejected by the shared policy.
+        auto cyx = MakeNode(9, gui::NodeType::CyxTransformerDecoder, "Cyx Transformer Decoder");
+        cyx.parameters = {{"d_model", "8"}, {"num_heads", "2"}, {"repeat", "4"}, {"step_signal", "step_embedding"}};
+        auto report = gui::properties_truth::ResolveNodeTruth(cyx);
+        const auto* repeat = FindProperty(report, "repeat");
+        const auto* signal = FindProperty(report, "step_signal");
+        const auto* contract = FindProperty(report, "transformer_contract");
+        Check(repeat && repeat->effective_value == "4" && signal && signal->effective_value == "step_embedding",
+              "Cyx Transformer Decoder reports Repeat and Step Signal");
+        Check(contract && contract->effective_value != "rejected", "a valid looped block is accepted");
+        cyx.parameters["repeat"] = "1";
+        report = gui::properties_truth::ResolveNodeTruth(cyx);
+        contract = FindProperty(report, "transformer_contract");
+        Check(contract && contract->effective_value == "rejected" &&
+                  contract->message.find("step_signal") != std::string::npos,
+              "a step signal without repeat is rejected with the field named");
+        auto plain = MakeNode(10, gui::NodeType::TransformerDecoder, "Transformer Decoder");
+        plain.parameters = {{"d_model", "8"}, {"num_heads", "2"}};
+        Check(!FindProperty(gui::properties_truth::ResolveNodeTruth(plain), "repeat"),
+              "the plain decoder has no Repeat row");
     }
 
     {

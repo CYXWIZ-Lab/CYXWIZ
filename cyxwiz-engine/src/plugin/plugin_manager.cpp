@@ -277,6 +277,7 @@ bool PluginManager::LoadPlugin(const std::filesystem::path& plugin_dir, std::str
         load_refusals_.erase(pack->plugin_id);
         loaded->pack_checked_at_start = startup_loading_;
         if (plugins_.count(pack->plugin_id)) {
+            spdlog::warn("PluginManager: Plugin {} already loaded, skipping", pack->plugin_id);
             if (error_out) *error_out = "a plugin with the id " + pack->plugin_id + " is already loaded";
             return false;
         }
@@ -394,8 +395,8 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
 
         if (!undecided.empty()) {
             // Queue permission dialog — initialization will be deferred
-            if (permission_dialog_.RequestApproval(plugin->manifest, undecided,
-                    [this, plugin_id](const security::PermissionDialog::PendingApproval& approval) {
+            if (permission_requests_.RequestApproval(plugin->manifest, undecided,
+                    [this, plugin_id](const security::PermissionRequests::PendingApproval& approval) {
                         auto& store = security::PermissionStore::Instance();
                         for (size_t i = 0; i < approval.permissions.size(); ++i) {
                             store.SetDecision(
@@ -926,7 +927,7 @@ void PluginManager::UnloadPlugin(const std::string& plugin_id) {
     std::lock_guard lock(mutex_);
 
     // Clear any pending permission requests for this plugin
-    permission_dialog_.ClearPendingForPlugin(plugin_id);
+    permission_requests_.ClearPendingForPlugin(plugin_id);
 
     auto it = plugins_.find(plugin_id);
     if (it == plugins_.end()) return;
@@ -1210,8 +1211,8 @@ std::vector<std::string> PluginManager::TopologicalSortInternal(
 // Security — Permission Dialog Rendering
 // ============================================================================
 
-void PluginManager::RenderPermissionDialogs() {
-    permission_dialog_.Render();
+bool PluginManager::IsAwaitingPermission(const std::string& plugin_id) const {
+    return permission_requests_.IsPendingFor(plugin_id);
 }
 
 } // namespace cyxwiz::plugin

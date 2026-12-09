@@ -1193,7 +1193,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
 }
 
 grpc::Status JobExecutionServiceImpl::DownloadWeights(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const cyxwiz::protocol::DownloadRequest* request,
     grpc::ServerWriter<cyxwiz::protocol::WeightsChunk>* writer) {
 
@@ -1730,7 +1730,7 @@ std::string JobExecutionServiceImpl::SavePartialModel(const std::string& job_id)
 // ========== P2P Training Control RPCs ==========
 
 grpc::Status JobExecutionServiceImpl::PauseTraining(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const cyxwiz::protocol::PauseTrainingRequest* request,
     cyxwiz::protocol::PauseTrainingResponse* response) {
 
@@ -1803,7 +1803,7 @@ grpc::Status JobExecutionServiceImpl::PauseTraining(
 }
 
 grpc::Status JobExecutionServiceImpl::ResumeTraining(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const cyxwiz::protocol::ResumeTrainingRequest* request,
     cyxwiz::protocol::ResumeTrainingResponse* response) {
 
@@ -1871,7 +1871,7 @@ grpc::Status JobExecutionServiceImpl::ResumeTraining(
 }
 
 grpc::Status JobExecutionServiceImpl::CancelTraining(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const cyxwiz::protocol::CancelTrainingRequest* request,
     cyxwiz::protocol::CancelTrainingResponse* response) {
 
@@ -1939,15 +1939,14 @@ grpc::Status JobExecutionServiceImpl::CancelTraining(
 }
 
 grpc::Status JobExecutionServiceImpl::StartNewJob(
-    grpc::ServerContext* context,
+    grpc::ServerContext* /*context*/,
     const cyxwiz::protocol::StartNewJobRequest* request,
     cyxwiz::protocol::StartNewJobResponse* response) {
 
     spdlog::info("StartNewJob requested for reservation {}, job {}",
                 request->reservation_id(), request->job_id());
 
-    // Check if we have an active session for this reservation
-    bool has_active_session = false;
+    // Refuse while another job of this reservation still runs
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         for (const auto& [job_id, session] : active_jobs_) {
@@ -1959,7 +1958,6 @@ grpc::Status JobExecutionServiceImpl::StartNewJob(
                                          "Cancel or wait for it to complete.");
                     return grpc::Status::OK;
                 }
-                has_active_session = true;
                 break;
             }
         }

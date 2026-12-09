@@ -70,7 +70,8 @@ void CheckNear(float actual,
 }
 
 std::string BuildTransformerDecoderGraphJson(
-    const std::map<std::string, std::string>& extra_decoder_parameters = {}) {
+    const std::map<std::string, std::string>& extra_decoder_parameters = {},
+    gui::NodeType decoder_type = gui::NodeType::TransformerDecoder) {
     using json = nlohmann::json;
     json graph;
     graph["nodes"] = json::array();
@@ -82,12 +83,15 @@ std::string BuildTransformerDecoderGraphJson(
         {"name", "Input"},
         {"parameters", {
             {"dataset_name", "transformer_decoder_roundtrip_dataset"},
-            {"shape", "[4]"}
+            // A sequence of 4 steps of width 4, as the test feeds ([1, 4, 4]);
+            // "[4]" compiled as one step and refused the saved 16-wide head
+            // (TOFIX242 F5).
+            {"shape", "[4, 4]"}
         }}
     });
     graph["nodes"].push_back({
         {"id", 2},
-        {"type", static_cast<int>(gui::NodeType::TransformerDecoder)},
+        {"type", static_cast<int>(decoder_type)},
         {"name", "Decoder"},
         {"parameters", {
             {"d_model", "4"},
@@ -155,7 +159,8 @@ void CheckTensorValues(const cyxwiz::Tensor& tensor,
 void RunRoundTrip(const std::string& label,
                   const std::map<std::string, std::string>& decoder_parameters,
                   const cyxwiz::TransformerBlockOptions& options,
-                  bool norm_first) {
+                  bool norm_first,
+                  gui::NodeType decoder_type = gui::NodeType::TransformerDecoder) {
     namespace fs = std::filesystem;
 
     const fs::path root =
@@ -168,6 +173,22 @@ void RunRoundTrip(const std::string& label,
     source.Add<cyxwiz::TransformerDecoderModule>(4, 2, 8, 0.0f, norm_first, 0.0f, options);
     source.Add<cyxwiz::FlattenModule>();
     source.Add<cyxwiz::LinearModule>(16, 2, true);
+
+    // A looped block's step embedding starts at zero; give it values so the
+    // round trip proves they are saved and loaded (TOFIX124).
+    {
+        auto params = source.GetParameters();
+        bool changed = false;
+        for (auto& [name, tensor] : params) {
+            if (name.size() < 14 || name.compare(name.size() - 14, 14, "step_embedding") != 0) continue;
+            float* data = tensor.MutableData<float>();
+            for (size_t i = 0; i < tensor.NumElements(); ++i) data[i] = 0.1f * std::sin(static_cast<float>(i + 1));
+            changed = true;
+        }
+        Check(changed == (options.step_signal == cyxwiz::TransformerStepSignal::StepEmbedding),
+              label + ": a step_embedding parameter exists exactly when the step signal is step_embedding");
+        if (changed) source.SetParameters(params);
+    }
 
     const auto source_params = source.GetParameters();
     Check(!source_params.empty(),
@@ -184,7 +205,7 @@ void RunRoundTrip(const std::string& label,
         source,
         nullptr,
         nullptr,
-        BuildTransformerDecoderGraphJson(decoder_parameters),
+        BuildTransformerDecoderGraphJson(decoder_parameters, decoder_type),
         package_path.string(),
         export_options);
     Check(exported.success,
@@ -287,6 +308,29 @@ int main() {
                   {"block_layout", "parallel"}},
                  parallel, true);
 
+    // Cyx Transformer Decoder (TOFIX124): the looped block and its step
+    // signal are rebuilt from the graph node; the step embedding is a saved
+    // parameter. Repeat 1 is the plain block.
+    {
+        const auto cyx = gui::NodeType::CyxTransformerDecoder;
+        cyxwiz::TransformerBlockOptions looped;
+        looped.repeat = 3;
+        looped.step_signal = cyxwiz::TransformerStepSignal::StepEmbedding;
+        RunRoundTrip("cyx_repeat3_step_embedding",
+                     {{"norm_first", "true"}, {"repeat", "3"}, {"step_signal", "step_embedding"}},
+                     looped, true, cyx);
+        cyxwiz::TransformerBlockOptions injected = llama;
+        injected.repeat = 2;
+        injected.step_signal = cyxwiz::TransformerStepSignal::InputInjection;
+        RunRoundTrip("cyx_repeat2_input_injection",
+                     {{"norm_first", "true"}, {"norm_type", "rms_norm"}, {"ffn_type", "gated"},
+                      {"ffn_activation", "silu"}, {"ffn_bias", "false"}, {"position_encoding", "rope"},
+                      {"repeat", "2"}, {"step_signal", "input_injection"}},
+                     injected, true, cyx);
+        RunRoundTrip("cyx_repeat1", {{"repeat", "1"}, {"step_signal", "none"}},
+                     cyxwiz::TransformerBlockOptions{}, false, cyx);
+    }
+
     // residual_init_scale scales only the residual output projections at
     // construction: with 0.001 every W_o and FFN-down weight lies within
     // 0.001 x its initialization bound while W_q keeps its full range.
@@ -345,6 +389,40 @@ int main() {
           "rope needs an even head width");
     const auto low_base = reason(gui::NodeType::TransformerDecoder, {{"position_encoding", "rope"}, {"rope_base", "1"}});
     Check(low_base && low_base->find("rope_base") != std::string::npos, "rope_base must exceed 1");
+
+    // Cyx Transformer Decoder policy (TOFIX124): repeat 1-64, a known step
+    // signal that needs repeat above 1; only the Cyx node loops.
+    {
+        const auto cyx = gui::NodeType::CyxTransformerDecoder;
+        Check(!reason(cyx, {{"repeat", "4"}, {"step_signal", "step_embedding"}}), "Cyx repeat 4 + step_embedding");
+        Check(!reason(cyx, {{"repeat", "64"}, {"step_signal", "input_injection"}}), "Cyx repeat 64 + input_injection");
+        Check(!reason(cyx, {}), "Cyx defaults are the plain block");
+        for (const std::string bad : {"0", "65", "-1", "two", "2.5"}) {
+            const auto error = reason(cyx, {{"repeat", bad}});
+            Check(error && error->find("repeat") != std::string::npos, "Cyx repeat " + bad + " is rejected");
+        }
+        const auto lone_signal = reason(cyx, {{"repeat", "1"}, {"step_signal", "step_embedding"}});
+        Check(lone_signal && lone_signal->find("step_signal") != std::string::npos,
+              "a step signal needs repeat above 1");
+        const auto bad_signal = reason(cyx, {{"repeat", "2"}, {"step_signal", "learned"}});
+        Check(bad_signal && bad_signal->find("step_signal") != std::string::npos, "unknown step_signal is rejected");
+        for (const auto plain : {gui::NodeType::TransformerDecoder, gui::NodeType::TransformerEncoder}) {
+            const auto error = reason(plain, {{"repeat", "2"}});
+            Check(error && error->find("Cyx Transformer Decoder") != std::string::npos,
+                  "a plain block refuses repeat and names the Cyx node");
+            const auto signal = reason(plain, {{"step_signal", "step_embedding"}});
+            Check(signal && signal->find("Cyx Transformer Decoder") != std::string::npos,
+                  "a plain block refuses step_signal");
+        }
+
+        // Back to Repeat 1 clears the step signal (the panel's side effect).
+        std::map<std::string, std::string> node = {{"repeat", "1"}, {"step_signal", "step_embedding"}};
+        Check(cyxwiz::ApplyTransformerPresetEdit(cyx, node, "repeat") && node["step_signal"] == "none",
+              "repeat back to 1 clears step_signal");
+        node = {{"repeat", "3"}, {"step_signal", "step_embedding"}};
+        Check(!cyxwiz::ApplyTransformerPresetEdit(cyx, node, "repeat") && node["step_signal"] == "step_embedding",
+              "repeat above 1 keeps step_signal");
+    }
 
     std::cout << "CyxModel TransformerDecoder round-trip test passed\n";
     return 0;

@@ -53,9 +53,9 @@ Save) and when the Engine closes.
 
 ### Logs, Windows, Data
 
-- **Record Debug messages**: see [Console logs](console_logs.md).
-- **Any window can have a window of its own**: see [Windows of their own](windows.md).
-- **Data budget (MB)**: see [Big data](big_data.md).
+- **Record Debug messages**: see [Console logs](../main-window/console.md).
+- **Any window can have a window of its own**: see [Windows of their own](../main-window/layouts-and-docking.md#windows-of-their-own).
+- **Data budget (MB)**: see [Big data](../concepts/data-bigger-than-memory.md).
 
 ## Studio
 
@@ -135,37 +135,10 @@ way.
 
 ## Devices
 
-**Execution Policy > Next runs** chooses how far a training run may stray
-from the device you chose. It is one setting with three levels, saved for
-this computer and used by every later run (a model graph's Train, Run Test,
-reinforcement learning, policy playback), also by the Server Node on the same
-computer:
-
-| Level | What it does |
-|---|---|
-| **Compatibility** (the default) | A run may finish on ArrayFire's CPU backend when the selected GPU is not verified. It runs stages the placement plan does not put on the device, and dumps the first batch's debug samples. |
-| **Strict** | A run stays on the selected device: no ArrayFire CPU recovery, and it is refused before training if any stage is not placed on the device. A provider that fails stops the run. |
-| **Strict + path** | Strict, and the run must take the compute path expected on the device: it is refused before training when a part that should run on a GPU provider would run on ArrayFire instead, with the reason and what to do. For benchmarks and tests. A request the provider declines during the run does not stop it; the run's compute path says so at the end. |
-
-Hover the control for a one-line summary of each level; the line under it
-describes the level that is chosen. The control is disabled while a run
-trains. **Current run** (or **Last run**) above it shows the policy that run
-used.
-
-See [Strict + path and the expected path](gpu_providers.md#strict--path-and-the-expected-path)
-for what a run's expected path is, and
-[What runs on my hardware](compute_paths_by_device.md) for the table.
-
-Below the policy, each device has a card with one row per route. A GPU
-route's row also has a **GPU provider** line: the provider, its version and
-whether its check passed. **Verify** and **Verify again** check the provider
-too. See
-[What Preferences > Devices shows](gpu_providers.md#what-preferences--devices-shows)
-for each status and the provider's Details.
-
-An Engine older than 1.0.8 reads Strict + path as Strict (it calls it Strict
-residency). When it saves a device or policy choice of its own, the level
-becomes Strict.
+**Execution Policy > Next runs** (Compatibility, Strict, Strict + path), the
+compute devices and their **GPU provider** line are described in
+[Devices](../main-window/devices.md); what Strict + path checks is in
+[The expected compute path](../concepts/expected-compute-path.md).
 
 ## Training
 
@@ -194,5 +167,7 @@ before; each window also has "Save as my default"):
   the unit category, the hash, the JSON indent, the regex flags.
 - **Monitoring**: how often it samples, how long it keeps readings (5 min,
   15 min, 1 hour) and the tab it opens on.
+- **Background Tasks**: whether it lists the finished tasks
+  ([Background Tasks](../main-window/background-tasks.md)).
 - **Diagnostics**: log frame-rate changes, log every Python command, and the
   frame time overlay; on at once and kept.
