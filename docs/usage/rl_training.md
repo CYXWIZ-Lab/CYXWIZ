@@ -514,8 +514,7 @@ group fails:
   SB3's, and the median step at which those seeds reach it lies inside SB3's
   range (its earliest to its latest reach). A single seed outside that range
   is printed as a report and does not fail the gate: at ten seeds, which seed
-  is slow is chance. InvertedPendulum is judged on ten seeds, as SB3's ten
-  recorded seeds are.
+  is slow is chance. Run InvertedPendulum on ten seeds.
 - **HalfCheetah-v5** (the run goes its whole 1,000,000 steps) passes when
   every seed's final mean return is at least 80 % of SB3's mean final return
   and the seeds' mean is at least SB3's lowest seed.
