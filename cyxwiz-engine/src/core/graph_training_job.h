@@ -86,6 +86,10 @@ struct PreparedGraphJob {
     std::map<std::string, std::shared_ptr<ArrowDataset>> datasets;
     std::map<std::string, std::shared_ptr<ParquetBackedDataset>> disk_datasets;
     std::map<std::string, std::string> source_paths;
+    // A shipped file's SHA-256 as its transfer verified it (the Data Input's
+    // file_sha256): its identity for a resume, in place of the file's
+    // modification time (a node fetches it again for a job sent again).
+    std::map<std::string, std::string> source_sha256;
 };
 
 // A failed result (with error and failure kind) when the graph is refused;
@@ -132,10 +136,12 @@ bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& pl
 // are left out.
 std::map<std::string, std::string> DataInputFiles(const std::string& graph_json, const std::string& project_root);
 
-// The job's graph with each shipped Data Input reading its local file and the
-// `drop` inputs (with their links) removed. Every remaining Data Input needs
-// a file. The rest of the document is unchanged.
+// The job's graph with each shipped Data Input reading its local file (and
+// carrying the file's verified SHA-256 as file_sha256, when `sha256` has it)
+// and the `drop` inputs (with their links) removed. Every remaining Data
+// Input needs a file. The rest of the document is unchanged.
 bool BindGraphJobDatasets(const std::string& graph_json, const std::map<std::string, std::string>& files,
-                          const std::vector<std::string>& drop, std::string& bound_json, std::string& error);
+                          const std::map<std::string, std::string>& sha256, const std::vector<std::string>& drop,
+                          std::string& bound_json, std::string& error);
 
 }  // namespace cyxwiz

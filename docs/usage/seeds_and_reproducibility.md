@@ -47,6 +47,36 @@ resumes exactly as a seeded run does: the resumed run continues
 with the seed the first run drew. Set the model seed yourself to repeat a run
 from its start.
 
+## What a resumed run needs
+
+A run continued from a resume checkpoint trains what the uninterrupted run
+would have trained only on the plan it was saved with, so the resume compares
+them first and refuses a difference by name, before anything is loaded:
+
+- the graph, and the data files (each one's path, size and modification time:
+  a file that grew or was rewritten is another file; a file a server node
+  fetched for the job is compared by its content's SHA-256, since the node
+  fetches it again when the job is sent again);
+- the Data Split's parts (which rows are Train, Validation and Test);
+- the batch size and gradient accumulation;
+- the optimizer and its settings, the learning rate among them (the schedule's
+  base rate when it has one);
+- the loss and its settings (class weights, label smoothing ...);
+- the epochs, when the optimizer's learning rate schedule (`one_cycle`,
+  `warmup_cosine` ...) is laid over them: more epochs would change every
+  later step's rate.
+
+For example: "the batch size is 12; the checkpoint's run trained with 6".
+More or fewer epochs at a constant rate continue, with a line in the log.
+
+The resume is **exact** (the resumed run's steps are the uninterrupted run's)
+when the run has its model seed, its data order replays, and it trains on the
+same type of device. On another type (a CUDA run continued on the CPU) it
+continues, but not exactly: each device adds float sums in its own order. The
+run's record says why it is not exact. On the CPU an exact resume is the same
+bit for bit; on one GPU its losses and weights agree with the uninterrupted
+run's to about 1e-6.
+
 ## How close is "the same"
 
 - **Exactly the same:** batch order, splits and folds, sampled rows, crop

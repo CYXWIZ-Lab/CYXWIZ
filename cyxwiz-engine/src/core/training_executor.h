@@ -136,6 +136,7 @@ struct TrainingRunLive {
     std::string initialized_from;        // warm-start checkpoint or weights file (model weights only)
     int resumed_after_epoch = 0;         // > 0: this run continued a checkpoint
     bool resume_exact = false;           // seeds and data order replay exactly
+    std::string resume_not_exact_reason;  // why not, when it is not
 };
 
 // A training run's series: append-only, one entry an epoch (losses, metrics,
@@ -528,13 +529,12 @@ private:
     // and available; returns false when cancelled.
     bool RunGenerationPreview(GenerationPreviewPoint point);
     // Run state a checkpoint records, kept current by Train.
-    int resume_total_epochs_ = 0;
+    TrainingRunPlan run_plan_;  // the plan this run trains under (FillRunPlan)
+    void FillRunPlan(int epochs, int batch_size);
     int hook_total_epochs_ = 0;  // the run's epochs, for plugin batch hooks
     int resume_model_seed_ = -1;
     float resume_best_val_loss_ = 0.0f;
     int resume_epochs_without_improvement_ = 0;
-    int resume_batch_size_ = 0;
-    std::string resume_execution_device_;  // backend:device the run trains on
     // The Train role's transform (its batcher's), kept in checkpoints.
     std::optional<RoleTransform> train_role_transform_;
     // The run's preparation a checkpoint keeps: its label policy, the Train

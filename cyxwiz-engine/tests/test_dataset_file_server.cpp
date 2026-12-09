@@ -288,24 +288,28 @@ int main() {
     {
         cyxwiz::SetGraphDatasetCatalog({});  // the node has no Engine registry
         std::string bound;
-        Check(cyxwiz::BindGraphJobDatasets(graph, {{kTrain, received_file.string()}}, {kTest}, bound, error),
+        Check(cyxwiz::BindGraphJobDatasets(graph, {{kTrain, received_file.string()}}, {{kTrain, "ab12"}}, {kTest}, bound,
+                                           error),
               "bound " + error);
         const auto bound_json = nlohmann::json::parse(bound);
         bool test_node_gone = true, test_link_gone = true, path_set = false;
         for (const auto& node : bound_json["nodes"]) {
             if (node.value("id", 0) == 21) test_node_gone = false;
             if (node.value("id", 0) == 1) {
+                // The file's verified SHA-256 rides with it: a resume compares
+                // it, not the fetched file's modification time.
                 path_set = node["parameters"].value("file_path", std::string()) == received_file.string() &&
-                           node["parameters"].value("file_type", std::string()) == "arrow";
+                           node["parameters"].value("file_type", std::string()) == "arrow" &&
+                           node["parameters"].value("file_sha256", std::string()) == "ab12";
             }
         }
         for (const auto& link : bound_json["links"]) {
             if (link.value("from_node", 0) == 21) test_link_gone = false;
         }
         Check(test_node_gone && test_link_gone, "Test input and its link removed");
-        Check(path_set, "training input reads the received file");
+        Check(path_set, "training input reads the received file, with its SHA-256");
         std::string unbound_error;
-        Check(!cyxwiz::BindGraphJobDatasets(graph, {}, {kTest}, bound, unbound_error) &&
+        Check(!cyxwiz::BindGraphJobDatasets(graph, {}, {}, {kTest}, bound, unbound_error) &&
                   Contains(unbound_error, "no local file"),
               "an input without a file is refused");
 

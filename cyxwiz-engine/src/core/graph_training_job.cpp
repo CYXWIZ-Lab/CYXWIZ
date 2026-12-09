@@ -148,6 +148,8 @@ GraphTrainingJobResult PrepareGraphJob(const GraphTrainingJobRequest& request, P
         std::string path = Parameter(node, "file_path");
         if (const auto mapped = request.dataset_files.find(name); mapped != request.dataset_files.end()) {
             path = mapped->second;
+        } else if (const std::string digest = Parameter(node, "file_sha256"); !digest.empty()) {
+            prepared.source_sha256[name] = digest;  // a shipped file (BindGraphJobDatasets)
         }
         if (path.empty()) return Fail(TrainingFailureKind::DataError, "Data Input '" + node.name + "' has no file");
         std::error_code ec;
@@ -293,12 +295,7 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
         RunIdentity identity;
         identity.run_id = "graph-job";
         identity.graph_json = request.graph_json;
-        nlohmann::json files = nlohmann::json::object();
-        for (const auto& [name, path] : source_paths) {
-            std::error_code size_error;
-            files[name] = {{"path", path}, {"bytes", std::filesystem::file_size(path, size_error)}};
-        }
-        identity.dataset_manifest_json = files.dump(2);
+        identity.dataset_manifest_json = DataFilesManifestJson(source_paths, prepared.source_sha256);
         std::string hash_error;
         for (const auto& [text, digest] :
              {std::pair{&identity.graph_json, &identity.graph_fingerprint},
@@ -495,7 +492,8 @@ bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& pl
 }
 
 bool BindGraphJobDatasets(const std::string& graph_json, const std::map<std::string, std::string>& files,
-                          const std::vector<std::string>& drop, std::string& bound_json, std::string& error) {
+                          const std::map<std::string, std::string>& sha256, const std::vector<std::string>& drop,
+                          std::string& bound_json, std::string& error) {
     nlohmann::json graph;
     try {
         graph = nlohmann::json::parse(graph_json);
@@ -527,6 +525,8 @@ bool BindGraphJobDatasets(const std::string& graph_json, const std::map<std::str
             params["file_path"] = file->second;
             const std::string extension = Lower(std::filesystem::path(file->second).extension().string());
             params["file_type"] = extension == ".parquet" ? "parquet" : "arrow";
+            if (const auto digest = sha256.find(name); digest != sha256.end()) params["file_sha256"] = digest->second;
+            else params.erase("file_sha256");
         }
         nodes.push_back(std::move(node));
     }

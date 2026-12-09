@@ -32,7 +32,9 @@ public:
                          int chunk_timeout_ms = 60000, int max_resumes = 3);
 
     // Downloads one dataset of the job into the directory; false with a reason.
-    bool Fetch(const std::string& dataset_name, std::filesystem::path& file, std::string& error);
+    // `sha256` (optional) gets the verified file's digest.
+    bool Fetch(const std::string& dataset_name, std::filesystem::path& file, std::string& error,
+               std::string* sha256 = nullptr);
 
     // Called by the stream reader for each chunk from the Engine.
     void OnChunk(const cyxwiz::protocol::DatasetFileChunk& chunk);

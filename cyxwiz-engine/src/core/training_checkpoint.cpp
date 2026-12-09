@@ -14,6 +14,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -113,7 +114,13 @@ json PlanToJson(const TrainingRunPlan& p) {
             {"validation_freq", p.validation_freq},
             {"patience", p.patience},
             {"execution_device", p.execution_device},
-            {"strict", p.strict}};
+            {"strict", p.strict},
+            {"optimizer",
+             {{"type", p.optimizer},
+              {"learning_rate", p.learning_rate},
+              {"hyperparameters", p.optimizer_hyperparameters}}},
+            {"loss", {{"type", p.loss}, {"parameters", p.loss_parameters}}},
+            {"schedule_over_epochs", p.schedule_over_epochs}};
 }
 
 TrainingRunPlan PlanFromJson(const json& j) {
@@ -125,8 +132,65 @@ TrainingRunPlan PlanFromJson(const json& j) {
     p.patience = j.at("patience").get<int>();
     p.execution_device = j.at("execution_device").get<std::string>();
     p.strict = j.at("strict").get<bool>();
+    const auto& optimizer = j.at("optimizer");
+    p.optimizer = optimizer.at("type").get<std::string>();
+    p.learning_rate = optimizer.at("learning_rate").get<double>();
+    p.optimizer_hyperparameters = optimizer.at("hyperparameters").get<std::map<std::string, double>>();
+    p.loss = j.at("loss").at("type").get<std::string>();
+    p.loss_parameters = j.at("loss").at("parameters").get<std::map<std::string, std::string>>();
+    p.schedule_over_epochs = j.at("schedule_over_epochs").get<std::string>();
     return p;
 }
+
+// A number as a message shows it (0.01, not 0.010000).
+std::string Shown(double value) {
+    std::ostringstream out;
+    out << std::setprecision(7) << value;  // a float setting as it was typed
+    return out.str();
+}
+
+// The first difference between the data files the checkpoint's run read and
+// this run's (DataFilesManifestJson), named; empty when they are the same.
+std::string DataFilesDifference(const std::string& saved_text, const std::string& now_text) {
+    if (saved_text.empty()) return "the checkpoint does not record the data files its run read";
+    try {
+        const json saved = json::parse(saved_text);
+        const json now = json::parse(now_text);
+        for (const auto& [name, file] : now.items()) {
+            if (!saved.contains(name))
+                return "this run reads the data '" + name + "', which the checkpoint's run did not";
+            const json& was = saved.at(name);
+            const std::string path = file.at("path").get<std::string>();
+            const std::string was_path = was.at("path").get<std::string>();
+            if (path != was_path)
+                return "the data '" + name + "' is read from " + path + "; the checkpoint's run read " + was_path;
+            const auto bytes = file.at("bytes").get<std::uint64_t>();
+            const auto was_bytes = was.at("bytes").get<std::uint64_t>();
+            if (bytes != was_bytes)
+                return "the data file " + path + " changed since the checkpoint (" + std::to_string(bytes) +
+                       " bytes; it had " + std::to_string(was_bytes) + ")";
+            // A file known by its content (fetched and verified) compares it;
+            // any other its modification time.
+            if (file.contains("sha256") || was.contains("sha256")) {
+                if (file.value("sha256", std::string()) != was.value("sha256", std::string()))
+                    return "the data file " + path + " holds other content than the checkpoint's run read (its "
+                           "SHA-256 differs)";
+            } else if (file.at("modified_ns").get<std::int64_t>() != was.at("modified_ns").get<std::int64_t>()) {
+                return "the data file " + path + " was rewritten since the checkpoint (its modification time changed)";
+            }
+        }
+        for (const auto& [name, file] : saved.items()) {
+            if (!now.contains(name))
+                return "the checkpoint's run also read the data '" + name + "', which this run does not";
+        }
+    } catch (const std::exception& e) {
+        return std::string("the checkpoint's record of its data files cannot be compared: ") + e.what();
+    }
+    return {};
+}
+
+// The backend of a "backend:id" device.
+std::string BackendOf(const std::string& device) { return device.substr(0, device.find(':')); }
 
 json RuntimeToJson(const TrainingResumeRuntime& r) {
     json j{{"runtime_schema_version", kTrainingRuntimeSchemaVersion},
@@ -950,6 +1014,105 @@ std::string WriteCheckpointDecision(const fs::path& checkpoint, const std::strin
     } catch (const std::exception& error) {
         return error.what();
     }
+}
+
+std::string DataFilesManifestJson(const std::map<std::string, std::string>& files,
+                                  const std::map<std::string, std::string>& sha256) {
+    json out = json::object();
+    for (const auto& [name, path] : files) {
+        std::error_code size_error, time_error;
+        const auto bytes = fs::file_size(path, size_error);
+        const auto written = fs::last_write_time(path, time_error);
+        std::int64_t modified_ns = -1;  // the file cannot be read: its size and time compare as unknown
+        if (!time_error) {
+            modified_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              std::chrono::clock_cast<std::chrono::system_clock>(written).time_since_epoch())
+                              .count();
+        }
+        out[name] = {{"path", path}, {"bytes", size_error ? std::uint64_t{0} : static_cast<std::uint64_t>(bytes)}};
+        if (const auto digest = sha256.find(name); digest != sha256.end()) out[name]["sha256"] = digest->second;
+        else out[name]["modified_ns"] = modified_ns;
+    }
+    return out.dump(2);
+}
+
+ResumePlanCheck CheckResumePlan(const RunIdentity& saved_identity, const TrainingRunPlan& saved_plan,
+                                const RunIdentity& run, const TrainingRunPlan& plan) {
+    ResumePlanCheck out;
+    const auto refuse = [&out](std::string why) {
+        if (out.refusal.empty()) out.refusal = std::move(why);
+    };
+    const auto recorded = [](const std::string& value) { return !value.empty() && value != "unrecorded"; };
+    const TrainingRunPlan& was = saved_plan;
+    if (recorded(run.graph_fingerprint) && recorded(saved_identity.graph_fingerprint) &&
+        run.graph_fingerprint != saved_identity.graph_fingerprint)
+        refuse("the checkpoint belongs to a different graph");
+    if (!run.dataset_manifest_json.empty()) {
+        const std::string data = DataFilesDifference(saved_identity.dataset_manifest_json, run.dataset_manifest_json);
+        if (!data.empty()) refuse(data);
+    }
+    if (recorded(run.partition_fingerprint) && recorded(saved_identity.partition_fingerprint) &&
+        run.partition_fingerprint != saved_identity.partition_fingerprint)
+        refuse("the Data Split's parts are not the checkpoint's run's (its rows fall in Train, Validation and Test "
+               "otherwise)");
+    if (plan.batch_size != was.batch_size)
+        refuse("the batch size is " + std::to_string(plan.batch_size) + "; the checkpoint's run trained with " +
+               std::to_string(was.batch_size));
+    if (plan.grad_accum_steps != was.grad_accum_steps)
+        refuse("gradient accumulation takes " + std::to_string(plan.grad_accum_steps) +
+               " batches a step; the checkpoint's run took " + std::to_string(was.grad_accum_steps));
+    if (plan.optimizer != was.optimizer) {
+        refuse("the optimizer is " + plan.optimizer + "; the checkpoint's run trained with " + was.optimizer);
+    } else {
+        if (plan.learning_rate != was.learning_rate)
+            refuse("the learning rate is " + Shown(plan.learning_rate) + "; the checkpoint's run trained with " +
+                   Shown(was.learning_rate));
+        std::set<std::string> names;
+        for (const auto& [name, value] : plan.optimizer_hyperparameters) names.insert(name);
+        for (const auto& [name, value] : was.optimizer_hyperparameters) names.insert(name);
+        for (const auto& name : names) {
+            const auto now_it = plan.optimizer_hyperparameters.find(name);
+            const auto was_it = was.optimizer_hyperparameters.find(name);
+            const std::string now_value = now_it == plan.optimizer_hyperparameters.end() ? "not set" : Shown(now_it->second);
+            const std::string was_value = was_it == was.optimizer_hyperparameters.end() ? "not set" : Shown(was_it->second);
+            if (now_value != was_value)
+                refuse("the optimizer's " + name + " is " + now_value + "; the checkpoint's run trained with " +
+                       was_value);
+        }
+    }
+    if (plan.loss != was.loss) {
+        refuse("the loss is " + plan.loss + "; the checkpoint's run trained with " + was.loss);
+    } else {
+        std::set<std::string> names;
+        for (const auto& [name, value] : plan.loss_parameters) names.insert(name);
+        for (const auto& [name, value] : was.loss_parameters) names.insert(name);
+        for (const auto& name : names) {
+            const auto now_it = plan.loss_parameters.find(name);
+            const auto was_it = was.loss_parameters.find(name);
+            const std::string now_value = now_it == plan.loss_parameters.end() ? "not set" : "'" + now_it->second + "'";
+            const std::string was_value = was_it == was.loss_parameters.end() ? "not set" : "'" + was_it->second + "'";
+            if (now_value != was_value)
+                refuse("the loss's " + name + " is " + now_value + "; the checkpoint's run trained with " + was_value);
+        }
+    }
+    const auto schedule_name = [](const std::string& name) { return name.empty() ? std::string("none") : name; };
+    if (plan.schedule_over_epochs != was.schedule_over_epochs) {
+        refuse("the learning rate schedule is " + schedule_name(plan.schedule_over_epochs) +
+               "; the checkpoint's run trained with " + schedule_name(was.schedule_over_epochs));
+    } else if (plan.epochs != was.epochs) {
+        if (!plan.schedule_over_epochs.empty())
+            refuse("the learning rate schedule (" + plan.schedule_over_epochs + ") is laid over the run's epochs: this run "
+                   "asks for " + std::to_string(plan.epochs) + ", the checkpoint's run planned " +
+                   std::to_string(was.epochs));
+        else
+            out.notes.push_back("this run trains " + std::to_string(plan.epochs) + " epochs; the checkpoint's run planned " +
+                                std::to_string(was.epochs));
+    }
+    if (!plan.execution_device.empty() && !was.execution_device.empty() &&
+        BackendOf(plan.execution_device) != BackendOf(was.execution_device))
+        out.not_exact = "the checkpoint's run trained on " + was.execution_device + ", this run on " +
+                        plan.execution_device + " (a device adds float sums in its own order)";
+    return out;
 }
 
 std::string TrainingBestCheckpointName(int epoch) {

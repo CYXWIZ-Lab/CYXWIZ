@@ -34,6 +34,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -53,15 +54,26 @@ enum class CheckpointKind { Best, Resume };
 const char* CheckpointKindName(CheckpointKind kind);
 
 // The plan the run trained under (the resume compares it with the run that
-// continues it).
+// continues it: CheckResumePlan).
 struct TrainingRunPlan {
     int epochs = 0;
     int batch_size = 0;
     int grad_accum_steps = 1;
     int validation_freq = 1;
     int patience = 0;              // early stopping; 0: off
-    std::string execution_device;  // the device the run trained on
+    std::string execution_device;  // the device the run trained on (backend:id)
     bool strict = false;
+    // What it trains with (TOFIX242 2.6f, K4 / K5).
+    std::string optimizer;  // the optimizer's own name (Adam, SGD ...: its exported state's)
+    double learning_rate = 0.0;  // the configured rate (a schedule's base)
+    std::map<std::string, double> optimizer_hyperparameters;  // its exported settings (betas, momentum ...)
+    std::string loss;                                    // the loss's name
+    std::map<std::string, std::string> loss_parameters;  // its settings (class_weight, label_smoothing ...)
+    // A learning rate schedule laid over the run's epochs (the optimizer
+    // node's one_cycle, warmup_cosine ...): its length is the epochs times the
+    // steps an epoch. Empty: none (a scheduler node's own length does not
+    // follow the epochs).
+    std::string schedule_over_epochs;
 };
 
 // A checkpoint taken inside an epoch, for any kind of data (TOFIX242 2.6e):
@@ -122,6 +134,30 @@ struct RunIdentity {
     std::string loss_type;
     std::string scheduler_type;         // empty: no scheduler
 };
+
+// The data files a run reads, by name: each one's path, size in bytes and
+// modification time, or, for a file whose content's SHA-256 is known (one a
+// node fetched and verified, `sha256`), that digest (the identity's
+// dataset_manifest_json, datasets.json in a checkpoint). A resume refuses a
+// file that moved, grew or was rewritten.
+std::string DataFilesManifestJson(const std::map<std::string, std::string>& files,
+                                  const std::map<std::string, std::string>& sha256 = {});
+
+// What a resume makes of the run that continues a checkpoint (TOFIX242 2.6f,
+// D6-11): refused when the graph, a data file (path, size, modification
+// time), the Data Split's parts, the batch size, gradient accumulation, the
+// optimizer or its settings, the loss or its settings, or (under a schedule
+// laid over the epochs) the epochs differ; the other epoch counts continue
+// with a note. Another device type continues, but not exactly (float sums
+// are added in another order). A field this run does not state (no graph or
+// data files given) is not compared.
+struct ResumePlanCheck {
+    std::string refusal;             // the first difference that refuses it, named; empty: it continues
+    std::vector<std::string> notes;  // differences it continues with (logged)
+    std::string not_exact;           // why it continues, but not exactly; empty: exact as far as the plan goes
+};
+ResumePlanCheck CheckResumePlan(const RunIdentity& saved_identity, const TrainingRunPlan& saved_plan,
+                                const RunIdentity& run, const TrainingRunPlan& plan);
 
 // The Data Split a run trained with. Run Test reads the test part from it,
 // so a model is never tested on rows or images it trained on when the graph's

@@ -7,6 +7,12 @@
 // The scheduler state's JSON keeps a schedule exact (the payload functions it
 // replaces were only ever used by tests).
 //
+// The resume checks the plan (2.6f, K4 / K5 / K12, D6-11): a changed batch
+// size, data file, learning rate, optimizer, loss setting or (under a
+// schedule laid over the epochs) epoch count refuses the resume, naming the
+// difference; more epochs at a constant rate continue; another device type
+// continues, not exactly.
+//
 // The best (2.6d, TRN-06 / TRN-20): a checkpoint v2 best-EEEE in the run
 // folder, restored whole at the end (the optimizer's moments too); a run
 // resumed after its best ends on the first part's best; one step from the
@@ -33,6 +39,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -722,6 +729,141 @@ void TestBestRestoreAgainstPyTorch(const fs::path& work, const fs::path& fixture
     std::cout << "PASS: a restored best continues as PyTorch's load_state_dict does\n";
 }
 
+// The resume checks the plan (TOFIX242 2.6f). A first part trains 2 epochs of
+// the noise run (its identity names a data file); each case resumes its
+// epoch-end checkpoint with one thing changed.
+void TestResumePlan(const fs::path& work) {
+    auto config = MakeNoiseConfig();
+    config.save_best_checkpoint = false;
+    config.early_stopping_patience = 0;
+    const auto dataset = MakeNoiseDataset();
+    const fs::path data_file = work / "plan_rows.csv";
+    std::ofstream(data_file, std::ios::binary) << "x0,x1,label\n0.25,0.5,1\n";
+    const auto identity = [&]() {
+        cyxwiz::RunIdentity id;
+        id.run_id = "plan";
+        id.dataset_manifest_json = cyxwiz::DataFilesManifestJson({{"rows", data_file.string()}});
+        return id;
+    };
+    const auto train = [&](const cyxwiz::TrainingConfiguration& c, int epochs, const fs::path& folder,
+                           const fs::path& from) {
+        cyxwiz::TrainingExecutor executor(c, cyxwiz::RunBatchers::Table(dataset, "label"));
+        if (from.empty()) executor.SetRunFolder(folder);
+        else executor.SetResumeFrom(from);
+        executor.EnableResumeCheckpoints(identity(), 100);
+        try {
+            executor.Train(epochs, c.batch_size, nullptr, nullptr, nullptr);
+        } catch (const std::exception&) {
+            // A run that fails records why (GetMetrics)
+        }
+        return executor.GetMetrics();
+    };
+    const auto first = train(config, 2, work / "plan", {});
+    const fs::path checkpoint = work / "plan" / cyxwiz::TrainingResumeCheckpointName(3, 0);
+    Check(first.terminal_status == "completed" && fs::exists(checkpoint / "manifest.json"),
+          "the plan run's first part completes with its epoch-end checkpoint");
+    const auto refused = [&](const cyxwiz::TrainingConfiguration& c, int epochs, const std::string& phrase,
+                             const std::string& what) {
+        const auto m = train(c, epochs, {}, checkpoint);
+        Check(m.terminal_status == "failed" && m.terminal_reason.find(phrase) != std::string::npos,
+              what + " refuses the resume, naming it (" + m.terminal_status + ": " + m.terminal_reason + ")");
+    };
+    {
+        auto changed = config;
+        changed.batch_size = 12;
+        refused(changed, 3, "the batch size is 12; the checkpoint's run trained with 6", "a changed batch size");
+    }
+    {
+        auto changed = config;
+        changed.learning_rate = 0.02f;
+        refused(changed, 3, "the learning rate is 0.02; the checkpoint's run trained with 0.05",
+                "a changed learning rate");
+    }
+    {
+        auto changed = config;
+        changed.optimizer_type = gui::NodeType::SGD;
+        refused(changed, 3, "the optimizer is SGD; the checkpoint's run trained with Adam", "another optimizer");
+    }
+    {
+        auto changed = config;
+        changed.loss_params["class_weight"] = "balanced";
+        refused(changed, 3, "the loss's class_weight is 'balanced'; the checkpoint's run trained with not set",
+                "a changed loss setting");
+    }
+    // More epochs at a constant learning rate: it continues, with a note.
+    {
+        const auto m = train(config, 3, {}, checkpoint);
+        Check(m.terminal_status == "completed" && m.last_executed_epoch == 3 && m.resume_exact,
+              "more epochs at a constant learning rate continue the run exactly (" + m.terminal_status + ", epoch " +
+                  std::to_string(m.last_executed_epoch) + ")");
+    }
+    // A schedule laid over the epochs: a new epoch count would change it.
+    {
+        auto cycled = config;
+        cycled.lr_schedule = "one_cycle";
+        cycled.warmup_ratio = 0.3f;
+        cyxwiz::TrainingExecutor part(cycled, cyxwiz::RunBatchers::Table(dataset, "label"));
+        part.SetRunFolder(work / "plan_cycle");
+        part.EnableResumeCheckpoints(identity(), 100);
+        part.Train(2, cycled.batch_size, nullptr, nullptr, nullptr);
+        cyxwiz::TrainingExecutor longer(cycled, cyxwiz::RunBatchers::Table(dataset, "label"));
+        longer.SetResumeFrom(work / "plan_cycle" / cyxwiz::TrainingResumeCheckpointName(3, 0));
+        longer.EnableResumeCheckpoints(identity(), 100);
+        try {
+            longer.Train(3, cycled.batch_size, nullptr, nullptr, nullptr);
+        } catch (const std::exception&) {
+            // A run that fails records why (GetMetrics)
+        }
+        const auto m = longer.GetMetrics();
+        Check(m.terminal_status == "failed" &&
+                  m.terminal_reason.find("the learning rate schedule (one_cycle) is laid over the run's epochs: this "
+                                         "run asks for 3, the checkpoint's run planned 2") != std::string::npos,
+              "more epochs under a one-cycle schedule refuse the resume, naming it (" + m.terminal_status + ": " +
+                  m.terminal_reason + ")");
+    }
+    // The data file rewritten since the checkpoint.
+    std::ofstream(data_file, std::ios::binary | std::ios::app) << "0.75,0.5,0\n";
+    refused(config, 3, "plan_rows.csv changed since the checkpoint", "a data file rewritten since the checkpoint");
+
+    // A file a node fetched is known by its verified SHA-256: fetched again
+    // (a new modification time) with the same content it is the same file;
+    // other content is not. A file known by its time alone is refused once
+    // rewritten, even with the same bytes.
+    {
+        const std::string rows = data_file.string();
+        cyxwiz::RunIdentity saved_by_content, saved_by_time, now;
+        saved_by_content.dataset_manifest_json = cyxwiz::DataFilesManifestJson({{"rows", rows}}, {{"rows", "ab12"}});
+        saved_by_time.dataset_manifest_json = cyxwiz::DataFilesManifestJson({{"rows", rows}});
+        fs::last_write_time(data_file, fs::last_write_time(data_file) + std::chrono::seconds(2));
+        const cyxwiz::TrainingRunPlan plan;
+        now.dataset_manifest_json = cyxwiz::DataFilesManifestJson({{"rows", rows}}, {{"rows", "ab12"}});
+        const auto fetched_again = cyxwiz::CheckResumePlan(saved_by_content, plan, now, plan);
+        now.dataset_manifest_json = cyxwiz::DataFilesManifestJson({{"rows", rows}}, {{"rows", "cd34"}});
+        const auto other_content = cyxwiz::CheckResumePlan(saved_by_content, plan, now, plan);
+        now.dataset_manifest_json = cyxwiz::DataFilesManifestJson({{"rows", rows}});
+        const auto touched = cyxwiz::CheckResumePlan(saved_by_time, plan, now, plan);
+        Check(fetched_again.refusal.empty() &&
+                  other_content.refusal.find("holds other content than the checkpoint's run read") != std::string::npos &&
+                  touched.refusal.find("was rewritten since the checkpoint") != std::string::npos,
+              "a fetched file is compared by its SHA-256, any other by its modification time (" +
+                  fetched_again.refusal + " | " + other_content.refusal + " | " + touched.refusal + ")");
+    }
+    // Another device type continues, not exactly; another device of the same
+    // type is the same arithmetic.
+    cyxwiz::RunIdentity none;
+    cyxwiz::TrainingRunPlan on_gpu, on_cpu, on_second_gpu;
+    on_gpu.execution_device = "arrayfire_cuda:0";
+    on_cpu.execution_device = "arrayfire_cpu:0";
+    on_second_gpu.execution_device = "arrayfire_cuda:1";
+    const auto moved = cyxwiz::CheckResumePlan(none, on_gpu, none, on_cpu);
+    const auto same_type = cyxwiz::CheckResumePlan(none, on_gpu, none, on_second_gpu);
+    Check(moved.refusal.empty() && moved.not_exact.find("trained on arrayfire_cuda:0, this run on arrayfire_cpu:0") !=
+                                       std::string::npos &&
+              same_type.refusal.empty() && same_type.not_exact.empty(),
+          "another device type continues, not exactly, saying why (" + moved.not_exact + ")");
+    std::cout << "PASS: the resume checks the plan\n";
+}
+
 std::filesystem::path FixturePath(const char* argv0) {
     const auto beside = std::filesystem::path(argv0).parent_path() / "computation_truth_fixtures" /
                         "best_restore_pytorch.json";
@@ -742,6 +884,7 @@ int main(int, char** argv) {
     TestRunCheckpoint(work);
     TestFormatOne(work);
     TestBestAcrossResume(work);
+    TestResumePlan(work);
     TestBestRestoreAgainstPyTorch(work, FixturePath(argv[0]));
 
     fs::remove_all(work);

@@ -678,7 +678,8 @@ void TrainingExecutor::Train(
     CrashRunRecorder::Instance().MarkBackendEvent(
         "ExecutionDeviceContext.Bind", execution_context.Describe());
     RecordRunExecutionDeviceBind(execution_context, training_run_id, "TrainingExecutor");
-    resume_execution_device_ =
+    run_plan_ = TrainingRunPlan{};
+    run_plan_.execution_device =
         execution_context.effective_backend + ":" + std::to_string(execution_context.effective_device_id);
     const auto execution_placement_plan =
         BuildExecutionPlacementPlan(config_, execution_context);
@@ -1239,8 +1240,7 @@ void TrainingExecutor::Train(
     // optimizer just built, and continue at the epoch after it.
     int start_epoch = 1;
     int run_model_seed = GetLiveMetrics().randomness.model_seed;
-    resume_total_epochs_ = epochs;
-    resume_batch_size_ = batch_size;
+    FillRunPlan(epochs, batch_size);
     resume_model_seed_ = run_model_seed;
     resume_best_val_loss_ = best_val_loss;
     resume_epochs_without_improvement_ = epochs_without_improvement;
@@ -1251,18 +1251,26 @@ void TrainingExecutor::Train(
         // refused here with the reason (it opens for testing only).
         std::string resume_error;
         const auto checkpoint = OpenCheckpoint(resume_from_, resume_error);
+        // The plan first (TOFIX242 2.6f, D6-11), before anything is loaded:
+        // a difference that changes the run's course refuses it by name.
+        ResumePlanCheck plan_check;
+        if (checkpoint && checkpoint->Summary().runtime_schema_version == kTrainingRuntimeSchemaVersion) {
+            RunIdentity run_identity = resume_identity_;
+            if (run_identity.partition_fingerprint.empty())
+                run_identity.partition_fingerprint = config_.dataset_roles.manifest.manifest_fingerprint;
+            plan_check = CheckResumePlan(checkpoint->Identity(), checkpoint->Runtime().plan, run_identity, run_plan_);
+            if (!plan_check.refusal.empty()) {
+                fail_run("resume_failed: " + plan_check.refusal);
+                return;
+            }
+        }
         TrainingCheckpointState resumed_state;
         if (!checkpoint || !checkpoint->LoadTrainingState(*model_, *optimizer_, resumed_state, resume_error)) {
             fail_run("resume_failed: " + resume_error);
             return;
         }
+        for (const auto& note : plan_check.notes) spdlog::info("TrainingExecutor: the resumed run's plan changed: {}", note);
         const TrainingResumeRuntime& restored = resumed_state.runtime;
-        const RunIdentity& checkpoint_identity = resumed_state.identity;
-        if (!resume_identity_.graph_fingerprint.empty() && checkpoint_identity.graph_fingerprint != "unrecorded" &&
-            checkpoint_identity.graph_fingerprint != resume_identity_.graph_fingerprint) {
-            fail_run("resume_failed: the checkpoint belongs to a different graph");
-            return;
-        }
         // The run's best (TRN-06): the very checkpoint the first part saved,
         // verified by its manifest's SHA-256; without it the resumed run
         // could not end on the first part's best.
@@ -1332,8 +1340,15 @@ void TrainingExecutor::Train(
         epochs_without_improvement = restored.epochs_without_improvement;
         resume_best_val_loss_ = best_val_loss;
         resume_epochs_without_improvement_ = epochs_without_improvement;
-        const bool exact = restored.model_seed >= 0 && restored.model_seed == run_model_seed &&
-                           restored.data_order_exact;
+        // Exact: seeded, order-exact, on the same type of device (K12).
+        std::string not_exact;
+        if (restored.model_seed < 0 || restored.model_seed != run_model_seed)
+            not_exact = "the run's model seed is not the checkpoint's run's";
+        else if (!restored.data_order_exact)
+            not_exact = "the checkpoint's run did not replay its data order (no DataLoader seed)";
+        else
+            not_exact = plan_check.not_exact;
+        const bool exact = not_exact.empty();
         // A run whose first epochs were not order-exact stays so after a resume
         data_order_exact_ = data_order_exact_ && restored.data_order_exact;
         UpdateMetrics([&](TrainingMetrics& m) {
@@ -1352,10 +1367,11 @@ void TrainingExecutor::Train(
             m.current_epoch = restored.completed_epoch;
             m.resumed_after_epoch = restored.completed_epoch;
             m.resume_exact = exact;
+            m.resume_not_exact_reason = not_exact;
             m.last_resume_checkpoint = resume_from_.string();
         });
         spdlog::info("TrainingExecutor: resumed from {} after epoch {} ({})", resume_from_.string(),
-                     restored.completed_epoch, exact ? "exact" : "not exact: unseeded run or unseeded data order");
+                     restored.completed_epoch, exact ? std::string("exact") : "not exact: " + not_exact);
         TrainingTraceCollector::Instance().RecordRuntimeEvent(
             "Resume", resume_from_.string() + "; completed_epoch=" + std::to_string(restored.completed_epoch));
     }
@@ -2444,18 +2460,34 @@ PreparationManifest TrainingExecutor::CheckpointPreparation() const {
     return preparation;
 }
 
+void TrainingExecutor::FillRunPlan(int epochs, int batch_size) {
+    run_plan_.epochs = epochs;
+    run_plan_.batch_size = batch_size;
+    run_plan_.grad_accum_steps = training_contract::ClampGradientAccumulationSteps(config_.grad_accum_steps);
+    run_plan_.validation_freq = std::max(1, config_.validation_freq);
+    run_plan_.patience = std::max(0, config_.early_stopping_patience);
+    run_plan_.strict = config_.strict_execution;
+    // The optimizer as built (no step taken yet): its own name and settings.
+    OptimizerState fresh;
+    std::string error;
+    if (optimizer_ && optimizer_->ExportState(fresh, error)) {
+        run_plan_.optimizer = fresh.optimizer_type;
+        run_plan_.optimizer_hyperparameters = fresh.hyperparameters;
+    }
+    run_plan_.learning_rate = config_.learning_rate;
+    run_plan_.loss = loss_ ? loss_->GetName() : std::string();
+    run_plan_.loss_parameters = config_.loss_params;
+    // The optimizer node's schedule is laid over the epochs when the first
+    // epoch attaches it (AttachGraphScheduleIfPending).
+    run_plan_.schedule_over_epochs = graph_schedule_pending_ ? config_.lr_schedule : std::string();
+}
+
 TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch,
                                                             const std::optional<TrainingEpochProgress>& in_epoch) {
     const TrainingMetrics snapshot = GetMetrics();
     TrainingCheckpointState state;
     TrainingResumeRuntime& runtime = state.runtime;
-    runtime.plan.epochs = resume_total_epochs_;
-    runtime.plan.batch_size = resume_batch_size_;
-    runtime.plan.grad_accum_steps = training_contract::ClampGradientAccumulationSteps(config_.grad_accum_steps);
-    runtime.plan.validation_freq = std::max(1, config_.validation_freq);
-    runtime.plan.patience = std::max(0, config_.early_stopping_patience);
-    runtime.plan.execution_device = resume_execution_device_;
-    runtime.plan.strict = config_.strict_execution;
+    runtime.plan = run_plan_;
     runtime.completed_epoch = completed_epoch;
     runtime.optimizer_step_count = snapshot.optimizer_step_count;
     runtime.scheduler_step_count = snapshot.scheduler_step_count;
@@ -2490,9 +2522,7 @@ TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch
     RunIdentity& identity = state.identity;
     identity = resume_identity_;
     if (identity.loss_type.empty() && loss_) identity.loss_type = loss_->GetName();
-    if (identity.optimizer_type.empty()) {
-        identity.optimizer_type = "node_type_" + std::to_string(static_cast<int>(config_.optimizer_type));
-    }
+    if (identity.optimizer_type.empty()) identity.optimizer_type = run_plan_.optimizer;  // its own name (K5)
     if (identity.partition_fingerprint.empty())
         identity.partition_fingerprint = config_.dataset_roles.manifest.manifest_fingerprint;
     state.preparation = CheckpointPreparation();
@@ -3043,7 +3073,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 GenerationPreviewPoint point;
                 point.kind = "step";
                 point.epoch = epoch - 1;
-                point.total_epochs = resume_total_epochs_;
+                point.total_epochs = run_plan_.epochs;
                 point.step = steps;
                 RunGenerationPreview(point);
             }
