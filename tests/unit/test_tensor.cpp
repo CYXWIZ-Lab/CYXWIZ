@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include "algorithms/arrayfire_backend_utils.h"
+#include <cyxwiz/device.h>
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/memory_manager.h>
 #include <cmath>
@@ -16,6 +17,43 @@ void CaptureTensorHostSync(
     const cyxwiz::ArrayFireHostSyncEvent& event) {
     ++g_tensor_host_sync_count;
     g_tensor_host_sync_event = event;
+}
+
+// Whether the active device computes in float64 (GPUs such as Intel Iris Xe
+// do not: a Float64 tensor cannot be computed there).
+bool ActiveDeviceHasFloat64() {
+    const cyxwiz::Device* device = cyxwiz::Device::GetCurrentDevice();
+    if (device == nullptr) return true;
+    const cyxwiz::DeviceInfo info = device->GetInfo();
+    return !info.supports_fp64_known || info.supports_fp64;
+}
+
+template <typename T>
+void CheckDimensionStatistics(cyxwiz::DataType dtype) {
+    const T data[] = {
+        T(1), T(2), T(3),
+        T(4), T(5), T(6)
+    };
+    cyxwiz::Tensor t({2, 3}, data, dtype);
+
+    cyxwiz::Tensor col_mean = t.Mean(0);
+    cyxwiz::Tensor row_mean = t.Mean(1, true);
+    cyxwiz::Tensor row_var = t.Var(1);
+    cyxwiz::Tensor row_std = t.Std(1);
+
+    REQUIRE(col_mean.GetDataType() == dtype);
+    REQUIRE(col_mean.Shape() == std::vector<size_t>{3});
+    REQUIRE(col_mean.Data<T>()[0] == Catch::Approx(2.5));
+    REQUIRE(col_mean.Data<T>()[1] == Catch::Approx(3.5));
+    REQUIRE(col_mean.Data<T>()[2] == Catch::Approx(4.5));
+
+    REQUIRE(row_mean.Shape() == std::vector<size_t>{2, 1});
+    REQUIRE(row_mean.Data<T>()[0] == Catch::Approx(2.0));
+    REQUIRE(row_mean.Data<T>()[1] == Catch::Approx(5.0));
+    REQUIRE(row_var.Data<T>()[0] == Catch::Approx(2.0 / 3.0));
+    REQUIRE(row_var.Data<T>()[1] == Catch::Approx(2.0 / 3.0));
+    REQUIRE(row_std.Data<T>()[0] == Catch::Approx(std::sqrt(2.0 / 3.0)));
+    REQUIRE(row_std.Data<T>()[1] == Catch::Approx(std::sqrt(2.0 / 3.0)));
 }
 
 } // namespace
@@ -504,6 +542,7 @@ TEST_CASE("Tensor scalar reductions work for integer tensors", "[tensor]") {
 }
 
 TEST_CASE("Tensor scalar variance preserves Float64 output", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {1.0, 2.0, 3.0};
     cyxwiz::Tensor t({3}, data, cyxwiz::DataType::Float64);
 
@@ -581,6 +620,7 @@ TEST_CASE("Tensor scalar variance reductions keep ArrayFire output device-reside
     REQUIRE(float_var.Data<float>()[0] == Catch::Approx(5.25f));
     REQUIRE(float_std.Data<float>()[0] == Catch::Approx(std::sqrt(5.25f)));
 
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64; the Float32 part ran");
     double double_data[] = {1.0, 2.0, 3.0};
     cyxwiz::Tensor double_input(af::array(3, double_data));
 
@@ -732,30 +772,13 @@ TEST_CASE("Tensor dimension max and min seed from data values", "[tensor]") {
 }
 
 TEST_CASE("Tensor dimension statistical reductions return real tensors", "[tensor]") {
-    double data[] = {
-        1.0, 2.0, 3.0,
-        4.0, 5.0, 6.0
-    };
-    cyxwiz::Tensor t({2, 3}, data, cyxwiz::DataType::Float64);
-
-    cyxwiz::Tensor col_mean = t.Mean(0);
-    cyxwiz::Tensor row_mean = t.Mean(1, true);
-    cyxwiz::Tensor row_var = t.Var(1);
-    cyxwiz::Tensor row_std = t.Std(1);
-
-    REQUIRE(col_mean.GetDataType() == cyxwiz::DataType::Float64);
-    REQUIRE(col_mean.Shape() == std::vector<size_t>{3});
-    REQUIRE(col_mean.Data<double>()[0] == Catch::Approx(2.5));
-    REQUIRE(col_mean.Data<double>()[1] == Catch::Approx(3.5));
-    REQUIRE(col_mean.Data<double>()[2] == Catch::Approx(4.5));
-
-    REQUIRE(row_mean.Shape() == std::vector<size_t>{2, 1});
-    REQUIRE(row_mean.Data<double>()[0] == Catch::Approx(2.0));
-    REQUIRE(row_mean.Data<double>()[1] == Catch::Approx(5.0));
-    REQUIRE(row_var.Data<double>()[0] == Catch::Approx(2.0 / 3.0));
-    REQUIRE(row_var.Data<double>()[1] == Catch::Approx(2.0 / 3.0));
-    REQUIRE(row_std.Data<double>()[0] == Catch::Approx(std::sqrt(2.0 / 3.0)));
-    REQUIRE(row_std.Data<double>()[1] == Catch::Approx(std::sqrt(2.0 / 3.0)));
+    SECTION("Float32") { CheckDimensionStatistics<float>(cyxwiz::DataType::Float32); }
+    SECTION("Float64") {
+        if (!ActiveDeviceHasFloat64()) {
+            SKIP("the active device has no float64; the Float32 section ran");
+        }
+        CheckDimensionStatistics<double>(cyxwiz::DataType::Float64);
+    }
 }
 
 TEST_CASE("Tensor dimension reductions validate dimensions and empty inputs", "[tensor]") {
