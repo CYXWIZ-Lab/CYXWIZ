@@ -8407,6 +8407,10 @@ if(Python3_EXECUTABLE)
                 "$<TARGET_FILE:cyxwiz-rl-stability-gate>"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/rl_gate_configs.json"
                 ${_cyxwiz_rl_gate_plugin_args})
+    # The PPO gate's judge keeps its rule (rate + median reach; a seed outside
+    # SB3's range is reported, not failing; TOFIX221). Python only, no build.
+    add_test(NAME rl_stability_gate_judge
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_judge_rl_stability_gate.py")
 endif()
 
 # ===== Test: what the RL surfaces say about a PPO run's device (TOFIX206) =====

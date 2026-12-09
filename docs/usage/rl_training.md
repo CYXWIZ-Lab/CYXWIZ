@@ -491,6 +491,43 @@ the training episodes still explore 4 % of the time, and DQN on CartPole
 can lose what it learned late in a run (one SB3 seed fell from 252 to 42 in
 its last 5,000 steps).
 
+### The PPO stability gate
+
+Contributors check PPO against Stable-Baselines3 with two tools from a build
+tree: `cyxwiz-rl-stability-gate` trains one task and seed the way Train does
+and writes a report, and `cyxwiz-engine/tests/judge_rl_stability_gate.py`
+judges a set of reports against SB3's recorded runs in
+`ppo_sb3_curves.json`:
+
+```bash
+# InvertedPendulum needs the Simulation (MuJoCo) add-on's folder; CartPole does not
+cyxwiz-rl-stability-gate InvertedPendulum-v5 1 reports/ip_s1.json plugins/simulation/mujoco
+# ... seeds 2 to 10 the same way, then:
+python cyxwiz-engine/tests/judge_rl_stability_gate.py reports
+```
+
+The judge prints one line per task and device and exits with 1 when a
+group fails:
+
+- **CartPole-v1 and InvertedPendulum-v5** (the run stops at its target
+  return) pass when the share of seeds that reach the target is not below
+  SB3's, and the median step at which those seeds reach it lies inside SB3's
+  range (its earliest to its latest reach). A single seed outside that range
+  is printed as a report and does not fail the gate: at ten seeds, which seed
+  is slow is chance. InvertedPendulum is judged on ten seeds, as SB3's ten
+  recorded seeds are.
+- **HalfCheetah-v5** (the run goes its whole 1,000,000 steps) passes when
+  every seed's final mean return is at least 80 % of SB3's mean final return
+  and the seeds' mean is at least SB3's lowest seed.
+- A group with fewer finished seeds than SB3 recorded, or a run that left
+  its expected compute path, fails.
+
+The judge takes PPO reports only. The SAC and TD3 gates are judged by hand
+from their reports: on InvertedPendulum the share of seeds reaching 950 is
+not below SB3's and no seed reaches it later than SB3's latest; on
+HalfCheetah the final-return rule above. The DQN gate compares the mean
+return over the second half of the run, as described above.
+
 ## Not yet
 
 - Exporting the policy to ONNX, and continuing training from a
