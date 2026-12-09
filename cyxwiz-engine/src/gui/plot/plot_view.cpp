@@ -454,8 +454,7 @@ void PlotView::DrawToolbar(const Options& o) {
     const bool can_log = usable && data_.spec.kind != Kind::Pie && data_.spec.kind != Kind::Polar && data_.spec.kind != Kind::Image &&
                          data_.spec.kind != Kind::PairPlot && data_.spec.kind != Kind::Parallel && !IsGridKind(data_.spec.kind) &&
                          !IsUnitKind(data_.spec.kind) && data_.spec.kind != Kind::Importance && data_.spec.kind != Kind::Residuals &&
-                         !IsPixelKind(data_.spec.kind) && data_.spec.kind != Kind::MapPoints &&
-                         data_.spec.kind != Kind::DecisionBoundary && !three_d;
+                         !IsPixelKind(data_.spec.kind) && data_.spec.kind != Kind::MapPoints && !three_d;
     if (o.tool_log && !three_d && !graph) {  // 3D and graphs: no log axis
         next_tool("Log Y");
         if (ui::GhostButton(("Log Y##" + id_).c_str(), can_log, "Not for this plot type", log_y_)) {

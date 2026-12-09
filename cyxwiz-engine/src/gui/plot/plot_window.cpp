@@ -335,7 +335,10 @@ void PlotWindow::Render() {
     vo.export_name = spec_.title.empty() ? std::string("plot") : spec_.title;
     vo.python_script = [this]() { return PythonScript(); };
     const bool boundary = spec_.kind == Kind::DecisionBoundary;
-    if (boundary) vo.toolbar_left = [this]() { DrawBoundaryViews(); };
+    if (boundary) {
+        vo.toolbar_left = [this]() { DrawBoundaryViews(); };
+        vo.tool_log = false;  // the axes are the model's features: no log scale
+    }
     view_.DrawOwnWindow(vo);
     // Pictures are held only while they show.
     if (!visible || !ShowsImages()) images_->Release();
