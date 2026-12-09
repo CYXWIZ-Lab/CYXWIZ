@@ -28,8 +28,10 @@ namespace cyxwiz {
 
 enum class CvImageStepKind { Contrast, Denoise, Sharpen, Edges, Smooth, Warp, Pyramid, Filter, Gabor };
 enum class CvContrastColour { Lightness, EachChannel };
-enum class CvEdgeMethod { Canny, Sobel, Laplacian, Scharr, LoG, DoG };
-// Sobel and Scharr: both directions' mean size, one direction, or the angle.
+// Custom: a typed kernel (Image Filter's text form), used as x with its
+// transpose as y, or on its own.
+enum class CvEdgeMethod { Canny, Sobel, Laplacian, Scharr, LoG, DoG, Custom };
+// Sobel, Scharr and a custom pair: both directions' mean size, one direction, or the angle.
 enum class CvEdgeDirection { Magnitude, X, Y, Angle };
 enum class CvSmoothMethod { Box, Median, Bilateral };
 enum class CvWarpMethod { FourCorners, ThreePoints, LogPolar, LinearPolar };
@@ -78,6 +80,8 @@ struct CvImageStep {
     float edge_sigma = 1.0f;   // LoG: the smoothing; DoG: the finer blur
     float edge_sigma2 = 1.6f;  // DoG: the coarser blur
     bool edge_keep_image = false;  // the image's channels, then the edge map as one more
+    std::string edge_custom_kernel = "-1 0 1; -2 0 2; -1 0 1";  // Custom: Sobel x until changed
+    bool edge_custom_pair = true;  // Custom: x, its transpose y (as Sobel); false: one kernel
     // Smooth.
     CvSmoothMethod smooth_method = CvSmoothMethod::Median;
     int kernel_size = 5;
@@ -119,8 +123,36 @@ struct FilterKernel {
     float Sum() const;
 };
 inline constexpr int kFilterKernelMaxSide = 31;
+// A typed kernel: rows split by ';' or a new line, numbers by spaces or
+// commas. False, with the reason, when it cannot be read.
+bool ReadKernel(const std::string& text, FilterKernel& kernel, std::string& why);
 // False, with the reason, when the typed kernel cannot be read.
 bool ResolveFilterKernel(const CvImageStep& step, FilterKernel& kernel, std::string* why = nullptr);
+// An Image Edges step's custom kernel, as typed (its x kernel when used as a pair).
+bool ResolveEdgeKernel(const CvImageStep& step, FilterKernel& kernel, std::string* why = nullptr);
+
+// A typed kernel as a grid of cells for the Properties editor: each cell's
+// text as typed (it may not be a number yet), rows padded to one length.
+struct KernelGrid {
+    int rows = 0;
+    int cols = 0;
+    std::vector<std::string> cells;  // row-major
+};
+KernelGrid SplitKernelGrid(const std::string& text);
+// "a b c; d e f": the form ReadKernel reads.
+std::string JoinKernelGrid(const KernelGrid& grid);
+// Keeps the top-left cells that still fit; new cells are "0". Sides 1 to kFilterKernelMaxSide.
+void ResizeKernelGrid(KernelGrid& grid, int rows, int cols);
+// The cell as a number; false when it is not one.
+bool KernelCellNumber(const std::string& cell, float& value);
+// What the kernel's sum means for an edge map, in words.
+std::string KernelSumText(const KernelGrid& grid);
+// Classic kernels to start a custom one from: name and text.
+struct KernelPreset {
+    const char* name;
+    const char* text;
+};
+const std::vector<KernelPreset>& EdgeKernelPresets();
 
 // One filter of an Image Gabor step's bank. Its even (cosine) and odd (sine)
 // kernels each have zero mean and absolute values that sum to 1, so a

@@ -7570,7 +7570,8 @@ static void ExtractImageCvStep(const gui::MLNode& node, TrainingConfiguration& c
                                                     {"laplacian", cyxwiz::CvEdgeMethod::Laplacian},
                                                     {"scharr", cyxwiz::CvEdgeMethod::Scharr},
                                                     {"log", cyxwiz::CvEdgeMethod::LoG},
-                                                    {"dog", cyxwiz::CvEdgeMethod::DoG}},
+                                                    {"dog", cyxwiz::CvEdgeMethod::DoG},
+                                                    {"custom", cyxwiz::CvEdgeMethod::Custom}},
                                                    s.edge_method, error) &&
                 ParseChoiceParam<cyxwiz::CvEdgeDirection>(p, "direction", "magnitude",
                                                    {{"magnitude", cyxwiz::CvEdgeDirection::Magnitude},
@@ -7582,7 +7583,10 @@ static void ExtractImageCvStep(const gui::MLNode& node, TrainingConfiguration& c
                 ParseFloatParam(p, "sigma2", 1.6f, s.edge_sigma2, error) &&
                 ParseFloatParam(p, "threshold1", 50.0f, s.threshold1, error) &&
                 ParseFloatParam(p, "threshold2", 150.0f, s.threshold2, error) &&
-                ParseIntParam(p, "kernel_size", 3, s.edge_kernel, error));
+                ParseIntParam(p, "kernel_size", 3, s.edge_kernel, error) &&
+                ParseChoiceParam<bool>(p, "custom_use", "pair", {{"pair", true}, {"single", false}},
+                                       s.edge_custom_pair, error));
+            if (const auto typed = p.find("custom_kernel"); typed != p.end()) s.edge_custom_kernel = typed->second;
             s.edge_keep_image = ParseBoolParam(p, "keep_image", false);
             break;
         case gui::NodeType::ImageSmooth:

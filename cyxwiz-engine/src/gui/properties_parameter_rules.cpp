@@ -1,4 +1,5 @@
 #include "../core/frozen_layers.h"
+#include "../core/image_cv_steps.h"
 #include "properties_parameter_rules.h"
 #include "../core/normalize_statistics.h"
 #include <algorithm>
@@ -181,6 +182,28 @@ bool ShouldHideGenericParameter(
         if (const auto field = fields.find(param.name); field != fields.end()) return field->second.count(method) == 0;
     }
 
+    if (type == NodeType::ImageEdges) {
+        // Only the rows the chosen method reads; Direction for a custom kernel
+        // only when it is used as x and y.
+        static const std::map<std::string, std::set<std::string>> fields = {
+            {"custom_kernel", {"custom"}},
+            {"custom_use", {"custom"}},
+            {"direction", {"sobel", "scharr", "custom"}},
+            {"threshold1", {"canny"}},
+            {"threshold2", {"canny"}},
+            {"kernel_size", {"sobel", "laplacian", "log"}},
+            {"sigma", {"log", "dog"}},
+            {"sigma2", {"dog"}},
+        };
+        const auto it = node.parameters.find("method");
+        const std::string method = it == node.parameters.end() || it->second.empty() ? "canny" : it->second;
+        if (param.name == "direction" && method == "custom") {
+            const auto use = node.parameters.find("custom_use");
+            return use != node.parameters.end() && use->second == "single";
+        }
+        if (const auto field = fields.find(param.name); field != fields.end()) return field->second.count(method) == 0;
+    }
+
     if ((type == NodeType::LSTM ||
          type == NodeType::GRU ||
          type == NodeType::RNN) &&
@@ -263,6 +286,11 @@ bool ValidateParameter(
             return false;
         }
         return true;
+    }
+
+    if (param.type == "kernel") {
+        cyxwiz::FilterKernel kernel;
+        return cyxwiz::ReadKernel(value, kernel, error);
     }
 
     if (param.type == "channels") {

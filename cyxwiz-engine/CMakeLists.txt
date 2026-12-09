@@ -521,6 +521,7 @@ set(ENGINE_SOURCES
     src/gui/properties_rows.cpp
     src/gui/properties_truth.cpp
     src/gui/properties_compiled_card.cpp
+    src/gui/properties_kernel_grid.cpp
     src/core/compiled_node_presentation.cpp
     src/core/node_explainer_cyx_decoder.cpp
     src/gui/panels/node_info_explainer.cpp

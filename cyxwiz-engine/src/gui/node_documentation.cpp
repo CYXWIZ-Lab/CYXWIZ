@@ -2070,12 +2070,15 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::ImageEdges] = {
         "Image Edges",
-        "An edge map instead of the photo: Canny, Sobel, Laplacian, Scharr, LoG or DoG. The output has one channel.",
+        "An edge map instead of the photo: Canny, Sobel, Laplacian, Scharr, LoG, DoG or your own kernel. The output "
+        "has one channel.",
         "Done once when the images are prepared (OpenCV, CPU), in canvas order before the first random step. "
         "Runs in training, validation and test.",
         {
-            {"method", "canny, sobel, laplacian, scharr, log or dog"},
-            {"direction", "Sobel and Scharr: magnitude, x, y or angle"},
+            {"method", "canny, sobel, laplacian, scharr, log, dog or custom"},
+            {"custom_kernel", "Custom: the kernel, typed in a grid (rows split by ';' when stored)"},
+            {"custom_use", "Custom: pair (x, and the kernel transposed for y) or single"},
+            {"direction", "Sobel, Scharr and a custom pair: magnitude, x, y or angle"},
             {"threshold1", "Canny: weak edge threshold (0 to 255 scale)"},
             {"threshold2", "Canny: strong edge threshold"},
             {"kernel_size", "Sobel: 1, 3, 5 or 7; Laplacian and LoG: odd up to 31"},

@@ -435,6 +435,22 @@ void CheckCompiler() {
                  "LoG 4", "kernel size must be odd, at most 31, for LoG", "an even LoG kernel");
     CheckRefused({kResize, {gui::NodeType::ImageEdges, "Sideways", {{"method", "sobel"}, {"direction", "diagonal"}}}},
                  "Sideways", "direction must be", "an unknown direction");
+    // A custom kernel (owner 2026-12-09): the typed grid and how it is used.
+    const auto mine = Compile({kResize, {gui::NodeType::ImageEdges, "Mine",
+                                         {{"method", "custom"}, {"custom_kernel", "1 0; 0 -1"}, {"custom_use", "single"}}}});
+    Check(mine.is_valid && mine.image_cv_steps.size() == 1 &&
+              mine.image_cv_steps[0].edge_method == cyxwiz::CvEdgeMethod::Custom &&
+              mine.image_cv_steps[0].edge_custom_kernel == "1 0; 0 -1" && !mine.image_cv_steps[0].edge_custom_pair &&
+              mine.input_shape == std::vector<size_t>({8, 8, 1}),
+          "a custom kernel compiles with its numbers, used on its own; errors:\n" + Errors(mine));
+    const auto pair = Compile({kResize, {gui::NodeType::ImageEdges, "Pair", {{"method", "custom"}}}});
+    Check(pair.is_valid && pair.image_cv_steps.size() == 1 && pair.image_cv_steps[0].edge_custom_pair &&
+              pair.image_cv_steps[0].edge_custom_kernel == "-1 0 1; -2 0 2; -1 0 1",
+          "custom starts as Sobel x used as x and y; errors:\n" + Errors(pair));
+    CheckRefused({kResize, {gui::NodeType::ImageEdges, "Ragged", {{"method", "custom"}, {"custom_kernel", "1 2; 3"}}}},
+                 "Ragged", "rows differ in length", "a ragged custom kernel");
+    CheckRefused({kResize, {gui::NodeType::ImageEdges, "Both", {{"method", "custom"}, {"custom_use", "both"}}}},
+                 "Both", "custom_use must be pair or single", "an unknown custom use");
 
     // Image Edges with the image kept: four channels into the model, named.
     const auto kept = Compile({kResize,

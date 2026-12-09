@@ -1972,29 +1972,45 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
          {"threshold", "float", "0", "Detail below this (0 to 1) is left alone", {}, "0-1", "Threshold"}},
         NodeImplementationStatus::Implemented});
 
-    RegisterNode({NodeType::ImageEdges, NodeCategory::Preprocessing, "Image Edges", ICON_FA_DRAW_POLYGON,
-        {"image", "edges", "canny", "sobel", "laplacian", "scharr", "log", "dog", "gradient", "opencv", "once"}, 0,
-        false,
-        "Turn every image into an edge map",
-        "Canny gives white edges on black; Sobel, Laplacian and Scharr give the edge strength. Sobel and Scharr "
-        "can give one direction (x: left-right changes, y: top-bottom) or the gradient's angle. LoG smooths "
-        "with sigma before the Laplacian; DoG is the difference of two blurs (sigma, sigma 2). Colour images "
-        "are made grey first, so the output has one channel and the model's input becomes [H, W, 1]. " "Done once when the images are prepared: OpenCV on the CPU workers, in canvas order with the other steps done once; every epoch reads the result. Same result in training, validation and test.",
-        "Resize -> Image Edges -> Normalize -> Conv2D",
-        {{"Input", PinType::Tensor, true, "Images [H, W, C] in [0, 1], after Resize"}},
-        {{"Output", PinType::Tensor, true, "Edge maps [H, W, 1]; with Keep image, the image and the map [H, W, C + 1]"}},
-        {{"method", "enum", "canny", "Edge detector", {"canny", "sobel", "laplacian", "scharr", "log", "dog"}, "",
-          "Method"},
-         {"direction", "enum", "magnitude", "Sobel and Scharr: both directions' size, one direction, or the angle",
-          {"magnitude", "x", "y", "angle"}, "", "Direction"},
-         {"threshold1", "float", "50", "Canny: weak edge threshold (0 to 255 scale)", {}, ">=0", "Low threshold"},
-         {"threshold2", "float", "150", "Canny: strong edge threshold, at least the low one", {}, ">=0", "High threshold"},
-         {"kernel_size", "int", "3", "Sobel: 1, 3, 5 or 7; Laplacian and LoG: odd up to 31; not used by Canny, Scharr and DoG", {}, ">0", "Kernel size"},
-         {"sigma", "float", "1.0", "LoG: the smoothing before the Laplacian; DoG: the finer blur, in pixels", {}, ">0", "Sigma"},
-         {"sigma2", "float", "1.6", "DoG: the coarser blur, greater than sigma", {}, ">0", "Sigma 2"},
-         {"keep_image", "bool", "false",
-          "Keep the image and add the edge map as one more channel (RGB + edges: 4 channels)", {}, "", "Keep image"}},
-        NodeImplementationStatus::Implemented});
+    {
+        ParameterDefinition method{"method", "enum", "canny", "Edge detector, or your own kernel",
+                                   {"canny", "sobel", "laplacian", "scharr", "log", "dog", "custom"}, "", "Method"};
+        method.enum_labels = {"Canny", "Sobel", "Laplacian", "Scharr", "LoG", "DoG", "Custom kernel"};
+        ParameterDefinition custom_use{"custom_use", "enum", "pair",
+                                       "Custom: as x with the same kernel turned for y, joined by Direction (as "
+                                       "Sobel), or on its own (as Laplacian: the size of its answer)",
+                                       {"pair", "single"}, "", "Use the kernel"};
+        custom_use.enum_labels = {"As x, turned for y", "On its own"};
+        RegisterNode({NodeType::ImageEdges, NodeCategory::Preprocessing, "Image Edges", ICON_FA_DRAW_POLYGON,
+            {"image", "edges", "canny", "sobel", "laplacian", "scharr", "log", "dog", "gradient", "kernel", "custom",
+             "opencv", "once"}, 0,
+            false,
+            "Turn every image into an edge map",
+            "Canny gives white edges on black; Sobel, Laplacian and Scharr give the edge strength. Sobel and Scharr "
+            "can give one direction (x: left-right changes, y: top-bottom) or the gradient's angle. LoG smooths "
+            "with sigma before the Laplacian; DoG is the difference of two blurs (sigma, sigma 2). Custom kernel runs "
+            "the grid you type: as x with its transpose as y (like Sobel), or on its own (like Laplacian). Colour "
+            "images are made grey first, so the output has one channel and the model's input becomes [H, W, 1]. " "Done once when the images are prepared: OpenCV on the CPU workers, in canvas order with the other steps done once; every epoch reads the result. Same result in training, validation and test.",
+            "Resize -> Image Edges -> Normalize -> Conv2D",
+            {{"Input", PinType::Tensor, true, "Images [H, W, C] in [0, 1], after Resize"}},
+            {{"Output", PinType::Tensor, true, "Edge maps [H, W, 1]; with Keep image, the image and the map [H, W, C + 1]"}},
+            {method,
+             {"custom_kernel", "kernel", "-1 0 1; -2 0 2; -1 0 1",
+              "Custom: the kernel's numbers, its centre on the pixel; up to 31 each way. Edge kernels sum to 0",
+              {}, "", "Kernel"},
+             custom_use,
+             {"direction", "enum", "magnitude",
+              "Sobel, Scharr and a custom kernel used as x and y: both directions' size, one direction, or the angle",
+              {"magnitude", "x", "y", "angle"}, "", "Direction"},
+             {"threshold1", "float", "50", "Canny: weak edge threshold (0 to 255 scale)", {}, ">=0", "Low threshold"},
+             {"threshold2", "float", "150", "Canny: strong edge threshold, at least the low one", {}, ">=0", "High threshold"},
+             {"kernel_size", "int", "3", "Sobel: 1, 3, 5 or 7; Laplacian and LoG: odd up to 31", {}, ">0", "Kernel size"},
+             {"sigma", "float", "1.0", "LoG: the smoothing before the Laplacian; DoG: the finer blur, in pixels", {}, ">0", "Sigma"},
+             {"sigma2", "float", "1.6", "DoG: the coarser blur, greater than sigma", {}, ">0", "Sigma 2"},
+             {"keep_image", "bool", "false",
+              "Keep the image and add the edge map as one more channel (RGB + edges: 4 channels)", {}, "", "Keep image"}},
+            NodeImplementationStatus::Implemented});
+    }
 
     RegisterNode({NodeType::ImageSmooth, NodeCategory::Preprocessing, "Image Smooth", ICON_FA_BRUSH,
         {"image", "smooth", "blur", "box", "median", "bilateral", "opencv", "once"}, 0, false,

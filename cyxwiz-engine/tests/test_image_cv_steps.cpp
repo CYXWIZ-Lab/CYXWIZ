@@ -219,6 +219,92 @@ int main() {
         Check(std::all_of(none.begin(), none.end(), [](uint8_t v) { return v == 0; }), "a flat image has no DoG");
         s.edge_sigma2 = 0.8f;
         Check(ValidateCvImageStep(s, kRgb) == "the second sigma must be greater than the first (1)", "DoG sigmas in order");
+
+        // A custom kernel (owner 2026-12-09). Used as x with its transpose as y,
+        // Sobel's numbers are the Sobel method; on its own, the Laplacian's are
+        // the Laplacian.
+        CvImageStep custom = Step(CvImageStepKind::Edges);
+        custom.edge_method = CvEdgeMethod::Custom;  // the default kernel: Sobel x
+        cv::Mat sx, sy, sax, say, sobel;
+        cv::Sobel(grey, sx, CV_16S, 1, 0, 3);
+        cv::Sobel(grey, sy, CV_16S, 0, 1, 3);
+        cv::convertScaleAbs(sx, sax);
+        cv::convertScaleAbs(sy, say);
+        cv::addWeighted(sax, 0.5, say, 0.5, 0, sobel);
+        Check(Worst(Run(custom, rgb), sobel) == 0, "a custom Sobel x kernel used as x and y is Sobel");
+        Check(CvImageStepText(custom) == "Edges (custom 3 \xC3\x97 3)", "custom text");
+        custom.edge_direction = CvEdgeDirection::Y;
+        Check(Worst(Run(custom, rgb), say) == 0, "its y kernel is the x kernel transposed: Sobel y");
+        Check(CvImageStepText(custom) == "Edges (custom 3 \xC3\x97 3, y)", "custom direction in the text");
+        custom.edge_direction = CvEdgeDirection::Angle;
+        cv::Mat fsx, fsy, custom_angle, custom_angle8;
+        cv::Sobel(grey, fsx, CV_32F, 1, 0, 3);
+        cv::Sobel(grey, fsy, CV_32F, 0, 1, 3);
+        cv::phase(fsx, fsy, custom_angle, true);
+        custom_angle.convertTo(custom_angle8, CV_8U, 255.0 / 360.0);
+        Check(Worst(Run(custom, rgb), custom_angle8) == 0, "custom angle is Sobel's angle");
+
+        CvImageStep single = Step(CvImageStepKind::Edges);
+        single.edge_method = CvEdgeMethod::Custom;
+        single.edge_custom_pair = false;
+        single.edge_custom_kernel = "0 1 0; 1 -4 1; 0 1 0";
+        cv::Mat lap, lap8;
+        cv::Laplacian(grey, lap, CV_16S, 1);
+        cv::convertScaleAbs(lap, lap8);
+        Check(Worst(Run(single, rgb), lap8) == 0, "a custom Laplacian kernel on its own is the Laplacian");
+        Check(CvImageStepText(single) == "Edges (custom 3 \xC3\x97 3, one kernel)", "one-kernel text");
+        const nlohmann::json single_key = CvImageStepIdentity(single);
+        single.edge_direction = CvEdgeDirection::X;
+        Check(CvImageStepIdentity(single) == single_key, "a kernel on its own does not read Direction");
+        CvImageStep same = single;
+        same.edge_custom_kernel = "0,1,0\n1,-4,1\n0,1,0";
+        Check(CvImageStepIdentity(same) == single_key, "the same numbers typed another way are one set");
+        same.edge_custom_kernel = "1 1 1; 1 -8 1; 1 1 1";
+        Check(CvImageStepIdentity(same) != single_key, "another kernel is another set");
+        same.edge_custom_pair = true;
+        same.edge_custom_kernel = "0 1 0; 1 -4 1; 0 1 0";
+        Check(CvImageStepIdentity(same) != single_key, "used as a pair is another set");
+
+        CvImageStep bad = single;
+        bad.edge_custom_kernel = "1 2; 3";
+        Check(ValidateCvImageStep(bad, kRgb).find("rows differ") != std::string::npos, "a ragged kernel is refused");
+        bad.edge_custom_kernel = "1 x 2";
+        Check(ValidateCvImageStep(bad, kRgb).find("not a number") != std::string::npos, "a word in the kernel is refused");
+        std::vector<uint8_t> unused(kH * kW);
+        Check(!ApplyCvImageStep(bad, kRgb, rgb.data, unused.data()), "a refused kernel does not run");
+        bad.edge_custom_kernel = "1 1 1 1 1; 1 1 1 1 1; 1 1 1 1 1; 1 1 1 1 1; 1 1 1 1 1";
+        Check(ValidateCvImageStep(bad, image::ImageShape{4, 4, 3}).find("at most 4 each way") != std::string::npos,
+              "a kernel wider than the image is refused");
+
+        CvImageStep roberts = custom;
+        roberts.edge_direction = CvEdgeDirection::Magnitude;
+        roberts.edge_custom_kernel = "1 0; 0 -1";
+        Check(Run(roberts, rgb).size() == static_cast<size_t>(kH * kW), "an even-sized kernel runs");
+        roberts.edge_keep_image = true;
+        Check(CvImageShapeAfter(roberts, kRgb) == image::ImageShape{kH, kW, 4} && Run(roberts, rgb).size() == kRgb.Size() / 3 * 4,
+              "Keep image with a custom kernel: the image and the map");
+    }
+    // The kernel grid of the Properties editor.
+    {
+        KernelGrid g = SplitKernelGrid("1 2 3; 4 5\n6,7,8;");
+        Check(g.rows == 3 && g.cols == 3 && g.cells[5] == "0" && g.cells[6] == "6",
+              "rows split by ';' or a new line, a short row padded with 0");
+        Check(JoinKernelGrid(g) == "1 2 3; 4 5 0; 6 7 8", "joined in the form ReadKernel reads");
+        ResizeKernelGrid(g, 2, 4);
+        Check(JoinKernelGrid(g) == "1 2 3 0; 4 5 0 0", "a resize keeps the top-left cells");
+        ResizeKernelGrid(g, 0, 99);
+        Check(g.rows == 1 && g.cols == kFilterKernelMaxSide, "sizes stay 1 to 31");
+        float v = 0.0f;
+        Check(KernelCellNumber("-2.5", v) && v == -2.5f, "a cell is a number");
+        Check(!KernelCellNumber("2x", v) && !KernelCellNumber("", v), "a cell that is not a number");
+        Check(KernelSumText(SplitKernelGrid("-1 0 1")).rfind("Sum 0:", 0) == 0, "an edge kernel sums to 0");
+        Check(KernelSumText(SplitKernelGrid("1 1; 1 1")).rfind("Sum 4:", 0) == 0, "a blur sums to 4");
+        Check(KernelSumText(SplitKernelGrid("1 q")).rfind("A cell is not a number", 0) == 0, "a bad cell is named");
+        for (const auto& preset : EdgeKernelPresets()) {
+            FilterKernel k;
+            std::string why;
+            Check(ReadKernel(preset.text, k, why), std::string(preset.name) + " reads: " + why);
+        }
     }
     // Smooth: median on uint8, box and bilateral as the classes run them.
     {

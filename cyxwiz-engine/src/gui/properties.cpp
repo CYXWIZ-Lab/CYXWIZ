@@ -793,6 +793,12 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
         ImGui::PopID();
         return;
     }
+    if (param.type == "kernel") {
+        ImGui::PushID(param.name.c_str());
+        RenderKernelRows(node, row);
+        ImGui::PopID();
+        return;
+    }
     ImGui::PushID(param.name.c_str());
 
     std::string tip = param.description;

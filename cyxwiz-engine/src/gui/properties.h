@@ -103,6 +103,9 @@ private:
     void RenderSettings(MLNode& node);
     // Normalize per channel (TOFIX178 1.4): a typed row per image channel.
     void RenderChannelRows(MLNode& node, const cyxwiz::properties_view::Setting& row);
+    // A typed kernel (Image Edges' custom kernel): size, grid of cells, sum
+    // (properties_kernel_grid.cpp).
+    void RenderKernelRows(MLNode& node, const cyxwiz::properties_view::Setting& row);
     size_t NormalizeChannels(const MLNode& node) const;
     void RenderMetadataRows(MLNode& node, const View& view);
     void RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::Setting& row);
@@ -127,6 +130,8 @@ private:
     cyxwiz::properties_view::Key view_key_;
     bool view_valid_ = false;
     uint64_t edit_serial_ = 0;
+    // Kernel settings shown as text, not as a grid: "<node id>:<setting>".
+    std::set<std::string> kernel_as_text_;
     // Dataset facts of the Data Input nodes (registry probes), refreshed
     // at most once a second.
     std::vector<properties_truth::DatasetTruthFact> dataset_facts_;

@@ -1804,6 +1804,39 @@ int main() {
         Check(leftover && HasStatus(*leftover, gui::properties_truth::TruthStatus::Stale),
               "undeclared parameter stays stale");
     }
+    {
+        // Image Edges shows only the rows its method reads (owner 2026-12-09).
+        auto edges = MakeNode(110, gui::NodeType::ImageEdges, "Image Edges");
+        const auto hidden = [&edges](const char* name) {
+            cyxwiz::ParameterDefinition param;
+            param.name = name;
+            return gui::properties_rules::ShouldHideGenericParameter(edges, param);
+        };
+        Check(!hidden("threshold1") && hidden("custom_kernel") && hidden("direction") && hidden("sigma"),
+              "Canny (the default) shows its thresholds, not the kernel, direction or sigma");
+        edges.parameters["method"] = "custom";
+        Check(!hidden("custom_kernel") && !hidden("custom_use") && !hidden("direction") && hidden("threshold1") &&
+                  hidden("kernel_size") && !hidden("keep_image"),
+              "a custom kernel shows its grid, how it is used and Direction");
+        edges.parameters["custom_use"] = "single";
+        Check(hidden("direction") && !hidden("custom_kernel"), "a kernel on its own reads no Direction");
+        edges.parameters["method"] = "dog";
+        Check(!hidden("sigma") && !hidden("sigma2") && hidden("kernel_size") && hidden("custom_use"),
+              "DoG shows its two sigmas");
+        edges.parameters["method"] = "sobel";
+        Check(!hidden("direction") && !hidden("kernel_size") && hidden("sigma"), "Sobel shows direction and size");
+
+        cyxwiz::ParameterDefinition kernel;
+        kernel.name = "custom_kernel";
+        kernel.type = "kernel";
+        std::string error;
+        Check(gui::properties_rules::ValidateParameter("-1 0 1; -2 0 2; -1 0 1", kernel, error),
+              "a typed kernel is valid");
+        Check(!gui::properties_rules::ValidateParameter("1 2; 3", kernel, error) &&
+                  error.find("rows differ") != std::string::npos,
+              "a ragged kernel names the row");
+    }
+
     std::cout << "Properties truth resolver tests passed\n";
     return 0;
 }

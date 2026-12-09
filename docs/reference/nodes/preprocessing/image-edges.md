@@ -17,14 +17,14 @@ related:
 
 Turn every image into an edge map.
 
-Canny gives white edges on black; Sobel, Laplacian and Scharr give the edge strength. Sobel and Scharr can give one direction (x: left-right changes, y: top-bottom) or the gradient's angle. LoG smooths with sigma before the Laplacian; DoG is the difference of two blurs (sigma, sigma 2). Colour images are made grey first, so the output has one channel and the model's input becomes [H, W, 1]. Done once when the images are prepared: OpenCV on the CPU workers, in canvas order with the other steps done once; every epoch reads the result. Same result in training, validation and test.
+Canny gives white edges on black; Sobel, Laplacian and Scharr give the edge strength. Sobel and Scharr can give one direction (x: left-right changes, y: top-bottom) or the gradient's angle. LoG smooths with sigma before the Laplacian; DoG is the difference of two blurs (sigma, sigma 2). Custom kernel runs the grid you type: as x with its transpose as y (like Sobel), or on its own (like Laplacian). Colour images are made grey first, so the output has one channel and the model's input becomes [H, W, 1]. Done once when the images are prepared: OpenCV on the CPU workers, in canvas order with the other steps done once; every epoch reads the result. Same result in training, validation and test.
 
 | | |
 | --- | --- |
 | Category | [Preprocessing](../categories/preprocessing.md) |
 | Status | Runs |
 | Also read from graphs as | `ImageEdges` |
-| Search words | image, edges, canny, sobel, laplacian, scharr, log, dog, gradient, opencv, once |
+| Search words | image, edges, canny, sobel, laplacian, scharr, log, dog, gradient, kernel, custom, opencv, once |
 
 ## Inputs
 
@@ -42,11 +42,13 @@ Canny gives white edges on black; Sobel, Laplacian and Scharr give the edge stre
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| Method | `method` | Choice | `canny` | `canny`, `sobel`, `laplacian`, `scharr`, `log`, `dog` | The run | Edge detector. |
-| Direction | `direction` | Choice | `magnitude` | `magnitude`, `x`, `y`, `angle` | The run | Sobel and Scharr: both directions' size, one direction, or the angle. |
+| Method | `method` | Choice | `canny` | `canny` (Canny), `sobel` (Sobel), `laplacian` (Laplacian), `scharr` (Scharr), `log` (LoG), `dog` (DoG), `custom` (Custom kernel) | The run | Edge detector, or your own kernel. |
+| Kernel | `custom_kernel` | kernel | `-1 0 1; -2 0 2; -1 0 1` |   | The run | Custom: the kernel's numbers, its centre on the pixel; up to 31 each way. Edge kernels sum to 0. |
+| Use the kernel | `custom_use` | Choice | `pair` | `pair` (As x, turned for y), `single` (On its own) | The run | Custom: as x with the same kernel turned for y, joined by Direction (as Sobel), or on its own (as Laplacian: the size of its answer) |
+| Direction | `direction` | Choice | `magnitude` | `magnitude`, `x`, `y`, `angle` | The run | Sobel, Scharr and a custom kernel used as x and y: both directions' size, one direction, or the angle. |
 | Low threshold | `threshold1` | Number | `50` | `>=0` | The run | Canny: weak edge threshold (0 to 255 scale) |
 | High threshold | `threshold2` | Number | `150` | `>=0` | The run | Canny: strong edge threshold, at least the low one. |
-| Kernel size | `kernel_size` | Integer | `3` | `>0` | The run | Sobel: 1, 3, 5 or 7; Laplacian and LoG: odd up to 31; not used by Canny, Scharr and DoG. |
+| Kernel size | `kernel_size` | Integer | `3` | `>0` | The run | Sobel: 1, 3, 5 or 7; Laplacian and LoG: odd up to 31. |
 | Sigma | `sigma` | Number | `1.0` | `>0` | The run | LoG: the smoothing before the Laplacian; DoG: the finer blur, in pixels. |
 | Sigma 2 | `sigma2` | Number | `1.6` | `>0` | The run | DoG: the coarser blur, greater than sigma. |
 | Keep image | `keep_image` | On / off | `false` |   | The run | Keep the image and add the edge map as one more channel (RGB + edges: 4 channels) |
@@ -105,8 +107,11 @@ Colour images are made grey first.
 | `laplacian` | the second derivative: answers to any direction, and to noise | `kernel_size` |
 | `log` | Laplacian of Gaussian: a blur of `sigma` first, so it answers to edges of that scale and not to noise | `sigma`, `kernel_size` |
 | `dog` | Difference of Gaussians: blur `sigma` minus blur `sigma2`, the detail between the two scales (close to LoG when `sigma2` is 1.6 x `sigma`) | `sigma`, `sigma2` (greater than `sigma`) |
+| `custom` | your own kernel, typed in a grid (see below) | `custom_kernel`, `custom_use`, `direction` (as x and y) |
 
-`direction` (Sobel and Scharr):
+Properties shows only the settings the chosen method reads.
+
+`direction` (Sobel, Scharr, and a custom kernel used as x and y):
 
 - `magnitude`: the mean of both directions' sizes, 0.5 |gx| + 0.5 |gy|.
 - `x`: |gx|, changes from left to right, so vertical edges light up.
@@ -117,6 +122,41 @@ Colour images are made grey first.
   to 0), so it suits looking at more than feeding a model.
 
 Strengths are stored as their size, cut at 255.
+
+## A custom kernel
+
+Pick **Custom kernel** as the method and type the kernel in the grid:
+
+- **Size**: rows and columns, 1 to 31 each. A smaller size keeps the
+  top-left numbers; a larger one adds zeros.
+- **Start from**: copies a classic kernel into the grid (Sobel, Prewitt,
+  Scharr, Sobel 5 x 5, Laplacian, Roberts, zeros), to change from there.
+- **The grid**: one number per cell. The marked cell is the centre, the one
+  that sits on the pixel. A cell that is not a number is marked and the
+  graph does not compile until it is fixed. **Edit as text** shows the same
+  numbers one row per line, for big kernels.
+- **The sum** under the grid: an edge kernel sums to 0, so flat areas give
+  0 and only changes in brightness answer.
+
+`custom_use` says how the kernel is used:
+
+- `pair` (**As x, turned for y**, the default): the kernel finds the x
+  changes and the same kernel transposed finds the y changes; `direction`
+  joins them as for Sobel. Sobel's 3 x 3 numbers give exactly the Sobel
+  method's map.
+- `single` (**On its own**): one pass of the kernel; the map is the size of
+  its answer, as for the Laplacian.
+
+The kernel is stored as text, rows split by `;`:
+
+```text
+custom_kernel = -1 0 1; -2 0 2; -1 0 1
+```
+
+Each output pixel is the sum of its neighbours times the kernel, with the
+kernel's centre on the pixel (correlation, as OpenCV's `filter2D`); past
+the image's edge the kernel reads the image mirrored (reflect 101). The
+kernel may be at most the image's shorter side each way.
 
 **Keep image** (`keep_image`) keeps the image and adds the edge map as one
 more channel: an RGB image becomes 4 channels (R, G, B, edges), a grey one

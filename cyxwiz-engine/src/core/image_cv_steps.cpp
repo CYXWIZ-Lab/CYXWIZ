@@ -62,6 +62,7 @@ const char* EdgeName(CvEdgeMethod m) {
         case CvEdgeMethod::Scharr: return "Scharr";
         case CvEdgeMethod::LoG: return "LoG";
         case CvEdgeMethod::DoG: return "DoG";
+        case CvEdgeMethod::Custom: return "custom";
     }
     return "edges";
 }
@@ -76,11 +77,15 @@ const char* WarpName(CvWarpMethod m) {
     return "warp";
 }
 
-bool Gradient(CvEdgeMethod m) { return m == CvEdgeMethod::Sobel || m == CvEdgeMethod::Scharr; }
+// A gradient pair, whose Direction is read: Sobel, Scharr, a custom kernel used as x and y.
+bool Gradient(const CvImageStep& s) {
+    return s.edge_method == CvEdgeMethod::Sobel || s.edge_method == CvEdgeMethod::Scharr ||
+           (s.edge_method == CvEdgeMethod::Custom && s.edge_custom_pair);
+}
 
 // ", x" for a Sobel or Scharr direction other than the magnitude.
 const char* EdgeDirectionSuffix(const CvImageStep& s) {
-    if (!Gradient(s.edge_method)) return "";
+    if (!Gradient(s)) return "";
     switch (s.edge_direction) {
         case CvEdgeDirection::Magnitude: return "";
         case CvEdgeDirection::X: return ", x";
@@ -177,7 +182,8 @@ FilterKernel Turned(const std::array<float, 9>& north, int steps) {
     return k;
 }
 
-// Rows split by ';' or a new line, numbers by spaces or commas.
+}  // namespace
+
 bool ReadKernel(const std::string& text, FilterKernel& kernel, std::string& why) {
     kernel = {};
     std::string rows_text = text;
@@ -219,8 +225,6 @@ bool ReadKernel(const std::string& text, FilterKernel& kernel, std::string& why)
     }
     return true;
 }
-
-}  // namespace
 
 float FilterKernel::Sum() const { return std::accumulate(values.begin(), values.end(), 0.0f); }
 
@@ -308,6 +312,94 @@ bool ResolveFilterKernel(const CvImageStep& s, FilterKernel& k, std::string* why
     return true;
 }
 
+bool ResolveEdgeKernel(const CvImageStep& s, FilterKernel& k, std::string* why) {
+    std::string reason;
+    if (ReadKernel(s.edge_custom_kernel, k, reason)) return true;
+    if (why) *why = reason;
+    return false;
+}
+
+KernelGrid SplitKernelGrid(const std::string& text) {
+    KernelGrid grid;
+    std::string rows_text = text;
+    std::replace(rows_text.begin(), rows_text.end(), '\n', ';');
+    std::istringstream rows(rows_text);
+    std::vector<std::vector<std::string>> cells;
+    for (std::string row; std::getline(rows, row, ';');) {
+        std::replace(row.begin(), row.end(), ',', ' ');
+        std::istringstream in(row);
+        std::vector<std::string> tokens;
+        for (std::string token; in >> token;) tokens.push_back(token);
+        if (tokens.empty()) continue;  // a trailing ';' or an empty line
+        grid.cols = std::max(grid.cols, static_cast<int>(tokens.size()));
+        cells.push_back(std::move(tokens));
+    }
+    grid.rows = static_cast<int>(cells.size());
+    for (auto& row : cells) {
+        row.resize(static_cast<size_t>(grid.cols), "0");
+        grid.cells.insert(grid.cells.end(), row.begin(), row.end());
+    }
+    return grid;
+}
+
+std::string JoinKernelGrid(const KernelGrid& grid) {
+    std::string text;
+    for (int r = 0; r < grid.rows; ++r) {
+        if (r > 0) text += "; ";
+        for (int c = 0; c < grid.cols; ++c) {
+            if (c > 0) text += ' ';
+            const std::string& cell = grid.cells[static_cast<size_t>(r * grid.cols + c)];
+            text += cell.empty() ? std::string("0") : cell;
+        }
+    }
+    return text;
+}
+
+void ResizeKernelGrid(KernelGrid& grid, int rows, int cols) {
+    rows = std::clamp(rows, 1, kFilterKernelMaxSide);
+    cols = std::clamp(cols, 1, kFilterKernelMaxSide);
+    std::vector<std::string> cells(static_cast<size_t>(rows * cols), "0");
+    for (int r = 0; r < std::min(rows, grid.rows); ++r)
+        for (int c = 0; c < std::min(cols, grid.cols); ++c)
+            cells[static_cast<size_t>(r * cols + c)] = grid.cells[static_cast<size_t>(r * grid.cols + c)];
+    grid.rows = rows;
+    grid.cols = cols;
+    grid.cells = std::move(cells);
+}
+
+bool KernelCellNumber(const std::string& cell, float& value) {
+    if (cell.empty()) return false;
+    char* end = nullptr;
+    value = std::strtof(cell.c_str(), &end);
+    return end == cell.c_str() + cell.size() && std::isfinite(value);
+}
+
+std::string KernelSumText(const KernelGrid& grid) {
+    float sum = 0.0f;
+    for (const auto& cell : grid.cells) {
+        float v = 0.0f;
+        if (!KernelCellNumber(cell, v)) return "A cell is not a number: fix the marked cell.";
+        sum += v;
+    }
+    if (std::fabs(sum) < 1e-6f) return "Sum 0: flat areas give 0, only changes in brightness answer.";
+    return "Sum " + Number(sum) + ": flat areas answer too, at " + Number(sum) +
+           " times their brightness. Edge kernels usually sum to 0.";
+}
+
+const std::vector<KernelPreset>& EdgeKernelPresets() {
+    static const std::vector<KernelPreset> presets = {
+        {"Sobel x (3 \xC3\x97 3)", "-1 0 1; -2 0 2; -1 0 1"},
+        {"Prewitt x (3 \xC3\x97 3)", "-1 0 1; -1 0 1; -1 0 1"},
+        {"Scharr x (3 \xC3\x97 3)", "-3 0 3; -10 0 10; -3 0 3"},
+        {"Sobel x (5 \xC3\x97 5)",
+         "-1 -2 0 2 1; -4 -8 0 8 4; -6 -12 0 12 6; -4 -8 0 8 4; -1 -2 0 2 1"},
+        {"Laplacian (3 \xC3\x97 3)", "0 1 0; 1 -4 1; 0 1 0"},
+        {"Roberts (2 \xC3\x97 2)", "1 0; 0 -1"},
+        {"All zeros (3 \xC3\x97 3)", "0 0 0; 0 0 0; 0 0 0"},
+    };
+    return presets;
+}
+
 std::string ValidateCvImageStep(const CvImageStep& s, const image::ImageShape& in) {
     if (in.height == 0 || in.width == 0) return "the image has no pixels";
     if (in.channels == 0) return "the image has no channels";
@@ -350,6 +442,13 @@ std::string ValidateCvImageStep(const CvImageStep& s, const image::ImageShape& i
                 if (!(s.edge_sigma > 0.0f)) return "sigma must be greater than 0";
                 if (!(s.edge_sigma2 > s.edge_sigma))
                     return "the second sigma must be greater than the first (" + Number(s.edge_sigma) + ")";
+            } else if (s.edge_method == CvEdgeMethod::Custom) {
+                FilterKernel k;
+                std::string why;
+                if (!ResolveEdgeKernel(s, k, &why)) return why;
+                if (static_cast<size_t>(std::max(k.rows, k.cols)) > side)
+                    return "the kernel is " + std::to_string(k.cols) + kTimes + std::to_string(k.rows) +
+                           ": at most " + std::to_string(side) + " each way here (the image's shorter side)";
             }
             return "";
         case CvImageStepKind::Filter: {
@@ -489,6 +588,13 @@ std::string CvImageStepText(const CvImageStep& s) {
                 return "Edges (LoG " + std::to_string(s.edge_kernel) + ", sigma " + Number(s.edge_sigma) + ")" + kept;
             if (s.edge_method == CvEdgeMethod::DoG)
                 return "Edges (DoG " + Number(s.edge_sigma) + " / " + Number(s.edge_sigma2) + ")" + kept;
+            if (s.edge_method == CvEdgeMethod::Custom) {
+                FilterKernel k;
+                const std::string size =
+                    ResolveEdgeKernel(s, k) ? std::to_string(k.cols) + kTimes + std::to_string(k.rows) : "unreadable";
+                return "Edges (custom " + size + (s.edge_custom_pair ? "" : ", one kernel") + EdgeDirectionSuffix(s) +
+                       ")" + kept;
+            }
             return std::string("Edges (") + EdgeName(s.edge_method) + " " + std::to_string(s.edge_kernel) +
                    EdgeDirectionSuffix(s) + ")" + kept;
         }
@@ -565,10 +671,20 @@ nlohmann::json CvImageStepIdentity(const CvImageStep& s) {
             j["threshold2"] = f(s.threshold2);
             j["kernel"] = s.edge_kernel;
             // Only where they are read, so the sets prepared before these settings keep their key.
-            if (Gradient(s.edge_method) && s.edge_direction != CvEdgeDirection::Magnitude)
+            if (Gradient(s) && s.edge_direction != CvEdgeDirection::Magnitude)
                 j["direction"] = static_cast<int>(s.edge_direction);
             if (s.edge_method == CvEdgeMethod::LoG || s.edge_method == CvEdgeMethod::DoG) j["sigma"] = f(s.edge_sigma);
             if (s.edge_method == CvEdgeMethod::DoG) j["sigma2"] = f(s.edge_sigma2);
+            if (s.edge_method == CvEdgeMethod::Custom) {
+                // The numbers applied, so "1,0" and "1 0" are one set.
+                FilterKernel k;
+                nlohmann::json values = nlohmann::json::array();
+                if (ResolveEdgeKernel(s, k))
+                    for (float v : k.values) values.push_back(f(v));
+                j["custom_rows"] = k.rows;
+                j["custom_kernel"] = values;
+                j["custom_pair"] = s.edge_custom_pair;
+            }
             if (s.edge_keep_image) j["keep_image"] = true;
             break;
         case CvImageStepKind::Smooth:
