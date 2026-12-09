@@ -1,5 +1,7 @@
 #pragma once
 
+#include <filesystem>
+
 #include <map>
 #include <memory>
 #include <optional>
@@ -54,6 +56,7 @@ class JobStatusPanel;
 class P2PTrainingPanel;
 class PatternBrowserPanel;
 class PythonNodeMakerPanel;
+class ResumeRunDialog;
 class QueryConsolePanel;
 class MonitorPanel;
 class VariableExplorerPanel;
@@ -465,6 +468,12 @@ private:
     std::vector<bool*> debugger_hidden_panels_;
     std::unique_ptr<cyxwiz::QueryConsolePanel> query_console_;
     std::unique_ptr<cyxwiz::PythonNodeMakerPanel> python_node_maker_;
+    // Train > Resume a run... (TOFIX242 2.6h), and the resume checkpoint the
+    // next StartTrainingFromGraph continues (taken by it; a Train click
+    // clears it).
+    std::unique_ptr<cyxwiz::ResumeRunDialog> resume_run_dialog_;
+    std::filesystem::path pending_resume_from_;
+    void OpenResumeRunDialog();
     std::unique_ptr<gui::ThemeEditorPanel> theme_editor_;
     std::unique_ptr<cyxwiz::MonitorPanel> monitor_panel_;
     std::unique_ptr<cyxwiz::VariableExplorerPanel> variable_explorer_;

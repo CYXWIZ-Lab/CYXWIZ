@@ -1,6 +1,7 @@
 #include "training_progress_estimate.h"
 #include <chrono>
 #include "training_manager.h"
+#include "resume_run_presentation.h"
 #include "training_recipe.h"
 #include "sequence_arrow_batcher.h"
 #include "classification_decision.h"
@@ -141,11 +142,16 @@ bool TrainingManager::StartTrainingCommon(
     // The snapshots asked for this start go with it to the training thread,
     // which enables them on the run it makes.
     std::optional<TrainingExecutor::LayerSnapshotSchedule> layer_snapshots;
+    std::optional<RunCheckpointPlan> run_checkpoints;
     {
         std::lock_guard<std::mutex> lock(next_layer_snapshots_mutex_);
         layer_snapshots = std::move(next_layer_snapshots_);
         next_layer_snapshots_.reset();
+        run_checkpoints = std::move(next_run_checkpoints_);
+        next_run_checkpoints_.reset();
     }
+    stop_with_checkpoint_requested_.store(false);
+    run_keeps_checkpoints_.store(run_checkpoints && run_checkpoints->keep > 0);
     // The compiled configuration says the run's kind; making the run only
     // finishes data-dependent fields (input size, workers, feature shape).
     const bool sequence_mode = config.sequence_batch.enabled;
@@ -264,7 +270,8 @@ bool TrainingManager::StartTrainingCommon(
     spdlog::info("TrainingManager: creating training thread for '{}'", task_name);
     training_thread_ = std::make_unique<std::thread>(
         &TrainingManager::TrainingThreadFunc, this,
-        recipe, std::move(config), std::move(layer_snapshots), epochs, batch_size, plot_panel,
+        recipe, std::move(config), std::move(layer_snapshots), std::move(run_checkpoints), epochs, batch_size,
+        plot_panel,
         node_editor_callback
     );
 
@@ -582,6 +589,22 @@ void TrainingManager::StopTraining() {
     }
 }
 
+void TrainingManager::StopTrainingWithCheckpoint() {
+    if (!is_training_.load()) return;
+    if (!run_keeps_checkpoints_.load()) {
+        StopTraining();
+        return;
+    }
+    spdlog::info("TrainingManager: Stopping training, keeping a resume checkpoint...");
+    stop_with_checkpoint_requested_.store(true);
+    stop_requested_.store(true);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (current_executor_) current_executor_->StopWithCheckpoint();
+    }
+    if (const uint64_t task_id = current_task_id_.load(); task_id != 0) AsyncTaskManager::Instance().Cancel(task_id);
+}
+
 void TrainingManager::WaitForTrainingStop() {
     std::unique_ptr<std::thread> thread_to_join;
     {
@@ -625,6 +648,7 @@ void TrainingManager::TrainingThreadFunc(
     TrainingRecipe recipe,
     TrainingConfiguration config,
     std::optional<TrainingExecutor::LayerSnapshotSchedule> layer_snapshots,
+    std::optional<RunCheckpointPlan> run_checkpoints,
     int epochs,
     int batch_size,
     std::weak_ptr<TrainingPlotPanel> plot_panel,
@@ -648,12 +672,22 @@ void TrainingManager::TrainingThreadFunc(
         }
         if (!made && make_error.empty()) make_error = "the run could not be built";
         if (made && layer_snapshots) made->EnableLayerSnapshots(std::move(*layer_snapshots));
+        // The run's identity and resume checkpoints (TOFIX242 2.6h): written
+        // in its folder at epoch ends; a resume continues its checkpoint.
+        if (made && run_checkpoints) {
+            if (run_checkpoints->keep > 0) made->EnableResumeCheckpoints(run_checkpoints->identity, run_checkpoints->keep);
+            else made->SetRunIdentity(run_checkpoints->identity);
+            if (!run_checkpoints->resume_from.empty()) made->SetResumeFrom(run_checkpoints->resume_from);
+        }
         if (made) make_error.clear();
         std::lock_guard<std::mutex> lock(mutex_);
         // A StopTraining while the run was made found no executor to stop:
         // hand it over here, under the lock StopTraining takes (TOFIX242
         // 2.6a, TRN-19), so Train ends the run as cancelled before epoch 1.
-        if (made && stop_requested_.load()) made->Stop();
+        if (made && stop_requested_.load()) {
+            if (stop_with_checkpoint_requested_.load()) made->StopWithCheckpoint();
+            else made->Stop();
+        }
         current_executor_ = std::move(made);
     }
 
@@ -662,9 +696,65 @@ void TrainingManager::TrainingThreadFunc(
 
     TrainingExecutor* exec = nullptr;
 
+    // A resumed run (TOFIX242 2.6h, Q-6h7): the epochs it had trained go back
+    // onto the Dashboard at its first report, so the curves go on from where
+    // it stopped.
+    auto resumed_drawn = std::make_shared<bool>(false);
+    auto draw_resumed_epochs = [this, plot_panel, &exec, resumed_drawn]() {
+        if (*resumed_drawn || !exec) return;
+        *resumed_drawn = true;
+        const int resumed_after = exec->GetLiveMetrics().resumed_after_epoch;
+        if (resumed_after <= 0) return;
+        const TrainingMetrics run = exec->GetMetrics();
+        TrainingResumeRuntime restored;
+        restored.completed_epoch = resumed_after;
+        restored.plan.validation_freq = exec->GetConfig().validation_freq;
+        restored.loss_history = run.loss_history;
+        restored.accuracy_history = run.accuracy_history;
+        restored.mae_history = run.mae_history;
+        restored.rmse_history = run.rmse_history;
+        restored.val_loss_history = run.val_loss_history;
+        restored.val_accuracy_history = run.val_accuracy_history;
+        restored.val_mae_history = run.val_mae_history;
+        restored.val_rmse_history = run.val_rmse_history;
+        const auto epochs_done = ResumedEpochs(restored);
+        const bool regression = UsesRegressionMetrics(exec->GetConfig());
+        {
+            std::lock_guard<std::mutex> lock(metrics_mutex_);
+            for (const auto& e : epochs_done) {
+                cached_metrics_.loss_history.push_back(static_cast<float>(e.train_loss));
+                if (regression) {
+                    cached_metrics_.mae_history.push_back(static_cast<float>(e.train_mae));
+                    cached_metrics_.rmse_history.push_back(static_cast<float>(e.train_rmse));
+                } else {
+                    cached_metrics_.accuracy_history.push_back(static_cast<float>(e.train_accuracy));
+                }
+                if (e.val_loss >= 0.0) cached_metrics_.val_loss_history.push_back(static_cast<float>(e.val_loss));
+            }
+        }
+        if (auto panel = plot_panel.lock()) {
+            for (const auto& e : epochs_done) {
+                panel->AddEpochLoss(e.epoch, e.train_loss, e.val_loss);
+                if (regression) {
+                    panel->AddCustomMetric("Train MAE", e.epoch, e.train_mae);
+                    panel->AddCustomMetric("Train RMSE", e.epoch, e.train_rmse);
+                    if (e.val_loss >= 0.0) {
+                        panel->AddCustomMetric("Val MAE", e.epoch, e.val_mae);
+                        panel->AddCustomMetric("Val RMSE", e.epoch, e.val_rmse);
+                    }
+                } else if (e.train_accuracy >= 0.0) {
+                    panel->AddEpochAccuracy(e.epoch, e.train_accuracy * 100.0,
+                                            e.val_accuracy >= 0.0 ? e.val_accuracy * 100.0 : -1.0);
+                }
+            }
+        }
+        spdlog::info("TrainingManager: the resumed run's {} earlier epochs are back on the Dashboard", epochs_done.size());
+    };
+
     // Set up callbacks
-    auto epoch_callback = [this, plot_panel, epochs, &exec](int epoch, float train_loss, float train_acc,
+    auto epoch_callback = [this, plot_panel, epochs, &exec, draw_resumed_epochs](int epoch, float train_loss, float train_acc,
                                                float val_loss, float val_acc, float epoch_time) {
+        draw_resumed_epochs();
         // Update cached metrics
         float samples_per_sec = 0.0f;
         TrainingRunLive seq_metrics;
@@ -853,8 +943,9 @@ void TrainingManager::TrainingThreadFunc(
             // previews (TOFIX159 A4) and the split once the batchers are made:
             // the first batch tells the Dashboard both.
             auto first_batch_told = std::make_shared<bool>(false);
-            auto batch_callback = [this, plot_panel, &exec, first_batch_told](int epoch, int batch, int total_batches,
-                                                       float batch_loss, float batch_acc) {
+            auto batch_callback = [this, plot_panel, &exec, first_batch_told, draw_resumed_epochs](
+                                      int epoch, int batch, int total_batches, float batch_loss, float batch_acc) {
+                draw_resumed_epochs();
                 const bool regression_mode =
                     exec && UsesRegressionMetrics(exec->GetConfig());
                 const int report_interval =

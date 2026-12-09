@@ -699,6 +699,7 @@ private:
     int balance_seed_ = 42;
     bool pin_memory_requested_ = false;  // Read-only legacy compatibility state.
     bool save_best_checkpoint_ = true;
+    int keep_resume_checkpoints_ = 1;
     int early_stopping_patience_ = 5;
     char checkpoint_dir_[512] = "";
     char initialize_from_checkpoint_[512] = "";

@@ -322,6 +322,13 @@ public:
     // every that many optimizer steps (P4e-2; every kind of data since
     // TOFIX242 2.6e).
     void EnableResumeCheckpoints(RunIdentity identity, int keep = 2, int every_optimizer_steps = 0);
+    // Who the run is (its graph and data files) without resume checkpoints
+    // (TOFIX242 2.6h: an Engine run whose Data Loader keeps none): its best
+    // checkpoints record it, and a resume compares it. Set before Train.
+    void SetRunIdentity(RunIdentity identity) { resume_identity_ = std::move(identity); }
+    // Resume checkpoints are on for this run (EnableResumeCheckpoints), so
+    // StopWithCheckpoint keeps one.
+    bool ResumeCheckpointsEnabled() const { return resume_enabled_; }
     // Continue from a checkpoint: Train restores it after building the model
     // and starts at the epoch after it (refused for a different graph), in
     // the checkpoint's run folder, with the run's best.

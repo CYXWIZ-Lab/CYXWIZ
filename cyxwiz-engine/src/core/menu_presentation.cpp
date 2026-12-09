@@ -610,6 +610,15 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
         }
         i.push_back(Action(f, "train.stop", "Stop Training", "Stops the run.",
                            Opts{idle ? "No training is running." : ""}));
+        i.push_back(Action(f, "train.stop_keep_checkpoint", "Stop and keep a checkpoint",
+                           "Saves a resume checkpoint where the run stops, then stops it; Resume a run continues it.",
+                           Opts{idle ? "No training is running."
+                                     : in.run_keeps_checkpoints ? ""
+                                     : "This run keeps no resume checkpoints: its Data Loader's Keep resume "
+                                       "checkpoints is 0."}));
+        i.push_back(Action(f, "train.resume_run", "Resume a run...",
+                           "Lists this graph's runs that kept a resume checkpoint and continues the one you pick.",
+                           Opts{idle ? "" : "Training is running. Stop it first."}));
         i.push_back(Sep());
         i.push_back(Sub("train.test", "Test", "Test a trained model.",
                         {Action(f, "train.run_test", "Run Test", "Tests the trained model on the test split."),

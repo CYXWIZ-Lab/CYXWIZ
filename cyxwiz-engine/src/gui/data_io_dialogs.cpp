@@ -5,6 +5,7 @@
 #include "node_editor.h"
 #include "ui_buttons.h"
 #include "ui_tokens.h"
+#include "ui_widgets.h"
 #include "../core/async_task_manager.h"
 #include "../core/data_convert_formats.h"
 #include "../core/file_dialogs.h"
@@ -24,6 +25,7 @@
 #include <thread>
 #include "../core/worker_defaults.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cctype>
 #include <cstdio>
@@ -1055,6 +1057,8 @@ DataLoaderDialog::DataLoaderDialog(MLNode* node)
         ReadBoolParam(node_->parameters, "pin_memory", pin_memory_requested_);
         ReadBoolParam(node_->parameters, "save_best_checkpoint", save_best_checkpoint_);
         ReadIntParam(node_->parameters, "early_stopping_patience", early_stopping_patience_);
+        ReadIntParam(node_->parameters, "keep_resume_checkpoints", keep_resume_checkpoints_);
+        keep_resume_checkpoints_ = std::clamp(keep_resume_checkpoints_, 0, 100);
         CopyToBuffer(checkpoint_dir_, sizeof(checkpoint_dir_),
                      ReadStringParamValue(node_->parameters, "checkpoint_dir"));
         LoadStartFrom(node_->parameters);
@@ -1085,6 +1089,7 @@ void DataLoaderDialog::Apply() {
     node_->parameters["balance_seed"] = std::to_string(balance_seed_);
     node_->parameters["save_best_checkpoint"] = save_best_checkpoint_ ? "true" : "false";
     node_->parameters["early_stopping_patience"] = std::to_string(early_stopping_patience_);
+    node_->parameters["keep_resume_checkpoints"] = std::to_string(keep_resume_checkpoints_);
     node_->parameters["checkpoint_dir"] = checkpoint_dir_;
     // One starting point: the choice keeps its own setting and clears the other.
     if (start_from_ == 1 && initialize_from_checkpoint_[0] != '\0')
@@ -1128,6 +1133,7 @@ void DataLoaderDialog::Reset() {
     pin_memory_requested_ = false;
     save_best_checkpoint_ = true;
     early_stopping_patience_ = 5;
+    keep_resume_checkpoints_ = 1;
     checkpoint_dir_[0] = '\0';
     initialize_from_checkpoint_[0] = '\0';
     initialize_from_weights_file_[0] = '\0';
@@ -1168,6 +1174,8 @@ void DataLoaderDialog::Reset() {
     ReadBoolParam(original_params_, "pin_memory", pin_memory_requested_);
     ReadBoolParam(original_params_, "save_best_checkpoint", save_best_checkpoint_);
     ReadIntParam(original_params_, "early_stopping_patience", early_stopping_patience_);
+    ReadIntParam(original_params_, "keep_resume_checkpoints", keep_resume_checkpoints_);
+    keep_resume_checkpoints_ = std::clamp(keep_resume_checkpoints_, 0, 100);
     CopyToBuffer(checkpoint_dir_, sizeof(checkpoint_dir_),
                  ReadStringParamValue(original_params_, "checkpoint_dir"));
     LoadStartFrom(original_params_);
@@ -1546,6 +1554,12 @@ void DataLoaderDialog::RenderContent() {
         }
         ImGui::SameLine();
         ImGui::TextDisabled("epochs without improvement; 0 = off");
+        Field("Keep resume checkpoints");
+        if (cyxwiz::ui::NumberField("##keep_resume_checkpoints", &keep_resume_checkpoints_, 0, 100, 1, 60.0f,
+                            "Resume checkpoints the run keeps in its folder"))
+            has_changes_ = true;
+        ImGui::SameLine();
+        ImGui::TextDisabled("saved at each epoch end; Train > Resume a run... continues one; 0 = none");
         Field("Checkpoint folder");
         ImGui::SetNextItemWidth(-1);
         if (ImGui::InputText("##checkpoint_dir", checkpoint_dir_, sizeof(checkpoint_dir_))) has_changes_ = true;

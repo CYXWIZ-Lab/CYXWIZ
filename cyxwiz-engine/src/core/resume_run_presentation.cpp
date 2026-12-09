@@ -1,0 +1,189 @@
+#include "resume_run_presentation.h"
+
+#include "graph_compiler.h"
+#include "graph_run_identity.h"
+#include "language_model_checkpoints.h"
+#include "training_parameter_contract.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+namespace cyxwiz {
+namespace {
+
+constexpr const char* kDot = " \xC2\xB7 ";
+
+int IntParameter(const gui::MLNode& node, const char* key, int fallback) {
+    const auto it = node.parameters.find(key);
+    if (it == node.parameters.end() || it->second.empty()) return fallback;
+    char* end = nullptr;
+    const long value = std::strtol(it->second.c_str(), &end, 10);
+    return end == it->second.c_str() ? fallback : static_cast<int>(value);
+}
+
+std::string ContinuesAt(int completed_epoch, int next_batch) {
+    if (next_batch > 0)
+        return "epoch " + std::to_string(completed_epoch + 1) + ", after batch " + std::to_string(next_batch);
+    return "start of epoch " + std::to_string(completed_epoch + 1);
+}
+
+std::string LossText(float value) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.4f", static_cast<double>(value));
+    return text;
+}
+
+std::string Capitalised(std::string text) {
+    if (!text.empty() && text[0] >= 'a' && text[0] <= 'z') text[0] = static_cast<char>(text[0] - 'a' + 'A');
+    return text;
+}
+
+std::string DeviceType(const std::string& device) { return device.substr(0, device.find(':')); }
+
+}  // namespace
+
+ResumeRunRequest ResumeRequestFromGraph(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    const TrainingConfiguration defaults;
+    ResumeRunRequest request;
+    request.graph_fingerprint = TrainingGraphFingerprint(nodes, links);
+    request.epochs = defaults.epochs;
+    request.batch_size = defaults.batch_size;
+    request.grad_accum_steps = defaults.grad_accum_steps;
+    for (const auto& node : nodes) {
+        if (node.type != gui::NodeType::DataLoader) continue;
+        request.epochs = std::max(1, IntParameter(node, "epochs", defaults.epochs));
+        request.batch_size = std::max(1, IntParameter(node, "batch_size", defaults.batch_size));
+        request.grad_accum_steps = training_contract::ClampGradientAccumulationSteps(
+            IntParameter(node, training_contract::kGradientAccumulationStepsKey, defaults.grad_accum_steps));
+        break;
+    }
+    return request;
+}
+
+ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const ResumeRunRequest& now) {
+    ResumeRunList list;
+    list.folder = folder;
+    list.heading = "Runs of this graph that kept a resume checkpoint, in " + folder.string();
+    list.empty_text = "No run in " + folder.string() +
+                      " kept a resume checkpoint. Train keeps one at each epoch end (Data Loader > Checkpoints > "
+                      "Keep resume checkpoints), and Stop and keep a checkpoint keeps one where the run stops.";
+    for (const CheckpointRunRow& found : ListCheckpointRuns(folder)) {
+        const CheckpointSummary& summary = found.summary;
+        if (summary.format != 2 || summary.kind != CheckpointKind::Resume) continue;
+        ResumeRunRow row;
+        row.run = found.run;
+        row.checkpoint = found.weights;
+        row.path = found.folder;
+        row.completed_epoch = summary.completed_epoch;
+        row.next_batch = summary.next_batch;
+        row.continues_at = ContinuesAt(row.completed_epoch, row.next_batch);
+        row.saved = found.saved;
+
+        if (!summary.can_resume) {
+            row.refusal = summary.resume_refusal.empty() ? std::string("the checkpoint cannot continue a run")
+                                                         : summary.resume_refusal;
+        } else {
+            // The executor's own check, with what the graph says before its
+            // data loads; the rest of the plan is taken as the checkpoint's
+            // (it is checked again when the run starts).
+            RunIdentity saved_identity;
+            saved_identity.graph_fingerprint = summary.graph_fingerprint;
+            RunIdentity run_identity;
+            run_identity.graph_fingerprint = now.graph_fingerprint;
+            TrainingRunPlan plan = summary.plan;
+            plan.epochs = now.epochs;
+            plan.batch_size = now.batch_size;
+            plan.grad_accum_steps = now.grad_accum_steps;
+            plan.execution_device.clear();
+            const ResumePlanCheck check = CheckResumePlan(saved_identity, summary.plan, run_identity, plan);
+            row.refusal = check.refusal;
+            if (!check.notes.empty()) row.note = check.notes.front();
+            // Where the run is against the epochs the graph trains now.
+            const int resume_epoch = row.completed_epoch + 1;
+            if (row.refusal.empty() && now.epochs < resume_epoch)
+                row.refusal = "the Data Loader trains " + std::to_string(now.epochs) + " epochs and this run has " +
+                              "completed " + std::to_string(row.completed_epoch) + ": raise Epochs to continue it";
+        }
+        row.can_resume = row.refusal.empty();
+        row.exact = row.can_resume && summary.not_exact.empty();
+        const std::string device = DeviceType(summary.plan.execution_device);
+        if (!row.can_resume) {
+            row.status = "Can't resume";
+            row.status_tooltip = Capitalised(row.refusal) + ".";
+        } else if (row.exact) {
+            row.status = "Exact";
+            row.status_tooltip = device.empty()
+                ? std::string("It continues as if it had never stopped.")
+                : "It continues as if it had never stopped, on " + device +
+                      " (the device type it trained on); on another device type it continues, not exactly.";
+        } else {
+            row.status = "Not exact";
+            row.status_tooltip = "It continues, but not exactly: " + summary.not_exact + ".";
+        }
+
+        row.line = row.run + kDot + "continues at " + row.continues_at;
+        if (row.can_resume) {
+            row.line += kDot + std::string("trains to epoch ") + std::to_string(now.epochs);
+            if (!row.note.empty()) row.line += " (" + row.note + ")";
+        } else {
+            row.line += kDot + std::string("can't resume: ") + row.refusal;
+        }
+
+        const auto add = [&row](const char* label, const std::string& value) {
+            if (!value.empty()) row.details.push_back({label, value});
+        };
+        add("Checkpoint", row.checkpoint);
+        add("Folder", row.path.string());
+        add("Saved (UTC)", row.saved);
+        add("Trained on", summary.plan.execution_device);
+        if (summary.plan.epochs > 0) add("Planned", std::to_string(summary.plan.epochs) + " epochs");
+        if (summary.best)
+            add("Best so far", summary.best->folder + " (validation loss " + LossText(summary.best->val_loss) + ")");
+        if (summary.val_loss_known) add("Last validation loss", LossText(summary.val_loss));
+        add("Optimizer", summary.plan.optimizer);
+        if (summary.plan.batch_size > 0) add("Batch size", std::to_string(summary.plan.batch_size));
+        if (!summary.not_exact.empty()) add("Not exact", summary.not_exact);
+        list.rows.push_back(std::move(row));
+    }
+    return list;
+}
+
+std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
+    std::vector<ResumedEpoch> out;
+    const int completed = std::max(0, restored.completed_epoch);
+    const auto at = [](const std::vector<float>& series, size_t index) {
+        return index < series.size() ? static_cast<double>(series[index]) : -1.0;
+    };
+    for (int epoch = 1; epoch <= completed; ++epoch) {
+        const size_t i = static_cast<size_t>(epoch - 1);
+        if (i >= restored.loss_history.size()) break;
+        ResumedEpoch e;
+        e.epoch = epoch;
+        e.train_loss = at(restored.loss_history, i);
+        e.train_accuracy = at(restored.accuracy_history, i);
+        e.train_mae = at(restored.mae_history, i);
+        e.train_rmse = at(restored.rmse_history, i);
+        out.push_back(e);
+    }
+    // The validation series: one entry for each epoch that validated.
+    const int freq = std::max(1, restored.plan.validation_freq);
+    std::vector<size_t> validated;
+    if (restored.val_loss_history.size() >= out.size()) {
+        for (size_t i = 0; i < out.size(); ++i) validated.push_back(i);
+    } else {
+        for (size_t i = 0; i < out.size(); ++i)
+            if (out[i].epoch % freq == 0) validated.push_back(i);
+    }
+    for (size_t v = 0; v < validated.size() && v < restored.val_loss_history.size(); ++v) {
+        ResumedEpoch& e = out[validated[v]];
+        e.val_loss = at(restored.val_loss_history, v);
+        e.val_accuracy = at(restored.val_accuracy_history, v);
+        e.val_mae = at(restored.val_mae_history, v);
+        e.val_rmse = at(restored.val_rmse_history, v);
+    }
+    return out;
+}
+
+}  // namespace cyxwiz

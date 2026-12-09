@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 #include <optional>
+#include <filesystem>
 #include <cyxwiz/device.h>
 
 namespace cyxwiz {
@@ -136,6 +137,14 @@ public:
      */
     void StopTraining();
 
+    // Stop, first keeping a resume checkpoint where the run stops (any
+    // batch; after an epoch's last batch the whole epoch). Only for a run
+    // that keeps resume checkpoints (RunKeepsCheckpoints); else a plain stop.
+    void StopTrainingWithCheckpoint();
+    // The run in progress keeps resume checkpoints (its Data Loader's Keep
+    // resume checkpoints is above 0).
+    bool RunKeepsCheckpoints() const { return is_training_.load() && run_keeps_checkpoints_.load(); }
+
     /**
      * Wait for the training worker to exit after StopTraining().
      * Intended for shutdown/lifetime-sensitive paths before UI objects owned by
@@ -169,6 +178,21 @@ public:
     void SetNextLayerSnapshots(std::optional<TrainingExecutor::LayerSnapshotSchedule> schedule) {
         std::lock_guard<std::mutex> lock(next_layer_snapshots_mutex_);
         next_layer_snapshots_ = std::move(schedule);
+    }
+    // The next training started from the Engine's graph (TOFIX242 2.6h):
+    // who the run is (its graph and data files, recorded in its checkpoints
+    // and compared by a resume), how many resume checkpoints it keeps (0:
+    // none; one is written at each epoch end) and, to continue a run, the
+    // resume checkpoint it starts from. Set before each start: a start takes
+    // and clears it; nullopt (a cross-validation, a search) writes none.
+    struct RunCheckpointPlan {
+        RunIdentity identity;
+        int keep = 0;
+        std::filesystem::path resume_from;
+    };
+    void SetNextRunCheckpoints(std::optional<RunCheckpointPlan> plan) {
+        std::lock_guard<std::mutex> lock(next_layer_snapshots_mutex_);
+        next_run_checkpoints_ = std::move(plan);
     }
     void SetOnTrainingEnd(TrainingEndCallback callback) { on_training_end_ = callback; }
     void SetOnProgress(ProgressCallback callback) { on_progress_ = callback; }
@@ -257,6 +281,7 @@ private:
         TrainingRecipe recipe,
         TrainingConfiguration config,
         std::optional<TrainingExecutor::LayerSnapshotSchedule> layer_snapshots,
+        std::optional<RunCheckpointPlan> run_checkpoints,
         int epochs,
         int batch_size,
         std::weak_ptr<TrainingPlotPanel> plot_panel,
@@ -287,6 +312,8 @@ private:
 
     std::atomic<bool> is_training_{false};
     std::atomic<bool> stop_requested_{false};
+    std::atomic<bool> stop_with_checkpoint_requested_{false};
+    std::atomic<bool> run_keeps_checkpoints_{false};
     std::atomic<uint64_t> current_task_id_{0};
     // This run's execution trace, by its start (taken when the run starts and
     // again at its first batch; the executor renames the trace but keeps its
@@ -306,6 +333,7 @@ private:
     TrainingStartCallback on_training_start_;
     std::mutex next_layer_snapshots_mutex_;
     std::optional<TrainingExecutor::LayerSnapshotSchedule> next_layer_snapshots_;
+    std::optional<RunCheckpointPlan> next_run_checkpoints_;  // guarded by next_layer_snapshots_mutex_
     TrainingEndCallback on_training_end_;
     ProgressCallback on_progress_;
 

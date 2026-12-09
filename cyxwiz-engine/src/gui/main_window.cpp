@@ -73,6 +73,8 @@
 #include "panels/pattern_browser.h"
 #include "panels/query_console.h"
 #include "panels/python_node_maker_panel.h"
+#include "panels/resume_run_dialog.h"
+#include "../core/graph_run_identity.h"
 #include "patterns/pattern_library.h"
 #include "panels/theme_editor.h"
 #include "panels/monitor_panel.h"
@@ -585,6 +587,14 @@ MainWindow::MainWindow()
     }
     pattern_browser_ = std::make_unique<cyxwiz::PatternBrowserPanel>();
     query_console_ = std::make_unique<cyxwiz::QueryConsolePanel>();
+    resume_run_dialog_ = std::make_unique<cyxwiz::ResumeRunDialog>();
+    resume_run_dialog_->SetOnResume([this](const std::filesystem::path& checkpoint) {
+        if (!node_editor_) return;
+        spdlog::info("Resume a run: continuing {}", checkpoint.string());
+        pending_resume_from_ = checkpoint;
+        StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
+        if (training_plot_panel_) training_plot_panel_->SetVisible(true);
+    });
     python_node_maker_ = std::make_unique<cyxwiz::PythonNodeMakerPanel>();
     python_node_maker_->SetScriptingEngine(scripting_engine_);
     python_node_maker_->SetOpenInScriptEditorCallback([this](const std::string& path) {
@@ -1206,6 +1216,7 @@ MainWindow::MainWindow()
     });
 
     node_editor_->SetTrainCallback([this](const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+        pending_resume_from_.clear();  // Train starts a new run
         this->StartTrainingFromGraph(nodes, links);
         // Show Training Dashboard when training starts (an RL run has its own)
         if (training_plot_panel_ && !compile_result_rl_) {  // an RL graph has its own dashboard, started or refused
@@ -1275,6 +1286,7 @@ MainWindow::MainWindow()
         if (node_editor_) {
             auto nodes = node_editor_->GetNodes();
             auto links = node_editor_->GetLinks();
+            pending_resume_from_.clear();  // Start Training starts a new run
             StartTrainingFromGraph(nodes, links);
             if (training_plot_panel_ && !compile_result_rl_) {  // an RL graph has its own dashboard, started or refused
                 training_plot_panel_->SetVisible(true);
@@ -1360,6 +1372,13 @@ MainWindow::MainWindow()
             spdlog::info("Stopped training");
         }
     });
+
+    // Stop and keep a checkpoint, Resume a run... (TOFIX242 2.6h)
+    toolbar_->SetStopTrainingWithCheckpointCallback([]() {
+        auto& tm = cyxwiz::TrainingManager::Instance();
+        if (tm.IsTrainingActive()) tm.StopTrainingWithCheckpoint();
+    });
+    toolbar_->SetResumeRunCallback([this]() { OpenResumeRunDialog(); });
 
     // Training Settings - opens Training Dashboard
     toolbar_->SetTrainingSettingsCallback([this]() {
@@ -2170,6 +2189,7 @@ MainWindow::MainWindow()
         auto& tm = cyxwiz::TrainingManager::Instance();
         s.training = !tm.IsTrainingActive() ? cyxwiz::menu::TrainingState::Idle
                      : (tm.IsPaused() ? cyxwiz::menu::TrainingState::Paused : cyxwiz::menu::TrainingState::Running);
+        s.run_keeps_checkpoints = tm.RunKeepsCheckpoints();
         if (script_editor_) {
             s.script_open = script_editor_->HasEditableScript();
             s.script_running = script_editor_->IsScriptRunning();
@@ -3018,6 +3038,7 @@ void MainWindow::Render() {
     TrackMissingValuesSteps();
     RenderOperationErrorPopup();
     RenderMaterializationMemoryConfirmationPopup();
+    if (resume_run_dialog_) resume_run_dialog_->Render();
 
     // Render tutorial overlay (on top of all panels)
     cyxwiz::TutorialSystem::Instance().Render();
@@ -4068,6 +4089,30 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                         std::filesystem::path(node_editor_->GetCurrentFilePath()).stem().string();
             }
             tm.SetNextLayerSnapshots(std::move(snapshots));
+        }
+        // Resume checkpoints and the run's identity (TOFIX242 2.6h): Train
+        // keeps the Data Loader's number at epoch ends; Resume a run
+        // continues the checkpoint picked (not for a cross-validation).
+        {
+            const std::filesystem::path resume_from = std::exchange(pending_resume_from_, {});
+            if (marked) {
+                tm.SetNextRunCheckpoints(std::nullopt);
+            } else {
+                cyxwiz::TrainingManager::RunCheckpointPlan plan;
+                plan.identity = cyxwiz::GraphRunIdentity(node_editor_ ? node_editor_->GetGraphJson() : std::string(),
+                                                         nodes, links, project.GetProjectRoot());
+                plan.keep = config.keep_resume_checkpoints;
+                plan.resume_from = resume_from;
+                if (!resume_from.empty() &&
+                    (!config.initialize_from_checkpoint.empty() || !config.initialize_from_weights_file.empty())) {
+                    // The checkpoint holds the weights (Q-6h6).
+                    spdlog::info("Resume a run: the Data Loader's Start from is not used; the run continues {}",
+                                 resume_from.string());
+                    config.initialize_from_checkpoint.clear();
+                    config.initialize_from_weights_file.clear();
+                }
+                tm.SetNextRunCheckpoints(std::move(plan));
+            }
         }
 
         cyxwiz::MaterializationMemoryPolicy materialization_memory_policy;
@@ -6447,6 +6492,21 @@ void MainWindow::RenderStatusBar() {
 
 // Train > Load Checkpoint for Testing, also offered by Feature Importance:
 // compiles the graph, prepares its data and makes the checkpoint the active model.
+void MainWindow::OpenResumeRunDialog() {
+    if (!node_editor_ || !resume_run_dialog_) return;
+    if (cyxwiz::TrainingManager::Instance().IsTrainingActive()) {
+        ShowOperationError("Cannot resume a run", "Training is running. Stop it first.");
+        return;
+    }
+    const auto& nodes = node_editor_->GetNodes();
+    const auto& links = node_editor_->GetLinks();
+    auto& project = cyxwiz::ProjectManager::Instance();
+    const std::string project_root = project.HasActiveProject() ? project.GetProjectRoot() : std::string();
+    const std::string checkpoints = project.HasActiveProject() ? project.GetCheckpointsPath() : std::string();
+    resume_run_dialog_->Open(cyxwiz::GraphRunsFolder(nodes, project_root, checkpoints),
+                             cyxwiz::ResumeRequestFromGraph(nodes, links));
+}
+
 void MainWindow::LoadCheckpointForTesting() {
     auto& training = cyxwiz::TrainingManager::Instance();
     auto& testing = cyxwiz::TestManager::Instance();

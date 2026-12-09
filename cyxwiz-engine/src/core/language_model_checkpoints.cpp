@@ -66,6 +66,7 @@ std::vector<CheckpointRunRow> ListCheckpointRuns(const std::filesystem::path& fo
         row.epoch = summary->completed_epoch;
         if (summary->val_loss_known && summary->val_loss > 0.0f) row.validation_loss = summary->val_loss;
         row.saved = CheckpointSavedLabel(summary->saved_at);
+        row.summary = *summary;
         std::error_code inner;
         found.push_back({fs::last_write_time(*checkpoint, inner), std::move(row)});
     };

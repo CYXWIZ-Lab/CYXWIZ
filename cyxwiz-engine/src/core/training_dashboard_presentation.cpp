@@ -397,6 +397,12 @@ std::string Outcome(RunState state, const HeaderFacts& h, Tone& tone) {
                                        : "Failed: the data has missing values (empty cells or NaN), which training "
                                          "does not use.";
         }
+        // A resume the plan check refused (Train > Resume a run): its reason.
+        if (const std::string prefix = "resume_failed: "; h.terminal_reason.rfind(prefix, 0) == 0) {
+            std::string why = h.terminal_reason.substr(prefix.size());
+            if (!why.empty() && why.back() != '.') why += '.';
+            return "Not resumed: " + why;
+        }
         return h.terminal_reason.empty() ? "Failed." : "Failed: " + h.terminal_reason;
     case RunState::PreparationFailed:
         tone = Tone::Error;

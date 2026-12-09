@@ -324,6 +324,13 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     return r;
 }
 
+// Why a checkpoint of an older runtime schema does not continue a run.
+std::string OlderRuntimeRefusal(int runtime_schema_version) {
+    return "it was written by an older Engine (runtime schema " + std::to_string(runtime_schema_version) +
+           "), which did not record everything a run needs to continue exactly; it opens for testing and warm "
+           "start only";
+}
+
 // ---- scheduler.json ----
 
 json SchedulerStateToJson(const SchedulerState& s) {
@@ -916,11 +923,7 @@ std::optional<CheckpointView> OpenCheckpoint(const fs::path& path, std::string& 
         if (!view.summary_.can_resume)
             view.summary_.resume_refusal = "a best checkpoint holds the run's best weights, not a place to continue from";
     } else {
-        view.summary_.resume_refusal =
-            "it was written by an older Engine (runtime schema " +
-            std::to_string(view.summary_.runtime_schema_version) +
-            "), which did not record everything a run needs to continue exactly; it opens for testing and warm "
-            "start only";
+        view.summary_.resume_refusal = OlderRuntimeRefusal(view.summary_.runtime_schema_version);
     }
     if (const auto* scheduler = FindPayload(*manifest, CheckpointPayloadKind::SchedulerState)) {
         if (!ReadTextPayload(path, *scheduler, text, error)) return std::nullopt;
@@ -1213,16 +1216,33 @@ std::optional<CheckpointSummary> ReadCheckpointSummary(const fs::path& path, std
                                          : 1;
     summary.can_resume = summary.runtime_schema_version == kTrainingRuntimeSchemaVersion &&
                          summary.kind == CheckpointKind::Resume;
+    if (summary.runtime_schema_version != kTrainingRuntimeSchemaVersion)
+        summary.resume_refusal = OlderRuntimeRefusal(summary.runtime_schema_version);
+    else if (summary.kind == CheckpointKind::Best)
+        summary.resume_refusal = "a best checkpoint holds the run's best weights, not a place to continue from";
     if (summary.runtime_schema_version == kTrainingRuntimeSchemaVersion) {
-        const auto& early = runtime.at("early_stopping");
-        const auto& history = runtime.at("histories").at("val_loss");
-        if (summary.kind == CheckpointKind::Best && !early.at("best_val_loss").is_null()) {
-            summary.val_loss = early.at("best_val_loss").get<float>();
+        TrainingResumeRuntime record;
+        try {
+            record = RuntimeFromJson(runtime);
+        } catch (const std::exception& e) {
+            error = "the checkpoint's runtime state cannot be read: " + std::string(e.what());
+            return std::nullopt;
+        }
+        if (record.best_val_loss_set && summary.kind == CheckpointKind::Best) {
+            summary.val_loss = record.best_val_loss;
             summary.val_loss_known = true;
-        } else if (!history.empty()) {
-            summary.val_loss = history.back().get<float>();
+        } else if (!record.val_loss_history.empty()) {
+            summary.val_loss = record.val_loss_history.back();
             summary.val_loss_known = std::isfinite(summary.val_loss);
         }
+        summary.plan = record.plan;
+        summary.graph_fingerprint = manifest->graph_fingerprint;
+        summary.best = record.best;
+        // The executor's words when it resumes such a checkpoint.
+        if (record.model_seed < 0)
+            summary.not_exact = "the checkpoint's run recorded no model seed";
+        else if (!record.data_order_exact)
+            summary.not_exact = "the checkpoint's run did not replay its data order (no DataLoader seed)";
     }
     return summary;
 }

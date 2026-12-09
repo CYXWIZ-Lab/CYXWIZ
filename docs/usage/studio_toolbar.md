@@ -139,7 +139,17 @@ click each (hover for what each does).
   (or **Resume**: "Paused at epoch 3 / 10") and **Stop**. A run waiting for
   the GPU says **Waiting for the GPU** (hover for which run holds it).
   **Stop** pressed while the run is still starting (its data being read,
-  its model being built) ends it before the first epoch, as cancelled. An RL
+  its model being built) ends it before the first epoch, as cancelled. The
+  arrow beside **Stop** holds **Stop** and **Stop and keep a checkpoint**:
+  the second saves a resume checkpoint at the batch the run is on, then
+  stops (after an epoch's last batch it keeps the whole epoch; the resumed
+  run validates it). It works for every kind of data: tables in memory or on
+  disk, text, series, images, audio and sparse features. A plain **Stop**
+  keeps only the checkpoint of the last finished epoch. The same choice is in
+  the **Train** menu and the Training Dashboard's **More** menu. With the
+  Data Loader's **Keep resume checkpoints** at 0 the run keeps none, and the
+  choice is greyed with that reason. See
+  [Continue a stopped run](#continue-a-stopped-run). An RL
   graph (Environment, Policy Head, Value Head, PPO) trains with **Train**:
   while PPO runs, the update and the steps take Train's place, with
   **Pause** / **Resume** and **Stop** (see [Training a policy](rl_training.md)).
@@ -213,6 +223,45 @@ click each (hover for what each does).
   File > New Project, Open Project, Open Recent and Close Project show
   *Cannot ... the project* with the reason. Stop the run, or wait for it,
   then try again.
+
+## Continue a stopped run
+
+Each run writes a resume checkpoint in its folder at every epoch end
+(`checkpoints/<run>/resume-<next epoch>-0000000`, beside its
+`best-<epoch>`): the weights, the optimizer, the learning rate schedule, the
+seeds and where the run is. The Data Loader's **Keep resume checkpoints**
+(Properties, or the **Checkpoints** tab of its dialog; 0 to 100, default 1)
+says how many the run keeps; 0 keeps none. A new Data Loader starts with
+**Preferences > Training > Resume checkpoints**.
+
+1. In the Studio, open the graph the run trained.
+2. Choose **Train > Resume a run...**. The window lists the runs in the
+   graph's checkpoint folder that kept a resume checkpoint, newest first:
+   **Run**, **Continues at** ("start of epoch 4", or "epoch 3, after batch
+   412" for a run stopped with a checkpoint), **Saved (UTC)** and **Exact**.
+3. Select a run, then select **Resume**. The run continues in its own folder
+   up to the Data Loader's **Epochs**, and the Training Dashboard's curves
+   go on from the epoch it stopped in.
+
+- **Exact**: the run continues as if it had never stopped, on the device type
+  it trained on (hover for it). **Not exact** says why: the run recorded no
+  model seed, or its data order does not replay. On another device type a
+  run continues, but not exactly.
+- **Can't resume** (a dim row; hover or select it for the reason) means this
+  graph cannot continue it: "the checkpoint belongs to a different graph" (a
+  layer, a link or a data step changed), another batch size or gradient
+  accumulation, a learning rate schedule laid over the epochs with other
+  Epochs, or Epochs that do not go past the checkpoint ("raise Epochs to
+  continue it"). Moving nodes, and Epochs raised under a constant rate or a
+  scheduler node, do not stop a resume; more epochs are noted in the line
+  under the table.
+- The data files, the Data Split's parts, the optimizer and the loss are
+  checked when the run starts. A difference ends the run before it trains,
+  and the Training Dashboard says "Not resumed:" with the reason.
+- A resumed run does not use the Data Loader's **Start from**: the checkpoint
+  holds the weights.
+- **Details** shows the checkpoint, its folder, the device it trained on,
+  the planned epochs and the run's best so far.
 
 ## An empty canvas
 

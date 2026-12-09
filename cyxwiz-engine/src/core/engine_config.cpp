@@ -319,6 +319,10 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
         if (config.contains("training_defaults") && config["training_defaults"].is_object()) {
             training_defaults_.frozen_batchnorm_keeps_statistics =
                 config["training_defaults"].value("frozen_batchnorm_keeps_statistics", true);
+            training_defaults_.keep_resume_checkpoints =
+                std::clamp(config["training_defaults"].value("keep_resume_checkpoints", 1),
+                           TrainingDefaultsConfig::kMinKeepResumeCheckpoints,
+                           TrainingDefaultsConfig::kMaxKeepResumeCheckpoints);
         }
 
         studio_debugger_ = StudioDebuggerConfig{};
@@ -680,7 +684,8 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
         };
 
         config["training_defaults"] = {
-            {"frozen_batchnorm_keeps_statistics", training_defaults_.frozen_batchnorm_keeps_statistics}
+            {"frozen_batchnorm_keeps_statistics", training_defaults_.frozen_batchnorm_keeps_statistics},
+            {"keep_resume_checkpoints", training_defaults_.keep_resume_checkpoints}
         };
         config["studio"] = {{"auto_save_at_start", studio_.auto_save_at_start}, {"minimap", studio_.minimap}};
         config["training_dashboard"] = {{"auto_scale", training_dashboard_.auto_scale},

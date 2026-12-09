@@ -1,5 +1,6 @@
 #pragma once
 
+#include "training_checkpoint.h"
 #include "training_generation_preview_settings.h"
 
 #include <filesystem>
@@ -17,8 +18,8 @@ std::string LanguageModelThousands(size_t value);
 // "2026-10-14T13:26:55Z" -> "2026-10-14 13:26".
 std::string CheckpointSavedLabel(const std::string& timestamp);
 
-// The training runs of a checkpoint folder, newest first (the Load dialog):
-// each run's best and its newest resume checkpoint.
+// The training runs of a checkpoint folder, newest first (the Load dialog,
+// Train > Resume a run): each run's best and its newest resume checkpoint.
 struct CheckpointRunRow {
     std::string run;      // train-1791984271862
     std::string weights;  // the checkpoint folder's name (best-0004, resume-0006-0000000, best)
@@ -26,6 +27,7 @@ struct CheckpointRunRow {
     std::optional<double> validation_loss;
     std::string saved;    // "2026-10-14 13:26"
     std::filesystem::path folder;  // The checkpoint itself.
+    CheckpointSummary summary;     // what it is (Train > Resume a run reads the resume rows)
 };
 std::vector<CheckpointRunRow> ListCheckpointRuns(const std::filesystem::path& folder);
 

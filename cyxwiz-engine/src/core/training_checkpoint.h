@@ -245,6 +245,15 @@ struct CheckpointSummary {
     // Continues a run exactly (runtime schema 2); else why not.
     bool can_resume = false;
     std::string resume_refusal;
+    // Runtime schema 2 (empty otherwise; TOFIX242 2.6h, Train > Resume a
+    // run): the run's plan, its graph's fingerprint, the best it names, and
+    // why continuing it would not be exact as far as it records (no model
+    // seed, a data order that does not replay); empty: exact on its device
+    // type (plan.execution_device).
+    TrainingRunPlan plan;
+    std::string graph_fingerprint;
+    std::optional<TrainingBestRecord> best;
+    std::string not_exact;
 };
 
 // An opened checkpoint: every payload's SHA-256 verified, runtime.json,

@@ -499,6 +499,9 @@ struct TrainingConfiguration {
     bool save_best_checkpoint = true;   // keep best validation epoch
     int early_stopping_patience = 5;    // stop after this many non-improving epochs
     std::string checkpoint_dir;         // optional override, defaults to run-local path
+    // Resume checkpoints an Engine run keeps in its folder, written at each
+    // epoch end (the newest N; 0: none). TOFIX242 2.6h, D6-14.
+    int keep_resume_checkpoints = 1;
     std::string initialize_from_checkpoint; // warm start: model weights only (TOFIX143)
     // A published weight file (.pth / .pt state-dict, .safetensors): layers named
     // as the file's entries start from its weights, the others start fresh.

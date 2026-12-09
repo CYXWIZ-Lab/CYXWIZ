@@ -18,9 +18,11 @@ The first card says what the run is doing, in plain words.
   batch 10 of 12" while it trains, "All 10 epochs in 2.2s" when it is done,
   or "7 of 10 epochs in 1.5s, stopped during epoch 8".
 - **Pause** / **Resume** and **Stop** while a run trains. Stop ends the run
-  at the next batch and keeps the model as it is. **More** holds **Export
-  metrics (CSV)...**, **Export runs (CSV)...** and **Clear all...** (see
-  [Exports and clearing](#exports-and-clearing)).
+  at the next batch and keeps the model as it is. **More** holds **Stop and
+  keep a checkpoint** while a run trains (a resume checkpoint at the batch
+  it is on, then the stop; greyed when the Data Loader keeps no resume
+  checkpoints), **Export metrics (CSV)...**, **Export runs (CSV)...** and
+  **Clear all...** (see [Exports and clearing](#exports-and-clearing)).
 - The bar shows the share of all epochs done (hover for the percentage).
 - **Where it runs**: "Runs on the CPU (ArrayFire CPU) · compatibility policy",
   or a GPU with its name ("CUDA (GeForce GTX 1050 Ti) · strict policy"). When
@@ -36,7 +38,10 @@ The first card says what the run is doing, in plain words.
 - **When it ends**:
   - how it ended: "Finished: every epoch ran.", "Stopped early: the
     validation loss did not improve for 3 epochs.", "Stopped: you stopped
-    the run before its last epoch." or "Failed:" with the reason;
+    the run before its last epoch." or "Failed:" with the reason; a run
+    continued with **Train > Resume a run...** that this graph cannot
+    continue says "Not resumed:" with the reason ("Not resumed: the batch
+    size is 32; the checkpoint's run trained with 64.");
   - a run refused for missing values (empty cells or NaN it met while it
     read the data) says so, and the card under it offers the same fix as the
     Cannot-start-training report (Fill these columns, Drop these rows, Drop
@@ -93,7 +98,12 @@ its validation) and the total time once it is done.
 
 **Loss** and **Accuracy** (and **Metrics** for a run that reports others)
 show every recorded point: inside each epoch and at its end. The epoch axis
-covers the planned epochs from the start of the run.
+covers the planned epochs from the start of the run. A run continued with
+**Train > Resume a run...** first draws the epochs it had finished before it
+stopped (each epoch's training and validation figures from its checkpoint),
+then goes on from the epoch it stopped in; the points inside the epochs
+before the stop are not kept. See
+[Continue a stopped run](studio_toolbar.md#continue-a-stopped-run).
 
 - Over the dashboard the mouse wheel scrolls it, charts included; hold
   **Ctrl** and turn the wheel to zoom a chart (over an axis: that axis only).

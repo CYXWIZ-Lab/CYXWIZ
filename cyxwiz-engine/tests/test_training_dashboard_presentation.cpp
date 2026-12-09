@@ -272,6 +272,12 @@ int main() {
               head.outcome_tone == td::Tone::Error && row(head, "Stop code") == "failed",
           "a failure's sentence on the surface, its status as the code");
     Check(!head.missing_values, "no fix card for another failure");
+    // A resume the plan check refused (Train > Resume a run): its reason.
+    e.terminal_reason = "resume_failed: the checkpoint belongs to a different graph";
+    head = td::BuildHeader(early, e);
+    Check(head.outcome == "Not resumed: the checkpoint belongs to a different graph." &&
+              head.outcome_tone == td::Tone::Error,
+          "a refused resume names its reason: " + head.outcome);
     // Refused for missing values: a plain sentence, the code missing_values
     // and the fix card (TOFIX223 0.3); NaN found while reading a file says so.
     e.terminal_reason = "[CW-T-0501] Training failed. Detail: ArrowDatasetBatcher: the data has missing values ...";

@@ -735,6 +735,8 @@ set(ENGINE_SOURCES
     src/inference/text_inference_input.cpp
     src/core/language_model_chat.cpp
     src/core/language_model_checkpoints.cpp
+    src/core/graph_run_identity.cpp
+    src/core/resume_run_presentation.cpp
     src/core/language_model_loader.cpp
     # DNN inference (Phase 3)
     src/inference/dnn_preprocessor.cpp
@@ -767,6 +769,7 @@ set(ENGINE_SOURCES
     src/gui/panels/optimization_plots.cpp
     src/gui/panels/language_model_generation_panel.cpp
     src/gui/panels/language_model_load_dialog.cpp
+    src/gui/panels/resume_run_dialog.cpp
     src/core/data_analyzer.cpp
     src/gui/tutorial/tutorial_system.cpp
     src/gui/panels/query_console.cpp
@@ -984,6 +987,8 @@ set(ENGINE_HEADERS
     src/core/checkpoint_manifest.h
     src/core/checkpoint_payload_io.h
     src/core/training_checkpoint.h
+    src/core/graph_run_identity.h
+    src/core/resume_run_presentation.h
     src/core/model_format.h
     src/core/model_exporter.h
     src/core/model_importer.h
@@ -1051,6 +1056,7 @@ set(ENGINE_HEADERS
     src/gui/panels/optimization_plots.h
     src/gui/panels/language_model_generation_panel.h
     src/gui/panels/language_model_load_dialog.h
+    src/gui/panels/resume_run_dialog.h
     src/gui/tutorial/tutorial_system.h
     src/gui/panels/query_console.h
     src/gui/patterns/pattern.h
@@ -8336,6 +8342,13 @@ target_link_libraries(test_training_dashboard_presentation PRIVATE cyxwiz-engine
 target_include_directories(test_training_dashboard_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 set_target_properties(test_training_dashboard_presentation PROPERTIES CXX_STANDARD 20 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_training_dashboard_presentation COMMAND test_training_dashboard_presentation)
+
+# ===== Test: Train > Resume a run lists a graph's resumable runs (TOFIX242 2.6h) =====
+add_executable(test_resume_run_presentation tests/test_resume_run_presentation.cpp)
+target_link_libraries(test_resume_run_presentation PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_resume_run_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_resume_run_presentation PROPERTIES CXX_STANDARD 20 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_resume_run_presentation COMMAND test_resume_run_presentation)
 
 # ===== Test: cyxwiz-training-core is self-contained (TOFIX118 P2) =====
 add_executable(test_training_core_link tests/test_training_core_link.cpp)

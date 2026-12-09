@@ -73,7 +73,8 @@ const char* ToolbarPanel::IconForAction(const std::string& id) {
         {"nodes.delete", ICON_FA_TRASH}, {"nodes.python_node_maker", ICON_FA_CUBE},
         {"nodes.freeze", ICON_FA_SNOWFLAKE},
         {"train.compile", ICON_FA_WRENCH}, {"train.local_debug", ICON_FA_BUG}, {"train.start", ICON_FA_PLAY},
-        {"train.pause", ICON_FA_PAUSE}, {"train.resume", ICON_FA_PLAY}, {"train.stop", ICON_FA_STOP},
+        {"train.pause", ICON_FA_PAUSE}, {"train.resume", ICON_FA_PLAY}, {"train.stop", ICON_FA_STOP}, {"train.stop_keep_checkpoint", ICON_FA_FLOPPY_DISK},
+        {"train.resume_run", ICON_FA_ROTATE_RIGHT},
         {"train.test", ICON_FA_FLASK}, {"train.evaluate", ICON_FA_ROTATE}, {"train.dashboard", ICON_FA_CHART_LINE},
         {"train.rl_dashboard", ICON_FA_CHART_AREA},
         {"train.optimizer_settings", ICON_FA_SLIDERS}, {"train.hyperparam_search", ICON_FA_MAGNIFYING_GLASS_CHART},
@@ -204,6 +205,7 @@ menu::MenuInputs ToolbarPanel::BuildMenuInputs() const {
         in.focus = s.focus;
         in.selected_nodes = s.selected_nodes;
         in.training = s.training;
+        in.run_keeps_checkpoints = s.run_keeps_checkpoints;
         in.script_open = s.script_open;
         in.script_running = s.script_running;
         in.simulation_graph = s.simulation_graph;
@@ -666,6 +668,8 @@ void ToolbarPanel::BuildActionHandlers() {
     call("train.pause", pause_training_callback_);
     call("train.resume", resume_training_callback_);
     call("train.stop", stop_training_callback_);
+    call("train.stop_keep_checkpoint", stop_training_with_checkpoint_callback_);
+    call("train.resume_run", resume_run_callback_);
     call("train.run_test", run_test_callback_);
     call("train.quick_test", run_quick_test_callback_);
     call("train.view_test_results", view_test_results_callback_);

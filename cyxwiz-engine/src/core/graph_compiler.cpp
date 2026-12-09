@@ -5060,6 +5060,9 @@ TrainingConfiguration GraphCompiler::Compile(
                 config.early_stopping_patience = std::stoi(loader_node->parameters.at("early_stopping_patience"));
             if (loader_node->parameters.count("checkpoint_dir"))
                 config.checkpoint_dir = loader_node->parameters.at("checkpoint_dir");
+            if (loader_node->parameters.count("keep_resume_checkpoints"))
+                config.keep_resume_checkpoints =
+                    std::clamp(std::stoi(loader_node->parameters.at("keep_resume_checkpoints")), 0, 100);
             if (loader_node->parameters.count("initialize_from_checkpoint"))
                 config.initialize_from_checkpoint = loader_node->parameters.at("initialize_from_checkpoint");
             if (loader_node->parameters.count("initialize_from_weights_file"))

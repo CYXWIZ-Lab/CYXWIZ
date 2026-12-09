@@ -2682,6 +2682,18 @@ void TrainingPlotPanel::RenderTrainingStatus() {
     buttons.Next(ui::ButtonWidth(more_label, ui::ButtonSize::Small));
     if (ui::SecondaryButton(more_label)) ImGui::OpenPopup("##dash_actions");
     if (ImGui::BeginPopup("##dash_actions")) {
+#ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
+        if (training_active) {
+            const bool keeps = tm.RunKeepsCheckpoints();
+            if (ImGui::MenuItem(ICON_FA_FLOPPY_DISK " Stop and keep a checkpoint", nullptr, false, keeps))
+                tm.StopTrainingWithCheckpoint();
+            ui::Tooltip(keeps ? "Saves a resume checkpoint where the run stops (the batch it is on), then stops. "
+                                "Train > Resume a run... continues it from there."
+                              : "This run keeps no resume checkpoints: its Data Loader's Keep resume checkpoints "
+                                "is 0.");
+            ImGui::Separator();
+        }
+#endif
         if (ImGui::MenuItem(ICON_FA_FILE_EXPORT " Export metrics (CSV)...")) {
             pending_export_ = PendingExport::Metrics;
             pending_note_at_ = ExportNoteAt::Header;
