@@ -83,6 +83,7 @@ To write your own nodes in Python or C++, see
 | [Neural Architecture Search](../user-guide/training/neural-architecture-search.md) | Score the model, change its layers, search, train the best versions, put one on the canvas |
 | [Analysis demo graph](../tutorials/analysis-demo-graph.md) | Analysis nodes working together on one dataset |
 | [Plotting](../user-guide/evaluation/plotting.md) | Plots, the Plot node and Python plotting |
+| [Decision boundary walk-through](decision_boundary.md) | The example graph step by step: where a classifier's decision changes, the wrong test rows, a five-feature slice and the PCA map |
 | [Dashboard node](../reference/nodes/categories/visualization.md) | A summary and grid of the data at a point in the graph |
 
 ## Models and layers

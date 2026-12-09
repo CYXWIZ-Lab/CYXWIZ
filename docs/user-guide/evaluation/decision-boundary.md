@@ -35,7 +35,8 @@ class, and every wrong prediction is ringed.
 
 The example `examples/cyxgraph/decision_boundary/decision_boundary.cyxgraph`
 has both: an SVM on two moons (2 features) and a Naive Bayes on five
-customer measures. Its README says how the data was made.
+customer measures. Its README says how the data was made, and
+[the walk-through](../../usage/decision_boundary.md) tours it step by step.
 
 ## Steps
 

@@ -1,0 +1,109 @@
+# Decision boundary: a walk-through of the example
+
+A hands-on tour of the **Decision boundary** plot with the example graph
+`examples/cyxgraph/decision_boundary/decision_boundary.cyxgraph`. For every
+setting and message, see
+[Draw a classifier's decision boundary](../user-guide/evaluation/decision-boundary.md).
+
+The plot runs a fitted classifier on a grid over two of its features. Each
+cell takes the colour of the class the model predicts there, a line marks
+where the decision changes, and real rows sit on top in the colour of their
+true class, with every wrong prediction ringed.
+
+## The example graph
+
+```
+Moons, training rows -> SVM Classifier -+-> Moons boundary (Plot)
+                                        +-> SVM on the test rows <- Moons, test rows
+Segments, training rows -> Naive Bayes -+-> Segments boundary (Plot)
+                                        +-> Naive Bayes on the test rows <- Segments, test rows
+```
+
+Each classifier is fitted on its training rows. A **Classic Model Predictor**
+linked from the same **Model** output runs it on rows it never saw: those are
+the test rows the plot draws and counts. The data ships beside the graph
+(made-up, no download); `make_data.py` in the folder writes it again and
+prints the figures below. See the folder's
+[README](../../examples/cyxgraph/decision_boundary/README.md).
+
+## 1. Open the graph
+
+1. **File > Open** and choose
+   `examples/cyxgraph/decision_boundary/decision_boundary.cyxgraph`.
+2. Double-click **Moons boundary**. The nodes above it run in the
+   background (the SVM, the predictor and their Data Inputs) and the Plot
+   window opens on **Decision boundary**, under **Model results**.
+
+## 2. Read the moons plot
+
+- **The heading:** *Decision boundary · SVM (rbf kernel) · 2 features ·
+  grid 200 × 200*: the model, how many features it reads and the grid it
+  was run on.
+- **Under it:** *80 test rows · 3 wrong · accuracy 96.2%*. scikit-learn
+  gives the same on these files.
+- **The colours:** the cells take the class the SVM predicts there; the dots
+  take their true class. A dot in a cell of the other colour is a wrong
+  prediction, and it is ringed: three here, where the two moons overlap.
+- **The line:** where the decision changes from one class to the other.
+- **Hover** a dot for its row, its true and predicted class; hover an empty
+  cell for the predicted class and how sure the model is there.
+
+With two features the picture is the model's exact boundary.
+
+## 3. Try the settings
+
+- **Shading** (toolbar): **Probability**, the default, draws strong colour
+  where the model is sure and fades near the line where it is not;
+  **Class** draws every cell alike. The SVM has probabilities because its
+  **Probability columns** setting is on; without it the plot shades by
+  class.
+- **Only the wrong rows** (side panel, ROWS ON TOP): the three ringed rows
+  alone.
+- **Rows on top > Training sample**: the 320 rows the SVM was fitted on
+  instead of the test rows.
+- **Open the test results** opens the predictor's table in Data Studio;
+  **Open the confusion matrix** opens a Plot window with the test rows'
+  true class against the prediction (77 right, 3 wrong).
+
+## 4. Five features: a slice
+
+Double-click **Segments boundary**: a Naive Bayes fitted on five customer
+measures (`visits`, `basket_size`, `returns`, `age`, `spend`) to tell five
+segments apart.
+
+- **Under the heading:** *62 test rows · 0 wrong · accuracy 100.0%*.
+- **Why Naive Bayes:** an SVM (RBF) on these raw columns gets 15 of the 62
+  test rows wrong (75.8%): `spend` runs from about 8 to over 1,900 and outweighs
+  the other measures in the kernel. An SVM needs the columns on one scale
+  first, with the scale fitted on the training rows.
+- **The slice:** only X (`visits`) and Y (`basket_size`) vary. The caption
+  says the others are held at their training median: `returns` 4.476,
+  `age` 47.77, `spend` 50.41.
+- **Why rows sit in a colour not their own:** at those medians the model
+  predicts *outlier* over almost the whole slice, yet no test row is wrong.
+  Each row has its own `returns`, `age` and `spend`; the heading's counts use
+  them, the picture does not. A slice shows the model at one setting of the
+  other features, not every row's own decision.
+- **Other features:** set **X** to `basket_size` and **Y** to `age`: three
+  segments share this slice.
+- **THE OTHERS HELD AT > A row:** type a training row's number; the other
+  features take that row's values, and a value beside a feature can be
+  typed to see how the boundary moves.
+
+## 5. The PCA map
+
+With three or more features, **View > PCA map** (toolbar) places the rows by
+the two widest directions of the scaled training rows instead: PC1 keeps
+50.7% of the variance and PC2 23.7%. The dots are coloured by the predicted
+class. It is a map of the rows, not a boundary: the space between them is not
+predicted.
+
+## 6. Export and keep your defaults
+
+- **Export** (plot toolbar): the picture as PNG or SVG, or the rows on top
+  as CSV (row, the two features, true and predicted class, wrong).
+  **Plot with Python (copy script)** copies a matplotlib script with the
+  cells and the rows.
+- **Preferences > Studio > Plot node decision boundary:** the grid points a
+  side (50 to 300, 200 by default), the shading and the rows on top a new
+  plot starts with. Each Plot node keeps its own in its `plot_spec`.

@@ -1,6 +1,6 @@
 # Decision boundary (Plot node on a classifier's Model output)
 
-**Graph:** `decision_boundary.cyxgraph`. **Docs:** [Draw a classifier's decision boundary](../../../docs/user-guide/evaluation/decision-boundary.md).
+**Graph:** `decision_boundary.cyxgraph`. **Walk-through:** [Decision boundary: a walk-through of the example](../../../docs/usage/decision_boundary.md). **Reference:** [Draw a classifier's decision boundary](../../../docs/user-guide/evaluation/decision-boundary.md).
 
 Two classifiers, each fitted on training rows and run on separate test rows
 by a Classic Model Predictor. A Plot node on each classifier's **Model**
@@ -58,6 +58,12 @@ Things to try:
 - **Rows on top > Training sample**: the 320 training rows instead.
 - On the segments plot, **X** `age` and **Y** `spend`, then **The others
   held at > A row** and a training row number.
+
+The segments half will move to a Standard Scaler and an SVM (RBF), the
+scale fitted on the training rows and applied to the test rows, once the
+graph can carry a fitted scale from one branch to the other. On these raw
+columns an SVM gets 15 of the 62 test rows wrong (`spend` outweighs the
+other measures), so Naive Bayes stands in until then.
 
 The SVM is fitted with **Probability columns** on; without them it gives
 classes only and the plot shades by class. Both classifiers fit on every

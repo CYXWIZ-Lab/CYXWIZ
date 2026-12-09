@@ -31,7 +31,7 @@ training:
   synced_at: 202a19691
 
 evaluation:
-  code: [cyxwiz-engine/src/gui/data_studio/results_view*, cyxwiz-engine/src/gui/data_studio/test_*, cyxwiz-engine/src/gui/data_studio/folds_view*, cyxwiz-engine/src/core/test_*, cyxwiz-engine/src/core/data_studio_results*, cyxwiz-engine/src/core/cross_validation_*, cyxwiz-engine/src/core/model_explain*, cyxwiz-engine/src/core/model_evaluation*, cyxwiz-engine/src/core/feature_importance*, cyxwiz-engine/src/core/language_model_generation*, cyxwiz-engine/src/core/plot/**, cyxwiz-engine/src/gui/panels/feature_importance*, cyxwiz-engine/src/gui/panels/language_model_generation*, cyxwiz-engine/src/gui/dashboard/**]
+  code: [cyxwiz-engine/src/gui/data_studio/results_view*, cyxwiz-engine/src/gui/data_studio/test_*, cyxwiz-engine/src/gui/data_studio/folds_view*, cyxwiz-engine/src/core/test_*, cyxwiz-engine/src/core/data_studio_results*, cyxwiz-engine/src/core/cross_validation_*, cyxwiz-engine/src/core/model_explain*, cyxwiz-engine/src/core/model_evaluation*, cyxwiz-engine/src/core/feature_importance*, cyxwiz-engine/src/core/language_model_generation*, cyxwiz-engine/src/core/plot/**, cyxwiz-engine/src/gui/panels/feature_importance*, cyxwiz-engine/src/gui/panels/language_model_generation*, cyxwiz-engine/src/gui/dashboard/**, examples/cyxgraph/decision_boundary/**]
   synced_at: 202a19691
 
 deployment:
