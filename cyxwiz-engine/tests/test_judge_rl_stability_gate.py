@@ -20,7 +20,8 @@ import judge_rl_stability_gate as judge  # noqa: E402
 
 FAILURES = []
 
-# SB3's ten recorded seeds: 9 of 10 reach 950, range 120,832-229,376
+# SB3's ten seeds on MuJoCo 3.17.0 (now the reference file's history): 9 of 10 reach 950,
+# range 120,832-229,376
 SB3_TEN = [161792, 120832, 135168, 120832, 200704, 126976, 120832, None, 229376, 124928]
 
 
@@ -83,11 +84,11 @@ def CommandLine() -> None:
         root = Path(scratch)
         reference = root / "reference"
         reference.mkdir()
-        sb3 = {"versions": {"mujoco": "test"}, "tasks": [
+        sb3 = {"versions": {"mujoco": "test"}, "columns": ["time/total_timesteps", "rollout/ep_rew_mean"], "tasks": [
             {"id": "InvertedPendulum-v5", "target": 950.0,
              "runs": [{"seed": s, "reached_target_at": a, "updates": [[300000, 960.0]]}
                       for s, a in Seeds(SB3_TEN).items()]},
-            {"id": "HalfCheetah-v5", "target": 4800.0,
+            {"id": "HalfCheetah-v5", "target": 4800.0, "total_timesteps": 1000000,
              "runs": [{"seed": s, "reached_target_at": None, "updates": [[1000448, f]]}
                       for s, f in Seeds([2973.2, 4651.1, 4660.6]).items()]}]}
         (reference / "ppo_sb3_curves.json").write_text(json.dumps(sb3), encoding="utf-8")
@@ -127,6 +128,22 @@ def CommandLine() -> None:
         (cheetah / "s3.json").write_text(json.dumps(Report("HalfCheetah-v5", 3, None, 3000.0)), encoding="utf-8")
         code, text = Run(cheetah, reference, configs)
         Check(code == 1 and "FAIL PPO HalfCheetah-v5" in text, "a seed below 80 % of SB3's mean final return fails")
+        (cheetah / "s3.json").write_text(json.dumps(Report("HalfCheetah-v5", 3, None, None, "Stopped")),
+                                         encoding="utf-8")
+        code, text = Run(cheetah, reference, configs)
+        Check(code == 1 and "did not finish" in text and "Stopped" in text,
+              "a stopped run fails its group and is named, not judged by its partial return")
+        capped = dict(Report("HalfCheetah-v5", 3, None, 5100.0), total_timesteps=200000)
+        (cheetah / "s3.json").write_text(json.dumps(capped), encoding="utf-8")
+        code, text = Run(cheetah, reference, configs)
+        Check(code == 1 and "smaller step budget" in text, "a run on a capped step budget fails its group")
+        (cheetah / "s3.json").write_text(json.dumps(Report("HalfCheetah-v5", 3, None, 5100.0)), encoding="utf-8")
+        (cheetah / "s3_again.json").write_text(json.dumps(Report("HalfCheetah-v5", 3, None, 5100.0)), encoding="utf-8")
+        try:
+            Run(cheetah, reference, configs)
+            Check(False, "two reports for one seed are refused")
+        except SystemExit as refused:
+            Check("two reports" in str(refused), "two reports for one seed are refused")
 
 
 def main() -> int:

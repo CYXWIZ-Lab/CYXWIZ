@@ -22,7 +22,8 @@ lowest seed.
 
 A group needs at least as many finished seeds as SB3 recorded for the task (ten for
 InvertedPendulum). A report still "Running" (a run cut off) is not finished; a run that left its
-expected compute path ("Wrong compute path: ...") fails its group. Prints one line per group (and
+expected compute path ("Wrong compute path: ..."), a run that failed or was stopped (any outcome but
+"Finished"), and a run with a smaller step budget than SB3's (CYXWIZ_GATE_STEPS) fail their group. Prints one line per group (and
 one per reported seed) and exits 1 when any group fails or is incomplete. Only the PPO gate is
 judged here: SAC, TD3 and DQN reports are refused, their gates keep their own rules
 (docs/usage/rl_training.md).
@@ -115,8 +116,14 @@ def Judge(reports: list, reference: dict, configs: dict) -> int:
         if str(report["learner"]).upper() != "PPO":
             raise SystemExit(f"{report['learner']} report ({report['task']} seed {report['seed']}): only the PPO "
                              "gate is judged here")
-        groups.setdefault((report["task"], DeviceKind(report)), {})[int(report["seed"])] = report
+        group = groups.setdefault((report["task"], DeviceKind(report)), {})
+        seed = int(report["seed"])
+        if seed in group:
+            raise SystemExit(f"two reports for PPO {report['task']} {DeviceKind(report)} seed {seed}: "
+                             "judge one report per seed")
+        group[seed] = report
     failed = 0
+    return_column = reference["columns"].index("rollout/ep_rew_mean")
     for (task, device), runs in sorted(groups.items()):
         label = f"PPO {task} {device}"
         config = configs.get(f"ppo {task}")
@@ -134,12 +141,26 @@ def Judge(reports: list, reference: dict, configs: dict) -> int:
                   f"({finished[off_path[0]]['outcome']})")
             failed += 1
             continue
+        not_done = sorted(s for s, r in finished.items() if r.get("outcome") != "Finished")
+        if not_done:
+            print(f"FAIL {label}: seeds {not_done} did not finish "
+                  f"({'; '.join(str(finished[s].get('outcome')) for s in not_done)})")
+            failed += 1
+            continue
+        short = sorted(s for s, r in finished.items()
+                       if r.get("total_timesteps") is not None and sb3.get("total_timesteps") is not None
+                       and int(r["total_timesteps"]) < int(sb3["total_timesteps"]))
+        if short:
+            print(f"FAIL {label}: seeds {short} ran a smaller step budget than SB3's "
+                  f"{int(sb3['total_timesteps']):,}")
+            failed += 1
+            continue
         if config.get("stops_at_return") is not None:
             verdict = JudgeReach({s: r.get("reached_target_at") for s, r in finished.items()},
                                  [run["reached_target_at"] for run in sb3["runs"]], float(sb3["target"]))
         else:
             verdict = JudgeFinalReturn({s: float(r["final_mean_return"]) for s, r in finished.items()},
-                                       [float(run["updates"][-1][1]) for run in sb3["runs"]])
+                                       [float(run["updates"][-1][return_column]) for run in sb3["runs"]])
         print(f"{'PASS' if verdict.passed else 'FAIL'} {label}: {verdict.line}")
         for line in verdict.reported:
             print(f"     {line}")

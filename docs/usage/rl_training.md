@@ -462,7 +462,8 @@ On 2026-11-09 with the tuned settings (SB3 recorded on MuJoCo 4.0.1, 2026-12-09)
 
 The Engine's HalfCheetah runs above were made on MuJoCo 3.17.0 and are not yet
 repeated on 4.0.1. Against SB3's 4.0.1 runs the gate's bar is 3,936.7 (80 % of
-their mean, 4,920.8), and seed 3's 3,787.0 lies below it.
+their mean, 4,920.8), and seed 3's 3,787.0 lies below it; the seeds' mean,
+4,516.9, is also below SB3's lowest seed, 4,812.0.
 
 SAC, 2026-11-18/19, seeds 1-3 on CUDA (a GTX 1050 Ti, `cyxwiz-rl-stability-gate --sac`):
 
@@ -523,8 +524,9 @@ group fails:
 - **HalfCheetah-v5** (the run goes its whole 1,000,000 steps) passes when
   every seed's final mean return is at least 80 % of SB3's mean final return
   and the seeds' mean is at least SB3's lowest seed.
-- A group with fewer finished seeds than SB3 recorded, or a run that left
-  its expected compute path, fails.
+- A group with fewer finished seeds than SB3 recorded fails, and so does a
+  run that left its expected compute path, failed or was stopped, or ran a
+  smaller step budget than SB3's. Two reports for one seed are refused.
 
 The judge takes PPO reports only. The SAC and TD3 gates are judged by hand
 from their reports: on InvertedPendulum the share of seeds reaching 950 is
