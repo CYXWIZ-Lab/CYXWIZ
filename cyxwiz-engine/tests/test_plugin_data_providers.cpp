@@ -257,7 +257,7 @@ int main() {
         const auto open = key == std::string::npos ? key : manifest.find('"', manifest.find(':', key));
         const auto close = open == std::string::npos ? open : manifest.find('"', open + 1);
         Check(close != std::string::npos, "the example plugin.json declares an api_version");
-        manifest.replace(open, close - open + 1, "\"1.2.0\"");
+        if (close != std::string::npos) manifest.replace(open, close - open + 1, "\"1.2.0\"");
         Write(old_dir / "plugin.json", manifest);
     }
     Check(manager.LoadPlugin(old_dir), "the API 1.2 copy loads");

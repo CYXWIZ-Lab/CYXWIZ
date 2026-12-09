@@ -37,8 +37,9 @@ Engine's own words.
   `platforms` entry must exist at that path (for example
   `bin/my_nodes.dll`).
 - `api_version` must have the Engine's major number and a minor number no
-  higher than the Engine's (1.5 today), or older than 1.5: a plugin built
-  before 1.5 is rebuilt, because the plugin manifest changed shape then.
+  higher than the Engine's (1.5 today).
+- A plugin library built against plugin API 1.4 or older is refused: the
+  plugin manifest changed shape in 1.5. Rebuild it against this SDK.
 - **Install...** shows why a plugin did not load: *Failed to load plugin
   from &lt;folder&gt;: &lt;reason&gt;*. **Refresh** and startup write the
   reason to the **Console**. A plugin that loaded but failed to start shows

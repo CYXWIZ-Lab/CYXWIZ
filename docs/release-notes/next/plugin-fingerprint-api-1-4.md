@@ -2,4 +2,4 @@ kind: fixed
 area: extending
 page: sdk/guides/trainable-nodes.md
 
-A plugin's build fingerprint now reports plugin API 1.4 (`api=1.4`), the version the Engine provides, instead of 1.3. Plugins built against API 1.2 or 1.3 still load; a plugin built with this SDK is refused by an Engine that provides API 1.3, with the reason, instead of loading interfaces that Engine does not have.
+A plugin's build fingerprint now reports the plugin API the Engine provides (`api=1.5` in this release; it reported 1.3 while the Engine provided 1.4). A plugin built with this SDK is refused by an Engine that provides an older API, with the reason, instead of loading interfaces that Engine does not have. Plugins built before API 1.5 are refused too and must be rebuilt (see the note on the retired `signature` field).
