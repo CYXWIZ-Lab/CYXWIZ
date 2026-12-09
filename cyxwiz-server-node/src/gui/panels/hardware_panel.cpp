@@ -217,8 +217,6 @@ void HardwarePanel::Render() {
     // Update hardware info
     Update();
 
-    ImVec2 content_size = ImGui::GetContentRegionAvail();
-
     // Main scrollable area
     if (ImGui::BeginChild("HardwareContent", ImVec2(0, 0), false)) {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, 12));
