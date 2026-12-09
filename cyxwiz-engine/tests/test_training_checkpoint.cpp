@@ -49,6 +49,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -729,6 +730,37 @@ void TestBestRestoreAgainstPyTorch(const fs::path& work, const fs::path& fixture
     std::cout << "PASS: a restored best continues as PyTorch's load_state_dict does\n";
 }
 
+// A paused run stopped with a checkpoint keeps the batch it paused on (the
+// GUI's Pause, then Stop and keep a checkpoint): the stop ends the wait for
+// the pause, and that end saves the checkpoint as a stop between batches
+// does. Before, it ended the epoch with nothing saved.
+void TestStopWhilePaused(const fs::path& work) {
+    auto config = MakeNoiseConfig();
+    config.save_best_checkpoint = false;
+    config.early_stopping_patience = 0;
+    const auto dataset = MakeNoiseDataset();
+    const fs::path folder = work / "paused";
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+    executor.SetRunFolder(folder);
+    executor.EnableResumeCheckpoints({"paused"}, 100);
+    std::thread stopper;
+    executor.Train(3, config.batch_size, [&](int epoch, int batch, int, float, float) {
+        if (epoch != 2 || batch != 2 || stopper.joinable()) return;
+        executor.Pause();
+        stopper = std::thread([&executor] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            executor.StopWithCheckpoint();
+        });
+    });
+    if (stopper.joinable()) stopper.join();
+    const auto m = executor.GetMetrics();
+    const fs::path checkpoint = folder / cyxwiz::TrainingResumeCheckpointName(2, 2);
+    Check(m.terminal_status == "cancelled" && fs::exists(checkpoint / "manifest.json"),
+          "a run paused at epoch 2's batch 2 and stopped with a checkpoint keeps " + checkpoint.filename().string() +
+              " (" + m.terminal_status + ", last checkpoint '" +
+              fs::path(m.last_resume_checkpoint).filename().string() + "')");
+}
+
 // The resume checks the plan (TOFIX242 2.6f). A first part trains 2 epochs of
 // the noise run (its identity names a data file); each case resumes its
 // epoch-end checkpoint with one thing changed.
@@ -885,6 +917,7 @@ int main(int, char** argv) {
     TestFormatOne(work);
     TestBestAcrossResume(work);
     TestResumePlan(work);
+    TestStopWhilePaused(work);
     TestBestRestoreAgainstPyTorch(work, FixturePath(argv[0]));
 
     fs::remove_all(work);

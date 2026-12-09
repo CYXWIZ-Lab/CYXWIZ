@@ -2895,17 +2895,16 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     TrainingStepInput step;
     bool stopped = false;  // the pass ended before its last batch
     while (!batches.Complete()) {
-        if (ShouldStop()) {
+        // A stop between batches, or one that ends a pause (WaitWhilePaused
+        // returns false): the same stop, so a paused run stopped with a
+        // checkpoint keeps the batch it paused on.
+        if (ShouldStop() || !WaitWhilePaused()) {
             // Keep the work done so far in this epoch (TOFIX118 gap 6): only
             // on a completed optimizer step, like the periodic checkpoint.
             if (checkpoint_on_stop_.load() && resume_enabled_ && batch_num > 0 &&
                 gradient_accumulated_batches_ == 0) {
                 SaveResumeCheckpoint(epoch - 1, progress_now());
             }
-            stopped = true;
-            break;
-        }
-        if (!WaitWhilePaused()) {
             stopped = true;
             break;
         }
