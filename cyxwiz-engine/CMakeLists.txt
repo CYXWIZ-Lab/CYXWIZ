@@ -1302,6 +1302,24 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(cyxwiz-engine PRIVATE util)
 endif()
 
+# The node templates beside the executables (bin/ or bin/<config>/), kept equal
+# to the source before the Engine or tool_node_reference_dump builds: the
+# resource copy below never removes a template deleted from the source, which
+# would put retired nodes into the Engine and into the node reference.
+get_property(_cyxwiz_templates_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(_cyxwiz_templates_multi_config)
+    set(_cyxwiz_templates_dir "${CMAKE_BINARY_DIR}/bin/$<CONFIG>/resources/node_templates")
+else()
+    set(_cyxwiz_templates_dir "${CMAKE_BINARY_DIR}/bin/resources/node_templates")
+endif()
+add_custom_target(cyxwiz-node-templates
+    COMMAND ${CMAKE_COMMAND} "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/resources/node_templates"
+            "-DDEST=${_cyxwiz_templates_dir}" -P "${CMAKE_SOURCE_DIR}/cmake/CyxWizSyncFolder.cmake"
+    COMMENT "Syncing node templates..."
+    VERBATIM
+)
+add_dependencies(cyxwiz-engine cyxwiz-node-templates)
+
 # Copy resources to build directory (use cyxwiz-engine's resources, not root)
 add_custom_command(TARGET cyxwiz-engine POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
@@ -3108,16 +3126,9 @@ set_target_properties(tool_node_reference_dump PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 # The registry reads template nodes beside the executable (not the working
-# folder): copy them, so a build of only this tool still sees every node.
-# Empty the copy first: a template file deleted from the source would
-# otherwise stay in the build tree and put retired nodes into the reference.
-add_custom_command(TARGET tool_node_reference_dump POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E rm -rf
-    $<TARGET_FILE_DIR:tool_node_reference_dump>/resources/node_templates
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-    ${CMAKE_CURRENT_SOURCE_DIR}/resources/node_templates
-    $<TARGET_FILE_DIR:tool_node_reference_dump>/resources/node_templates
-)
+# folder): cyxwiz-node-templates puts them there, so a build of only this
+# tool still sees every node, and never a template deleted from the source.
+add_dependencies(tool_node_reference_dump cyxwiz-node-templates)
 if(Python3_EXECUTABLE)
     add_test(NAME node_reference_docs
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/docs/generate_node_reference.py"
