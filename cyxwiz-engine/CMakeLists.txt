@@ -3109,7 +3109,11 @@ set_target_properties(tool_node_reference_dump PROPERTIES
 )
 # The registry reads template nodes beside the executable (not the working
 # folder): copy them, so a build of only this tool still sees every node.
+# Empty the copy first: a template file deleted from the source would
+# otherwise stay in the build tree and put retired nodes into the reference.
 add_custom_command(TARGET tool_node_reference_dump POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E rm -rf
+    $<TARGET_FILE_DIR:tool_node_reference_dump>/resources/node_templates
     COMMAND ${CMAKE_COMMAND} -E copy_directory
     ${CMAKE_CURRENT_SOURCE_DIR}/resources/node_templates
     $<TARGET_FILE_DIR:tool_node_reference_dump>/resources/node_templates
