@@ -23,6 +23,7 @@
 #include "../core/dashboard/dashboard_model.h"
 #include "../core/plot/plot_model.h"
 #include "plot/plot_image_source.h"
+#include "plot/plot_window.h"
 #include "../core/transformer_configuration_policy.h"
 #include "icons.h"
 #include "ui_buttons.h"
@@ -1142,7 +1143,7 @@ void Properties::RenderViewSettings(MLNode& node) {
                                                       entry ? entry->ShownClassNames() : std::vector<std::string>());
                 image_plot = true;
             } else {
-                rows = cyxwiz::plot::SpecSummary(spec);
+                rows = cyxwiz::plot::SpecSummary(spec, cyxwiz::plot::UserBoundaryDefaults());
             }
         }
     } else {

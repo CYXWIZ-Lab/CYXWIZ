@@ -170,12 +170,15 @@ std::vector<std::pair<std::string, std::string>> ImageSpecSummary(const PlotSpec
     return rows;
 }
 
-std::vector<std::pair<std::string, std::string>> SpecSummary(const PlotSpec& s) {
+std::vector<std::pair<std::string, std::string>> SpecSummary(const PlotSpec& s, const BoundaryDefaults& boundary_defaults) {
     std::vector<std::pair<std::string, std::string>> rows;
     const KindInfo& k = Info(s.kind);
     rows.push_back({"Type", std::string(k.label) + " (" + GroupLabel(k.group) + ")"});
     if (s.kind == Kind::DecisionBoundary) {
-        // The model's settings in words; a 0 (default) says so.
+        // The model's settings in words: the value in use, "(default)" when it
+        // is the user's default rather than the node's own.
+        const BoundarySettings r = ResolveBoundarySettings(s, boundary_defaults);
+        const auto note = [](bool own) { return own ? std::string() : std::string(" (default)"); };
         const bool pca = s.boundary_view == BoundaryView::PcaMap;
         rows.push_back({"View", pca ? "PCA map of the rows" : "Slice"});
         if (!pca) {
@@ -183,15 +186,16 @@ std::vector<std::pair<std::string, std::string>> SpecSummary(const PlotSpec& s) 
             rows.push_back({"Features", s.x_column.empty() && y.empty() ? std::string("the model's first two")
                                                                         : (s.x_column.empty() ? "first" : s.x_column) + " and " +
                                                                               (y.empty() ? "second" : y)});
-            rows.push_back({"Shading", s.boundary_shading == 1 ? "Class" : s.boundary_shading == 2 ? "Probability" : "default"});
+            rows.push_back({"Shading", std::string(r.shading == BoundaryShading::Probability ? "Probability" : "Class") +
+                                           note(s.boundary_shading != 0)});
             rows.push_back({"Others held at", s.boundary_held == BoundaryHeld::Median
                                                   ? std::string("their training median")
                                                   : "training row " + Thousands(static_cast<long long>(s.boundary_held_row)) +
                                                         (s.boundary_held_values.empty() ? "" : ", with typed values")});
-            rows.push_back({"Grid", s.boundary_grid > 0 ? std::to_string(s.boundary_grid) + " a side" : std::string("default")});
+            rows.push_back({"Grid", std::to_string(r.grid) + " a side" + note(s.boundary_grid > 0)});
         }
-        rows.push_back({"Rows on top", std::string(s.boundary_rows == 1 ? "Test rows" : s.boundary_rows == 2 ? "Training sample" : "default") +
-                                           (s.boundary_only_wrong ? ", only the wrong ones" : "")});
+        rows.push_back({"Rows on top", std::string(r.rows == BoundaryRowsOnTop::Training ? "Training sample" : "Test rows") +
+                                           note(s.boundary_rows != 0) + (s.boundary_only_wrong ? ", only the wrong ones" : "")});
         if (!s.title.empty()) rows.push_back({"Title", s.title});
         return rows;
     }

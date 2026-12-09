@@ -356,8 +356,24 @@ int main() {
         };
         Check(find("Type") == "Decision boundary (Model results)" && find("Features") == "age and spend" &&
                   find("Others held at") == "training row 12, with typed values" && find("Grid") == "250 a side" &&
-                  find("Rows on top") == "Test rows, only the wrong ones",
+                  find("Rows on top") == "Test rows, only the wrong ones" && find("Shading") == "Probability",
               "decision boundary settings in words");
+        // Left to the defaults: the value in use, marked.
+        PlotSpec fresh;
+        fresh.kind = Kind::DecisionBoundary;
+        auto fresh_rows = SpecSummary(fresh);
+        const auto value_of = [](const std::vector<std::pair<std::string, std::string>>& r, const std::string& key) {
+            for (const auto& [k, v] : r)
+                if (k == key) return v;
+            return std::string();
+        };
+        Check(value_of(fresh_rows, "Shading") == "Probability (default)" && value_of(fresh_rows, "Grid") == "200 a side (default)" &&
+                  value_of(fresh_rows, "Rows on top") == "Test rows (default)",
+              "decision boundary defaults in words: " + value_of(fresh_rows, "Shading") + " / " + value_of(fresh_rows, "Grid"));
+        fresh_rows = SpecSummary(fresh, defaults);
+        Check(value_of(fresh_rows, "Shading") == "Class (default)" && value_of(fresh_rows, "Grid") == "120 a side (default)" &&
+                  value_of(fresh_rows, "Rows on top") == "Training sample (default)",
+              "the user's defaults in words");
     }
     std::cout << "plot model: 42 kinds, colour scales, settings in words, spec JSON round trip and refusals, rows and colour mode, missing columns, labels, "
                  "stats. OK\n";

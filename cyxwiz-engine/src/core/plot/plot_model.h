@@ -316,7 +316,10 @@ std::string MissingEncoding(const PlotSpec& spec);
 // "Surface"), ("Data", "grid columns V1 .. V61 (61)"), ("Rows", ...),
 // ("Colour", "Viridis"), ("View", ...), ("Title", ...); rows that say
 // nothing (all rows, the theme) are left out.
-std::vector<std::pair<std::string, std::string>> SpecSummary(const PlotSpec& spec);
+// A decision boundary gives the value in use of each setting left to the
+// user's defaults (`boundary_defaults`), marked "(default)".
+std::vector<std::pair<std::string, std::string>> SpecSummary(const PlotSpec& spec,
+                                                             const BoundaryDefaults& boundary_defaults = BoundaryDefaults{});
 
 // Whether the drawn data is all of it (TOFIX134: nothing is cut silently).
 struct DataLabel {
