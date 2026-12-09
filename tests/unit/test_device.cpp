@@ -2747,6 +2747,13 @@ TEST_CASE("Device enumeration", "[device]") {
         }
         CHECK_FALSE(device.name.empty());
         CHECK(device.name_known != device.name_is_fallback);
+        // The precisions come from ArrayFire for every selectable device;
+        // ArrayFire's CPU backend always has float64.
+        CHECK(device.supports_fp64_known);
+        CHECK(device.supports_fp16_known);
+        if (device.type == cyxwiz::DeviceType::CPU) {
+            CHECK(device.supports_fp64);
+        }
         if (!device.memory_total_known) {
             CHECK(device.memory_total == 0);
         }
@@ -2817,8 +2824,23 @@ TEST_CASE("Direct device metadata query targets the requested backend and restor
     CHECK(info.device_id == other->device_id);
     CHECK(info.backend_available);
     CHECK(info.device_selectable);
+    CHECK(info.supports_fp64_known);
+    CHECK(info.supports_fp64 == other->supports_fp64);
     CHECK(af::getActiveBackend() == AF_BACKEND_CPU);
     CHECK(af::getDevice() == 0);
+}
+
+TEST_CASE("Device precision flags agree with ArrayFire on the active device",
+          "[device][arrayfire][precision]") {
+    const cyxwiz::Device* current = cyxwiz::Device::GetCurrentDevice();
+    REQUIRE(current != nullptr);
+    const bool has_double = af::isDoubleAvailable(af::getDevice());
+    const bool has_half = af::isHalfAvailable(af::getDevice());
+    const auto info = current->GetInfo();
+    CHECK(info.supports_fp64_known);
+    CHECK(info.supports_fp64 == has_double);
+    CHECK(info.supports_fp16_known);
+    CHECK(info.supports_fp16 == has_half);
 }
 
 TEST_CASE("oneAPI discovery survives unsupported metadata",

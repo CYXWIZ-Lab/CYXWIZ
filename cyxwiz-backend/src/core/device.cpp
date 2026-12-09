@@ -244,6 +244,22 @@ DeviceInfo QuerySelectedArrayFireDeviceInfo(DeviceType type, int device_id) {
         }
     }
 
+    // The precisions ArrayFire computes in on this device: the same answer the
+    // analysis code reads before choosing float64 or float32
+    // (algorithms/arrayfire_host_values.h, DeviceHasDouble).
+    try {
+        info.supports_fp64 = af::isDoubleAvailable(device_id);
+        info.supports_fp64_known = true;
+    } catch (const af::exception&) {
+        info.supports_fp64_known = false;
+    }
+    try {
+        info.supports_fp16 = af::isHalfAvailable(device_id);
+        info.supports_fp16_known = true;
+    } catch (const af::exception&) {
+        info.supports_fp16_known = false;
+    }
+
     detail::EnrichSelectedDeviceIdentity(info);
 
     return info;
