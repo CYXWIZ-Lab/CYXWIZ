@@ -1280,6 +1280,9 @@ private:
     // press moved nodes (a node, a selection, a frame with its nodes).
     std::optional<GraphSnapshot> press_snapshot_;
     uint64_t press_snapshot_generation_ = 0;
+    // The last frame the canvas was drawn: after a gap a press begun before
+    // it is over (its release was not seen).
+    int canvas_drawn_frame_ = -1;
     struct PendingSubgraphRequest {
         int subgraph_id = -1;
         SubgraphRequest request = SubgraphRequest::Expand;

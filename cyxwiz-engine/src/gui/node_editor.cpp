@@ -56,6 +56,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <imnodes.h>
+#include <imnodes_internal.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cstdio>
@@ -441,6 +442,18 @@ void NodeEditor::Render() {
 
         canvas_size_ = ImGui::GetContentRegionAvail();
         canvas_origin_ = ImGui::GetCursorScreenPos();
+        // The canvas was not drawn last frame (a node's dialog docked over its
+        // tab by a double-click, another tab chosen during a press): ImNodes
+        // never saw that press's release, and the node drag it began moved the
+        // selected nodes to the pointer when the canvas came back (a Data
+        // Input jumped to the top left after its dialog's OK, with an undo
+        // step). Such a press ends here.
+        const int frame = ImGui::GetFrameCount();
+        if (canvas_drawn_frame_ >= 0 && frame - canvas_drawn_frame_ > 1) {
+            editor_context_->ClickInteraction.Type = ImNodesClickInteractionType_None;
+            press_snapshot_.reset();
+        }
+        canvas_drawn_frame_ = frame;
         ImNodes::BeginNodeEditor();
 
         // Moving the view while the left button is down (the second press of
