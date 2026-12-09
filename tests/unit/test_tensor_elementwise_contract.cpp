@@ -335,7 +335,8 @@ TEST_CASE("Tensor elementwise finite extremes and invalid domains follow PyTorch
     // keeps NaN. On an Intel GPU (Iris Xe, OpenCL and oneAPI, ArrayFire 3.10;
     // scripts/arrayfire_probes/oneapi_signed_zero) sin(-0) gives +0 and
     // af::max / af::min drop a NaN (clip of NaN gives the bound): both warn
-    // there instead of failing; the NaN one is in KNOWN_ISSUES.md.
+    // there instead of failing (so does abs(INT32_MIN), which saturates); the
+    // NaN one is in KNOWN_ISSUES.md.
     const cyxwiz::Device* device = cyxwiz::Device::GetCurrentDevice();
     const cyxwiz::DeviceInfo info = device ? device->GetInfo() : cyxwiz::DeviceInfo{};
     const bool intel_gpu = info.type != cyxwiz::DeviceType::CPU && info.name.find("Intel") != std::string::npos;
@@ -344,7 +345,7 @@ TEST_CASE("Tensor elementwise finite extremes and invalid domains follow PyTorch
             INFO(what);
             REQUIRE(holds);
         } else if (!holds) {
-            WARN("Intel GPU (" + info.name + "): " + what + " differs from PyTorch (ArrayFire)");
+            WARN("Intel GPU (" + info.name + "): ArrayFire does not give PyTorch's " + what);
         }
     };
     REQUIRE(std::isnan(sine.ReadData<float>()[0]));
@@ -389,8 +390,10 @@ TEST_CASE("Tensor elementwise finite extremes and invalid domains follow PyTorch
     REQUIRE((integers * integer_multiplier).ReadData<int32_t>()[1] == -2);
     REQUIRE((-integers).ReadData<int32_t>()[0] ==
             (std::numeric_limits<int32_t>::min)());
-    REQUIRE(integers.Abs().ReadData<int32_t>()[0] ==
-            (std::numeric_limits<int32_t>::min)());
+    // abs(INT32_MIN) wraps to INT32_MIN in PyTorch; the Intel GPU saturates to INT32_MAX.
+    expect_or_warn_on_intel_gpu(integers.Abs().ReadData<int32_t>()[0] ==
+                                    (std::numeric_limits<int32_t>::min)(),
+                                "abs(INT32_MIN) = INT32_MIN");
     REQUIRE(integers.Pow(exponents).ReadData<int32_t>()[2] ==
             (std::numeric_limits<int32_t>::min)());
     REQUIRE(integers.Clip(2.0f, 1.0f).GetDataType() ==
