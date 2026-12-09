@@ -567,8 +567,11 @@ void Console::RenderInspectorFilters(const cyxwiz::RuntimeLogInspectorResult *re
       if (!OpenPathWithSystem(log_file_path_, false))
         SetLogsNotice("Could not open " + log_file_path_.string());
     }
-    Tooltip(log_exists ? log_file_path_.string().c_str()
-                       : "engine_log.txt was not found in the logs folder.");
+    // This Engine's own log (engine_log.txt, or engine_log-2.txt for a second one)
+    const std::string missing_log =
+        (log_file_path_.empty() ? std::string("The log file") : log_file_path_.filename().string()) +
+        " was not found in the logs folder.";
+    Tooltip(log_exists ? log_file_path_.string().c_str() : missing_log.c_str());
     if (ImGui::MenuItem("Show log file in folder", nullptr, false, log_exists)) {
       if (!OpenPathWithSystem(log_file_path_, true))
         SetLogsNotice("Could not open the log folder");

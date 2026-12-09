@@ -47,7 +47,8 @@ An Engine started with a local or test catalog
 (`cyxwiz-engine --metadata-root <folder>`, with `--offline` for packages from
 that folder only) gives the installer it opens the same catalog: its
 **Install add-on...**, **Repair add-on...** and **Uninstall add-on...**
-buttons pass `--metadata-root <folder>` (and `--offline`) on. A relative
+buttons, and the compute packs' **Open CyxWiz Installer...**, **Install...**
+and **Update...**, pass `--metadata-root <folder>` (and `--offline`) on. A relative
 folder is taken from the folder the Engine was started in. An Engine started
 without them passes nothing, and the installer uses its own catalog.
 

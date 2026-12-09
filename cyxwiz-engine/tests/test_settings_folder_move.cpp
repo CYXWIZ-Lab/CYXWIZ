@@ -125,9 +125,12 @@ int main() {
         Write(home / ".cyxwiz" / "Engine" / "session.json", "new");
         Write(home / ".config" / "cyxwiz" / "recent_projects.json", "old recent");
         Write(home / ".cyxwiz" / "recent_projects.json", "new recent");
+        Write(home / ".cyxwiz" / "Engine" / "session.json.moving", "cut short");  // an interrupted start's copy
         const auto lines = cyxwiz::core::MoveLegacySettingsFiles(
             cyxwiz::core::LegacySettingsFiles(UserFolderPlatform::Linux, Home(home)));
         Check(Read(home / ".cyxwiz" / "Engine" / "session.json") == "new", "the settings folder's sign-in is kept");
+        Check(!fs::exists(home / ".cyxwiz" / "Engine" / "session.json.moving"),
+              "a copy an interrupted start left beside it is removed");
         Check(!fs::exists(home / ".config" / "cyxwiz" / "engine"),
               "the older sign-in (a credential) is removed, with its emptied folder");
         Check(Read(home / ".cyxwiz" / "recent_projects.json") == "new recent" &&
@@ -157,6 +160,19 @@ int main() {
         Check(cyxwiz::core::PrepareOwnerOnlyFile(file, error) && OwnerOnly(file) && OwnerOnly(file.parent_path()) &&
                   Read(file) == "token",
               "an existing readable one (0644 in 0755) is made owner-only again, its content kept: " + error);
+
+        // A link put where the sign-in goes is refused, and what it points at is not changed
+        const fs::path target = scratch / "private" / "elsewhere.txt";
+        Write(target, "other");
+        fs::permissions(target, fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read |
+                                    fs::perms::others_read,
+                        fs::perm_options::replace);
+        const fs::path link = file.parent_path() / "linked.json";
+        fs::create_symlink(target, link);
+        std::string link_error;
+        Check(!cyxwiz::core::PrepareOwnerOnlyFile(link, link_error) && !link_error.empty(),
+              "a link in the sign-in's place is refused: " + link_error);
+        Check(!OwnerOnly(target) && Read(target) == "other", "the file it points at keeps its mode and content");
 #endif
     }
 

@@ -337,7 +337,8 @@ std::string AuthClient::GetTokenStoragePath() const {
     const auto path = cyxwiz::core::SignInFile(cyxwiz::CurrentUserFolders());
     if (path.empty()) return {};
     std::string error;
-    if (!cyxwiz::core::PrepareOwnerOnlyFolder(path.parent_path(), error))
+    static std::atomic<bool> folder_warned{false};  // called at each refresh: said once
+    if (!cyxwiz::core::PrepareOwnerOnlyFolder(path.parent_path(), error) && !folder_warned.exchange(true))
         spdlog::warn("Sign-in folder: {}", error);
     return path.string();
 }
@@ -406,10 +407,14 @@ bool AuthClient::SaveSession() {
             };
         }
 
-        // Owner read/write only before the token is written (Linux, macOS)
+        // Owner read/write only before the token is written (Linux, macOS). On
+        // a file system without Unix permissions (FAT, exFAT, some network
+        // shares) that cannot be done: the sign-in is then not kept, said once.
         std::string private_error;
         if (!cyxwiz::core::PrepareOwnerOnlyFile(path, private_error)) {
-            spdlog::error("The sign-in is not saved: {}", private_error);
+            static std::atomic<bool> save_warned{false};
+            if (!save_warned.exchange(true))
+                spdlog::warn("The sign-in is not kept between starts: {}", private_error);
             return false;
         }
         std::ofstream file(path, std::ios::trunc);

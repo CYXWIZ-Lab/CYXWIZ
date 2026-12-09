@@ -1,7 +1,16 @@
 #include "settings_folder_move.h"
 
-#include <fstream>
 #include <system_error>
+
+#ifdef _WIN32
+#include <fstream>
+#else
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace cyxwiz::core {
 
@@ -34,6 +43,7 @@ bool PrepareOwnerOnlyFolder(const fs::path& folder, std::string& error) {
 
 bool PrepareOwnerOnlyFile(const fs::path& file, std::string& error) {
     if (!PrepareOwnerOnlyFolder(file.parent_path(), error)) return false;
+#ifdef _WIN32
     std::error_code ec;
     if (!fs::exists(fs::symlink_status(file, ec))) {
         std::ofstream create(file, std::ios::app);
@@ -42,11 +52,20 @@ bool PrepareOwnerOnlyFile(const fs::path& file, std::string& error) {
             return false;
         }
     }
-#ifndef _WIN32
-    ec.clear();
-    fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
-    if (ec) {
-        error = "cannot make " + file.string() + " owner-only (" + ec.message() + ")";
+#else
+    // Created 0600 (never readable by others, even for a moment), a link in
+    // its place refused (O_NOFOLLOW), and an existing file set to 0600
+    // through the same descriptor
+    const int fd = ::open(file.c_str(), O_CREAT | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR);
+    if (fd < 0) {
+        error = "cannot create " + file.string() + " (" + std::strerror(errno) + ")";
+        return false;
+    }
+    const bool private_mode = ::fchmod(fd, S_IRUSR | S_IWUSR) == 0;
+    const int chmod_errno = errno;
+    ::close(fd);
+    if (!private_mode) {
+        error = "cannot make " + file.string() + " owner-only (" + std::strerror(chmod_errno) + ")";
         return false;
     }
 #endif
@@ -71,14 +90,22 @@ std::vector<LegacySettingsFile> LegacySettingsFiles(UserFolderPlatform platform,
 
 namespace {
 
+// The temporary name a copy across file systems is written under
+fs::path PartialCopy(const fs::path& to) {
+    fs::path partial = to;
+    partial += ".moving";
+    return partial;
+}
+
 // Renames, or across file systems copies to a temporary name beside `to` and
-// renames that into place; a failed copy leaves nothing at `to`.
-bool MoveFile(const fs::path& from, const fs::path& to, std::error_code& ec) {
+// renames that into place; a failed copy leaves nothing at `to`. After a
+// copy the older file is removed; older_left says it could not be.
+bool MoveIntoPlace(const fs::path& from, const fs::path& to, std::error_code& ec, bool& older_left) {
+    older_left = false;
     ec.clear();
     fs::rename(from, to, ec);
     if (!ec) return true;
-    fs::path partial = to;
-    partial += ".moving";
+    const fs::path partial = PartialCopy(to);
     ec.clear();
     fs::remove(partial, ec);
     ec.clear();
@@ -94,8 +121,9 @@ bool MoveFile(const fs::path& from, const fs::path& to, std::error_code& ec) {
         fs::remove(partial, ignored);
         return false;
     }
-    fs::remove(from, ec);  // the copy is in place: a left older file is only said
-    if (ec) ec.clear();
+    fs::remove(from, ec);  // the copy is in place; an older file that stays is said
+    older_left = static_cast<bool>(ec);
+    ec.clear();
     return true;
 }
 
@@ -124,6 +152,8 @@ std::vector<std::string> MoveLegacySettingsFiles(const std::vector<LegacySetting
         }
         if (!fs::is_regular_file(status)) continue;
         if (fs::exists(fs::symlink_status(file.to, ec)) && !ec) {
+            std::error_code ignored;
+            fs::remove(PartialCopy(file.to), ignored);  // a copy an interrupted start left
             if (file.credential) {
                 fs::remove(file.from, ec);
                 lines.push_back("Settings folder: kept the " + file.what + " in " + file.to.string() +
@@ -147,7 +177,8 @@ std::vector<std::string> MoveLegacySettingsFiles(const std::vector<LegacySetting
         } else {
             fs::create_directories(file.to.parent_path(), ec);
         }
-        const bool moved = MoveFile(file.from, file.to, ec);
+        bool older_left = false;
+        const bool moved = MoveIntoPlace(file.from, file.to, ec, older_left);
         if (!moved || !fs::is_regular_file(file.to, ec)) {
             lines.push_back("Settings folder: the " + file.what + " could not be moved from " + file.from.string() +
                             " to " + file.to.string() + (ec ? " (" + ec.message() + ")" : std::string()));
@@ -157,8 +188,9 @@ std::vector<std::string> MoveLegacySettingsFiles(const std::vector<LegacySetting
             lines.push_back("Settings folder: the " + file.what + " in " + file.to.string() +
                             " may be readable by others: " + private_error);
         lines.push_back("Settings folder: moved the " + file.what + " from " + file.from.string() + " to " +
-                        file.to.string());
-        RemoveEmptiedFolders(file.from);
+                        file.to.string() +
+                        (older_left ? "; the older " + file.from.string() + " could not be removed" : std::string()));
+        if (!older_left) RemoveEmptiedFolders(file.from);
     }
     return lines;
 }
