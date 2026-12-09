@@ -23,7 +23,7 @@ template first with the [quickstart](../get-started/first-cpp-plugin.md). Every 
 the [node contract](../../reference/graph-spec/node-contract.md). For dataset formats and analytics
 instead of nodes, see [Data plugins](data-plugins.md).
 
-> Checked against plugin API 1.4.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.5.0 and pycyxwiz 0.2.0.
 
 The code in this guide is taken from the SDK's template
 (`plugins/template/my_nodes_plugin.cpp`, in the SDK as
@@ -51,7 +51,7 @@ The template's `plugin.json`:
     "id": "com.example.my-nodes",
     "name": "My Nodes",
     "version": "1.0.0",
-    "api_version": "1.4.0",
+    "api_version": "1.5.0",
     "description": "A trainable activation written in C++: Bent Identity",
     "author": "",
     "license": "",
@@ -69,11 +69,10 @@ The template's `plugin.json`:
 |---|---|
 | `id` | Required. `a-z`, `0-9`, `.`, `-`, `_` only (a plugin with other characters loads, but every node is refused). It is the first half of every node's saved type id, so do not change it once graphs use your nodes |
 | `name`, `version` | Shown on the Plugin Manager card. `version` is `major.minor.patch`; dangerous permissions are approved per version (section 4) |
-| `api_version` | The plugin API you built against, `1.4.0` with this SDK. The Engine loads the plugin when the major number equals its own and the minor number is not higher |
+| `api_version` | The plugin API you built against, `1.5.0` with this SDK. The Engine loads the plugin when the major number equals its own and the minor number is not higher |
 | `capabilities` | `ProvidesTensorNodes`. Shown only; the Engine finds your nodes through `QueryInterface`, whatever this says |
 | `permissions` | `Training`, as the template has. Nothing checks it for trainable nodes today. `FileSystem`, `Network`, `SystemCommands` and `Python` make the Engine ask the user (section 4) |
 | `platforms` | The library path per platform, relative to the folder |
-| `signature` | Leave it out. Only plugins signed with CyxWiz's own key pass; a value that does not verify refuses the load. Unsigned plugins load, with a warning in the log; the Plugin Manager card says *Developer plugin, not signed* |
 
 All fields are in the [API reference](../plugin-api-reference.md#3-pluginjson).
 
@@ -525,7 +524,7 @@ directly, so your plugin must be built the way the Engine was.
 compiler that builds your plugin, for example
 
 ```
-sdk=0.2;api=1.4;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=none
+sdk=0.2;api=1.5;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=none
 ```
 
 The Engine loads your library, then compares the fingerprint with its own
@@ -535,7 +534,7 @@ global constructors (and `DllMain` on Windows): keep them trivial.
 | Item | Must match | Values |
 |---|---|---|
 | `sdk` | The CyxWiz SDK major and minor version | `0.2` |
-| `api` | Same major; your minor not newer than the Engine's | `1.4` |
+| `api` | Same major; your minor not newer than the Engine's and not older than 1.5 (the plugin manifest changed shape in 1.5) | `1.5` |
 | `compiler` | Compiler family and major version | `msvc-19` (every Visual Studio from 2015 to 2026), `gcc-11`, `clang-16`. clang-cl reports `clang-N`, MinGW `gcc-N`: both differ from a Visual Studio Engine |
 | `stdlib` | The C++ standard library | `msvc-stl`, `libstdc++`, `libc++` |
 | `build` | `debug` with the debug Visual C++ runtime (`_DEBUG`) or `_GLIBCXX_DEBUG`, otherwise `release` | The Engine is `release` |
@@ -626,9 +625,9 @@ debugger: it needs the runtime libraries the launcher sets up.
 - Build once per platform, and again whenever CyxWiz moves to another SDK
   minor version or compiler (the fingerprint refuses the old build). Name
   the CyxWiz version you built against in your release notes.
-- Leave `signature` out: only CyxWiz's own key can sign. Unsigned plugins
-  load, as developer plugins. Add-ons installed by the CyxWiz Installer are
-  signed packs instead, checked file by file before they load.
+- A plugin you ship as a folder loads as a developer plugin, with a warning
+  in the log. Add-ons installed by the CyxWiz Installer are signed packs,
+  checked file by file before they load.
 - Raise `version` for each release. A plugin with `FileSystem`, `Network`,
   `SystemCommands` or `Python` asks the user to approve them again for each
   new version.

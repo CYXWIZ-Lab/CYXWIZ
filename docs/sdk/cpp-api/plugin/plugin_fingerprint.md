@@ -44,4 +44,5 @@ In `cyxwiz::plugin`:
 In `cyxwiz::plugin`:
 
 - `constexpr int kFingerprintApiMajor = 1`: Plugin API version this SDK provides: the same numbers as PLUGIN_API_VERSION_\* in plugin_types.h, which checks at compile time that they match (plugin_types.h includes this header, so the numbers cannot be read from there). Raise both whenever the SDK's interfaces or the classes a plugin derives from change shape. A plugin whose minor is higher than the Engine's is refused.
-- `constexpr int kFingerprintApiMinor = 4`
+- `constexpr int kFingerprintApiMinor = 5`
+- `constexpr int kFingerprintOldestApiMinor = 5`: The oldest minor whose binary shape this Engine still reads. Raise it with kFingerprintApiMinor when a type the Engine and a plugin pass to each other by value changes layout (1.5: PluginManifest lost its signature field), so a plugin built on the older headers is refused with "rebuild" instead of being read wrongly.

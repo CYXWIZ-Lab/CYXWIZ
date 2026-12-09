@@ -593,8 +593,9 @@ another computer. See [The CyxWiz ecosystem](concepts/ecosystem.md).
 
 **Sign in**: logging in with your CyxWiz account, from the account chip.
 
-**Signature**: a plugin's cryptographic signature; a library that does not
-match it is refused.
+**Signature**: add-on packs the CyxWiz Installer installs are signed; the
+Engine checks every file of an installed pack against its signed list before
+the pack loads. A `plugin.json` carries no signature.
 
 **Smoke Run**: a short run on real data that the Studio Debugger makes to
 check a text graph end to end.

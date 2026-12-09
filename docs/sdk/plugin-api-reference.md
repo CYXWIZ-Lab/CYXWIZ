@@ -21,7 +21,7 @@ today. For a walk-through read the [quickstart](get-started/first-cpp-plugin.md)
 [developer guide](guides/trainable-nodes.md); for the rules a trainable
 module must keep, the [node contract](../reference/graph-spec/node-contract.md).
 
-> Checked against plugin API 1.4.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.5.0 and pycyxwiz 0.2.0.
 > The CyxWiz SDK is version 0.2.
 
 ## 1. Headers

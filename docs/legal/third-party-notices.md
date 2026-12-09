@@ -71,7 +71,7 @@ the package is the authoritative text for the version shipped.
 | spdlog, fmt, nlohmann/json, yaml-cpp | Logging, formatting, JSON and YAML | MIT |
 | FTXUI, libvterm | The server node's text interface and terminal | MIT |
 | Native File Dialog Extended | File dialogs | zlib |
-| TweetNaCl | Plugin signature checks | Public domain |
+| TweetNaCl | Plugin file hashes (the copy of a plugin library the Engine loads) | Public domain |
 | MuJoCo (plugin) | Physics simulation | Apache 2.0 |
 
 Libraries used only to build and test (for example Catch2) are not shipped.

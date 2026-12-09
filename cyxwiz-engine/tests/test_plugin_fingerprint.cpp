@@ -77,7 +77,8 @@ int main() {
     Check(CompareBuildFingerprints(engine, With(engine, "compiler", "gcc-13")).size() == 1, "compiler differs");
     Check(CompareBuildFingerprints(engine, With(engine, "ptr", "32")).size() == 1, "pointer size differs");
     Check(CompareBuildFingerprints(engine, With(engine, "sdk", "0.9")).size() == 1, "another SDK minor differs");
-    Check(CompareBuildFingerprints(engine, With(engine, "api", "1.1")).empty(), "an older API minor is accepted");
+    Check(CompareBuildFingerprints(engine, With(engine, "api", "1.4")).size() == 1,
+          "a plugin built before the manifest changed shape (API 1.5) is refused");
     Check(CompareBuildFingerprints(engine, With(engine, "api", "1.9")).size() == 1, "a newer API minor is refused");
     Check(CompareBuildFingerprints(engine, With(engine, "api", "2.0")).size() == 1, "another API major is refused");
     Check(CompareBuildFingerprints(engine, With(engine, "arrayfire", "none")).empty(),

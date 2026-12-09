@@ -184,7 +184,7 @@ In `cyxwiz::plugin`:
 **Plugin API Version**
 
 - `constexpr uint16_t PLUGIN_API_VERSION_MAJOR = 1`
-- `constexpr uint16_t PLUGIN_API_VERSION_MINOR = 4`: 1.1: ITensorNodeProvider; 1.2: build fingerprint; 1.3: typed Tensor accessors check the type (Tensor::DataTypeName), data and analytics providers on the Arrow C stream; 1.4: PluginContext::GetUi, the Engine's widgets and theme colours for plugin panels, ShowPanel, RequestFullFrameRate, ICommandProvider, ISimulationProvider and IEnvironmentProvider, GetProjectDir, GetSetting / SetSetting and IPreferencesProvider.
+- `constexpr uint16_t PLUGIN_API_VERSION_MINOR = 5`: 1.1: ITensorNodeProvider; 1.2: build fingerprint; 1.3: typed Tensor accessors check the type (Tensor::DataTypeName), data and analytics providers on the Arrow C stream; 1.4: PluginContext::GetUi, the Engine's widgets and theme colours for plugin panels, ShowPanel, RequestFullFrameRate, ICommandProvider, ISimulationProvider and IEnvironmentProvider, GetProjectDir, GetSetting / SetSetting and IPreferencesProvider; 1.5: PluginManifest lost its signature field, so the manifest a plugin returns changed shape: plugins built before 1.5 are refused (kFingerprintOldestApiMinor) and are rebuilt.
 - `constexpr uint16_t PLUGIN_API_VERSION_PATCH = 0`
 
 **PluginVersion - Semantic versioning**

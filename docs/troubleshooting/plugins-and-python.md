@@ -64,14 +64,6 @@ can be rebuilt while the Engine runs, and the copy could not be written.
 **Fix:** check free disk space and that your user can write the Engine's
 temporary folder, then restart the Engine.
 
-## "Invalid signature: ..."
-
-**Cause:** the plugin is signed, but the library does not match its
-signature ("Signed hash does not match DLL hash", "Ed25519 signature
-verification failed"). The file was changed after it was signed.
-
-**Fix:** do not use this copy. Download the plugin again from its author.
-
 ## "Failed to load DLL: ..."
 
 **Cause:** the operating system could not load the library, usually

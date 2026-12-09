@@ -48,7 +48,13 @@ namespace cyxwiz::plugin {
 // plugin derives from change shape. A plugin whose minor is higher than the
 // Engine's is refused.
 inline constexpr int kFingerprintApiMajor = 1;
-inline constexpr int kFingerprintApiMinor = 4;
+inline constexpr int kFingerprintApiMinor = 5;
+// The oldest minor whose binary shape this Engine still reads. Raise it with
+// kFingerprintApiMinor when a type the Engine and a plugin pass to each other
+// by value changes layout (1.5: PluginManifest lost its signature field), so a
+// plugin built on the older headers is refused with "rebuild" instead of
+// being read wrongly.
+inline constexpr int kFingerprintOldestApiMinor = 5;
 
 inline std::string CurrentBuildFingerprint() {
 #ifdef CYXWIZ_TEST_BUILD_FINGERPRINT
