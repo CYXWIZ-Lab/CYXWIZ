@@ -343,13 +343,18 @@ bool SameStats(const rl::RunningMeanStd& a, const rl::RunningMeanStd& b) {
 // trainer hands over stays as it was after update 2: both networks, the log
 // standard deviations, the three optimizers' state and the observation and
 // reward statistics (which the bad rollout had already learned from). A run of
-// exactly two updates with the same seeds is the reference (bit for bit on the
-// CPU, CUDA and OpenCL; on oneAPI only the optimizers' step counts are compared).
+// exactly two updates with the same seeds is the reference for the networks
+// and optimizers (bit for bit on the CPU, CUDA and OpenCL; on oneAPI only the
+// step counts are compared); the policy and the statistics are compared with
+// this run's own copy at update 2, on every backend.
 void CheckNonFiniteGradientStops() {
     auto batch = Make("cyxwiz.builtin:CartPole-v1", 4);
     if (!batch) return;
+    // after_second / stats_after_second: the policy and its statistics as
+    // CopyPolicy gives them after update 2 of this run
     const auto run = [&batch](int64_t timesteps, bool nan_after_two, std::map<std::string, std::vector<float>>* after_second,
-                              int& updates, std::string& error, rl::PpoTrainedState& state, bool& ended_on_nan) {
+                              std::unique_ptr<rl::VecNormalize>* stats_after_second, int& updates, std::string& error,
+                              rl::PpoTrainedState& state, bool& ended_on_nan) {
         auto config = CartPoleConfig(5);
         config.total_timesteps = timesteps;
         config.normalize_observations = true;
@@ -375,6 +380,7 @@ void CheckNonFiniteGradientStops() {
                 std::string copy_error;
                 Check(trainer.CopyPolicy(copy, copy_error), "the policy copies after update 2: " + copy_error);
                 *after_second = Values(copy.parameters);
+                if (stats_after_second) *stats_after_second = std::move(copy.normalizer);
             },
             error);
         ended_on_nan = trainer.EndedOnNonFiniteGradient();
@@ -384,11 +390,12 @@ void CheckNonFiniteGradientStops() {
     };
 
     std::map<std::string, std::vector<float>> after_second;
+    std::unique_ptr<rl::VecNormalize> stats_after_second;
     int updates = 0;
     std::string error;
     rl::PpoTrainedState kept;
     bool ended_on_nan = false;
-    const bool ok = run(5 * 4 * 32, true, &after_second, updates, error, kept, ended_on_nan);
+    const bool ok = run(5 * 4 * 32, true, &after_second, &stats_after_second, updates, error, kept, ended_on_nan);
     Check(!ok && ended_on_nan, "a NaN gradient ends the run: " + error);
     Check(error.find("gradient became NaN/inf at update 3") != std::string::npos,
           "the reason names the update: " + error);
@@ -401,15 +408,21 @@ void CheckNonFiniteGradientStops() {
     Check(finite, "the kept networks are finite");
     Check(!after_second.empty() && Values(kept.policy->GetParameters()) == after_second,
           "the policy's weights stay as they were after update 2");
+    // The bad rollout's NaN rewards were learned into the reward statistics
+    // before the update failed; on every backend they are as at update 2
+    Check(stats_after_second &&
+              SameStats(kept.normalizer->ObservationStats(), stats_after_second->ObservationStats()) &&
+              SameStats(kept.normalizer->ReturnStats(), stats_after_second->ReturnStats()),
+          "the observation and reward statistics stay as they were after update 2");
 
     int reference_updates = 0;
     std::string reference_error;
     rl::PpoTrainedState reference;
     bool reference_nan = false;
-    Check(run(2 * 4 * 32, false, nullptr, reference_updates, reference_error, reference, reference_nan) &&
+    Check(run(2 * 4 * 32, false, nullptr, nullptr, reference_updates, reference_error, reference, reference_nan) &&
               reference_updates == 2,
           "a run of two updates is the reference: " + reference_error);
-    if (!reference.value || !reference.normalizer) return;
+    if (!reference.value) return;
 
     bool steps_same = !reference.optimizers.empty() && kept.optimizers.size() == reference.optimizers.size();
     std::string steps;
@@ -430,9 +443,6 @@ void CheckNonFiniteGradientStops() {
         optimizers_same = optimizers_same && kept.optimizers.count(name) &&
                           !Moments(state).empty() && Moments(kept.optimizers.at(name)) == Moments(state);
     Check(optimizers_same, "the optimizers' moments stay as they were after update 2");
-    Check(SameStats(kept.normalizer->ObservationStats(), reference.normalizer->ObservationStats()) &&
-              SameStats(kept.normalizer->ReturnStats(), reference.normalizer->ReturnStats()),
-          "the observation and reward statistics stay as they were after update 2");
 }
 
 void CheckRefusals() {

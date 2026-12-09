@@ -120,9 +120,9 @@ public:
 
     // Runs to total_timesteps, or until Stop. False with the reason on an
     // environment or device failure, or when an update's gradient became NaN
-    // or infinite: then the networks and optimizers are put back as they were
-    // after the last good update (TakeTrained gives them) and
-    // EndedOnNonFiniteGradient is true.
+    // or infinite: then the networks, the optimizers and the observation and
+    // reward statistics are put back as they were after the last good update
+    // (TakeTrained gives them) and EndedOnNonFiniteGradient is true.
     bool Train(const std::function<void(const PpoUpdateMetrics&)>& on_update, std::string& error);
     bool EndedOnNonFiniteGradient() const { return ended_on_nonfinite_gradient_; }
 
