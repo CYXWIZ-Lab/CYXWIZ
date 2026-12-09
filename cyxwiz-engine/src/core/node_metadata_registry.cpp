@@ -5654,19 +5654,27 @@ void NodeMetadataRegistry::InitializeVisualizationNodes() {
         ICON_FA_CHART_SIMPLE,
         {"plot", "chart", "graph", "visualize", "histogram", "scatter", "line", "bar", "pie", "box",
          "violin", "heatmap", "area", "step", "stem", "error", "distribution", "image", "gallery",
-         "before", "after"},
+         "before", "after", "decision", "boundary", "classifier"},
         0, false,
         "A chart of the data at this point; double-click to open it and pick the plot type.",
         "Connect any table: a Data Input, a transform or an evaluation node. Only the nodes above "
         "the plot run, in the background; nodes that run only inside training cannot be plotted "
         "yet and the node says so. On images it shows pictures: on an image-folder Data Input a "
         "gallery (a page at a time, by class), on an image step a few samples before and after "
-        "it; File list gives the images' list as a table. The plot type, columns and labels are "
-        "saved in the node; the data is read again, never saved in the graph.",
+        "it; File list gives the images' list as a table. On a classic classifier's Model output "
+        "(SVM, KNN, Logistic Regression, Naive Bayes, the tree models) it draws the decision "
+        "boundary: the model run on a grid over two features, with the test rows of a Classic "
+        "Model Predictor linked from the same Model output on top and the wrong ones ringed. The "
+        "plot type, columns and labels are saved in the node; the data is read again, never saved "
+        "in the graph.",
         "",
-        {{"Data", PinType::Tensor, false, "The table to plot"}},
+        {{"Data", PinType::Tensor, false, "The table to plot, or a classifier's Model output (its decision boundary)"}},
         {},
-        {{"plot_spec", "string", "", "Plot settings (set in the Plot window)", {}, ""}},
+        {{"plot_spec", "string", "",
+          "Plot settings (set in the Plot window): the type, columns and labels; for a decision boundary "
+          "the view, shading, X and Y features, what the other features are held at, the grid and the "
+          "rows on top",
+          {}, ""}},
         NodeImplementationStatus::Implemented});
 
     // The Dashboard node (TOFIX134 P3, approved board 13): the same window

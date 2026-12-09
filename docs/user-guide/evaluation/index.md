@@ -61,6 +61,7 @@ flowchart LR
   [Plots of model results](model-result-plots.md),
   [Maps, flows and hierarchies](plot-maps-and-flows.md),
   [3D plots, networks and trees](plot-3d-and-networks.md),
+  [A classifier's decision boundary](decision-boundary.md),
   [Plot data on the canvas](plot-node.md) and
   [Plots from Python](plots-from-python.md)
 

@@ -1,3 +1,17 @@
+## A classifier's decision boundary
+
+Linked to a classic classifier's **Model** output (SVM, KNN, Logistic
+Regression, Naive Bayes, Decision Tree, Random Forest, Gradient Boosting),
+the Plot node opens on **Decision boundary** (under **Model results**): the
+fitted model run on a grid over two of its features, the others held at
+their training median or a training row's values, with the test rows of a
+**Classic Model Predictor** linked from the same Model output on top and the
+wrong ones ringed. With three or more features **View > PCA map** places the
+rows by their two widest directions instead (a map of the rows, not a
+boundary). The grid size, shading and rows on top default to **Preferences >
+Studio > Plot node decision boundary**. See
+[Draw a classifier's decision boundary](../../../user-guide/evaluation/decision-boundary.md).
+
 ## Images
 
 On an image graph the Plot node shows pictures instead of a table:

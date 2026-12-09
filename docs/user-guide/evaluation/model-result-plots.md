@@ -57,6 +57,10 @@ Data Input (actual, predicted, score) --> Confusion Matrix --> Plot
 The same tables read from a file get the same first plot. The type and
 columns can be changed like any plot.
 
+**Decision boundary**, also under **Model results**, draws a fitted
+classifier rather than columns: link a Plot node to a classic classifier's
+**Model** output. See [Draw a classifier's decision boundary](decision-boundary.md).
+
 ## From Python
 
 `cx.confusion_matrix(actual, predicted)`, `cx.roc_curve(actual, score)`,
@@ -69,3 +73,4 @@ script; see [Plots from Python](plots-from-python.md).
 - [Read test results](test-results.md)
 - [Plot data](plotting.md)
 - [Plot data on the canvas](plot-node.md)
+- [Draw a classifier's decision boundary](decision-boundary.md)

@@ -17,19 +17,19 @@ related:
 
 A chart of the data at this point; double-click to open it and pick the plot type.
 
-Connect any table: a Data Input, a transform or an evaluation node. Only the nodes above the plot run, in the background; nodes that run only inside training cannot be plotted yet and the node says so. On images it shows pictures: on an image-folder Data Input a gallery (a page at a time, by class), on an image step a few samples before and after it; File list gives the images' list as a table. The plot type, columns and labels are saved in the node; the data is read again, never saved in the graph.
+Connect any table: a Data Input, a transform or an evaluation node. Only the nodes above the plot run, in the background; nodes that run only inside training cannot be plotted yet and the node says so. On images it shows pictures: on an image-folder Data Input a gallery (a page at a time, by class), on an image step a few samples before and after it; File list gives the images' list as a table. On a classic classifier's Model output (SVM, KNN, Logistic Regression, Naive Bayes, the tree models) it draws the decision boundary: the model run on a grid over two features, with the test rows of a Classic Model Predictor linked from the same Model output on top and the wrong ones ringed. The plot type, columns and labels are saved in the node; the data is read again, never saved in the graph.
 
 | | |
 | --- | --- |
 | Category | [Visualization](../categories/visualization.md) |
 | Status | Runs |
-| Search words | plot, chart, graph, visualize, histogram, scatter, line, bar, pie, box, violin, heatmap, area, step, stem, error, distribution, image, gallery, before, after |
+| Search words | plot, chart, graph, visualize, histogram, scatter, line, bar, pie, box, violin, heatmap, area, step, stem, error, distribution, image, gallery, before, after, decision, boundary, classifier |
 
 ## Inputs
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Data** | Tensor | No | 1 | The table to plot |
+| **Data** | Tensor | No | 1 | The table to plot, or a classifier's Model output (its decision boundary) |
 
 ## Outputs
 
@@ -39,7 +39,7 @@ None: the node ends a branch of the graph.
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| plot_spec | `plot_spec` | Text | (empty) |   | The run | Plot settings (set in the Plot window) |
+| plot_spec | `plot_spec` | Text | (empty) |   | The run | Plot settings (set in the Plot window): the type, columns and labels; for a decision boundary the view, shading, X and Y features, what the other features are held at, the grid and the rows on top. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 
@@ -65,6 +65,20 @@ Double-click to open the Plot window. Only the nodes above the plot run, in the 
 - On the image folder: a gallery with a class filter, file order or random.
 - File list (table) gives the images' list with every table plot.
 - Defaults for images in Preferences > Studio > Plot node pictures.
+
+## A classifier's decision boundary
+
+Linked to a classic classifier's **Model** output (SVM, KNN, Logistic
+Regression, Naive Bayes, Decision Tree, Random Forest, Gradient Boosting),
+the Plot node opens on **Decision boundary** (under **Model results**): the
+fitted model run on a grid over two of its features, the others held at
+their training median or a training row's values, with the test rows of a
+**Classic Model Predictor** linked from the same Model output on top and the
+wrong ones ringed. With three or more features **View > PCA map** places the
+rows by their two widest directions instead (a map of the rows, not a
+boundary). The grid size, shading and rows on top default to **Preferences >
+Studio > Plot node decision boundary**. See
+[Draw a classifier's decision boundary](../../../user-guide/evaluation/decision-boundary.md).
 
 ## Images
 

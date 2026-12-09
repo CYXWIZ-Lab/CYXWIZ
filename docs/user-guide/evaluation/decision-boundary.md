@@ -1,0 +1,108 @@
+---
+title: Draw a classifier's decision boundary
+description: Link a Plot node to a classic classifier's Model pin to see where its decision changes, with the test rows on top and the wrong ones ringed.
+type: how-to
+area: evaluation
+audience: user
+status: experimental
+since: 1.0.8
+owner: evaluation
+last_reviewed: 2026-12-09
+related:
+  - plot-node.md
+  - model-result-plots.md
+  - plot-3d-and-networks.md
+redirect_from: []
+---
+
+Use this when you want to see how a fitted classifier splits the space of its
+features: which class it predicts where, how sure it is, and which test rows
+it gets wrong.
+
+The plot runs the fitted model on a grid over two of its features. Each cell
+takes the colour of the class the model predicts there; a line marks where
+the decision changes. Real rows are drawn on top, coloured by their true
+class, and every wrong prediction is ringed.
+
+## Before you start
+
+- A classifier node fitted in the graph: **SVM Classifier**, **KNN
+  Classifier**, **Logistic Regression**, **Naive Bayes**, **Decision Tree**,
+  **Random Forest** or **Gradient Boosting**.
+- Optional: a **Classic Model Predictor** whose **Model** input is linked
+  from the classifier's **Model** output and whose **Data** input reads other
+  rows. Those are the test rows the plot draws and counts.
+
+The example `examples/cyxgraph/decision_boundary/decision_boundary.cyxgraph`
+has both: an SVM on two moons (2 features) and a Naive Bayes on five
+customer measures. Its README says how the data was made.
+
+## Steps
+
+1. On the canvas, add a **Plot** node and link the classifier's **Model**
+   output into it.
+2. Double-click the Plot node. The nodes above it run in the background (the
+   classifier, and the Classic Model Predictor with its Data Input), and the
+   plot opens on **Decision boundary**, under **Model results** in the type
+   list.
+3. Read the heading: the model, its feature count and the grid; under it,
+   the test rows, how many are wrong and the accuracy.
+4. Optional: in the plot's toolbar, set **Shading** to **Probability**
+   (strong colour where the model is sure, close to the background near a
+   tie) or **Class** (every cell alike).
+5. Optional: under **FEATURES**, choose the two features for **X** and **Y**.
+6. Optional: with three or more features, choose what the others are held at
+   under **THE OTHERS HELD AT**: **Median** (their median over the rows the
+   model was fitted on) or **A row** (the values of the training row you
+   type; type a value beside a feature to change it).
+7. Optional: under **GRID**, type the **Points a side** (50 to 300; 200 by
+   default). The model runs on every grid point.
+8. Optional: under **ROWS ON TOP**, choose **Test rows** or **Training
+   sample** (up to 400 of the rows the model was fitted on), and tick **Only
+   the wrong rows**.
+9. Hover a row for its number, its true and predicted class; hover an empty
+   cell for the predicted class and how sure the model is there.
+
+**Open the test results** opens the Classic Model Predictor's table in Data
+Studio. **Plot with Python (copy script)** copies a matplotlib script with
+the cells and the rows. **Export** saves the picture (PNG, SVG) or the rows
+on top as CSV.
+
+## Read it correctly
+
+- **Two features:** the slice is the model's exact boundary.
+- **Three or more features: a slice.** Only X and Y vary; the caption says
+  what the others are held at. A test row whose other features differ from
+  those values can sit on the "wrong" side in the picture and still be
+  predicted right. The counts in the heading always use each row's own
+  values.
+- **PCA map** (toolbar **View**, three or more features): the rows placed by
+  the two widest directions of the scaled training rows, coloured by the
+  predicted class, with each axis's share of the variance. It is a map of the
+  rows, not a boundary: the space between rows is not predicted.
+- **No test rows yet:** the dots are a sample of the training rows, and a
+  line above the plot says so.
+
+The defaults for a new plot (grid points a side, shading, rows on top) are
+in **Preferences > Studio > Plot node decision boundary**; each node's
+window keeps its own in `plot_spec`.
+
+## If something goes wrong
+
+| Message | What to do |
+| --- | --- |
+| A decision boundary needs a fitted classifier | Link the Plot to a classifier's **Model** output, not its **Predictions**. |
+| ... predicts numbers, not classes | An **SVM Regressor** has no classes to draw. |
+| Decision boundary not available for this model | The model reads images. Two pixels say nothing about how it tells images apart. |
+| No test rows: link the Model output into a Classic Model Predictor | Add one with its **Data** input on other rows, then **Refresh**. |
+| Probability shading draws classes | An SVM fitted without **Probability columns**, and the tree models, give classes only. |
+
+The classic classifiers fit on every row they get. To keep the test rows out
+of the fit, give the classifier and the Classic Model Predictor separate
+inputs, as the example does.
+
+## Related
+
+- [Plot data on the canvas](plot-node.md)
+- [Plots of model results](model-result-plots.md)
+- [The splits of a trained tree model](plot-3d-and-networks.md)

@@ -68,6 +68,11 @@ every start uses.
   up a Save dialog by itself).
 - **Show the canvas minimap** (on by default): View > Minimaps > Studio
   Minimap (M) still shows or hides it for the session.
+- **Plot node decision boundary**: what a new Decision boundary plot draws.
+  **Grid points a side** (200 by default, 50 to 300), **Shading** (**Class**
+  or **Probability**, the default) and **Rows on top** (**Test rows**, the
+  default, or **Training sample**). Each node's Plot window can change its
+  own; see [Draw a classifier's decision boundary](../user-guide/evaluation/decision-boundary.md).
 - **Require a passing Local Debug run before Train** (off by default): off,
   Train warns when the graph has no passing Local Debug (F6) run or changed
   since; on, Train refuses to start until it has one.
