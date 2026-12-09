@@ -4,7 +4,8 @@
 // normalised observations and rewards train, bad setups are refused with the
 // reason, and every update says how it ran (fused kernels on a provider, or
 // ArrayFire operations); a provider failing mid-run moves the run to ArrayFire
-// operations and it trains on. With a MuJoCo plugin folder as the argument it also
+// operations and it trains on; a gradient that becomes NaN ends the run with
+// the reason and the last good update's networks. With a MuJoCo plugin folder as the argument it also
 // trains InvertedPendulum-v5 (continuous) to 950. Stop is checked through
 // RLTrainingRun (test_rl_graph_training).
 //
@@ -33,6 +34,8 @@
 #include <optional>
 #include <filesystem>
 #include <functional>
+#include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -308,6 +311,61 @@ void CheckFallbackMidRun() {
     Check(finite, "every update's losses stay finite across the fallback");
 }
 
+// A gradient that becomes NaN (rewards turned NaN from the third update's
+// rollout on) ends the run at update 3 with the reason, and the networks stay
+// as they were after update 2.
+void CheckNonFiniteGradientStops() {
+    auto batch = Make("cyxwiz.builtin:CartPole-v1", 4);
+    if (!batch) return;
+    auto config = CartPoleConfig(5);
+    config.total_timesteps = 5 * 4 * 32;
+    rl::TrainingEnvironment env = Adapt(batch);
+    auto step = env.step;
+    int steps = 0;
+    env.step = [step, &steps](const float* actions, const cyxwiz::plugin::PluginEnvironmentStepBuffers& out,
+                              std::string& error) {
+        if (!step(actions, out, error)) return false;
+        if (++steps > 2 * 32)
+            for (int i = 0; i < 4; ++i) out.rewards[i] = std::numeric_limits<float>::quiet_NaN();
+        return true;
+    };
+    SeedCurrentArrayFireRandomEngine(5);
+    rl::PpoTrainer trainer(std::move(env), Mlp(4, 2, 0.01f), Mlp(4, 1, 1.0f), config);
+    std::map<std::string, std::vector<float>> after_second;
+    int updates = 0;
+    std::string error;
+    const bool ok = trainer.Train(
+        [&](const rl::PpoUpdateMetrics& m) {
+            updates = m.update;
+            if (m.update != 2) return;
+            rl::PpoPolicyCopy copy;
+            std::string copy_error;
+            Check(trainer.CopyPolicy(copy, copy_error), "the policy copies after update 2: " + copy_error);
+            for (const auto& [name, tensor] : copy.parameters) {
+                const float* data = tensor.ReadData<float>();
+                after_second[name].assign(data, data + tensor.NumElements());
+            }
+        },
+        error);
+    Check(!ok && trainer.EndedOnNonFiniteGradient(), "a NaN gradient ends the run: " + error);
+    Check(error.find("gradient became NaN/inf at update 3") != std::string::npos,
+          "the reason names the update: " + error);
+    Check(updates == 2, "update 3 is not reported (" + std::to_string(updates) + " updates)");
+    rl::PpoTrainedState state;
+    std::string take_error;
+    Check(trainer.TakeTrained(state, take_error), "the last good networks can be taken: " + take_error);
+    if (!state.policy) return;
+    bool same = !after_second.empty();
+    for (const auto& [name, tensor] : state.policy->GetParameters()) {
+        const float* data = tensor.ReadData<float>();
+        const std::vector<float> now(data, data + tensor.NumElements());
+        bool finite = true;
+        for (const float v : now) finite = finite && std::isfinite(v);
+        same = same && finite && after_second.count(name) && after_second.at(name) == now;
+    }
+    Check(same, "the policy's weights stay as they were after update 2");
+}
+
 void CheckRefusals() {
     auto batch = Make("cyxwiz.builtin:CartPole-v1", 2);
     if (!batch) return;
@@ -359,6 +417,7 @@ int main(int argc, char** argv) {
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) return EXIT_FAILURE;
     g_expected = cyxwiz::test::ReadExpectedComputePath();
     CheckRefusals();
+    CheckNonFiniteGradientStops();
     CheckCartPole();
     CheckFallbackMidRun();
     if (argc > 1) CheckPendulum(std::filesystem::absolute(argv[1]));

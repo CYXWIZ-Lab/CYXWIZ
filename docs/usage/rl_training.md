@@ -60,7 +60,7 @@ SB3's.
 | | Learning rate (`learning_rate`, Adam with eps 1e-5) | 0.0003 |
 | | Clip range (`clip_range`), Value clip (`clip_range_vf`, 0 off) | 0.2, 0 |
 | | Entropy weight (`ent_coef`), Value weight (`vf_coef`) | 0, 0.5 |
-| | Max gradient norm (`max_grad_norm`, over both networks; as PyTorch's `clip_grad_norm_`: a NaN norm is not refused and makes the step NaN) | 0.5 |
+| | Max gradient norm (`max_grad_norm`, over both networks, as PyTorch's `clip_grad_norm_`; 0 is off) | 0.5 |
 | | Normalise advantages (`normalize_advantage`) | on |
 | Normalise | Observations, Rewards: running statistics as SB3's VecNormalize (clip 10) | off |
 
@@ -212,6 +212,13 @@ the node it concerns:
 **Train** (F5) then runs PPO, SAC, TD3 or DQN on a worker: the toolbar shows the update and
 the steps with **Stop**, and the **RL Training Dashboard** opens. Local
 Debug does not apply to an RL graph (it runs one supervised batch).
+
+A PPO run whose gradient becomes NaN or infinite (a learning rate too high,
+or NaN or infinite rewards or observations) ends there, as a supervised run
+ends on a NaN loss: the log and the dashboard say *The gradient became
+NaN/inf at update N*, and the networks stay as they were after the last good
+update. That policy is kept, so you can play or save it. The check is made
+once per update, so update N is not reported.
 
 ## Where it trains
 
