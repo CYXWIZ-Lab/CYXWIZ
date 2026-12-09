@@ -114,8 +114,6 @@ Plugin SDK header; [every header](../index.md).
 
   e.g. "bin/myplugin.dll"
 
-- `std::string signature`: Ed25519 signature of the DLL (hex-encoded)
-
 - `std::filesystem::path plugin_dir`: Plugin directory (set at load time, not from JSON)
 
 - `bool IsValid() const`

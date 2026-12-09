@@ -214,9 +214,6 @@ struct PluginManifest {
     // Platform-specific library path (relative to plugin directory)
     std::string library;                // e.g. "bin/myplugin.dll"
 
-    // Ed25519 signature of the DLL (hex-encoded)
-    std::string signature;
-
     // Plugin directory (set at load time, not from JSON)
     std::filesystem::path plugin_dir;
 

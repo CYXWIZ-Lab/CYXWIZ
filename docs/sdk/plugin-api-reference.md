@@ -83,7 +83,7 @@ visibility) is available for other exports. The function types are
 `CreatePluginFunc`, `DestroyPluginFunc` and `BuildFingerprintFunc`.
 
 The load order is: read `plugin.json`, check `api_version`, find the library,
-check `signature` when there is one, load the library, check the
+load the library, check the
 fingerprint, `CreatePlugin`, then (when the plugin is initialised)
 `SetImGuiContext`, `OnLoad`, `OnInitialize`, and the `QueryInterface`
 calls of section 6.
@@ -100,7 +100,10 @@ this way.
 ## 3. `plugin.json`
 
 The manifest sits in the plugin folder; the Engine reads it before it loads
-the library. Unknown fields, capabilities and permissions are ignored.
+the library. Unknown fields, capabilities and permissions are ignored. A plugin
+you build is not signed: it loads with *Developer plugin, not signed* on its
+Plugin Manager card and in the log. A `signature` field left in an older
+`plugin.json` is ignored like any other unknown field.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -114,7 +117,6 @@ the library. Unknown fields, capabilities and permissions are ignored.
 | `dependencies` | array of `{"id", "version"}` | Plugins that must run before yours. `version`: empty or `*` (any), `1.2.0` (exactly), `>=`, `>`, `<=`, `<`, `^1.2.0` (at least, same major; same minor below 1.0), `~1.2.0` (at least, same major.minor); several separated by spaces must all hold (`>=1.0 <2.0`). Your plugin does not start when a dependency is not installed, has another version or failed; the reason shows in the Install dialog, Plugin Manager and the log ("needs com.acme.base >=2.0.0; version 1.4.0 is installed"). When a dependency has not started yet (it waits for its permissions), yours waits and starts right after it |
 | `platforms` | `{"windows": {"library": ...}, "linux": ..., "macos": ...}` | The library path for each platform, relative to the folder |
 | `library` | string | Used when `platforms` has no entry for this platform. Without either, the first `.dll` (`.so`, `.dylib`) directly in the folder is used |
-| `signature` | hex string | Leave it out. A value is checked as an Ed25519 signature, by CyxWiz's own key, of the library's SHA-512 hash; a value that does not verify refuses the load (*Invalid signature: ...*). Without it the plugin loads, with *unsigned* in the log and *Developer plugin, not signed* on its Plugin Manager card. An installed add-on is not checked by this field: its signed pack file list is |
 
 | Capability | Meaning |
 |---|---|
@@ -730,7 +732,7 @@ which has no `cyxwiz-cli`). In a source build run
 For each folder it:
 
 1. reads `plugin.json` (*FAIL plugin.json: ...*);
-2. loads the library the way the Engine does, API version, signature and
+2. loads the library the way the Engine does, API version and
    fingerprint included (*FAIL the plugin did not load: &lt;reason&gt;*);
 3. grants `FileSystem`, `Network`, `SystemCommands` and `Python`, when
    `plugin.json` declares them, for this run only, saving nothing

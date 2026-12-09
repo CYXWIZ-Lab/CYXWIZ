@@ -139,7 +139,7 @@ add_library(cyxwiz-plugin-host STATIC
     src/plugin/registries/plugin_analytics_registry.cpp
     src/plugin/security/permission_store.cpp
     src/plugin/security/permission_requests.cpp
-    src/plugin/security/plugin_signature.cpp
+    src/plugin/security/file_hash.cpp
     src/plugin/security/safe_execute.cpp
     src/plugin/security/tweetnacl.c
     src/plugin/plugin_fingerprint.cpp

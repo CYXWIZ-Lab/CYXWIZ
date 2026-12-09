@@ -34,7 +34,7 @@ The Engine has two kinds of extension:
 ```mermaid
 stateDiagram-v2
   [*] --> Discovered: plugin.json found
-  Discovered --> Failed: bad manifest, API version, signature or fingerprint
+  Discovered --> Failed: bad manifest, API version or fingerprint
   Discovered --> Loaded: private copy loaded, instance created
   Loaded --> Waiting: dependency not started, or a permission undecided
   Waiting --> Loaded: decision saved, dependency started
@@ -54,7 +54,7 @@ stateDiagram-v2
    permission file); the rest load from the Plugin Manager.
 2. **Manifest.** `PluginLoader::ParseManifest` reads `plugin.json` into a
    `PluginManifest`: id, name, version, `api_version`, capabilities,
-   permissions, dependencies, `library` and `signature`. An id already
+   permissions, dependencies and `library`. An id already
    loaded is skipped before its library is touched.
 3. **API version.** The plugin's `api_version` must have the Engine's major
    version and a minor version no higher than the Engine's
@@ -65,11 +65,10 @@ stateDiagram-v2
    loaded (`ShadowCopyLibrary`), so the build output is never locked: a
    rebuild can replace it while the Engine runs. Copies no Engine loaded are
    pruned at start.
-5. **Signature.** `PluginSignature::Verify` checks an Ed25519 signature from
-   the manifest against the SHA-512 of the copy. An invalid signature refuses
-   the plugin; a missing one logs `unsigned (no signature in manifest)` and
-   loads. No release signing key is compiled in yet, so in practice every
-   plugin loads as unsigned.
+5. **Trust.** An installed add-on was checked against its signed pack
+   inventory before its manifest was read. Any other plugin is a developer
+   plugin: the loader logs `developer plugin, not signed` and loads it. A
+   `signature` field in `plugin.json` is not read.
 6. **Build fingerprint.** Before any other plugin code runs, the loader
    calls the exported `CyxwizPluginBuildFingerprint` and compares it with the
    Engine's: SDK and API version, compiler family, standard library, build

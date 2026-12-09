@@ -52,7 +52,7 @@ flowchart LR
 | Boundary | What is checked today | What is not |
 | --- | --- | --- |
 | Opened files | Each format is parsed as data. PyTorch weight files are read by a data-only pickle reader that refuses anything other than a plain state-dict. | Damaged or hostile data can still make a load fail. |
-| C++ plugins | The plugin must be built the way this Engine was (build fingerprint). You approve its dangerous permissions once per version. Crashes in plugin callbacks are caught. | The plugin is native code in the Engine's process: its own code is not limited by the permissions, and signatures cannot be verified yet. |
+| C++ plugins | The plugin must be built the way this Engine was (build fingerprint). You approve its dangerous permissions once per version. Crashes in plugin callbacks are caught. | The plugin is native code in the Engine's process: its own code is not limited by the permissions, and only the Installer's add-ons are signed: a plugin you load yourself is not. |
 | Python nodes (`.cyxnode`) | Their code runs only after you approve that exact code (bundle id and SHA-256 of `node.py`). | Approved code runs with your rights. |
 | Python scripts and the console | Nothing runs until you run it. | The optional Script Editor sandbox is a guard against mistakes, not a security boundary. |
 | Network to the CyxWiz services | Sign-in tokens, short-lived, renewed in the background. | Addresses you set yourself may be plain `http://`. |
@@ -72,8 +72,9 @@ feature, or use a plugin that downloads. The exact list is in
 
 ## Limits
 
-- No plugin can be verified as signed by CYXWIZ today: the Engine's
-  signature key is not set, so every plugin loads as unsigned.
+- Only the add-ons the CyxWiz Installer installs are signed and checked. A
+  plugin you load from a folder is not signed: it loads as a developer
+  plugin.
 - Nothing the Engine runs is isolated from your account. Use a separate user
   account or a virtual machine to try code you do not trust.
 - The server node's limits (unauthenticated services, no job container) are
