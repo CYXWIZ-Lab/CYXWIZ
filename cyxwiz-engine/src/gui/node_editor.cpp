@@ -443,16 +443,12 @@ void NodeEditor::Render() {
         canvas_size_ = ImGui::GetContentRegionAvail();
         canvas_origin_ = ImGui::GetCursorScreenPos();
         // The canvas was not drawn last frame (a node's dialog docked over its
-        // tab by a double-click, another tab chosen during a press): ImNodes
-        // never saw that press's release, and the node drag it began moved the
-        // selected nodes to the pointer when the canvas came back (a Data
-        // Input jumped to the top left after its dialog's OK, with an undo
-        // step). Such a press ends here.
+        // tab by a double-click, another tab chosen during a press): the
+        // press's release was not seen here, and the drag it began went on
+        // with the next press anywhere (a Data Input's icon drag moved it to
+        // the pointer on the canvas tab, top left, after its dialog's OK).
         const int frame = ImGui::GetFrameCount();
-        if (canvas_drawn_frame_ >= 0 && frame - canvas_drawn_frame_ > 1) {
-            editor_context_->ClickInteraction.Type = ImNodesClickInteractionType_None;
-            press_snapshot_.reset();
-        }
+        if (canvas_drawn_frame_ >= 0 && frame - canvas_drawn_frame_ > 1) EndPressCanvasMissed();
         canvas_drawn_frame_ = frame;
         ImNodes::BeginNodeEditor();
 
@@ -650,21 +646,7 @@ void NodeEditor::Render() {
             press_snapshot_ = CaptureSnapshot();
             press_snapshot_generation_ = graph_generation_;
         }
-        if (press_snapshot_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-            bool moved = false;
-            for (const auto& [id, pos] : cached_node_positions_) {
-                const auto before = press_snapshot_->positions.find(id);
-                if (before != press_snapshot_->positions.end() &&
-                    (std::abs(before->second.x - pos.x) > 0.5f || std::abs(before->second.y - pos.y) > 0.5f)) {
-                    moved = true;
-                    break;
-                }
-            }
-            if (moved && press_snapshot_generation_ == graph_generation_) {
-                PushUndoSnapshot(std::move(*press_snapshot_));
-            }
-            press_snapshot_.reset();
-        }
+        if (press_snapshot_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) FinishCanvasPress();
         if (node_under_press_ >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
             const int clicked = node_under_press_;
             node_under_press_ = -1;
@@ -1025,6 +1007,46 @@ void NodeEditor::Render() {
 
     // Plot nodes: result lane and their Plot windows (TOFIX134 P2).
     RenderPlotNodes();
+}
+
+void NodeEditor::FinishCanvasPress() {
+    if (!press_snapshot_) return;
+    bool moved = false;
+    for (const auto& [id, pos] : cached_node_positions_) {
+        const auto before = press_snapshot_->positions.find(id);
+        if (before != press_snapshot_->positions.end() &&
+            (std::abs(before->second.x - pos.x) > 0.5f || std::abs(before->second.y - pos.y) > 0.5f)) {
+            moved = true;
+            break;
+        }
+    }
+    if (moved && press_snapshot_generation_ == graph_generation_) {
+        PushUndoSnapshot(std::move(*press_snapshot_));
+    }
+    press_snapshot_.reset();
+}
+
+void NodeEditor::EndPressCanvasMissed() {
+    // The drags that follow the pointer while the button is down: ImNodes'
+    // own, a node's icon, a frame's header or corner, a note's title.
+    editor_context_->ClickInteraction.Type = ImNodesClickInteractionType_None;
+    dragging_knime_node_id_ = -1;
+    dragging_frame_id_ = -1;
+    resizing_frame_id_ = -1;
+    if (dragging_annotation_id_ >= 0) {
+        for (const auto& annotation : annotations_) {
+            if (annotation.id != dragging_annotation_id_) continue;
+            if (note_press_snapshot_ && (annotation.position.x != note_press_position_.x ||
+                                         annotation.position.y != note_press_position_.y))
+                PushUndoSnapshot(std::move(*note_press_snapshot_));
+            break;
+        }
+        dragging_annotation_id_ = -1;
+        note_press_snapshot_.reset();
+    }
+    // Where the nodes were when the canvas was last drawn is where the
+    // press left them: a move before it hid is one undo step.
+    FinishCanvasPress();
 }
 
 void NodeEditor::RenderEmptyCanvas() {

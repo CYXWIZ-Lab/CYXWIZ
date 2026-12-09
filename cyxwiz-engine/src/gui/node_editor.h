@@ -1283,6 +1283,11 @@ private:
     // The last frame the canvas was drawn: after a gap a press begun before
     // it is over (its release was not seen).
     int canvas_drawn_frame_ = -1;
+    // A left press on the canvas has ended: a node move it made is one undo step.
+    void FinishCanvasPress();
+    // The canvas was hidden during a press: every drag it began ends where
+    // it is, as on a release, and a move it made stays one undo step.
+    void EndPressCanvasMissed();
     struct PendingSubgraphRequest {
         int subgraph_id = -1;
         SubgraphRequest request = SubgraphRequest::Expand;
