@@ -7,6 +7,7 @@
 #include "plot/plot_node_lane.h"
 #include "plot/plot_images_view.h"
 #include "plot/plot_window.h"
+#include "properties.h"
 #include "dashboard/dashboard_links.h"
 #include "dashboard/dashboard_window.h"
 #include "../core/dashboard/dashboard_model.h"
@@ -204,7 +205,17 @@ void NodeEditor::OpenPlotNode(int node_id) {
         // Data Studio and the lane's read come from here.
         auto& images = window->Images();
         images.SetEditor(this);
-        images.open_node = [this](int id) { ConfigureNode(id); };
+        // A floating window is drawn above docked ones, and the dialog may
+        // open as a dock tab: the Plot window steps aside while the dialog
+        // is open and comes back when it closes (RenderPlotNodes).
+        images.open_node = [this, node_id](int id) {
+            ConfigureNode(id);
+            const auto found = plot_windows_.find(node_id);
+            if (properties_panel_ && properties_panel_->HasOpenDialog() && found != plot_windows_.end()) {
+                found->second->visible = false;
+                plot_waiting_for_dialog_ = node_id;
+            }
+        };
         images.open_data_studio = [this](const std::string& dataset, bool prepare) {
             if (open_data_studio_images_) open_data_studio_images_(dataset, prepare);
         };
@@ -503,6 +514,13 @@ void NodeEditor::RenderPlotNodes() {
     {
         const auto& g = PlotGraph(false);
         plot_lane_->Poll(g.nodes, g.links, task_owner_token_);
+    }
+
+    // The dialog a Plot window opened has closed: the window comes back.
+    if (plot_waiting_for_dialog_ >= 0 && !(properties_panel_ && properties_panel_->HasOpenDialog())) {
+        const auto found = plot_windows_.find(plot_waiting_for_dialog_);
+        if (found != plot_windows_.end()) found->second->Focus();
+        plot_waiting_for_dialog_ = -1;
     }
 
     for (auto it = plot_windows_.begin(); it != plot_windows_.end();) {

@@ -81,9 +81,13 @@ On an image graph the node shows pictures, not a table:
   (8 by default), each the picture entering the step beside what it makes,
   with its class, file name and size. The steps up to the node run on each
   sample, as Data Studio's Prepare runs them. A picture of more than three
-  channels shows each channel on its own; a per-batch step shows four
-  draws. **Other samples** reads the next ones; click a pair for full size
-  with the details of each picture.
+  channels shows each channel on its own (*after · R, G, B*, *after ·
+  channel 4 · edges*); when the picture entering the step has more, it reads
+  *before · R, G, B and 1 more (hover)* and its hover shows each channel. A
+  per-batch step (a flip) shows four draws, *after · Draw 1* to *Draw 4*:
+  each batch draws again, so they may differ. **Other samples** reads the
+  next ones; click a pair for full size with every channel and the details
+  of each picture.
 - With no Resize in the graph the pictures are at the image's own size,
   at most 256 px on the longest side, and the header says so.
 - The header reads *Images at &lt;node&gt;*, then *8 of 25,000 images
@@ -104,7 +108,8 @@ On an image graph the node shows pictures, not a table:
   gallery) opens the same images there. **Plot with Python (copy script)**
   copies a matplotlib script of the shown files, as they are on disk.
 - Not loaded yet: *Cats_Dogs Data is not loaded: open it and Apply, then
-  Refresh.*, with a button that opens the Data Input.
+  Refresh.*, with a button that opens the Data Input. The Plot window steps
+  aside while that dialog is open and comes back when it closes.
 - The status under the node reads *8 images · before and after* or
   *25,000 images · gallery*.
 

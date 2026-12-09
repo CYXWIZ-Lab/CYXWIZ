@@ -1533,6 +1533,9 @@ private:
     std::shared_ptr<cyxwiz::plot::PlotNodeLane> plot_lane_;
     std::map<int, std::shared_ptr<cyxwiz::plot::PlotWindow>> plot_windows_;
     std::map<int, uint64_t> plot_window_data_versions_;
+    // The Plot window that stepped aside for a node's dialog it opened; it
+    // comes back when the dialog closes (-1: none).
+    int plot_waiting_for_dialog_ = -1;
     void OpenPlotNode(int node_id);
     void RenderPlotNodes();
     void DrawPlotNodeStatus(const MLNode& node);

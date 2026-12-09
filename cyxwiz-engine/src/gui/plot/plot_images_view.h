@@ -77,7 +77,7 @@ private:
     // A picture after the node as drawn: one channel of a sheet, or a draw.
     struct Shot {
         ImTextureID texture = 0;
-        std::string label;  // "After", "R, G, B", "channel 4 (edges)", "Draw 1"
+        std::string label;  // "after", "after · Draw 1 · R, G, B", "before · channel 4 · edges"
         int width = 0, height = 0;
     };
     static std::vector<Shot> AfterShots(const Shown& s);

@@ -563,9 +563,10 @@ std::vector<PlotImagesView::Shot> PlotImagesView::AfterShots(const Shown& s) {
         for (const auto& tile : tiles) {
             Shot shot;
             shot.texture = tile.texture;
-            shot.label = !tile.name.empty() && tiles.size() > 1 ? "after" + std::string(kDot) + tile.name
-                         : s.after.size() > 1                      ? "after" + std::string(kDot) + p.title
-                                                                   : std::string("after");
+            // "after · Draw 2 · R, G, B": the draw (a per-batch step), then the channels.
+            shot.label = "after";
+            if (s.after.size() > 1 && !p.title.empty()) shot.label += kDot + p.title;
+            if (tiles.size() > 1 && !tile.name.empty()) shot.label += kDot + tile.name;
             shot.width = p.width;
             shot.height = p.height;
             shots.push_back(std::move(shot));
@@ -604,12 +605,15 @@ void PlotImagesView::DrawPairs(const PlotSpec& spec) {
         ImGui::BeginGroup();
         const ImTextureID before = s.before_tiles.empty() ? ImTextureID() : s.before_tiles.front().texture;
         open |= Picture("##before", before, s.before.width, s.before.height, box);
+        // More channels than a picture shows (an edge map kept beside the
+        // colours): the caption says so, the hover shows each.
+        std::string before_label = "before";
         if (s.before_tiles.size() > 1) {
-            ui::SheetCountMark(ImGui::GetWindowDrawList(), ImGui::GetItemRectMax(), s.before_tiles.size() - 1);
-            if (ImGui::IsItemHovered())
-                ui::SheetTooltip(s.before_tiles, s.before.width > 0 ? static_cast<float>(s.before.height) / s.before.width : 1.0f);
+            ui::SheetTooltip(s.before_tiles, s.before.width > 0 ? static_cast<float>(s.before.height) / s.before.width : 1.0f);
+            before_label += kDot + s.before_tiles.front().name + " and " + std::to_string(s.before_tiles.size() - 1) +
+                            " more (hover)";
         }
-        Caption("before", box, t.text_dim);
+        Caption(before_label, box, t.text_dim);
         ImGui::EndGroup();
         {
             ImGui::SameLine(0.0f, gap);
@@ -676,8 +680,13 @@ void PlotImagesView::DrawPairDetail(const PlotSpec& spec) {
     const Shown& s = shown_[std::min(static_cast<size_t>(open_sample_), shown_.size() - 1)];
     const ig::Row& row = rows_.rows[s.row];
     std::vector<Shot> pictures;
-    pictures.push_back({s.before_tiles.empty() ? ImTextureID() : s.before_tiles.front().texture, "Before", s.before.width,
-                        s.before.height});
+    if (s.before_tiles.size() > 1) {  // each of its channels, as the after pictures show theirs
+        for (const auto& tile : s.before_tiles)
+            pictures.push_back({tile.texture, "before" + std::string(kDot) + tile.name, s.before.width, s.before.height});
+    } else {
+        pictures.push_back({s.before_tiles.empty() ? ImTextureID() : s.before_tiles.front().texture, "before",
+                            s.before.width, s.before.height});
+    }
     for (auto& shot : AfterShots(s)) pictures.push_back(std::move(shot));
     const float gap = ImGui::GetStyle().ItemSpacing.x;
     const ImVec2 avail = ImGui::GetContentRegionAvail();

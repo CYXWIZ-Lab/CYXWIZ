@@ -12,7 +12,8 @@ On an image graph the Plot node shows pictures instead of a table:
   default), each as the picture entering the step beside what it makes,
   through the graph's own steps up to that node, with the code Data
   Studio's Prepare runs. An output that is neither grey nor RGB shows each
-  channel as its own picture; a per-batch step shows four draws. A strip
+  channel as its own picture; a per-batch step shows four draws, named
+  *Draw 1* to *Draw 4*. A strip
   names the steps up to the node; the per-batch steps after it are dimmed.
   **Other samples** reads the next ones; click a pair for full size.
 - **No Resize in the graph:** each image at its own size, its longest side
