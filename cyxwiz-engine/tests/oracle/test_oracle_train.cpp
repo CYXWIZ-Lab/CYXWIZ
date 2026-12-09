@@ -133,6 +133,31 @@ ZooModel MlpBatchNorm() {
     return With(g, model);
 }
 
+// Dense 8, ReLU, Dense 3 and a Softmax before cross-entropy (TOFIX242 2.7b,
+// G1): Cross Entropy applies softmax itself, so the Engine leaves the last
+// Softmax out of the trained model, and the export leaves it out too. Before,
+// the export trained a double softmax (another model) from the same graph.
+ZooModel MlpSoftmaxHead() {
+    GraphBuilder g;
+    const int data = g.Data({6});
+    const int last = g.Chain(data, {g.Add(NodeType::Dense, "Hidden", {{"units", "8"}}),
+                                    g.Add(NodeType::ReLU, "ReLU"),
+                                    g.Add(NodeType::Dense, "Head", {{"units", "3"}}),
+                                    g.Add(NodeType::Softmax, "Softmax")});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    const int sgd = g.Add(NodeType::SGD, "SGD", {{"learning_rate", "0.1"}, {"momentum", "0.9"}});
+    g.Finish(data, last, loss, sgd);
+    ZooModel model;
+    model.name = "mlp_softmax_head";
+    model.summary = "Dense 8, ReLU, Dense 3, Softmax (left out: the loss applies it); cross-entropy; SGD momentum";
+    model.input_shape = {6};
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 30;
+    model.batch_size = 6;
+    return With(g, model);
+}
+
 // 18 values reshaped to 6 steps of 3, a GRU over them, its last state to one
 // output; mean squared error; Adam with a linear warm-up per update.
 ZooModel GruRegressor() {
@@ -379,7 +404,7 @@ ZooModel MhaTextPadded() {
 
 std::vector<ZooModel> Zoo() {
     return {MlpBatchNorm(), GruRegressor(), TransformerClassifier(), ResNetBlock(), BiLstmClassifier(),
-            BiLstmTagger(), LstmTextPadded(), TransformerTextPadded(), MhaTextPadded()};
+            BiLstmTagger(), LstmTextPadded(), TransformerTextPadded(), MhaTextPadded(), MlpSoftmaxHead()};
 }
 
 // The run's token contract, as the Engine's data gives it: a token-tagging

@@ -6231,26 +6231,16 @@ TrainingConfiguration GraphCompiler::Compile(
                          dataset_node->id, dataset_node->name, errors::Compiler::ImageNotResized);
             }
 
-            // Check 2: Flatten required before Dense layers for images.
-            // Images are 3D (H×W×C); Dense expects a 1D flat vector.
-            if (!config.layers.empty()) {
-                auto first_layer = config.layers[0];
-                if (first_layer.type == gui::NodeType::Dense) {
-                    bool has_flatten_before_dense = false;
-                    for (const auto& node : nodes) {
-                        if (node.type == gui::NodeType::Flatten) {
-                            has_flatten_before_dense = true;
-                            break;
-                        }
-                    }
-                    if (!has_flatten_before_dense) {
-                        AddIssue(config, IssueLevel::Error,
-                                 "First model layer is Dense but no Flatten node "
-                                 "found. Image data is 3D (H x W x C) and needs "
-                                 "Flatten before Dense layers.",
-                                 first_layer.node_id, first_layer.name);
-                    }
-                }
+            // Check 2: images are [H, W, C]; a Dense as the first layer of the
+            // training path has no Flatten before it (config.layers holds the
+            // path's layers only). Any Flatten in the graph, on the path or
+            // not, passed this check before (TOFIX242 2.7b, TRN-18).
+            if (!config.layers.empty() && config.layers.front().type == gui::NodeType::Dense) {
+                const auto& first_layer = config.layers.front();
+                AddIssue(config, IssueLevel::Error,
+                         "'" + first_layer.name + "' is the first layer and the images reach it as height x width x "
+                         "channels: put a Flatten before it (or start with a convolution)",
+                         first_layer.node_id, first_layer.name, errors::Compiler::TensorShapeMismatch);
             }
 
             // mixup / cutmix mix the one-hot labels, which only Cross Entropy takes.

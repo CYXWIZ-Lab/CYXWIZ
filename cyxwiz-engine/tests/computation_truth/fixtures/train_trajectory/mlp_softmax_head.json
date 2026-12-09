@@ -1,0 +1,23 @@
+{
+  "batch_size": 6,
+  "classes": 3,
+  "image_rows": false,
+  "input_shape": [
+    6
+  ],
+  "model": "mlp_softmax_head",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Hidden"
+    },
+    {
+      "module": "layer1",
+      "node": "Head"
+    }
+  ],
+  "rows": 30,
+  "summary": "Dense 8, ReLU, Dense 3, Softmax (left out: the loss applies it); cross-entropy; SGD momentum",
+  "task": "classification",
+  "token_ids": 0
+}

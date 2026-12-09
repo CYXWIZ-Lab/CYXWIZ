@@ -471,3 +471,7 @@ on the node.
   tensor operation as the last operation is not checked.
 - Cross Entropy, Focal Loss and NLL Loss need at least two outputs, and the
   **Output** node's class count must equal the model's output width.
+- Code export (PyTorch, TensorFlow, Keras, pycyxwiz) leaves out the same
+  activation, so the exported script trains the model the Engine trains.
+  TensorFlow and Keras write the cross-entropy with `from_logits=True` (raw
+  scores in).

@@ -4,7 +4,7 @@ Problems we know about in CyxWiz Studio, mostly in the GPU runtimes it builds on
 which devices are affected, and what to do. Each entry says whether CyxWiz already works around it.
 This file ships with every release package, next to `LICENSE`.
 
-Last updated: 2026-11-25.
+Last updated: 2026-12-09.
 
 ## GPU runtimes
 
@@ -88,6 +88,19 @@ Last updated: 2026-11-25.
   rely on `^` / `$` (for example check the first match's position), or use a Python script
   (`re` without `re.M`).
 - **Status:** open; builds are to move to the newer compiler.
+
+## Code export
+
+### TensorFlow, Keras and pycyxwiz exports always write a cross-entropy loss
+
+- **Affects:** the code export to TensorFlow, Keras and pycyxwiz (PyTorch is not affected).
+- **What happens:** the exported training code uses a cross-entropy on raw scores (TensorFlow and
+  Keras: sparse categorical cross-entropy with `from_logits=True`) whatever the graph's loss node is,
+  with Adam (and, for TensorFlow and Keras, an input shape of 784) as placeholders. A regression
+  graph (MSE, L1, Huber) or a binary one (BCE) gets the wrong loss.
+- **What to do:** set `loss=`, the optimizer and `input_shape` in the exported script by hand, or
+  export to PyTorch, which writes the graph's own loss, optimizer and scheduler.
+- **Status:** not fixed.
 
 ## Reporting a new issue
 

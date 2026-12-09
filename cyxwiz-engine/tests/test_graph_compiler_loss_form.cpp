@@ -11,6 +11,7 @@
 //   softmax over one value is 1.0 (no gradient).
 
 #include "../src/core/graph_compiler.h"
+#include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/model_builder.h"
 
 #include <cyxwiz/tensor.h>
@@ -391,10 +392,72 @@ void CheckBranchedSoftmaxTrainsLikeNone() {
     Check(same, "the branched graph with the left-out Softmax gives the gradients of the graph without it");
 }
 
+// Images: the first Dense needs a Flatten before it on the path (TOFIX242
+// 2.7b, TRN-18 part 3). A Flatten elsewhere in the graph (not on the path)
+// does not flatten the images: it passed the check before.
+void CheckImageFlattenOnPath() {
+    cyxwiz::GraphCompilerDatasetHooks hooks;
+    hooks.is_dataset_registered = [](const std::string&) { return false; };
+    hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> { return category == "image"; };
+    hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
+        return category == "image" ? cyxwiz::PreprocessingDomain::Image : cyxwiz::PreprocessingDomain::Tabular;
+    };
+    cyxwiz::SetGraphCompilerDatasetHooks(hooks);
+    for (const bool flatten_on_path : {false, true}) {
+        Graph g;
+        gui::MLNode data;
+        data.id = 1;
+        data.type = T::DataInput;
+        data.name = "Images";
+        data.outputs = {Pin(11, gui::PinType::Tensor, "Data", false), Pin(12, gui::PinType::Labels, "Labels", false)};
+        data.parameters = {{"dataset_name", "loss_form_images"}, {"file_category", "image"}};
+        auto resize = Node(2, T::Resize, "Resize");
+        resize.parameters = {{"width", "8"}, {"height", "8"}};
+        auto flatten = Node(3, T::Flatten, "Flatten");
+        auto head = Node(4, T::Dense, "Head");
+        head.parameters["units"] = "2";
+        g.nodes = {data, resize, flatten, head};
+        g.Link(1, 11, 2, 21);
+        if (flatten_on_path) {
+            g.Link(2, 22, 3, 31);
+            g.Link(3, 32, 4, 41);
+        } else {
+            g.Link(2, 22, 4, 41);  // the Flatten stands beside the path, unlinked
+        }
+        gui::MLNode loss;
+        loss.id = g.loss_id;
+        loss.type = T::CrossEntropyLoss;
+        loss.name = "Loss";
+        loss.inputs = {Pin(901, gui::PinType::Tensor, "Predictions", true), Pin(902, gui::PinType::Labels, "Targets", true)};
+        loss.outputs = {Pin(903, gui::PinType::Loss, "Loss", false)};
+        gui::MLNode adam;
+        adam.id = 95;
+        adam.type = T::Adam;
+        adam.name = "Adam";
+        adam.inputs = {Pin(951, gui::PinType::Loss, "Loss", true)};
+        g.nodes.push_back(loss);
+        g.nodes.push_back(adam);
+        g.Link(4, 42, g.loss_id, 901);
+        g.Link(1, 12, g.loss_id, 902);
+        g.Link(g.loss_id, 903, 95, 951);
+        const auto config = cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true);
+        bool refused = false;
+        for (const auto& issue : config.issues)
+            refused = refused || (issue.level == cyxwiz::IssueLevel::Error && issue.node_id == 4 &&
+                                  issue.message.find("Flatten") != std::string::npos);
+        Check(refused != flatten_on_path,
+              std::string(flatten_on_path ? "a Flatten on the path: the image Dense compiles"
+                                          : "an image graph with Dense first and a Flatten off the path is refused") +
+                  IssuesText(config));
+    }
+    cyxwiz::SetGraphCompilerDatasetHooks({});
+}
+
 }  // namespace
 
 int main() {
     CheckTable();
+    CheckImageFlattenOnPath();
     CheckMidPathSoftmaxStays();
     CheckBranchedSoftmaxTrainsLikeNone();
     if (failures > 0) {

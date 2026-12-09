@@ -6,6 +6,7 @@
 // Tokenizer's Tensor output feeding Data Split) shipped and no example with a
 // tokenizer compiled.
 
+#include "../src/core/code_export.h"
 #include "../src/core/error_codes.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
@@ -154,6 +155,19 @@ void CheckLossAgainstLastActivation(const fs::path& repo) {
                 Check(false, name + ": [" + issue.node_name + "] " + issue.message);
             }
             const bool mnist_classifier = entry.path().filename() == "mnist_classifier.cyxgraph";
+            if (mnist_classifier) {
+                // Its export trains the Engine's model (TOFIX242 2.7b): no
+                // softmax before nn.CrossEntropyLoss.
+                const std::string code =
+                    cyxwiz::ExportGraphCode(nodes, links, cyxwiz::CodeFramework::PyTorch).code;
+                // The model's forward is the last one (helper modules, such as
+                // the attention one with its own softmax, come first).
+                const size_t forward = code.rfind("def forward");
+                const size_t softmax = forward == std::string::npos ? forward : code.find("softmax", forward);
+                Check(code.find("nn.CrossEntropyLoss(") != std::string::npos && forward != std::string::npos &&
+                          softmax == std::string::npos,
+                      name + ": the PyTorch export's forward leaves the Softmax out, as the Engine does");
+            }
             Check(infos == (mnist_classifier ? 1u : 0u),
                   name + ": " + std::to_string(infos) + " left-out activation note(s)");
         }

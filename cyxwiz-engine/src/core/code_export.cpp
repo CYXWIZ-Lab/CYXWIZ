@@ -378,6 +378,9 @@ private:
     std::string NodeTypeToPyCyxWizLayer(const MLNode& node);
 
     std::vector<int> TopologicalSort();
+    // The link that feeds `node_id`'s input pin `to_pin`, read through the
+    // left-out activation (a reader of it reads what feeds it).
+    const NodeLink* FeedingLink(int node_id, int to_pin) const;
     const MLNode* FindNodeById(int node_id) const {
         for (const auto& node : nodes_)
             if (node.id == node_id) return &node;
@@ -388,6 +391,10 @@ private:
     const std::vector<NodeLink>& links_;
     const CodeExportOptions& options_;
     std::vector<ExportedModule> modules_;
+    // The last activation the loss applies itself (TOFIX242 2.7b, G1): the
+    // graph compiler leaves it out of the trained model, so every export
+    // leaves it out too and both train one model. -1: none.
+    int left_out_node_id_ = -1;
 };
 
 }  // namespace
@@ -395,11 +402,16 @@ private:
 GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
     GraphCodeExport out;
     if (nodes_.empty()) return out;
-    const std::vector<int> sorted_ids = TopologicalSort();
+    std::vector<int> sorted_ids = TopologicalSort();
     if (sorted_ids.empty()) {
         spdlog::error("Failed to perform topological sort - graph may have cycles");
         return out;
     }
+    // The model the Engine trains: without the activation the loss applies
+    // itself (loss_prediction_form.h), which the compiler decides.
+    left_out_node_id_ = GraphCompiler{}.Compile(nodes_, links_, /*allow_unloaded_data=*/true)
+                            .output_activation_left_out_node_id;
+    sorted_ids.erase(std::remove(sorted_ids.begin(), sorted_ids.end(), left_out_node_id_), sorted_ids.end());
     modules_.clear();
     switch (framework) {
         case CodeFramework::PyTorch: out.code = GeneratePyTorchCode(sorted_ids); break;
@@ -799,13 +811,11 @@ GraphCodeExporter::ModelGraph GraphCodeExporter::ReadModelGraph(const std::vecto
         sources.resize(n->inputs.size());
         bool fed = false;
         for (size_t i = 0; i < n->inputs.size(); ++i) {
-            for (const auto& link : links_) {
-                if (link.to_node != id || link.to_pin != n->inputs[i].id) continue;
-                sources[i].node = link.from_node;
-                if (const MLNode* from = FindNodeById(link.from_node))
+            if (const NodeLink* link = FeedingLink(id, n->inputs[i].id)) {
+                sources[i].node = link->from_node;
+                if (const MLNode* from = FindNodeById(link->from_node))
                     for (size_t pin = 0; pin < from->outputs.size(); ++pin)
-                        if (from->outputs[pin].id == link.from_pin) sources[i].pin = pin;
-                break;
+                        if (from->outputs[pin].id == link->from_pin) sources[i].pin = pin;
             }
             if (sources[i].node && graph.position.count(sources[i].node)) {
                 graph.readers[sources[i].node].push_back(id);
@@ -858,16 +868,29 @@ GraphCodeExporter::ModelSource GraphCodeExporter::PredictionSource(const ModelGr
         for (const auto& node : nodes_)
             if (node.type == NodeType::Output) reader = &node;
     if (!reader || reader->inputs.empty()) return {};
-    for (const auto& link : links_) {
-        if (link.to_node != reader->id || link.to_pin != reader->inputs.front().id) continue;
-        ModelSource source;
-        source.node = link.from_node;
-        if (const MLNode* from = FindNodeById(link.from_node))
-            for (size_t pin = 0; pin < from->outputs.size(); ++pin)
-                if (from->outputs[pin].id == link.from_pin) source.pin = pin;
-        return graph.position.count(source.node) ? source : ModelSource{};
+    const NodeLink* link = FeedingLink(reader->id, reader->inputs.front().id);
+    if (!link) return {};
+    ModelSource source;
+    source.node = link->from_node;
+    if (const MLNode* from = FindNodeById(link->from_node))
+        for (size_t pin = 0; pin < from->outputs.size(); ++pin)
+            if (from->outputs[pin].id == link->from_pin) source.pin = pin;
+    return graph.position.count(source.node) ? source : ModelSource{};
+}
+
+const NodeLink* GraphCodeExporter::FeedingLink(int node_id, int to_pin) const {
+    const NodeLink* found = nullptr;
+    for (const auto& link : links_)
+        if (link.to_node == node_id && link.to_pin == to_pin) {
+            found = &link;
+            break;
+        }
+    // A reader of the left-out activation reads what feeds it.
+    if (found && found->from_node == left_out_node_id_ && left_out_node_id_ >= 0) {
+        const MLNode* left_out = FindNodeById(left_out_node_id_);
+        if (left_out && !left_out->inputs.empty()) return FeedingLink(left_out->id, left_out->inputs.front().id);
     }
-    return {};
+    return found;
 }
 
 bool GraphCodeExporter::SplitsImageData(const MLNode& split) const {
@@ -1918,7 +1941,9 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
     code += "    # Compile model\n";
     code += "    model.compile(\n";
     code += "        optimizer='adam',\n";
-    code += "        loss='sparse_categorical_crossentropy',\n";
+    // The model ends in raw scores, as the Engine trains it: a last Softmax
+    // before the cross-entropy is left out, the loss applies it (TOFIX242 2.7b).
+    code += "        loss=tf.keras.losses.SparseCategoricalCrossentropy(from_logits=True),\n";
     code += "        metrics=['accuracy']\n";
     code += "    )\n\n";
 
@@ -2009,7 +2034,7 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
     code += "# Compile model\n";
     code += "model.compile(\n";
     code += "    optimizer='adam',\n";
-    code += "    loss='sparse_categorical_crossentropy',\n";
+    code += "    loss=keras.losses.SparseCategoricalCrossentropy(from_logits=True),\n";
     code += "    metrics=['accuracy']\n";
     code += ")\n\n";
 
