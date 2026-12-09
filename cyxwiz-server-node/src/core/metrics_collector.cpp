@@ -1335,12 +1335,13 @@ void MetricsCollector::CollectAllGPUMetrics(SystemMetrics& metrics) {
                 gpu.memory_usage = 0.0f;
             }
 
-            // Get GPU usage via IOKit (macOS)
-            // Note: This provides estimated usage based on GPU activity
-            // More accurate than 0, but not as detailed as Windows DXGI
-            float gpu_usage = GetMacOSGPUUtilization(device_info.device_id);
-
-            gpu.usage_3d = gpu_usage;
+#ifdef __APPLE__
+            // GPU usage via IOKit: an estimate from GPU activity, less
+            // detailed than Windows DXGI
+            gpu.usage_3d = GetMacOSGPUUtilization(device_info.device_id);
+#else
+            gpu.usage_3d = 0.0f;  // Linux: no utilisation counter here
+#endif
             gpu.usage_copy = 0.0f;  // Not available via IOKit
             gpu.usage_video_decode = 0.0f;  // Not available via IOKit
             gpu.usage_video_encode = 0.0f;  // Not available via IOKit
