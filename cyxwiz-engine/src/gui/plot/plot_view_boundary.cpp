@@ -94,7 +94,20 @@ void PlotView::DrawBoundary(ImVec2 size) {
                     best = static_cast<int>(i);
                 }
             }
-            char xy[160];
+            // "x1 1.326 · x2 0.3621": each name dim and its value as their own
+            // items, so the item spacing parts them (one space ran them together).
+            const auto coords = [&t](const std::string& x_name, double x, const std::string& y_name, double y, int digits) {
+                char value[48];
+                ImGui::TextColored(t.text_dim, "%s", x_name.c_str());
+                ImGui::SameLine();
+                std::snprintf(value, sizeof(value), "%.*g", digits, x);
+                ImGui::TextUnformatted(value);
+                ImGui::SameLine();
+                ImGui::TextColored(t.text_dim, "\xC2\xB7 %s", y_name.c_str());
+                ImGui::SameLine();
+                std::snprintf(value, sizeof(value), "%.*g", digits, y);
+                ImGui::TextUnformatted(value);
+            };
             if (best >= 0) {
                 const BoundaryPoint& pt = m.points[static_cast<size_t>(best)];
                 ImGui::BeginTooltip();
@@ -108,9 +121,8 @@ void PlotView::DrawBoundary(ImVec2 size) {
                 } else {
                     ImGui::Text("predicted %s (its class is not known)", class_name(pt.predicted).c_str());
                 }
-                if (pca) std::snprintf(xy, sizeof(xy), "PC1 %.3g, PC2 %.3g", pt.x, pt.y);
-                else std::snprintf(xy, sizeof(xy), "%s %.4g, %s %.4g", m.x_feature.c_str(), pt.x, m.y_feature.c_str(), pt.y);
-                ImGui::TextColored(t.text_dim, "%s", xy);
+                if (pca) coords("PC1", pt.x, "PC2", pt.y, 3);
+                else coords(m.x_feature, pt.x, m.y_feature, pt.y, 4);
                 ImGui::EndTooltip();
             } else if (m.grid > 0) {
                 const ImPlotPoint at = ImPlot::GetPlotMousePos();
@@ -121,8 +133,7 @@ void PlotView::DrawBoundary(ImVec2 size) {
                     ImGui::BeginTooltip();
                     ImGui::Text("The model predicts %s", class_name(m.cell_class[cell]).c_str());
                     if (std::isfinite(m.cell_confidence[cell])) ImGui::Text("%.0f%% sure", m.cell_confidence[cell] * 100.0);
-                    std::snprintf(xy, sizeof(xy), "%s %.4g, %s %.4g", m.x_feature.c_str(), at.x, m.y_feature.c_str(), at.y);
-                    ImGui::TextColored(t.text_dim, "%s", xy);
+                    coords(m.x_feature, at.x, m.y_feature, at.y, 4);
                     if (!m.held.empty()) ImGui::TextColored(t.text_dim, "the other features as the caption says");
                     ImGui::EndTooltip();
                 }
