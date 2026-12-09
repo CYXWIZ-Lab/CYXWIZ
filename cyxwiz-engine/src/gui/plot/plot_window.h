@@ -114,7 +114,12 @@ private:
     bool DrawBoundarySettings(float width);
     std::string BoundaryScript() const;
     const BoundaryMap* ShownBoundary() const;
+    // The test rows' confusion matrix: a Plot window of the Confusion kind
+    // on the predictor's table (its target against its prediction column).
+    bool CanOpenBoundaryConfusion() const;
+    void OpenBoundaryConfusion();  // sets its data; Focus() shows it
     std::shared_ptr<const BoundarySource> boundary_;
+    std::unique_ptr<PlotWindow> confusion_;
 
     std::string id_;
     std::string source_name_;

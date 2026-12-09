@@ -382,6 +382,7 @@ void PlotNodeLane::Finish(Entry& e) {
                 if (e.plan.test_id >= 0) {
                     boundary->test_rows = result_of(e.plan.test_id, &boundary->test_dataset, nullptr);
                     boundary->test_node = e.plan.test_name;
+                    boundary->test_prediction_column = e.plan.test_prediction;
                 }
                 boundary->image_data = e.plan.image_data;
                 s.boundary = std::move(boundary);

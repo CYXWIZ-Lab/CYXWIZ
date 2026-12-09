@@ -219,6 +219,10 @@ int main() {
         Check(p.state == NodeResultPlan::State::Run && p.model && p.feeder_pin == 1, "the Model pin is a model");
         Check(p.model_target == "label" && p.test_id == 43 && p.test_name == "Classic Model Predictor" && !p.image_data,
               "the predictor is the model's test");
+        Check(p.test_prediction == "prediction", "the predictor's prediction column, by default");
+        g[3].parameters["prediction_col"] = "svm_says";
+        Check(PlanNodeResult(44, g, l, none_loaded).test_prediction == "svm_says", "the predictor's own prediction column");
+        g[3].parameters.erase("prediction_col");
         const auto mj = nlohmann::json::parse(p.pipeline_json);
         Check(p.run_node_count == 4 && mj["nodes"].size() == 4 && mj["links"].size() == 3, "the test and its Data Input run too");
         const std::string with_test = p.fingerprint;

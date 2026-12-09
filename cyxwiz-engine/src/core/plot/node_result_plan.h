@@ -36,6 +36,7 @@ struct NodeResultPlan {
     std::string model_target;
     int test_id = -1;
     std::string test_name;
+    std::string test_prediction;  // that predictor's prediction column ("prediction" when not set)
     bool image_data = false;
     // The feeder is a Count / TF-IDF Vectorizer with sparse output (TOFIX134
     // P3, board 19): the Data Studio run cannot make it, so the lane loads the

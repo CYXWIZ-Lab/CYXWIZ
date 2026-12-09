@@ -147,6 +147,8 @@ NodeResultPlan PlanNodeResult(int plot_node_id, const std::vector<gui::MLNode>& 
             if (!runnable) continue;
             plan.test_id = predictor->id;
             plan.test_name = predictor->name;
+            plan.test_prediction = Param(*predictor, "prediction_col");
+            if (plan.test_prediction.empty()) plan.test_prediction = "prediction";
             for (int id : extra) {
                 seen.insert(id);
                 order.push_back(id);

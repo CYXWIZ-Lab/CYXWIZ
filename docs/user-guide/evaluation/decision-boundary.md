@@ -64,7 +64,11 @@ customer measures. Its README says how the data was made.
    cell for the predicted class and how sure the model is there.
 
 **Open the test results** opens the Classic Model Predictor's table in Data
-Studio. **Plot with Python (copy script)** copies a matplotlib script with
+Studio. **Open the confusion matrix** opens a Plot window with a
+[confusion matrix](model-result-plots.md) of the same test rows: the
+classifier's target column against the predictor's prediction column. It
+follows the test rows when they are read again; nothing is added to the
+canvas. **Plot with Python (copy script)** copies a matplotlib script with
 the cells and the rows. **Export** saves the picture (PNG, SVG) or the rows
 on top as CSV.
 

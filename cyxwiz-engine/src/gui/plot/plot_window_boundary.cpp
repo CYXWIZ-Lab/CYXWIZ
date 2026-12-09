@@ -32,7 +32,34 @@ BoundaryDefaults UserBoundaryDefaults() {
     return d;
 }
 
-void PlotWindow::SetBoundarySource(std::shared_ptr<const BoundarySource> source) { boundary_ = std::move(source); }
+void PlotWindow::SetBoundarySource(std::shared_ptr<const BoundarySource> source) {
+    boundary_ = std::move(source);
+    // An open confusion matrix follows the new test rows.
+    if (confusion_ && confusion_->visible) {
+        if (CanOpenBoundaryConfusion()) OpenBoundaryConfusion();
+        else confusion_->visible = false;
+    }
+}
+
+bool PlotWindow::CanOpenBoundaryConfusion() const {
+    if (!boundary_ || !boundary_->test_rows || boundary_->target_column.empty() || boundary_->test_prediction_column.empty())
+        return false;
+    const auto& schema = *boundary_->test_rows->schema();
+    return schema.GetFieldIndex(boundary_->target_column) >= 0 && schema.GetFieldIndex(boundary_->test_prediction_column) >= 0;
+}
+
+void PlotWindow::OpenBoundaryConfusion() {
+    if (!CanOpenBoundaryConfusion()) return;
+    if (!confusion_) confusion_ = std::make_unique<PlotWindow>(id_ + "_confusion");
+    PlotSpec cm;
+    cm.kind = Kind::Confusion;
+    cm.x_column = boundary_->target_column;
+    cm.y_columns = {boundary_->test_prediction_column};
+    cm.title = "Confusion matrix \xC2\xB7 " + boundary_->test_node;
+    // The spec first: with its columns chosen, the table keeps them.
+    confusion_->SetSpec(cm);
+    confusion_->SetArrowTable(boundary_->test_node, boundary_->test_rows);
+}
 
 const BoundaryMap* PlotWindow::ShownBoundary() const {
     if (!view_.HasData() || !view_.Data().problem.empty() || view_.Data().spec.kind != Kind::DecisionBoundary) return nullptr;
@@ -262,6 +289,15 @@ bool PlotWindow::DrawBoundarySettings(float w) {
         ImGui::Spacing();
         if (ui::LinkButton("Open the test results")) on_open_dataset(boundary_->test_dataset);
         if (ImGui::IsItemHovered()) ui::Tooltip("The test rows with the model's predictions, in Data Studio");
+    }
+    if (CanOpenBoundaryConfusion()) {
+        if (ui::LinkButton("Open the confusion matrix")) {
+            OpenBoundaryConfusion();
+            confusion_->Focus();  // shown and brought to the front
+        }
+        if (ImGui::IsItemHovered())
+            ui::Tooltip("The test rows' true class against the model's prediction, in its own Plot window "
+                        "(the predictor's columns; nothing is added to the canvas)");
     }
     ImGui::PopTextWrapPos();
     ImGui::Spacing();

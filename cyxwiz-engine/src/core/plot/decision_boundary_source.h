@@ -28,6 +28,7 @@ struct BoundarySource {
     std::shared_ptr<arrow::Table> fit_rows;   // the rows it was fitted on (the trainer's result)
     std::shared_ptr<arrow::Table> test_rows;  // the rows a Classic Model Predictor ran it on (null: none)
     std::string test_node;                    // that predictor's name
+    std::string test_prediction_column;       // its prediction column (with target_column: the confusion matrix)
     std::string test_dataset;                 // its result's registry name (to open in Data Studio)
     bool image_data = false;                  // the rows come from images
 };

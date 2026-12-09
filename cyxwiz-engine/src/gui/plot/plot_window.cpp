@@ -331,6 +331,7 @@ void PlotWindow::Poll() {
 
 void PlotWindow::Render() {
     Poll();
+    if (confusion_) confusion_->Render();
     PlotView::Options vo;
     vo.export_name = spec_.title.empty() ? std::string("plot") : spec_.title;
     vo.python_script = [this]() { return PythonScript(); };
