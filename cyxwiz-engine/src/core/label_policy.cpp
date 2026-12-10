@@ -325,6 +325,25 @@ std::vector<std::string> LabelPass::CheckAgainst(const LabelPolicy& policy) cons
     return warnings;
 }
 
+LabelClassSummary LabelPass::Summary() const {
+    const Part& train = parts_[0];
+    LabelClassSummary summary;
+    summary.fraction = train.fractions > 0;
+    summary.first_fraction = train.first_fraction;
+    summary.distinct = train.texts.size() + train.numbers.size();
+    summary.more = train.more || (outputs_ > 0 && summary.distinct > outputs_);
+    for (const auto& entry : train.texts) summary.class_names.push_back(entry.first);
+    SortClassNames(summary.class_names);
+    for (const auto& [value, rows] : train.numbers) summary.class_names.push_back(FormatLabelNumber(value));
+    return summary;
+}
+
+LabelClassSummary SummarizeLabelClasses(const arrow::ChunkedArray& column, size_t cap) {
+    LabelPass pass(LabelMode::ClassIndex, "label", cap);
+    pass.Add(column);
+    return pass.Summary();
+}
+
 int64_t ClassesOfRows(const LabelPolicy& policy, const arrow::ChunkedArray& column, const int64_t* rows, size_t count,
                       int32_t* out, std::string_view role) {
     std::vector<int64_t> starts;

@@ -458,29 +458,24 @@ void FeatureImportancePanel::PrepareData() {
         }
     }
 
-    // Extract y data. A text target (class names) maps through the sorted
-    // label vocabulary training uses, so the classes match the model's
-    // outputs; reading it as numbers made every target 0 (TOFIX145).
-    y_data_.resize(n_rows);
+    // Extract y data: the classes the model's outputs stand for (TOFIX242
+    // 2.7f, Q-b2). The analysed column is the active model's label: every cell
+    // through the trained run's label policy (texts and renumbered numbers
+    // alike). Otherwise texts in the policy's order and numbers as they are.
     bool text_target = false;
     for (size_t row = 0; row < n_rows && !text_target; row++) {
         const auto cell = current_table_->GetCell(row, target_column_);
         text_target = !DataAnalyzer::ToDouble(cell).has_value() &&
                       !current_table_->GetCellAsString(row, static_cast<size_t>(target_column_)).empty();
     }
-    if (text_target) {
-        std::vector<std::string> names(n_rows);
-        for (size_t row = 0; row < n_rows; row++)
-            names[row] = current_table_->GetCellAsString(row, static_cast<size_t>(target_column_));
-        const LabelVocabulary vocabulary = BuildLabelVocabulary(names);
-        for (size_t row = 0; row < n_rows; row++)
-            y_data_[row] = std::max(0, vocabulary.IndexOf(names[row]));
-    } else {
-        for (size_t row = 0; row < n_rows; row++) {
-            auto val = DataAnalyzer::ToDouble(current_table_->GetCell(row, target_column_));
-            y_data_[row] = val.value_or(0.0);
-        }
-    }
+    std::vector<std::string> cells(n_rows);
+    for (size_t row = 0; row < n_rows; row++)
+        cells[row] = current_table_->GetCellAsString(row, static_cast<size_t>(target_column_));
+    const ActiveModelInfo info = TrainingManager::Instance().GetActiveModelInfo();
+    const auto& headers = current_table_->GetHeaders();
+    const bool trained_label = info.label_policy && static_cast<size_t>(target_column_) < headers.size() &&
+                               headers[static_cast<size_t>(target_column_)] == info.effective_label_column;
+    y_data_ = AnalysisClassTargets(cells, text_target, trained_label ? info.label_policy.get() : nullptr);
 }
 
 void FeatureImportancePanel::RunImportanceAnalysis() {

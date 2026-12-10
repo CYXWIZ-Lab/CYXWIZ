@@ -83,13 +83,15 @@ properties_truth::DatasetTruthFact BuildDatasetTruthFact(const MLNode& node) {
         fact.columns = arrow_dataset->GetColumnNames();
         fact.has_labels = !ParamOrEmpty(node, "label_column").empty() ||
                           !ParamOrEmpty(node, "text_label_column").empty();
-        // Text labels count their distinct values (TOFIX145), whole-number labels max + 1.
-        if (const auto classes = cyxwiz::LabelClassCount(arrow_dataset->GetArrowTable(), ParamOrEmpty(node, "label_column"))) {
+        // The label's classes as the run's label policy reads them (TOFIX242
+        // 2.7f): 1..3 is 3 classes, -1 / +1 is 2. Kept per table and column.
+        std::string why_not;
+        if (const auto classes = cyxwiz::LabelClassCount(arrow_dataset->GetArrowTable(), ParamOrEmpty(node, "label_column"),
+                                                         &why_not)) {
             fact.has_class_count = true;
             fact.class_count = *classes;
-        } else if (const auto labels = arrow_dataset->GetArrowTable()->GetColumnByName(ParamOrEmpty(node, "label_column"));
-                   labels && labels->null_count() < labels->length()) {
-            fact.message = "The label values are not classes (text, true/false or whole numbers from 0), so they are a regression target.";
+        } else if (!why_not.empty()) {
+            fact.message = "The label is not classes: " + why_not + ". It suits a regression loss.";
         }
         return fact;
     }

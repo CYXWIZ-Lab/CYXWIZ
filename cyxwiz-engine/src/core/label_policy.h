@@ -99,6 +99,19 @@ struct LabelPolicy {
     int32_t ClassOf(std::string_view text, std::string_view role = {}, int64_t row = -1) const;
 };
 
+// A label column as the policy reads its cells (TOFIX242 2.7f): the panels'
+// class count (Properties' hint) is the run's, not a second reading.
+struct LabelClassSummary {
+    size_t distinct = 0;                   // different labels (texts or whole numbers)
+    bool fraction = false;                 // a fraction seen: a measurement, not classes
+    double first_fraction = 0.0;
+    bool more = false;                     // more than the cap of different labels
+    std::vector<std::string> class_names;  // in the policy's order (texts sorted, numbers in number order)
+};
+// Every cell of `column` (one part), keeping at most `cap` different labels.
+// Throws for a column type that holds no labels (as the run does).
+LabelClassSummary SummarizeLabelClasses(const arrow::ChunkedArray& column, size_t cap = 65536);
+
 // The one pass over the label cells. Each cell belongs to a part: 0 Train,
 // 1 Validation, 2 Test; any other part is skipped.
 class LabelPass {
@@ -122,6 +135,8 @@ public:
     // class number below K that the Train rows do not have (kept: the class
     // numbers are the model's outputs, owner Q-b1).
     std::vector<std::string> CheckAgainst(const LabelPolicy& policy) const;
+    // The Train cells' labels (SummarizeLabelClasses).
+    LabelClassSummary Summary() const;
 
 private:
     struct Part {

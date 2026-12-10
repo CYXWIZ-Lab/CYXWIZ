@@ -24,6 +24,11 @@ which and waits for you to run it again.
 - **Features**: the columns the model reads, all selected at first ("8
   selected").
 - **Target column**: the label, suggested from the training run ("class").
+  Its values are read as the classes the model's outputs stand for: when it
+  is the trained run's label, through that run's own numbering (text labels,
+  and numbers it renumbered, such as 1 to 3 trained as 0 to 2); otherwise
+  texts in sorted order (all-number texts as numbers: 1, 2, 10) and numbers
+  as they are.
 
 ## Method
 

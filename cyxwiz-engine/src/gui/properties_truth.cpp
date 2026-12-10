@@ -3437,11 +3437,19 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
                           "Dataset class count from '" +
                               dataset_fact->dataset_name + "': " +
                               std::to_string(dataset_fact->class_count) + ".");
+            // Fewer outputs than the label's classes: the run refuses it. More
+            // trains (TOFIX242 2.7f): an output no row has is never chosen.
             if (configured_classes > 0 &&
-                configured_classes != static_cast<int>(dataset_fact->class_count)) {
+                configured_classes < static_cast<int>(dataset_fact->class_count)) {
                 AddStatus(classes, TruthStatus::Conflicting);
                 AppendMessage(classes,
-                              "Output classes should match the loaded dataset class count.");
+                              "Fewer output classes than the label's " + std::to_string(dataset_fact->class_count) +
+                                  ": training refuses it. Set the classes and the last layer's units to " +
+                                  std::to_string(dataset_fact->class_count) + ".");
+            } else if (configured_classes > static_cast<int>(dataset_fact->class_count)) {
+                AppendMessage(classes,
+                              "More output classes than the label's " + std::to_string(dataset_fact->class_count) +
+                                  ": it trains, and the outputs without rows are never chosen.");
             }
         }
         report.properties.push_back(std::move(classes));

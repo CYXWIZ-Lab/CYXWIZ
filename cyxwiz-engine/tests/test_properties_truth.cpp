@@ -1643,8 +1643,33 @@ int main() {
     }
 
     {
+        // More outputs than the label's classes trains (TOFIX242 2.7f): no
+        // conflict, a note. 1..3 is 3 classes; an Output of 4 is not wrong.
         auto output = MakeNode(3, gui::NodeType::Output, "Output");
-        output.parameters["num_classes"] = "10";
+        output.parameters["num_classes"] = "4";
+        gui::properties_truth::DatasetTruthFact fact;
+        fact.dataset_name = "grades";
+        fact.found = true;
+        fact.has_class_count = true;
+        fact.class_count = 3;
+        std::vector<gui::properties_truth::DatasetTruthFact> facts = {fact};
+        const auto report = gui::properties_truth::ResolveNodeTruth(
+            output, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
+        const auto* classes = FindProperty(report, "num_classes");
+        Check(classes && !HasStatus(*classes, gui::properties_truth::TruthStatus::Conflicting),
+              "4 output classes on a label of 3 classes trains: not Conflicting");
+        Check(classes && classes->message.find("never chosen") != std::string::npos,
+              "more outputs than classes is noted");
+        output.parameters["num_classes"] = "3";
+        const auto equal = gui::properties_truth::ResolveNodeTruth(
+            output, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
+        Check(!HasStatus(*FindProperty(equal, "num_classes"), gui::properties_truth::TruthStatus::Conflicting),
+              "3 output classes on a label of 3 classes: not Conflicting");
+    }
+
+    {
+        auto output = MakeNode(3, gui::NodeType::Output, "Output");
+        output.parameters["num_classes"] = "5";
 
         gui::properties_truth::DatasetTruthFact fact;
         fact.dataset_name = "sentiment";

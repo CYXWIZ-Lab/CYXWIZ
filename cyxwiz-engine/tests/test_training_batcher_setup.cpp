@@ -1321,9 +1321,10 @@ void TestTextLabels(const std::filesystem::path& work_dir) {
     auto schema = arrow::schema({arrow::field("x0", arrow::float32()), arrow::field("segment", arrow::utf8())});
     auto table = arrow::Table::Make(schema, {FinishFloatArray({1, 2, 3, 4, 5, 6, 7, 8}), label_array}, 8);
     auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "text_labels");
-    const cyxwiz::LabelVocabulary full = cyxwiz::BuildLabelVocabulary({table->GetColumnByName("segment")});
+    const std::vector<std::string> full =
+        cyxwiz::SummarizeLabelClasses(*table->GetColumnByName("segment")).class_names;
     Check(cyxwiz::BuildLabelVocabulary(std::vector<std::string>{"north", "", "east", "delta", "east"}).names ==
-              full.names,
+              full,
           "plain values give the same sorted vocabulary (empty = missing)");
     {
         // An empty text is a missing label in a column too: no class "", and
@@ -1333,12 +1334,12 @@ void TestTextLabels(const std::filesystem::path& work_dir) {
         std::shared_ptr<arrow::Array> array;
         (void)texts.Finish(&array);
         const auto column = std::make_shared<arrow::ChunkedArray>(array);
-        const cyxwiz::LabelVocabulary vocabulary = cyxwiz::BuildLabelVocabulary({column});
-        Check(vocabulary.names == std::vector<std::string>({" ", "a", "b"}), "an empty text is not a class");
+        const std::vector<std::string> names = cyxwiz::SummarizeLabelClasses(*column).class_names;
+        Check(names == std::vector<std::string>({" ", "a", "b"}), "an empty text is not a class");
         cyxwiz::LabelPass pass(cyxwiz::LabelMode::ClassIndex, "segment", 3);
         pass.Add(*column);
         const auto policy = pass.Finish();
-        Check(policy->classes == vocabulary.names && policy->train_missing == 1,
+        Check(policy->classes == names && policy->train_missing == 1,
               "the label policy has the same classes; the empty text is a missing Train label");
         const int64_t rows[] = {0, 1, 2, 3};
         int32_t classes[4] = {};
@@ -2052,15 +2053,62 @@ void TestLabelClassCount() {
         {int_array, FinishFloatArray({0, 1, 2, 2, 1}), FinishFloatArray({0.5f, 1, 2, 3, 4}), flag_array, text_array,
          negative_array, null_array},
         5);
-    Check(cyxwiz::LabelClassCount(table, "index") == std::optional<size_t>(4), "int indices 0..3: 4 classes");
+    // As the run's label policy reads them (TOFIX242 2.7f): {0, 3, 1, 3} is 3
+    // different labels (it counted max + 1 = 4); -1..3 is 5 labels numbered in
+    // number order (it was "not classes").
+    Check(cyxwiz::LabelClassCount(table, "index") == std::optional<size_t>(3),
+          "int labels {0, 3, 1, 3}: 3 classes (the policy's reading, not max + 1)");
     Check(cyxwiz::LabelClassCount(table, "whole_float") == std::optional<size_t>(3),
           "whole floats 0..2 are indices: 3 classes");
     Check(cyxwiz::LabelClassCount(table, "flag") == std::optional<size_t>(2), "booleans: 2 classes");
     Check(cyxwiz::LabelClassCount(table, "name") == std::optional<size_t>(3), "text: its 3 distinct values");
     Check(!cyxwiz::LabelClassCount(table, "price"), "fractional values are a regression target");
-    Check(!cyxwiz::LabelClassCount(table, "delta"), "negative values are not class indices");
+    Check(cyxwiz::LabelClassCount(table, "delta") == std::optional<size_t>(5),
+          "whole numbers -1..3 are 5 classes numbered in number order");
     Check(!cyxwiz::LabelClassCount(table, "empty"), "an all-null column has no classes");
     Check(!cyxwiz::LabelClassCount(table, "missing"), "a missing column has no classes");
+
+    // 1..3 and -1 / +1, as the policy trains them.
+    arrow::Int32Builder one_to_three, plus_minus;
+    Check(one_to_three.AppendValues({1, 2, 3, 2, 1}).ok() && plus_minus.AppendValues({-1, 1, 1, -1, 1}).ok(),
+          "policy labels append");
+    std::shared_ptr<arrow::Array> one_to_three_array, plus_minus_array;
+    Check(one_to_three.Finish(&one_to_three_array).ok() && plus_minus.Finish(&plus_minus_array).ok(),
+          "policy labels finish");
+    const auto policy_table = arrow::Table::Make(
+        arrow::schema({arrow::field("grade", arrow::int32()), arrow::field("sign", arrow::int32())}),
+        {one_to_three_array, plus_minus_array}, 5);
+    Check(cyxwiz::LabelClassCount(policy_table, "grade") == std::optional<size_t>(3),
+          "1..3 is 3 classes (it counted max + 1 = 4)");
+    Check(cyxwiz::LabelClassCount(policy_table, "sign") == std::optional<size_t>(2),
+          "-1 / +1 is 2 classes (it was not classes)");
+    Check(cyxwiz::LabelClassCount(policy_table, "grade") == std::optional<size_t>(3),
+          "the same count again, from the kept pass");
+}
+
+// The feature importance targets (TOFIX242 2.7f, Q-b2): the classes the
+// model's outputs stand for. A text target in the policy's order ("1", "2",
+// "10" are 0, 1, 2; std::set order made them 0, 2, 1); a number target
+// through the trained run's policy when it renumbered them (1..3 trained as
+// 0..2), else as it is.
+void TestAnalysisClassTargets() {
+    const auto texts = cyxwiz::AnalysisClassTargets({"1", "2", "10", "2"}, /*text=*/true, nullptr);
+    Check(texts == std::vector<double>({0, 1, 2, 1}),
+          "texts 1, 2, 10 read 0, 1, 2 (the policy's order), 2 again 1");
+    const auto names = cyxwiz::AnalysisClassTargets({"cat", "", "ant"}, /*text=*/true, nullptr);
+    Check(names == std::vector<double>({1, -1, 0}), "texts in sorted order; an empty cell is missing (-1)");
+
+    arrow::Int32Builder grades;
+    Check(grades.AppendValues({1, 2, 3}).ok(), "grades append");
+    std::shared_ptr<arrow::Array> grade_array;
+    Check(grades.Finish(&grade_array).ok(), "grades finish");
+    cyxwiz::LabelPass pass(cyxwiz::LabelMode::ClassIndex, "grade", 3);
+    pass.Add(*std::make_shared<arrow::ChunkedArray>(grade_array));
+    const auto renumbered = pass.Finish();
+    const auto trained = cyxwiz::AnalysisClassTargets({"1", "2", "3"}, /*text=*/false, renumbered.get());
+    Check(trained == std::vector<double>({0, 1, 2}), "1..3 after a run that renumbered them read 0, 1, 2");
+    const auto raw = cyxwiz::AnalysisClassTargets({"1", "2", "3"}, /*text=*/false, nullptr);
+    Check(raw == std::vector<double>({1, 2, 3}), "numbers without a trained policy are as they are");
 }
 
 int main(int argc, char** argv) {
@@ -3185,6 +3233,7 @@ int main(int argc, char** argv) {
     TestLabelPolicyForTables(fs::temp_directory_path());
     TestBinaryNumberLabels(fs::temp_directory_path());
     TestLabelClassCount();
+    TestAnalysisClassTargets();
     TestSplitCountsAcrossClasses();
     TestParquetRowSplit(fs::temp_directory_path());
     TestSplitShuffleIsItsOwnSetting(fs::temp_directory_path());

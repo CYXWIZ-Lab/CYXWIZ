@@ -1,21 +1,24 @@
 #pragma once
 
-// Class labels held as text (TOFIX145), for the panels that read a column's
-// classes (Properties' class count, the feature importance panel): the
-// distinct values sorted, as scikit-learn's LabelEncoder and pandas order
-// categories. Training numbers a run's classes by its label policy
-// (label_policy.h, from the Train rows).
+// Class labels for the panels that read a column's classes (Properties'
+// class count, the feature importance panel). They read them as training
+// does (TOFIX242 2.7f): the run's label policy when there is one (label_policy.h),
+// else the policy's own order (texts sorted, all-number texts as numbers,
+// class_order.h).
 
 #include <arrow/api.h>
 
 #include <cstdint>
 #include <memory>
+#include <string_view>
 #include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace cyxwiz {
+
+struct LabelPolicy;
 
 struct LabelVocabulary {
     std::vector<std::string> names;                 // index -> class name, sorted
@@ -28,18 +31,26 @@ struct LabelVocabulary {
 // utf8 / large_utf8.
 bool IsTextLabelType(const arrow::DataType& type);
 
-// The distinct non-null, non-empty values of text label columns, sorted. An
-// empty text is a missing label (as the Row Filter's IS NOT EMPTY reads it; a
-// text of spaces is a value there and here), never a class "".
-LabelVocabulary BuildLabelVocabulary(const std::vector<std::shared_ptr<arrow::ChunkedArray>>& columns);
-// The same from plain values (a Table Viewer / analysis panel column); empty
-// strings are missing values.
+// The distinct values of a plain column (a Table Viewer / analysis panel
+// column) in the label policy's order (SortClassNames: "2" before "10").
+// Empty strings are missing values, never a class "" (as the Row Filter's IS
+// NOT EMPTY reads them; a text of spaces is a value).
 LabelVocabulary BuildLabelVocabulary(const std::vector<std::string>& values);
 
-// The classes a label column trains: text labels count their vocabulary; whole
-// non-negative numbers are class indices, so max + 1 (the width one-hot needs);
-// booleans are 2. Empty for a missing or all-null column and for fractional or
-// negative values (a regression target, not classes).
-std::optional<size_t> LabelClassCount(const std::shared_ptr<arrow::Table>& table, const std::string& label_column);
+// The classes a label column trains, as the run's label policy reads them:
+// its different labels (texts, or whole numbers: 1..3 is 3 classes, -1 / +1
+// 2; true / false 2). Empty for a missing or all-null column, a fraction (a
+// measurement) and more than 65,536 different values (an id or a
+// measurement); `why_not` then says which. Kept per (table, column): the
+// column is read once, not on every look.
+std::optional<size_t> LabelClassCount(const std::shared_ptr<arrow::Table>& table, const std::string& label_column,
+                                      std::string* why_not = nullptr);
+
+// The class of each target cell for an analysis of a trained model (the
+// feature importance panel, Q-b2): through `policy` (the trained run's, when
+// the column is its label) for texts and renumbered numbers alike; without
+// one, texts in the policy's order and numbers as they are. `text`: the
+// column holds texts. A missing cell or one the policy does not know: -1.
+std::vector<double> AnalysisClassTargets(const std::vector<std::string>& cells, bool text, const LabelPolicy* policy);
 
 }  // namespace cyxwiz

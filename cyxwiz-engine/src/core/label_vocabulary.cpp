@@ -1,24 +1,18 @@
 #include "label_vocabulary.h"
 
-#include <arrow/compute/api.h>
+#include "datasets/class_order.h"
+#include "label_policy.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <map>
+#include <mutex>
 #include <set>
+#include <sstream>
 #include <string_view>
+#include <tuple>
 
 namespace cyxwiz {
-
-namespace {
-
-template <typename ArrayType>
-void CollectValues(const arrow::Array& chunk, std::set<std::string>& out) {
-    const auto& strings = static_cast<const ArrayType&>(chunk);
-    // An empty text is a missing label, never a class "" (as IS NOT EMPTY reads it).
-    for (int64_t i = 0; i < strings.length(); ++i)
-        if (!strings.IsNull(i) && !strings.GetView(i).empty()) out.emplace(strings.GetView(i));
-}
-
-}  // namespace
 
 int32_t LabelVocabulary::IndexOf(const std::string& name) const {
     const auto it = index.find(name);
@@ -29,54 +23,83 @@ bool IsTextLabelType(const arrow::DataType& type) {
     return type.id() == arrow::Type::STRING || type.id() == arrow::Type::LARGE_STRING;
 }
 
-LabelVocabulary BuildLabelVocabulary(const std::vector<std::shared_ptr<arrow::ChunkedArray>>& columns) {
-    std::set<std::string> distinct;  // sorted
-    for (const auto& column : columns) {
-        if (!column) continue;
-        for (const auto& chunk : column->chunks()) {
-            if (chunk->type_id() == arrow::Type::STRING) CollectValues<arrow::StringArray>(*chunk, distinct);
-            else if (chunk->type_id() == arrow::Type::LARGE_STRING) CollectValues<arrow::LargeStringArray>(*chunk, distinct);
-        }
-    }
-    LabelVocabulary vocabulary;
-    vocabulary.names.assign(distinct.begin(), distinct.end());
-    for (size_t i = 0; i < vocabulary.names.size(); ++i)
-        vocabulary.index.emplace(vocabulary.names[i], static_cast<int32_t>(i));
-    return vocabulary;
-}
-
 LabelVocabulary BuildLabelVocabulary(const std::vector<std::string>& values) {
     std::set<std::string> distinct;
     for (const auto& value : values)
         if (!value.empty()) distinct.insert(value);
     LabelVocabulary vocabulary;
     vocabulary.names.assign(distinct.begin(), distinct.end());
+    SortClassNames(vocabulary.names);
     for (size_t i = 0; i < vocabulary.names.size(); ++i)
         vocabulary.index.emplace(vocabulary.names[i], static_cast<int32_t>(i));
     return vocabulary;
 }
 
-std::optional<size_t> LabelClassCount(const std::shared_ptr<arrow::Table>& table, const std::string& label_column) {
+std::optional<size_t> LabelClassCount(const std::shared_ptr<arrow::Table>& table, const std::string& label_column,
+                                      std::string* why_not) {
     if (!table || label_column.empty()) return std::nullopt;
     const auto column = table->GetColumnByName(label_column);
     if (!column || column->null_count() == column->length()) return std::nullopt;
-    if (IsTextLabelType(*column->type())) return BuildLabelVocabulary({column}).names.size();
-    if (column->type()->id() == arrow::Type::BOOL) return 2;
-    if (!arrow::is_integer(column->type()->id()) && !arrow::is_floating(column->type()->id())) return std::nullopt;
-    // A safe cast refuses fractions (and NaN), so only whole numbers pass.
-    const auto whole = arrow::compute::Cast(column, arrow::int64(), arrow::compute::CastOptions::Safe());
-    if (!whole.ok()) return std::nullopt;
-    // A plain scan: min_max lives in Arrow's separate compute library, which this build does not register.
-    int64_t high = -1;
-    for (const auto& chunk : whole->chunked_array()->chunks()) {
-        const auto& values = static_cast<const arrow::Int64Array&>(*chunk);
-        for (int64_t i = 0; i < values.length(); ++i) {
-            if (values.IsNull(i)) continue;
-            if (values.Value(i) < 0) return std::nullopt;
-            high = std::max(high, values.Value(i));
+    struct Kept {
+        std::weak_ptr<arrow::Table> table;
+        std::optional<size_t> count;
+        std::string why_not;
+    };
+    using Key = std::tuple<const arrow::Table*, std::string>;
+    static std::mutex mutex;
+    static std::map<Key, Kept> kept;
+    const Key key{table.get(), label_column};
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto found = kept.find(key);
+        if (found != kept.end() && found->second.table.lock() == table) {
+            if (why_not) *why_not = found->second.why_not;
+            return found->second.count;
         }
     }
-    return static_cast<size_t>(high) + 1;
+    Kept result{table, std::nullopt, {}};
+    try {
+        constexpr size_t kCap = 65536;
+        const LabelClassSummary summary = SummarizeLabelClasses(*column, kCap);
+        if (summary.fraction) {
+            std::ostringstream value;
+            value << summary.first_fraction;
+            result.why_not = "it holds fractions (such as " + value.str() + "): a measurement, not classes";
+        } else if (summary.more) {
+            result.why_not = "it holds more than 65,536 different values: an id or a measurement, not classes";
+        } else if (summary.distinct > 0) {
+            result.count = summary.distinct;
+        }
+    } catch (const std::exception&) {
+        result.why_not = "its values are not labels (whole numbers, texts or true / false)";
+    }
+    if (why_not) *why_not = result.why_not;
+    std::lock_guard<std::mutex> lock(mutex);
+    for (auto it = kept.begin(); it != kept.end();) it = it->second.table.expired() ? kept.erase(it) : std::next(it);
+    kept[key] = result;
+    return result.count;
+}
+
+std::vector<double> AnalysisClassTargets(const std::vector<std::string>& cells, bool text, const LabelPolicy* policy) {
+    std::vector<double> targets(cells.size(), -1.0);
+    const LabelVocabulary vocabulary = text && !policy ? BuildLabelVocabulary(cells) : LabelVocabulary{};
+    for (size_t row = 0; row < cells.size(); ++row) {
+        const std::string& cell = cells[row];
+        if (cell.empty()) continue;
+        try {
+            if (text) {
+                targets[row] = policy ? policy->ClassOf(std::string_view(cell)) : vocabulary.IndexOf(cell);
+                continue;
+            }
+            char* end = nullptr;
+            const double value = std::strtod(cell.c_str(), &end);
+            if (end == cell.c_str()) continue;
+            targets[row] = policy && !policy->number_classes.empty() ? policy->ClassOf(value) : value;
+        } catch (const std::exception&) {
+            targets[row] = -1.0;  // not one of the trained classes
+        }
+    }
+    return targets;
 }
 
 }  // namespace cyxwiz
