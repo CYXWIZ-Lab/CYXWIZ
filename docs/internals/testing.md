@@ -236,13 +236,13 @@ The workflows are in `.github/workflows/`:
   test programs included, on Windows, Linux and macOS, which takes three to
   four hours. A push to the integration branch lets a running report finish
   and the newest push waits for it; a pull request cancels its older run.
+- `installer-*.yml`, `release.yml`: installer candidates and releases (see
+  [Release process](release-process.md)).
 
 On macOS the workflows set `VCPKG_FORCE_DOWNLOADED_BINARIES=1`, so vcpkg
 builds the dependencies with its own pinned CMake rather than the runner's
 Homebrew CMake: boost-locale (needed by Arrow's Parquet support through
 Thrift) does not configure under CMake 4.5.
-- `installer-*.yml`, `release.yml`: installer candidates and releases (see
-  [Release process](release-process.md)).
 
 GPU routes and live PyTorch runs are not in CI. They run on maintainers'
 machines with `scripts/oracle/nightly_oracle.py`
