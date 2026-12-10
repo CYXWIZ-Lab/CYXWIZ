@@ -37,6 +37,7 @@ Maps each column through its quantiles onto a uniform 0 .. 1 or a normal shape (
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
 | **Transformed** | Dataset | Yes | 1 | Transformed data |
+| **State** | State | No | 1 | The fitted values (quantiles of each column) |
 
 ## Settings
 

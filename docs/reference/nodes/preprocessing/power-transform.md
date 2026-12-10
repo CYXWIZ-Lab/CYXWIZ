@@ -37,6 +37,7 @@ Reduces skew with a power transform per column: Box-Cox (values above 0) or Yeo-
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
 | **Transformed** | Dataset | Yes | 1 | Transformed data |
+| **State** | State | No | 1 | The fitted values (lambda of each column) |
 
 ## Settings
 

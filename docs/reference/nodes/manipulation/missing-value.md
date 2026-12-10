@@ -36,6 +36,7 @@ Handle missing values.
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
 | **Filled** | Dataset | Yes | 1 | Filled |
+| **State** | State | No | 1 | The fitted values (fill value of each column) |
 
 ## Settings
 

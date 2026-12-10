@@ -52,6 +52,7 @@
 #include "../plugin/registries/plugin_simulation_registry.h"
 #include "../core/extension_node_presentation.h"
 #include "../core/node_metadata_registry.h"
+#include "../core/fitted_state_link.h"
 #include "graph_training_launcher.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -282,10 +283,16 @@ void NodeEditor::SyncParameterDrivenPins() {
         const auto gone = SyncSqlStepInputPins(node);
         pins_changed = pins_changed || node.inputs.size() != before || !gone.empty();
         removed.insert(removed.end(), gone.begin(), gone.end());
+        // The Mode moves a fitting node's State pin between output and input.
+        const int pins_before = next_pin_id_;
+        const auto state_gone = cyxwiz::SyncFittedStatePins(node, next_pin_id_);
+        pins_changed = pins_changed || !state_gone.empty() || next_pin_id_ != pins_before;
+        removed.insert(removed.end(), state_gone.begin(), state_gone.end());
     }
     if (!removed.empty()) {
         std::erase_if(links_, [&removed](const NodeLink& link) {
-            return std::find(removed.begin(), removed.end(), link.to_pin) != removed.end();
+            return std::find(removed.begin(), removed.end(), link.to_pin) != removed.end() ||
+                   std::find(removed.begin(), removed.end(), link.from_pin) != removed.end();
         });
     }
     // pin_lookup_ holds pointers into each node's pin vector; adding a pin
@@ -789,6 +796,7 @@ void NodeEditor::Render() {
             RenderMinimap();
         }
         RenderSavedPatternNotice();
+        RenderLinkRefusalNotice();
 
         // Process any pending node additions (deferred to avoid modifying nodes_ during ImNodes rendering)
         if (!pending_nodes_.empty()) {
@@ -3017,8 +3025,13 @@ void NodeEditor::HandleInteractions() {
         } else {
             spdlog::warn("Link validation failed: {}", error_message);
             // Link creation blocked - dialog may have been triggered if shape mismatch
+            if (!crosses_boundary && !StateLinkRefusalFor(from_pin, to_pin).empty()) {
+                link_refusal_text_ = error_message;
+                link_refusal_until_ = ImGui::GetTime() + 8.0;
+            }
         }
     }
+    TrackLinkDrag();
 
     // Handle link deletion
     int deleted_link_id;

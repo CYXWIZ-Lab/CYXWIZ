@@ -167,6 +167,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/sequence_fusion_presentation.cpp
     ${_cyxwiz_engine_src}/core/graph_compiler_dataset_hooks.cpp
     ${_cyxwiz_engine_src}/core/graph_node_factory.cpp
+    ${_cyxwiz_engine_src}/core/fitted_state_link.cpp
     ${_cyxwiz_engine_src}/core/graph_document.cpp
     ${_cyxwiz_engine_src}/core/extension_node_document.cpp
     ${_cyxwiz_engine_src}/core/graph_training_prep.cpp

@@ -37,6 +37,7 @@ The singular value decomposition of the Train rows, uncentred (scikit-learn's Tr
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
 | **Transformed** | Dataset | Yes | 1 | svd_\* (and y), or the input with svd_\* beside it |
+| **State** | State | No | 1 | The fitted values (components) |
 
 ## Settings
 

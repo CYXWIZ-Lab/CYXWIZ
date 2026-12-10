@@ -1,5 +1,6 @@
 #include "../src/core/node_executors/pipeline_operator_factory.h"
 #include "../src/core/node_metadata_registry.h"
+#include "../src/core/fitted_state_link.h"
 #include "../src/core/data_convert_formats.h"
 #include "../src/core/activation_codegen_contract.h"
 #include "../src/core/pipeline_runtime_capabilities.h"
@@ -2230,10 +2231,12 @@ void CheckTextVectorizerSentimentFamilyContract(
                   meta->status == cyxwiz::NodeImplementationStatus::Implemented,
               "text operator should be implemented TextProcessing metadata: " +
                   TypeId(type));
+        // A vectorizer also hands its vocabulary on its State output.
         Check(meta->inputs.size() == 1 &&
                   meta->inputs.front().type == gui::PinType::Dataset &&
-                  meta->outputs.size() == 1 &&
-                  meta->outputs.front().type == gui::PinType::Dataset,
+                  meta->outputs.size() == (cyxwiz::IsFitCapableNode(type) ? 2u : 1u) &&
+                  meta->outputs.front().type == gui::PinType::Dataset &&
+                  (meta->outputs.size() == 1 || meta->outputs[1].type == gui::PinType::State),
               "text operator should expose its one-table runtime contract: " +
                   TypeId(type));
         const auto* text_col = FindParameter(meta, "text_col");
@@ -2346,10 +2349,12 @@ void CheckTabularTransformFamilyContract(
                   meta->status == cyxwiz::NodeImplementationStatus::Implemented,
               "tabular transform should have implemented metadata: " +
                   TypeId(type));
+        // Missing Value also hands its fill values on its State output.
         Check(meta->inputs.size() == 1 &&
                   meta->inputs.front().type == gui::PinType::Dataset &&
-                  meta->outputs.size() == 1 &&
-                  meta->outputs.front().type == gui::PinType::Dataset,
+                  meta->outputs.size() == (cyxwiz::IsFitCapableNode(type) ? 2u : 1u) &&
+                  meta->outputs.front().type == gui::PinType::Dataset &&
+                  (meta->outputs.size() == 1 || meta->outputs[1].type == gui::PinType::State),
               "tabular transform should expose one Dataset input/output: " +
                   TypeId(type));
 
@@ -2563,8 +2568,9 @@ void CheckPcaContract(cyxwiz::NodeMetadataRegistry& metadata) {
           "PCA should have implemented Analytics metadata");
     Check(pca->inputs.size() == 1 &&
               HasInputType(pca, "Data", gui::PinType::Dataset) &&
-              pca->outputs.size() == 1 &&
+              pca->outputs.size() == 2 &&
               HasOutputType(pca, "Transformed", gui::PinType::Dataset) &&
+              HasOutputType(pca, "State", gui::PinType::State) &&
               !HasOutputType(pca, "Components", gui::PinType::Dataset),
           "PCA should expose only the table its operator materializes");
     Check(pca->parameters.size() == 10 &&

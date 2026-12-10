@@ -37,6 +37,7 @@ Scales features to [0, 1] or custom range.
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
 | **Scaled** | Dataset | Yes | 1 | Normalized data |
+| **State** | State | No | 1 | The fitted values (minimum and maximum of each column) |
 
 ## Settings
 

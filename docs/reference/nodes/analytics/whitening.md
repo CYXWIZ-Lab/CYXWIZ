@@ -36,6 +36,7 @@ Centred on the Train rows' means, then rotated onto the directions of their cova
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
 | **Transformed** | Dataset | Yes | 1 | white_\* or &lt;column>_white (and y), or beside the input |
+| **State** | State | No | 1 | The fitted values (means and the whitening matrix) |
 
 ## Settings
 

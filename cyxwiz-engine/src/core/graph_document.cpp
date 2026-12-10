@@ -2,6 +2,7 @@
 
 #include "data_input_parameters.h"
 #include "extension_node_document.h"
+#include "fitted_state_link.h"
 #include "graph_node_factory.h"
 #include "pipeline_runtime_capabilities.h"
 #include "../gui/node_import_guardrails.h"
@@ -443,6 +444,8 @@ bool BuildGraphDocument(const nlohmann::json& document, const nlohmann::json& co
             // Before links are restored by pin index: a multi-input SQL step
             // needs its named input pins to exist.
             (void)SyncSqlStepInputPins(node, next_pin_id);
+            // A node in Transform Only takes its State as input 1 (TOFIX253).
+            (void)cyxwiz::SyncFittedStatePins(node, next_pin_id);
 
             max_node_id = std::max(max_node_id, node.id);
             out.nodes.push_back(std::move(node));

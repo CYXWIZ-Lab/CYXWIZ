@@ -37,6 +37,7 @@ Transforms features to have mean=0 and std=1.
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
 | **Scaled** | Dataset | Yes | 1 | Standardized data |
+| **State** | State | No | 1 | The fitted values (mean and scale of each column) |
 
 ## Settings
 

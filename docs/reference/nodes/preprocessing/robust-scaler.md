@@ -37,6 +37,7 @@ Scales numeric columns using median and interquartile range.
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
 | **Scaled** | Dataset | Yes | 1 | Scaled data |
+| **State** | State | No | 1 | The fitted values (median and interquartile range of each column) |
 
 ## Settings
 

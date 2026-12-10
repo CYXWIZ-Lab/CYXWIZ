@@ -67,7 +67,8 @@ TYPE_WORDS = {
     "column": "Column of the incoming data", "dropdown": "Choice",
 }
 PIN_WORDS = {"tensor": "Tensor", "labels": "Labels", "parameters": "Parameters", "loss": "Loss",
-             "optimizer": "Optimizer", "dataset": "Dataset", "environment": "Environment"}
+             "optimizer": "Optimizer", "dataset": "Dataset", "environment": "Environment",
+             "state": "State"}
 # Nodes of dropped features are never published (docs rule: nothing about
 # dropped features); they stay in the dump and in the findings until the code
 # removes them.

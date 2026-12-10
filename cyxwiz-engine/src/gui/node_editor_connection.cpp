@@ -7,6 +7,13 @@
 
 #include "node_editor.h"
 #include "subgraph_presentation.h"
+#include "icons.h"
+#include "separate_windows.h"
+#include "ui_tokens.h"
+#include "../core/fitted_state_link.h"
+#include <imgui.h>
+#include <imnodes.h>
+#include <algorithm>
 #include <vector>
 #include <string>
 
@@ -112,6 +119,12 @@ bool NodeEditor::ValidateLink(int from_pin, int to_pin, std::string& error) cons
         return false;
     }
 
+    // Fitted values reach only the State input of the same kind of node.
+    if (std::string words = StateLinkRefusalFor(from_pin, to_pin); !words.empty()) {
+        error = std::move(words);
+        return false;
+    }
+
     // Type compatibility check
     if (source->type != target->type) {
         // Allow some compatible type combinations
@@ -180,6 +193,80 @@ bool NodeEditor::ValidateLink(int from_pin, int to_pin, std::string& error) cons
     }
 
     return true;
+}
+
+std::string NodeEditor::StateLinkRefusalFor(int from_pin, int to_pin) const {
+    const MLNode* from_node = nullptr;
+    const MLNode* to_node = nullptr;
+    const NodePin* source = nullptr;
+    const NodePin* target = nullptr;
+    for (const auto& node : nodes_) {
+        for (const auto& pin : node.outputs)
+            if (pin.id == from_pin) from_node = &node, source = &pin;
+        for (const auto& pin : node.inputs)
+            if (pin.id == to_pin) to_node = &node, target = &pin;
+    }
+    if (!source || !target) return {};
+    return cyxwiz::StateLinkRefusal({from_node->type, source->type}, {to_node->type, target->type});
+}
+
+void NodeEditor::TrackLinkDrag() {
+    int started = -1;
+    if (ImNodes::IsLinkStarted(&started)) link_drag_pin_ = started;
+    if (link_drag_pin_ < 0) return;
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        link_drag_pin_ = -1;
+        return;
+    }
+    // Over a pin the dragged link cannot reach: say why before the drop.
+    int hovered = -1;
+    if (!ImNodes::IsPinHovered(&hovered) || hovered == link_drag_pin_) return;
+    const NodePin* start = FindPinById(link_drag_pin_);
+    const NodePin* over = FindPinById(hovered);
+    if (!start || !over || start->is_input == over->is_input) return;
+    const std::string words = start->is_input ? StateLinkRefusalFor(hovered, link_drag_pin_)
+                                              : StateLinkRefusalFor(link_drag_pin_, hovered);
+    if (words.empty()) return;
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    ImGui::BeginTooltip();
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 26.0f);
+    ImGui::TextColored(t.error, "%s Cannot link", ICON_FA_CIRCLE_XMARK);
+    ImGui::TextUnformatted(words.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
+}
+
+void NodeEditor::RenderLinkRefusalNotice() {
+    if (link_refusal_text_.empty()) return;
+    if (ImGui::GetTime() > link_refusal_until_) {
+        link_refusal_text_.clear();
+        return;
+    }
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
+                                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                                   ImGuiWindowFlags_NoMove;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, t.rounding_card);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, t.card_padding);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, t.bg_raised);
+    ::gui::NextWindowFollowsCurrent();
+    // Centred at the top of the canvas, clear of the search bar at its left.
+    const float wrap = std::max(160.0f, std::min(ImGui::GetFontSize() * 34.0f, canvas_size_.x - 48.0f));
+    ImGui::SetNextWindowPos(ImVec2(canvas_origin_.x + canvas_size_.x * 0.5f, canvas_origin_.y + 12.0f), ImGuiCond_Always,
+                            ImVec2(0.5f, 0.0f));
+    if (ImGui::Begin("##LinkRefusalNotice", nullptr, flags)) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap);
+        ImGui::TextColored(t.error, "%s Cannot link", ICON_FA_CIRCLE_XMARK);
+        ImGui::TextUnformatted(link_refusal_text_.c_str());
+        ImGui::PopTextWrapPos();
+        // Hovering keeps it up.
+        if (ImGui::IsWindowHovered()) link_refusal_until_ = ImGui::GetTime() + 3.0;
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(3);
 }
 
 }  // namespace gui

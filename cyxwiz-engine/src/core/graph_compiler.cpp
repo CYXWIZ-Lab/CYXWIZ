@@ -2,6 +2,7 @@
 #include "loss_node_types.h"
 #include "rl_graph_compile.h"
 #include "column_list.h"
+#include "fitted_state_link.h"
 #include <tuple>
 #include "normalize_statistics.h"
 #include "sample_split.h"
@@ -4476,6 +4477,12 @@ TrainingConfiguration GraphCompiler::Compile(
         ValidateSingleDatasetReachableLossNode(nodes, dataset_reachable, config);
         ValidateSingleDatasetSourceForSelectedLoss(nodes, loss_node, links, config);
         ValidateExtensionNodes(nodes, training_path_ids, config);
+        // Fitted values reach only the State input of the same kind of node
+        // (TOFIX253); the canvas refuses such a link, a saved file may hold one.
+        for (const auto& issue : CheckFittedStateLinks(nodes, links)) {
+            AddIssue(config, IssueLevel::Error, issue.message, issue.node_id, issue.node_name,
+                     errors::Compiler::InvalidConnectivity);
+        }
 
         // A note, not a warning: Data Studio (Explore, Validate) checks the
         // data without a node; a reachable inspection node also counts.

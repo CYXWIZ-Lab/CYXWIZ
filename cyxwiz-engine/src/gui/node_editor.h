@@ -1008,6 +1008,17 @@ private:
     std::vector<NodeLink> GetLinksFromPin(int pin_id) const;
     const NodePin* FindPinById(int pin_id) const;
     bool ValidateLink(int from_pin, int to_pin, std::string& error) const;
+    // The words when a link from output `from_pin` to input `to_pin` breaks
+    // the State rules (fitted values reach only the State input of the same
+    // kind of node, TOFIX253); "" when it keeps them.
+    std::string StateLinkRefusalFor(int from_pin, int to_pin) const;
+    // While a link is dragged: the refusal over a pin it cannot reach. After
+    // a refused drop: the words on the canvas for a few seconds.
+    void TrackLinkDrag();
+    void RenderLinkRefusalNotice();
+    int link_drag_pin_ = -1;            // the pin a link drag started at
+    std::string link_refusal_text_;
+    double link_refusal_until_ = 0.0;   // ImGui time the notice goes away
 
     // Pin lookup optimization
     void RebuildPinLookup();

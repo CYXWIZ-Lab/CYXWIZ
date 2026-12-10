@@ -37,6 +37,7 @@ Fitted on the Train rows when a Data Split marks them (the means, deviations and
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
 | **Transformed** | Dataset | Yes | 1 | Input plus pc_\* columns, or pc_\* (and y) alone |
+| **State** | State | No | 1 | The fitted values (means, deviations and principal components) |
 
 ## Settings
 

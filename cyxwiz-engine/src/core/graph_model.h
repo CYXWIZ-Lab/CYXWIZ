@@ -704,7 +704,8 @@ enum class PinType {
     Loss,        // Loss value
     Optimizer,   // Optimizer state
     Dataset,     // Dataset handle reference
-    Environment  // Environment copies (RL Environment -> PPO)
+    Environment, // Environment copies (RL Environment -> PPO)
+    State        // Fitted values (a scaler's mean and scale) from a node that fits to a copy that applies them
     // Note: Shape is metadata (node parameter), not a data flow type
 };
 
@@ -723,6 +724,7 @@ inline const char* PinTypeName(PinType type) {
     case PinType::Optimizer: return "Optimizer";
     case PinType::Dataset: return "Dataset";
     case PinType::Environment: return "Environment";
+    case PinType::State: return "State";
     }
     return "Unknown";
 }

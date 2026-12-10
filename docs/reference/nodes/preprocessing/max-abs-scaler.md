@@ -37,6 +37,7 @@ Divides each column by its largest absolute value, into -1 .. 1; zeros stay zero
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
 | **Scaled** | Dataset | Yes | 1 | Scaled data |
+| **State** | State | No | 1 | The fitted values (largest absolute value of each column) |
 
 ## Settings
 

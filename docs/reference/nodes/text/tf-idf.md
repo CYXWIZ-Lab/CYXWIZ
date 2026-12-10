@@ -37,6 +37,7 @@ Convert a text column into dense Arrow or immutable sparse CSR TF-IDF features. 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
 | **Vectors** | Dataset | Yes | 1 | Dense Arrow columns or immutable sparse CSR features with optional y labels; fitted state preserves the term-to-column mapping |
+| **State** | State | No | 1 | The fitted values (vocabulary and its IDF weights) |
 
 ## Settings
 

@@ -87,6 +87,7 @@ const char* PinTypeToText(gui::PinType type) {
         case gui::PinType::Optimizer:  return "Optimizer";
         case gui::PinType::Dataset:    return "Dataset";
         case gui::PinType::Environment: return "Environment";
+        case gui::PinType::State:      return "State";  // built-in fitting nodes only; extensions cannot declare it
     }
     return "Tensor";
 }
