@@ -1,4 +1,5 @@
 #include "layer_embedding.h"
+#include "tsne_learning_rate.h"
 
 #include <cyxwiz/dimensionality_reduction.h>
 
@@ -40,7 +41,9 @@ Projection Project(const std::vector<float>& rows, size_t items, size_t features
                       r.total_variance_explained * 100.0);
     } else if (method == Method::TSNE) {
         const int perplexity = static_cast<int>(std::clamp<size_t>((items - 1) / 3, 1, 30));
-        const auto r = DimensionalityReduction::ComputetSNE(data, 2, perplexity);
+        // scikit-learn's automatic learning rate: a fixed 200 overshoots on a few hundred items and
+        // can throw a cloud thousands of units wide.
+        const auto r = DimensionalityReduction::ComputetSNE(data, 2, perplexity, TsneLearningRate(0.0, items));
         if (!r.success) {
             p.error = r.error_message;
             return p;

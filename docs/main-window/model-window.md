@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: evaluation
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-10
 related:
   - ../user-guide/evaluation/test-results.md
   - ../user-guide/evaluation/feature-importance.md
@@ -133,7 +133,9 @@ Health**.
 
 After a test, each weight layer's output for the test rows is kept (images
 averaged per channel; up to 64 MB). Pick a **Layer**, a **Method** (PCA,
-t-SNE, UMAP) and **Colour by** (True class, Predicted, Right / wrong). In
+t-SNE, UMAP) and **Colour by** (True class, Predicted, Right / wrong);
+t-SNE uses scikit-learn's automatic learning rate (the rows / 48, at
+least 50). In
 the example, Dense 128 under PCA: the first two components explain 19.6 %
 and 17.7 %. **Send to Projection tab** opens the features in Data Studio's
 Explore > Projection (see

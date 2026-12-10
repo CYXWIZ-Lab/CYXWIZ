@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-10
 related:
   - inspect-layers.md
   - layer-capture.md
@@ -115,7 +115,8 @@ as a Flatten, a Dense or a pooled vector.
 2. Pick the **Method**: **PCA** (in a moment; it keeps the large distances,
    and the caption says how much of the variance the two components hold),
    **t-SNE** or **UMAP** (a few seconds; they keep neighbours together, and
-   the gaps between their clusters mean little).
+   the gaps between their clusters mean little). t-SNE uses scikit-learn's
+   automatic learning rate (the items / 48, at least 50).
 3. Pick **Colour by**: **True class** or **Predicted class**. With the
    predicted class, the items the model gets wrong are ringed in amber.
 4. Select **Compute**. It takes 320 items spread over the data, runs them

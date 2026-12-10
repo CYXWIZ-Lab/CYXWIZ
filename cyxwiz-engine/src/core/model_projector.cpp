@@ -1,4 +1,5 @@
 #include "model_projector.h"
+#include "tsne_learning_rate.h"
 
 #include <cyxwiz/dimensionality_reduction.h>
 
@@ -100,7 +101,8 @@ ProjectorOutcome ProjectTestRows(const TestingMetrics& test, const ProjectorRequ
         }
         case ProjectorMethod::TSNE: {
             const int perplexity = static_cast<int>(std::min<size_t>(30, (data.size() - 1) / 3));
-            const auto tsne = DimensionalityReduction::ComputetSNE(data, 2, std::max(2, perplexity), 200.0, 1000);
+            const auto tsne = DimensionalityReduction::ComputetSNE(data, 2, std::max(2, perplexity),
+                                                                   TsneLearningRate(0.0, data.size()), 1000);
             if (!tsne.success) {
                 out.error = "t-SNE: " + tsne.error_message;
                 return out;

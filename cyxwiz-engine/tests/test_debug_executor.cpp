@@ -3408,6 +3408,8 @@ void TestLayerEmbedding() {
                        " apart, widest " + std::to_string(spread[0]) + " / " + std::to_string(spread[1]) + ", " +
                        std::to_string(nearer_own) + " of " + std::to_string(n) + " items nearer their own centre)");
         ExpectTrue(!p.about.empty(), "the projection says how it was made");
+        spdlog::info("  {}: centres {:.1f} apart, widest {:.1f} / {:.1f}", le::MethodName(method), apart, spread[0],
+                     spread[1]);
     }
     const auto few = le::Project({1, 2}, 2, 1, le::Method::PCA);
     ExpectTrue(!few.error.empty(), "too few items: said so");
