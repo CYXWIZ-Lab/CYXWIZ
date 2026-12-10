@@ -1,5 +1,6 @@
 #include "cyxwiz/losses/probability.h"
 #include "loss_utils.h"
+#include "../arrayfire_nan_bounds.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -83,9 +84,10 @@ Tensor BCELoss::Forward(const Tensor& predictions, const Tensor& targets) {
 
         // PyTorch BCELoss clamps the logarithm to -100 while retaining the
         // public probability value for its separately bounded derivative.
-        af::array log_prediction = af::max(af::log(pred), -100.0f);
+        // A NaN prediction stays NaN (af::max drops it on OpenCL/oneAPI).
+        af::array log_prediction = MaxKeepingNaN(af::log(pred), -100.0f);
         af::array log_complement =
-            af::max(af::log(1.0f - pred), -100.0f);
+            MaxKeepingNaN(af::log(1.0f - pred), -100.0f);
         af::array loss = -(target * log_prediction +
                           (1.0f - target) * log_complement);
         loss.eval();

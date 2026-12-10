@@ -25,6 +25,10 @@ Last updated: 2026-12-10.
   calculations in the same task fail with "OpenCL Error (-51): Invalid Argument Size" or the Engine
   closes. A replay buffer too large for the device is now refused before the GPU is asked. If the
   error keeps coming back, save and restart the Engine.
+- **GPU providers: ReLU turns NaN into 0 in fused networks** (the NVIDIA and OpenCL providers:
+  reinforcement learning networks of Dense layers, and recurrent layers with ReLU). A NaN that
+  reaches ReLU there comes out as 0, where the ArrayFire route and PyTorch give NaN. Check the data
+  for missing values, or run once on the CPU route.
 - **oneAPI does not run on Intel UHD 630.** Use OpenCL on that GPU; the Engine recommends it on
   Intel GPUs.
 
