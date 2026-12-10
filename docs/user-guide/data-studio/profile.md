@@ -138,7 +138,10 @@ comparison (a tiny change on a large set, larger on small sets).
    2026-12-10*).
 
 Typed numbers stay fixed: when the split or the steps before Normalize
-change, measure again.
+change, measure again. A Normalize set to **From the training rows**
+measures them itself at the start of every run (*Normalize measures these
+from the training rows at the start of every run*), and Use in Normalize is
+not offered.
 
 The figures clear when the graph's image steps or Data Split change. See
 [Normalize per channel](../../reference/nodes/preprocessing/normalize.md#per-channel-statistics).

@@ -62,6 +62,9 @@ Set up how the model learns:
   task, the optimizers and their schedules.
 - [Train on unbalanced classes](class-imbalance.md): class weights and
   balanced batches.
+- [Normalize from the training rows](normalize-from-the-training-rows.md):
+  a mean and std measured on the training part at each run, kept with the
+  model.
 - [Learning-rate schedulers](../../reference/nodes/categories/training.md#learning-rate-schedulers),
   [Gradient clipping](../../reference/nodes/categories/training.md#gradient-clipping) and
   [Regularization nodes](../../reference/nodes/categories/regularization.md).
