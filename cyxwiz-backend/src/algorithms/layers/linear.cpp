@@ -444,6 +444,15 @@ std::map<std::string, Tensor> LinearLayer::GetGradients() {
     return grads;
 }
 
+void LinearLayer::SetGradients(Tensor weight_grad, Tensor bias_grad) {
+    if (weight_grad.Shape() != std::vector<size_t>{out_features_, in_features_} ||
+        (use_bias_ && bias_grad.Shape() != std::vector<size_t>{out_features_})) {
+        throw std::invalid_argument("LinearLayer::SetGradients: the gradients do not have the layer's shapes");
+    }
+    weight_grad_ = std::move(weight_grad);
+    if (use_bias_) bias_grad_ = std::move(bias_grad);
+}
+
 Tensor OrthogonalWeights(size_t rows, size_t cols, float gain) {
     if (rows == 0 || cols == 0) throw std::invalid_argument("OrthogonalWeights: rows and cols must be at least 1");
     try {

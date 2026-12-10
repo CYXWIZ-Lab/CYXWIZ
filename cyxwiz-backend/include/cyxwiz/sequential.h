@@ -560,6 +560,10 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    // The gradients a backward computed elsewhere (a chain's fused kernels,
+    // FusedMlp::BackwardIntoLayers), kept as Backward keeps its own
+    // (LinearLayer::SetGradients).
+    void SetGradients(Tensor weight_grad, Tensor bias_grad);
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
@@ -1826,6 +1830,20 @@ public:
     void BackwardSparseCsr(const LinearSparseCsrBatchView& input,
                            const Tensor& grad_output);
 
+    // Modules [first, end) only, as Forward and Backward run every module
+    // (the same per-layer trace and forward observer): a caller that runs
+    // some modules another way (a chain of Dense layers on fused kernels)
+    // runs the others with these. Forward(x) is ForwardModules(x, 0, Size()).
+    Tensor ForwardModules(const Tensor& input, size_t first, size_t end);
+    Tensor BackwardModules(const Tensor& grad_output, size_t first, size_t end);
+    // Runs `work`, the forward (or, `backward`, the backward) of modules
+    // [first, end) done another way, timed in the per-layer trace as Forward
+    // and Backward time one module: one "ModelForward" ("ModelBackward")
+    // event at module `first` while a trace listener is set
+    // (BackendDebugHooks). Returns what `work` returns.
+    Tensor TraceModules(bool backward, size_t first, size_t end, const Tensor& input,
+                        const std::function<Tensor()>& work);
+
     bool SupportsSparseCsrInput() const;
 
     /**
@@ -1880,6 +1898,7 @@ public:
      */
     using ForwardObserver = std::function<void(size_t, const Module&, const Tensor&)>;
     void SetForwardObserver(ForwardObserver observer) { forward_observer_ = std::move(observer); }
+    bool HasForwardObserver() const { return static_cast<bool>(forward_observer_); }
 
     /**
      * @brief Get number of modules

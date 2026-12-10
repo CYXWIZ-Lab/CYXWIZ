@@ -65,6 +65,10 @@ std::map<std::string, Tensor> LinearModule::GetGradients() {
     return layer_->GetGradients();
 }
 
+void LinearModule::SetGradients(Tensor weight_grad, Tensor bias_grad) {
+    layer_->SetGradients(std::move(weight_grad), std::move(bias_grad));
+}
+
 std::string LinearModule::GetName() const {
     return "Linear(" + std::to_string(in_features_) + " -> " + std::to_string(out_features_) + ")";
 }
