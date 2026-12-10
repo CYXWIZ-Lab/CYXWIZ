@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend_placement_capabilities.h"
+#include "dense_chain_plan.h"
 #include "execution_device_context.h"
 #include "graph_compiler.h"
 #include "provider_placement.h"
@@ -477,6 +478,18 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
     const NeuralDeviceTarget bound_target = NeuralTargetOfExecutionContext(context);
     // The expected compute path is judged against the device the run was asked for
     const DeviceType requested_platform = RequestedNeuralTargetOfExecutionContext(context).platform;
+    // The model's chains of Dense layers on the bound device, as the run
+    // fuses them (dense_chain_runner.h plans from the same function)
+    const DenseChainPlan dense_chains = PlanDenseChains(config, bound_target);
+    // A layer of a fused chain: on the chain's provider
+    const auto place_on_chain = [&](BackendPlacementEntry& placement, const DenseChain& chain) {
+        placement.requested_backend = context.requested_backend.empty() ? backend : context.requested_backend;
+        placement.expected_backend = chain.provider_id;
+        placement.status = ExecutionPlacementStatus::Provider;
+        placement.reason_code = BackendPlacementReason::NativeProviderSelected;
+        placement.fallback_backend.clear();
+        if (chain.provider) placement.runtime_device = NeuralProviderRuntimeDevice(chain.provider.get(), bound_target);
+    };
     for (const auto& compiler_placement : config.backend_placements) {
         auto placement = compiler_placement;
         const auto layer_index = CompiledLayerIndexOfPlacement(config, placement);
@@ -507,6 +520,13 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
         if (placement.reason_code == BackendPlacementReason::NativeProviderSelected) {
             placement.reason_code = BackendPlacementReason::ArrayFireTensorOpCapable;
             placement.status = BackendPlacementStatus::Gpu;
+        }
+        if (const DenseChain* chain = layer_index ? StampDenseChainPath(placement, config, dense_chains, *layer_index,
+                                                                        requested_platform)
+                                                  : nullptr) {
+            place_on_chain(placement, *chain);
+            AppendExecutionPlacement(plan, std::move(placement));
+            continue;
         }
         if (provider.provider) {
             placement.requested_backend = context.requested_backend.empty()
@@ -595,6 +615,10 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
             if (layer_provider.provider) {
                 plan.entries.back().runtime_device =
                     NeuralProviderRuntimeDevice(layer_provider.provider.get(), bound_target);
+            }
+            if (const DenseChain* chain =
+                    StampDenseChainPath(plan.entries.back(), config, dense_chains, i, requested_platform)) {
+                place_on_chain(plan.entries.back(), *chain);
             }
         }
     }

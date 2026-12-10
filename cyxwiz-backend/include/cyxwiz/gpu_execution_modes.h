@@ -63,8 +63,9 @@ enum class GpuOperationFamily {
     //  - Convolution2d: Conv2D; Conv1D, Conv3D and pooling stay
     //    ConvolutionPooling.
     //  - FusedMlp: a small Dense + activation chain run as whole-network
-    //    kernels (the reinforcement learning networks); a graph's Dense
-    //    layers stay DenseMatmul.
+    //    kernels (the reinforcement learning networks). A model graph's Dense
+    //    layers are DenseMatmul, also where the same kernels run a chain of
+    //    them (a sequential model's training on CUDA).
     //  - JointAdam: one Adam step over all of an update's tensors: plain
     //    Adam, in a reinforcement learning learner or a model graph, up to
     //    32 tensors; every other optimizer step stays Optimizer.
@@ -257,6 +258,8 @@ constexpr const char* ComputePathStatusName(ComputePathStatus status) {
 //   convolution      batch x height x width x input -> hidden, kernel
 //   fused MLP        batch rows, input -> `layers` hidden layers of `hidden`
 //                    (tanh) -> output
+//   dense chain      the same with ReLU, forward kept and backward with the
+//                    parameters' and the input's gradients, at batch rows
 //   joint Adam       `tensors` tensors in one step
 //   PPO              batch rows (GAE: copies) x `steps`, `output` actions
 //   device probe     `elements` values
@@ -306,6 +309,8 @@ inline constexpr GpuReferenceRequest Attention = {8, 256, 0, 0, 0, 0, 8, 64, 0, 
 inline constexpr GpuReferenceRequest AttentionLong = {4, 1024, 0, 0, 0, 0, 8, 32, 0, 0, 0, 0, 0, 0};
 inline constexpr GpuReferenceRequest Convolution = {32, 0, 3, 16, 0, 0, 0, 0, 32, 32, 3, 0, 0, 0};
 inline constexpr GpuReferenceRequest Mlp = {64, 0, 17, 64, 6, 2, 0, 0, 0, 0, 0, 0, 0, 0};
+// Under the supervised chains' ceiling (8,000,000 rows x weights): 128 x 9,472
+inline constexpr GpuReferenceRequest DenseChain = {128, 0, 64, 128, 10, 1, 0, 0, 0, 0, 0, 0, 0, 0};
 inline constexpr GpuReferenceRequest Adam = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0};
 inline constexpr GpuReferenceRequest PpoSample = {8, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 inline constexpr GpuReferenceRequest PpoLoss = {64, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0};
@@ -372,7 +377,7 @@ inline constexpr DeclaredComputePath kDeclaredComputePaths[] = {
     CYXWIZ_COMPUTE_PATH(DeviceProbe, ONEAPI, NativeProvider, Oneapi, Experimental, Probe, "tests/unit/test_neural_device_resident.cpp", "", "An interface check, in no model."),
     // DenseMatmul: a model graph's Dense layers
     CYXWIZ_COMPUTE_PATH(DenseMatmul, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "", "", "No provider is offered: ArrayFire runs it by design."),
-    CYXWIZ_COMPUTE_PATH(DenseMatmul, CUDA, NativeProvider, Nvidia, Planned, Mlp, "", "", "ArrayFire runs it today."),
+    CYXWIZ_COMPUTE_PATH(DenseMatmul, CUDA, NativeProvider, Nvidia, Experimental, DenseChain, "cyxwiz-engine/tests/test_dense_chains.cpp", "Forward and backward 0.14 ms against 0.28 ms on ArrayFire for 784-128-10 at 32 rows and 0.21 ms against 0.53 ms for 64-128-64-10 at 128 rows, on a GTX 1050 Ti (tests/unit/test_neural_device_resident.cpp, [dense_cost])", "In training, a sequential model's chains of up to 8 Dense layers and their activations (an input up to 1,024 wide, layers up to 512 wide) run as one fused call each. A call above 8,000,000 rows times weights stays on ArrayFire, and so do a branched graph's Dense layers."),
     CYXWIZ_COMPUTE_PATH(DenseMatmul, OPENCL, DirectArrayFire, NoProvider, Shipped, NoReference, "", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(DenseMatmul, ONEAPI, DirectArrayFire, NoProvider, Shipped, NoReference, "", "", "No provider is offered: ArrayFire runs it by design."),
     // The ArrayFire-only families: the same decision on every device family

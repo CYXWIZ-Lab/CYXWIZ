@@ -116,9 +116,14 @@ What counts as a part that should run on the provider:
   count is not known then: a graph with more than 32 weight tensors is not
   refused, its Adam steps tensor by tensor on ArrayFire, and the record says
   the Adam step did not run on the provider and why.
-- Reinforcement learning networks that are not a chain of Dense layers and
-  activations (with a Layer Norm or a Dropout) are not a provider's part:
-  they run on ArrayFire by design, under every policy, and are not refused.
+- A model's Dense layers on CUDA (chains of them fused on the NVIDIA
+  provider) are an experimental path: a chain the provider does not run
+  (above 8,000,000 rows x weights per call, a layer wider than the provider
+  takes, a branched graph's Dense layers) runs on ArrayFire, the record says
+  why, and the run is never refused for it. Reinforcement learning networks
+  that are not a chain of Dense layers and activations (with a Layer Norm or
+  a Dropout) are such Dense layers too: they run on ArrayFire layer by
+  layer, under every policy, and are not refused.
 - A layer whose shapes are only known during the run is not judged before
   it: the run starts, and its record says at the end whether the layer ran
   on the provider.

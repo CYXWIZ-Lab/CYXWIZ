@@ -2798,13 +2798,17 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"dense", "linear", "fc"}, 0, false,
         "Linear projection over the final input dimension",
         "Maps input features to a configurable output width. Add a separate "
-        "activation node when nonlinear behavior is required.",
+        "activation node when nonlinear behavior is required. In training on a "
+        "CUDA GPU with the NVIDIA provider, Dense layers that follow each other "
+        "(with the activation after each) run as one fused call; Compile says "
+        "which do and why the others do not.",
         "",
         {{"Input", PinType::Tensor, true,
           "Input features [batch, in_features]. Flatten higher-rank inputs first."}},
         {{"Output", PinType::Tensor, true,
           "Linear projection [batch, units]."}},
-        {{"units", "int", "64", "Number of output features", {}, "1-1048576",
+        {{"units", "int", "64", "Number of output features. Up to 512 (and an input up to 1,024 wide) "
+          "for the fused Dense chains on CUDA; a wider layer runs on ArrayFire", {}, "1-1048576",
           "Output Units", "Layer", true, false}},
         NodeImplementationStatus::Implemented});
 

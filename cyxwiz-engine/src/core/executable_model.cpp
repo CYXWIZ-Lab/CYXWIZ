@@ -1,5 +1,7 @@
 #include "executable_model.h"
 
+#include "dense_chain_runner.h"
+
 #include <chrono>
 #include <stdexcept>
 
@@ -13,6 +15,10 @@ SequentialExecutableModel::SequentialExecutableModel(std::shared_ptr<SequentialM
 }
 
 Tensor SequentialExecutableModel::Forward(const Tensor& input) {
+    if (dense_chains_) {
+        if (!layer_forward_observer_ && !layer_backward_observer_) return dense_chains_->Forward(input);
+        dense_chains_->NoteObserved();  // every layer below, where the observers see it
+    }
     if (!layer_forward_observer_) return model_->Forward(input);
     // Module by module, so the observer sees each layer (Backward reads only
     // what each module kept from its own forward). The first module reads the
@@ -32,6 +38,8 @@ Tensor SequentialExecutableModel::Forward(const Tensor& input) {
 }
 
 Tensor SequentialExecutableModel::Backward(const Tensor& grad_output) {
+    // After a Forward that ran a chain fused (no observer was set then)
+    if (dense_chains_ && dense_chains_->Pending()) return dense_chains_->Backward(grad_output);
     if (!layer_backward_observer_) return model_->Backward(grad_output);
     const size_t count = model_->Size();
     if (count == 0) return grad_output;
@@ -50,6 +58,7 @@ bool SequentialExecutableModel::SupportsSparseCsrInput() const {
 
 Tensor SequentialExecutableModel::ForwardSparseCsr(
     const LinearSparseCsrBatchView& input) {
+    if (dense_chains_) dense_chains_->NoteSparseBatch();
     return model_->ForwardSparseCsr(input);
 }
 

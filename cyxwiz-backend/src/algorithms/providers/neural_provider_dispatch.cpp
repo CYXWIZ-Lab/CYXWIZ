@@ -368,6 +368,30 @@ std::vector<NeuralOpRequest> ReferenceProviderRequests(const DeclaredComputePath
             requests.push_back(backward);
             break;
         }
+        case GpuOperationFamily::DenseMatmul: {
+            // A supervised model's chain inside the model, in training: the
+            // forward kept at the batch's rows and the backward with both
+            // gradients (the input's goes on to the layers before the chain)
+            if (ref.layers == 0 || ref.layers + 1 > NeuralOpRequest::kMaxMlpLayers) break;
+            NeuralOpRequest forward = resident(NeuralOp::MlpForward);
+            forward.batch = ref.batch;
+            forward.training = true;
+            forward.mlp_layers = ref.layers + 1;
+            forward.mlp_widths[0] = ref.input;
+            for (unsigned l = 0; l < ref.layers; ++l) {
+                forward.mlp_widths[l + 1] = ref.hidden;
+                forward.mlp_activations[l] = NeuralActivation::Relu;
+            }
+            forward.mlp_widths[ref.layers + 1] = ref.output;
+            forward.mlp_activations[ref.layers] = NeuralActivation::None;
+            NeuralOpRequest backward = forward;
+            backward.op = NeuralOp::MlpBackward;
+            backward.mlp_parameter_gradients = true;
+            backward.mlp_input_gradient = true;
+            requests.push_back(forward);
+            requests.push_back(backward);
+            break;
+        }
         case GpuOperationFamily::JointAdam: {
             if (ref.tensors == 0) break;
             NeuralOpRequest r = resident(NeuralOp::AdamStep);

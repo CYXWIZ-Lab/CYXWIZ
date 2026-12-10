@@ -213,7 +213,11 @@ inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& pla
         compute_path_detail::AppendName(
             row->what, entry.compute_family == GpuOperationFamilyName(GpuOperationFamily::JointAdam) ? std::string("Adam")
                                                                                                     : entry.node_name);
-        if (row->planned_reason.empty() && !entry.path_reason.empty()) {
+        // Why the plan left the expected path: a reason code, or words alone
+        // (a part off an experimental path by design, such as a network that
+        // is not a chain)
+        if (row->planned_reason.empty() && row->planned_detail.empty() &&
+            (!entry.path_reason.empty() || !entry.path_detail.empty())) {
             row->planned_reason = entry.path_reason;
             row->planned_detail = entry.path_detail;
         }

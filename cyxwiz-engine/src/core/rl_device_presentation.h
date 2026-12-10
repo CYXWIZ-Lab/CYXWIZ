@@ -84,7 +84,8 @@ struct NetworkForecast {
     std::string reason;
     std::string detail;
     // The networks are not a chain of Dense layers and fused activations:
-    // outside the fused small-network family, so ArrayFire is their designed path
+    // outside the fused small-network family. Their Dense layers are a model's
+    // (DenseMatmul), which ArrayFire runs layer by layer here
     bool not_a_chain = false;
 };
 // Compile's Info line when the chosen route is a GPU (backend_word "CUDA"):

@@ -35,8 +35,9 @@ and checks every run against it: see [The expected compute path](../concepts/exp
 | PPO sampling | ArrayFire | `cyxwiz.nvidia-cublas-cell` | `cyxwiz.opencl-cell` (experimental) | ArrayFire |
 | PPO loss | ArrayFire | `cyxwiz.nvidia-cublas-cell` | `cyxwiz.opencl-cell` (experimental) | ArrayFire |
 | PPO advantages (GAE) | ArrayFire | `cyxwiz.nvidia-cublas-cell` | `cyxwiz.opencl-cell` (experimental) | ArrayFire |
+| Dense layers of a model (chains of them with their activations, in training) | ArrayFire | `cyxwiz.nvidia-cublas-cell` (experimental) | ArrayFire | ArrayFire |
 
-Everything else runs on ArrayFire on every device: the Dense layers of a model graph; embeddings; normalisation and the other attention forms; Conv1D, Conv3D and pooling; activations; losses; the other optimizers of a model graph; reductions; transforms; graph tensor operations (Add, Concatenate, Split).
+Everything else runs on ArrayFire on every device: embeddings; normalisation and the other attention forms; Conv1D, Conv3D and pooling; activations; losses; the other optimizers of a model graph; reductions; transforms; graph tensor operations (Add, Concatenate, Split).
 Evaluation metrics run on the host on every device, by design.
 
 ## What the words mean
@@ -68,6 +69,7 @@ No provider is offered: ArrayFire computes every operation.
 | PPO sampling | `cyxwiz.nvidia-cublas-cell` | 8 rows, 6 actions | Up to 64 choices or 32 actions. | `cyxwiz-engine/tests/test_fused_ppo.cpp` | CartPole to a mean return of 475 in 7.9 s, against 31.9 s on ArrayFire |
 | PPO loss | `cyxwiz.nvidia-cublas-cell` | 64 rows, 6 actions | Minibatches up to 65,536 rows; up to 64 choices or 32 actions. | `cyxwiz-engine/tests/test_fused_ppo.cpp` | CartPole to a mean return of 475 in 7.9 s, against 31.9 s on ArrayFire |
 | PPO advantages (GAE) | `cyxwiz.nvidia-cublas-cell` | 256 steps of 8 copies | Up to 67,108,864 steps times copies in one call. | `cyxwiz-engine/tests/test_fused_ppo.cpp` | CartPole to a mean return of 475 in 7.9 s, against 31.9 s on ArrayFire |
+| Dense layers of a model (chains of them with their activations, in training) | `cyxwiz.nvidia-cublas-cell` (experimental) | 64 inputs, 1 hidden layer of 128 (ReLU), 10 outputs, batch 128, forward and backward | In training, a sequential model's chains of up to 8 Dense layers and their activations (an input up to 1,024 wide, layers up to 512 wide) run as one fused call each. A call above 8,000,000 rows times weights stays on ArrayFire, and so do a branched graph's Dense layers. | `cyxwiz-engine/tests/test_dense_chains.cpp` | Forward and backward 0.14 ms against 0.28 ms on ArrayFire for 784-128-10 at 32 rows and 0.21 ms against 0.53 ms for 64-128-64-10 at 128 rows, on a GTX 1050 Ti (tests/unit/test_neural_device_resident.cpp, [dense_cost]) |
 
 Every other operation runs on ArrayFire.
 

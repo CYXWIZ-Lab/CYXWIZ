@@ -8661,6 +8661,12 @@ if(WIN32)
     target_compile_definitions(test_fused_mlp PRIVATE NOMINMAX)
 endif()
 
+# ===== Test: a supervised model's Dense chains on the fused kernels (TOFIX116 S5 item 3) =====
+add_executable(test_dense_chains
+    tests/test_dense_chains.cpp
+)
+configure_training_executor_harness(test_dense_chains)
+
 # ===== Test: one Adam step for several optimizers against the existing path (TOFIX206 3.2 C) =====
 add_executable(test_fused_adam
     tests/test_fused_adam.cpp
@@ -9977,6 +9983,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_transformer_dropout
     test_fused_adam
     test_fused_mlp
+    test_dense_chains
     test_image_transforms
     test_arrow_batcher_resident
     test_arrow_batcher_chunking

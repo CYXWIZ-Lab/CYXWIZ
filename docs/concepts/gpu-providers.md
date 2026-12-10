@@ -46,6 +46,7 @@ flowchart LR
 | PPO's networks (Dense + activations, up to 256 units), its sampling, loss and GAE on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` |
 | Reinforcement learning networks (Dense + activations, up to 512 units), PPO's sampling, loss and advantages (GAE), on an OpenCL GPU | `cyxwiz.opencl-cell` |
 | The Adam step (plain Adam, in graph training and in reinforcement learning): every weight tensor of a step in one launch, with the gradient clip | `cyxwiz.nvidia-cublas-cell` on CUDA; `cyxwiz.opencl-cell` on an OpenCL GPU |
+| A model's chains of Dense layers and their activations, in training on an NVIDIA GPU (CUDA), up to 8,000,000 rows x weights per call (experimental; see [Dense layers on CUDA](#dense-layers-on-cuda)) | `cyxwiz.nvidia-cublas-cell` |
 
 The full table, per device family, with the request each path is promised
 for and its limits, is [What runs on my hardware](../reference/compute-paths-by-device.md).
@@ -195,13 +196,16 @@ Two providers keep a floor: under it they were measured slower than the path
 they replace, so they decline the layer and ArrayFire runs it on the same
 device. The OpenCL provider also keeps two ceilings, one for the
 reinforcement learning networks and one for Conv2D's backward: above them
-ArrayFire was measured faster. Nothing is wrong and there is nothing to do.
+ArrayFire was measured faster. The Engine keeps one more ceiling for a
+model's chains of Dense layers on CUDA (the provider itself takes larger
+calls). Nothing is wrong and there is nothing to do.
 
 | Provider | Leaves to ArrayFire | Measured | Reason code |
 | --- | --- | --- | --- |
 | `cyxwiz.opencl-cell` | RNN, LSTM and GRU with a hidden size under 16 | 0.82x of the CPU path at hidden size 8, 2.4x at 16 | `opencl_provider_below_retention_floor` |
 | `cyxwiz.opencl-cell` | Reinforcement learning network calls above 5,000,000 rows x weights (the call's rows times the sum, over its networks and layers, of inputs x units), forward and backward alike | 0.3x to 0.9x of ArrayFire above it on an Intel Iris Xe | `opencl_provider_above_retention_ceiling` |
 | `cyxwiz.opencl-cell` | Conv2D's backward above 8,192 weights (kernel side x kernel side x input channels x output channels); the forward stays on the provider | 0.7x to 0.9x of ArrayFire above it on a GTX 1050 Ti, forward and backward together | `opencl_provider_above_retention_ceiling` |
+| `cyxwiz.nvidia-cublas-cell` | A model's chain of Dense layers in training whose call is above 8,000,000 rows x weights (the batch's rows times the sum of inputs x units over its Dense layers); the chain is cut there, and a single Dense layer above it runs alone on ArrayFire | 1.2x of ArrayFire at 8,700,000, 1.0x at 13,000,000 and 0.5x at 17,000,000 on a GTX 1050 Ti, forward and backward | `dense_chain_above_ceiling` |
 | `cyxwiz.oneapi-sycl-attention` | Attention under 1,024 x 1,024 tokens (query tokens times key tokens under 1,048,576) | 0.45x of ArrayFire at 256 tokens, 0.57x at 512, 1.3x at 1,024 and 3.1x at 2,048 on an integrated GPU (one decoder layer, batch 4, 8 heads of 32, forward and backward) | `oneapi_provider_below_retention_floor` |
 
 The oneAPI provider is host-staged: each call copies its inputs to the host
@@ -225,6 +229,48 @@ The networks run as ArrayFire operations on OpenCL: actor: cyxwiz.opencl-cell de
 
 The **Computes as** row says the same in brackets. A short last minibatch is
 always served: fewer rows are never refused.
+
+## Dense layers on CUDA
+
+In training on an NVIDIA GPU with the CUDA GPU pack, a model's Dense layers
+that follow each other, each with the activation right after it, run as one
+fused call of the provider's small-network kernels: one launch forward and
+one backward (with the layers' gradients and, for a chain inside the model,
+the gradient of its input), instead of a matrix multiply, a bias and an
+activation per layer. This is experimental: Compile and the run's record
+show it, and Strict + path never requires it.
+
+- A chain holds up to 8 Dense layers, with an input up to 1,024 wide and
+  layers up to 512 wide. It takes ReLU, Leaky ReLU, ELU, SELU, GELU, Swish,
+  Tanh and Sigmoid after a Dense layer; any other layer (Dropout, a
+  normalisation, Softmax, Mish, ...) ends the chain.
+- A chain is cut where one call would pass 8,000,000 rows x weights (see
+  [Sizes a provider leaves to ArrayFire](#sizes-a-provider-leaves-to-arrayfire)).
+  This is the Engine's planning, not the provider's: reinforcement learning
+  networks have no such ceiling.
+- Only training steps run fused. Validation, testing, inference and Explain
+  run the layers one by one on ArrayFire, and so does a training step while
+  the Studio Debugger or a layer capture watches the layers, a sparse batch,
+  and a batch with more rows than the run planned for.
+- A branched graph's Dense layers, and a Dense layer over a sequence, run on
+  ArrayFire.
+- If the provider fails during a run, the chain runs on ArrayFire for the
+  rest of the run (under Strict the run stops with the provider's error).
+
+On a GTX 1050 Ti this takes a sixth to a quarter off a training step of a
+small Dense model:
+
+| Model, batch | Layer by layer | Fused chain |
+| --- | --- | --- |
+| 64-128-64-10, 128 | 1.90 ms, 93 GPU launches a step | 1.46 ms, 65 launches |
+| 64-64-64-10, 256 | 1.88 ms, 93 launches | 1.37 ms, 65 launches |
+| 784-128-64-10, 32 | 1.88 ms, 95 launches | 1.57 ms, 67 launches |
+
+The losses match the layer-by-layer run to rounding, not bit for bit. The
+run's record says how many training steps ran fused and which chains ran
+on ArrayFire and why; Compile's report gives each Dense layer the same
+verdict before the run. On the CPU, OpenCL and oneAPI every Dense layer runs
+on ArrayFire, as before.
 
 ## Why small networks are slow on a GPU
 
@@ -439,7 +485,8 @@ every provider off for that Engine; each layer then runs on ArrayFire alone.
   (experimental) runs Conv2D and, for reinforcement learning, the networks,
   PPO's sampling, loss and advantages and the Adam step; the sizes a provider
   leaves to ArrayFire, among them the oneAPI attention floor; a run plans its
-  networks once, when it starts.
+  networks once, when it starts. A model's chains of Dense layers run fused
+  on the NVIDIA provider in training on CUDA (experimental).
 
 ## Related
 

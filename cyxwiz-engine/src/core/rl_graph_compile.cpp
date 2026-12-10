@@ -222,6 +222,9 @@ rl_device::NetworkForecast ForecastRLNetworks(const RLTrainingConfiguration& con
         if (!MlpChain(*layers, inputs, outputs, chain.mlp_layers, chain.mlp_widths, chain.mlp_activations,
                       chain.mlp_negative_slope, chain.mlp_elu_alpha)) {
             forecast.why = "a network is not a chain of Dense layers and fused activations";
+            // Their Dense layers' path is a model's (DenseMatmul): on CUDA the
+            // registry expects the provider there, so the record says why not
+            forecast.detail = forecast.why;
             forecast.not_a_chain = true;
             return forecast;
         }
