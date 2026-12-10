@@ -1721,8 +1721,10 @@ TEST_CASE("A supervised model's Dense layers on a provider beside ArrayFire", "[
                                         {"64-128-64-10", {64, 128, 64, 10}},
                                         {"32-256-256-256-1", {32, 256, 256, 256, 1}}};
         const std::vector<size_t> all_rows{32, 64, 128, 256, 512, 1024, 4096};
-        // CYXWIZ_DENSE_COST_DEVICE_INPUT=1: the input lives on the device only
-        // (no host copy for the model's Clone calls to repeat)
+        // Host input (the default): each timed call gets a new host tensor of
+        // the same values, as each training step gets a new host batch
+        // (HostBatchTensor), so every call pays the one upload a step needs.
+        // CYXWIZ_DENSE_COST_DEVICE_INPUT=1: the input lives on the device only.
         const char* device_input_flag = std::getenv("CYXWIZ_DENSE_COST_DEVICE_INPUT");
         const bool device_input = device_input_flag && std::string(device_input_flag) == "1";
         constexpr double kBudgetMs = 500.0;
@@ -1749,6 +1751,10 @@ TEST_CASE("A supervised model's Dense layers on a provider beside ArrayFire", "[
                 const cyxwiz::Tensor host_x = HostNormal({rows, in}, 81, 1.0f);
                 const cyxwiz::Tensor x =
                     device_input ? cyxwiz::Tensor::FromArrayRowMajor2D(host_x.GetArrayRowMajor2D()) : host_x;
+                const std::vector<float> x_values = HostValues(host_x);
+                const auto batch = [&]() {
+                    return device_input ? x : cyxwiz::Tensor({rows, in}, x_values.data(), cyxwiz::DataType::Float32);
+                };
                 const cyxwiz::Tensor y = fused->Forward(x, false);
                 cyxwiz::Tensor want;
                 OnArrayFire([&]() { want = model.Forward(x); });
@@ -1757,31 +1763,31 @@ TEST_CASE("A supervised model's Dense layers on a provider beside ArrayFire", "[
                 CHECK(forward_difference < 1e-5);
                 std::snprintf(compared, sizeof(compared), "results differ by %.2g", forward_difference);
                 ReportCost(route, sized + ", forward",
-                           MillisecondsEach([&]() { fused->Forward(x, false); }, true, kBudgetMs),
-                           MillisecondsEach([&]() { model.Forward(x); }, false, kBudgetMs), compared);
+                           MillisecondsEach([&]() { fused->Forward(batch(), false); }, true, kBudgetMs),
+                           MillisecondsEach([&]() { model.Forward(batch()); }, false, kBudgetMs), compared);
 
                 const cyxwiz::Tensor host_dy = HostNormal({rows, out}, 82, 0.1f);
                 const cyxwiz::Tensor dy =
                     device_input ? cyxwiz::Tensor::FromArrayRowMajor2D(host_dy.GetArrayRowMajor2D()) : host_dy;
-                const auto on_provider = [&]() {
-                    fused->Forward(x, true);
+                const auto on_provider = [&](const cyxwiz::Tensor& input) {
+                    fused->Forward(input, true);
                     return fused->Backward(dy);
                 };
-                const auto on_arrayfire = [&]() {
-                    model.Forward(x);
+                const auto on_arrayfire = [&](const cyxwiz::Tensor& input) {
+                    model.Forward(input);
                     model.Backward(dy);
                     return model.GetGradients();
                 };
-                const auto got = on_provider();
+                const auto got = on_provider(x);
                 std::map<std::string, cyxwiz::Tensor> grads;
-                OnArrayFire([&]() { grads = on_arrayfire(); });
+                OnArrayFire([&]() { grads = on_arrayfire(x); });
                 const double difference = GradientsDifference(got, grads);
                 INFO(route << " " << sized << " forward + backward: differs by " << difference);
                 CHECK(difference < 1e-4);
                 std::snprintf(compared, sizeof(compared), "gradients differ by %.2g", difference);
                 ReportCost(route, sized + ", forward + backward",
-                           MillisecondsEach([&]() { on_provider(); }, true, kBudgetMs),
-                           MillisecondsEach([&]() { on_arrayfire(); }, false, kBudgetMs), compared);
+                           MillisecondsEach([&]() { on_provider(batch()); }, true, kBudgetMs),
+                           MillisecondsEach([&]() { on_arrayfire(batch()); }, false, kBudgetMs), compared);
             }
         }
     });

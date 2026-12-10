@@ -1800,7 +1800,8 @@ public:
 
     /**
      * @brief Forward pass through all layers
-     * @param input Input tensor
+     * @param input Input tensor, read in place (not copied): a host batch is
+     *        uploaded once and keeps that device copy
      * @return Output tensor
      */
     Tensor Forward(const Tensor& input);
@@ -1975,7 +1976,6 @@ public:
 
 private:
     std::vector<std::unique_ptr<Module>> modules_;
-    std::vector<Tensor> intermediate_outputs_;  // Cached for backward pass
     ForwardObserver forward_observer_;
     std::string model_name_;
     std::string model_description_;
