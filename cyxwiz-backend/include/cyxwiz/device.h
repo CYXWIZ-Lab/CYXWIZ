@@ -139,6 +139,14 @@ CYXWIZ_API DeviceRouteResolution ResolvePhysicalDeviceRoute(
     const std::string& physical_fingerprint);
 CYXWIZ_API bool IsUncertifiedOneAPITrainingEnabled();
 
+// The CUDA compute capability of CUDA device `device_id`, as major * 10 +
+// minor (61 = 6.1, 75 = 7.5), the way ArrayFire reported it when this
+// process last enumerated or queried that device (Device::GetAvailableDevices,
+// Device::GetInfo). 0 when it is not known: the device was not enumerated in
+// this process, or ArrayFire gave no capability. It reads that record only and
+// never activates CUDA. CUDA 12 deprecates GPUs below 7.5.
+CYXWIZ_API int CudaComputeCapability(int device_id);
+
 // The device the process selected on its controlling thread: startup
 // activation, an explicit SetActive(), or a committed Devices-tab selection.
 // ArrayFire's active backend is thread-local, so a freshly created worker

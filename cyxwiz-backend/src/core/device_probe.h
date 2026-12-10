@@ -8,6 +8,22 @@
 
 namespace cyxwiz::detail {
 
+// ArrayFire's CUDA "compute" string ("6.1", "12.0") as major * 10 + minor
+// (61, 120); 0 for anything else. Only the CUDA backend's string is a
+// compute capability (OpenCL's is its OpenCL version).
+inline int ParseCudaComputeCapability(const std::string& text) {
+    const size_t dot = text.find('.');
+    if (dot == 0 || dot == std::string::npos || dot + 2 != text.size()) return 0;
+    int major = 0;
+    for (size_t i = 0; i < dot; ++i) {
+        if (text[i] < '0' || text[i] > '9' || major > 99) return 0;
+        major = major * 10 + (text[i] - '0');
+    }
+    const char minor = text[dot + 1];
+    if (minor < '0' || minor > '9' || major == 0) return 0;
+    return major * 10 + (minor - '0');
+}
+
 enum class DeviceProbeStage {
     BackendSelection,
     Enumeration,

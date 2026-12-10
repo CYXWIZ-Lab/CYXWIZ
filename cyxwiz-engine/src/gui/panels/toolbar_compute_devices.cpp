@@ -245,6 +245,7 @@ void ToolbarPanel::RenderComputeDeviceCards(
         device.device_selectable = cached.device_selectable;
         device.execution_validated = cached.execution_validated;
         input.device = device;
+        input.cuda_compute_capability = cached.cuda_compute_capability;
 
         if (cached.qualification_evidence_available && snapshot.has_value()) {
             for (const auto& record : snapshot->routes) {

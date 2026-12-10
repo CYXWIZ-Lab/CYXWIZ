@@ -173,3 +173,4 @@ In `cyxwiz`:
 - `const char* DeviceActivationStageName(DeviceActivationStage stage)`
 - `DeviceRouteResolution ResolvePhysicalDeviceRoute(const std::vector<DeviceInfo>& inventory, DeviceType type, const std::string& physical_fingerprint)`
 - `bool IsUncertifiedOneAPITrainingEnabled()`
+- `int CudaComputeCapability(int device_id)`: The CUDA compute capability of CUDA device `device_id`, as major \* 10 + minor (61 = 6.1, 75 = 7.5), the way ArrayFire reported it when this process last enumerated or queried that device (Device::GetAvailableDevices, Device::GetInfo). 0 when it is not known: the device was not enumerated in this process, or ArrayFire gave no capability. It reads that record only and never activates CUDA. CUDA 12 deprecates GPUs below 7.5.

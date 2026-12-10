@@ -783,12 +783,19 @@ bool Contains(const std::vector<std::string>& values, const std::string& value) 
         std::find(values.begin(), values.end(), value) != values.end();
 }
 
-// The CUDA compute capability Verify's NVIDIA provider check read on this card,
-// as major * 10 + minor (61 = 6.1): its Version() ends "... / devices N / sm_61".
-// Only when that provider saw one CUDA device, since it reads device 0.
-std::optional<int> CheckedCudaComputeCapability(const CardBuild& build) {
+// This card's CUDA compute capability as major * 10 + minor (61 = 6.1): the
+// one Verify's NVIDIA provider check read (its Version() ends "... / devices N
+// / sm_61"; only when that provider saw one CUDA device, since it reads device
+// 0), else the one the Engine's device enumeration read, so it is known
+// before any Verify.
+std::optional<int> CudaComputeCapabilityOf(const CardBuild& build) {
+    std::optional<int> enumerated;
     for (size_t i = 0; i < build.card.routes.size() && i < build.inputs.size(); ++i) {
-        if (build.card.routes[i].type != DeviceType::CUDA || !build.inputs[i].evidence) continue;
+        if (build.card.routes[i].type != DeviceType::CUDA) continue;
+        if (build.inputs[i].cuda_compute_capability > 0 && !enumerated) {
+            enumerated = build.inputs[i].cuda_compute_capability;
+        }
+        if (!build.inputs[i].evidence) continue;
         for (const auto& entry : build.inputs[i].evidence->compute_paths) {
             const std::string& version = entry.module_version;
             const size_t sm = version.rfind(" / sm_");
@@ -802,14 +809,14 @@ std::optional<int> CheckedCudaComputeCapability(const CardBuild& build) {
             return std::atoi(digits.c_str());
         }
     }
-    return std::nullopt;
+    return enumerated;
 }
 
 // The CUDA runtime in the pack deprecates GPUs below compute capability 7.5
 // (docs/install/supported-gpus.md). Said; the recommended route stays the
 // verified one.
 std::string CudaDeprecationSentence(const CardBuild& build) {
-    const auto capability = CheckedCudaComputeCapability(build);
+    const auto capability = CudaComputeCapabilityOf(build);
     if (!capability || *capability >= 75) return {};
     std::string sentence = " CUDA marks this GPU as deprecated (compute capability " +
                            std::to_string(*capability / 10) + "." + std::to_string(*capability % 10) +

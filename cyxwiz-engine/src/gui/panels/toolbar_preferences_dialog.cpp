@@ -905,6 +905,10 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                     dev.memory_total_known;
                                 cached.memory_available_known =
                                     dev.memory_available_known;
+                                if (dev.type == cyxwiz::DeviceType::CUDA) {
+                                    cached.cuda_compute_capability =
+                                        cyxwiz::CudaComputeCapability(dev.device_id);
+                                }
                                 const auto qualification =
                                     cyxwiz::EvaluateRouteQualification(dev);
                                 if (cached.name_is_fallback &&

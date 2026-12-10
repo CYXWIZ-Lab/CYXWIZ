@@ -80,6 +80,10 @@ struct ComputeRouteInput {
     std::vector<ComputePathEvidenceApplied> provider_use;
     // Engine only, for the route being verified.
     std::optional<ComputeVerifyProgress> verify_progress;
+    // CUDA only: the compute capability (major * 10 + minor, 61 = 6.1) the
+    // Engine's device enumeration read (CudaComputeCapability), before any
+    // Verify; 0 when not known (the installer, which does not enumerate).
+    int cuda_compute_capability = 0;
     // Installed pack that supplies the route, e.g. "CUDA pack · 1.6 GiB".
     std::string pack_label;
     std::optional<ComputeRouteSelectionState> selection;

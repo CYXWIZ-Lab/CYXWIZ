@@ -225,6 +225,24 @@ std::vector<cyxwiz::DeviceInfo> InstallCertifiedInventorySnapshot(
     return inventory;
 }
 
+TEST_CASE("CUDA compute capability reads ArrayFire's compute string",
+          "[device][cuda_capability]") {
+    using cyxwiz::detail::ParseCudaComputeCapability;
+    CHECK(ParseCudaComputeCapability("6.1") == 61);
+    CHECK(ParseCudaComputeCapability("7.5") == 75);
+    CHECK(ParseCudaComputeCapability("12.0") == 120);
+    // Not a capability: empty, OpenCL's version text, missing parts
+    CHECK(ParseCudaComputeCapability("") == 0);
+    CHECK(ParseCudaComputeCapability("OpenCL C 3.0") == 0);
+    CHECK(ParseCudaComputeCapability("6") == 0);
+    CHECK(ParseCudaComputeCapability(".5") == 0);
+    CHECK(ParseCudaComputeCapability("6.") == 0);
+    CHECK(ParseCudaComputeCapability("6.10") == 0);
+    CHECK(ParseCudaComputeCapability("0.5") == 0);
+    // Nothing enumerated a CUDA device with this id in this process
+    CHECK(cyxwiz::CudaComputeCapability(9999) == 0);
+}
+
 TEST_CASE("Device kind and identity names preserve unknown values",
           "[device][identity]") {
     CHECK(std::string(cyxwiz::DeviceKindName(cyxwiz::DeviceKind::CPU)) ==

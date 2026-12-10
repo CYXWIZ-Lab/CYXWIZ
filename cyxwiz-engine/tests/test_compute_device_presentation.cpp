@@ -419,6 +419,54 @@ void TestCudaDeprecationSentence() {
     Check(uhd && uhd->recommendation_reason.find("deprecated") == std::string::npos, "not on another GPU's card");
 }
 
+// Before any Verify: the capability the Engine's device enumeration read
+// (CudaComputeCapability) gives the same sentence; Verify's provider check,
+// when there is one, is the figure used; the installer (no enumeration) and
+// a 7.5 GPU say nothing.
+void TestCudaDeprecationBeforeVerify() {
+    using cyxwiz::DeviceType;
+    const auto snapshot = RealSnapshot();
+    auto inputs = EngineInputs(snapshot);
+    for (auto& input : inputs) {
+        input.evidence.reset();
+        input.checked_at.clear();
+        input.provider_use.clear();
+        if (input.type == DeviceType::CUDA) input.cuda_compute_capability = 61;
+    }
+    const auto cards = cyxwiz::BuildComputeDeviceCards(inputs);
+    const auto* gtx = CardWithRoute(cards, DeviceType::CUDA, 0);
+    Check(gtx && gtx->recommendation_reason.rfind("Not verified yet.", 0) == 0,
+          "not verified yet: " + (gtx ? gtx->recommendation_reason : std::string()));
+    Check(gtx && gtx->recommendation_reason.find("CUDA marks this GPU as deprecated (compute capability 6.1, below "
+                                                 "7.5); OpenCL is the other route.") != std::string::npos,
+          "6.1 from the enumeration is named deprecated before Verify: " +
+              (gtx ? gtx->recommendation_reason : std::string()));
+
+    for (auto& input : inputs)
+        if (input.type == DeviceType::CUDA) input.cuda_compute_capability = 75;
+    const auto turing = cyxwiz::BuildComputeDeviceCards(inputs);
+    const auto* turing_card = CardWithRoute(turing, DeviceType::CUDA, 0);
+    Check(turing_card && turing_card->recommendation_reason.find("deprecated") == std::string::npos,
+          "no sentence at 7.5");
+
+    for (auto& input : inputs)
+        if (input.type == DeviceType::CUDA) input.cuda_compute_capability = 0;
+    const auto unknown = cyxwiz::BuildComputeDeviceCards(inputs);
+    const auto* unknown_card = CardWithRoute(unknown, DeviceType::CUDA, 0);
+    Check(unknown_card && unknown_card->recommendation_reason.find("deprecated") == std::string::npos,
+          "no sentence when nothing read the capability (the installer)");
+
+    // Verify's sm_61 wins over a different enumerated figure.
+    auto verified = EngineInputs(snapshot);
+    for (auto& input : verified)
+        if (input.type == DeviceType::CUDA) input.cuda_compute_capability = 86;
+    const auto both = cyxwiz::BuildComputeDeviceCards(verified);
+    const auto* both_card = CardWithRoute(both, DeviceType::CUDA, 0);
+    Check(both_card && both_card->recommendation_reason.find("compute capability 6.1") != std::string::npos,
+          "Verify's provider check is the figure used: " +
+              (both_card ? both_card->recommendation_reason : std::string()));
+}
+
 void TestFailedCheckLeavesTheRouteVerified() {
     const auto snapshot = RealSnapshot();
     auto inputs = EngineInputs(snapshot);
@@ -669,6 +717,7 @@ int main() {
     TestInstallerInputsAreReadOnly();
     TestRealEvidenceVerifiedProviders();
     TestCudaDeprecationSentence();
+    TestCudaDeprecationBeforeVerify();
     TestFailedCheckLeavesTheRouteVerified();
     TestProviderRunsPartOfPpo();
     TestTimedOutAndCrashedChecks();

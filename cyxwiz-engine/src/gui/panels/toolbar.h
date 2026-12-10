@@ -624,6 +624,8 @@ private:
         bool name_is_fallback = false;
         bool memory_total_known = false;
         bool memory_available_known = false;
+        // CUDA only: major * 10 + minor as enumeration read it; 0 unknown
+        int cuda_compute_capability = 0;
         bool name_from_qualification = false;
         std::string identity_source;
         bool qualification_evidence_available = false;

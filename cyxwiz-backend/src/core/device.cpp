@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
+#include <map>
 #include <mutex>
 #include <set>
 #include <tuple>
@@ -27,6 +28,18 @@ const char* DeviceTypeDisplayName(DeviceType type) {
         case DeviceType::VULKAN: return "Vulkan";
         default: return "Unknown";
     }
+}
+
+// The compute capability ArrayFire reported for each CUDA device id
+// (CudaComputeCapability), recorded where the device's metadata is read.
+std::mutex& CudaCapabilityMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::map<int, int>& CudaCapabilities() {
+    static std::map<int, int> capabilities;
+    return capabilities;
 }
 
 std::string FallbackDeviceName(DeviceType type, int device_id) {
@@ -212,6 +225,12 @@ DeviceInfo QuerySelectedArrayFireDeviceInfo(DeviceType type, int device_id) {
         if (platform[0] != '\0') {
             info.provider = platform;
             info.provider_known = true;
+        }
+        if (type == DeviceType::CUDA) {
+            if (const int capability = detail::ParseCudaComputeCapability(compute); capability > 0) {
+                std::lock_guard<std::mutex> lock(CudaCapabilityMutex());
+                CudaCapabilities()[device_id] = capability;
+            }
         }
         spdlog::debug("Device info: {}, Platform: {}", name, platform);
     } catch (af::exception& error) {
@@ -448,6 +467,12 @@ const char* DeviceActivationStageName(DeviceActivationStage stage) {
         default:
             return "not_started";
     }
+}
+
+int CudaComputeCapability(int device_id) {
+    std::lock_guard<std::mutex> lock(CudaCapabilityMutex());
+    const auto found = CudaCapabilities().find(device_id);
+    return found == CudaCapabilities().end() ? 0 : found->second;
 }
 
 bool IsUncertifiedOneAPITrainingEnabled() {
