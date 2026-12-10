@@ -37,7 +37,8 @@ The first card says what the run is doing, in plain words.
   (a checkpoint loaded for testing) or *Idle*. Next to it: "Epoch 6 of 10 ·
   batch 10 of 12" while it trains, "All 10 epochs in 2.2s" when it is done,
   or "7 of 10 epochs in 1.5s, stopped during epoch 8".
-- **Pause** / **Resume** and **Stop** while a run trains. Stop ends the run
+- **Pause** / **Resume** and **Stop** while a run trains; only **Stop**
+  while it waits for the GPU (it has not started). Stop ends the run
   at the next batch and keeps the model as it is. **More** holds **Export
   metrics (CSV)...**, **Export runs (CSV)...** and **Clear all...** (see
   [Exports and clearing](#exports-and-clearing)).

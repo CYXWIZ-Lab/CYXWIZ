@@ -2658,16 +2658,16 @@ void TrainingPlotPanel::RenderTrainingStatus() {
     const char* pause_label = facts.paused ? ICON_FA_PLAY " Resume" : ICON_FA_PAUSE " Pause";
     const char* stop_label = ICON_FA_STOP " Stop";
     const char* more_label = "More " ICON_FA_CHEVRON_DOWN;
+    // A run waiting for the GPU has not started: Stop only (Resume stays for a paused run).
+    const bool show_pause = training_active && (facts.paused || facts.waiting_for_gpu.empty());
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     float actions_width = ui::ButtonWidth(more_label, ui::ButtonSize::Small);
-    if (training_active) {
-        actions_width += ui::ButtonWidth(pause_label, ui::ButtonSize::Small) +
-                         ui::ButtonWidth(stop_label, ui::ButtonSize::Small) + spacing * 2.0f;
-    }
+    if (training_active) actions_width += ui::ButtonWidth(stop_label, ui::ButtonSize::Small) + spacing;
+    if (show_pause) actions_width += ui::ButtonWidth(pause_label, ui::ButtonSize::Small) + spacing;
     ui::SameLineRight(actions_width);
     ui::FlowRow buttons;
 #ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
-    if (training_active) {
+    if (show_pause) {
         buttons.Next(ui::ButtonWidth(pause_label, ui::ButtonSize::Small));
         if (ui::SecondaryButton(pause_label)) {
             if (facts.paused) {
@@ -2676,6 +2676,8 @@ void TrainingPlotPanel::RenderTrainingStatus() {
                 tm.PauseTraining();
             }
         }
+    }
+    if (training_active) {
         buttons.Next(ui::ButtonWidth(stop_label, ui::ButtonSize::Small));
         if (ui::DangerButton(stop_label)) tm.StopTraining();
         ui::Tooltip("Stops training at the next batch boundary and keeps the current model state.");

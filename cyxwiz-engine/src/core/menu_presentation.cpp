@@ -368,6 +368,7 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
     const std::string need_project = in.has_project ? "" : "Open or create a project first.";
     const bool idle = in.training == TrainingState::Idle;
     const bool paused = in.training == TrainingState::Paused;
+    const bool waiting_for_gpu = in.training == TrainingState::WaitingForGpu;
     const std::string sign_note = in.signed_in ? "" : " Asks you to sign in first.";
 
     MenuModel model;
@@ -604,7 +605,7 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
                            Opts{idle ? "" : "Training is already running. Stop it first."}));
         if (paused) {
             i.push_back(Action(f, "train.resume", "Resume Training", "Continues the paused run."));
-        } else {
+        } else if (!waiting_for_gpu) {  // a run waiting for the GPU can only be stopped
             i.push_back(Action(f, "train.pause", "Pause Training", "Pauses the run.",
                                Opts{idle ? "No training is running." : ""}));
         }

@@ -367,22 +367,25 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
     const char* save_label = "Save policy...";
     const char* more_label = "More " ICON_FA_CHEVRON_DOWN;
     const bool policy = ended && facts.has_policy;
+    // A run waiting for the GPU has not started: Stop only (Resume stays for a paused run).
+    const bool show_pause = running && (facts.paused || facts.waiting.empty());
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     float actions_width = ui::ButtonWidth(more_label, ui::ButtonSize::Small);
-    if (running)
-        actions_width += ui::ButtonWidth(pause_label, ui::ButtonSize::Small) +
-                         ui::ButtonWidth(stop_label, ui::ButtonSize::Small) + spacing * 2.0f;
+    if (running) actions_width += ui::ButtonWidth(stop_label, ui::ButtonSize::Small) + spacing;
+    if (show_pause) actions_width += ui::ButtonWidth(pause_label, ui::ButtonSize::Small) + spacing;
     if (policy)
         actions_width += ui::ButtonWidth(play_label, ui::ButtonSize::Small) +
                          ui::ButtonWidth(save_label, ui::ButtonSize::Small) + spacing * 2.0f;
     ui::SameLineRight(actions_width);
     ui::FlowRow buttons;
-    if (running) {
+    if (show_pause) {
         buttons.Next(ui::ButtonWidth(pause_label, ui::ButtonSize::Small));
         if (ui::SecondaryButton(pause_label)) {
             if (facts.paused && controls_.resume) controls_.resume();
             else if (!facts.paused && controls_.pause) controls_.pause();
         }
+    }
+    if (running) {
         buttons.Next(ui::ButtonWidth(stop_label, ui::ButtonSize::Small));
         if (ui::DangerButton(stop_label) && controls_.stop) controls_.stop();
         ui::Tooltip(run_ && run_->off_policy
