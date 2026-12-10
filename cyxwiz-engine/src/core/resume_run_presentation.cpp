@@ -69,7 +69,7 @@ ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const Resu
     list.empty_text = "No run in " + folder.string() +
                       " kept a resume checkpoint. Train keeps one at each epoch end (Data Loader > Checkpoints > "
                       "Keep resume checkpoints), and Stop and keep a checkpoint keeps one where the run stops.";
-    for (const CheckpointRunRow& found : ListCheckpointRuns(folder)) {
+    for (const CheckpointRunRow& found : ListCheckpointRuns(folder, /*every_resume=*/true)) {
         const CheckpointSummary& summary = found.summary;
         if (summary.format != 2 || summary.kind != CheckpointKind::Resume) continue;
         ResumeRunRow row;

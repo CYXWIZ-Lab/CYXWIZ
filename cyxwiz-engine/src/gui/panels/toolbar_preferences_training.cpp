@@ -49,8 +49,8 @@ void ToolbarPanel::RenderTrainingPreferences() {
     ImGui::TextUnformatted("per run");
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("What a new Data Loader node's \"Keep resume checkpoints\" starts as. A run writes one at each "
-                        "epoch end and keeps the newest this many; Train > Resume a run... continues a run from its "
-                        "newest one. 0 keeps none: a stopped run then cannot be continued. Each Data Loader can still "
+                        "epoch end and keeps the newest this many; Train > Resume a run... lists each one kept and "
+                        "continues the one you pick. 0 keeps none: a stopped run then cannot be continued. Each Data Loader can still "
                         "be set on its own in Properties.");
     ImGui::PopTextWrapPos();
 

@@ -301,6 +301,8 @@ std::optional<CheckpointView> OpenCheckpoint(const std::filesystem::path& path, 
 // 1.0 best/), or the newest complete resume checkpoint.
 enum class RunCheckpoint { Best, LatestResume };
 std::optional<std::filesystem::path> FindRunCheckpoint(const std::filesystem::path& run_folder, RunCheckpoint which);
+// Every complete resume checkpoint a run folder keeps, oldest first.
+std::vector<std::filesystem::path> RunResumeCheckpoints(const std::filesystem::path& run_folder);
 // A checkpoint folder as it is, or a run folder's best; empty when it is
 // neither.
 std::filesystem::path ResolveCheckpointFolder(const std::filesystem::path& path);

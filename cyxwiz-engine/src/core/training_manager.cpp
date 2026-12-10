@@ -706,6 +706,9 @@ void TrainingManager::TrainingThreadFunc(
         const int resumed_after = exec->GetLiveMetrics().resumed_after_epoch;
         if (resumed_after <= 0) return;
         const TrainingMetrics run = exec->GetMetrics();
+        if (auto panel = plot_panel.lock()) {
+            panel->SetResumedRun(resumed_after, run.resume_exact, run.resume_not_exact_reason);
+        }
         TrainingResumeRuntime restored;
         restored.completed_epoch = resumed_after;
         restored.plan.validation_freq = exec->GetConfig().validation_freq;

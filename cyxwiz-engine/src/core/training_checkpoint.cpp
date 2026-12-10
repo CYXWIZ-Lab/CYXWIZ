@@ -1179,6 +1179,8 @@ std::optional<fs::path> FindRunCheckpoint(const fs::path& run_folder, RunCheckpo
     return found.back();
 }
 
+std::vector<fs::path> RunResumeCheckpoints(const fs::path& run_folder) { return RunCheckpoints(run_folder, "resume-"); }
+
 fs::path ResolveCheckpointFolder(const fs::path& path) {
     const fs::path folder = path.lexically_normal();
     const fs::path trimmed = folder.filename().empty() ? folder.parent_path() : folder;

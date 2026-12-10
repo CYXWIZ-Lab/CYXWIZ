@@ -52,8 +52,9 @@ struct ResumeRunList {
     std::vector<ResumeRunRow> rows;  // newest first
 };
 
-// The run folders under `folder` (a graph's checkpoint folder) that hold a
-// resume checkpoint: one row each, its newest.
+// The resume checkpoints the run folders under `folder` (a graph's
+// checkpoint folder) keep: one row each, newest first (a run that keeps more
+// than one, Keep resume checkpoints above 1, has a row for each).
 ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const ResumeRunRequest& now);
 
 // One epoch a resumed run had trained before it stopped, as the Dashboard

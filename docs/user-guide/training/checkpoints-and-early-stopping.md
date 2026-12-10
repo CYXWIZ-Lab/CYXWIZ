@@ -116,13 +116,17 @@ says how many the run keeps; 0 keeps none. A new Data Loader starts with
 checkpoint** (beside **Stop**) also keeps one at the batch the run is on.
 
 1. In the Studio, open the graph the run trained.
-2. Choose **Train > Resume a run...**. The window lists the runs in the
-   graph's checkpoint folder that kept a resume checkpoint, newest first:
-   **Run**, **Continues at** ("start of epoch 4", or "epoch 3, after batch
-   412" for a run stopped with a checkpoint), **Saved (UTC)** and **Exact**.
-3. Select a run, then select **Resume**. The run continues in its own folder
+2. Choose **Train > Resume a run...**. The window lists the resume
+   checkpoints the runs in the graph's checkpoint folder kept, newest first
+   (a run that keeps more than one, **Keep resume checkpoints** above 1, has
+   a row for each): **Run**, **Continues at** ("start of epoch 4", or
+   "epoch 3, after batch 412" for a run stopped with a checkpoint),
+   **Saved (UTC)** and **Exact**.
+3. Select a row, then select **Resume**. The run continues in its own folder
    up to the Data Loader's **Epochs**, and the Training Dashboard's curves
-   go on from the epoch it stopped in.
+   go on from the epoch it stopped in. The Dashboard's header says the run
+   was resumed and whether exactly, and its time is the resumed part's
+   ("All 4 epochs (resumed after epoch 2; epochs 3-4 in 14s)").
 
 - **Exact**: the run continues as if it had never stopped, on the device type
   it trained on (hover for it). **Not exact** says why: the run recorded no

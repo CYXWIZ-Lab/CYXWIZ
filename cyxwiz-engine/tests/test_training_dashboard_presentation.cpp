@@ -282,6 +282,56 @@ int main() {
     Check(head.outcome == "Not resumed: the checkpoint belongs to a different graph." &&
               head.outcome_tone == td::Tone::Error,
           "a refused resume names its reason: " + head.outcome);
+    // A resumed run: its time is the part after the checkpoint, and the
+    // header says it was resumed and whether exactly.
+    {
+        td::RunFacts resumed_run = Run(10, 0);
+        resumed_run.total_seconds = 1.4;
+        resumed_run.last_executed_epoch = 10;
+        resumed_run.current_epoch = 10;
+        td::HeaderFacts r = h;
+        r.resumed_after_epoch = 6;
+        r.resume_exact = true;
+        td::Header rh = td::BuildHeader(resumed_run, r);
+        Check(rh.status == "All 10 epochs (resumed after epoch 6; epochs 7-10 in 1.4s)",
+              "a resumed run's time names the epochs it covers: " + rh.status);
+        Check(rh.where == "Ran on the CPU (ArrayFire CPU) \xC2\xB7 compatibility policy \xC2\xB7 resumed after epoch 6, exact",
+              "where says resumed and exact: " + rh.where);
+        Check(rh.where_tooltip.find("Exact: the seeds and the data order replay") != std::string::npos,
+              "the hover says what exact means");
+        Check(row(rh, "Resumed") == "after epoch 6 \xC2\xB7 exact", "Run details: resumed, exact");
+        r.resume_exact = false;
+        r.resume_not_exact_reason = "the checkpoint was saved on CUDA and this run computes on the CPU";
+        r.terminal_status = "cancelled";
+        r.terminal_reason = "user_cancelled";
+        resumed_run.last_executed_epoch = 7;
+        resumed_run.current_epoch = 8;
+        rh = td::BuildHeader(resumed_run, r);
+        Check(rh.status == "7 of 10 epochs (resumed after epoch 6; epoch 7 in 1.4s), stopped during epoch 8",
+              "a stopped resumed run: " + rh.status);
+        Check(rh.where.find("resumed after epoch 6, not exact") != std::string::npos &&
+                  rh.where_tooltip.find("Not exact: the checkpoint was saved on CUDA") != std::string::npos,
+              "not exact, and why in the hover: " + rh.where);
+        Check(row(rh, "Resumed") ==
+                  "after epoch 6 \xC2\xB7 not exact: the checkpoint was saved on CUDA and this run computes on the CPU",
+              "Run details: why not exact");
+        resumed_run.last_executed_epoch = 6;
+        resumed_run.current_epoch = 7;
+        rh = td::BuildHeader(resumed_run, r);
+        Check(rh.status == "6 of 10 epochs (resumed after epoch 6; 1.4s since), stopped during epoch 7",
+              "stopped before an epoch after the resume finished: " + rh.status);
+        td::RunFacts resumed_live = running;
+        td::HeaderFacts rl = live;
+        rl.waiting_for_gpu.clear();
+        rl.resumed_after_epoch = 4;
+        rl.resume_exact = true;
+        rh = td::BuildHeader(resumed_live, rl);
+        Check(rh.status == "Epoch 6 of 10 \xC2\xB7 batch 10 of 12" &&
+                  rh.where == "Runs on the CPU (ArrayFire CPU) \xC2\xB7 compatibility policy \xC2\xB7 resumed after epoch 4, exact",
+              "while it trains: " + rh.where);
+        Check(td::BuildHeader(done, h).where.find("resumed") == std::string::npos && row(td::BuildHeader(done, h), "Resumed").empty(),
+              "a new run says nothing about a resume");
+    }
     // Refused for missing values: a plain sentence, the code missing_values
     // and the fix card (TOFIX223 0.3); NaN found while reading a file says so.
     e.terminal_reason = "[CW-T-0501] Training failed. Detail: ArrowDatasetBatcher: the data has missing values ...";

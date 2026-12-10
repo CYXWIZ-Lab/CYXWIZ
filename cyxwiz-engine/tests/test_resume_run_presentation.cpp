@@ -204,6 +204,24 @@ int main() {
                   list.rows.front().continues_at == "epoch 3, after batch 412",
               "a checkpoint inside an epoch continues after its batch, newest first");
     }
+    // Keep resume checkpoints 2: a run's older kept checkpoint is a row of
+    // its own, after its newest.
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        Save(folder / "train-3" / cyxwiz::TrainingResumeCheckpointName(2, 0), cyxwiz::CheckpointKind::Resume, 1, 0,
+             graph_a);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        Save(folder / "train-3" / cyxwiz::TrainingResumeCheckpointName(3, 0), cyxwiz::CheckpointKind::Resume, 2, 0,
+             graph_a);
+        const auto list = cyxwiz::BuildResumeRunList(folder, now);
+        std::vector<std::string> kept;
+        for (const auto& row : list.rows)
+            if (row.run == "train-3") kept.push_back(row.checkpoint);
+        Check(list.rows.size() == 4 && kept.size() == 2 && kept[0] == "resume-0003-0000000" &&
+                  kept[1] == "resume-0002-0000000" && list.rows.front().checkpoint == "resume-0003-0000000",
+              "a run that keeps two resume checkpoints lists both, newest first (" + std::to_string(list.rows.size()) +
+                  " rows)");
+    }
     // No checkpoint folder.
     {
         const auto list = cyxwiz::BuildResumeRunList(work / "none", now);

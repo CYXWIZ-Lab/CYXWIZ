@@ -36,7 +36,10 @@ The first card says what the run is doing, in plain words.
   *Early stopped*, *Stopped*, *Failed*, *Preparation failed*, *Model loaded*
   (a checkpoint loaded for testing) or *Idle*. Next to it: "Epoch 6 of 10 ·
   batch 10 of 12" while it trains, "All 10 epochs in 2.2s" when it is done,
-  or "7 of 10 epochs in 1.5s, stopped during epoch 8".
+  or "7 of 10 epochs in 1.5s, stopped during epoch 8". A run continued with
+  **Train > Resume a run...** timed only the part after its checkpoint, and
+  says which epochs that covers: "All 10 epochs (resumed after epoch 6;
+  epochs 7-10 in 1.4s)".
 - **Pause** / **Resume** and **Stop** while a run trains; no **Pause**
   while it waits for the GPU (it has not started; a run paused before its
   wait keeps **Resume**). Stop ends the run at the next batch and keeps the
@@ -49,7 +52,9 @@ The first card says what the run is doing, in plain words.
 - **Where it runs**: "Runs on the CPU (ArrayFire CPU) · compatibility policy",
   or a GPU with its name ("CUDA (GeForce GTX 1050 Ti) · strict policy"). When
   the chosen GPU failed its check and the run moved to the CPU, the line says
-  so. Hover it for the backend and device codes. Once the run has ended, the
+  so. A resumed run adds "resumed after epoch 6, exact" (or "not exact";
+  hover for why, also under **Run details > Resumed**). Hover it for the
+  backend and device codes. Once the run has ended, the
   **Expected path** row under **Run details > Where it ran** says whether each part of the run took
   the path expected on the device, and why when one did not: see
   [The expected compute path and Strict + path](../concepts/expected-compute-path.md).

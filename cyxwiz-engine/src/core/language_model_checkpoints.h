@@ -29,7 +29,9 @@ struct CheckpointRunRow {
     std::filesystem::path folder;  // The checkpoint itself.
     CheckpointSummary summary;     // what it is (Train > Resume a run reads the resume rows)
 };
-std::vector<CheckpointRunRow> ListCheckpointRuns(const std::filesystem::path& folder);
+// `every_resume`: every resume checkpoint a run keeps (Keep resume
+// checkpoints above 1), not only its newest.
+std::vector<CheckpointRunRow> ListCheckpointRuns(const std::filesystem::path& folder, bool every_resume = false);
 
 // The folder a graph's runs are saved in: its Data Loader's checkpoint_dir
 // (relative to the project), else the project's checkpoints folder.

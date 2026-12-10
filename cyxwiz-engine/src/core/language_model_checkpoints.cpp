@@ -49,7 +49,7 @@ std::string CheckpointSavedLabel(const std::string& timestamp) {
     return timestamp;
 }
 
-std::vector<CheckpointRunRow> ListCheckpointRuns(const std::filesystem::path& folder) {
+std::vector<CheckpointRunRow> ListCheckpointRuns(const std::filesystem::path& folder, bool every_resume) {
     namespace fs = std::filesystem;
     std::vector<CheckpointRunRow> rows;
     std::vector<std::pair<fs::file_time_type, CheckpointRunRow>> found;
@@ -75,7 +75,11 @@ std::vector<CheckpointRunRow> ListCheckpointRuns(const std::filesystem::path& fo
         if (!it->is_directory(inner)) continue;
         const std::string run = it->path().filename().string();
         add(FindRunCheckpoint(it->path(), RunCheckpoint::Best), run);
-        add(FindRunCheckpoint(it->path(), RunCheckpoint::LatestResume), run);
+        if (every_resume) {
+            for (const fs::path& resume : RunResumeCheckpoints(it->path())) add(resume, run);
+        } else {
+            add(FindRunCheckpoint(it->path(), RunCheckpoint::LatestResume), run);
+        }
     }
     std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     for (auto& [time, row] : found) rows.push_back(std::move(row));
