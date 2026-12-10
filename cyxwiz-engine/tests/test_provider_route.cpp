@@ -1048,14 +1048,15 @@ void TestRLPlan() {
     plan = cyxwiz::BuildRLExecutionPlacementPlan(config, DeviceContext("arrayfire_cpu", ExecutionPolicy::StrictPath));
     Check(plan.IsStrictlyExecutable() && part(plan, "networks") && part(plan, "networks")->expected_path == "arrayfire",
           "on the CPU the PPO run's expected path is ArrayFire");
+    // On OpenCL the networks expect the OpenCL provider, an experimental path:
+    // with providers off they run on ArrayFire, and Strict + path still starts.
     plan = cyxwiz::BuildRLExecutionPlacementPlan(config, DeviceContext("arrayfire_opencl", ExecutionPolicy::StrictPath));
     Check(plan.IsStrictlyExecutable() && part(plan, "networks") &&
               part(plan, "networks")->expected_path_status == "experimental" &&
-              part(plan, "networks")->expected_path == "cyxwiz.opencl-cell",
-          "on OpenCL the fused kernels are the experimental provider's: shown, never required: " +
-              (part(plan, "networks") ? part(plan, "networks")->expected_path + " " +
-                                            part(plan, "networks")->expected_path_status
-                                      : std::string("no networks part")));
+              part(plan, "networks")->expected_path == "cyxwiz.opencl-cell" &&
+              part(plan, "networks")->planned_path == "arrayfire" &&
+              part(plan, "networks")->path_reason == "provider_disabled",
+          "on OpenCL the networks expect the experimental OpenCL provider; off, they run on ArrayFire and the run starts");
 
     // Networks that are not a chain of Dense layers and fused activations
     // (here a Layer Norm) are outside the fused family: a graph's Dense
@@ -1069,9 +1070,10 @@ void TestRLPlan() {
         plan = cyxwiz::BuildRLExecutionPlacementPlan(with_norm, DeviceContext("arrayfire_cuda", ExecutionPolicy::StrictPath));
         const auto* networks = part(plan, "networks");
         Check(networks && networks->compute_family == "dense_matmul" && networks->expected_path == "arrayfire" &&
+                  networks->expected_path_status == "planned" &&
                   networks->planned_path == "arrayfire" && networks->path_reason.empty() &&
                   !cyxwiz::IsStrictPathBlocker(*networks),
-              "networks that are not a fusable chain are a graph's Dense layers: ArrayFire, no deviation");
+              "networks that are not a fusable chain are a graph's Dense layers: a planned provider, ArrayFire, no deviation");
         Check(plan.strict_blockers.size() == 4, "the other four parts are still refused with providers off");
         // What the run reports for them carries the same family, so the record does not call it a deviation
         cyxwiz::FusedMlp::Refusal not_fusable;
