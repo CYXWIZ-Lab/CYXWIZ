@@ -12,8 +12,9 @@ Three rules:
 
 1. Every update of the carried state listed in CARRIED (running statistics,
    optimizer state, training accumulators, health sums) sits in a block that
-   evaluates (af::eval(x), x.eval() or EvalArrays(...)). Each entry must still
-   match: a rename or a move fails the check until the list follows it.
+   evaluates (af::eval(x), x.eval(), EvalArrays(...) or EvalArrayList(...)).
+   Each entry must still match: a rename or a move fails the check until the
+   list follows it.
 2. Anywhere in the Engine, backend, server node or plugin source, a data member
    (name_) assigned an ArrayFire expression over its own old value
    (x_ = f(x_), x_ += ...) sits in a block that evaluates. A member re-viewed
@@ -34,7 +35,7 @@ import sys
 
 from check_random_sources import FOLDERS, SUFFIXES, strip_comments
 
-EVAL = re.compile(r'\baf::eval\s*\(|\.eval\s*\(\s*\)|\bEvalArrays\s*\(')
+EVAL = re.compile(r'\baf::eval\s*\(|\.eval\s*\(\s*\)|\bEvalArray(?:s|List)\s*\(')
 AF_EVAL_CALL = re.compile(r'\baf::eval\s*\(')
 
 # (file, update pattern, what is carried)
@@ -56,8 +57,10 @@ CARRIED = [
      r'\bparam\.SetFromSemanticArray\b', 'parameters stepped by an optimizer'),
     ('cyxwiz-engine/src/core/training_executor.cpp',
      r'\baccumulator\s*=\s*std::move\(next\)', 'training loss and accuracy sums'),
+    ('cyxwiz-engine/src/core/training_executor.cpp',
+     r'\b(loss|weight)_sum\s*=\s*Tensor::FromSemanticArray\b', 'training loss and weight sums'),
     ('cyxwiz-engine/src/core/training_health.cpp',
-     r'\bfound->second\s*\+=', 'gradient-norm sums of the training health report'),
+     r'\*sum\s*=(?!=)', 'gradient-norm sums of the training health report'),
     ('cyxwiz-engine/src/core/training_health.cpp',
      r'\bkept\s*=', 'ReLU maxima of the training health report'),
 ]

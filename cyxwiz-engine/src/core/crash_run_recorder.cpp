@@ -1,6 +1,7 @@
 #include "crash_run_recorder.h"
 #include "debug_run_paths.h"
 #include "atomic_json_file.h"
+#include "trace_stamp.h"
 
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
@@ -11,11 +12,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <iomanip>
 #include <iterator>
 #include <map>
-#include <sstream>
-#include <thread>
 #include <vector>
 
 namespace cyxwiz {
@@ -167,7 +165,9 @@ const char* CrashRunRecorder::StageName(TrainingTraceStage stage) {
         case TrainingTraceStage::GetNextBatch: return "GetNextBatch";
         case TrainingTraceStage::Forward: return "Forward";
         case TrainingTraceStage::ComputeLoss: return "ComputeLoss";
+        case TrainingTraceStage::Metrics: return "Metrics";
         case TrainingTraceStage::Backward: return "Backward";
+        case TrainingTraceStage::AccumulateGradients: return "AccumulateGradients";
         case TrainingTraceStage::UpdateParameters: return "UpdateParameters";
         case TrainingTraceStage::BatchCallback: return "BatchCallback";
         case TrainingTraceStage::UIPlotUpdate: return "UIPlotUpdate";
@@ -193,8 +193,8 @@ void CrashRunRecorder::StartTrainingRun(const TrainingConfiguration& config,
     dataset_name_ = config.dataset_name;
     backend_ = BackendName();
     last_stage_ = StageName(TrainingTraceStage::Start);
-    last_event_time_ = NowIso8601();
-    last_thread_id_ = ThreadIdString();
+    last_event_time_ = TraceUtcSecondStamp();
+    last_thread_id_ = TraceThreadIdText();
     failure_reason_.clear();
     terminal_reason_.clear();
     checkpoint_used_.clear();
@@ -239,8 +239,8 @@ void CrashRunRecorder::MarkStage(TrainingTraceStage stage,
     }
 
     last_stage_ = StageName(stage);
-    last_event_time_ = NowIso8601();
-    last_thread_id_ = ThreadIdString();
+    last_event_time_ = TraceUtcSecondStamp();
+    last_thread_id_ = TraceThreadIdText();
     epoch_ = epoch;
     batch_ = batch;
     total_batches_ = total_batches;
@@ -257,8 +257,8 @@ void CrashRunRecorder::MarkPanelEvent(const std::string& action,
         return;
     }
 
-    last_event_time_ = NowIso8601();
-    last_thread_id_ = ThreadIdString();
+    last_event_time_ = TraceUtcSecondStamp();
+    last_thread_id_ = TraceThreadIdText();
     std::string event = last_event_time_ + " [" + last_thread_id_ + "] " + action;
     if (!detail.empty()) {
         event += ": " + detail;
@@ -280,8 +280,8 @@ void CrashRunRecorder::MarkBackendEvent(const std::string& source,
         return;
     }
 
-    last_event_time_ = NowIso8601();
-    last_thread_id_ = ThreadIdString();
+    last_event_time_ = TraceUtcSecondStamp();
+    last_thread_id_ = TraceThreadIdText();
     std::string event = last_event_time_ + " [" + last_thread_id_ + "] " + source;
     if (!detail.empty()) {
         event += ": " + detail;
@@ -318,8 +318,8 @@ void CrashRunRecorder::MarkActiveModelCheckpoint(
     restored_checkpoint_epoch_ = checkpoint_epoch;
     restored_checkpoint_step_ = checkpoint_step;
     active_model_provenance_ = provenance;
-    last_event_time_ = NowIso8601();
-    last_thread_id_ = ThreadIdString();
+    last_event_time_ = TraceUtcSecondStamp();
+    last_thread_id_ = TraceThreadIdText();
     WriteLocked();
 }
 
@@ -331,8 +331,8 @@ void CrashRunRecorder::MarkCompleted() {
     status_ = "completed";
     terminal_reason_ = "completed_all_epochs";
     last_stage_ = StageName(TrainingTraceStage::Complete);
-    last_event_time_ = NowIso8601();
-    last_thread_id_ = ThreadIdString();
+    last_event_time_ = TraceUtcSecondStamp();
+    last_thread_id_ = TraceThreadIdText();
     WriteLocked();
     active_ = false;
 }
@@ -345,8 +345,8 @@ void CrashRunRecorder::MarkEarlyStopped(const std::string& reason) {
     status_ = "early_stopped";
     terminal_reason_ = reason;
     last_stage_ = StageName(TrainingTraceStage::EarlyStopped);
-    last_event_time_ = NowIso8601();
-    last_thread_id_ = ThreadIdString();
+    last_event_time_ = TraceUtcSecondStamp();
+    last_thread_id_ = TraceThreadIdText();
     WriteLocked();
     active_ = false;
 }
@@ -359,8 +359,8 @@ void CrashRunRecorder::MarkCancelled() {
     status_ = "cancelled";
     terminal_reason_ = "user_cancelled";
     last_stage_ = StageName(TrainingTraceStage::Cancelled);
-    last_event_time_ = NowIso8601();
-    last_thread_id_ = ThreadIdString();
+    last_event_time_ = TraceUtcSecondStamp();
+    last_thread_id_ = TraceThreadIdText();
     WriteLocked();
     active_ = false;
 }
@@ -372,8 +372,8 @@ void CrashRunRecorder::MarkFailed(const std::string& reason) {
     }
     status_ = "failed";
     last_stage_ = StageName(TrainingTraceStage::Failed);
-    last_event_time_ = NowIso8601();
-    last_thread_id_ = ThreadIdString();
+    last_event_time_ = TraceUtcSecondStamp();
+    last_thread_id_ = TraceThreadIdText();
     failure_reason_ = reason;
     terminal_reason_ = reason;
     WriteLocked();
@@ -488,26 +488,6 @@ void CrashRunRecorder::WriteLocked() {
     } catch (const std::exception& e) {
         spdlog::warn("CrashRunRecorder: failed to write heartbeat: {}", e.what());
     }
-}
-
-std::string CrashRunRecorder::NowIso8601() {
-    const auto now = std::chrono::system_clock::now();
-    const std::time_t time = std::chrono::system_clock::to_time_t(now);
-    std::tm tm{};
-#ifdef _WIN32
-    gmtime_s(&tm, &time);
-#else
-    gmtime_r(&time, &tm);
-#endif
-    std::ostringstream out;
-    out << std::put_time(&tm, "%Y-%m-%dT%H:%M:%SZ");
-    return out.str();
-}
-
-std::string CrashRunRecorder::ThreadIdString() {
-    std::ostringstream out;
-    out << std::this_thread::get_id();
-    return out.str();
 }
 
 std::string CrashRunRecorder::DomainName(PreprocessingDomain domain) {

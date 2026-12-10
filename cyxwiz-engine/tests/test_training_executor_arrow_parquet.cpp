@@ -807,6 +807,25 @@ void TestBalancedClassWeightsOnEveryPath(const std::filesystem::path& work_dir) 
     }
 }
 
+// The run declares its loss readback once, at the start; the summary still
+// counts it after that event has left the recent events.
+void TestOutputBoundaryCountOutlivesRecentEvents() {
+    auto& trace = cyxwiz::TrainingTraceCollector::Instance();
+    trace.StartRun("output-boundary-count");
+    trace.RecordRuntimeEvent("TrainingExecutor.OutputBoundary",
+                             "declared loss readback");
+    const size_t window = trace.GetSettings().max_recent_events;
+    for (size_t i = 0; i <= window; ++i) {
+        trace.RecordStage(cyxwiz::TrainingTraceStage::Forward, 1,
+                          static_cast<int>(i) + 1,
+                          static_cast<int>(window) + 1);
+    }
+    const auto summary = trace.Snapshot();
+    Check(summary.declared_output_boundary_count == 1,
+          "the declared output boundary is counted once after it leaves the recent events (got " +
+              std::to_string(summary.declared_output_boundary_count) + ")");
+}
+
 void TestUnevenFinalBatchMetricAggregation(
     const std::filesystem::path& work_dir) {
     const auto classification_dataset =
@@ -5150,6 +5169,7 @@ int main(int argc, char** argv) {
     TestSequenceLifecycleCadence(work_dir);
     TestMetricReportingCadenceInvariance(dataset, work_dir);
     TestUnevenFinalBatchMetricAggregation(work_dir);
+    TestOutputBoundaryCountOutlivesRecentEvents();
     TestNonFiniteLossFailsTheRun(work_dir);
     TestBalancedClassWeightsOnEveryPath(work_dir);
     TestMissingValuesRefusalKeepsColumns(work_dir);

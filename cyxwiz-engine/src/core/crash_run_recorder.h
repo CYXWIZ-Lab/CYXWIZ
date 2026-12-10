@@ -15,7 +15,12 @@ enum class TrainingTraceStage {
     GetNextBatch,
     Forward,
     ComputeLoss,
+    // The batch's accuracy / metric counts and the report interval's reads
+    // (timing only, no event).
+    Metrics,
     Backward,
+    // Weighting and summing gradients over accumulation steps (timing only).
+    AccumulateGradients,
     UpdateParameters,
     BatchCallback,
     UIPlotUpdate,
@@ -108,8 +113,6 @@ private:
     void WriteRoutineLocked();
     static constexpr std::chrono::milliseconds kRoutineWriteInterval{200};
     std::chrono::steady_clock::time_point last_write_{};
-    static std::string NowIso8601();
-    static std::string ThreadIdString();
     static std::string DomainName(PreprocessingDomain domain);
     static std::string BackendName();
 

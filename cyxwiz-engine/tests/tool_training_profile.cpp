@@ -28,6 +28,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <numeric>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -168,6 +169,9 @@ int main(int argc, char** argv) {
                 {"device", trace.effective_backend + ":" + std::to_string(trace.effective_device_id) + " " +
                                trace.effective_device_name},
                 {"batch_ms_median", median},
+                {"batch_ms_mean", steady.empty() ? 0.0
+                                                 : std::accumulate(steady.begin(), steady.end(), 0.0) /
+                                                       static_cast<double>(steady.size())},
                 {"batch_ms_p10", Percentile(steady, 0.1)},
                 {"batch_ms_p90", Percentile(steady, 0.9)},
                 {"tokens_per_second", median > 0 ? tokens * 1000.0 / median : 0.0},
@@ -175,7 +179,9 @@ int main(int argc, char** argv) {
                 {"host_syncs_per_batch", seen ? double(trace.arrayfire_host_sync_count) / seen.load() : 0.0},
                 {"host_sync_bytes_per_batch", seen ? double(trace.arrayfire_host_sync_bytes) / seen.load() : 0.0},
                 {"first_loss", losses.empty() ? 0.0f : losses.front()},
-                {"last_loss", losses.empty() ? 0.0f : losses.back()}};
+                {"last_loss", losses.empty() ? 0.0f : losses.back()},
+                // Every batch's reported loss: two builds compare curves with it.
+                {"loss_curve", losses}};
     json stages = json::array();
     double stage_total = 0.0;
     json layer_report = json::array();

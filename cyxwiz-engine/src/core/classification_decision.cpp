@@ -134,6 +134,12 @@ af::array DecisionRows(const Tensor& values, size_t batch, size_t width, const c
                                     std::to_string(values.NumElements()) + " values, expected " +
                                     std::to_string(batch) + " x " + std::to_string(width));
     }
+    // Already [batch, width] (a model's output): its rows as they are. A
+    // Reshape to the same shape turned them into a flat copy and back, two
+    // transposes on every batch.
+    if (values.Shape() == std::vector<size_t>{batch, width}) {
+        return values.GetArrayRowMajor2D().as(f32);
+    }
     return values.Reshape({batch, width}).GetArrayRowMajor2D().as(f32);
 }
 
