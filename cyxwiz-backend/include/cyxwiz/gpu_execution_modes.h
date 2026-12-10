@@ -245,7 +245,11 @@ constexpr const char* ComputePathStatusName(ComputePathStatus status) {
 
 // The representative request an entry's path is promised for, and its floor:
 // a provider that keeps a floor in code (the OpenCL provider declines a
-// hidden size under 16) is promised from this shape up. Zero: not used by the
+// hidden size under 16, the oneAPI provider attention under 1,024 x 1,024
+// tokens) is promised from this shape up, so its entry's reference is at its
+// floor or above (AttentionLong for the oneAPI provider); one that keeps a
+// ceiling (the OpenCL provider's small networks above 5,000,000 rows x
+// weights) is promised up to it, so the reference is under it (Mlp). Zero: not used by the
 // family. The backend turns it into the provider requests the layers make
 // (ReferenceProviderRequests, neural_provider_dispatch.h).
 //   recurrent        batch x seq x input -> hidden, `layers` stacked
@@ -298,6 +302,8 @@ namespace compute_path_reference {
 inline constexpr GpuReferenceRequest NoReference = {};
 inline constexpr GpuReferenceRequest Recurrent = {32, 64, 64, 128, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};
 inline constexpr GpuReferenceRequest Attention = {8, 256, 0, 0, 0, 0, 8, 64, 0, 0, 0, 0, 0, 0};
+// At the oneAPI provider's floor (1,024 x 1,024 scores): shorter attention stays on ArrayFire there
+inline constexpr GpuReferenceRequest AttentionLong = {4, 1024, 0, 0, 0, 0, 8, 32, 0, 0, 0, 0, 0, 0};
 inline constexpr GpuReferenceRequest Convolution = {32, 0, 3, 16, 0, 0, 0, 0, 32, 32, 3, 0, 0, 0};
 inline constexpr GpuReferenceRequest Mlp = {64, 0, 17, 64, 6, 2, 0, 0, 0, 0, 0, 0, 0, 0};
 inline constexpr GpuReferenceRequest Adam = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0};
@@ -330,34 +336,34 @@ inline constexpr DeclaredComputePath kDeclaredComputePaths[] = {
     CYXWIZ_COMPUTE_PATH(FusedAttention, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "tests/unit/test_neural_device_resident.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(FusedAttention, CUDA, NativeProvider, Nvidia, Shipped, Attention, "tests/unit/test_neural_device_resident.cpp", "tests/unit/test_fused_attention_benchmark.cpp", "Head size up to 128; positions none or ALiBi."),
     CYXWIZ_COMPUTE_PATH(FusedAttention, OPENCL, NativeProvider, Opencl, Experimental, Attention, "tests/unit/test_neural_device_resident.cpp", "tests/unit/test_fused_attention_benchmark.cpp", "On an OpenCL GPU. Head size up to 128; positions none or ALiBi."),
-    CYXWIZ_COMPUTE_PATH(FusedAttention, ONEAPI, NativeProvider, Oneapi, Experimental, Attention, "tests/unit/test_neural_device_resident.cpp", "slower than ArrayFire under 2,048 tokens on an integrated GPU (133 ms against 59 ms at 256 tokens)", "Host-staged, and no floor is set yet."),
+    CYXWIZ_COMPUTE_PATH(FusedAttention, ONEAPI, NativeProvider, Oneapi, Experimental, AttentionLong, "tests/unit/test_neural_device_resident.cpp", "0.45x of ArrayFire at 256 tokens, 0.57x at 512, 1.3x at 1,024 and 3.1x at 2,048 on an integrated GPU", "Host-staged. Sequences under 1,024 tokens stay on ArrayFire. Head size up to 128; positions none or ALiBi."),
     // Convolution2d: Conv2D
     CYXWIZ_COMPUTE_PATH(Convolution2d, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "tests/unit/test_conv2d_layer.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(Convolution2d, CUDA, NativeProvider, Nvidia, Shipped, Convolution, "tests/unit/test_conv2d_layer.cpp", "105x to 1,460x over ArrayFire's CUDA convolution (cyxwiz-engine/tests/benchmarks_conv2d_provider.cpp)", "Needed on CUDA: ArrayFire cannot compile its CUDA convolution kernel for real image sizes."),
-    CYXWIZ_COMPUTE_PATH(Convolution2d, OPENCL, NativeProvider, Opencl, Planned, Convolution, "", "", "ArrayFire runs it today."),
+    CYXWIZ_COMPUTE_PATH(Convolution2d, OPENCL, NativeProvider, Opencl, Experimental, Convolution, "tests/unit/test_conv2d_layer.cpp", "Forward 1.2x to 4.0x and forward with backward 1.1x to 4.4x over ArrayFire's OpenCL path on a GTX 1050 Ti; forward up to 19x and forward with backward up to 13x on an Intel Iris Xe (tests/unit/test_neural_device_resident.cpp, [conv_cost])", "On an OpenCL GPU. Kernel sides up to 16 and up to 4,000,000,000 multiply-adds a call. The backward runs on the provider up to 8,192 weights (kernel side x kernel side x input channels x output channels) and on ArrayFire above."),
     CYXWIZ_COMPUTE_PATH(Convolution2d, ONEAPI, DirectArrayFire, NoProvider, Shipped, NoReference, "tests/unit/test_conv2d_layer.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     // FusedMlp: the reinforcement learning networks
     CYXWIZ_COMPUTE_PATH(FusedMlp, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_mlp.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(FusedMlp, CUDA, NativeProvider, Nvidia, Shipped, Mlp, "cyxwiz-engine/tests/test_fused_mlp.cpp", "5.2x to 5.9x over the layers on ArrayFire at CartPole sizes", "Up to 8 Dense layers with a bias, an input up to 1,024 wide and layers up to 512 wide."),
-    CYXWIZ_COMPUTE_PATH(FusedMlp, OPENCL, NativeProvider, Opencl, Planned, Mlp, "", "", "ArrayFire runs it today."),
+    CYXWIZ_COMPUTE_PATH(FusedMlp, OPENCL, NativeProvider, Opencl, Experimental, Mlp, "cyxwiz-engine/tests/test_fused_mlp.cpp", "0.15 ms against 1.0 ms on ArrayFire for CartPole's two networks at a rollout step, 0.4 ms against 3.0 ms forward and backward at a 256-row minibatch, on a GTX 1050 Ti", "On an OpenCL GPU. Up to 8 Dense layers with a bias, an input up to 1,024 wide and layers up to 512 wide. Calls above 5,000,000 rows times weights stay on ArrayFire."),
     CYXWIZ_COMPUTE_PATH(FusedMlp, ONEAPI, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_mlp.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     // JointAdam: one Adam step over all of a learner's tensors
     CYXWIZ_COMPUTE_PATH(JointAdam, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_adam.cpp", "", "Each optimizer steps tensor by tensor. No provider is offered."),
     CYXWIZ_COMPUTE_PATH(JointAdam, CUDA, NativeProvider, Nvidia, Shipped, Adam, "cyxwiz-engine/tests/test_fused_adam.cpp", "two GPU launches for every tensor of an update, in place of several per tensor", "Plain Adam with the same settings for every tensor, up to 32 tensors."),
-    CYXWIZ_COMPUTE_PATH(JointAdam, OPENCL, NativeProvider, Opencl, Planned, Adam, "", "", "ArrayFire runs it today, tensor by tensor."),
+    CYXWIZ_COMPUTE_PATH(JointAdam, OPENCL, NativeProvider, Opencl, Experimental, Adam, "cyxwiz-engine/tests/test_fused_adam.cpp", "0.95 ms against 6.2 ms on ArrayFire for CartPole's 12 tensors, clipped, on a GTX 1050 Ti", "On an OpenCL GPU. Plain Adam with the same settings for every tensor, up to 32 tensors."),
     CYXWIZ_COMPUTE_PATH(JointAdam, ONEAPI, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_adam.cpp", "", "Each optimizer steps tensor by tensor. No provider is offered."),
     // PpoSample, PpoLoss, PpoGae
     CYXWIZ_COMPUTE_PATH(PpoSample, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_ppo.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(PpoSample, CUDA, NativeProvider, Nvidia, Shipped, PpoSample, "cyxwiz-engine/tests/test_fused_ppo.cpp", "CartPole to a mean return of 475 in 7.9 s, against 31.9 s on ArrayFire", "Up to 64 choices or 32 actions."),
-    CYXWIZ_COMPUTE_PATH(PpoSample, OPENCL, NativeProvider, Opencl, Planned, PpoSample, "", "", "ArrayFire runs it today."),
+    CYXWIZ_COMPUTE_PATH(PpoSample, OPENCL, NativeProvider, Opencl, Experimental, PpoSample, "cyxwiz-engine/tests/test_fused_ppo.cpp", "0.09 ms against 1.0 ms on ArrayFire at 8 rows of 2 choices on a GTX 1050 Ti", "On an OpenCL GPU. Up to 64 choices or 32 actions."),
     CYXWIZ_COMPUTE_PATH(PpoSample, ONEAPI, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_ppo.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(PpoLoss, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_ppo.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(PpoLoss, CUDA, NativeProvider, Nvidia, Shipped, PpoLoss, "cyxwiz-engine/tests/test_fused_ppo.cpp", "CartPole to a mean return of 475 in 7.9 s, against 31.9 s on ArrayFire", "Minibatches up to 65,536 rows; up to 64 choices or 32 actions."),
-    CYXWIZ_COMPUTE_PATH(PpoLoss, OPENCL, NativeProvider, Opencl, Planned, PpoLoss, "", "", "ArrayFire runs it today."),
+    CYXWIZ_COMPUTE_PATH(PpoLoss, OPENCL, NativeProvider, Opencl, Experimental, PpoLoss, "cyxwiz-engine/tests/test_fused_ppo.cpp", "0.08 ms against 1.6 ms on ArrayFire at 256 rows of 2 choices on a GTX 1050 Ti", "On an OpenCL GPU. Minibatches up to 65,536 rows; up to 64 choices or 32 actions."),
     CYXWIZ_COMPUTE_PATH(PpoLoss, ONEAPI, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_ppo.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(PpoGae, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_ppo.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     CYXWIZ_COMPUTE_PATH(PpoGae, CUDA, NativeProvider, Nvidia, Shipped, PpoGae, "cyxwiz-engine/tests/test_fused_ppo.cpp", "CartPole to a mean return of 475 in 7.9 s, against 31.9 s on ArrayFire", "Up to 67,108,864 steps times copies in one call."),
-    CYXWIZ_COMPUTE_PATH(PpoGae, OPENCL, NativeProvider, Opencl, Planned, PpoGae, "", "", "ArrayFire runs it today."),
+    CYXWIZ_COMPUTE_PATH(PpoGae, OPENCL, NativeProvider, Opencl, Experimental, PpoGae, "cyxwiz-engine/tests/test_fused_ppo.cpp", "0.05 ms against 25 ms on ArrayFire at 256 steps of 8 copies on a GTX 1050 Ti", "On an OpenCL GPU. Up to 67,108,864 steps times copies in one call, run as several launches when long."),
     CYXWIZ_COMPUTE_PATH(PpoGae, ONEAPI, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_ppo.cpp", "", "No provider is offered: ArrayFire runs it by design."),
     // DeviceProbe: the provider interface's own check, in no model
     CYXWIZ_COMPUTE_PATH(DeviceProbe, CPU, Unsupported, NoProvider, Shipped, NoReference, "", "", "No provider serves the CPU."),

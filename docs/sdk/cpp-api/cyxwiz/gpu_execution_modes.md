@@ -98,7 +98,7 @@ How far an entry's promise goes.
 
 `struct cyxwiz::GpuReferenceRequest`
 
-The representative request an entry's path is promised for, and its floor: a provider that keeps a floor in code (the OpenCL provider declines a hidden size under 16) is promised from this shape up. Zero: not used by the family. The backend turns it into the provider requests the layers make (ReferenceProviderRequests, neural_provider_dispatch.h). recurrent batch x seq x input -> hidden, `layers` stacked fused attention batch x seq tokens, heads x head_dim convolution batch x height x width x input -> hidden, kernel fused MLP batch rows, input -> `layers` hidden layers of `hidden` (tanh) -> output joint Adam `tensors` tensors in one step PPO batch rows (GAE: copies) x `steps`, `output` actions device probe `elements` values
+The representative request an entry's path is promised for, and its floor: a provider that keeps a floor in code (the OpenCL provider declines a hidden size under 16, the oneAPI provider attention under 1,024 x 1,024 tokens) is promised from this shape up, so its entry's reference is at its floor or above (AttentionLong for the oneAPI provider); one that keeps a ceiling (the OpenCL provider's small networks above 5,000,000 rows x weights) is promised up to it, so the reference is under it (Mlp). Zero: not used by the family. The backend turns it into the provider requests the layers make (ReferenceProviderRequests, neural_provider_dispatch.h). recurrent batch x seq x input -> hidden, `layers` stacked fused attention batch x seq tokens, heads x head_dim convolution batch x height x width x input -> hidden, kernel fused MLP batch rows, input -> `layers` hidden layers of `hidden` (tanh) -> output joint Adam `tensors` tensors in one step PPO batch rows (GAE: copies) x `steps`, `output` actions device probe `elements` values
 
 - `unsigned batch = 0`
 - `unsigned seq = 0`
@@ -167,6 +167,7 @@ In `cyxwiz::compute_path_reference`:
 - `constexpr GpuReferenceRequest NoReference = {}`: {batch, seq, input, hidden, output, layers, heads, head_dim, height, width, kernel, tensors, steps, elements}
 - `constexpr GpuReferenceRequest Recurrent = {32, 64, 64, 128, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0}`
 - `constexpr GpuReferenceRequest Attention = {8, 256, 0, 0, 0, 0, 8, 64, 0, 0, 0, 0, 0, 0}`
+- `constexpr GpuReferenceRequest AttentionLong = {4, 1024, 0, 0, 0, 0, 8, 32, 0, 0, 0, 0, 0, 0}`: At the oneAPI provider's floor (1,024 x 1,024 scores): shorter attention stays on ArrayFire there.
 - `constexpr GpuReferenceRequest Convolution = {32, 0, 3, 16, 0, 0, 0, 0, 32, 32, 3, 0, 0, 0}`
 - `constexpr GpuReferenceRequest Mlp = {64, 0, 17, 64, 6, 2, 0, 0, 0, 0, 0, 0, 0, 0}`
 - `constexpr GpuReferenceRequest Adam = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0}`

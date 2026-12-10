@@ -8391,7 +8391,8 @@ add_dependencies(test_dqn_trainer copy_test_dqn_trainer_fixture)
 add_test(NAME dqn_trainer COMMAND test_dqn_trainer)
 
 # ===== Test: RL graphs compile (Environment, layers, heads, PPO) and say what is wrong (TOFIX195 S4.3) =====
-add_executable(test_rl_graph_compile tests/test_rl_graph_compile.cpp src/gui/node_type_import_registry.cpp)
+add_executable(test_rl_graph_compile tests/test_rl_graph_compile.cpp src/gui/node_type_import_registry.cpp
+    src/core/rl_device_presentation.cpp)
 target_link_libraries(test_rl_graph_compile PRIVATE cyxwiz-training-core)
 target_compile_definitions(test_rl_graph_compile PRIVATE
     CYXWIZ_PPO_REFERENCE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/resources/rl_reference/ppo_sb3_curves.json"
@@ -8698,6 +8699,7 @@ add_test(NAME fused_ppo_parity COMMAND test_fused_ppo)
 # ===== Test: the RL provider calls report to the dispatch and follow its policy (TOFIX233 B) =====
 add_executable(test_rl_provider_dispatch
     tests/test_rl_provider_dispatch.cpp
+    src/core/rl/learner_networks.cpp
 )
 target_include_directories(test_rl_provider_dispatch PRIVATE
     ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include

@@ -30,7 +30,8 @@ names a provider is checked once.
    be exact.
 2. The provider must take the entry's reference request (for example an
    LSTM of batch 32, 64 steps, 128 units, or attention of 8 heads over 256
-   positions).
+   positions; on oneAPI attention over 1,024 positions, the provider's
+   floor).
 3. A small sample runs through the same code a run uses (the layer, the
    fused network, the joint Adam step, PPO's sampling, loss and advantages),
    and the provider must be the one that computed it.
@@ -55,13 +56,13 @@ saved by an earlier Engine has no provider results and loads as before.
 
 Each GPU route row has one **GPU provider** line under its summary: the
 provider's name and short version (for example *NVIDIA provider 0.8.0* or
-*OpenCL provider 0.4.0 (experimental)*), a status word, and one more line. A
+*OpenCL provider 0.9.0 (experimental)*), a status word, and one more line. A
 processor route, also OpenCL on a processor, has no provider line. The line
 names what the provider runs, never the individual checks:
 
 | Status | What the line says |
 | --- | --- |
-| **verified** | What the provider runs on this device, for example *Runs recurrent layers and attention on this device.* |
+| **verified** | What the provider runs on this device, for example *Runs recurrent layers, attention and PPO on this device.* PPO's sampling, loss and advantages read *PPO* together when the provider runs all three, and are named one by one (*PPO advantages*) when it runs only some. |
 | **failed its check**, **timed out** or **crashed** | What went wrong (for example *Attention gave a wrong result (largest difference 0.31, limit 0.0001).*), that the provider is left out on this device for every operation and ArrayFire runs them instead, which is slower, and the fix: update the GPU pack, then Verify again. The route stays verified and ready for training, with a **Provider failed** badge. |
 | **not checked yet** | The route was verified before provider checks existed. Verify again to check the provider; until then it is used as before. |
 | **checked when you verify the route** | The route is not verified yet. |

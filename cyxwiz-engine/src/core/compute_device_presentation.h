@@ -119,7 +119,7 @@ struct ComputeProviderCheckRow {
 struct ComputeProviderView {
     ComputeProviderState state = ComputeProviderState::NotCheckedYet;
     ComputeRouteStatus status = ComputeRouteStatus::NotVerifiedYet;  // colour and icon
-    std::string name;        // "NVIDIA provider 0.8.0", "OpenCL provider 0.4.0 (experimental)"
+    std::string name;        // "NVIDIA provider 0.8.0", "OpenCL provider 0.9.0 (experimental)"
     std::string state_text;  // "verified", "failed its check"
     std::string text;        // second line; may be empty
     std::string badge;       // "Provider failed" beside the route's badges, or empty

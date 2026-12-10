@@ -3,6 +3,7 @@
 #include <cyxwiz/gpu_execution_modes.h>
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/neural_provider_dispatch.h>
+#include "../../cyxwiz-engine/tests/support/test_device_switch.h"
 
 #include <arrayfire.h>
 
@@ -175,7 +176,9 @@ bool SupportedOnSomeDevice(const cyxwiz::INeuralNetworkProvider& provider, cyxwi
         if (contract && (capability.reason == R::NvidiaProviderUnsupportedContract ||
                          capability.reason == R::OpenclProviderUnsupportedContract ||
                          capability.reason == R::OneapiProviderUnsupportedContract ||
-                         capability.reason == R::OpenclProviderBelowRetentionFloor))
+                         capability.reason == R::OpenclProviderBelowRetentionFloor ||
+                         capability.reason == R::OneapiProviderBelowRetentionFloor ||
+                         capability.reason == R::OpenclProviderAboveRetentionCeiling))
             *contract = true;
     }
     return false;
@@ -243,10 +246,19 @@ TEST_CASE("The registry of record says which path each family takes per device",
                               GpuOperationFamily::PpoLoss, GpuOperationFamily::PpoGae}) {
         INFO(GpuOperationFamilyName(family));
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::CUDA) == GpuExecutionMode::NativeProvider);
-        // Planned on OpenCL, not offered on oneAPI or the CPU: ArrayFire runs it there today
-        CHECK(DeclaredGpuExecutionMode(family, DeviceType::OPENCL) == GpuExecutionMode::DirectArrayFire);
+        // Not offered on oneAPI or the CPU: ArrayFire runs it there
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::ONEAPI) == GpuExecutionMode::DirectArrayFire);
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::CPU) == GpuExecutionMode::DirectArrayFire);
+    }
+    // The networks, the joint Adam step and PPO's sampling, loss and
+    // advantages on OpenCL: the OpenCL provider, experimental
+    for (const auto family : {GpuOperationFamily::FusedMlp, GpuOperationFamily::JointAdam, GpuOperationFamily::PpoSample,
+                              GpuOperationFamily::PpoLoss, GpuOperationFamily::PpoGae}) {
+        INFO(GpuOperationFamilyName(family));
+        CHECK(DeclaredGpuExecutionMode(family, DeviceType::OPENCL) == GpuExecutionMode::NativeProvider);
+        CHECK(FindDeclaredComputePath(family, DeviceType::OPENCL)->status == ComputePathStatus::Experimental);
+        CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(family, DeviceType::OPENCL))) ==
+              "cyxwiz.opencl-cell");
     }
     // A graph's Dense layers on CUDA: a provider is planned, ArrayFire runs them
     CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::DenseMatmul, DeviceType::CUDA) == GpuExecutionMode::DirectArrayFire);
@@ -259,8 +271,8 @@ TEST_CASE("The registry of record says which path each family takes per device",
           "cyxwiz.nvidia-cublas-cell");
     CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::Recurrent, DeviceType::CPU))) ==
           "arrayfire");
-    CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::FusedMlp, DeviceType::OPENCL))) ==
-          "arrayfire");
+    CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::Convolution2d, DeviceType::OPENCL))) ==
+          "cyxwiz.opencl-cell");
     CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::Evaluation, DeviceType::CUDA))) ==
           "host");
 
@@ -330,9 +342,12 @@ TEST_CASE("Every op a registered provider accepts has an entry naming it", "[gpu
             const GpuOperationFamily family = *NeuralOpFamily(op);
             const DeclaredComputePath* entry = FindDeclaredComputePath(family, device);
             REQUIRE(entry != nullptr);
-            // The family's reference request, from whichever device family declares one
-            std::vector<NeuralOpRequest> requests;
+            // The family's reference request: the provider's own device family's
+            // (a provider with a floor is promised from its own reference up),
+            // else whichever device family declares one
+            std::vector<NeuralOpRequest> requests = ReferenceProviderRequests(*entry, {device, 0});
             for (const auto other : kDeviceFamilies) {
+                if (!requests.empty()) break;
                 const DeclaredComputePath* with_reference = FindDeclaredComputePath(family, other);
                 if (with_reference) requests = ReferenceProviderRequests(*with_reference, {device, 0});
                 if (!requests.empty()) break;
@@ -638,6 +653,11 @@ namespace {
 // Experimental entry must not fail. Prints each check's time (the Verify
 // budget is a few seconds per route).
 void QualifyEveryEntryOn(DeviceType device, af::Backend backend) {
+    if (!cyxwiz::test::TestDeviceAllows(device)) {
+        SKIP("the test device switch hides " << cyxwiz::NeuralDevicePlatformName(device)
+                                             << " (CYXWIZ_TEST_ARRAYFIRE_BACKEND="
+                                             << cyxwiz::test::ProcessTestDevice().name << ")");
+    }
     if (!DeviceFamilyPresent(device)) {
         WARN(cyxwiz::NeuralDevicePlatformName(device) << ": this machine has no ArrayFire backend for it; not checked");
         return;

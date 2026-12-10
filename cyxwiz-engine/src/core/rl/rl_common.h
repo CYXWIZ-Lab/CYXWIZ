@@ -8,6 +8,8 @@
 #include "../executable_model.h"
 #include "../execution_policy.h"
 
+#include "learner_networks.h"
+
 #include <cyxwiz/fused_mlp.h>
 #include <cyxwiz/neural_provider_dispatch.h>
 #include <cyxwiz/rl/ppo.h>
@@ -45,13 +47,6 @@ private:
 // A draw's bits as a uniform value in [0, 1): its top 53 bits, a double's precision
 inline double UniformFromBits(uint64_t bits) { return static_cast<double>(bits >> 11) * (1.0 / 9007199254740992.0); }
 
-// A small Dense/activation network on the device provider's fused kernels:
-// a few launches per forward and backward instead of several per layer.
-// Null, with the reason, when it cannot run there: the network is not a
-// fusable chain, a provider declines it, or no provider serves the device
-// (FusedMlp::Refusal tells them apart).
-std::unique_ptr<FusedMlp> FuseNetwork(IExecutableModel& model, FusedMlp::Refusal& refusal);
-
 // How a learner's networks compute, and why when that is not a provider.
 struct NetworkRoute {
     // "fused small-network kernels (<provider>)" or "ArrayFire operations (<why>)"
@@ -76,6 +71,21 @@ NetworkRoute FusedNetworkRoute(const FusedMlp& fused);
 NetworkRoute ArrayFireNetworkRoute(const FusedMlp::Refusal& refusal, const std::string& which = {});
 // A fused call failed mid-run: ArrayFire from then on (provider_latched)
 NetworkRoute FailedNetworkRoute(const std::exception& e);
+
+// A learner's small Dense/activation networks on the device provider's
+// fused kernels (a few launches per forward and backward instead of several
+// per layer), planned once for the whole run from every call it will send
+// (learner_networks.h; FusedMlp::PlanFor). `models` in the order of
+// `learner`'s networks. ArrayFire for all of them, with the route's reason
+// naming the network, when one is not a fusable chain, the device's
+// provider declines a call (its size, its contract) or no provider serves
+// the device: a declined call is known before the run, never met in it.
+struct PlannedNetworks {
+    std::vector<std::unique_ptr<FusedMlp>> fused;  // in the order of the networks; empty: ArrayFire
+    bool one_by_one = false;                       // a pair's networks are sent one at a time
+    NetworkRoute route;
+};
+PlannedNetworks PlanNetworks(const LearnerNetworks& learner, const std::vector<IExecutableModel*>& models);
 
 // One part of a run's compute path: its networks, its Adam step, a PPO op
 // (compute_path_part.h: a model graph's run reports the same parts).

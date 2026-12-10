@@ -14,7 +14,12 @@ Last updated: 2026-12-09.
   instead of dim 1. Upstream: arrayfire/arrayfire#3732.
 - **ArrayFire oneAPI: indexing a slice with an index array ignores the slice's offset** (Intel
   GPUs, oneAPI, ArrayFire 3.10.0). No effect in CyxWiz. In your own code, use `af::lookup` or
-  `copy()` the slice first. Upstream: arrayfire/arrayfire#3733.
+  `copy()` the slice first. Upstream: arrayfire/arrayfire#3733, fixed in ArrayFire 3.10.1; CyxWiz
+  still ships 3.10.0.
+- **ArrayFire OpenCL and oneAPI: an index array that is a slice is read from its start** (Intel
+  GPUs, OpenCL and oneAPI, ArrayFire 3.10.0). No effect found in CyxWiz. In your own code, use
+  `af::lookup` or `copy()` the index slice first, for example when you cut minibatches out of a
+  shuffled order. Fixed in ArrayFire 3.10.1; CyxWiz still ships 3.10.0.
 - **Intel GPUs: maximum, minimum and Clip turn NaN into a number** (OpenCL and oneAPI, ArrayFire
   3.10.0, seen on Iris Xe). A NaN that reaches a Clip step comes out as the bound, and one that
   reaches ReLU comes out as 0, where the CPU route shows NaN. Check the data for missing values, or

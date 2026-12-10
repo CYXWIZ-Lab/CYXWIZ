@@ -510,9 +510,23 @@ std::optional<ComputeProviderView> BuildProvider(const ComputeRouteInput& input,
     } else if (verified > 0) {
         view.state = ComputeProviderState::Verified;
         std::vector<std::string> runs, not_checked;
+        const auto verified_here = [&entries](const char* family) {
+            return std::any_of(entries.begin(), entries.end(), [family](const ComputePathEvidence& entry) {
+                return entry.family == family && entry.result == ComputePathEvidenceResult::Verified;
+            });
+        };
         for (const auto& entry : entries) {
             const FamilyWords* words = WordsOf(entry.family);
-            const std::string part = words ? (words->runs ? words->runs : "") : entry.family;
+            std::string part = words ? (words->runs ? words->runs : "") : entry.family;
+            // A word several checks share ("PPO": sampling, the loss and the
+            // advantages) only when all of them are verified here; else the
+            // check's own ("PPO advantages"), so a part is never overstated
+            if (words && words->runs &&
+                std::any_of(std::begin(kFamilyWords), std::end(kFamilyWords), [&](const FamilyWords& other) {
+                    return other.runs && std::string(other.runs) == words->runs && !verified_here(other.family);
+                })) {
+                part = words->progress;
+            }
             if (part.empty()) continue;
             auto& list = entry.result == ComputePathEvidenceResult::Verified ? runs : not_checked;
             if (std::find(list.begin(), list.end(), part) == list.end()) list.push_back(part);

@@ -39,16 +39,6 @@ void NoteJointAdamStep(const char* learner, size_t actual, size_t planned) {
 
 long long JointAdamStepMismatchesForTesting() { return g_joint_adam_mismatches.load(); }
 
-std::unique_ptr<FusedMlp> FuseNetwork(IExecutableModel& model, FusedMlp::Refusal& refusal) {
-    SequentialModel* sequential = model.AsSequentialModel();
-    if (!sequential) {
-        refusal = FusedMlp::Refusal{};
-        refusal.text = "not a sequential network";
-        return nullptr;
-    }
-    return FusedMlp::For(*sequential, refusal);
-}
-
 NetworkRoute FusedNetworkRoute(const FusedMlp& fused) {
     NetworkRoute route;
     route.provider_id = fused.ProviderId();
@@ -66,6 +56,30 @@ NetworkRoute ArrayFireNetworkRoute(const FusedMlp::Refusal& refusal, const std::
     route.not_a_chain = !refusal.no_provider && refusal.reason.empty();
     route.text = route.detail.empty() ? std::string("ArrayFire operations") : "ArrayFire operations (" + route.detail + ")";
     return route;
+}
+
+PlannedNetworks PlanNetworks(const LearnerNetworks& learner, const std::vector<IExecutableModel*>& models) {
+    PlannedNetworks planned;
+    std::vector<SequentialModel*> sequential;
+    for (size_t i = 0; i < models.size(); ++i) {
+        SequentialModel* s = models[i] ? models[i]->AsSequentialModel() : nullptr;
+        if (!s) {
+            FusedMlp::Refusal refusal;
+            refusal.text = "not a sequential network";
+            planned.route = ArrayFireNetworkRoute(refusal, NetworksNamed(learner, {i}));
+            return planned;
+        }
+        sequential.push_back(s);
+    }
+    FusedMlp::Planned plan = FusedMlp::PlanFor(sequential, learner.calls, learner.one_by_one);
+    if (plan.networks.empty()) {
+        planned.route = ArrayFireNetworkRoute(plan.plan.refusal, NetworksNamed(learner, plan.plan.refused));
+        return planned;
+    }
+    planned.one_by_one = plan.plan.launch == FusedMlp::Plan::Launch::OneByOne;
+    planned.route = FusedNetworkRoute(*plan.networks.front());
+    planned.fused = std::move(plan.networks);
+    return planned;
 }
 
 namespace {

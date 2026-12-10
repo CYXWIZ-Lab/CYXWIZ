@@ -27,7 +27,8 @@
 //
 // It is read beside CYXWIZ_TEST_ARRAYFIRE_BACKEND (test_device_selection.h),
 // which chooses the device; this one says what must run there. Read by
-// test_ppo_trainer, test_fused_ppo and cyxwiz-rl-stability-gate.
+// test_ppo_trainer, test_fused_ppo, test_fused_adam, test_fused_mlp and
+// cyxwiz-rl-stability-gate.
 
 #include <cyxwiz/gpu_execution_modes.h>
 #include <cyxwiz/neural_provider.h>

@@ -2193,8 +2193,10 @@ MainWindow::MainWindow()
         }
         if (node_editor_) s.selected_nodes = node_editor_->GetSelectedNodeCount();
         auto& tm = cyxwiz::TrainingManager::Instance();
-        s.training = !tm.IsTrainingActive() ? cyxwiz::menu::TrainingState::Idle
-                     : (tm.IsPaused() ? cyxwiz::menu::TrainingState::Paused : cyxwiz::menu::TrainingState::Running);
+        s.training = !tm.IsTrainingActive()        ? cyxwiz::menu::TrainingState::Idle
+                     : tm.IsPaused()                ? cyxwiz::menu::TrainingState::Paused
+                     : !tm.WaitingForGpu().empty() ? cyxwiz::menu::TrainingState::WaitingForGpu
+                                                    : cyxwiz::menu::TrainingState::Running;
         if (script_editor_) {
             s.script_open = script_editor_->HasEditableScript();
             s.script_running = script_editor_->IsScriptRunning();

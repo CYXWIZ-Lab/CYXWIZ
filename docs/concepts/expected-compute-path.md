@@ -101,7 +101,10 @@ path.*). Use Strict or Compatibility to run with it.
 Strict + path is for benchmarks and tests: it makes sure a measurement taken
 on a GPU is a measurement of the provider's path, not of ArrayFire alone.
 On the CPU, and on OpenCL and oneAPI (whose providers are experimental),
-Strict + path requires nothing more than Strict.
+Strict + path requires nothing more than Strict: a layer under one of their
+floors (see
+[Sizes a provider leaves to ArrayFire](gpu-providers.md#sizes-a-provider-leaves-to-arrayfire))
+runs on ArrayFire, and the record shows it with the floor's reason.
 
 What counts as a part that should run on the provider:
 

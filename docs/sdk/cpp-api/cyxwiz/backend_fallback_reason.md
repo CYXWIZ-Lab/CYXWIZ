@@ -98,6 +98,10 @@ Single authority for the GPU/backend failure taxonomy. The typed enum is the sou
 
 - `ProviderLoadFailed`
 
+- `OneapiProviderBelowRetentionFloor`: Appended: the oneAPI provider declines attention whose score matrix (query x key tokens) is under its floor, where the host-staged provider measured slower than ArrayFire. Like the OpenCL floor, not a contract failure: the op stays on ArrayFire by design.
+
+- `OpenclProviderAboveRetentionCeiling`: Appended: the OpenCL provider declines a small-network call (MlpForward, MlpBackward) whose work, rows times the weights of its networks, is above its ceiling, and a Conv2D backward whose weights (k\*k\*Cin\*Cout) are above its ceiling, where it measured slower than ArrayFire. Not a contract failure: they stay on ArrayFire by design.
+
 ## Functions
 
 In `cyxwiz`:

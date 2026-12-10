@@ -33,7 +33,7 @@ Python, an optional library).
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
 | Engine tests | 414 | 274 |
-| Backend unit tests (`cyxwiz-tests`) | 69 files | all, through `cyxwiz-tests` |
+| Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 9 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
@@ -555,17 +555,19 @@ example `cyxwiz-tests "[tensor]"`.
 | File | What it checks |
 | --- | --- |
 | `tests/unit/test_activations.cpp` | Cases "Elementwise activations match PyTorch forward and autograd", "Softmax activation and module match PyTorch by axis", "PReLU activation matches PyTorch shared and channel parameters" and 16 more |
+| `tests/unit/test_adam_contract.cpp` | The joint Adam step's contract the provider modules that serve it apply (one header in the providers' folder, not a public one). |
 | `tests/unit/test_arrayfire_backend_smoke.cpp` | Cases "ArrayFire-capable Dense path returns clean forward and backward tensors", "ArrayFire recurrent paths return clean LSTM and GRU tensors", "Attention path returns clean self-attention tensor" and 3 more |
 | `tests/unit/test_arrayfire_backend_utils.cpp` | Cases "ArrayFire GPU decision follows active backend across device switches", "ArrayFire fallback reasons classify backend failures", "Scoped ArrayFire host sync attribution reaches observer and restores" |
 | `tests/unit/test_arrayfire_fallback_source_scan.cpp` | Cases "ArrayFire fallback raw warning strings stay behind the shared policy", "ArrayFire exception handlers report the device error", "ArrayFire backend availability decisions are not cached process-wide" and 7 more |
 | `tests/unit/test_arrayfire_host_materialization.cpp` | Cases "Production ArrayFire host calls stay behind attributed owners", "Shared ArrayFire host boundary reports complete attribution" |
+| `tests/unit/test_attention_contract.cpp` | The attention contract every provider module applies (one header in the providers' folder, not a public one), and the oneAPI provider's floor. |
 | `tests/unit/test_audio_fftw_threads.cpp` | Spectrograms from several threads at once, as the audio batcher's workers compute features. |
 | `tests/unit/test_backend_fallback_reason_taxonomy_scan.cpp` | Cases "Backend fallback reason names pin the persisted taxonomy contract", "Device-only ArrayFire exception handlers report the device error", "Backend fallback reason strings have exactly one defining header" |
 | `tests/unit/test_bpe_piece_policy.cpp` | Cases "Leading-space BPE merges boundaries without changing the v1 default", "Leading-space artifacts survive reload and reject mismatched boundaries atomically", "Leading-space BPE preserves whitespace all bytes special literals and long pieces" and 5 more |
 | `tests/unit/test_byte_bpe.cpp` | Cases "BPE learns ranked merges with deterministic byte IDs", "BPE preserves unseen bytes case spaces UTF8 and literal special spellings", "BPE pieces do not cross whitespace or document boundaries" and 3 more |
 | `tests/unit/test_c_api.cpp` | Cases "C API tensor matmul returns matrix product", "C API tensor matmul reports invalid shapes", "C API tensor factories validate public inputs" |
 | `tests/unit/test_conv1d_layer.cpp` | Cases "Conv1D computes deterministic forward and backward values", "Conv1D preserves channel output and batch layout", "Conv1D handles padding and stride in forward and backward" and 4 more |
-| `tests/unit/test_conv2d_layer.cpp` | Cases "Conv2D computes deterministic forward and backward values", "Conv2D preserves channel output and batch layout", "Conv2D handles padding and stride in forward and backward" and 5 more |
+| `tests/unit/test_conv2d_layer.cpp` | Cases "Conv2D computes deterministic forward and backward values", "Conv2D preserves channel output and batch layout", "Conv2D handles padding and stride in forward and backward" and 9 more |
 | `tests/unit/test_conv_transpose2d_layer.cpp` | Cases "ConvTranspose2DLayer computes deterministic forward and backward values", "ConvTranspose2D initialization preserves singleton parameter shapes", "ConvTranspose2D output padding extends biased output and gradient" and 5 more |
 | `tests/unit/test_cyxmodel_format.cpp` | Cases "CyxModel packages tokenizer assets" |
 | `tests/unit/test_data_loader.cpp` | Helper to create a test CSV file |
@@ -587,6 +589,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_loaded_library.cpp` | The lookup the backend uses to reach ArrayFire's per-backend functions (afcl_*, afcu_*) in libraries the unified loader already opened, by stem, whatever versioned file name and folder they were ... |
 | `tests/unit/test_loss.cpp` | The host-sync observer exists in debug builds only, like its test below. |
 | `tests/unit/test_main.cpp` | The main of the Catch2 suites. |
+| `tests/unit/test_mlp_contract.cpp` | The small-network ops' contract the provider modules that serve them apply (one header in the providers' folder, not a public one). |
 | `tests/unit/test_model_builder_upsampling.cpp` | Cases "Upsampling configuration rejects malformed persisted values", "Upsampling config uses persisted keys or exact legacy fields", "Upsampling sample inference validates metadata without allocation" and 1 more |
 | `tests/unit/test_model_evaluation.cpp` | Cases "Regression evaluation metrics match scikit-learn fixtures", "Regression evaluation rejects invalid public inputs", "Classification reports match sklearn fixtures" and 5 more |
 | `tests/unit/test_neural_device_resident.cpp` | Device-resident provider execution. |
@@ -598,6 +601,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_pipeline_runtime_capabilities.cpp` | Cases "Data Input runtime formats follow the production source catalog", "Training capability registry allows the CNN stack", "Training capability registry exposes tested causal LM building blocks" and 3 more |
 | `tests/unit/test_pixel_shuffle_execution.cpp` | Cases "PixelShuffle rejects empty and unrepresentable geometry before ", "PixelShuffle strict permutation and inverse stay device resident", "PixelShuffle composes with trainable modules and checkpoint state" and 1 more |
 | `tests/unit/test_pooling_layer.cpp` | Cases "MaxPool2D honors negative padding and overlapping gradients", "MaxPool2D uses row-major first-index tie behavior", "MaxPool2D preserves [H, W, C, N] batch/channel layout" and 4 more |
+| `tests/unit/test_ppo_contract.cpp` | The PPO contracts (sampling, the loss, the advantages) the provider modules that serve them apply (one header in the providers' folder, not a public one). |
 | `tests/unit/test_rnn_layer.cpp` | Vanilla RNN on ArrayFire: shape contracts, a hand-checkable fixture and numerical gradient verification. |
 | `tests/unit/test_scheduler.cpp` | Cases "OneCycleLR with no rising phase starts on the falling one, as torch does", "Learning-rate schedulers match PyTorch sequences and reset", "Optimizer LRWarmup matches PyTorch update ordering" and 5 more |
 | `tests/unit/test_sequence_batcher.cpp` | Cases "SequenceBatcher builds causal LM shifted targets", "SequenceBatcher causal LM targets ignore missing and padded tokens", "SequenceBatcher preserves token-tagging batches by default" |

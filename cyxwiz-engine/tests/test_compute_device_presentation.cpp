@@ -457,6 +457,33 @@ void TestFailedCheckLeavesTheRouteVerified() {
             "same words without the Engine's use facts");
 }
 
+// A provider that runs one of PPO's ops and not the others (the OpenCL one
+// runs the advantages): the line names that op, not PPO as a whole
+void TestProviderRunsPartOfPpo() {
+    const auto snapshot = RealSnapshot();
+    auto inputs = EngineInputs(snapshot);
+    auto& ocl = inputs[1];
+    cyxwiz::ComputePathEvidence gae = *EntryOf(ocl, "fused_attention");
+    gae.family = "ppo_gae";
+    gae.largest_difference = 1.2e-07;
+    ocl.evidence->compute_paths.push_back(gae);
+    cyxwiz::ComputePathEvidenceApplied applied = ocl.provider_use.back();
+    applied.family = "ppo_gae";
+    ocl.provider_use.push_back(applied);
+    auto cards = cyxwiz::BuildComputeDeviceCards(inputs);
+    CheckEq(FindRoute(cards, cyxwiz::DeviceType::OPENCL, 0)->provider->text,
+            "Runs recurrent layers, attention and PPO advantages on this device.", "one of PPO's ops");
+
+    // On CUDA, with PPO's loss not verified, the other two are named alone
+    auto& cuda = inputs[0];
+    EntryOf(cuda, "ppo_loss")->result = cyxwiz::ComputePathEvidenceResult::NotChecked;
+    cards = cyxwiz::BuildComputeDeviceCards(inputs);
+    CheckEq(FindRoute(cards, cyxwiz::DeviceType::CUDA, 0)->provider->text,
+            "Runs recurrent layers, attention, Conv2D, RL networks, Adam, PPO sampling and PPO advantages on this "
+            "device. Not checked: PPO loss.",
+            "PPO's ops named one by one when one of them is not verified");
+}
+
 void TestTimedOutAndCrashedChecks() {
     const auto snapshot = RealSnapshot();
     auto inputs = EngineInputs(snapshot);
@@ -643,6 +670,7 @@ int main() {
     TestRealEvidenceVerifiedProviders();
     TestCudaDeprecationSentence();
     TestFailedCheckLeavesTheRouteVerified();
+    TestProviderRunsPartOfPpo();
     TestTimedOutAndCrashedChecks();
     TestRouteVerifiedBeforeProviderChecks();
     TestProviderNotInstalled();

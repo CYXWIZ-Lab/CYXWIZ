@@ -115,6 +115,18 @@ std::filesystem::path Locate(const char* file_name);
 // entry points, and give this default when the module is not loaded.
 inline constexpr size_t kOpenclRetentionFloorHiddenDefault = 16;
 
+// The OpenCL provider's small-network ceiling: the work (rows times the
+// weights of the call's networks, opencl_mlp_ceiling.h) above which it
+// declines MlpForward and MlpBackward, where it measured slower than
+// ArrayFire. Owned by the module, read and set as the retention floor is.
+inline constexpr size_t kOpenclMlpCeilingWorkDefault = 5000000;
+
+// The oneAPI provider's attention floor: the score-matrix size (query tokens x
+// key tokens) below which it declines attention, 1,024 x 1,024. The provider
+// is in the backend (only its kernels are a library of their own), so the
+// value lives there (oneapi_sycl_provider.cpp), with no entry point.
+inline constexpr size_t kOneapiAttentionFloorScoresDefault = size_t{1024} * 1024;
+
 // The optional entry points' names and types.
 inline constexpr const char* kNvidiaDeviceMemory = "cyxwiz_nvidia_provider_device_memory";
 using NvidiaDeviceMemoryFn = bool (*)(size_t* free_bytes, size_t* total_bytes);
@@ -127,5 +139,9 @@ inline constexpr const char* kOpenclRetentionFloor = "cyxwiz_opencl_provider_ret
 using OpenclRetentionFloorFn = size_t (*)();
 inline constexpr const char* kOpenclSetRetentionFloor = "cyxwiz_opencl_provider_set_retention_floor";
 using OpenclSetRetentionFloorFn = void (*)(size_t hidden_floor);
+inline constexpr const char* kOpenclMlpCeiling = "cyxwiz_opencl_provider_mlp_ceiling";
+using OpenclMlpCeilingFn = size_t (*)();
+inline constexpr const char* kOpenclSetMlpCeiling = "cyxwiz_opencl_provider_set_mlp_ceiling";
+using OpenclSetMlpCeilingFn = void (*)(size_t ceiling_work);
 
 }  // namespace cyxwiz::provider_modules

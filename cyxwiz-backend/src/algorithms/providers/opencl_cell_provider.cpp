@@ -1,15 +1,22 @@
 // OpenCL neural-network provider (tofix68, device-keyed dispatch tenant #2).
 //
 // Second tenant of the INeuralNetworkProvider boundary, serving
-// DeviceType::OPENCL. Same operation contract as the NVIDIA provider
-// (contract 0.6.0: stacked LSTM/GRU forward + backward, single-layer RNN
-// forward) so the layers, compiler placement and tests are shared; only
-// the substrate differs: hand-written tiled OpenCL GEMM kernels and the
-// same fused cell kernels ported from CUDA C to OpenCL C. No BLAS library
-// dependency (CLBlast is the documented upgrade if the GEMMs become the
-// bottleneck). Honours the tofix68 rules: capability answers per full
-// tuple, typed failures, explicit host boundary copies (v1), no ArrayFire
-// interop.
+// DeviceType::OPENCL. What it serves is declared in gpu_execution_modes.h
+// (kDeclaredComputePaths), and it serves it in two ways:
+// - Recurrent layers (stacked LSTM/GRU forward + backward, single-layer RNN
+//   forward), under the NVIDIA provider's operation contract so the layers,
+//   compiler placement and tests are shared: hand-written tiled OpenCL GEMM
+//   kernels and the same fused cell kernels ported from CUDA C to OpenCL C,
+//   in the provider's own context with explicit host boundary copies (v1).
+//   No BLAS library dependency (CLBlast is the documented upgrade if the
+//   GEMMs become the bottleneck).
+// - Device-resident ops (the device probe, fused attention, 2D convolution,
+//   the small networks whole, the joint Adam step and PPO's sampling, loss
+//   and advantages, GAE): kernels that run in ArrayFire's own context and queue on
+//   ArrayFire's memory, with no host copy (ExecuteDevice,
+//   neural_device_interop.cpp).
+// Honours the tofix68 rules: capability answers per full tuple, typed
+// failures.
 //
 // Device selection: the request's target.device_id is ArrayFire's OpenCL
 // device id, and the provider keeps its own list of GPUs (platform order,
@@ -28,6 +35,13 @@
 #ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
 
 #include "cyxwiz/neural_provider.h"
+#include "neural_adam_contract.h"
+#include "neural_attention_contract.h"
+#include "neural_conv2d_contract.h"
+#include "neural_mlp_contract.h"
+#include "neural_ppo_contract.h"
+#include "opencl_conv2d_limits.h"
+#include "opencl_mlp_ceiling.h"
 
 #define CL_TARGET_OPENCL_VERSION 120
 #define CL_USE_DEPRECATED_OPENCL_1_2_APIS
@@ -49,6 +63,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <memory>
@@ -62,13 +77,17 @@ namespace cyxwiz {
 namespace {
 
 constexpr const char* kProviderId = "cyxwiz.opencl-cell";
-constexpr const char* kProviderSemver = "0.4.0-retention-floor";
+constexpr const char* kProviderSemver = "0.9.0-conv2d";
 // Owner ruling 2026-09-23 (track68): below this hidden size the tenant is
 // slower than native CPU (0.82x at hidden=8; 2.4x at hidden=16), so it
 // declines and the layer keeps the portable path. Test-overridable only
 // (SetOpenclProviderRetentionFloorForTesting, through the module's entry
 // point).
 std::atomic<size_t> g_retention_floor_hidden{provider_modules::kOpenclRetentionFloorHiddenDefault};
+// The small networks' ceiling (opencl_mlp_ceiling.h): above it a call stays
+// on ArrayFire. Test-overridable only (SetOpenclProviderMlpCeilingForTesting,
+// through the module's entry point).
+std::atomic<size_t> g_mlp_ceiling_work{provider_modules::kOpenclMlpCeilingWorkDefault};
 
 // Row-major float kernels. Layout conventions match the CUDA provider and
 // the CPU references: x is [batch, seq, features], the row index of the
@@ -767,10 +786,883 @@ void cyx_attention_backward_dkdv(__global const float* Q, __global const float* 
 }
 )CLC";
 
+// PPO's kernels, the CUDA tenant's algorithms (nvidia_cublas_provider.cpp,
+// kPpoKernelSource) in OpenCL C: the rollout step's sampling (one work-item
+// per row), the minibatch loss with every gradient and the six statistics
+// (one work-group: its sums run in a fixed order) and the advantages, GAE
+// (one work-item per copy). Arrays are semantic, the first dimension fastest:
+// head [rows, W] is head[r + k * rows]. The draws use the CUDA tenant's
+// counter-based hash, so a seed gives both the same uniforms bit for bit.
+constexpr const char* kPpoKernelSource = R"CLC(
+#define PPO_LOG_SQRT_2PI 0.91893853320467274178f
+
+ulong ppo_mix(ulong z) {
+    z += 0x9E3779B97F4A7C15UL;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+    return z ^ (z >> 31);
+}
+// Uniform in (0, 1): 24 bits, never 0 or 1
+float ppo_uniform(ulong seed, ulong i) {
+    const ulong h = ppo_mix(seed ^ ppo_mix(i));
+    return ((float)(h >> 40) + 0.5f) * (1.0f / 16777216.0f);
+}
+
+// out: the values [rows], the log-probabilities [rows], then the actions row
+// by row ([rows] indices, or [rows, width] with the actions fastest).
+// log_std is unused (may be null) for a categorical policy.
+__kernel void cyx_ppo_sample(__global const float* head, __global const float* value,
+                             __global const float* log_std, __global float* out,
+                             const int rows, const int width, const int discrete, const ulong seed) {
+    const int r = get_global_id(0);
+    if (r >= rows) return;
+    out[r] = value[r];
+    if (discrete) {
+        float m = -FLT_MAX;
+        for (int k = 0; k < width; ++k) m = fmax(m, head[r + k * rows]);
+        float s = 0.0f;
+        for (int k = 0; k < width; ++k) s += exp(head[r + k * rows] - m);
+        const float lse = log(s);
+        int best = 0;
+        float best_score = -FLT_MAX;
+        for (int k = 0; k < width; ++k) {
+            // Gumbel-max: argmax(log p - log(-log u)) is a draw from p
+            const float u = ppo_uniform(seed, (ulong)r * width + k);
+            const float score = (head[r + k * rows] - m - lse) - log(-log(u));
+            if (score > best_score) { best_score = score; best = k; }
+        }
+        out[rows + r] = head[r + best * rows] - m - lse;
+        out[2 * rows + r] = (float)best;
+    } else {
+        float lp = 0.0f;
+        for (int j = 0; j < width; ++j) {
+            // Box-Muller from two hashed uniforms
+            const ulong i = 2UL * ((ulong)r * width + j);
+            const float u1 = ppo_uniform(seed, i), u2 = ppo_uniform(seed, i + 1);
+            const float z = sqrt(-2.0f * log(u1)) * cospi(2.0f * u2);
+            const float ls = log_std[j];
+            out[2 * rows + r * width + j] = head[r + j * rows] + z * exp(ls);
+            lp += -0.5f * z * z - ls - PPO_LOG_SQRT_2PI;
+        }
+        out[rows + r] = lp;
+    }
+}
+
+// The work-group's sum of v; every work-item calls it (it holds barriers).
+// The group's size is a power of two.
+float ppo_group_sum(float v, __local float* sh) {
+    const int t = get_local_id(0);
+    sh[t] = v;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int s = get_local_size(0) / 2; s > 0; s >>= 1) {
+        if (t < s) sh[t] += sh[t + s];
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    const float total = sh[0];
+    barrier(CLK_LOCAL_MEM_FENCE);
+    return total;
+}
+
+// d(policy_loss) / d(log_prob) of one row, with the clipped surrogate's
+// terms: torch.minimum sends a tie's gradient half to each side; clamp passes
+// it inside [1 - c, 1 + c], ends included
+float ppo_dlogp(float adv, float ratio, float clip, float b) {
+    const float s1 = adv * ratio;
+    const float s2 = adv * fmin(fmax(ratio, 1.0f - clip), 1.0f + clip);
+    const float tie = s1 == s2 ? 1.0f : 0.0f;
+    const float w1 = (s1 < s2 ? 1.0f : 0.0f) + 0.5f * tie;
+    const float w2 = (s2 < s1 ? 1.0f : 0.0f) + 0.5f * tie;
+    const float inside = (ratio >= 1.0f - clip && ratio <= 1.0f + clip) ? 1.0f : 0.0f;
+    return -(adv * (w1 + w2 * inside) * ratio) / b;
+}
+
+// One work-group. stats: loss, policy_loss, value_loss, entropy_loss,
+// approx_kl, clip_fraction. log_std and grad_log_std are unused (may be null)
+// for a categorical policy.
+__kernel void cyx_ppo_loss(__global const float* head, __global const float* value,
+                           __global const float* actions, __global const float* old_lp,
+                           __global const float* adv_in, __global const float* returns,
+                           __global const float* old_values, __global const float* log_std,
+                           __global float* grad_head, __global float* grad_value,
+                           __global float* log_prob, __global float* stats,
+                           __global float* grad_log_std, const int rows, const int width, const int discrete,
+                           const float clip, const float clip_vf, const float ent_coef, const float vf_coef,
+                           const int normalize, __local float* sh) {
+    const int t = get_local_id(0), threads = get_local_size(0);
+    const float b = (float)rows;
+    // Advantage normalisation (unbiased std), as SB3
+    float mean = 0.0f, inv_std = 1.0f;
+    if (normalize && rows > 1) {
+        float s = 0.0f;
+        for (int r = t; r < rows; r += threads) s += adv_in[r];
+        mean = ppo_group_sum(s, sh) / b;
+        float q = 0.0f;
+        for (int r = t; r < rows; r += threads) { const float c = adv_in[r] - mean; q += c * c; }
+        inv_std = 1.0f / (sqrt(ppo_group_sum(q, sh) / (b - 1.0f)) + 1e-8f);
+    }
+    float pol = 0.0f, val = 0.0f, kl = 0.0f, clipped_rows = 0.0f, ent = 0.0f;
+    for (int r = t; r < rows; r += threads) {
+        const float adv = (adv_in[r] - mean) * inv_std;
+        float lp = 0.0f, m = 0.0f, lse = 0.0f, h = 0.0f;
+        int a = 0;
+        if (discrete) {
+            m = -FLT_MAX;
+            for (int k = 0; k < width; ++k) m = fmax(m, head[r + k * rows]);
+            float s = 0.0f;
+            for (int k = 0; k < width; ++k) s += exp(head[r + k * rows] - m);
+            lse = log(s);
+            a = (int)rint(actions[r]);
+            // An index outside the choices has no probability (the ArrayFire path's one-hot is all zero)
+            lp = (a >= 0 && a < width) ? head[r + a * rows] - m - lse : 0.0f;
+            for (int k = 0; k < width; ++k) {
+                const float lpk = head[r + k * rows] - m - lse;
+                h -= exp(lpk) * lpk;
+            }
+            ent += h;
+        } else {
+            for (int j = 0; j < width; ++j) {
+                const float ls = log_std[j];
+                const float d = actions[r + j * rows] - head[r + j * rows];
+                lp += -0.5f * d * d * exp(-2.0f * ls) - ls - PPO_LOG_SQRT_2PI;
+            }
+        }
+        log_prob[r] = lp;
+        const float log_ratio = lp - old_lp[r];
+        const float ratio = exp(log_ratio);
+        pol += fmin(adv * ratio, adv * fmin(fmax(ratio, 1.0f - clip), 1.0f + clip));
+        const float dlogp = ppo_dlogp(adv, ratio, clip, b);
+        kl += (ratio - 1.0f) - log_ratio;
+        clipped_rows += fabs(ratio - 1.0f) > clip ? 1.0f : 0.0f;
+        float predicted = value[r], pass = 1.0f;
+        if (clip_vf > 0.0f) {
+            const float delta = value[r] - old_values[r];
+            predicted = old_values[r] + fmin(fmax(delta, -clip_vf), clip_vf);
+            pass = (delta >= -clip_vf && delta <= clip_vf) ? 1.0f : 0.0f;
+        }
+        const float error = predicted - returns[r];
+        val += error * error;
+        grad_value[r] = vf_coef * 2.0f * error * pass / b;
+        if (discrete) {
+            for (int k = 0; k < width; ++k) {
+                const float lpk = head[r + k * rows] - m - lse;
+                const float p = exp(lpk);
+                const float onehot = k == a ? 1.0f : 0.0f;
+                // d log_prob / d logits = one_hot - p; d entropy / d logits = -p (log p + H)
+                grad_head[r + k * rows] = dlogp * (onehot - p) + ent_coef * p * (lpk + h) / b;
+            }
+        } else {
+            for (int j = 0; j < width; ++j) {
+                const float d = actions[r + j * rows] - head[r + j * rows];
+                grad_head[r + j * rows] = dlogp * d * exp(-2.0f * log_std[j]);
+            }
+        }
+    }
+    const float policy_loss = -ppo_group_sum(pol, sh) / b;
+    const float value_loss = ppo_group_sum(val, sh) / b;
+    const float approx_kl = ppo_group_sum(kl, sh) / b;
+    const float clip_fraction = ppo_group_sum(clipped_rows, sh) / b;
+    float entropy_loss = 0.0f;
+    if (discrete) {
+        entropy_loss = -ppo_group_sum(ent, sh) / b;
+    } else {
+        float e = 0.0f;
+        for (int j = 0; j < width; ++j) e += 0.5f + PPO_LOG_SQRT_2PI + log_std[j];
+        entropy_loss = -e;
+        // d loss / d log_std_j = sum over rows of dlogp (d^2 / var - 1), minus ent_coef
+        for (int j = 0; j < width; ++j) {
+            float g = 0.0f;
+            for (int r = t; r < rows; r += threads) {
+                const float adv = (adv_in[r] - mean) * inv_std;
+                const float ratio = exp(log_prob[r] - old_lp[r]);
+                const float dlogp = ppo_dlogp(adv, ratio, clip, b);
+                const float d = actions[r + j * rows] - head[r + j * rows];
+                g += dlogp * (d * d * exp(-2.0f * log_std[j]) - 1.0f);
+            }
+            const float total = ppo_group_sum(g, sh);
+            if (t == 0) grad_log_std[j] = total - ent_coef;
+        }
+    }
+    if (t == 0) {
+        stats[0] = policy_loss + ent_coef * entropy_loss + vf_coef * value_loss;
+        stats[1] = policy_loss;
+        stats[2] = value_loss;
+        stats[3] = entropy_loss;
+        stats[4] = approx_kl;
+        stats[5] = clip_fraction;
+    }
+}
+
+// The advantages: one work-item per copy, backwards over the steps
+// [t_begin, t_end) of [steps, copies] arrays (steps fastest). A call is split
+// into launches from the last step back (see ExecutePpo); a launch that
+// does not end at the last step starts from the advantage and value one step
+// later, which the launch before it wrote.
+__kernel void cyx_ppo_gae(__global const float* rewards, __global const float* values,
+                          __global const float* dones, __global const float* last_values,
+                          __global float* advantages, __global float* returns,
+                          const int steps, const int copies, const int t_begin, const int t_end,
+                          const float gamma, const float lambda) {
+    const int n = get_global_id(0);
+    if (n >= copies) return;
+    const int base = n * steps;
+    float next_value = t_end == steps ? last_values[n] : values[base + t_end];
+    float gae = t_end == steps ? 0.0f : advantages[base + t_end];
+    for (int t = t_end - 1; t >= t_begin; --t) {
+        const int i = base + t;
+        const float value = values[i];
+        const float not_done = 1.0f - dones[i];
+        const float delta = rewards[i] + gamma * next_value * not_done - value;
+        gae = delta + gamma * lambda * not_done * gae;
+        advantages[i] = gae;
+        returns[i] = gae + value;
+        next_value = value;
+    }
+}
+)CLC";
+
+// The joint Adam step, the CUDA tenant's algorithm (nvidia_cublas_provider.cpp,
+// kAdamKernelSource) in OpenCL C. An OpenCL 1.2 kernel takes each buffer as
+// an argument of its own (no table of pointers), and its arguments may be
+// held to 1,024 bytes in all: so the sum of squares takes every gradient (up
+// to 32, two arguments each) in one launch, and the update up to
+// kAdamApplyTensors tensors (eight arguments each) per launch. The sum of
+// squares leaves one partial per work-group of each tensor, from a fixed
+// range, so its order does not change between runs; every work-group of the
+// update adds the partials in the same order and takes the clip's scale.
+// Arrays are flat; a tensor's seven arrays have the same count.
+constexpr size_t kAdamSumsqTensors = 32;  // the gradients cyx_adam_sumsq lists
+constexpr size_t kAdamApplyTensors = 8;   // the tensors cyx_adam_apply lists
+constexpr size_t kAdamSumsqGroups = 8;    // work-groups per tensor in the sum of squares
+constexpr size_t kAdamApplyGroups = 64;   // at most, per tensor in the update
+constexpr size_t kAdamPartials = kAdamSumsqTensors * kAdamSumsqGroups;
+static_assert(kAdamSumsqTensors == NeuralOpRequest::kMaxAdamTensors, "kernel and request limits differ");
+constexpr const char* kAdamKernelSource = R"CLC(
+// The work-group's sum of v; every work-item calls it (it holds barriers).
+// The group's size is a power of two.
+float adam_group_sum(float v, __local float* sh) {
+    const int t = get_local_id(0);
+    sh[t] = v;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int s = get_local_size(0) / 2; s > 0; s >>= 1) {
+        if (t < s) sh[t] += sh[t + s];
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    const float total = sh[0];
+    barrier(CLK_LOCAL_MEM_FENCE);
+    return total;
+}
+
+#define ADAM_G(i) __global const float* g##i, const long n##i
+#define ADAM_PICK_G(i) case i: g = g##i; n = n##i; break;
+
+// Range [groups x local, tensors], work-groups [local, 1]: one partial sum of
+// squares per work-group of each tensor, partial[t * groups + group]. Unused
+// gradients are null with a count of 0.
+__kernel void cyx_adam_sumsq(ADAM_G(0), ADAM_G(1), ADAM_G(2), ADAM_G(3), ADAM_G(4), ADAM_G(5), ADAM_G(6), ADAM_G(7),
+                             ADAM_G(8), ADAM_G(9), ADAM_G(10), ADAM_G(11), ADAM_G(12), ADAM_G(13), ADAM_G(14),
+                             ADAM_G(15), ADAM_G(16), ADAM_G(17), ADAM_G(18), ADAM_G(19), ADAM_G(20), ADAM_G(21),
+                             ADAM_G(22), ADAM_G(23), ADAM_G(24), ADAM_G(25), ADAM_G(26), ADAM_G(27), ADAM_G(28),
+                             ADAM_G(29), ADAM_G(30), ADAM_G(31), __global float* partial, __local float* sh) {
+    const int t = (int)get_group_id(1);
+    __global const float* g = 0;
+    long n = 0;
+    switch (t) {
+        ADAM_PICK_G(0) ADAM_PICK_G(1) ADAM_PICK_G(2) ADAM_PICK_G(3) ADAM_PICK_G(4) ADAM_PICK_G(5) ADAM_PICK_G(6)
+        ADAM_PICK_G(7) ADAM_PICK_G(8) ADAM_PICK_G(9) ADAM_PICK_G(10) ADAM_PICK_G(11) ADAM_PICK_G(12) ADAM_PICK_G(13)
+        ADAM_PICK_G(14) ADAM_PICK_G(15) ADAM_PICK_G(16) ADAM_PICK_G(17) ADAM_PICK_G(18) ADAM_PICK_G(19) ADAM_PICK_G(20)
+        ADAM_PICK_G(21) ADAM_PICK_G(22) ADAM_PICK_G(23) ADAM_PICK_G(24) ADAM_PICK_G(25) ADAM_PICK_G(26) ADAM_PICK_G(27)
+        ADAM_PICK_G(28) ADAM_PICK_G(29) ADAM_PICK_G(30) ADAM_PICK_G(31)
+    }
+    float acc = 0.0f;
+    for (long k = get_global_id(0); k < n; k += get_global_size(0)) {
+        const float x = g[k];
+        acc += x * x;
+    }
+    const float total = adam_group_sum(acc, sh);
+    if (get_local_id(0) == 0) partial[t * get_num_groups(0) + get_group_id(0)] = total;
+}
+
+#define ADAM_T(i) __global const float* p##i, __global const float* g##i, __global const float* m##i, \
+                  __global const float* v##i, __global float* po##i, __global float* mo##i, __global float* vo##i, \
+                  const long n##i
+#define ADAM_PICK_T(i) case i: p = p##i; g = g##i; m = m##i; v = v##i; po = po##i; mo = mo##i; vo = vo##i; n = n##i; break;
+
+// Range [groups x local, tensors of this launch], work-groups [local, 1].
+// `partials` sums of squares from cyx_adam_sumsq when max_norm > 0 (else
+// none, and no clip). Unused tensors are null with a count of 0.
+__kernel void cyx_adam_apply(ADAM_T(0), ADAM_T(1), ADAM_T(2), ADAM_T(3), ADAM_T(4), ADAM_T(5), ADAM_T(6), ADAM_T(7),
+                             __global const float* partial, const int partials, const float max_norm, const float lr,
+                             const float b1, const float b2, const float eps, const float bc1, const float bc2,
+                             __local float* sh) {
+    float scale = 1.0f;
+    if (max_norm > 0.0f) {
+        float s = 0.0f;
+        for (int i = get_local_id(0); i < partials; i += get_local_size(0)) s += partial[i];
+        const float sum = adam_group_sum(s, sh);
+        // As torch's clip_grad_norm_: coef clamped at 1, a NaN kept (fmin would turn NaN into 1)
+        const float coef = max_norm / (sqrt(sum) + 1e-6f);
+        scale = coef >= 1.0f ? 1.0f : coef;
+    }
+    __global const float *p = 0, *g = 0, *m = 0, *v = 0;
+    __global float *po = 0, *mo = 0, *vo = 0;
+    long n = 0;
+    switch (get_group_id(1)) {
+        ADAM_PICK_T(0) ADAM_PICK_T(1) ADAM_PICK_T(2) ADAM_PICK_T(3) ADAM_PICK_T(4) ADAM_PICK_T(5) ADAM_PICK_T(6)
+        ADAM_PICK_T(7)
+    }
+    for (long k = get_global_id(0); k < n; k += get_global_size(0)) {
+        const float gk = g[k] * scale;
+        const float mk = b1 * m[k] + (1.0f - b1) * gk;
+        const float vk = b2 * v[k] + (1.0f - b2) * gk * gk;
+        mo[k] = mk;
+        vo[k] = vk;
+        po[k] = p[k] - lr * (mk / bc1) / (sqrt(vk / bc2) + eps);
+    }
+}
+)CLC";
+
+// The small networks whole (NeuralOp::MlpForward / MlpBackward), the CUDA
+// tenant's algorithms (nvidia_cublas_provider.cpp, kMlpKernelSource) in
+// OpenCL C: the forward carries MLP_RB rows per work-group through every
+// layer, their activations in local memory; the backward's first kernel
+// gives every layer's deltas (and the input's gradient), its second the
+// weights' and biases' gradients, each a sum over the rows in row order.
+// An OpenCL 1.2 kernel takes each buffer as an argument of its own (no table
+// of pointers), and its arguments may be held to 1,024 bytes in all: so each
+// kernel lists every buffer of the contract's largest call (two networks of
+// up to 8 layers) with the unused ones null, and each network's shape as a
+// struct of 29 numbers passed by value. The largest list, the forward's, is
+// 544 bytes (kMlpForwardArgBytes), so a call is one launch forward and two
+// backward (one without the parameters' gradients), as on CUDA. Arrays are
+// the semantic [rows, width] arrays, element (r, j) at r + j * rows; weights
+// [out, in]. Activation codes are NeuralActivation's values. Above the
+// ceiling's work (opencl_mlp_ceiling.h) a call is declined: the row-order
+// sums make large calls slower than ArrayFire.
+constexpr size_t kMlpRowsPerGroup = 4;   // MLP_RB
+constexpr size_t kMlpGradTile = 16;      // MLP_GT: the gradient kernel's work-group is MLP_GT x MLP_GT
+constexpr size_t kMlpTileFloats = 33;    // MLP_TU_PAD: local floats per input of the deltas' weight tile
+constexpr size_t kMlpMostThreads = 256;  // the forward's and the deltas' work-groups, at most
+constexpr size_t kMlpLayers = NeuralOpRequest::kMaxMlpLayers;
+// A network's shape, as the kernels' MlpShape (same order and types)
+struct MlpShapeCl {
+    cl_int layers = 0;
+    cl_int widths[kMlpLayers + 1] = {};
+    cl_int acts[kMlpLayers] = {};
+    cl_int zoff[kMlpLayers + 1] = {};  // where each layer's pre-activations start in Z; zoff[layers]: Z's width
+    cl_float slope = 0.01f;
+    cl_float alpha = 1.0f;
+};
+static_assert(sizeof(MlpShapeCl) == 29 * 4, "the kernels' MlpShape is 29 four-byte numbers");
+static_assert(kMlpLayers == 8, "the kernels list 8 layers per network");
+// Each kernel's arguments, buffers and local memory at 8 bytes each (a 64-bit
+// device's handle): within the 1,024 bytes every OpenCL device takes
+constexpr size_t kClHandleBytes = 8;
+constexpr size_t kMlpForwardArgBytes =
+    (1 + 4 * kMlpLayers + 4 + 1) * kClHandleBytes + 2 * sizeof(MlpShapeCl) + 2 * sizeof(cl_int);
+constexpr size_t kMlpDeltasArgBytes =
+    (2 * kMlpLayers + 7 + 1) * kClHandleBytes + 2 * sizeof(MlpShapeCl) + 3 * sizeof(cl_int);
+constexpr size_t kMlpGradsArgBytes = (4 + 4 * kMlpLayers) * kClHandleBytes + 2 * sizeof(MlpShapeCl) + 2 * sizeof(cl_int);
+static_assert(kMlpForwardArgBytes == 544 && kMlpDeltasArgBytes <= 544 && kMlpGradsArgBytes <= 544,
+              "the forward's argument list is the largest");
+static_assert(kMlpForwardArgBytes <= 1024, "one launch per kernel takes every buffer of the largest call");
+constexpr const char* kMlpKernelSource = R"CLC(
+#define MLP_RB 4
+#define MLP_TU 32
+#define MLP_TU_PAD 33
+#define MLP_GT 16
+#define MLP_GR 32
+typedef struct {
+    int layers;
+    int widths[9];
+    int acts[8];
+    int zoff[9];
+    float slope;
+    float alpha;
+} MlpShape;
+
+// Eight buffers p0 ... p7, one per layer, and the one for layer l
+#define MLP_LIST(T, p) T p##0, T p##1, T p##2, T p##3, T p##4, T p##5, T p##6, T p##7
+#define MLP_ARGS(p) p##0, p##1, p##2, p##3, p##4, p##5, p##6, p##7
+__global const float* mlp_in(int l, MLP_LIST(__global const float*, p)) {
+    switch (l) {
+    case 0: return p0; case 1: return p1; case 2: return p2; case 3: return p3;
+    case 4: return p4; case 5: return p5; case 6: return p6; default: return p7;
+    }
+}
+__global float* mlp_out(int l, MLP_LIST(__global float*, p)) {
+    switch (l) {
+    case 0: return p0; case 1: return p1; case 2: return p2; case 3: return p3;
+    case 4: return p4; case 5: return p5; case 6: return p6; default: return p7;
+    }
+}
+
+float mlp_sigmoid(float z) { return 1.0f / (1.0f + exp(-z)); }
+
+float mlp_act(int a, float z, float slope, float alpha) {
+    switch (a) {
+    case 1: return z > 0.0f ? z : 0.0f;
+    case 2: { const float k = 0.7978845608028654f * (z + 0.044715f * z * z * z);
+              return 0.5f * z * (1.0f + tanh(k)); }
+    case 3: return z * mlp_sigmoid(z);
+    case 4: return z > 0.0f ? z : alpha * (exp(z) - 1.0f);
+    case 5: return 1.0507009873554805f * (z > 0.0f ? z : 1.6732632423543772f * (exp(z) - 1.0f));
+    case 7: return tanh(z);
+    case 8: return mlp_sigmoid(z);
+    case 9: return z > 0.0f ? z : slope * z;
+    default: return z;
+    }
+}
+
+float mlp_dact(int a, float z, float slope, float alpha) {
+    switch (a) {
+    case 1: return z > 0.0f ? 1.0f : 0.0f;
+    case 2: { const float c = 0.7978845608028654f;
+              const float t = tanh(c * (z + 0.044715f * z * z * z));
+              return 0.5f * (1.0f + t) + 0.5f * z * (1.0f - t * t) * c * (1.0f + 3.0f * 0.044715f * z * z); }
+    case 3: { const float s = mlp_sigmoid(z); return s * (1.0f + z * (1.0f - s)); }
+    case 4: return z > 0.0f ? 1.0f : alpha * exp(z);
+    case 5: return 1.0507009873554805f * (z > 0.0f ? 1.0f : 1.6732632423543772f * exp(z));
+    case 7: { const float t = tanh(z); return 1.0f - t * t; }
+    case 8: { const float s = mlp_sigmoid(z); return s * (1.0f - s); }
+    case 9: return z > 0.0f ? 1.0f : slope;
+    default: return 1.0f;
+    }
+}
+
+// Range [row groups x local, networks], work-groups [local, 1]: Y (and Z, the
+// pre-activations, when z is not null) of network get_group_id(1) for MLP_RB
+// rows per work-group. Local memory: 2 * MLP_RB * maxw floats, maxw the
+// widest of the input and the layers.
+__kernel void cyx_mlp_forward(__global const float* x,
+                              MLP_LIST(__global const float*, wa), MLP_LIST(__global const float*, ba),
+                              MLP_LIST(__global const float*, wb), MLP_LIST(__global const float*, bb),
+                              __global float* ya, __global float* yb, __global float* za, __global float* zb,
+                              const MlpShape sa, const MlpShape sb, const int rows, const int maxw,
+                              __local float* sh) {
+    const int n = (int)get_group_id(1);
+    const MlpShape s = n ? sb : sa;
+    __global float* y = n ? yb : ya;
+    __global float* z = n ? zb : za;
+    __local float* cur = sh;
+    __local float* nxt = sh + MLP_RB * maxw;
+    const int t = (int)get_local_id(0), threads = (int)get_local_size(0);
+    const int r0 = (int)get_group_id(0) * MLP_RB;
+    const int nr = min(MLP_RB, rows - r0);
+    const int w0 = s.widths[0];
+    for (int k = t; k < MLP_RB * w0; k += threads) {
+        const int rb = k / w0, i = k - rb * w0;
+        cur[rb * maxw + i] = rb < nr ? x[(r0 + rb) + (size_t)i * rows] : 0.0f;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int l = 0; l < s.layers; ++l) {
+        const int win = s.widths[l], wout = s.widths[l + 1];
+        __global const float* W = n ? mlp_in(l, MLP_ARGS(wb)) : mlp_in(l, MLP_ARGS(wa));
+        __global const float* B = n ? mlp_in(l, MLP_ARGS(bb)) : mlp_in(l, MLP_ARGS(ba));
+        for (int u = t; u < wout; u += threads) {
+            const float bias = B[u];
+            float acc[MLP_RB];
+            for (int rb = 0; rb < MLP_RB; ++rb) acc[rb] = bias;
+            for (int i = 0; i < win; ++i) {
+                const float wv = W[u + (size_t)i * wout];
+                for (int rb = 0; rb < MLP_RB; ++rb) acc[rb] += cur[rb * maxw + i] * wv;
+            }
+            for (int rb = 0; rb < MLP_RB; ++rb) {
+                float a = 0.0f;
+                if (rb < nr) {
+                    if (z) z[(r0 + rb) + (size_t)(s.zoff[l] + u) * rows] = acc[rb];
+                    a = mlp_act(s.acts[l], acc[rb], s.slope, s.alpha);
+                    if (l + 1 == s.layers) y[(r0 + rb) + (size_t)u * rows] = a;
+                }
+                nxt[rb * maxw + u] = a;
+            }
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+        __local float* swap = cur;
+        cur = nxt;
+        nxt = swap;
+    }
+}
+
+// Same range: every layer's delta (dLoss/dZ) from dY for MLP_RB rows per
+// work-group, and the input's gradient W_1^T * delta_1 when dx is not null.
+// The deltas go to `delta` unit-fastest, delta[(zoff + u) + r * zwidth], the
+// first network's [rows, its Z width] before the second's, so the gradient
+// kernel's reads coalesce. W^T * delta reads the weights through a local tile
+// of MLP_TU units x ic inputs, ic inputs at a time, one work-item each (ic <=
+// the work-group's size); each input's sum runs over the units in the same
+// order whatever ic is. Local memory: 2 * MLP_RB * maxw + MLP_TU_PAD * ic
+// floats, maxw the widest layer (not the input).
+__kernel void cyx_mlp_deltas(MLP_LIST(__global const float*, wa), MLP_LIST(__global const float*, wb),
+                             __global const float* za, __global const float* zb,
+                             __global const float* dya, __global const float* dyb, __global float* delta,
+                             __global float* dxa, __global float* dxb, const MlpShape sa, const MlpShape sb,
+                             const int rows, const int maxw, const int ic, __local float* sh) {
+    const int n = (int)get_group_id(1);
+    const MlpShape s = n ? sb : sa;
+    __global const float* z = n ? zb : za;
+    __global const float* dy = n ? dyb : dya;
+    __global float* d = delta + (n ? (size_t)rows * sa.zoff[sa.layers] : 0);
+    __local float* cur = sh;
+    __local float* nxt = sh + MLP_RB * maxw;
+    __local float* tile = sh + 2 * MLP_RB * maxw;
+    const int t = (int)get_local_id(0), threads = (int)get_local_size(0);
+    const int r0 = (int)get_group_id(0) * MLP_RB;
+    const int nr = min(MLP_RB, rows - r0);
+    const int L = s.layers;
+    const int zw = s.zoff[L];
+    const int wl = s.widths[L];
+    for (int k = t; k < MLP_RB * wl; k += threads) {
+        const int rb = k / wl, u = k - rb * wl;
+        float dv = 0.0f;
+        if (rb < nr) {
+            const size_t zi = (r0 + rb) + (size_t)(s.zoff[L - 1] + u) * rows;
+            dv = dy[(r0 + rb) + (size_t)u * rows] * mlp_dact(s.acts[L - 1], z[zi], s.slope, s.alpha);
+            d[(s.zoff[L - 1] + u) + (size_t)(r0 + rb) * zw] = dv;
+        }
+        cur[rb * maxw + u] = dv;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int l = L - 1; l >= 1; --l) {
+        const int wout = s.widths[l + 1], win = s.widths[l];
+        __global const float* W = n ? mlp_in(l, MLP_ARGS(wb)) : mlp_in(l, MLP_ARGS(wa));
+        for (int i0 = 0; i0 < win; i0 += ic) {
+            const int ci = min(ic, win - i0);
+            float acc[MLP_RB];
+            for (int rb = 0; rb < MLP_RB; ++rb) acc[rb] = 0.0f;
+            for (int u0 = 0; u0 < wout; u0 += MLP_TU) {
+                const int tu = min(MLP_TU, wout - u0);
+                for (int k = t; k < MLP_TU * ci; k += threads) {
+                    const int uu = k % MLP_TU, ii = k / MLP_TU;
+                    tile[ii * MLP_TU_PAD + uu] = uu < tu ? W[(u0 + uu) + (size_t)(i0 + ii) * wout] : 0.0f;
+                }
+                barrier(CLK_LOCAL_MEM_FENCE);
+                if (t < ci) {
+                    for (int uu = 0; uu < tu; ++uu) {
+                        const float wv = tile[t * MLP_TU_PAD + uu];
+                        for (int rb = 0; rb < MLP_RB; ++rb) acc[rb] += cur[rb * maxw + u0 + uu] * wv;
+                    }
+                }
+                barrier(CLK_LOCAL_MEM_FENCE);
+            }
+            if (t < ci) {
+                for (int rb = 0; rb < MLP_RB; ++rb) {
+                    float dv = 0.0f;
+                    if (rb < nr) {
+                        const size_t zi = (r0 + rb) + (size_t)(s.zoff[l - 1] + i0 + t) * rows;
+                        dv = acc[rb] * mlp_dact(s.acts[l - 1], z[zi], s.slope, s.alpha);
+                        d[(s.zoff[l - 1] + i0 + t) + (size_t)(r0 + rb) * zw] = dv;
+                    }
+                    nxt[rb * maxw + i0 + t] = dv;
+                }
+            }
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+        __local float* swap = cur;
+        cur = nxt;
+        nxt = swap;
+    }
+    // cur holds the first layer's deltas: dX = delta_1 * W_1 (no activation
+    // before the input), in unit order
+    __global float* dx = n ? dxb : dxa;
+    if (dx) {
+        const int w0 = s.widths[0], w1 = s.widths[1];
+        __global const float* W = n ? wb0 : wa0;
+        for (int i = t; i < w0; i += threads) {
+            float acc[MLP_RB];
+            for (int rb = 0; rb < MLP_RB; ++rb) acc[rb] = 0.0f;
+            for (int u = 0; u < w1; ++u) {
+                const float wv = W[u + (size_t)i * w1];
+                for (int rb = 0; rb < MLP_RB; ++rb) acc[rb] += cur[rb * maxw + u] * wv;
+            }
+            for (int rb = 0; rb < nr; ++rb) dx[(r0 + rb) + (size_t)i * rows] = acc[rb];
+        }
+    }
+}
+
+// Range [tiles x MLP_GT * MLP_GT], the first network's tiles0 tiles before
+// the second's: every layer's weight and bias gradients, the sums over the
+// rows, one work-group per MLP_GT x MLP_GT tile of a layer's [units x (inputs
+// + 1)] (the bias as the input that is always 1), the rows read MLP_GR at a
+// time into local memory so that every delta and activation is read once per
+// tile. Each work-item sums its weight's rows in row order (no atomics).
+__kernel __attribute__((reqd_work_group_size(MLP_GT * MLP_GT, 1, 1)))
+void cyx_mlp_param_grads(__global const float* x, __global const float* za, __global const float* zb,
+                         __global const float* delta, MLP_LIST(__global float*, dwa), MLP_LIST(__global float*, dba),
+                         MLP_LIST(__global float*, dwb), MLP_LIST(__global float*, dbb), const MlpShape sa,
+                         const MlpShape sb, const int rows, const int tiles0) {
+    __local float dt[MLP_GR][MLP_GT + 1];
+    __local float at[MLP_GR][MLP_GT + 1];
+    int b = (int)get_group_id(0);
+    const int n = b < tiles0 ? 0 : 1;
+    if (n == 1) b -= tiles0;
+    const MlpShape s = n ? sb : sa;
+    int l = 0, win = 0, wout = 0, tiles_i = 0;
+    for (; l < s.layers; ++l) {
+        win = s.widths[l];
+        wout = s.widths[l + 1];
+        tiles_i = (win + MLP_GT) / MLP_GT;  // win + 1 columns
+        const int tiles = (wout + MLP_GT - 1) / MLP_GT * tiles_i;
+        if (b < tiles) break;
+        b -= tiles;
+    }
+    if (l == s.layers) return;  // the whole work-group: b is the group's
+    const int u0 = b / tiles_i * MLP_GT, i0 = b % tiles_i * MLP_GT;
+    const int zw = s.zoff[s.layers];
+    // Unit-fastest: row r, unit u at dl[u + r * zw]
+    __global const float* dl = delta + (n ? (size_t)rows * sa.zoff[sa.layers] : 0) + s.zoff[l];
+    __global const float* z = n ? zb : za;
+    const int act = l > 0 ? s.acts[l - 1] : 0;
+    const int t = (int)get_local_id(0);
+    const int tu = t % MLP_GT, ti = t / MLP_GT;
+    float acc = 0.0f;
+    for (int r0 = 0; r0 < rows; r0 += MLP_GR) {
+        const int nr = min(MLP_GR, rows - r0);
+        for (int k = t; k < MLP_GR * MLP_GT; k += MLP_GT * MLP_GT) {
+            const int rr = k / MLP_GT, uu = k % MLP_GT;  // units fastest: the deltas' order
+            const int u = u0 + uu;
+            dt[rr][uu] = rr < nr && u < wout ? dl[u + (size_t)(r0 + rr) * zw] : 0.0f;
+        }
+        for (int k = t; k < MLP_GR * MLP_GT; k += MLP_GT * MLP_GT) {
+            const int rr = k % MLP_GR, ii = k / MLP_GR;  // rows fastest: X's and Z's order
+            const int i = i0 + ii;
+            float a = 0.0f;
+            if (rr < nr && i == win) a = 1.0f;
+            else if (rr < nr && i < win)
+                a = l == 0 ? x[(r0 + rr) + (size_t)i * rows]
+                           : mlp_act(act, z[(r0 + rr) + (size_t)(s.zoff[l - 1] + i) * rows], s.slope, s.alpha);
+            at[rr][ii] = a;
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for (int rr = 0; rr < nr; ++rr) acc += dt[rr][tu] * at[rr][ti];
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    const int u = u0 + tu, i = i0 + ti;
+    if (u >= wout) return;
+    if (i < win) {
+        __global float* dw = n ? mlp_out(l, MLP_ARGS(dwb)) : mlp_out(l, MLP_ARGS(dwa));
+        dw[u + (size_t)i * wout] = acc;
+    } else if (i == win) {
+        __global float* db = n ? mlp_out(l, MLP_ARGS(dbb)) : mlp_out(l, MLP_ARGS(dba));
+        db[u] = acc;
+    }
+}
+)CLC";
+
+// 2D convolution (NeuralOp::Conv2dForward / Conv2dBackward) by direct
+// kernels that read X, Wt and dY where they are: no column matrix, no fold
+// (ArrayFire's OpenCL path is columns and its own GEMMs; on CUDA the NVIDIA
+// tenant's im2col and cuBLAS). The forward and the input's gradient give each
+// work-item one pixel and CONV_TC channels, the weights of a block of channels
+// staged in local memory; the weights' and the bias's gradient (the bias as
+// one more row whose input is 1) is a sum over pixels times batch, cut into
+// chunks: partial sums per chunk, each work-group adding its lanes in a fixed
+// tree, then one launch that adds the chunks in order. The chunks depend on the
+// shape only, so a shape's results are the same on every run. A forward is one
+// launch; a backward is three (input gradient, partial sums, their reduce).
+// Arrays are first-dimension-fastest, as on NeuralOpRequest: X[h + H*(w +
+// W*(c + C*n))], Wt[i + k*(j + k*(c + C*co))] (i along the height),
+// Y[oh + OH*(ow + OW*(co + Cout*n))].
+constexpr size_t kConvTile = 8;               // CONV_TC: channels per work-item
+constexpr size_t kConvWeightFloats = 2048;    // the forward's and input gradient's staged weights per block, at most
+constexpr size_t kConvGroup = 128;            // the forward's and input gradient's work-groups, at most
+constexpr size_t kConvPartialGroup = 256;     // the partial sums' work-groups, at most (a power of two)
+constexpr size_t kConvPartialRowLanes = 64;   // rows a partial work-group sums at once, at most
+constexpr size_t kConvPartialGroups = 256;    // the partial launch's work-groups the chunks aim for
+constexpr size_t kConvPartialPixels = 8;      // pixels per lane in a chunk, at least
+// The largest kernel side the provider takes stages one channel within the budget
+static_assert(opencl_conv2d_limits::kLargestKernelSide * opencl_conv2d_limits::kLargestKernelSide * kConvTile <=
+              kConvWeightFloats);
+constexpr const char* kConvKernelSource = R"CLC(
+#define CONV_TC 8
+
+// Range [OH*OW*N rounded up to the group, ceil(Cout / CONV_TC)], groups
+// [local, 1]: one output pixel and CONV_TC output channels per work-item. The
+// weights of `cb` input channels at a time are staged as wl[t + CONV_TC * r],
+// r = i + k*j + k*k*(c - c0). `bias` is null without one.
+__kernel void cyx_conv_forward(__global const float* x, __global const float* wt, __global const float* bias,
+                               __global float* y, const int H, const int W, const int C, const int k,
+                               const int stride, const int pad, const int OH, const int OW, const int Cout,
+                               const int N, const int cb, __local float* wl) {
+    const long P = (long)OH * OW;
+    const long m = get_global_id(0);
+    const bool live = m < P * N;
+    const int co0 = (int)get_group_id(1) * CONV_TC;
+    const int kk2 = k * k;
+    const long K = (long)kk2 * C;
+    int n = 0, oh = 0, ow = 0;
+    if (live) {
+        n = (int)(m / P);
+        const int q = (int)(m - (long)n * P);
+        oh = q % OH;
+        ow = q / OH;
+    }
+    const int h0 = oh * stride - pad, w0 = ow * stride - pad;
+    // The kernel's rows and columns that fall inside the image
+    const int i_lo = max(0, -h0), i_hi = min(k, H - h0), j_lo = max(0, -w0), j_hi = min(k, W - w0);
+    float acc[CONV_TC];
+    for (int t = 0; t < CONV_TC; ++t) acc[t] = 0.0f;
+    for (int c0 = 0; c0 < C; c0 += cb) {
+        const int cn = min(cb, C - c0);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for (int e = get_local_id(0); e < cn * kk2 * CONV_TC; e += get_local_size(0)) {
+            const int t = e % CONV_TC, co = co0 + t;
+            wl[e] = co < Cout ? wt[(long)kk2 * c0 + e / CONV_TC + K * co] : 0.0f;
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (!live) continue;
+        for (int cc = 0; cc < cn; ++cc) {
+            __global const float* plane = x + (long)H * W * ((long)c0 + cc + (long)C * n);
+            for (int j = j_lo; j < j_hi; ++j) {
+                const long column = (long)H * (w0 + j) + h0;
+                __local const float* wj = wl + CONV_TC * (k * j + kk2 * cc);
+                for (int i = i_lo; i < i_hi; ++i) {
+                    const float v = plane[column + i];
+                    __local const float* wr = wj + CONV_TC * i;
+                    for (int t = 0; t < CONV_TC; ++t) acc[t] += v * wr[t];
+                }
+            }
+        }
+    }
+    if (!live) return;
+    for (int t = 0; t < CONV_TC; ++t) {
+        const int co = co0 + t;
+        if (co < Cout) y[oh + (long)OH * (ow + (long)OW * (co + (long)Cout * n))] = acc[t] + (bias ? bias[co] : 0.0f);
+    }
+}
+
+// Range [H*W*N rounded up to the group, ceil(C / CONV_TC)], groups [local, 1]:
+// one input pixel and CONV_TC input channels per work-item, summing every
+// output pixel whose window covers it (the kernel rows i with h + pad - i a
+// multiple of the stride). The weights of `cb` output channels at a time are
+// staged as wl[t + CONV_TC * r], r = i + k*j + k*k*(co - co0).
+__kernel void cyx_conv_input_grad(__global const float* dy, __global const float* wt, __global float* dx,
+                                  const int H, const int W, const int C, const int k, const int stride,
+                                  const int pad, const int OH, const int OW, const int Cout, const int N,
+                                  const int cb, __local float* wl) {
+    const long HW = (long)H * W;
+    const long P = (long)OH * OW;
+    const long m = get_global_id(0);
+    const bool live = m < HW * N;
+    const int c0 = (int)get_group_id(1) * CONV_TC;
+    const int kk2 = k * k;
+    int n = 0, h = 0, w = 0;
+    if (live) {
+        n = (int)(m / HW);
+        const int q = (int)(m - (long)n * HW);
+        h = q % H;
+        w = q / H;
+    }
+    const int hp = h + pad, wp = w + pad;
+    const int i_first = hp % stride, j_first = wp % stride;
+    float acc[CONV_TC];
+    for (int t = 0; t < CONV_TC; ++t) acc[t] = 0.0f;
+    for (int co0 = 0; co0 < Cout; co0 += cb) {
+        const int cn = min(cb, Cout - co0);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for (int e = get_local_id(0); e < cn * kk2 * CONV_TC; e += get_local_size(0)) {
+            const int t = e % CONV_TC, r = e / CONV_TC, c = c0 + t;
+            wl[e] = c < C ? wt[r % kk2 + kk2 * (c + (long)C * (co0 + r / kk2))] : 0.0f;
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (!live) continue;
+        for (int cc = 0; cc < cn; ++cc) {
+            __global const float* plane = dy + P * ((long)co0 + cc + (long)Cout * n);
+            for (int j = j_first; j < k && j <= wp; j += stride) {
+                const int ow = (wp - j) / stride;
+                if (ow >= OW) continue;
+                __local const float* wj = wl + CONV_TC * (k * j + kk2 * cc);
+                for (int i = i_first; i < k && i <= hp; i += stride) {
+                    const int oh = (hp - i) / stride;
+                    if (oh >= OH) continue;
+                    const float v = plane[oh + (long)OH * ow];
+                    __local const float* wr = wj + CONV_TC * i;
+                    for (int t = 0; t < CONV_TC; ++t) acc[t] += v * wr[t];
+                }
+            }
+        }
+    }
+    if (!live) return;
+    for (int t = 0; t < CONV_TC; ++t) {
+        const int c = c0 + t;
+        if (c < C) dx[h + (long)H * (w + (long)W * (c + (long)C * n))] = acc[t];
+    }
+}
+
+// Range [row blocks x local, ceil(Cout / CONV_TC), chunks], groups [local, 1,
+// 1], local = KL x PL lanes (a power of two). Rows r < K are the weights (r =
+// i + k*j + k*k*c), r == K (with a bias, rows = K + 1) the bias. Lane (lk, lp)
+// sums row r = block * KL + lk for CONV_TC output channels over the chunk's
+// pixels lp, lp + PL, ... of the P*N; the group adds its PL sums in a fixed
+// tree. partial[chunk * rows * Cout + r + rows * co].
+__kernel void cyx_conv_weight_partial(__global const float* x, __global const float* dy, __global float* partial,
+                                      const int H, const int W, const int C, const int k, const int stride,
+                                      const int pad, const int OH, const int OW, const int Cout, const int N,
+                                      const int rows, const int KL, const long chunk, __local float* sh) {
+    const int lid = get_local_id(0);
+    const int PL = (int)get_local_size(0) / KL;
+    const int lk = lid % KL, lp = lid / KL;
+    const int r = (int)get_group_id(0) * KL + lk;
+    const int co0 = (int)get_group_id(1) * CONV_TC;
+    const long P = (long)OH * OW;
+    const long start = (long)get_group_id(2) * chunk;
+    const long end = min(start + chunk, P * N);
+    const int kk2 = k * k;
+    const int K = kk2 * C;
+    const int i = r % k, j = (r / k) % k, c = r / kk2;
+    // Channels past Cout read the last one; their sums are not written
+    long channel[CONV_TC];
+    for (int t = 0; t < CONV_TC; ++t) channel[t] = P * min(co0 + t, Cout - 1);
+    float acc[CONV_TC];
+    for (int t = 0; t < CONV_TC; ++t) acc[t] = 0.0f;
+    if (r < rows) {
+        for (long q = start + lp; q < end; q += PL) {
+            const int n = (int)(q / P);
+            const int pix = (int)(q - (long)n * P);
+            float v = 1.0f;
+            if (r < K) {
+                const int h = (pix % OH) * stride - pad + i, w = (pix / OH) * stride - pad + j;
+                v = (h >= 0 && h < H && w >= 0 && w < W) ? x[h + (long)H * (w + (long)W * (c + (long)C * n))] : 0.0f;
+            }
+            __global const float* g = dy + pix + P * (long)Cout * n;
+            for (int t = 0; t < CONV_TC; ++t) acc[t] += v * g[channel[t]];
+        }
+    }
+    const long out = (long)get_group_id(2) * rows * Cout + r;
+    for (int t = 0; t < CONV_TC; ++t) {
+        sh[lid] = acc[t];
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for (int s = PL / 2; s > 0; s >>= 1) {
+            if (lp < s) sh[lid] += sh[lid + s * KL];
+            barrier(CLK_LOCAL_MEM_FENCE);
+        }
+        if (lp == 0 && r < rows && co0 + t < Cout) partial[out + (long)rows * (co0 + t)] = sh[lk];
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+}
+
+// One work-item per row and output channel: the chunks' partial sums in chunk
+// order, into dWt (rows r < K) or dB (r == K)
+__kernel void cyx_conv_weight_reduce(__global const float* partial, __global float* dwt, __global float* db,
+                                     const int rows, const int K, const int Cout, const int chunks) {
+    const long e = get_global_id(0);
+    const long count = (long)rows * Cout;
+    if (e >= count) return;
+    float sum = 0.0f;
+    for (int s = 0; s < chunks; ++s) sum += partial[s * count + e];
+    const int r = (int)(e % rows), co = (int)(e / rows);
+    if (r < K) dwt[r + (long)K * co] = sum;
+    else db[co] = sum;
+}
+)CLC";
+
 class DeviceResidentProgram {
 public:
     ~DeviceResidentProgram() {
         ReleaseAttention();
+        ReleasePpo();
+        ReleaseAdam();
+        ReleaseMlp();
+        ReleaseConv();
         if (probe_) clReleaseKernel(probe_);
         if (program_) clReleaseProgram(program_);
     }
@@ -783,23 +1675,9 @@ public:
         probe_ = nullptr;
         program_ = nullptr;
         ready_ = false;
+        program_ = Build(context, device, kDeviceKernelSource, "-cl-std=CL1.2", "device", failure);
+        if (!program_) return false;
         cl_int err = CL_SUCCESS;
-        const char* source = kDeviceKernelSource;
-        const size_t length = std::strlen(kDeviceKernelSource);
-        program_ = clCreateProgramWithSource(context, 1, &source, &length, &err);
-        if (err != CL_SUCCESS) {
-            failure = "OpenCL device program creation failed (" + std::to_string(err) + ")";
-            return false;
-        }
-        err = clBuildProgram(program_, 1, &device, "-cl-std=CL1.2", nullptr, nullptr);
-        if (err != CL_SUCCESS) {
-            size_t log_size = 0;
-            clGetProgramBuildInfo(program_, device, CL_PROGRAM_BUILD_LOG, 0, nullptr, &log_size);
-            std::string log(log_size, '\0');
-            clGetProgramBuildInfo(program_, device, CL_PROGRAM_BUILD_LOG, log_size, log.data(), nullptr);
-            failure = "OpenCL device program build failed: " + log;
-            return false;
-        }
         probe_ = clCreateKernel(program_, "cyx_device_probe", &err);
         if (err != CL_SUCCESS) {
             failure = "OpenCL device kernel lookup failed: cyx_device_probe";
@@ -831,26 +1709,11 @@ public:
         }
         auto found = attention_.find(head_dim);
         if (found != attention_.end()) return &found->second;
-        cl_int err = CL_SUCCESS;
-        const char* source = kAttentionKernelSource;
-        const size_t length = std::strlen(kAttentionKernelSource);
         AttentionKernels kernels;
-        kernels.program = clCreateProgramWithSource(context, 1, &source, &length, &err);
-        if (err != CL_SUCCESS) {
-            failure = "OpenCL attention program creation failed (" + std::to_string(err) + ")";
-            return nullptr;
-        }
         const std::string options = "-cl-std=CL1.2 -DHEAD_DIM=" + std::to_string(head_dim);
-        err = clBuildProgram(kernels.program, 1, &device, options.c_str(), nullptr, nullptr);
-        if (err != CL_SUCCESS) {
-            size_t log_size = 0;
-            clGetProgramBuildInfo(kernels.program, device, CL_PROGRAM_BUILD_LOG, 0, nullptr, &log_size);
-            std::string log(log_size, '\0');
-            clGetProgramBuildInfo(kernels.program, device, CL_PROGRAM_BUILD_LOG, log_size, log.data(), nullptr);
-            clReleaseProgram(kernels.program);
-            failure = "OpenCL attention program build failed: " + log;
-            return nullptr;
-        }
+        kernels.program = Build(context, device, kAttentionKernelSource, options.c_str(), "attention", failure);
+        if (!kernels.program) return nullptr;
+        cl_int err = CL_SUCCESS;
         kernels.forward = clCreateKernel(kernels.program, "cyx_attention_forward", &err);
         if (err == CL_SUCCESS) kernels.delta = clCreateKernel(kernels.program, "cyx_attention_backward_delta", &err);
         if (err == CL_SUCCESS) kernels.dq = clCreateKernel(kernels.program, "cyx_attention_backward_dq", &err);
@@ -864,7 +1727,296 @@ public:
         return &(attention_[head_dim] = kernels);
     }
 
+    struct PpoKernels {
+        cl_kernel sample = nullptr;
+        cl_kernel loss = nullptr;
+        cl_kernel gae = nullptr;
+        size_t loss_group = 0;  // the loss kernel's work-group size: a power of two
+    };
+    // PPO's kernels for ArrayFire's context/device, in their own program
+    // built on first use, so the device probe and attention do not pay for
+    // its compile. Caller holds Mutex().
+    const PpoKernels* Ppo(cl_context context, cl_device_id device, std::string& failure) {
+        if (ppo_program_ && context == ppo_context_ && device == ppo_device_) return &ppo_;
+        ReleasePpo();
+        ppo_program_ = Build(context, device, kPpoKernelSource, "-cl-std=CL1.2", "ppo", failure);
+        if (!ppo_program_) return nullptr;
+        cl_int err = CL_SUCCESS;
+        ppo_.sample = clCreateKernel(ppo_program_, "cyx_ppo_sample", &err);
+        if (err == CL_SUCCESS) ppo_.loss = clCreateKernel(ppo_program_, "cyx_ppo_loss", &err);
+        if (err == CL_SUCCESS) ppo_.gae = clCreateKernel(ppo_program_, "cyx_ppo_gae", &err);
+        // The loss runs as one work-group of up to 256 work-items, the
+        // largest power of two the kernel takes on this device
+        size_t most = 0;
+        if (err == CL_SUCCESS)
+            err = clGetKernelWorkGroupInfo(ppo_.loss, device, CL_KERNEL_WORK_GROUP_SIZE, sizeof(most), &most, nullptr);
+        if (err != CL_SUCCESS || most == 0) {
+            ReleasePpo();
+            failure = "OpenCL device kernel lookup failed: the PPO kernels";
+            return nullptr;
+        }
+        for (ppo_.loss_group = 1; ppo_.loss_group * 2 <= std::min<size_t>(most, 256);) ppo_.loss_group *= 2;
+        ppo_context_ = context;
+        ppo_device_ = device;
+        return &ppo_;
+    }
+
+    struct AdamKernels {
+        cl_kernel sumsq = nullptr;
+        cl_kernel apply = nullptr;
+        size_t group = 0;          // both kernels' work-group size: a power of two
+        cl_mem partial = nullptr;  // kAdamPartials sums of squares; the queue's barriers order its use
+    };
+    // The joint Adam step's kernels for ArrayFire's context/device, in their
+    // own program built on first use. Caller holds Mutex().
+    const AdamKernels* Adam(cl_context context, cl_device_id device, std::string& failure) {
+        if (adam_program_ && context == adam_context_ && device == adam_device_) return &adam_;
+        ReleaseAdam();
+        adam_program_ = Build(context, device, kAdamKernelSource, "-cl-std=CL1.2", "adam", failure);
+        if (!adam_program_) return nullptr;
+        cl_int err = CL_SUCCESS;
+        adam_.sumsq = clCreateKernel(adam_program_, "cyx_adam_sumsq", &err);
+        if (err == CL_SUCCESS) adam_.apply = clCreateKernel(adam_program_, "cyx_adam_apply", &err);
+        if (err == CL_SUCCESS)
+            adam_.partial = clCreateBuffer(context, CL_MEM_READ_WRITE, kAdamPartials * sizeof(float), nullptr, &err);
+        // Up to 256 work-items, the largest power of two both kernels take on this device
+        size_t most = 256;
+        for (cl_kernel kernel : {adam_.sumsq, adam_.apply}) {
+            size_t here = 0;
+            if (err == CL_SUCCESS)
+                err = clGetKernelWorkGroupInfo(kernel, device, CL_KERNEL_WORK_GROUP_SIZE, sizeof(here), &here, nullptr);
+            most = std::min(most, here);
+        }
+        if (err != CL_SUCCESS || most == 0) {
+            ReleaseAdam();
+            failure = "OpenCL device kernel lookup failed: the Adam kernels";
+            return nullptr;
+        }
+        for (adam_.group = 1; adam_.group * 2 <= most;) adam_.group *= 2;
+        adam_context_ = context;
+        adam_device_ = device;
+        return &adam_;
+    }
+
+    struct MlpKernels {
+        cl_kernel forward = nullptr;
+        cl_kernel deltas = nullptr;
+        cl_kernel grads = nullptr;
+        size_t most_threads = 0;    // the forward's and the deltas' work-groups, at most
+        size_t forward_local = 0;   // local memory bytes each kernel can take for its rows and tile
+        size_t deltas_local = 0;
+        cl_mem workspace = nullptr;  // the backward's deltas; the queue's order guards its reuse
+        size_t workspace_bytes = 0;
+    };
+    // The small networks' kernels for ArrayFire's context/device, in their
+    // own program built on first use. Caller holds Mutex().
+    MlpKernels* Mlp(cl_context context, cl_device_id device, std::string& failure) {
+        if (mlp_program_ && context == mlp_context_ && device == mlp_device_) return &mlp_;
+        ReleaseMlp();
+        mlp_program_ = Build(context, device, kMlpKernelSource, "-cl-std=CL1.2", "mlp", failure);
+        if (!mlp_program_) return nullptr;
+        cl_int err = CL_SUCCESS;
+        mlp_.forward = clCreateKernel(mlp_program_, "cyx_mlp_forward", &err);
+        if (err == CL_SUCCESS) mlp_.deltas = clCreateKernel(mlp_program_, "cyx_mlp_deltas", &err);
+        if (err == CL_SUCCESS) mlp_.grads = clCreateKernel(mlp_program_, "cyx_mlp_param_grads", &err);
+        cl_ulong device_local = 0;
+        if (err == CL_SUCCESS)
+            err = clGetDeviceInfo(device, CL_DEVICE_LOCAL_MEM_SIZE, sizeof(device_local), &device_local, nullptr);
+        size_t most = kMlpMostThreads, grads_most = 0;
+        cl_ulong own_local[2] = {};  // the forward's and the deltas' own local memory
+        cl_kernel sized[2] = {mlp_.forward, mlp_.deltas};
+        for (size_t k = 0; k < 2; ++k) {
+            size_t here = 0;
+            if (err == CL_SUCCESS)
+                err = clGetKernelWorkGroupInfo(sized[k], device, CL_KERNEL_WORK_GROUP_SIZE, sizeof(here), &here, nullptr);
+            if (err == CL_SUCCESS)
+                err = clGetKernelWorkGroupInfo(sized[k], device, CL_KERNEL_LOCAL_MEM_SIZE, sizeof(own_local[k]),
+                                               &own_local[k], nullptr);
+            most = std::min(most, here);
+        }
+        if (err == CL_SUCCESS)
+            err = clGetKernelWorkGroupInfo(mlp_.grads, device, CL_KERNEL_WORK_GROUP_SIZE, sizeof(grads_most),
+                                           &grads_most, nullptr);
+        if (err != CL_SUCCESS || most == 0) {
+            ReleaseMlp();
+            failure = "OpenCL device kernel lookup failed: the small-network kernels";
+            return nullptr;
+        }
+        if (grads_most < kMlpGradTile * kMlpGradTile) {
+            ReleaseMlp();
+            failure = "the small-network gradient kernel needs work-groups of " +
+                      std::to_string(kMlpGradTile * kMlpGradTile) + " on this device, which takes " +
+                      std::to_string(grads_most);
+            return nullptr;
+        }
+        mlp_.most_threads = most;
+        mlp_.forward_local = device_local > own_local[0] ? static_cast<size_t>(device_local - own_local[0]) : 0;
+        mlp_.deltas_local = device_local > own_local[1] ? static_cast<size_t>(device_local - own_local[1]) : 0;
+        mlp_context_ = context;
+        mlp_device_ = device;
+        return &mlp_;
+    }
+
+    // The backward's delta workspace of at least `bytes`, grown on demand.
+    // Caller holds Mutex() and has the kernels from Mlp().
+    cl_mem MlpWorkspace(size_t bytes) { return Grow(mlp_context_, mlp_.workspace, mlp_.workspace_bytes, bytes); }
+
+    struct ConvKernels {
+        cl_kernel forward = nullptr;
+        cl_kernel input_grad = nullptr;
+        cl_kernel weight_partial = nullptr;
+        cl_kernel weight_reduce = nullptr;
+        size_t forward_group = 0;   // work-group sizes
+        size_t input_group = 0;
+        size_t partial_group = 0;   // a power of two
+        size_t reduce_group = 0;
+        size_t forward_local = 0;   // local memory bytes the forward and the input gradient can take for weights
+        size_t input_local = 0;
+        cl_mem workspace = nullptr;  // the weight gradient's partial sums; the queue's barriers order its reuse
+        size_t workspace_bytes = 0;
+    };
+    // The convolution's kernels for ArrayFire's context/device, in their own
+    // program built on first use. Caller holds Mutex().
+    ConvKernels* Conv(cl_context context, cl_device_id device, std::string& failure) {
+        if (conv_program_ && context == conv_context_ && device == conv_device_) return &conv_;
+        ReleaseConv();
+        conv_program_ = Build(context, device, kConvKernelSource, "-cl-std=CL1.2", "conv2d", failure);
+        if (!conv_program_) return nullptr;
+        cl_int err = CL_SUCCESS;
+        conv_.forward = clCreateKernel(conv_program_, "cyx_conv_forward", &err);
+        if (err == CL_SUCCESS) conv_.input_grad = clCreateKernel(conv_program_, "cyx_conv_input_grad", &err);
+        if (err == CL_SUCCESS) conv_.weight_partial = clCreateKernel(conv_program_, "cyx_conv_weight_partial", &err);
+        if (err == CL_SUCCESS) conv_.weight_reduce = clCreateKernel(conv_program_, "cyx_conv_weight_reduce", &err);
+        cl_ulong device_local = 0;
+        if (err == CL_SUCCESS)
+            err = clGetDeviceInfo(device, CL_DEVICE_LOCAL_MEM_SIZE, sizeof(device_local), &device_local, nullptr);
+        size_t most[4] = {};
+        cl_ulong own_local[2] = {};  // the forward's and the input gradient's own local memory
+        const cl_kernel kernels[4] = {conv_.forward, conv_.input_grad, conv_.weight_partial, conv_.weight_reduce};
+        for (size_t i = 0; i < 4; ++i) {
+            if (err == CL_SUCCESS)
+                err = clGetKernelWorkGroupInfo(kernels[i], device, CL_KERNEL_WORK_GROUP_SIZE, sizeof(most[i]), &most[i],
+                                               nullptr);
+            if (i < 2 && err == CL_SUCCESS)
+                err = clGetKernelWorkGroupInfo(kernels[i], device, CL_KERNEL_LOCAL_MEM_SIZE, sizeof(own_local[i]),
+                                               &own_local[i], nullptr);
+        }
+        if (err != CL_SUCCESS || most[0] == 0 || most[1] == 0 || most[2] == 0 || most[3] == 0) {
+            ReleaseConv();
+            failure = "OpenCL device kernel lookup failed: the conv2d kernels";
+            return nullptr;
+        }
+        conv_.forward_group = std::min(kConvGroup, most[0]);
+        conv_.input_group = std::min(kConvGroup, most[1]);
+        for (conv_.partial_group = 1; conv_.partial_group * 2 <= std::min(kConvPartialGroup, most[2]);)
+            conv_.partial_group *= 2;
+        conv_.reduce_group = std::min(kConvGroup, most[3]);
+        conv_.forward_local = device_local > own_local[0] ? static_cast<size_t>(device_local - own_local[0]) : 0;
+        conv_.input_local = device_local > own_local[1] ? static_cast<size_t>(device_local - own_local[1]) : 0;
+        conv_context_ = context;
+        conv_device_ = device;
+        return &conv_;
+    }
+
+    // The weight gradient's partial sums, at least `bytes`, grown on demand.
+    // Caller holds Mutex() and has the kernels from Conv().
+    cl_mem ConvWorkspace(size_t bytes) { return Grow(conv_context_, conv_.workspace, conv_.workspace_bytes, bytes); }
+
 private:
+    // `buffer` of at least `bytes` (a released buffer lives until the launches
+    // that use it have finished); null when it cannot be had
+    static cl_mem Grow(cl_context context, cl_mem& buffer, size_t& held, size_t bytes) {
+        if (buffer && held >= bytes) return buffer;
+        if (buffer) clReleaseMemObject(buffer);
+        held = 0;
+        cl_int err = CL_SUCCESS;
+        buffer = clCreateBuffer(context, CL_MEM_READ_WRITE, bytes, nullptr, &err);
+        if (err != CL_SUCCESS) {
+            buffer = nullptr;
+            return nullptr;
+        }
+        held = bytes;
+        return buffer;
+    }
+
+    void ReleaseConv() {
+        for (cl_kernel kernel : {conv_.forward, conv_.input_grad, conv_.weight_partial, conv_.weight_reduce})
+            if (kernel) clReleaseKernel(kernel);
+        if (conv_.workspace) clReleaseMemObject(conv_.workspace);
+        if (conv_program_) clReleaseProgram(conv_program_);
+        conv_ = {};
+        conv_program_ = nullptr;
+        conv_context_ = nullptr;
+        conv_device_ = nullptr;
+    }
+    cl_program conv_program_ = nullptr;
+    ConvKernels conv_;
+    cl_context conv_context_ = nullptr;
+    cl_device_id conv_device_ = nullptr;
+
+    // A program from `source` for `device`; null with why (the build log)
+    static cl_program Build(cl_context context, cl_device_id device, const char* source, const char* options,
+                            const char* what, std::string& failure) {
+        cl_int err = CL_SUCCESS;
+        const size_t length = std::strlen(source);
+        cl_program program = clCreateProgramWithSource(context, 1, &source, &length, &err);
+        if (err != CL_SUCCESS) {
+            failure = std::string("OpenCL ") + what + " program creation failed (" + std::to_string(err) + ")";
+            return nullptr;
+        }
+        if (clBuildProgram(program, 1, &device, options, nullptr, nullptr) != CL_SUCCESS) {
+            size_t log_size = 0;
+            clGetProgramBuildInfo(program, device, CL_PROGRAM_BUILD_LOG, 0, nullptr, &log_size);
+            std::string log(log_size, '\0');
+            clGetProgramBuildInfo(program, device, CL_PROGRAM_BUILD_LOG, log_size, log.data(), nullptr);
+            clReleaseProgram(program);
+            failure = std::string("OpenCL ") + what + " program build failed: " + log;
+            return nullptr;
+        }
+        return program;
+    }
+
+    void ReleasePpo() {
+        for (cl_kernel kernel : {ppo_.sample, ppo_.loss, ppo_.gae}) if (kernel) clReleaseKernel(kernel);
+        if (ppo_program_) clReleaseProgram(ppo_program_);
+        ppo_ = {};
+        ppo_program_ = nullptr;
+        ppo_context_ = nullptr;
+        ppo_device_ = nullptr;
+    }
+    cl_program ppo_program_ = nullptr;
+    PpoKernels ppo_;
+    cl_context ppo_context_ = nullptr;
+    cl_device_id ppo_device_ = nullptr;
+
+    void ReleaseAdam() {
+        for (cl_kernel kernel : {adam_.sumsq, adam_.apply}) if (kernel) clReleaseKernel(kernel);
+        if (adam_.partial) clReleaseMemObject(adam_.partial);
+        if (adam_program_) clReleaseProgram(adam_program_);
+        adam_ = {};
+        adam_program_ = nullptr;
+        adam_context_ = nullptr;
+        adam_device_ = nullptr;
+    }
+    cl_program adam_program_ = nullptr;
+    AdamKernels adam_;
+    cl_context adam_context_ = nullptr;
+    cl_device_id adam_device_ = nullptr;
+
+    void ReleaseMlp() {
+        for (cl_kernel kernel : {mlp_.forward, mlp_.deltas, mlp_.grads}) if (kernel) clReleaseKernel(kernel);
+        if (mlp_.workspace) clReleaseMemObject(mlp_.workspace);
+        if (mlp_program_) clReleaseProgram(mlp_program_);
+        mlp_ = {};
+        mlp_program_ = nullptr;
+        mlp_context_ = nullptr;
+        mlp_device_ = nullptr;
+    }
+    cl_program mlp_program_ = nullptr;
+    MlpKernels mlp_;
+    cl_context mlp_context_ = nullptr;
+    cl_device_id mlp_device_ = nullptr;
+
     void ReleaseAttention() {
         for (auto& [dim, k] : attention_) {
             for (cl_kernel kernel : {k.forward, k.delta, k.dq, k.dkdv}) if (kernel) clReleaseKernel(kernel);
@@ -1118,15 +2270,47 @@ public:
         // (tofix112 phase 5b), so the enumerated-device check does not apply.
         if ((request.op == NeuralOp::AttentionForward || request.op == NeuralOp::AttentionBackward) &&
             request.device_resident) {
-            capability.detail = AttentionContractError(request);
+            capability.detail = attention_contract::Error(request);
             if (!capability.detail.empty()) return capability;
+            capability.supported = true;
+            capability.reason = BackendFallbackReason::BackendInternalError;
+            return capability;
+        }
+        if (request.op == NeuralOp::PpoSample || request.op == NeuralOp::PpoLoss || request.op == NeuralOp::PpoGae) {
+            capability.detail = ppo_contract::Error(request);
+            if (!capability.detail.empty()) return capability;
+            capability.supported = true;
+            capability.reason = BackendFallbackReason::BackendInternalError;
+            return capability;
+        }
+        if (request.op == NeuralOp::AdamStep) {
+            capability.detail = adam_contract::Error(request);
+            if (!capability.detail.empty()) return capability;
+            capability.supported = true;
+            capability.reason = BackendFallbackReason::BackendInternalError;
+            return capability;
+        }
+        if (request.op == NeuralOp::MlpForward || request.op == NeuralOp::MlpBackward) {
+            capability.detail = mlp_contract::Error(request);
+            if (!capability.detail.empty()) return capability;
+            if (opencl_mlp_ceiling::Declines(request, g_mlp_ceiling_work.load(), capability)) return capability;
+            capability.supported = true;
+            capability.reason = BackendFallbackReason::BackendInternalError;
+            return capability;
+        }
+        if (request.op == NeuralOp::Conv2dForward || request.op == NeuralOp::Conv2dBackward) {
+            capability.detail = conv2d_contract::ContractError(request);
+            if (!capability.detail.empty()) return capability;
+            if (opencl_conv2d_limits::Declines(request, capability)) return capability;
             capability.supported = true;
             capability.reason = BackendFallbackReason::BackendInternalError;
             return capability;
         }
         if (request.op == NeuralOp::DeviceProbe || request.device_resident) {
             if (request.op != NeuralOp::DeviceProbe || !request.device_resident) {
-                capability.detail = "device-resident execution covers device_probe and attention";
+                capability.detail = "device-resident execution covers device_probe, attention, conv2d_forward, "
+                                    "conv2d_backward, mlp_forward, mlp_backward, adam_step, ppo_sample, ppo_loss "
+                                    "and ppo_gae";
                 return capability;
             }
             if (request.dtype != DataType::Float32 || request.elements == 0 ||
@@ -1195,7 +2379,7 @@ public:
                 " is below the OpenCL tenant retention floor (hidden >= " +
                 std::to_string(retention_floor) +
                 "): the tenant measured 0.82x of native CPU at hidden=8 and "
-                "2.4x at hidden=16 (track68, 2026-09-23), so tiny layers stay "
+                "2.4x at hidden=16, so tiny layers stay "
                 "on the portable path";
             return capability;
         }
@@ -1820,28 +3004,6 @@ private:
         return Ok();
     }
 
-    static std::string AttentionContractError(const NeuralOpRequest& r) {
-        if (r.dtype != DataType::Float32) return "attention contract is Float32 only";
-        if (r.batch == 0 || r.heads == 0 || r.kv_heads == 0 || r.seq == 0 || r.kv_seq == 0) {
-            return "attention dimensions must be positive";
-        }
-        if (r.heads % r.kv_heads != 0) return "heads must be a multiple of kv_heads";
-        if (r.head_dim == 0 || r.head_dim > 128) return "attention head_dim must be 1..128";
-        if (r.position_strategy != NeuralPositionStrategy::None &&
-            r.position_strategy != NeuralPositionStrategy::Alibi) {
-            return "attention kernels take positions as none or alibi (RoPE is applied before the call)";
-        }
-        if (!(r.softmax_scale > 0.0f) || !(r.logit_softcap >= 0.0f)) return "attention scale must be positive";
-        if (!(r.attention_dropout >= 0.0f) || !(r.attention_dropout < 1.0f)) {
-            return "attention dropout must be in [0, 1)";
-        }
-        const size_t limit = static_cast<size_t>(std::numeric_limits<int>::max());
-        if (r.seq > limit || r.kv_seq > limit || r.query_offset > limit || r.sliding_window > limit) {
-            return "attention sizes exceed the int range";
-        }
-        return {};
-    }
-
     NeuralOpStatus ExecuteAttention(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
         const bool backward = r.op == NeuralOp::AttentionBackward;
         const bool alibi = r.position_strategy == NeuralPositionStrategy::Alibi;
@@ -1947,6 +3109,474 @@ private:
         return ok ? Ok() : ExecFail("attention_backward launch failed");
     }
 
+    // One GAE launch covers at most this many steps of every copy, and at
+    // most kGaeLaunchElements steps times copies (at least one step): each
+    // copy's steps run one after another in one work-item, so a launch over
+    // all of a long call could outlast the operating system's GPU time limit
+    static constexpr size_t kGaeLaunchSteps = 2048;
+    static constexpr size_t kGaeLaunchElements = size_t{1} << 22;
+
+    // PPO's sampling, loss or advantages on ArrayFire's queue. Barriers order
+    // the launches against ArrayFire's work and each other on an
+    // out-of-order queue; they are free on an in-order queue.
+    NeuralOpStatus ExecutePpo(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const std::string mismatch = ppo_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::OpenclProviderUnsupportedContract, mismatch);
+        const auto& in = buffers.inputs;
+        const auto& out = buffers.outputs;
+        const auto context = static_cast<cl_context>(buffers.queue.cl_context);
+        const auto device = static_cast<cl_device_id>(buffers.queue.cl_device);
+        const auto queue = static_cast<cl_command_queue>(buffers.queue.cl_queue);
+        std::lock_guard<std::mutex> lock(device_program_.Mutex());
+        std::string failure;
+        const DeviceResidentProgram::PpoKernels* kernels = device_program_.Ppo(context, device, failure);
+        if (!kernels) return ExecFail(failure);
+        const auto mem = [](const NeuralDeviceBuffer& b) { return static_cast<cl_mem>(b.handle); };
+        const bool discrete = r.ppo_discrete;
+        const int rows = static_cast<int>(r.batch), width = static_cast<int>(r.ppo_width);
+        const int discrete_flag = discrete ? 1 : 0;
+        bool ok = true;
+        cl_kernel kernel = nullptr;
+        cl_uint arg = 0;
+        const auto set = [&](size_t size, const void* value) {
+            ok = ok && clSetKernelArg(kernel, arg++, size, value) == CL_SUCCESS;
+        };
+        // A buffer argument; null for one the kernel does not read (a
+        // categorical policy's log_std and grad_log_std)
+        const auto set_mem = [&](cl_mem m) { set(sizeof(cl_mem), m ? &m : nullptr); };
+        const auto launch = [&](size_t global, size_t local) {
+            ok = ok && clEnqueueNDRangeKernel(queue, kernel, 1, nullptr, &global, &local, 0, nullptr, nullptr) ==
+                           CL_SUCCESS &&
+                 clEnqueueBarrierWithWaitList(queue, 0, nullptr, nullptr) == CL_SUCCESS;
+        };
+        const auto groups_of = [](size_t n, size_t local) { return ((n + local - 1) / local) * local; };
+        ok = clEnqueueBarrierWithWaitList(queue, 0, nullptr, nullptr) == CL_SUCCESS;
+
+        if (r.op == NeuralOp::PpoSample) {
+            kernel = kernels->sample;
+            const cl_ulong seed = r.ppo_seed;
+            set_mem(mem(in[0]));
+            set_mem(mem(in[1]));
+            set_mem(discrete ? nullptr : mem(in[2]));
+            set_mem(mem(out[0]));
+            set(sizeof(int), &rows);
+            set(sizeof(int), &width);
+            set(sizeof(int), &discrete_flag);
+            set(sizeof(cl_ulong), &seed);
+            launch(groups_of(r.batch, 128), 128);
+            return ok ? Ok() : ExecFail("ppo_sample launch failed");
+        }
+        if (r.op == NeuralOp::PpoLoss) {
+            kernel = kernels->loss;
+            const float clip = r.ppo_clip_range, clip_vf = r.ppo_clip_range_vf;
+            const float ent = r.ppo_ent_coef, vf = r.ppo_vf_coef;
+            const int normalize = r.ppo_normalize_advantage ? 1 : 0;
+            for (size_t i = 0; i < 7; ++i) set_mem(mem(in[i]));
+            set_mem(discrete ? nullptr : mem(in[7]));
+            for (size_t i = 0; i < 4; ++i) set_mem(mem(out[i]));
+            set_mem(discrete ? nullptr : mem(out[4]));
+            set(sizeof(int), &rows);
+            set(sizeof(int), &width);
+            set(sizeof(int), &discrete_flag);
+            set(sizeof(float), &clip);
+            set(sizeof(float), &clip_vf);
+            set(sizeof(float), &ent);
+            set(sizeof(float), &vf);
+            set(sizeof(int), &normalize);
+            set(kernels->loss_group * sizeof(float), nullptr);  // the group's sums, in local memory
+            launch(kernels->loss_group, kernels->loss_group);
+            return ok ? Ok() : ExecFail("ppo_loss launch failed");
+        }
+
+        // PpoGae, from the last step back
+        kernel = kernels->gae;
+        const int steps = static_cast<int>(r.ppo_steps);
+        const float gamma = r.ppo_gamma, lambda = r.ppo_gae_lambda;
+        for (size_t i = 0; i < 4; ++i) set_mem(mem(in[i]));
+        set_mem(mem(out[0]));
+        set_mem(mem(out[1]));
+        set(sizeof(int), &steps);
+        set(sizeof(int), &rows);  // the copies
+        const cl_uint range_arg = arg;  // t_begin, t_end: set per launch
+        arg += 2;
+        set(sizeof(float), &gamma);
+        set(sizeof(float), &lambda);
+        const size_t span = std::max<size_t>(1, std::min(kGaeLaunchSteps, kGaeLaunchElements / r.batch));
+        for (size_t end = r.ppo_steps; ok && end > 0;) {
+            const size_t begin = end > span ? end - span : 0;
+            const int t_begin = static_cast<int>(begin), t_end = static_cast<int>(end);
+            ok = clSetKernelArg(kernel, range_arg, sizeof(int), &t_begin) == CL_SUCCESS &&
+                 clSetKernelArg(kernel, range_arg + 1, sizeof(int), &t_end) == CL_SUCCESS;
+            launch(groups_of(r.batch, 64), 64);
+            end = begin;
+        }
+        return ok ? Ok() : ExecFail("ppo_gae launch failed");
+    }
+
+    // The joint Adam step on ArrayFire's queue: with the clip, one launch for
+    // every gradient's sum of squares, then one update launch per
+    // kAdamApplyTensors tensors (the update launches are independent of each
+    // other). Barriers order them against ArrayFire's work and the partial
+    // sums' reuse on an out-of-order queue; they are free on an in-order queue.
+    NeuralOpStatus ExecuteAdamStep(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const std::string mismatch = adam_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::OpenclProviderUnsupportedContract, mismatch);
+        const auto& in = buffers.inputs;
+        const auto& out = buffers.outputs;
+        const auto context = static_cast<cl_context>(buffers.queue.cl_context);
+        const auto device = static_cast<cl_device_id>(buffers.queue.cl_device);
+        const auto queue = static_cast<cl_command_queue>(buffers.queue.cl_queue);
+        std::lock_guard<std::mutex> lock(device_program_.Mutex());
+        std::string failure;
+        const DeviceResidentProgram::AdamKernels* kernels = device_program_.Adam(context, device, failure);
+        if (!kernels) return ExecFail(failure);
+        const size_t tensors = r.adam_tensors;
+        const size_t local = kernels->group;
+        const auto mem = [](const NeuralDeviceBuffer& b) { return static_cast<cl_mem>(b.handle); };
+        bool ok = true;
+        cl_kernel kernel = nullptr;
+        cl_uint arg = 0;
+        const auto set = [&](size_t size, const void* value) {
+            ok = ok && clSetKernelArg(kernel, arg++, size, value) == CL_SUCCESS;
+        };
+        // A buffer argument; null for a tensor slot the call does not fill
+        const auto set_mem = [&](cl_mem m) { set(sizeof(cl_mem), m ? &m : nullptr); };
+        const auto set_count = [&](size_t n) {
+            const cl_long count = static_cast<cl_long>(n);
+            set(sizeof(cl_long), &count);
+        };
+        const auto launch = [&](size_t groups, size_t rows) {
+            const size_t global[2] = {groups * local, rows};
+            const size_t group[2] = {local, 1};
+            ok = ok && clEnqueueNDRangeKernel(queue, kernel, 2, nullptr, global, group, 0, nullptr, nullptr) == CL_SUCCESS;
+        };
+        const auto barrier = [&]() { ok = ok && clEnqueueBarrierWithWaitList(queue, 0, nullptr, nullptr) == CL_SUCCESS; };
+        barrier();
+
+        const float max_norm = r.adam_max_norm;
+        int partials = 0;
+        if (max_norm > 0.0f) {
+            kernel = kernels->sumsq;
+            arg = 0;
+            for (size_t t = 0; t < kAdamSumsqTensors; ++t) {
+                set_mem(t < tensors ? mem(in[4 * t + 1]) : nullptr);
+                set_count(t < tensors ? in[4 * t + 1].elements : 0);
+            }
+            set_mem(kernels->partial);
+            set(local * sizeof(float), nullptr);  // the group's sums, in local memory
+            launch(kAdamSumsqGroups, tensors);
+            barrier();
+            partials = static_cast<int>(tensors * kAdamSumsqGroups);
+        }
+        const float lr = r.adam_learning_rate, b1 = r.adam_beta1, b2 = r.adam_beta2, eps = r.adam_epsilon;
+        const float bc1 = r.adam_bias_correction1, bc2 = r.adam_bias_correction2;
+        kernel = kernels->apply;
+        for (size_t first = 0; ok && first < tensors; first += kAdamApplyTensors) {
+            const size_t here = std::min(kAdamApplyTensors, tensors - first);
+            size_t most = 0;
+            arg = 0;
+            for (size_t i = 0; i < kAdamApplyTensors; ++i) {
+                const size_t t = first + i;
+                for (size_t b = 0; b < 4; ++b) set_mem(i < here ? mem(in[4 * t + b]) : nullptr);
+                for (size_t b = 0; b < 3; ++b) set_mem(i < here ? mem(out[3 * t + b]) : nullptr);
+                set_count(i < here ? in[4 * t].elements : 0);
+                if (i < here) most = std::max(most, in[4 * t].elements);
+            }
+            set_mem(kernels->partial);
+            set(sizeof(int), &partials);
+            for (const float* value : {&max_norm, &lr, &b1, &b2, &eps, &bc1, &bc2}) set(sizeof(float), value);
+            set(local * sizeof(float), nullptr);
+            launch(std::min(kAdamApplyGroups, (most + local - 1) / local), here);
+        }
+        barrier();
+        return ok ? Ok() : ExecFail("adam_step launch failed");
+    }
+
+    // The small networks on ArrayFire's queue: the forward in one launch, the
+    // backward in two (the deltas, then the parameters' gradients when asked
+    // for), each over both networks. Barriers order them against ArrayFire's
+    // work, each other and the delta workspace's reuse on an out-of-order
+    // queue; they are free on an in-order queue.
+    NeuralOpStatus ExecuteMlp(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const std::string mismatch = mlp_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::OpenclProviderUnsupportedContract, mismatch);
+        const bool backward = r.op == NeuralOp::MlpBackward;
+        const size_t nets = r.mlp_networks, rows = r.batch;
+        const auto& in = buffers.inputs;
+        const auto& out = buffers.outputs;
+        const auto mem = [](const NeuralDeviceBuffer& b) { return static_cast<cl_mem>(b.handle); };
+        // Each network's shape and buffers; a second network's stay empty and null
+        MlpShapeCl shape[2];
+        cl_mem w[2][kMlpLayers] = {}, b[2][kMlpLayers] = {}, dw[2][kMlpLayers] = {}, db[2][kMlpLayers] = {};
+        cl_mem y[2] = {}, z[2] = {}, dy[2] = {}, dx[2] = {};
+        size_t widest = 1, widest_hidden = 1, z_widths = 0;
+        int tiles[2] = {};  // the gradient kernel's work-groups per network
+        size_t gradients = 0;  // the dX outputs follow the parameters' gradients
+        if (backward && r.mlp_parameter_gradients)
+            for (size_t n = 0; n < nets; ++n) gradients += 2 * mlp_contract::ChainOf(r, n).layers;
+        for (size_t n = 0, i = 1, o = 0; n < nets; ++n) {
+            const mlp_contract::Chain c = mlp_contract::ChainOf(r, n);
+            MlpShapeCl& s = shape[n];
+            s.layers = static_cast<cl_int>(c.layers);
+            s.slope = c.slope;
+            s.alpha = c.alpha;
+            size_t zoff = 0;
+            for (size_t l = 0; l <= c.layers; ++l) {
+                s.widths[l] = static_cast<cl_int>(c.widths[l]);
+                widest = std::max(widest, c.widths[l]);
+                if (l > 0) widest_hidden = std::max(widest_hidden, c.widths[l]);
+            }
+            for (size_t l = 0; l < c.layers; ++l) {
+                s.acts[l] = static_cast<cl_int>(c.acts[l]);
+                s.zoff[l] = static_cast<cl_int>(zoff);
+                zoff += c.widths[l + 1];
+            }
+            s.zoff[c.layers] = static_cast<cl_int>(zoff);
+            z_widths += zoff;
+            if (!backward) {
+                for (size_t l = 0; l < c.layers; ++l, i += 2) {
+                    w[n][l] = mem(in[i]);
+                    b[n][l] = mem(in[i + 1]);
+                }
+                y[n] = mem(out[n]);
+                if (r.training) z[n] = mem(out[nets + n]);
+                continue;
+            }
+            for (size_t l = 0; l < c.layers; ++l, ++i) {
+                w[n][l] = mem(in[i]);
+                if (!r.mlp_parameter_gradients) continue;
+                dw[n][l] = mem(out[o]);
+                db[n][l] = mem(out[o + 1]);
+                o += 2;
+                // MLP_GT x MLP_GT tiles of [units x (inputs + 1)]
+                tiles[n] += static_cast<int>((c.widths[l + 1] + kMlpGradTile - 1) / kMlpGradTile *
+                                             ((c.widths[l] + kMlpGradTile) / kMlpGradTile));
+            }
+            z[n] = mem(in[i]);
+            dy[n] = mem(in[i + 1]);
+            i += 2;
+            if (r.mlp_input_gradient) dx[n] = mem(out[gradients + n]);
+        }
+
+        const auto context = static_cast<cl_context>(buffers.queue.cl_context);
+        const auto device = static_cast<cl_device_id>(buffers.queue.cl_device);
+        const auto queue = static_cast<cl_command_queue>(buffers.queue.cl_queue);
+        std::lock_guard<std::mutex> lock(device_program_.Mutex());
+        std::string failure;
+        DeviceResidentProgram::MlpKernels* kernels = device_program_.Mlp(context, device, failure);
+        if (!kernels) return ExecFail(failure);
+        // Work-items per group: the widest layer in whole 32s, at most 256 and
+        // what the device takes (the sums do not depend on it)
+        const size_t threads =
+            std::min(kernels->most_threads, std::min(kMlpMostThreads, std::max<size_t>(32, (widest_hidden + 31) / 32 * 32)));
+        const size_t groups = (rows + kMlpRowsPerGroup - 1) / kMlpRowsPerGroup;
+        const cl_int rows_arg = static_cast<cl_int>(rows);
+        bool ok = true;
+        cl_kernel kernel = nullptr;
+        cl_uint arg = 0;
+        const auto set = [&](size_t size, const void* value) {
+            ok = ok && clSetKernelArg(kernel, arg++, size, value) == CL_SUCCESS;
+        };
+        // A buffer argument; null for a slot the call does not fill
+        const auto set_mem = [&](cl_mem m) { set(sizeof(cl_mem), m ? &m : nullptr); };
+        const auto set_layers = [&](const cl_mem (&list)[kMlpLayers]) {
+            for (const cl_mem m : list) set_mem(m);
+        };
+        const auto launch_rows = [&]() {
+            const size_t global[2] = {groups * threads, nets};
+            const size_t local[2] = {threads, 1};
+            ok = ok && clEnqueueNDRangeKernel(queue, kernel, 2, nullptr, global, local, 0, nullptr, nullptr) == CL_SUCCESS;
+        };
+        const auto barrier = [&]() { ok = ok && clEnqueueBarrierWithWaitList(queue, 0, nullptr, nullptr) == CL_SUCCESS; };
+
+        if (!backward) {
+            const size_t local_bytes = 2 * kMlpRowsPerGroup * widest * sizeof(float);
+            if (local_bytes > kernels->forward_local)
+                return ExecFail("mlp_forward needs " + std::to_string(local_bytes) + " bytes of local memory; the device gives " +
+                                std::to_string(kernels->forward_local));
+            const cl_int maxw = static_cast<cl_int>(widest);
+            kernel = kernels->forward;
+            set_mem(mem(in[0]));
+            set_layers(w[0]);
+            set_layers(b[0]);
+            set_layers(w[1]);
+            set_layers(b[1]);
+            for (const cl_mem m : {y[0], y[1], z[0], z[1]}) set_mem(m);
+            set(sizeof(MlpShapeCl), &shape[0]);
+            set(sizeof(MlpShapeCl), &shape[1]);
+            set(sizeof(cl_int), &rows_arg);
+            set(sizeof(cl_int), &maxw);
+            set(local_bytes, nullptr);
+            barrier();
+            launch_rows();
+            barrier();
+            return ok ? Ok() : ExecFail("mlp_forward launch failed");
+        }
+
+        // The weight tile's inputs: one work-item each, as many as the group
+        // has (in whole 32s) while the rows and the tile fit the local memory
+        const size_t rows_bytes = 2 * kMlpRowsPerGroup * widest_hidden * sizeof(float);
+        const size_t room = kernels->deltas_local > rows_bytes ? kernels->deltas_local - rows_bytes : 0;
+        size_t chunk = std::min(threads, room / (kMlpTileFloats * sizeof(float)));
+        if (chunk >= 32) chunk = chunk / 32 * 32;
+        if (chunk == 0)
+            return ExecFail("mlp_backward needs more than " + std::to_string(rows_bytes) +
+                            " bytes of local memory; the device gives " + std::to_string(kernels->deltas_local));
+        cl_mem delta = device_program_.MlpWorkspace(rows * z_widths * sizeof(float));
+        if (!delta) return Fail(BackendFallbackReason::OpenclProviderWorkspaceExhausted, "mlp delta workspace");
+        const cl_int maxw = static_cast<cl_int>(widest_hidden), ic = static_cast<cl_int>(chunk);
+        kernel = kernels->deltas;
+        set_layers(w[0]);
+        set_layers(w[1]);
+        for (const cl_mem m : {z[0], z[1], dy[0], dy[1], delta, dx[0], dx[1]}) set_mem(m);
+        set(sizeof(MlpShapeCl), &shape[0]);
+        set(sizeof(MlpShapeCl), &shape[1]);
+        set(sizeof(cl_int), &rows_arg);
+        set(sizeof(cl_int), &maxw);
+        set(sizeof(cl_int), &ic);
+        set(rows_bytes + kMlpTileFloats * chunk * sizeof(float), nullptr);
+        barrier();
+        launch_rows();
+        barrier();
+        if (!r.mlp_parameter_gradients) return ok ? Ok() : ExecFail("mlp_backward deltas launch failed");
+        const cl_int tiles0 = tiles[0];
+        kernel = kernels->grads;
+        arg = 0;
+        for (const cl_mem m : {mem(in[0]), z[0], z[1], delta}) set_mem(m);
+        set_layers(dw[0]);
+        set_layers(db[0]);
+        set_layers(dw[1]);
+        set_layers(db[1]);
+        set(sizeof(MlpShapeCl), &shape[0]);
+        set(sizeof(MlpShapeCl), &shape[1]);
+        set(sizeof(cl_int), &rows_arg);
+        set(sizeof(cl_int), &tiles0);
+        const size_t group = kMlpGradTile * kMlpGradTile;
+        const size_t global = static_cast<size_t>(tiles[0] + tiles[1]) * group;
+        ok = ok && clEnqueueNDRangeKernel(queue, kernel, 1, nullptr, &global, &group, 0, nullptr, nullptr) == CL_SUCCESS;
+        barrier();
+        return ok ? Ok() : ExecFail("mlp_backward launch failed");
+    }
+
+    // 2D convolution on ArrayFire's queue (kConvKernelSource): the forward in
+    // one launch; the backward in three, the input gradient and the weight
+    // gradient's partial sums (independent: both read only), then the partial
+    // sums' reduce. Barriers order them against ArrayFire's work, each other
+    // and the partial workspace's reuse.
+    NeuralOpStatus ExecuteConv2d(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const std::string mismatch = conv2d_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::OpenclProviderUnsupportedContract, mismatch);
+        const conv2d_contract::Geometry g = conv2d_contract::GeometryOf(r);
+        const bool backward = r.op == NeuralOp::Conv2dBackward;
+        const auto& in = buffers.inputs;
+        const auto& out = buffers.outputs;
+        const auto mem = [](const NeuralDeviceBuffer& b) { return static_cast<cl_mem>(b.handle); };
+        const auto context = static_cast<cl_context>(buffers.queue.cl_context);
+        const auto device = static_cast<cl_device_id>(buffers.queue.cl_device);
+        const auto queue = static_cast<cl_command_queue>(buffers.queue.cl_queue);
+        std::lock_guard<std::mutex> lock(device_program_.Mutex());
+        std::string failure;
+        DeviceResidentProgram::ConvKernels* kernels = device_program_.Conv(context, device, failure);
+        if (!kernels) return ExecFail(failure);
+        bool ok = true;
+        cl_kernel kernel = nullptr;
+        cl_uint arg = 0;
+        const auto set = [&](size_t size, const void* value) {
+            ok = ok && clSetKernelArg(kernel, arg++, size, value) == CL_SUCCESS;
+        };
+        // A buffer argument; null for the bias the call does not have
+        const auto set_mem = [&](cl_mem m) { set(sizeof(cl_mem), m ? &m : nullptr); };
+        const auto set_ints = [&](std::initializer_list<cl_int> values) {
+            for (const cl_int v : values) set(sizeof(cl_int), &v);
+        };
+        const auto begin = [&](cl_kernel which) {
+            kernel = which;
+            arg = 0;
+        };
+        const auto launch = [&](size_t items, size_t tiles, size_t chunks, size_t local) {
+            const size_t global[3] = {RoundUp(std::max<size_t>(items, 1), local), tiles, chunks};
+            const size_t group[3] = {local, 1, 1};
+            ok = ok && clEnqueueNDRangeKernel(queue, kernel, 3, nullptr, global, group, 0, nullptr, nullptr) == CL_SUCCESS;
+        };
+        const auto barrier = [&]() { ok = ok && clEnqueueBarrierWithWaitList(queue, 0, nullptr, nullptr) == CL_SUCCESS; };
+        const size_t kk2 = static_cast<size_t>(g.k) * g.k;
+        const size_t tiles_out = (static_cast<size_t>(g.Cout) + kConvTile - 1) / kConvTile;
+        const size_t tiles_in = (static_cast<size_t>(g.C) + kConvTile - 1) / kConvTile;
+        // Channels whose weights are staged at once: within kConvWeightFloats
+        // (at least one) and the local memory the kernel can take
+        const auto block_of = [&](int channels, size_t local, const char* what, cl_int& block,
+                                  NeuralOpStatus& status) {
+            block = static_cast<cl_int>(
+                std::min<size_t>(static_cast<size_t>(channels), std::max<size_t>(1, kConvWeightFloats / (kk2 * kConvTile))));
+            const size_t bytes = static_cast<size_t>(block) * kk2 * kConvTile * sizeof(float);
+            if (bytes <= local) return true;
+            status = ExecFail(std::string(what) + " needs " + std::to_string(bytes) +
+                              " bytes of local memory; the device gives " + std::to_string(local));
+            return false;
+        };
+        const cl_int H = g.H, W = g.W, C = g.C, k = g.k, stride = g.stride, pad = g.pad, OH = g.OH, OW = g.OW,
+                     Cout = g.Cout, N = g.N;
+        NeuralOpStatus status;
+        cl_int block = 0;
+
+        if (!backward) {
+            if (!block_of(g.C, kernels->forward_local, "conv2d_forward", block, status)) return status;
+            begin(kernels->forward);
+            for (const cl_mem m : {mem(in[0]), mem(in[1]), r.conv_bias ? mem(in[2]) : nullptr, mem(out[0])})
+                set_mem(m);
+            set_ints({H, W, C, k, stride, pad, OH, OW, Cout, N, block});
+            set(static_cast<size_t>(block) * kk2 * kConvTile * sizeof(float), nullptr);
+            barrier();
+            launch(g.P * g.N, tiles_out, 1, kernels->forward_group);
+            barrier();
+            return ok ? Ok() : ExecFail("conv2d_forward launch failed");
+        }
+
+        if (!block_of(g.Cout, kernels->input_local, "conv2d_backward", block, status)) return status;
+        // The weight gradient's rows (the bias one more), KL rows by PL pixel
+        // lanes a group, and chunks of the P*N pixels: about
+        // kConvPartialGroups groups in all, each lane given at least
+        // kConvPartialPixels pixels. From the shape alone: a shape always sums
+        // in the same order.
+        const size_t rows = g.K + (r.conv_bias ? 1 : 0);
+        size_t row_lanes = 1;
+        while (row_lanes < rows && row_lanes < std::min(kConvPartialRowLanes, kernels->partial_group)) row_lanes *= 2;
+        const size_t pixel_lanes = kernels->partial_group / row_lanes;
+        const size_t row_blocks = (rows + row_lanes - 1) / row_lanes;
+        const size_t pixels = g.P * static_cast<size_t>(g.N);
+        const size_t per_chunk = row_blocks * tiles_out;
+        size_t chunks = std::max<size_t>(1, std::min((kConvPartialGroups + per_chunk - 1) / per_chunk,
+                                                     pixels / (pixel_lanes * kConvPartialPixels)));
+        const size_t chunk = RoundUp((pixels + chunks - 1) / chunks, pixel_lanes);
+        chunks = (pixels + chunk - 1) / chunk;
+        cl_mem partial = device_program_.ConvWorkspace(chunks * rows * g.Cout * sizeof(float));
+        if (!partial)
+            return Fail(BackendFallbackReason::OpenclProviderWorkspaceExhausted, "conv2d weight-gradient workspace");
+
+        barrier();
+        begin(kernels->input_grad);
+        for (const cl_mem m : {mem(in[2]), mem(in[1]), mem(out[0])}) set_mem(m);
+        set_ints({H, W, C, k, stride, pad, OH, OW, Cout, N, block});
+        set(static_cast<size_t>(block) * kk2 * kConvTile * sizeof(float), nullptr);
+        launch(g.InputElements() / g.C, tiles_in, 1, kernels->input_group);
+
+        begin(kernels->weight_partial);
+        for (const cl_mem m : {mem(in[0]), mem(in[2]), partial}) set_mem(m);
+        set_ints({H, W, C, k, stride, pad, OH, OW, Cout, N, static_cast<cl_int>(rows), static_cast<cl_int>(row_lanes)});
+        const cl_long chunk_arg = static_cast<cl_long>(chunk);
+        set(sizeof(cl_long), &chunk_arg);
+        set(kernels->partial_group * sizeof(float), nullptr);
+        launch(row_blocks * kernels->partial_group, tiles_out, chunks, kernels->partial_group);
+        barrier();
+
+        begin(kernels->weight_reduce);
+        for (const cl_mem m : {partial, mem(out[1]), r.conv_bias ? mem(out[2]) : nullptr}) set_mem(m);
+        set_ints({static_cast<cl_int>(rows), static_cast<cl_int>(g.K), Cout, static_cast<cl_int>(chunks)});
+        launch(rows * g.Cout, 1, 1, kernels->reduce_group);
+        barrier();
+        return ok ? Ok() : ExecFail("conv2d_backward launch failed");
+    }
+
     NeuralOpStatus ExecuteDevice(const NeuralOpRequest& request,
                                  NeuralDeviceOpBuffers& buffers) override {
         const NeuralCapability capability = QueryCapability(request);
@@ -1968,6 +3598,12 @@ private:
         if (request.op == NeuralOp::AttentionForward || request.op == NeuralOp::AttentionBackward) {
             return ExecuteAttention(request, buffers);
         }
+        if (request.op == NeuralOp::PpoSample || request.op == NeuralOp::PpoLoss || request.op == NeuralOp::PpoGae)
+            return ExecutePpo(request, buffers);
+        if (request.op == NeuralOp::AdamStep) return ExecuteAdamStep(request, buffers);
+        if (request.op == NeuralOp::MlpForward || request.op == NeuralOp::MlpBackward) return ExecuteMlp(request, buffers);
+        if (request.op == NeuralOp::Conv2dForward || request.op == NeuralOp::Conv2dBackward)
+            return ExecuteConv2d(request, buffers);
         if (buffers.inputs.size() != 1 || buffers.outputs.size() != 1 ||
             buffers.inputs[0].elements != request.elements ||
             buffers.outputs[0].elements != request.elements) {
@@ -2141,6 +3777,14 @@ CYXWIZ_OPENCL_PROVIDER_EXPORT size_t cyxwiz_opencl_provider_retention_floor() {
 
 CYXWIZ_OPENCL_PROVIDER_EXPORT void cyxwiz_opencl_provider_set_retention_floor(size_t hidden_floor) {
     cyxwiz::g_retention_floor_hidden.store(hidden_floor);
+}
+
+CYXWIZ_OPENCL_PROVIDER_EXPORT size_t cyxwiz_opencl_provider_mlp_ceiling() {
+    return cyxwiz::g_mlp_ceiling_work.load();
+}
+
+CYXWIZ_OPENCL_PROVIDER_EXPORT void cyxwiz_opencl_provider_set_mlp_ceiling(size_t ceiling_work) {
+    cyxwiz::g_mlp_ceiling_work.store(ceiling_work);
 }
 
 #endif // CYXWIZ_HAS_OPENCL_DNN_PROVIDER

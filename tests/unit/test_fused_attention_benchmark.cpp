@@ -10,6 +10,7 @@
 #include <cyxwiz/layers/transformer.h>
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/tensor.h>
+#include "oneapi_attention_floor_override.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -50,6 +51,12 @@ size_t UsedDeviceBytes() {
 Measurement Run(size_t seq, bool fused) {
     Measurement result;
     cyxwiz::SetNeuralProvidersDisabledForTesting(!fused);
+#ifdef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER
+    // "fused" measures the oneAPI provider at every context, also under its
+    // floor (where it would leave the attention to ArrayFire); the ArrayFire
+    // measurement has the providers turned off
+    const OneapiAttentionFloorOverride no_floor(0);
+#endif
     try {
         af::deviceGC();
         cyxwiz::TransformerBlockOptions options;
@@ -178,6 +185,10 @@ TEST_CASE("Fused attention kernel timing", "[.][attention_tuning]") {
         WARN("ArrayFire backend not available");
         return;
     }
+#ifdef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER
+    // The provider's own time at every context, also under its attention floor
+    const OneapiAttentionFloorOverride no_floor(0);
+#endif
     std::printf("\n%s\n%-10s %-8s | %-12s %-12s\n", oneapi ? "oneAPI tenant (host-staged)" : "CUDA tenant",
                 "head_dim", "context", "forward ms", "backward ms");
     const std::vector<size_t> contexts = oneapi ? std::vector<size_t>{256, 1024, 2048} : std::vector<size_t>{1024, 4096};

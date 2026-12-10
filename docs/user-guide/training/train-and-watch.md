@@ -88,7 +88,7 @@ The Console shows the same run as log lines, one per epoch
 
 | To | Do | What happens |
 | --- | --- | --- |
-| Pause | **Pause** on the dashboard or the Studio bar, or **Train > Pause Training** | The run stops between two batches and waits. The state reads *Paused*. |
+| Pause | **Pause** on the dashboard or the Studio bar, or **Train > Pause Training** | The run stops between two batches and waits. The state reads *Paused*. Not offered while the run waits for the GPU: it has not started. |
 | Resume | **Resume** in the same places, or **Train > Resume Training** | The run goes on from the batch where it paused. |
 | Stop | **Stop**, or **Train > Stop Training** | The run ends at the next batch and keeps the model as it is then. The state reads *Stopped*. |
 

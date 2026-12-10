@@ -4,6 +4,11 @@
 // call to the run's dispatch observer and follow its failure policy, as the
 // graph layers do (TOFIX232).
 //
+// A learner's networks are planned once for the run from every call it will
+// send (FusedMlp::PlanFor, rl/learner_networks.h): with the stub's size limit,
+// the plan is both networks in one launch, one by one, or ArrayFire with the
+// stub's own reason, and Compile's forecast (FusedMlp::PlanChains) agrees.
+//
 // On the CPU route a stub provider stands in for a GPU provider. Its calls
 // fail (the CPU route has no device-resident queue), which is the case under
 // test: with FallBack the call reports Failed and the caller runs its
@@ -18,6 +23,7 @@
 #include <cyxwiz/rl/ppo.h>
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
+#include "../src/core/rl/learner_networks.h"
 #include "oracle/oracle_test.h"
 
 #include <algorithm>
@@ -42,9 +48,20 @@ void Check(bool ok, const std::string& what) {
 
 constexpr const char* kStub = "cyxwiz.test-rl-stub";
 
-// Serves every RL op on the CPU route; declines a fused forward of 5 rows
+// Serves every RL op on the CPU route; declines a fused forward of 5 rows,
+// and a small-network call above its size limit when one is set
 constexpr size_t kDeclinedRows = 5;
 constexpr const char* kDeclineReason = "the stub takes no 5-row forward";
+size_t g_work_limit = 0;  // rows x weights; 0: none
+
+// Rows x the sum over the request's networks and layers of inputs x units
+size_t Work(const cyxwiz::NeuralOpRequest& r) {
+    size_t weights = 0;
+    for (size_t l = 0; l < r.mlp_layers; ++l) weights += r.mlp_widths[l] * r.mlp_widths[l + 1];
+    if (r.mlp_networks == 2)
+        for (size_t l = 0; l < r.mlp2_layers; ++l) weights += r.mlp2_widths[l] * r.mlp2_widths[l + 1];
+    return r.batch * weights;
+}
 
 class StubRlProvider final : public cyxwiz::INeuralNetworkProvider {
 public:
@@ -55,6 +72,12 @@ public:
         cyxwiz::NeuralCapability capability;
         if (request.op == cyxwiz::NeuralOp::MlpForward && request.batch == kDeclinedRows) {
             capability.detail = kDeclineReason;
+            return capability;
+        }
+        const bool mlp = request.op == cyxwiz::NeuralOp::MlpForward || request.op == cyxwiz::NeuralOp::MlpBackward;
+        if (mlp && g_work_limit > 0 && Work(request) > g_work_limit) {
+            capability.reason = cyxwiz::BackendFallbackReason::OpenclProviderAboveRetentionCeiling;
+            capability.detail = "the stub takes up to " + std::to_string(g_work_limit) + " rows x weights";
             return capability;
         }
         switch (request.op) {
@@ -281,6 +304,108 @@ void CheckPpo(const cyxwiz::Tensor& want_advantages, const cyxwiz::Tensor& want_
           "a Strict failure leaves the op on the provider for a later run: " + Describe());
 }
 
+// A network's chain as the plan reads it
+cyxwiz::NeuralOpRequest ChainRequest(const std::vector<size_t>& widths) {
+    cyxwiz::NeuralOpRequest chain;
+    chain.mlp_layers = widths.size() - 1;
+    for (size_t l = 0; l < widths.size(); ++l) chain.mlp_widths[l] = widths[l];
+    chain.mlp_activations[0] = cyxwiz::NeuralActivation::Tanh;
+    return chain;
+}
+
+// The run's plan, from every call it sends, beside Compile's for the same calls
+void CheckPlans() {
+    // PPO's policy 4-8-2 (48 weights) and value network 4-8-1 (40): 8 copies,
+    // 32 steps, minibatches of 64. Its calls: both forwards at 8 rows (704),
+    // the value network's at 8 (320), both forwards kept at 64 (5,632) and both
+    // backwards at 64 (5,632); alone at 64, the policy's 3,072, the value's 2,560
+    auto policy = Network();
+    cyxwiz::SequentialModel value;
+    value.Add<cyxwiz::LinearModule>(4, 8, true);
+    value.Add<cyxwiz::TanhModule>();
+    value.Add<cyxwiz::LinearModule>(8, 1, true);
+    const cyxwiz::rl::LearnerNetworks ppo = cyxwiz::rl::PpoNetworkCalls(8, 32, 64);
+    Check(ppo.calls.size() == 4 && ppo.one_by_one, "PPO sends four kinds of call and can split its pair");
+    const std::vector<cyxwiz::NeuralOpRequest> chains{ChainRequest({4, 8, 2}), ChainRequest({4, 8, 1})};
+    const cyxwiz::NeuralDeviceTarget target = cyxwiz::CaptureCurrentNeuralDeviceTarget();
+    using Launch = cyxwiz::FusedMlp::Plan::Launch;
+    const auto plan = [&](size_t limit, const cyxwiz::rl::LearnerNetworks& learner) {
+        g_work_limit = limit;
+        auto planned = cyxwiz::FusedMlp::PlanFor({&policy, &value}, learner.calls, learner.one_by_one);
+        const auto forecast = cyxwiz::FusedMlp::PlanChains(chains, learner.calls, target, learner.one_by_one);
+        Check(forecast.launch == planned.plan.launch && forecast.refusal.text == planned.plan.refusal.text &&
+                  forecast.refused == planned.plan.refused,
+              "Compile's forecast asks the same questions and gets the run's answer (limit " + std::to_string(limit) +
+                  "): " + planned.plan.refusal.text + " / " + forecast.refusal.text);
+        g_work_limit = 0;
+        return planned;
+    };
+
+    // Every call taken: both networks in one launch
+    auto together = plan(0, ppo);
+    Check(together.plan.launch == Launch::Together && together.networks.size() == 2 &&
+              together.plan.provider_id == kStub && together.networks[0]->ProviderId() == kStub,
+          "every call taken: the pair in one launch, on the stub");
+
+    // The pair's minibatch over the limit, each network's under it: one by one
+    auto one_by_one = plan(4000, ppo);
+    Check(one_by_one.plan.launch == Launch::OneByOne && one_by_one.networks.size() == 2,
+          "the pair declined, each network taken: one by one");
+
+    // A network's own minibatch over it: ArrayFire for both, before the run,
+    // with the stub's reason and the network it is about; the rollout's calls
+    // (under the limit) do not split the plan
+    events.clear();
+    auto declined = plan(2000, ppo);
+    const std::string which = cyxwiz::rl::NetworksNamed(ppo, declined.plan.refused);
+    const std::string words = which + ": " + declined.plan.refusal.text;
+    Check(declined.plan.launch == Launch::ArrayFire && declined.networks.empty(),
+          "a network's minibatch declined: ArrayFire for the run");
+    Check(words == std::string("policy network: ") + kStub + " declined this network: the stub takes up to 2000 rows x weights",
+          "in the declined wording, naming the network and the stub's reason: " + words);
+    Check(declined.plan.refusal.reason == "opencl_provider_above_retention_ceiling" && !declined.plan.refusal.no_provider,
+          "with the stub's reason code: " + declined.plan.refusal.reason);
+    Check(declined.plan.declined.op == cyxwiz::NeuralOp::MlpForward && declined.plan.declined.batch == 64 &&
+              declined.plan.declined.training,
+          "the declined call is the minibatch's kept forward, at its 64 rows");
+    bool told = false;
+    for (const auto& e : events)
+        told |= e.layer == "fused MLP" && e.outcome == cyxwiz::NeuralDispatchOutcome::Declined;
+    Check(told, "the run's observer is told of the declined call: " + Describe());
+
+    // A learner that cannot split its pairs (SAC, TD3): the pair declined is
+    // ArrayFire, naming both networks
+    cyxwiz::rl::LearnerNetworks pairs_only = ppo;
+    pairs_only.one_by_one = false;
+    auto whole = plan(4000, pairs_only);
+    const std::string both = cyxwiz::rl::NetworksNamed(pairs_only, whole.plan.refused);
+    Check(whole.plan.launch == Launch::ArrayFire &&
+              both + ": " + whole.plan.refusal.text ==
+                  std::string("policy network and value network: ") + kStub +
+                      " declined these networks in one launch: the stub takes up to 4000 rows x weights",
+          "a learner that sends its pairs whole: ArrayFire, both named: " + both + ": " + whole.plan.refusal.text);
+
+    // Rows are a maximum: a short last minibatch of a taken plan is taken too
+    g_work_limit = 5632;
+    auto at_limit = cyxwiz::FusedMlp::PlanFor({&policy, &value}, ppo.calls, ppo.one_by_one);
+    Check(at_limit.plan.launch == Launch::Together, "the pair at exactly the limit is taken");
+    if (at_limit.plan.launch == Launch::Together) {
+        cyxwiz::NeuralOpRequest shorter = chains[0];  // the pair's backward, at fewer rows
+        shorter.op = cyxwiz::NeuralOp::MlpBackward;
+        shorter.target = target;
+        shorter.device_resident = true;
+        shorter.dtype = cyxwiz::DataType::Float32;
+        shorter.training = true;
+        shorter.batch = 17;
+        shorter.mlp_networks = 2;
+        shorter.mlp2_layers = chains[1].mlp_layers;
+        for (size_t l = 0; l <= chains[1].mlp_layers; ++l) shorter.mlp2_widths[l] = chains[1].mlp_widths[l];
+        Check(cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(shorter) != nullptr,
+              "a 17-row last minibatch of the planned pair is taken");
+    }
+    g_work_limit = 0;
+}
+
 // On a GPU route with a provider that runs the fused MLP: Ran
 void CheckRanOnDevice() {
     auto model = Network();
@@ -317,6 +442,7 @@ int main() {
         registry.UnregisterForTesting(kStub);
         registry.Register(std::make_shared<StubRlProvider>());
         CheckFusedMlp();
+        CheckPlans();
         CheckAdam();
         CheckPpo(want_advantages, want_returns);
         registry.UnregisterForTesting(kStub);

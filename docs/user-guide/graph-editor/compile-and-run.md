@@ -143,7 +143,8 @@ need to switch to **Local Training** to train.
 
 While training, the Studio bar shows **Epoch N / M**, **Pause** (it pauses
 after the current step; **Resume** goes on) and **Stop**. The same are in
-the **Train** menu and on the Training Dashboard.
+the **Train** menu and on the Training Dashboard. A run waiting for another
+run's GPU has not started, so it offers no **Pause**.
 
 When **Train** is greyed, hover it for the reason, for example "Train waits
 while a Data Input is loading its data. It can start when that ends." or

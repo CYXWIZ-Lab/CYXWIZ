@@ -62,6 +62,31 @@ inline std::string ContractError(const NeuralOpRequest& r) {
     return {};
 }
 
+// "" when the device buffers match the request, else why:
+//   Conv2dForward   X, Wt[, B] -> Y
+//   Conv2dBackward  X, Wt, dY -> dX, dWt[, dB]
+inline std::string BufferError(const NeuralOpRequest& r, const NeuralDeviceOpBuffers& buffers) {
+    const Geometry g = GeometryOf(r);
+    const auto& in = buffers.inputs;
+    const auto& out = buffers.outputs;
+    const size_t bias = r.conv_bias ? 1 : 0;
+    if (r.op == NeuralOp::Conv2dForward) {
+        if (in.size() != 2 + bias || out.size() != 1 || in[0].elements != g.InputElements() ||
+            in[1].elements != g.WeightElements() || (bias && in[2].elements != static_cast<size_t>(g.Cout)) ||
+            out[0].elements != g.OutputElements()) {
+            return "conv2d_forward buffers do not match the request (X, Wt[, B] -> Y)";
+        }
+        return {};
+    }
+    if (in.size() != 3 || out.size() != 2 + bias || in[0].elements != g.InputElements() ||
+        in[1].elements != g.WeightElements() || in[2].elements != g.OutputElements() ||
+        out[0].elements != g.InputElements() || out[1].elements != g.WeightElements() ||
+        (bias && out[2].elements != static_cast<size_t>(g.Cout))) {
+        return "conv2d_backward buffers do not match the request (X, Wt, dY -> dX, dWt[, dB])";
+    }
+    return {};
+}
+
 // Samples per pass so a column matrix stays within ~128 MB (at least one).
 inline int Chunk(const Geometry& g) {
     constexpr size_t kMaxColumnFloats = size_t{32} << 20;

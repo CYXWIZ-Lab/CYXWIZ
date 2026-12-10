@@ -204,17 +204,17 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
     // fails stays on ArrayFire until the run ends, as a fused network and the
     // joint Adam step do. The next run starts on the provider again.
     const ScopedPpoProviderRun ppo_run;
-    FusedMlp::Refusal policy_refusal, value_refusal;
-    policy_fused_ = FuseNetwork(*policy_, policy_refusal);
-    value_fused_ = FuseNetwork(*value_, value_refusal);
-    if (policy_fused_ && value_fused_) {
-        network_route_ = FusedNetworkRoute(*policy_fused_);
-    } else {
-        const bool policy_refused = !policy_fused_;
-        policy_fused_.reset();  // both or neither: one path to report
-        value_fused_.reset();
-        network_route_ = policy_refused ? ArrayFireNetworkRoute(policy_refusal, "policy network")
-                                        : ArrayFireNetworkRoute(value_refusal, "value network");
+    // Planned once from every call the run sends (learner_networks.h): both
+    // networks in one launch, one by one when the provider declines the pair,
+    // or both on ArrayFire (one path to report)
+    PlannedNetworks planned = PlanNetworks(PpoNetworkCalls(n, steps, static_cast<size_t>(config_.batch_size)),
+                                           {policy_.get(), value_.get()});
+    network_route_ = planned.route;
+    policy_fused_.reset();
+    value_fused_.reset();
+    if (!planned.fused.empty()) {
+        policy_fused_ = std::move(planned.fused[0]);
+        value_fused_ = std::move(planned.fused[1]);
     }
     spdlog::info("PPO: the networks run as {}", network_route_.text);
     const auto forward = [this](IExecutableModel& model, std::unique_ptr<FusedMlp>& fused, const Tensor& x,
@@ -260,9 +260,10 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
     };
     // Both networks over the same rows (the rollout's observations, a
     // minibatch): one launch forward and two backward for the two when both
-    // are fused (TOFIX206 3.2 B2). A failed pair call leaves each network on
-    // its own launches (and its own fallback) from then on.
-    bool pair_ok = true;
+    // are fused (TOFIX206 3.2 B2), unless the plan sends them one by one. A
+    // failed pair call leaves each network on its own launches (and its own
+    // fallback) from then on.
+    bool pair_ok = !planned.one_by_one;
     const auto unpair = [&pair_ok](const std::exception& e) {
         RethrowProviderRouteError(e);
         spdlog::warn("PPO: the two networks in one launch failed ({}); one network per launch from now on", e.what());

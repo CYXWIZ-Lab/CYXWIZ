@@ -233,10 +233,14 @@ void CheckWhileRunning() {
         Same(h.pill, "Waiting for the GPU", "waiting: pill");
         Same(h.where_line, f.waiting, "waiting: says why");
         Check(h.where_tone == Tone::Caution, "waiting: caution");
+        Check(!h.pause_offered, "waiting: Stop only");
+        f.paused = true;
+        Check(BuildHeader(f).pause_offered, "paused before the wait keeps Resume");
     }
     {
         std::vector<Update> u = Updates();
         RunFacts f = Training(u);
+        Check(BuildHeader(f).pause_offered, "training: Pause offered");
         f.paused = true;
         Same(BuildHeader(f).pill, "Paused", "paused: pill");
     }
