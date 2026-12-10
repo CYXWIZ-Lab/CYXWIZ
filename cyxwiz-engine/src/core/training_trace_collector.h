@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -243,6 +244,10 @@ inline void RemoveLegacyNonAttentionTaskWarnings(
 
 } // namespace training_trace_detail
 
+// persist_every_n_events: a routine write of the trace file every N events,
+// made by the collector's writer thread, off the recording (training)
+// thread. Failures, warnings, run start and end, checkpoints and the
+// other forced writes are on disk when the recording call returns.
 struct TrainingTraceSettings {
     bool persist_enabled = true;
     int persist_every_n_events = 1000;
@@ -252,6 +257,10 @@ struct TrainingTraceSettings {
 class TrainingTraceCollector {
 public:
     static TrainingTraceCollector& Instance();
+    // Writes what the writer thread still holds, then stops it.
+    ~TrainingTraceCollector();
+    TrainingTraceCollector(const TrainingTraceCollector&) = delete;
+    TrainingTraceCollector& operator=(const TrainingTraceCollector&) = delete;
 
     void StartRun(const std::string& run_id);
     // Rebind an active preparation trace to the runtime's canonical run ID
@@ -363,14 +372,23 @@ public:
     void Configure(const TrainingTraceSettings& settings);
     TrainingTraceSettings GetSettings() const;
     TrainingTraceSummary Snapshot() const;
+    // Returns when the trace file holds every snapshot handed to the writer
+    // thread so far (a routine write still being made included).
+    void FlushPersistedTrace();
     static TrainingTraceSummary LatestTrace();
     static std::optional<TrainingTraceSummary> LoadLastTrace();
 
 private:
-    TrainingTraceCollector() = default;
+    // Writes the trace file (training_trace_collector.cpp).
+    class FileWriter;
 
+    TrainingTraceCollector();
+
+    // Snapshot() before the run-level fields derived from its events.
+    TrainingTraceSummary SnapshotLocked() const;
+    // A forced write is on disk when this returns; a routine one (every
+    // persist_every_n_events events) goes to the writer thread.
     void MaybePersistLocked(bool force);
-    void WriteLocked() const;
     // Milliseconds since StartRun (an atomic start: events are stamped from
     // several threads, some outside the lock).
     double RunMsLocked() const;
@@ -408,6 +426,11 @@ private:
     uint64_t declared_output_boundary_count_ = 0;
     TrainingTraceSettings settings_;
     size_t events_since_write_ = 0;
+    // Numbers the snapshots handed to writer_, in recording order (under
+    // mutex_): the writer never writes one older than a write it has made.
+    uint64_t write_sequence_ = 0;
+    // Its own locks (training_trace_collector.cpp); set once, never null.
+    const std::unique_ptr<FileWriter> writer_;
 };
 
 // The run's provider dispatch observer (ScopedNeuralDispatchObserver):

@@ -9459,6 +9459,18 @@ if(WIN32)
 endif()
 set_target_properties(test_crash_heartbeat_atomic PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# The training trace's file writer: routine writes off the recording thread,
+# forced writes on disk at once and never replaced by an older snapshot, a
+# write pending at a run's start or the process's end kept.
+add_executable(test_training_trace_writer tests/test_training_trace_writer.cpp src/core/child_process.cpp)
+target_link_libraries(test_training_trace_writer PRIVATE cyxwiz-training-core)
+target_include_directories(test_training_trace_writer PRIVATE src)
+if(WIN32)
+    target_compile_definitions(test_training_trace_writer PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+endif()
+set_target_properties(test_training_trace_writer PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME TrainingTraceWriter COMMAND test_training_trace_writer)
+
 add_executable(test_async_task_lifecycle tests/test_async_task_lifecycle.cpp
     src/core/async_task_manager.cpp src/core/training_trace_collector.cpp
     src/core/crash_run_recorder.cpp src/core/runtime_log_store.cpp src/core/runtime_log_category.cpp)

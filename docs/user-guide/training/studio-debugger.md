@@ -129,7 +129,7 @@ opens:
 | VIEW | **Wide inspector** | Widens the inspector on the right. |
 | VIEW | **Reset pane sizes** | Puts the inspector and the timeline back to their first sizes and hides the timeline. |
 | TRACE CAPTURE | **Persist training trace to disk** | Writes the training trace to disk while training runs, so a crash leaves evidence. |
-| TRACE CAPTURE | **Write every N events** | How often it writes (at least 1). Lower gives better crash evidence; higher writes less. |
+| TRACE CAPTURE | **Write every N events** | How often it writes (at least 1). These routine writes are made beside training, so they do not slow its steps; a warning, a failure, a checkpoint and the run's start and end are written at once. Lower gives better crash evidence; higher writes less. |
 | TRACE CAPTURE | **Keep recent events** | How many recent trace events stay in memory, 20 to 5,000. |
 | SESSION | **Clear current session** | Clears the run shown in the debugger. Greyed while a run is active. |
 
