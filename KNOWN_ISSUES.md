@@ -37,13 +37,6 @@ Last updated: 2026-12-10.
 - **GPUs without float64 compute analysis in float32** (for example Intel Iris Xe). Results agree
   with the references to float32 precision. For float64, use NVIDIA CUDA or OpenCL, or the CPU.
 
-## Training
-
-- **A graph with a BatchNorm stops after some epochs on NVIDIA OpenCL** ("BatchNormModule::Forward
-  failed on the ArrayFire device", a `ptxas` "Kernel parameter size" message; seen on a GeForce
-  GTX 1050 Ti). This version fixes the cause found, not yet confirmed on that GPU; until it is,
-  train such a graph on the CPU route (File > Preferences... > Devices).
-
 ## Text
 
 - **Right-to-left text is joined only in the dashboard and plots.** Read Arabic values in a
