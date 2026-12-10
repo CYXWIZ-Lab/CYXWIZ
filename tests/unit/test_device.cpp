@@ -31,10 +31,10 @@
 #include <arrayfire.h>
 
 namespace {
-// ArrayFire's backend and device, and the process device record (a committed
-// selection records its device even when a run then falls back), as they
-// were when the case began.
 class ArrayFireStateGuard {
+    // Puts back ArrayFire's backend and device, and the process device record
+    // (a committed selection records its device even when a run then falls
+    // back), as they were when the case began.
 public:
     ArrayFireStateGuard()
         : backend_(af::getActiveBackend()), device_(af::getDevice()),
