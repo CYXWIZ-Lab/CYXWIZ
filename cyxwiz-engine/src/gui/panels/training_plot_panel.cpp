@@ -1075,8 +1075,11 @@ void TrainingPlotPanel::SetTrainingComplete(
     checkpoint_step_ = metrics.restored_checkpoint_step;
     active_model_provenance_ = metrics.active_model_provenance;
     has_checkpoint_validation_metrics_ = metrics.has_validation_metrics;
-    checkpoint_val_loss_ = metrics.val_loss;
-    checkpoint_val_accuracy_ = metrics.val_accuracy;
+    // The restored best's figures, not the last epoch's (the header names
+    // the checkpoint's epoch beside them).
+    const bool restored = metrics.active_model_provenance == "restored_best_checkpoint";
+    checkpoint_val_loss_ = restored ? metrics.restored_checkpoint_val_loss : metrics.val_loss;
+    checkpoint_val_accuracy_ = restored ? metrics.restored_checkpoint_val_accuracy : metrics.val_accuracy;
     active_checkpoint_loaded_ = false;
     if (metrics.train_sample_count > 0) {
         run_train_rows_ = metrics.train_sample_count;

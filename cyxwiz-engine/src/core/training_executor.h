@@ -97,6 +97,10 @@ struct TrainingRunLive {
     std::string checkpoint_used;
     int restored_checkpoint_epoch = 0;
     int restored_checkpoint_step = 0;
+    // The restored best's own validation figures (val_loss / val_accuracy
+    // above stay the last epoch's).
+    float restored_checkpoint_val_loss = 0.0f;
+    float restored_checkpoint_val_accuracy = 0.0f;
     std::string active_model_provenance;
 
     // Token-level sequence tagging metrics. For sequence training,

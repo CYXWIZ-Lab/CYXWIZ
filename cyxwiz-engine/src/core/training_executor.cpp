@@ -1895,12 +1895,16 @@ void TrainingExecutor::Train(
                 final_metrics.checkpoint_used = best_checkpoint;
                 final_metrics.restored_checkpoint_epoch = restored->epoch;
                 final_metrics.restored_checkpoint_step = restored->global_step;
+                final_metrics.restored_checkpoint_val_loss = restored->val_loss;
+                final_metrics.restored_checkpoint_val_accuracy = restored->val_accuracy;
                 final_metrics.active_model_provenance =
                     "restored_best_checkpoint";
                 UpdateMetrics([&](TrainingMetrics& m) {
                     m.checkpoint_used = best_checkpoint;
                     m.restored_checkpoint_epoch = restored->epoch;
                     m.restored_checkpoint_step = restored->global_step;
+                    m.restored_checkpoint_val_loss = restored->val_loss;
+                    m.restored_checkpoint_val_accuracy = restored->val_accuracy;
                     m.active_model_provenance =
                         "restored_best_checkpoint";
                     m.learning_rate = active_learning_rate;

@@ -645,6 +645,11 @@ void CheckGraphTrainingKeepsBestCheckpoint() {
               final_metrics.active_model_provenance == "restored_best_checkpoint",
           "the graph model's best checkpoint is kept and restored (" + final_metrics.active_model_provenance +
               ", epoch " + std::to_string(final_metrics.restored_checkpoint_epoch) + ")");
+    Check(!final_metrics.val_loss_history.empty() &&
+              final_metrics.restored_checkpoint_val_loss == final_metrics.val_loss_history.front() &&
+              final_metrics.restored_checkpoint_val_accuracy == final_metrics.val_accuracy_history.front(),
+          "the restored best reports its own validation figures (epoch 1's), not the last epoch's (" +
+              std::to_string(final_metrics.restored_checkpoint_val_loss) + ")");
 
     // A second run starts from that checkpoint and leaves biases out of weight
     // decay: both work on a graph with branches, not only on a layer stack.
