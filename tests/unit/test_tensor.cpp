@@ -291,6 +291,7 @@ TEST_CASE("Tensor transpose keeps Float32 ArrayFire output device-resident", "[t
 }
 
 TEST_CASE("Tensor dim transpose keeps Float64 ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {
         1.0, 2.0, 3.0,
         4.0, 5.0, 6.0
@@ -396,6 +397,7 @@ TEST_CASE("Tensor permute reorders arbitrary dimensions", "[tensor]") {
 }
 
 TEST_CASE("Tensor permute validates dimensions and preserves dtype", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {1.0, 2.0, 3.0, 4.0};
     cyxwiz::Tensor t({1, 2, 2}, data, cyxwiz::DataType::Float64);
 
@@ -582,6 +584,7 @@ TEST_CASE("Tensor scalar reductions keep Float32 ArrayFire output device-residen
 }
 
 TEST_CASE("Tensor scalar reductions keep Float64 ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {1.0, -2.0, 3.0, 4.0};
     cyxwiz::Tensor input(af::array(4, data));
 
@@ -663,6 +666,7 @@ TEST_CASE("Tensor 2D dimension reductions keep Float32 ArrayFire output device-r
 }
 
 TEST_CASE("Tensor 2D dimension reductions keep Float64 ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {
         1.0, 2.0, 3.0,
         4.0, 5.0, 6.0
@@ -698,6 +702,7 @@ TEST_CASE("Tensor 2D dimension reductions keep Float64 ArrayFire output device-r
 }
 
 TEST_CASE("Tensor 2D variance reductions keep Float64 ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {
         1.0, 2.0, 3.0,
         4.0, 5.0, 6.0
@@ -854,6 +859,7 @@ TEST_CASE("Tensor dot keeps Float32 ArrayFire vector output device-resident", "[
 }
 
 TEST_CASE("Tensor dot keeps Float64 row-wise ArrayFire output device-resident", "[tensor][arrayfire]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double left_data[] = {
         1.0, 2.0, 3.0,
         4.0, 5.0, 6.0
@@ -1058,6 +1064,7 @@ TEST_CASE("Tensor unary real math keeps Float32 ArrayFire output device-resident
 }
 
 TEST_CASE("Tensor preserving unary and scalar ops keep Float64 ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {-2.0, 0.0, 3.0};
     cyxwiz::Tensor input(af::array(3, data));
 
@@ -1089,6 +1096,7 @@ TEST_CASE("Tensor preserving unary and scalar ops keep Float64 ArrayFire output 
 }
 
 TEST_CASE("Tensor tensor pow keeps matching Float64 ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double base_data[] = {2.0, 3.0, 4.0};
     double exponent_data[] = {3.0, 2.0, 0.5};
     cyxwiz::Tensor base(af::array(3, base_data));
@@ -1171,6 +1179,7 @@ TEST_CASE("Tensor comparison keeps Float32 ArrayFire output device-resident", "[
 }
 
 TEST_CASE("Tensor scalar comparison keeps Float64 ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {1.0, 2.5, 4.0};
     cyxwiz::Tensor input(af::array(3, data));
 
@@ -1188,6 +1197,7 @@ TEST_CASE("Tensor scalar comparison keeps Float64 ArrayFire output device-reside
 }
 
 TEST_CASE("Tensor comparisons broadcast and support mixed dtypes", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     int32_t left_data[] = {
         1, 2, 3,
         4, 5, 6
@@ -1263,6 +1273,7 @@ TEST_CASE("Tensor logical operators keep matching Float32 ArrayFire output devic
 }
 
 TEST_CASE("Tensor logical operators broadcast and support mixed dtypes", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     int32_t left_data[] = {
         0, 2, -3,
         4, 0, 6
@@ -1366,6 +1377,7 @@ TEST_CASE("Tensor 2D expand keeps Float32 ArrayFire output device-resident", "[t
 }
 
 TEST_CASE("Tensor 2D broadcast to keeps Float64 ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {
         1.0,
         2.0
@@ -1456,6 +1468,7 @@ TEST_CASE("Tensor typed accessors preserve native integer values", "[tensor]") {
 }
 
 TEST_CASE("Tensor typed accessors support floating point tensors", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {1.25, 2.5, 3.75, 4.125};
     cyxwiz::Tensor t({2, 2}, data, cyxwiz::DataType::Float64);
 
@@ -1523,6 +1536,7 @@ TEST_CASE("Tensor 2D slice keeps Float32 row output device-resident", "[tensor]"
 }
 
 TEST_CASE("Tensor 2D slice keeps Float64 stepped column output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {
         0.0, 1.0, 2.0, 3.0,
         4.0, 5.0, 6.0, 7.0,
@@ -1603,6 +1617,7 @@ TEST_CASE("Tensor 2D index select keeps Float32 row output device-resident", "[t
 }
 
 TEST_CASE("Tensor 2D index select keeps Float64 column output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {
         0.0, 1.0, 2.0, 3.0,
         4.0, 5.0, 6.0, 7.0,
@@ -1693,6 +1708,7 @@ TEST_CASE("Tensor cat keeps Float32 row concat output device-resident", "[tensor
 }
 
 TEST_CASE("Tensor cat keeps Float64 column concat output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double a_data[] = {
         1.0, 2.0,
         3.0, 4.0
@@ -1759,6 +1775,7 @@ TEST_CASE("Tensor stack inserts a new dimension", "[tensor]") {
 }
 
 TEST_CASE("Tensor stack keeps 1D ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     float a_data[] = {1.0f, 2.0f};
     float b_data[] = {3.0f, 4.0f};
     cyxwiz::Tensor a(af::array(2, a_data));
@@ -1805,6 +1822,7 @@ TEST_CASE("Tensor stack keeps 1D ArrayFire output device-resident", "[tensor]") 
 }
 
 TEST_CASE("Tensor stack keeps 2D ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     float a_data[] = {
         1.0f, 2.0f, 3.0f,
         4.0f, 5.0f, 6.0f
