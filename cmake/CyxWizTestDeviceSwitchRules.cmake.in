@@ -114,12 +114,10 @@ while(_cyxwiz_pending_files)
         if(_cyxwiz_props MATCHES "(^| )SKIP_RETURN_CODE \"?([0-9]+)")
             set(_cyxwiz_skip_code "${CMAKE_MATCH_2}")
         endif()
+        # ctest adds to a test's ENVIRONMENT_MODIFICATION instead of replacing
+        # it, so the test's own entries (an oracle's LibTorch PATH) stay; only
+        # the hiding entries are added here.
         set(_cyxwiz_modification)
-        if(_cyxwiz_props MATCHES "(^| )ENVIRONMENT_MODIFICATION \"([^\"]*)\"")
-            string(REPLACE "<semicolon>" ";" _cyxwiz_modification "${CMAKE_MATCH_2}")
-            string(REPLACE "<open>" "[" _cyxwiz_modification "${_cyxwiz_modification}")
-            string(REPLACE "<close>" "]" _cyxwiz_modification "${_cyxwiz_modification}")
-        endif()
 
         # This test's switch and the stacks it hides (an unknown value hides
         # them all; the switch itself then stops the test).

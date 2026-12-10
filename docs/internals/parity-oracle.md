@@ -119,6 +119,12 @@ ctest --test-dir build -C Release -L oracle           # every registered device
 ctest --test-dir build -C Release -L oracle -L cuda   # one device
 ```
 
+`test_computation_truth_transformer_primitives` also compares with LibTorch
+live in a Release build that found it (`CYXWIZ_HAS_PYTORCH`). Its ctest
+entries put LibTorch's `lib` folder first on `PATH`. To run it by hand on
+Windows, put that folder on `PATH` yourself, or it stops at start with
+`0xc0000135` (a DLL was not found).
+
 ## The oracle's own checks
 
 - `oracle_coverage` (`scripts/checks/check_oracle_coverage.py`): reads every

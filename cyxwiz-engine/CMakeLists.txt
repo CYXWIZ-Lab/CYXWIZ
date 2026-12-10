@@ -10019,10 +10019,26 @@ function(cyxwiz_oracle_test target)
         target_compile_definitions(${target} PRIVATE CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
     endif()
 
+    # A test that links LibTorch finds torch_cpu.dll and the rest through PATH
+    # on Windows: its ctest entries put LibTorch's lib folder first. (Copying
+    # the DLLs beside the test would put LibTorch in bin/, next to the
+    # Engine's own DLLs.) Run by hand, the test needs that folder on PATH too.
+    set(_path_modification)
+    if(WIN32 AND TORCH_LIBRARY)
+        get_target_property(_links ${target} LINK_LIBRARIES)
+        if("${_links}" MATCHES "(^|;|/)torch(\\.lib)?(;|$)")
+            get_filename_component(_torch_lib_dir "${TORCH_LIBRARY}" DIRECTORY)
+            set(_path_modification "PATH=path_list_prepend:${_torch_lib_dir}")
+        endif()
+    endif()
+
     string(REGEX REPLACE "^test_" "" _short "${target}")
     if(target IN_LIST CYXWIZ_ORACLE_HOST_TESTS)
         add_test(NAME oracle_${_short} COMMAND ${target})
         set_tests_properties(oracle_${_short} PROPERTIES LABELS "oracle;cpu;host")
+        if(_path_modification)
+            set_tests_properties(oracle_${_short} PROPERTIES ENVIRONMENT_MODIFICATION "${_path_modification}")
+        endif()
         return()
     endif()
 
@@ -10041,6 +10057,9 @@ function(cyxwiz_oracle_test target)
         set_tests_properties(${_name} PROPERTIES
             LABELS "oracle;${_device}"
             ENVIRONMENT "CYXWIZ_TEST_ARRAYFIRE_BACKEND=${_device}")
+        if(_path_modification)
+            set_tests_properties(${_name} PROPERTIES ENVIRONMENT_MODIFICATION "${_path_modification}")
+        endif()
         if(NOT _device STREQUAL "cpu")
             set_tests_properties(${_name} PROPERTIES RESOURCE_LOCK gpu)
         endif()
