@@ -113,6 +113,36 @@ size_t PredictorWrong(const std::shared_ptr<arrow::Table>& t, const std::string&
     return wrong;
 }
 
+// `table` with x1 and x2 as (x - mean) / std of `train`'s (a Standard Scaler
+// fitted on the training rows); `mean_std` gets the four numbers.
+std::shared_ptr<arrow::Table> Standardized(const std::shared_ptr<arrow::Table>& train, const std::shared_ptr<arrow::Table>& table,
+                                           std::vector<double>& mean_std) {
+    mean_std.clear();
+    auto out = table;
+    for (const char* name : {"x1", "x2"}) {
+        const auto values = [](const std::shared_ptr<arrow::Table>& t, const char* column) {
+            const auto chunk = std::static_pointer_cast<arrow::DoubleArray>(t->GetColumnByName(column)->chunk(0));
+            return std::vector<double>(chunk->raw_values(), chunk->raw_values() + chunk->length());
+        };
+        const auto fit = values(train, name);
+        double mean = 0, var = 0;
+        for (double v : fit) mean += v;
+        mean /= static_cast<double>(fit.size());
+        for (double v : fit) var += (v - mean) * (v - mean);
+        const double sd = std::sqrt(var / static_cast<double>(fit.size()));
+        mean_std.push_back(mean);
+        mean_std.push_back(sd);
+        std::vector<double> scaled;
+        for (double v : values(table, name)) scaled.push_back((v - mean) / sd);
+        arrow::DoubleBuilder b;
+        std::shared_ptr<arrow::Array> array;
+        Check(b.AppendValues(scaled).ok() && b.Finish(&array).ok(), "scaled column");
+        const int at = out->schema()->GetFieldIndex(name);
+        out = *out->SetColumn(at, arrow::field(name, arrow::float64()), std::make_shared<arrow::ChunkedArray>(array));
+    }
+    return out;
+}
+
 }  // namespace
 
 int main() {
@@ -170,6 +200,67 @@ int main() {
         const Prepared t = run(model, moons_train, nullptr, "label", "SVM Classifier");
         Check(t.boundary && !t.boundary->test_rows && t.boundary->points.size() == 320 && Has(t.boundary->notice, "No test rows yet"),
               "no test rows: the 320 training rows");
+    }
+
+    // A Standard Scaler fitted on the training rows before the SVM (TOFIX253
+    // 1.6): real units, each grid point through the scaler; the same wrong
+    // rows as the predictor on the scaled test rows. Not exact: scaled axes.
+    {
+        std::vector<double> ms;
+        const auto train = Standardized(moons_train, moons_train, ms);
+        const auto test = Standardized(moons_train, moons_test, ms);
+        SVMClassifierOperator op;
+        const fs::path model = tmp / "svm_scaled.json";
+        const auto tested = FitAndTest(op, {{"target_col", "label"}, {"C", "3"}}, model, train, test, "SVM on scaled rows");
+        BoundarySource src;
+        src.model_path = model.string();
+        src.model_node = "SVM Classifier";
+        src.target_column = "label";
+        src.fit_rows = train;
+        src.test_rows = tested;
+        src.test_node = "Classic Model Predictor";
+        src.before_model = "Standard Scaler, fitted on the training rows";
+        src.steps_word = "the scaler";
+        src.real_units = true;
+        src.fit_raw_rows = moons_train;
+        src.test_raw_rows = moons_test;
+        int calls = 0;
+        src.to_model = [ms, &calls](const std::vector<std::string>& features, const BoundaryMatrix& rows, BoundaryMatrix& out,
+                                    std::string&) {
+            ++calls;
+            out = rows;
+            for (auto& row : out)
+                for (size_t f = 0; f < features.size(); ++f) row[f] = (row[f] - ms[2 * f]) / ms[2 * f + 1];
+            return true;
+        };
+        PlotSpec spec;
+        spec.kind = Kind::DecisionBoundary;
+        const Prepared p = PrepareDecisionBoundary(spec, src, settings);
+        Check(p.problem.empty() && p.boundary, "real units: " + p.problem);
+        const BoundaryMap& m = *p.boundary;
+        Check(calls > 0 && m.wrong == PredictorWrong(tested, "label"), "real units: the predictor's wrong rows");
+        const auto x1 = [](const std::shared_ptr<arrow::Table>& t, size_t row) {
+            return std::static_pointer_cast<arrow::DoubleArray>(t->GetColumnByName("x1")->chunk(0))->Value(static_cast<int64_t>(row - 1));
+        };
+        Check(!m.points.empty() && m.points[0].x == x1(moons_test, m.points[0].row) && m.x_label == "x1",
+              "real units: the rows sit at the moons' own x1");
+        Check(m.before_model == "Standard Scaler, fitted on the training rows" && !m.scaled_axes, "before the model");
+        Check(m.before_note == "The grid is in real units: each grid point goes through the scaler, then the model. The "
+                               "axes read real x1 and x2.",
+              "real units note: " + m.before_note);
+
+        src.real_units = false;
+        src.to_model = nullptr;
+        src.before_model = "PCA, fitted on the training rows";
+        src.scaled_reason = "PCA cannot be undone exactly";
+        const Prepared q = PrepareDecisionBoundary(spec, src, settings);
+        Check(q.boundary && q.boundary->scaled_axes && q.boundary->x_label == "x1 (scaled)" &&
+                  q.boundary->y_label == "x2 (scaled)" && !q.boundary->points.empty() &&
+                  q.boundary->points[0].x == x1(test, q.boundary->points[0].row),
+              "not exact: the values the model sees, labelled scaled");
+        Check(q.boundary->before_note == "PCA cannot be undone exactly, so the axes show the values the model sees, labelled scaled." &&
+                  Has(q.boundary->caption, "The axes are scaled: the values the model sees, after PCA, fitted on the training rows."),
+              "not exact: the note and the caption say so");
     }
 
     // Logistic regression: 7 wrong; KNN (k 15): 3 wrong (scikit-learn: the same).

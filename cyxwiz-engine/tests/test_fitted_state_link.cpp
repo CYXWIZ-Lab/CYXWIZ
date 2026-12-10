@@ -19,6 +19,7 @@
 #include "../src/core/graph_document.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/pipeline_executor.h"
+#include "../src/core/plot/boundary_fitted_steps.h"
 
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
@@ -380,6 +381,23 @@ void CheckRun() {
           "the test Missing Value applied its source's values");
     Check(executor.ModelArtifacts().count(3) && executor.ModelArtifacts().at(3) == saved,
           "the State output carries the saved file");
+
+    // The decision boundary's grid goes through the same step with the same
+    // values (real units): visits scaled, spend left as it is.
+    {
+        const std::vector<plot::BoundaryStep> steps{
+            {NodeType::StandardScaler, "Standard Scaler", {{"columns", "visits"}}, saved}};
+        plot::BoundaryMatrix seen;
+        std::string error;
+        Check(plot::ApplyBoundarySteps(steps, {"visits", "spend"}, {{10, 5}, {0, 7}}, seen, error),
+              "grid points through the scaler: " + error);
+        Expect({seen[0][0], seen[1][0]}, Standardized({1, 2, 3, 6}, {10, 0}), "grid points get the training rows' scale");
+        Expect({seen[0][1], seen[1][1]}, {5, 7}, "a column the scaler does not touch");
+        Check(plot::StepKeepsRealUnits(NodeType::StandardScaler) && plot::StepKeepsRealUnits(NodeType::FillMissingValues) &&
+                  !plot::StepKeepsRealUnits(NodeType::PCANode) && !plot::StepKeepsRealUnits(NodeType::QuantileTransform),
+              "real units through shift-and-scale steps only");
+        Check(plot::BoundaryStepsWords(steps) == "Standard Scaler, fitted on the training rows", "the words");
+    }
 
     // Nothing changed: nothing fits again, the State keeps its file.
     Check(executor.ExecutePipeline(scale.dump()), "the run again: " + executor.GetLastError());

@@ -9,6 +9,7 @@
 #include "../../core/training_input_preparation.h"
 #include "../graph_training_launcher.h"
 #include "../../core/node_executors/tree_model_artifact.h"
+#include "../../core/plot/boundary_fitted_steps.h"
 #include "../../core/plot/plot_tree_model.h"
 #include "../../core/project_manager.h"
 
@@ -26,6 +27,44 @@
 namespace cyxwiz::plot {
 
 namespace {
+
+// The steps that fit on the trainer's rows (TOFIX253 1.6): their saved
+// values, and whether the grid can read real units through them.
+void AddStepsBeforeModel(
+    BoundarySource& boundary, const NodeResultPlan& plan, const PipelineExecutor& executor,
+    const std::function<std::shared_ptr<arrow::Table>(int, std::string*, int64_t*)>& result_of) {
+    if (plan.model_steps.empty()) return;
+    const auto facts = executor.GetNodeRunFacts();
+    std::vector<BoundaryStep> steps;
+    std::string reason;
+    bool saved = true;
+    for (const auto& s : plan.model_steps) {
+        BoundaryStep step{s.type, s.name, s.parameters, {}};
+        if (const auto f = facts.find(s.id); f != facts.end()) step.state_path = f->second.fitted_state;
+        saved = saved && !step.state_path.empty();
+        if (reason.empty() && !StepKeepsRealUnits(s.type)) reason = s.name + " cannot be undone exactly";
+        steps.push_back(std::move(step));
+    }
+    if (reason.empty() && !plan.model_steps_adjacent)
+        reason = "Another step sits between " + steps.back().name + " and the model";
+    if (reason.empty() && !saved) reason = "This run kept no fitted values of " + steps.front().name;
+    const bool one_scaler = steps.size() == 1 && steps.front().type != gui::NodeType::FillMissingValues;
+    boundary.before_model = BoundaryStepsWords(steps);
+    boundary.steps_word = one_scaler ? "the scaler" : "the steps";
+    if (!reason.empty()) {
+        boundary.scaled_reason = reason;
+        return;
+    }
+    boundary.fit_raw_rows = result_of(plan.model_raw_id, nullptr, nullptr);
+    if (!boundary.fit_raw_rows) {
+        boundary.scaled_reason = "The rows before " + steps.front().name + " were not kept";
+        return;
+    }
+    if (plan.test_id >= 0 && plan.test_raw_id >= 0) boundary.test_raw_rows = result_of(plan.test_raw_id, nullptr, nullptr);
+    boundary.real_units = true;
+    boundary.to_model = [steps](const std::vector<std::string>& features, const BoundaryMatrix& rows, BoundaryMatrix& out,
+                                std::string& error) { return ApplyBoundarySteps(steps, features, rows, out, error); };
+}
 
 // The table a plot reads (TOFIX154): a table in memory, or about this many
 // rows from row groups spread over a table kept on disk, or an image
@@ -385,6 +424,7 @@ void PlotNodeLane::Finish(Entry& e) {
                     boundary->test_prediction_column = e.plan.test_prediction;
                 }
                 boundary->image_data = e.plan.image_data;
+                AddStepsBeforeModel(*boundary, e.plan, *e.executor, result_of);
                 s.boundary = std::move(boundary);
                 s.table = table;
                 s.source_rows = rows;

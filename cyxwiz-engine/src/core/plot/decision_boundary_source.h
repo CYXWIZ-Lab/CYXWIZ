@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace arrow {
 class Table;
@@ -31,6 +32,20 @@ struct BoundarySource {
     std::string test_prediction_column;       // its prediction column (with target_column: the confusion matrix)
     std::string test_dataset;                 // its result's registry name (to open in Data Studio)
     bool image_data = false;                  // the rows come from images
+    // Steps that fit on the training rows before the model (TOFIX253 1.6).
+    // With `real_units` the rows are read before them (fit_raw_rows,
+    // test_raw_rows) and every grid point goes through `to_model` (the steps
+    // with their saved values) before the model: the axes read real units.
+    // Without, the axes show the values the model sees, labelled scaled, and
+    // `scaled_reason` says why ("PCA cannot be undone exactly").
+    std::string before_model;                 // "Standard Scaler, fitted on the training rows" ("": none)
+    std::string steps_word;                   // "the scaler", "the steps"
+    bool real_units = false;
+    std::string scaled_reason;
+    std::shared_ptr<arrow::Table> fit_raw_rows, test_raw_rows;
+    std::function<bool(const std::vector<std::string>& features, const BoundaryMatrix& rows, BoundaryMatrix& out,
+                       std::string& error)>
+        to_model;
 };
 
 // Loads a classic or tree model file. False with `problem` in words when it

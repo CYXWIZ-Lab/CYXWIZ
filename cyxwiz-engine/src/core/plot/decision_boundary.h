@@ -129,6 +129,10 @@ struct BoundaryMap {
     size_t held_row = 0;                 // Row: the row the values are from (1-based)
     bool held_typed = false;             // Row: a value was typed for at least one held feature
     std::vector<double> pc_variance;     // PCA map: PC1, PC2 shares in percent
+    // Steps that fit before the model (TOFIX253 1.6): their names, and how
+    // the axes read through them (real units, or scaled with the reason).
+    std::string before_model, before_note;
+    bool scaled_axes = false;
     // The words around the plot: the heading after the title, the line under
     // it, the caption under the plot, and a notice (no test rows) when set.
     std::string header, summary, caption, notice;

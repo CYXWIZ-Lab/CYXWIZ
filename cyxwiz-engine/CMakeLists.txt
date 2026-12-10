@@ -695,6 +695,7 @@ set(ENGINE_SOURCES
     src/gui/plot/plot_window_boundary.cpp
     src/core/plot/decision_boundary.cpp
     src/core/plot/decision_boundary_source.cpp
+    src/core/plot/boundary_fitted_steps.cpp
     src/gui/plot/plot_images_view.cpp
     src/gui/plot/column_picker.cpp
     src/core/plot/node_result_plan.cpp
@@ -3505,6 +3506,7 @@ add_test(NAME plugin_data_providers COMMAND test_plugin_data_providers WORKING_D
 # The PipelineExecutor and every operator it runs, without the GUI: the routing
 # test and the out-of-core benchmark (TOFIX154) build from this one list.
 set(CYXWIZ_PIPELINE_EXECUTOR_SOURCES
+    src/core/plot/boundary_fitted_steps.cpp
     src/core/plot/node_result_plan.cpp
     src/core/data_studio_presentation.cpp
     src/core/pipeline_type_names.cpp

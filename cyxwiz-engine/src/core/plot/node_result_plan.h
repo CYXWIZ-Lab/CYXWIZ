@@ -8,6 +8,7 @@
 #include "../graph_model.h"
 
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,22 @@ struct NodeResultPlan {
     std::string test_name;
     std::string test_prediction;  // that predictor's prediction column ("prediction" when not set)
     bool image_data = false;
+    // Steps that fit on the trainer's rows (TOFIX253 1.6): every node with a
+    // State output on the rows' way up from the trainer, rows first.
+    // `model_steps_adjacent`: they sit directly above the trainer, one after
+    // the other, so the rows reaching the first (`model_raw_id`'s) are the
+    // rows before all of them. `test_raw_id`: the node whose rows reach the
+    // predictor's Transform Only copies (the predictor's input without any).
+    struct FittedStep {
+        int id = -1;
+        gui::NodeType type = gui::NodeType::StandardScaler;
+        std::string name;
+        std::map<std::string, std::string> parameters;
+    };
+    std::vector<FittedStep> model_steps;
+    bool model_steps_adjacent = false;
+    int model_raw_id = -1;
+    int test_raw_id = -1;
     // The feeder is a Count / TF-IDF Vectorizer with sparse output (TOFIX134
     // P3, board 19): the Data Studio run cannot make it, so the lane loads the
     // Data Input above (`input_pipeline_json`, or `dataset_name` when loaded)

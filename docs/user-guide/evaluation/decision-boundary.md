@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: evaluation
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-10
 related:
   - plot-node.md
   - model-result-plots.md
@@ -34,8 +34,8 @@ class, and every wrong prediction is ringed.
   rows. Those are the test rows the plot draws and counts.
 
 The example `examples/cyxgraph/decision_boundary/decision_boundary.cyxgraph`
-has both: an SVM on two moons (2 features) and a Naive Bayes on five
-customer measures. Its README says how the data was made, and
+has both: an SVM on two moons (2 features) and an SVM on five customer
+measures after a Standard Scaler. Its README says how the data was made, and
 [the walk-through](../../usage/decision_boundary.md) tours it step by step.
 
 ## Steps
@@ -87,6 +87,16 @@ on top as CSV.
   rows, not a boundary: the space between rows is not predicted.
 - **No test rows yet:** the dots are a sample of the training rows, and a
   line above the plot says so.
+- **Steps that fit before the model** (a scaler on the training rows, its
+  *Transform Only* copy on the test rows): the side panel names them under
+  **BEFORE THE MODEL**. When every one only shifts and scales its columns
+  (**Standard**, **MinMax**, **Max-Abs** or **Robust Scaler**, or **Missing
+  Value**, which leaves complete rows as they are), the grid is in real
+  units: each grid point goes through the steps with their saved values,
+  then the model, and the rows are drawn as they were before the steps.
+  After a step that cannot be undone exactly (such as **PCA** or **Quantile
+  Transform**), or another step between them and the model, the axes show
+  the values the model sees, labelled *scaled*, and the caption says so.
 
 The defaults for a new plot (grid points a side, shading, rows on top) are
 in **Preferences > Studio > Plot node decision boundary**; each node's

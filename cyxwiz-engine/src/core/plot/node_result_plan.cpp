@@ -41,6 +41,21 @@ std::string Param(const gui::MLNode& n, const char* key) {
     return it == n.parameters.end() ? std::string() : it->second;
 }
 
+// The node whose rows reach `node_id` (its first input).
+int RowsInput(int node_id, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    const gui::MLNode* n = Find(nodes, node_id);
+    if (!n || n->inputs.empty()) return -1;
+    for (const auto& l : links)
+        if (l.to_node == node_id && l.to_pin == n->inputs.front().id) return l.from_node;
+    return -1;
+}
+
+bool HasStatePin(const std::vector<gui::NodePin>& pins) {
+    for (const auto& pin : pins)
+        if (pin.type == gui::PinType::State) return true;
+    return false;
+}
+
 // A Data Input of images (a folder, or a file listing them).
 bool IsImageInput(const gui::MLNode& n) {
     return n.type == gui::NodeType::DataInput && Param(n, "file_category") == "image";
@@ -157,6 +172,33 @@ NodeResultPlan PlanNodeResult(int plot_node_id, const std::vector<gui::MLNode>& 
         }
         for (int id : order)
             if (const gui::MLNode* n = Find(nodes, id); n && IsImageInput(*n)) plan.image_data = true;
+
+        // The steps that fit on the trainer's rows (a State output), rows first.
+        std::set<int> walked;
+        bool adjacent = true;
+        for (int id = RowsInput(feeder->id, nodes, links); id >= 0 && walked.insert(id).second;
+             id = RowsInput(id, nodes, links)) {
+            const gui::MLNode* n = Find(nodes, id);
+            if (!n) break;
+            if (!HasStatePin(n->outputs)) {
+                if (plan.model_raw_id < 0) plan.model_raw_id = id;
+                continue;
+            }
+            if (plan.model_raw_id >= 0) adjacent = false;
+            plan.model_steps.insert(plan.model_steps.begin(), {n->id, n->type, n->name, n->parameters});
+        }
+        plan.model_steps_adjacent = adjacent;
+        if (!adjacent) plan.model_raw_id = -1;
+        if (plan.test_id >= 0) {
+            walked.clear();
+            int id = RowsInput(plan.test_id, nodes, links);
+            while (id >= 0 && walked.insert(id).second) {
+                const gui::MLNode* n = Find(nodes, id);
+                if (!n || !HasStatePin(n->inputs)) break;
+                id = RowsInput(id, nodes, links);
+            }
+            plan.test_raw_id = id;
+        }
     }
 
     // Fingerprint of the closure: types, names, parameters and links.

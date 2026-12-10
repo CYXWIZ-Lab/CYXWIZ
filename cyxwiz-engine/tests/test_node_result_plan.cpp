@@ -243,6 +243,45 @@ int main() {
         Check(PlanNodeResult(44, g, l, none_loaded).test_id == -1, "only the Model input makes a test");
     }
 
+    // A Standard Scaler fits on the training rows before the model, its
+    // Transform Only copy on the test rows (TOFIX253): the plan names the
+    // step, the rows before it, and the test rows before the copy.
+    {
+        MLNode train_in = Node(60, NodeType::DataInput, "Train rows", 0, 1);
+        train_in.parameters["file_path"] = "segments_train.csv";
+        MLNode scaler = Node(61, NodeType::StandardScaler, "Standard Scaler", 1, 2);
+        scaler.outputs[1].type = gui::PinType::State;
+        scaler.parameters["columns"] = "visits,basket_size";
+        MLNode svm = Node(62, NodeType::SVMClassifier, "SVM Classifier", 1, 2);
+        svm.outputs[1].type = gui::PinType::Parameters;
+        MLNode test_in = Node(63, NodeType::DataInput, "Test rows", 0, 1);
+        test_in.parameters["file_path"] = "segments_test.csv";
+        MLNode apply = Node(64, NodeType::StandardScaler, "Standard Scaler (test)", 2, 1);
+        apply.inputs[1].type = gui::PinType::State;
+        apply.parameters["operation_mode"] = "transform_only";
+        MLNode predictor = Node(65, NodeType::ClassicModelPredictor, "Classic Model Predictor", 2, 1);
+        MLNode model_plot = Node(66, NodeType::DescribeStats, "Plot", 1, 0);
+        std::vector<MLNode> g = {train_in, scaler, svm, test_in, apply, predictor, model_plot};
+        std::vector<NodeLink> l = {Link(70, train_in, 0, scaler, 0), Link(71, scaler, 0, svm, 0),
+                                   Link(72, test_in, 0, apply, 0),  Link(73, scaler, 1, apply, 1),
+                                   Link(74, apply, 0, predictor, 0), Link(75, svm, 1, predictor, 1),
+                                   Link(76, svm, 1, model_plot, 0)};
+        p = PlanNodeResult(66, g, l, none_loaded);
+        Check(p.model_steps.size() == 1 && p.model_steps[0].id == 61 && p.model_steps[0].name == "Standard Scaler" &&
+                  p.model_steps[0].parameters.at("columns") == "visits,basket_size",
+              "the scaler is the step before the model");
+        Check(p.model_steps_adjacent && p.model_raw_id == 60, "the training rows reach the scaler");
+        Check(p.test_id == 65 && p.test_raw_id == 63, "the test rows reach the scaler's copy");
+        // Another step between the scaler and the model: not adjacent.
+        MLNode between = Node(67, NodeType::FilterRows, "Filter Rows", 1, 1);
+        g.push_back(between);
+        l[1] = Link(71, scaler, 0, between, 0);
+        l.push_back(Link(77, between, 0, svm, 0));
+        p = PlanNodeResult(66, g, l, none_loaded);
+        Check(p.model_steps.size() == 1 && !p.model_steps_adjacent && p.model_raw_id == -1,
+              "a step between the scaler and the model: not adjacent");
+    }
+
     // Nothing wired in.
     p = PlanNodeResult(9, nodes, {}, none_loaded);
     Check(p.state == NodeResultPlan::State::NotConnected && p.feeder_id == -1, "not connected");

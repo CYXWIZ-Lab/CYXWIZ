@@ -160,6 +160,12 @@ bool PlotWindow::DrawBoundarySettings(float w) {
     } else {
         ImGui::TextColored(t.text_dim, "%s", boundary_->model_node.c_str());
     }
+    if (m && !m->before_model.empty()) {
+        // Steps that fit before the model (a scaler): how the axes read.
+        heading("BEFORE THE MODEL");
+        ImGui::TextUnformatted(m->before_model.c_str());
+        ImGui::TextColored(m->scaled_axes ? t.warning : t.text_dim, "%s", m->before_note.c_str());
+    }
 
     const BoundarySettings resolved = ResolveBoundarySettings(spec_, UserBoundaryDefaults());
     const bool pca = m && m->view == BoundaryView::PcaMap;

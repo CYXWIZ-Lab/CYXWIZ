@@ -269,19 +269,38 @@ Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& sou
     BoundaryModel model;
     bool numeric_labels = false;
     if (!LoadBoundaryModel(source.model_path, source.model_node, model, numeric_labels, p.problem)) return p;
-    if (!source.fit_rows) {
+    // Real units: the rows before the fitted steps, and every point the
+    // model is run on goes through the steps first.
+    const bool real = source.real_units && source.to_model && source.fit_raw_rows;
+    const auto& fit_table = real ? source.fit_raw_rows : source.fit_rows;
+    const auto& test_table = real ? source.test_raw_rows : source.test_rows;
+    if (!fit_table) {
         p.problem = "The rows " + source.model_node + " was fitted on are not read yet: Refresh.";
         return p;
     }
+    if (real) {
+        auto model_predict = model.predict;
+        auto to_model = source.to_model;
+        const std::vector<std::string> features = model.features;
+        model.predict = [model_predict, to_model, features](const BoundaryMatrix& rows, std::vector<int>& labels,
+                                                            BoundaryMatrix& probabilities, std::string& error) {
+            BoundaryMatrix seen;
+            if (!to_model(features, rows, seen, error)) {
+                error = "The steps before the model: " + error;
+                return false;
+            }
+            return model_predict(seen, labels, probabilities, error);
+        };
+    }
     std::string problem;
-    const BoundaryRows fit = ReadBoundaryRows(*source.fit_rows, model, source.target_column, numeric_labels, problem);
+    const BoundaryRows fit = ReadBoundaryRows(*fit_table, model, source.target_column, numeric_labels, problem);
     if (!problem.empty()) {
         p.problem = "The rows " + source.model_node + " was fitted on: " + problem;
         return p;
     }
     BoundaryRows test;
-    if (source.test_rows) {
-        test = ReadBoundaryRows(*source.test_rows, model, source.target_column, numeric_labels, problem);
+    if (test_table) {
+        test = ReadBoundaryRows(*test_table, model, source.target_column, numeric_labels, problem);
         if (!problem.empty()) {
             p.problem = "The test rows of " + source.test_node + ": " + problem;
             return p;
@@ -291,6 +310,25 @@ Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& sou
     if (!problem.empty() || (stop && stop())) {
         p.problem = problem;
         return p;
+    }
+    if (!source.before_model.empty()) {
+        map.before_model = source.before_model;
+        const bool slice = map.view == BoundaryView::Slice;
+        if (real) {
+            map.before_note = slice ? "The grid is in real units: each grid point goes through " + source.steps_word +
+                                          ", then the model. The axes read real " + map.x_feature + " and " +
+                                          map.y_feature + "."
+                                    : "The rows are read in real units, before " + source.steps_word + ".";
+            if (slice) map.caption += " Real units: each grid point goes through " + source.steps_word + " before the model.";
+        } else {
+            map.scaled_axes = true;
+            map.before_note = source.scaled_reason + ", so the axes show the values the model sees, labelled scaled.";
+            if (slice) {
+                map.x_label += " (scaled)";
+                map.y_label += " (scaled)";
+            }
+            map.caption += " The axes are scaled: the values the model sees, after " + source.before_model + ".";
+        }
     }
     p.label.state = DataLabel::State::Exact;
     p.label.shown = map.points.size();
