@@ -353,8 +353,9 @@ int main() {
     }
     std::cout << "a build that fails\n";
     {
-        // A table's split is the run's failure like any later one (Train
-        // throws it); a host's batchers end the run with the setup reason.
+        // One rule for every kind: batchers that fail to build (a table's
+        // split, a host's batchers) end the run with the setup reason, and
+        // Train does not throw.
         auto config = MakeConfig("train", work);
         config.target.primary_column = "nowhere";
         cyxwiz::TrainingExecutor table_run(config, cyxwiz::RunBatchers::Table(memory["train"], "nowhere"));
@@ -365,9 +366,9 @@ int main() {
             thrown = true;
         }
         const auto table_metrics = table_run.GetMetrics();
-        Check(thrown && table_metrics.terminal_status == "failed" &&
-                  table_metrics.terminal_reason.find("Training failed") != std::string::npos,
-              "a table whose label is missing fails the run and Train throws (" + table_metrics.terminal_reason + ")");
+        Check(!thrown && table_metrics.terminal_status == "failed" &&
+                  table_metrics.terminal_reason.rfind("dataset_batcher_setup_failed: ", 0) == 0,
+              "a table whose label is missing ends the run with the setup reason (" + table_metrics.terminal_reason + ")");
         cyxwiz::TrainingExecutor host_run(
             config, cyxwiz::RunBatchers::RolesFrom(
                         [table = memory["train"]](const cyxwiz::TrainingConfiguration& run, int batch_size) {

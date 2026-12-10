@@ -853,13 +853,11 @@ void TrainingExecutor::Train(
                      active_sequence_batcher->GetNumSamples(), active_sequence_batcher->GetNumBatches());
         num_train_samples = active_sequence_batcher->GetNumSamples();
     } else {
-        if (batchers_.rows && batchers_.split_table) {
-            // A table's split that cannot be made is the run's failure, as
-            // any later one (the catch at the end of Train).
-            roles = batchers_.rows(config_, batch_size);
-        } else if (batchers_.rows) {
-            // A host's batchers may take long to prepare (images): a Stop
-            // meanwhile cancels the run.
+        if (batchers_.rows) {
+            // One rule for every kind (a table's split, a host's batchers):
+            // a build that fails ends the run with the setup reason, and a
+            // Stop while the data was being prepared (images may take long)
+            // cancels it. Train does not throw for either.
             try {
                 roles = batchers_.rows(config_, batch_size);
             } catch (const std::exception& e) {
@@ -868,6 +866,9 @@ void TrainingExecutor::Train(
                     spdlog::info("TrainingExecutor: stopped while preparing the data");
                     cancel_run("Training cancelled while preparing the data");
                     return;
+                }
+                if (const auto* missing = dynamic_cast<const MissingValuesError*>(&e)) {
+                    keep_missing_columns(*missing);
                 }
                 spdlog::error("TrainingExecutor: preparing the dataset batchers failed: {}", e.what());
                 fail_run(std::string("dataset_batcher_setup_failed: ") + e.what());
@@ -977,7 +978,9 @@ void TrainingExecutor::Train(
         // Table batchers hand out class-index labels; the image, audio and
         // text batchers only one-hot to the model width (the embedding size).
         if (!batchers_.split_table) {
-            fail_run("The Pair / Triplet Dataset Builder trains on table datasets (Arrow or Parquet) in this version");
+            fail_run("The Pair / Triplet Dataset Builder trains on table datasets (Arrow or Parquet) in this version, "
+                     "one table that the run splits: a table with its own Validation or Test input, "
+                     "sparse features, images, audio and text are not sampled into pairs");
             return;
         }
         // The epoch shuffle seed keys the training picks; a batcher never

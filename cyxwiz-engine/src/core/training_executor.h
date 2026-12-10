@@ -229,11 +229,10 @@ struct RunBatchers {
     // once Train knows the batch size.
     RoleBatcherFactory rows;
     // The rows are one Arrow or Parquet table split into its parts (Table).
-    // Two rules hold for these alone: the Pair / Triplet Dataset Builder's
-    // sampler reads them, and a split that fails to build is the run's
-    // failure like any later one (Train throws it); a host's role batchers
-    // that fail to build end the run "dataset_batcher_setup_failed" (or
-    // cancelled, when Stop came while they were prepared).
+    // The Pair / Triplet Dataset Builder's sampler reads these alone. Role
+    // batchers of every kind (this split, a host's batchers) that fail to
+    // build end the run "dataset_batcher_setup_failed: <why>" without a
+    // throw, or cancelled when Stop came while they were prepared.
     bool split_table = false;
     // Token / tag windows and the tag names, in place of rows.
     std::unique_ptr<IBatcher> sequences;
