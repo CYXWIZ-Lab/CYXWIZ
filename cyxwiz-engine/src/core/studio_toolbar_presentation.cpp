@@ -113,6 +113,11 @@ std::string TrainingRunText(int epoch, int total_epochs, bool paused, bool waiti
     return "Epoch " + of;
 }
 
+RunControl RunControlFor(bool paused, bool waiting_for_gpu) {
+    if (paused) return RunControl::Resume;
+    return waiting_for_gpu ? RunControl::None : RunControl::Pause;
+}
+
 std::string CompactRunText(const std::string& run_line) {
     std::string text = run_line.substr(0, run_line.find(kDot));
     for (const char* learner : {"PPO ", "SAC ", "TD3 ", "DQN "})
