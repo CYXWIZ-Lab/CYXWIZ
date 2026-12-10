@@ -232,7 +232,15 @@ The workflows are in `.github/workflows/`:
   PyTorch).
 - `cpu-base-native.yml`, `cpu-base-posix.yml`: build and check the CPU base
   packages.
-- `compiler-warnings.yml`: the warning report.
+- `compiler-warnings.yml`: the warning report. It compiles every target,
+  test programs included, on Windows, Linux and macOS, which takes three to
+  four hours. A push to the integration branch lets a running report finish
+  and the newest push waits for it; a pull request cancels its older run.
+
+On macOS the workflows set `VCPKG_FORCE_DOWNLOADED_BINARIES=1`, so vcpkg
+builds the dependencies with its own pinned CMake rather than the runner's
+Homebrew CMake: boost-locale (needed by Arrow's Parquet support through
+Thrift) does not configure under CMake 4.5.
 - `installer-*.yml`, `release.yml`: installer candidates and releases (see
   [Release process](release-process.md)).
 

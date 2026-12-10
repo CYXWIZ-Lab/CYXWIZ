@@ -611,6 +611,10 @@ jobs:
           brew install arrayfire autoconf autoconf-archive automake bison \
             cmake libtool ninja pkg-config
           echo "$(brew --prefix libtool)/libexec/gnubin" >> "$GITHUB_PATH"
+          # vcpkg builds its ports with its own pinned CMake (3.31), not the
+          # runner's newer Homebrew CMake: boost-locale 1.89 (Arrow -> Thrift)
+          # stops at configure under CMake 4.5 (source_group TREE prefix error).
+          echo "VCPKG_FORCE_DOWNLOADED_BINARIES=1" >> "$GITHUB_ENV"
 
       - name: Isolate vcpkg dependency build
         run: |
