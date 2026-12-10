@@ -9,10 +9,15 @@
 // manager holds them for reuse: each layer's unfolded convolution columns on
 // the ArrayFire path), so the measurement is an upper bound of that peak. On
 // every route the estimate must stay under it; from below it is checked only
-// where it was calibrated against the device, CUDA (ResNet 1349 vs 1406 MB,
-// BiLSTM 103 vs 138 MB, decoder 56 vs 42 MB). The CPU, OpenCL and oneAPI
-// routes hold about twice the estimate (Intel Iris Xe, 2026-12-07: ResNet
-// 2743 / 2603 / 3867 MB) and print their figures without a lower bound.
+// on the route it was calibrated on: CUDA with the NVIDIA provider serving
+// the step (GTX 1050 Ti, 2026-11-05: ResNet 1349 vs 1406 MB, BiLSTM 103 vs
+// 138 MB, decoder 56 vs 42 MB; ArrayFire's own Conv2D did not compile on that
+// GPU's CUDA, so the ResNet figure can only have come from the provider's
+// convolutions). The step's provider dispatches are counted
+// (NeuralDispatchTally) to tell that route from CUDA on ArrayFire alone, which
+// keeps the unfolded columns like the other back ends. The CPU, OpenCL and
+// oneAPI routes hold about twice the estimate (Intel Iris Xe, 2026-12-07:
+// ResNet 2743 / 2603 / 3867 MB) and print their figures without a lower bound.
 #include "core/graph_compiler.h"
 #include "core/graph_compiler_dataset_hooks.h"
 #include "core/graph_document.h"
@@ -20,6 +25,8 @@
 #include "core/model_memory_estimate.h"
 #include "core/synthetic_batch.h"
 #include "causal_lm_token_window_fixture.h"
+
+#include <cyxwiz/neural_provider_dispatch.h>
 
 #include <arrayfire.h>
 #include <spdlog/spdlog.h>
@@ -81,10 +88,15 @@ std::string ExampleText(const std::string& relative) {
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
 
+struct MeasuredStep {
+    uint64_t bytes = 0;
+    std::set<std::string> providers;  // the providers that ran an op of the step
+};
+
 // One training step on a full batch: growth of ArrayFire's allocation over
 // it (gradients, optimizer state, activations); the weights exist before.
-uint64_t MeasureStep(cyxwiz::BuiltExecutableModel& built, const cyxwiz::TrainingConfiguration& config,
-                     const std::vector<size_t>& sample_override) {
+MeasuredStep MeasureStep(cyxwiz::BuiltExecutableModel& built, const cyxwiz::TrainingConfiguration& config,
+                         const std::vector<size_t>& sample_override) {
     const auto sample = cyxwiz::MakeSyntheticBatch(config);
     // Images come as [H, W, C, N] (batch last); the rest is the compiled
     // per-sample input with the batch first.
@@ -102,13 +114,19 @@ uint64_t MeasureStep(cyxwiz::BuiltExecutableModel& built, const cyxwiz::Training
     built.model->SetTraining(true);
     af::sync();
     af::deviceGC();
+    MeasuredStep step;
+    const cyxwiz::NeuralDispatchTally tally;
     const uint64_t before = AllocatedBytes();
     const cyxwiz::Tensor output = built.model->Forward(batch);
     built.model->Backward(cyxwiz::Tensor::Ones(output.Shape()));
     built.model->UpdateParameters(built.optimizer.get());
     af::sync();
     const uint64_t after = AllocatedBytes();
-    return after > before ? after - before : 0;
+    step.bytes = after > before ? after - before : 0;
+    for (const auto& entry : tally.Entries()) {
+        if (entry.ran > 0 && !entry.provider_id.empty()) step.providers.insert(entry.provider_id);
+    }
+    return step;
 }
 
 struct Expect {
@@ -176,7 +194,8 @@ void RunChecked(const std::string& name, const std::string& relative, const std:
 
     // Against the device: the step's growth over the weights already held.
     const uint64_t step_estimate = estimate.total_bytes - estimate.parameter_bytes - estimate.state_bytes;
-    const uint64_t measured = MeasureStep(built, config, expect.sample_shape);
+    const MeasuredStep step = MeasureStep(built, config, expect.sample_shape);
+    const uint64_t measured = step.bytes;
     const std::string numbers = "estimate " + MbText(step_estimate) + ", measured " + MbText(measured) +
                                 " (batch " + std::to_string(estimate.batch_size) + ")";
     if (measured < 8ull * 1024 * 1024) {
@@ -186,11 +205,16 @@ void RunChecked(const std::string& name, const std::string& relative, const std:
     }
     const double ratio = static_cast<double>(step_estimate) / static_cast<double>(measured);
     Check(ratio < 1.6, "not above the measured step: " + numbers);
-    if (af::getActiveBackend() == AF_BACKEND_CUDA) {
-        Check(ratio > 0.6, "within the measured step: " + numbers);
+    std::string providers;
+    for (const std::string& id : step.providers) providers += (providers.empty() ? "" : ", ") + id;
+    const bool cuda = af::getActiveBackend() == AF_BACKEND_CUDA;
+    if (cuda && !step.providers.empty()) {
+        Check(ratio > 0.6, "within the measured step (CUDA, providers " + providers + "): " + numbers);
     } else {
-        std::cout << "       not checked from below here: ArrayFire keeps the step's freed temporaries on this "
-                     "backend (the estimate is calibrated on CUDA)\n";
+        std::cout << "       not checked from below here: the estimate is calibrated on CUDA with the NVIDIA "
+                     "provider, and this step ran "
+                  << (cuda ? "on CUDA through ArrayFire alone" : "on another back end")
+                  << ", where ArrayFire keeps the step's freed temporaries\n";
     }
 }
 
