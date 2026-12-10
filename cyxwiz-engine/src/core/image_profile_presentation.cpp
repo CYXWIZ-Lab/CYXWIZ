@@ -1,4 +1,5 @@
 #include "image_profile_presentation.h"
+#include "normalize_statistics.h"
 
 #include <algorithm>
 #include <cmath>
@@ -188,9 +189,8 @@ View Build(const Input& in) {
     v.stats_title = "Channel statistics";
     v.can_measure = in.resize_width > 0 && in.stats_step == Input::StatsStep::Idle;
     const size_t c = in.channel_mean.size();
-    if (c == 1) v.channels = {"grey"};
-    else if (c == 3) v.channels = {"R", "G", "B"};
-    else for (size_t i = 0; i < c; ++i) v.channels.push_back("channel " + std::to_string(i + 1));
+    // The names Normalize's Properties uses too (R, G, B, edges).
+    for (size_t i = 0; i < c; ++i) v.channels.push_back(::cyxwiz::ChannelName(i, c, in.channel_names));
     if (in.resize_width <= 0) {
         v.stats_note = "Needs the graph's Resize: the statistics are of the images as training reads them.";
     } else if (!in.stats_error.empty()) {
@@ -201,9 +201,9 @@ View Build(const Input& in) {
     } else if (in.stats_step == Input::StatsStep::Measuring) {
         v.stats_note = "Measuring" + (in.stats_device.empty() ? std::string() : " on " + in.stats_device) + "...";
     } else if (c == 0) {
-        v.stats_note = "Mean and spread of each channel over every pixel of the prepared set (Resize " + set_size +
-                       ", then the fixed transforms), as Normalize receives them. Measure prepares the set first "
-                       "when training has not; training then reuses it.";
+        v.stats_note = "Mean and spread of each channel over every pixel of the training images of this graph's "
+                       "split (Resize " + set_size + ", then the fixed transforms), as Normalize receives them. "
+                       "Measure prepares the set first when training has not; training then reuses it.";
     } else {
         const size_t held = in.stats_val + in.stats_test;
         const size_t all = in.stats_images + held;

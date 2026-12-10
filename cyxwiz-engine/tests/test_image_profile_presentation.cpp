@@ -110,7 +110,9 @@ int main() {
     Check(Build(stats).stats_note.rfind("Needs the graph's Resize", 0) == 0 && !Build(stats).can_measure, "stats need a Resize");
     stats.resize_width = stats.resize_height = 64;
     View s = Build(stats);
-    Check(s.can_measure && s.stats.empty() && s.stats_note.rfind("Mean and spread of each channel", 0) == 0, "not measured yet");
+    Check(s.can_measure && s.stats.empty() && s.stats_note.rfind("Mean and spread of each channel", 0) == 0 &&
+              s.stats_note.find("the training images of this graph's split") != std::string::npos,
+          "not measured yet, on the training part: " + s.stats_note);
     stats.stats_step = Input::StatsStep::Preparing;
     stats.stats_done = 1024;
     stats.stats_total = 25000;
@@ -209,6 +211,16 @@ int main() {
     stats.can_set_normalize = false;
     stats.normalize = false;
     Check(Build(stats).stats_note.rfind("The graph has no Normalize node", 0) == 0, "no Normalize");
+    // Four channels after Image Edges (image kept): the compiled names, as Normalize's Properties shows them.
+    {
+        Input edges = stats;
+        edges.channel_mean = {0.4881, 0.4548, 0.4164, 0.2162};
+        edges.channel_std = {0.2545, 0.2479, 0.2506, 0.4116};
+        Check(Build(edges).channels == std::vector<std::string>({"channel 1", "channel 2", "channel 3", "channel 4"}),
+              "no compiled names: numbered");
+        edges.channel_names = {"R", "G", "B", "edges"};
+        Check(Build(edges).channels == std::vector<std::string>({"R", "G", "B", "edges"}), "compiled channel names");
+    }
     stats.stats_error = "The images could not be prepared: disk full";
     Check(Build(stats).stats_note == "The images could not be prepared: disk full", "an error shows");
 

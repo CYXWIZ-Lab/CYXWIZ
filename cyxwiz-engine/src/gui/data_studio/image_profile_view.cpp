@@ -12,6 +12,7 @@
 #include "../../core/data_registry.h"
 #include "../../core/image_batchers.h"
 #include "../../core/image_channel_stats.h"
+#include "../../core/image_cv_steps.h"
 #include "../../core/image_dataset_batcher.h"
 #include "../../core/image_index_service.h"
 #include "../../core/image_quality_analysis.h"
@@ -253,6 +254,8 @@ void ImageProfileView::MeasureStats() {
     input_.channel_mean.clear();
     input_.channel_std.clear();
     input_.stats_error.clear();
+    input_.channel_names =
+        CompiledImageChannels(config->image_augmentation, config->image_cv_steps, DecodedImageShape(*config)).names;
     using Step = ip::Input::StatsStep;
     auto progress = stats_progress_;
     {

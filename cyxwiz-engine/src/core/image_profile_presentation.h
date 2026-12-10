@@ -38,6 +38,8 @@ struct Input {
     // `stats_images` of them; the held-out validation and test images, and
     // the statistics over every image for comparison.
     std::vector<double> channel_mean, channel_std;  // empty until measured
+    // What the channels are, as the compile names them (R, G, B, edges); empty: R, G, B / grey / numbered.
+    std::vector<std::string> channel_names;
     size_t stats_images = 0;
     size_t stats_val = 0, stats_test = 0;
     std::vector<double> all_mean, all_std;
