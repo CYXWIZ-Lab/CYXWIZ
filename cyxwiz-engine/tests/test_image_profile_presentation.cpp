@@ -169,6 +169,41 @@ int main() {
     s = Build(stats);
     Check(s.stats_note.rfind("Normalize uses mean 0.500 / 0.500 / 0.500, std 0.250 / 0.250 / 0.250: ", 0) == 0,
           "per channel values named: " + s.stats_note);
+    Check(s.stats_part == "Measured on all 25,000 images: this graph's split holds none out." && s.stats_all.empty(),
+          "no held-out images: " + s.stats_part);
+    // Measured on the Train part of the graph's split (TOFIX253 Part B):
+    // cats vs dogs split 80 / 10 / 10 (2026-12-10), and all 25,000 to compare.
+    stats.stats_images = 20000;
+    stats.stats_val = 2500;
+    stats.stats_test = 2500;
+    stats.channel_mean = {0.4884, 0.4550, 0.4171};
+    stats.channel_std = {0.2527, 0.2459, 0.2485};
+    stats.all_mean = {0.4883, 0.4551, 0.4169};
+    stats.all_std = {0.2523, 0.2456, 0.2483};
+    s = Build(stats);
+    Check(s.stats_title ==
+              "Channel statistics \xC2\xB7 64 \xC3\x97 64, 20,000 training images, on CUDA - GeForce GTX 1050 Ti",
+          "training images in the title: " + s.stats_title);
+    Check(s.stats_part == "Measured on the 20,000 training images of 25,000: the 2,500 validation and 2,500 test "
+                          "images of this graph's split are left out, so the model never sees their statistics.",
+          "the part measured: " + s.stats_part);
+    Check(s.stats_all == "Measured on all 25,000 it was 0.4883 / 0.4551 / 0.4169 and 0.2523 / 0.2456 / 0.2483: a "
+                         "tiny change on a set this size, larger on small sets.",
+          "all of them, to compare: " + s.stats_all);
+    stats.stats_test = 0;
+    Check(Build(stats).stats_part.find("the 2,500 validation images of") != std::string::npos,
+          "only validation held out: " + Build(stats).stats_part);
+    stats.stats_test = 2500;
+    // Normalize measures from the training rows itself: nothing to copy in.
+    stats.norm_from_training = true;
+    stats.can_set_normalize = true;
+    s = Build(stats);
+    Check(s.stats_note == "Normalize measures these from the training rows at the start of every run: the model's "
+                          "inputs centre at 0 with spread 1." &&
+              s.normalize_matches && !s.can_use_in_normalize &&
+              s.stats_note.substr(0, s.stats_note_head) == "Normalize measures these from the training rows",
+          "From the training rows: " + s.stats_note);
+    stats.norm_from_training = false;
     stats.norm_channel_mean.clear();
     stats.norm_channel_std.clear();
     stats.can_set_normalize = false;

@@ -24,5 +24,12 @@ struct ImageChannelStats {
 ImageChannelStats MeasureImageChannelStats(const PreparedImageSet& set,
                                            const std::function<void(size_t, size_t)>& progress = {},
                                            const std::atomic<bool>* cancel = nullptr);
+// The same on these images only (row numbers of the set, e.g. the Data
+// Split's Train part, TOFIX253 Part B).
+ImageChannelStats MeasureImageChannelStats(const PreparedImageSet& set, const std::vector<size_t>& rows,
+                                           const std::function<void(size_t, size_t)>& progress = {},
+                                           const std::atomic<bool>* cancel = nullptr);
+// The statistics of both groups of images together (images of one size).
+ImageChannelStats CombineImageChannelStats(const ImageChannelStats& a, const ImageChannelStats& b);
 
 }  // namespace cyxwiz

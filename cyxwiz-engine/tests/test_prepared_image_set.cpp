@@ -191,6 +191,46 @@ void CheckChannelStats(const DataRegistry::ImageDatasetEntry& entry) {
     Check(MeasureImageChannelStats(set, {}, &cancel).mean.empty(), "a cancelled measure gives nothing");
 }
 
+// Data Studio's Use in Normalize and Normalize from the training rows
+// (TOFIX253 Part B): measured on the Data Split's Train part only, the
+// held-out images left out; both parts together give every image's figures.
+void CheckTrainPartStats(const DataRegistry::ImageDatasetEntry& entry) {
+    const auto prepared = PrepareImageSet(entry, {24, 16, ResizeMode::Exact});
+    Check(prepared.set != nullptr, "prepared for the Train part");
+    const auto& set = *prepared.set;
+    ImageDatasetBatcher parts(prepared.set, 1, {0.6f, 0.2f, 0.2f, false, 5}, false);
+    const std::vector<size_t>& train = parts.Part(BatcherPhase::Train);
+    std::vector<size_t> held = parts.Part(BatcherPhase::Val);
+    held.insert(held.end(), parts.Part(BatcherPhase::Test).begin(), parts.Part(BatcherPhase::Test).end());
+    Check(!train.empty() && !held.empty() && train.size() + held.size() == 5, "five readable images, some held out");
+    std::vector<double> sum(3, 0.0), squares(3, 0.0);
+    for (const size_t i : train) {
+        for (size_t k = 0; k < set.RowBytes(); ++k) {
+            const double v = set.Row(i)[k] / 255.0;
+            sum[k % 3] += v;
+            squares[k % 3] += v * v;
+        }
+    }
+    const double n = static_cast<double>(train.size()) * 24 * 16;
+    const ImageChannelStats on_train = MeasureImageChannelStats(set, train);
+    Check(on_train.images == train.size(), "the Train part's images only");
+    for (size_t c = 0; c < 3; ++c) {
+        const double mean = sum[c] / n;
+        const double sd = std::sqrt(squares[c] / n - mean * mean);
+        Check(std::abs(on_train.mean[c] - mean) < 1e-5 && std::abs(on_train.std_dev[c] - sd) < 1e-5,
+              "channel " + std::to_string(c) + " of the Train part as on the host");
+    }
+    const ImageChannelStats all = MeasureImageChannelStats(set);
+    const ImageChannelStats both = CombineImageChannelStats(on_train, MeasureImageChannelStats(set, held));
+    Check(both.images == all.images, "both parts are every image");
+    for (size_t c = 0; c < 3; ++c)
+        Check(std::abs(both.mean[c] - all.mean[c]) < 1e-5 && std::abs(both.std_dev[c] - all.std_dev[c]) < 1e-5,
+              "both parts together give every image's figures");
+    Check(std::abs(on_train.mean[0] - all.mean[0]) > 1e-6, "the held-out images change the figures here");
+
+    Check(MeasureImageChannelStats(set, std::vector<size_t>{}).mean.empty(), "no images: nothing measured");
+}
+
 // The batcher trains from the set (1.3b): every readable image once per
 // epoch as its row / 255 with its label, the unreadable one and excluded files
 // left out - on every ArrayFire backend this machine has.
@@ -619,6 +659,7 @@ int main() {
 
     CheckClassOrder(root);
     CheckChannelStats(folders);
+    CheckTrainPartStats(folders);
     CheckBatcher(folders);
     CheckFixedTransforms(folders);
     CheckOpenCvSteps(folders);

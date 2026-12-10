@@ -34,8 +34,13 @@ struct Input {
     std::vector<PreparedSet> sets;
     bool sets_listed = false;        // false while the cache is being read
     // Channel statistics of the set this graph trains from.
+    // Measured on the Data Split's Train part only (TOFIX253 Part B):
+    // `stats_images` of them; the held-out validation and test images, and
+    // the statistics over every image for comparison.
     std::vector<double> channel_mean, channel_std;  // empty until measured
     size_t stats_images = 0;
+    size_t stats_val = 0, stats_test = 0;
+    std::vector<double> all_mean, all_std;
     int stats_width = 0, stats_height = 0;  // the measured set's size (after the fixed steps)
     std::string stats_device;        // "CUDA - GeForce GTX 1050 Ti"
     // While measuring: preparing (done of total images), then measuring.
@@ -47,6 +52,7 @@ struct Input {
     // Normalize per channel or ImageNet (TOFIX178 1.4): one value per channel.
     std::vector<float> norm_channel_mean, norm_channel_std;
     bool norm_imagenet = false;
+    bool norm_from_training = false;  // Normalize measures them at each run's start (From the training rows)
     bool can_set_normalize = false;  // the screen can write the graph's Normalize (Use in Normalize)
     // Quality: the Quality Analyzer's measurements at the Resize size, judged
     // with the default checks.
@@ -106,6 +112,8 @@ struct View {
     std::string stats_title;         // "Channel statistics", then the set: "64 x 64, 25,000 images, on CUDA - ..."
     std::vector<std::string> channels;  // "R", "G", "B" (or "grey")
     std::vector<StatsRow> stats;     // empty until measured
+    std::string stats_part;          // "Measured on the 20,000 training images of 25,000: ..."
+    std::string stats_all;           // the same over every image, for comparison
     std::string stats_note;          // what Normalize makes of them, or what Measure does
     bool can_measure = false;        // the graph has a Resize and nothing runs
     bool normalize_matches = false;  // Normalize already centres these at 0 with spread 1

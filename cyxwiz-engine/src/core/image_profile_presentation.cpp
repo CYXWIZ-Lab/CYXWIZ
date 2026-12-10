@@ -205,8 +205,35 @@ View Build(const Input& in) {
                        ", then the fixed transforms), as Normalize receives them. Measure prepares the set first "
                        "when training has not; training then reuses it.";
     } else {
-        v.stats_title += std::string(kDot) + set_size + ", " + Thousands(in.stats_images) + " images" +
+        const size_t held = in.stats_val + in.stats_test;
+        const size_t all = in.stats_images + held;
+        v.stats_title += std::string(kDot) + set_size + ", " + Thousands(in.stats_images) +
+                         (held ? " training images" : " images") +
                          (in.stats_device.empty() ? std::string() : ", on " + in.stats_device);
+        if (held) {
+            std::string out;
+            if (in.stats_val) out = Thousands(in.stats_val) + " validation";
+            if (in.stats_test) out += (out.empty() ? "" : " and ") + Thousands(in.stats_test) + " test";
+            v.stats_part = "Measured on the " + Thousands(in.stats_images) + " training images of " + Thousands(all) +
+                           ": the " + out + " images of this graph's split are left out, so the model never sees "
+                           "their statistics.";
+            if (in.all_mean.size() == c && in.all_std.size() == c) {
+                const auto list = [](const std::vector<double>& values) {
+                    std::string text;
+                    char one[32];
+                    for (size_t i = 0; i < values.size(); ++i) {
+                        std::snprintf(one, sizeof(one), "%s%.4f", i ? " / " : "", values[i]);
+                        text += one;
+                    }
+                    return text;
+                };
+                v.stats_all = "Measured on all " + Thousands(all) + " it was " + list(in.all_mean) + " and " +
+                              list(in.all_std) + ": a tiny change on a set this size, larger on small sets.";
+            }
+        } else {
+            v.stats_part = "Measured on all " + Thousands(in.stats_images) + " images: this graph's split holds none "
+                           "out.";
+        }
         StatsRow mean{"mean", {}}, sd{"std", {}};
         char text[32];
         for (size_t i = 0; i < c; ++i) {
@@ -220,9 +247,15 @@ View Build(const Input& in) {
         const bool per_channel = in.norm_channel_mean.size() == c && in.norm_channel_std.size() == c;
         const auto norm_mean = [&](size_t i) { return per_channel ? in.norm_channel_mean[i] : in.norm_mean; };
         const auto norm_std = [&](size_t i) { return per_channel ? in.norm_channel_std[i] : in.norm_std; };
-        bool usable = in.normalize;
+        bool usable = in.normalize && !in.norm_from_training;
         for (size_t i = 0; i < c; ++i) usable = usable && norm_std(i) != 0.0f;
-        if (usable) {
+        if (in.normalize && in.norm_from_training) {
+            // Measured again at every run, on the same Train part (TOFIX253 Part B).
+            const std::string head = "Normalize measures these from the training rows";
+            v.stats_note = head + " at the start of every run: the model's inputs centre at 0 with spread 1.";
+            v.normalize_matches = true;
+            v.stats_note_head = head.size();
+        } else if (usable) {
             std::vector<std::string> centres, spreads;
             bool matches = true;
             for (size_t i = 0; i < c; ++i) {

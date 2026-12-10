@@ -10,7 +10,9 @@
 #include "../../core/arrow_dataset.h"
 #include "../../core/async_task_manager.h"
 #include "../../core/data_registry.h"
+#include "../../core/image_batchers.h"
 #include "../../core/image_channel_stats.h"
+#include "../../core/image_dataset_batcher.h"
 #include "../../core/image_index_service.h"
 #include "../../core/image_quality_analysis.h"
 #include "../../core/image_pipeline_preview.h"
@@ -143,8 +145,15 @@ void ImageProfileView::SetDataset(const std::string& dataset) {
 std::string ImageProfileView::GraphIdentity() const {
     const TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr;
     if (!config) return "no graph";
+    // The statistics are of the split's Train part: a new split or other
+    // left-out files make them stale too.
+    const SampleSplitSettings split = ImageSplitOf(*config);
+    char split_key[96];
+    std::snprintf(split_key, sizeof(split_key), "|split %g %g %g %d %u|left out %zu", split.train, split.val,
+                  split.test, split.stratified ? 1 : 0, split.seed, LeftOutImages(*config).size());
     return ImageStepsKey(PreparedImageSpecFrom(config->image_preprocessing), config->image_augmentation,
-                         config->image_cv_steps);
+                         config->image_cv_steps) +
+           split_key;
 }
 
 void ImageProfileView::Refresh() {
@@ -236,6 +245,10 @@ void ImageProfileView::MeasureStats() {
     const PreparedImageSpec spec = PreparedImageSpecFrom(config->image_preprocessing);
     const std::vector<FixedImageStep> fixed =
         SplitFixedImageTransforms(config->image_augmentation, config->image_cv_steps).fixed;
+    // The graph's Data Split, as training splits the images: measured on its
+    // Train part only (TOFIX253 Part B).
+    const SampleSplitSettings split = ImageSplitOf(*config);
+    const std::vector<std::string> left_out = LeftOutImages(*config);
     stats_for_ = GraphIdentity();
     input_.channel_mean.clear();
     input_.channel_std.clear();
@@ -249,13 +262,15 @@ void ImageProfileView::MeasureStats() {
         progress->device.clear();
     }
     auto result = std::make_shared<ImageChannelStats>();
+    auto held = std::make_shared<ImageChannelStats>();
+    auto held_parts = std::make_shared<std::pair<size_t, size_t>>();
     auto error = std::make_shared<std::string>();
     auto device = std::make_shared<std::string>();
     auto size = std::make_shared<std::pair<int, int>>();
     std::weak_ptr<int> alive = alive_;
     stats_task_ = AsyncTaskManager::Instance().RunAsync(
         "Channel statistics " + dataset_,
-        [progress, entry, spec, fixed, result, error, device, size](LambdaTask& task) {
+        [progress, entry, spec, fixed, split, left_out, result, held, held_parts, error, device, size](LambdaTask& task) {
             const PreparedImageResult prepared = PrepareImageSet(entry, spec, fixed, 0, [&](size_t done, size_t total) {
                 std::lock_guard<std::mutex> lock(progress->mutex);
                 progress->done = done;
@@ -273,11 +288,18 @@ void ImageProfileView::MeasureStats() {
                 progress->device = *device;
             }
             std::atomic<bool> stop{false};
-            *result = MeasureImageChannelStats(*prepared.set, [&](size_t, size_t) { stop = task.ShouldStop(); }, &stop);
+            ImageDatasetBatcher parts(prepared.set, 1, split, false);
+            parts.ExcludeFiles(left_out);
+            const auto poll = [&](size_t, size_t) { stop = task.ShouldStop(); };
+            *result = MeasureImageChannelStats(*prepared.set, parts.Part(BatcherPhase::Train), poll, &stop);
+            std::vector<size_t> out = parts.Part(BatcherPhase::Val);
+            out.insert(out.end(), parts.Part(BatcherPhase::Test).begin(), parts.Part(BatcherPhase::Test).end());
+            if (!out.empty() && !stop) *held = MeasureImageChannelStats(*prepared.set, out, poll, &stop);
+            *held_parts = {parts.SamplesIn(BatcherPhase::Val), parts.SamplesIn(BatcherPhase::Test)};
             *size = {static_cast<int>(prepared.set->Width()), static_cast<int>(prepared.set->Height())};
         },
         nullptr,
-        [this, alive, result, error, device, size](bool success, const std::string& message) {
+        [this, alive, result, held, held_parts, error, device, size](bool success, const std::string& message) {
             if (alive.expired()) return;
             stats_task_ = 0;
             {
@@ -288,6 +310,11 @@ void ImageProfileView::MeasureStats() {
             input_.channel_mean = result->mean;
             input_.channel_std = result->std_dev;
             input_.stats_images = result->images;
+            input_.stats_val = held_parts->first;
+            input_.stats_test = held_parts->second;
+            const ImageChannelStats all = CombineImageChannelStats(*result, *held);
+            input_.all_mean = held->images ? all.mean : std::vector<double>{};
+            input_.all_std = held->images ? all.std_dev : std::vector<double>{};
             input_.stats_device = *device;
             input_.stats_width = size->first;
             input_.stats_height = size->second;
@@ -351,10 +378,12 @@ void ImageProfileView::SyncNormalize() {
     const auto& pre = config ? config->preprocessing : GraphPreprocessingConfig{};
     const bool normalize = config && pre.has_normalization;
     const bool imagenet = normalize && pre.norm_statistics == "imagenet";
+    const bool from_training = normalize && pre.norm_statistics == "training";
     const bool can_set = normalize && node_writer_ && pre.norm_node_id >= 0;
     if (normalize == input_.normalize && pre.norm_mean == input_.norm_mean && pre.norm_std == input_.norm_std &&
         pre.norm_channel_mean == input_.norm_channel_mean && pre.norm_channel_std == input_.norm_channel_std &&
-        imagenet == input_.norm_imagenet && can_set == input_.can_set_normalize)
+        imagenet == input_.norm_imagenet && from_training == input_.norm_from_training &&
+        can_set == input_.can_set_normalize)
         return;
     input_.normalize = normalize;
     input_.norm_mean = normalize ? pre.norm_mean : 0.0f;
@@ -362,6 +391,7 @@ void ImageProfileView::SyncNormalize() {
     input_.norm_channel_mean = normalize ? pre.norm_channel_mean : std::vector<float>{};
     input_.norm_channel_std = normalize ? pre.norm_channel_std : std::vector<float>{};
     input_.norm_imagenet = imagenet;
+    input_.norm_from_training = from_training;
     input_.can_set_normalize = can_set;
     norm_node_id_ = normalize ? pre.norm_node_id : -1;
     view_ = ip::Build(input_);
@@ -375,9 +405,13 @@ void ImageProfileView::UseInNormalize() {
         for (double v : values) out.push_back(static_cast<float>(std::round(v * 10000.0) / 10000.0));
         return out;
     };
-    // Properties names it: "cat_dog, the 64 x 64 set this graph trains from, measured 2026-10-29".
+    // Properties names it: "cat_dog, the 64 x 64 set this graph trains from,
+    // 20,000 training images, measured 2026-10-29".
+    std::string images = std::to_string(input_.stats_images);
+    for (int i = static_cast<int>(images.size()) - 3; i > 0; i -= 3) images.insert(static_cast<size_t>(i), ",");
     const std::string source = dataset_ + ", the " + std::to_string(input_.stats_width) + " \xC3\x97 " +
-                               std::to_string(input_.stats_height) + " set this graph trains from" +
+                               std::to_string(input_.stats_height) + " set this graph trains from, " + images +
+                               (input_.stats_val + input_.stats_test ? " training images" : " images") +
                                (stats_measured_.empty() ? "" : ", measured " + stats_measured_);
     if (node_writer_(norm_node_id_, {{"statistics", "per_channel"},
                                      {"channel_mean", FormatChannelValues(rounded(input_.channel_mean))},
@@ -396,7 +430,7 @@ void ImageProfileView::Render() {
     Refresh();
     SyncNormalize();
     if (!stats_for_.empty() && !stats_task_ && GraphIdentity() != stats_for_) {
-        stats_for_.clear();  // the graph's image steps changed: the statistics were of other images
+        stats_for_.clear();  // the graph's image steps or split changed: the statistics were of other images
         input_.channel_mean.clear();
         input_.channel_std.clear();
         input_.stats_error.clear();
@@ -541,6 +575,11 @@ void ImageProfileView::Render() {
     }
     ImGui::PushTextWrapPos(0.0f);
     const bool measuring = input_.stats_step != ip::Input::StatsStep::Idle;
+    if (!measuring && !view_.stats.empty()) {
+        // Which images: the Train part only, and what all of them gave.
+        if (!view_.stats_part.empty()) ImGui::TextColored(t.text_dim, "%s", view_.stats_part.c_str());
+        if (!view_.stats_all.empty()) ImGui::TextColored(t.text_dim, "%s", view_.stats_all.c_str());
+    }
     if (!measuring && view_.normalize_matches && view_.stats_note_head > 0) {
         // "Normalize uses these statistics" in green, the rest as a note.
         const std::string head = view_.stats_note.substr(0, view_.stats_note_head);

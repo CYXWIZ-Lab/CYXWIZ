@@ -18,8 +18,16 @@ constexpr size_t kChunk = 2048;  // images per upload
 ImageChannelStats MeasureImageChannelStats(const PreparedImageSet& set,
                                            const std::function<void(size_t, size_t)>& progress,
                                            const std::atomic<bool>* cancel) {
+    std::vector<size_t> rows(set.Count());
+    for (size_t i = 0; i < rows.size(); ++i) rows[i] = i;
+    return MeasureImageChannelStats(set, rows, progress, cancel);
+}
+
+ImageChannelStats MeasureImageChannelStats(const PreparedImageSet& set, const std::vector<size_t>& rows,
+                                           const std::function<void(size_t, size_t)>& progress,
+                                           const std::atomic<bool>* cancel) {
     ImageChannelStats stats;
-    const size_t channels = set.Channels(), row = set.RowBytes(), total = set.Count();
+    const size_t channels = set.Channels(), row = set.RowBytes(), total = rows.size();
     if (channels == 0 || row == 0 || total == 0) return stats;
     const std::set<std::string> unreadable(set.Unreadable().begin(), set.Unreadable().end());
 
@@ -29,7 +37,9 @@ ImageChannelStats MeasureImageChannelStats(const PreparedImageSet& set,
         if (cancel && cancel->load()) return {};
         const size_t end = std::min(total, begin + kChunk);
         chunk.clear();
-        for (size_t i = begin; i < end; ++i) {
+        for (size_t k = begin; k < end; ++k) {
+            const size_t i = rows[k];
+            if (i >= set.Count()) continue;
             if (!unreadable.empty() && unreadable.count(set.Files()[i])) continue;
             chunk.insert(chunk.end(), set.Row(i), set.Row(i) + row);
             ++stats.images;
@@ -56,6 +66,7 @@ ImageChannelStats MeasureImageChannelStats(const PreparedImageSet& set,
         }
         if (progress) progress(end, total);
     }
+    if (stats.images == 0) return stats;
     const double n = static_cast<double>(stats.images) * static_cast<double>(set.Height() * set.Width());
     if (n <= 0.0) return stats;
     for (size_t c = 0; c < channels; ++c) {
@@ -64,6 +75,22 @@ ImageChannelStats MeasureImageChannelStats(const PreparedImageSet& set,
         stats.std_dev.push_back(std::sqrt(std::max(0.0, squares[c] / n - mean * mean)));
     }
     return stats;
+}
+
+ImageChannelStats CombineImageChannelStats(const ImageChannelStats& a, const ImageChannelStats& b) {
+    if (a.mean.empty() || b.images == 0) return a;
+    if (b.mean.empty() || a.images == 0) return b;
+    ImageChannelStats out;
+    out.images = a.images + b.images;
+    const double wa = static_cast<double>(a.images) / static_cast<double>(out.images), wb = 1.0 - wa;
+    for (size_t c = 0; c < a.mean.size() && c < b.mean.size(); ++c) {
+        const double mean = wa * a.mean[c] + wb * b.mean[c];
+        const double squares = wa * (a.std_dev[c] * a.std_dev[c] + a.mean[c] * a.mean[c]) +
+                               wb * (b.std_dev[c] * b.std_dev[c] + b.mean[c] * b.mean[c]);
+        out.mean.push_back(mean);
+        out.std_dev.push_back(std::sqrt(std::max(0.0, squares - mean * mean)));
+    }
+    return out;
 }
 
 }  // namespace cyxwiz
