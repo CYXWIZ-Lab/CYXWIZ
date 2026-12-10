@@ -217,6 +217,21 @@ TEST_CASE("Binary losses compute backward values", "[loss]") {
             Catch::Approx(1.0f / (1.0f + std::exp(-2.0f))));
 }
 
+TEST_CASE("Binary cross-entropy keeps a NaN prediction NaN on every device", "[loss][extreme]") {
+    // The -100 floor on the logarithms must not turn a NaN into a loss of 100
+    // (af::max with a scalar drops NaN on OpenCL and oneAPI on Intel GPUs).
+    // PyTorch refuses a NaN probability outright; a diverged run here shows NaN.
+    float probability_values[] = {std::numeric_limits<float>::quiet_NaN(), 0.5f};
+    float label_values[] = {1.0f, 0.0f};
+    cyxwiz::Tensor probabilities({2}, probability_values, cyxwiz::DataType::Float32);
+    cyxwiz::Tensor labels({2}, label_values, cyxwiz::DataType::Float32);
+
+    auto bce = cyxwiz::CreateLoss(cyxwiz::LossType::BinaryCrossEntropy, cyxwiz::Reduction::None);
+    cyxwiz::Tensor loss = bce->Forward(probabilities, labels);
+    REQUIRE(std::isnan(loss.ReadData<float>()[0]));
+    REQUIRE(loss.ReadData<float>()[1] == Catch::Approx(std::log(2.0f)));
+}
+
 TEST_CASE("Probability loss parameters reject invalid domains",
           "[loss][probability]") {
     REQUIRE_NOTHROW(cyxwiz::BCELoss(

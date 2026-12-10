@@ -110,6 +110,21 @@ limits of a feature are described on the feature's page.
   same fault. The reproducer is in the source repository:
   `scripts/arrayfire_probes/opencl_failed_eval_state`.
 
+### GPU providers: ReLU turns NaN into 0 in fused networks
+
+- **Affects:** the NVIDIA provider (CUDA) and the OpenCL provider, for the
+  networks they run as one fused step: reinforcement learning networks made
+  of Dense layers and activations, and recurrent layers with ReLU. Layers
+  that run on ArrayFire keep NaN on every device.
+- **What happens:** a NaN that reaches ReLU in such a network comes out as
+  0, where PyTorch and the ArrayFire route give NaN. At a NaN input the
+  gradients of ReLU, ELU and SELU there also differ from PyTorch's.
+- **What to do:** if a run on these providers shows numbers where you
+  expect NaN, check the data for missing values first
+  (**Data Studio > Profile**), or run it once on the CPU route, which shows
+  the NaN.
+- **Status:** not fixed yet.
+
 ### oneAPI does not run on Intel UHD 630
 
 - **Affects:** the oneAPI route on older Intel integrated graphics (UHD 630,
