@@ -18,6 +18,7 @@
 #include "../src/plugin/plugin_manager.h"
 #include "causal_lm_token_window_fixture.h"
 #include "route_qualification_test_fixture.h"
+#include "support/test_python_home.h"
 
 #include <cyxwiz/sequential.h>
 #include <nlohmann/json.hpp>
@@ -193,12 +194,8 @@ int main() {
     }
 
     std::cout << "with Python running\n";
-#ifdef _WIN32
-    _putenv_s("PYTHONHOME", CYXWIZ_TEST_PYTHONHOME);
-#else
-    setenv("PYTHONHOME", CYXWIZ_TEST_PYTHONHOME, 1);
-#endif
-    py::scoped_interpreter interpreter;
+    std::optional<py::scoped_interpreter> interpreter;
+    cyxwiz::test::StartBuildPython(interpreter, CYXWIZ_TEST_PYTHONHOME, g_failures);
     {
         py::module_ sys = py::module_::import("sys");
         py::module_ os = py::module_::import("os");

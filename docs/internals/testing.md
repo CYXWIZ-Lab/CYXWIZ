@@ -197,6 +197,12 @@ pass on another device. A Catch2 case for a back end the switch hides (an
 `[oneapi]` case under `cpu`) skips with "the test device switch hides
 oneAPI", not "not installed".
 
+A test that embeds the Python the build used (`python_node_training`,
+`python_builtin_layers`), copied to a machine without that Python, skips the
+same way after the checks that need no Python
+(`support/test_python_home.h`); a Python that is there and does not start is
+a failure with CPython's reason.
+
 **One GPU test at a time.** Several GPU tests at once can bring down the
 display driver. When the switch names a GPU, or is `default`, each test
 takes a machine-wide GPU lock before it starts, and waits for it

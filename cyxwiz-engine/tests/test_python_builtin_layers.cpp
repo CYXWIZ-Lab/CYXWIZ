@@ -17,6 +17,7 @@
 #include "../src/core/python_node_bundle.h"
 #include "../src/extension/python/python_node_factory.h"
 #include "route_qualification_test_fixture.h"
+#include "support/test_python_home.h"
 
 #include <arrow/api.h>
 #include <arrow/io/file.h>
@@ -284,12 +285,8 @@ int main() {
     }
 
     std::cout << "with Python running\n";
-#ifdef _WIN32
-    _putenv_s("PYTHONHOME", CYXWIZ_TEST_PYTHONHOME);
-#else
-    setenv("PYTHONHOME", CYXWIZ_TEST_PYTHONHOME, 1);
-#endif
-    py::scoped_interpreter interpreter;
+    std::optional<py::scoped_interpreter> interpreter;
+    cyxwiz::test::StartBuildPython(interpreter, CYXWIZ_TEST_PYTHONHOME, g_failures);
     {
         py::module_ sys = py::module_::import("sys");
         py::module_ os = py::module_::import("os");

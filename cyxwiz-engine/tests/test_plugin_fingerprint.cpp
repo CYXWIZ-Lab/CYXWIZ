@@ -106,69 +106,80 @@ int main() {
           "the missing-fingerprint message");
 
     std::cout << "the loader\n";
-    const fs::path work = fs::temp_directory_path() / "cyxwiz_test_plugin_fingerprint";
+    // A test plugin library that is not there (not built, or not copied
+    // with the test) fails here by name instead of ending the test in an
+    // uncaught filesystem error.
     std::error_code ec;
-    fs::remove_all(work, ec);
-    {
-        // plugin.json's "signature" field is retired: a manifest that still
-        // carries one (here one that never verified) loads, the field ignored
-        std::string error;
-        auto old = PluginLoader::LoadFromDirectory(
-            PluginFolder(work, "old_signature", OK_PLUGIN, R"("signature": "00ff",)"), error);
-        Check(old != nullptr && old->instance != nullptr,
-              "a plugin.json with the retired signature field loads" + (error.empty() ? std::string() : ": " + error));
-        if (old) PluginLoader::Unload(*old);
+    bool libraries_there = true;
+    for (const char* library : {OK_PLUGIN, OTHER_PLUGIN, MISSING_PLUGIN}) {
+        if (fs::exists(library)) continue;
+        Check(false, std::string("the test plugin library is there: ") + library);
+        libraries_there = false;
     }
-    {
-        std::string error;
-        auto ok = PluginLoader::LoadFromDirectory(PluginFolder(work, "ok", OK_PLUGIN), error);
-        Check(ok != nullptr && ok->instance != nullptr, "a plugin built like the Engine loads" +
-                                                            (error.empty() ? std::string() : ": " + error));
-        if (ok) {
-            // Its private copy, changed in place at the same size, is copied
-            // again at the next load: never loaded as it is.
-            const fs::path copy = ok->loaded_from;
-            PluginLoader::Unload(*ok);
-            ok.reset();
-            const auto size = fs::file_size(copy, ec);
-            {
-                std::fstream file(copy, std::ios::binary | std::ios::in | std::ios::out);
-                file.seekp(static_cast<std::streamoff>(size / 2));
-                file.put('\x5a');
-            }
-            Check(fs::file_size(copy, ec) == size, "the copy was changed at the same size");
-            auto again = PluginLoader::LoadFromDirectory(work / "ok", error);
-            const auto read_all = [](const fs::path& path) {
-                std::ifstream file(path, std::ios::binary);
-                return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-            };
-            Check(again != nullptr && again->loaded_from == copy &&
-                      read_all(copy) == read_all(work / "ok" / fs::path(OK_PLUGIN).filename()),
-                  "a developer plugin's copy changed at the same size is copied again" +
-                      (error.empty() ? std::string() : ": " + error));
-            if (again) PluginLoader::Unload(*again);
+    if (libraries_there) {
+        const fs::path work = fs::temp_directory_path() / "cyxwiz_test_plugin_fingerprint";
+        fs::remove_all(work, ec);
+        {
+            // plugin.json's "signature" field is retired: a manifest that still
+            // carries one (here one that never verified) loads, the field ignored
+            std::string error;
+            auto old = PluginLoader::LoadFromDirectory(
+                PluginFolder(work, "old_signature", OK_PLUGIN, R"("signature": "00ff",)"), error);
+            Check(old != nullptr && old->instance != nullptr,
+                  "a plugin.json with the retired signature field loads" + (error.empty() ? std::string() : ": " + error));
+            if (old) PluginLoader::Unload(*old);
         }
+        {
+            std::string error;
+            auto ok = PluginLoader::LoadFromDirectory(PluginFolder(work, "ok", OK_PLUGIN), error);
+            Check(ok != nullptr && ok->instance != nullptr, "a plugin built like the Engine loads" +
+                                                                (error.empty() ? std::string() : ": " + error));
+            if (ok) {
+                // Its private copy, changed in place at the same size, is copied
+                // again at the next load: never loaded as it is.
+                const fs::path copy = ok->loaded_from;
+                PluginLoader::Unload(*ok);
+                ok.reset();
+                const auto size = fs::file_size(copy, ec);
+                {
+                    std::fstream file(copy, std::ios::binary | std::ios::in | std::ios::out);
+                    file.seekp(static_cast<std::streamoff>(size / 2));
+                    file.put('\x5a');
+                }
+                Check(fs::file_size(copy, ec) == size, "the copy was changed at the same size");
+                auto again = PluginLoader::LoadFromDirectory(work / "ok", error);
+                const auto read_all = [](const fs::path& path) {
+                    std::ifstream file(path, std::ios::binary);
+                    return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+                };
+                Check(again != nullptr && again->loaded_from == copy &&
+                          read_all(copy) == read_all(work / "ok" / fs::path(OK_PLUGIN).filename()),
+                      "a developer plugin's copy changed at the same size is copied again" +
+                          (error.empty() ? std::string() : ": " + error));
+                if (again) PluginLoader::Unload(*again);
+            }
+        }
+        {
+            std::string error;
+            auto other = PluginLoader::LoadFromDirectory(PluginFolder(work, "other", OTHER_PLUGIN), error);
+            Check(other == nullptr && error.find("The plugin was built with") == 0 &&
+                      error.find("build=debug") != std::string::npos,
+                  "a plugin built differently is refused: " + error);
+        }
+        {
+            std::string error;
+            auto missing = PluginLoader::LoadFromDirectory(PluginFolder(work, "missing", MISSING_PLUGIN), error);
+            Check(missing == nullptr && error.find("no build fingerprint") != std::string::npos,
+                  "a plugin built before API 1.2 is refused: " + error);
+        }
+        {
+            std::string error;
+            auto other = PluginLoader::LoadFromDLL(fs::path(OTHER_PLUGIN), error);
+            Check(other == nullptr && error.find("The plugin was built with") == 0,
+                  "loading the library directly checks it too");
+        }
+        fs::remove_all(work, ec);
     }
-    {
-        std::string error;
-        auto other = PluginLoader::LoadFromDirectory(PluginFolder(work, "other", OTHER_PLUGIN), error);
-        Check(other == nullptr && error.find("The plugin was built with") == 0 &&
-                  error.find("build=debug") != std::string::npos,
-              "a plugin built differently is refused: " + error);
-    }
-    {
-        std::string error;
-        auto missing = PluginLoader::LoadFromDirectory(PluginFolder(work, "missing", MISSING_PLUGIN), error);
-        Check(missing == nullptr && error.find("no build fingerprint") != std::string::npos,
-              "a plugin built before API 1.2 is refused: " + error);
-    }
-    {
-        std::string error;
-        auto other = PluginLoader::LoadFromDLL(fs::path(OTHER_PLUGIN), error);
-        Check(other == nullptr && error.find("The plugin was built with") == 0,
-              "loading the library directly checks it too");
-    }
-    fs::remove_all(work, ec);
 
     std::cout << "every plugin in the repository carries the fingerprint\n";
     for (const auto& item : fs::recursive_directory_iterator(fs::path(CYXWIZ_SOURCE_ROOT) / "plugins", ec)) {
