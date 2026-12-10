@@ -412,7 +412,9 @@ void DataInputDialog::RenderLabelColumn() {
             "outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted\n"
             "order (texts that are all numbers as numbers: 1, 2, 10). A fraction, more different values than the K\n"
             "outputs, or a Validation / Test class the Train rows lack stops the run, naming the value and its rows.\n"
-            "A regression loss reads the values as they are.");
+            "A regression loss reads the values as they are, one per row: its last layer has one output.\n"
+            "When the table is loaded in memory and no step runs before the Data Split, compiling the graph\n"
+            "already checks every row (a fraction, more different values than outputs) and says so on this node.");
     }
     if (picked) {
         label_column_idx_ = -1;

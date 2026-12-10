@@ -183,6 +183,18 @@ std::shared_ptr<const LabelPolicy> TableLabelPolicy(const TrainingConfiguration&
                                                     const std::string& label_column,
                                                     const std::vector<int8_t>& parts = {});
 
+// The compile's label check (TOFIX242 2.7c, TAB-03's compile side): the run's
+// label pass over every row of `table`'s label column as Train rows, with the
+// model's class outputs. Its refusal (a fraction, more different values than
+// outputs), or empty when the policy takes the column or the run reads no
+// class label from it. Never stricter than the run start: a value this pass
+// refuses is refused there either as a Train value or as a Validation / Test
+// value the Train rows lack. One pass per (table, column, mode, outputs) is
+// kept, so the live compile does not read the column again.
+std::string CompileLabelRefusal(const TrainingConfiguration& config,
+                                const std::shared_ptr<arrow::Table>& table,
+                                const std::string& label_column);
+
 // The Train, Validation and Test batchers of a table. Its rows are split by
 // the shared rule (split_partitioning.h) over the run's three shares, with or
 // without a Data Split, shuffled by the split's own Shuffle

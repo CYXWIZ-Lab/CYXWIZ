@@ -20,7 +20,9 @@
 #include <cctype>
 #include <cstdint>
 #include <map>
+#include <mutex>
 #include <numeric>
+#include <tuple>
 #include <vector>
 
 namespace cyxwiz {
@@ -283,6 +285,41 @@ std::shared_ptr<const LabelPolicy> TableLabelPolicy(const TrainingConfiguration&
     LabelPass pass(mode, label_column, RunClassOutputs(config));
     pass.Add(*column, parts.empty() ? nullptr : parts.data());
     return RunLabelPolicy(config, pass);
+}
+
+std::string CompileLabelRefusal(const TrainingConfiguration& config,
+                                const std::shared_ptr<arrow::Table>& table,
+                                const std::string& label_column) {
+    const LabelMode mode = RunLabelMode(config);
+    const auto column = table && !label_column.empty() ? table->GetColumnByName(label_column) : nullptr;
+    if (mode == LabelMode::None || !column || !NeedsLabelPolicy(mode, *column->type())) return {};
+    const size_t outputs = RunClassOutputs(config);
+    struct Kept {
+        std::weak_ptr<arrow::Table> table;
+        std::string refusal;
+    };
+    using Key = std::tuple<const arrow::Table*, std::string, int, size_t>;
+    static std::mutex mutex;
+    static std::map<Key, Kept> kept;
+    const Key key{table.get(), label_column, static_cast<int>(mode), outputs};
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto found = kept.find(key);
+        if (found != kept.end() && found->second.table.lock() == table) return found->second.refusal;
+    }
+    std::string refusal;
+    try {
+        LabelPass pass(mode, label_column, outputs);
+        pass.Add(*column);
+        (void)pass.Finish();
+    } catch (const std::exception& e) {
+        refusal = e.what();
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    // Passes of tables that are gone are dropped.
+    for (auto it = kept.begin(); it != kept.end();) it = it->second.table.expired() ? kept.erase(it) : std::next(it);
+    kept[key] = Kept{table, refusal};
+    return refusal;
 }
 
 std::shared_ptr<const LabelPolicy> RunLabelPolicy(const TrainingConfiguration& config, const LabelPass& pass) {

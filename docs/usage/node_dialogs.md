@@ -475,3 +475,22 @@ on the node.
   activation, so the exported script trains the model the Engine trains.
   TensorFlow and Keras write the cross-entropy with `from_logits=True` (raw
   scores in).
+
+### Labels against the outputs
+
+When the run starts, the label column is read from the Train rows (see the
+**Label column** hover): a fraction, more different values than the model's
+class outputs, or a Validation / Test class the Train rows lack stops it.
+Compiling the graph says the same earlier, on the **Data Input**, when it can
+see what trains:
+
+- a table loaded in memory, with no step before the **Data Split**: every row
+  is read once (a fraction; more different values than outputs). A table read
+  from disk (Parquet) and data that steps change first are checked when the
+  run starts;
+- an image folder: more classes than the class outputs (two for BCE) is
+  refused;
+- a regression loss (MSE, L1, Smooth L1, Huber) on one label column compares
+  one value per row: its last layer needs one output.
+
+More outputs than classes trains: an output no row has is never chosen.

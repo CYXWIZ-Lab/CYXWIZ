@@ -8,6 +8,7 @@
 #include "count_text.h"
 #include "classification_decision.h"
 #include "loss_prediction_form.h"
+#include "training_batcher_setup.h"
 #include "sequence_fusion_presentation.h"
 #include "quiet_build_log.h"
 #include "training_randomness.h"
@@ -57,6 +58,7 @@
 namespace cyxwiz {
 
 void CompileImageSplit(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes);
+void CheckImageClassesAgainstOutputs(TrainingConfiguration& config, const gui::MLNode& dataset_node);
 
 namespace {
 // "28, 28, 1"
@@ -198,6 +200,45 @@ void CollectDatasetSourceOrigins(
     }
     if (!found_dataset_input) invalid_path = true;
     active_path.erase(node->id);
+}
+
+// A step that turns the Data Input's rows into the rows that train: a table
+// operator (the Text Tokenizer, scalers, encoders) or a pipeline-run step (SQL,
+// Row Filter). The Quality Analyzer only leaves files out.
+bool IsTableDataStep(gui::NodeType type) {
+    if (type == gui::NodeType::QualityAnalyzer) return false;
+    const auto support = ResolvePipelineRuntimeSupport(type);
+    const bool table_operator = support.mode == PipelineRuntimeSupportMode::OperatorBacked &&
+                                support.implementation_owner ==
+                                    PipelineRuntimeImplementationOwner::PipelineOperatorFactory &&
+                                support.materializer_arrow_table_supported;
+    return table_operator || IsPipelineRunTrainingStep(type);
+}
+
+// True when a data step reads the Data Input's dataset (through Dataset links)
+// before training: what trains is its result, not the registered table
+// (TOFIX242 2.7c: the compile reads the label of the registered table only when
+// it is what trains, so it is never stricter than the run start).
+bool DataStepReadsTheSource(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                            int data_node_id) {
+    std::vector<int> frontier{data_node_id};
+    std::unordered_set<int> seen{data_node_id};
+    while (!frontier.empty()) {
+        const int from = frontier.back();
+        frontier.pop_back();
+        const gui::MLNode* from_node = FindNodeById(nodes, from);
+        if (!from_node) continue;
+        for (const auto& link : links) {
+            if (link.from_node != from || !seen.insert(link.to_node).second) continue;
+            const auto* pin = FindPinById(from_node->outputs, link.from_pin);
+            if (!pin || pin->type != gui::PinType::Dataset) continue;
+            const gui::MLNode* to = FindNodeById(nodes, link.to_node);
+            if (!to) continue;
+            if (IsTableDataStep(to->type)) return true;
+            frontier.push_back(to->id);
+        }
+    }
+    return false;
 }
 
 const gui::MLNode* FindDatasetSourceConnectedToSplitInput(
@@ -6097,6 +6138,45 @@ TrainingConfiguration GraphCompiler::Compile(
         }
     }
 
+    // The labels against the model's outputs (TOFIX242 2.7c, TAB-03's compile
+    // side), where the compile sees what trains: an in-memory table's label
+    // column with no step before the training, read by the run's own label
+    // pass. Its refusals are the run start's (a fraction; more different
+    // values than outputs). A Parquet table and data a step changes first (a
+    // Text Tokenizer, a Row Filter, a binning step): the run start.
+    if (dataset_node && loss_node && !config.training_data_needs_pipeline_run &&
+        !DataStepReadsTheSource(nodes, links, dataset_node->id) &&
+        config.target.origin == TargetOrigin::DatasetColumn && !config.target.primary_column.empty() &&
+        !GraphParquetDataset(config.dataset_name)) {
+        if (const auto arrow_dataset = GraphArrowDataset(config.dataset_name)) {
+            const std::string refusal =
+                CompileLabelRefusal(config, arrow_dataset->GetArrowTable(), config.target.primary_column);
+            if (!refusal.empty()) {
+                AddIssue(config, IssueLevel::Error, refusal, dataset_node->id, dataset_node->name,
+                         errors::Data::ClassLabelMismatch);
+            }
+        }
+    }
+    // A continuous loss on one label column compares one value per row: the
+    // first batch would refuse a wider output.
+    if (loss_node && config.target.origin == TargetOrigin::DatasetColumn && UsesContinuousTargetMetrics(config) &&
+        !config.is_time_series && !config.sequence_batch.enabled && config.target.width > 0 &&
+        config.output_size > 0 && config.output_size != config.target.width && !config.layers.empty()) {
+        const CompiledLayer* last = &config.layers.back();
+        for (auto it = config.layers.rbegin(); it != config.layers.rend(); ++it) {
+            if (it->type == gui::NodeType::Dense || it->type == gui::NodeType::TimeDistributed) {
+                last = &*it;
+                break;
+            }
+        }
+        const std::string width = std::to_string(config.target.width);
+        AddIssue(config, IssueLevel::Error,
+                 LossDisplayName(loss_node->type) + " compares the model's " + std::to_string(config.output_size) +
+                     " outputs with the label's " + width + (config.target.width == 1 ? " value" : " values") +
+                     " per row: set the last layer's units to " + width,
+                 last->node_id, last->name, errors::Compiler::LabelOutputShapeMismatch);
+    }
+
     // === Post-compile sanity checks ===
     // These need the values populated by the layer-extraction passes
     // above, so they live at the end of Compile().
@@ -6299,6 +6379,7 @@ TrainingConfiguration GraphCompiler::Compile(
             // parts that would come out empty. Known once the images are indexed.
             if (GraphDatasetIsKind(config.dataset_name, GraphDatasetKind::Image)) {
                 CompileImageSplit(config, nodes);
+                CheckImageClassesAgainstOutputs(config, *dataset_node);
             }
 
             // Check 4: Pipeline ordering — Normalize before Resize is
@@ -6941,6 +7022,35 @@ std::string JoinedNames(const std::vector<std::string>& names) {
 }
 
 }  // namespace
+
+// An image folder's classes against the model's class outputs (TOFIX242
+// 2.7c): more classes than outputs, or other than two for a binary loss, is
+// refused when the run starts; said here, on the Data Input.
+void CheckImageClassesAgainstOutputs(TrainingConfiguration& config, const gui::MLNode& dataset_node) {
+    const auto& names = config.image_split.class_names;
+    if (!config.image_split.known || names.empty()) return;
+    std::string listed;
+    for (size_t c = 0; c < names.size() && c < 6; ++c) listed += (c ? ", " : "") + names[c];
+    if (names.size() > 6) listed += " ...";
+    const std::string classes = std::to_string(names.size()) + " classes (" + listed + ")";
+    if (UsesScalarBinaryTargets(config.loss_type)) {
+        if (names.size() != 2) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + dataset_node.name + "' holds " + classes + ", and a binary loss (BCE) takes 2: use Cross "
+                     "Entropy with " + std::to_string(names.size()) + " outputs, or keep two classes",
+                     dataset_node.id, dataset_node.name, errors::Data::ClassLabelMismatch);
+        }
+        return;
+    }
+    const size_t outputs = RunClassOutputs(config);
+    if (UsesClassIndexTargets(config.loss_type) && outputs > 0 && names.size() > outputs) {
+        AddIssue(config, IssueLevel::Error,
+                 "'" + dataset_node.name + "' holds " + classes + ", and the model has " + std::to_string(outputs) +
+                     " class outputs: set the last layer's units (and the Output's classes) to " +
+                     std::to_string(names.size()),
+                 dataset_node.id, dataset_node.name, errors::Data::ClassLabelMismatch);
+    }
+}
 
 // The image split's counts and messages (TOFIX178 1.5), on the Data Split
 // node when the graph has one.
