@@ -4,6 +4,7 @@
 #endif
 
 #include "cyxwiz/activations/relu.h"
+#include "../arrayfire_nan_bounds.h"
 #include <stdexcept>
 #include <string>
 
@@ -18,8 +19,8 @@ Tensor ReLU::Forward(const Tensor& input) {
     try {
         af::array input_gpu = input.GetSemanticArray();
 
-        // ReLU: max(0, x)
-        af::array output_gpu = af::max(input_gpu, 0.0f);
+        // ReLU: max(0, x); NaN stays NaN on every device (as torch).
+        af::array output_gpu = MaxKeepingNaN(input_gpu, 0.0f);
         output_gpu.eval();
 
         return Tensor::FromSemanticArray(output_gpu, input.Shape());
@@ -37,8 +38,8 @@ Tensor ReLU::Backward(const Tensor& grad_output, const Tensor& input) {
         af::array grad_gpu = grad_output.GetSemanticArray();
         af::array input_gpu = input.GetSemanticArray();
 
-        // Gradient: grad * (input > 0)
-        af::array mask = input_gpu > 0.0f;
+        // Gradient: 0 where input <= 0, grad elsewhere; NaN passes grad (as torch).
+        af::array mask = !(input_gpu <= 0.0f);
         af::array grad_input_gpu = grad_gpu * mask.as(f32);
         grad_input_gpu.eval();
 

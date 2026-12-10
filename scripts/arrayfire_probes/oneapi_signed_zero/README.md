@@ -46,10 +46,13 @@ NVIDIA GPUs are not checked yet.
 ## Effect in CyxWiz
 
 - `tests/unit/test_tensor_elementwise_contract.cpp` (finite extremes): on an Intel GPU a `+0` from
-  `sin(-0)` and a bound from `clip(NaN)` are warnings, not failures; elsewhere they fail.
-- **NaN through max and min is user-visible** on Intel GPUs: a NaN that reaches a Clip step becomes
-  the bound, and ReLU, ReLU6 and Leaky ReLU turn it into 0. It is listed in `docs/known-issues.md`
-  and `KNOWN_ISSUES.md`; it is not worked around yet.
+  `sin(-0)` is a warning, not a failure; elsewhere it fails.
+- **NaN through max and min** made a NaN that reached a Clip step come out as the bound, and ReLU,
+  ReLU6, Leaky ReLU, ELU, SELU and PReLU turn it into 0, on Intel GPUs. CyxWiz now bounds values
+  through `cyxwiz-backend/src/algorithms/arrayfire_nan_bounds.h` (`MaxKeepingNaN`, `MinKeepingNaN`,
+  `ClampKeepingNaN`), which keep NaN on every device; the elementwise contract's "Bounded
+  activations keep NaN like PyTorch on every device" case checks it. Use those helpers, not
+  `af::max` / `af::min`, wherever one side is a scalar bound.
 - The sign of a zero from `sin` changes no result CyxWiz shows (only `1/x` or `atan2` of that exact
   zero would differ).
 - `cyxwiz-engine/tests/test_ppo_trainer.cpp`: two runs with the same seeds agree bit for bit on the

@@ -1,6 +1,7 @@
 #include "cyxwiz/activation.h"
 #include "cyxwiz/tensor.h"
 #include "arrayfire_backend_utils.h"
+#include "arrayfire_nan_bounds.h"
 #include <stdexcept>
 #include <algorithm>
 #include <cmath>
@@ -135,8 +136,8 @@ std::unique_ptr<Activation> CreateActivation(ActivationType type, float alpha) {
 Tensor ReLUActivation::Forward(const Tensor& input) {
     try {
         af::array x = TensorToAf(input);
-        // ReLU: max(0, x)
-        af::array output = af::max(x, 0.0f);
+        // ReLU: max(0, x); NaN stays NaN on every device (as torch).
+        af::array output = MaxKeepingNaN(x, 0.0f);
         return AfToTensor(output, input);
     } catch (const af::exception& e) {
         ThrowActivationDeviceError("ReLU::Forward", e);
@@ -147,8 +148,8 @@ Tensor ReLUActivation::Backward(const Tensor& grad_output, const Tensor& input) 
     try {
         af::array grad_out = TensorToAf(grad_output);
         af::array x = TensorToAf(input);
-        // Gradient: grad * (x > 0)
-        af::array dx = grad_out * (x > 0).as(af::dtype::f32);
+        // Gradient: 0 where x <= 0, grad elsewhere; NaN passes grad (as torch's threshold_backward).
+        af::array dx = grad_out * (!(x <= 0.0f)).as(af::dtype::f32);
         return AfToTensor(dx, input);
     } catch (const af::exception& e) {
         ThrowActivationDeviceError("ReLU::Backward", e);
@@ -163,8 +164,8 @@ Tensor LeakyReLUActivation::Forward(const Tensor& input) {
     try {
         af::array x = TensorToAf(input);
         // LeakyReLU: max(alpha*x, x) = x if x > 0 else alpha*x
-        af::array positive = af::max(x, 0.0f);
-        af::array negative = af::min(x, 0.0f) * alpha_;
+        af::array positive = MaxKeepingNaN(x, 0.0f);
+        af::array negative = MinKeepingNaN(x, 0.0f) * alpha_;
         af::array output = positive + negative;
         return AfToTensor(output, input);
     } catch (const af::exception& e) {
@@ -193,9 +194,8 @@ Tensor ELUActivation::Forward(const Tensor& input) {
     try {
         af::array x = TensorToAf(input);
         // ELU: x if x > 0 else alpha * (exp(x) - 1)
-        af::array positive = af::max(x, 0.0f);
-        af::array negative = alpha_ * (af::exp(af::min(x, 0.0f)) - 1.0f);
-        // Only apply negative part where x <= 0
+        af::array negative = alpha_ * (af::exp(MinKeepingNaN(x, 0.0f)) - 1.0f);
+        // Only apply negative part where x <= 0 (a NaN stays NaN)
         af::array output = af::select(x > 0, x, negative);
         return AfToTensor(output, input);
     } catch (const af::exception& e) {
@@ -207,8 +207,8 @@ Tensor ELUActivation::Backward(const Tensor& grad_output, const Tensor& input) {
     try {
         af::array grad_out = TensorToAf(grad_output);
         af::array x = TensorToAf(input);
-        // Gradient: grad * (1 if x > 0 else alpha * exp(x))
-        af::array dx = grad_out * af::select(x > 0, 1.0f, alpha_ * af::exp(x));
+        // Gradient: grad * (alpha * exp(x) if x <= 0 else 1); NaN gives grad (as torch).
+        af::array dx = grad_out * af::select(x <= 0, alpha_ * af::exp(x), 1.0f);
         return AfToTensor(dx, input);
     } catch (const af::exception& e) {
         ThrowActivationDeviceError("ELU::Backward", e);
@@ -542,8 +542,8 @@ Tensor HardsigmoidActivation::Backward(const Tensor& grad_output, const Tensor& 
 Tensor ReLU6Activation::Forward(const Tensor& input) {
     try {
         af::array x = TensorToAf(input);
-        // 0 at and below 0, 6 at and above 6, x between.
-        return AfToTensor(af::min(af::max(x, 0.0f), 6.0f), input);
+        // 0 at and below 0, 6 at and above 6, x between; NaN stays NaN.
+        return AfToTensor(ClampKeepingNaN(x, 0.0f, 6.0f), input);
     } catch (const af::exception& e) {
         ThrowActivationDeviceError("ReLU6::Forward", e);
     }
@@ -553,8 +553,8 @@ Tensor ReLU6Activation::Backward(const Tensor& grad_output, const Tensor& input)
     try {
         af::array grad_out = TensorToAf(grad_output);
         af::array x = TensorToAf(input);
-        // 1 strictly between 0 and 6, 0 elsewhere (as torch).
-        af::array mask_mid = ((x > 0.0f) && (x < 6.0f)).as(af::dtype::f32);
+        // 0 at and below 0 and at and above 6, 1 elsewhere, NaN included (as torch's hardtanh_backward).
+        af::array mask_mid = (!((x <= 0.0f) || (x >= 6.0f))).as(af::dtype::f32);
         return AfToTensor(grad_out * mask_mid, input);
     } catch (const af::exception& e) {
         ThrowActivationDeviceError("ReLU6::Backward", e);
@@ -568,7 +568,7 @@ Tensor ReLU6Activation::Backward(const Tensor& grad_output, const Tensor& input)
 
 Tensor SquaredReLUActivation::Forward(const Tensor& input) {
     try {
-        af::array r = af::max(TensorToAf(input), 0.0f);
+        af::array r = MaxKeepingNaN(TensorToAf(input), 0.0f);
         return AfToTensor(r * r, input);
     } catch (const af::exception& e) {
         ThrowActivationDeviceError("SquaredReLU::Forward", e);
@@ -577,7 +577,7 @@ Tensor SquaredReLUActivation::Forward(const Tensor& input) {
 
 Tensor SquaredReLUActivation::Backward(const Tensor& grad_output, const Tensor& input) {
     try {
-        af::array dx = TensorToAf(grad_output) * (2.0f * af::max(TensorToAf(input), 0.0f));
+        af::array dx = TensorToAf(grad_output) * (2.0f * MaxKeepingNaN(TensorToAf(input), 0.0f));
         return AfToTensor(dx, input);
     } catch (const af::exception& e) {
         ThrowActivationDeviceError("SquaredReLU::Backward", e);
@@ -622,8 +622,8 @@ Tensor SELUActivation::Forward(const Tensor& input) {
     try {
         af::array x = TensorToAf(input);
         // SELU: scale * (max(0, x) + alpha * min(0, exp(x) - 1))
-        af::array positive = af::max(x, 0.0f);
-        af::array negative = af::min(x, 0.0f);
+        af::array positive = MaxKeepingNaN(x, 0.0f);
+        af::array negative = MinKeepingNaN(x, 0.0f);
         af::array output = SCALE * (positive + ALPHA * (af::exp(negative) - 1.0f));
         return AfToTensor(output, input);
     } catch (const af::exception& e) {
@@ -635,11 +635,8 @@ Tensor SELUActivation::Backward(const Tensor& grad_output, const Tensor& input) 
     try {
         af::array grad = TensorToAf(grad_output);
         af::array x = TensorToAf(input);
-        // d(SELU)/dx = scale for x > 0, scale * alpha * exp(x) for x <= 0
-        af::array positive_mask = (x > 0).as(af::dtype::f32);
-        af::array negative_mask = (x <= 0).as(af::dtype::f32);
-        af::array grad_input = grad * SCALE *
-            (positive_mask + ALPHA * af::exp(af::min(x, 0.0f)) * negative_mask);
+        // d(SELU)/dx = scale * alpha * exp(x) for x <= 0, scale elsewhere (NaN included, as torch)
+        af::array grad_input = grad * SCALE * af::select(x <= 0, ALPHA * af::exp(x), 1.0f);
         return AfToTensor(grad_input, input);
     } catch (const af::exception& e) {
         ThrowActivationDeviceError("SELU::Backward", e);
@@ -687,9 +684,9 @@ Tensor PReLUActivation::Forward(const Tensor& input) {
         af::array x = input.GetSemanticArray();
         af::array alpha = alpha_.GetSemanticArray();
 
-        // PReLU: max(0, x) + alpha * min(0, x)
-        af::array positive = af::max(x, 0.0f);
-        af::array negative = af::min(x, 0.0f);
+        // PReLU: max(0, x) + alpha * min(0, x); NaN stays NaN.
+        af::array positive = MaxKeepingNaN(x, 0.0f);
+        af::array negative = MinKeepingNaN(x, 0.0f);
 
         af::array output;
         if (num_parameters_ == 1) {
@@ -731,9 +728,9 @@ Tensor PReLUActivation::Backward(const Tensor& grad_output, const Tensor& input)
         af::array x = input.GetSemanticArray();
         af::array alpha = alpha_.GetSemanticArray();
 
-        // Gradient w.r.t input: 1 for x > 0, alpha for x <= 0
+        // Gradient w.r.t input: 1 for x > 0, alpha elsewhere (NaN included, as torch)
         af::array positive_mask = (x > 0).as(af::dtype::f32);
-        af::array negative_mask = (x <= 0).as(af::dtype::f32);
+        af::array negative_mask = 1.0f - positive_mask;
 
         af::array grad_input;
         if (num_parameters_ == 1) {
@@ -741,7 +738,7 @@ Tensor PReLUActivation::Backward(const Tensor& grad_output, const Tensor& input)
 
             // Gradient w.r.t alpha: sum of grad * min(0, x)
             af::array grad_alpha_arr =
-                af::sum(af::flat(grad * af::min(x, 0.0f)));
+                af::sum(af::flat(grad * MinKeepingNaN(x, 0.0f)));
             grad_alpha_ = Tensor::FromSemanticArray(
                 af::moddims(grad_alpha_arr, af::dim4(1)), {1});
         } else {
@@ -756,7 +753,7 @@ Tensor PReLUActivation::Backward(const Tensor& grad_output, const Tensor& input)
             grad_input = grad * (positive_mask + alpha_bc * negative_mask);
 
             // Gradient w.r.t alpha per channel
-            af::array negative = af::min(x, 0.0f);
+            af::array negative = MinKeepingNaN(x, 0.0f);
             af::array grad_times_neg = grad * negative;
             // Sum over every semantic dimension except channel dimension 1.
             af::array grad_alpha_arr = grad_times_neg;

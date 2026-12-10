@@ -3,6 +3,8 @@
 
 #include "algorithms/arrayfire_backend_utils.h"
 
+#include <cyxwiz/activation.h>
+#include <cyxwiz/activations/relu.h>
 #include <cyxwiz/device.h>
 #include <cyxwiz/tensor.h>
 
@@ -15,6 +17,7 @@
 #include <cstdint>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -333,10 +336,10 @@ TEST_CASE("Tensor elementwise finite extremes and invalid domains follow PyTorch
     const cyxwiz::Tensor cosine = input.Cos();
     // PyTorch: sin/cos of +-inf and NaN are NaN; sin keeps the sign of -0; clip
     // keeps NaN. On an Intel GPU (Iris Xe, OpenCL and oneAPI, ArrayFire 3.10;
-    // scripts/arrayfire_probes/oneapi_signed_zero) sin(-0) gives +0 and
-    // af::max / af::min drop a NaN (clip of NaN gives the bound): both warn
-    // there instead of failing (so does abs(INT32_MIN), which saturates); the
-    // NaN one is in KNOWN_ISSUES.md.
+    // scripts/arrayfire_probes/oneapi_signed_zero) sin(-0) gives +0: it warns
+    // there instead of failing (so does abs(INT32_MIN), which saturates). The
+    // same probe found af::max / af::min dropping a NaN there; Clip keeps it
+    // through arrayfire_nan_bounds.h, so clip(NaN) is checked on every device.
     const cyxwiz::Device* device = cyxwiz::Device::GetCurrentDevice();
     const cyxwiz::DeviceInfo info = device ? device->GetInfo() : cyxwiz::DeviceInfo{};
     const bool intel_gpu = info.type != cyxwiz::DeviceType::CPU && info.name.find("Intel") != std::string::npos;
@@ -365,7 +368,7 @@ TEST_CASE("Tensor elementwise finite extremes and invalid domains follow PyTorch
     REQUIRE(sign.ReadData<float>()[6] == 0.0f);
     REQUIRE(clipped.ReadData<float>()[0] == -0.5f);
     REQUIRE(clipped.ReadData<float>()[5] == 0.5f);
-    expect_or_warn_on_intel_gpu(std::isnan(clipped.ReadData<float>()[6]), "clip(NaN) = NaN");
+    REQUIRE(std::isnan(clipped.ReadData<float>()[6]));
     REQUIRE(std::isinf(divided.ReadData<float>()[0]));
     REQUIRE(divided.ReadData<float>()[0] < 0.0f);
     REQUIRE(std::isnan(divided.ReadData<float>()[2]));
@@ -419,4 +422,56 @@ TEST_CASE("Tensor elementwise finite extremes and invalid domains follow PyTorch
     REQUIRE_THROWS_AS(
         input.Pow(cyxwiz::Tensor::Ones({2}, cyxwiz::DataType::Float32)),
         std::runtime_error);
+}
+
+// Values and gradients from PyTorch 2.10 (CPU) for the input
+// [NaN, -1, 2] with an upstream gradient of ones: torch keeps NaN through
+// relu, relu6, leaky_relu, elu, selu, prelu and clamp, and its backward
+// passes (or scales) the gradient at a NaN instead of zeroing it.
+TEST_CASE("Bounded activations keep NaN like PyTorch on every device",
+          "[tensor][tensor_elementwise][extreme][activation]") {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float values[] = {nan, -1.0f, 2.0f};
+    const cyxwiz::Tensor input({3}, values, cyxwiz::DataType::Float32);
+    const cyxwiz::Tensor ones = cyxwiz::Tensor::Ones({3}, cyxwiz::DataType::Float32);
+
+    struct Case {
+        const char* name;
+        std::unique_ptr<cyxwiz::Activation> activation;
+        float below;           // forward at -1
+        float gradient_nan;    // backward at NaN
+        float gradient_below;  // backward at -1
+    };
+    std::vector<Case> cases;
+    cases.push_back({"relu", std::make_unique<cyxwiz::ReLUActivation>(), 0.0f, 1.0f, 0.0f});
+    cases.push_back({"relu (layer class)", std::make_unique<cyxwiz::ReLU>(), 0.0f, 1.0f, 0.0f});
+    cases.push_back({"relu6", std::make_unique<cyxwiz::ReLU6Activation>(), 0.0f, 1.0f, 0.0f});
+    cases.push_back({"leaky_relu", std::make_unique<cyxwiz::LeakyReLUActivation>(0.01f), -0.01f, 0.01f, 0.01f});
+    cases.push_back({"elu", std::make_unique<cyxwiz::ELUActivation>(1.0f), -0.6321205496788025f, 1.0f,
+                     0.3678794503211975f});
+    cases.push_back({"selu", std::make_unique<cyxwiz::SELUActivation>(), -1.1113307476043701f,
+                     1.0507010221481323f, 0.6467686295509338f});
+    cases.push_back({"prelu", std::make_unique<cyxwiz::PReLUActivation>(1, 0.25f), -0.25f, 0.25f, 0.25f});
+    for (const Case& test_case : cases) {
+        CAPTURE(test_case.name);
+        const cyxwiz::Tensor output = test_case.activation->Forward(input);
+        const cyxwiz::Tensor gradient = test_case.activation->Backward(ones, input);
+        const float* y = output.ReadData<float>();
+        const float* dx = gradient.ReadData<float>();
+        REQUIRE(std::isnan(y[0]));
+        REQUIRE(y[1] == Catch::Approx(test_case.below).margin(1e-6));
+        REQUIRE(y[2] > 0.0f);
+        REQUIRE(dx[0] == Catch::Approx(test_case.gradient_nan).margin(1e-6));
+        REQUIRE(dx[1] == Catch::Approx(test_case.gradient_below).margin(1e-6));
+    }
+
+    // Squared ReLU: torch's relu(x)**2 gives NaN forward and backward.
+    cyxwiz::SquaredReLUActivation squared;
+    REQUIRE(std::isnan(squared.Forward(input).ReadData<float>()[0]));
+    REQUIRE(std::isnan(squared.Backward(ones, input).ReadData<float>()[0]));
+
+    // torch.clamp keeps NaN, also with lower > upper.
+    REQUIRE(std::isnan(input.Clip(0.0f, 1.0f).ReadData<float>()[0]));
+    REQUIRE(std::isnan(input.Clip(2.0f, 1.0f).ReadData<float>()[0]));
+    REQUIRE(input.Clip(2.0f, 1.0f).ReadData<float>()[1] == 1.0f);
 }

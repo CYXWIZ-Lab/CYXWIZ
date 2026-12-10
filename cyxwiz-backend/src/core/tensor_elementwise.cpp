@@ -9,6 +9,7 @@
 
 #include <arrayfire.h>
 #include "../algorithms/arrayfire_host_values.h"
+#include "../algorithms/arrayfire_nan_bounds.h"
 
 namespace cyxwiz {
 
@@ -51,7 +52,7 @@ af::array RealUnary(const af::array& values, UnaryOp operation, float first, flo
         case UnaryOp::Log: return af::log(values);
         case UnaryOp::Sin: return af::sin(values);
         case UnaryOp::Cos: return af::cos(values);
-        case UnaryOp::Clip: return (af::min)((af::max)(values, first), second);
+        case UnaryOp::Clip: return ClampKeepingNaN(values, first, second);
         default: break;
     }
     throw std::runtime_error("Tensor real unary: invalid ArrayFire operation");

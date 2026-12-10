@@ -1,5 +1,6 @@
 #include "cyxwiz/losses/metric_learning.h"
 #include "loss_utils.h"
+#include "../arrayfire_nan_bounds.h"
 
 #include <algorithm>
 #include <cmath>
@@ -188,7 +189,7 @@ Tensor CosineEmbeddingLoss::Forward(const Tensor& x1, const Tensor& x2) {
         // For similar pairs (y = 1): 1 - cos_sim
         // For dissimilar pairs (y = -1): max(0, cos_sim - margin)
         af::array loss_similar = 1.0f - cos_sim;
-        af::array loss_dissimilar = af::max(cos_sim - margin_, 0.0f);
+        af::array loss_dissimilar = MaxKeepingNaN(cos_sim - margin_, 0.0f);
 
         af::array loss = af::select(labels == 1.0f, loss_similar, loss_dissimilar);
         loss = ApplyReduction(loss, reduction_);
@@ -288,7 +289,7 @@ Tensor TripletLoss::Forward(const Tensor& anchor, const Tensor& positive) {
         }
 
             // Triplet loss: max(d_ap - d_an + margin, 0)
-        af::array loss = af::max(dist_ap - dist_an + margin_, 0.0f);
+        af::array loss = MaxKeepingNaN(dist_ap - dist_an + margin_, 0.0f);
         loss = ApplyReduction(loss, reduction_);
 
         return AfToTensor(loss);

@@ -3,6 +3,7 @@
 #include "cyxwiz/neural_provider_dispatch.h"
 #include "layer_arrayfire_utils.h"
 #include "layer_recurrent_utils.h"
+#include "../arrayfire_nan_bounds.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -188,7 +189,7 @@ Tensor RNNLayer::ForwardArrayFire(const Tensor& input) {
                 const af::array pre =
                     af::moddims(input_proj(t, af::span, af::span), af::dim4(batch_i, H)) +
                     af::matmul(h, W_hh_t);
-                h = use_tanh_ ? af::tanh(pre) : (af::max)(pre, 0.0f);
+                h = use_tanh_ ? af::tanh(pre) : MaxKeepingNaN(pre, 0.0f);
                 h.eval();
                 h_states(t + 1, af::span, af::span) = af::moddims(h, af::dim4(1, batch_i, H));
                 // Per-step barrier keeps the lazy JIT graph bounded.
@@ -311,7 +312,7 @@ Tensor RNNLayer::BackwardArrayFire(const Tensor& grad_output) {
                 const af::array dh =
                     af::moddims(layer_grad(t, af::span, af::span), af::dim4(batch_i, H)) + dh_next;
                 const af::array da = use_tanh_ ? dh * (1.0f - h_t * h_t)
-                                               : dh * (h_t > 0.0f).as(f32);
+                                               : dh * (!(h_t <= 0.0f)).as(f32);
                 dW_ih = dW_ih + af::matmul(af::transpose(da), x_t);
                 dW_hh = dW_hh + af::matmul(af::transpose(da), h_prev);
                 db = db + af::moddims(af::sum(da, 0), af::dim4(H));
