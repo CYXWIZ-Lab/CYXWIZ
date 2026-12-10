@@ -95,6 +95,12 @@ json LoadJson(const fs::path& path) {
 constexpr int kEpochs = 4;
 constexpr int kLoaderSeed = 11;
 bool Cpu() { return cyxwiz::test::TrainingTestDevice().name == "cpu"; }
+// A scratch folder of this test's own device: ctest may run the CPU and a GPU
+// variant at once, and each clears its folder first.
+fs::path WorkFolder(const std::string& part) {
+    return fs::temp_directory_path() /
+           ("cyxwiz_oracle_resume_" + cyxwiz::test::TrainingTestDevice().name + (part.empty() ? "" : "_" + part));
+}
 
 // How far apart two runs' values are: none differ (bitwise), or the worst
 // in tolerances of atol + rtol * |expected|.
@@ -398,7 +404,7 @@ fs::path ResumeFolder(const fs::path& straight, const fs::path& target, const st
 void CheckKindResumes(const std::string& kind, cyxwiz::TrainingConfiguration config, const MakeRun& make) {
     std::string slug;
     for (const char c : kind) slug.push_back(std::isalnum(static_cast<unsigned char>(c)) ? c : '_');
-    const fs::path work = fs::temp_directory_path() / ("cyxwiz_oracle_resume_" + slug);
+    const fs::path work = WorkFolder(slug);
     fs::remove_all(work);
     config.epochs = kEpochs;
     config.log_interval = 1;  // every batch's running loss and accuracy
@@ -822,7 +828,7 @@ void RunSequences(bool causal) {
 
 int main() {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_oracle_resume")) return 1;
-    const fs::path work = fs::temp_directory_path() / "cyxwiz_oracle_resume";
+    const fs::path work = WorkFolder("");
     fs::remove_all(work);
     fs::create_directories(work);
     const cyxwiz::ScopedDebugRunRootOverrideForTesting debug_root(work / "debug_runs");
