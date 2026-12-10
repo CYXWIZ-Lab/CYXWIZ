@@ -32,11 +32,14 @@ struct FittedPreprocessingState {
 struct FittedPreprocessingOptions {
     std::string operation_mode = "fit_transform";
     std::string state_path;
-    bool save_state = false;
-    bool state_overwrite = false;
 
     bool IsTransformOnly() const {
         return operation_mode == "transform_only";
+    }
+    // Fit + Transform with a path saves the fitted values there (a run gives
+    // every node that fits a new path in the artifacts, TOFIX253).
+    bool SavesState() const {
+        return !IsTransformOnly() && !state_path.empty();
     }
 };
 

@@ -43,8 +43,7 @@ public:
     std::string GetName() const override { return "TFIDFVectorizer"; }
     PipelineBand GetBand() const override { return PipelineBand::DataPrep; }
     bool IsCacheable() const override {
-        return state_options_.IsTransformOnly() ||
-               !state_options_.save_state;
+        return !state_options_.SavesState();
     }
     bool CollectCacheDependencies(
         std::vector<PipelineOperatorCacheDependency>& dependencies,

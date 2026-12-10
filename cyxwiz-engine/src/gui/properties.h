@@ -110,6 +110,9 @@ private:
     void RenderKernelRows(MLNode& node, const cyxwiz::properties_view::Setting& row);
     size_t NormalizeChannels(const MLNode& node) const;
     void RenderMetadataRows(MLNode& node, const View& view);
+    // A node that fits values (TOFIX253): where they come from, what they
+    // were fitted on, who uses them; `group` holds its state file row.
+    void RenderFittedState(MLNode& node, const cyxwiz::properties_view::SettingGroup* group);
     void RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::Setting& row);
     void RenderLooseTruths(MLNode& node);
     void RenderViewSettings(MLNode& node);  // Plot / Dashboard nodes: saved settings in words

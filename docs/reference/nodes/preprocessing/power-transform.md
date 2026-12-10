@@ -49,10 +49,8 @@ Reduces skew with a power transform per column: Box-Cox (values above 0) or Yeo-
 |   | family | `family` | Choice | `yeo-johnson` | `box-cox`, `yeo-johnson` | The run | Box-Cox needs values above 0; Yeo-Johnson takes any value. |
 |   | lambda_mode | `lambda_mode` | Choice | `auto` | `auto`, `fixed` | The run | Find the best lambda per column, or use the one typed. |
 |   | lambda | `lambda` | Number | `0` | `-10-10` | The run | Lambda when typed (0 = log for Box-Cox) |
-| Fitted preprocessing state | Mode | `operation_mode` | Choice | `fit_transform` | `fit_transform`, `transform_only` | The run | Fit on this input or reuse saved values fitted on training data. |
-| Fitted preprocessing state | Save fitted state | `save_state` | On / off | `false` |   | The run | Save the fitted values to a project artifact for validation, test and inference. |
-| Fitted preprocessing state | State artifact path | `state_path` | File | (empty) | `*.cyxstate.json` | The run | Existing training .cyxstate.json artifact required by Transform Only. |
-| Fitted preprocessing state | Allow state overwrite | `state_overwrite` | On / off | `false` |   | The run | Allow replacing an existing state artifact. Advanced. |
+|   | Mode | `operation_mode` | Choice | `fit_transform` | `fit_transform` (Fit + Transform), `transform_only` (Transform Only) | The run | Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits. |
+| Fitted state | State file | `state_path` | File | (empty) | `*.cyxstate.json` | The run | Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json) |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

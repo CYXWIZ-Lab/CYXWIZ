@@ -2,6 +2,7 @@
 
 #include "../../core/column_list.h"
 #include "../../core/data_registry.h"
+#include "../../core/fitted_state_link.h"
 #include "../../core/node_metadata_registry.h"
 #include "../../core/preprocessing_state.h"
 #include "../icons.h"
@@ -427,17 +428,27 @@ void TransformStepView::RenderFit(const std::map<std::string, std::string>& para
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Fit here: fitted on the rows that reach this step.\nUse saved values: values fitted on training data, "
                           "for validation, test and inference.");
-    const std::string path = P(params, "state_path");
     if (!reuse) {
-        ImGui::SameLine(0.0f, 12.0f);
-        bool save = P(params, "save_state", "false") == "true";
-        if (ImGui::Checkbox("Save the fitted values", &save)) Set("save_state", save ? "true" : "false");
-        Faint(save ? "Saved to " + (path.empty() ? std::string("a state file named when it runs") : path) +
-                         "; a validation or test Data Input reuses them."
-                   : "Fitted on the rows that reach this step, each run.");
-    } else if (path.empty()) {
+        Faint("Fitted on the rows that reach this step and saved at each run; its State output hands the values on.");
+        return;
+    }
+    // A linked State wins over a state file (TOFIX253).
+    const ::gui::MLNode* step = nullptr;
+    for (const auto& n : editor_->GetNodes())
+        if (n.id == step_) step = &n;
+    if (step && cyxwiz::StateInputLinked(*step, editor_->GetLinks())) {
+        std::string source;
+        for (const auto& link : editor_->GetLinks())
+            if (link.to_node == step_ && link.to_pin == step->inputs.at(cyxwiz::kStatePinIndex).id)
+                for (const auto& n : editor_->GetNodes())
+                    if (n.id == link.from_node) source = n.name;
+        Faint("Uses the fitted values of " + source + " (State link).");
+        return;
+    }
+    const std::string path = P(params, "state_path");
+    if (path.empty()) {
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(t.warning, "Pick the saved values file (.cyxstate.json) in the node's dialog.");
+        ImGui::TextColored(t.warning, "Not ready: Transform Only needs fitted values. Link a State, or pick a state file.");
         ImGui::PopTextWrapPos();
     } else {
         Faint("Reads " + path + ".");
@@ -452,7 +463,9 @@ void TransformStepView::AskFigures(const studio::GraphNode& node, const studio::
     figures_key_ = key;
     const NodeType type = node.type;
     const std::string in = ResultOf(input), out = node.output_dataset;
-    figures_.Ask("Prepare: before / after", key, [type, params, in, out](LambdaTask&) {
+    // The values its last run applied: a linked State's file, or its own.
+    const std::string state_file = node.fitted_state.empty() ? P(params, "state_path") : node.fitted_state;
+    figures_.Ask("Prepare: before / after", key, [type, params, in, out, state_file](LambdaTask&) {
         ts::StepFigures f;
         const auto before = DataRegistry::Instance().ReadTablePreview(in, ts::kFigureRows);
         const auto after = DataRegistry::Instance().ReadTablePreview(out, ts::kFigureRows);
@@ -464,7 +477,7 @@ void TransformStepView::AskFigures(const studio::GraphNode& node, const studio::
         if (type == NodeType::PowerTransform && P(params, "operation_mode") == "transform_only") {
             FittedPreprocessingState state;
             std::string error;
-            if (LoadFittedPreprocessingState(P(params, "state_path"), "PowerTransform", state, error))
+            if (LoadFittedPreprocessingState(state_file, "PowerTransform", state, error))
                 for (const auto& feature : state.features)
                     if (const auto it = feature.numeric_values.find("lambda"); it != feature.numeric_values.end())
                         saved[feature.name] = it->second;

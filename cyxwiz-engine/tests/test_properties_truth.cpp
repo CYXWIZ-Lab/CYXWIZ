@@ -86,61 +86,20 @@ void AddOutput(gui::MLNode& node, int pin_id, std::string name) {
 
 int main() {
     {
-        auto missing = MakeNode(
-            100, gui::NodeType::FillMissingValues, "Missing Value");
-        missing.parameters["operation_mode"] = "fit_transform";
-        missing.parameters["save_state"] = "true";
-
+        // A node that fits saves its values itself (TOFIX253): the state
+        // file is for Transform Only, every fitting node alike.
         cyxwiz::ParameterDefinition state_path;
         state_path.name = "state_path";
-        cyxwiz::ParameterDefinition save_state;
-        save_state.name = "save_state";
-        cyxwiz::ParameterDefinition state_overwrite;
-        state_overwrite.name = "state_overwrite";
-
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  missing, state_path),
-              "Fit + Transform should expose state path when saving is enabled");
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  missing, save_state),
-              "Fit + Transform should expose Save fitted state");
-        Check(gui::properties_rules::ShouldHideGenericParameter(
-                  missing, state_overwrite),
-              "overwrite should stay hidden until a state path is selected");
-        Check(gui::properties_rules::ShouldUseSaveFileDialog(
-                  missing, state_path),
-              "Fit + Transform should browse for a fitted-state destination");
-
-        missing.parameters["state_path"] = "training.cyxstate.json";
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  missing, state_overwrite),
-              "selected fit-state path should expose overwrite control");
-
-        missing.parameters["operation_mode"] = "transform_only";
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  missing, state_path),
-              "Transform Only should expose the training state picker");
-        Check(gui::properties_rules::ShouldHideGenericParameter(
-                  missing, save_state),
-              "Transform Only should hide the inapplicable save toggle");
-        Check(!gui::properties_rules::ShouldUseSaveFileDialog(
-                  missing, state_path),
-              "Transform Only should browse for an existing fitted state");
-
-        auto scaler = MakeNode(
-            101, gui::NodeType::StandardScaler, "Standard Scaler");
-        scaler.parameters["operation_mode"] = "transform_only";
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  scaler, state_path),
-              "Standard Scaler should share the Transform Only state picker contract");
-
-        auto vectorizer = MakeNode(
-            102, gui::NodeType::TFIDFVectorizer, "TF-IDF");
-        vectorizer.parameters["operation_mode"] = "fit_transform";
-        vectorizer.parameters["save_state"] = "true";
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  vectorizer, state_path),
-              "TF-IDF should share the fitted-state save path contract");
+        for (const auto type : {gui::NodeType::FillMissingValues, gui::NodeType::StandardScaler,
+                                gui::NodeType::PCANode, gui::NodeType::TFIDFVectorizer}) {
+            auto node = MakeNode(100, type, "fitting node");
+            node.parameters["operation_mode"] = "fit_transform";
+            Check(gui::properties_rules::ShouldHideGenericParameter(node, state_path),
+                  "Fit + Transform saves its values itself: no state file to pick");
+            node.parameters["operation_mode"] = "transform_only";
+            Check(!gui::properties_rules::ShouldHideGenericParameter(node, state_path),
+                  "Transform Only shows the state file for values from elsewhere");
+        }
     }
 
     {

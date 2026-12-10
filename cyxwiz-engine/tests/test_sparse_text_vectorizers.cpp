@@ -160,9 +160,7 @@ void CheckFittedStateCrossesRepresentationBoundary(
     const std::string& feature_prefix) {
     parameters["operation_mode"] = "fit_transform";
     parameters["output_format"] = "dense";
-    parameters["save_state"] = "true";
     parameters["state_path"] = state_path.string();
-    parameters["state_overwrite"] = "true";
 
     std::string error;
     Operator fit;
@@ -171,7 +169,6 @@ void CheckFittedStateCrossesRepresentationBoundary(
     Check(fitted.ok(), fitted.status().ToString());
 
     parameters["operation_mode"] = "transform_only";
-    parameters["save_state"] = "false";
     parameters["output_format"] = "dense";
     Operator dense_transform;
     error.clear();

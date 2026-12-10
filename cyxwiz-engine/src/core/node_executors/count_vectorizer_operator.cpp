@@ -626,7 +626,7 @@ CountVectorizerOperator::ApplyConfigured(
         ARROW_ASSIGN_OR_RAISE(output.dense_table, CarryPartition(input, output.dense_table));
     }
 
-    if (!state_options_.IsTransformOnly() && state_options_.save_state) {
+    if (state_options_.SavesState()) {
         std::vector<FittedTextVectorizerFeature> state_features;
         state_features.reserve(all_terms.size());
         for (const auto& term : all_terms) {
@@ -639,7 +639,7 @@ CountVectorizerOperator::ApplyConfigured(
                 state_options_.state_path, GetName(),
                 static_cast<int64_t>(fit_n), schema_fingerprint,
                 fitted_configuration, state_features,
-                state_options_.state_overwrite, state_error)) {
+                /*overwrite=*/false, state_error)) {
             return arrow::Status::IOError(
                 GetName() + ": failed to save fitted state: " + state_error);
         }

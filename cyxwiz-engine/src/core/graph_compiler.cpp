@@ -3125,6 +3125,7 @@ std::vector<std::string> ExpectedTargetColumns(
 
 void ExtractRegressionTargetTransform(
     const std::vector<gui::MLNode>& nodes,
+    const std::vector<gui::NodeLink>& links,
     const std::unordered_set<int>& training_path_ids,
     TrainingConfiguration& config) {
     const gui::MLNode* selected = nullptr;
@@ -3185,6 +3186,16 @@ void ExtractRegressionTargetTransform(
         AddIssue(config, IssueLevel::Error,
                  "Regression target scaling must use Transform Only with "
                  "statistics fitted on Train data.",
+                 selected->id, selected->name,
+                 errors::Data::ColumnTypeMismatch);
+        return;
+    }
+    // Training reads the target's scale from a file before any step runs;
+    // a State link exists only in a run of the steps (TOFIX253).
+    if (StateInputLinked(*selected, links)) {
+        AddIssue(config, IssueLevel::Error,
+                 "Regression target scaling reads its fitted values from a "
+                 "state file: unlink the State and pick the Train state file.",
                  selected->id, selected->name,
                  errors::Data::ColumnTypeMismatch);
         return;
@@ -5998,7 +6009,7 @@ TrainingConfiguration GraphCompiler::Compile(
         }
     }
 
-    ExtractRegressionTargetTransform(nodes, training_path_ids, config);
+    ExtractRegressionTargetTransform(nodes, links, training_path_ids, config);
 
     // Extract optimizer configuration
     if (optimizer_node) {

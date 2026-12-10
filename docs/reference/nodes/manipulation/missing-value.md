@@ -46,10 +46,8 @@ Handle missing values.
 | Transformation | Constant value | `value` | Text | `0` |   | The run | Value used when Strategy is constant. |
 | Columns | Feature columns | `columns` | Text | (empty) |   | The run | Comma-separated feature columns (a name with a comma in double quotes); empty selects all except Label column. |
 | Columns | Label column | `label_col` | Text | (empty) |   | The run | Label/target column excluded from fitting. |
-| Fitted preprocessing state | Mode | `operation_mode` | Choice | `fit_transform` | `fit_transform`, `transform_only` | The run | Fit on this input or reuse a saved training state. |
-| Fitted preprocessing state | Save fitted state | `save_state` | On / off | `false` |   | The run | Persist fitted values to an engine-managed project artifact for validation, test, and inference. |
-| Fitted preprocessing state | State artifact path | `state_path` | File | (empty) | `*.cyxstate.json` | The run | Existing training .cyxstate.json artifact required by Transform Only. |
-| Fitted preprocessing state | Allow state overwrite | `state_overwrite` | On / off | `false` |   | The run | Allow replacing an existing state artifact. Advanced. |
+|   | Mode | `operation_mode` | Choice | `fit_transform` | `fit_transform` (Fit + Transform), `transform_only` (Transform Only) | The run | Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits. |
+| Fitted state | State file | `state_path` | File | (empty) | `*.cyxstate.json` | The run | Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json) |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

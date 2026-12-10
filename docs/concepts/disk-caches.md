@@ -83,11 +83,9 @@ Data Split, renaming a step, moving nodes on the canvas, training settings
 (epochs, batch size, learning rate).
 
 Not kept at all (each Train prepares again, and the Console says why):
-paths with an SQL step (a query can read any file), or a scaler set to
-**Save fitted state** (an entry would skip writing the file: "'Standard
-Scaler' keeps fitted state"). A scaler that fits (the default) is kept: the
-key holds every row it learns from. With **Use saved values** the values
-file is in the key, by content.
+paths with an SQL step (a query can read any file). A scaler that fits (the
+default) is kept: the key holds every row it learns from. With **Use saved
+values** and a state file, the file is in the key, by content.
 
 A table kept on disk (a result larger than memory allows) is kept as its
 file: the entry links to it, or copies it on another drive, and a later

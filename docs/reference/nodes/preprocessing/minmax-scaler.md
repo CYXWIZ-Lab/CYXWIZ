@@ -48,10 +48,8 @@ Scales features to [0, 1] or custom range.
 |   | exclude_columns | `exclude_columns` | Text | (empty) |   | The run | Additional columns to exclude from numeric auto-detect (comma-separated) |
 |   | min | `min` | Number | `0.0` |   | The run | Target range minimum. |
 |   | max | `max` | Number | `1.0` |   | The run | Target range maximum. |
-| Fitted preprocessing state | Mode | `operation_mode` | Choice | `fit_transform` | `fit_transform`, `transform_only` | The run | Fit on this input or reuse saved values fitted on training data. |
-| Fitted preprocessing state | Save fitted state | `save_state` | On / off | `false` |   | The run | Save the fitted values to a project artifact for validation, test and inference. |
-| Fitted preprocessing state | State artifact path | `state_path` | File | (empty) | `*.cyxstate.json` | The run | Existing training .cyxstate.json artifact required by Transform Only. |
-| Fitted preprocessing state | Allow state overwrite | `state_overwrite` | On / off | `false` |   | The run | Allow replacing an existing state artifact. Advanced. |
+|   | Mode | `operation_mode` | Choice | `fit_transform` | `fit_transform` (Fit + Transform), `transform_only` (Transform Only) | The run | Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits. |
+| Fitted state | State file | `state_path` | File | (empty) | `*.cyxstate.json` | The run | Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json) |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

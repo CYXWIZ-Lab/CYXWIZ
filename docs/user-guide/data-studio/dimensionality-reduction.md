@@ -74,9 +74,9 @@ The node learns from the Train rows, as scikit-learn's
 covariance (and the means and scales) come from the Train rows only, and
 every row is then mapped onto those directions. Without a Split it learns
 from every row. Its fitted state (the means, the scales and the directions)
-is saved with the step like the scalers' (Fitted preprocessing state in
-Properties), so a run in `transform_only` mode maps new rows with the
-directions it learned.
+is saved in the project at each run, like the scalers', and its **State**
+output hands it on: a copy in **Transform Only** with that State linked maps
+new rows with the directions it learned.
 
 ### t-SNE
 

@@ -8884,18 +8884,20 @@ int main(int argc, char** argv) {
         R"(","type":"csv","has_header":"true","dataset_role":"train"}},)"
         R"({"id":9102,"type":"FillMissing","name":"Fit Missing State","parameters":{)"
         R"("strategy":"mean","columns":"x,y","label_col":"label",)"
-        R"("operation_mode":"fit_transform","save_state":"true",)"
-        R"("state_overwrite":"false","state_path":")" +
-        JsonEscapePath(fill_state_path.string()) +
-        R"("}})"
+        R"("operation_mode":"fit_transform"}})"
         R"(],"links":[{"start_node":9101,"end_node":9102}]})";
 
+    // A node that fits saves its values where the run says (TOFIX253); the
+    // file goes to fill_state_path for the Transform Only run below.
     cyxwiz::PipelineExecutor fit_missing_state_executor;
+    fit_missing_state_executor.SetArtifactRoot((automatic_state_root / "fit").string());
     Check(fit_missing_state_executor.ExecutePipeline(fit_missing_state_json),
           "FillMissing should fit and save training means: " +
               fit_missing_state_executor.GetLastError());
-    Check(fs::exists(fill_state_path),
+    const std::string fill_saved = fit_missing_state_executor.GetNodeRunFacts()[9102].fitted_state;
+    Check(fs::exists(fill_saved),
           "FillMissing fitted state artifact should be persisted");
+    fs::copy_file(fill_saved, fill_state_path, fs::copy_options::overwrite_existing);
 
     const std::string transform_missing_state_json =
         R"({"nodes":[)"
@@ -8905,7 +8907,7 @@ int main(int argc, char** argv) {
         R"(","type":"csv","has_header":"true","dataset_role":"test"}},)"
         R"({"id":9104,"type":"FillMissing","name":"Reuse Missing State","parameters":{)"
         R"("strategy":"mean","columns":"x,y","label_col":"label",)"
-        R"("operation_mode":"transform_only","save_state":"false",)"
+        R"("operation_mode":"transform_only",)"
         R"("state_path":")" + JsonEscapePath(fill_state_path.string()) +
         R"("}})"
         R"(],"links":[{"start_node":9103,"end_node":9104}]})";
@@ -8932,18 +8934,18 @@ int main(int argc, char** argv) {
         R"(","type":"csv","has_header":"true","dataset_role":"train"}},)"
         R"({"id":9106,"type":"StandardScaler","name":"Fit Scaler State","parameters":{)"
         R"("columns":"x","label_col":"label","with_mean":"true",)"
-        R"("with_std":"true","operation_mode":"fit_transform",)"
-        R"("save_state":"true","state_overwrite":"false","state_path":")" +
-        JsonEscapePath(scaler_state_path.string()) +
-        R"("}})"
+        R"("with_std":"true","operation_mode":"fit_transform"}})"
         R"(],"links":[{"start_node":9105,"end_node":9106}]})";
 
     cyxwiz::PipelineExecutor fit_scaler_state_executor;
+    fit_scaler_state_executor.SetArtifactRoot((automatic_state_root / "fit").string());
     Check(fit_scaler_state_executor.ExecutePipeline(fit_scaler_state_json),
           "StandardScaler should fit and save training statistics: " +
               fit_scaler_state_executor.GetLastError());
-    Check(fs::exists(scaler_state_path),
+    const std::string scaler_saved = fit_scaler_state_executor.GetNodeRunFacts()[9106].fitted_state;
+    Check(fs::exists(scaler_saved),
           "StandardScaler fitted state artifact should be persisted");
+    fs::copy_file(scaler_saved, scaler_state_path, fs::copy_options::overwrite_existing);
 
     const std::string automatic_preprocessing_state_json =
         R"({"nodes":[)"
@@ -8953,11 +8955,10 @@ int main(int argc, char** argv) {
         R"(","file_type":"csv","has_header":"true","dataset_role":"train"}},)"
         R"({"id":9121,"type":"FillMissing","name":"Automatic Missing State","parameters":{)"
         R"("strategy":"mean","columns":"x,y","label_col":"label",)"
-        R"("operation_mode":"fit_transform","save_state":"true"}},)"
+        R"("operation_mode":"fit_transform"}},)"
         R"({"id":9122,"type":"StandardScaler","name":"Automatic Scaler State","parameters":{)"
         R"("columns":"x,y","label_col":"label","with_mean":"true",)"
-        R"("with_std":"true","operation_mode":"fit_transform",)"
-        R"("save_state":"true"}})"
+        R"("with_std":"true","operation_mode":"fit_transform"}})"
         R"(],"links":[{"start_node":9120,"end_node":9121},)"
         R"({"start_node":9121,"end_node":9122}]})";
 
@@ -8997,7 +8998,7 @@ int main(int argc, char** argv) {
         R"({"id":9108,"type":"StandardScaler","name":"Reuse Scaler State","parameters":{)"
         R"("columns":"x","label_col":"label","with_mean":"true",)"
         R"("with_std":"true","operation_mode":"transform_only",)"
-        R"("save_state":"false","state_path":")" +
+        R"("state_path":")" +
         JsonEscapePath(scaler_state_path.string()) +
         R"("}})"
         R"(],"links":[{"start_node":9107,"end_node":9108}]})";
@@ -9050,7 +9051,7 @@ int main(int argc, char** argv) {
               missing_state_path_json),
           "Transform Only should fail before execution without a state path");
     Check(missing_state_path_executor.GetLastError().find(
-              "Transform Only but State artifact path is empty") !=
+              "is not ready: Transform Only needs fitted values") !=
               std::string::npos,
           "missing state path should include a corrective diagnostic: " +
               missing_state_path_executor.GetLastError());

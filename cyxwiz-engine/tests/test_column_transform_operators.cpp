@@ -205,7 +205,7 @@ int main() {
             return std::make_unique<PowerTransformOperator>();
         };
         auto fit = make();
-        const auto fitted = Run(*fit, {{"columns", "a"}, {"save_state", "true"}, {"state_path", path}}, table);
+        const auto fitted = Run(*fit, {{"columns", "a"}, {"state_path", path}}, table);
         Check(fs::exists(path), name + ": fitted values saved");
         // Reused on the same rows: the same answer as fitting.
         auto reuse = make();

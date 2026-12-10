@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-10
 related:
   - data-bigger-than-memory.md
   - disk-caches.md
@@ -71,6 +71,46 @@ Compile warns (*CW-C-0206*):
 
 Training still runs; the Validation and Test scores are then optimistic.
 Put such a step after the Data Split, or read its scores with that in mind.
+
+## Training and test rows on separate branches
+
+Without a Data Split, the training rows and the test rows can come in on
+two Data Inputs, each with its own branch. The step that fits sits on the
+training branch; a copy of it on the test branch applies the training rows'
+values through a **State** link, like scikit-learn's
+`scaler.fit(X_train)` then `scaler.transform(X_test)`:
+
+```mermaid
+flowchart LR
+  A[Training rows] --> B[Standard Scaler<br/>Fit + Transform] --> C[SVM Classifier]
+  D[Test rows] --> E[Standard Scaler<br/>Transform Only] --> F[Classic Model Predictor]
+  B -- State --> E
+  C -- Model --> F
+```
+
+- Every step that fits (the scalers, Quantile and Power, Missing Value,
+  PCA, Truncated SVD, Whitening, Count and TF-IDF) has a **State** output in
+  **Mode** *Fit + Transform*. It saves its values in the project at each
+  run; the State output carries them.
+- In *Transform Only* the step has a **State** input instead. A linked State
+  wins and the **State file** field hides; unlinked, the step reads a
+  `.cyxstate.json` file saved by another project or an earlier run. With
+  neither it is not ready: "Transform Only needs fitted values. Link a
+  State, or pick a state file."
+- The step on the test branch runs after the one it takes its State from,
+  and never fits. A refit (other training rows) saves new values, and the
+  copy applies them at the same run.
+- A State link joins two steps of the same kind. The canvas refuses rows on
+  a State pin and a State from another kind of step, and says why ("State
+  takes the fitted values of a Standard Scaler, not rows. Link the State
+  output of the Standard Scaler that fits on the training rows."). A graph
+  file that holds such a link fails at Compile with the same words.
+- **Properties > Fitted state** shows where the values come from: the node
+  linked (**From**), the rows and columns they were fitted on, and, on the
+  fitting step, the steps that use them (**Used by**).
+
+The example `examples/cyxgraph/decision_boundary/decision_boundary.cyxgraph`
+scales customer measures this way before an SVM.
 
 ## Supplied Validation and Test inputs
 

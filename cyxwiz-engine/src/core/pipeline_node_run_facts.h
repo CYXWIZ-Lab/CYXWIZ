@@ -16,6 +16,7 @@ struct PipelineNodeRunFacts {
     std::string error;            // set when the node failed in its latest run
     std::string finished_at;      // local time "HH:MM:SS"
     std::string written_path;     // the file an export node wrote ("" for other nodes)
+    std::string fitted_state;     // the fitted values a fitting node saved or applied ("" for other nodes)
 };
 
 }  // namespace cyxwiz

@@ -47,10 +47,8 @@ The singular value decomposition of the Train rows, uncentred (scikit-learn's Tr
 | Columns | Label column | `label_col` | Text | (empty) |   | The run | Optional label column passed through as y and excluded from automatic features. |
 |   | n_components | `n_components` | Integer | `2` | `1-2147483647` | The run | The directions kept. |
 |   | keep_columns | `keep_columns` | On / off | `false` |   | The run | Keep the input columns and add svd_\* beside them. |
-| Fitted preprocessing state | Mode | `operation_mode` | Choice | `fit_transform` | `fit_transform`, `transform_only` | The run | Fit on this input or reuse values fitted on training data. |
-| Fitted preprocessing state | Save fitted state | `save_state` | On / off | `false` |   | The run | Persist fitted values to an engine-managed project artifact for validation, test, and inference. |
-| Fitted preprocessing state | State artifact path | `state_path` | File | (empty) | `*.cyxstate.json` | The run | Existing training .cyxstate.json artifact required by Transform Only. |
-| Fitted preprocessing state | Allow state overwrite | `state_overwrite` | On / off | `false` |   | The run | Allow replacing an existing state artifact. Advanced. |
+|   | Mode | `operation_mode` | Choice | `fit_transform` | `fit_transform` (Fit + Transform), `transform_only` (Transform Only) | The run | Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits. |
+| Fitted state | State file | `state_path` | File | (empty) | `*.cyxstate.json` | The run | Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json) |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

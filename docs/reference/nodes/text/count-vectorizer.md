@@ -51,10 +51,8 @@ Convert a text column into dense Arrow or immutable sparse CSR count/binary feat
 |   | stop_words | `stop_words` | Choice | `english` | `english`, `none`; `Use none for sentiment tasks where negation words such as 'not' matter.` | The run | Stop words. |
 |   | binary | `binary` | On / off | `false` |   | The run | Binary counts: When true, output term presence instead of term frequency before optional row normalization. |
 |   | output_format | `output_format` | Choice | `dense` | `dense`, `sparse` | The run | Output format: Dense publishes Arrow feature columns. Sparse publishes immutable host CSR and is supported only as the final preprocessing output before a Dense-first, non-sequence training path; batches are densified at Tensor ingress. |
-| Fitted vectorizer state | Mode | `operation_mode` | Choice | `fit_transform` | `fit_transform`, `transform_only` | The run | Fit an ordered vocabulary on this input or transform with a saved training artifact. |
-| Fitted vectorizer state | Save fitted state | `save_state` | On / off | `false` |   | The run | Persist the ordered vocabulary and feature mapping for validation, test, or inference. |
-| Fitted vectorizer state | State artifact path | `state_path` | File | (empty) | `*.cyxstate.json` | The run | Artifact path to save during Fit + Transform or load during Transform Only. |
-| Fitted vectorizer state | Allow state overwrite | `state_overwrite` | On / off | `false` |   | The run | Allow replacing an existing fitted-state artifact. Advanced. |
+|   | Mode | `operation_mode` | Choice | `fit_transform` | `fit_transform` (Fit + Transform), `transform_only` (Transform Only) | The run | Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits. |
+| Fitted state | State file | `state_path` | File | (empty) | `*.cyxstate.json` | The run | Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json) |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

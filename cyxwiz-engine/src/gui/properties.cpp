@@ -16,6 +16,8 @@
 #include "../core/data_registry.h"
 #include "../core/extension_node_metadata.h"
 #include "../core/file_dialogs.h"
+#include "../core/fitted_state_link.h"
+#include "../core/fitted_state_presentation.h"
 #include "../core/live_graph_compile.h"
 #include "../core/normalize_statistics.h"
 #include "../core/parquet_backed_dataset.h"
@@ -702,10 +704,16 @@ void Properties::RenderInsideLayer() {
 }
 
 void Properties::RenderMetadataRows(MLNode& node, const View& view) {
+    bool fitted_shown = false;
     for (const auto& group : view.groups) {
         if (group.name.empty()) {
             properties_rows::Rows rows("##flat");
             if (rows.ok) for (const auto& row : group.rows) RenderMetadataRow(node, row);
+            continue;
+        }
+        if (group.name == "Fitted state" && cyxwiz::IsFitCapableNode(node.type)) {
+            RenderFittedState(node, &group);
+            fitted_shown = true;
             continue;
         }
         if (!ImGui::TreeNodeEx(group.name.c_str(), group.advanced ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) continue;
@@ -715,6 +723,60 @@ void Properties::RenderMetadataRows(MLNode& node, const View& view) {
         }
         ImGui::TreePop();
     }
+    // In Fit + Transform the state file row is hidden: the section stands alone.
+    if (!fitted_shown && cyxwiz::IsFitCapableNode(node.type)) RenderFittedState(node, nullptr);
+}
+
+void Properties::RenderFittedState(MLNode& node, const cyxwiz::properties_view::SettingGroup* group) {
+    namespace fv = cyxwiz::fitted_state_view;
+    if (!node_editor_) return;
+    // What a state file holds, read once per file (it does not change: a
+    // run writes a new file).
+    static std::map<std::string, std::optional<fv::StateSummary>> summaries;
+    const auto& facts = node_editor_->GetNodeRunFacts();
+    fv::Inputs in;
+    in.node = &node;
+    in.nodes = &node_editor_->GetNodes();
+    in.links = &node_editor_->GetLinks();
+    in.last_state = [&facts](int id) -> std::optional<fv::StateSummary> {
+        const auto fact = facts.find(id);
+        if (fact == facts.end() || fact->second.fitted_state.empty()) return std::nullopt;
+        auto cached = summaries.find(fact->second.fitted_state);
+        if (cached == summaries.end())
+            cached = summaries.emplace(fact->second.fitted_state, fv::ReadStateSummary(fact->second.fitted_state)).first;
+        return cached->second;
+    };
+    const fv::View view = fv::Build(in);
+    if (!view.applies) return;
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    if (!ImGui::TreeNodeEx("Fitted state", ImGuiTreeNodeFlags_DefaultOpen)) return;
+    {
+        properties_rows::Rows rows("##fitted_state");
+        if (rows.ok) {
+            int link_id = 0;
+            for (const auto& row : view.rows) {
+                properties_rows::Label(row.label.c_str());
+                if (row.link_node < 0) {
+                    properties_rows::Value(row.text, t.text);
+                } else {
+                    // "From: Standard Scaler (State link)": the name opens that node.
+                    ImGui::PushID(++link_id);
+                    if (cyxwiz::ui::InlineLink(row.link_text.c_str())) node_editor_->FocusNode(row.link_node, true);
+                    cyxwiz::ui::Tooltip("Show this node on the canvas");
+                    ImGui::PopID();
+                    if (!row.after.empty()) {
+                        ImGui::SameLine(0.0f, 0.0f);
+                        ImGui::TextColored(t.text_dim, "%s", row.after.c_str());
+                    }
+                }
+            }
+            if (view.show_state_file && group)
+                for (const auto& row : group->rows) RenderMetadataRow(node, row);
+            if (!view.note.empty()) properties_rows::Note(view.note.c_str());
+        }
+    }
+    if (!view.not_ready.empty()) cyxwiz::ui::NoticeLine(view.not_ready, t.warning);
+    ImGui::TreePop();
 }
 
 size_t Properties::NormalizeChannels(const MLNode& node) const {
@@ -979,7 +1041,7 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
         const char* browse_label = ICON_FA_FOLDER_OPEN "##browse";
         const float browse = cyxwiz::ui::ButtonWidth(browse_label, cyxwiz::ui::ButtonSize::Small);
         ImGui::SetNextItemWidth(std::max(40.0f, editor_width - browse - t.space_sm));
-        if (ImGui::InputText("##value", buf, sizeof(buf))) {
+        if (ImGui::InputTextWithHint("##value", param.name == "state_path" ? "No state file" : "", buf, sizeof(buf))) {
             value = buf;
             changed = true;
         }
@@ -991,10 +1053,6 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
             std::optional<std::string> picked;
             if (folder) {
                 picked = cyxwiz::FileDialogs::SelectFolder("Select Folder", value.empty() ? nullptr : value.c_str());
-            } else if (properties_rules::ShouldUseSaveFileDialog(node, param)) {
-                picked = cyxwiz::FileDialogs::SaveFile("Save Fitted State",
-                                                       {{"CyxWiz Fitted State", "cyxstate.json"}, {"JSON", "json"}},
-                                                       value.empty() ? nullptr : value.c_str(), "fitted_state.cyxstate.json");
             } else {
                 picked = cyxwiz::FileDialogs::OpenFile(
                     param.name == "state_path" ? "Load Fitted State" : "Select File",

@@ -26,10 +26,9 @@ namespace cyxwiz {
  * power transforms. One base does what they share:
  *   - columns: `columns` (csv), or every number column except `label_col`
  *     and `exclude_columns`;
- *   - Fit here (and optionally save the fitted values to `state_path`), or
- *     reuse saved values (`operation_mode` fit_transform / transform_only,
- *     `save_state`, `state_overwrite`); saved values must come from the same
- *     settings;
+ *   - Fit here and save the fitted values to `state_path` (a run gives it
+ *     one), or reuse saved values (`operation_mode` fit_transform /
+ *     transform_only); saved values must come from the same settings;
  *   - a missing value stays missing in its row; the fit uses the values
  *     present (scikit-learn's behaviour);
  *   - the streamed path (data bigger than memory) for transforms whose fit
@@ -42,7 +41,7 @@ public:
     // The fit learns from rows the cache key covers (the source, the steps
     // before and the Split's Train rows), so the output is kept, unless the
     // step saves its fitted values: a hit would not write them (TOFIX178 0.5).
-    bool IsCacheable() const override { return options_.IsTransformOnly() || !options_.save_state; }
+    bool IsCacheable() const override { return !options_.SavesState(); }
     // Use saved values: the values file is in the key.
     bool CollectCacheDependencies(std::vector<PipelineOperatorCacheDependency>& dependencies,
                                   std::string&) const override {

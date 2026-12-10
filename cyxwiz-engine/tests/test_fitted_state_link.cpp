@@ -5,21 +5,36 @@
 // Graph: the State pin moves with the Mode; the rules refuse rows on a State
 // pin, State into a node of another kind, and State into a rows input, with
 // the same words on the canvas and at Compile; a saved graph keeps the link.
+// Run: the reference pair (Standard Scaler, Missing Value) fits on the
+// training rows, saves at each run and the Transform Only copy on the test
+// rows applies those values; a refit changes them; the run refuses what the
+// canvas refuses; Transform Only with neither a State nor a file is not ready.
+// The ten other nodes that fit do the same. Properties words it as the mock.
 
+#include "../src/core/arrow_dataset.h"
+#include "../src/core/data_registry.h"
 #include "../src/core/fitted_state_link.h"
+#include "../src/core/fitted_state_presentation.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/pipeline_executor.h"
 
+#include <arrow/api.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <map>
 #include <string>
 #include <vector>
 
 using namespace cyxwiz;
+namespace fs = std::filesystem;
 using gui::NodeType;
 using gui::PinType;
 
@@ -194,6 +209,299 @@ void CheckSavedGraph() {
     Check(apply != loaded.nodes.end() && StateInputLinked(*apply, loaded.links), "the State link reaches the test copy's State input");
     Check(CheckFittedStateLinks(loaded.nodes, loaded.links).empty(), "the saved State link keeps the rules");
 }
+// Properties' Fitted state section, as the approved mock words it.
+void CheckView() {
+    namespace fv = fitted_state_view;
+    Graph g;
+    const int train = g.Add(NodeType::DataInput, "Segments, training rows").id;
+    const int test = g.Add(NodeType::DataInput, "Segments, test rows").id;
+    const int fit = g.Add(NodeType::StandardScaler, "Standard Scaler").id;
+    const int apply = g.Add(NodeType::StandardScaler, "Standard Scaler (test)", true).id;
+    const int alone = g.Add(NodeType::StandardScaler, "Standard Scaler (file)", true).id;
+    g.Link(train, 0, fit, 0);
+    g.Link(test, 0, apply, 0);
+    g.Link(fit, 1, apply, 1);
+    g.Link(test, 0, alone, 0);
+    const auto node = [&](int id) -> const gui::MLNode* {
+        for (const auto& n : g.nodes)
+            if (n.id == id) return &n;
+        return nullptr;
+    };
+    fv::StateSummary fitted{186, {"visits", "basket_size", "recency", "tenure", "spend"}, false};
+    fv::Inputs in;
+    in.nodes = &g.nodes;
+    in.links = &g.links;
+    in.last_state = [&](int id) -> std::optional<fv::StateSummary> {
+        if (id == fit) return fitted;
+        return std::nullopt;
+    };
+
+    in.node = node(fit);
+    auto view = fv::Build(in);
+    Check(view.applies && !view.transform_only && view.rows.size() == 3, "the training node: Fitted on, Saved, Used by");
+    Check(view.rows[0].label == "Fitted on" && view.rows[0].text == "186 rows \xC2\xB7 5 columns", "Fitted on: " + view.rows[0].text);
+    Check(view.rows[1].label == "Saved" && view.rows[1].text == "in the project, at each run", "Saved");
+    Check(view.rows[2].label == "Used by" && view.rows[2].link_node == apply && view.rows[2].link_text == "Standard Scaler (test)",
+          "Used by names the test copy");
+    Check(view.note ==
+              "Link the State output to a Standard Scaler in Transform Only mode to apply these values to other rows.",
+          "the training node's note: " + view.note);
+    Check(!view.show_state_file && view.not_ready.empty(), "no state file while it fits");
+
+    in.node = node(apply);
+    view = fv::Build(in);
+    Check(view.transform_only && view.state_linked && !view.show_state_file, "the linked copy hides the state file");
+    Check(view.rows.size() == 3 && view.rows[0].label == "From" && view.rows[0].link_node == fit &&
+              view.rows[0].link_text == "Standard Scaler" && view.rows[0].after == " (State link)",
+          "From: Standard Scaler (State link)");
+    Check(view.rows[1].text == "186 rows \xC2\xB7 5 columns", "the linked copy shows what the State was fitted on");
+    Check(view.rows[2].label == "Columns" && view.rows[2].text == "visits, basket_size, recency, tenure, spend", "Columns");
+    Check(view.note ==
+              "Applies the training rows' mean and scale; this node never fits. Unlink the State to use a state file "
+              "instead.",
+          "the linked copy's note: " + view.note);
+
+    in.node = node(alone);
+    view = fv::Build(in);
+    Check(view.show_state_file && !view.state_linked, "unlinked: the state file row");
+    Check(view.note ==
+              "Link a State from a Standard Scaler that fits, or pick a state saved by another project or an earlier run.",
+          "the unlinked note: " + view.note);
+    Check(view.not_ready == "Not ready: Transform Only needs fitted values. Link a State, or pick a state file.",
+          "Not ready without a link or a file");
+    g.nodes[4].parameters["state_path"] = "train.cyxstate.json";
+    view = fv::Build(in);
+    Check(view.not_ready.empty(), "a state file makes it ready");
+
+    in.node = node(train);
+    Check(!fv::Build(in).applies, "nodes that do not fit have no Fitted state section");
+    Check(fv::FittedOnText({1, {"a"}, false}) == "1 row \xC2\xB7 1 column", "one row, one column");
+    Check(fv::FittedOnText({12000, {"a", "b", "c"}, true}) == "12,000 rows \xC2\xB7 3 terms", "a vocabulary counts terms");
+}
+
+std::string WriteFile(const fs::path& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+    return path.string();
+}
+
+nlohmann::json InputNode(int id, const std::string& name, const std::string& path) {
+    return {{"id", id}, {"type", "DataInput"}, {"name", name},
+            {"parameters", {{"source_type", "file"}, {"file_path", path}, {"type", "csv"}, {"has_header", "true"},
+                            {"delimiter", ","}, {"force_disk_backed", "false"}}}};
+}
+
+nlohmann::json StepNode(int id, const std::string& type, const std::string& name, bool transform_only,
+                        std::map<std::string, std::string> parameters) {
+    parameters["operation_mode"] = transform_only ? "transform_only" : "fit_transform";
+    return {{"id", id}, {"type", type}, {"name", name}, {"parameters", parameters}};
+}
+
+nlohmann::json LinkJson(int from, int from_pin, int to, int to_pin) {
+    return {{"start_node", from}, {"start_pin_index", from_pin}, {"end_node", to}, {"end_pin_index", to_pin}};
+}
+
+std::shared_ptr<arrow::Table> Result(PipelineExecutor& executor, int id) {
+    const auto it = executor.NodeResults().find(id);
+    Check(it != executor.NodeResults().end(), "node " + std::to_string(id) + " has a result");
+    const auto dataset = DataRegistry::Instance().GetArrowDataset(it->second);
+    Check(dataset && dataset->GetArrowTable(), "node " + std::to_string(id) + "'s result is in memory");
+    return dataset->GetArrowTable();
+}
+
+std::vector<double> Column(const std::shared_ptr<arrow::Table>& table, const std::string& name) {
+    std::vector<double> out;
+    const auto column = table->GetColumnByName(name);
+    Check(column != nullptr, "column '" + name + "' present");
+    for (const auto& chunk : column->chunks())
+        for (int64_t i = 0; i < chunk->length(); ++i)
+            out.push_back(std::static_pointer_cast<arrow::DoubleScalar>(
+                              *(*chunk->GetScalar(i))->CastTo(arrow::float64()))->value);
+    return out;
+}
+
+void Expect(const std::vector<double>& got, const std::vector<double>& want, const std::string& what) {
+    Check(got.size() == want.size(), what + ": row count " + std::to_string(got.size()));
+    for (size_t i = 0; i < want.size(); ++i)
+        Check(std::fabs(got[i] - want[i]) <= 1e-5 * std::max(1.0, std::fabs(want[i])),
+              what + ": row " + std::to_string(i + 1) + " got " + std::to_string(got[i]) + ", want " +
+                  std::to_string(want[i]));
+}
+
+// (x - mean) / population std of the training values, as scikit-learn's StandardScaler.
+std::vector<double> Standardized(const std::vector<double>& train, const std::vector<double>& rows) {
+    double mean = 0.0, var = 0.0;
+    for (double v : train) mean += v;
+    mean /= static_cast<double>(train.size());
+    for (double v : train) var += (v - mean) * (v - mean);
+    const double scale = std::sqrt(var / static_cast<double>(train.size()));
+    std::vector<double> out;
+    for (double v : rows) out.push_back((v - mean) / scale);
+    return out;
+}
+
+// The reference pair, Standard Scaler and Missing Value: the copy on the test
+// rows applies the training rows' values from its State link.
+void CheckRun() {
+    const fs::path dir = fs::temp_directory_path() / "cyxwiz_fitted_state_link";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "artifacts");
+    const std::string train_csv = WriteFile(dir / "train.csv", "visits,spend\n1,10\n2,\n3,30\n6,40\n");
+    const std::string test_csv = WriteFile(dir / "test.csv", "visits,spend\n10,100\n0,\n");
+
+    // Train visits 1 2 3 6; spend 10 _ 30 40 (mean of the given: 80/3).
+    nlohmann::json scale;
+    scale["nodes"] = nlohmann::json::array(
+        {InputNode(1, "Training rows", train_csv), InputNode(2, "Test rows", test_csv),
+         StepNode(3, "StandardScaler", "Standard Scaler", false, {{"columns", "visits"}}),
+         StepNode(4, "StandardScaler", "Standard Scaler (test)", true, {{"columns", "visits"}}),
+         StepNode(5, "FillMissing", "Missing Value", false, {{"columns", "spend"}, {"strategy", "mean"}}),
+         StepNode(6, "FillMissing", "Missing Value (test)", true, {{"columns", "spend"}, {"strategy", "mean"}})});
+    scale["links"] = nlohmann::json::array({LinkJson(1, 0, 3, 0), LinkJson(2, 0, 4, 0), LinkJson(3, 1, 4, 1),
+                                            LinkJson(1, 0, 5, 0), LinkJson(2, 0, 6, 0), LinkJson(5, 1, 6, 1)});
+    PipelineExecutor executor;
+    executor.SetArtifactRoot((dir / "artifacts").string());
+    Check(executor.ExecutePipeline(scale.dump()), "the run with State links: " + executor.GetLastError());
+    Expect(Column(Result(executor, 4), "visits"), Standardized({1, 2, 3, 6}, {10, 0}),
+           "the test rows are scaled with the training rows' mean and scale");
+    Expect(Column(Result(executor, 3), "visits"), Standardized({1, 2, 3, 6}, {1, 2, 3, 6}),
+           "the training rows are scaled with their own");
+    Expect(Column(Result(executor, 6), "spend"), {100.0, 80.0 / 3.0}, "the test rows' gap gets the training rows' mean");
+
+    auto facts = executor.GetNodeRunFacts();
+    const std::string saved = facts[3].fitted_state;
+    const std::string fill_saved = facts[5].fitted_state;
+    Check(!saved.empty() && fs::is_regular_file(saved), "the fitting scaler saved its values: '" + saved + "'");
+    Check(fs::path(saved).generic_string().find("artifacts/preprocessing/") != std::string::npos,
+          "the values are in the project's artifacts: " + saved);
+    Check(facts[4].fitted_state == saved, "the test scaler applied the file its State link brought");
+    Check(facts[6].fitted_state == facts[5].fitted_state && !facts[5].fitted_state.empty(),
+          "the test Missing Value applied its source's values");
+    Check(executor.ModelArtifacts().count(3) && executor.ModelArtifacts().at(3) == saved,
+          "the State output carries the saved file");
+
+    // Nothing changed: nothing fits again, the State keeps its file.
+    Check(executor.ExecutePipeline(scale.dump()), "the run again: " + executor.GetLastError());
+    Check(executor.ModelArtifacts().at(3) == saved, "an unchanged graph keeps its fitted values");
+
+    // A refit (other training rows) saves new values, and the test copy uses them.
+    WriteFile(dir / "train.csv", "visits,spend\n10,10\n20,20\n30,30\n60,40\n");
+    Check(executor.ExecutePipeline(scale.dump()), "the run after the training rows changed: " + executor.GetLastError());
+    facts = executor.GetNodeRunFacts();
+    Check(facts[3].fitted_state != saved && fs::is_regular_file(facts[3].fitted_state),
+          "a refit saves its values in a new file");
+    Check(facts[4].fitted_state == facts[3].fitted_state, "the test copy applies the new values");
+    Expect(Column(Result(executor, 4), "visits"), Standardized({10, 20, 30, 60}, {10, 0}),
+           "the test rows follow the refit");
+
+    // The rules: rows on a State pin, and a scaler's State into a Missing Value.
+    nlohmann::json rows_on_state = scale;
+    rows_on_state["links"][2] = LinkJson(2, 0, 4, 1);
+    rows_on_state["links"][1] = LinkJson(1, 0, 4, 0);
+    PipelineExecutor refused;
+    refused.SetArtifactRoot((dir / "artifacts").string());
+    Check(!refused.ExecutePipeline(rows_on_state.dump()) &&
+              refused.GetLastError().find("State takes the fitted values of a Standard Scaler, not rows") != std::string::npos,
+          "rows on a State pin are refused: " + refused.GetLastError());
+    nlohmann::json wrong_kind = scale;
+    wrong_kind["links"][5] = LinkJson(3, 1, 6, 1);
+    Check(!refused.ExecutePipeline(wrong_kind.dump()) &&
+              refused.GetLastError().find("this State holds a Standard Scaler's") != std::string::npos,
+          "a scaler's State into a Missing Value is refused: " + refused.GetLastError());
+
+    // Transform Only with no State and no state file is not ready.
+    nlohmann::json alone = scale;
+    alone["links"].erase(5);
+    Check(!refused.ExecutePipeline(alone.dump()) && refused.GetLastError().find("is not ready") != std::string::npos,
+          "Transform Only without fitted values is not ready: " + refused.GetLastError());
+    // ...and a state file from an earlier run is used when nothing is linked.
+    alone["nodes"][5]["parameters"]["state_path"] = fill_saved;
+    Check(refused.ExecutePipeline(alone.dump()), "a state file from an earlier run: " + refused.GetLastError());
+    Expect(Column(Result(refused, 6), "spend"), {100.0, 80.0 / 3.0}, "the earlier run's fill value");
+    fs::remove_all(dir, ec);
+}
+
+// Every table of numbers in `table`, column by column (text columns left out).
+std::map<std::string, std::vector<double>> NumberColumns(const std::shared_ptr<arrow::Table>& table) {
+    std::map<std::string, std::vector<double>> out;
+    for (const auto& field : table->schema()->fields())
+        if (arrow::is_integer(field->type()->id()) || arrow::is_floating(field->type()->id()))
+            out[field->name()] = Column(table, field->name());
+    return out;
+}
+
+bool SameNumbers(const std::map<std::string, std::vector<double>>& a, const std::map<std::string, std::vector<double>>& b) {
+    if (a.size() != b.size()) return false;
+    for (const auto& [name, values] : a) {
+        const auto other = b.find(name);
+        if (other == b.end() || other->second.size() != values.size()) return false;
+        for (size_t i = 0; i < values.size(); ++i)
+            if (std::fabs(values[i] - other->second[i]) > 1e-6 * std::max(1.0, std::fabs(values[i]))) return false;
+    }
+    return true;
+}
+
+// One fitting node in a graph: it fits on the training rows; a copy in
+// Transform Only applies its State to the training rows again (the same
+// numbers as the fit: the values come from the State, nothing is refitted)
+// and to the test rows (other numbers than a fit on the test rows would
+// give: the training rows' values, not the test rows').
+void CheckOperatorPair(const fs::path& dir, const std::string& type, const std::string& kind,
+                       const std::map<std::string, std::string>& settings) {
+    const std::string train_csv = (dir / "rows_train.csv").string();
+    const std::string test_csv = (dir / "rows_test.csv").string();
+    nlohmann::json graph;
+    graph["nodes"] = nlohmann::json::array(
+        {InputNode(1, "Training rows", train_csv), InputNode(2, "Test rows", test_csv),
+         StepNode(3, type, kind, false, settings), StepNode(4, type, kind + " (training again)", true, settings),
+         StepNode(5, type, kind + " (test)", true, settings), StepNode(6, type, kind + " fitted on the test rows", false, settings)});
+    graph["links"] = nlohmann::json::array({LinkJson(1, 0, 3, 0), LinkJson(1, 0, 4, 0), LinkJson(3, 1, 4, 1),
+                                            LinkJson(2, 0, 5, 0), LinkJson(3, 1, 5, 1), LinkJson(2, 0, 6, 0)});
+    PipelineExecutor executor;
+    executor.SetArtifactRoot((dir / "artifacts").string());
+    Check(executor.ExecutePipeline(graph.dump()), kind + ": the run: " + executor.GetLastError());
+    const auto fitted = NumberColumns(Result(executor, 3));
+    Check(!fitted.empty(), kind + ": the fit gives number columns");
+    Check(SameNumbers(NumberColumns(Result(executor, 4)), fitted),
+          kind + ": the State applied to the training rows gives the fit's numbers");
+    Check(!SameNumbers(NumberColumns(Result(executor, 5)), NumberColumns(Result(executor, 6))),
+          kind + ": the test rows get the training rows' values, not their own");
+    auto facts = executor.GetNodeRunFacts();
+    Check(!facts[3].fitted_state.empty() && facts[4].fitted_state == facts[3].fitted_state &&
+              facts[5].fitted_state == facts[3].fitted_state,
+          kind + ": both copies applied the file the fitting node saved");
+    // Another kind's State is refused.
+    graph["nodes"][4]["type"] = type == "StandardScaler" ? "MinMaxScaler" : "StandardScaler";
+    PipelineExecutor refused;
+    refused.SetArtifactRoot((dir / "artifacts").string());
+    Check(!refused.ExecutePipeline(graph.dump()) && refused.GetLastError().find("this State holds a ") != std::string::npos,
+          kind + ": its State into another kind of node is refused: " + refused.GetLastError());
+}
+
+// The other ten nodes that fit (TOFIX253 1.4), the same way.
+void CheckEveryFittingNode() {
+    const fs::path dir = fs::temp_directory_path() / "cyxwiz_fitted_state_nodes";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "artifacts");
+    WriteFile(dir / "rows_train.csv",
+              "a,b,text\n1,5,cat dog\n2,3,dog fish\n3,8,cat bird\n6,1,fish fish\n4,6,dog cat\n");
+    WriteFile(dir / "rows_test.csv", "a,b,text\n10,2,zebra cat\n0,9,dog\n4,4,bird bird\n");
+    const std::map<std::string, std::string> numbers{{"columns", "a,b"}};
+    CheckOperatorPair(dir, "MinMaxScaler", "MinMax Scaler", numbers);
+    CheckOperatorPair(dir, "RobustScaler", "Robust Scaler", numbers);
+    CheckOperatorPair(dir, "MaxAbsScaler", "Max-Abs Scaler", numbers);
+    CheckOperatorPair(dir, "QuantileTransform", "Quantile Transform", {{"columns", "a,b"}, {"n_quantiles", "5"}});
+    CheckOperatorPair(dir, "PowerTransform", "Power Transform", numbers);
+    CheckOperatorPair(dir, "PCANode", "PCA", {{"feature_cols", "a,b"}, {"n_components", "2"}});
+    CheckOperatorPair(dir, "TruncatedSVD", "Truncated SVD", {{"feature_cols", "a,b"}, {"n_components", "1"}});
+    CheckOperatorPair(dir, "Whitening", "Whitening", {{"feature_cols", "a,b"}});
+    CheckOperatorPair(dir, "CountVectorizer", "Count Vectorizer", {{"text_col", "text"}, {"stop_words", "none"}, {"norm", "none"}});
+    CheckOperatorPair(dir, "TFIDFVectorizer", "TF-IDF", {{"text_col", "text"}, {"stop_words", "none"}});
+    fs::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -201,6 +509,9 @@ int main() {
     CheckRules();
     CheckCompile();
     CheckSavedGraph();
+    CheckView();
+    CheckRun();
+    CheckEveryFittingNode();
     std::cout << "fitted state link: all checks passed\n";
     return 0;
 }

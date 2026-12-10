@@ -419,6 +419,7 @@ void DataStudioPanel::RefreshView() {
                 n.output_dataset = f->second.output_dataset;
                 n.finished_at = f->second.finished_at;
                 n.written_path = f->second.written_path;
+                n.fitted_state = f->second.fitted_state;
             }
             in.nodes.push_back(std::move(n));
             return true;

@@ -49,10 +49,8 @@ Fitted on the Train rows when a Data Split marks them (the means, deviations and
 |   | center | `center` | On / off | `true` |   | The run | Subtract each feature mean before projection. |
 |   | scale | `scale` | On / off | `false` |   | The run | Scale each feature to unit variance before projection. |
 |   | keep_columns | `keep_columns` | On / off | `false` |   | The run | Keep the input columns and add pc_\* beside them. |
-| Fitted preprocessing state | Mode | `operation_mode` | Choice | `fit_transform` | `fit_transform`, `transform_only` | The run | Fit on this input or reuse values fitted on training data. |
-| Fitted preprocessing state | Save fitted state | `save_state` | On / off | `false` |   | The run | Persist fitted values to an engine-managed project artifact for validation, test, and inference. |
-| Fitted preprocessing state | State artifact path | `state_path` | File | (empty) | `*.cyxstate.json` | The run | Existing training .cyxstate.json artifact required by Transform Only. |
-| Fitted preprocessing state | Allow state overwrite | `state_overwrite` | On / off | `false` |   | The run | Allow replacing an existing state artifact. Advanced. |
+|   | Mode | `operation_mode` | Choice | `fit_transform` | `fit_transform` (Fit + Transform), `transform_only` (Transform Only) | The run | Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits. |
+| Fitted state | State file | `state_path` | File | (empty) | `*.cyxstate.json` | The run | Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json) |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

@@ -1,6 +1,7 @@
 #include "pipeline_executor.h"
 #include "user_folders.h"
 #include "column_list.h"
+#include "fitted_state_link.h"
 #include "dataset_lineage.h"
 #include "sha256_digest.h"
 #include "hashing_output_stream.h"
@@ -80,6 +81,12 @@ bool IsFittedColumnTransform(const std::string& type) {
     return type == "StandardScaler" || type == "MinMaxScaler" || type == "RobustScaler" ||
            type == "MaxAbsScaler" || type == "QuantileTransform" || type == "PowerTransform" || type == "PCANode" ||
            type == "TruncatedSVD" || type == "Whitening";
+}
+
+// The nodes that fit values on their rows and hand them on by a State link
+// (TOFIX253): the fitted transforms, Fill Missing and the vectorizers.
+bool IsFittingStep(const std::optional<gui::NodeType>& type) {
+    return type.has_value() && IsFitCapableNode(*type);
 }
 
 // The registry name of an operator node's result.
@@ -3227,7 +3234,8 @@ void PipelineExecutor::RecordNodeRunFacts(const Node& node,
                                           const std::string& output_dataset,
                                           const std::string& outcome,
                                           const std::string& error,
-                                          const std::string& written_path) {
+                                          const std::string& written_path,
+    const std::string& fitted_state) {
     const double now = std::chrono::duration<double>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
@@ -3244,6 +3252,7 @@ void PipelineExecutor::RecordNodeRunFacts(const Node& node,
     facts.outcome = outcome;
     facts.error = error;
     facts.written_path = written_path;
+    facts.fitted_state = fitted_state;
     if (const auto started = node_started_seconds_.find(node.id);
         started != node_started_seconds_.end()) {
         facts.seconds = now - started->second;
@@ -3556,30 +3565,21 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
             }
             continue;
         }
-        if (node.type != "FillMissing" && !IsFittedColumnTransform(node.type)) {
+        // A node that fits always saves its values, at a new place in the
+        // artifacts each run, and its State output carries them (TOFIX253).
+        // The Mode decides: a path left from Transform Only is not used.
+        if (!IsFittingStep(node.runtime_type) || IsTransformOnly(node.parameters)) {
             continue;
         }
-        const std::string operation_mode = ToLowerAscii(TrimString(
-            ParameterOrDefault(node.parameters, "operation_mode",
-                               "fit_transform")));
-        const bool save_state = OptionalBooleanParameterOrDefault(
-            node.parameters, "save_state", false);
-        const std::string configured_path = TrimString(
-            ParameterOrDefault(node.parameters, "state_path", ""));
-        if (operation_mode != "fit_transform" || !save_state ||
-            !configured_path.empty()) {
-            continue;
-        }
-
         const auto path = artifact_root / "preprocessing" /
             run_id.str() /
             (std::to_string(node.id) + "_" +
              node_slug(node, "preprocessing") +
              ".cyxstate.json");
         node.parameters["state_path"] = path.string();
-        spdlog::info(
-            "[Preprocessing] Node '{}' will save fitted state to the "
-            "engine-managed artifact '{}'.",
+        node.automatic_parameters.insert("state_path");
+        spdlog::debug(
+            "[Preprocessing] Node '{}' will save its fitted values to '{}'.",
             node.name, path.string());
     }
     return true;
@@ -3672,6 +3672,13 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 node.input_links.begin(), node.input_links.end(),
                 [](const auto& link) { return link.target_pin_index == 1; });
             required_input_count = model_linked ? 2 : 1;
+        }
+        if (IsFittingStep(node.runtime_type)) {
+            // Data, plus the State input when it is linked (TOFIX253).
+            const bool state_linked = std::any_of(
+                node.input_links.begin(), node.input_links.end(),
+                [](const auto& link) { return link.target_pin_index == kStatePinIndex; });
+            required_input_count = state_linked ? 2 : 1;
         }
 
         if (is_data_convert && node.inputs.empty() &&
@@ -3773,36 +3780,47 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
     for (const auto& node : nodes) {
         nodes_by_id[node.id] = &node;
     }
+    // Fitted values reach only the State input of the same kind of node in
+    // Transform Only (TOFIX253); the canvas and Compile say so in the same words.
+    const auto pin_type_at = [](const Node& end, std::optional<int> pin, bool output) {
+        if (!pin || !IsFittingStep(end.runtime_type)) return gui::PinType::Dataset;
+        const bool state_side = output ? !IsTransformOnly(end.parameters) : IsTransformOnly(end.parameters);
+        return state_side && *pin == kStatePinIndex ? gui::PinType::State : gui::PinType::Dataset;
+    };
     for (const auto& node : nodes) {
-        if (node.type != "FillMissing" && !IsFittedColumnTransform(node.type)) {
+        for (const auto& link : node.input_links) {
+            const auto from = nodes_by_id.find(link.node_id);
+            if (from == nodes_by_id.end()) continue;
+            const gui::PinType from_pin = pin_type_at(*from->second, link.source_pin_index, true);
+            const gui::PinType to_pin = pin_type_at(node, link.target_pin_index, false);
+            if (from_pin != gui::PinType::State && to_pin != gui::PinType::State) continue;
+            const std::string words = StateLinkRefusal(
+                {from->second->runtime_type.value_or(gui::NodeType::Unknown), from_pin},
+                {node.runtime_type.value_or(gui::NodeType::Unknown), to_pin});
+            if (words.empty()) continue;
+            Error() = errors::FormatError(errors::Runtime::PipelineMalformed,
+                                          "Node '" + node.name + "': " + words);
+            return false;
+        }
+    }
+
+    for (const auto& node : nodes) {
+        if (!IsFittingStep(node.runtime_type)) {
             continue;
         }
 
-        const std::string operation_mode = ToLowerAscii(TrimString(
-            ParameterOrDefault(node.parameters, "operation_mode",
-                               "fit_transform")));
+        const std::string operation_mode = IsTransformOnly(node.parameters) ? "transform_only" : "fit_transform";
         const std::string state_path = TrimString(
             ParameterOrDefault(node.parameters, "state_path", ""));
-        const bool save_state = OptionalBooleanParameterOrDefault(
-            node.parameters, "save_state", false);
-        if (operation_mode == "transform_only" && state_path.empty()) {
+        const bool state_linked = std::any_of(
+            node.input_links.begin(), node.input_links.end(),
+            [](const auto& link) { return link.target_pin_index == kStatePinIndex; });
+        if (operation_mode == "transform_only" && !state_linked && state_path.empty()) {
             Error() = errors::FormatError(
                 errors::Runtime::InvalidParameter,
-                "Preprocessing node '" + node.name +
-                    "' is set to Transform Only but State artifact path is "
-                    "empty. Fit it on training data with Save fitted state "
-                    "enabled, then select that artifact.");
-            spdlog::error("[Preprocessing] {}", Error());
-            return false;
-        }
-        if (operation_mode == "fit_transform" && save_state &&
-            state_path.empty()) {
-            Error() = errors::FormatError(
-                errors::Runtime::InvalidParameter,
-                "Preprocessing node '" + node.name +
-                    "' has Save fitted state enabled but State artifact path "
-                    "is empty. Choose a .cyxstate.json path or disable "
-                    "saving.");
+                "Node '" + node.name +
+                    "' is not ready: Transform Only needs fitted values. "
+                    "Link a State, or pick a state file.");
             spdlog::error("[Preprocessing] {}", Error());
             return false;
         }
@@ -3850,19 +3868,11 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
             }
             // Roles come from the graph's Data Split (the steps learn from
             // its Train rows); a Data Input has no role of its own.
-            if (!save_state) {
-                spdlog::debug(
-                    "[Preprocessing] Node '{}' does not save its fitted "
-                    "statistics: data outside this graph cannot reproduce the "
-                    "transform until Save fitted state and a state path are "
-                    "set.",
-                    node.name);
-            }
         } else {
-            spdlog::info(
-                "[Preprocessing] Node '{}' validated for Transform Only with "
-                "state artifact '{}'.",
-                node.name, state_path);
+            spdlog::debug(
+                "[Preprocessing] Node '{}' applies {}.", node.name,
+                state_linked ? std::string("the fitted values of its State link")
+                             : "the fitted values in '" + state_path + "'");
         }
     }
 
@@ -3963,6 +3973,47 @@ std::vector<int> PipelineExecutor::TopologicalSort(const std::vector<Node>& node
 }
 
 bool PipelineExecutor::ExecuteNode(const Node& node, ExecutionContext& ctx) {
+    if (!IsFittingStep(node.runtime_type)) return ExecuteNodeOperation(node, ctx);
+    const std::string state_path = TrimString(ParameterOrDefault(node.parameters, "state_path", ""));
+    if (!IsTransformOnly(node.parameters)) {
+        // It fits, saves the values and hands the file on its State output.
+        if (!ExecuteNodeOperation(node, ctx)) return false;
+        std::error_code error;
+        if (state_path.empty() || !std::filesystem::is_regular_file(state_path, error)) {
+            ReportError(node.name + ": the fitted values were not saved");
+            return false;
+        }
+        ctx.model_artifacts[node.id] = state_path;
+        ctx.fitted_states[node.id] = state_path;
+        return true;
+    }
+    const auto state_link = std::find_if(node.input_links.begin(), node.input_links.end(),
+                                         [](const InputLink& link) { return link.target_pin_index == kStatePinIndex; });
+    if (state_link == node.input_links.end()) {
+        // A state file from another project or an earlier run.
+        if (!ExecuteNodeOperation(node, ctx)) return false;
+        ctx.fitted_states[node.id] = state_path;
+        return true;
+    }
+    // A linked State wins: the node applies the values its source saved this
+    // run, and reads its rows from the Data input alone.
+    const std::string linked = GetInputModelArtifactForPin(node, ctx, kStatePinIndex, "State");
+    if (linked.empty()) return false;
+    Node applied = node;
+    applied.parameters["state_path"] = linked;
+    applied.inputs.clear();
+    applied.input_links.clear();
+    for (size_t i = 0; i < node.input_links.size() && i < node.inputs.size(); ++i) {
+        if (node.input_links[i].target_pin_index == kStatePinIndex) continue;
+        applied.inputs.push_back(node.inputs[i]);
+        applied.input_links.push_back(node.input_links[i]);
+    }
+    if (!ExecuteNodeOperation(applied, ctx)) return false;
+    ctx.fitted_states[node.id] = linked;
+    return true;
+}
+
+bool PipelineExecutor::ExecuteNodeOperation(const Node& node, ExecutionContext& ctx) {
     spdlog::debug("[Pipeline] Executing node: {} (type: {})", node.name, node.type);
 
     const auto support = ResolveNodeRuntimeSupport(node);
@@ -4936,10 +4987,8 @@ bool PipelineExecutor::ExecuteFillMissing(const Node& node, ExecutionContext& ct
                            "fit_transform")));
     const std::string state_path = TrimString(
         ParameterOrDefault(node.parameters, "state_path", ""));
-    const bool save_state = OptionalBooleanParameterOrDefault(
-        node.parameters, "save_state", false);
-    const bool state_overwrite = OptionalBooleanParameterOrDefault(
-        node.parameters, "state_overwrite", false);
+    // Fit + Transform saves at the path the run gave it (TOFIX253).
+    const bool save_state = operation_mode == "fit_transform" && !state_path.empty();
     const std::string label_col = TrimString(
         ParameterOrDefault(node.parameters, "label_col", ""));
 
@@ -4966,17 +5015,8 @@ bool PipelineExecutor::ExecuteFillMissing(const Node& node, ExecutionContext& ct
         }
         if (operation_mode == "transform_only" && state_path.empty()) {
             ReportError(
-                "FillMissing: Transform Only requires 'state_path'. Fit this "
-                "node on training data with 'Save fitted state' enabled, "
-                "then select that artifact.");
-            return false;
-        }
-        if (operation_mode == "fit_transform" && save_state &&
-            state_path.empty()) {
-            ReportError(
-                "FillMissing: 'Save fitted state' is enabled but "
-                "'state_path' is empty. Choose a .cyxstate.json path or "
-                "disable saving.");
+                "FillMissing: Transform Only needs fitted values. Link a "
+                "State, or pick a state file.");
             return false;
         }
         if (strategy != "constant" && strategy != "mean" &&
@@ -5233,10 +5273,10 @@ bool PipelineExecutor::ExecuteFillMissing(const Node& node, ExecutionContext& ct
             return false;
         }
 
-        if (operation_mode == "fit_transform" && save_state) {
+        if (save_state) {
             std::string state_error;
             if (!SaveFittedPreprocessingState(
-                    state_path, state, state_overwrite, state_error)) {
+                    state_path, state, /*overwrite=*/false, state_error)) {
                 ReportError(
                     "FillMissing: failed to save fitted state: " +
                     state_error);
@@ -6177,26 +6217,27 @@ std::string PipelineExecutor::GetInputDatasetForPin(
 std::string PipelineExecutor::GetInputModelArtifactForPin(
     const Node& node,
     ExecutionContext& ctx,
-    int target_pin_index) {
+    int target_pin_index,
+    const std::string& what) {
     for (const auto& link : node.input_links) {
         if (link.target_pin_index != target_pin_index) {
             continue;
         }
         if (link.source_pin_index.has_value() &&
             *link.source_pin_index != 1) {
-            ReportError(node.type + ": Model input must come from the "
-                        "upstream Model output connector");
+            ReportError(node.type + ": " + what + " input must come from the "
+                        "upstream " + what + " output connector");
             return {};
         }
         const auto artifact = ctx.model_artifacts.find(link.node_id);
         if (artifact == ctx.model_artifacts.end() || artifact->second.empty()) {
-            ReportError(node.type + ": fitted Model artifact from node " +
+            ReportError(node.type + ": fitted " + what + " from node " +
                         std::to_string(link.node_id) + " is not available");
             return {};
         }
         return artifact->second;
     }
-    ReportError(node.type + ": required Model input pin " +
+    ReportError(node.type + ": required " + what + " input pin " +
                 std::to_string(target_pin_index) + " is not connected");
     return {};
 }
@@ -7413,9 +7454,11 @@ uint64_t PipelineExecutor::ComputeNodeHash(const Node& node) const {
         hash *= prime;
     }
 
-    // Hash all parameters (sorted for consistency)
-    std::vector<std::pair<std::string, std::string>> sorted_params(
-        node.parameters.begin(), node.parameters.end());
+    // Hash all parameters (sorted for consistency); not the ones the run
+    // sets, which change at each run.
+    std::vector<std::pair<std::string, std::string>> sorted_params;
+    for (const auto& [key, value] : node.parameters)
+        if (!node.automatic_parameters.count(key)) sorted_params.emplace_back(key, value);
     std::sort(sorted_params.begin(), sorted_params.end());
 
     for (const auto& [key, value] : sorted_params) {
@@ -7515,7 +7558,9 @@ void PipelineExecutor::MarkDirtyNodes(std::vector<Node>& nodes) {
             // Name what changed since the kept run: a key, or the wiring or a file.
             std::string changed;
             if (const auto cache = run_cache_.find(node.id); cache != run_cache_.end()) {
-                std::map<std::string, std::string> now(node.parameters.begin(), node.parameters.end());
+                std::map<std::string, std::string> now;
+                for (const auto& [key, value] : node.parameters)
+                    if (!node.automatic_parameters.count(key)) now.emplace(key, value);
                 for (const auto& [key, value] : now) {
                     const auto was = cache->second.parameters.find(key);
                     if (was == cache->second.parameters.end() || was->second != value) changed += (changed.empty() ? "" : ", ") + key;
@@ -7760,10 +7805,12 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                 const auto dataset = result.ctx.node_results.find(node_id);
                 const auto outcome = result.ctx.node_outcomes.find(node_id);
                 const auto written = result.ctx.node_written.find(node_id);
+                const auto fitted = result.ctx.fitted_states.find(node_id);
                 RecordNodeRunFacts(*node, PipelineNodeExecutionEvent::Completed,
                                    dataset == result.ctx.node_results.end() ? "" : dataset->second,
                                    outcome == result.ctx.node_outcomes.end() ? "" : outcome->second, "",
-                                   written == result.ctx.node_written.end() ? "" : written->second);
+                                   written == result.ctx.node_written.end() ? "" : written->second,
+                                   fitted == result.ctx.fitted_states.end() ? "" : fitted->second);
             }
 
             // What it registered, released when it leaves the graph.
@@ -7788,7 +7835,8 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                     NodeRunCache cache;
                     cache.hash = node->last_execution_hash;
                     cache.output = result_it->second;
-                    cache.parameters.insert(node->parameters.begin(), node->parameters.end());
+                    for (const auto& [key, value] : node->parameters)
+                        if (!node->automatic_parameters.count(key)) cache.parameters.emplace(key, value);
                     for (const auto& [key, dataset] : result.ctx.node_pin_results)
                         if (key.first == node_id) cache.pin_outputs[key.second] = dataset;
                     if (const auto model = result.ctx.model_artifacts.find(node_id);

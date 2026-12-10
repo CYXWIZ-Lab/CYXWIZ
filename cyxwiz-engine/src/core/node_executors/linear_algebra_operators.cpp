@@ -87,9 +87,9 @@ arrow::Result<std::shared_ptr<arrow::Table>> FittedLinearOperator::Apply(const s
     std::vector<double> mapped;
     std::string error;
     if (!ApplyLinearMap(map, rows, mapped, error)) return arrow::Status::ExecutionError(name + ": " + error);
-    if (!options_.IsTransformOnly() && options_.save_state) {
+    if (options_.SavesState()) {
         if (!SaveFittedPreprocessingState(options_.state_path, LinearMapState(map, name, fit_rows, input->schema(), Settings()),
-                                          options_.state_overwrite, error))
+                                          /*overwrite=*/false, error))
             return arrow::Status::IOError(name + ": failed to save the fitted values: " + error);
     }
     spdlog::info("{}: {} rows x {} features -> {} columns ({} on {} Train rows)", name, rows.rows.size(), features.size(),
@@ -209,10 +209,10 @@ arrow::Result<std::shared_ptr<arrow::Table>> TruncatedSVDOperator::ApplySparseIn
     ARROW_RETURN_NOT_OK(CheckCancellation(name));
     const MatrixResult mapped = LinearAlgebra::SparseMultiply(all, map.w);
     if (!mapped.success) return arrow::Status::ExecutionError(name + ": " + mapped.error_message);
-    if (!options_.IsTransformOnly() && options_.save_state) {
+    if (options_.SavesState()) {
         std::string error;
         FittedPreprocessingState state = LinearMapState(map, name, fit_rows, nullptr, Settings());
-        if (!SaveFittedPreprocessingState(options_.state_path, state, options_.state_overwrite, error))
+        if (!SaveFittedPreprocessingState(options_.state_path, state, /*overwrite=*/false, error))
             return arrow::Status::IOError(name + ": failed to save the fitted values: " + error);
     }
     // svd_* (Float32), the label as y, the split.

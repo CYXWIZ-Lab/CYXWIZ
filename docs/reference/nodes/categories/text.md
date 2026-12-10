@@ -130,10 +130,12 @@ that keeps phrase features such as "not good" and "no hope".
 
 ### Fitted state
 
-With **Save fitted state** on, a `fit_transform` run writes the selected
-vocabulary and, for TF-IDF, the IDF weights to a `.cyxstate.json` file
-(**State artifact path**). **Mode** `transform_only` reads it, keeps the fitted column order and width,
-refuses node settings that do not match, and gives 0 for terms the fit did
-not see, so validation, test and new data get the training columns.
+A *Fit + Transform* run saves the selected vocabulary and, for TF-IDF, the
+IDF weights in the project at each run and hands them on through the
+**State** output. A copy in *Transform Only* reads them from its linked
+**State** input (or, unlinked, from a `.cyxstate.json` **State file**), keeps
+the fitted column order and width, refuses node settings that do not match,
+and gives 0 for terms the fit did not see, so validation, test and new data
+get the training columns.
 
 The numbers are checked against scikit-learn 1.8 fixtures.

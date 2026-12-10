@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-10
 related:
   - canvas.md
   - find-and-add-nodes.md
@@ -57,6 +57,8 @@ flowchart LR
 - [Compile and run a graph](compile-and-run.md): the compile report, run
   modes, and what Train does first.
 - [Fix missing values before training](fix-missing-values.md)
+- [Fit on the training rows, apply to the test rows](fit-on-training-apply-to-test.md):
+  a scaler's State link to its copy on the test rows.
 - [Organise a graph with groups, frames, notes and names](groups-frames-and-names.md)
 - [Fold nodes into subgraphs and Preparation Recipes](subgraphs-and-recipes.md):
   create, expand and collapse a subgraph, and make it a recipe.

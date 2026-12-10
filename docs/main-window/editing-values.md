@@ -100,9 +100,8 @@ A file or folder setting has a path field and a folder button.
 2. In the system dialog, select the file or folder.
 3. Hover the path to read all of it when it is wider than the field.
 
-A setting that writes a file, such as a fitted-state file, opens a **Save**
-dialog instead of an **Open** dialog. In the **Data Input** dialog the
-buttons are labelled **Browse file...** and **Browse folder...**.
+In the **Data Input** dialog the buttons are labelled **Browse file...** and
+**Browse folder...**.
 
 ## Column pickers
 

@@ -90,9 +90,7 @@ std::map<std::string, std::string> BuildParameters(
     parameters["stop_words"] = "none";
     parameters["output_format"] = "dense";
     parameters["operation_mode"] = "fit_transform";
-    parameters["save_state"] = "true";
     parameters["state_path"] = state_path.string();
-    parameters["state_overwrite"] = "true";
     return parameters;
 }
 

@@ -1,3 +1,4 @@
+#include "../core/fitted_state_link.h"
 #include "../core/frozen_layers.h"
 #include "../core/image_cv_steps.h"
 #include "properties_parameter_rules.h"
@@ -211,44 +212,13 @@ bool ShouldHideGenericParameter(
         return true;
     }
 
-    if (type == NodeType::FillMissingValues ||
-        type == NodeType::StandardScaler ||
-        type == NodeType::TFIDFVectorizer ||
-        type == NodeType::CountVectorizer) {
-        const auto mode_it = node.parameters.find("operation_mode");
-        const bool transform_only =
-            mode_it != node.parameters.end() &&
-            mode_it->second == "transform_only";
-        const auto save_it = node.parameters.find("save_state");
-        const bool save_state =
-            save_it != node.parameters.end() &&
-            (save_it->second == "true" || save_it->second == "1");
-        if (param.name == "state_path") {
-            return !transform_only && !save_state;
-        }
-        if (param.name == "save_state") {
-            return transform_only;
-        }
-        if (param.name == "state_overwrite") {
-            const auto path_it = node.parameters.find("state_path");
-            return transform_only || !save_state ||
-                   path_it == node.parameters.end() ||
-                   path_it->second.empty();
-        }
+    // A node that fits saves its values itself (TOFIX253): the state file is
+    // for Transform Only, and hides while a State is linked (Properties).
+    if (cyxwiz::IsFitCapableNode(type) && param.name == "state_path") {
+        return !cyxwiz::IsTransformOnly(node.parameters);
     }
 
     return false;
-}
-
-bool ShouldUseSaveFileDialog(
-    const MLNode& node,
-    const cyxwiz::ParameterDefinition& param) {
-    if (param.name != "state_path") {
-        return false;
-    }
-    const auto mode = node.parameters.find("operation_mode");
-    return mode == node.parameters.end() ||
-           mode->second != "transform_only";
 }
 
 std::vector<std::pair<std::string, std::string>> FileParameterFilters(

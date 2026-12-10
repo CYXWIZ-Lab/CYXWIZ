@@ -25,7 +25,7 @@ class FittedLinearOperator : public IPipelineOperator {
 public:
     PipelineBand GetBand() const override { return PipelineBand::DataPrep; }
     // The output is kept unless the step saves its fitted values (a hit would not write them).
-    bool IsCacheable() const override { return options_.IsTransformOnly() || !options_.save_state; }
+    bool IsCacheable() const override { return !options_.SavesState(); }
     bool CollectCacheDependencies(std::vector<PipelineOperatorCacheDependency>& dependencies, std::string&) const override {
         if (options_.IsTransformOnly()) dependencies.push_back({"fitted_state", options_.state_path});
         return true;

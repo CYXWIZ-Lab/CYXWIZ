@@ -49,10 +49,8 @@ Transforms features to have mean=0 and std=1.
 |   | with_mean | `with_mean` | On / off | `true` |   | The run | Center data. |
 |   | with_std | `with_std` | On / off | `true` |   | The run | Scale to unit variance. |
 | Training semantics | Transform role | `transform_role` | Choice | `features` | `features`, `regression_target` | The run | Declare whether this scaler transforms features or continuous regression targets. |
-| Fitted preprocessing state | Mode | `operation_mode` | Choice | `fit_transform` | `fit_transform`, `transform_only` | The run | Fit on this input or reuse saved training statistics. |
-| Fitted preprocessing state | Save fitted state | `save_state` | On / off | `false` |   | The run | Persist mean and scale to an engine-managed project artifact for validation, test, and inference. |
-| Fitted preprocessing state | State artifact path | `state_path` | File | (empty) | `*.cyxstate.json` | The run | Existing training .cyxstate.json artifact required by Transform Only. |
-| Fitted preprocessing state | Allow state overwrite | `state_overwrite` | On / off | `false` |   | The run | Allow replacing an existing state artifact. Advanced. |
+|   | Mode | `operation_mode` | Choice | `fit_transform` | `fit_transform` (Fit + Transform), `transform_only` (Transform Only) | The run | Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits. |
+| Fitted state | State file | `state_path` | File | (empty) | `*.cyxstate.json` | The run | Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json) |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

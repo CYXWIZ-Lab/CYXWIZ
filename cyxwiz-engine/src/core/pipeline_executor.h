@@ -239,6 +239,9 @@ private:
         std::vector<int> outputs;  // Output node IDs
         std::vector<InputLink> input_links; // Typed artifact/table routing
         std::string recipe;        // the Preparation Recipe the step came from ("" outside one)
+        // Set by the run, not by the user (a fitted-state file's place in
+        // the artifacts, new at each run): left out of the change hash.
+        std::set<std::string> automatic_parameters;
 
         // Phase 8: Lazy evaluation support
         bool needs_execution = true;        // Dirty flag for change tracking
@@ -281,6 +284,7 @@ private:
         std::map<int, std::string> model_artifacts; // Node ID -> fitted model path
         std::map<int, std::string> node_outcomes;   // Node ID -> operator outcome summary
         std::map<int, std::string> node_written;    // Node ID -> file an export node wrote
+        std::map<int, std::string> fitted_states;   // Node ID -> fitted values it saved or applied
         std::string input_dataset;                // Initial dataset name
         std::string output_dataset;               // Final result dataset name
         std::string deployment_dataset;           // Dataset ready for Node Editor deployment
@@ -347,7 +351,8 @@ private:
     void RecordNodeRunFacts(const Node& node, PipelineNodeExecutionEvent event,
                             const std::string& output_dataset, const std::string& outcome,
                             const std::string& error,
-                            const std::string& written_path = {});
+                            const std::string& written_path = {},
+                            const std::string& fitted_state = {});
 
     // SQL steps running now (sibling branches run at once), so RequestCancel
     // can interrupt each DuckDB.
@@ -366,7 +371,10 @@ private:
     bool ResolveAutomaticPreprocessingStatePaths(std::vector<Node>& nodes);
     bool ValidatePipeline(const std::vector<Node>& nodes);
     std::vector<int> TopologicalSort(const std::vector<Node>& nodes);
+    // A node that fits values hands them on by its State link (TOFIX253);
+    // the rest runs in ExecuteNodeOperation.
     bool ExecuteNode(const Node& node, ExecutionContext& ctx);
+    bool ExecuteNodeOperation(const Node& node, ExecutionContext& ctx);
     PipelineRuntimeSupport ResolveNodeRuntimeSupport(const Node& node) const;
     bool ExecuteTypedLegacyNode(const Node& node,
                                 ExecutionContext& ctx,
@@ -460,9 +468,12 @@ private:
     std::string GetInputDatasetForPin(const Node& node,
                                       ExecutionContext& ctx,
                                       int target_pin_index);
+    // The file a fitted Model (or a State) link brings: `what` names it in
+    // the error ("Model", "State").
     std::string GetInputModelArtifactForPin(const Node& node,
                                             ExecutionContext& ctx,
-                                            int target_pin_index);
+                                            int target_pin_index,
+                                            const std::string& what = "Model");
     bool FailUnsupportedNode(const Node& node, const std::string& reason);
     bool ExecutePipelineOperatorNode(const Node& node, ExecutionContext& ctx, gui::NodeType type);
 

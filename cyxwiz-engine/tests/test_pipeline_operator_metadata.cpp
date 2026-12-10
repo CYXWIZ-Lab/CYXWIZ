@@ -1060,7 +1060,7 @@ void CheckStandardScalerReferenceContract(
           "StandardScaler should require one table input");
     Check(HasOutputType(meta, "Scaled", gui::PinType::Dataset),
           "StandardScaler should expose one scaled table output");
-    Check(meta->parameters.size() == 10,
+    Check(meta->parameters.size() == 8,
           "StandardScaler metadata should declare every operator parameter");
     Check(ParameterMatches(meta, "columns", "string", "") &&
               ParameterMatches(meta, "label_col", "string", "") &&
@@ -1069,9 +1069,8 @@ void CheckStandardScalerReferenceContract(
               ParameterMatches(meta, "with_std", "bool", "true") &&
               ParameterMatches(meta, "transform_role", "enum", "features") &&
               ParameterMatches(meta, "operation_mode", "enum", "fit_transform") &&
-              ParameterMatches(meta, "save_state", "bool", "false") &&
               ParameterMatches(meta, "state_path", "file", "") &&
-              ParameterMatches(meta, "state_overwrite", "bool", "false"),
+              !HasParameter(meta, "save_state") && !HasParameter(meta, "state_overwrite"),
           "StandardScaler defaults should match its operator contract");
     CheckSupportAxis(meta, "Implementation Owner", "pipeline_operator_factory",
                      true, "StandardScaler");
@@ -2289,11 +2288,9 @@ void CheckTextVectorizerSentimentFamilyContract(
                   ParameterMatches(vectorizer, "output_format", "dropdown",
                                    "dense") &&
                   HasEnumValue(vectorizer, "output_format", "sparse") &&
-                  ParameterMatches(vectorizer, "save_state", "bool",
-                                   "false") &&
                   ParameterMatches(vectorizer, "state_path", "file", "") &&
-                  ParameterMatches(vectorizer, "state_overwrite", "bool",
-                                   "false"),
+                  !HasParameter(vectorizer, "save_state") &&
+                  !HasParameter(vectorizer, "state_overwrite"),
               "vectorizer should expose one output, dense/sparse format, one canonical n-gram control, and fitted-state workflow");
 
         auto legacy_op =
@@ -2314,12 +2311,12 @@ void CheckTextVectorizerSentimentFamilyContract(
               "saved vectorizer ngram_min/ngram_max aliases should still configure: " +
                   TypeId(vectorizer->type) + ": " + legacy_error);
     }
-    Check(tfidf->parameters.size() == 14 &&
+    Check(tfidf->parameters.size() == 12 &&
               ParameterMatches(tfidf, "min_df", "int", "1") &&
               ParameterMatches(tfidf, "use_idf", "bool", "true") &&
               ParameterMatches(tfidf, "smooth_idf", "bool", "true"),
           "TFIDF metadata should match its materializer fields");
-    Check(count->parameters.size() == 12 &&
+    Check(count->parameters.size() == 10 &&
               ParameterMatches(count, "binary", "bool", "false"),
           "CountVectorizer metadata should match its materializer fields");
     Check(HasOutputType(sentiment, "Sentiment", gui::PinType::Dataset) &&
@@ -2401,7 +2398,7 @@ void CheckTabularTransformFamilyContract(
               !FindParameter(group, "text_order_by")->required &&
               !HasParameter(group, "group_by"),
           "GroupBy should expose only the parameter names consumed by its executor");
-    Check(fill->parameters.size() == 8 &&
+    Check(fill->parameters.size() == 6 &&
               ParameterMatches(fill, "value", "string", "0") &&
               !HasParameter(fill, "fill_value"),
           "FillMissing should keep one canonical constant-value control");
@@ -2573,11 +2570,9 @@ void CheckPcaContract(cyxwiz::NodeMetadataRegistry& metadata) {
               HasOutputType(pca, "State", gui::PinType::State) &&
               !HasOutputType(pca, "Components", gui::PinType::Dataset),
           "PCA should expose only the table its operator materializes");
-    Check(pca->parameters.size() == 10 &&
+    Check(pca->parameters.size() == 8 &&
               ParameterMatches(pca, "operation_mode", "enum", "fit_transform") &&
-              ParameterMatches(pca, "save_state", "bool", "false") &&
               ParameterMatches(pca, "state_path", "file", "") &&
-              ParameterMatches(pca, "state_overwrite", "bool", "false") &&
               ParameterMatches(pca, "keep_columns", "bool", "false") &&
               ParameterMatches(pca, "feature_cols", "string", "") &&
               ParameterMatches(pca, "label_col", "string", "") &&
@@ -3124,9 +3119,9 @@ void CheckStaticCreationAdapter(cyxwiz::NodeMetadataRegistry& metadata) {
 void CheckPreprocessingScalerEncoderFamilyContract(
     cyxwiz::NodeMetadataRegistry& metadata) {
     const auto* minmax = metadata.GetMetadata(gui::NodeType::MinMaxScaler);
-    // columns, label_col, exclude_columns, min, max + the four fitted-state
-    // parameters (TOFIX129 D2).
-    Check(minmax != nullptr && minmax->parameters.size() == 9,
+    // columns, label_col, exclude_columns, min, max + the Mode and the state
+    // file (TOFIX129 D2, TOFIX253).
+    Check(minmax != nullptr && minmax->parameters.size() == 7,
           "MinMaxScaler should declare every operator parameter");
     Check(ParameterMatches(minmax, "columns", "string", "") &&
               ParameterMatches(minmax, "label_col", "string", "") &&
@@ -3135,7 +3130,7 @@ void CheckPreprocessingScalerEncoderFamilyContract(
           "MinMaxScaler metadata defaults should match its operator");
 
     const auto* robust = metadata.GetMetadata(gui::NodeType::RobustScaler);
-    Check(robust != nullptr && robust->parameters.size() == 11,
+    Check(robust != nullptr && robust->parameters.size() == 9,
           "RobustScaler should declare every operator parameter");
     Check(ParameterMatches(robust, "columns", "string", "") &&
               ParameterMatches(robust, "label_col", "string", "") &&
@@ -3150,9 +3145,8 @@ void CheckPreprocessingScalerEncoderFamilyContract(
         const auto* fitted = metadata.GetMetadata(type);
         Check(fitted != nullptr && ParameterMatches(fitted, "exclude_columns", "string", "") &&
                   ParameterMatches(fitted, "operation_mode", "enum", "fit_transform") &&
-                  ParameterMatches(fitted, "save_state", "bool", "false") &&
                   ParameterMatches(fitted, "state_path", "file", "") &&
-                  ParameterMatches(fitted, "state_overwrite", "bool", "false"),
+                  !HasParameter(fitted, "save_state") && !HasParameter(fitted, "state_overwrite"),
               "every fitted column transform should declare the fitted-state parameters");
     }
     const auto* quantile = metadata.GetMetadata(gui::NodeType::QuantileTransform);
@@ -6409,7 +6403,7 @@ int main() {
         Check(fit && fit->Configure({{"columns", "a"}}, error) && fit->IsCacheable(),
               "a scaler that fits is kept: " + error);
         auto saving = operators.Create(gui::NodeType::StandardScaler);
-        Check(saving->Configure({{"columns", "a"}, {"save_state", "true"}, {"state_path", "s.cyxstate.json"}}, error) &&
+        Check(saving->Configure({{"columns", "a"}, {"state_path", "s.cyxstate.json"}}, error) &&
                   !saving->IsCacheable(),
               "a scaler that saves its fitted values is not kept: " + error);
         auto saved = operators.Create(gui::NodeType::StandardScaler);

@@ -38,31 +38,6 @@ std::string TrimAndLower(std::string value) {
     return value;
 }
 
-bool ReadBooleanOption(
-    const std::map<std::string, std::string>& parameters,
-    const char* name,
-    bool default_value,
-    const std::string& operator_name,
-    bool& result,
-    std::string& error) {
-    const auto it = parameters.find(name);
-    if (it == parameters.end() || it->second.empty()) {
-        result = default_value;
-        return true;
-    }
-    const std::string value = TrimAndLower(it->second);
-    if (value == "true") {
-        result = true;
-        return true;
-    }
-    if (value == "false") {
-        result = false;
-        return true;
-    }
-    error = operator_name + ": '" + name +
-            "' must be 'true' or 'false' (got '" + it->second + "')";
-    return false;
-}
 
 bool IsNumericArrowType(const std::shared_ptr<arrow::DataType>& type) {
     if (!type) {
@@ -200,24 +175,10 @@ bool ParseFittedPreprocessingOptions(
             : std::string{};
     }
 
-    if (!ReadBooleanOption(parameters, "save_state", false, operator_name,
-                           options.save_state, error) ||
-        !ReadBooleanOption(parameters, "state_overwrite", false,
-                           operator_name, options.state_overwrite, error)) {
-        return false;
-    }
     if (options.IsTransformOnly() && options.state_path.empty()) {
         error = operator_name +
-                ": Transform Only requires 'state_path'. Fit this node on "
-                "training data with 'Save fitted state' enabled, then select "
-                "that artifact.";
-        return false;
-    }
-    if (!options.IsTransformOnly() && options.save_state &&
-        options.state_path.empty()) {
-        error = operator_name +
-                ": 'Save fitted state' is enabled but 'state_path' is empty. "
-                "Choose a .cyxstate.json path or disable saving.";
+                ": Transform Only needs fitted values. Link a State, or "
+                "pick a state file.";
         return false;
     }
     return true;
@@ -362,9 +323,8 @@ bool SaveFittedPreprocessingState(
     const std::filesystem::path path(path_text);
     std::error_code ec;
     if (std::filesystem::exists(path, ec) && !overwrite) {
-        error = "state artifact already exists at '" +
-                AbsolutePathForMessage(path) +
-                "'. Enable 'Allow state overwrite' or choose a new path.";
+        error = "a fitted state already exists at '" +
+                AbsolutePathForMessage(path) + "'; it is not replaced.";
         return false;
     }
     if (path.has_parent_path()) {

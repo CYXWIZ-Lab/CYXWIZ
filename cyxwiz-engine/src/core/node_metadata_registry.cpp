@@ -881,6 +881,11 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
 }
 
 void NodeMetadataRegistry::RegisterNode(NodeMetadata metadata) {
+    // The Mode of a node that fits values reads as the toggle says (TOFIX253).
+    for (auto& param : metadata.parameters)
+        if (param.name == "operation_mode" && param.enum_labels.empty() &&
+            param.enum_values == std::vector<std::string>{"fit_transform", "transform_only"})
+            param.enum_labels = {"Fit + Transform", "Transform Only"};
     metadata_[metadata.type] = std::move(metadata);
 }
 
@@ -1634,10 +1639,8 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
          {"value", "string", "0", "Value used when Strategy is constant", {}, "", "Constant value", "Transformation"},
          {"columns", "string", "", "Comma-separated feature columns (a name with a comma in double quotes); empty selects all except Label column", {}, "", "Feature columns", "Columns"},
          {"label_col", "string", "", "Label/target column excluded from fitting", {}, "", "Label column", "Columns"},
-         {"operation_mode", "enum", "fit_transform", "Fit on this input or reuse a saved training state", {"fit_transform", "transform_only"}, "", "Mode", "Fitted preprocessing state"},
-         {"save_state", "bool", "false", "Persist fitted values to an engine-managed project artifact for validation, test, and inference", {}, "", "Save fitted state", "Fitted preprocessing state"},
-         {"state_path", "file", "", "Existing training .cyxstate.json artifact required by Transform Only", {}, "*.cyxstate.json", "State artifact path", "Fitted preprocessing state"},
-         {"state_overwrite", "bool", "false", "Allow replacing an existing state artifact", {}, "", "Allow state overwrite", "Fitted preprocessing state", false, true}},
+         {"operation_mode", "enum", "fit_transform", "Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits", {"fit_transform", "transform_only"}, "", "Mode", ""},
+         {"state_path", "file", "", "Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json)", {}, "*.cyxstate.json", "State file", "Fitted state"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::RemoveDuplicateRows, NodeCategory::DataTransform, "Duplicate Remover", ICON_FA_COPY,
@@ -2302,10 +2305,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"center", "bool", "true", "Subtract each feature mean before projection", {}, ""},
          {"scale", "bool", "false", "Scale each feature to unit variance before projection", {}, ""},
          {"keep_columns", "bool", "false", "Keep the input columns and add pc_* beside them", {}, ""},
-         {"operation_mode", "enum", "fit_transform", "Fit on this input or reuse values fitted on training data", {"fit_transform", "transform_only"}, "", "Mode", "Fitted preprocessing state"},
-         {"save_state", "bool", "false", "Persist fitted values to an engine-managed project artifact for validation, test, and inference", {}, "", "Save fitted state", "Fitted preprocessing state"},
-         {"state_path", "file", "", "Existing training .cyxstate.json artifact required by Transform Only", {}, "*.cyxstate.json", "State artifact path", "Fitted preprocessing state"},
-         {"state_overwrite", "bool", "false", "Allow replacing an existing state artifact", {}, "", "Allow state overwrite", "Fitted preprocessing state", false, true}},
+         {"operation_mode", "enum", "fit_transform", "Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits", {"fit_transform", "transform_only"}, "", "Mode", ""},
+         {"state_path", "file", "", "Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json)", {}, "*.cyxstate.json", "State file", "Fitted state"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::TSNENode, NodeCategory::Analytics, "t-SNE", ICON_FA_DIAGRAM_PROJECT,
@@ -2659,10 +2660,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"with_mean", "bool", "true", "Center data", {}, ""},
          {"with_std", "bool", "true", "Scale to unit variance", {}, ""},
          {"transform_role", "enum", "features", "Declare whether this scaler transforms features or continuous regression targets", {"features", "regression_target"}, "", "Transform role", "Training semantics"},
-         {"operation_mode", "enum", "fit_transform", "Fit on this input or reuse saved training statistics", {"fit_transform", "transform_only"}, "", "Mode", "Fitted preprocessing state"},
-         {"save_state", "bool", "false", "Persist mean and scale to an engine-managed project artifact for validation, test, and inference", {}, "", "Save fitted state", "Fitted preprocessing state"},
-         {"state_path", "file", "", "Existing training .cyxstate.json artifact required by Transform Only", {}, "*.cyxstate.json", "State artifact path", "Fitted preprocessing state"},
-         {"state_overwrite", "bool", "false", "Allow replacing an existing state artifact", {}, "", "Allow state overwrite", "Fitted preprocessing state", false, true}},
+         {"operation_mode", "enum", "fit_transform", "Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits", {"fit_transform", "transform_only"}, "", "Mode", ""},
+         {"state_path", "file", "", "Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json)", {}, "*.cyxstate.json", "State file", "Fitted state"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::MinMaxScaler, NodeCategory::Preprocessing, "MinMax Scaler", ICON_FA_ARROWS_LEFT_RIGHT,
@@ -2676,10 +2675,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
          {"min", "float", "0.0", "Target range minimum", {}, ""},
          {"max", "float", "1.0", "Target range maximum", {}, ""},
-         {"operation_mode", "enum", "fit_transform", "Fit on this input or reuse saved values fitted on training data", {"fit_transform", "transform_only"}, "", "Mode", "Fitted preprocessing state"},
-         {"save_state", "bool", "false", "Save the fitted values to a project artifact for validation, test and inference", {}, "", "Save fitted state", "Fitted preprocessing state"},
-         {"state_path", "file", "", "Existing training .cyxstate.json artifact required by Transform Only", {}, "*.cyxstate.json", "State artifact path", "Fitted preprocessing state"},
-         {"state_overwrite", "bool", "false", "Allow replacing an existing state artifact", {}, "", "Allow state overwrite", "Fitted preprocessing state", false, true}},
+         {"operation_mode", "enum", "fit_transform", "Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits", {"fit_transform", "transform_only"}, "", "Mode", ""},
+         {"state_path", "file", "", "Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json)", {}, "*.cyxstate.json", "State file", "Fitted state"}},
         NodeImplementationStatus::Implemented});
 
     // (TrainTestSplit registration removed â€” use NodeType::DataSplit, which
@@ -2699,10 +2696,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"with_scaling", "bool", "true", "Scale by IQR", {}, ""},
          {"quantile_min", "float", "25", "Lower quantile", {}, "0-100"},
          {"quantile_max", "float", "75", "Upper quantile", {}, "0-100"},
-         {"operation_mode", "enum", "fit_transform", "Fit on this input or reuse saved values fitted on training data", {"fit_transform", "transform_only"}, "", "Mode", "Fitted preprocessing state"},
-         {"save_state", "bool", "false", "Save the fitted values to a project artifact for validation, test and inference", {}, "", "Save fitted state", "Fitted preprocessing state"},
-         {"state_path", "file", "", "Existing training .cyxstate.json artifact required by Transform Only", {}, "*.cyxstate.json", "State artifact path", "Fitted preprocessing state"},
-         {"state_overwrite", "bool", "false", "Allow replacing an existing state artifact", {}, "", "Allow state overwrite", "Fitted preprocessing state", false, true}},
+         {"operation_mode", "enum", "fit_transform", "Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits", {"fit_transform", "transform_only"}, "", "Mode", ""},
+         {"state_path", "file", "", "Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json)", {}, "*.cyxstate.json", "State file", "Fitted state"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::MaxAbsScaler, NodeCategory::Preprocessing, "Max-Abs Scaler", ICON_FA_SCALE_BALANCED,
@@ -2714,10 +2709,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {{"columns", "string", "", "Columns to transform (empty = numeric auto-detect)", {}, ""},
          {"label_col", "string", "", "Label column to exclude", {}, ""},
          {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
-         {"operation_mode", "enum", "fit_transform", "Fit on this input or reuse saved values fitted on training data", {"fit_transform", "transform_only"}, "", "Mode", "Fitted preprocessing state"},
-         {"save_state", "bool", "false", "Save the fitted values to a project artifact for validation, test and inference", {}, "", "Save fitted state", "Fitted preprocessing state"},
-         {"state_path", "file", "", "Existing training .cyxstate.json artifact required by Transform Only", {}, "*.cyxstate.json", "State artifact path", "Fitted preprocessing state"},
-         {"state_overwrite", "bool", "false", "Allow replacing an existing state artifact", {}, "", "Allow state overwrite", "Fitted preprocessing state", false, true}},
+         {"operation_mode", "enum", "fit_transform", "Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits", {"fit_transform", "transform_only"}, "", "Mode", ""},
+         {"state_path", "file", "", "Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json)", {}, "*.cyxstate.json", "State file", "Fitted state"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::QuantileTransform, NodeCategory::Preprocessing, "Quantile Transform", ICON_FA_CHART_AREA,
@@ -2731,10 +2724,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"exclude_columns", "string", "", "Additional columns to exclude from numeric auto-detect (comma-separated)", {}, ""},
          {"output_distribution", "enum", "uniform", "Shape of the output", {"uniform", "normal"}, ""},
          {"n_quantiles", "int", "1000", "How many quantiles to fit (at most the number of values)", {}, "2-100000"},
-         {"operation_mode", "enum", "fit_transform", "Fit on this input or reuse saved values fitted on training data", {"fit_transform", "transform_only"}, "", "Mode", "Fitted preprocessing state"},
-         {"save_state", "bool", "false", "Save the fitted values to a project artifact for validation, test and inference", {}, "", "Save fitted state", "Fitted preprocessing state"},
-         {"state_path", "file", "", "Existing training .cyxstate.json artifact required by Transform Only", {}, "*.cyxstate.json", "State artifact path", "Fitted preprocessing state"},
-         {"state_overwrite", "bool", "false", "Allow replacing an existing state artifact", {}, "", "Allow state overwrite", "Fitted preprocessing state", false, true}},
+         {"operation_mode", "enum", "fit_transform", "Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits", {"fit_transform", "transform_only"}, "", "Mode", ""},
+         {"state_path", "file", "", "Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json)", {}, "*.cyxstate.json", "State file", "Fitted state"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::PowerTransform, NodeCategory::Preprocessing, "Power Transform", ICON_FA_SUPERSCRIPT,
@@ -2749,10 +2740,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"family", "enum", "yeo-johnson", "Box-Cox needs values above 0; Yeo-Johnson takes any value", {"box-cox", "yeo-johnson"}, ""},
          {"lambda_mode", "enum", "auto", "Find the best lambda per column, or use the one typed", {"auto", "fixed"}, ""},
          {"lambda", "float", "0", "Lambda when typed (0 = log for Box-Cox)", {}, "-10-10"},
-         {"operation_mode", "enum", "fit_transform", "Fit on this input or reuse saved values fitted on training data", {"fit_transform", "transform_only"}, "", "Mode", "Fitted preprocessing state"},
-         {"save_state", "bool", "false", "Save the fitted values to a project artifact for validation, test and inference", {}, "", "Save fitted state", "Fitted preprocessing state"},
-         {"state_path", "file", "", "Existing training .cyxstate.json artifact required by Transform Only", {}, "*.cyxstate.json", "State artifact path", "Fitted preprocessing state"},
-         {"state_overwrite", "bool", "false", "Allow replacing an existing state artifact", {}, "", "Allow state overwrite", "Fitted preprocessing state", false, true}},
+         {"operation_mode", "enum", "fit_transform", "Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits", {"fit_transform", "transform_only"}, "", "Mode", ""},
+         {"state_path", "file", "", "Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json)", {}, "*.cyxstate.json", "State file", "Fitted state"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::LabelEncoder, NodeCategory::Preprocessing, "Label Encoder", ICON_FA_TAG,
@@ -5383,10 +5372,8 @@ void NodeMetadataRegistry::InitializeUtilityNodes() {
          {"ngram_range", "dropdown", "1,1", "N-gram range: Canonical minimum,maximum n-gram sizes. Larger ranges increase vocabulary planning and dense output cost.", {"1,1", "1,2", "1,3", "2,2", "2,3", "3,3"}, ""},
          {"stop_words", "dropdown", "english", "Stop words", {"english", "none"}, "Use none for sentiment tasks where negation words such as 'not' matter."},
          {"output_format", "dropdown", "dense", "Output format: Dense publishes Arrow feature columns. Sparse publishes immutable host CSR and is supported only as the final preprocessing output before a Dense-first, non-sequence training path; batches are densified at Tensor ingress.", {"dense", "sparse"}, ""},
-         {"operation_mode", "enum", "fit_transform", "Fit a vocabulary and IDF weights on this input or transform with a saved training artifact", {"fit_transform", "transform_only"}, "", "Mode", "Fitted vectorizer state"},
-         {"save_state", "bool", "false", "Persist the ordered vocabulary, feature mapping, and IDF weights for validation, test, or inference", {}, "", "Save fitted state", "Fitted vectorizer state"},
-         {"state_path", "file", "", "Artifact path to save during Fit + Transform or load during Transform Only", {}, "*.cyxstate.json", "State artifact path", "Fitted vectorizer state"},
-         {"state_overwrite", "bool", "false", "Allow replacing an existing fitted-state artifact", {}, "", "Allow state overwrite", "Fitted vectorizer state", false, true}},
+         {"operation_mode", "enum", "fit_transform", "Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits", {"fit_transform", "transform_only"}, "", "Mode", ""},
+         {"state_path", "file", "", "Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json)", {}, "*.cyxstate.json", "State file", "Fitted state"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::CountVectorizer, NodeCategory::TextProcessing, "Count Vectorizer", ICON_FA_LIST_OL,
@@ -5403,10 +5390,8 @@ void NodeMetadataRegistry::InitializeUtilityNodes() {
          {"stop_words", "dropdown", "english", "Stop words", {"english", "none"}, "Use none for sentiment tasks where negation words such as 'not' matter."},
          {"binary", "bool", "false", "Binary counts: When true, output term presence instead of term frequency before optional row normalization.", {}, ""},
          {"output_format", "dropdown", "dense", "Output format: Dense publishes Arrow feature columns. Sparse publishes immutable host CSR and is supported only as the final preprocessing output before a Dense-first, non-sequence training path; batches are densified at Tensor ingress.", {"dense", "sparse"}, ""},
-         {"operation_mode", "enum", "fit_transform", "Fit an ordered vocabulary on this input or transform with a saved training artifact", {"fit_transform", "transform_only"}, "", "Mode", "Fitted vectorizer state"},
-         {"save_state", "bool", "false", "Persist the ordered vocabulary and feature mapping for validation, test, or inference", {}, "", "Save fitted state", "Fitted vectorizer state"},
-         {"state_path", "file", "", "Artifact path to save during Fit + Transform or load during Transform Only", {}, "*.cyxstate.json", "State artifact path", "Fitted vectorizer state"},
-         {"state_overwrite", "bool", "false", "Allow replacing an existing fitted-state artifact", {}, "", "Allow state overwrite", "Fitted vectorizer state", false, true}},
+         {"operation_mode", "enum", "fit_transform", "Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits", {"fit_transform", "transform_only"}, "", "Mode", ""},
+         {"state_path", "file", "", "Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json)", {}, "*.cyxstate.json", "State file", "Fitted state"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::SentimentAnalyzer, NodeCategory::TextProcessing, "Sentiment Analysis", ICON_FA_FACE_SMILE,
@@ -5477,10 +5462,8 @@ void NodeMetadataRegistry::InitializeLinearAlgebraNodes() {
          {"label_col", "string", "", "Optional label column passed through as y and excluded from automatic features", {}, "", "Label column", "Columns"},
          {"n_components", "int", "2", "The directions kept", {}, "1-2147483647"},
          {"keep_columns", "bool", "false", "Keep the input columns and add svd_* beside them", {}, ""},
-         {"operation_mode", "enum", "fit_transform", "Fit on this input or reuse values fitted on training data", {"fit_transform", "transform_only"}, "", "Mode", "Fitted preprocessing state"},
-         {"save_state", "bool", "false", "Persist fitted values to an engine-managed project artifact for validation, test, and inference", {}, "", "Save fitted state", "Fitted preprocessing state"},
-         {"state_path", "file", "", "Existing training .cyxstate.json artifact required by Transform Only", {}, "*.cyxstate.json", "State artifact path", "Fitted preprocessing state"},
-         {"state_overwrite", "bool", "false", "Allow replacing an existing state artifact", {}, "", "Allow state overwrite", "Fitted preprocessing state", false, true}},
+         {"operation_mode", "enum", "fit_transform", "Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits", {"fit_transform", "transform_only"}, "", "Mode", ""},
+         {"state_path", "file", "", "Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json)", {}, "*.cyxstate.json", "State file", "Fitted state"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Whitening, NodeCategory::Analytics, "Whitening", ICON_FA_TABLE_CELLS,
@@ -5496,10 +5479,8 @@ void NodeMetadataRegistry::InitializeLinearAlgebraNodes() {
          {"n_components", "int", "0", "PCA whitening: the directions kept; 0 keeps every one", {}, "0-2147483647"},
          {"epsilon", "float", "0", "Added to each variance before its square root", {}, ""},
          {"keep_columns", "bool", "false", "Keep the input columns and add the whitened columns beside them", {}, ""},
-         {"operation_mode", "enum", "fit_transform", "Fit on this input or reuse values fitted on training data", {"fit_transform", "transform_only"}, "", "Mode", "Fitted preprocessing state"},
-         {"save_state", "bool", "false", "Persist fitted values to an engine-managed project artifact for validation, test, and inference", {}, "", "Save fitted state", "Fitted preprocessing state"},
-         {"state_path", "file", "", "Existing training .cyxstate.json artifact required by Transform Only", {}, "*.cyxstate.json", "State artifact path", "Fitted preprocessing state"},
-         {"state_overwrite", "bool", "false", "Allow replacing an existing state artifact", {}, "", "Allow state overwrite", "Fitted preprocessing state", false, true}},
+         {"operation_mode", "enum", "fit_transform", "Fit + Transform fits on these rows and hands the fitted values on its State output. Transform Only applies values fitted elsewhere (a linked State, or a state file) and never fits", {"fit_transform", "transform_only"}, "", "Mode", ""},
+         {"state_path", "file", "", "Transform Only without a linked State: fitted values saved by another project or an earlier run (.cyxstate.json)", {}, "*.cyxstate.json", "State file", "Fitted state"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::LinearSolve, NodeCategory::Analytics, "Linear Solve", ICON_FA_SQUARE_ROOT_VARIABLE,
