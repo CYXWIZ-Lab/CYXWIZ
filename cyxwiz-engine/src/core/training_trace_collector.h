@@ -371,12 +371,10 @@ private:
 
     void MaybePersistLocked(bool force);
     void WriteLocked() const;
-    static std::string NowLocal();
     // Milliseconds since StartRun (an atomic start: events are stamped from
     // several threads, some outside the lock).
     double RunMsLocked() const;
     std::atomic<long long> run_started_ns_{0};
-    static std::string ThreadIdString();
 
     mutable std::mutex mutex_;
     TrainingRandomness randomness_;

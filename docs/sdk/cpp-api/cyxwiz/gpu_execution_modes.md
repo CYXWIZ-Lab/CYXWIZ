@@ -66,7 +66,7 @@ The ticket's initial operation families. Granularity follows the audit in a fami
   - FusedAttention: attention with a declared mask (MultiHeadAttention with a causal or no mask, a decoder block's self-attention); every other attention form and normalisation stay AttentionNormalization.
   - Convolution2d: Conv2D; Conv1D, Conv3D and pooling stay ConvolutionPooling.
   - FusedMlp: a small Dense + activation chain run as whole-network kernels (the reinforcement learning networks); a graph's Dense layers stay DenseMatmul.
-  - JointAdam: one Adam step over all of a run's tensors (the reinforcement learning learners); every other optimizer step stays Optimizer.
+  - JointAdam: one Adam step over all of an update's tensors: plain Adam, in a reinforcement learning learner or a model graph, up to 32 tensors; every other optimizer step stays Optimizer.
   - PpoSample, PpoLoss, PpoGae: PPO's sampling, minibatch loss and advantages.
   - DeviceProbe: the provider interface's own check op, in no model. Appended: the values above keep their numbers.
 

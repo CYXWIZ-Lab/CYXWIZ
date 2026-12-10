@@ -107,25 +107,18 @@ void StepOffPolicyOptimizers(const std::vector<OffPolicyUpdate>& updates, AdamRo
         NoteJointAdamStep(learner, tensors, planned_tensors);
         std::vector<std::map<std::string, Tensor>> params(updates.size());
         std::vector<AdamOptimizer::Group> groups;
-        bool plain_adam = true;
         for (size_t i = 0; i < updates.size(); ++i) {
             const OffPolicyUpdate& u = updates[i];
             params[i] = u.model ? u.model->GetParameters() : *u.parameters;
-            auto* optimizer = dynamic_cast<AdamOptimizer*>(u.optimizer);
-            plain_adam = plain_adam && optimizer != nullptr;
-            groups.push_back({optimizer, &params[i], u.gradients});
+            groups.push_back({dynamic_cast<AdamOptimizer*>(u.optimizer), &params[i], u.gradients});
         }
-        std::string why = "only plain Adam steps together";
-        if (plain_adam && AdamOptimizer::StepTogether(groups, max_grad_norm, why)) {
+        if (StepAdamTogether(adam, groups, max_grad_norm, learner)) {
             for (size_t i = 0; i < updates.size(); ++i) {
                 if (updates[i].model) updates[i].model->SetParameters(params[i]);
                 else *updates[i].parameters = params[i];
             }
             return;
         }
-        adam.together = false;
-        adam.why = why;
-        spdlog::info("{}: the optimizers step per tensor ({})", learner, why);
     }
     // One global norm over every gradient, as one optimizer over all of them clips
     if (max_grad_norm > 0.0f) {

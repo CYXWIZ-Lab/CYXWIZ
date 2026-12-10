@@ -398,6 +398,9 @@ void CheckRefusals() {
     rl::SacConfig huge = ReachConfig();
     huge.buffer_size = 2'000'000'000'000;  // 64 TB
     refused(Reach(1), huge, "does not fit on the training device");
+    // The refusal leaves the device working: on OpenCL a failed ArrayFire
+    // evaluation would break every later one on this thread
+    Check(Host(Tensor::Ones({3}))[2] == 1.0f, "the device still computes after the refusal");
 }
 
 // ------------------------------------------------------- InvertedPendulum
@@ -483,7 +486,7 @@ void CheckAdamRefusedBeforeDispatch() {
     std::map<std::string, Tensor> fast_params{{"w", Tensor::Zeros({2, 3})}}, slow_params{{"w", Tensor::Zeros({2, 3})}};
     std::map<std::string, Tensor> fast_grads{{"w", Tensor::Ones({2, 3})}}, slow_grads{{"w", Tensor::Ones({2, 3})}};
     const NeuralDispatchTally tally;
-    rl::AdamRoute adam;
+    AdamRoute adam;
     rl::StepOffPolicyOptimizers({{fast.get(), nullptr, &fast_params, &fast_grads},
                                  {slow.get(), nullptr, &slow_params, &slow_grads}},
                                 adam, "SAC", 2);  // two tensors in this hand-made step
@@ -493,7 +496,7 @@ void CheckAdamRefusedBeforeDispatch() {
           "and each optimizer steps per tensor instead");
     const DeviceType device = CaptureCurrentNeuralDeviceTarget().platform;
     Check(tally.Find("Adam", NeuralOp::AdamStep, device) == nullptr, "refused before any provider call: no Adam entry");
-    const auto part = rl::AdamPart(tally, device, adam);
+    const auto part = AdamPart(tally, device, adam);
     Check(part && part->what == "Adam" && part->provider_id.empty() && part->detail == adam.why,
           "the compute path keeps its Adam part, on ArrayFire with why");
     const auto violations =
@@ -502,7 +505,7 @@ void CheckAdamRefusedBeforeDispatch() {
     Check(violations.size() == 1 && violations[0].find("Adam: ArrayFire") != std::string::npos,
           "an expected provider path fails on it: " + (violations.empty() ? std::string("none") : violations[0]));
     // Still together and never asked: nothing is known yet
-    Check(!rl::AdamPart(tally, device, rl::AdamRoute{}), "before the first step there is no Adam part");
+    Check(!AdamPart(tally, device, AdamRoute{}), "before the first step there is no Adam part");
 }
 
 int main(int argc, char** argv) {

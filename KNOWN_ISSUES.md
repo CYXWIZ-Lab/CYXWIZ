@@ -20,6 +20,11 @@ Last updated: 2026-12-10.
   GPUs, OpenCL and oneAPI, ArrayFire 3.10.0). No effect found in CyxWiz. In your own code, use
   `af::lookup` or `copy()` the index slice first, for example when you cut minibatches out of a
   shuffled order. Fixed in ArrayFire 3.10.1; CyxWiz still ships 3.10.0.
+- **ArrayFire OpenCL: after one failed calculation, the next ones fail too** (OpenCL, ArrayFire
+  3.10.0, seen on a GeForce GTX 1050 Ti). After an out-of-memory or another device error, later
+  calculations in the same task fail with "OpenCL Error (-51): Invalid Argument Size" or the Engine
+  closes. A replay buffer too large for the device is now refused before the GPU is asked. If the
+  error keeps coming back, save and restart the Engine.
 - **oneAPI does not run on Intel UHD 630.** Use OpenCL on that GPU; the Engine recommends it on
   Intel GPUs.
 

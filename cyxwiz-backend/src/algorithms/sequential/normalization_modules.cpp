@@ -199,7 +199,6 @@ LayerNormModule::LayerNormModule(const std::vector<int>& normalized_shape,
 }
 
 Tensor LayerNormModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
     return layer_->Forward(input);
 }
 

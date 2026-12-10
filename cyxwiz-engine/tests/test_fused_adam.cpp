@@ -7,7 +7,9 @@
 // (AdamW, different learning rates, parameters at different steps). And a
 // non-finite gradient norm, on every clip path, does what torch's
 // clip_grad_norm_ does by default: a NaN norm makes the gradients (and so the
-// parameters) NaN, an infinite norm makes the finite gradients 0.
+// parameters) NaN, an infinite norm makes the finite gradients 0. The norm
+// the joint step gives back is the clip's, and a model graph's run keeps its
+// checkpoint and its learning rate schedule on the joint step.
 //
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND names; without a provider
 // for it (the CPU, oneAPI), StepTogether says so and the comparison is not
@@ -137,14 +139,23 @@ void Compare(const Layout& layout, float max_norm, float gradient_scale) {
         std::vector<cyxwiz::AdamOptimizer::Group> groups;
         for (size_t i = 0; i < params.size(); ++i) groups.push_back({fused[i].get(), &params[i], &grads[i]});
         std::string why;
-        const bool together = cyxwiz::AdamOptimizer::StepTogether(groups, max_norm, why);
+        cyxwiz::Tensor norm;
+        const bool together =
+            cyxwiz::AdamOptimizer::StepTogether(groups, max_norm, why, max_norm > 0.0f ? &norm : nullptr);
         Check(together, what + ": StepTogether runs (" + why + ")");
         if (!together) return;
         // The existing path: one global norm over every gradient, then each Step
         Params all;
         for (size_t i = 0; i < grads.size(); ++i)
             for (const auto& [k, g] : grads[i]) all[std::to_string(i) + ":" + k] = g.Clone();
-        if (max_norm > 0.0f) cyxwiz::ClipGradientsByGlobalNorm(all, max_norm);
+        if (max_norm > 0.0f) {
+            // The norm the joint step gives back (left on the device) is the clip's
+            const float expected = cyxwiz::ClipGradientsByGlobalNorm(all, max_norm);
+            const float got = norm.NumElements() == 1 ? norm.ReadData<float>()[0] : -1.0f;
+            Check(std::fabs(got - expected) <= 1e-5f * std::max(1.0f, std::fabs(expected)),
+                  what + ": the joint step's norm " + std::to_string(got) + " is the clip's " +
+                      std::to_string(expected));
+        }
         for (size_t i = 0; i < grads.size(); ++i) {
             Params clipped;
             for (const auto& [k, g] : grads[i]) clipped[k] = all.at(std::to_string(i) + ":" + k);
@@ -159,6 +170,61 @@ void Compare(const Layout& layout, float max_norm, float gradient_scale) {
     Check(d < 1e-5, what + ": parameters differ by " + std::to_string(d));
     Check(sd < 1e-5, what + ": optimizer states differ by " + std::to_string(sd));
     std::printf("%s: parameters within %.2g, states within %.2g after 3 steps\n", what.c_str(), d, sd);
+}
+
+// A model graph's run on the joint step: the optimizer state a checkpoint
+// saves mid-run and a learning rate a scheduler sets between steps take effect
+// on it as on the per-tensor path. Two runs of eight clipped steps of one
+// network (one optimizer, as a graph's training has): the joint step and the
+// existing path (clip, then Step). After step four each exports its state, and
+// a new optimizer imports it and goes on (a resumed run); the joint run's
+// state goes to the per-tensor path and back too (a run whose provider stops
+// taking the step). From step six the learning rate is a tenth. Both agree,
+// and the lower rate shows: a run that keeps the first rate ends elsewhere.
+void CheckCheckpointAndSchedule() {
+    const Params start = Network(71, 64, 128, 10);
+    const auto run = [&](bool joint, bool schedule, bool swap_paths) {
+        Params p = Copy(start);
+        auto o = std::make_unique<cyxwiz::AdamOptimizer>(1e-3);
+        for (int step = 0; step < 8; ++step) {
+            if (step == 4) {
+                cyxwiz::OptimizerState saved;
+                std::string error;
+                Check(o->ExportState(saved, error), "the state exports: " + error);
+                o = std::make_unique<cyxwiz::AdamOptimizer>(1e-3);
+                Check(o->ImportState(saved, error), "a resumed optimizer imports it: " + error);
+            }
+            if (schedule && step == 6) o->SetLearningRate(1e-4);
+            Params g = Gradients(p, 300 + 7 * static_cast<unsigned>(step), 0.5f);
+            // A run whose provider stops taking the step: steps 4 and 5 per tensor
+            const bool together = joint && !(swap_paths && (step == 4 || step == 5));
+            if (together) {
+                std::string why;
+                Check(cyxwiz::AdamOptimizer::StepTogether({{o.get(), &p, &g}}, 1.0f, why),
+                      "the joint step runs: " + why);
+            } else {
+                cyxwiz::ClipGradientsByGlobalNorm(g, 1.0f);
+                o->Step(p, g);
+            }
+        }
+        return p;
+    };
+    const Params reference = run(false, true, false);
+    double d = 0.0, swapped = 0.0, unscheduled = 0.0;
+    const Params joint = run(true, true, false), joint_swapped = run(true, true, true);
+    const Params joint_unscheduled = run(true, false, false);
+    for (const auto& [k, t] : reference) {
+        d = std::max(d, Difference(joint.at(k), t));
+        swapped = std::max(swapped, Difference(joint_swapped.at(k), t));
+        unscheduled = std::max(unscheduled, Difference(joint_unscheduled.at(k), t));
+    }
+    Check(d < 1e-5, "resumed and rescheduled, the joint run is the per-tensor run's (differs by " +
+                        std::to_string(d) + ")");
+    Check(swapped < 1e-5, "its state moves between the two paths (differs by " + std::to_string(swapped) + ")");
+    Check(unscheduled > 1e-3, "the scheduler's lower rate takes effect on the joint step (without it: " +
+                                  std::to_string(unscheduled) + ")");
+    std::printf("checkpoint and schedule: joint within %.2g, across paths within %.2g, unscheduled %.2g away\n", d,
+                swapped, unscheduled);
 }
 
 // Whether a provider takes the joint step on this device (PPO's 13 tensors)
@@ -312,6 +378,7 @@ int main() {
         Compare(cartpole, 0.5f, 0.1f);
         Compare(most, 0.0f, 0.1f);
         Compare(most, 0.5f, 0.1f);
+        CheckCheckpointAndSchedule();
     } else {
         std::printf("StepTogether comparison not run: %s\n", why.c_str());
     }

@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-10
 related:
   - gpu-providers.md
   - provider-checks.md
@@ -109,9 +109,13 @@ runs on ArrayFire, and the record shows it with the floor's reason.
 What counts as a part that should run on the provider:
 
 - A layer the provider declines for its size or its settings (a
-  reinforcement learning network wider than the provider's limit, a joint
-  Adam step over more than 32 tensors) is refused, with the provider's own
-  reason: use Strict or Compatibility for such a run.
+  reinforcement learning network wider than the provider's limit, a
+  learner's joint Adam step over more than 32 tensors) is refused, with the
+  provider's own reason: use Strict or Compatibility for such a run.
+- A model graph's Adam is planned before the model is built, so its tensor
+  count is not known then: a graph with more than 32 weight tensors is not
+  refused, its Adam steps tensor by tensor on ArrayFire, and the record says
+  the Adam step did not run on the provider and why.
 - Reinforcement learning networks that are not a chain of Dense layers and
   activations (with a Layer Norm or a Dropout) are not a provider's part:
   they run on ArrayFire by design, under every policy, and are not refused.

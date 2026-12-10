@@ -208,7 +208,11 @@ inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& pla
             if (IsProviderComputePath(row->planned) && !IsProviderComputePath(entry.planned_path))
                 row->planned = entry.planned_path;
         }
-        compute_path_detail::AppendName(row->what, entry.node_name);
+        // A layer by its name; the Adam step by what it is, in a model graph
+        // (whose plan entry is the optimizer update) as in a learner
+        compute_path_detail::AppendName(
+            row->what, entry.compute_family == GpuOperationFamilyName(GpuOperationFamily::JointAdam) ? std::string("Adam")
+                                                                                                    : entry.node_name);
         if (row->planned_reason.empty() && !entry.path_reason.empty()) {
             row->planned_reason = entry.path_reason;
             row->planned_detail = entry.path_detail;

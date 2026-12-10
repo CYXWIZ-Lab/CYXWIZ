@@ -271,7 +271,9 @@ struct NeuralOpRequest {
     // Adam over adam_tensors tensors (device-resident), TOFIX206 3.2 C.
     //   inputs  for each tensor t: param_t, grad_t, m_t, v_t (any shape, the
     //           four of a tensor the same size)
-    //   outputs for each tensor t: param'_t, m'_t, v'_t
+    //   outputs for each tensor t: param'_t, m'_t, v'_t; with adam_max_norm
+    //           > 0 optionally one more, of one value: ||all gradients||_2
+    //           before the clip (the norm a training run reports)
     // With adam_max_norm > 0 the gradients are first scaled by
     // min(1, max_norm / (||all gradients||_2 + 1e-6)); then m' = b1 m + (1 -
     // b1) g, v' = b2 v + (1 - b2) g^2, param' = param - lr (m' / bc1) /
@@ -438,7 +440,8 @@ CYXWIZ_API bool NeuralProvidersDisabledForTesting();
 // 4: MlpBackward's input gradient, with or without the parameters'
 // (mlp_input_gradient, mlp_parameter_gradients: the request's later fields
 // moved).
-#define CYXWIZ_NEURAL_PROVIDER_MODULE_ABI 4
+// 5: AdamStep's optional last output, the gradients' norm before the clip.
+#define CYXWIZ_NEURAL_PROVIDER_MODULE_ABI 5
 
 #ifdef CYXWIZ_HAS_NVIDIA_DNN_PROVIDER
 // Test-only: synchronizes the device and reports free/total device memory

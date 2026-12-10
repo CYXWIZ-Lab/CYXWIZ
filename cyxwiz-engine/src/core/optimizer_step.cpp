@@ -2,10 +2,39 @@
 
 #include <cyxwiz/optimizers/gradient_clipping.h>
 
+#include <spdlog/spdlog.h>
+
+#include <algorithm>
+#include <cmath>
+
 namespace cyxwiz {
 
-float ApplyOptimizerStep(IExecutableModel& model, Optimizer& optimizer, std::map<std::string, Tensor>& gradients,
-                         const OptimizerStepSettings& settings) {
+namespace {
+
+// The route off for the rest of the run, said once
+void TurnOff(AdamRoute& route, std::string why, const char* who) {
+    route.together = false;
+    route.why = std::move(why);
+    spdlog::info("{}: the optimizers step per tensor ({})", who, route.why);
+}
+
+}  // namespace
+
+bool StepAdamTogether(AdamRoute& route, const std::vector<AdamOptimizer::Group>& groups, float max_grad_norm,
+                      const char* who, Tensor* global_norm) {
+    if (!route.together) return false;
+    if (std::any_of(groups.begin(), groups.end(), [](const AdamOptimizer::Group& g) { return !g.optimizer; })) {
+        TurnOff(route, "only plain Adam steps together", who);
+        return false;
+    }
+    std::string why;
+    if (AdamOptimizer::StepTogether(groups, max_grad_norm, why, global_norm)) return true;
+    TurnOff(route, why, who);
+    return false;
+}
+
+GradientNorm ApplyOptimizerStep(IExecutableModel& model, Optimizer& optimizer,
+                                std::map<std::string, Tensor>& gradients, const OptimizerStepSettings& settings) {
     // Frozen layers are neither stepped nor written back (their weights stay
     // as loaded; no penalty, no optimizer state).
     auto params = model.GetTrainableParameters();
@@ -28,8 +57,30 @@ float ApplyOptimizerStep(IExecutableModel& model, Optimizer& optimizer, std::map
 
     if (settings.on_gradients) settings.on_gradients(gradients);
 
-    float norm = -1.0f;
-    if (settings.grad_clip_norm > 0.0f) norm = ClipGradientsByGlobalNorm(gradients, settings.grad_clip_norm);
+    GradientNorm norm;
+    const bool clip = settings.grad_clip_norm > 0.0f;
+    // A clip limit that is not finite is refused by the per-tensor clip, as before
+    AdamRoute* joint = clip && !std::isfinite(settings.grad_clip_norm) ? nullptr : settings.joint_adam;
+    if (joint && joint->together && clip) {
+        // The per-tensor clip takes its norm over every gradient; the joint
+        // step over those of the parameters it steps. They are the same set
+        // only when every gradient has its trainable parameter.
+        const auto unpaired = std::find_if(gradients.begin(), gradients.end(),
+                                           [&params](const auto& g) { return params.count(g.first) == 0; });
+        if (unpaired != gradients.end())
+            TurnOff(*joint, "gradient '" + unpaired->first + "' has no trainable parameter to step", "Training");
+    }
+    if (joint && joint->together) {
+        Tensor device_norm;
+        if (StepAdamTogether(*joint, {{dynamic_cast<AdamOptimizer*>(&optimizer), &params, &gradients}},
+                             settings.grad_clip_norm, "Training", clip ? &device_norm : nullptr)) {
+            model.SetParameters(params);
+            if (clip) norm.device = std::move(device_norm);
+            return norm;
+        }
+    }
+
+    if (clip) norm.host = ClipGradientsByGlobalNorm(gradients, settings.grad_clip_norm);
 
     optimizer.Step(params, gradients);
     model.SetParameters(params);

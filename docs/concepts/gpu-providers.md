@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-10
 related:
   - ../install/gpu-packs.md
   - ../reference/compute-paths-by-device.md
@@ -43,8 +43,9 @@ flowchart LR
 | Attention (MultiHeadAttention with a causal or no mask, a decoder block's self-attention) on CUDA | `cyxwiz.nvidia-cublas-cell` |
 | Attention on an OpenCL GPU | `cyxwiz.opencl-cell` |
 | Attention on oneAPI | `cyxwiz.oneapi-sycl-attention` |
-| PPO's networks (Dense + activations, up to 256 units), its sampling, loss, GAE and Adam on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` |
-| Reinforcement learning networks (Dense + activations, up to 512 units), PPO's sampling, loss and advantages (GAE), and the Adam step, on an OpenCL GPU | `cyxwiz.opencl-cell` |
+| PPO's networks (Dense + activations, up to 256 units), its sampling, loss and GAE on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` |
+| Reinforcement learning networks (Dense + activations, up to 512 units), PPO's sampling, loss and advantages (GAE), on an OpenCL GPU | `cyxwiz.opencl-cell` |
+| The Adam step (plain Adam, in graph training and in reinforcement learning): every weight tensor of a step in one launch, with the gradient clip | `cyxwiz.nvidia-cublas-cell` on CUDA; `cyxwiz.opencl-cell` on an OpenCL GPU |
 
 The full table, per device family, with the request each path is promised
 for and its limits, is [What runs on my hardware](../reference/compute-paths-by-device.md).
@@ -354,6 +355,18 @@ During the run:
   device, under both policies. The trace records it once per operation and
   run as `not_served`, with the reason and what to do. Strict does not stop
   the run for it: Strict keeps a run on its device, and it is on its device.
+
+A graph whose optimizer is **Adam** steps all of its weights in one launch
+on the provider: the gradient clip, the moments and the new weights of every
+tensor together, up to 32 tensors. A model with more tensors steps tensor by
+tensor on ArrayFire, and its compute path says so. The weights match the
+tensor-by-tensor step to rounding (about 1e-5 of a weight), not bit for bit.
+If the provider declines the step or no provider serves the device, the run
+steps tensor by tensor on ArrayFire for the rest of that run; if the
+provider fails, a Strict run stops and a Compatibility run goes on tensor by
+tensor. With clipping on, the norm the log shows comes from the same launch,
+read from the GPU only on the batches the log reports. AdamW, SGD and the
+other optimizers step tensor by tensor on every device.
 
 Reinforcement learning runs (PPO, SAC, TD3, DQN) count their provider
 kernels in the trace the same way, named `fused MLP` (the policy, value and

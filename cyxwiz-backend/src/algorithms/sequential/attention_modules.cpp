@@ -73,7 +73,6 @@ MultiHeadAttentionModule::MultiHeadAttentionModule(size_t embed_dim, size_t num_
 }
 
 Tensor MultiHeadAttentionModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
     if (!options_.causal) {
         return layer_->Forward(input);
     }

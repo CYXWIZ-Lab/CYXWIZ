@@ -17,6 +17,7 @@
 #include "crash_run_recorder.h"
 #include "error_codes.h"
 #include "algorithms/arrayfire_backend_utils.h"
+#include "algorithms/arrayfire_eval.h"
 #include "algorithms/arrayfire_host_materialization.h"
 #include "training_profile_fence.h"
 #include <cyxwiz/debug_hooks.h>
@@ -253,6 +254,44 @@ LossAggregationWeightValue ResolveLossAggregationWeight(
                 "TrainingExecutor requires a scalar loss reduction");
     }
     throw std::runtime_error("TrainingExecutor received an unknown loss reduction");
+}
+
+// Adds one batch's loss to the epoch's device sums: loss x weight to
+// `loss_sum` and, for a device weight (a mean's denominator), the weight to
+// `weight_sum`; a host weight is summed by the caller. Both sums are one
+// launch: weighting the loss and adding it are a single expression, not a
+// pass of their own.
+void AccumulateWeightedDeviceLoss(Tensor& loss_sum,
+                                  bool& loss_sum_initialized,
+                                  Tensor& weight_sum,
+                                  bool& weight_sum_initialized,
+                                  const Tensor& loss,
+                                  const LossAggregationWeightValue& weight) {
+    if (loss.GetDataType() != DataType::Float32 || loss.NumElements() != 1 ||
+        (weight.device != nullptr &&
+         (weight.device->GetDataType() != DataType::Float32 ||
+          weight.device->NumElements() != 1))) {
+        throw std::runtime_error(
+            "Training loss accumulator requires one Float32 loss and weight value");
+    }
+    const af::array weighted = weight.device != nullptr
+        ? loss.GetSemanticArray() * weight.device->GetSemanticArray()
+        : loss.GetSemanticArray() * weight.host;
+    af::array next_loss = loss_sum_initialized
+        ? loss_sum.GetSemanticArray() + weighted
+        : weighted;
+    if (weight.device == nullptr) {
+        next_loss.eval();
+    } else {
+        af::array next_weight = weight_sum_initialized
+            ? weight_sum.GetSemanticArray() + weight.device->GetSemanticArray()
+            : weight.device->GetSemanticArray();
+        EvalArrays(next_loss, next_weight);
+        weight_sum = Tensor::FromSemanticArray(next_weight, {1});
+        weight_sum_initialized = true;
+    }
+    loss_sum = Tensor::FromSemanticArray(next_loss, {1});
+    loss_sum_initialized = true;
 }
 
 float LossAggregationWeight(const Loss& loss, size_t observation_count) {
@@ -904,9 +943,18 @@ void TrainingExecutor::Train(
     const NeuralDispatchTally compute_tally;
     const DeviceType bound_platform = NeuralTargetOfExecutionContext(execution_context).platform;
     const auto compute_record = [&](bool ended) {
-        return JoinComputePathRecord(execution_placement_plan,
-                                     ComputePathPartsFromTally(compute_tally.Entries(), bound_platform),
-                                     execution_context, ended);
+        std::vector<ComputePathPart> parts = ComputePathPartsFromTally(compute_tally.Entries(), bound_platform);
+        // The joint Adam step as the run's route tells it: a refusal before
+        // any provider call is not in the tally, and a step that went per
+        // tensor after provider calls is not a provider step
+        if (config_.optimizer_type == gui::NodeType::Adam) {
+            const std::string joint_adam = GpuOperationFamilyName(GpuOperationFamily::JointAdam);
+            parts.erase(std::remove_if(parts.begin(), parts.end(),
+                                       [&joint_adam](const ComputePathPart& p) { return p.family == joint_adam; }),
+                        parts.end());
+            if (auto adam = GraphAdamPart(compute_tally, bound_platform, joint_adam_)) parts.push_back(std::move(*adam));
+        }
+        return JoinComputePathRecord(execution_placement_plan, parts, execution_context, ended);
     };
     training_trace.RecordRuntimeEvent(
         "TrainingDevicePolicy",
@@ -1345,6 +1393,8 @@ void TrainingExecutor::Train(
     gradient_accumulation_weight_ = 0.0f;
     gradient_accumulation_device_weight_ = Tensor();
     gradient_accumulation_device_weight_initialized_ = false;
+    joint_adam_ = AdamRoute{};
+    pending_grad_norm_.reset();
 
     std::unique_ptr<CheckpointManager> checkpoint_manager;
     std::optional<TrainingSchedulerResumeState> best_scheduler_state;
@@ -1947,6 +1997,8 @@ void TrainingExecutor::Train(
         }
     }
 
+    // A run stopped between reported batches ends with its last step's norm
+    PublishGradNorm();
     TrainingMetrics final_metrics = GetMetrics();
 
     // Mark complete
@@ -2388,6 +2440,18 @@ void TrainingExecutor::BackwardBatch(
             " input_gradient=not_materialized");
 }
 
+void TrainingExecutor::PublishGradNorm() {
+    if (!pending_grad_norm_) return;
+    float norm = 0.0f;
+    {
+        const ScopedArrayFireHostSyncAttribution sync_attribution(
+            ArrayFireHostSyncCategory::MetricScalarReadback, "TrainingExecutor::GradNorm");
+        norm = pending_grad_norm_->ReadData<float>()[0];
+    }
+    pending_grad_norm_.reset();
+    UpdateMetrics([norm](TrainingMetrics& m) { m.grad_norm = norm; });
+}
+
 bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
     int epoch,
     int batch_num,
@@ -2401,7 +2465,15 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         return false;
     }
 
-    const auto grads = model_->GetGradients();
+    const auto accumulation_start = std::chrono::steady_clock::now();
+    const auto record_accumulation = [&accumulation_start] {
+        TrainingProfileStageFence();
+        TrainingTraceCollector::Instance().RecordStageTiming(
+            TrainingTraceStage::AccumulateGradients,
+            std::chrono::duration<float, std::milli>(
+                std::chrono::steady_clock::now() - accumulation_start).count());
+    };
+    auto grads = model_->GetGradients();
     if (grads.empty()) {
         return false;
     }
@@ -2424,66 +2496,81 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
                 "TrainingExecutor: gradient accumulation requires Float32 gradients for '" +
                 name + "'");
         }
-
-        Tensor weighted_grad = grad.Clone();
-        if (mean_reduction) {
-            weighted_grad = device_gradient_weight != nullptr
-                ? ApplyDeviceScalar(grad, *device_gradient_weight, false)
-                : grad * gradient_weight;
-        }
-        auto found = gradient_accumulator_.find(name);
-        if (found == gradient_accumulator_.end()) {
-            gradient_accumulator_[name] = std::move(weighted_grad);
-            continue;
-        }
-
-        Tensor& accumulated = found->second;
-        if (accumulated.Shape() != grad.Shape()) {
-            throw std::runtime_error(
-                "TrainingExecutor: gradient accumulation shape mismatch for '" +
-                name + "'");
-        }
-
-        accumulated = accumulated + weighted_grad;
-    }
-
-    ++gradient_accumulated_batches_;
-    if (mean_reduction) {
-        if (device_gradient_weight != nullptr) {
-            AccumulateDeviceScalar(
-                gradient_accumulation_device_weight_,
-                gradient_accumulation_device_weight_initialized_,
-                *device_gradient_weight);
-        } else {
-            gradient_accumulation_weight_ += gradient_weight;
-        }
     }
     const int grad_accum_steps =
         training_contract::ClampGradientAccumulationSteps(
             config_.grad_accum_steps);
-    if (!force_step && gradient_accumulated_batches_ < grad_accum_steps) {
-        return false;
-    }
 
     std::map<std::string, Tensor> averaged_grads;
-    const float host_scale = mean_reduction &&
-                             !gradient_accumulation_device_weight_initialized_
-        ? (gradient_accumulation_weight_ > 0.0f
-               ? 1.0f / gradient_accumulation_weight_
-               : 0.0f)
-        : 1.0f;
-    for (const auto& [name, accumulated] : gradient_accumulator_) {
-        if (mean_reduction &&
-            gradient_accumulation_device_weight_initialized_) {
-            Tensor safe_weight = gradient_accumulation_device_weight_.Clip(
-                std::numeric_limits<float>::min(),
-                std::numeric_limits<float>::max());
-            averaged_grads[name] = ApplyDeviceScalar(
-                accumulated, safe_weight, true);
-        } else {
-            averaged_grads[name] = accumulated * host_scale;
+    if (gradient_accumulated_batches_ == 0 &&
+        (force_step || grad_accum_steps <= 1)) {
+        // A step from this batch alone: its weighted gradient divided by its
+        // own weight is the gradient the model gave, so that goes to the
+        // optimizer as it is. Weighting and dividing cost two device passes
+        // per parameter tensor every step and changed nothing but rounding
+        // (none for a power-of-two batch size).
+        averaged_grads = std::move(grads);
+    } else {
+        for (const auto& [name, grad] : grads) {
+            Tensor weighted_grad = !mean_reduction
+                ? grad
+                : device_gradient_weight != nullptr
+                    ? ApplyDeviceScalar(grad, *device_gradient_weight, false)
+                    : grad * gradient_weight;
+            auto found = gradient_accumulator_.find(name);
+            if (found == gradient_accumulator_.end()) {
+                gradient_accumulator_[name] = std::move(weighted_grad);
+                continue;
+            }
+
+            Tensor& accumulated = found->second;
+            if (accumulated.Shape() != grad.Shape()) {
+                throw std::runtime_error(
+                    "TrainingExecutor: gradient accumulation shape mismatch for '" +
+                    name + "'");
+            }
+
+            accumulated = accumulated + weighted_grad;
+        }
+
+        ++gradient_accumulated_batches_;
+        if (mean_reduction) {
+            if (device_gradient_weight != nullptr) {
+                AccumulateDeviceScalar(
+                    gradient_accumulation_device_weight_,
+                    gradient_accumulation_device_weight_initialized_,
+                    *device_gradient_weight);
+            } else {
+                gradient_accumulation_weight_ += gradient_weight;
+            }
+        }
+        if (!force_step && gradient_accumulated_batches_ < grad_accum_steps) {
+            record_accumulation();
+            // A reported batch shows the last step's norm
+            if (ShouldReportTrainingBatch(config_, batch_num, total_batches, force_step)) PublishGradNorm();
+            return false;
+        }
+
+        const bool device_weight = mean_reduction &&
+                                   gradient_accumulation_device_weight_initialized_;
+        const float host_scale = mean_reduction && !device_weight
+            ? (gradient_accumulation_weight_ > 0.0f
+                   ? 1.0f / gradient_accumulation_weight_
+                   : 0.0f)
+            : 1.0f;
+        // One clipped weight for every tensor of the step.
+        const Tensor safe_weight = device_weight
+            ? gradient_accumulation_device_weight_.Clip(
+                  std::numeric_limits<float>::min(),
+                  std::numeric_limits<float>::max())
+            : Tensor();
+        for (const auto& [name, accumulated] : gradient_accumulator_) {
+            averaged_grads[name] = device_weight
+                ? ApplyDeviceScalar(accumulated, safe_weight, true)
+                : accumulated * host_scale;
         }
     }
+    record_accumulation();
 
     CrashRunRecorder::Instance().MarkStage(
         TrainingTraceStage::UpdateParameters, epoch, batch_num,
@@ -2494,10 +2581,30 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
     step_settings.regularization_l1 = config_.regularization_l1;
     step_settings.regularization_l2 = config_.regularization_l2;
     step_settings.grad_clip_norm = config_.grad_clip_norm;
-    if (health_) step_settings.on_gradients = [this](const std::map<std::string, Tensor>& g) { health_->OnStep(g); };
-    const float norm = ApplyOptimizerStep(*model_, *optimizer_, averaged_grads, step_settings);
-    // With clipping on, the norm as computed: NaN and infinite ones too (they are not refused)
-    if (step_settings.grad_clip_norm > 0.0f) UpdateMetrics([norm](TrainingMetrics& m) { m.grad_norm = norm; });
+    if (health_) {
+        step_settings.on_gradients = [this](const std::map<std::string, Tensor>& g) {
+            // Part of the step's time, also shown on its own.
+            const auto health_start = std::chrono::steady_clock::now();
+            health_->OnStep(g);
+            TrainingProfileStageFence();
+            TrainingTraceCollector::Instance().RecordNamedTiming(
+                "UpdateParameters.TrainingHealth",
+                std::chrono::duration<float, std::milli>(
+                    std::chrono::steady_clock::now() - health_start).count());
+        };
+    }
+    // A plain Adam steps every tensor, with the clip, in one provider launch
+    // while the run's provider takes it (optimizer_step.h)
+    if (config_.optimizer_type == gui::NodeType::Adam) step_settings.joint_adam = &joint_adam_;
+    GradientNorm norm = ApplyOptimizerStep(*model_, *optimizer_, averaged_grads, step_settings);
+    // With clipping on, the norm as computed: NaN and infinite ones too (they
+    // are not refused). The joint step's stays on the device until a reported
+    // batch reads it.
+    if (step_settings.grad_clip_norm > 0.0f) {
+        pending_grad_norm_ = std::move(norm.device);
+        if (!pending_grad_norm_) UpdateMetrics([host = norm.host](TrainingMetrics& m) { m.grad_norm = host; });
+    }
+    if (ShouldReportTrainingBatch(config_, batch_num, total_batches, force_step)) PublishGradNorm();
     TrainingProfileStageFence();
     const auto optimizer_ms = std::chrono::duration<float, std::milli>(
         std::chrono::steady_clock::now() - optimizer_start).count();
@@ -3359,6 +3466,7 @@ void TrainingExecutor::RunTrainingEpochArrow(
             static_cast<int>(total_batches));
         const auto fetch_start = std::chrono::steady_clock::now();
         Batch batch = batcher.GetNextBatch();
+        TrainingProfileStageFence();
         const double fetch_ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - fetch_start).count();
         if (!batch.IsValid()) break;
@@ -3379,6 +3487,7 @@ void TrainingExecutor::RunTrainingEpochArrow(
             static_cast<int>(total_batches));
         const auto forward_start = std::chrono::steady_clock::now();
         Tensor predictions = ForwardBatch(batch);
+        TrainingProfileStageFence();
         const auto forward_ms = std::chrono::duration<float, std::milli>(
             std::chrono::steady_clock::now() - forward_start).count();
         TrainingTraceCollector::Instance().RecordStage(
@@ -3474,6 +3583,7 @@ void TrainingExecutor::RunTrainingEpochArrow(
         CrashRunRecorder::Instance().MarkStage(
             TrainingTraceStage::ComputeLoss, epoch, batch_num,
             static_cast<int>(total_batches));
+        const auto loss_start = std::chrono::steady_clock::now();
         float batch_loss = current_loss;
         std::string loss_status = "device_resident";
         LossAggregationWeightValue loss_weight;
@@ -3494,29 +3604,25 @@ void TrainingExecutor::RunTrainingEpochArrow(
                 range_batch_loss_ = loss_tensor.ReadData<float>()[0];
             }
             loss_weight = ResolveLossAggregationWeight(*loss_, batch.size);
-            Tensor weighted_loss = loss_weight.device != nullptr
-                ? ApplyDeviceScalar(loss_tensor, *loss_weight.device, false)
-                : loss_tensor * loss_weight.host;
-            AccumulateDeviceScalar(
-                device_loss_sum,
-                device_loss_sum_initialized,
-                weighted_loss);
-            if (loss_weight.device != nullptr) {
-                AccumulateDeviceScalar(
-                    device_loss_weight_sum,
-                    device_loss_weight_sum_initialized,
-                    *loss_weight.device);
-            } else {
+            AccumulateWeightedDeviceLoss(
+                device_loss_sum, device_loss_sum_initialized,
+                device_loss_weight_sum, device_loss_weight_sum_initialized,
+                loss_tensor, loss_weight);
+            if (loss_weight.device == nullptr) {
                 loss_weight_sum += loss_weight.host;
             }
         }
+        TrainingProfileStageFence();
+        const auto loss_ms = std::chrono::duration<float, std::milli>(
+            std::chrono::steady_clock::now() - loss_start).count();
         TrainingTraceCollector::Instance().RecordStage(
             TrainingTraceStage::ComputeLoss, epoch, batch_num,
-            static_cast<int>(total_batches), batch_loss, 0.0f, 0.0f,
+            static_cast<int>(total_batches), batch_loss, 0.0f, loss_ms,
             loss_status,
             loss_status == "failed" ? "Training loss became NaN or Inf." : "");
 
         // Compute accuracy
+        auto metrics_start = std::chrono::steady_clock::now();
         if (regression_metrics) {
             AddRegressionMetricScalars(
                 regression,
@@ -3535,6 +3641,9 @@ void TrainingExecutor::RunTrainingEpochArrow(
                 device_accuracy_counts_initialized,
                 accuracy_scalar.counts);
         }
+        TrainingProfileStageFence();
+        float metrics_ms = std::chrono::duration<float, std::milli>(
+            std::chrono::steady_clock::now() - metrics_start).count();
 
         // Backward pass
         CrashRunRecorder::Instance().MarkStage(
@@ -3542,12 +3651,15 @@ void TrainingExecutor::RunTrainingEpochArrow(
             static_cast<int>(total_batches), batch_loss);
         const auto backward_start = std::chrono::steady_clock::now();
         BackwardBatch(predictions, batch.labels, batch);
+        TrainingProfileStageFence();
         const auto backward_ms = std::chrono::duration<float, std::milli>(
             std::chrono::steady_clock::now() - backward_start).count();
         TrainingTraceCollector::Instance().RecordStage(
             TrainingTraceStage::Backward, epoch, batch_num,
             static_cast<int>(total_batches), batch_loss, 0.0f, backward_ms);
 
+        // The report interval's reads count as the batch's metric work.
+        metrics_start = std::chrono::steady_clock::now();
         const bool should_report = ShouldReportTrainingBatch(
             config_, batch_num, static_cast<int>(total_batches),
             batcher.IsEpochComplete());
@@ -3610,6 +3722,10 @@ void TrainingExecutor::RunTrainingEpochArrow(
         // Update metrics
         const float current_mae = regression.Mae();
         const float current_rmse = regression.Rmse();
+        metrics_ms += std::chrono::duration<float, std::milli>(
+            std::chrono::steady_clock::now() - metrics_start).count();
+        TrainingTraceCollector::Instance().RecordStageTiming(
+            TrainingTraceStage::Metrics, metrics_ms);
 
         AccumulateGradientsAndMaybeStep(
             epoch, batch_num, static_cast<int>(total_batches),
@@ -3663,7 +3779,12 @@ void TrainingExecutor::RunTrainingEpochArrow(
             TrainingTraceCollector::Instance().RecordStage(
                 TrainingTraceStage::BatchCallback, epoch, batch_num,
                 static_cast<int>(total_batches), batch_loss, current_acc);
+            const auto callback_start = std::chrono::steady_clock::now();
             batch_cb(epoch, batch_num, static_cast<int>(total_batches), current_loss, current_acc);
+            TrainingTraceCollector::Instance().RecordStageTiming(
+                TrainingTraceStage::BatchCallback,
+                std::chrono::duration<float, std::milli>(
+                    std::chrono::steady_clock::now() - callback_start).count());
         }
     }
 
@@ -3741,17 +3862,11 @@ ObjectiveEvaluationMetrics TrainingExecutor::EvaluateArrowBatcher(
             Tensor loss_tensor = ComputeLossTensor(predictions, batch.labels);
             const auto loss_weight =
                 ResolveLossAggregationWeight(*loss_, batch.size);
-            Tensor weighted_loss = loss_weight.device != nullptr
-                ? ApplyDeviceScalar(loss_tensor, *loss_weight.device, false)
-                : loss_tensor * loss_weight.host;
-            AccumulateDeviceScalar(
-                device_loss_sum, device_loss_sum_initialized, weighted_loss);
-            if (loss_weight.device != nullptr) {
-                AccumulateDeviceScalar(
-                    device_loss_weight_sum,
-                    device_loss_weight_sum_initialized,
-                    *loss_weight.device);
-            } else {
+            AccumulateWeightedDeviceLoss(
+                device_loss_sum, device_loss_sum_initialized,
+                device_loss_weight_sum, device_loss_weight_sum_initialized,
+                loss_tensor, loss_weight);
+            if (loss_weight.device == nullptr) {
                 loss_weight_sum += loss_weight.host;
             }
         }

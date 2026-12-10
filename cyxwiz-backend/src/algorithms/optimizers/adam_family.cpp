@@ -284,7 +284,8 @@ void AdamOptimizer::StepImpl(
     ++step_count_;
 }
 
-bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_grad_norm, std::string& why) {
+bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_grad_norm, std::string& why,
+                                 Tensor* global_norm) {
     why.clear();
     if (groups.empty() || !groups.front().optimizer) {
         why = groups.empty() ? "no optimizers" : "an empty group";
@@ -398,6 +399,9 @@ bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_gra
         inputs.insert(inputs.end(), {it.parameter, it.gradient, mt, vt});
         for (int k = 0; k < 3; ++k) shapes.push_back(it.parameter->Shape());
     }
+    // The norm the clip took, as one more output (the provider contract's last)
+    const bool norm_wanted = global_norm != nullptr && r.adam_max_norm > 0.0f;
+    if (norm_wanted) shapes.push_back({1});
     // Through the provider dispatch (TOFIX233 B): the run's observer sees the
     // step, and under the Fail policy (a Strict run) a failure throws
     // NeuralProviderRouteError instead of stepping each optimizer
@@ -431,6 +435,7 @@ bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_gra
         it.optimizer->v_[it.name] = std::move(outputs[3 * i + 2]);
         it.optimizer->parameter_steps_[it.name] = step + 1;
     }
+    if (norm_wanted) *global_norm = std::move(outputs[3 * items.size()]);
     // Once per optimizer, as one Step each would count it
     std::vector<AdamOptimizer*> counted;
     for (const auto& group : groups)

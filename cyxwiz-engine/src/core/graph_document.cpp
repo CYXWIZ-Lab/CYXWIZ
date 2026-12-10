@@ -507,8 +507,12 @@ bool ParseGraphDocument(const std::string& json_text, GraphDocument& out, std::s
         error = "the graph contains subgraphs; expand them in the Engine before running it here";
         return false;
     }
+    // Type-checked: a node whose type is not a number (a pattern template's
+    // node, a hand-written file) is reported by BuildGraphDocument, not thrown here
     for (const auto& node : root["nodes"]) {
-        if (node.value("type", -1) == static_cast<int>(gui::NodeType::Subgraph)) {
+        const auto type = node.find("type");  // end() when node is not an object
+        if (type != node.end() && type->is_number_integer() &&
+            type->get<int>() == static_cast<int>(gui::NodeType::Subgraph)) {
             error = "the graph contains subgraphs; expand them in the Engine before running it here";
             return false;
         }

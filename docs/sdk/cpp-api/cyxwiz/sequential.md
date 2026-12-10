@@ -2335,7 +2335,7 @@ Example: SequentialModel model; model.Add&lt;LinearModule>(784, 128); model.Add&
 
   Parameters:
 
-  - `input`: Input tensor
+  - `input`: Input tensor, read in place (not copied): a host batch is uploaded once and keeps that device copy
 
   Returns: Output tensor
 

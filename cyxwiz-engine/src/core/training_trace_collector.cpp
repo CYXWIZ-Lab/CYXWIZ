@@ -5,6 +5,7 @@
 #include "algorithms/arrayfire_backend_utils.h"
 #include "execution_device_context.h"
 #include "process_memory_snapshot.h"
+#include "trace_stamp.h"
 
 #include <cyxwiz/cyxwiz.h>
 #include <cyxwiz/memory_manager.h>
@@ -14,11 +15,9 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <iomanip>
 #include <map>
 #include <sstream>
 #include <system_error>
-#include <thread>
 #include <utility>
 
 #ifdef _WIN32
@@ -750,11 +749,11 @@ void TrainingTraceCollector::RecordStage(TrainingTraceStage stage,
     }
 
     TrainingTraceEvent event;
-    event.timestamp = NowLocal();
+    event.timestamp = TraceUtcSecondStamp();
     event.run_ms = RunMsLocked();
     event.run_id = run_id_;
     event.stage = CrashRunRecorder::StageName(stage);
-    event.thread_id = ThreadIdString();
+    event.thread_id = TraceThreadIdText();
     event.epoch = epoch;
     event.batch = batch;
     event.total_batches = total_batches;
@@ -772,18 +771,11 @@ void TrainingTraceCollector::RecordStage(TrainingTraceStage stage,
     }
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
-    events_.push_back(event);
-    if (event.stage == "TrainingExecutor.OutputBoundary") {
-        ++declared_output_boundary_count_;
-    }
+    // A training stage names no node and no output boundary: the event goes
+    // to the recent events only (moved: a batch records several).
+    events_.push_back(std::move(event));
     while (events_.size() > settings_.max_recent_events) {
         events_.pop_front();
-    }
-    if (event.node_id >= 0) {
-        materialization_events_.push_back(event);
-        while (materialization_events_.size() > settings_.max_recent_events) {
-            materialization_events_.pop_front();
-        }
     }
 
     if (status != "ok" && !message.empty()) {
@@ -822,11 +814,11 @@ void TrainingTraceCollector::RecordRuntimeEvent(const std::string& stage,
     }
 
     TrainingTraceEvent event;
-    event.timestamp = NowLocal();
+    event.timestamp = TraceUtcSecondStamp();
     event.run_ms = RunMsLocked();
     event.run_id = run_id_;
     event.stage = stage.empty() ? "RuntimeEvent" : stage;
-    event.thread_id = ThreadIdString();
+    event.thread_id = TraceThreadIdText();
     event.status = status.empty() ? "ok" : status;
     event.message = message;
     if (!events_.empty()) {
@@ -839,6 +831,12 @@ void TrainingTraceCollector::RecordRuntimeEvent(const std::string& stage,
     }
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
+    // Counted here, not only from the recent events: a run declares its
+    // loss readback once, at the start, and the event leaves the recent
+    // window after a few dozen batches.
+    if (event.stage == "TrainingExecutor.OutputBoundary") {
+        ++declared_output_boundary_count_;
+    }
     events_.push_back(event);
     while (events_.size() > settings_.max_recent_events) {
         events_.pop_front();
@@ -869,11 +867,11 @@ void TrainingTraceCollector::RecordPinMemoryTransferStatus(
     }
 
     TrainingTraceEvent event;
-    event.timestamp = NowLocal();
+    event.timestamp = TraceUtcSecondStamp();
     event.run_ms = RunMsLocked();
     event.run_id = run_id_;
     event.stage = "DataLoader.PinMemoryTransfer";
-    event.thread_id = ThreadIdString();
+    event.thread_id = TraceThreadIdText();
     event.status = event_status;
     event.message = message;
     event.node_id = status.node_id;
@@ -912,11 +910,11 @@ void TrainingTraceCollector::RecordArrayFireHostSync(
     }
 
     TrainingTraceEvent event;
-    event.timestamp = NowLocal();
+    event.timestamp = TraceUtcSecondStamp();
     event.run_ms = RunMsLocked();
     event.run_id = run_id_;
     event.stage = "ArrayFire.HostSync";
-    event.thread_id = ThreadIdString();
+    event.thread_id = TraceThreadIdText();
     event.status = "ok";
     event.compute_backend = sync.selected_backend;
     event.transfer_mode = "arrayfire_to_host";
@@ -1041,11 +1039,11 @@ void TrainingTraceCollector::RecordExecutionDeviceContext(
     }
 
     TrainingTraceEvent event;
-    event.timestamp = NowLocal();
+    event.timestamp = TraceUtcSecondStamp();
     event.run_ms = RunMsLocked();
     event.run_id = run_id_;
     event.stage = "ExecutionDeviceContext.Bind";
-    event.thread_id = ThreadIdString();
+    event.thread_id = TraceThreadIdText();
     event.status = context.valid ? "ok" : "warning";
     event.message = context.Describe();
     event.compute_backend = context.effective_backend;
@@ -1126,11 +1124,11 @@ void TrainingTraceCollector::RecordPlacementPlan(
     }
 
     TrainingTraceEvent event;
-    event.timestamp = NowLocal();
+    event.timestamp = TraceUtcSecondStamp();
     event.run_ms = RunMsLocked();
     event.run_id = run_id_;
     event.stage = "TrainingExecutor.PlacementPlan";
-    event.thread_id = ThreadIdString();
+    event.thread_id = TraceThreadIdText();
     event.status = "ok";
     event.message = message;
     event.placement_fingerprint = fingerprint;
@@ -1175,11 +1173,11 @@ void TrainingTraceCollector::RecordTaskProgress(
     }
 
     TrainingTraceEvent event;
-    event.timestamp = NowLocal();
+    event.timestamp = TraceUtcSecondStamp();
     event.run_ms = RunMsLocked();
     event.run_id = run_id_;
     event.stage = task_stage.empty() ? "TaskProgress" : task_stage;
-    event.thread_id = ThreadIdString();
+    event.thread_id = TraceThreadIdText();
     event.status = status.empty() ? "running" : status;
     event.message = message;
     event.metric_scope = "task";
@@ -1249,11 +1247,11 @@ void TrainingTraceCollector::RecordValidationMetrics(
     }
 
     TrainingTraceEvent event;
-    event.timestamp = NowLocal();
+    event.timestamp = TraceUtcSecondStamp();
     event.run_ms = RunMsLocked();
     event.run_id = run_id_;
     event.stage = "ValidationCompleted";
-    event.thread_id = ThreadIdString();
+    event.thread_id = TraceThreadIdText();
     event.epoch = epoch;
     event.loss = train_loss;
     event.accuracy = train_accuracy;
@@ -1283,11 +1281,11 @@ void TrainingTraceCollector::RecordCheckpointSaved(
     }
 
     TrainingTraceEvent event;
-    event.timestamp = NowLocal();
+    event.timestamp = TraceUtcSecondStamp();
     event.run_ms = RunMsLocked();
     event.run_id = run_id_;
     event.stage = is_best_checkpoint ? "BestCheckpointUpdated" : "CheckpointSaved";
-    event.thread_id = ThreadIdString();
+    event.thread_id = TraceThreadIdText();
     event.epoch = epoch;
     event.validation_loss = validation_loss;
     event.validation_accuracy = validation_accuracy;
@@ -1315,11 +1313,11 @@ void TrainingTraceCollector::RecordCheckpointRestored(
     }
 
     TrainingTraceEvent event;
-    event.timestamp = NowLocal();
+    event.timestamp = TraceUtcSecondStamp();
     event.run_ms = RunMsLocked();
     event.run_id = run_id_;
     event.stage = "CheckpointRestored";
-    event.thread_id = ThreadIdString();
+    event.thread_id = TraceThreadIdText();
     event.epoch = epoch;
     event.validation_loss = validation_loss;
     event.validation_accuracy = validation_accuracy;
@@ -1352,11 +1350,11 @@ void TrainingTraceCollector::RecordHeldOutTestMetrics(
     }
 
     TrainingTraceEvent event;
-    event.timestamp = NowLocal();
+    event.timestamp = TraceUtcSecondStamp();
     event.run_ms = RunMsLocked();
     event.run_id = run_id_;
     event.stage = "HeldOutTestCompleted";
-    event.thread_id = ThreadIdString();
+    event.thread_id = TraceThreadIdText();
     event.epoch = epoch;
     event.loss = test_loss;
     event.accuracy = test_accuracy;
@@ -1389,13 +1387,13 @@ void TrainingTraceCollector::RecordTerminalEvent(
     }
 
     TrainingTraceEvent event;
-    event.timestamp = NowLocal();
+    event.timestamp = TraceUtcSecondStamp();
     event.run_ms = RunMsLocked();
     event.run_id = run_id_;
     event.stage = terminal_status == "early_stopped"
         ? "EarlyStopped"
         : "TrainingTerminal";
-    event.thread_id = ThreadIdString();
+    event.thread_id = TraceThreadIdText();
     event.epoch = epoch;
     event.loss = loss;
     event.accuracy = accuracy;
@@ -1991,26 +1989,6 @@ void TrainingTraceCollector::WriteLocked() const {
     } catch (...) {
         // Debug tracing must never break training.
     }
-}
-
-std::string TrainingTraceCollector::NowLocal() {
-    const auto now = std::chrono::system_clock::now();
-    const std::time_t time = std::chrono::system_clock::to_time_t(now);
-    std::tm tm{};
-#ifdef _WIN32
-    gmtime_s(&tm, &time);
-#else
-    gmtime_r(&time, &tm);
-#endif
-    std::ostringstream out;
-    out << std::put_time(&tm, "%Y-%m-%dT%H:%M:%SZ");
-    return out.str();
-}
-
-std::string TrainingTraceCollector::ThreadIdString() {
-    std::ostringstream out;
-    out << std::this_thread::get_id();
-    return out.str();
 }
 
 void RecordNeuralDispatchForActiveTrace(const NeuralDispatchEvent& event) {

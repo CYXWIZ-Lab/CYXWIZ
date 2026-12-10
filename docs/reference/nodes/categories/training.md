@@ -181,7 +181,9 @@ or infinite values, or a layer overflows. Lower the learning rate, check the
 data in Data Studio (**Explore > Missing**), or turn on clipping before the
 problem appears; clipping cannot repair gradients that are already NaN.
 
-The optimizer nodes' clip, PPO's clip and the clip inside the fused Adam
-step PPO uses on an NVIDIA GPU are checked against `clip_grad_norm_`
-followed by `torch.optim.Adam`: a clip that bites, one that does not, a NaN
-norm and an infinite norm, on the CPU and on CUDA.
+The optimizer nodes' clip, PPO's clip and the clip inside the joint Adam
+step (Adam on an NVIDIA GPU: one launch for every tensor of a step, in graph
+training and in PPO) are checked against `clip_grad_norm_` followed by
+`torch.optim.Adam`: a clip that bites, one that does not, a NaN norm and an
+infinite norm, on the CPU and on CUDA. The joint step's norm is the same
+norm; it is read from the GPU only on the batches the log reports.

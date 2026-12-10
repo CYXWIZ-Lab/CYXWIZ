@@ -25,6 +25,9 @@
 #include "route_qualification_test_fixture.h"
 #include "algorithms/arrayfire_backend_utils.h"
 
+#include <cyxwiz/neural_provider.h>
+#include <cyxwiz/neural_provider_dispatch.h>
+
 #include <arrow/api.h>
 #include <arrow/io/api.h>
 #include <parquet/arrow/writer.h>
@@ -805,6 +808,25 @@ void TestBalancedClassWeightsOnEveryPath(const std::filesystem::path& work_dir) 
         Check(error.find("no rows of class 1") != std::string::npos,
               "a Train part without class 1 stops the run with the reason (got '" + error + "')");
     }
+}
+
+// The run declares its loss readback once, at the start; the summary still
+// counts it after that event has left the recent events.
+void TestOutputBoundaryCountOutlivesRecentEvents() {
+    auto& trace = cyxwiz::TrainingTraceCollector::Instance();
+    trace.StartRun("output-boundary-count");
+    trace.RecordRuntimeEvent("TrainingExecutor.OutputBoundary",
+                             "declared loss readback");
+    const size_t window = trace.GetSettings().max_recent_events;
+    for (size_t i = 0; i <= window; ++i) {
+        trace.RecordStage(cyxwiz::TrainingTraceStage::Forward, 1,
+                          static_cast<int>(i) + 1,
+                          static_cast<int>(window) + 1);
+    }
+    const auto summary = trace.Snapshot();
+    Check(summary.declared_output_boundary_count == 1,
+          "the declared output boundary is counted once after it leaves the recent events (got " +
+              std::to_string(summary.declared_output_boundary_count) + ")");
 }
 
 void TestUnevenFinalBatchMetricAggregation(
@@ -3873,6 +3895,64 @@ void TestLifecycleControlAcrossModernDatasetModes(
         "external-resolved");
 }
 
+// A graph's plain Adam on the joint step (one provider launch for every
+// tensor, with the clip, where the test device's provider takes it; per
+// tensor on the CPU) against AdamW without weight decay, the same update
+// always taken per tensor: the same losses (bit for bit on the CPU, to
+// rounding on a GPU), the clipped norm reported from the joint step's launch,
+// and a compute path that names the Adam step where it ran.
+void TestJointAdamOfAGraph(const std::shared_ptr<cyxwiz::ArrowDataset>& dataset,
+                           const cyxwiz::TrainingConfiguration& base) {
+    const auto train = [&](gui::NodeType optimizer) {
+        auto config = base;
+        config.optimizer_type = optimizer;
+        config.weight_decay = 0.0f;
+        config.learning_rate = 0.05f;
+        config.grad_clip_norm = 0.05f;  // bites: the gradients' norm is far above it
+        config.log_interval = 1;
+        config.model_seed = 7;  // the same starting weights for both
+        cyxwiz::TrainingExecutor executor(config, dataset, "label");
+        cyxwiz::TrainingMetrics final_metrics;
+        executor.Train(3, 2, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { final_metrics = m; });
+        Check(final_metrics.terminal_status == "completed",
+              "joint Adam comparison run completes: " + final_metrics.terminal_reason);
+        return final_metrics;
+    };
+    const cyxwiz::TrainingMetrics joint = train(gui::NodeType::Adam);
+    const cyxwiz::TrainingMetrics per_tensor = train(gui::NodeType::AdamW);
+    const bool cpu = cyxwiz::test::ProcessTestDevice().type == cyxwiz::DeviceType::CPU;
+    Check(joint.loss_history.size() == 3 && per_tensor.loss_history.size() == 3, "three epochs each");
+    for (size_t i = 0; i < joint.loss_history.size() && i < per_tensor.loss_history.size(); ++i) {
+        const double a = joint.loss_history[i], b = per_tensor.loss_history[i];
+        Check(cpu ? a == b : std::abs(a - b) <= 1e-4 * std::max(1.0, std::abs(b)),
+              "epoch " + std::to_string(i + 1) + " loss of the joint step " + std::to_string(a) +
+                  " is the per-tensor step's " + std::to_string(b));
+    }
+    Check(joint.grad_norm > 0.0f && per_tensor.grad_norm > 0.0f, "clipping on records the norm");
+    Check(cpu ? joint.grad_norm == per_tensor.grad_norm
+              : std::abs(joint.grad_norm - per_tensor.grad_norm) <= 1e-4f * std::max(1.0f, per_tensor.grad_norm),
+          "the last step's norm " + std::to_string(joint.grad_norm) + " is the per-tensor clip's " +
+              std::to_string(per_tensor.grad_norm));
+    Check(!joint.compute_path_off_expected, "the joint step keeps the expected path: " + joint.compute_path);
+    // Where the device's provider takes the step, the run says it ran there
+    cyxwiz::NeuralOpRequest adam;
+    adam.op = cyxwiz::NeuralOp::AdamStep;
+    adam.target = {cyxwiz::test::ProcessTestDevice().type, cyxwiz::test::ProcessTestDevice().id};
+    adam.device_resident = true;
+    adam.dtype = cyxwiz::DataType::Float32;
+    adam.adam_tensors = 2;
+    adam.adam_bias_correction1 = 1.0f - adam.adam_beta1;
+    adam.adam_bias_correction2 = 1.0f - adam.adam_beta2;
+    adam.adam_max_norm = 0.05f;
+    if (const auto provider = cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(adam)) {
+        Check(joint.compute_path.find("Adam on " + cyxwiz::ComputeProviderDisplayName(provider->ProviderId())) !=
+                  std::string::npos,
+              "the compute path names the Adam step on its provider: " + joint.compute_path);
+    }
+    std::cout << "joint Adam of a graph: last norm " << joint.grad_norm << " / " << per_tensor.grad_norm
+              << "; " << joint.compute_path << '\n';
+}
+
 void RunExecutor(cyxwiz::TrainingExecutor& executor,
                  const std::string& label,
                  int expected_epochs = 1,
@@ -5150,6 +5230,7 @@ int main(int argc, char** argv) {
     TestSequenceLifecycleCadence(work_dir);
     TestMetricReportingCadenceInvariance(dataset, work_dir);
     TestUnevenFinalBatchMetricAggregation(work_dir);
+    TestOutputBoundaryCountOutlivesRecentEvents();
     TestNonFiniteLossFailsTheRun(work_dir);
     TestBalancedClassWeightsOnEveryPath(work_dir);
     TestMissingValuesRefusalKeepsColumns(work_dir);
@@ -5158,6 +5239,7 @@ int main(int argc, char** argv) {
     TestGradientAccumulationPyTorchParity(
         training_core_fixture.at("cases"),
         work_dir / "gradient-accumulation");
+    TestJointAdamOfAGraph(dataset, config);
     TestPluginStopLifecycle(dataset, work_dir);
     TestUserCancellationLifecycle(dataset, work_dir);
     TestInjectedRuntimeFailureLifecycle(dataset, work_dir);

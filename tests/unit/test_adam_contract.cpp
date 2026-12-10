@@ -104,6 +104,19 @@ TEST_CASE("The joint Adam buffers are one rule for every provider module", "[neu
         buffer.elements = 65;
         CHECK(BufferError(r, b) == sizes);
     }
+
+    // The gradients' norm: one more output of one value, with the clip on
+    auto with_norm = Buffers({256, 64, 1});
+    CHECK_FALSE(cyxwiz::adam_contract::WantsNorm(r, with_norm));
+    with_norm.outputs.push_back({nullptr, 1});
+    CHECK(cyxwiz::adam_contract::WantsNorm(r, with_norm));
+    CHECK(BufferError(r, with_norm).empty());
+    const std::string norm = "adam_step: the norm output is one value, with the clip on";
+    auto unclipped = r;
+    unclipped.adam_max_norm = 0.0f;
+    CHECK(BufferError(unclipped, with_norm) == norm);
+    with_norm.outputs.back().elements = 2;
+    CHECK(BufferError(r, with_norm) == norm);
 }
 
 TEST_CASE("The registry of record's Adam reference request is one the contract takes",

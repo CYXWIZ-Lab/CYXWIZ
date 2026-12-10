@@ -250,6 +250,19 @@ TEST_CASE("The registry of record says which path each family takes per device",
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::ONEAPI) == GpuExecutionMode::DirectArrayFire);
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::CPU) == GpuExecutionMode::DirectArrayFire);
     }
+    // The joint Adam step is plain Adam's in every kind of run (a model
+    // graph's training too, not the learners' alone): its promise goes up to
+    // the request's own tensor limit, above which a step is the optimizer
+    // family's, per tensor on ArrayFire
+    CHECK(NeuralOpRequest::kMaxAdamTensors == 32);
+    for (const auto device : {DeviceType::CUDA, DeviceType::OPENCL}) {
+        INFO(static_cast<int>(device));
+        const DeclaredComputePath* joint = FindDeclaredComputePath(GpuOperationFamily::JointAdam, device);
+        REQUIRE(joint != nullptr);
+        CHECK(std::string(joint->note).find("Plain Adam") != std::string::npos);
+        CHECK(std::string(joint->note).find("up to 32 tensors") != std::string::npos);
+        CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::Optimizer, device) == GpuExecutionMode::DirectArrayFire);
+    }
     // The networks, the joint Adam step and PPO's sampling, loss and
     // advantages on OpenCL: the OpenCL provider, experimental
     for (const auto family : {GpuOperationFamily::FusedMlp, GpuOperationFamily::JointAdam, GpuOperationFamily::PpoSample,
