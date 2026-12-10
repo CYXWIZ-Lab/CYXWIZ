@@ -8,7 +8,7 @@ the whole history (validation passes slow down epoch after epoch) and the
 generated kernel grows until a GPU refuses it (NVIDIA OpenCL: "Kernel parameter
 size larger than 4352 bytes").
 
-Three rules:
+Four rules:
 
 1. Every update of the carried state listed in CARRIED (running statistics,
    optimizer state, training accumulators, health sums) sits in a block that
@@ -22,6 +22,10 @@ Three rules:
    more than six arrays ArrayFire takes them by value and evaluates copies,
    leaving the arrays themselves lazy. EvalArrays (cyxwiz-backend
    src/algorithms/arrayfire_eval.h) evaluates them in place.
+4. No eval() on what a Tensor accessor returns (GetSemanticArray(),
+   GetArray(), GetArrayRowMajorND()): it returns a copy of the tensor's
+   array, so the copy is evaluated and the tensor's own array stays lazy.
+   Evaluate the af::array before the tensor takes it (Tensor::FromSemanticArray).
 
 The rules see blocks, not data flow: an eval of another array in the same block
 passes. test_carried_state_long_run is the runtime guard.
@@ -36,6 +40,7 @@ from check_random_sources import FOLDERS, SUFFIXES, strip_comments
 
 EVAL = re.compile(r'\baf::eval\s*\(|\.eval\s*\(\s*\)|\bEvalArrays\s*\(')
 AF_EVAL_CALL = re.compile(r'\baf::eval\s*\(')
+ACCESSOR_EVAL = re.compile(r'\b(?:GetSemanticArray|GetArray|GetArrayRowMajor\dD)\s*\(\s*\)\s*\.eval\s*\(')
 
 # (file, update pattern, what is carried)
 CARRIED = [
@@ -149,11 +154,18 @@ def main():
 
     for folder in FOLDERS:
         for path in sources(root, folder):
-            # Rules 2 and 3 need ArrayFire calls; most files have none, and
-            # stripping comments is the slow part (2000+ files).
-            if path not in cache and 'af::' not in path.read_text(encoding='utf-8', errors='replace'):
-                continue
+            # Rules 2 to 4 need ArrayFire calls or a Tensor accessor; most
+            # files have neither, and stripping comments is the slow part
+            # (2000+ files).
+            if path not in cache:
+                text = path.read_text(encoding='utf-8', errors='replace')
+                if 'af::' not in text and not ACCESSOR_EVAL.search(text):
+                    continue
             code = code_of(path)
+            for match in ACCESSOR_EVAL.finditer(code):
+                problems.append(f'{path.relative_to(root).as_posix()}:{line_of(code, match.start())}: '
+                                'eval() on a Tensor accessor evaluates a copy and leaves the tensor lazy: '
+                                'evaluate the af::array before the tensor takes it')
             if 'af::' not in code:
                 continue
             # The helper itself calls the in-place form af::eval(count, arrays).

@@ -186,8 +186,13 @@ bool MultiHeadAttentionLayer::TryFusedAttention(const void* qh_ptr, const void* 
 
 Tensor MultiHeadAttentionLayer::ForwardArrayFire(
     const Tensor& query, const Tensor& key, const Tensor& value, const Tensor* mask) {
+    // `realize` evaluates the projection before the tensor takes it: the
+    // returned output is realized at the exception boundary (a fallback must
+    // not see a half-built forward) and is what the next layer reads. Calling
+    // eval() on GetSemanticArray() would evaluate a copy and leave the
+    // tensor's own array lazy.
     const auto project = [this](const Tensor& input, const Tensor& weight,
-                                const Tensor& bias) {
+                                const Tensor& bias, bool realize) {
         const af::array x = input.GetSemanticArray();
         const dim_t rows = x.elements() / embed_dim_;
         const dim_t out = static_cast<dim_t>(weight.Shape()[0]);
@@ -196,15 +201,17 @@ Tensor MultiHeadAttentionLayer::ForwardArrayFire(
         if (use_bias_) {
             result = result + af::tile(af::moddims(bias.GetSemanticArray(), 1, out), af::dim4(rows));
         }
-        return Tensor::FromSemanticArray(af::moddims(result, af::dim4(x.dims(0), x.dims(1), out)),
+        result = af::moddims(result, af::dim4(x.dims(0), x.dims(1), out));
+        if (realize) result.eval();
+        return Tensor::FromSemanticArray(result,
             {input.Shape()[0], input.Shape()[1], static_cast<size_t>(out)});
     };
     const int groups = num_heads_ / num_kv_heads_;
     // Commit caches only after all ArrayFire work succeeds. Compatibility may
     // restart a failed forward; no parameters have been updated at this boundary.
-    Tensor q = project(query, W_q_, b_q_);
-    Tensor k = project(key, W_k_, b_k_);
-    Tensor v = project(value, W_v_, b_v_);
+    Tensor q = project(query, W_q_, b_q_, false);
+    Tensor k = project(key, W_k_, b_k_, false);
+    Tensor v = project(value, W_v_, b_v_, false);
     af::array qh = SplitHeads(q.GetSemanticArray(), head_dim_, num_heads_);
     af::array kh = SplitHeads(k.GetSemanticArray(), head_dim_, num_kv_heads_);
     af::array vh = SplitHeads(v.GetSemanticArray(), head_dim_, num_kv_heads_);
@@ -223,8 +230,7 @@ Tensor MultiHeadAttentionLayer::ForwardArrayFire(
         if (TryFusedAttention(&qh, &kh, &vh, query.Shape()[0], query.Shape()[1], key.Shape()[1], 0,
                               fused_causal_, fused_window_, &context_heads)) {
             Tensor context = Tensor::FromSemanticArray(JoinHeads(context_heads), query.Shape());
-            Tensor output = project(context, W_o_, b_o_);
-            output.GetSemanticArray().eval();
+            Tensor output = project(context, W_o_, b_o_, true);
             cached_query_ = query;
             cached_key_ = key;
             cached_value_ = value;
@@ -287,10 +293,7 @@ Tensor MultiHeadAttentionLayer::ForwardArrayFire(
         used_attention = attention * keep * (1.0f / (1.0f - dropout_));
     }
     Tensor context = Tensor::FromSemanticArray(JoinHeads(af::matmul(used_attention, vh)), query.Shape());
-    Tensor output = project(context, W_o_, b_o_);
-    // Realize the returned projection at the exception boundary; this is also
-    // the last projection consumed by subsequent layers, not a host readback.
-    output.GetSemanticArray().eval();
+    Tensor output = project(context, W_o_, b_o_, true);
     cached_query_ = query;
     cached_key_ = key;
     cached_value_ = value;
@@ -321,8 +324,9 @@ Tensor MultiHeadAttentionLayer::BackwardArrayFire(const Tensor& grad_output) {
         grad_weight = Tensor::FromSemanticArray(
             af::matmul(dy, x, AF_MAT_TRANS), weight.Shape());
         if (use_bias_) {
-            grad_bias = Tensor::FromSemanticArray(af::flat(af::sum(dy, 0)),
-                                                 {static_cast<size_t>(out)});
+            af::array bias_sum = af::flat(af::sum(dy, 0));
+            bias_sum.eval();
+            grad_bias = Tensor::FromSemanticArray(bias_sum, {static_cast<size_t>(out)});
         }
         return Tensor::FromSemanticArray(
             af::moddims(af::matmul(dy, weight.GetSemanticArray()), input.GetSemanticArray().dims()),
@@ -427,20 +431,16 @@ Tensor MultiHeadAttentionLayer::BackwardArrayFire(const Tensor& grad_output) {
     Tensor dq = backward_project(cached_query_, JoinHeads(dq_heads), W_q_, gwq, gbq);
     Tensor dk = backward_project(cached_key_, JoinHeads(dk_heads), W_k_, gwk, gbk);
     Tensor dv = backward_project(cached_value_, JoinHeads(dv_heads), W_v_, gwv, gbv);
-    Tensor result = dq;
-    if (cached_self_attention_) {
-        result = Tensor::FromSemanticArray(
-            dq.GetSemanticArray() + dk.GetSemanticArray() + dv.GetSemanticArray(), dq.Shape());
-    }
-    // Bias reductions and the returned residual sum are lazy. Realize them
-    // before publishing gradients, so fallback cannot expose partial results.
-    result.GetSemanticArray().eval();
-    if (use_bias_) {
-        gbo.GetSemanticArray().eval();
-        gbq.GetSemanticArray().eval();
-        gbk.GetSemanticArray().eval();
-        gbv.GetSemanticArray().eval();
-    }
+    // The returned gradient (the residual sum for self-attention) is realized
+    // before gradients are published, so a fallback cannot expose partial
+    // results; backward_project realized the bias reductions. It is evaluated
+    // before the tensor takes it: eval() on GetSemanticArray() would evaluate
+    // a copy and leave the tensor's own array lazy.
+    af::array returned = cached_self_attention_
+        ? dq.GetSemanticArray() + dk.GetSemanticArray() + dv.GetSemanticArray()
+        : dq.GetSemanticArray();
+    returned.eval();
+    Tensor result = Tensor::FromSemanticArray(returned, dq.Shape());
     grad_W_o_ = std::move(gwo); grad_b_o_ = std::move(gbo);
     grad_W_q_ = std::move(gwq); grad_b_q_ = std::move(gbq);
     grad_W_k_ = std::move(gwk); grad_b_k_ = std::move(gbk);
