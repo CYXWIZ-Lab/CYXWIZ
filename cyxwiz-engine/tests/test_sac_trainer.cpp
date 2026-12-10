@@ -398,6 +398,9 @@ void CheckRefusals() {
     rl::SacConfig huge = ReachConfig();
     huge.buffer_size = 2'000'000'000'000;  // 64 TB
     refused(Reach(1), huge, "does not fit on the training device");
+    // The refusal leaves the device working: on OpenCL a failed ArrayFire
+    // evaluation would break every later one on this thread
+    Check(Host(Tensor::Ones({3}))[2] == 1.0f, "the device still computes after the refusal");
 }
 
 // ------------------------------------------------------- InvertedPendulum

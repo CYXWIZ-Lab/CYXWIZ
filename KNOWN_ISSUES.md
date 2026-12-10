@@ -5,7 +5,7 @@ CyxWiz documentation: `docs/known-issues.md` in the source repository
 (https://github.com/CYXWIZ-Lab/CYXWIZ/blob/HEAD/docs/known-issues.md). This file ships with every
 release package, next to `LICENSE`, so the short list below is here when you are offline.
 
-Last updated: 2026-12-09.
+Last updated: 2026-12-10.
 
 ## GPU runtimes
 
@@ -20,6 +20,11 @@ Last updated: 2026-12-09.
   GPUs, OpenCL and oneAPI, ArrayFire 3.10.0). No effect found in CyxWiz. In your own code, use
   `af::lookup` or `copy()` the index slice first, for example when you cut minibatches out of a
   shuffled order. Fixed in ArrayFire 3.10.1; CyxWiz still ships 3.10.0.
+- **ArrayFire OpenCL: after one failed calculation, the next ones fail too** (OpenCL, ArrayFire
+  3.10.0, seen on a GeForce GTX 1050 Ti). After an out-of-memory or another device error, later
+  calculations in the same task fail with "OpenCL Error (-51): Invalid Argument Size" or the Engine
+  closes. A replay buffer too large for the device is now refused before the GPU is asked. If the
+  error keeps coming back, save and restart the Engine.
 - **Intel GPUs: maximum, minimum and Clip turn NaN into a number** (OpenCL and oneAPI, ArrayFire
   3.10.0, seen on Iris Xe). A NaN that reaches a Clip step comes out as the bound, and one that
   reaches ReLU comes out as 0, where the CPU route shows NaN. Check the data for missing values, or

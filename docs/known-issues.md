@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-10
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md
@@ -87,6 +87,28 @@ limits of a feature are described on the feature's page.
 - **Status:** fixed in ArrayFire 3.10.1 by the same change as the issue
   above. CyxWiz still ships ArrayFire 3.10.0. The reproducer is in the
   source repository: `scripts/arrayfire_probes/index_array_slice`.
+
+### ArrayFire OpenCL: after one failed calculation, the next ones fail too
+
+- **Affects:** the OpenCL compute route, ArrayFire 3.10.0. Seen on an
+  NVIDIA GeForce GTX 1050 Ti. CUDA and the CPU route are not affected.
+- **What happens:** when one GPU calculation fails on OpenCL (for example
+  the device runs out of memory, or the driver refuses to build a GPU
+  program), every later calculation in the same task fails with
+  "OpenCL Error (-51): Invalid Argument Size when calling clSetKernelArg",
+  or the Engine closes. Calculations in other tasks are not affected.
+- **Effect in CyxWiz:** a replay buffer too large for the device (SAC, TD3
+  and DQN nodes) is now refused before anything is asked of the GPU, with
+  "does not fit on the training device", and the device keeps working.
+  Each reinforcement-learning run has its own task, so such a run that
+  stopped with a device error does not break the next one.
+- **What to do:** if "OpenCL Error (-51)" keeps coming back after an
+  out-of-memory or another device error, save your project and restart the
+  Engine. In your own ArrayFire code on OpenCL, do not ask for arrays far
+  larger than the device's memory.
+- **Status:** not yet reported upstream; ArrayFire's current code has the
+  same fault. The reproducer is in the source repository:
+  `scripts/arrayfire_probes/opencl_failed_eval_state`.
 
 ### Intel GPUs: maximum, minimum and Clip turn NaN into a number
 
