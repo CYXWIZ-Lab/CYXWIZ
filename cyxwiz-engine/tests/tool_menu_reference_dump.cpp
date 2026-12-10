@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -137,6 +138,21 @@ struct Variant {
     menu::MenuInputs inputs;
 };
 
+std::vector<Variant> Variants();
+
+// An item only another variant shows (its "only_when" names that variant, not
+// a stated input): this variant says nothing about it.
+bool AddedByVariant(const Json& item) {
+    static const std::set<std::string> names = [] {
+        std::set<std::string> s;
+        for (const auto& v : Variants()) s.insert(v.name);
+        return s;
+    }();
+    for (const auto& when : item["only_when"])
+        if (names.count(when.get<std::string>())) return true;
+    return false;
+}
+
 // Folds a variant's items into the stated input's: the variant's greyed-out
 // reasons, its headings that name the focus, and (when it adds items) the
 // items only it shows, after the item they follow there.
@@ -178,8 +194,9 @@ void Merge(Json& base, const Json& variant, const Variant& v) {
     if (!v.adds_items) return;
     for (std::size_t b = 0; b < base.size(); ++b) {
         Json& item = base[b];
-        if (matched[b] || Key(item).empty() || item["kind"] == "dynamic" || item.contains("only_when")) continue;
-        item["only_when"] = Json::array({v.base_name});
+        if (matched[b] || Key(item).empty() || item["kind"] == "dynamic") continue;
+        if (!item.contains("only_when")) item["only_when"] = Json::array({v.base_name});
+        else if (!AddedByVariant(item)) AddUnique(item["only_when"], v.base_name);  // hidden by both inputs
     }
 }
 
@@ -251,6 +268,11 @@ std::vector<Variant> Variants() {
     {
         Variant v{"training_running", "training_not_running", true, stated};
         v.inputs.training = menu::TrainingState::Running;
+        out.push_back(v);
+    }
+    {
+        Variant v{"training_waiting_for_gpu", "training_not_waiting_for_gpu", true, stated};
+        v.inputs.training = menu::TrainingState::WaitingForGpu;
         out.push_back(v);
     }
     {

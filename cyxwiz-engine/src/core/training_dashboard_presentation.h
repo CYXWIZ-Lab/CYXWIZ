@@ -171,6 +171,9 @@ struct Header {
     std::string pill;          // "Training", "Completed"
     std::string status;        // "Epoch 6 of 10 · batch 10 of 12", "All 10 epochs in 2.2s"
     std::string status_tooltip;
+    // Pause / Resume beside Stop: not while the run waits for the GPU (it has
+    // not started, so Stop only); a run paused before its wait keeps Resume.
+    bool pause_offered = true;
     bool show_progress = false;
     double progress = 0.0;     // 0..1
     std::string progress_tooltip;

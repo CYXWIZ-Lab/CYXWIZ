@@ -149,8 +149,8 @@ More ways to add nodes:
 ## Train
 
 - **Compile Graph** (F7), **Local Debug** (F6), **Start Training** (F5),
-  **Pause Training** / **Resume Training** (neither while the run waits
-  for the GPU), **Stop Training**. See
+  **Pause Training** / **Resume Training** (no Pause while the run waits
+  for the GPU; a run paused before its wait keeps Resume), **Stop Training**. See
   [Compile and run](../user-guide/graph-editor/compile-and-run.md).
 - **Test**: **Run Test** (F8), **Run Quick Test** (the first 10 batches),
   **View Test Results**, **Compare Test Results...**, **Export Test

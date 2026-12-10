@@ -2658,8 +2658,7 @@ void TrainingPlotPanel::RenderTrainingStatus() {
     const char* pause_label = facts.paused ? ICON_FA_PLAY " Resume" : ICON_FA_PAUSE " Pause";
     const char* stop_label = ICON_FA_STOP " Stop";
     const char* more_label = "More " ICON_FA_CHEVRON_DOWN;
-    // A run waiting for the GPU has not started: Stop only (Resume stays for a paused run).
-    const bool show_pause = training_active && (facts.paused || facts.waiting_for_gpu.empty());
+    const bool show_pause = training_active && header.pause_offered;
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     float actions_width = ui::ButtonWidth(more_label, ui::ButtonSize::Small);
     if (training_active) actions_width += ui::ButtonWidth(stop_label, ui::ButtonSize::Small) + spacing;

@@ -132,6 +132,9 @@ struct Header {
     std::string pill;  // "Reached its target"
     Tone pill_tone = Tone::Faint;
     std::string beside;  // "Update 121 · 30,976 of 200,000 steps"
+    // Pause / Resume beside Stop: not while the run waits for the GPU (it has
+    // not started, so Stop only); a run paused before its wait keeps Resume.
+    bool pause_offered = true;
     bool show_progress = false;
     double progress = 0;  // 0..1
     Tone progress_tone = Tone::Info;  // Info while it trains, the end's tone after

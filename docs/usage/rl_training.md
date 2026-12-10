@@ -343,7 +343,7 @@ advantages, each with the provider that runs it or ArrayFire), the steps per
 update (SAC, TD3, DQN: the steps between reports and the updates so far) and
 the reference.
 
-Buttons: **Pause** / **Resume** and **Stop** while it runs (only **Stop**
+Buttons: **Pause** / **Resume** and **Stop** while it runs (no **Pause**
 while it waits for the GPU); **Play policy**
 and **Save policy...** after it; **More** has **Export updates (CSV)...**
 (every update's steps, mean return and length, losses, entropy, approximate

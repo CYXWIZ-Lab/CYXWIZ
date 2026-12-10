@@ -367,8 +367,7 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
     const char* save_label = "Save policy...";
     const char* more_label = "More " ICON_FA_CHEVRON_DOWN;
     const bool policy = ended && facts.has_policy;
-    // A run waiting for the GPU has not started: Stop only (Resume stays for a paused run).
-    const bool show_pause = running && (facts.paused || facts.waiting.empty());
+    const bool show_pause = running && header.pause_offered;
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     float actions_width = ui::ButtonWidth(more_label, ui::ButtonSize::Small);
     if (running) actions_width += ui::ButtonWidth(stop_label, ui::ButtonSize::Small) + spacing;

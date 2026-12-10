@@ -433,6 +433,7 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
     Header out;
     out.state = StateOf(run, h);
     out.pill = PillWord(out.state);
+    out.pause_offered = h.paused || h.waiting_for_gpu.empty();
     const bool running = Running(out.state);
     const bool ended = Ended(out.state);
 
