@@ -497,6 +497,11 @@ std::optional<BatcherPhase> ArrowDatasetBatcher::SourceSamplePart(size_t index) 
                : std::nullopt;
 }
 
+std::optional<std::vector<size_t>> ArrowDatasetBatcher::TrainSourceItems() const {
+    if (split_phase_ != BatcherPhase::Train || !dataset_) return std::nullopt;
+    return std::vector<size_t>(base_indices_.begin(), base_indices_.end());
+}
+
 std::optional<std::vector<size_t>> ArrowDatasetBatcher::TrainClassCounts() const {
     if (split_phase_ != BatcherPhase::Train || !is_training_ || !dataset_ || label_col_idx_ < 0 ||
         (!partition_column_.empty() && partition_value_ != 0))

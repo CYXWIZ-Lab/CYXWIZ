@@ -1,4 +1,5 @@
 #include "../core/image_batchers.h"
+#include "../core/normalize_from_training.h"
 #include "../core/cloud_dataset_file_format.h"
 #include "../core/cloud_connection.h"
 #include "../core/legacy_dataset_batchers.h"
@@ -5838,6 +5839,8 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         facts.norm_channel_mean = config.preprocessing.norm_channel_mean;
         facts.norm_channel_std = config.preprocessing.norm_channel_std;
         facts.norm_imagenet = config.preprocessing.norm_statistics == "imagenet";
+        facts.norm_at_run = config.preprocessing.NormalizeMeasuresAtRunStart();
+        facts.norm_per_channel = config.preprocessing.norm_per_channel;
         facts.one_hot = config.preprocessing.has_onehot;
         facts.num_classes = static_cast<int>(config.preprocessing.num_classes);
 
@@ -6059,6 +6062,16 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     // The threshold / calibration kept with the model (Results > Test).
     config.decision = active_model_info.evaluation_config ? active_model_info.evaluation_config->decision
                                                           : cyxwiz::ModelDecision{};
+    // Normalize from the training rows (TOFIX253 Part B): the values the model
+    // trained with, kept with it; a test (a supplied file too) never measures.
+    if (const std::string refusal = cyxwiz::TakeTrainedNormalization(
+            active_model_info.evaluation_config ? active_model_info.evaluation_config->preprocessing
+                                                : cyxwiz::GraphPreprocessingConfig{},
+            config.preprocessing);
+        !refusal.empty()) {
+        ShowOperationError("Cannot run the test", refusal);
+        return;
+    }
 
     const int test_batch_size = config.batch_size;
     auto& registry = cyxwiz::DataRegistry::Instance();

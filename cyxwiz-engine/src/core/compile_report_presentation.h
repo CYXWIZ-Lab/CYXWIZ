@@ -61,6 +61,9 @@ struct ConfigFacts {
     double norm_mean = 0.0, norm_std = 0.0;
     std::vector<float> norm_channel_mean, norm_channel_std;  // per channel (TOFIX178 1.4)
     bool norm_imagenet = false;
+    // From the training rows, not measured yet (TOFIX253 Part B); each channel or one value.
+    bool norm_at_run = false;
+    bool norm_per_channel = false;
     bool one_hot = false;
     int num_classes = 0;
 

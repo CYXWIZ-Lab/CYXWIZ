@@ -7132,19 +7132,31 @@ static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration
     const auto it = node.parameters.find("statistics");
     pre.norm_statistics = it == node.parameters.end() || it->second.empty() ? "same" : it->second;
     if (pre.norm_statistics == "same") return;
-    if (pre.norm_statistics != "per_channel" && pre.norm_statistics != "imagenet")
-        return issue(IssueLevel::Error, "statistics must be same, per_channel or imagenet");
+    if (pre.norm_statistics != "per_channel" && pre.norm_statistics != "imagenet" && pre.norm_statistics != "training")
+        return issue(IssueLevel::Error, "statistics must be same, per_channel, imagenet or training");
+    if (pre.norm_statistics == "training") {
+        // Measured at the start of the run on the Train part (TOFIX253 Part B).
+        pre.norm_mean = 0.0f;
+        pre.norm_std = 1.0f;
+        const auto per = node.parameters.find("per");
+        pre.norm_per_channel = per != node.parameters.end() && per->second == "channel";
+        if (!pre.norm_per_channel) return;
+    }
     if (config.preprocessing_domain != PreprocessingDomain::Image) {
         const char* data = config.preprocessing_domain == PreprocessingDomain::Tabular ? "a table"
                            : config.preprocessing_domain == PreprocessingDomain::Audio ? "audio"
                            : config.preprocessing_domain == PreprocessingDomain::Text  ? "text"
                                                                                         : "not images";
+        if (pre.norm_statistics == "training")
+            return issue(IssueLevel::Error, std::string("Per: Each channel needs images: this graph's data is ") +
+                                                data + ". Choose Per: One value.");
         return issue(IssueLevel::Error, std::string("Per channel needs images: this graph's data is ") + data +
                                             ". Use Same for every channel.");
     }
     const size_t channels = CurrentImageShape(config).channels;
     pre.norm_channels = channels;
     pre.norm_channel_names = CurrentImageChannelNames(config);
+    if (pre.norm_statistics == "training") return;  // one per channel, measured at the run's start
     if (pre.norm_statistics == "imagenet") {
         if (channels != 3)
             return issue(IssueLevel::Error, "ImageNet statistics are for RGB images: the images have " +

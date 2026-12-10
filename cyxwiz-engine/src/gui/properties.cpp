@@ -19,7 +19,9 @@
 #include "../core/fitted_state_link.h"
 #include "../core/fitted_state_presentation.h"
 #include "../core/live_graph_compile.h"
+#include "../core/normalize_from_training.h"
 #include "../core/normalize_statistics.h"
+#include "../core/training_manager.h"
 #include "../core/parquet_backed_dataset.h"
 #include "../core/rl_graph_compile.h"
 #include "../core/dashboard/dashboard_model.h"
@@ -843,6 +845,8 @@ void Properties::RenderChannelRows(MLNode& node, const cyxwiz::properties_view::
     const auto source = node.parameters.find("statistics_source");
     if (!imagenet && !is_mean && source != node.parameters.end() && !source->second.empty()) {
         properties_rows::Note(("From Data Studio: " + source->second).c_str());
+        properties_rows::Note("Typed numbers stay fixed. If the split or the steps before Normalize change, measure "
+                              "again, or choose From the training rows.");
         const cyxwiz::TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr;
         if (open_profile_ && config && !config->dataset_name.empty() &&
             cyxwiz::ui::LinkButton("Measure again in Data Studio"))
@@ -1125,6 +1129,29 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
     properties_rows::Status(param.name.c_str());
     if (!row.validation_error.empty()) properties_rows::Note(row.validation_error.c_str());
     ImGui::PopID();
+    // Normalize from the training rows: under Per, what the last run measured.
+    if (node.type == NodeType::Normalize && param.name == "per") RenderNormalizeRun(node);
+}
+
+// Normalize from the training rows (TOFIX253 Part B): the values the trained
+// model keeps, or the card before the first run.
+void Properties::RenderNormalizeRun(const MLNode& node) {
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    properties_rows::Note(cyxwiz::kNormalizeFromTrainingNote);
+    const cyxwiz::TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr;
+    const bool images = config && config->preprocessing_domain == cyxwiz::PreprocessingDomain::Image;
+    const auto last = cyxwiz::TrainingManager::Instance().GetActiveModelPreprocessing();
+    const auto view = cyxwiz::BuildNormalizeRunView(last ? &*last : nullptr, node.id, images);
+    if (!view.measured) {
+        properties_rows::Note(view.card.c_str());
+        return;
+    }
+    properties_rows::Section("USED BY THE LAST RUN");
+    for (const auto& row : view.rows) {
+        properties_rows::Label(row[0].c_str());
+        properties_rows::Value("mean " + row[1] + " \xC2\xB7 std " + row[2], t.text);
+    }
+    properties_rows::Note(view.footer.c_str());
 }
 
 void Properties::RenderLooseTruths(MLNode& node) {

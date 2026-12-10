@@ -93,6 +93,24 @@ public:
     size_t GetNumBatches() const override { return source_->GetNumBatches(); }
     size_t GetNumSamples() const override { return source_->GetNumSamples(); }
     std::optional<std::vector<size_t>> TrainClassCounts() const override { return source_->TrainClassCounts(); }
+    // Normalize from the training rows measures the source's Train part
+    // before the first epoch's worker starts; items by number are not read
+    // while it runs.
+    std::optional<std::vector<size_t>> TrainSourceItems() const override { return source_->TrainSourceItems(); }
+    std::optional<TrainChannelMoments> MeasureTrainChannels() const override { return source_->MeasureTrainChannels(); }
+    std::string SourceItemWord() const override { return source_->SourceItemWord(); }
+    size_t SourceSampleCount() const override { return source_->SourceSampleCount(); }
+    std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (started_) return std::nullopt;
+        }
+        return source_->GetSourceSamples(indices);
+    }
+    void SetChannelNormalization(const std::vector<float>& mean, const std::vector<float>& std_dev) override {
+        StopWorker();
+        source_->SetChannelNormalization(mean, std_dev);
+    }
 
     void AdoptSourceOwnership(std::shared_ptr<IBatcher> source) {
         StopWorker();

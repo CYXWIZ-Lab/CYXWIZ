@@ -2,6 +2,7 @@
 
 #include "graph_compiler.h"
 #include "model_format.h"
+#include "normalize_from_training.h"
 #include <algorithm>
 #include <limits>
 #include <sstream>
@@ -53,6 +54,10 @@ inline ExportOptions TrainingExportMetadata(const TrainingConfiguration& source)
     // The threshold / calibration kept with the model (TOFIX129 D11); the
     // local inference server applies it.
     if (!source.decision.Empty()) options.custom_metadata["decision"] = ModelDecisionToJson(source.decision);
+    // Normalize's values measured on the Train part (TOFIX253 Part B): later
+    // inference reads them here, with the model's other settings.
+    if (const std::string normalization = NormalizationJson(source.preprocessing); !normalization.empty())
+        options.custom_metadata["normalization"] = normalization;
     return options;
 }
 } // namespace cyxwiz

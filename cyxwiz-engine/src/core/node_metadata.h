@@ -110,6 +110,10 @@ struct ParameterDefinition {
     bool required = false;
     bool advanced = false;
     ParameterConsumption consumption = ParameterConsumption::Runtime;
+    // What a saved node without this parameter means, when that differs from
+    // the default new nodes get (a choice whose default changed): Properties
+    // shows it for such a node, as the compiler reads it. Empty: the default.
+    std::string absent_value;
 };
 
 /**

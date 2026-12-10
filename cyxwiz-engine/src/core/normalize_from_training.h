@@ -1,0 +1,66 @@
+#pragma once
+
+// Normalize from the training rows (TOFIX253 Part B, IMG-05): at the start of
+// every run the mean and std are measured on the Train part of the Data Split
+// only, the same values go to validation and test, and they are kept with the
+// trained model (its checkpoints and .cyxmodel), so Run Test, a supplied test
+// file and later inference reuse them; retraining measures again.
+//
+//   images  - from the prepared images (Resize and the fixed steps done), as
+//             Data Studio's Channel statistics measure them: one value or one
+//             per channel;
+//   tables, audio - from the Train items as validation sees them before
+//             Normalize: one value over every feature value.
+
+#include "graph_compiler.h"
+
+#include <array>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace cyxwiz {
+
+class IBatcher;
+
+// The muted note under Per in Properties.
+extern const char* const kNormalizeFromTrainingNote;
+
+// Measures the statistics on the Train part of `train` into `pre`
+// (norm_mean / norm_std, or norm_channel_mean / norm_channel_std per channel)
+// and records what they were measured on. False with `error` when the
+// batcher cannot reach its Train items or the values do not vary.
+bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre, std::string& error);
+
+// Gives a batcher the statistics in `pre`: one per channel to an image
+// batcher when there are, else the one pair.
+void ApplyNormalization(const GraphPreprocessingConfig& pre, IBatcher& batcher);
+
+// The measured statistics as kept with the model (checkpoint metadata,
+// .cyxmodel); "" when `pre` holds none measured.
+std::string NormalizationJson(const GraphPreprocessingConfig& pre);
+// Puts statistics kept with a model back into `pre` (Normalize from the
+// training rows, measured). False with `error` when the text is not such
+// statistics.
+bool RestoreNormalization(const std::string& json, GraphPreprocessingConfig& pre, std::string* error = nullptr);
+
+// Run Test (a supplied test file too) takes the values the model was trained
+// with (`trained`, kept with it) into `config`, never measuring again. "" when
+// ready; why not when `config` measures from the training rows and the model
+// kept no measured values.
+std::string TakeTrainedNormalization(const GraphPreprocessingConfig& trained, GraphPreprocessingConfig& config);
+
+// What Properties shows for a Normalize node that measures from the training
+// rows: the values the last run used, or the card before the first run.
+struct NormalizeRunView {
+    bool measured = false;
+    std::vector<std::array<std::string, 3>> rows;  // channel, mean, std ("All values" for one pair)
+    std::string footer;  // "from 20,000 training images of 25,000 · run of 2026-12-10 14:02"
+    std::string card;    // before the first run
+};
+// `last_run`: the active model's preprocessing (null when none); `node_id`:
+// the Normalize node shown; `images`: it sits on images (the card says how
+// long measuring takes).
+NormalizeRunView BuildNormalizeRunView(const GraphPreprocessingConfig* last_run, int node_id, bool images);
+
+}  // namespace cyxwiz

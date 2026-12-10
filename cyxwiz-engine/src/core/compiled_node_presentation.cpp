@@ -407,12 +407,21 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         // Normalize on images (TOFIX178 1.4): each batch, after the image steps.
         const auto& pre = config->preprocessing;
         const bool per_channel = !pre.norm_channel_mean.empty();
+        const bool at_run = pre.NormalizeMeasuresAtRunStart();
         char text[64];
         std::snprintf(text, sizeof(text), "(x - %g) / %g", pre.norm_mean, pre.norm_std);
-        card.role = per_channel ? "Each batch, on the GPU, after the image steps: every pixel becomes "
-                                  "(x - mean[c]) / std[c] for its channel c."
-                                : std::string("Each batch, on the GPU, after the image steps: every value becomes ") +
-                                      text + ".";
+        if (at_run) {
+            card.role = pre.norm_per_channel
+                            ? "Each batch, on the GPU, after the image steps: every pixel becomes (x - mean[c]) / "
+                              "std[c] for its channel c, measured on the training images when the run starts."
+                            : "Each batch, on the GPU, after the image steps: every value becomes (x - mean) / std, "
+                              "measured on the training images when the run starts.";
+        } else {
+            card.role = per_channel ? "Each batch, on the GPU, after the image steps: every pixel becomes "
+                                      "(x - mean[c]) / std[c] for its channel c."
+                                    : std::string("Each batch, on the GPU, after the image steps: every value becomes ") +
+                                          text + ".";
+        }
         card.has_shapes = true;
         card.batch = batch;
         card.input_sample = card.output_sample = FormatCompiledShape(config->input_shape);
@@ -431,6 +440,9 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             card.details.emplace_back("Statistics", pre.norm_statistics == "imagenet" ? "ImageNet" : "per channel");
             card.details.emplace_back("Mean", mean);
             card.details.emplace_back("Std", std_dev);
+        } else if (at_run) {
+            card.details.emplace_back("Statistics", pre.norm_per_channel ? "from the training rows, each channel"
+                                                                         : "from the training rows, one value");
         }
     } else if (const auto step = std::find_if(config->image_cv_steps.begin(), config->image_cv_steps.end(),
                                               [&](const CvImageStep& s) { return s.node_id == node_id; });

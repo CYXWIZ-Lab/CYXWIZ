@@ -279,7 +279,7 @@ View Build(const Inputs& in) {
             row.label = ShortLabel(row.full_label, group_name);
             const auto it = node.parameters.find(param.name);
             row.stored = it != node.parameters.end() && !it->second.empty();
-            row.value = row.stored ? it->second : param.default_value;
+            row.value = row.stored ? it->second : !param.absent_value.empty() ? param.absent_value : param.default_value;
             row.required = param.required;
             row.differs_from_default = !param.default_value.empty() && row.value != param.default_value;
             std::string error;

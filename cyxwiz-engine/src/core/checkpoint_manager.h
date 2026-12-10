@@ -75,6 +75,10 @@ struct CheckpointMetadata {
     // (compute_path_record.h JSON): per operation family, the path expected on
     // the device, the path planned and what ran. Empty when not recorded.
     std::string compute_path_json;
+    // Normalize's statistics measured on the Train part at the run's start
+    // (normalize_from_training.h JSON, TOFIX253 Part B): Run Test and a loaded
+    // checkpoint use them. Empty when Normalize's values were typed.
+    std::string normalization_json;
 };
 
 // Writes (or with an empty `decision_json`, removes) the kept decision in a
@@ -234,6 +238,11 @@ public:
 
     /** The run's compute path record so far, written into every checkpoint saved after this call. */
     void SetComputePath(std::string compute_path_json) { provenance_.compute_path_json = std::move(compute_path_json); }
+
+    /** Normalize's measured statistics, written into every checkpoint saved after this call. */
+    void SetNormalization(std::string normalization_json) {
+        provenance_.normalization_json = std::move(normalization_json);
+    }
 
     void SetProvenance(std::string tokenizer_sha256, int context, std::string initialized_from) {
         provenance_.tokenizer_sha256 = std::move(tokenizer_sha256);

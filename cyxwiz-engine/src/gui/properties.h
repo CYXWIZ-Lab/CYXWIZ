@@ -109,6 +109,7 @@ private:
     // (properties_kernel_grid.cpp).
     void RenderKernelRows(MLNode& node, const cyxwiz::properties_view::Setting& row);
     size_t NormalizeChannels(const MLNode& node) const;
+    void RenderNormalizeRun(const MLNode& node);
     void RenderMetadataRows(MLNode& node, const View& view);
     // A node that fits values (TOFIX253): where they come from, what they
     // were fitted on, who uses them; `group` holds its state file row.

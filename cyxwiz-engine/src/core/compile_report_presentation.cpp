@@ -224,7 +224,11 @@ void AddConfig(Report& r, const ConfigFacts& c) {
     ConfigGroup learning{"Learning", {}};
     learning.rows.emplace_back("Loss", c.loss);
     learning.rows.emplace_back("Optimizer", c.optimizer + ", learning rate " + Short(c.learning_rate));
-    if (c.normalize && !c.norm_channel_mean.empty()) {
+    if (c.normalize && c.norm_at_run) {
+        learning.rows.emplace_back("Normalize", c.norm_per_channel
+                                                    ? "from the training rows, each channel, measured when the run starts"
+                                                    : "from the training rows, measured when the run starts");
+    } else if (c.normalize && !c.norm_channel_mean.empty()) {
         learning.rows.emplace_back("Normalize", ChannelSummary(c.norm_imagenet ? "ImageNet" : "per channel",
                                                                c.norm_channel_mean, c.norm_channel_std));
     } else if (c.normalize) {

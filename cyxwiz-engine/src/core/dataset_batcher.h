@@ -192,6 +192,13 @@ public:
     }
 };
 
+// The Train part's per-channel moments (IBatcher::MeasureTrainChannels).
+struct TrainChannelMoments {
+    std::vector<double> mean, std_dev;
+    size_t items = 0;  // the Train items measured
+    size_t total = 0;  // the items of every part
+};
+
 class IBatcher {
 public:
     virtual ~IBatcher() = default;
@@ -245,6 +252,21 @@ public:
     // tell (it serves no Train part, or its labels are not classes).
     // class_weight=balanced is computed from it (TOFIX223 0.16).
     virtual std::optional<std::vector<size_t>> TrainClassCounts() const { return std::nullopt; }
+
+    // Normalize from the training rows (TOFIX253 Part B, normalize_from_training.h).
+    // The numbers (as GetSourceSamples takes them) of the Train part's items,
+    // before any class-balanced resampling; nullopt when this batcher serves
+    // no Train part or cannot tell.
+    virtual std::optional<std::vector<size_t>> TrainSourceItems() const { return std::nullopt; }
+    // Per-channel mean and std of the Train part as Normalize receives it,
+    // when this batcher measures them itself (images, from their prepared
+    // pixels); nullopt: measure from TrainSourceItems.
+    virtual std::optional<TrainChannelMoments> MeasureTrainChannels() const { return std::nullopt; }
+    // What its items are called, plural: "rows", "images", "clips".
+    virtual std::string SourceItemWord() const { return "rows"; }
+    // One mean and std per channel (the last axis of an item); batchers
+    // without channels ignore it.
+    virtual void SetChannelNormalization(const std::vector<float>& /*mean*/, const std::vector<float>& /*std_dev*/) {}
 };
 
 // Adds one item of class `label` to per-class `counts`; false for a label
@@ -563,6 +585,7 @@ public:
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::optional<std::vector<size_t>> TrainClassCounts() const override;
+    std::optional<std::vector<size_t>> TrainSourceItems() const override;
 
     // Preprocessing (IBatcher)
     void SetNormalization(float mean, float std) override;

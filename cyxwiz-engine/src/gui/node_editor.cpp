@@ -2249,7 +2249,9 @@ void NodeEditor::RenderNodes() {
                 auto mean_it = node.parameters.find("mean");
                 auto std_it = node.parameters.find("std");
                 auto stat_it = node.parameters.find("statistics");
-                if (stat_it != node.parameters.end() && stat_it->second == "imagenet") {
+                if (stat_it != node.parameters.end() && stat_it->second == "training") {
+                    ImGui::TextColored(t.accent_text, "From the training rows");
+                } else if (stat_it != node.parameters.end() && stat_it->second == "imagenet") {
                     ImGui::TextColored(t.accent_text, "ImageNet");
                 } else if (stat_it != node.parameters.end() && stat_it->second == "per_channel") {
                     ImGui::TextColored(t.accent_text, "Per channel");

@@ -2,6 +2,7 @@
 #include <chrono>
 #include "training_manager.h"
 #include "training_recipe.h"
+#include "normalize_from_training.h"
 #include "sequence_arrow_batcher.h"
 #include "classification_decision.h"
 #include "model_builder.h"
@@ -286,6 +287,12 @@ ActiveModelInfo TrainingManager::GetActiveModelInfo() const {
     return active_model_info_;
 }
 
+std::optional<GraphPreprocessingConfig> TrainingManager::GetActiveModelPreprocessing() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!active_model_info_.evaluation_config) return std::nullopt;
+    return active_model_info_.evaluation_config->preprocessing;
+}
+
 bool TrainingManager::HasTrainedModel() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return last_trained_model_ != nullptr;
@@ -507,6 +514,14 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
             trained.stratified = metadata->split.stratified;
             trained.split_seed = metadata->split.seed;
             trained.image_excluded_files = metadata->split.excluded_files;
+        }
+        // Normalize's statistics measured on the Train part (TOFIX253 Part B):
+        // Run Test uses them, not values measured again.
+        if (!metadata->normalization_json.empty()) {
+            std::string error;
+            if (!RestoreNormalization(metadata->normalization_json, active_model_info_.evaluation_config->preprocessing,
+                                      &error))
+                spdlog::warn("TrainingManager: the checkpoint's Normalize statistics could not be read: {}", error);
         }
     }
 

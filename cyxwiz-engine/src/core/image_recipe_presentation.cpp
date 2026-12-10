@@ -145,7 +145,10 @@ View Build(const Input& in) {
         Row norm;
         norm.node_id = pre.norm_node_id;
         norm.name = Name(in, pre.norm_node_id, "Normalize");
-        if (!pre.norm_channel_mean.empty()) {
+        if (pre.NormalizeMeasuresAtRunStart()) {
+            norm.what = std::string("measured on the training images when the run starts") +
+                        (pre.norm_per_channel ? " (each channel)" : "");
+        } else if (!pre.norm_channel_mean.empty()) {
             std::string means, stds;
             for (size_t k = 0; k < pre.norm_channel_mean.size(); ++k) {
                 means += (k ? " / " : "") + Number(pre.norm_channel_mean[k]);

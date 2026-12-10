@@ -3741,6 +3741,18 @@ target_compile_definitions(test_fitted_state_link PRIVATE CYXWIZ_EXAMPLES_DIR="$
 set_target_properties(test_fitted_state_link PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME fitted_state_link COMMAND test_fitted_state_link)
 
+# Normalize from the training rows (TOFIX253 Part B): measured on the Train
+# part only, the same values for validation and test, kept with the model.
+add_executable(test_normalize_from_training tests/test_normalize_from_training.cpp)
+target_include_directories(test_normalize_from_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_normalize_from_training PRIVATE cyxwiz-training-core cyxwiz-backend Arrow::arrow_shared
+    Parquet::parquet_shared nlohmann_json::nlohmann_json spdlog::spdlog fmt::fmt)
+if(WIN32)
+    target_compile_definitions(test_normalize_from_training PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_normalize_from_training PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME normalize_from_training COMMAND test_normalize_from_training)
+
 # The Portfolio Weights step (TOFIX129 D10) against exact KKT solutions.
 add_executable(test_portfolio_weights
     tests/test_portfolio_weights.cpp
@@ -4787,6 +4799,7 @@ add_executable(test_cyxmodel_exporter_generation_metadata
     tests/test_cyxmodel_exporter_generation_metadata.cpp
     src/core/model_exporter.cpp
     src/core/model_decision.cpp
+    src/core/normalize_from_training.cpp
     src/core/guarded_extension_module.cpp
     src/core/formats/cyxmodel_format.cpp
     src/core/formats/cyxmodel_archive.cpp
@@ -6470,6 +6483,7 @@ add_executable(test_modality_batcher_drop_last
     tests/test_modality_batcher_drop_last.cpp
     src/core/audio_dataset_batcher.cpp
     src/core/image_dataset_batcher.cpp
+    src/core/image_channel_stats.cpp
     src/core/prepared_image_set.cpp
     src/core/datasets/image_csv_dataset.cpp
     src/core/formats/audio_dataset.cpp
@@ -8637,6 +8651,7 @@ add_executable(test_oracle_data
     ${CYXWIZ_PIPELINE_EXECUTOR_SOURCES}
     src/core/audio_dataset_batcher.cpp
     src/core/image_dataset_batcher.cpp
+    src/core/image_channel_stats.cpp
     src/core/prepared_image_set.cpp
     src/core/formats/audio_dataset.cpp
 )
@@ -8764,6 +8779,7 @@ set_target_properties(benchmark_word_vectors PROPERTIES
 add_executable(test_cnn_image_training_smoke
     tests/test_cnn_image_training_smoke.cpp
     src/core/image_dataset_batcher.cpp
+    src/core/image_channel_stats.cpp
     src/core/image_quality_analysis.cpp
     src/core/prepared_image_set.cpp
     src/core/datasets/image_csv_dataset.cpp
@@ -8812,6 +8828,7 @@ target_link_libraries(test_cnn_image_training_smoke PRIVATE ${OpenCV_LIBS})
 add_executable(test_image_transform_graph
     tests/test_image_transform_graph.cpp
     src/core/image_dataset_batcher.cpp
+    src/core/image_channel_stats.cpp
     src/core/image_index.cpp
     src/core/image_split_counts.cpp
     src/core/image_quality_analysis.cpp

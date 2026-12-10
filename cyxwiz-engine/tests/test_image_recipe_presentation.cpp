@@ -85,6 +85,14 @@ void CheckRows() {
     // A fixed step after a random one runs per batch, as training splits it.
     Check(!v.rows[4].random && v.rows[4].group == ir::Group::PerBatch, "blur after the flip: per batch");
     Check(v.rows[5].what == "mean 0.5 \xC2\xB7 std 0.5", "normalize: " + v.rows[5].what);
+    {
+        // From the training rows (TOFIX253 Part B): no numbers before a run measures them.
+        cyxwiz::TrainingConfiguration measured = Graph();
+        measured.preprocessing.norm_statistics = "training";
+        measured.preprocessing.norm_per_channel = true;
+        Check(Build(measured).rows[5].what == "measured on the training images when the run starts (each channel)",
+              "normalize from the training rows: " + Build(measured).rows[5].what);
+    }
     Check(v.once == 2 && v.per_batch == 2, "two once, two per batch");
     Check(v.subtitle == "Cats_Dogs Data to model input [64, 64, 3] \xC2\xB7 2 steps once, 2 per batch",
           "subtitle: " + v.subtitle);

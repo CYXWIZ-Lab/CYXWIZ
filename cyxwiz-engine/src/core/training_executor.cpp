@@ -33,6 +33,8 @@
 #include "run_execution_device.h"
 #include "sequence_model_input.h"
 #include "sequence_training_step.h"
+#include "normalize_from_training.h"
+#include "normalize_statistics.h"
 #include "training_batcher_setup.h"
 #include "training_parameter_contract.h"
 #include "../plugin/registries/plugin_training_hook_manager.h"
@@ -1129,6 +1131,33 @@ void TrainingExecutor::Train(
         }
     }
 
+    // Normalize from the training rows (TOFIX253 Part B): measured now, on the
+    // Train part only, and the same values given to every part; config_ keeps
+    // them, so the checkpoints and the trained model carry them.
+    if (config_.preprocessing.has_normalization && config_.preprocessing.norm_statistics == "training" &&
+        active_train_ibatcher) {
+        std::string error;
+        bool measured = false;
+        try {
+            measured = MeasureNormalizationOnTrain(*active_train_ibatcher, config_.preprocessing, error);
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        if (!measured) {
+            spdlog::error("TrainingExecutor: Normalize: {}", error);
+            fail_run(errors::FormatError(errors::Training::TrainingExecutionFailed, "Training failed",
+                                         "Normalize from the training rows: " + error));
+            return;
+        }
+        for (IBatcher* batcher : {active_train_ibatcher, active_val_ibatcher, active_test_ibatcher})
+            if (batcher) ApplyNormalization(config_.preprocessing, *batcher);
+        const auto& pre = config_.preprocessing;
+        spdlog::info("TrainingExecutor: Normalize measured on {} training {} of {}: {}", pre.norm_measured_samples,
+                     pre.norm_measured_unit, pre.norm_measured_total,
+                     pre.norm_per_channel ? ChannelSummary("per channel", pre.norm_channel_mean, pre.norm_channel_std)
+                                          : fmt::format("mean {:.4f}, std {:.4f}", pre.norm_mean, pre.norm_std));
+    }
+
     // Layer snapshots on items by number (6.1c): from the batchers built
     // here, before any metric sampler wraps them.
     if (layer_snapshot_schedule_) snapshot_run_record_ = {};
@@ -1442,6 +1471,7 @@ void TrainingExecutor::Train(
     split.seed = config_.split_seed;
     split.excluded_files = config_.image_excluded_files;
     checkpoint_manager->SetDataSplit(std::move(split));
+    checkpoint_manager->SetNormalization(NormalizationJson(config_.preprocessing));
 
     generation_preview_.reset();
     generation_preview_checkpoints_ = nullptr;

@@ -7,6 +7,7 @@
 #include "../src/core/image_channel_stats.h"
 #include "../src/core/image_dataset_batcher.h"
 #include "../src/core/image_utils.h"
+#include "../src/core/normalize_from_training.h"
 #include "../src/core/prepared_image_set.h"
 
 #include <arrayfire.h>
@@ -228,6 +229,35 @@ void CheckTrainPartStats(const DataRegistry::ImageDatasetEntry& entry) {
               "both parts together give every image's figures");
     Check(std::abs(on_train.mean[0] - all.mean[0]) > 1e-6, "the held-out images change the figures here");
 
+
+    // The batcher measures the same (Normalize from the training rows), and
+    // with an image step on each batch leaves it to the batches.
+    const auto moments = parts.MeasureTrainChannels();
+    Check(moments && moments->items == train.size() && moments->total == 5 &&
+              std::abs(moments->mean[1] - on_train.mean[1]) < 1e-9,
+          "the batcher measures its Train part");
+    Check(parts.TrainSourceItems() == std::optional<std::vector<size_t>>(train), "its Train items by number");
+    image::ImageOp flip;
+    flip.kind = image::ImageOpKind::HorizontalFlip;
+    image::ImageAugmentation per_batch;
+    per_batch.ops = {flip};
+    ImageDatasetBatcher flipped(prepared.set, 1, {0.6f, 0.2f, 0.2f, false, 5}, false);
+    flipped.SetImageTransforms(per_batch);
+    Check(!flipped.MeasureTrainChannels() && flipped.TrainSourceItems() == parts.TrainSourceItems(),
+          "a step on each batch: measured from the batches, the same Train items");
+    GraphPreprocessingConfig pre;
+    pre.has_normalization = true;
+    pre.norm_statistics = "training";
+    pre.norm_per_channel = true;
+    pre.norm_channels = 3;
+    std::string error;
+    Check(MeasureNormalizationOnTrain(flipped, pre, error) && pre.norm_channel_mean.size() == 3 &&
+              pre.norm_measured_samples == train.size() && pre.norm_measured_unit == "images",
+          "measured from the Train batches: " + error);
+    for (size_t c = 0; c < 3; ++c)
+        Check(std::abs(pre.norm_channel_mean[c] - on_train.mean[c]) < 1e-4 &&
+                  std::abs(pre.norm_channel_std[c] - on_train.std_dev[c]) < 1e-4,
+              "a flip moves no pixel value: the batches give the prepared figures, channel " + std::to_string(c));
     Check(MeasureImageChannelStats(set, std::vector<size_t>{}).mean.empty(), "no images: nothing measured");
 }
 

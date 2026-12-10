@@ -48,7 +48,7 @@ public:
 
     void SetNormalization(float mean, float std_dev) override;
     // One mean and std per channel of the batches (TOFIX178 1.4), instead of SetNormalization's pair.
-    void SetChannelNormalization(const std::vector<float>& mean, const std::vector<float>& std_dev);
+    void SetChannelNormalization(const std::vector<float>& mean, const std::vector<float>& std_dev) override;
     void SetOneHotEncoding(size_t num_classes) override;
     void SetScalarLabelMode(bool enable) override { scalar_label_mode_ = enable; }
     void SetFlatten(bool flatten) override;
@@ -67,6 +67,12 @@ public:
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::string SourceSampleName(size_t index) const override;
     std::optional<std::vector<size_t>> TrainClassCounts() const override;
+    std::optional<std::vector<size_t>> TrainSourceItems() const override { return Part(BatcherPhase::Train); }
+    // From the prepared images (Resize and the fixed steps done), as Data
+    // Studio's Channel statistics measure them; nullopt when image steps run
+    // on each batch.
+    std::optional<TrainChannelMoments> MeasureTrainChannels() const override;
+    std::string SourceItemWord() const override { return "images"; }
 
     // The images in a part (Train, Val or Test), whatever the current phase.
     size_t SamplesIn(BatcherPhase phase) const { return Part(phase).size(); }

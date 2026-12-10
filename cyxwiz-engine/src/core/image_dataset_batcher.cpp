@@ -2,6 +2,7 @@
 #include "batch_uploads.h"
 #include "device_data_budget.h"
 #include "class_label_range.h"
+#include "image_channel_stats.h"
 #include "cyxwiz/portable_random.h"
 #include <arrayfire.h>
 #include <spdlog/spdlog.h>
@@ -191,6 +192,19 @@ std::optional<std::vector<size_t>> ImageDatasetBatcher::TrainClassCounts() const
     for (const size_t index : Part(BatcherPhase::Train))
         if (index < labels.size()) CountClass(counts, labels[index]);
     return counts;
+}
+
+std::optional<TrainChannelMoments> ImageDatasetBatcher::MeasureTrainChannels() const {
+    // The prepared pixels are what Normalize receives only when no image
+    // step runs on each batch; otherwise it measures the batches themselves.
+    if (!augmentation_.ops.empty()) return std::nullopt;
+    const ImageChannelStats stats = MeasureImageChannelStats(*images_, train_indices_);
+    TrainChannelMoments moments;
+    moments.mean = stats.mean;
+    moments.std_dev = stats.std_dev;
+    moments.items = stats.images;
+    moments.total = train_indices_.size() + val_indices_.size() + test_indices_.size();
+    return moments;
 }
 
 std::optional<BatcherPhase> ImageDatasetBatcher::SourceSamplePart(size_t index) const {

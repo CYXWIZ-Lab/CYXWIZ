@@ -116,11 +116,14 @@ bool ShouldHideGenericParameter(
     }
 
     if (type == NodeType::Normalize) {
-        // One pair for every value, or a row per channel (TOFIX178 1.4).
+        // One pair for every value, or a row per channel (TOFIX178 1.4);
+        // nothing typed when measured from the training rows (TOFIX253 Part B).
         const auto it = node.parameters.find("statistics");
         const bool same = it == node.parameters.end() || it->second.empty() || it->second == "same";
+        const bool training = !same && it->second == "training";
         if (param.name == "mean" || param.name == "std") return !same;
-        if (param.name == "channel_mean" || param.name == "channel_std") return same;
+        if (param.name == "channel_mean" || param.name == "channel_std") return same || training;
+        if (param.name == "per") return !training;
         if (param.name == "statistics_source") return true;  // shown under the channel rows
     }
 

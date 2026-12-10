@@ -115,6 +115,8 @@ public:
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::optional<std::vector<size_t>> TrainClassCounts() const override;
+    // Not with a partition column (its values are not read here).
+    std::optional<std::vector<size_t>> TrainSourceItems() const override;
 
     // Preprocessing (IBatcher)
     void SetNormalization(float mean, float std_dev) override;

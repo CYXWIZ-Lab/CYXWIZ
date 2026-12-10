@@ -72,6 +72,8 @@ public:
     std::string SourceSampleName(size_t index) const override;
     std::vector<std::string> ClassNames() const override;
     std::optional<std::vector<size_t>> TrainClassCounts() const override;
+    std::optional<std::vector<size_t>> TrainSourceItems() const override { return Part(BatcherPhase::Train); }
+    std::string SourceItemWord() const override { return "clips"; }
 
     void SetNormalization(float mean, float std_dev) override;
     void SetOneHotEncoding(size_t num_classes) override;

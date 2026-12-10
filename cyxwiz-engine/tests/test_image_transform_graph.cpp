@@ -539,6 +539,20 @@ void CheckCompiler() {
     CheckRefused({kResize, {gui::NodeType::Grayscale, "Gray", {}},
                   {gui::NodeType::Normalize, "Normalize", {{"statistics", "imagenet"}}}},
                  "Normalize", "ImageNet statistics are for RGB images", "ImageNet on one channel");
+    // From the training rows (TOFIX253 Part B): nothing typed; one value, or
+    // one pair per channel after the image steps, measured when a run starts.
+    const auto measured = Compile({kResize, {gui::NodeType::Normalize, "Normalize", {{"statistics", "training"}}}});
+    Check(measured.is_valid && measured.preprocessing.norm_statistics == "training" &&
+              !measured.preprocessing.norm_per_channel && measured.preprocessing.norm_mean == 0.0f &&
+              measured.preprocessing.norm_std == 1.0f && !measured.preprocessing.norm_measured &&
+              measured.preprocessing.NormalizeMeasuresAtRunStart(),
+          "from the training rows, one value: measured at the run's start; errors:\n" + Errors(measured));
+    const auto each = Compile({kResize, {gui::NodeType::Grayscale, "Gray", {}},
+                               {gui::NodeType::Normalize, "Normalize", {{"statistics", "training"}, {"per", "channel"}}}});
+    Check(each.is_valid && each.preprocessing.norm_per_channel && each.preprocessing.norm_channels == 1 &&
+              each.preprocessing.norm_channel_mean.empty(),
+          "from the training rows, each channel: the channels after Grayscale, nothing typed; errors:\n" +
+              Errors(each));
 }
 
 void WriteLe(std::ofstream& out, uint32_t value, int bytes) {

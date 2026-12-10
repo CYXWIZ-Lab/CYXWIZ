@@ -111,6 +111,20 @@ struct GraphPreprocessingConfig {
     size_t norm_channels = 0;  // the images' channels where Normalize sits (image graphs)
     std::vector<std::string> norm_channel_names;  // what they are: R, G, B, edges, ...
     int norm_node_id = -1;
+    // "training" (TOFIX253 Part B): measured at the start of each run on the
+    // Train part (normalize_from_training.h) into norm_mean / norm_std, or per
+    // channel (norm_per_channel) into norm_channel_mean / norm_channel_std,
+    // and kept with the trained model. Until measured: 0 / 1.
+    bool norm_per_channel = false;
+    bool norm_measured = false;
+    size_t norm_measured_samples = 0;  // the Train items measured
+    size_t norm_measured_total = 0;    // of the items of every part
+    std::string norm_measured_unit;    // images, rows, clips
+    std::string norm_measured_at;      // "2026-12-10 14:02"
+    // The values are not known yet: they are measured when a run starts.
+    bool NormalizeMeasuresAtRunStart() const {
+        return has_normalization && norm_statistics == "training" && !norm_measured;
+    }
 
     bool has_onehot = false;
     size_t num_classes = 0;

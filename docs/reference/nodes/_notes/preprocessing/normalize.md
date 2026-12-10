@@ -6,6 +6,7 @@ numbers:
 
 | Statistics | Numbers | For |
 | --- | --- | --- |
+| From the training rows (new nodes) | Measured at the start of every run on the training part of the split only; **Per**: *One value* or *Each channel* | Every kind of data; *Each channel* for images |
 | Same for every channel | `mean`, `std` | Tables, audio, text features, and images when one pair is enough |
 | Per channel | `channel_mean`, `channel_std`: one typed row per channel (R, G, B, or grey) | Images, with each channel's own statistics |
 | ImageNet | 0.485, 0.456, 0.406 and 0.229, 0.224, 0.225 (torchvision), read-only | Models pretrained on ImageNet; pick Per channel to change a value, and the numbers carry over |
@@ -14,11 +15,37 @@ numbers:
   Grayscale or Image Edges there is one (grey); after a step that adds
   channels there is one row per channel, with the channel's name.
 - Data Studio's **Explore > Profile > Channel statistics > Use in
-  Normalize** fills Per channel from the set this graph trains from
-  ([Profile](../../../user-guide/data-studio/profile.md)).
-- The compiler refuses Per channel and ImageNet on data that is not images,
-  a count of rows that does not match the channels, ImageNet on images that
-  are not RGB, and a std that is not above 0. ImageNet adds an Info note:
-  for training from scratch, the data's own statistics centre it better.
+  Normalize** fills Per channel from the training images of this graph's
+  split ([Profile](../../../user-guide/data-studio/profile.md)).
+- The compiler refuses Per channel, ImageNet and *Each channel* on data
+  that is not images, a count of rows that does not match the channels,
+  ImageNet on images that are not RGB, and a std that is not above 0.
+  ImageNet adds an Info note: for training from scratch, the data's own
+  statistics centre it better.
 - The Compile popup's setup list and the **As compiled** card show the
   values used.
+
+## From the training rows
+
+With **From the training rows**, nothing is typed: each run measures the
+mean and std before training starts, on the training part of the Data
+Split only, so the validation and test rows never shape them.
+
+- Images are measured from the prepared images (after the Resize and the
+  steps done once), as Data Studio's Channel statistics measure them:
+  *One value* over every channel, or *Each channel*. Tables and audio are
+  measured over every feature value of the training rows (*One value*).
+- Validation and test use the same values, and the trained model keeps
+  them with its other settings (its checkpoints and its `.cyxmodel`).
+  **Run Test**, a supplied test file and a loaded checkpoint use the
+  model's values and never measure the test rows. A model trained with
+  typed values cannot be tested on a graph that measures: train it again.
+- Properties shows the values the last run used, per channel, with what
+  they were measured on (*from 20,000 training images of 25,000 · run of
+  2026-12-10 14:02*), or *Not measured yet* before the first run.
+- Training again measures again: a change to the split or to the steps
+  before Normalize changes the values at the next run. Typed values stay
+  as they are until you type or measure new ones.
+- New Normalize nodes start with From the training rows. A graph saved
+  before keeps its typed mean and std (a saved Normalize without the
+  choice reads as Same for every channel).

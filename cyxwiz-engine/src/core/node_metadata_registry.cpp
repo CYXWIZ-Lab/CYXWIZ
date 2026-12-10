@@ -1675,24 +1675,39 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
         NodeImplementationStatus::Implemented});
 
     {
-        // Statistics (TOFIX178 1.4): one pair for every value, or one per image channel.
-        ParameterDefinition statistics{"statistics", "enum", "same",
-                                       "same: one mean and std for every value (tables, audio, images); per_channel: "
-                                       "one per image channel; imagenet: torchvision's ImageNet values",
-                                       {"same", "per_channel", "imagenet"}, "", "Statistics"};
-        statistics.enum_labels = {"Same for every channel", "Per channel", "ImageNet"};
+        // Statistics (TOFIX178 1.4): one pair for every value, or one per image
+        // channel; from the training rows (TOFIX253 Part B): measured at the
+        // start of every run on the Train part, the default for new nodes (a
+        // node saved without the choice keeps its typed mean and std).
+        ParameterDefinition statistics{"statistics", "enum", "training",
+                                       "training: measured at the start of every run on the training part of the "
+                                       "split only, then used unchanged for validation, test and the trained model; "
+                                       "same: one typed mean and std for every value (tables, audio, images); "
+                                       "per_channel: one typed pair per image channel; imagenet: torchvision's "
+                                       "ImageNet values",
+                                       {"same", "per_channel", "imagenet", "training"}, "", "Statistics"};
+        statistics.enum_labels = {"Same for every channel", "Per channel", "ImageNet", "From the training rows"};
+        statistics.absent_value = "same";
+        ParameterDefinition per{"per", "enum", "one",
+                                "From the training rows: one mean and std over every value, or one pair for each "
+                                "image channel",
+                                {"one", "channel"}, "", "Per"};
+        per.enum_labels = {"One value", "Each channel"};
         RegisterNode({NodeType::Normalize, NodeCategory::Preprocessing, "Normalize", ICON_FA_SCALE_BALANCED,
-            {"normalize", "scale", "mean", "standard deviation", "per channel", "imagenet"}, 0, false,
-            "Centre and scale the inputs with a fixed mean and standard deviation",
-            "Each value becomes (x - mean) / std. Statistics: same for every channel (one mean and std: tables, "
-            "audio, images), per channel (one for each image channel, often measured in Data Studio), or ImageNet "
-            "(0.485, 0.456, 0.406 / 0.229, 0.224, 0.225, for models pretrained on ImageNet). Same result in "
-            "training, validation and test.",
-            "Resize -> image steps -> Normalize -> Conv2D. Data Studio > Explore > Profile > Channel statistics > "
-            "Use in Normalize fills it from the set this graph trains from.",
+            {"normalize", "scale", "mean", "standard deviation", "per channel", "imagenet", "training rows"}, 0, false,
+            "Centre and scale the inputs with a mean and standard deviation",
+            "Each value becomes (x - mean) / std. Statistics: from the training rows (measured at the start of "
+            "every run on the training part of the split only, one value or one per image channel; kept with the "
+            "trained model), same for every channel (one typed mean and std: tables, audio, images), per channel "
+            "(one typed pair for each image channel, often measured in Data Studio), or ImageNet (0.485, 0.456, "
+            "0.406 / 0.229, 0.224, 0.225, for models pretrained on ImageNet). Same values in training, validation "
+            "and test.",
+            "Resize -> image steps -> Normalize -> Conv2D. From the training rows needs nothing typed; Data Studio "
+            "> Explore > Profile > Channel statistics > Use in Normalize types the training images' values.",
             {{"Input", PinType::Tensor, true, "Batched feature tensor to normalize"}},
             {{"Output", PinType::Tensor, true, "Tensor centered by mean and scaled by standard deviation"}},
             {statistics,
+             per,
              {"mean", "float", "0.0", "Mean subtracted from each feature", {}, "", "Mean"},
              {"std", "float", "1.0", "Positive standard deviation used to scale each feature", {}, ">0", "Std"},
              {"channel_mean", "channels", "", "Per channel: the mean of each image channel", {}, "", "Channel means"},

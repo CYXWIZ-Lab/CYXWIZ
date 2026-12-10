@@ -1162,5 +1162,24 @@ std::optional<BatcherPhase> ParquetArrowBatcher::SourceSamplePart(size_t index) 
     return split_phase_;
 }
 
+std::optional<std::vector<size_t>> ParquetArrowBatcher::TrainSourceItems() const {
+    // The rows of the row groups assigned here, and of the Train bucket with a row split.
+    if (!dataset_ || split_phase_ != BatcherPhase::Train || !partition_column_.empty()) return std::nullopt;
+    std::vector<size_t> items;
+    int64_t first = 0;
+    for (int group = 0; group < dataset_->GetNumRowGroups(); ++group) {
+        const int64_t rows = dataset_->GetRowGroupSize(group);
+        if (std::find(assigned_row_groups_.begin(), assigned_row_groups_.end(), group) != assigned_row_groups_.end()) {
+            for (int64_t row = first; row < first + rows; ++row) {
+                const auto index = static_cast<size_t>(row);
+                if (row_split_ && (index >= row_split_->bucket.size() || row_split_->bucket[index] != 0)) continue;
+                items.push_back(index);
+            }
+        }
+        first += rows;
+    }
+    return items;
+}
+
 
 } // namespace cyxwiz
