@@ -295,7 +295,7 @@ extern "C" __global__ void cyxwiz_device_probe(const float* x, float* y, int n) 
     if (i < n) y[i] = 2.0f * x[i];
 }
 
-// 2D convolution helpers (TOFIX140 A1b). Arrays are first-dimension-fastest:
+// 2D convolution helpers. Arrays are first-dimension-fastest:
 // x[h + H*(w + W*(c + C*n))]; the column matrix of sample b is
 // cols[kk + K*(m + P*b)] with kk = i + k*j + k*k*c (the weight layout
 // [k, k, Cin, Cout]) and m = oh + OH*ow, K = k*k*C, P = OH*OW. Samples

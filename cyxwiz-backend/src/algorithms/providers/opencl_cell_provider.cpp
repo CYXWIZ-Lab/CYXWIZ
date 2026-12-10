@@ -525,12 +525,12 @@ __kernel void cyx_device_probe(__global const float* x, __global float* y, int n
 )CLC";
 
 constexpr const char* kAttentionKernelSource = R"CLC(
-// Fused attention (tofix112 phase 5b), same algorithm and contract as the
+// Fused attention, same algorithm and contract as the
 // CUDA tenant: one work-item per query (or key) row, ATTN_BR rows per
 // work-group, ATTN_BC-row K/V (or Q/dO) tiles in local memory, online
 // softmax; HEAD_DIM is a build-time define. With has_lengths, each batch
 // row's keys end at min(Sk, key_lengths[b]): padded keys get no attention and
-// no dK / dV (TOFIX242 2.5h).
+// no dK / dV.
 #define ATTN_BR 64
 #define ATTN_BC 32
 

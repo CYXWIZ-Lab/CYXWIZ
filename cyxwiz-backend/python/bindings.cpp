@@ -1042,12 +1042,12 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("residual_init_scale") = 1.0f, py::arg("attn_logit_softcap") = 0.0f,
              py::arg("sliding_window") = 0, py::arg("num_kv_heads") = 0,
              py::arg("repeat") = 1, py::arg("step_signal") = "none",
-             "Create a configurable decoder block (tofix112): norm_type layer_norm|rms_norm, "
+             "Create a configurable decoder block: norm_type layer_norm|rms_norm, "
              "ffn_type mlp|gated, ffn_activation (gelu = tanh approximation, gelu_exact = erf), "
              "ffn_bias, position_encoding external|rope|alibi, rope_fraction, attention_bias, qk_norm, "
              "block_layout sequential|parallel, sandwich_norm, residual_init_scale, attn_logit_softcap, "
              "sliding_window, num_kv_heads. repeat (1-64) applies the block that many times with one set "
-             "of weights (the Cyx Transformer Decoder, TOFIX124); step_signal none|step_embedding|"
+             "of weights (the Cyx Transformer Decoder); step_signal none|step_embedding|"
              "input_injection tells the passes apart and needs repeat > 1. forward_with_memory needs repeat 1")
         .def("forward", static_cast<cyxwiz::Tensor (cyxwiz::TransformerDecoderLayer::*)(const cyxwiz::Tensor&)>(&cyxwiz::TransformerDecoderLayer::Forward),
              py::arg("input"),

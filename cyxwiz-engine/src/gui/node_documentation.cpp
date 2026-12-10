@@ -888,7 +888,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "cache grow Repeat times. Step Signal: how the passes are told apart (none, as in ALBERT; "
             "step_embedding, a learned vector per pass, as in the Universal Transformer; input_injection, the "
             "input added again, as in Huginn). Looped transformers are published work (Universal Transformer, "
-            "Huginn, Ouro, Mixture-of-Recursions). In the CyxBlock enwik8 test (TOFIX124 A2b) a loop beat "
+            "Huginn, Ouro, Mixture-of-Recursions). In the CyxBlock enwik8 test a loop beat "
             "separate blocks with the same parameters, lost to separate blocks with the same compute, and the "
             "step embedding helped.";
         cyx.usage =

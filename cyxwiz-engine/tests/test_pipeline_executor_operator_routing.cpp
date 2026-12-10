@@ -8382,7 +8382,7 @@ int main(int argc, char** argv) {
     // Test Evaluation (TOFIX157): a test's per-row table through a Data Input
     // (a kept test) gives the Test Results panel's figures on four outputs.
     {
-        const fs::path rows_path = fs::temp_directory_path() / "cyxwiz_tofix157_kept_test.csv";
+        const fs::path rows_path = fs::temp_directory_path() / "cyxwiz_kept_rows_test.csv";
         {
             std::ofstream csv(rows_path, std::ios::binary | std::ios::trunc);
             csv << "row_id,true_class,predicted_class,confidence\n"

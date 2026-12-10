@@ -585,7 +585,7 @@ void CheckPropertyTruthInventory(cyxwiz::NodeMetadataRegistry& metadata) {
     const auto& specialized =
         gui::properties_truth::SpecializedTruthCoverageNodeTypes();
     Check(!specialized.empty(),
-          "tofix48 specialized truth coverage inventory should not be empty");
+          "the specialized truth coverage inventory should not be empty");
 
     for (const auto type : specialized) {
         const auto* meta = metadata.GetMetadata(type);
@@ -808,7 +808,7 @@ void CheckPropertyTruthInventory(cyxwiz::NodeMetadataRegistry& metadata) {
     };
     for (const auto type : expected_specialized) {
         Check(ContainsNodeType(specialized, type),
-              "tofix48 baseline specialized coverage missing node: " +
+              "the baseline specialized coverage misses node: " +
                   TypeId(type));
     }
 
