@@ -659,6 +659,16 @@ void CheckComputePathEndToEnd(const cyxwiz::TrainingConfiguration& config, const
     const bool registry_required = expect_path && std::string(expect_path) == "registry";
     std::cout << "compute path end to end: " << cyxwiz::ExecutionDeviceSelectionBackendName(device.type) << ", expected "
               << (expected ? cyxwiz::DeclaredComputePathName(*expected) : "arrayfire") << "\n";
+    // The case checks the provider's path. The fixture's GRU (hidden 5) is
+    // under the OpenCL provider's retention floor (hidden 16), where the
+    // provider leaves the layer to ArrayFire by design and the record says
+    // so with the floor's reason; the floor is lifted for the case, as the
+    // provider parity tests do.
+    struct RetentionFloorLift {
+        size_t previous = cyxwiz::OpenclProviderRetentionFloorHidden();
+        RetentionFloorLift() { cyxwiz::SetOpenclProviderRetentionFloorForTesting(0); }
+        ~RetentionFloorLift() { cyxwiz::SetOpenclProviderRetentionFloorForTesting(previous); }
+    } floor_lift;
 
     // One epoch over the fixture's rows under `policy`; the run's last metrics
     const auto run = [&](ExecutionPolicy policy, bool providers_off) {
