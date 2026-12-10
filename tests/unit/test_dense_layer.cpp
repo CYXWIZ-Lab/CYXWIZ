@@ -74,10 +74,15 @@ TEST_CASE("DenseLayer rejects invalid state before compute",
             {"weights", cyxwiz::Tensor::Ones({3, 2})},
         }),
         std::invalid_argument);
+    // A bad bias: Float64 where the device can make one, else the wrong shape.
+    const bool float64 = cyxwiz::test::ActiveDeviceHasFloat64();
+    const auto bad_bias = [float64] {
+        return float64 ? cyxwiz::Tensor::Ones({2}, cyxwiz::DataType::Float64)
+                       : cyxwiz::Tensor::Ones({3});
+    };
     REQUIRE_THROWS_AS(
         layer.SetParameters({
-            {"bias", cyxwiz::Tensor::Ones(
-                         {2}, cyxwiz::DataType::Float64)},
+            {"bias", bad_bias()},
         }),
         std::invalid_argument);
     const float weight_before_rejected_update =
@@ -85,8 +90,7 @@ TEST_CASE("DenseLayer rejects invalid state before compute",
     REQUIRE_THROWS_AS(
         layer.SetParameters({
             {"weights", cyxwiz::Tensor::Ones({2, 3})},
-            {"bias", cyxwiz::Tensor::Ones(
-                         {2}, cyxwiz::DataType::Float64)},
+            {"bias", bad_bias()},
         }),
         std::invalid_argument);
     REQUIRE(layer.GetParameters().at("weights").Data<float>()[0] ==
