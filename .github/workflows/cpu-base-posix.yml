@@ -120,9 +120,14 @@ jobs:
           key: cpu-base-${{ matrix.artifact }}-vcpkg-v3-${{ hashFiles('vcpkg-ci.json', 'vcpkg-ports/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             cpu-base-${{ matrix.artifact }}-vcpkg-v3-${{ hashFiles('vcpkg-ci.json', 'vcpkg-ports/**') }}-
+            compiler-warnings-${{ matrix.os }}-${{ matrix.artifact }}-vcpkg-v1-${{ hashFiles('vcpkg-ci.json', 'vcpkg-ports/**') }}-
+            oracle-cpu-${{ matrix.os }}-${{ matrix.artifact }}-vcpkg-v1-${{ hashFiles('vcpkg-ci.json', 'vcpkg-ports/**') }}-
 
       - name: Prepare vcpkg binary cache
-        run: mkdir -p vcpkg-binary-cache
+        shell: bash
+        run: |
+          mkdir -p vcpkg-binary-cache
+          echo "VCPKG_CACHE_FILES_RESTORED=$(find vcpkg-binary-cache -type f | wc -l | tr -d ' ')" >> "$GITHUB_ENV"
 
       - name: Export GitHub Actions cache environment variables
         uses: actions/github-script@v7
@@ -207,8 +212,24 @@ jobs:
             -DCYXWIZ_ENABLE_OPENCL=ON \
             -DCYXWIZ_ENABLE_NCCL=OFF
 
-      - name: Save vcpkg binary cache
+      # Save only when this run built packages the restored cache lacked. A new
+      # 1-2 GB copy from every run filled the repository's 10 GB cache and evicted
+      # the other jobs' caches (the Windows warning gate then rebuilt every
+      # dependency for 3 hours and ran out of time building the code).
+      - name: Check for new vcpkg packages
+        id: vcpkg-new
         if: always()
+        shell: bash
+        run: |
+          restored="${VCPKG_CACHE_FILES_RESTORED:-0}"
+          now=$( { find vcpkg-binary-cache -type f 2>/dev/null || true; } | wc -l | tr -d ' ')
+          echo "vcpkg binary cache: $restored files restored, $now now"
+          if [ "$now" -gt "$restored" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save vcpkg binary cache
+        if: ${{ always() && steps.vcpkg-new.outputs.changed == 'true' }}
         uses: actions/cache/save@v4
         with:
           path: vcpkg-binary-cache

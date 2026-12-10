@@ -85,7 +85,9 @@ jobs:
 
       - name: Prepare vcpkg binary cache
         shell: bash
-        run: mkdir -p vcpkg-binary-cache
+        run: |
+          mkdir -p vcpkg-binary-cache
+          echo "VCPKG_CACHE_FILES_RESTORED=$(find vcpkg-binary-cache -type f | wc -l | tr -d ' ')" >> "$GITHUB_ENV"
 
       - name: Use CI vcpkg manifest on Windows
         if: runner.os == 'Windows'
@@ -177,9 +179,25 @@ jobs:
             -DCYXWIZ_ENABLE_OPENCL=OFF \
             ${AF_DIR:+-DArrayFire_DIR="$AF_DIR"}
 
+      # Save only when this run built packages the restored cache lacked. A new
+      # 1-2 GB copy from every run filled the repository's 10 GB cache and evicted
+      # the other jobs' caches (the Windows warning gate then rebuilt every
+      # dependency for 3 hours and ran out of time building the code).
+      - name: Check for new vcpkg packages
+        id: vcpkg-new
+        if: ${{ always() && !cancelled() }}
+        shell: bash
+        run: |
+          restored="${VCPKG_CACHE_FILES_RESTORED:-0}"
+          now=$( { find vcpkg-binary-cache -type f 2>/dev/null || true; } | wc -l | tr -d ' ')
+          echo "vcpkg binary cache: $restored files restored, $now now"
+          if [ "$now" -gt "$restored" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
       # Before the build, so a compile failure or timeout keeps the dependencies.
       - name: Save vcpkg binary cache
-        if: ${{ always() && !cancelled() }}
+        if: ${{ always() && !cancelled() && steps.vcpkg-new.outputs.changed == 'true' }}
         uses: actions/cache/save@v4
         with:
           path: vcpkg-binary-cache
