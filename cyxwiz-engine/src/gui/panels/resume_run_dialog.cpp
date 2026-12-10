@@ -46,7 +46,7 @@ void ResumeRunDialog::Open(const std::filesystem::path& folder, const ResumeRunR
     }
     if (selected_.empty() && !list_.rows.empty()) selected_ = list_.rows.front().path.string();
     open_request_ = true;
-    spdlog::info("Resume a run: {} run(s) with a resume checkpoint in {}", list_.rows.size(), folder.string());
+    spdlog::info("Resume a run: {} resume checkpoint(s) in {}", list_.rows.size(), folder.string());
 }
 
 void ResumeRunDialog::Render() {

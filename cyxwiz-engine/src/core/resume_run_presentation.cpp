@@ -65,7 +65,7 @@ ResumeRunRequest ResumeRequestFromGraph(const std::vector<gui::MLNode>& nodes, c
 ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const ResumeRunRequest& now) {
     ResumeRunList list;
     list.folder = folder;
-    list.heading = "Runs of this graph that kept a resume checkpoint, in " + folder.string();
+    list.heading = "Resume checkpoints the runs of this graph kept, in " + folder.string();
     list.empty_text = "No run in " + folder.string() +
                       " kept a resume checkpoint. Train keeps one at each epoch end (Data Loader > Checkpoints > "
                       "Keep resume checkpoints), and Stop and keep a checkpoint keeps one where the run stops.";

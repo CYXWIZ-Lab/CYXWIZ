@@ -47,7 +47,7 @@ struct ResumeRunRow {
 
 struct ResumeRunList {
     std::filesystem::path folder;
-    std::string heading;     // "Runs of this graph that kept a resume checkpoint, in <folder>"
+    std::string heading;     // "Resume checkpoints the runs of this graph kept, in <folder>"
     std::string empty_text;  // shown when no row
     std::vector<ResumeRunRow> rows;  // newest first
 };

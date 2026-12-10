@@ -2666,9 +2666,16 @@ void TrainingPlotPanel::RenderTrainingStatus() {
     row.Next(0.0f);
     ui::Chip(header.pill.c_str(), state_colour);
     if (!header.status.empty()) {
-        row.Next(ImGui::CalcTextSize(header.status.c_str()).x);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(c.text, "%s", header.status.c_str());
+        const float status_width = ImGui::CalcTextSize(header.status.c_str()).x;
+        row.Next(status_width);
+        if (status_width > ImGui::GetContentRegionAvail().x) {
+            // Wider than the slot (a resumed run names the epochs its time
+            // covers): it wraps instead of being cut.
+            wrapped(c.text, header.status);
+        } else {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(c.text, "%s", header.status.c_str());
+        }
         ui::Tooltip(header.status_tooltip.c_str());
     }
     const char* pause_label = facts.paused ? ICON_FA_PLAY " Resume" : ICON_FA_PAUSE " Pause";
