@@ -212,7 +212,7 @@ struct RoleBatchers {
     // The run's label policy from its Train part (label_policy.h): the
     // classes and the loss's class weights; null when the run reads no class
     // label (TOFIX242 2.4c: the executor builds its loss from it).
-    std::shared_ptr<const LabelPolicy> labels;
+    std::shared_ptr<const LabelPolicy> labels{};
 };
 
 // Builds a run's role batchers on the training thread once Train knows the
