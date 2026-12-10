@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-10
 related:
   - overview.md
   - compute-path-standard.md
@@ -38,8 +38,8 @@ by the device the run targets:
 | Provider id | Serves | Selected when | Build option |
 | --- | --- | --- | --- |
 | ArrayFire (no provider) | Every layer, loss, optimizer and normalisation on every device, the CPU included (the CPU route is ArrayFire's CPU back end; there is no native CPU path) | Default for everything, and whatever no provider runs | always |
-| `cyxwiz.nvidia-cublas-cell` | Recurrent training (RNN, LSTM, GRU, stacked, bidirectional), Conv2D forward and backward, attention, and for RL the fused small networks (Dense + activations), PPO's sampling, loss and GAE and the joint Adam step, on CUDA | The run targets a CUDA device and the `cyxwiz-nvidia-provider` module is installed | `CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER` (OFF) |
-| `cyxwiz.opencl-cell` | Recurrent training, attention and Conv2D on OpenCL GPUs, and for RL the fused small networks, PPO's sampling, loss and GAE and the joint Adam step | The run targets an OpenCL GPU and the `cyxwiz-opencl-provider` module is installed; recurrent hidden size 16 or more; Conv2D kernel side 16 or less and at most 4,000,000,000 multiply-adds a launch, its backward only up to k x k x Cin x Cout 8,192 (`opencl_conv2d_limits.h`) | `CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER` (OFF); `CYXWIZ_ENABLE_OPENCL_CLBLAST` adds CLBlast GEMMs |
+| `cyxwiz.nvidia-cublas-cell` | Recurrent training (RNN, LSTM, GRU, stacked, bidirectional), Conv2D forward and backward, attention, the joint Adam step (plain Adam of graph training and of RL, up to 32 tensors), and for RL the fused small networks (Dense + activations) and PPO's sampling, loss and GAE, on CUDA | The run targets a CUDA device and the `cyxwiz-nvidia-provider` module is installed | `CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER` (OFF) |
+| `cyxwiz.opencl-cell` | Recurrent training, attention, Conv2D and the joint Adam step (plain Adam of graph training and of RL) on OpenCL GPUs, and for RL the fused small networks and PPO's sampling, loss and GAE | The run targets an OpenCL GPU and the `cyxwiz-opencl-provider` module is installed; recurrent hidden size 16 or more; Conv2D kernel side 16 or less and at most 4,000,000,000 multiply-adds a launch, its backward only up to k x k x Cin x Cout 8,192 (`opencl_conv2d_limits.h`) | `CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER` (OFF); `CYXWIZ_ENABLE_OPENCL_CLBLAST` adds CLBlast GEMMs |
 | `cyxwiz.oneapi-sycl-attention` | Fused attention on ArrayFire's oneAPI back end | The run targets a oneAPI device and `cyxwiz-oneapi-kernels` of this version is installed (on the library path, as a GPU pack's `runtime/` is, or beside `cyxwiz-backend`) | `CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER` (OFF) |
 
 Below a hidden size of 16 the OpenCL provider declines recurrent layers,
@@ -91,7 +91,7 @@ the matrix multiplies.
 - **Loading.** The provider registry loads it at start, by name (the pack's
   `runtime/` is on the Engine's library path), then from beside
   `cyxwiz-backend`. The module exports `cyxwiz_nvidia_provider_abi` (must
-  equal `CYXWIZ_NEURAL_PROVIDER_MODULE_ABI`, currently 4),
+  equal `CYXWIZ_NEURAL_PROVIDER_MODULE_ABI`, currently 5),
   `cyxwiz_nvidia_provider_register` and
   `cyxwiz_nvidia_provider_device_memory`. A missing module counts as not
   found: one Info log line per process in a build with the CUDA route, with

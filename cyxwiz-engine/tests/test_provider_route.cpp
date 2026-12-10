@@ -705,7 +705,7 @@ void TestRunTarget() {
 }
 
 // The Adam part of an RL run's compute path once the joint step failed on
-// its provider (rl::AdamPart, the latched branch): the optimizers step per
+// its provider (AdamPart, the latched branch): the optimizers step per
 // tensor from then on, so the part is ArrayFire with provider_latched and the
 // failure, even though the provider ran the step before.
 void TestAdamPartLatched() {
@@ -729,10 +729,10 @@ void TestAdamPartLatched() {
     const auto* entry = tally.Find("Adam", cyxwiz::NeuralOp::AdamStep, DeviceType::CPU);
     Check(ran && failed && entry && entry->ran == 1 && entry->failed == 1,
           "the joint Adam step ran on the provider once, then failed on it");
-    cyxwiz::rl::AdamRoute adam;
+    cyxwiz::AdamRoute adam;
     adam.together = false;  // what the learner sets after the failure
     adam.why = "the joint step failed";
-    const auto part = cyxwiz::rl::AdamPart(tally, DeviceType::CPU, adam);
+    const auto part = cyxwiz::AdamPart(tally, DeviceType::CPU, adam);
     Check(part && part->what == "Adam" && part->provider_id.empty() && !part->mixed &&
               part->reason == cyxwiz::BackendFallbackReasonName(cyxwiz::BackendFallbackReason::ProviderLatched) &&
               part->detail.find("the joint step failed on purpose") != std::string::npos &&
@@ -743,9 +743,25 @@ void TestAdamPartLatched() {
     const cyxwiz::NeuralDispatchTally refused_tally;
     (void)cyxwiz::DispatchNeuralProviderOp(request, "Adam", step(true));
     adam.why = "the optimizers' hyperparameters differ";
-    const auto refused = cyxwiz::rl::AdamPart(refused_tally, DeviceType::CPU, adam);
+    const auto refused = cyxwiz::AdamPart(refused_tally, DeviceType::CPU, adam);
     Check(refused && refused->provider_id.empty() && refused->reason.empty() && refused->detail == adam.why,
           "without a failure the part is per tensor with why, not latched");
+    // A model graph's run: the same latched part once the provider was asked
+    // (GraphAdamPart); a step refused before any provider call (more tensors
+    // than one launch takes) is outside the joint family: idle, with why
+    const auto graph_latched = cyxwiz::GraphAdamPart(tally, DeviceType::CPU, adam);
+    Check(graph_latched && !graph_latched->idle && graph_latched->provider_id.empty() &&
+              graph_latched->reason == cyxwiz::BackendFallbackReasonName(cyxwiz::BackendFallbackReason::ProviderLatched),
+          "a graph's joint step that failed on its provider is latched, not idle");
+    const cyxwiz::NeuralDispatchTally never_asked;
+    adam.why = "more than 32 tensors";
+    const auto outside = cyxwiz::GraphAdamPart(never_asked, DeviceType::CPU, adam);
+    Check(outside && outside->idle && outside->family == "joint_adam" &&
+              outside->detail.find("more than 32 tensors") != std::string::npos,
+          "a graph's step refused before any provider call is idle with why: " +
+              (outside ? outside->detail : std::string("no part")));
+    Check(!cyxwiz::GraphAdamPart(never_asked, DeviceType::CPU, cyxwiz::AdamRoute{}),
+          "a graph's joint step still on and never asked has no part yet");
     cyxwiz::NeuralProviderRegistry::Instance().UnregisterForTesting("cyxwiz.test-cpu-stub");
 }
 
@@ -856,12 +872,16 @@ void TestStrictPathPlan() {
     Check(!plan.IsStrictlyExecutable(), "Strict + path refuses a CUDA run whose provider is turned off");
     // Plain words for the person: the part, the path it should take, where it
     // would run, why and what to do. No family name, provider id or reason code.
-    Check(refusal == "The recurrent layer LSTM should run on the NVIDIA provider on CUDA, but would run on ArrayFire: "
-                     "Neural providers turned off. Unset CYXWIZ_DISABLE_NEURAL_PROVIDERS and start again to use them.",
+    // The graph's plain Adam is a provider part too (the joint Adam step)
+    Check(refusal == "The recurrent layer LSTM and the Adam step should run on the NVIDIA provider on CUDA, but would "
+                     "run on ArrayFire: Neural providers turned off. Unset CYXWIZ_DISABLE_NEURAL_PROVIDERS and start "
+                     "again to use them.",
           "the refusal in plain words: " + refusal);
     // The ids and the reason code are beside it, for the log
     Check(plan.StrictBlockerCodeSummary() ==
-              "LSTM family=recurrent expected=cyxwiz.nvidia-cublas-cell planned=arrayfire reason=provider_disabled",
+              "LSTM family=recurrent expected=cyxwiz.nvidia-cublas-cell planned=arrayfire reason=provider_disabled; "
+              "optimizer_update family=joint_adam expected=cyxwiz.nvidia-cublas-cell planned=arrayfire "
+              "reason=provider_disabled",
           "the refusal's codes: " + plan.StrictBlockerCodeSummary());
     Check(entry && entry->physical_device == "pci:test:0000:01:00.0" && entry->runtime_device == "cuda:0",
           "the entry carries the physical and the runtime-local device identity: " +
@@ -884,15 +904,18 @@ void TestStrictPathPlan() {
         Check(row != record.rows.end() && row->expected == "cyxwiz.nvidia-cublas-cell" && row->planned == "arrayfire" &&
                   row->ran == "arrayfire" && row->deviation && row->required && row->reason == "provider_disabled",
               "the record says what was expected, planned and ran, with the reason");
-        Check(record.Deviations() == 1 && record.OffExpectedPath() && record.requested_device == "cuda:0" &&
+        Check(record.Deviations() == 2 && record.OffExpectedPath() && record.requested_device == "cuda:0" &&
                   record.policy == "strict",
-              "one deviation, judged against the requested device, and worth a warning");
+              "two deviations (the LSTM, the Adam step), judged against the requested device, and worth a warning");
+        // The Adam step is named "Adam", as in a learner's record, not by its plan entry
         const std::string line = cyxwiz::ComputePathRecordLine(record);
-        Check(line == "Compute path off the expected path on CUDA (1 of 1 provider parts): LSTM: expected the NVIDIA "
-                      "provider, planned ArrayFire, ran ArrayFire: Neural providers turned off. Unset CYXWIZ_DISABLE_NEURAL_PROVIDERS and start again to use them.",
+        Check(line == "Compute path off the expected path on CUDA (2 of 2 provider parts): LSTM, Adam: expected the "
+                      "NVIDIA provider, planned ArrayFire, ran ArrayFire: Neural providers turned off. Unset "
+                      "CYXWIZ_DISABLE_NEURAL_PROVIDERS and start again to use them.",
               "the outcome line says so in plain words: " + line);
-        Check(cyxwiz::ComputePathRecordDeviationCodes(record) ==
-                  "LSTM: expected cyxwiz.nvidia-cublas-cell, planned ArrayFire, ran ArrayFire: provider_disabled: Neural providers turned off. Unset CYXWIZ_DISABLE_NEURAL_PROVIDERS and start again to use them.",
+        const std::string off = "expected cyxwiz.nvidia-cublas-cell, planned ArrayFire, ran ArrayFire: provider_disabled: "
+                                "Neural providers turned off. Unset CYXWIZ_DISABLE_NEURAL_PROVIDERS and start again to use them.";
+        Check(cyxwiz::ComputePathRecordDeviationCodes(record) == "LSTM: " + off + "; Adam: " + off,
               "and its ids and code are in the record's row text: " + cyxwiz::ComputePathRecordDeviationCodes(record));
         // The ArrayFire-only families are in the record too, as expected
         const auto loss = std::find_if(record.rows.begin(), record.rows.end(),
@@ -920,7 +943,7 @@ void TestStrictPathPlan() {
         const auto record = cyxwiz::JoinComputePathRecord(cyxwiz::BuildExecutionPlacementPlan(config, context), {},
                                                           context, true);
         const std::string line = cyxwiz::ComputePathRecordLine(record);
-        Check(record.Deviations() == 1 && !record.OffExpectedPath() && cyxwiz::ComputePathRecordViolations(record).empty() &&
+        Check(record.Deviations() == 2 && !record.OffExpectedPath() && cyxwiz::ComputePathRecordViolations(record).empty() &&
                   Contains(line, "without its experimental provider") && Contains(line, "(experimental)"),
               "an unused experimental provider is said, without a warning: " + line);
     }
@@ -940,7 +963,7 @@ void TestStrictPathPlan() {
               "a run that fell back to the CPU cannot pass by meeting the CPU's expectations: " +
                   (entry ? entry->path_reason + " " + entry->path_detail : std::string()));
         const auto record = cyxwiz::JoinComputePathRecord(plan, {}, context, true);
-        Check(record.requested_device == "cuda:0" && record.runtime_device == "cpu:0" && record.Deviations() == 1,
+        Check(record.requested_device == "cuda:0" && record.runtime_device == "cpu:0" && record.Deviations() == 2,
               "its record is judged against cuda and says it ran on the cpu");
     }
     cyxwiz::SetNeuralProvidersDisabledForTesting(false);
@@ -1027,9 +1050,12 @@ void TestRLPlan() {
           "on the CPU the PPO run's expected path is ArrayFire");
     plan = cyxwiz::BuildRLExecutionPlacementPlan(config, DeviceContext("arrayfire_opencl", ExecutionPolicy::StrictPath));
     Check(plan.IsStrictlyExecutable() && part(plan, "networks") &&
-              part(plan, "networks")->expected_path_status == "planned" &&
-              part(plan, "networks")->expected_path == "arrayfire",
-          "on OpenCL the fused kernels are planned: ArrayFire is today's expected path");
+              part(plan, "networks")->expected_path_status == "experimental" &&
+              part(plan, "networks")->expected_path == "cyxwiz.opencl-cell",
+          "on OpenCL the fused kernels are the experimental provider's: shown, never required: " +
+              (part(plan, "networks") ? part(plan, "networks")->expected_path + " " +
+                                            part(plan, "networks")->expected_path_status
+                                      : std::string("no networks part")));
 
     // Networks that are not a chain of Dense layers and fused activations
     // (here a Layer Norm) are outside the fused family: a graph's Dense
@@ -1253,8 +1279,11 @@ void TestUnplannedPart() {
 
     // An attention layer whose shapes are not known before the run keeps the
     // fused family, with nothing planned: no pre-run blocker, judged at the end
+    // (SGD: the layers alone are judged here; a graph's Adam is a provider
+    // part of its own, the joint Adam step)
     cyxwiz::TrainingConfiguration config;
     config.batch_size = 2;
+    config.optimizer_type = gui::NodeType::SGD;
     cyxwiz::CompiledLayer attention;
     attention.node_id = 41;
     attention.name = "Attention";
@@ -1277,6 +1306,7 @@ void TestUnplannedPart() {
               built.StrictBlockerSummary());
     // The same rule for a layer that reaches the plan without a compiler placement (the model-forward loop)
     cyxwiz::TrainingConfiguration bare = LstmConfig();
+    bare.optimizer_type = gui::NodeType::SGD;
     bare.backend_placements.clear();
     bare.layers[0].input_shape.clear();  // shapes not known
     built = cyxwiz::BuildExecutionPlacementPlan(bare, context);
@@ -1527,9 +1557,9 @@ void TestStrictPathNamesFailedCheck() {
               (entry ? entry->path_reason : std::string("no entry")));
     Check(!plan.IsStrictlyExecutable() &&
               plan.StrictBlockerSummary() ==
-                  "The recurrent layer LSTM should run on the NVIDIA provider on CUDA, but would run on ArrayFire: "
-                  "NVIDIA provider failed its check on this device. Preferences > Devices shows what failed and the "
-                  "fix; Verify again there once it is fixed.",
+                  "The recurrent layer LSTM and the Adam step should run on the NVIDIA provider on CUDA, but would "
+                  "run on ArrayFire: NVIDIA provider failed its check on this device. Preferences > Devices shows "
+                  "what failed and the fix; Verify again there once it is fixed.",
           "Strict + path refuses the run and names the failed check: " + plan.StrictBlockerSummary());
 }
 

@@ -1040,7 +1040,8 @@ MlpShapeArg MlpShapeOf(const mlp_contract::Chain& c, size_t& z_width, int& max_w
 // the squared gradients into one partial per block (a fixed grid, so the
 // order and the result do not change between runs); kernel 2 has every block
 // add the partials in the same order, take the clip scale, and update every
-// element. The tensor of an element comes from the offsets table.
+// element; block 0 also writes the norm when the call asks for it. The
+// tensor of an element comes from the offsets table.
 constexpr const char* kAdamKernelSource = R"(
 #define ADAM_MAXT 32
 #define ADAM_BLOCKS 64
@@ -1086,13 +1087,14 @@ extern "C" __global__ void cyxwiz_adam_sumsq(AdamTable t, float* __restrict__ pa
 
 extern "C" __global__ void cyxwiz_adam_apply(AdamTable t, const float* __restrict__ partial, int partials,
                                              float max_norm, float lr, float b1, float b2, float eps,
-                                             float bc1, float bc2) {
+                                             float bc1, float bc2, float* __restrict__ norm_out) {
   __shared__ float scale_sh;
   if (threadIdx.x == 0) {
     float scale = 1.0f;
     if (max_norm > 0.0f) {
       float sum = 0.0f;
       for (int b = 0; b < partials; ++b) sum += partial[b];
+      if (norm_out && blockIdx.x == 0) norm_out[0] = sqrtf(sum);
       // As torch's clip_grad_norm_: coef clamped at 1, a NaN kept (fminf would turn NaN into 1)
       const float coef = max_norm / (sqrtf(sum) + 1e-6f);
       scale = coef >= 1.0f ? 1.0f : coef;
@@ -2974,7 +2976,8 @@ private:
         }
         float lr = r.adam_learning_rate, b1 = r.adam_beta1, b2 = r.adam_beta2, eps = r.adam_epsilon;
         float bc1 = r.adam_bias_correction1, bc2 = r.adam_bias_correction2;
-        void* apply_args[] = {&table, &partial, &partials, &max_norm, &lr, &b1, &b2, &eps, &bc1, &bc2};
+        float* norm_out = adam_contract::WantsNorm(r, buffers) ? static_cast<float*>(out[3 * T].handle) : nullptr;
+        void* apply_args[] = {&table, &partial, &partials, &max_norm, &lr, &b1, &b2, &eps, &bc1, &bc2, &norm_out};
         if (cuLaunchKernel(device_state_.AdamApply(), kAdamBlocks, 1, 1, kAdamThreads, 1, 1, 0, stream, apply_args,
                            nullptr) != CUDA_SUCCESS) {
             return Fail(BackendFallbackReason::NvidiaProviderExecutionFailed, "adam_step launch failed");

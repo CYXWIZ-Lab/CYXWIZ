@@ -65,9 +65,9 @@ enum class GpuOperationFamily {
     //  - FusedMlp: a small Dense + activation chain run as whole-network
     //    kernels (the reinforcement learning networks); a graph's Dense
     //    layers stay DenseMatmul.
-    //  - JointAdam: one Adam step over all of a run's tensors (the
-    //    reinforcement learning learners); every other optimizer step stays
-    //    Optimizer.
+    //  - JointAdam: one Adam step over all of an update's tensors: plain
+    //    Adam, in a reinforcement learning learner or a model graph, up to
+    //    32 tensors; every other optimizer step stays Optimizer.
     //  - PpoSample, PpoLoss, PpoGae: PPO's sampling, minibatch loss and
     //    advantages.
     //  - DeviceProbe: the provider interface's own check op, in no model.
@@ -347,9 +347,9 @@ inline constexpr DeclaredComputePath kDeclaredComputePaths[] = {
     CYXWIZ_COMPUTE_PATH(FusedMlp, CUDA, NativeProvider, Nvidia, Shipped, Mlp, "cyxwiz-engine/tests/test_fused_mlp.cpp", "5.2x to 5.9x over the layers on ArrayFire at CartPole sizes", "Up to 8 Dense layers with a bias, an input up to 1,024 wide and layers up to 512 wide."),
     CYXWIZ_COMPUTE_PATH(FusedMlp, OPENCL, NativeProvider, Opencl, Experimental, Mlp, "cyxwiz-engine/tests/test_fused_mlp.cpp", "0.15 ms against 1.0 ms on ArrayFire for CartPole's two networks at a rollout step, 0.4 ms against 3.0 ms forward and backward at a 256-row minibatch, on a GTX 1050 Ti", "On an OpenCL GPU. Up to 8 Dense layers with a bias, an input up to 1,024 wide and layers up to 512 wide. Calls above 5,000,000 rows times weights stay on ArrayFire."),
     CYXWIZ_COMPUTE_PATH(FusedMlp, ONEAPI, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_mlp.cpp", "", "No provider is offered: ArrayFire runs it by design."),
-    // JointAdam: one Adam step over all of a learner's tensors
+    // JointAdam: one Adam step over all of an update's tensors (a learner's, a model graph's plain Adam)
     CYXWIZ_COMPUTE_PATH(JointAdam, CPU, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_adam.cpp", "", "Each optimizer steps tensor by tensor. No provider is offered."),
-    CYXWIZ_COMPUTE_PATH(JointAdam, CUDA, NativeProvider, Nvidia, Shipped, Adam, "cyxwiz-engine/tests/test_fused_adam.cpp", "two GPU launches for every tensor of an update, in place of several per tensor", "Plain Adam with the same settings for every tensor, up to 32 tensors."),
+    CYXWIZ_COMPUTE_PATH(JointAdam, CUDA, NativeProvider, Nvidia, Shipped, Adam, "cyxwiz-engine/tests/test_fused_adam.cpp", "one GPU launch for all of an update's tensors (two with clipping), in place of several per tensor", "Plain Adam with the same settings for every tensor, up to 32 tensors."),
     CYXWIZ_COMPUTE_PATH(JointAdam, OPENCL, NativeProvider, Opencl, Experimental, Adam, "cyxwiz-engine/tests/test_fused_adam.cpp", "0.95 ms against 6.2 ms on ArrayFire for CartPole's 12 tensors, clipped, on a GTX 1050 Ti", "On an OpenCL GPU. Plain Adam with the same settings for every tensor, up to 32 tensors."),
     CYXWIZ_COMPUTE_PATH(JointAdam, ONEAPI, DirectArrayFire, NoProvider, Shipped, NoReference, "cyxwiz-engine/tests/test_fused_adam.cpp", "", "Each optimizer steps tensor by tensor. No provider is offered."),
     // PpoSample, PpoLoss, PpoGae

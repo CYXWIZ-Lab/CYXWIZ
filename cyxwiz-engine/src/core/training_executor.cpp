@@ -943,9 +943,18 @@ void TrainingExecutor::Train(
     const NeuralDispatchTally compute_tally;
     const DeviceType bound_platform = NeuralTargetOfExecutionContext(execution_context).platform;
     const auto compute_record = [&](bool ended) {
-        return JoinComputePathRecord(execution_placement_plan,
-                                     ComputePathPartsFromTally(compute_tally.Entries(), bound_platform),
-                                     execution_context, ended);
+        std::vector<ComputePathPart> parts = ComputePathPartsFromTally(compute_tally.Entries(), bound_platform);
+        // The joint Adam step as the run's route tells it: a refusal before
+        // any provider call is not in the tally, and a step that went per
+        // tensor after provider calls is not a provider step
+        if (config_.optimizer_type == gui::NodeType::Adam) {
+            const std::string joint_adam = GpuOperationFamilyName(GpuOperationFamily::JointAdam);
+            parts.erase(std::remove_if(parts.begin(), parts.end(),
+                                       [&joint_adam](const ComputePathPart& p) { return p.family == joint_adam; }),
+                        parts.end());
+            if (auto adam = GraphAdamPart(compute_tally, bound_platform, joint_adam_)) parts.push_back(std::move(*adam));
+        }
+        return JoinComputePathRecord(execution_placement_plan, parts, execution_context, ended);
     };
     training_trace.RecordRuntimeEvent(
         "TrainingDevicePolicy",
@@ -1384,6 +1393,8 @@ void TrainingExecutor::Train(
     gradient_accumulation_weight_ = 0.0f;
     gradient_accumulation_device_weight_ = Tensor();
     gradient_accumulation_device_weight_initialized_ = false;
+    joint_adam_ = AdamRoute{};
+    pending_grad_norm_.reset();
 
     std::unique_ptr<CheckpointManager> checkpoint_manager;
     std::optional<TrainingSchedulerResumeState> best_scheduler_state;
@@ -1986,6 +1997,8 @@ void TrainingExecutor::Train(
         }
     }
 
+    // A run stopped between reported batches ends with its last step's norm
+    PublishGradNorm();
     TrainingMetrics final_metrics = GetMetrics();
 
     // Mark complete
@@ -2427,6 +2440,18 @@ void TrainingExecutor::BackwardBatch(
             " input_gradient=not_materialized");
 }
 
+void TrainingExecutor::PublishGradNorm() {
+    if (!pending_grad_norm_) return;
+    float norm = 0.0f;
+    {
+        const ScopedArrayFireHostSyncAttribution sync_attribution(
+            ArrayFireHostSyncCategory::MetricScalarReadback, "TrainingExecutor::GradNorm");
+        norm = pending_grad_norm_->ReadData<float>()[0];
+    }
+    pending_grad_norm_.reset();
+    UpdateMetrics([norm](TrainingMetrics& m) { m.grad_norm = norm; });
+}
+
 bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
     int epoch,
     int batch_num,
@@ -2521,6 +2546,8 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         }
         if (!force_step && gradient_accumulated_batches_ < grad_accum_steps) {
             record_accumulation();
+            // A reported batch shows the last step's norm
+            if (ShouldReportTrainingBatch(config_, batch_num, total_batches, force_step)) PublishGradNorm();
             return false;
         }
 
@@ -2566,9 +2593,18 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
                     std::chrono::steady_clock::now() - health_start).count());
         };
     }
-    const float norm = ApplyOptimizerStep(*model_, *optimizer_, averaged_grads, step_settings);
-    // With clipping on, the norm as computed: NaN and infinite ones too (they are not refused)
-    if (step_settings.grad_clip_norm > 0.0f) UpdateMetrics([norm](TrainingMetrics& m) { m.grad_norm = norm; });
+    // A plain Adam steps every tensor, with the clip, in one provider launch
+    // while the run's provider takes it (optimizer_step.h)
+    if (config_.optimizer_type == gui::NodeType::Adam) step_settings.joint_adam = &joint_adam_;
+    GradientNorm norm = ApplyOptimizerStep(*model_, *optimizer_, averaged_grads, step_settings);
+    // With clipping on, the norm as computed: NaN and infinite ones too (they
+    // are not refused). The joint step's stays on the device until a reported
+    // batch reads it.
+    if (step_settings.grad_clip_norm > 0.0f) {
+        pending_grad_norm_ = std::move(norm.device);
+        if (!pending_grad_norm_) UpdateMetrics([host = norm.host](TrainingMetrics& m) { m.grad_norm = host; });
+    }
+    if (ShouldReportTrainingBatch(config_, batch_num, total_batches, force_step)) PublishGradNorm();
     TrainingProfileStageFence();
     const auto optimizer_ms = std::chrono::duration<float, std::milli>(
         std::chrono::steady_clock::now() - optimizer_start).count();

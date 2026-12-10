@@ -664,6 +664,30 @@ int main() {
           "executable plan should declare optimizer state placement");
     Check(saw_optimizer_update,
           "executable plan should declare optimizer update placement");
+    {
+        // A plain Adam's update is the joint Adam family (every tensor in one
+        // launch where a provider takes it); the CPU has no provider for it,
+        // so ArrayFire is both its expected and its planned path. Every other
+        // optimizer's update is the optimizer family.
+        const auto update_of = [](const cyxwiz::ExecutionPlacementPlan& plan) {
+            const cyxwiz::BackendPlacementEntry* found = nullptr;
+            for (const auto& entry : plan.entries)
+                if (entry.node_name == "optimizer_update") found = &entry;
+            return found;
+        };
+        const auto* adam_update = update_of(dense_cpu_plan);
+        Check(adam_update && adam_update->compute_family == "joint_adam" &&
+                  adam_update->expected_path == "arrayfire" && adam_update->planned_path == "arrayfire",
+              "a plain Adam's update is the joint Adam family, on ArrayFire on the CPU: " +
+                  (adam_update ? adam_update->compute_family + " " + adam_update->planned_path : std::string("none")));
+        auto sgd_config = dense_config;
+        sgd_config.optimizer_type = gui::NodeType::SGD;
+        const auto sgd_plan = cyxwiz::BuildExecutionPlacementPlan(sgd_config, cpu_context);
+        const auto* sgd_update = update_of(sgd_plan);
+        Check(sgd_update && sgd_update->compute_family == "optimizer" && sgd_update->planned_path == "arrayfire" &&
+                  sgd_plan.IsStrictlyExecutable(),
+              "another optimizer's update stays the optimizer family, on ArrayFire");
+    }
 
     // SoftDice / Tversky / Jaccard run on ArrayFire only (58a94b3c): strict runs allow them.
     for (const auto loss : {gui::NodeType::SoftDiceLoss, gui::NodeType::TverskyLoss, gui::NodeType::JaccardLoss}) {

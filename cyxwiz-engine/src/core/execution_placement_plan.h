@@ -712,24 +712,62 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
               "selected ArrayFire backend."
             : "TrainingExecutor has no optimizer implementation for this "
               "node type."));
+    // A plain Adam steps every parameter tensor, with the clip, in one
+    // launch on the device's provider when one takes it (the joint Adam
+    // step, optimizer_step.h). Asked here for one tensor: the model's own
+    // count is known once it is built. A model with more tensors than one
+    // launch takes steps per tensor on ArrayFire, and its run's record says
+    // so (GraphAdamPart). Every other optimizer steps per tensor.
+    const bool joint_adam = config.optimizer_type == gui::NodeType::Adam;
+    LayerProviderSelection adam_provider;
+    if (joint_adam) {
+        NeuralOpRequest adam;
+        adam.op = NeuralOp::AdamStep;
+        adam.target = bound_target;
+        adam.device_resident = true;
+        adam.dtype = DataType::Float32;
+        adam.adam_tensors = 1;
+        adam.adam_learning_rate = config.learning_rate;
+        adam.adam_bias_correction1 = 1.0f - adam.adam_beta1;
+        adam.adam_bias_correction2 = 1.0f - adam.adam_beta2;
+        adam.adam_max_norm = config.grad_clip_norm > 0.0f ? config.grad_clip_norm : 0.0f;
+        adam_provider = SelectLayerProvider({adam});
+    }
+    const std::string adam_provider_id =
+        adam_provider.provider ? std::string(adam_provider.provider->ProviderId()) : std::string();
+    const bool adam_on_provider = !adam_provider_id.empty();
     AppendExecutionPlacement(plan, MakeExecutionPlacementEntry(
         config.optimizer_node_id >= 0 ? config.optimizer_node_id : -3007,
         "optimizer_update",
         "OptimizerUpdate." + optimizer_name,
         context,
-        supported_optimizer
-            ? ExecutionPlacementStatus::ArrayFire
-            : BackendPlacementStatus::Unsupported,
-        supported_optimizer
-            ? "optimizer_update_arrayfire"
-            : "optimizer_unsupported",
-        supported_optimizer ? backend : "unavailable",
-        supported_optimizer
-            ? "Parameter updates run on the selected ArrayFire backend."
-            : "TrainingExecutor has no optimizer implementation for this "
-              "node type."));
+        !supported_optimizer ? BackendPlacementStatus::Unsupported
+        : adam_on_provider   ? ExecutionPlacementStatus::Provider
+                             : ExecutionPlacementStatus::ArrayFire,
+        !supported_optimizer ? "optimizer_unsupported"
+        : adam_on_provider   ? BackendPlacementReason::NativeProviderSelected
+                             : "optimizer_update_arrayfire",
+        !supported_optimizer ? "unavailable" : adam_on_provider ? adam_provider_id : backend,
+        !supported_optimizer
+            ? "TrainingExecutor has no optimizer implementation for this "
+              "node type."
+        : adam_on_provider
+            ? "Adam steps every parameter tensor in one launch on the native provider " + adam_provider_id +
+                  " (up to " + std::to_string(NeuralOpRequest::kMaxAdamTensors) +
+                  " tensors; a larger model steps tensor by tensor on the selected ArrayFire backend)."
+            : "Parameter updates run on the selected ArrayFire backend." + adam_provider.note));
     if (supported_optimizer) {
-        StampComputePath(plan.entries.back(), GpuOperationFamily::Optimizer, requested_platform, "arrayfire");
+        BackendPlacementEntry& update = plan.entries.back();
+        if (joint_adam) {
+            update.missing_provider = adam_provider.missing_provider;
+            StampComputePath(update, GpuOperationFamily::JointAdam, requested_platform,
+                             adam_on_provider ? adam_provider_id : std::string("arrayfire"), adam_provider.reason,
+                             adam_provider.detail);
+            if (adam_on_provider)
+                update.runtime_device = NeuralProviderRuntimeDevice(adam_provider.provider.get(), bound_target);
+        } else {
+            StampComputePath(update, GpuOperationFamily::Optimizer, requested_platform, "arrayfire");
+        }
     }
     AppendExecutionPlacement(plan, MakeExecutionPlacementEntry(
         -3008,

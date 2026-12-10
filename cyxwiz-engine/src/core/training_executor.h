@@ -1,5 +1,6 @@
 #pragma once
 
+#include "compute_path_part.h"
 #include "executable_model.h"
 #include "graph_compiler.h"
 #include "layer_capture.h"
@@ -23,6 +24,7 @@
 #include <atomic>
 #include <mutex>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <chrono>
 #include <utility>
@@ -641,6 +643,13 @@ private:
     float gradient_accumulation_weight_ = 0.0f;
     Tensor gradient_accumulation_device_weight_;
     bool gradient_accumulation_device_weight_initialized_ = false;
+    // The run's joint Adam route (optimizer_step.h): tried for a plain Adam
+    // optimizer, off from its first refusal to the end of the run
+    AdamRoute joint_adam_;
+    // The joint step's gradient norm (clipping on), left on the device until
+    // a reported batch reads it into the metrics: no host read every step
+    std::optional<Tensor> pending_grad_norm_;
+    void PublishGradNorm();
 };
 
 } // namespace cyxwiz

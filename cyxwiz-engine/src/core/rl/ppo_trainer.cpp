@@ -237,9 +237,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
     auto* policy_adam = dynamic_cast<AdamOptimizer*>(policy_optimizer_.get());
     auto* value_adam = dynamic_cast<AdamOptimizer*>(value_optimizer_.get());
     auto* log_std_adam = dynamic_cast<AdamOptimizer*>(log_std_optimizer_.get());
-    AdamRoute adam_route;
-    adam_route.together = policy_adam && value_adam && log_std_adam;
-    if (!adam_route.together) adam_route.why = "only plain Adam steps together";
+    AdamRoute adam_route;  // an optimizer that is not plain Adam turns it off at the first step
     // x: the minibatch's input, to run the layers' own forward when the
     // fused backward fails (the layers have no forward of it cached)
     const auto backward = [this](IExecutableModel& model, std::unique_ptr<FusedMlp>& fused, const Tensor& x,
@@ -472,16 +470,11 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                         NoteJointAdamStep("PPO",
                                           policy_grads.size() + value_grads.size() + (discrete ? 0 : log_std_grads.size()),
                                           PpoAdamTensors(policy_params.size(), value_params.size(), !discrete));
-                        std::string why;
-                        if (AdamOptimizer::StepTogether(groups, config_.max_grad_norm, why)) {
+                        if (StepAdamTogether(adam_route, groups, config_.max_grad_norm, "PPO")) {
                             policy_->SetParameters(policy_params);
                             value_->SetParameters(value_params);
                             if (!discrete) log_std_ = log_std_params.at("log_std");
                             stepped = true;
-                        } else {
-                            adam_route.together = false;
-                            adam_route.why = why;
-                            spdlog::info("PPO: the optimizers step per tensor ({})", why);
                         }
                     }
                     // One global norm over every parameter, as one optimizer over all of them clips

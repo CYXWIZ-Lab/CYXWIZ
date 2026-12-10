@@ -18,6 +18,7 @@
 #include "core/graph_compiler_dataset_hooks.h"
 #include "../../cyxwiz-engine/tests/causal_lm_token_window_fixture.h"
 #include "../../cyxwiz-engine/tests/route_qualification_test_fixture.h"
+#include "../../cyxwiz-engine/tests/support/test_device_switch.h"
 #include "../src/node_client.h"
 #include "core/jwt_expiry.h"
 #include <httplib.h>
@@ -366,6 +367,10 @@ TEST_CASE("JobExecutionService - SendJob", "[p2p][job]") {
     }
 
     SECTION("Refused before start when the job does not fit the device") {
+        // The device's memory is known only on a GPU: the CPU test device hides them.
+        if (!cyxwiz::test::TestDeviceAllows(cyxwiz::DeviceType::CUDA) &&
+            !cyxwiz::test::TestDeviceAllows(cyxwiz::DeviceType::OPENCL))
+            SKIP("needs a GPU test device (CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda or opencl)");
         SendJobRequest request;
         request.set_job_id("test_job_007");
         auto* config = request.mutable_config();

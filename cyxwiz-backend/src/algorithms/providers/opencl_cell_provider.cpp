@@ -1089,16 +1089,18 @@ __kernel void cyx_adam_sumsq(ADAM_G(0), ADAM_G(1), ADAM_G(2), ADAM_G(3), ADAM_G(
 
 // Range [groups x local, tensors of this launch], work-groups [local, 1].
 // `partials` sums of squares from cyx_adam_sumsq when max_norm > 0 (else
-// none, and no clip). Unused tensors are null with a count of 0.
+// none, and no clip). Unused tensors are null with a count of 0. norm_out:
+// null, or where the first work-group writes the norm (one launch passes it).
 __kernel void cyx_adam_apply(ADAM_T(0), ADAM_T(1), ADAM_T(2), ADAM_T(3), ADAM_T(4), ADAM_T(5), ADAM_T(6), ADAM_T(7),
                              __global const float* partial, const int partials, const float max_norm, const float lr,
                              const float b1, const float b2, const float eps, const float bc1, const float bc2,
-                             __local float* sh) {
+                             __global float* norm_out, __local float* sh) {
     float scale = 1.0f;
     if (max_norm > 0.0f) {
         float s = 0.0f;
         for (int i = get_local_id(0); i < partials; i += get_local_size(0)) s += partial[i];
         const float sum = adam_group_sum(s, sh);
+        if (norm_out && get_group_id(0) == 0 && get_group_id(1) == 0 && get_local_id(0) == 0) norm_out[0] = sqrt(sum);
         // As torch's clip_grad_norm_: coef clamped at 1, a NaN kept (fmin would turn NaN into 1)
         const float coef = max_norm / (sqrt(sum) + 1e-6f);
         scale = coef >= 1.0f ? 1.0f : coef;
@@ -3285,6 +3287,8 @@ private:
             set_mem(kernels->partial);
             set(sizeof(int), &partials);
             for (const float* value : {&max_norm, &lr, &b1, &b2, &eps, &bc1, &bc2}) set(sizeof(float), value);
+            // The norm, once: from the first launch
+            set_mem(first == 0 && adam_contract::WantsNorm(r, buffers) ? mem(out[3 * tensors]) : nullptr);
             set(local * sizeof(float), nullptr);
             launch(std::min(kAdamApplyGroups, (most + local - 1) / local), here);
         }

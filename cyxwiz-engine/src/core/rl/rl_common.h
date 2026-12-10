@@ -94,28 +94,9 @@ using ComputePathPart = cyxwiz::ComputePathPart;
 // for the fused kernels on `device` (the forward and the backward together).
 ComputePathPart NetworksPart(const NetworkRoute& route);
 ComputePathPart NetworksPart(const NetworkRoute& route, const NeuralDispatchTally& tally, DeviceType device);
-// The part of an op that goes through the provider dispatch, from what the
-// run's tally counted on the run's device family: the provider when every
-// call ran there, ArrayFire with the last reason when none did, both when
-// some did. unasked: why it runs on ArrayFire when the dispatch was never asked.
-ComputePathPart DispatchedPart(const char* what, const NeuralDispatchTally& tally, const char* layer, NeuralOp op,
-                               DeviceType device, const std::string& unasked = {});
-// Whether a learner's optimizers step together in one provider launch (the
-// joint Adam step, AdamOptimizer::StepTogether), and why not once they do not.
-struct AdamRoute {
-    bool together = true;  // still tried: one launch while the provider takes it
-    std::string why;       // why the optimizers step per tensor, once they do
-};
-// The Adam part of a run's compute path, as PPO and the off-policy learners
-// report it: what the run's tally counted for the joint step on `device`.
-// Once the optimizers step per tensor it is ArrayFire with why, whatever ran
-// before: a joint step refused before any provider call (shapes, differing
-// hyperparameters, an optimizer that is not plain Adam) is never in the
-// tally, so the refusal itself makes the part, and CYXWIZ_EXPECT_PATH fails on
-// it. Nullopt only while the optimizers are still tried together and no step
-// has been asked for yet: nothing is known.
-// A joint step whose provider call failed is provider_latched.
-std::optional<ComputePathPart> AdamPart(const NeuralDispatchTally& tally, DeviceType device, const AdamRoute& adam);
+// An op's part through the dispatch, the joint Adam step's route and part, and
+// a latched provider's part are every run's: DispatchedPart, AdamRoute,
+// AdamPart and MarkProviderLatched (compute_path_part.h).
 // A learner tells the joint Adam step it really makes (`actual` tensors with a
 // gradient) beside the count the shared definition gives for it
 // (joint_adam_steps.h, which the run's placement plan asks the registry
@@ -124,10 +105,6 @@ std::optional<ComputePathPart> AdamPart(const NeuralDispatchTally& tally, Device
 void NoteJointAdamStep(const char* learner, size_t actual, size_t planned);
 // Test-only: how many joint Adam steps differed from their planned count in this process.
 long long JointAdamStepMismatchesForTesting();
-// A part whose provider this run's latch turned off after a failure: ArrayFire
-// from then on, reason provider_latched, the failure and "turned off for this
-// run after a provider failure" in its detail.
-void MarkProviderLatched(ComputePathPart& part);
 
 // "<networks>; Adam: <where>; PPO sample, PPO loss, PPO GAE: <where>". It
 // starts with the networks' text, so a path on the fused kernels starts with

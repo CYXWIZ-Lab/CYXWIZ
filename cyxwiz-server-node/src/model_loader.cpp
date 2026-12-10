@@ -11,8 +11,13 @@
 #ifdef CYXWIZ_HAS_ONNX
 #include <onnxruntime_cxx_api.h>
 #ifdef CYXWIZ_PLATFORM_WINDOWS
+// The build may define these already
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <Windows.h>
 // Helper to convert UTF-8 to wide string (replaces deprecated codecvt)
 static std::wstring Utf8ToWide(const std::string& utf8) {

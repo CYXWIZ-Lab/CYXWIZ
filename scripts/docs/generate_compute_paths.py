@@ -26,7 +26,7 @@ PAGE = REPO / "docs" / "reference" / "compute-paths-by-device.md"
 GENERATOR = "scripts/docs/generate_compute_paths.py"
 
 # The day the page's wording (this file) was last checked against the Engine.
-LAST_REVIEWED = "2026-12-02"
+LAST_REVIEWED = "2026-12-10"
 SINCE = "1.0.8"
 
 STRING = r'"((?:[^"\\]|\\.)*)"'
@@ -54,7 +54,7 @@ FAMILIES = [
     ("FusedAttention", "Attention with a declared mask (MultiHeadAttention with a causal or no mask, a decoder block's self-attention)", "attention with a declared mask"),
     ("Convolution2d", "Conv2D", "Conv2D"),
     ("FusedMlp", "Reinforcement learning networks (Dense layers and activations)", "reinforcement learning networks"),
-    ("JointAdam", "Reinforcement learning Adam step", "the reinforcement learning Adam step"),
+    ("JointAdam", "Adam step (plain Adam, in a model graph or a reinforcement learning run)", "the Adam step"),
     ("PpoSample", "PPO sampling", "PPO sampling"),
     ("PpoLoss", "PPO loss", "the PPO loss"),
     ("PpoGae", "PPO advantages (GAE)", "PPO advantages (GAE)"),
@@ -64,7 +64,7 @@ FAMILIES = [
     ("ConvolutionPooling", "Conv1D, Conv3D and pooling", "Conv1D, Conv3D and pooling"),
     ("Activation", "Activations", "activations"),
     ("Loss", "Losses", "losses"),
-    ("Optimizer", "Optimizers of a model graph", "the optimizers of a model graph"),
+    ("Optimizer", "Other optimizers of a model graph (SGD, AdamW, RMSprop, Adagrad, NAdam)", "the other optimizers of a model graph"),
     ("Reduction", "Reductions", "reductions"),
     ("Transform", "Transforms", "transforms"),
     ("GraphTensorOp", "Graph tensor operations (Add, Concatenate, Split)", "graph tensor operations (Add, Concatenate, Split)"),
