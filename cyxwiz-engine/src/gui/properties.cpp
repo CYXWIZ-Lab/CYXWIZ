@@ -733,17 +733,19 @@ void Properties::RenderFittedState(MLNode& node, const cyxwiz::properties_view::
     // What a state file holds, read once per file (it does not change: a
     // run writes a new file).
     static std::map<std::string, std::optional<fv::StateSummary>> summaries;
-    const auto& facts = node_editor_->GetNodeRunFacts();
     fv::Inputs in;
     in.node = &node;
     in.nodes = &node_editor_->GetNodes();
     in.links = &node_editor_->GetLinks();
-    in.last_state = [&facts](int id) -> std::optional<fv::StateSummary> {
-        const auto fact = facts.find(id);
-        if (fact == facts.end() || fact->second.fitted_state.empty()) return std::nullopt;
-        auto cached = summaries.find(fact->second.fitted_state);
-        if (cached == summaries.end())
-            cached = summaries.emplace(fact->second.fitted_state, fv::ReadStateSummary(fact->second.fitted_state)).first;
+    // The values the latest run saved or applied, whichever run it was (Execute
+    // Pipeline, a Plot's run, the steps training runs).
+    in.last_state = [nodes = in.nodes](int id) -> std::optional<fv::StateSummary> {
+        const auto n = std::find_if(nodes->begin(), nodes->end(), [id](const MLNode& m) { return m.id == id; });
+        if (n == nodes->end()) return std::nullopt;
+        const std::string path = cyxwiz::LatestFittedState(id, n->type);
+        if (path.empty()) return std::nullopt;
+        auto cached = summaries.find(path);
+        if (cached == summaries.end()) cached = summaries.emplace(path, fv::ReadStateSummary(path)).first;
         return cached->second;
     };
     const fv::View view = fv::Build(in);

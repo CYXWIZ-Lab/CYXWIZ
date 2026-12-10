@@ -3253,6 +3253,9 @@ void PipelineExecutor::RecordNodeRunFacts(const Node& node,
     facts.error = error;
     facts.written_path = written_path;
     facts.fitted_state = fitted_state;
+    // Properties shows the latest values of any run, this one's included.
+    if (!fitted_state.empty() && node.runtime_type)
+        NoteLatestFittedState(node.id, *node.runtime_type, fitted_state);
     if (const auto started = node_started_seconds_.find(node.id);
         started != node_started_seconds_.end()) {
         facts.seconds = now - started->second;

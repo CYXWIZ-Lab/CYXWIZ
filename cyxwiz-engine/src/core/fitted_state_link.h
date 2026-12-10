@@ -71,4 +71,14 @@ struct StateLinkIssue {
 std::vector<StateLinkIssue> CheckFittedStateLinks(const std::vector<gui::MLNode>& nodes,
                                                   const std::vector<gui::NodeLink>& links);
 
+// The fitted values the latest run saved or applied, per fitting node of the
+// open graph, whichever run it was: Execute Pipeline, a Plot's own run, the
+// steps a training or a test runs. Every pipeline run notes them as its nodes
+// finish; Properties reads them. `type` guards against another graph's node
+// with the same id: a different kind of node reads nothing.
+void NoteLatestFittedState(int node_id, gui::NodeType type, const std::string& path);
+std::string LatestFittedState(int node_id, gui::NodeType type);
+// The graph is replaced: its node ids start again.
+void ForgetLatestFittedStates();
+
 }  // namespace cyxwiz

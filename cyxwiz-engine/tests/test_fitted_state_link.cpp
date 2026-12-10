@@ -415,6 +415,23 @@ void CheckRun() {
     Expect(Column(Result(executor, 4), "visits"), Standardized({10, 20, 30, 60}, {10, 0}),
            "the test rows follow the refit");
 
+    // Properties reads the latest run's values, whichever run made them: here
+    // this executor's, then another one's (a Plot's own run).
+    Check(LatestFittedState(3, NodeType::StandardScaler) == facts[3].fitted_state, "the latest values: this run's");
+    Check(LatestFittedState(4, NodeType::StandardScaler) == facts[3].fitted_state,
+          "the test copy: the values it applied");
+    Check(LatestFittedState(3, NodeType::FillMissingValues).empty(), "another kind of node with that id reads nothing");
+    {
+        PipelineExecutor other;
+        other.SetArtifactRoot((dir / "artifacts").string());
+        Check(other.ExecutePipeline(scale.dump()), "another run of the graph: " + other.GetLastError());
+        const std::string latest = other.GetNodeRunFacts()[3].fitted_state;
+        Check(latest != facts[3].fitted_state && LatestFittedState(3, NodeType::StandardScaler) == latest,
+              "the other run's values are the latest");
+        ForgetLatestFittedStates();
+        Check(LatestFittedState(3, NodeType::StandardScaler).empty(), "a new graph starts with none");
+    }
+
     // The rules: rows on a State pin, and a scaler's State into a Missing Value.
     nlohmann::json rows_on_state = scale;
     rows_on_state["links"][2] = LinkJson(2, 0, 4, 1);

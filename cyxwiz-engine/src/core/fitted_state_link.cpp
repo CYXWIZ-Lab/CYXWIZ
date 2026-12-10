@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
+#include <mutex>
 
 namespace cyxwiz {
 
@@ -186,6 +188,42 @@ std::vector<StateLinkIssue> CheckFittedStateLinks(const std::vector<gui::MLNode>
         if (!words.empty()) issues.push_back({to->id, to->name, std::move(words)});
     }
     return issues;
+}
+
+namespace {
+
+struct LatestState {
+    NodeType type = NodeType::Unknown;
+    std::string path;
+};
+
+std::mutex& LatestMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::map<int, LatestState>& Latest() {
+    static std::map<int, LatestState> latest;
+    return latest;
+}
+
+}  // namespace
+
+void NoteLatestFittedState(int node_id, NodeType type, const std::string& path) {
+    if (path.empty()) return;
+    std::lock_guard<std::mutex> lock(LatestMutex());
+    Latest()[node_id] = {type, path};
+}
+
+std::string LatestFittedState(int node_id, NodeType type) {
+    std::lock_guard<std::mutex> lock(LatestMutex());
+    const auto it = Latest().find(node_id);
+    return it != Latest().end() && it->second.type == type ? it->second.path : std::string();
+}
+
+void ForgetLatestFittedStates() {
+    std::lock_guard<std::mutex> lock(LatestMutex());
+    Latest().clear();
 }
 
 }  // namespace cyxwiz
