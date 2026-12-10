@@ -304,6 +304,13 @@ void SkipUnlessTestDeviceAllows(DeviceType type, const std::string& why) {
     if (!TestDeviceAllows(type)) SkipTest(why + " (CYXWIZ_TEST_ARRAYFIRE_BACKEND=" + ProcessTestDevice().name + ")");
 }
 
+bool ActiveDeviceHasFloat64() {
+    const Device* device = Device::GetCurrentDevice();
+    if (device == nullptr) return true;
+    const DeviceInfo info = device->GetInfo();
+    return !info.supports_fp64_known || info.supports_fp64;
+}
+
 std::string RestoreTestDevice() {
     const std::optional<ActiveDevice>& wanted = SwitchDevice();
     if (!wanted) return {};

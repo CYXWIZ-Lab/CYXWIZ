@@ -6,6 +6,7 @@
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
 #include "algorithms/arrayfire_backend_utils.h"
+#include "../../cyxwiz-engine/tests/support/test_device_switch.h"
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -58,10 +59,13 @@ TEST_CASE("DenseLayer rejects invalid state before compute",
     cyxwiz::DenseLayer layer(3, 2, true);
     REQUIRE_THROWS_AS(
         layer.Backward(cyxwiz::Tensor::Ones({2, 2})), std::logic_error);
-    REQUIRE_THROWS_AS(
-        layer.Forward(cyxwiz::Tensor::Ones(
-            {2, 3}, cyxwiz::DataType::Float64)),
-        std::invalid_argument);
+    // A Float64 input cannot even be made on a device without float64.
+    if (cyxwiz::test::ActiveDeviceHasFloat64()) {
+        REQUIRE_THROWS_AS(
+            layer.Forward(cyxwiz::Tensor::Ones(
+                {2, 3}, cyxwiz::DataType::Float64)),
+            std::invalid_argument);
+    }
     REQUIRE_THROWS_AS(
         layer.Forward(cyxwiz::Tensor::Ones({2, 4})),
         std::invalid_argument);

@@ -10,7 +10,7 @@
 // the ArrayFire path), so the measurement is an upper bound of that peak. On
 // every route the estimate must stay under it; from below it is checked only
 // on the route it was calibrated on: CUDA with the NVIDIA provider serving
-// the step (GTX 1050 Ti, 2026-11-05: ResNet 1349 vs 1406 MB, BiLSTM 103 vs
+// every op of the step (GTX 1050 Ti, 2026-11-05: ResNet 1349 vs 1406 MB, BiLSTM 103 vs
 // 138 MB, decoder 56 vs 42 MB; ArrayFire's own Conv2D did not compile on that
 // GPU's CUDA, so the ResNet figure can only have come from the provider's
 // convolutions). The step's provider dispatches are counted
@@ -91,6 +91,7 @@ std::string ExampleText(const std::string& relative) {
 struct MeasuredStep {
     uint64_t bytes = 0;
     std::set<std::string> providers;  // the providers that ran an op of the step
+    std::set<std::string> fell_back;  // "layer op" a provider declined or failed (ArrayFire ran it)
 };
 
 // One training step on a full batch: growth of ArrayFire's allocation over
@@ -125,6 +126,7 @@ MeasuredStep MeasureStep(cyxwiz::BuiltExecutableModel& built, const cyxwiz::Trai
     step.bytes = after > before ? after - before : 0;
     for (const auto& entry : tally.Entries()) {
         if (entry.ran > 0 && !entry.provider_id.empty()) step.providers.insert(entry.provider_id);
+        if (entry.declined > 0 || entry.failed > 0) step.fell_back.insert(entry.layer + " " + entry.op);
     }
     return step;
 }
@@ -208,12 +210,16 @@ void RunChecked(const std::string& name, const std::string& relative, const std:
     std::string providers;
     for (const std::string& id : step.providers) providers += (providers.empty() ? "" : ", ") + id;
     const bool cuda = af::getActiveBackend() == AF_BACKEND_CUDA;
-    if (cuda && !step.providers.empty()) {
+    // The calibrated route: every op the step dispatched ran on a provider. One
+    // that fell back (a convolution ArrayFire ran) keeps its unfolded columns.
+    if (cuda && !step.providers.empty() && step.fell_back.empty()) {
         Check(ratio > 0.6, "within the measured step (CUDA, providers " + providers + "): " + numbers);
     } else {
         std::cout << "       not checked from below here: the estimate is calibrated on CUDA with the NVIDIA "
                      "provider, and this step ran "
-                  << (cuda ? "on CUDA through ArrayFire alone" : "on another back end")
+                  << (!cuda                    ? "on another back end"
+                      : step.providers.empty() ? "on CUDA through ArrayFire alone"
+                                               : "on CUDA with ops the provider passed to ArrayFire")
                   << ", where ArrayFire keeps the step's freed temporaries\n";
     }
 }
