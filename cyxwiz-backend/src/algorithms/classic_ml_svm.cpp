@@ -2,8 +2,9 @@
 // scikit-learn's SVC / SVR (libsvm): the dual is solved by SMO with libsvm's
 // second-order working set selection and update rules. The gradient, the box
 // masks and the kernel rows live on the device; each iteration brings back only
-// the two chosen indices and a few scalars. Kernel rows are computed on demand
-// (two per iteration), so memory stays O(n) and no n x n matrix is held.
+// the chosen pair and its few scalars, in one read. A problem of up to
+// kHeldKernelRows rows holds its kernel matrix (one product); a larger one
+// computes two kernel rows per iteration, so its memory stays O(n).
 //
 // SVC: one-vs-one over the sorted classes; the first class of each pair is +1,
 // and a pair's positive decision votes for it; the first class with the most
@@ -73,7 +74,10 @@ af::array KernelDiagonal(const af::array& data, const Kernel& k) {
     return af::constant(1.0, data.dims(0), data.type());
 }
 
-double At(const af::array& v, int i) { return af::sum<double>(v(i)); }
+// Rows up to which the dual holds its whole kernel matrix ([l, l]: 64 MB of
+// float32, 128 MB of float64 at 4,096). Larger problems compute two kernel
+// rows per iteration.
+constexpr dim_t kHeldKernelRows = 4096;
 
 // Variable t of the dual is data row t % rows (SVR has two variables per row).
 struct DualProblem {
@@ -92,15 +96,35 @@ struct DualSolution {
     bool converged = false;
 };
 
-// Q row of variable t [m]: y_t * y * K(row t % l, every row), tiled for SVR.
-af::array QRow(const DualProblem& prob, int t) {
-    const dim_t l = prob.data.dims(0);
-    const dim_t m = prob.y.dims(0);
-    const int row = static_cast<int>(t % l);
-    af::array k = KernelBlock(prob.data(row, af::span), prob.data, prob.kernel).T();  // [l]
-    if (m != l) k = af::tile(k, static_cast<unsigned>(m / l));
-    return prob.y_host[static_cast<size_t>(t)] * prob.y * k;
-}
+// Q rows of the dual: Q row of variable t [m] = y_t * y * K(row t % l, every
+// row), tiled for SVR. `t` is a device index ([1] u32, as af::max gives it),
+// so choosing a variable needs no read from the device.
+class QRows {
+public:
+    QRows(const DualProblem& prob) : prob_(prob) {
+        const dim_t l = prob.data.dims(0), m = prob.y.dims(0);
+        std::vector<unsigned> row_of(static_cast<size_t>(m));
+        for (dim_t t = 0; t < m; ++t) row_of[static_cast<size_t>(t)] = static_cast<unsigned>(t % l);
+        row_of_ = af::array(m, row_of.data());
+        if (l <= kHeldKernelRows) {
+            held_ = KernelBlock(prob.data, prob.data, prob.kernel);
+            held_.eval();
+        }
+    }
+    af::array operator()(const af::array& t) const {
+        const dim_t l = prob_.data.dims(0), m = prob_.y.dims(0);
+        const af::array row = af::lookup(row_of_, t);
+        af::array k = !held_.isempty() ? af::lookup(held_, row, 1)  // K is symmetric: column = row
+                                       : KernelBlock(af::lookup(prob_.data, row, 0), prob_.data, prob_.kernel).T();
+        if (m != l) k = af::tile(k, static_cast<unsigned>(m / l));
+        return af::tile(af::lookup(prob_.y, t), static_cast<unsigned>(m)) * prob_.y * k;
+    }
+
+private:
+    const DualProblem& prob_;
+    af::array row_of_;  // [m] u32: the data row of each variable
+    af::array held_;    // [l, l] the kernel matrix, when held
+};
 
 // libsvm Solver::Solve (no shrinking): min 0.5 a'Qa + p'a, 0 <= a <= C, y'a = 0.
 DualSolution SolveDual(const DualProblem& prob, double eps, const char* operation) {
@@ -119,47 +143,58 @@ DualSolution SolveDual(const DualProblem& prob, double eps, const char* operatio
     const af::array positive = prob.y > 0.0;
     const double inf = std::numeric_limits<double>::infinity();
     const int max_iter = std::max(10000000, m > INT_MAX / 100 ? INT_MAX : 100 * m);
+    const QRows q_row(prob);
+    const unsigned um = static_cast<unsigned>(m);
 
     DualSolution out;
     int iter = 0;
     while (iter < max_iter) {
         // Working set: i maximises -y G over I_up; j minimises the second-order
-        // objective over I_low (libsvm select_working_set).
+        // objective over I_low (libsvm select_working_set). All on the device;
+        // one read brings back i, j and the scalars the update needs.
         const af::array at_upper = alpha >= C;
         const af::array at_lower = alpha <= 0.0;
         const af::array in_up = (positive && !at_upper) || (!positive && !at_lower);
         const af::array in_low = (positive && !at_lower) || (!positive && !at_upper);
-        const af::array minus_yg = -prob.y * grad;
-        af::array g_max_value, i_index;
-        af::max(g_max_value, i_index, af::select(in_up, minus_yg, -inf));
-        const double g_max = af::sum<double>(g_max_value);
-        const int i = static_cast<int>(af::sum<unsigned>(i_index));
-        if (!std::isfinite(g_max)) {
-            out.converged = true;
-            break;
-        }
-        const af::array q_i = QRow(prob, i);
         const af::array yg = prob.y * grad;
-        const double g_max2 = af::max<double>(af::select(in_low, yg, -inf));
-        const af::array grad_diff = g_max + yg;
+        af::array g_max_value, i_index;
+        af::max(g_max_value, i_index, af::select(in_up, -yg, -inf));
+        const af::array q_i = q_row(i_index);
+        const af::array g_max2_value = af::max(af::select(in_low, yg, -inf));
+        const af::array grad_diff = af::tile(g_max_value, um) + yg;
         // a = K_ii + K_tt - 2 K_it, from Q: Q_it = y_i y_t K_it.
-        af::array curvature = qd[static_cast<size_t>(i)] + diag - 2.0 * prob.y_host[static_cast<size_t>(i)] * prob.y * q_i;
+        af::array curvature = af::tile(af::lookup(diag, i_index), um) + diag -
+                              2.0 * af::tile(af::lookup(prob.y, i_index), um) * prob.y * q_i;
         curvature = af::select(curvature <= 0.0, kTau, curvature);
         const af::array objective =
             af::select(in_low && grad_diff > 0.0, -(grad_diff * grad_diff) / curvature, inf);
         af::array obj_min, j_index;
         af::min(obj_min, j_index, objective);
-        if (g_max + g_max2 < eps || !std::isfinite(af::sum<double>(obj_min))) {
+        const af::array picked = af::join(0, i_index, j_index);
+        const af::array scalars = af::join(0, af::join(0, g_max_value, g_max2_value, obj_min),
+                                           af::lookup(grad, picked), af::lookup(q_i, j_index));
+        picked.eval();  // u32 and the float type: af::eval takes one type at a time
+        scalars.eval();
+        unsigned ij[2];
+        MaterializeArrayFireToHost(picked, ij, ArrayFireHostSyncCategory::OutputMaterialization, operation,
+                                   "arrayfire_column_major");
+        const std::vector<double> s = DeviceToHostValues(scalars, operation);
+        const double g_max = s[0], g_max2 = s[1];
+        if (!std::isfinite(g_max)) {
             out.converged = true;
             break;
         }
-        const int j = static_cast<int>(af::sum<unsigned>(j_index));
+        if (g_max + g_max2 < eps || !std::isfinite(s[2])) {
+            out.converged = true;
+            break;
+        }
+        const int i = static_cast<int>(ij[0]), j = static_cast<int>(ij[1]);
         ++iter;
 
         // Two-variable update (libsvm Solver::Solve), box C for every variable.
-        const af::array q_j = QRow(prob, j);
+        const af::array q_j = q_row(j_index);
         const double y_i = prob.y_host[static_cast<size_t>(i)], y_j = prob.y_host[static_cast<size_t>(j)];
-        const double g_i = At(grad, i), g_j = At(grad, j), q_ij = At(q_i, j);
+        const double g_i = s[3], g_j = s[4], q_ij = s[5];
         const double old_i = alpha_host[static_cast<size_t>(i)], old_j = alpha_host[static_cast<size_t>(j)];
         double a_i = old_i, a_j = old_j;
         if (y_i != y_j) {

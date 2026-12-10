@@ -9279,6 +9279,15 @@ if(WIN32)
 endif()
 set_target_properties(bench_time_series_long PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# How long the SVM classifier takes to fit the decision boundary example's sets (prints; not a check).
+add_executable(bench_svm_classifier tests/bench_svm_classifier.cpp)
+target_include_directories(bench_svm_classifier PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(bench_svm_classifier PRIVATE cyxwiz-backend)
+if(WIN32)
+    target_compile_definitions(bench_svm_classifier PRIVATE NOMINMAX)
+endif()
+set_target_properties(bench_svm_classifier PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 
 # Data Studio > Explore > Series and Forecast (TOFIX129 D6): reading, steps, periods, the held-out check, words.
 add_executable(test_series_explore tests/test_series_explore.cpp
