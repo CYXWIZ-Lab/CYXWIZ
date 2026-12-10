@@ -75,6 +75,20 @@ bool IsArrayFireBackendBuilt(DeviceType type) {
     }
 }
 
+// ArrayFire loads each backend's library when it starts. A backend whose
+// library it could not load (not installed, as CUDA or OpenCL on a CPU-only
+// PC, or its devices hidden) is reported here rather than by af::setBackend
+// failing: that error carries a stack trace, and building one on Windows
+// fetched system .pdb files into a sym/ folder under the working folder (the
+// install folder on a fresh CI runner).
+bool IsArrayFireBackendLoaded(af::Backend backend) {
+    try {
+        return (af::getAvailableBackends() & backend) != 0;
+    } catch (const af::exception&) {
+        return false;
+    }
+}
+
 DeviceType DeviceTypeFromArrayFireBackend(af::Backend backend) {
     switch (backend) {
         case AF_BACKEND_CUDA: return DeviceType::CUDA;
@@ -89,6 +103,20 @@ DeviceType DeviceTypeFromArrayFireBackend(af::Backend backend) {
 const char* ArrayFireErrorName(af_err error) {
     const char* name = af_err_to_string(error);
     return name != nullptr ? name : "unknown ArrayFire error";
+}
+
+// A failed activation records its error and the backend and device ArrayFire
+// still has active.
+void RecordActivationFailure(DeviceActivationResult& result, af_err error) {
+    result.error_code = static_cast<int>(error);
+    result.message = ArrayFireErrorName(error);
+    try {
+        result.effective_type =
+            DeviceTypeFromArrayFireBackend(af::getActiveBackend());
+        result.effective_device_id = af::getDevice();
+    } catch (const af::exception&) {
+        // The failed stage and error remain authoritative.
+    }
 }
 
 class ScopedArrayFireDeviceState {
@@ -273,6 +301,9 @@ public:
         if (!TryGetArrayFireBackend(type, backend) ||
             !IsArrayFireBackendBuilt(type)) {
             return {false, 0, "ArrayFire backend is not enabled in this build"};
+        }
+        if (!IsArrayFireBackendLoaded(backend)) {
+            return {false, static_cast<int>(AF_ERR_LOAD_LIB), ArrayFireErrorName(AF_ERR_LOAD_LIB)};
         }
         try {
             af::setBackend(backend);
@@ -472,6 +503,7 @@ DeviceInfo Device::GetInfo() const {
     af::Backend backend = AF_BACKEND_DEFAULT;
     if (TryGetArrayFireBackend(type_, backend) &&
         IsArrayFireBackendBuilt(type_)) {
+        if (!IsArrayFireBackendLoaded(backend)) return info;
         ScopedArrayFireDeviceState restore_state;
         try {
             af::setBackend(backend);
@@ -514,6 +546,11 @@ DeviceActivationResult Device::ActivateExact(bool validate_execution) const {
             "Requested ArrayFire backend is not enabled in this build";
         return result;
     }
+    if (!IsArrayFireBackendLoaded(backend)) {
+        result.stage = DeviceActivationStage::BackendSelection;
+        RecordActivationFailure(result, AF_ERR_LOAD_LIB);
+        return result;
+    }
     ScopedArrayFireDeviceState restore_on_failure;
 
     try {
@@ -553,15 +590,7 @@ DeviceActivationResult Device::ActivateExact(bool validate_execution) const {
         result.message = "Requested ArrayFire backend/device activated";
         restore_on_failure.Dismiss();
     } catch (af::exception& error) {
-        result.error_code = static_cast<int>(error.err());
-        result.message = ArrayFireErrorName(error.err());
-        try {
-            result.effective_type =
-                DeviceTypeFromArrayFireBackend(af::getActiveBackend());
-            result.effective_device_id = af::getDevice();
-        } catch (const af::exception&) {
-            // The failed stage and error remain authoritative.
-        }
+        RecordActivationFailure(result, error.err());
     }
 
     return result;
