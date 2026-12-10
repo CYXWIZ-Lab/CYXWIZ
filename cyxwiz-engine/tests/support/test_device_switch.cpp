@@ -13,6 +13,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -168,6 +169,37 @@ std::string UnavailableReason(const TestDeviceRequest& request, const DeviceActi
     return reason.empty() ? activation.message : reason;
 }
 
+// ArrayFire's backend and device on the controlling thread and the process
+// device record, as the switch left them before main().
+struct ActiveDevice {
+    af::Backend backend = AF_BACKEND_CPU;
+    int device = 0;
+    std::optional<ProcessDeviceSelection> process;
+};
+
+ActiveDevice ReadActiveDevice() {
+    ActiveDevice active;
+    active.backend = af::getActiveBackend();
+    active.device = af::getDevice();
+    active.process = Device::GetProcessDevice();
+    return active;
+}
+
+std::optional<ActiveDevice>& SwitchDevice() {
+    static std::optional<ActiveDevice> device;
+    return device;
+}
+
+const char* DeviceTypeName(DeviceType type) {
+    switch (type) {
+        case DeviceType::CUDA: return "cuda";
+        case DeviceType::OPENCL: return "opencl";
+        case DeviceType::ONEAPI: return "oneapi";
+        case DeviceType::CPU: return "cpu";
+        default: return "unknown";
+    }
+}
+
 class TestDeviceStartup {
 public:
     TestDeviceStartup() {
@@ -183,6 +215,7 @@ public:
                          current ? BackendName(af::getActiveBackend()) : "unknown", info.name.c_str(),
                          PrecisionName(info));
             std::fflush(stderr);
+            if (current) SwitchDevice() = ReadActiveDevice();
             return;
         }
 
@@ -209,6 +242,7 @@ public:
             }
         }
         Device::RecordProcessDevice(request.type, request.id);
+        SwitchDevice() = ReadActiveDevice();
         const DeviceInfo info = Device(request.type, request.id).GetInfo();
         std::fprintf(stderr, "test device: %s %s (%s)\n", request.name.c_str(), info.name.c_str(),
                      PrecisionName(info));
@@ -268,6 +302,35 @@ void SkipTest(const std::string& why) {
 
 void SkipUnlessTestDeviceAllows(DeviceType type, const std::string& why) {
     if (!TestDeviceAllows(type)) SkipTest(why + " (CYXWIZ_TEST_ARRAYFIRE_BACKEND=" + ProcessTestDevice().name + ")");
+}
+
+std::string RestoreTestDevice() {
+    const std::optional<ActiveDevice>& wanted = SwitchDevice();
+    if (!wanted) return {};
+    std::string changed;
+    const auto add = [&changed](const std::string& part) {
+        changed += (changed.empty() ? "" : ", ") + part;
+    };
+    try {
+        const ActiveDevice now = ReadActiveDevice();
+        if (now.backend != wanted->backend || now.device != wanted->device) {
+            add(std::string(BackendName(now.backend)) + " device " + std::to_string(now.device));
+            af::setBackend(wanted->backend);
+            af::setDevice(wanted->device);
+        }
+        // `default` records no process device, and a record cannot be taken
+        // back: only a different one is put back.
+        if (wanted->process && (!now.process || now.process->type != wanted->process->type ||
+                                now.process->device_id != wanted->process->device_id)) {
+            add(now.process ? std::string("process device ") + DeviceTypeName(now.process->type) + " " +
+                                  std::to_string(now.process->device_id)
+                            : std::string("no process device"));
+            Device::RecordProcessDevice(wanted->process->type, wanted->process->device_id);
+        }
+    } catch (const af::exception& error) {
+        add(std::string("and the switch's device could not be put back: ") + error.what());
+    }
+    return changed;
 }
 
 }  // namespace cyxwiz::test

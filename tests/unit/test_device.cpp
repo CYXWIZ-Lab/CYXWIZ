@@ -31,10 +31,14 @@
 #include <arrayfire.h>
 
 namespace {
+// ArrayFire's backend and device, and the process device record (a committed
+// selection records its device even when a run then falls back), as they
+// were when the case began.
 class ArrayFireStateGuard {
 public:
     ArrayFireStateGuard()
-        : backend_(af::getActiveBackend()), device_(af::getDevice()) {}
+        : backend_(af::getActiveBackend()), device_(af::getDevice()),
+          process_(cyxwiz::Device::GetProcessDevice()) {}
 
     ~ArrayFireStateGuard() {
         try {
@@ -42,11 +46,13 @@ public:
             af::setDevice(device_);
         } catch (af::exception&) {
         }
+        if (process_) cyxwiz::Device::RecordProcessDevice(process_->type, process_->device_id);
     }
 
 private:
     af::Backend backend_;
     int device_;
+    std::optional<cyxwiz::ProcessDeviceSelection> process_;
 };
 
 // The test device switch hides oneAPI from this process unless it names

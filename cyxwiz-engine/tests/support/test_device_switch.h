@@ -60,4 +60,13 @@ bool TestDeviceAllows(DeviceType type);
 // Skips the test unless the switch allows `type` (see TestDeviceAllows).
 void SkipUnlessTestDeviceAllows(DeviceType type, const std::string& why);
 
+// Puts the switch's device back on the calling thread: ArrayFire's backend
+// and device as they were when the switch activated them before main(), and
+// the process device record. Returns what was there instead ("opencl device
+// 0", "process device cpu 0"), or an empty string when nothing had changed.
+// A suite of many cases calls it around each one (tests/unit/test_main.cpp),
+// so a case that activates another device cannot run the cases after it
+// there.
+std::string RestoreTestDevice();
+
 }  // namespace cyxwiz::test

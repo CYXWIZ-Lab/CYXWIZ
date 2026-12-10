@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-10
 related:
   - test-index.md
   - parity-oracle.md
@@ -165,6 +165,19 @@ How it works:
   `ENVIRONMENT` or the one ctest runs with). So a program that ships and has
   no switch of its own, such as `cyxwiz-plugin-check` started by a test
   script, also stays off the hidden GPUs. It prints no `test device:` line.
+
+In `cyxwiz-tests` (and the other Catch2 programs that use
+`tests/unit/test_main.cpp`) a listener puts the switch's device back before
+each case (`RestoreTestDevice()`): a case that activates another device or
+records another process device does not change where the next case runs.
+When a case left something else active, the listener names it on stderr:
+
+```text
+test device: "<case>" left process device cuda 0 active; the switch's device is back
+```
+
+Such a line points at a case that does not restore what it changed; fix the
+case.
 
 A test reads the switch through `test_device_switch.h`
 (`ProcessTestDevice()`, `TestDeviceAllows(type)`), never from the
