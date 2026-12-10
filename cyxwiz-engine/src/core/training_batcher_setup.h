@@ -176,7 +176,7 @@ size_t RunClassOutputs(const TrainingConfiguration& config);
 // part (`parts`, one per row: 0 Train, 1 Validation, 2 Test) is 0, the other
 // parts checked against it; every row is Train when `parts` is empty. Null
 // when the run asks for none (RunLabelMode), the column is missing, or a
-// binary loss reads a number column (its values are the targets). Throws
+// binary loss's number targets are 0..1 (read as they are). Throws
 // std::runtime_error with the reason (label_policy.h).
 std::shared_ptr<const LabelPolicy> TableLabelPolicy(const TrainingConfiguration& config,
                                                     const std::shared_ptr<arrow::Table>& table,

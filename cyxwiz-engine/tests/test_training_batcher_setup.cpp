@@ -1502,6 +1502,117 @@ void TestTextLabelsEveryTargetForm(const std::filesystem::path& work_dir) {
     std::filesystem::remove(parquet_path, ignored);
 }
 
+// A binary loss's number labels through the policy (TOFIX242 2.7d), in
+// memory and on disk: 0..1 kept (0 / 1 and probabilities, as BCE takes them);
+// two whole values otherwise numbered in number order ({1, 2} and -1 / +1
+// read 0 and 1); anything else refused naming the values. Text no / yes as
+// before. PyTorch (2.10): BCELoss refuses a target 2 ("all elements of target
+// should be between 0 and 1"); BCEWithLogitsLoss takes it and returns 0.5043
+// for these logits, so the Engine refuses it instead of training on it. The
+// losses below on the mapped targets are torch's BCEWithLogitsLoss on logits
+// 0.1, 0.3, 0.5, 0.1.
+void TestBinaryNumberLabels(const std::filesystem::path& work_dir) {
+    int failures = 0;
+    const auto expect = [&failures](bool condition, const std::string& message) {
+        if (!condition) {
+            std::cerr << "FAIL: " << message << "\n";
+            ++failures;
+        }
+    };
+    struct Case {
+        std::string name;
+        std::vector<double> labels;
+        std::vector<float> targets;  // empty: refused
+        float torch_loss;            // BCEWithLogitsLoss on the targets
+        std::string refusal;         // words of the refusal
+    };
+    const std::vector<Case> cases = {
+        {"{1, 2}", {1, 2, 1, 2}, {0, 1, 0, 1}, 0.7293063402175903f, ""},
+        {"-1 / +1", {-1, 1, 1, -1}, {0, 1, 1, 0}, 0.6293063759803772f, ""},
+        {"{0, 0.3, 1} kept", {0, 0.3, 1, 0}, {0, 0.3f, 1, 0}, 0.6818063855171204f, ""},
+        {"{0, 1, 2}", {0, 1, 2, 0}, {}, 0.0f, "0, 1, 2"},
+        {"{0, 0.5, 2}", {0, 0.5, 2, 0}, {}, 0.0f, "0, 2, 0.5"},
+    };
+    for (const Case& c : cases) {
+        arrow::DoubleBuilder labels;
+        (void)labels.AppendValues(c.labels);
+        std::shared_ptr<arrow::Array> label_array;
+        (void)labels.Finish(&label_array);
+        auto schema = arrow::schema({arrow::field("x0", arrow::float32()), arrow::field("y", arrow::float64())});
+        auto table = arrow::Table::Make(schema, {FinishFloatArray({0.5f, -1.0f, 2.0f, 0.25f}), label_array}, 4);
+        auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "binary_numbers");
+        const std::filesystem::path parquet_path = work_dir / "cyxwiz_binary_numbers.parquet";
+        expect(dataset->ExportParquet(parquet_path.string()), c.name + ": exports to Parquet");
+        auto parquet = cyxwiz::ParquetBackedDataset::Open(parquet_path.string(), "binary_numbers_parquet");
+        for (const gui::NodeType loss_type : {gui::NodeType::BCEWithLogits, gui::NodeType::BCELoss}) {
+            const std::string what = c.name + (loss_type == gui::NodeType::BCELoss ? " (BCE)" : " (BCE with Logits)");
+            auto config = MakeConfig();
+            MarkLabelColumnTarget(config, "y");
+            config.train_ratio = 1.0f;
+            config.val_ratio = 0.0f;
+            config.output_size = 1;
+            config.loss_type = loss_type;
+            std::string error;
+            std::vector<float> memory_targets, disk_targets;
+            try {
+                auto arrow_set = cyxwiz::BuildArrowTrainingBatchers(config, dataset, "y", /*batch_size=*/4);
+                auto parquet_set = cyxwiz::BuildParquetTrainingBatchers(config, parquet, "y", /*batch_size=*/4);
+                memory_targets = BatchTargets(arrow_set.train->GetNextBatch());
+                disk_targets = BatchTargets(parquet_set.train->GetNextBatch());
+            } catch (const std::exception& e) {
+                error = e.what();
+            }
+            const auto text = [](const std::vector<float>& values) {
+                std::string out;
+                for (float v : values) out += (out.empty() ? "" : ", ") + std::to_string(v);
+                return out;
+            };
+            if (c.targets.empty()) {
+                expect(error.find(c.refusal) != std::string::npos && error.find("'y'") != std::string::npos,
+                       what + ": refused naming the column and " + c.refusal + " (got '" + error + "'; targets " +
+                           text(memory_targets) + ")");
+                continue;
+            }
+            expect(error.empty(), what + ": builds (" + error + ")");
+            expect(memory_targets == c.targets, what + ": in memory reads " + text(c.targets) + " (got " +
+                                                    text(memory_targets) + ")");
+            expect(disk_targets == c.targets, what + ": on disk reads " + text(c.targets) + " (got " +
+                                                  text(disk_targets) + ")");
+            if (loss_type == gui::NodeType::BCEWithLogits && memory_targets == c.targets) {
+                const std::vector<float> logits = {0.1f, 0.3f, 0.5f, 0.1f};
+                const cyxwiz::Tensor predictions({4, 1}, logits.data());
+                const cyxwiz::Tensor targets({4, 1}, memory_targets.data());
+                auto loss = cyxwiz::BuildLossFromConfig(config);
+                const float value = loss->Forward(predictions, targets).Data<float>()[0];
+                expect(std::fabs(value - c.torch_loss) <= 1e-6f,
+                       what + ": BCEWithLogits loss " + std::to_string(value) + " equals PyTorch's " +
+                           std::to_string(c.torch_loss));
+            }
+        }
+        parquet.reset();
+        std::error_code ignored;
+        std::filesystem::remove(parquet_path, ignored);
+    }
+    // Text no / yes: as before (0, 1).
+    {
+        auto policy_config = MakeConfig();
+        MarkLabelColumnTarget(policy_config, "y");
+        policy_config.output_size = 1;
+        policy_config.loss_type = gui::NodeType::BCEWithLogits;
+        arrow::StringBuilder texts;
+        (void)texts.AppendValues(std::vector<std::string>{"no", "yes", "yes"});
+        std::shared_ptr<arrow::Array> array;
+        (void)texts.Finish(&array);
+        const auto table = arrow::Table::Make(arrow::schema({arrow::field("y", arrow::utf8())}), {array}, 3);
+        const auto policy = cyxwiz::TableLabelPolicy(policy_config, table, "y");
+        expect(policy && policy->classes == std::vector<std::string>({"no", "yes"}), "text no / yes: two classes");
+    }
+    if (failures > 0) {
+        std::cerr << failures << " binary number label check(s) failed\n";
+        std::exit(1);
+    }
+}
+
 // One label policy per run, from the Train rows (TOFIX242 2.4b, TAB-04): a
 // class label is a whole number or a text; whole numbers that are not 0..K-1
 // are numbered in number order (owner Q13); a class that only Validation or
@@ -3072,6 +3183,7 @@ int main(int argc, char** argv) {
     TestTextLabels(fs::temp_directory_path());
     TestTextLabelsEveryTargetForm(fs::temp_directory_path());
     TestLabelPolicyForTables(fs::temp_directory_path());
+    TestBinaryNumberLabels(fs::temp_directory_path());
     TestLabelClassCount();
     TestSplitCountsAcrossClasses();
     TestParquetRowSplit(fs::temp_directory_path());

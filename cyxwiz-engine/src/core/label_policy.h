@@ -13,6 +13,13 @@
 //   rows, as image CSV labels are, and the numbers are kept as class names
 //   (owner Q13). More different values than the model's K class outputs is
 //   refused, before anything is counted per class (L11).
+// - A binary loss (BCE, BCE with Logits; TOFIX242 2.7d) takes number
+//   targets 0..1 as they are (0 / 1 and probabilities, as PyTorch's BCE
+//   takes them); exactly two whole values otherwise (1 / 2, -1 / +1) are its
+//   two classes, numbered in number order (Q13 for two classes); anything
+//   else (a third value, a value outside 0..1 that is not one of two whole
+//   values) is refused naming the column and the values (PyTorch's BCELoss
+//   refuses a target outside [0, 1]).
 // - Texts are numbered in sorted order; texts that are all whole numbers sort
 //   as numbers ("1", "2", "10"), as image and audio class names do (L12).
 // - The classes come from the Train rows. A Validation or Test value the
@@ -33,6 +40,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -121,6 +129,9 @@ private:
         std::map<std::string, uint64_t, std::less<>> texts;
         uint64_t fractions = 0;
         double first_fraction = 0.0;
+        // Every number cell's range, fractions too (a binary loss keeps 0..1).
+        double low = std::numeric_limits<double>::infinity();
+        double high = -std::numeric_limits<double>::infinity();
         uint64_t missing = 0;
         bool more = false;  // more different values than kept
     };

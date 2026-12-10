@@ -494,3 +494,10 @@ see what trains:
   one value per row: its last layer needs one output.
 
 More outputs than classes trains: an output no row has is never chosen.
+
+A binary loss (BCE, BCE with Logits) reads a number label column as its
+targets when every value is between 0 and 1 (0 / 1, or probabilities). Exactly
+two other whole values (1 and 2, or -1 and +1) are its two classes, numbered 0
+and 1 in number order; two texts (no / yes) are numbered in sorted order.
+Anything else (a third value, or a value outside 0..1 that is not one of two
+whole values) stops the run, naming the column and the values.

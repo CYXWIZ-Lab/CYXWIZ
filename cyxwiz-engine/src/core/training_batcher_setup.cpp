@@ -105,10 +105,11 @@ SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, co
                                  UsesContinuousTargetMetrics(config)};
 }
 
-// A binary loss reads a number label as its target (0 / 1, or a
-// probability): only a text label needs the policy's classes.
-bool NeedsLabelPolicy(LabelMode mode, const arrow::DataType& type) {
-    return mode == LabelMode::ClassIndex || (mode == LabelMode::Binary && IsTextLabelType(type));
+// A class label goes through the policy; so does a binary loss's label, text
+// or number (TOFIX242 2.7d): its number targets are checked, and kept as
+// they are when they are 0..1 (RunLabelPolicy then gives none).
+bool NeedsLabelPolicy(LabelMode mode, const arrow::DataType&) {
+    return mode == LabelMode::ClassIndex || mode == LabelMode::Binary;
 }
 
 void LogLabelPolicy(const LabelPolicy& policy) {
@@ -324,6 +325,11 @@ std::string CompileLabelRefusal(const TrainingConfiguration& config,
 
 std::shared_ptr<const LabelPolicy> RunLabelPolicy(const TrainingConfiguration& config, const LabelPass& pass) {
     auto policy = pass.Finish();
+    // A binary loss's number targets 0..1 are read as they are.
+    if (policy->mode == LabelMode::Binary && policy->classes.empty()) {
+        for (const auto& warning : policy->warnings) spdlog::warn("TrainingExecutor: {}", warning);
+        return nullptr;
+    }
     if (IsBalancedClassWeightRequest(config)) policy->class_weights = BalancedClassWeights(*policy);
     LogLabelPolicy(*policy);
     return policy;

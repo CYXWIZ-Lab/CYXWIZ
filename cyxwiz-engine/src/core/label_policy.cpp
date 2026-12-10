@@ -91,6 +91,20 @@ std::string NotAClass(const std::string& column, uint64_t rows, const char* role
            "a regression loss (MSE, L1, Huber) to predict the number.";
 }
 
+// A binary loss's number targets that are neither 0..1 nor two whole values.
+std::string NotBinary(const std::string& column, const char* role, const std::map<double, uint64_t>& numbers,
+                      uint64_t fractions, double first_fraction, bool more) {
+    std::string listed;
+    size_t shown = 0;
+    for (const auto& [value, rows] : numbers)
+        if (shown++ < 6) listed += (listed.empty() ? "" : ", ") + FormatLabelNumber(value);
+    if (fractions > 0) listed += (listed.empty() ? "" : ", ") + FormatLabelNumber(first_fraction);
+    if (more || shown > 6) listed += " ...";
+    return "Label column '" + column + "': a binary loss (BCE) takes targets 0 and 1 (or probabilities between 0 "
+           "and 1), or two classes, and the " + role + " rows hold " + listed +
+           ". Use Cross Entropy with one output per class, or keep two classes (a Row Filter).";
+}
+
 std::string OutputsText(LabelMode mode, size_t outputs) {
     if (mode == LabelMode::Binary) return "a binary loss (BCE) takes 2 classes";
     return "the model has " + std::to_string(outputs) + " class outputs";
@@ -142,6 +156,8 @@ void LabelPass::AddCell(int8_t part, const arrow::Array& chunk, int64_t i) {
         else if (p.texts.size() < keep_) p.texts.emplace(std::string(cell.text), 1);
         else p.more = true;
     } else if (cell.kind == LabelCell::Kind::Number) {
+        p.low = std::min(p.low, cell.number);
+        p.high = std::max(p.high, cell.number);
         if (!IsWhole(cell.number)) {
             if (p.fractions++ == 0) p.first_fraction = cell.number;
             return;
@@ -176,6 +192,26 @@ std::shared_ptr<LabelPolicy> LabelPass::Finish() const {
     policy->num_classes = outputs_;
     const Part& train = parts_[0];
     policy->train_missing = train.missing;
+    if (mode_ == LabelMode::Binary && train.texts.empty() && (train.fractions > 0 || !train.numbers.empty())) {
+        // A binary loss's number targets: 0..1 as they are, or two classes.
+        if (train.low >= 0.0 && train.high <= 1.0) {
+            if (train.fractions == 0) {
+                policy->train_counts.assign(2, 0);
+                for (const auto& [value, rows] : train.numbers) policy->train_counts[static_cast<size_t>(value)] = rows;
+            }
+        } else if (train.fractions == 0 && train.numbers.size() == 2 && !train.more) {
+            for (const auto& [value, rows] : train.numbers) {  // number order
+                policy->number_classes.emplace(value, static_cast<int32_t>(policy->classes.size()));
+                policy->classes.push_back(FormatLabelNumber(value));
+                policy->train_counts.push_back(rows);
+            }
+        } else {
+            throw std::runtime_error(
+                NotBinary(column_, "Train", train.numbers, train.fractions, train.first_fraction, train.more));
+        }
+        policy->warnings = CheckAgainst(*policy);
+        return policy;
+    }
     if (train.fractions > 0) throw std::runtime_error(NotAClass(column_, train.fractions, "Train", train.first_fraction));
 
     const size_t distinct = train.texts.size() + train.numbers.size();
@@ -229,6 +265,15 @@ std::vector<std::string> LabelPass::CheckAgainst(const LabelPolicy& policy) cons
     std::vector<std::string> warnings;
     for (int part = 1; part <= 2; ++part) {
         const Part& p = parts_[part];
+        // A binary loss's targets kept as they are: every value 0..1.
+        if (policy.mode == LabelMode::Binary && policy.classes.empty()) {
+            if (!p.texts.empty() || p.low < 0.0 || p.high > 1.0)
+                throw std::runtime_error(
+                    "Label column '" + column_ + "': the " + RoleName(part) + " rows hold " +
+                    (!p.texts.empty() ? "texts" : "targets outside 0..1 (" + FormatLabelNumber(p.low < 0.0 ? p.low : p.high) + ")") +
+                    ", and the Train rows' binary targets are between 0 and 1.");
+            continue;
+        }
         if (p.fractions > 0) throw std::runtime_error(NotAClass(column_, p.fractions, RoleName(part), p.first_fraction));
         std::string unknown;
         size_t listed = 0;

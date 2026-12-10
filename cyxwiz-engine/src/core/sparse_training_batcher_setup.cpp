@@ -36,12 +36,12 @@ void ValidateSparseTrainingContract(
 // The run's label policy over a sparse set's labels: the Train part's rows
 // make it, the Validation and Test parts' rows are checked against it (as a
 // table's, training_batcher_setup.cpp). Null when the run reads no class
-// label (RunLabelMode) or a binary loss reads the numbers as its targets.
+// label (RunLabelMode) or a binary loss's targets are 0..1 (read as they are).
 std::shared_ptr<const LabelPolicy> SparseLabelPolicy(const TrainingConfiguration& config,
                                                      const SparseFeatureDataset& dataset,
                                                      const TrainingBatcherSet& set) {
     const LabelMode mode = RunLabelMode(config);
-    if (mode != LabelMode::ClassIndex || !dataset.GetLabels()) return nullptr;
+    if (mode == LabelMode::None || !dataset.GetLabels()) return nullptr;
     std::vector<int8_t> parts(static_cast<size_t>(dataset.GetNumRows()), -1);
     const auto mark = [&parts](const SparseFeatureDatasetBatcher* batcher, int8_t part) {
         if (!batcher) return;
