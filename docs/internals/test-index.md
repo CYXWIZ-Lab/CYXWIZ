@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 434 | 294 |
+| Engine tests | 434 | 295 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 9 modules | see below |
@@ -468,7 +468,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_layer_view_presentation` | The Studio Debugger's layer view model: views picked by the tensors' roles and shapes. | no |
 | `test_live_graph_compile` | LiveGraphCompile scheduling: a compile made while training ran skips the parameter count. | yes |
 | `test_ml_primitive_coverage_matrix` | Checks `core/metric_learning_metrics.h` *(no description in the source yet)* | no |
-| `test_node_contract_gates` | Checks `core/node_metadata_registry.h` *(no description in the source yet)* | no |
+| `test_node_contract_gates` | Checks `core/node_metadata_registry.h` *(no description in the source yet)* | yes |
 | `test_node_explainer_cyx_decoder` | The Cyx Transformer Decoder's "How it works" in the Info panel. | yes |
 | `test_node_palette` | Where the palettes put a node. | yes |
 | `test_node_presets` | Node presets: built-ins, the saved store's round trip, replacement by name, and applying a preset to a node. | yes |
@@ -578,7 +578,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_adam_contract.cpp` | The joint Adam step's contract the provider modules that serve it apply (one header in the providers' folder, not a public one). |
 | `tests/unit/test_arrayfire_backend_smoke.cpp` | Cases "ArrayFire-capable Dense path returns clean forward and backward tensors", "ArrayFire recurrent paths return clean LSTM and GRU tensors", "Attention path returns clean self-attention tensor" and 3 more |
 | `tests/unit/test_arrayfire_backend_utils.cpp` | Cases "ArrayFire GPU decision follows active backend across device switches", "ArrayFire fallback reasons classify backend failures", "Scoped ArrayFire host sync attribution reaches observer and restores" |
-| `tests/unit/test_arrayfire_fallback_source_scan.cpp` | Cases "ArrayFire fallback raw warning strings stay behind the shared policy", "ArrayFire exception handlers report the device error", "ArrayFire backend availability decisions are not cached process-wide" and 8 more |
+| `tests/unit/test_arrayfire_fallback_source_scan.cpp` | Cases "The ArrayFire handler scan's listed files exist", "ArrayFire fallback raw warning strings stay behind the shared policy", "ArrayFire exception handlers report the device error" and 9 more |
 | `tests/unit/test_arrayfire_host_materialization.cpp` | Cases "Production ArrayFire host calls stay behind attributed owners", "Shared ArrayFire host boundary reports complete attribution" |
 | `tests/unit/test_arrayfire_matmul.cpp` | DeviceMatMul: ArrayFire's OpenCL backend reads the result buffer of a one-column product (its BLAS's matrix-vector routine computes beta * y with beta 0), so a buffer the memory pool hands out with ... |
 | `tests/unit/test_attention_contract.cpp` | The attention contract every provider module applies (one header in the providers' folder, not a public one), and the oneAPI provider's floor. |
