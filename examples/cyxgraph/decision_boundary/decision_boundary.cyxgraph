@@ -6,7 +6,7 @@
   "classical_tree_table_contract_version": 2,
   "framework": 0,
   "execution_mode": 1,
-  "workflow_description": "Decision boundary: an SVM fitted on two moons and a Naive Bayes fitted on five customer measures, each run on test rows by a Classic Model Predictor. Double-click a Plot node: it runs the nodes above it and draws where the model's decision changes, with the test rows on top and the wrong ones ringed.",
+  "workflow_description": "Decision boundary: an SVM fitted on two moons, and an SVM fitted on five customer measures after a Standard Scaler that fits on the training rows and hands its mean and scale to a Transform Only copy on the test rows. Each model is run on test rows by a Classic Model Predictor. Double-click a Plot node: it runs the nodes above it and draws where the model's decision changes, with the test rows on top and the wrong ones ringed.",
   "groups": [],
   "annotations": [],
   "nodes": [
@@ -88,20 +88,24 @@
     },
     {
       "id": 7,
-      "type": 225,
-      "name": "Naive Bayes",
-      "pos_x": 300,
+      "type": 223,
+      "name": "SVM Classifier (segments)",
+      "pos_x": 600,
       "pos_y": 520,
       "parameters": {
-        "target_col": "segment"
+        "target_col": "segment",
+        "C": "1",
+        "kernel": "rbf",
+        "gamma": "scale",
+        "probability_columns": "true"
       }
     },
     {
       "id": 8,
       "type": 157,
       "name": "Segments, test rows",
-      "pos_x": 300,
-      "pos_y": 740,
+      "pos_x": 0,
+      "pos_y": 760,
       "parameters": {
         "source_type": "file",
         "file_path": "segments_test.csv",
@@ -113,9 +117,9 @@
     {
       "id": 9,
       "type": 350,
-      "name": "Naive Bayes on the test rows",
-      "pos_x": 620,
-      "pos_y": 720,
+      "name": "SVM on the test rows (segments)",
+      "pos_x": 900,
+      "pos_y": 740,
       "parameters": {
         "prediction_col": "prediction"
       }
@@ -124,10 +128,32 @@
       "id": 10,
       "type": 348,
       "name": "Segments boundary",
-      "pos_x": 620,
+      "pos_x": 900,
       "pos_y": 440,
       "parameters": {
         "plot_spec": "{\"version\":1,\"kind\":\"decision_boundary\",\"x\":\"visits\",\"y\":[\"basket_size\"],\"title\":\"Decision boundary\",\"boundary\":{\"view\":\"slice\",\"shading\":\"default\",\"grid\":0,\"rows\":\"default\",\"held\":\"median\",\"held_row\":1,\"held_values\":{},\"only_wrong\":false}}"
+      }
+    },
+    {
+      "id": 11,
+      "type": 237,
+      "name": "Standard Scaler",
+      "pos_x": 300,
+      "pos_y": 520,
+      "parameters": {
+        "columns": "visits,basket_size,returns,age,spend",
+        "operation_mode": "fit_transform"
+      }
+    },
+    {
+      "id": 12,
+      "type": 237,
+      "name": "Standard Scaler (test rows)",
+      "pos_x": 300,
+      "pos_y": 760,
+      "parameters": {
+        "columns": "visits,basket_size,returns,age,spend",
+        "operation_mode": "transform_only"
       }
     }
   ],
@@ -163,26 +189,47 @@
     {
       "id": 5,
       "from_node": 6,
-      "to_node": 7,
+      "to_node": 11,
       "from_pin_index": 0,
       "to_pin_index": 0
     },
     {
       "id": 6,
+      "from_node": 11,
+      "to_node": 7,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 7,
+      "from_node": 8,
+      "to_node": 12,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 8,
+      "from_node": 11,
+      "to_node": 12,
+      "from_pin_index": 1,
+      "to_pin_index": 1
+    },
+    {
+      "id": 9,
+      "from_node": 12,
+      "to_node": 9,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 10,
       "from_node": 7,
       "to_node": 9,
       "from_pin_index": 1,
       "to_pin_index": 1
     },
     {
-      "id": 7,
-      "from_node": 8,
-      "to_node": 9,
-      "from_pin_index": 0,
-      "to_pin_index": 0
-    },
-    {
-      "id": 8,
+      "id": 11,
       "from_node": 7,
       "to_node": 10,
       "from_pin_index": 1,

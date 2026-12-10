@@ -19,7 +19,7 @@ import pandas as pd
 from sklearn.datasets import make_moons
 from sklearn.decomposition import PCA
 from sklearn.model_selection import train_test_split
-from sklearn.naive_bayes import GaussianNB
+
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
@@ -46,9 +46,15 @@ print(f"moons, SVM Classifier (C 3, rbf): {len(te)} test rows, {wrong} wrong, ac
 features = ["visits", "basket_size", "returns", "age", "spend"]
 tr = pd.read_csv(os.path.join(here, "segments_train.csv"))
 te = pd.read_csv(os.path.join(here, "segments_test.csv"))
-nb = GaussianNB().fit(tr[features], tr["segment"])
-wrong = int((nb.predict(te[features]) != te["segment"]).sum())
-print(f"segments, Naive Bayes: {len(te)} test rows, {wrong} wrong, accuracy {100 * (1 - wrong / len(te)):.1f}%")
+# The graph: a Standard Scaler fitted on the training rows, applied to the
+# test rows (its State link), then an SVM (C 1, rbf).
+scaler = StandardScaler().fit(tr[features])
+svm = SVC(C=1.0, probability=True, random_state=0).fit(scaler.transform(tr[features]), tr["segment"])
+wrong = int((svm.predict(scaler.transform(te[features])) != te["segment"]).sum())
+print(f"segments, Standard Scaler + SVM (C 1, rbf): {len(te)} test rows, {wrong} wrong, accuracy {100 * (1 - wrong / len(te)):.1f}%")
+raw = SVC(C=1.0).fit(tr[features], tr["segment"])
+wrong = int((raw.predict(te[features]) != te["segment"]).sum())
+print(f"segments, SVM on the raw columns: {wrong} wrong")
 print("segments, training medians:", {f: round(float(v), 4) for f, v in zip(features, np.median(tr[features], axis=0))})
 pca = PCA(2).fit(StandardScaler().fit_transform(tr[features]))
 print("segments, PCA of the training rows (scaled):", (100 * pca.explained_variance_ratio_).round(1))

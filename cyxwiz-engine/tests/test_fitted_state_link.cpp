@@ -20,6 +20,7 @@
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/pipeline_executor.h"
 #include "../src/core/plot/boundary_fitted_steps.h"
+#include "../src/core/plot/node_result_plan.h"
 
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
@@ -30,6 +31,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <string>
 #include <vector>
@@ -520,6 +522,46 @@ void CheckEveryFittingNode() {
     fs::remove_all(dir, ec);
 }
 
+// The decision boundary example's segments half: a Standard Scaler fits on
+// the training rows, its Transform Only copy on the test rows takes its
+// State, an SVM (RBF) on the scaled measures gets every one of the 62 test
+// rows right (scikit-learn: 0 wrong; 15 on the raw measures).
+void CheckExample() {
+    const fs::path folder = fs::path(CYXWIZ_EXAMPLES_DIR) / "cyxgraph" / "decision_boundary";
+    std::ifstream in(folder / "decision_boundary.cyxgraph", std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    GraphDocument graph;
+    std::string error;
+    Check(ParseGraphDocument(text, graph, error), "the example loads: " + error);
+    for (auto& node : graph.nodes) {
+        const auto file = node.parameters.find("file_path");
+        if (file != node.parameters.end()) file->second = (folder / file->second).generic_string();
+    }
+    Check(CheckFittedStateLinks(graph.nodes, graph.links).empty(), "the example's State link keeps the rules");
+    const auto plan = plot::PlanNodeResult(10, graph.nodes, graph.links, [](const std::string&) { return false; });
+    Check(plan.model && plan.test_id == 9 && plan.model_steps.size() == 1 && plan.model_steps[0].id == 11 &&
+              plan.model_steps_adjacent && plan.model_raw_id == 6 && plan.test_raw_id == 8,
+          "the segments plot: the scaler before the SVM, the rows before it");
+    const fs::path artifacts = fs::temp_directory_path() / "cyxwiz_fitted_state_example";
+    std::error_code ec;
+    fs::remove_all(artifacts, ec);
+    PipelineExecutor executor;
+    executor.SetArtifactRoot(artifacts.string());
+    Check(executor.ExecutePipeline(plan.pipeline_json), "the segments half runs: " + executor.GetLastError());
+    const auto tested = Result(executor, 9);
+    const auto truth = tested->GetColumnByName("segment");
+    const auto said = tested->GetColumnByName("prediction");
+    Check(truth && said && tested->num_rows() == 62, "62 test rows with their prediction");
+    size_t wrong = 0;
+    for (int64_t i = 0; i < tested->num_rows(); ++i)
+        if ((*truth->GetScalar(i))->ToString() != (*said->GetScalar(i))->ToString()) ++wrong;
+    Check(wrong == 0, "the SVM on the scaled measures: 0 of 62 wrong, got " + std::to_string(wrong));
+    const auto facts = executor.GetNodeRunFacts();
+    Check(facts.at(12).fitted_state == facts.at(11).fitted_state && !facts.at(11).fitted_state.empty(),
+          "the test rows' scaler applied the training rows' values");
+    fs::remove_all(artifacts, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -530,6 +572,7 @@ int main() {
     CheckView();
     CheckRun();
     CheckEveryFittingNode();
+    CheckExample();
     std::cout << "fitted state link: all checks passed\n";
     return 0;
 }

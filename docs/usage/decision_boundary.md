@@ -15,8 +15,9 @@ true class, with every wrong prediction ringed.
 ```
 Moons, training rows -> SVM Classifier -+-> Moons boundary (Plot)
                                         +-> SVM on the test rows <- Moons, test rows
-Segments, training rows -> Naive Bayes -+-> Segments boundary (Plot)
-                                        +-> Naive Bayes on the test rows <- Segments, test rows
+Segments, training rows -> Standard Scaler -> SVM Classifier (segments) -+-> Segments boundary (Plot)
+                                  | State                                +-> SVM on the test rows (segments)
+Segments, test rows -> Standard Scaler (test rows) ----------------------------^
 ```
 
 Each classifier is fitted on its training rows. A **Classic Model Predictor**
@@ -67,25 +68,30 @@ With two features the picture is the model's exact boundary.
 
 ## 4. Five features: a slice
 
-Double-click **Segments boundary**: a Naive Bayes fitted on five customer
+Double-click **Segments boundary**: an SVM (RBF) fitted on five customer
 measures (`visits`, `basket_size`, `returns`, `age`, `spend`) to tell five
-segments apart.
+segments apart, after a **Standard Scaler**.
 
 - **Under the heading:** *62 test rows · 0 wrong · accuracy 100.0%*.
-- **Why Naive Bayes:** an SVM (RBF) on these raw columns gets 15 of the 62
-  test rows wrong (75.8%): `spend` runs from about 8 to over 1,900 and outweighs
-  the other measures in the kernel. An SVM needs the columns on one scale
-  first, with the scale fitted on the training rows.
+- **Why a scaler:** on the raw columns the same SVM gets 15 of the 62 test
+  rows wrong (75.8%): `spend` runs from about 8 to over 1,900 and outweighs
+  the other measures in the kernel. The **Standard Scaler** fits each
+  column's mean and scale on the 186 training rows. Its copy on the test
+  rows, **Standard Scaler (test rows)**, is in *Transform Only* and takes
+  those values over the **State** link: the test rows never set the scale.
+  See [Fit on the training rows, apply to the test rows](../user-guide/graph-editor/fit-on-training-apply-to-test.md).
+- **BEFORE THE MODEL** (side panel): *Standard Scaler, fitted on the
+  training rows*. The grid is in real units: each grid point goes through
+  the scaler, then the model, so the axes read real `visits` and
+  `basket_size`.
 - **The slice:** only X (`visits`) and Y (`basket_size`) vary. The caption
   says the others are held at their training median: `returns` 4.476,
   `age` 47.77, `spend` 50.41.
-- **Why rows sit in a colour not their own:** at those medians the model
-  predicts *outlier* over almost the whole slice, yet no test row is wrong.
-  Each row has its own `returns`, `age` and `spend`; the heading's counts use
-  them, the picture does not. A slice shows the model at one setting of the
-  other features, not every row's own decision.
-- **Other features:** set **X** to `basket_size` and **Y** to `age`: three
-  segments share this slice.
+- **Why rows can sit in a colour not their own:** each row has its own
+  `returns`, `age` and `spend`; the heading's counts use them, the picture
+  does not. A slice shows the model at one setting of the other features,
+  not every row's own decision.
+- **Other features:** set **X** and **Y** to two other measures.
 - **THE OTHERS HELD AT > A row:** type a training row's number; the other
   features take that row's values, and a value beside a feature can be
   typed to see how the boundary moves.

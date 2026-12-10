@@ -3737,6 +3737,7 @@ target_link_libraries(test_fitted_state_link PRIVATE cyxwiz-training-core cyxwiz
 if(WIN32)
     target_compile_definitions(test_fitted_state_link PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
+target_compile_definitions(test_fitted_state_link PRIVATE CYXWIZ_EXAMPLES_DIR="${CMAKE_SOURCE_DIR}/examples")
 set_target_properties(test_fitted_state_link PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME fitted_state_link COMMAND test_fitted_state_link)
 

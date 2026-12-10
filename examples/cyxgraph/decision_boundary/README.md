@@ -4,13 +4,17 @@
 
 Two classifiers, each fitted on training rows and run on separate test rows
 by a Classic Model Predictor. A Plot node on each classifier's **Model**
-output draws its decision boundary with the test rows on top.
+output draws its decision boundary with the test rows on top. The segments
+model reads its measures through a Standard Scaler fitted on the training
+rows; a Transform Only copy on the test rows takes the scaler's mean and
+scale over the **State** link.
 
 ```
 Moons, training rows -> SVM Classifier -+-> Moons boundary (Plot)
                                         +-> SVM on the test rows <- Moons, test rows
-Segments, training rows -> Naive Bayes -+-> Segments boundary (Plot)
-                                        +-> Naive Bayes on the test rows <- Segments, test rows
+Segments, training rows -> Standard Scaler -> SVM Classifier (segments) -+-> Segments boundary (Plot)
+                                  | State                                +-> SVM on the test rows (segments)
+Segments, test rows -> Standard Scaler (test rows) ----------------------------^
 ```
 
 ## The data
@@ -42,9 +46,12 @@ Expected result (scikit-learn gives the same counts on these files):
 | Plot | Heading | Under it |
 | --- | --- | --- |
 | Moons boundary | Decision boundary · SVM (rbf kernel) · 2 features · grid 200 × 200 | 80 test rows · 3 wrong · accuracy 96.2% |
-| Segments boundary | Decision boundary · Naive Bayes (Gaussian) · 5 features · grid 200 × 200 | 62 test rows · 0 wrong · accuracy 100.0% |
+| Segments boundary | Decision boundary · SVM (rbf kernel) · 5 features · grid 200 × 200 | 62 test rows · 0 wrong · accuracy 100.0% |
 
-On the segments plot the caption says that `returns` 4.476, `age` 47.77 and
+On the segments plot the side panel says **BEFORE THE MODEL**: *Standard
+Scaler, fitted on the training rows*. The grid is in real units: each grid
+point goes through the scaler, then the SVM, so the axes read real `visits`
+and `basket_size`. The caption says that `returns` 4.476, `age` 47.77 and
 `spend` 50.41 are held at their training median (the medians of the 186
 training rows). **View > PCA map** places the rows by the two widest
 directions of the scaled training rows: PC1 keeps 50.7% of the variance and
@@ -59,13 +66,12 @@ Things to try:
 - On the segments plot, **X** `age` and **Y** `spend`, then **The others
   held at > A row** and a training row number.
 
-The segments half will move to a Standard Scaler and an SVM (RBF), the
-scale fitted on the training rows and applied to the test rows, once the
-graph can carry a fitted scale from one branch to the other. On these raw
-columns an SVM gets 15 of the 62 test rows wrong (`spend` outweighs the
-other measures), so Naive Bayes stands in until then.
+Why the scaler: on the raw columns the same SVM gets 15 of the 62 test rows
+wrong (`spend` outweighs the other measures). Select **Standard Scaler
+(test rows)** and read **Properties > Fitted state**: **From** names the
+scaler on the training rows, fitted on 186 rows and 5 columns.
 
-The SVM is fitted with **Probability columns** on; without them it gives
+The SVMs are fitted with **Probability columns** on; without them they give
 classes only and the plot shades by class. Both classifiers fit on every
 row they get, so the test rows reach them only through the Classic Model
 Predictor.
