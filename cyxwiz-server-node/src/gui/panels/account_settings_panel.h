@@ -12,7 +12,7 @@ class AccountSettingsPanel : public ServerPanel {
 public:
     AccountSettingsPanel() : ServerPanel("Account Settings") {}
     void Render() override;
-    void Update();  // Call each frame to check async operations
+    void Update() override;  // Call each frame to check async operations
 
 private:
     void RenderLoginForm();

@@ -373,7 +373,7 @@ private:
     // A Cyx Transformer Decoder that repeats its block (TOFIX124): the export
     // then defines and uses RepeatedDecoderBlock.
     bool HasRepeatedDecoder() const {
-        return std::any_of(nodes_.begin(), nodes_.end(), [this](const MLNode& node) {
+        return std::any_of(nodes_.begin(), nodes_.end(), [](const MLNode& node) {
             return node.type == NodeType::CyxTransformerDecoder &&
                    std::strtol(GetParamOrDefault(node, "repeat", "1").c_str(), nullptr, 10) > 1;
         });

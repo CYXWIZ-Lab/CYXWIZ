@@ -422,7 +422,7 @@ void CheckMissingValuesFoundByTheLaunchTask(cyxwiz::DataRegistry& registry) {
             dispatched.store(true);
             return true;
         },
-        {}, std::nullopt, {}, {}, {},
+        std::nullopt, {}, {}, {},
         [&](std::vector<gui::MissingValuesBlock> found) {
             reported = true;
             on_main_thread = std::this_thread::get_id() == main_thread;

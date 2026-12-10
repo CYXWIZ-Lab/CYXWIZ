@@ -4253,7 +4253,6 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         auto launch_result = StartGraphTrainingFromCompiledConfig(
             nodes, links, std::move(config), registry, plot_panel,
             node_editor_callback, dispatch_training,
-            materialization_memory_policy,
             memory_preflight.estimate_available
                 ? std::make_optional(memory_preflight.evidence)
                 : std::nullopt,

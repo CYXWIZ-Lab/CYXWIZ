@@ -108,11 +108,6 @@ private:
     // ADL for GPU metrics (AMD only)
     bool adl_initialized_ = false;
     int amd_gpu_count_ = 0;  // Number of AMD GPUs
-
-#ifdef __APPLE__
-    // SMC (System Management Controller) for temperature/power on macOS
-    void* smc_connection_ = nullptr;  // io_connect_t SMC connection
-#endif
 };
 
 } // namespace cyxwiz::servernode::core

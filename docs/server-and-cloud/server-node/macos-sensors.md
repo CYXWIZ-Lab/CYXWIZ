@@ -17,9 +17,9 @@ redirect_from:
 
 On macOS a server node detects the GPUs and reads their memory and use,
 the CPU (name, cores, frequency) and the system memory. **CPU and GPU
-temperatures and power read 0 on macOS in this build**: the node has code
-to read Apple's System Management Controller (SMC), but it does not call it
-yet, so signing the programs does not change the readings. Everything else
+temperatures and power read 0 on macOS in this build**: the node does not
+read Apple's System Management Controller (SMC), so signing the programs
+does not change the readings. Everything else
 a node does works without the readings.
 
 The signing step below is still useful: it gives the programs the network

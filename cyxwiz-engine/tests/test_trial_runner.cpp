@@ -130,7 +130,7 @@ int main() {
             [&done](bool training) {
                 if (!training) done = true;
             },
-            std::move(dispatch), {}, preflight.estimate_available ? std::make_optional(preflight.evidence) : std::nullopt,
+            std::move(dispatch), preflight.estimate_available ? std::make_optional(preflight.evidence) : std::nullopt,
             work);
     };
 

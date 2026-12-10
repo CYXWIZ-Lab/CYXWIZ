@@ -39,7 +39,6 @@ private:
 
     // UI state
     bool visible_ = false;
-    int selected_tab_ = 0;
 
     // Server control
     std::unique_ptr<InferenceServer> server_;

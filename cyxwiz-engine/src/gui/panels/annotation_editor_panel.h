@@ -92,7 +92,6 @@ private:
     // ===== Canvas State =====
     float canvas_zoom_ = 1.0f;
     ImVec2 canvas_offset_ = {0.0f, 0.0f};
-    bool is_panning_ = false;
     ImVec2 pan_start_;
 
     void HandleCanvasInput();

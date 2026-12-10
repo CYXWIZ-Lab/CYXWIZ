@@ -25,7 +25,6 @@ namespace cyxwiz::servernode::gui {
 namespace HWColors {
     const ImVec4 SectionBg = ImVec4(0.08f, 0.10f, 0.12f, 1.0f);
     const ImVec4 CardBg = ImVec4(0.10f, 0.12f, 0.14f, 1.0f);
-    const ImVec4 CardBorder = ImVec4(0.20f, 0.22f, 0.25f, 1.0f);
     const ImVec4 TextPrimary = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
     const ImVec4 TextSecondary = ImVec4(0.6f, 0.6f, 0.6f, 1.0f);
     const ImVec4 TextLabel = ImVec4(0.5f, 0.5f, 0.5f, 1.0f);
