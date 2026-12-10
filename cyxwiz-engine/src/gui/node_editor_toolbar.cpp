@@ -781,19 +781,22 @@ void NodeEditor::ShowToolbar() {
             }
         }
         const bool paused = training_active ? training_paused : rl_paused;
-        ImGui::SameLine();
+        // A run waiting for the GPU has not started: it shows only Stop.
+        const bool waiting = training_active ? waiting_gpu : rl_run_ && !rl_run_->Waiting().empty();
         if (paused) {
+            ImGui::SameLine();
             if (ui::GhostButton(resume_label)) {
                 if (training_active) training_mgr.ResumeTraining();
                 else rl_run_->Resume();
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Resume the run");
-        } else {
-            if (ui::GhostButton(pause_label, !waiting_gpu, "The run has not started: it waits for the GPU")) {
+        } else if (!waiting) {
+            ImGui::SameLine();
+            if (ui::GhostButton(pause_label)) {
                 if (training_active) training_mgr.PauseTraining();
                 else rl_run_->Pause();
             }
-            if (!waiting_gpu && ImGui::IsItemHovered()) ImGui::SetTooltip("Pause after the current step; Resume goes on from there");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pause after the current step; Resume goes on from there");
         }
         ImGui::SameLine();
         if (ui::DangerButton(ICON_FA_STOP " Stop##run_stop")) {

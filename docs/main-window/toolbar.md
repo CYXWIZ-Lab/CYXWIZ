@@ -149,7 +149,9 @@ step) and a chip with their last result (click for its menu).
   passing Local Debug (F6) on this graph".
 - While training, Train's place shows **Epoch 3 / 10** with **Pause** (or
   **Resume**: "Paused at epoch 3 / 10") and **Stop**. A run waiting for the
-  GPU says **Waiting for the GPU**. A reinforcement-learning (PPO) graph
+  GPU says **Waiting for the GPU** and shows no **Pause**: it has not
+  started, so there is nothing to pause (a run paused before its wait keeps
+  **Resume**). A reinforcement-learning (PPO) graph
   shows its update and steps the same way.
 
 What Compile checks, what each run mode does, and what Train does with

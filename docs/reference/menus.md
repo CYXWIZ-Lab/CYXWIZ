@@ -132,7 +132,7 @@ Every command is also in the **Command Palette** (**Ctrl+P**), with its key and 
 - **Local Debug** (**F6**): Runs a short debug pass on this machine.
 - **Start Training** (**F5**): Compiles the graph and starts training. When greyed out, the status bar says "Training is already running. Stop it first."
 - **Resume Training**: Continues the paused run. Shown while training is paused.
-- **Pause Training**: Pauses the run. Shown unless training is paused. When greyed out, the status bar says "No training is running."
+- **Pause Training**: Pauses the run. Shown unless training is paused and unless the run waits for the GPU. When greyed out, the status bar says "No training is running."
 - **Stop Training**: Stops the run. When greyed out, the status bar says "No training is running."
 - **Test**: Test a trained model.
   - **Run Test** (**F8**): Tests the trained model on the test split.

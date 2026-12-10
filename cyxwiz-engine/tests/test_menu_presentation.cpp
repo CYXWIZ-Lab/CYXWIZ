@@ -270,7 +270,8 @@ int main() {
         Check(Find(m3, "nodes.group")->enabled && Find(m3, "edit.cut")->enabled, "group and cut with a selection");
     }
 
-    // Training state: Start disabled while running; Pause becomes Resume.
+    // Training state: Start disabled while running; Pause becomes Resume; a run
+    // waiting for the GPU has Stop and no Pause.
     {
         MenuInputs running = in;
         running.training = TrainingState::Running;
@@ -281,6 +282,11 @@ int main() {
         paused.training = TrainingState::Paused;
         const auto mp = BuildMenuModel(paused);
         Check(Find(mp, "train.resume") != nullptr && Find(mp, "train.pause") == nullptr, "paused shows Resume");
+        MenuInputs waiting = in;
+        waiting.training = TrainingState::WaitingForGpu;
+        const auto mw = BuildMenuModel(waiting);
+        Check(Find(mw, "train.pause") == nullptr && Find(mw, "train.resume") == nullptr, "waiting for the GPU hides Pause");
+        Check(Find(mw, "train.stop")->enabled && !Find(mw, "train.start")->enabled, "waiting for the GPU can be stopped");
         Check(!Find(model, "train.stop")->enabled, "stop disabled when idle");
     }
 

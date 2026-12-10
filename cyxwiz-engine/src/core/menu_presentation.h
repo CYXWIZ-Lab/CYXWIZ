@@ -19,7 +19,8 @@ enum class Context { Any, StudioCanvas, ScriptEditor, ScriptDebugging, ScriptNot
 
 const char* ContextName(Context context);
 
-enum class TrainingState { Idle, Running, Paused };
+// WaitingForGpu: the run waits for another run's GPU; it can be stopped, not paused.
+enum class TrainingState { Idle, Running, Paused, WaitingForGpu };
 
 // A panel the sidebar knows about, in sidebar order.
 struct PanelEntry {

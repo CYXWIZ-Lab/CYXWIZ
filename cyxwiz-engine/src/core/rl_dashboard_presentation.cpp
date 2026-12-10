@@ -148,6 +148,7 @@ std::string Duration(double seconds) {
 Header BuildHeader(const RunFacts& f) {
     Header h;
     h.state = StateOf(f);
+    h.pause_offered = f.paused || f.waiting.empty();
     const Update* last = Last(f);
     const double steps = last ? last->steps : 0.0;
     const std::string of_total = Thousands(steps) + " of " + Thousands(static_cast<double>(f.total_steps)) + " steps";
