@@ -9,6 +9,7 @@
 #include "classification_decision.h"
 #include "prefetch_batcher.h"
 #include "split_partitioning.h"
+#include "text_token_metadata.h"
 #include "worker_defaults.h"
 
 #include <spdlog/spdlog.h>
@@ -110,6 +111,14 @@ SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, co
 // they are when they are 0..1 (RunLabelPolicy then gives none).
 bool NeedsLabelPolicy(LabelMode mode, const arrow::DataType&) {
     return mode == LabelMode::ClassIndex || mode == LabelMode::Binary;
+}
+
+// The Embedding against the token vocabulary (CheckTokenVocabulary), before
+// the first step.
+void RequireTokenVocabulary(const TrainingConfiguration& config, const std::shared_ptr<arrow::Schema>& schema) {
+    const TokenVocabularyCheck check = CheckTokenVocabulary(config, schema);
+    if (!check.refusal.empty()) throw std::runtime_error(check.refusal);
+    if (!check.warning.empty()) spdlog::warn("TrainingExecutor: {}", check.warning);
 }
 
 void LogLabelPolicy(const LabelPolicy& policy) {
@@ -323,6 +332,49 @@ std::string CompileLabelRefusal(const TrainingConfiguration& config,
     return refusal;
 }
 
+TokenVocabularyCheck CheckTokenVocabulary(const TrainingConfiguration& config,
+                                          const std::shared_ptr<arrow::Schema>& schema) {
+    TokenVocabularyCheck check;
+    const auto vocabulary = schema ? ReadTextTokenVocabulary(*schema) : std::nullopt;
+    if (!vocabulary || config.sequence_batch.enabled) return check;
+    const CompiledLayer* embedding = nullptr;
+    for (const auto& layer : config.layers) {
+        if (layer.type == gui::NodeType::Embedding) {
+            embedding = &layer;
+            break;
+        }
+    }
+    if (!embedding) return check;
+    const auto number = [embedding](const char* key, long long fallback) {
+        const auto it = embedding->parameters.find(key);
+        if (it == embedding->parameters.end() || it->second.empty()) return fallback;
+        try {
+            return std::stoll(it->second);
+        } catch (...) {
+            return fallback;
+        }
+    };
+    check.embedding_node_id = embedding->node_id;
+    check.embedding_name = embedding->name;
+    const long long rows = number("num_embeddings", 10000);
+    const long long padding = number("padding_idx", -1);
+    const std::string name = "'" + embedding->name + "'";
+    if (rows < static_cast<long long>(vocabulary->size)) {
+        check.refusal = "Embedding " + name + " has " + std::to_string(rows) + " rows (num_embeddings), and the "
+                        "Text Tokenizer's vocabulary has " + std::to_string(vocabulary->size) +
+                        " tokens: an id from " + std::to_string(rows) + " up would be past its table. Set "
+                        "num_embeddings to " + std::to_string(vocabulary->size) + " or more.";
+    }
+    if (padding >= 0 && padding != vocabulary->pad_id) {
+        check.warning = "Embedding " + name + " keeps row " + std::to_string(padding) +
+                        " at zero (padding_idx), and the Text Tokenizer pads with " +
+                        std::to_string(vocabulary->pad_id) + ": the padding is learned as a token and row " +
+                        std::to_string(padding) + " is a real token kept at zero. Set padding_idx to " +
+                        std::to_string(vocabulary->pad_id) + ".";
+    }
+    return check;
+}
+
 std::shared_ptr<const LabelPolicy> RunLabelPolicy(const TrainingConfiguration& config, const LabelPass& pass) {
     auto policy = pass.Finish();
     // A binary loss's number targets 0..1 are read as they are.
@@ -381,6 +433,7 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
     const std::shared_ptr<const LabelPolicy>* given_labels) {
 
     TrainingBatcherSet result;
+    RequireTokenVocabulary(config, dataset && dataset->GetArrowTable() ? dataset->GetArrowTable()->schema() : nullptr);
     const int num_workers = ClampNumWorkersToPlatform(config.num_workers);
     if (num_workers != config.num_workers) {
         spdlog::warn("TrainingExecutor: clamping Arrow num_workers from {} to {} based on platform",
@@ -493,6 +546,7 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
     const std::shared_ptr<const LabelPolicy>* given_labels) {
 
     TrainingBatcherSet result;
+    RequireTokenVocabulary(config, dataset ? dataset->GetSchema() : nullptr);
     const std::string class_label =
         !config.target.primary_column.empty() ? config.target.primary_column : label_column;
     const int num_workers = ClampNumWorkersToPlatform(config.num_workers);

@@ -9,6 +9,7 @@
 #include "classification_decision.h"
 #include "loss_prediction_form.h"
 #include "training_batcher_setup.h"
+#include "text_token_metadata.h"
 #include "sequence_fusion_presentation.h"
 #include "quiet_build_log.h"
 #include "training_randomness.h"
@@ -59,6 +60,8 @@ namespace cyxwiz {
 
 void CompileImageSplit(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes);
 void CheckImageClassesAgainstOutputs(TrainingConfiguration& config, const gui::MLNode& dataset_node);
+void WarnEmbeddingBelowTokenizerCap(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
+                                    const std::unordered_set<int>& training_path_ids);
 
 namespace {
 // "28, 28, 1"
@@ -6157,6 +6160,28 @@ TrainingConfiguration GraphCompiler::Compile(
             }
         }
     }
+    // The Embedding against the token vocabulary (TOFIX242 2.7e, TXT-19): the
+    // registered table's own (a tokenized table) as at run start, else the
+    // Text Tokenizer's cap on the path, which the real vocabulary may stay below.
+    if (!config.sequence_batch.enabled) {
+        const bool source_trains = dataset_node && !config.training_data_needs_pipeline_run &&
+                                   !DataStepReadsTheSource(nodes, links, dataset_node->id);
+        const auto arrow_dataset = source_trains ? GraphArrowDataset(config.dataset_name) : nullptr;
+        const auto table = arrow_dataset ? arrow_dataset->GetArrowTable() : nullptr;
+        const TokenVocabularyCheck vocabulary = CheckTokenVocabulary(config, table ? table->schema() : nullptr);
+        if (!vocabulary.refusal.empty()) {
+            AddIssue(config, IssueLevel::Error, vocabulary.refusal, vocabulary.embedding_node_id,
+                     vocabulary.embedding_name, errors::Compiler::InvalidParameter);
+        }
+        if (!vocabulary.warning.empty()) {
+            AddIssue(config, IssueLevel::Warning, vocabulary.warning, vocabulary.embedding_node_id,
+                     vocabulary.embedding_name, errors::Compiler::InvalidParameter);
+        }
+        if (!table || !ReadTextTokenVocabulary(*table->schema())) {
+            WarnEmbeddingBelowTokenizerCap(config, nodes, training_path_ids);
+        }
+    }
+
     // A continuous loss on one label column compares one value per row: the
     // first batch would refuse a wider output.
     if (loss_node && config.target.origin == TargetOrigin::DatasetColumn && UsesContinuousTargetMetrics(config) &&
@@ -7022,6 +7047,37 @@ std::string JoinedNames(const std::vector<std::string>& names) {
 }
 
 }  // namespace
+
+// A Text Tokenizer on the path with a Max vocabulary size and no vocabulary
+// file can give ids up to that size - 1: an Embedding with fewer rows is
+// warned (the real vocabulary, checked when the run starts, may be smaller).
+void WarnEmbeddingBelowTokenizerCap(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
+                                    const std::unordered_set<int>& training_path_ids) {
+    const CompiledLayer* embedding = nullptr;
+    for (const auto& layer : config.layers) {
+        if (layer.type == gui::NodeType::Embedding) {
+            embedding = &layer;
+            break;
+        }
+    }
+    if (!embedding) return;
+    for (const auto& node : nodes) {
+        if (node.type != gui::NodeType::TextTokenizer || !ContainsWhenFiltered(training_path_ids, node.id)) continue;
+        const auto file = node.parameters.find("vocab_file");
+        if (file != node.parameters.end() && !file->second.empty()) return;
+        const long long cap = spatial::ParseIntParam(node.parameters, "max_vocab_size", 10000);
+        const long long rows = spatial::ParseIntParam(embedding->parameters, "num_embeddings", 10000);
+        if (cap > 0 && rows < cap) {
+            AddIssue(config, IssueLevel::Warning,
+                     "Embedding '" + embedding->name + "' has " + std::to_string(rows) + " rows (num_embeddings), "
+                     "and '" + node.name + "' can give ids up to " + std::to_string(cap - 1) +
+                     " (Max vocabulary size " + std::to_string(cap) + "): the run checks the real vocabulary "
+                     "when it starts. Set num_embeddings to " + std::to_string(cap) + " to be sure.",
+                     embedding->node_id, embedding->name, errors::Compiler::InvalidParameter);
+        }
+        return;
+    }
+}
 
 // An image folder's classes against the model's class outputs (TOFIX242
 // 2.7c): more classes than outputs, or other than two for a binary loss, is

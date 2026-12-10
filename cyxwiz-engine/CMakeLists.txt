@@ -3461,6 +3461,20 @@ endif()
 set_target_properties(test_graph_compiler_loss_form PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME graph_compiler_loss_form COMMAND test_graph_compiler_loss_form)
 
+# ===== Test: the Embedding against the token vocabulary (TOFIX242 2.7e) =====
+add_executable(test_text_token_vocabulary tests/test_text_token_vocabulary.cpp)
+target_link_libraries(test_text_token_vocabulary PRIVATE cyxwiz-engine-lib cyxwiz-training-core cyxwiz-backend
+    Arrow::arrow_shared Parquet::parquet_shared nlohmann_json::nlohmann_json spdlog::spdlog fmt::fmt)
+target_include_directories(test_text_token_vocabulary PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MSVC)
+    target_link_options(test_text_token_vocabulary PRIVATE /STACK:4194304)
+endif()
+if(WIN32)
+    target_compile_definitions(test_text_token_vocabulary PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_text_token_vocabulary PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME text_token_vocabulary COMMAND test_text_token_vocabulary)
+
 # ===== Test: labels against the outputs at compile (TOFIX242 2.7c) =====
 add_executable(test_graph_compiler_label_width tests/test_graph_compiler_label_width.cpp)
 target_link_libraries(test_graph_compiler_label_width PRIVATE cyxwiz-engine-lib cyxwiz-training-core cyxwiz-backend

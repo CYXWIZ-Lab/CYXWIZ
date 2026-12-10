@@ -223,6 +223,27 @@ The NER Sequence Builder's table gives each sentence's real tokens in its
 `sequence_length` column (at most the maximum length), as training counts
 them.
 
+### The Embedding's rows
+
+The Embedding that reads the Tokenizer's ids needs a row for every id: its
+`num_embeddings` must be at least the vocabulary's size (ids run from 0 to the
+size - 1, the four special tokens [PAD], [UNK], [BOS] and [EOS] included). The
+Tokenizer writes its vocabulary size and pad id with its table, so:
+
+- when the run starts, an Embedding with fewer rows than the vocabulary stops
+  it before the first step, naming the node and both numbers (it once stopped
+  at the first batch that held a high id, possibly late in an epoch);
+- compiling the graph says the same when the tokenized table is loaded, and
+  warns when `num_embeddings` is below the Tokenizer's **Max vocabulary size**
+  (the real vocabulary, checked when the run starts, may be smaller);
+- an Embedding `padding_idx` that is set and is not the Tokenizer's pad value
+  is warned: the padding would be learned as a token.
+
+A table of token ids made elsewhere carries no vocabulary size: it is not
+checked. Token tagging and language models build their vocabularies from the
+data, and the run sets the Embedding's rows (and the tag or token head's
+units) from them; the run log names the node and the typed and set values.
+
 The padding is always masked: there is no switch to train on it. Every
 forward of a model that reads the lengths reads them the same way: training
 and Run Test from the batch, and the Studio Debugger, explanations, layer

@@ -656,8 +656,15 @@ void ApplySequenceBatcherBuildResultToTrainingConfig(
         if (!embedding_vocab_applied &&
             layer.type == gui::NodeType::Embedding &&
             build.token_vocabulary_size > 0) {
-            layer.parameters["num_embeddings"] =
-                std::to_string(build.token_vocabulary_size);
+            // The token vocabulary is built from the data, so the run sets the
+            // rows (TOFIX242 2.7e) and says so when they differ from the typed ones.
+            const auto typed = layer.parameters.find("num_embeddings");
+            const std::string set = std::to_string(build.token_vocabulary_size);
+            if (typed == layer.parameters.end() || typed->second != set)
+                spdlog::info("TrainingExecutor: Embedding '{}' gets {} rows (num_embeddings, typed {}): the token "
+                             "vocabulary built from the data", layer.name, set,
+                             typed == layer.parameters.end() ? std::string("none") : typed->second);
+            layer.parameters["num_embeddings"] = set;
             embedding_vocab_applied = true;
         }
         if (layer.type == gui::NodeType::TimeDistributed) {
@@ -667,6 +674,10 @@ void ApplySequenceBatcherBuildResultToTrainingConfig(
 
     if (last_time_distributed >= 0 && output_vocabulary_size > 0) {
         auto& head = config.layers[static_cast<size_t>(last_time_distributed)];
+        if (head.units != static_cast<int>(output_vocabulary_size))
+            spdlog::info("TrainingExecutor: '{}' gets {} units (typed {}): one per {} built from the data", head.name,
+                         output_vocabulary_size, head.units,
+                         config.sequence_batch.create_causal_lm_targets ? "token" : "tag");
         head.units = static_cast<int>(output_vocabulary_size);
         head.parameters["units"] = std::to_string(output_vocabulary_size);
         if (!head.output_shape.empty()) {

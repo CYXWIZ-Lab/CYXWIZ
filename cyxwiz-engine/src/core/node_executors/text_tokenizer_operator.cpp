@@ -1,4 +1,5 @@
 #include "text_tokenizer_operator.h"
+#include "../text_token_metadata.h"
 #include "../materialization_memory_guard.h"
 #include "../profiler_trace.h"
 #include "../split_partitioning.h"
@@ -646,7 +647,10 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildWideTab
                              ? arrow::field("y", arrow::int32())
                              : arrow::field("y", arrow::int32(), true, ClassNamesMetadata(class_names)));
     }
-    return arrow::Table::Make(arrow::schema(fields), arrays, static_cast<int64_t>(n));
+    // The vocabulary the ids come from (TOFIX242 2.7e, TXT-19): the run and
+    // the compile check the Embedding's rows against it.
+    const auto metadata = TextTokenVocabularyMetadata(tokenizer.GetVocabulary().Size(), pad_value_);
+    return arrow::Table::Make(arrow::schema(fields, metadata), arrays, static_cast<int64_t>(n));
 }
 
 bool TextTokenizerOperator::SupportsStreaming() const {

@@ -195,6 +195,23 @@ std::string CompileLabelRefusal(const TrainingConfiguration& config,
                                 const std::shared_ptr<arrow::Table>& table,
                                 const std::string& label_column);
 
+// The Embedding that reads a Text Tokenizer's token ids against the
+// vocabulary they come from (TOFIX242 2.7e, TXT-19): the tokenizer writes its
+// vocabulary size and pad id into its table (TextTokenVocabularyMetadata).
+// `refusal`: the first Embedding's num_embeddings is below the vocabulary
+// size (an id past its rows would stop the run at the first batch holding
+// it); `warning`: its padding_idx is set and is not the pad id. Both empty for
+// a table without the metadata (ids made elsewhere: no check), a sequence run
+// (its batcher sets the rows) or a model without an Embedding.
+struct TokenVocabularyCheck {
+    std::string refusal;
+    std::string warning;
+    int embedding_node_id = -1;
+    std::string embedding_name;
+};
+TokenVocabularyCheck CheckTokenVocabulary(const TrainingConfiguration& config,
+                                          const std::shared_ptr<arrow::Schema>& schema);
+
 // The Train, Validation and Test batchers of a table. Its rows are split by
 // the shared rule (split_partitioning.h) over the run's three shares, with or
 // without a Data Split, shuffled by the split's own Shuffle
