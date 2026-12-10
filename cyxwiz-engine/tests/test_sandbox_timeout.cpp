@@ -1,108 +1,98 @@
+// The Python sandbox stops code that runs past its timeout: a quick script
+// finishes with its output, an endless loop and a long computation stop near
+// the limit with timeout_exceeded. Starts its own interpreter on the Python
+// the build uses (no project, no configured interpreter needed).
+
 #include "../src/scripting/python_sandbox.h"
-#include "../src/scripting/python_engine.h"
-#include <iostream>
+
+#include <pybind11/embed.h>
+
 #include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+
+#ifndef CYXWIZ_TEST_PYTHONHOME
+#error "CYXWIZ_TEST_PYTHONHOME must name the Python the build uses"
+#endif
+
+namespace py = pybind11;
+
+namespace {
+
+int failures = 0;
+
+void Check(bool ok, const std::string& what) {
+    if (ok) return;
+    ++failures;
+    std::cout << "FAIL: " << what << "\n";
+}
+
+struct Run {
+    scripting::PythonSandbox::ExecutionResult result;
+    long long elapsed_ms = 0;
+};
+
+Run Execute(scripting::PythonSandbox& sandbox, const std::string& code) {
+    const auto start = std::chrono::steady_clock::now();
+    Run run{sandbox.Execute(code), 0};
+    run.elapsed_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    return run;
+}
+
+// Stopped by the timeout: not before it, and well before the code would end.
+// The upper bound is loose so a loaded machine does not fail the test.
+void CheckStopped(const Run& run, const std::string& what) {
+    Check(!run.result.success, what + ": does not succeed");
+    Check(run.result.timeout_exceeded, what + ": reports the timeout (error: " + run.result.error_message + ")");
+    Check(run.elapsed_ms >= 2900 && run.elapsed_ms < 15000,
+          what + ": stops near the 3 s limit (took " + std::to_string(run.elapsed_ms) + " ms)");
+}
+
+}  // namespace
 
 int main() {
-    std::cout << "=== Python Sandbox Timeout Test ===" << std::endl;
+#ifdef _WIN32
+    // The build's Python folder holds Lib/. Elsewhere the interpreter finds
+    // its own prefix (the executable's folder, such as /usr/bin, is not it).
+    _putenv_s("PYTHONHOME", CYXWIZ_TEST_PYTHONHOME);
+#endif
+    py::scoped_interpreter interpreter;
 
-    // Initialize Python
-    std::cout << "\n1. Initializing Python interpreter..." << std::endl;
-    scripting::PythonEngine engine;
-    if (!engine.Initialize()) {
-        std::cerr << "Failed to initialize Python!" << std::endl;
-        return 1;
-    }
-    std::cout << "   Python initialized successfully" << std::endl;
-
-    // Acquire GIL for sandbox operations (engine releases it after init)
-    engine.AcquireGIL();
-
-    // Create sandbox with 3-second timeout
-    std::cout << "\n2. Creating sandbox with 3-second timeout..." << std::endl;
     scripting::PythonSandbox::Config config;
     config.timeout = std::chrono::seconds(3);
     config.max_memory_mb = 512;
-
     scripting::PythonSandbox sandbox(config);
 
-    // Test 1: Simple code that completes quickly
-    std::cout << "\n3. Test 1: Simple code (should succeed)..." << std::endl;
     {
-        auto start = std::chrono::steady_clock::now();
-        auto result = sandbox.Execute("x = 1 + 1\nprint(f'Result: {x}')");
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start
-        ).count();
-
-        std::cout << "   Success: " << (result.success ? "YES" : "NO") << std::endl;
-        std::cout << "   Output: " << result.output << std::endl;
-        std::cout << "   Timeout exceeded: " << (result.timeout_exceeded ? "YES" : "NO") << std::endl;
-        std::cout << "   Time: " << elapsed << "ms" << std::endl;
+        const Run run = Execute(sandbox, "x = 1 + 1\nprint(f'Result: {x}')");
+        Check(run.result.success, "a quick script succeeds (error: " + run.result.error_message + ")");
+        Check(run.result.output.find("Result: 2") != std::string::npos, "a quick script's output is kept");
+        Check(!run.result.timeout_exceeded, "a quick script does not report a timeout");
     }
-
-    // Test 2: Infinite loop (should timeout)
-    std::cout << "\n4. Test 2: Infinite loop (should timeout after 3s)..." << std::endl;
-    {
-        auto start = std::chrono::steady_clock::now();
-        auto result = sandbox.Execute(R"(
-print("Starting infinite loop...")
+    CheckStopped(Execute(sandbox, R"(
 i = 0
 while True:
     i += 1
-    if i % 1000000 == 0:
-        print(f"Iteration: {i}")
-)");
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start
-        ).count();
-
-        std::cout << "   Success: " << (result.success ? "YES" : "NO") << std::endl;
-        std::cout << "   Timeout exceeded: " << (result.timeout_exceeded ? "YES" : "NO") << std::endl;
-        std::cout << "   Error: " << result.error_message << std::endl;
-        std::cout << "   Output (partial): " << result.output.substr(0, 200) << std::endl;
-        std::cout << "   Time: " << elapsed << "ms" << std::endl;
-
-        if (result.timeout_exceeded && elapsed >= 2900 && elapsed <= 4000) {
-            std::cout << "   PASS: Timeout worked correctly!" << std::endl;
-        } else {
-            std::cout << "   FAIL: Timeout did not work as expected" << std::endl;
-        }
-    }
-
-    // Test 3: Long-running computation (should timeout)
-    std::cout << "\n5. Test 3: Heavy computation (should timeout after 3s)..." << std::endl;
-    {
-        auto start = std::chrono::steady_clock::now();
-        auto result = sandbox.Execute(R"(
-print("Starting heavy computation...")
+)"),
+                 "an endless loop");
+    CheckStopped(Execute(sandbox, R"(
 result = 0
-for i in range(10**12):  # Will never finish
+for i in range(10**12):
     result += i
-    if i % 10000000 == 0:
-        print(f"Progress: {i}")
-print(f"Final result: {result}")
-)");
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start
-        ).count();
-
-        std::cout << "   Success: " << (result.success ? "YES" : "NO") << std::endl;
-        std::cout << "   Timeout exceeded: " << (result.timeout_exceeded ? "YES" : "NO") << std::endl;
-        std::cout << "   Error: " << result.error_message << std::endl;
-        std::cout << "   Time: " << elapsed << "ms" << std::endl;
-
-        if (result.timeout_exceeded && elapsed >= 2900 && elapsed <= 4000) {
-            std::cout << "   PASS: Timeout worked correctly!" << std::endl;
-        } else {
-            std::cout << "   FAIL: Timeout did not work as expected" << std::endl;
-        }
+)"),
+                 "a long computation");
+    {
+        const Run run = Execute(sandbox, "print('after')");
+        Check(run.result.success && run.result.output.find("after") != std::string::npos,
+              "the sandbox runs code again after a timeout");
     }
 
-    std::cout << "\n=== Tests Complete ===" << std::endl;
-
-    // Release GIL before shutdown
-    engine.ReleaseGIL();
-
+    if (failures) {
+        std::cout << failures << " sandbox timeout check(s) failed\n";
+        return 1;
+    }
+    std::cout << "Sandbox timeout checks passed\n";
     return 0;
 }

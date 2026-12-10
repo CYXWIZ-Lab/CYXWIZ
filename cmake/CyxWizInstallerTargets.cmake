@@ -28,6 +28,7 @@ if(TARGET cyxwiz-backend)
     add_executable(cyxwiz-route-probe
         "${CMAKE_SOURCE_DIR}/tests/smoke/test_oneapi_operation_probe.cpp"
         "${_cyxwiz_installer_engine_dir}/src/core/arrayfire_backend_discovery_isolation.cpp"
+        "${_cyxwiz_installer_engine_dir}/src/core/route_qualification_snapshot.cpp"
         "${CMAKE_SOURCE_DIR}/tests/smoke/route_probe_flatten_contract.cpp"
         "${CMAKE_SOURCE_DIR}/tests/smoke/route_probe_dropout_contract.cpp"
     )
@@ -860,6 +861,7 @@ set(_cyxwiz_installer_sources
     "${_cyxwiz_installer_engine_dir}/src/core/backend_pack_decision_reconciliation.cpp"
     "${_cyxwiz_installer_engine_dir}/src/core/backend_pack_manager_model.cpp"
     "${_cyxwiz_installer_engine_dir}/src/core/addon_pack_presentation.cpp"
+    "${_cyxwiz_installer_engine_dir}/src/core/addon_pack_files.cpp"
     "${_cyxwiz_installer_engine_dir}/src/core/installer_pack_presentation.cpp"
     "${_cyxwiz_installer_engine_dir}/src/core/installer_verification_summary.cpp"
     "${_cyxwiz_installer_engine_dir}/src/core/compute_device_presentation.cpp"

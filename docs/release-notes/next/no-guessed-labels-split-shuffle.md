@@ -1,6 +1,6 @@
 kind: changed
 area: training
-page: usage/node_dialogs.md
+page: user-guide/training/labels-and-targets.md
 
 A label is never guessed from a column's name, and the Data Split has its own Shuffle setting. Results of runs that relied on either change once.
 

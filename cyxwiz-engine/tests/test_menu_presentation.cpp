@@ -44,14 +44,14 @@ MenuInputs SampleInputs() {
     // the Engine does not have
     in.plugin_commands = {
         {"sim.plugin:run", "Simulation", "run", "Run Simulation", "Runs the loaded model.", false,
-         "Load a model first.", false, false, "MuJoCo Simulation", true},
+         "Load a model first.", false, false, "Simulation (MuJoCo)", true},
         {"sim.plugin:stop", "Simulation", "run", "Stop", "Stops the run.", false, "Nothing is running.", false, false,
-         "MuJoCo Simulation", true},
+         "Simulation (MuJoCo)", true},
         {"sim.plugin:load", "Simulation", "model", "Load MJCF Model...", "Opens a model file.", true, "", false, false,
-         "MuJoCo Simulation", false},
+         "Simulation (MuJoCo)", false},
         {"other.plugin:sync", "Robots", "", "Sync Robots", "Syncs the robots.", true, "", false, false, "", false}};
     in.loaded_plugins = {{"com.cyxwiz.examples.activation-nodes", "Example Activation Nodes", "2 nodes", true},
-                         {"com.cyxwiz.simulation.mujoco", "MuJoCo Simulation", "2 windows, 5 nodes", true},
+                         {"com.cyxwiz.simulation.mujoco", "Simulation (MuJoCo)", "2 windows, 5 nodes", true},
                          {"com.example.viewer", "Viewer", "1 window", false}};
     return in;
 }
@@ -270,7 +270,8 @@ int main() {
         Check(Find(m3, "nodes.group")->enabled && Find(m3, "edit.cut")->enabled, "group and cut with a selection");
     }
 
-    // Training state: Start disabled while running; Pause becomes Resume.
+    // Training state: Start disabled while running; Pause becomes Resume; a run
+    // waiting for the GPU has Stop and no Pause.
     {
         MenuInputs running = in;
         running.training = TrainingState::Running;
@@ -281,6 +282,11 @@ int main() {
         paused.training = TrainingState::Paused;
         const auto mp = BuildMenuModel(paused);
         Check(Find(mp, "train.resume") != nullptr && Find(mp, "train.pause") == nullptr, "paused shows Resume");
+        MenuInputs waiting = in;
+        waiting.training = TrainingState::WaitingForGpu;
+        const auto mw = BuildMenuModel(waiting);
+        Check(Find(mw, "train.pause") == nullptr && Find(mw, "train.resume") == nullptr, "waiting for the GPU hides Pause");
+        Check(Find(mw, "train.stop")->enabled && !Find(mw, "train.start")->enabled, "waiting for the GPU can be stopped");
         Check(!Find(model, "train.stop")->enabled, "stop disabled when idle");
     }
 
@@ -352,7 +358,7 @@ int main() {
     {
         const Menu* sim = simulation_menu(model);
         Check(sim && sim->items.size() == 8, "Simulation: a heading, 3 commands, 2 separators, 2 windows");
-        Check(sim->items[0].kind == MenuItem::Kind::Header && sim->items[0].label == "MuJoCo Simulation",
+        Check(sim->items[0].kind == MenuItem::Kind::Header && sim->items[0].label == "Simulation (MuJoCo)",
               "the plugin's commands sit under its name");
         Check(sim->items[1].id == "plugin.command" && sim->items[1].argument == "sim.plugin:run" &&
                   !sim->items[1].enabled && sim->items[1].disabled_reason == "Load a model first.",
@@ -389,7 +395,7 @@ int main() {
                   !run->items[2].enabled && run->items[2].disabled_reason == "Nothing is running." &&
                   run->items[5].id == "simulation.clear",
               "the graph run's commands with their reasons");
-        Check(run->items[6].kind == MenuItem::Kind::Separator && run->items[7].label == "MuJoCo Simulation" &&
+        Check(run->items[6].kind == MenuItem::Kind::Separator && run->items[7].label == "Simulation (MuJoCo)" &&
                   run->items[8].argument == "sim.plugin:load",
               "the plugin's run commands give way; its other commands stay");
         Check(run->items[10].id == "simulation.monitor" && run->items[10].checked, "the Monitor shows as open");
@@ -399,6 +405,33 @@ int main() {
             if (menu.label == "Apps")
                 for (const auto& item : menu.items) robots_heading = robots_heading || item.label == "Robots";
         Check(sync && robots_heading, "a command for an unknown menu sits in Apps under its title");
+        // A command naming another Engine menu sits at that menu's end, after
+        // a separator, and nowhere else
+        MenuInputs named = in;
+        named.plugin_commands.push_back({"tool.plugin:export", "Tools", "", "Export Robots", "Exports the robots.", true,
+                                         "", false, false, "Tool Plugin", false});
+        const MenuModel named_model = BuildMenuModel(named);
+        int tools_hits = 0, other_hits = 0;
+        bool at_end_after_separator = false;
+        for (const auto& menu : named_model.menus) {
+            for (size_t k = 0; k < menu.items.size(); ++k) {
+                const auto& item = menu.items[k];
+                if (item.id != "plugin.command" || item.argument != "tool.plugin:export") continue;
+                if (menu.label == "Tools") {
+                    ++tools_hits;
+                    at_end_after_separator = k > 0 && menu.items[k - 1].kind == MenuItem::Kind::Separator &&
+                                             k + 1 == menu.items.size();
+                } else {
+                    ++other_hits;
+                }
+            }
+        }
+        Check(tools_hits == 1 && other_hits == 0 && at_end_after_separator,
+              "a command for an Engine menu sits once at that menu's end, after a separator");
+        bool in_palette = false;
+        for (const auto& entry : BuildPaletteEntries(named_model))
+            in_palette = in_palette || (entry.argument == "tool.plugin:export" && entry.menu_path == "Tools");
+        Check(in_palette, "the Command Palette lists it under its menu");
         MenuInputs bare = in;
         bare.plugin_commands.clear();
         bare.plugin_panels.clear();

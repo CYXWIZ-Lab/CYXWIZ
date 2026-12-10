@@ -1326,7 +1326,7 @@ void PrepareStream(Prepared& p, const SourceColumn* xcol, const SourceColumn* yc
             for (const auto& q : fwd) pts.insert(pts.end(), {x0 + q.first / kx, y0 + q.second / ky});
             if (pts.size() >= 6) {
                 const size_t mid = (pts.size() / 4) * 2;
-                double um, vm;
+                double um = 0.0, vm = 0.0;
                 field((pts[mid] - x0) * kx, (pts[mid + 1] - y0) * ky, um, vm);
                 p.stream_lines.push_back(std::move(pts));
                 p.stream_speed.push_back(std::hypot(um, vm));

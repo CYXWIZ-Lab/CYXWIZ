@@ -41,6 +41,54 @@ enum class BackendFallbackReason {
     OneapiProviderUnavailable,
     OneapiProviderUnsupportedContract,
     OneapiProviderExecutionFailed,
+    // Why no provider serves a device family at all (the compute path
+    // standard). Before these, an absent provider had no reason: the
+    // operation ran on ArrayFire and nothing said why.
+    //  - NotBuilt: this build made no provider for the family (its compile
+    //    define is off) and none is installed beside it.
+    //  - NotInstalled: the build has the provider, its module or kernel
+    //    library is absent at run time.
+    //  - AbiMismatch: the module or kernel library was found and belongs to
+    //    another version of the provider interface.
+    //  - Disabled: providers are turned off for the process
+    //    (CYXWIZ_DISABLE_NEURAL_PROVIDERS, or a test).
+    //  - NotOffered: no provider implements this operation for this device
+    //    family, in any build. ArrayFire is the designed path; nothing to fix.
+    //  - TargetMismatch: the request's device, or the thread's ArrayFire
+    //    device, is not the device the run bound (or ArrayFire's active
+    //    device could not be read): no provider is asked, ArrayFire runs it
+    //    where its data is. An Engine fault, never a user's choice.
+    //  - Latched: an earlier provider failure in this run turned the provider
+    //    off for the op (a Compatibility run's per-run latch: a fused network,
+    //    the joint Adam step, a PPO kernel); ArrayFire runs it for the rest of
+    //    the run, and the next run asks the provider again.
+    ProviderNotBuilt,
+    ProviderNotInstalled,
+    ProviderAbiMismatch,
+    ProviderDisabled,
+    ProviderNotOffered,
+    TargetMismatch,
+    ProviderLatched,
+    // Appended (the compute path standard, qualification):
+    //  - FailedVerification: the provider is installed and loaded, and failed
+    //    its check (Verify) on this device: it is left out on this device
+    //    only, and another device of the family keeps it.
+    //  - LoadFailed: the provider's module file is installed, and the system
+    //    could not load it (a library it needs is missing, or the file is
+    //    damaged). Not "not installed": the fix is not to install a pack.
+    ProviderFailedVerification,
+    ProviderLoadFailed,
+    // Appended: the oneAPI provider declines attention whose score matrix
+    // (query x key tokens) is under its floor, where the host-staged provider
+    // measured slower than ArrayFire. Like the OpenCL floor, not a contract
+    // failure: the op stays on ArrayFire by design.
+    OneapiProviderBelowRetentionFloor,
+    // Appended: the OpenCL provider declines a small-network call (MlpForward,
+    // MlpBackward) whose work, rows times the weights of its networks, is
+    // above its ceiling, and a Conv2D backward whose weights (k*k*Cin*Cout)
+    // are above its ceiling, where it measured slower than ArrayFire. Not a
+    // contract failure: they stay on ArrayFire by design.
+    OpenclProviderAboveRetentionCeiling,
 };
 
 constexpr const char* BackendFallbackReasonName(BackendFallbackReason reason) {
@@ -89,6 +137,28 @@ constexpr const char* BackendFallbackReasonName(BackendFallbackReason reason) {
         return "oneapi_provider_unsupported_contract";
     case BackendFallbackReason::OneapiProviderExecutionFailed:
         return "oneapi_provider_execution_failed";
+    case BackendFallbackReason::ProviderNotBuilt:
+        return "provider_not_built";
+    case BackendFallbackReason::ProviderNotInstalled:
+        return "provider_not_installed";
+    case BackendFallbackReason::ProviderAbiMismatch:
+        return "provider_abi_mismatch";
+    case BackendFallbackReason::ProviderDisabled:
+        return "provider_disabled";
+    case BackendFallbackReason::ProviderNotOffered:
+        return "provider_not_offered";
+    case BackendFallbackReason::TargetMismatch:
+        return "target_mismatch";
+    case BackendFallbackReason::ProviderLatched:
+        return "provider_latched";
+    case BackendFallbackReason::ProviderFailedVerification:
+        return "provider_failed_verification";
+    case BackendFallbackReason::ProviderLoadFailed:
+        return "provider_load_failed";
+    case BackendFallbackReason::OneapiProviderBelowRetentionFloor:
+        return "oneapi_provider_below_retention_floor";
+    case BackendFallbackReason::OpenclProviderAboveRetentionCeiling:
+        return "opencl_provider_above_retention_ceiling";
     }
     return "backend_internal_error";
 }

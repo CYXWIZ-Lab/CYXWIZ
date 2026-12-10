@@ -11,6 +11,7 @@
 #include "../src/core/test_results_presentation.h"
 #include "../src/core/model_export_presentation.h"
 #include "../src/core/model_open_presentation.h"
+#include "computation_truth/test_device_selection.h"
 
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
@@ -221,6 +222,12 @@ std::shared_ptr<arrow::Array> NumberArray(const nlohmann::json& values) {
 
 bool Near(double a, double b, double tolerance) { return std::abs(a - b) <= tolerance; }
 
+// The curves (ROC, PR, their thresholds and areas) are worked out on the device, in
+// float32 on a GPU without float64: there they agree to float32 precision.
+double Curve(double float64_tolerance) {
+    return cyxwiz::test::DeviceTolerance(float64_tolerance, std::max(float64_tolerance, 5e-5));
+}
+
 std::string Num(double v) {
     char text[40];
     std::snprintf(text, sizeof(text), "%.9g", v);
@@ -250,8 +257,8 @@ void CheckThresholds() {
 
     ClassCurves male;
     Check(CurvesForClass(m, 1, male, error), "MALE curves: " + error);
-    Check(Near(male.roc.auc, j["auc_male"].get<double>(), 1e-9), "AUC (MALE) " + Num(male.roc.auc));
-    Check(Near(male.pr.average_precision, j["ap_male"].get<double>(), 1e-9), "AP (MALE) " + Num(male.pr.average_precision));
+    Check(Near(male.roc.auc, j["auc_male"].get<double>(), Curve(1e-9)), "AUC (MALE) " + Num(male.roc.auc));
+    Check(Near(male.pr.average_precision, j["ap_male"].get<double>(), Curve(1e-9)), "AP (MALE) " + Num(male.pr.average_precision));
     for (const auto& at : j["at"]) {
         const double t = at["threshold"].get<double>();
         const ThresholdFigures f = AtThreshold(male.roc, male.positives, male.negatives, t);
@@ -260,18 +267,19 @@ void CheckThresholds() {
                   f.fn == at["fn"].get<int>(),
               "counts" + where + ": " + std::to_string(f.tp) + " " + std::to_string(f.fp) + " " + std::to_string(f.tn) + " " +
                   std::to_string(f.fn));
-        Check(Near(f.precision, at["precision"].get<double>(), 1e-9) && Near(f.recall, at["recall"].get<double>(), 1e-9) &&
-                  Near(f.specificity, at["specificity"].get<double>(), 1e-9) && Near(f.f1, at["f1"].get<double>(), 1e-9) &&
-                  Near(f.balanced_accuracy, at["balanced"].get<double>(), 1e-9) && Near(f.mcc, at["mcc"].get<double>(), 1e-9),
+        const double tol = Curve(1e-9);
+        Check(Near(f.precision, at["precision"].get<double>(), tol) && Near(f.recall, at["recall"].get<double>(), tol) &&
+                  Near(f.specificity, at["specificity"].get<double>(), tol) && Near(f.f1, at["f1"].get<double>(), tol) &&
+                  Near(f.balanced_accuracy, at["balanced"].get<double>(), tol) && Near(f.mcc, at["mcc"].get<double>(), tol),
               "figures" + where);
     }
     const double best = BestF1Threshold(male.roc, male.positives, male.negatives);
-    Check(Near(best, j["best_threshold"].get<double>(), 1e-6), "best-F1 threshold " + Num(best));
-    Check(Near(AtThreshold(male.roc, male.positives, male.negatives, best).f1, j["best_f1"].get<double>(), 1e-9), "best F1");
+    Check(Near(best, j["best_threshold"].get<double>(), Curve(1e-6)), "best-F1 threshold " + Num(best));
+    Check(Near(AtThreshold(male.roc, male.positives, male.negatives, best).f1, j["best_f1"].get<double>(), Curve(1e-9)), "best F1");
 
     ClassCurves female;  // class 0 of two: worked out on the device
     Check(CurvesForClass(m, 0, female, error), "FEMALE curves: " + error);
-    Check(Near(female.roc.auc, j["auc_female"].get<double>(), 1e-6), "AUC (FEMALE) " + Num(female.roc.auc));
+    Check(Near(female.roc.auc, j["auc_female"].get<double>(), Curve(1e-6)), "AUC (FEMALE) " + Num(female.roc.auc));
     Check(female.positives == male.negatives && female.negatives == male.positives, "FEMALE counts");
     Check(!AtThreshold(male.roc, 0, 10, 0.5).ok, "no positives: no figures");
 }
@@ -348,7 +356,7 @@ void CheckTableAsTest() {
         ClassCurves curves;
         Check(CurvesForClass(m, c, curves, error), "curves " + classes[static_cast<size_t>(c)] + ": " + error);
         Check(ClassName(m, c) == classes[static_cast<size_t>(c)] &&
-                  Near(curves.roc.auc, j["auc"][classes[static_cast<size_t>(c)]].get<double>(), 1e-6),
+                  Near(curves.roc.auc, j["auc"][classes[static_cast<size_t>(c)]].get<double>(), Curve(1e-6)),
               "AUC " + classes[static_cast<size_t>(c)] + " " + Num(curves.roc.auc));
     }
     PredictionColumns one = guess;

@@ -109,6 +109,9 @@ struct RunFacts {
     bool has_policy = false;  // a trained policy to play or save
     rl_device::RunDevice device;
     std::string compute_path;  // "ArrayFire operations (...)"
+    // The run's record against the expected path, in one line
+    // (ComputePathRecordLine): "Compute path as expected on CUDA: ..."
+    std::string compute_record;
     std::string device_note;   // rl_device::DashboardNote
     std::string reference_label;  // "SB3 2.7.1, 3 seeds"; empty: none for these settings
     std::optional<double> reference_now;  // the reference's return at the last update's step
@@ -129,6 +132,9 @@ struct Header {
     std::string pill;  // "Reached its target"
     Tone pill_tone = Tone::Faint;
     std::string beside;  // "Update 121 · 30,976 of 200,000 steps"
+    // Pause / Resume beside Stop: not while the run waits for the GPU (it has
+    // not started, so Stop only); a run paused before its wait keeps Resume.
+    bool pause_offered = true;
     bool show_progress = false;
     double progress = 0;  // 0..1
     Tone progress_tone = Tone::Info;  // Info while it trains, the end's tone after

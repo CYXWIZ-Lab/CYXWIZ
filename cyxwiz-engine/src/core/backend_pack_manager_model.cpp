@@ -1,4 +1,5 @@
 #include "backend_pack_manager_model.h"
+#include "addon_identity.h"
 
 #include <algorithm>
 #include <iomanip>
@@ -93,6 +94,12 @@ CheckOperationBoundary(BackendPackAction action,
 }
 
 } // namespace
+
+bool IsDamagedAddOn(const BackendPackManagerRecord &record) {
+  return record.pack_kind == BackendPackRecordKind::Plugin && record.installed &&
+         !record.installed_for_other_base && record.files_checked &&
+         (!record.file_issues.empty() || !record.files_error.empty());
+}
 
 BackendPackActionDecision
 EvaluateBackendPackAction(BackendPackAction action,
@@ -285,6 +292,46 @@ bool IsBackendPackRecommended(const BackendPackManagerRecord &record) {
              runtime::BackendPackInstallRecommendation::Recommended;
 }
 
+AddOnWords AddOnWordsFor(const std::vector<BackendPackManagerRecord> &records,
+                         const std::string &plugin_id) {
+  // Whether `left` is the better source of words than `right`. Never by the
+  // order of the list: the newest signed generation time first (UTC times of
+  // one format compare as text). Equal times are usual (a release build signs
+  // all its packs with one), so then a pack this Engine release can take
+  // before one for another release, the higher package version, and last the
+  // pack id.
+  const auto usable = [](const BackendPackManagerRecord &record) {
+    return !record.installed_for_other_base &&
+           (!record.compatibility.has_value() ||
+            record.compatibility->eligibility !=
+                runtime::BackendPackEligibility::Incompatible);
+  };
+  const auto better = [&](const BackendPackManagerRecord &left,
+                          const BackendPackManagerRecord &right) {
+    if (left.plugin_words_utc != right.plugin_words_utc)
+      return left.plugin_words_utc > right.plugin_words_utc;
+    if (usable(left) != usable(right))
+      return usable(left);
+    const auto version = runtime::CompareBackendPackVersions(
+        left.package_version, right.package_version);
+    if (version.has_value() && *version != 0)
+      return *version > 0;
+    return left.pack_id > right.pack_id;
+  };
+  const BackendPackManagerRecord *newest = nullptr;
+  for (const auto &record : records) {
+    if (!IsPluginRecord(record) || record.plugin_id != plugin_id ||
+        record.plugin_name.empty()) {
+      continue;
+    }
+    if (newest == nullptr || better(record, *newest))
+      newest = &record;
+  }
+  return {AddOnTitle(plugin_id, newest ? newest->plugin_name : std::string{}),
+          AddOnDescription(plugin_id, newest ? newest->plugin_description
+                                             : std::string{})};
+}
+
 const BackendPackManagerRecord *
 FindBaseUpdate(const std::vector<BackendPackManagerRecord> &records,
                CyxWizInstallerMode mode) {
@@ -421,7 +468,8 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
       return plan;
     }
     if (record->installed && record->active && !record->update_available) {
-      continue;
+      if (!IsDamagedAddOn(*record)) continue;
+      plan.repair_plugin_pack_ids.push_back(record->pack_id);
     }
     if (record->download_size_bytes >
         std::numeric_limits<std::uint64_t>::max() - plan.download_size_bytes) {
@@ -498,6 +546,21 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
     plan.message = "CPU base is already the only active compute route";
   } else if (plan.pack_ids.empty() && plan.plugin_pack_ids.empty()) {
     plan.message = "No optional backend-pack download is required";
+  } else if (plan.pack_ids.empty() &&
+             plan.repair_plugin_pack_ids.size() == plan.plugin_pack_ids.size()) {
+    // Only damaged add-ons ticked: they are repaired.
+    const auto record = std::find_if(
+        catalog_records.begin(), catalog_records.end(), [&](const auto &item) {
+          return item.pack_id == plan.repair_plugin_pack_ids.front();
+        });
+    plan.message =
+        plan.repair_plugin_pack_ids.size() == 1 && record != catalog_records.end()
+            ? "Repair the " +
+                  AddOnWordsFor(catalog_records, record->plugin_id).title +
+                  " add-on from its signed package"
+            : "Repair " + AddOnCount(plan.repair_plugin_pack_ids.size()) +
+                  " from their signed packages";
+    plan.message += "; the CPU Engine and compute packs are unchanged";
   } else if (plan.pack_ids.empty()) {
     plan.message = AddOnCount(plan.plugin_pack_ids.size()) +
                    " will be downloaded and installed; no device check is "

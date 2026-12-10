@@ -1,13 +1,26 @@
 #pragma once
 
-// Device selection for the computation-truth tools, following the existing
-// test conventions: CYXWIZ_TEST_ARRAYFIRE_BACKEND=opencl|cuda|oneapi|cpu picks the
-// ArrayFire backend, CYXWIZ_OPENCL_TEST_DEVICE=N picks the OpenCL GPU (0 =
-// the NVIDIA card, 1 = the Intel UHD 630 on the dev box). Unset = default.
+// Device selection for the computation-truth tools and the oracle tests. The
+// switch itself is the one every test obeys (../support/test_device_switch.h):
+// CYXWIZ_TEST_ARRAYFIRE_BACKEND=cpu|cuda|opencl|oneapi|default picks the
+// ArrayFire backend (unset: cpu), CYXWIZ_OPENCL_TEST_DEVICE=N picks the OpenCL
+// device (0 = the NVIDIA card, 1 = the Intel UHD 630 on the dev box). The
+// switch's device is active before main(); these helpers activate it again on
+// the calling thread and print the oracle's `device:` line.
+//
+// The device is not the compute path: a CUDA run without the NVIDIA provider
+// computes on ArrayFire alone, and a test that only compares results passes
+// on either. CYXWIZ_EXPECT_PATH=nvidia|opencl|oneapi|<provider id> says which
+// provider every RL op must have run on, and makes test_ppo_trainer,
+// test_fused_ppo and cyxwiz-rl-stability-gate FAIL (naming the op and the
+// reason) instead of skipping or passing when one did not. Unset = as before.
+// It is read by expected_compute_path.h, in this folder.
 //
 // The analysis algorithms compute in float64 where the device has it and in
 // float32 otherwise (cyxwiz-backend arrayfire_host_values.h), so a check names
 // both tolerances: DeviceTolerance(float64, float32) (TOFIX145 item 7).
+
+#include "../support/test_device_switch.h"
 
 #include <cyxwiz/device.h>
 #include <cyxwiz/neural_provider.h>
@@ -31,32 +44,25 @@
 
 namespace cyxwiz::test {
 
-// The device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for (nullopt: none asked).
+// The device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for (nullopt: `default`,
+// ArrayFire's own choice).
 struct RequestedTestDevice {
     DeviceType type = DeviceType::CPU;
     int id = 0;
-    std::string name;  // the variable's value: cpu, cuda, opencl, oneapi
+    std::string name;  // the switch's value: cpu, cuda, opencl, oneapi
 };
 
 // False (with the reason on stderr) when the variable names no backend.
 inline bool ReadRequestedTestDevice(std::optional<RequestedTestDevice>& out) {
     out.reset();
-    const char* backend = std::getenv("CYXWIZ_TEST_ARRAYFIRE_BACKEND");
-    if (backend == nullptr || backend[0] == '\0') return true;
-    RequestedTestDevice request;
-    request.name = backend;
-    if (request.name == "cuda") {
-        request.type = DeviceType::CUDA;
-    } else if (request.name == "opencl") {
-        request.type = DeviceType::OPENCL;
-        if (const char* index = std::getenv("CYXWIZ_OPENCL_TEST_DEVICE")) request.id = std::atoi(index);
-    } else if (request.name == "oneapi") {
-        request.type = DeviceType::ONEAPI;
-    } else if (request.name != "cpu") {
-        std::fprintf(stderr, "unknown CYXWIZ_TEST_ARRAYFIRE_BACKEND '%s'\n", backend);
+    TestDeviceRequest request;
+    std::string error;
+    if (!ReadTestDeviceSwitch(request, error)) {
+        std::fprintf(stderr, "%s\n", error.c_str());
         return false;
     }
-    out = request;
+    if (request.is_default) return true;
+    out = RequestedTestDevice{request.type, request.id, request.name};
     return true;
 }
 
@@ -91,13 +97,14 @@ inline bool ActivateTestDevice(const RequestedTestDevice& device) {
     return true;
 }
 
-// The requested device, activated exactly. Nothing asked: the default device,
-// said so. Returns false when the request is unknown or could not be activated.
+// The requested device, activated exactly. `default`: ArrayFire's own
+// device, said so. Returns false when the request is unknown or could not be
+// activated.
 inline bool SelectTestDeviceFromEnvironment() {
     std::optional<RequestedTestDevice> request;
     if (!ReadRequestedTestDevice(request)) return false;
     if (!request) {
-        std::printf("device: the default (CYXWIZ_TEST_ARRAYFIRE_BACKEND not set)\n");
+        std::printf("device: the default (CYXWIZ_TEST_ARRAYFIRE_BACKEND=default)\n");
         std::fflush(stdout);
         return true;
     }

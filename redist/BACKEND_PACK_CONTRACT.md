@@ -424,7 +424,31 @@ manifest digest, manifest signature, client version, platform, and
 architecture before publication. Verified manifests are atomically published
 first and the catalog last under the selected runtime root, never beside the
 installer executable; any source, verification, or publication failure leaves
-the previous verified catalog authoritative. The catalog endpoint must be
+the previous verified catalog authoritative. The refresh reads a manifest as
+each kind of pack (backend pack, base, plugin pack), as the local catalog read
+does.
+
+Once the catalog's signature, expiry and policy are verified, one manifest
+cannot stop it. Manifests are fetched from the mirror, so whoever controls the
+mirror could otherwise, without any key, withhold or damage a single manifest
+and keep a newly signed catalog, its blocks and revocations included, from
+every client until the old catalog expires. Each of these therefore costs only
+its own entry:
+
+- the manifest cannot be downloaded;
+- the downloaded manifest's SHA-256 differs from the one the signed catalog
+  names;
+- the manifest is the one the catalog names, but this client refuses it (a
+  format it does not know, a signing key it does not trust).
+
+That entry is listed with its reason and without delivery, its manifest is not
+published, and the verified catalog is published with the other entries. The
+refresh reports how many entries were not delivered for each reason, and a
+later refresh heals them. Nothing unverified is offered: a catalog that does
+not verify publishes nothing, and the catalog read verifies every cached
+manifest against the current catalog's SHA-256 again, so a manifest cached
+from an earlier catalog is offered only if the current catalog still names
+exactly those bytes. The catalog endpoint must be
 direct HTTPS or an exact immutable canonical GitHub Release asset URL accepted
 by the one-hop policy. Production builds configure it with
 `CYXWIZ_INSTALLER_CATALOG_URL`; local integration runs may override it with
@@ -465,6 +489,7 @@ Its manifest uses envelope `schema_version` 2 with the same
 
 - `pack_id`, `pack_kind=plugin_pack`, `plugin_id` (the `plugin.json` id) and
   `package_version`;
+- optionally `plugin_name` and `plugin_description` (see below);
 - `platform` and `architecture`;
 - compatible CyxWiz release minimum/maximum;
 - the companion base ID (required: the plugin uses that base's shared
@@ -472,6 +497,61 @@ Its manifest uses envelope `schema_version` 2 with the same
 - `support_status`;
 - components, licenses and archive, with the schema-1 rules;
 - generation time in UTC.
+
+`plugin_name` and `plugin_description` are the plugin's own `name` and
+`description` from its `plugin.json`, copied by packaging and signed with the
+pack. The add-on cards, the Installer, the uninstall confirmation and the
+Engine's log call the add-on by them, so any plugin pack shows under its own
+words without the Engine knowing it. Each is optional on its own (a
+`plugin.json` without one, or a pack made before these fields): the add-on is
+then called by the wording the release has for an add-on it expects, else by
+its plugin ID. Every screen names an add-on by the same words: those of the
+plugin's newest pack that carries a name (by the signed `generated_utc`), from
+the catalog's packs and the installed one together. Equal times are usual; the
+choice is then a pack this Engine release can take before one for another
+release, the higher `package_version`, and last the pack ID, never the order
+of a list.
+
+When present, each is well-formed UTF-8 of at most 128 bytes for the name and
+512 for the description, and not blank (something other than spaces). It has
+no control character (U+0000-U+001F, U+007F, U+0080-U+009F), no format
+character (Unicode category Cf: soft hyphen, zero-width characters, direction
+marks, embeddings, overrides and isolates, tags) and no line or paragraph
+separator: such characters do not show and can make one name read as another.
+A lone surrogate is not text. The zero-width non-joiner and joiner (U+200C,
+U+200D) are format characters and are refused for now, so some Persian, Indic
+and Sinhala names, and emoji joined into one sign, cannot be written as a
+plugin name yet. A later change may allow them where the IDNA contextual
+rules do (RFC 5892, Appendix A.1 and A.2), in both lists together and with
+cases for both suites. Anything else fails closed, in packaging and in
+the verifier, which apply one fixed list of code points
+(`display_text` in `redist/scripts/backend_pack_contract.py`,
+`IsPluginDisplayText` in the bootstrapper) and run the same cases
+(`redist/tests/fixtures/plugin_display_text_cases.json`). They are the only
+optional fields: every other field is required and no further field is
+accepted.
+
+### Adding a signed field
+
+A reader checks the signed body against an exact set of keys, so a manifest
+with a field the reader does not know is refused by that reader. This is what
+makes a later field safe to rely on, and it sets a rule for adding one:
+
+- `plugin_name` and `plugin_description` are the last fields added to
+  envelope schema 2 without a schema change. That was possible only because
+  no release had shipped a reader of plugin packs before them.
+- From the first release that ships plugin packs, envelope schema 2 is
+  closed. A new signed field, optional or not, needs a new envelope
+  `schema_version`, so that every older client refuses the manifest as a
+  format it does not know rather than half reading it.
+- A client that refuses one manifest keeps the rest of the catalog: the entry
+  is listed without delivery (see the Refresh rules above and the local
+  catalog read). A release may also keep new-format manifests out of the
+  catalogs older clients read, by its release range and by publishing one
+  catalog per release line; that is in addition to the schema change, not
+  instead of it.
+- The same holds for schema 1 (base and backend packs) and for the catalog
+  body, which are exact as well.
 
 There is no `backend`, `arrayfire`, `runtime_set_id` or device compatibility
 object; any of them fails closed. A schema-1 manifest cannot declare
@@ -499,7 +579,28 @@ DLL checks, the loader paths or the route evidence tied to that identity:
 At most one pack is active per plugin ID. It is published atomically under the
 same runtime mutation lease. Plugins whose companion base differs from the
 active base are inactive. The Engine loads each active plugin pack folder as an
-exact plugin folder; it does not scan `plugins/` for other versions.
+exact plugin folder; it does not scan `plugins/` for other versions, and it
+refuses any other folder under `plugins/`.
+
+Before it loads one, the Engine reads the pack's signed installed metadata
+(`installed-metadata/<pack-id>.json`, verified with `trust/trusted-keys.json`
+as Repair reads it, for exactly that plugin and pack id) and checks the folder
+with the same file check Repair uses (`backend_pack_installed_files.h`): the
+exact file set, then every component's size and SHA-256. It copies the
+libraries into its per-user cache, opens each copy without write or delete
+sharing, hashes it against its component and keeps it open until the library is
+loaded; a copy that differs is copied once more, a second difference refuses
+the load. A refused pack is not loaded and is reported with its reason; the
+add-on cards show it as Damaged, and Repair replaces the folder. The check
+proves integrity against the installed trust file; it does not protect against
+a same-user change of that file.
+
+The pack's `LICENSE` is the plugin's own licence, the one its `plugin.json`
+declares in `license`: packaging takes `LICENSE` (or `LICENSE.txt`) from the
+plugin folder and signs it as the `plugin-license` component. A plugin folder
+without one fails packaging; the Engine's licence is never shipped in its
+place, since it is not the licence of the plugin. The MuJoCo simulation plugin
+is under the Apache License 2.0 (`plugins/simulation/mujoco/LICENSE`).
 
 Packaging names every third-party notice (`--third-party-license NAME=PATH`,
 PATH inside the plugin folder); a pack whose plugin ships third-party runtime
@@ -554,6 +655,13 @@ contracts. Qualification runs in the isolated route-probe child process; the
 helper activates the repaired pack only when that exact candidate passes.
 Failure leaves the complete pack inactive and retains the queued request for a
 later retry.
+
+A plugin pack is repaired from the CyxWiz Installer: a ticked Damaged add-on
+runs the helper with `--plugin-pack-id <pack-id> --repair`, which re-delivers
+the same signed pack, quarantines the damaged folder and publishes the
+verified one. Like every change of an installation, it needs the installation's
+Engine closed (the helper refuses with "CyxWiz is in use" while the Engine holds
+the runtime); the repaired add-on loads at the next start.
 
 Removal accepts optional backend packs only. It holds the shared runtime
 mutation lease, deactivates an exact active pack, removes any rollback

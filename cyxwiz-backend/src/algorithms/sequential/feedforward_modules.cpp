@@ -26,8 +26,8 @@ LinearModule::LinearModule(size_t in_features, size_t out_features, bool use_bia
     layer_ = std::make_unique<LinearLayer>(in_features, out_features, use_bias);
 }
 
+// The layer keeps what its backward needs; the module keeps nothing.
 Tensor LinearModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
     return layer_->Forward(input);
 }
 
@@ -36,7 +36,6 @@ Tensor LinearModule::Backward(const Tensor& grad_output) {
 }
 
 Tensor LinearModule::ForwardSequence(const Tensor& input) {
-    input_cache_ = input;
     return layer_->ForwardSequence(input);
 }
 
@@ -83,7 +82,6 @@ TimeDistributedDenseModule::TimeDistributedDenseModule(size_t in_features,
     , out_features_(out_features) {}
 
 Tensor TimeDistributedDenseModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
     input_shape_ = input.Shape();
     if (input_shape_.size() != 3) {
         throw std::runtime_error(
@@ -188,7 +186,6 @@ EmbeddingModule::EmbeddingModule(size_t num_embeddings, size_t embedding_dim,
 }
 
 Tensor EmbeddingModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
 
     // Convert [batch, seq_len] token IDs to int32. Most production batchers
     // still carry token IDs as float32, while sequence/synthetic paths use
@@ -325,7 +322,6 @@ SequenceFeatureFusionModule::SequenceFeatureFusionModule(
 }
 
 Tensor SequenceFeatureFusionModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
     input_shape_ = input.Shape();
     if (input_shape_.size() != 3 || input_shape_[2] != 2) {
         throw std::runtime_error(
@@ -427,7 +423,6 @@ Tensor PositionalEncodingModule::ForwardIncremental(const Tensor& input, size_t 
 }
 
 Tensor PositionalEncodingModule::ForwardAt(const Tensor& input, size_t position_offset) {
-    input_cache_ = input.Clone();
     const auto& shape = input.Shape();
     if (input.GetDataType() != DataType::Float32 ||
         shape.size() != 3 ||

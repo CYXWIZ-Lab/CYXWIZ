@@ -261,6 +261,13 @@ inline std::filesystem::path RequireNoProjectRunDir(const std::filesystem::path&
     return dir;
 }
 
+// The installed runtime the bootstrapper started this process from
+// (CYXWIZ_ACTIVE_RUNTIME_ROOT, read wide on Windows); empty in a development
+// build or when it is not an absolute path.
+inline std::filesystem::path ActiveRuntimeRootFromEnvironment() {
+    return user_folders_detail::EnvironmentPath("CYXWIZ_ACTIVE_RUNTIME_ROOT");
+}
+
 // Points every folder above into `root` (a fake profile) for a test.
 class ScopedUserFoldersOverrideForTesting {
 public:
@@ -326,8 +333,13 @@ inline RunFileLocations RunFileLocationsFor(bool installed, const std::filesyste
 // Installed: CYXWIZ_ACTIVE_RUNTIME_ROOT is set, or the Engine runs from
 // <root>/runtime/base/<id>/ (the rule the Engine's ownership check uses).
 bool IsInstalledRun();
+// The installed runtime this Engine runs in, launched by the bootstrapper or
+// directly (runtime::InstalledRuntimeRoot); empty for a development build.
+std::filesystem::path InstalledRuntimeRoot();
 RunFileLocations CurrentRunFileLocations();
-// engine_log.txt of this run (empty when no folder is known).
+// This Engine's own log: engine_log.txt, or engine_log-<n>.txt for the n-th
+// Engine running at the same time (core/engine_instance.h). Empty when no
+// folder is known.
 std::filesystem::path EngineLogPath();
 
 }  // namespace cyxwiz::core

@@ -85,6 +85,17 @@ const std::vector<cyxwiz::BackendFallbackReason>& AllReasons() {
         cyxwiz::BackendFallbackReason::OneapiProviderUnavailable,
         cyxwiz::BackendFallbackReason::OneapiProviderUnsupportedContract,
         cyxwiz::BackendFallbackReason::OneapiProviderExecutionFailed,
+        cyxwiz::BackendFallbackReason::ProviderNotBuilt,
+        cyxwiz::BackendFallbackReason::ProviderNotInstalled,
+        cyxwiz::BackendFallbackReason::ProviderAbiMismatch,
+        cyxwiz::BackendFallbackReason::ProviderDisabled,
+        cyxwiz::BackendFallbackReason::ProviderNotOffered,
+        cyxwiz::BackendFallbackReason::TargetMismatch,
+        cyxwiz::BackendFallbackReason::ProviderLatched,
+        cyxwiz::BackendFallbackReason::ProviderFailedVerification,
+        cyxwiz::BackendFallbackReason::ProviderLoadFailed,
+        cyxwiz::BackendFallbackReason::OneapiProviderBelowRetentionFloor,
+        cyxwiz::BackendFallbackReason::OpenclProviderAboveRetentionCeiling,
     };
     return reasons;
 }
@@ -165,7 +176,45 @@ TEST_CASE("Backend fallback reason names pin the persisted taxonomy contract",
     CHECK(std::string(BackendFallbackReasonName(
               BackendFallbackReason::OneapiProviderExecutionFailed)) ==
           "oneapi_provider_execution_failed");
-
+    CHECK(std::string(BackendFallbackReasonName(
+              BackendFallbackReason::ProviderNotBuilt)) ==
+          "provider_not_built");
+    CHECK(std::string(BackendFallbackReasonName(
+              BackendFallbackReason::ProviderNotInstalled)) ==
+          "provider_not_installed");
+    CHECK(std::string(BackendFallbackReasonName(
+              BackendFallbackReason::ProviderAbiMismatch)) ==
+          "provider_abi_mismatch");
+    CHECK(std::string(BackendFallbackReasonName(
+              BackendFallbackReason::ProviderDisabled)) ==
+          "provider_disabled");
+    CHECK(std::string(BackendFallbackReasonName(
+              BackendFallbackReason::ProviderNotOffered)) ==
+          "provider_not_offered");
+    CHECK(std::string(BackendFallbackReasonName(
+              BackendFallbackReason::TargetMismatch)) ==
+          "target_mismatch");
+    CHECK(std::string(BackendFallbackReasonName(
+              BackendFallbackReason::ProviderLatched)) ==
+          "provider_latched");
+    CHECK(std::string(BackendFallbackReasonName(
+              BackendFallbackReason::ProviderFailedVerification)) ==
+          "provider_failed_verification");
+    CHECK(std::string(BackendFallbackReasonName(
+              BackendFallbackReason::ProviderLoadFailed)) ==
+          "provider_load_failed");
+    CHECK(std::string(BackendFallbackReasonName(
+              BackendFallbackReason::OneapiProviderBelowRetentionFloor)) ==
+          "oneapi_provider_below_retention_floor");
+    // Appended after the earlier reasons: plugins compiled against an earlier
+    // header keep their values
+    CHECK(static_cast<int>(BackendFallbackReason::OneapiProviderBelowRetentionFloor) ==
+          static_cast<int>(BackendFallbackReason::ProviderLoadFailed) + 1);
+    CHECK(std::string(BackendFallbackReasonName(
+              BackendFallbackReason::OpenclProviderAboveRetentionCeiling)) ==
+          "opencl_provider_above_retention_ceiling");
+    CHECK(static_cast<int>(BackendFallbackReason::OpenclProviderAboveRetentionCeiling) ==
+          static_cast<int>(BackendFallbackReason::OneapiProviderBelowRetentionFloor) + 1);
 }
 
 TEST_CASE("Device-only ArrayFire exception handlers report the device error",

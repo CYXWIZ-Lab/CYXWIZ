@@ -99,7 +99,7 @@ constexpr PreferencePage kPreferencePages[] = {
     {"Studio Debugger", ICON_FA_BUG, "TRAINING", "debugger layer capture views"},
     {"Simulation", ICON_FA_WAVE_SQUARE, "TRAINING", "mujoco simulation viewport watch ppo policy stress test"},
     {"Devices", ICON_FA_MICROCHIP, "TRAINING", "gpu cpu cuda opencl oneapi device arrayfire backend packs execution policy"},
-    {"Tools", ICON_FA_TOOLBOX, "TOOLS", "utilities calculator units hash json regex monitoring sample readings diagnostics frame rate overlay python commands log"},
+    {"Tools", ICON_FA_TOOLBOX, "TOOLS", "utilities calculator units hash json regex monitoring sample readings background tasks finished diagnostics frame rate overlay python commands log"},
 };
 
 std::string Lower(std::string text) {
@@ -740,8 +740,8 @@ void ToolbarPanel::RenderPreferencesDialog() {
                     if (has_run_bound_device &&
                         !active_run_trace.execution_policy.empty()) {
                         const bool run_is_strict =
-                            active_run_trace.execution_policy ==
-                            "strict";
+                            cyxwiz::RecordedExecutionPolicyIsStrict(
+                                active_run_trace.execution_policy);
                         ImGui::TextDisabled(
                             training_active ? "Current run" : "Last run");
                         ImGui::SameLine(130.0f);
@@ -755,7 +755,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                     }
 
                     const auto next_run_policy =
-                        cyxwiz::GetNextRunExecutionPolicy();
+                        cyxwiz::GetSessionExecutionPolicy();
                     const auto selected_policy =
                         next_run_policy.value_or(
                             cyxwiz::ExecutionPolicy::Compatibility);
@@ -764,23 +764,32 @@ void ToolbarPanel::RenderPreferencesDialog() {
                     if (training_active) {
                         ImGui::BeginDisabled();
                     }
-                    static const char* const kPolicies[] = {"Compatibility", "Strict residency"};
-                    int policy_index = selected_policy == cyxwiz::ExecutionPolicy::Strict ? 1 : 0;
+                    // One setting, three levels, in the order of the enum
+                    static const char* const kPolicies[] = {"Compatibility", "Strict", "Strict + path"};
+                    static const cyxwiz::ExecutionPolicy kPolicyOfIndex[] = {
+                        cyxwiz::ExecutionPolicy::Compatibility, cyxwiz::ExecutionPolicy::Strict,
+                        cyxwiz::ExecutionPolicy::StrictPath};
+                    int policy_index = selected_policy == cyxwiz::ExecutionPolicy::StrictPath ? 2
+                                       : selected_policy == cyxwiz::ExecutionPolicy::Strict ? 1 : 0;
                     const bool policy_clicked =
-                        ui::SegmentedControl("##execution_policy", kPolicies, 2, &policy_index);
-                    const bool compatibility_clicked = policy_clicked && policy_index == 0;
-                    const bool strict_clicked = policy_clicked && policy_index == 1;
+                        ui::SegmentedControl("##execution_policy", kPolicies, 3, &policy_index);
+                    // One hover for the whole control: each level with what it
+                    // does, in the words of ExecutionPolicyDescription
+                    static const std::string kPolicyHover = [] {
+                        std::string text;
+                        for (int i = 0; i < 3; ++i)
+                            text += std::string(i ? "\n\n" : "") + kPolicies[i] + ": " +
+                                    cyxwiz::ExecutionPolicyDescription(kPolicyOfIndex[i]);
+                        return text;
+                    }();
+                    ui::Tooltip(kPolicyHover.c_str());
                     if (training_active) {
                         ImGui::EndDisabled();
                     }
-                    ImGui::TextDisabled(
-                        "%s",
-                        selected_policy == cyxwiz::ExecutionPolicy::Strict
-                            ? "Stays on the selected device: no ArrayFire CPU recovery, and the run is refused "
-                              "before training if any stage is not placed on the device."
-                            : "May finish on ArrayFire's CPU backend when the selected GPU is not verified, runs "
-                              "stages the placement plan does not put on the device, and dumps the first "
-                              "batch's debug samples.");
+                    // Wrapped at the pane edge: the description never runs past it
+                    ImGui::PushTextWrapPos(0.0f);
+                    ImGui::TextDisabled("%s", cyxwiz::ExecutionPolicyDescription(selected_policy));
+                    ImGui::PopTextWrapPos();
                     const auto persist_policy = [&](auto policy,
                                                     const char* description) {
                         std::string persistence_error;
@@ -795,19 +804,16 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                 persistence_error);
                             return;
                         }
-                        cyxwiz::SetNextRunExecutionPolicy(policy);
+                        cyxwiz::SetSessionExecutionPolicy(policy);
                         device_selection_error_.clear();
                         spdlog::info("Saved {} as the machine default",
                                      description);
                     };
-                    if (!training_active && compatibility_clicked) {
-                        persist_policy(
-                            cyxwiz::ExecutionPolicy::Compatibility,
-                            "compatibility execution policy");
-                    } else if (!training_active && strict_clicked) {
-                        persist_policy(
-                            cyxwiz::ExecutionPolicy::Strict,
-                            "strict execution policy");
+                    if (!training_active && policy_clicked) {
+                        const cyxwiz::ExecutionPolicy chosen = kPolicyOfIndex[policy_index];
+                        const std::string description =
+                            std::string(cyxwiz::ExecutionPolicyWord(chosen)) + " execution policy";
+                        persist_policy(chosen, description.c_str());
                     }
 
                     ImGui::Spacing();
@@ -854,6 +860,9 @@ void ToolbarPanel::RenderPreferencesDialog() {
                         cached_devices_.clear();
                         try {
                             auto devices = cyxwiz::Device::GetAvailableDevices();
+                            // Read again on Refresh devices, after Verify and after
+                            // a commit: Compile's route is resolved against it
+                            cyxwiz::RefreshExecutionRouteResolution(devices);
                             for (const auto& dev : devices) {
                                 CachedDevice cached;
                                 cached.type = static_cast<int>(dev.type);
@@ -1191,7 +1200,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                       "blocks production selection. The previous "
                                       "selection remains unchanged."
                                     : "This exact route failed its retained isolated "
-                                      "verification. Strict residency rejects it before model "
+                                      "verification. The Strict policies reject it before model "
                                       "construction. The current selection remains "
                                       "unchanged.");
                             ImGui::Spacing();
@@ -1291,6 +1300,8 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                 selected_only && routes.size() > 1;
                             const auto service =
                                 route_qualification_service_;
+                            const auto evidence_pending =
+                                compute_path_evidence_pending_;
                             route_qualification_task_refreshed_ = false;
                             device_selection_error_.clear();
                             route_qualification_task_id_ =
@@ -1300,7 +1311,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                         : with_recovery
                                             ? "Verify compute route and CPU recovery"
                                             : "Verify compute route",
-                                    [service,
+                                    [service, evidence_pending,
                                      routes = std::move(routes),
                                      options = std::move(options),
                                      verify_all](cyxwiz::LambdaTask& task) {
@@ -1355,6 +1366,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                             throw std::runtime_error(
                                                 result.message);
                                         }
+                                        evidence_pending->store(true);
                                     });
                         };
 
@@ -1404,12 +1416,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                         ui::ProgressLine(total == 0 ? 0.0f
                                                     : static_cast<float>(completed) / static_cast<float>(total),
                                          t.accent);
-                        ImGui::TextWrapped(
-                            "Verifying %s device %d: %s (route %zu of %zu, operation %zu of %zu)",
-                            progress.backend.c_str(), progress.device_id,
-                            progress.operation.c_str(), progress.route_index + 1,
-                            progress.route_count, progress.operation_index + 1,
-                            progress.operation_count);
+                        ImGui::TextWrapped("%s", VerificationProgressText(progress).c_str());
                         if (ui::SecondaryButton(ICON_FA_STOP " Cancel verification")) {
                             route_qualification_service_->Cancel();
                             cyxwiz::AsyncTaskManager::Instance().Cancel(
@@ -1421,6 +1428,8 @@ void ToolbarPanel::RenderPreferencesDialog() {
                             begin_verification(
                                 cyxwiz::Device::GetAvailableDevices(), false);
                         }
+                        ui::Tooltip("Verify every route on this machine; on a GPU this also checks its GPU "
+                                    "provider. The results replace the saved ones");
                         if (training_active) ImGui::EndDisabled();
                         // Failures used to reach only the task log; show them here.
                         const bool task_failed =

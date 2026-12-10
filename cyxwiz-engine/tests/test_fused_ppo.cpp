@@ -8,12 +8,17 @@
 // same seed draws the same. The PyTorch oracle (test_computation_truth_ppo)
 // checks both paths against PyTorch.
 //
-// Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND names; without a provider
-// for it (the CPU) there is nothing to compare and it says so.
+// Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND names, op by op: an op no
+// provider runs there (all of them on the CPU and on oneAPI) has nothing to
+// compare and it says so. With CYXWIZ_EXPECT_PATH set
+// (computation_truth/expected_compute_path.h), an op that must run on a
+// provider there and did not is a failure instead.
 
 #include <cyxwiz/neural_provider.h>
+#include <cyxwiz/neural_provider_dispatch.h>
 #include <cyxwiz/rl/ppo.h>
 #include <cyxwiz/tensor.h>
+#include "computation_truth/expected_compute_path.h"
 #include "computation_truth/test_device_selection.h"
 
 #include <algorithm>
@@ -88,8 +93,11 @@ void RanOnProvider(const cyxwiz::rl::PpoProviderCounts& before, long long runs, 
               ", " + std::to_string(now.failed - before.failed) + " fell back)");
 }
 
+// The reference half of a comparison: providers off, and unobserved, so
+// CYXWIZ_EXPECT_PATH judges only the provider half
 template <typename F>
 auto OnArrayFire(F f) {
+    const cyxwiz::ScopedNeuralDispatchObserver unobserved(nullptr);
     cyxwiz::SetNeuralProvidersDisabledForTesting(true);
     auto out = f();
     cyxwiz::SetNeuralProvidersDisabledForTesting(false);
@@ -138,8 +146,14 @@ void CompareLoss(bool discrete, float clip_vf, bool normalize, size_t rows) {
     double d = 0.0;
     for (const auto& [name, diff] : parts) {
         // grad_log_std sums the rows' mixed-sign terms: the two paths' summation
-        // orders differ by up to a few 1e-5 of it (both pass the PyTorch oracle)
-        const double bound = std::string(name) == "grad_log_std" ? 5e-5 : 1e-5;
+        // orders differ by up to a few 1e-5 of it (both pass the PyTorch oracle).
+        // A Gaussian policy's gradient carries exp(log_prob - old_log_prob) of
+        // log-probabilities in the hundreds here, so the device's exp and log
+        // rounding shows at 1e-5: the same OpenCL kernel is within 6e-6 of
+        // ArrayFire on an NVIDIA GPU and 1.5e-5 on an Intel one at 1,000 rows
+        const std::string part = name;
+        const double bound =
+            part == "grad_log_std" || (!discrete && part == "grad_policy_output") ? 5e-5 : 1e-5;
         Check(diff < bound, what + ": " + name + " differs by " + std::to_string(diff));
         d = std::max(d, diff);
     }
@@ -255,22 +269,60 @@ void CheckSampleStep() {
 
 int main() {
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) return EXIT_FAILURE;
-    const bool served = ProviderServes(cyxwiz::NeuralOp::PpoLoss, true) && ProviderServes(cyxwiz::NeuralOp::PpoLoss, false) &&
-                        ProviderServes(cyxwiz::NeuralOp::PpoSample, true) && ProviderServes(cyxwiz::NeuralOp::PpoGae, true);
-    if (!served) {
-        std::printf("no provider runs PPO's kernels on this device: nothing to compare\n");
-        std::printf("test_fused_ppo: all checks passed\n");
-        return EXIT_SUCCESS;
+    const cyxwiz::test::ExpectedComputePath expected = cyxwiz::test::ReadExpectedComputePath();
+    const cyxwiz::DeviceType platform = cyxwiz::CaptureCurrentNeuralDeviceTarget().platform;
+    // Every provider call of the comparisons below, for CYXWIZ_EXPECT_PATH
+    const cyxwiz::NeuralDispatchTally tally;
+    // Each op on its own: a device's provider may run some of PPO's ops and
+    // leave the others on ArrayFire. `required`: the provider the op must run
+    // on here, the one named, or with CYXWIZ_EXPECT_PATH=registry the registry
+    // of record's shipped provider for it on this device ("" where it
+    // requires none)
+    struct PpoOp {
+        const char* name;
+        cyxwiz::NeuralOp op;
+        cyxwiz::GpuOperationFamily family;
+        bool served;
+        std::string required;
+    };
+    std::vector<PpoOp> ops{
+        {"PPO loss", cyxwiz::NeuralOp::PpoLoss, cyxwiz::GpuOperationFamily::PpoLoss,
+         ProviderServes(cyxwiz::NeuralOp::PpoLoss, true) && ProviderServes(cyxwiz::NeuralOp::PpoLoss, false), {}},
+        {"PPO sample", cyxwiz::NeuralOp::PpoSample, cyxwiz::GpuOperationFamily::PpoSample,
+         ProviderServes(cyxwiz::NeuralOp::PpoSample, true) && ProviderServes(cyxwiz::NeuralOp::PpoSample, false), {}},
+        {"PPO GAE", cyxwiz::NeuralOp::PpoGae, cyxwiz::GpuOperationFamily::PpoGae,
+         ProviderServes(cyxwiz::NeuralOp::PpoGae, true), {}}};
+    for (auto& op : ops) op.required = cyxwiz::test::RequiredProvider(expected, op.family, platform);
+
+    if (ops[0].served) {
+        for (const bool discrete : {true, false})
+            for (const float clip_vf : {0.0f, 0.2f})
+                for (const bool normalize : {true, false}) CompareLoss(discrete, clip_vf, normalize, 64);
+        CompareLoss(true, 0.0f, true, 1);
+        CompareLoss(false, 0.0f, true, 1000);
     }
-    for (const bool discrete : {true, false})
-        for (const float clip_vf : {0.0f, 0.2f})
-            for (const bool normalize : {true, false}) CompareLoss(discrete, clip_vf, normalize, 64);
-    CompareLoss(true, 0.0f, true, 1);
-    CompareLoss(false, 0.0f, true, 1000);
-    CompareGae(32, 8);
-    CompareGae(512, 1);
-    CompareGae(7, 33);
-    CheckSampleStep();
+    if (ops[1].served) CheckSampleStep();
+    if (ops[2].served) {
+        CompareGae(32, 8);
+        CompareGae(512, 1);
+        CompareGae(7, 33);
+        CompareGae(256, 8);  // the registry of record's reference shape
+        // Long enough that a provider may split the steps over several launches
+        CompareGae(5000, 3);
+        CompareGae(1100, 4096);
+    }
+    for (const auto& op : ops)
+        if (!op.served) std::printf("%s: no provider runs it on this device; nothing to compare\n", op.name);
+
+    for (const auto& op : ops) {
+        if (op.required.empty()) continue;
+        // A required path that did not run is a failure, not a skip
+        if (!cyxwiz::test::ReportComputePathViolations(
+                expected, cyxwiz::test::DispatchViolations(tally, op.required, {{"PPO", op.op}}), "test_fused_ppo"))
+            ++failures;
+        else
+            std::printf("compute path: %s ran on %s, as required\n", op.name, op.required.c_str());
+    }
     if (failures == 0) std::printf("test_fused_ppo: all checks passed\n");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

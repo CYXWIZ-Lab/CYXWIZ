@@ -2634,6 +2634,70 @@ void TestFullyBlockedAttentionRows() {
     }
 }
 
+// Cyx Transformer Decoder layer contract (TOFIX124): repeat 1-64, a step
+// signal only with repeat above 1, no cross-attention when looped; a looped
+// layer is exactly its own one-pass block applied repeat times from the start.
+void TestRepeatedDecoderBlockRefusals() {
+    using cyxwiz::Tensor;
+    using cyxwiz::TransformerBlockOptions;
+    using cyxwiz::TransformerStepSignal;
+    const auto make = [](int repeat, TransformerStepSignal signal) {
+        TransformerBlockOptions o;
+        o.repeat = repeat;
+        o.step_signal = signal;
+        return std::make_unique<cyxwiz::TransformerDecoderLayer>(8, 2, 12, 0.0f, true, 0.0f, o);
+    };
+    const auto rejects = [&](int repeat, TransformerStepSignal signal) {
+        try { (void)make(repeat, signal); } catch (const std::exception&) { return true; }
+        return false;
+    };
+    Check(rejects(0, TransformerStepSignal::None), "repeat 0 is rejected");
+    Check(rejects(cyxwiz::kTransformerMaxRepeat + 1, TransformerStepSignal::None), "repeat above 64 is rejected");
+    Check(rejects(1, TransformerStepSignal::StepEmbedding), "a step signal needs repeat above 1");
+    Check(rejects(1, TransformerStepSignal::InputInjection), "input injection needs repeat above 1");
+    Check(!rejects(cyxwiz::kTransformerMaxRepeat, TransformerStepSignal::InputInjection), "repeat 64 is accepted");
+
+    Check(make(1, TransformerStepSignal::None)->GetParameters().count("step_embedding") == 0,
+          "a one-pass block has no step embedding");
+    Check(make(3, TransformerStepSignal::None)->GetParameters().count("step_embedding") == 0,
+          "a looped block without a step signal has no step embedding");
+    {
+        const auto params = make(3, TransformerStepSignal::StepEmbedding)->GetParameters();
+        Check(params.count("step_embedding") == 1 &&
+                  params.at("step_embedding").Shape() == std::vector<size_t>{3, 8},
+              "step_embedding is [repeat, d_model]");
+        const float* e = params.at("step_embedding").ReadData<float>();
+        for (size_t i = 0; i < 24; ++i) CheckNear(e[i], 0.0f, 0.0f, "step_embedding starts at zero");
+    }
+
+    auto looped = make(3, TransformerStepSignal::None);
+    Tensor memory = Tensor::Zeros({1, 2, 8});
+    Tensor tgt = Tensor::Zeros({1, 3, 8});
+    bool cross_rejected = false;
+    try { (void)looped->Forward(tgt, memory, nullptr, nullptr); } catch (const std::exception&) { cross_rejected = true; }
+    Check(cross_rejected, "a looped block refuses cross-attention");
+
+    // Fresh looped layer == its one-pass block three times (replicas start equal).
+    cyxwiz::TransformerDecoderLayer single(8, 2, 12, 0.0f, true, 0.0f, TransformerBlockOptions{});
+    std::map<std::string, Tensor> weights;
+    for (const auto& [name, value] : looped->GetParameters())
+        if (name.rfind("grad_", 0) != 0 && name.find(".grad_") == std::string::npos) weights[name] = value;
+    single.SetParameters(weights);
+    looped->SetTraining(false);
+    single.SetTraining(false);
+    Tensor x = Tensor::Zeros({2, 4, 8});
+    float* xv = x.MutableData<float>();
+    for (size_t i = 0; i < x.NumElements(); ++i) xv[i] = 0.5f * std::sin(0.7f * static_cast<float>(i));
+    Tensor expected = x;
+    for (int pass = 0; pass < 3; ++pass) expected = single.Forward(expected);
+    const Tensor actual = looped->Forward(x);
+    const float* a = actual.ReadData<float>();
+    const float* b = expected.ReadData<float>();
+    for (size_t i = 0; i < actual.NumElements(); ++i)
+        CheckNear(a[i], b[i], 1e-5f, "fresh looped layer equals its block applied three times");
+    std::cout << "Looped decoder block refusals and replica start passed\n";
+}
+
 #if defined(CYXWIZ_HAS_PYTORCH) && !defined(_DEBUG)
 // LibTorch oracle for the configurable decoder block (tofix112): every block
 // option as two-block causal stacks, post- and pre-norm. The reference is
@@ -2881,7 +2945,117 @@ float RunCase(const std::string& label, const cyxwiz::TransformerBlockOptions& o
     return worst;
 }
 
+// The Cyx Transformer Decoder's looped block (TOFIX124): one set of block
+// weights applied o.repeat times, the step signal before each pass, as
+// a2_tied_loop.py and the exported RepeatedDecoderBlock define it. Autograd
+// sums every weight's gradient over the passes. Then one SGD step goes
+// through SetParameters, and the next forward must use the new weights in
+// every pass (the backend keeps a replica per pass).
+float RunLoopCase(const std::string& label, const cyxwiz::TransformerBlockOptions& o, bool pre) {
+    constexpr int kD = 16, kHeads = 4, kFF = 12;
+    const bool step_embedding = o.step_signal == cyxwiz::TransformerStepSignal::StepEmbedding;
+    const bool injection = o.step_signal == cyxwiz::TransformerStepSignal::InputInjection;
+    torch::manual_seed(53);
+    Params p = MakeParams(kD, kHeads, kFF, o);
+    if (step_embedding) p["step_embedding"] = (torch::rand({o.repeat, kD}) * 0.6 - 0.3).requires_grad_(true);
+    cyxwiz::TransformerDecoderLayer layer(kD, kHeads, kFF, 0.0f, pre, 0.0f, o);
+    layer.SetTraining(true);
+    const auto load = [&](const Params& values) {
+        std::map<std::string, cyxwiz::Tensor> backend;
+        for (const auto& [name, value] : values) backend[name] = ToBackend(value);
+        layer.SetParameters(backend);
+    };
+    load(p);
+    for (const auto& [name, value] : layer.GetParameters()) {
+        if (name.rfind("grad_", 0) == 0 || name.find(".grad_") != std::string::npos ||
+            name.rfind("cross_attn.", 0) == 0 || name.rfind("norm3.", 0) == 0) continue;
+        Check(p.count(name) == 1, label + " backend parameter without reference: " + name);
+    }
+    const auto reference = [&](const Params& values, const torch::Tensor& input) {
+        torch::Tensor x = input;
+        for (int64_t k = 0; k < o.repeat; ++k) {
+            if (step_embedding) x = x + values.at("step_embedding")[k];
+            else if (injection && k > 0) x = x + input;
+            x = Block(x, values, kHeads, pre, o);
+        }
+        return x;
+    };
+    auto x = (torch::rand({2, 5, kD}) * 2.0 - 1.0).requires_grad_(true);
+    auto upstream = torch::rand({2, 5, kD}) * 2.0 - 1.0;
+    torch::Tensor expected = reference(p, x);
+    float worst = MaxError(layer.Forward(ToBackend(x)), expected, label + " output");
+    expected.backward(upstream);
+    worst = std::max(worst, MaxError(layer.Backward(ToBackend(upstream)), x.grad(), label + " input gradient"));
+    const auto grads = layer.GetParameters();
+    for (const auto& [name, value] : p) {
+        const auto dot = name.rfind('.');
+        const std::string key = dot == std::string::npos
+            ? "grad_" + name
+            : name.substr(0, dot) + ".grad_" + name.substr(dot + 1);
+        Check(grads.count(key) == 1, label + " missing gradient " + key);
+        worst = std::max(worst, MaxError(grads.at(key), value.grad(), label + " summed " + key));
+    }
+
+    // One SGD step through SetParameters: every pass must follow it.
+    Params stepped;
+    for (const auto& [name, value] : p) stepped[name] = (value - 0.05 * value.grad()).detach();
+    load(stepped);
+    torch::NoGradGuard no_grad;
+    const auto probe = torch::rand({1, 4, kD}) * 2.0 - 1.0;
+    worst = std::max(worst, MaxError(layer.Forward(ToBackend(probe)), reference(stepped, probe),
+                                     label + " output after a weight update"));
+    return worst;
+}
+
 }  // namespace block_oracle
+
+void TestRepeatedDecoderBlockLibTorchParity() {
+    using cyxwiz::ActivationType;
+    using cyxwiz::TransformerBlockOptions;
+    using cyxwiz::TransformerStepSignal;
+    struct Case { std::string label; TransformerBlockOptions options; bool pre; };
+    std::vector<Case> cases;
+    auto add = [&](const std::string& label, int repeat, TransformerStepSignal signal, bool pre, auto&& edit) {
+        TransformerBlockOptions o;
+        o.repeat = repeat;
+        o.step_signal = signal;
+        edit(o);
+        cases.push_back({label, o, pre});
+    };
+    const auto none = TransformerStepSignal::None;
+    const auto step = TransformerStepSignal::StepEmbedding;
+    const auto inject = TransformerStepSignal::InputInjection;
+    const auto llama = [](TransformerBlockOptions& o) {
+        o.norm_type = cyxwiz::TransformerNormType::RMSNorm;
+        o.ffn_type = cyxwiz::TransformerFeedForwardType::Gated;
+        o.ffn_activation = ActivationType::SiLU;
+        o.ffn_bias = false;
+        o.attention_bias = false;
+        o.position_encoding = cyxwiz::TransformerPositionEncoding::Rope;
+    };
+    const auto classic = [](TransformerBlockOptions&) {};
+    add("classic x2", 2, none, false, classic);
+    add("classic x3 + step_embedding", 3, step, false, classic);
+    add("classic x3 + step_embedding", 3, step, true, classic);
+    add("classic x3 + input_injection", 3, inject, true, classic);
+    add("classic x2 + input_injection", 2, inject, false, classic);
+    // The CyxBlock A2 block: pre-norm, RMSNorm, SwiGLU, RoPE, QK-norm.
+    add("a2 block x4 + step_embedding", 4, step, true, [&](TransformerBlockOptions& o) { llama(o); o.qk_norm = true; });
+    add("llama_style x4 + input_injection", 4, inject, true, llama);
+    add("gqa + sliding window x3 + step_embedding", 3, step, true, [](TransformerBlockOptions& o) {
+        o.num_kv_heads = 2; o.sliding_window = 3; });
+    add("parallel x2 + step_embedding", 2, step, true, [&](TransformerBlockOptions& o) {
+        llama(o); o.block_layout = cyxwiz::TransformerBlockLayout::Parallel; });
+    add("sandwich + softcap x3", 3, none, true, [](TransformerBlockOptions& o) {
+        o.sandwich_norm = true; o.attn_logit_softcap = 2.0f; });
+    float worst = 0.0f;
+    for (const auto& c : cases) {
+        const std::string label = "LibTorch looped block oracle [" + c.label + (c.pre ? ", pre-norm]" : ", post-norm]");
+        worst = std::max(worst, block_oracle::RunLoopCase(label, c.options, c.pre));
+    }
+    std::cout << "LibTorch looped decoder block oracle: " << cases.size()
+              << " cases passed, max abs error " << worst << "\n";
+}
 
 void TestConfigurableDecoderBlockLibTorchParity() {
     using cyxwiz::ActivationType;
@@ -3040,8 +3214,10 @@ int main() {
         TestTransformerDecoderTwoBlockCausalStackBackwardParity();
 #if defined(CYXWIZ_HAS_PYTORCH) && !defined(_DEBUG)
         TestConfigurableDecoderBlockLibTorchParity();
+        TestRepeatedDecoderBlockLibTorchParity();
         TestTiedEmbeddingLibTorchParity();
 #endif
+        TestRepeatedDecoderBlockRefusals();
         TestGenerationSamplingDistributionParity();
         TestTinyCausalLanguageModelLogitsAndLossParity();
         TestTinyTransformerCrossEntropyTrainingStepSanity();

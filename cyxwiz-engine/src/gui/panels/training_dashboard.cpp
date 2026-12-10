@@ -147,6 +147,7 @@ void TrainingDashboardPanel::ResetRLMetrics() {
     waiting_.clear();
     device_note_.clear();
     compute_path_.clear();
+    compute_record_.clear();
     memory_place_.clear();
     updates_.clear();
     last_update_.reset();
@@ -299,6 +300,7 @@ rd::RunFacts TrainingDashboardPanel::Facts() const {
         f.has_policy = !f.running && controls_.has_policy && controls_.has_policy();
         f.device = device_;
         f.compute_path = compute_path_;
+        f.compute_record = compute_record_;
         f.device_note = device_note_;
         if (run_->reference) {
             f.reference_label = run_->reference->label;
@@ -365,22 +367,24 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
     const char* save_label = "Save policy...";
     const char* more_label = "More " ICON_FA_CHEVRON_DOWN;
     const bool policy = ended && facts.has_policy;
+    const bool show_pause = running && header.pause_offered;
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     float actions_width = ui::ButtonWidth(more_label, ui::ButtonSize::Small);
-    if (running)
-        actions_width += ui::ButtonWidth(pause_label, ui::ButtonSize::Small) +
-                         ui::ButtonWidth(stop_label, ui::ButtonSize::Small) + spacing * 2.0f;
+    if (running) actions_width += ui::ButtonWidth(stop_label, ui::ButtonSize::Small) + spacing;
+    if (show_pause) actions_width += ui::ButtonWidth(pause_label, ui::ButtonSize::Small) + spacing;
     if (policy)
         actions_width += ui::ButtonWidth(play_label, ui::ButtonSize::Small) +
                          ui::ButtonWidth(save_label, ui::ButtonSize::Small) + spacing * 2.0f;
     ui::SameLineRight(actions_width);
     ui::FlowRow buttons;
-    if (running) {
+    if (show_pause) {
         buttons.Next(ui::ButtonWidth(pause_label, ui::ButtonSize::Small));
         if (ui::SecondaryButton(pause_label)) {
             if (facts.paused && controls_.resume) controls_.resume();
             else if (!facts.paused && controls_.pause) controls_.pause();
         }
+    }
+    if (running) {
         buttons.Next(ui::ButtonWidth(stop_label, ui::ButtonSize::Small));
         if (ui::DangerButton(stop_label) && controls_.stop) controls_.stop();
         ui::Tooltip(run_ && run_->off_policy

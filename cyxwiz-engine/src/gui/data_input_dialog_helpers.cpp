@@ -14,8 +14,11 @@
 #include "../core/data_input_formats.h"
 #include "../core/project_data_path.h"
 #include "../core/project_manager.h"
+#include "../core/archive_text_source.h"
+#include "../core/plain_text_source.h"
 
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <utility>
 
@@ -29,6 +32,21 @@ const char* DataInputDialog::GetFileTypeName() const {
 
 void DataInputDialog::DetectFileType() {
     detected_type_ = data_input::DetectFileTypeForPath(file_path_, &file_size_);
+    // A Text file (TOFIX248) by content where the name does not say: a ZIP
+    // holding one file, or a file of plain UTF-8 text with an unknown
+    // extension or none (enwik8). A ZIP of several files stays ZIP text.
+    if (file_path_[0] == '\0') return;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(file_path_, ec)) return;
+    try {
+        if (detected_type_ == 11 && cyxwiz::IsZipFile(file_path_)) {
+            if (cyxwiz::ListZipFileMembers(file_path_).size() == 1) detected_type_ = 9;
+        } else if (detected_type_ == 0 && cyxwiz::LooksLikePlainText(file_path_)) {
+            detected_type_ = 9;
+        }
+    } catch (const std::exception&) {
+        // A broken ZIP keeps the format its name gives; loading it says why.
+    }
 }
 
 void DataInputDialog::DetectFileCategory() {
@@ -135,6 +153,11 @@ void DataInputDialog::RefreshColumnList() {
     selected_columns_.clear();
     label_column_idx_ = -1;
 
+    // A Text file's table has these columns whatever the text holds.
+    if (IsTextFileSource() && strlen(file_path_) > 0) {
+        available_columns_ = {"document_id", "split", "text"};
+        selected_columns_.assign(available_columns_.size(), true);
+    }
     const bool is_delimited = data_input::IsDelimitedPreviewSource(file_path_, detected_type_);
     const bool is_tabular_source =
         (file_category_ == FileCategory::Tabular ||
@@ -162,6 +185,22 @@ bool DataInputDialog::CanPageRegisteredPreview() const {
         const auto it = node_->parameters.find(key);
         return it != node_->parameters.end() && it->second == value;
     };
+    // A Text file is applied as a table: its rows page once the applied
+    // settings are still the dialog's.
+    if (IsTextFileSource()) {
+        if (loaded_dataset_name_.empty() || data_load_state_ != DataLoadState::InMemory || loaded_backend_ != 1)
+            return false;
+        if (!data_input::MatchesAppliedTabularPreview(node_->parameters, {
+                file_path_, detected_type_, has_header_, custom_delimiter_,
+                decimal_point_, missing_value_tokens_, skip_rows_, max_rows_, quote_char_[0]},
+                cyxwiz::ProjectManager::Instance().GetProjectRoot()))
+            return false;
+        std::map<std::string, std::string> settings;
+        cyxwiz::WritePlainTextOptions(TextCutOptions(), settings);
+        for (const auto& [key, value] : settings)
+            if (!parameter_matches(key.c_str(), value)) return false;
+        return cyxwiz::DataRegistry::Instance().IsArrowDataset(loaded_dataset_name_);
+    }
     if (file_category_ == FileCategory::Text &&
         data_load_state_ == DataLoadState::InMemory && loaded_backend_ == 5) {
         auto& registry = cyxwiz::DataRegistry::Instance();
@@ -474,6 +513,7 @@ void DataInputDialog::OnClose() {
     hdf5_inspector_.Reset();
     hdf5_source_path_.clear();
     ResetPreviewPaging();
+    CancelTextSummary();
 }
 
 bool DataInputDialog::IsPreviewSupported() const {

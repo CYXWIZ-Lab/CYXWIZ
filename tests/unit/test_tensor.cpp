@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include "algorithms/arrayfire_backend_utils.h"
+#include <cyxwiz/device.h>
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/memory_manager.h>
 #include <cmath>
@@ -16,6 +17,43 @@ void CaptureTensorHostSync(
     const cyxwiz::ArrayFireHostSyncEvent& event) {
     ++g_tensor_host_sync_count;
     g_tensor_host_sync_event = event;
+}
+
+// Whether the active device computes in float64 (GPUs such as Intel Iris Xe
+// do not: a Float64 tensor cannot be computed there).
+bool ActiveDeviceHasFloat64() {
+    const cyxwiz::Device* device = cyxwiz::Device::GetCurrentDevice();
+    if (device == nullptr) return true;
+    const cyxwiz::DeviceInfo info = device->GetInfo();
+    return !info.supports_fp64_known || info.supports_fp64;
+}
+
+template <typename T>
+void CheckDimensionStatistics(cyxwiz::DataType dtype) {
+    const T data[] = {
+        T(1), T(2), T(3),
+        T(4), T(5), T(6)
+    };
+    cyxwiz::Tensor t({2, 3}, data, dtype);
+
+    cyxwiz::Tensor col_mean = t.Mean(0);
+    cyxwiz::Tensor row_mean = t.Mean(1, true);
+    cyxwiz::Tensor row_var = t.Var(1);
+    cyxwiz::Tensor row_std = t.Std(1);
+
+    REQUIRE(col_mean.GetDataType() == dtype);
+    REQUIRE(col_mean.Shape() == std::vector<size_t>{3});
+    REQUIRE(col_mean.Data<T>()[0] == Catch::Approx(2.5));
+    REQUIRE(col_mean.Data<T>()[1] == Catch::Approx(3.5));
+    REQUIRE(col_mean.Data<T>()[2] == Catch::Approx(4.5));
+
+    REQUIRE(row_mean.Shape() == std::vector<size_t>{2, 1});
+    REQUIRE(row_mean.Data<T>()[0] == Catch::Approx(2.0));
+    REQUIRE(row_mean.Data<T>()[1] == Catch::Approx(5.0));
+    REQUIRE(row_var.Data<T>()[0] == Catch::Approx(2.0 / 3.0));
+    REQUIRE(row_var.Data<T>()[1] == Catch::Approx(2.0 / 3.0));
+    REQUIRE(row_std.Data<T>()[0] == Catch::Approx(std::sqrt(2.0 / 3.0)));
+    REQUIRE(row_std.Data<T>()[1] == Catch::Approx(std::sqrt(2.0 / 3.0)));
 }
 
 } // namespace
@@ -253,6 +291,7 @@ TEST_CASE("Tensor transpose keeps Float32 ArrayFire output device-resident", "[t
 }
 
 TEST_CASE("Tensor dim transpose keeps Float64 ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {
         1.0, 2.0, 3.0,
         4.0, 5.0, 6.0
@@ -358,6 +397,7 @@ TEST_CASE("Tensor permute reorders arbitrary dimensions", "[tensor]") {
 }
 
 TEST_CASE("Tensor permute validates dimensions and preserves dtype", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {1.0, 2.0, 3.0, 4.0};
     cyxwiz::Tensor t({1, 2, 2}, data, cyxwiz::DataType::Float64);
 
@@ -504,6 +544,7 @@ TEST_CASE("Tensor scalar reductions work for integer tensors", "[tensor]") {
 }
 
 TEST_CASE("Tensor scalar variance preserves Float64 output", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {1.0, 2.0, 3.0};
     cyxwiz::Tensor t({3}, data, cyxwiz::DataType::Float64);
 
@@ -543,6 +584,7 @@ TEST_CASE("Tensor scalar reductions keep Float32 ArrayFire output device-residen
 }
 
 TEST_CASE("Tensor scalar reductions keep Float64 ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {1.0, -2.0, 3.0, 4.0};
     cyxwiz::Tensor input(af::array(4, data));
 
@@ -581,6 +623,7 @@ TEST_CASE("Tensor scalar variance reductions keep ArrayFire output device-reside
     REQUIRE(float_var.Data<float>()[0] == Catch::Approx(5.25f));
     REQUIRE(float_std.Data<float>()[0] == Catch::Approx(std::sqrt(5.25f)));
 
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64; the Float32 part ran");
     double double_data[] = {1.0, 2.0, 3.0};
     cyxwiz::Tensor double_input(af::array(3, double_data));
 
@@ -623,6 +666,7 @@ TEST_CASE("Tensor 2D dimension reductions keep Float32 ArrayFire output device-r
 }
 
 TEST_CASE("Tensor 2D dimension reductions keep Float64 ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {
         1.0, 2.0, 3.0,
         4.0, 5.0, 6.0
@@ -658,6 +702,7 @@ TEST_CASE("Tensor 2D dimension reductions keep Float64 ArrayFire output device-r
 }
 
 TEST_CASE("Tensor 2D variance reductions keep Float64 ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {
         1.0, 2.0, 3.0,
         4.0, 5.0, 6.0
@@ -732,30 +777,13 @@ TEST_CASE("Tensor dimension max and min seed from data values", "[tensor]") {
 }
 
 TEST_CASE("Tensor dimension statistical reductions return real tensors", "[tensor]") {
-    double data[] = {
-        1.0, 2.0, 3.0,
-        4.0, 5.0, 6.0
-    };
-    cyxwiz::Tensor t({2, 3}, data, cyxwiz::DataType::Float64);
-
-    cyxwiz::Tensor col_mean = t.Mean(0);
-    cyxwiz::Tensor row_mean = t.Mean(1, true);
-    cyxwiz::Tensor row_var = t.Var(1);
-    cyxwiz::Tensor row_std = t.Std(1);
-
-    REQUIRE(col_mean.GetDataType() == cyxwiz::DataType::Float64);
-    REQUIRE(col_mean.Shape() == std::vector<size_t>{3});
-    REQUIRE(col_mean.Data<double>()[0] == Catch::Approx(2.5));
-    REQUIRE(col_mean.Data<double>()[1] == Catch::Approx(3.5));
-    REQUIRE(col_mean.Data<double>()[2] == Catch::Approx(4.5));
-
-    REQUIRE(row_mean.Shape() == std::vector<size_t>{2, 1});
-    REQUIRE(row_mean.Data<double>()[0] == Catch::Approx(2.0));
-    REQUIRE(row_mean.Data<double>()[1] == Catch::Approx(5.0));
-    REQUIRE(row_var.Data<double>()[0] == Catch::Approx(2.0 / 3.0));
-    REQUIRE(row_var.Data<double>()[1] == Catch::Approx(2.0 / 3.0));
-    REQUIRE(row_std.Data<double>()[0] == Catch::Approx(std::sqrt(2.0 / 3.0)));
-    REQUIRE(row_std.Data<double>()[1] == Catch::Approx(std::sqrt(2.0 / 3.0)));
+    SECTION("Float32") { CheckDimensionStatistics<float>(cyxwiz::DataType::Float32); }
+    SECTION("Float64") {
+        if (!ActiveDeviceHasFloat64()) {
+            SKIP("the active device has no float64; the Float32 section ran");
+        }
+        CheckDimensionStatistics<double>(cyxwiz::DataType::Float64);
+    }
 }
 
 TEST_CASE("Tensor dimension reductions validate dimensions and empty inputs", "[tensor]") {
@@ -831,6 +859,7 @@ TEST_CASE("Tensor dot keeps Float32 ArrayFire vector output device-resident", "[
 }
 
 TEST_CASE("Tensor dot keeps Float64 row-wise ArrayFire output device-resident", "[tensor][arrayfire]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double left_data[] = {
         1.0, 2.0, 3.0,
         4.0, 5.0, 6.0
@@ -1035,6 +1064,7 @@ TEST_CASE("Tensor unary real math keeps Float32 ArrayFire output device-resident
 }
 
 TEST_CASE("Tensor preserving unary and scalar ops keep Float64 ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {-2.0, 0.0, 3.0};
     cyxwiz::Tensor input(af::array(3, data));
 
@@ -1066,6 +1096,7 @@ TEST_CASE("Tensor preserving unary and scalar ops keep Float64 ArrayFire output 
 }
 
 TEST_CASE("Tensor tensor pow keeps matching Float64 ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double base_data[] = {2.0, 3.0, 4.0};
     double exponent_data[] = {3.0, 2.0, 0.5};
     cyxwiz::Tensor base(af::array(3, base_data));
@@ -1148,6 +1179,7 @@ TEST_CASE("Tensor comparison keeps Float32 ArrayFire output device-resident", "[
 }
 
 TEST_CASE("Tensor scalar comparison keeps Float64 ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {1.0, 2.5, 4.0};
     cyxwiz::Tensor input(af::array(3, data));
 
@@ -1165,6 +1197,7 @@ TEST_CASE("Tensor scalar comparison keeps Float64 ArrayFire output device-reside
 }
 
 TEST_CASE("Tensor comparisons broadcast and support mixed dtypes", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     int32_t left_data[] = {
         1, 2, 3,
         4, 5, 6
@@ -1240,6 +1273,7 @@ TEST_CASE("Tensor logical operators keep matching Float32 ArrayFire output devic
 }
 
 TEST_CASE("Tensor logical operators broadcast and support mixed dtypes", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     int32_t left_data[] = {
         0, 2, -3,
         4, 0, 6
@@ -1343,6 +1377,7 @@ TEST_CASE("Tensor 2D expand keeps Float32 ArrayFire output device-resident", "[t
 }
 
 TEST_CASE("Tensor 2D broadcast to keeps Float64 ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {
         1.0,
         2.0
@@ -1433,6 +1468,7 @@ TEST_CASE("Tensor typed accessors preserve native integer values", "[tensor]") {
 }
 
 TEST_CASE("Tensor typed accessors support floating point tensors", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {1.25, 2.5, 3.75, 4.125};
     cyxwiz::Tensor t({2, 2}, data, cyxwiz::DataType::Float64);
 
@@ -1500,6 +1536,7 @@ TEST_CASE("Tensor 2D slice keeps Float32 row output device-resident", "[tensor]"
 }
 
 TEST_CASE("Tensor 2D slice keeps Float64 stepped column output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {
         0.0, 1.0, 2.0, 3.0,
         4.0, 5.0, 6.0, 7.0,
@@ -1580,6 +1617,7 @@ TEST_CASE("Tensor 2D index select keeps Float32 row output device-resident", "[t
 }
 
 TEST_CASE("Tensor 2D index select keeps Float64 column output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double data[] = {
         0.0, 1.0, 2.0, 3.0,
         4.0, 5.0, 6.0, 7.0,
@@ -1670,6 +1708,7 @@ TEST_CASE("Tensor cat keeps Float32 row concat output device-resident", "[tensor
 }
 
 TEST_CASE("Tensor cat keeps Float64 column concat output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     double a_data[] = {
         1.0, 2.0,
         3.0, 4.0
@@ -1736,6 +1775,7 @@ TEST_CASE("Tensor stack inserts a new dimension", "[tensor]") {
 }
 
 TEST_CASE("Tensor stack keeps 1D ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     float a_data[] = {1.0f, 2.0f};
     float b_data[] = {3.0f, 4.0f};
     cyxwiz::Tensor a(af::array(2, a_data));
@@ -1782,6 +1822,7 @@ TEST_CASE("Tensor stack keeps 1D ArrayFire output device-resident", "[tensor]") 
 }
 
 TEST_CASE("Tensor stack keeps 2D ArrayFire output device-resident", "[tensor]") {
+    if (!ActiveDeviceHasFloat64()) SKIP("the active device has no float64");
     float a_data[] = {
         1.0f, 2.0f, 3.0f,
         4.0f, 5.0f, 6.0f

@@ -10,20 +10,28 @@
 // parameters) NaN, an infinite norm makes the finite gradients 0.
 //
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND names; without a provider
-// for it (the CPU), StepTogether says so and the comparison is not run.
+// for it (the CPU, oneAPI), StepTogether says so and the comparison is not
+// run. With CYXWIZ_EXPECT_PATH set (computation_truth/expected_compute_path.h),
+// a step that must run on a provider there and did not is a failure instead.
 
+#include <cyxwiz/neural_provider.h>
+#include <cyxwiz/neural_provider_dispatch.h>
 #include <cyxwiz/optimizers/adam.h>
 #include <cyxwiz/optimizers/gradient_clipping.h>
 #include <cyxwiz/tensor.h>
+#include "computation_truth/expected_compute_path.h"
 #include "oracle/oracle_test.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <map>
+#include <memory>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -94,45 +102,76 @@ double StateDifference(const cyxwiz::AdamOptimizer& a, const cyxwiz::AdamOptimiz
     return d;
 }
 
-// PPO's three groups, three steps, both ways
-void Compare(float max_norm, float gradient_scale) {
-    const std::string what = max_norm > 0.0f ? "clipped at " + std::to_string(max_norm) : "no clip";
-    Params policy = Network(1, 17, 256, 6), value = Network(11, 17, 256, 1);
-    Params log_std{{"log_std", Random({6}, 21, 0.3f)}};
-    Params ref_policy = Copy(policy), ref_value = Copy(value), ref_log_std = Copy(log_std);
-    cyxwiz::AdamOptimizer p(3e-4, 0.9, 0.999, 1e-5), v(3e-4, 0.9, 0.999, 1e-5), s(3e-4, 0.9, 0.999, 1e-5);
-    cyxwiz::AdamOptimizer rp(3e-4, 0.9, 0.999, 1e-5), rv(3e-4, 0.9, 0.999, 1e-5), rs(3e-4, 0.9, 0.999, 1e-5);
+// The optimizer groups of a step: networks of six tensors each (input,
+// hidden, output widths) and groups of one tensor (a log standard deviation)
+struct Layout {
+    const char* name;
+    std::vector<std::array<size_t, 3>> networks;
+    std::vector<size_t> single;  // each one group of one tensor of this many values
+};
+
+// PPO's groups (two 17-256-256-6 networks and a log standard deviation, 13
+// tensors), CartPole's (4-64-64-2 and 4-64-64-1, 12 tensors) and the most a
+// step takes (32 tensors): three steps, both ways
+void Compare(const Layout& layout, float max_norm, float gradient_scale) {
+    const std::string what =
+        std::string(layout.name) + ", " + (max_norm > 0.0f ? "clipped at " + std::to_string(max_norm) : "no clip");
+    std::vector<Params> params, ref_params;
+    unsigned seed = 1;
+    for (const auto& [in, hidden, out] : layout.networks) {
+        params.push_back(Network(seed, in, hidden, out));
+        seed += 10;
+    }
+    for (const size_t n : layout.single) params.push_back({{"log_std", Random({n}, seed++, 0.3f)}});
+    for (const Params& p : params) ref_params.push_back(Copy(p));
+    std::vector<std::unique_ptr<cyxwiz::AdamOptimizer>> fused, reference;
+    for (size_t i = 0; i < params.size(); ++i) {
+        fused.push_back(std::make_unique<cyxwiz::AdamOptimizer>(3e-4, 0.9, 0.999, 1e-5));
+        reference.push_back(std::make_unique<cyxwiz::AdamOptimizer>(3e-4, 0.9, 0.999, 1e-5));
+    }
     for (int step = 0; step < 3; ++step) {
-        const unsigned seed = 100 + 10 * static_cast<unsigned>(step);
-        const Params gp = Gradients(policy, seed, gradient_scale), gv = Gradients(value, seed + 3, gradient_scale);
-        const Params gs = Gradients(log_std, seed + 6, gradient_scale);
+        std::vector<Params> grads;
+        for (size_t i = 0; i < params.size(); ++i)
+            grads.push_back(Gradients(params[i], 100 + 10 * static_cast<unsigned>(step) + 3 * static_cast<unsigned>(i),
+                                      gradient_scale));
+        std::vector<cyxwiz::AdamOptimizer::Group> groups;
+        for (size_t i = 0; i < params.size(); ++i) groups.push_back({fused[i].get(), &params[i], &grads[i]});
         std::string why;
-        const bool together = cyxwiz::AdamOptimizer::StepTogether({{&p, &policy, &gp}, {&v, &value, &gv}, {&s, &log_std, &gs}},
-                                                                   max_norm, why);
+        const bool together = cyxwiz::AdamOptimizer::StepTogether(groups, max_norm, why);
         Check(together, what + ": StepTogether runs (" + why + ")");
         if (!together) return;
         // The existing path: one global norm over every gradient, then each Step
         Params all;
-        for (const auto& [k, g] : gp) all["p:" + k] = g.Clone();
-        for (const auto& [k, g] : gv) all["v:" + k] = g.Clone();
-        for (const auto& [k, g] : gs) all["s:" + k] = g.Clone();
+        for (size_t i = 0; i < grads.size(); ++i)
+            for (const auto& [k, g] : grads[i]) all[std::to_string(i) + ":" + k] = g.Clone();
         if (max_norm > 0.0f) cyxwiz::ClipGradientsByGlobalNorm(all, max_norm);
-        Params rgp, rgv, rgs;
-        for (const auto& [k, g] : gp) rgp[k] = all.at("p:" + k);
-        for (const auto& [k, g] : gv) rgv[k] = all.at("v:" + k);
-        for (const auto& [k, g] : gs) rgs[k] = all.at("s:" + k);
-        rp.Step(ref_policy, rgp);
-        rv.Step(ref_value, rgv);
-        rs.Step(ref_log_std, rgs);
+        for (size_t i = 0; i < grads.size(); ++i) {
+            Params clipped;
+            for (const auto& [k, g] : grads[i]) clipped[k] = all.at(std::to_string(i) + ":" + k);
+            reference[i]->Step(ref_params[i], clipped);
+        }
     }
-    double d = 0.0;
-    for (const auto& [k, t] : policy) d = std::max(d, Difference(t, ref_policy.at(k)));
-    for (const auto& [k, t] : value) d = std::max(d, Difference(t, ref_value.at(k)));
-    d = std::max(d, Difference(log_std.at("log_std"), ref_log_std.at("log_std")));
+    double d = 0.0, sd = 0.0;
+    for (size_t i = 0; i < params.size(); ++i) {
+        for (const auto& [k, t] : params[i]) d = std::max(d, Difference(t, ref_params[i].at(k)));
+        sd = std::max(sd, StateDifference(*fused[i], *reference[i]));
+    }
     Check(d < 1e-5, what + ": parameters differ by " + std::to_string(d));
-    const double sd = std::max({StateDifference(p, rp), StateDifference(v, rv), StateDifference(s, rs)});
     Check(sd < 1e-5, what + ": optimizer states differ by " + std::to_string(sd));
     std::printf("%s: parameters within %.2g, states within %.2g after 3 steps\n", what.c_str(), d, sd);
+}
+
+// Whether a provider takes the joint step on this device (PPO's 13 tensors)
+bool ProviderServes() {
+    cyxwiz::NeuralOpRequest r;
+    r.op = cyxwiz::NeuralOp::AdamStep;
+    r.target = cyxwiz::CaptureCurrentNeuralDeviceTarget();
+    r.device_resident = true;
+    r.dtype = cyxwiz::DataType::Float32;
+    r.adam_tensors = 13;
+    r.adam_bias_correction1 = 1.0f - r.adam_beta1;
+    r.adam_bias_correction2 = 1.0f - r.adam_beta2;
+    return cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(r) != nullptr;
 }
 
 void CheckRefusals(bool provider) {
@@ -146,6 +185,39 @@ void CheckRefusals(bool provider) {
     Check(!cyxwiz::AdamOptimizer::StepTogether({{&x, &a, &ga}, {&y, &b, &gb}}, 0.5f, why) &&
               why.find("hyperparameters") != std::string::npos,
           "different learning rates are refused: " + why);
+    {
+        // A gradient with the parameter's count in another layout: the kernel
+        // pairs elements by position, so it would step every weight with
+        // another weight's gradient. Refused before any provider is asked
+        // (on every device), and nothing is changed; Step refuses it too.
+        std::map<std::string, cyxwiz::Tensor> weights, transposed;
+        std::vector<float> values(6);
+        for (size_t i = 0; i < values.size(); ++i) values[i] = 0.1f * static_cast<float>(i + 1);
+        weights["w"] = cyxwiz::Tensor({2, 3}, values.data(), cyxwiz::DataType::Float32);
+        transposed["w"] = cyxwiz::Tensor({3, 2}, values.data(), cyxwiz::DataType::Float32);
+        const auto host = [](const cyxwiz::Tensor& t) {
+            const float* d = t.ReadData<float>();
+            return std::vector<float>(d, d + t.NumElements());
+        };
+        const std::vector<float> before = host(weights.at("w"));
+        cyxwiz::AdamOptimizer shaped(1e-3);
+        Check(!cyxwiz::AdamOptimizer::StepTogether({{&shaped, &weights, &transposed}}, 0.5f, why) &&
+                  why == "parameter 'w' and its gradient differ in shape",
+              "a gradient of the same count and another shape is refused: " + why);
+        Check(host(weights.at("w")) == before, "and the parameter is left as it was");
+        bool step_refuses = false;
+        try {
+            shaped.Step(weights, transposed);
+        } catch (const std::invalid_argument&) {
+            step_refuses = true;
+        }
+        Check(step_refuses, "as the per-tensor Step refuses it");
+        std::map<std::string, cyxwiz::Tensor> flat;
+        flat["w"] = cyxwiz::Tensor({6}, values.data(), cyxwiz::DataType::Float32);
+        Check(!cyxwiz::AdamOptimizer::StepTogether({{&shaped, &weights, &flat}}, 0.0f, why) &&
+                  why.find("differ in shape") != std::string::npos,
+              "a flattened gradient is refused too: " + why);
+    }
     if (!provider) return;
     cyxwiz::AdamOptimizer one(1e-3), two(1e-3);
     one.Step(a, ga);  // a at step 1, b at step 0
@@ -216,19 +288,42 @@ void CheckNonFiniteAsTorch(bool provider) {
 
 int main() {
     if (!cyxwiz::test::BeginOracleTest("test_fused_adam")) return EXIT_FAILURE;
+    const cyxwiz::test::ExpectedComputePath expected = cyxwiz::test::ReadExpectedComputePath();
+    const cyxwiz::DeviceType platform = cyxwiz::CaptureCurrentNeuralDeviceTarget().platform;
+    // Every provider call below, for CYXWIZ_EXPECT_PATH
+    const cyxwiz::NeuralDispatchTally tally;
+    const bool served = ProviderServes();
     Params probe{{"w", Random({3}, 1, 1.0f)}};
     const Params probe_grad{{"w", Random({3}, 2, 1.0f)}};
     cyxwiz::AdamOptimizer o(1e-3);
     std::string why;
     const bool provider = cyxwiz::AdamOptimizer::StepTogether({{&o, &probe, &probe_grad}}, 0.0f, why);
+    // A provider that takes the step and does not run it is a failure, not a skip
+    Check(provider == served, "StepTogether runs where a provider takes the step: " + why);
     CheckRefusals(provider);
     CheckNonFiniteAsTorch(provider);
     if (provider) {
-        Compare(0.0f, 0.1f);
-        Compare(0.5f, 0.1f);   // the norm is far above 0.5: every step clips
-        Compare(500.0f, 0.1f); // a clip that does not bite
+        const Layout ppo{"PPO, 13 tensors", {{17, 256, 6}, {17, 256, 1}}, {6}};
+        const Layout cartpole{"CartPole, 12 tensors", {{4, 64, 2}, {4, 64, 1}}, {}};
+        const Layout most{"32 tensors", {{8, 16, 4}, {8, 16, 1}, {5, 32, 3}, {3, 8, 2}, {16, 16, 16}}, {6, 1}};
+        Compare(ppo, 0.0f, 0.1f);
+        Compare(ppo, 0.5f, 0.1f);    // the norm is far above 0.5: every step clips
+        Compare(ppo, 500.0f, 0.1f);  // a clip that does not bite
+        Compare(cartpole, 0.5f, 0.1f);
+        Compare(most, 0.0f, 0.1f);
+        Compare(most, 0.5f, 0.1f);
     } else {
         std::printf("StepTogether comparison not run: %s\n", why.c_str());
+    }
+    const std::string required = cyxwiz::test::RequiredProvider(expected, cyxwiz::GpuOperationFamily::JointAdam, platform);
+    if (!required.empty()) {
+        // A required path that did not run is a failure, not a skip
+        if (!cyxwiz::test::ReportComputePathViolations(
+                expected, cyxwiz::test::DispatchViolations(tally, required, {{"Adam", cyxwiz::NeuralOp::AdamStep}}),
+                "test_fused_adam"))
+            ++failures;
+        else
+            std::printf("compute path: Adam ran on %s, as required\n", required.c_str());
     }
     if (failures == 0) std::printf("test_fused_adam: all checks passed\n");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

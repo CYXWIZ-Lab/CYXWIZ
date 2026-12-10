@@ -34,18 +34,18 @@ finds them.
    tabs: **Source**, **Vocabulary**, **Nearest words**, **Map**, **Outputs**.
 3. Choose the source:
    - **Pretrained file**: choose the vector file. The dialog reads it at once
-     (in Task View) and shows its format, size and read time, e.g.
+     (in Background Tasks) and shows its format, size and read time, e.g.
      "word2vec / fastText text · 16,334 words · 100 values each · read 0.5 s".
      **Read at most** limits a large file to its first words (0 reads all).
    - **Train word2vec**: choose the text column (**Load inputs** runs the
      steps before it so the dialog can list the columns and rows), the model
      (Skip-gram or CBOW) and its settings, then **Train**. Training runs as a
-     task (Task View); the dialog shows the epoch, the progress and the time
+     task (Background Tasks); the dialog shows the epoch, the progress and the time
      left, **Cancel training** stops it, and **Show in Training Dashboard**
      opens the run's live view (below), where the loss per epoch is drawn.
    - **Train GloVe**: the same text column, then vector size, window, minimum
      count, epochs and seed (Advanced: count cap, weighting power, learning
-     rate, batch). Training runs in two stages, both in Task View: counting
+     rate, batch). Training runs in two stages, both in Background Tasks: counting
      the word pairs ("Counting word pairs"), then the epochs ("Training GloVe,
      epoch 4 of 25, cost 0.01603"). The dialog shows the counted pairs and the
      time left ("Counted 8,024,345 word pairs · about 3 min 11 s left"); the
@@ -99,7 +99,7 @@ preview; **Open the word map** opens the map in a window of its own with every
 control: a word to look up and its neighbours ringed and joined, t-SNE, UMAP
 or PCA, clusters named by their commonest words, a 3D or flat view, labels
 clear of each other and Export PNG. It is the word map of Data Studio's
-Explore > Text > Embeddings ([text](text.md#the-word-map)).
+Explore > Text > Embeddings ([text](../user-guide/data-studio/text-embeddings.md#look-at-the-word-map)).
 
 ## Trained once, reused after
 
@@ -212,7 +212,7 @@ gensim's names and defaults (`Word2Vec`): vector size 100, window 5,
 minimum count 5, negative samples 5, epochs 5, down-sampling 1e-3, learning
 rate 0.025 falling to 0.0001, plus **Batch** (examples per device step,
 2048) and **Seed** (the same seed draws the same samples and starting
-vectors on every device; see [Seeds and reproducibility](seeds_and_reproducibility.md)).
+vectors on every device; see [Seeds and reproducibility](../concepts/seeds-and-reproducibility.md)).
 
 Training runs in batches on the device. One step applies the summed gradient
 of its batch's examples, with gensim's update rules (in CBOW every context word

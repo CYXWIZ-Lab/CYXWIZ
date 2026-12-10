@@ -149,6 +149,17 @@ void HardwareDetector::FillMeasuredCapability(protocol::NodeInfo* info) {
             benchmark->set_build(measured.build);
             benchmark->set_measured_at(measured.measured_at);
         }
+        // Verify's provider checks on the route, as recorded
+        for (const auto& path : route.compute_paths) {
+            auto* checked = out->add_compute_paths();
+            checked->set_family(path.family);
+            checked->set_provider_id(path.provider_id);
+            checked->set_status(path.status);
+            checked->set_module_version(path.module_version);
+            checked->set_module_sha256(path.module_sha256);
+            checked->set_result(ComputePathEvidenceResultName(path.result));
+            checked->set_reason(path.reason);
+        }
     }
     FillEnvironmentFingerprint(capability.environment, info->mutable_environment());
     if (capability.compute_score > 0.0) {

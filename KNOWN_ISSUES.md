@@ -1,113 +1,74 @@
 # Known issues
 
-Problems we know about in CyxWiz Studio, mostly in the GPU runtimes it builds on: what you see,
-which devices are affected, and what to do. Each entry says whether CyxWiz already works around it.
-This file ships with every release package, next to `LICENSE`.
+The full list, with the affected devices, the details and the status of each entry, is in the
+CyxWiz documentation: `docs/known-issues.md` in the source repository
+(https://github.com/CYXWIZ-Lab/CYXWIZ/blob/HEAD/docs/known-issues.md). This file ships with every
+release package, next to `LICENSE`, so the short list below is here when you are offline.
 
-Last updated: 2026-12-09.
+Last updated: 2026-12-10.
 
 ## GPU runtimes
 
-### ArrayFire oneAPI: indexed min / max along rows return wrong results
-
-- **Affects:** the oneAPI compute route (Intel GPUs), ArrayFire 3.10.0. Seen on Intel Iris Xe.
-  OpenCL on the same Intel GPU, NVIDIA CUDA, and the CPU route are not affected.
-- **What happens:** ArrayFire's `af::max(value, index, in, 1)` and `af::min(value, index, in, 1)`
-  look at only part of each row when the array has few rows. They return a wrong maximum or minimum
-  and the wrong position.
-- **Effect in CyxWiz:** none. CyxWiz does these reductions along the other dimension, which is
-  correct on every route.
-  - Covered: KNN, logistic regression, naive Bayes and SVM predictions; GMM and k-means cluster
-    labels; PCA component signs.
-  - A source check in the test suite stops new code from calling the affected form.
-- **If you write your own ArrayFire code** (Python scripts, plugins): avoid
-  `af::max` / `af::min` with indices along dim 1 on oneAPI. Transpose so you reduce along dim 0.
-- **Status:** reported upstream as
-  [arrayfire/arrayfire#3732](https://github.com/arrayfire/arrayfire/issues/3732).
-  The reproducer is in the source repository: `scripts/arrayfire_probes/oneapi_indexed_ops`.
-
-### ArrayFire oneAPI: indexing a slice with an index array ignores the slice's offset
-
-- **Affects:** the oneAPI compute route, ArrayFire 3.10.0. Seen on Intel Iris Xe. OpenCL on the
-  same GPU, CUDA and the CPU route are not affected.
-- **What happens:** for a 1-D slice that starts at a non-zero offset, such as
-  `data(af::seq(10, 29))`, indexing it with an index array (`slice(idx)`) returns elements
-  counted from the start of the whole array. `af::lookup(slice, idx)` is right.
-- **Effect in CyxWiz:** word2vec training (Word Embeddings) uses `af::lookup` there, so it trains
-  the same on oneAPI as elsewhere. The parity suites (classic ML, clustering, data transforms,
-  dimensionality reduction, linear algebra, ROC / PR, word vectors) pass on oneAPI.
-- **If you write your own ArrayFire code** for oneAPI: index slices with `af::lookup`, or
-  `copy()` the slice first.
-- **Status:** reported upstream as
-  [arrayfire/arrayfire#3733](https://github.com/arrayfire/arrayfire/issues/3733).
-  The reproducer is in the source repository: `scripts/arrayfire_probes/oneapi_slice_index`.
-
-### oneAPI does not run on Intel UHD 630
-
-- **Affects:** the oneAPI route on older Intel integrated graphics (UHD 630, 8th/9th generation Core).
-- **What happens:** the oneAPI runtime fails while it activates the device, before any work runs.
-  The machine's other routes are unaffected.
-- **What to do:** use OpenCL, which the Engine recommends on Intel GPUs and which is verified on the
-  UHD 630.
+- **ArrayFire oneAPI: indexed min / max along rows return wrong results** (Intel GPUs, oneAPI,
+  ArrayFire 3.10.0). No effect in CyxWiz. In your own ArrayFire code on oneAPI, reduce along dim 0
+  instead of dim 1. Upstream: arrayfire/arrayfire#3732.
+- **ArrayFire oneAPI: indexing a slice with an index array ignores the slice's offset** (Intel
+  GPUs, oneAPI, ArrayFire 3.10.0). No effect in CyxWiz. In your own code, use `af::lookup` or
+  `copy()` the slice first. Upstream: arrayfire/arrayfire#3733, fixed in ArrayFire 3.10.1; CyxWiz
+  still ships 3.10.0.
+- **ArrayFire OpenCL and oneAPI: an index array that is a slice is read from its start** (Intel
+  GPUs, OpenCL and oneAPI, ArrayFire 3.10.0). No effect found in CyxWiz. In your own code, use
+  `af::lookup` or `copy()` the index slice first, for example when you cut minibatches out of a
+  shuffled order. Fixed in ArrayFire 3.10.1; CyxWiz still ships 3.10.0.
+- **ArrayFire OpenCL: after one failed calculation, the next ones fail too** (OpenCL, ArrayFire
+  3.10.0, seen on a GeForce GTX 1050 Ti). After an out-of-memory or another device error, later
+  calculations in the same task fail with "OpenCL Error (-51): Invalid Argument Size" or the Engine
+  closes. A replay buffer too large for the device is now refused before the GPU is asked. If the
+  error keeps coming back, save and restart the Engine.
+- **Intel GPUs: maximum, minimum and Clip turn NaN into a number** (OpenCL and oneAPI, ArrayFire
+  3.10.0, seen on Iris Xe). A NaN that reaches a Clip step comes out as the bound, and one that
+  reaches ReLU comes out as 0, where the CPU route shows NaN. Check the data for missing values, or
+  run once on the CPU route. Not worked around yet.
+- **oneAPI does not run on Intel UHD 630.** Use OpenCL on that GPU; the Engine recommends it on
+  Intel GPUs.
 
 ## Precision
 
-### GPUs without float64 compute analysis in float32
+- **GPUs without float64 compute analysis in float32** (for example Intel Iris Xe). Results agree
+  with the references to float32 precision. For float64, use NVIDIA CUDA or OpenCL, or the CPU.
 
-- **Affects:** GPUs without double-precision support, for example Intel Iris Xe (OpenCL and oneAPI).
-- **What happens:** classic ML, clustering, data transforms, dimensionality reduction and linear
-  algebra run in float32 there instead of float64. Results agree with the scikit-learn / PyTorch
-  references to float32 precision (5e-5 relative), not to 1e-8. Iterative and chaotic methods agree
-  less closely (for example t-SNE).
-- **What to do:** for float64 results, choose a device that has it (NVIDIA CUDA or OpenCL, or the
-  CPU route). The usage docs in the source repository (`docs/usage/`) give the tolerances for each
-  feature.
+## Training
+
+- **A graph with a BatchNorm stops after some epochs on NVIDIA OpenCL** ("BatchNormModule::Forward
+  failed on the ArrayFire device", a `ptxas` "Kernel parameter size" message; seen on a GeForce
+  GTX 1050 Ti). This version fixes the cause found, not yet confirmed on that GPU; until it is,
+  train such a graph on the CPU route (File > Preferences... > Devices).
 
 ## Text
 
-### Right-to-left text is joined only in the dashboard and plots
-
-- **Affects:** Arabic (and Hebrew) text in data.
-- **What happens:** the Dashboard and plots (Plot window, plot cards) draw Arabic with its letters
-  joined and in right-to-left order. Other windows (Table Viewer, Data Studio, Properties, the
-  Script Editor) show the Arabic letters one by one, unjoined and left to right. Hebrew letters
-  have no font yet and show as "?".
-- **What to do:** read Arabic values in a dashboard or plot; the data itself is unchanged.
-- **Status:** the other windows are to follow.
-
-## Tools
-
-### Regular expressions: ^ and $ may match at every line on Windows without Multiline
-
-- **Affects:** Windows builds made with Visual Studio 2022 (MSVC toolset 14.44 or older). Builds
-  made with Visual Studio 2026 (toolset 14.50), macOS and Linux are not affected.
-- **What happens:** in Tools > Utilities > Regex Tester, the Regex Tester node and `pycyxwiz.utilities`, `^` and `$` match at
-  the start and end of every line even when Multiline is off. That compiler's regex library has
-  no separate multiline mode. With Multiline on, every build behaves the same.
-- **What to do:** to match only the start or end of the whole text, use a pattern that does not
-  rely on `^` / `$` (for example check the first match's position), or use a Python script
-  (`re` without `re.M`).
-- **Status:** open; builds are to move to the newer compiler.
+- **Right-to-left text is joined only in the dashboard and plots.** Read Arabic values in a
+  dashboard or plot; Hebrew letters show as "?". The data itself is unchanged.
 
 ## Code export
 
-### TensorFlow, Keras and pycyxwiz exports always write a cross-entropy loss
+- **TensorFlow, Keras and PyCyxWiz code can describe a different network than the graph** (the Code
+  button): some layers are left out or written with fixed settings, and the training uses Adam and
+  a cross-entropy on raw scores whatever the graph's loss node is (TensorFlow and Keras also an
+  input shape of 784), so a regression (MSE, L1, Huber) or binary (BCE) graph gets the wrong loss.
+  Set the loss, optimizer and input shape in the exported script, or export PyTorch, which writes
+  the graph's own loss, optimizer and scheduler. The full list is in the documentation's known
+  issues.
+- **PyCyxWiz code's training loop does not run** (it calls names pycyxwiz does not have). Keep the
+  exported model and write the loop as the Python library's training-loop guide shows.
 
-- **Affects:** the code export to TensorFlow, Keras and pycyxwiz (PyTorch is not affected).
-- **What happens:** the exported training code uses a cross-entropy on raw scores (TensorFlow and
-  Keras: sparse categorical cross-entropy with `from_logits=True`) whatever the graph's loss node is,
-  with Adam (and, for TensorFlow and Keras, an input shape of 784) as placeholders. A regression
-  graph (MSE, L1, Huber) or a binary one (BCE) gets the wrong loss.
-- **What to do:** set `loss=`, the optimizer and `input_shape` in the exported script by hand, or
-  export to PyTorch, which writes the graph's own loss, optimizer and scheduler.
-- **Status:** not fixed.
+## Tools
+
+- **Regular expressions: `^` and `$` may match at every line on Windows without Multiline** (Windows
+  builds made with Visual Studio 2022, MSVC toolset 14.44 or older). Affects Tools > Utilities > Regex
+  Tester, the Regex Tester node and `pycyxwiz.utilities`. To match only the start or end of the whole
+  text, do not rely on `^` / `$`, or use Python's `re` without `re.M`.
 
 ## Reporting a new issue
 
-Open an issue with:
-- the device and compute route (Preferences > Devices);
-- the CyxWiz version;
-- what you expected and what you saw.
-
-If you build from source, run the ArrayFire reproducers in `scripts/arrayfire_probes/` and include
-their output.
+Open an issue with the device and compute route (Preferences > Devices), the CyxWiz version
+(Help > About CyxWiz..., Copy details), and what you expected and what you saw.

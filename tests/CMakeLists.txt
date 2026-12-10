@@ -28,6 +28,10 @@ add_executable(cyxwiz-tests
     unit/test_backend_fallback_reason_taxonomy_scan.cpp
     unit/test_gpu_execution_modes.cpp
     unit/test_neural_provider_registry.cpp
+    unit/test_attention_contract.cpp
+    unit/test_ppo_contract.cpp
+    unit/test_adam_contract.cpp
+    unit/test_mlp_contract.cpp
     unit/test_nvidia_provider_rnn_parity.cpp
     unit/test_opencl_provider_parity.cpp
     unit/test_neural_device_resident.cpp
@@ -296,6 +300,30 @@ include(CTest)
 # relative path (ORA-10; they failed when ctest ran them from the build folder).
 add_test(NAME CyxWizCoreTests COMMAND cyxwiz-tests "~[oneapi]" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 add_test(NAME ModelBuilderUpsamplingContracts COMMAND test_model_builder_upsampling)
+# The configure's provider table keeps every "why" whole (no row split on | or ;)
+add_test(NAME CMakeProviderTable
+         COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_SOURCE_DIR}/cmake/CyxWizProviderTableTest.cmake")
+# The registry of record against the providers of a build that has them (the
+# gpu-dev build): with CYXWIZ_EXPECT_PATH=registry a shipped entry whose
+# provider is absent on a device family this machine has is a failure, not a
+# skip. Registered only where the NVIDIA provider is built: the shipped entries
+# are its. On a machine with no NVIDIA GPU the entries are skipped with a line
+# each (there is nothing to ask).
+if(CYXWIZ_ENABLE_CUDA AND CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER)
+    add_test(NAME RegistryShippedEntriesServed
+             COMMAND cyxwiz-tests "Shipped entries of the registry of record are served by their provider"
+             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    set_tests_properties(RegistryShippedEntriesServed PROPERTIES
+        ENVIRONMENT "CYXWIZ_EXPECT_PATH=registry"
+        LABELS "gpu;compute_path")
+endif()
+# The page "What runs on my hardware" is what the registry of record gives
+# (cyxwiz/gpu_execution_modes.h): the table cannot change without its page.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_EXECUTABLE)
+    add_test(NAME compute_paths_docs
+             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/docs/generate_compute_paths.py" --check)
+endif()
 
 # ONNX Export Tests (conditional on ONNX export support)
 if(CYXWIZ_HAS_ONNX_EXPORT)
@@ -329,3 +357,8 @@ if(CYXWIZ_HAS_ONNX_EXPORT)
         message(STATUS "ONNX Export tests disabled - ONNX package not found")
     endif()
 endif()
+
+# Test executables of this folder use a scratch user folder (cmake/CyxWizTestScratchUserFolders.cmake)
+# and obey the test device switch (cmake/CyxWizTestDeviceSwitch.cmake).
+cyxwiz_scratch_user_folders_for_tests()
+cyxwiz_test_device_switch_for_tests()

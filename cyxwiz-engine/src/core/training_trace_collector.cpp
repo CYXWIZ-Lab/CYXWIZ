@@ -616,7 +616,8 @@ void PopulateRunLevelTraceSummary(TrainingTraceSummary& summary) {
             "Run did not complete successfully.";
         return;
     }
-    if (summary.execution_policy == "strict" &&
+    // Strict and Strict + path: both keep the run on its device
+    if (RecordedExecutionPolicyIsStrict(summary.execution_policy) &&
         summary.execution_platform == "arrayfire") {
         summary.residency_verdict =
             "strict_arrayfire_declared_boundaries";
@@ -676,6 +677,8 @@ void TrainingTraceCollector::StartRun(const std::string& run_id) {
     host_upload_groups_.clear();
     provider_dispatch_count_ = 0;
     provider_groups_.clear();
+    compute_path_summary_.clear();
+    compute_path_off_expected_ = false;
     stage_timings_.clear();
     declared_output_boundary_count_ = 0;
     events_since_write_ = 0;
@@ -989,8 +992,9 @@ void TrainingTraceCollector::RecordHostUpload(
 }
 
 void TrainingTraceCollector::RecordProviderDispatch(
-    const TrainingTraceHostSyncGroup& dispatch, const std::string& detail) {
-    bool first_problem = false;
+    const TrainingTraceHostSyncGroup& dispatch, const std::string& detail, ProviderDispatchNote note) {
+    bool first_of_group = false;
+    const bool not_served = dispatch.reason == NeuralDispatchOutcomeName(NeuralDispatchOutcome::NotServed);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         // A finished run keeps its id: a later Run Test must not add to it.
@@ -999,21 +1003,27 @@ void TrainingTraceCollector::RecordProviderDispatch(
         }
         // Counted, not logged as events: a provider layer dispatches every batch
         // (an RL run, thousands a second), so one key and no copy for a known group.
-        provider_dispatch_count_ += dispatch.event_count;
+        // An op no provider serves is reported once per run, not per call:
+        // it is no dispatch a provider answered
+        if (!not_served) provider_dispatch_count_ += dispatch.event_count;
         const std::string key = HostSyncGroupKey(dispatch);
         const auto known = provider_groups_.find(key);
         if (known != provider_groups_.end()) {
             known->second.event_count += dispatch.event_count;
             known->second.bytes += dispatch.bytes;
         } else {
-            first_problem = dispatch.reason != "ran";
+            first_of_group = true;
             provider_groups_.emplace(key, dispatch);
         }
     }
-    if (first_problem) {
-        RecordRuntimeWarning("NeuralProvider." + dispatch.category,
-                             dispatch.operation + " " + dispatch.reason + " on " + dispatch.layout +
-                                 ": " + detail);
+    if (!first_of_group || note == ProviderDispatchNote::None) return;
+    const std::string message = dispatch.operation + " " + dispatch.reason + " on " + dispatch.layout + ": " + detail;
+    if (note == ProviderDispatchNote::Warning) {
+        RecordRuntimeWarning("NeuralProvider." + dispatch.category, message);
+    } else {
+        // Not a warning: the run computes correctly on ArrayFire. It is in the
+        // run's events so the path and what to do about it can be read there.
+        RecordRuntimeEvent("NeuralProvider.NotServed", message, "ok");
     }
 }
 
@@ -1091,6 +1101,18 @@ void TrainingTraceCollector::RecordExecutionDeviceContext(
     }
 
     MaybePersistLocked(true);
+}
+
+void TrainingTraceCollector::RecordComputePathRecord(const std::string& stage, const std::string& line,
+                                                     bool off_expected_path) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (run_id_.empty() || line.empty()) return;
+        if (line == compute_path_summary_ && off_expected_path == compute_path_off_expected_) return;
+        compute_path_summary_ = line;
+        compute_path_off_expected_ = off_expected_path;
+    }
+    RecordRuntimeEvent(stage, line, off_expected_path ? "warning" : "ok");
 }
 
 void TrainingTraceCollector::RecordPlacementPlan(
@@ -1455,6 +1477,8 @@ TrainingTraceSummary TrainingTraceCollector::Snapshot() const {
             placement_plan_event_.placement_entry_count;
         summary.placement_summary = placement_plan_event_.placement_summary;
     }
+    summary.compute_path_summary = compute_path_summary_;
+    summary.compute_path_off_expected = compute_path_off_expected_;
     summary.declared_output_boundary_count =
         declared_output_boundary_count_;
     if (has_execution_context_event_) {
@@ -1666,6 +1690,8 @@ std::optional<TrainingTraceSummary> TrainingTraceCollector::LoadLastTrace() {
         summary.placement_entry_count =
             j.value("placement_entry_count", uint64_t{0});
         summary.placement_summary = j.value("placement_summary", "");
+        summary.compute_path_summary = j.value("compute_path_summary", "");
+        summary.compute_path_off_expected = j.value("compute_path_off_expected", false);
         summary.execution_platform = j.value("execution_platform", "");
         summary.requested_backend = j.value("requested_backend", "");
         summary.requested_device_id = j.value("requested_device_id", 0);
@@ -1849,6 +1875,8 @@ void TrainingTraceCollector::WriteLocked() const {
             summary.placement_summary =
                 placement_plan_event_.placement_summary;
         }
+        summary.compute_path_summary = compute_path_summary_;
+        summary.compute_path_off_expected = compute_path_off_expected_;
         summary.declared_output_boundary_count =
             declared_output_boundary_count_;
         if (has_execution_context_event_) {
@@ -1953,6 +1981,8 @@ void TrainingTraceCollector::WriteLocked() const {
         j["placement_fingerprint"] = summary.placement_fingerprint;
         j["placement_entry_count"] = summary.placement_entry_count;
         j["placement_summary"] = summary.placement_summary;
+        j["compute_path_summary"] = summary.compute_path_summary;
+        j["compute_path_off_expected"] = summary.compute_path_off_expected;
         j["residency_verdict"] = summary.residency_verdict;
         j["residency_reason"] = summary.residency_reason;
         if (WriteJsonFileAtomically(CurrentTracePath(), j)) {
@@ -1984,15 +2014,28 @@ std::string TrainingTraceCollector::ThreadIdString() {
 }
 
 void RecordNeuralDispatchForActiveTrace(const NeuralDispatchEvent& event) {
+    using Note = TrainingTraceCollector::ProviderDispatchNote;
     TrainingTraceHostSyncGroup dispatch;
-    dispatch.category = event.provider_id;
+    dispatch.category = event.provider_id.empty() ? std::string("no provider") : event.provider_id;
     dispatch.reason = NeuralDispatchOutcomeName(event.outcome);
     dispatch.operation = event.layer + " " + event.op;
     dispatch.dtype = "float32";
     dispatch.layout = event.device;
     dispatch.event_count = 1;
+    Note note = Note::Warning;
+    if (event.outcome == NeuralDispatchOutcome::Ran) {
+        note = Note::None;
+    } else if (event.outcome == NeuralDispatchOutcome::NotServed) {
+        // Nothing offered for the op on this device family (every op on the
+        // CPU) is the designed path: counted, and said nowhere. A provider
+        // that is missing and can be supplied is said once, as information.
+        // A thread off the run's bound device is an Engine fault: a warning.
+        const bool designed = event.reason == BackendFallbackReasonName(BackendFallbackReason::ProviderNotOffered);
+        const bool mismatch = event.reason == BackendFallbackReasonName(BackendFallbackReason::TargetMismatch);
+        note = mismatch ? Note::Warning : designed ? Note::None : Note::Information;
+    }
     TrainingTraceCollector::Instance().RecordProviderDispatch(
-        dispatch, event.reason.empty() ? event.detail : event.reason + ": " + event.detail);
+        dispatch, event.reason.empty() ? event.detail : event.reason + ": " + event.detail, note);
 }
 
 } // namespace cyxwiz

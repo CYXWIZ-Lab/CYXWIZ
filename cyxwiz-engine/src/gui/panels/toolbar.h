@@ -8,6 +8,7 @@
 #include "common/server_ca_view.h"
 #include "../../core/backend_pack_manager_model.h"
 #include "../../core/menu_presentation.h"
+#include "../../core/model_format.h"
 #include "../../core/engine_config.h"
 #include "../dialogs/create_project_dialog.h"
 #include "../dialogs/new_file_dialog.h"
@@ -30,6 +31,7 @@ namespace cyxwiz {
     enum class DeviceType;
     struct DeviceInfo;
     class RouteQualificationService;
+    struct RouteQualificationProgress;
     namespace runtime {
         class BackendPackLifecycleService;
     }
@@ -240,6 +242,8 @@ public:
     void SetOpenServingCallback(std::function<void()> cb) { open_serving_callback_ = cb; }
     // Apps > a loaded plugin: show its nodes in the Node Browser (TOFIX125).
     void SetShowPluginNodesCallback(std::function<void(const std::string&)> cb) { show_plugin_nodes_callback_ = std::move(cb); }
+    // Apps > Plugin Manager, or Apps > a plugin with no nodes (its id; empty for the window alone)
+    void SetShowPluginManagerCallback(std::function<void(const std::string&)> cb) { show_plugin_manager_callback_ = std::move(cb); }
 
     // Clustering callbacks (Phase 6A)
     void SetOpenKMeansCallback(std::function<void()> cb) { open_kmeans_callback_ = cb; }
@@ -296,7 +300,7 @@ public:
     void SetOpenUtilitiesCallback(std::function<void(const std::string&)> cb) { open_utilities_callback_ = std::move(cb); }
 
     // Export/Import callbacks
-    void SetExportModelCallback(std::function<void(int)> callback) { export_model_callback_ = callback; }  // int = format index
+    void SetExportModelCallback(std::function<void(cyxwiz::ModelFormat)> callback) { export_model_callback_ = callback; }
     void SetImportModelCallback(std::function<void()> callback) { import_model_callback_ = callback; }
 
     // Minimap visibility pointers (for View -> Minimaps menu)
@@ -391,6 +395,8 @@ private:
         std::function<void(size_t)> request_device;
     };
     void RenderComputeDeviceCards(const ComputeDeviceCardsContext& context);
+    // The line under Verify all while it runs (the shared presentation's words)
+    static std::string VerificationProgressText(const RouteQualificationProgress& progress);
 
     // Command Palette functionality
     void RenderCommandPalette();
@@ -645,6 +651,12 @@ private:
     std::shared_ptr<RouteQualificationService> route_qualification_service_;
     uint64_t route_qualification_task_id_ = 0;
     bool route_qualification_task_refreshed_ = true;
+    // Set by a Verify that published new evidence; its provider checks are
+    // applied on the next frame no run holds a device (a run keeps the
+    // providers it started with)
+    std::shared_ptr<std::atomic<bool>> compute_path_evidence_pending_ =
+        std::make_shared<std::atomic<bool>>(false);
+    void ApplyVerifiedComputePathEvidence();
     std::string backend_pack_details_id_;
     // Set by a route's Verify or a pack's "Verify routes"; consumed where the
     // verification service is started (single route or one backend, merged).
@@ -661,6 +673,11 @@ private:
     std::shared_ptr<runtime::BackendPackLifecycleService>
         backend_pack_lifecycle_service_;
     std::vector<BackendPackManagerRecord> backend_pack_catalog_records_;
+    // Bumped by each read of the records; an add-on file check of an older
+    // read is dropped when it ends.
+    std::uint64_t addon_file_check_generation_ = 0;
+    // Lives with this panel: a file check that ends after it is gone is dropped.
+    std::shared_ptr<int> addon_file_check_owner_ = std::make_shared<int>(0);
     bool backend_pack_catalog_loaded_ = false;
     bool backend_pack_catalog_available_ = false;
     std::string backend_pack_catalog_message_;
@@ -714,6 +731,7 @@ private:
     std::function<void()> open_nas_callback_;
     std::function<void()> open_serving_callback_;
     std::function<void(const std::string&)> show_plugin_nodes_callback_;
+    std::function<void(const std::string&)> show_plugin_manager_callback_;
 
     // Clustering callbacks (Phase 6A)
     std::function<void()> open_kmeans_callback_;
@@ -767,7 +785,7 @@ private:
     std::function<void(const std::string&)> open_utilities_callback_;
 
     // Export/Import callbacks
-    std::function<void(int)> export_model_callback_;  // int = format index (0=CyxModel, 1=Safetensors, 2=ONNX, 3=GGUF)
+    std::function<void(cyxwiz::ModelFormat)> export_model_callback_;
     std::function<void()> import_model_callback_;
 
     // Minimap visibility pointers

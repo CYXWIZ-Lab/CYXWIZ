@@ -1,6 +1,6 @@
 kind: changed
 area: training
-page: usage/node_dialogs.md
+page: user-guide/training/class-imbalance.md
 
 Cross Entropy's `class_weight = balanced` is now worked out once from the Train part's class counts for every kind of data (a table in memory or on disk, a sparse set, images, audio), before the first batch, and the loss is built once with those weights. The Local Debug step now uses the run's weights, so on a balanced graph the debug step's loss is Train's first-batch loss, and the Smoke Run weighs its loss the same way. Before, both built the loss without the weights. A run whose data has no class labels to count (a forecast window, a graph with no label column) still stops with the reason instead of training unweighted.
 

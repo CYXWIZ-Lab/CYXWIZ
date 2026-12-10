@@ -11,6 +11,7 @@
 #include "backend_pack_platform.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <cstdlib>
 #include <iostream>
 #include <set>
@@ -433,6 +434,185 @@ void TestUnknownAddOnGetsAGenericCard() {
           "Shared add-on names");
 }
 
+// An add-on is called what its plugin calls itself: the signed pack carries
+// the plugin.json name and description, for any plugin, with no table entry.
+void TestAddOnWordsComeFromThePack() {
+    constexpr const char* kFluidPlugin = "org.example.fluid-lab";
+    constexpr const char* kFluidPack = "cyxwiz-plugin-fluid-lab-2.0.0-1-win64-x86_64";
+    const auto fluid_card = [&](const std::vector<cyxwiz::AddOnCardView>& cards) {
+        const auto card = std::find_if(cards.begin(), cards.end(), [&](const auto& candidate) {
+            return candidate.key == kFluidPlugin;
+        });
+        Check(card != cards.end(), "A plugin pack of the catalog has a card");
+        return *card;
+    };
+    auto fluid = MuJoCoRecord(kFluidPack);
+    fluid.manifest->plugin_id = kFluidPlugin;
+    fluid.manifest->plugin_name = "Fluid Lab";
+    fluid.manifest->plugin_description = "Fluid simulation: tanks, pipes and pumps.";
+    auto snapshot = Catalog();
+    snapshot.records.push_back(fluid);
+
+    const auto offered = cyxwiz::BuildBackendPackCatalogRecords(snapshot, ActiveBase());
+    const auto* record = FindRecord(offered, kFluidPack);
+    Check(record && record->plugin_name == "Fluid Lab" &&
+              record->plugin_description == "Fluid simulation: tanks, pipes and pumps.",
+          "The record carries the pack's name and description");
+    const auto card = fluid_card(InstallerCards(offered, {}));
+    Check(card.title == "Fluid Lab" &&
+              card.description == "Fluid simulation: tanks, pipes and pumps." &&
+              Detail(card, "Plugin") == kFluidPlugin,
+          "The card shows the plugin's own name and description: " + card.title);
+    Check(fluid_card(EngineCards(offered)).title == "Fluid Lab", "So does the Engine's card");
+
+    // A pack made before manifests carried them: this release's wording for an
+    // add-on it expects, and the plugin id for any other, as before.
+    const auto old_mujoco = MuJoCoCard(InstallerCards(offered, {}));
+    Check(old_mujoco.title == "Simulation (MuJoCo)" &&
+              old_mujoco.description.find("MuJoCo environments") != std::string::npos,
+          "An older pack of an expected add-on keeps this release's wording");
+    auto old_fluid = snapshot;
+    old_fluid.records.back().manifest->plugin_name.clear();
+    old_fluid.records.back().manifest->plugin_description.clear();
+    const auto old_card = fluid_card(
+        InstallerCards(cyxwiz::BuildBackendPackCatalogRecords(old_fluid, ActiveBase()), {}));
+    Check(old_card.title == kFluidPlugin &&
+              old_card.description == "An optional add-on from the signed catalog.",
+          "An older pack of any other plugin shows under its id");
+
+    // The pack's words win over this release's wording
+    auto renamed = Catalog();
+    renamed.records[1].manifest->plugin_name = "Simulation (MuJoCo 4)";
+    renamed.records[1].manifest->plugin_description = "Physics for robots.";
+    const auto renamed_card = MuJoCoCard(
+        InstallerCards(cyxwiz::BuildBackendPackCatalogRecords(renamed, ActiveBase()), {}));
+    Check(renamed_card.title == "Simulation (MuJoCo 4)" &&
+              renamed_card.description == "Physics for robots.",
+          "A named pack of an expected add-on shows its own words");
+
+    // Installed: the summary lines and the uninstall confirmation use them too
+    cyxwiz::runtime::ActivePluginsState active;
+    active.base_pack_id = kBase;
+    active.plugins.push_back({kFluidPlugin, kFluidPack});
+    const auto installed = cyxwiz::BuildBackendPackCatalogRecords(snapshot, ActiveBase(), active);
+    Check(cyxwiz::BuildPackRemovalWording(installed, kFluidPack).subject == "Add-on: Fluid Lab",
+          "The uninstall confirmation names the add-on by its own name");
+    Check(cyxwiz::SummaryAddOnLines({}, {kFluidPack}, offered) ==
+              std::vector<std::string>{"Fluid Lab"},
+          "The summary names it by its own name");
+    const auto selection = cyxwiz::ResolveBackendPackInstallerSelection(
+        cyxwiz::BackendPackInstallChoice::Custom, offered, {kFluidPack});
+    const auto plan = cyxwiz::BuildBackendPackInstallerPlan(
+        selection, offered, cyxwiz::CyxWizInstallerMode::Maintenance);
+    Check(plan.valid && cyxwiz::PlannedAddOnLines(plan, offered) ==
+                            std::vector<std::string>{"Fluid Lab"},
+          "The plan names it by its own name: " + plan.message);
+
+    // No longer in the catalog: the name comes from the signed manifest kept
+    // when it was installed
+    cyxwiz::runtime::VerifiedBackendPackCatalogSnapshot unlisted;
+    unlisted.records = {BaseRecord()};
+    unlisted.installed_manifests.push_back(*fluid.manifest);
+    const auto kept = cyxwiz::BuildBackendPackCatalogRecords(unlisted, ActiveBase(), active);
+    Check(fluid_card(InstallerCards(kept, {})).title == "Fluid Lab",
+          "An installed add-on the catalog dropped keeps its name");
+
+    // One source of words per plugin: an older pack without words beside a
+    // newer one with them. Whichever pack a screen is about, the add-on has
+    // the newer pack's name.
+    constexpr const char* kFluidNext = "cyxwiz-plugin-fluid-lab-2.1.0-1-win64-x86_64";
+    auto old_wordless = fluid;
+    old_wordless.manifest->plugin_name.clear();
+    old_wordless.manifest->plugin_description.clear();
+    old_wordless.manifest->generated_utc = "2026-08-01T00:00:00Z";
+    auto newer = MuJoCoRecord(kFluidNext, "2");
+    newer.manifest->plugin_id = kFluidPlugin;
+    newer.manifest->plugin_name = "Fluid Lab";
+    newer.manifest->plugin_description = "Fluid simulation: tanks, pipes and pumps.";
+    newer.manifest->generated_utc = "2026-09-01T00:00:00Z";
+    cyxwiz::runtime::VerifiedBackendPackCatalogSnapshot mixed;
+    mixed.records = {BaseRecord(), old_wordless, newer};
+    mixed.installed_manifests.push_back(*old_wordless.manifest);
+    const auto mixed_records = cyxwiz::BuildBackendPackCatalogRecords(mixed, ActiveBase(), active);
+    const auto* old_record = FindRecord(mixed_records, kFluidPack);
+    Check(old_record && old_record->plugin_name.empty() && old_record->installed,
+          "The installed older pack carries no words of its own");
+    const auto words = cyxwiz::AddOnWordsFor(mixed_records, kFluidPlugin);
+    Check(words.title == "Fluid Lab" && words.description == "Fluid simulation: tanks, pipes and pumps.",
+          "The add-on's words are its newest named pack's: " + words.title);
+    Check(fluid_card(InstallerCards(mixed_records, {})).title == "Fluid Lab" &&
+              fluid_card(EngineCards(mixed_records)).title == "Fluid Lab" &&
+              cyxwiz::BuildPackRemovalWording(mixed_records, kFluidPack).subject == "Add-on: Fluid Lab" &&
+              cyxwiz::SummaryAddOnLines({}, {kFluidPack}, mixed_records) ==
+                  std::vector<std::string>{"Fluid Lab"} &&
+              cyxwiz::SummaryAddOnLines({}, {kFluidNext}, mixed_records) ==
+                  std::vector<std::string>{"Fluid Lab"},
+          "The card, the summary and the uninstall confirmation name it alike, for either pack");
+
+    // The name changed between versions: the newest signed name is used
+    // everywhere, also where the older pack is the subject.
+    auto renamed_old = fluid;
+    renamed_old.manifest->plugin_name = "Fluid Bench";
+    renamed_old.manifest->generated_utc = "2026-08-01T00:00:00Z";
+    cyxwiz::runtime::VerifiedBackendPackCatalogSnapshot two_names;
+    two_names.records = {BaseRecord(), newer, renamed_old};  // the list order does not decide
+    two_names.installed_manifests.push_back(*renamed_old.manifest);
+    const auto two_name_records = cyxwiz::BuildBackendPackCatalogRecords(two_names, ActiveBase(), active);
+    Check(cyxwiz::AddOnWordsFor(two_name_records, kFluidPlugin).title == "Fluid Lab" &&
+              fluid_card(InstallerCards(two_name_records, {})).title == "Fluid Lab" &&
+              cyxwiz::BuildPackRemovalWording(two_name_records, kFluidPack).subject == "Add-on: Fluid Lab",
+          "A renamed add-on shows its newest name");
+    // Equal generation times are usual (a release build signs its packs with
+    // one): the choice still never follows the order of the list.
+    const auto tied = [&](const char* pack_id, const char* name, const char* version) {
+        cyxwiz::BackendPackManagerRecord record;
+        record.pack_kind = cyxwiz::BackendPackRecordKind::Plugin;
+        record.plugin_id = kFluidPlugin;
+        record.pack_id = pack_id;
+        record.plugin_name = name;
+        record.package_version = version;
+        record.plugin_words_utc = "2026-08-20T00:00:00Z";
+        record.compatibility.emplace();
+        record.compatibility->eligibility = cyxwiz::runtime::BackendPackEligibility::Compatible;
+        return record;
+    };
+    const auto title_both_orders = [&](const cyxwiz::BackendPackManagerRecord& left,
+                                       const cyxwiz::BackendPackManagerRecord& right) {
+        const auto forward = cyxwiz::AddOnWordsFor({left, right}, kFluidPlugin).title;
+        const auto backward = cyxwiz::AddOnWordsFor({right, left}, kFluidPlugin).title;
+        Check(forward == backward, "The order of the list decided the name: " + forward + " / " + backward);
+        return forward;
+    };
+    Check(title_both_orders(tied("fluid-a", "Version two", "2"), tied("fluid-b", "Version ten", "10")) ==
+              "Version ten",
+          "On equal times the higher package version names the add-on (10 over 2, as numbers)");
+    Check(title_both_orders(tied("fluid-a", "Pack a", "3"), tied("fluid-b", "Pack b", "3")) == "Pack b",
+          "On equal times and versions the pack id decides");
+    auto other_release = tied("fluid-z", "For another release", "9");
+    other_release.compatibility->eligibility = cyxwiz::runtime::BackendPackEligibility::Incompatible;
+    auto left_behind = tied("fluid-y", "Left from another Engine", "9");
+    left_behind.installed_for_other_base = true;
+    Check(title_both_orders(tied("fluid-a", "For this release", "1"), other_release) == "For this release" &&
+              title_both_orders(tied("fluid-a", "For this release", "1"), left_behind) == "For this release",
+          "On equal times a pack this Engine release can take names the add-on, whatever the versions");
+    auto newer_other = other_release;
+    newer_other.plugin_words_utc = "2026-09-01T00:00:00Z";
+    Check(title_both_orders(tied("fluid-a", "For this release", "1"), newer_other) == "For another release",
+          "A newer signed pack still names the add-on (the pack a CPU Engine update installs)");
+
+    Check(cyxwiz::AddOnWordsFor(mixed_records, "org.example.none").title == "org.example.none" &&
+              cyxwiz::AddOnWordsFor({}, kMuJoCoPlugin).title == "Simulation (MuJoCo)",
+          "No named pack: this release's wording, else the plugin id");
+
+    Check(cyxwiz::AddOnTitle(kFluidPlugin, "Fluid Lab") == "Fluid Lab" &&
+              cyxwiz::AddOnTitle(kFluidPlugin) == kFluidPlugin &&
+              cyxwiz::AddOnTitle(kMuJoCoPlugin, "Other") == "Other" &&
+              cyxwiz::AddOnDescription(kFluidPlugin, "Fluids.") == "Fluids." &&
+              cyxwiz::AddOnDescription(kFluidPlugin) ==
+                  "An optional add-on from the signed catalog.",
+          "Name order: the pack's, this release's, the plugin id");
+}
+
 // After a CPU base update the add-on is still listed for the old base: the
 // Engine no longer loads it. Its card says so, offers this base's pack when
 // the catalog has one, and always offers Uninstall add-on.
@@ -612,6 +792,33 @@ void TestBaseUpdateReinstallsAddOn() {
               "No compute-pack wording on an add-on card: " + words);
         Check(Resolve(records, kMuJoCoPlugin).empty(),
               "Nothing to tick: it comes with the update");
+    }
+
+    // The add-on was renamed between the installed pack and the one the CPU
+    // Engine update installs: the card shows that pack, under its name.
+    for (const bool old_pack_listed : {true, false}) {
+        auto renamed = BaseUpdateRecords(old_pack_listed, true);
+        bool old_named = false, new_named = false;
+        for (auto& record : renamed) {
+            if (record.pack_kind != cyxwiz::BackendPackRecordKind::Plugin) continue;
+            if (record.pack_id == kNewBasePack) {
+                record.plugin_name = "Simulation (MuJoCo 4)";
+                record.plugin_description = "Physics for the new Engine.";
+                record.plugin_words_utc = "2026-10-01T00:00:00Z";
+                new_named = true;
+            } else {
+                record.plugin_name = "Simulation (MuJoCo 3)";
+                record.plugin_description = "Physics for the old Engine.";
+                record.plugin_words_utc = "2026-08-01T00:00:00Z";
+                old_named = true;
+            }
+        }
+        const auto card = MuJoCoCard(InstallerCards(renamed, {}));
+        // The installed pack has a record of its own only while the catalog lists it
+        Check((old_named || !old_pack_listed) && new_named && card.pack_id == kNewBasePack &&
+                  card.title == "Simulation (MuJoCo 4)" &&
+                  card.description == "Physics for the new Engine.",
+              "A base-update card shows the words of the pack the update installs: " + card.title);
     }
 
     // Without a base update the blocked pack keeps add-on words too.
@@ -835,6 +1042,69 @@ void TestPlannedAddOnLines() {
           "A valid plan's summary lists the plan's add-on lines");
 }
 
+// An installed add-on whose files differ from its signed package (the check
+// the Engine runs before it loads one): Damaged, with Repair (mockup of
+// 2026-11-25: Engine Installed packs, Installer Add-ons).
+void TestDamagedCard() {
+    auto records =
+        cyxwiz::BuildBackendPackCatalogRecords(Catalog(), ActiveBase(), ActiveMuJoCo());
+    for (auto& record : records) {
+        if (record.pack_id != kMuJoCoPack) continue;
+        record.files_checked = true;
+        record.files_listed = 15;
+        record.files_checked_at = "14:02";
+    }
+    Check(MuJoCoCard(InstallerCards(records, {})).status == cyxwiz::AddOnCardStatus::Installed &&
+              Detail(MuJoCoCard(EngineCards(records)), "Files") == "15 match the signed list" &&
+              Detail(MuJoCoCard(EngineCards(records)), "Signed metadata") == "Verified",
+          "An add-on whose files match stays Installed, its check under Details");
+
+    const std::string dll =
+        std::filesystem::path("bin/mujoco.dll").make_preferred().string();
+    for (auto& record : records) {
+        if (record.pack_id == kMuJoCoPack)
+            record.file_issues = {{"bin/mujoco.dll", cyxwiz::plugin::PackFileProblem::ContentDiffers}};
+    }
+    const auto engine = MuJoCoCard(EngineCards(records));
+    Check(engine.status == cyxwiz::AddOnCardStatus::Damaged && engine.status_text == "Damaged" &&
+              engine.tone == cyxwiz::InstallerPackPresentationTone::Danger && engine.can_repair &&
+              engine.can_uninstall && !engine.can_install,
+          "The Engine's card reads Damaged with Repair add-on... and Uninstall add-on...");
+    Check(engine.explanation ==
+              dll + " does not match its signed package, so the Engine does not load it. "
+                    "Repair puts the signed files back once the Engine is closed; your graphs and projects are "
+                    "not touched.",
+          "The Engine's wording: " + engine.explanation);
+    Check(Detail(engine, "Files") == "1 of 15 differs: " + dll && Detail(engine, "Checked") == "at 14:02" &&
+              Detail(engine, "Signed metadata") == "Verified",
+          "Details say which file differs and when it was checked");
+
+    const auto unticked = MuJoCoCard(InstallerCards(records, {}));
+    Check(unticked.status == cyxwiz::AddOnCardStatus::Damaged && unticked.status_text == "Damaged" &&
+              unticked.can_select && !unticked.checked,
+          "Unticked, the Installer's card reads Damaged");
+    const auto ticked = MuJoCoCard(InstallerCards(records, {kMuJoCoPack}));
+    Check(ticked.status_text == "Repair selected" &&
+              ticked.tone == cyxwiz::InstallerPackPresentationTone::Accent && ticked.checked &&
+              ticked.explanation ==
+                  dll + " does not match its signed package, so the Engine does not load this add-on. "
+                        "Review & repair puts the signed files back.",
+          "Ticked, it reads Repair selected");
+    Check(Resolve(records, kMuJoCoPlugin) == kMuJoCoPack,
+          "The Engine's Repair add-on... ticks the installed pack (--select)");
+
+    const auto selection = cyxwiz::ResolveBackendPackInstallerSelection(
+        cyxwiz::BackendPackInstallChoice::Custom, records, {kMuJoCoPack});
+    const auto plan = cyxwiz::BuildBackendPackInstallerPlan(
+        selection, records, cyxwiz::CyxWizInstallerMode::Maintenance);
+    Check(plan.valid && plan.plugin_pack_ids == std::vector<std::string>{kMuJoCoPack} &&
+              plan.repair_plugin_pack_ids == std::vector<std::string>{kMuJoCoPack},
+          "A ticked damaged add-on is repaired by the plan: " + plan.message);
+    const auto lines = cyxwiz::PlannedAddOnLines(plan, records);
+    Check(lines == std::vector<std::string>{"Simulation (MuJoCo), repaired"},
+          "The summary says it is repaired");
+}
+
 }  // namespace
 
 int main() {
@@ -847,6 +1117,7 @@ int main() {
     TestBuiltForAnotherEngineCard();
     TestNotPublishedAndUnavailableCards();
     TestUnknownAddOnGetsAGenericCard();
+    TestAddOnWordsComeFromThePack();
     TestAddOnInstalledForAnotherBase();
     TestResolvePackToSelect();
     TestBaseUpdateReinstallsAddOn();
@@ -855,6 +1126,7 @@ int main() {
     TestEngineManagerWording();
     TestNoBaseUpdateStatesWithoutBaseUpdate();
     TestPlannedAddOnLines();
+    TestDamagedCard();
     std::cout << "test_addon_pack_presentation: all checks passed\n";
     return 0;
 }

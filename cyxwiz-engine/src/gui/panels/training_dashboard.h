@@ -108,6 +108,8 @@ public:
     void SetRunMemoryPlace(std::string place) { memory_place_ = std::move(place); }
     // How the run computes (fused kernels or ArrayFire operations), under Run details
     void SetRunComputePath(std::string path) { compute_path_ = std::move(path); }
+    // The run's record against the expected compute path, in one line
+    void SetRunComputeRecord(std::string line) { compute_record_ = std::move(line); }
     void SetRunNote(std::string note) { device_note_ = std::move(note); }
     void AddPpoUpdate(const rl::PpoUpdateMetrics& m);
     void AddOffPolicyReport(const rl::OffPolicyUpdateMetrics& m);
@@ -153,6 +155,7 @@ private:
     std::string waiting_;
     std::string device_note_;
     std::string compute_path_;
+    std::string compute_record_;
     std::string memory_place_;
     // A PPO run's updates, or a SAC, TD3 or DQN run's reports: one row each
     std::vector<rl_dashboard::Update> updates_;

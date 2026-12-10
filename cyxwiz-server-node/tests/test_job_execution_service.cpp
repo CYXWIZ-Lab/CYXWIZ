@@ -4,6 +4,7 @@
 #include <thread>
 #include <fstream>
 #include <chrono>
+#include <condition_variable>
 #include <jwt-cpp/jwt.h>
 #include <jwt-cpp/traits/nlohmann-json/traits.h>
 
@@ -1256,6 +1257,197 @@ TEST_CASE("Registration reports the measured training capability", "[capability]
 
     cyxwiz::ClearRouteQualificationSnapshot();
     fs::remove_all(root, ec);
+}
+
+namespace {
+
+// Two of Verify's provider checks on a GPU route, in the evidence file's own
+// form (an entry of a route's compute_paths)
+std::vector<cyxwiz::ComputePathEvidence> FixtureProviderChecks() {
+    const char* lines[] = {
+        R"({"family":"recurrent","provider_id":"cyxwiz.nvidia-cublas-cell","status":"shipped","result":"verified",)"
+        R"("reason":null,"stage":null,"detail":null,"largest_difference":2e-7,"check_ms":140.5,)"
+        R"("module_file":"cyxwiz_provider_nvidia.dll","module_version":"0.8.0","module_abi":4,)"
+        R"("module_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})",
+        R"({"family":"attention_normalization","provider_id":"cyxwiz.nvidia-cublas-cell",)"
+        R"("status":"experimental","result":"failed",)"
+        R"("reason":"provider_failed_verification","stage":"parity","detail":"largest difference 0.31",)"
+        R"("largest_difference":0.31,"check_ms":88.0,"module_file":"cyxwiz_provider_nvidia.dll",)"
+        R"("module_version":"0.8.0","module_abi":4,)"
+        R"("module_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})",
+    };
+    std::vector<cyxwiz::ComputePathEvidence> checks;
+    for (const char* line : lines) {
+        cyxwiz::ComputePathEvidence evidence;
+        std::string error;
+        REQUIRE(cyxwiz::ParseComputePathEvidenceJson(line, evidence, error));
+        checks.push_back(evidence);
+    }
+    return checks;
+}
+
+}  // namespace
+
+TEST_CASE("Registration advertises Verify's provider checks per route", "[capability]") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "cyxwiz_node_provider_checks_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    cyxwiz::ScopedComputeRuntimeRootOverrideForTesting runtime_root(root);
+
+    cyxwiz::RouteQualificationSnapshot snapshot;
+    snapshot.matrix_id = "node-provider-checks-test";
+    cyxwiz::RouteQualificationRecord gpu;
+    gpu.type = cyxwiz::DeviceType::CUDA;
+    gpu.physical_fingerprint = "uuid:test-gpu";
+    gpu.operation_count = gpu.pass_count = 23;
+    gpu.certified = true;
+    gpu.compute_paths = FixtureProviderChecks();
+    cyxwiz::RouteQualificationRecord cpu = gpu;
+    cpu.type = cyxwiz::DeviceType::CPU;
+    cpu.physical_fingerprint.clear();
+    cpu.compute_paths.clear();
+    snapshot.routes = {gpu, cpu};
+    cyxwiz::InstallRouteQualificationSnapshot(snapshot);
+
+    const auto info = cyxwiz::servernode::HardwareDetector::DetectHardwareInfo("node-provider-checks-test");
+    std::string wire;
+    REQUIRE(info.SerializeToString(&wire));
+    cyxwiz::protocol::NodeInfo received;
+    REQUIRE(received.ParseFromString(wire));
+
+    REQUIRE(received.routes_size() == 2);
+    const auto& route = received.routes(0);
+    CHECK(route.backend() == "arrayfire_cuda");
+    REQUIRE(route.compute_paths_size() == 2);
+    CHECK(route.compute_paths(0).family() == "recurrent");
+    CHECK(route.compute_paths(0).provider_id() == "cyxwiz.nvidia-cublas-cell");
+    CHECK(route.compute_paths(0).status() == "shipped");
+    CHECK(route.compute_paths(0).result() == "verified");
+    CHECK(route.compute_paths(0).reason().empty());
+    CHECK(route.compute_paths(0).module_version() == "0.8.0");
+    CHECK(route.compute_paths(0).module_sha256() == std::string(64, 'a'));
+    CHECK(route.compute_paths(1).family() == "attention_normalization");
+    CHECK(route.compute_paths(1).status() == "experimental");
+    CHECK(route.compute_paths(1).result() == "failed");
+    CHECK(route.compute_paths(1).reason() == "provider_failed_verification");
+    CHECK(received.routes(1).compute_paths_size() == 0);
+
+    // The environment fingerprint the node reports names the checks too
+    auto without = snapshot;
+    without.routes[0].compute_paths.clear();
+    CHECK(received.environment().fingerprint() ==
+          cyxwiz::BuildMachineCapability(snapshot, {}, cyxwiz::GetVersionString()).environment.fingerprint);
+    CHECK(received.environment().fingerprint() !=
+          cyxwiz::BuildMachineCapability(without, {}, cyxwiz::GetVersionString()).environment.fingerprint);
+
+    cyxwiz::ClearRouteQualificationSnapshot();
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("Doctor shows each provider check of a GPU route", "[doctor]") {
+    using cyxwiz::servernode::DoctorStatus;
+    cyxwiz::RouteQualificationSnapshot snapshot;
+    cyxwiz::RouteQualificationRecord gpu;
+    gpu.type = cyxwiz::DeviceType::CUDA;
+    gpu.physical_fingerprint = "uuid:gpu";
+    gpu.certified = true;
+    cyxwiz::RouteQualificationRecord cpu;
+    cpu.type = cyxwiz::DeviceType::CPU;
+    cpu.certified = true;
+    snapshot.routes = {gpu, cpu};
+
+    cyxwiz::servernode::DoctorFacts facts;
+    facts.build = "1.0.0";
+    facts.route_evidence_loaded = true;
+    facts.capability = cyxwiz::BuildMachineCapability(snapshot, {}, "1.0.0");
+    facts.data_dir = "data";
+    facts.data_dir_writable = true;
+    facts.data_dir_free_bytes = 100ull << 30;
+    const auto provider_lines = [](const std::vector<cyxwiz::servernode::DoctorCheck>& checks) {
+        std::vector<cyxwiz::servernode::DoctorCheck> lines;
+        for (const auto& check : checks) {
+            if (check.name == "Provider check") lines.push_back(check);
+        }
+        return lines;
+    };
+
+    SECTION("no provider evidence: no provider line") {
+        CHECK(provider_lines(cyxwiz::servernode::EvaluateNodeReadiness(facts)).empty());
+    }
+
+    SECTION("one line per check: family, provider, result, and why when not verified") {
+        snapshot.routes[0].compute_paths = FixtureProviderChecks();
+        auto absent = snapshot.routes[0].compute_paths[0];
+        absent.family = "convolution_pooling";
+        absent.result = cyxwiz::ComputePathEvidenceResult::Absent;
+        absent.reason = "provider_not_installed";
+        absent.detail = "the NVIDIA provider is not installed";
+        snapshot.routes[0].compute_paths.push_back(absent);
+        facts.capability = cyxwiz::BuildMachineCapability(snapshot, {}, "1.0.0");
+        const auto checks = cyxwiz::servernode::EvaluateNodeReadiness(facts);
+        const auto lines = provider_lines(checks);
+        std::string shown;
+        for (const auto& line : lines) shown += line.detail + "\n";
+        INFO(shown);
+        REQUIRE(lines.size() == 3);
+
+        CHECK(lines[0].status == DoctorStatus::Ok);
+        CHECK(lines[0].detail == "arrayfire_cuda:0 recurrent: cyxwiz.nvidia-cublas-cell verified");
+
+        CHECK(lines[1].status == DoctorStatus::Warn);
+        CHECK(lines[1].detail.find("arrayfire_cuda:0 attention_normalization: cyxwiz.nvidia-cublas-cell failed") == 0);
+        CHECK(lines[1].detail.find("provider_failed_verification") != std::string::npos);
+        CHECK(lines[1].detail.find("parity") != std::string::npos);
+        CHECK(lines[1].detail.find("largest difference 0.31") != std::string::npos);
+
+        CHECK(lines[2].status == DoctorStatus::Warn);
+        CHECK(lines[2].detail.find("arrayfire_cuda:0 convolution_pooling: cyxwiz.nvidia-cublas-cell absent") == 0);
+        CHECK(lines[2].detail.find("provider_not_installed") != std::string::npos);
+
+        // A provider check never blocks jobs: ArrayFire runs what a provider
+        // left out would have
+        CHECK(cyxwiz::servernode::NodeIsReady(checks));
+    }
+
+    SECTION("a check made with another module than the node loads never reads as verified") {
+        snapshot.routes[0].compute_paths = FixtureProviderChecks();
+        facts.capability = cyxwiz::BuildMachineCapability(snapshot, {}, "1.0.0");
+        const auto& route = snapshot.routes[0];
+        cyxwiz::ComputePathEvidenceApplied other;
+        other.type = route.type;
+        other.device_id = route.device_id;
+        other.family = "recurrent";
+        other.provider_id = "cyxwiz.nvidia-cublas-cell";
+        other.result = cyxwiz::ComputePathEvidenceResult::Verified;
+        other.use = cyxwiz::ComputePathEvidenceUse::OtherModule;
+        other.why = "the module's SHA-256 differs from the one checked";
+        cyxwiz::ComputePathEvidenceApplied stale = other;
+        stale.family = "attention_normalization";
+        stale.result = cyxwiz::ComputePathEvidenceResult::Failed;
+        stale.use = cyxwiz::ComputePathEvidenceUse::StaleRoute;
+        stale.why = "the driver changed";
+        facts.provider_checks = {other, stale};
+        const auto checks = cyxwiz::servernode::EvaluateNodeReadiness(facts);
+        const auto lines = provider_lines(checks);
+        REQUIRE(lines.size() == 2);
+        CHECK(lines[0].status == DoctorStatus::Warn);
+        CHECK(lines[0].detail ==
+              "arrayfire_cuda:0 recurrent: cyxwiz.nvidia-cublas-cell verified with another provider module than this "
+              "node loads (the module's SHA-256 differs from the one checked); not verified for this node's module");
+        CHECK(lines[1].status == DoctorStatus::Warn);
+        CHECK(lines[1].detail == "arrayfire_cuda:0 attention_normalization: cyxwiz.nvidia-cublas-cell failed, but the "
+                                 "route's evidence is not current (the driver changed)");
+        CHECK(cyxwiz::servernode::NodeIsReady(checks));
+
+        // The same check, judged for the module loaded: verified reads verified
+        facts.provider_checks[0].use = cyxwiz::ComputePathEvidenceUse::Verified;
+        facts.provider_checks[0].why.clear();
+        const auto judged = provider_lines(cyxwiz::servernode::EvaluateNodeReadiness(facts));
+        REQUIRE(judged.size() == 2);
+        CHECK(judged[0].status == DoctorStatus::Ok);
+        CHECK(judged[0].detail == "arrayfire_cuda:0 recurrent: cyxwiz.nvidia-cublas-cell verified");
+    }
 }
 
 TEST_CASE("Doctor judges whether the node can take training jobs", "[doctor]") {

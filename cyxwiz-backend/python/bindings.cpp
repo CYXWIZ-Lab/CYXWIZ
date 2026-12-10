@@ -1001,8 +1001,12 @@ PYBIND11_MODULE(pycyxwiz, m) {
                          const std::string& position_encoding, float rope_base,
                          bool attention_bias, bool qk_norm, float rope_fraction,
                          const std::string& block_layout, bool sandwich_norm, float residual_init_scale,
-                         float attn_logit_softcap, int sliding_window, int num_kv_heads) {
+                         float attn_logit_softcap, int sliding_window, int num_kv_heads,
+                         int repeat, const std::string& step_signal) {
                  cyxwiz::TransformerBlockOptions options;
+                 options.repeat = repeat;
+                 if (!cyxwiz::TransformerStepSignalFromName(step_signal, options.step_signal))
+                     throw std::invalid_argument("step_signal must be none, step_embedding or input_injection");
                  if (norm_type == "rms_norm") options.norm_type = cyxwiz::TransformerNormType::RMSNorm;
                  else if (norm_type != "layer_norm") throw std::invalid_argument("norm_type must be layer_norm or rms_norm");
                  if (ffn_type == "gated") options.ffn_type = cyxwiz::TransformerFeedForwardType::Gated;
@@ -1037,11 +1041,14 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("block_layout") = "sequential", py::arg("sandwich_norm") = false,
              py::arg("residual_init_scale") = 1.0f, py::arg("attn_logit_softcap") = 0.0f,
              py::arg("sliding_window") = 0, py::arg("num_kv_heads") = 0,
+             py::arg("repeat") = 1, py::arg("step_signal") = "none",
              "Create a configurable decoder block (tofix112): norm_type layer_norm|rms_norm, "
              "ffn_type mlp|gated, ffn_activation (gelu = tanh approximation, gelu_exact = erf), "
              "ffn_bias, position_encoding external|rope|alibi, rope_fraction, attention_bias, qk_norm, "
              "block_layout sequential|parallel, sandwich_norm, residual_init_scale, attn_logit_softcap, "
-             "sliding_window, num_kv_heads")
+             "sliding_window, num_kv_heads. repeat (1-64) applies the block that many times with one set "
+             "of weights (the Cyx Transformer Decoder, TOFIX124); step_signal none|step_embedding|"
+             "input_injection tells the passes apart and needs repeat > 1. forward_with_memory needs repeat 1")
         .def("forward", static_cast<cyxwiz::Tensor (cyxwiz::TransformerDecoderLayer::*)(const cyxwiz::Tensor&)>(&cyxwiz::TransformerDecoderLayer::Forward),
              py::arg("input"),
              "Self-attention only forward pass")

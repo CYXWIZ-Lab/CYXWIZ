@@ -44,6 +44,8 @@ struct InstallerVerificationSummary {
     std::vector<InstallerRouteVerificationResult> routes;
     // The matching evidence records, for the shared device-card presentation.
     std::vector<RouteQualificationRecord> records;
+    // When those records were saved (the snapshot's captured_at).
+    std::string captured_at;
 };
 
 InstallerVerificationSummary BuildInstallerVerificationSummary(

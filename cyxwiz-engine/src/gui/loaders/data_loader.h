@@ -21,6 +21,7 @@
 #include <cyxwiz/tensor.h>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -100,6 +101,9 @@ struct ApplyContext {
     // values fail validation before async loading starts.
     std::string detected_file_type;
     std::string archive_member;
+    // A text file (file type "txt"): the node's text_* settings and
+    // archive_member, read by ReadPlainTextOptions in the worker.
+    std::map<std::string, std::string> plain_text_parameters;
     bool has_header = true;
     char delimiter = ',';
     char decimal_point = '.';

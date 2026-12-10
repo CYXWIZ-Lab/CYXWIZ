@@ -104,6 +104,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/rl/vec_normalize.cpp
     ${_cyxwiz_engine_src}/core/rl/replay_buffer.cpp
     ${_cyxwiz_engine_src}/core/rl/rl_common.cpp
+    ${_cyxwiz_engine_src}/core/rl/learner_networks.cpp
     ${_cyxwiz_engine_src}/core/rl/off_policy_trainer.cpp
     ${_cyxwiz_engine_src}/core/rl/sac_trainer.cpp
     ${_cyxwiz_engine_src}/core/rl/td3_trainer.cpp
@@ -158,6 +159,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/checkpoint_tokenizer.cpp
     ${_cyxwiz_engine_src}/core/crash_run_recorder.cpp
     ${_cyxwiz_engine_src}/core/training_trace_collector.cpp
+    ${_cyxwiz_engine_src}/core/compute_path_evidence.cpp
     ${_cyxwiz_engine_src}/core/route_qualification_snapshot.cpp
     ${_cyxwiz_engine_src}/core/runtime_log_store.cpp
     ${_cyxwiz_engine_src}/core/runtime_log_category.cpp

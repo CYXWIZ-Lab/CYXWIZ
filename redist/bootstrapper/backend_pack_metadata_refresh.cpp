@@ -2,6 +2,7 @@
 
 #include "atomic_file_publisher.h"
 #include "backend_pack_acquisition.h"
+#include "backend_pack_hash.h"
 #include "backend_pack_lifecycle_service.h"
 #include "backend_pack_metadata_cache.h"
 #include "backend_pack_metadata_limits.h"
@@ -184,6 +185,9 @@ BackendPackMetadataRefreshResult RefreshBackendPackMetadata(
 
     snapshot.records.reserve(snapshot.catalog.packs.size());
     std::size_t verified_pack_count = 0;
+    std::size_t refused_pack_count = 0;
+    std::size_t mismatched_pack_count = 0;
+    std::size_t unfetched_pack_count = 0;
     for (const auto& entry : snapshot.catalog.packs) {
         VerifiedBackendPackCatalogRecord record;
         record.catalog_entry = entry;
@@ -196,35 +200,71 @@ BackendPackMetadataRefreshResult RefreshBackendPackMetadata(
             snapshot.records.push_back(std::move(record));
             continue;
         }
+        // From here the catalog is verified: its signature, its expiry and
+        // its policy hold whatever happens to one manifest. A manifest is
+        // served unsigned-for by the mirror, so whoever controls the mirror
+        // can withhold or damage one without any key. If that failed the
+        // refresh, they could keep a newly signed catalog, revocations
+        // included, from every client until the old one expires. So a
+        // manifest that cannot be fetched, or is not the bytes the catalog
+        // names, costs only its own entry: it is recorded with its reason,
+        // its manifest is not published, and the catalog is. A later refresh
+        // heals it. Nothing unverified is offered: the catalog read verifies
+        // every cached manifest against this catalog's SHA-256 again.
+        std::error_code remove_error;
         if (!source.Fetch(
                 entry.manifest_url, record.manifest_path,
                 kMaximumBackendPackMetadataBytes, error)) {
-            return Finish(
-                BackendPackMetadataRefreshStatus::SourceFailure,
-                "Cannot download signed manifest for " + entry.pack_id +
-                    ": " + error,
-                snapshot.catalog.catalog_id, verified_pack_count);
+            record.manifest_error =
+                "The signed manifest could not be downloaded: " + error;
+            error.clear();
+            std::filesystem::remove(record.manifest_path, remove_error);
+            ++unfetched_pack_count;
+            snapshot.records.push_back(std::move(record));
+            continue;
         }
+        std::string digest;
+        if (!Sha256File(record.manifest_path, digest, error) ||
+            digest != entry.manifest_sha256) {
+            record.manifest_error =
+                "The downloaded manifest is not the one the signed catalog "
+                "names (its SHA-256 differs)";
+            error.clear();
+            std::filesystem::remove(record.manifest_path, remove_error);
+            ++mismatched_pack_count;
+            snapshot.records.push_back(std::move(record));
+            continue;
+        }
+        // The catalog's own manifest, as each kind of pack: a backend pack,
+        // the base, a plugin pack (the local catalog read tries the same).
         VerifiedBackendPackManifest manifest;
-        if (!verifier.VerifyManifest(
+        std::string base_error;
+        std::string plugin_error;
+        if (verifier.VerifyManifest(
                 record.manifest_path, entry, manifest, error,
                 BackendPackManifestKind::BackendPack,
+                BackendPackManifestTargetScope::CatalogDiscovery) ||
+            verifier.VerifyManifest(
+                record.manifest_path, entry, manifest, base_error,
+                BackendPackManifestKind::Base,
+                BackendPackManifestTargetScope::CatalogDiscovery) ||
+            verifier.VerifyManifest(
+                record.manifest_path, entry, manifest, plugin_error,
+                BackendPackManifestKind::PluginPack,
                 BackendPackManifestTargetScope::CatalogDiscovery)) {
-            std::string base_error;
-            if (!verifier.VerifyManifest(
-                    record.manifest_path, entry, manifest, base_error,
-                    BackendPackManifestKind::Base,
-                    BackendPackManifestTargetScope::CatalogDiscovery)) {
-                return Finish(
-                    BackendPackMetadataRefreshStatus::VerificationFailure,
-                    "Downloaded manifest for " + entry.pack_id +
-                        " was not trusted: " + error,
-                    snapshot.catalog.catalog_id, verified_pack_count);
-            }
             error.clear();
+            record.manifest = std::move(manifest);
+            ++verified_pack_count;
+        } else {
+            // The signed catalog names exactly these bytes and this client
+            // refuses them (a format it does not know, a key it does not
+            // trust): likewise only this entry is lost.
+            record.manifest_error = error + "; base manifest: " + base_error +
+                                    "; plugin manifest: " + plugin_error;
+            error.clear();
+            std::filesystem::remove(record.manifest_path, remove_error);
+            ++refused_pack_count;
         }
-        record.manifest = std::move(manifest);
-        ++verified_pack_count;
         snapshot.records.push_back(std::move(record));
     }
 
@@ -236,11 +276,33 @@ BackendPackMetadataRefreshResult RefreshBackendPackMetadata(
             "Cannot publish the verified catalog: " + error,
             snapshot.catalog.catalog_id, verified_pack_count);
     }
-    return Finish(
+    // How many entries are not offered, and why
+    std::string undelivered;
+    const auto count = [&](std::size_t entries, const char* reason) {
+        if (entries == 0) return;
+        undelivered += (undelivered.empty() ? "" : ", ") +
+                       std::to_string(entries) + " " + reason;
+    };
+    count(unfetched_pack_count, "could not be downloaded");
+    count(mismatched_pack_count, "did not match the signed catalog");
+    count(refused_pack_count, "cannot be read by this version");
+    const std::size_t undelivered_count =
+        unfetched_pack_count + mismatched_pack_count + refused_pack_count;
+    auto refreshed = Finish(
         BackendPackMetadataRefreshStatus::Refreshed,
         "Verified signed catalog " + snapshot.catalog.catalog_id +
-            " is current",
+            " is current" +
+            (undelivered_count == 0
+                 ? std::string{}
+                 : "; " + std::to_string(undelivered_count) +
+                       (undelivered_count == 1 ? " entry is" : " entries are") +
+                       " not offered (" + undelivered +
+                       "). Refresh again later"),
         snapshot.catalog.catalog_id, verified_pack_count);
+    refreshed.refused_pack_count = refused_pack_count;
+    refreshed.mismatched_pack_count = mismatched_pack_count;
+    refreshed.unfetched_pack_count = unfetched_pack_count;
+    return refreshed;
 }
 
 const char* BackendPackMetadataRefreshStatusName(

@@ -261,14 +261,32 @@ class CpuBasePackageVerifierTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 verify_cpu_base_package.CpuBaseSmokeError, "added engine_log.txt"
             ):
-                verify_cpu_base_package.require_base_unchanged(base, before)
+                verify_cpu_base_package.require_base_unchanged(base, before, [])
 
             (base / "engine_log.txt").unlink()
             (base / "cyxwiz-engine.exe").write_bytes(b"patched")
             with self.assertRaisesRegex(
                 verify_cpu_base_package.CpuBaseSmokeError, "changed cyxwiz-engine.exe"
             ):
-                verify_cpu_base_package.require_base_unchanged(base, before)
+                verify_cpu_base_package.require_base_unchanged(base, before, [])
+
+    def test_a_symbol_download_names_the_check_that_made_it(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cyxwiz-cpu-base-") as temporary:
+            base = Path(temporary) / "runtime" / "base" / "base-v1"
+            base.mkdir(parents=True)
+            before = verify_cpu_base_package.base_inventory(base)
+            first_step: list[str] = []
+            verify_cpu_base_package.note_symbol_store(base, "the Engine package smoke", first_step)
+            (base / "sym").mkdir()
+            (base / "sym" / "pingme.txt").write_text("", encoding="utf-8")
+            verify_cpu_base_package.note_symbol_store(base, "the route probe's constant", first_step)
+            verify_cpu_base_package.note_symbol_store(base, "the route probe's sum", first_step)
+            self.assertEqual(["the route probe's constant"], first_step)
+            with self.assertRaisesRegex(
+                verify_cpu_base_package.CpuBaseSmokeError,
+                "added sym/pingme.txt; sym/ first seen after: the route probe's constant",
+            ):
+                verify_cpu_base_package.require_base_unchanged(base, before, first_step)
 
     def test_a_run_that_writes_only_the_user_folders_passes(self) -> None:
         with tempfile.TemporaryDirectory(prefix="cyxwiz-cpu-base-") as temporary:
@@ -283,7 +301,7 @@ class CpuBasePackageVerifierTests(unittest.TestCase):
             log.parent.mkdir(parents=True)
             log.write_text("log", encoding="utf-8")
 
-            verify_cpu_base_package.require_base_unchanged(base, before)
+            verify_cpu_base_package.require_base_unchanged(base, before, [])
             self.assertEqual(log, verify_cpu_base_package.require_engine_log(profile))
 
     def test_the_base_inventory_comes_from_the_package_inventory(self) -> None:

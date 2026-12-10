@@ -116,9 +116,6 @@ void LinearLayer::InitializeWeights() {
 }
 
 Tensor LinearLayer::Forward(const Tensor& input) {
-    // Cache input for backward pass
-    input_cache_ = input.Clone();
-
     const auto& input_shape = input.Shape();
     bool is_batched = input_shape.size() == 2;
 
@@ -138,8 +135,14 @@ Tensor LinearLayer::Forward(const Tensor& input) {
     try {
         af::array input_gpu;
         if (is_batched) {
-            input_gpu = input.GetArrayRowMajor2D().as(af::dtype::f32);
+            // The backward reads the input on the device: keep the device
+            // array only (shared with the input), so a host batch is neither
+            // copied on the host nor uploaded a second time.
+            const af::array input_rows = input.GetArrayRowMajor2D();
+            input_cache_ = Tensor::FromArrayRowMajor2D(input_rows);
+            input_gpu = input_rows.as(af::dtype::f32);
         } else {
+            input_cache_ = input;
             input_gpu = af::moddims(
                 input.GetArray(),
                 1,

@@ -2,8 +2,9 @@
 
 #include "plugin_types.h"
 #include "plugin_loader.h"
+#include "plugin_pack.h"
 #include "engine_plugin_context.h"
-#include "security/permission_dialog.h"
+#include "security/permission_requests.h"
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -41,12 +42,21 @@ public:
     void SetSearchPaths(const std::vector<std::filesystem::path>& paths);
     const std::vector<std::filesystem::path>& GetSearchPaths() const { return search_paths_; }
 
-    // Plugin packs active in the installed runtime: exact plugin folders (id,
-    // folder), listed by discovery and loaded at startup from where they are.
-    void SetPackPlugins(std::vector<std::pair<std::string, std::filesystem::path>> plugins);
-    const std::vector<std::pair<std::string, std::filesystem::path>>& GetPackPlugins() const {
-        return pack_plugins_;
-    }
+    // The add-ons (plugin packs) active in the installed runtime, from
+    // ConfigureInstalledPluginPacks (plugin_pack_trust.h): the verified ones
+    // are listed by discovery and loaded at startup from their folders, each
+    // checked against its signed inventory first; the refused ones are kept
+    // with their reason. LoadPlugin then tells a folder apart: an active
+    // add-on loads checked, a refused one or any other folder under the
+    // runtime's plugins/ is refused, anything else is a developer plugin.
+    void SetPackPlugins(InstalledPluginPacks packs);
+    const std::vector<PackPlugin>& GetPackPlugins() const { return installed_packs_.packs; }
+    // The add-ons not loaded and why: refused at start (signed metadata) or
+    // when their files were checked (cleared when one later loads).
+    std::vector<PackRefusal> GetPackRefusals() const;
+    // Set while the Engine loads its plugins at start: an add-on's check then
+    // reads "at start", later ones (Refresh, Install...) "when it loaded".
+    void SetStartupLoading(bool loading);
 
     // Discover all plugin directories in search paths and the active plugin packs
     std::vector<std::filesystem::path> DiscoverPlugins() const;
@@ -134,8 +144,10 @@ public:
 
     // ===== Security =====
 
-    // Render permission approval dialogs (call from main render loop)
-    void RenderPermissionDialogs();
+    // The permission requests of starting plugins (gui/plugin_permission_request draws the shown one)
+    security::PermissionRequests& PermissionRequestQueue() { return permission_requests_; }
+    // A permission request for this plugin is shown or waiting.
+    bool IsAwaitingPermission(const std::string& plugin_id) const;
 
 private:
     PluginManager() = default;
@@ -157,14 +169,16 @@ private:
 
     // Search paths for plugin directories
     std::vector<std::filesystem::path> search_paths_;
-    std::vector<std::pair<std::string, std::filesystem::path>> pack_plugins_;
+    InstalledPluginPacks installed_packs_;
+    std::unordered_map<std::string, PackRefusal> load_refusals_;  // plugin id -> refused at load
+    bool startup_loading_ = false;
 
     // Thread safety
     mutable std::recursive_mutex mutex_;
     mutable std::mutex assistant_command_mutex_;
 
     // Permission approval dialog
-    security::PermissionDialog permission_dialog_;
+    security::PermissionRequests permission_requests_;
 
     // Why `plugin` cannot start now, from plugin.json "dependencies": one is
     // not installed, has a version outside the constraint, or failed (`wait`

@@ -14,6 +14,7 @@
 #include "../core/graph_compiler.h"  // for cyxwiz::ValidationIssue
 #include "../core/compile_report_presentation.h"
 #include "../core/cross_validation_runner.h"
+#include "../core/model_format.h"
 #include "graph_training_launcher.h"
 
 namespace cyxwiz {
@@ -174,8 +175,8 @@ public:
 
 private:
     // The Export Model dialog for the trained model (a layer stack or a graph
-    // with branches); format_index is a ModelFormat.
-    void OpenModelExport(int format_index);
+    // with branches), opened on the format the menu asked for.
+    void OpenModelExport(cyxwiz::ModelFormat requested_format);
     void RenderDockSpace();
     void BuildInitialDockLayout();
     void RegisterPanelsWithSidebar();

@@ -1,6 +1,6 @@
 kind: changed
 area: training
-page: usage/node_dialogs.md
+page: user-guide/training/labels-and-targets.md
 
 Every kind of data now gives the loss the same targets. Cross Entropy, NLL and Focal train on class numbers for a table in memory or on disk, a sparse set, images and audio, whether or not the graph has a One-Hot node (the One-Hot node only states the class count; with mixup or cutmix Cross Entropy still trains on the mixed class shares). NLL and Focal graphs, which stopped at the first batch because they were given one-hot rows or decimal class numbers, now train. **Results change** for a Cross Entropy graph with class weights (manual or balanced) and a One-Hot node, which every image and audio classifier has: the weighted loss is now divided by the sum of the weights of the batch's classes, as PyTorch's `CrossEntropyLoss(weight=w)` does with class numbers, instead of by the number of rows. Unweighted runs give the same loss as before.
 

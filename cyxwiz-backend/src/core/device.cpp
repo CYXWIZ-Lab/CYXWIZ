@@ -1,9 +1,11 @@
 #include "cyxwiz/device.h"
+#include "device_enumeration_count.h"
 #include "device_identity.h"
 #include "device_probe.h"
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <mutex>
 #include <set>
@@ -240,6 +242,22 @@ DeviceInfo QuerySelectedArrayFireDeviceInfo(DeviceType type, int device_id) {
                 info.kind = DeviceKind::CPU;
             }
         }
+    }
+
+    // The precisions ArrayFire computes in on this device: the same answer the
+    // analysis code reads before choosing float64 or float32
+    // (algorithms/arrayfire_host_values.h, DeviceHasDouble).
+    try {
+        info.supports_fp64 = af::isDoubleAvailable(device_id);
+        info.supports_fp64_known = true;
+    } catch (const af::exception&) {
+        info.supports_fp64_known = false;
+    }
+    try {
+        info.supports_fp16 = af::isHalfAvailable(device_id);
+        info.supports_fp16_known = true;
+    } catch (const af::exception&) {
+        info.supports_fp16_known = false;
     }
 
     detail::EnrichSelectedDeviceIdentity(info);
@@ -587,7 +605,14 @@ bool Device::IsActive() const {
            active->GetDeviceId() == device_id_;
 }
 
+namespace {
+std::atomic<uint64_t> g_device_enumerations{0};
+}  // namespace
+
+uint64_t detail::DeviceEnumerationCount() { return g_device_enumerations.load(); }
+
 std::vector<DeviceInfo> Device::GetAvailableDevices() {
+    ++g_device_enumerations;
     std::vector<DeviceInfo> devices;
 
     ScopedArrayFireDeviceState restore_state;

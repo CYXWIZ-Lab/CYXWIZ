@@ -3,6 +3,7 @@
 // override, and the run files of an installed run and a development build.
 
 #include "core/user_folders.h"
+#include "core/engine_instance.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -162,6 +163,61 @@ void CheckOverrideAndRunFiles() {
     }
 }
 
+// A test executable runs in its own scratch profile from the start
+// (tests/support/scratch_user_folders.cpp), never in the user's folders.
+void CheckTestScratchDefault() {
+    const fs::path scratch = (fs::temp_directory_path() / "cyxwiz-tests").lexically_normal();
+    for (const auto& folder : {cyxwiz::UserConfigDir(), cyxwiz::UserStateDir(), cyxwiz::UserLogDir(),
+                               cyxwiz::UserCacheDir()}) {
+        Check(StartsWith(folder, scratch), "a test's user folder is in its scratch profile: " + folder.string());
+        Check(folder.string().find("test_user_folders-") != std::string::npos,
+              "the scratch profile is named after the test executable: " + folder.string());
+    }
+    const fs::path before = cyxwiz::UserStateDir();
+    {
+        cyxwiz::ScopedUserFoldersOverrideForTesting scope(Root() / "inner");
+        Check(StartsWith(cyxwiz::UserStateDir(), Root() / "inner"), "a test's own override wins");
+    }
+    CheckPath(cyxwiz::UserStateDir(), before, "closing a test's own override restores the scratch profile");
+}
+
+// The real folders as the Engine computes them from this process's
+// environment (what the scratch profile stands in for). Only computed, never
+// written.
+std::string Environment(const char* name) {
+#ifdef _WIN32
+    char* value = nullptr;
+    std::size_t length = 0;
+    std::string text;
+    if (_dupenv_s(&value, &length, name) == 0 && value) text = value;
+    std::free(value);
+    return text;
+#else
+    const char* value = std::getenv(name);
+    return value ? value : "";
+#endif
+}
+
+void CheckProcessEnvironmentResolution() {
+    const UserFolders real = ResolveUserFolders(cyxwiz::CurrentUserFolderPlatform(),
+                                                cyxwiz::user_folders_detail::ProcessEnvironment());
+#ifdef _WIN32
+    if (const fs::path local = Environment("LOCALAPPDATA"); local.is_absolute()) {
+        CheckPath(real.state, local / "CyxWiz", "the real state folder comes from LOCALAPPDATA");
+        CheckPath(real.cache, local / "CyxWiz" / "cache", "the real cache folder");
+    }
+    if (const fs::path roaming = Environment("APPDATA"); roaming.is_absolute()) {
+        CheckPath(real.config, roaming / "CyxWiz", "the real config folder comes from APPDATA");
+    }
+#else
+    if (const fs::path home = Environment("HOME"); home.is_absolute()) {
+        CheckPath(real.config, home / ".cyxwiz", "the real config folder comes from HOME");
+    }
+#endif
+    const fs::path scratch = (fs::temp_directory_path() / "cyxwiz-tests").lexically_normal();
+    Check(!StartsWith(real.state, scratch), "the real folders are not the scratch profile: " + real.state.string());
+}
+
 void CheckInstalledRun() {
     SetVariable("CYXWIZ_ACTIVE_RUNTIME_ROOT", "");
     Check(!cyxwiz::core::IsInstalledRun(), "a test in the build folder is a development run");
@@ -172,15 +228,31 @@ void CheckInstalledRun() {
     SetVariable("CYXWIZ_ACTIVE_RUNTIME_ROOT", "");
 }
 
+// The log Console > Open log file and Help > Open logs open is this Engine's
+// own: a second running Engine's is engine_log-2.txt (core/engine_instance.h)
+void CheckEngineLogPathPerInstance() {
+    cyxwiz::core::SetEngineInstanceNumber(1);
+    const auto first = cyxwiz::core::EngineLogPath();
+    cyxwiz::core::SetEngineInstanceNumber(2);
+    const auto second = cyxwiz::core::EngineLogPath();
+    cyxwiz::core::SetEngineInstanceNumber(1);
+    Check(!first.empty() && first.filename() == "engine_log.txt", "the first Engine's log is engine_log.txt");
+    Check(second.filename() == "engine_log-2.txt" && second.parent_path() == first.parent_path(),
+          "a second running Engine's log is its own engine_log-2.txt");
+}
+
 }  // namespace
 
 int main() {
+    CheckTestScratchDefault();
+    CheckProcessEnvironmentResolution();
     CheckWindowsTable();
     CheckMacTable();
     CheckLinuxTable();
     CheckNeverRelative();
     CheckOverrideAndRunFiles();
     CheckInstalledRun();
+    CheckEngineLogPathPerInstance();
     if (failures) {
         std::printf("%d user folder check(s) failed\n", failures);
         return 1;

@@ -16,8 +16,11 @@
 #include <chrono>
 #include <initializer_list>
 #include "../dock_style.h"
+#include "../../core/compute_path_evidence.h"
+#include "../../core/execution_device_context.h"
 #include "../../core/project_manager.h"
 #include "../../core/route_qualification_service.h"
+#include "../../core/training_manager.h"
 #include "../icons.h"
 
 namespace cyxwiz {
@@ -30,7 +33,20 @@ ToolbarPanel::ToolbarPanel()
 
 }
 
+void ToolbarPanel::ApplyVerifiedComputePathEvidence() {
+    if (!compute_path_evidence_pending_->load()) return;
+    // A mark takes effect at once for every reader of the provider registry:
+    // wait until no run holds a device
+    if (TrainingManager::Instance().IsTrainingActive() || HasActiveExecutionDeviceContext()) return;
+    compute_path_evidence_pending_->store(false);
+    const auto snapshot = GetRouteQualificationSnapshot();
+    if (!snapshot) return;
+    const auto applied = ApplyComputePathEvidence(*snapshot, Device::GetAvailableDevices());
+    if (!applied.entries.empty()) spdlog::info("{}", applied.OutcomeLine());
+}
+
 void ToolbarPanel::Render() {
+    ApplyVerifiedComputePathEvidence();
     if (!visible_) return;
 
     // Check for session restore (runs once on first render)

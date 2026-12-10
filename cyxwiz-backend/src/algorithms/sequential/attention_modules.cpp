@@ -73,7 +73,6 @@ MultiHeadAttentionModule::MultiHeadAttentionModule(size_t embed_dim, size_t num_
 }
 
 Tensor MultiHeadAttentionModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
     std::shared_ptr<const SequenceLengths> lengths = std::move(lengths_);
     lengths_.reset();
     if (!options_.causal) {

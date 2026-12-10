@@ -1,6 +1,6 @@
 """Seeded draws must repeat on every compiler, OS and device.
 
-Fails when the Engine, backend or server node source uses a random-number call
+Fails when the Engine, backend, server node or plugin source uses a random-number call
 whose results differ between MSVC, libstdc++ and libc++ (std::shuffle,
 std::sample, std::*_distribution, std::default_random_engine, rand) or between
 ArrayFire devices (af::randn, engines other than Philox). Use
@@ -12,7 +12,7 @@ import pathlib
 import re
 import sys
 
-FOLDERS = ['cyxwiz-engine/src', 'cyxwiz-backend/src', 'cyxwiz-backend/include', 'cyxwiz-server-node/src']
+FOLDERS = ['cyxwiz-engine/src', 'plugins', 'cyxwiz-backend/src', 'cyxwiz-backend/include', 'cyxwiz-server-node/src']
 SUFFIXES = {'.cpp', '.h', '.hpp', '.cc', '.cxx', '.inl'}
 DISTRIBUTIONS = ('uniform_int|uniform_real|normal|lognormal|exponential|poisson|bernoulli|binomial|negative_binomial|'
                  'geometric|gamma|weibull|extreme_value|chi_squared|cauchy|fisher_f|student_t|discrete|'

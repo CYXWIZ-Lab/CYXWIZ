@@ -13,6 +13,7 @@
 
 #include "../core/weight_report_presentation.h"
 #include "../core/cloud_source_presentation.h"
+#include "../core/plain_text_source.h"
 #include <string>
 #include <map>
 #include <functional>
@@ -294,6 +295,37 @@ private:
     void RenderImageClassNames();
     void RenderAudioLoading();
     void RenderDatasetRoleNote();
+    // A Text file (TOFIX248, data_input_dialog_text_cut.cpp): one UTF-8 text,
+    // or the one file in a ZIP, cut into document_id, split, text rows. The
+    // Result line reads the file on a worker with the reader Train uses.
+    bool IsTextFileSource() const { return detected_type_ == 9; }
+    void UseAsTextFile();
+    void RenderTextFileOptions();
+    void RenderTextCut();
+    void PollTextSummary();
+    void CancelTextSummary();
+    void RefreshZipFiles();
+    cyxwiz::PlainTextOptions TextCutOptions() const;
+    std::string TextSummaryKey() const;
+    int64_t text_max_chars_ = 0;
+    int64_t text_piece_chars_ = 2000;
+    int text_split_idx_ = 0;
+    bool text_replace_invalid_ = false;
+    std::vector<std::string> zip_files_;
+    std::string zip_files_of_;
+    std::string zip_files_error_;
+    struct TextSummaryState {
+        std::atomic<bool> done{false};
+        std::atomic<bool> stop{false};  // the settings changed, or the dialog closed
+        std::string key;
+        cyxwiz::PlainTextSummary summary;
+        std::string error;
+    };
+    std::shared_ptr<TextSummaryState> text_summary_state_;
+    uint64_t text_summary_task_id_ = 0;
+    std::string text_summary_key_;  // what text_summary_ was made from
+    cyxwiz::PlainTextSummary text_summary_;
+    std::string text_summary_error_;
     char source_buf_[512] = {};
     bool format_options_open_ = false;
     // CyxCloud source (TOFIX164 slice 4b, data_input_dialog_cloud_source.cpp):

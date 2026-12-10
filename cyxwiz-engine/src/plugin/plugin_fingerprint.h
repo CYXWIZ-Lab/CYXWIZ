@@ -12,7 +12,7 @@
 // CYXWIZ_PLUGIN_ENTRY exports the fingerprint of the plugin's own build
 // (CyxwizPluginBuildFingerprint); the loader compares it with the Engine's
 // before any other plugin code runs. The text is
-//   "sdk=0.2;api=1.5;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=3.10"
+//   "sdk=0.2;api=1.6;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=3.10"
 // and is computed where this header is compiled: in the plugin for the
 // plugin, in the Engine for the Engine.
 
@@ -26,22 +26,42 @@
 #include <af/version.h>
 #endif
 
+// A plugin with panels draws in the Engine's ImGui context
+// (IPlugin::SetImGuiContext), so it must be built with the Engine's ImGui:
+// the same version and the same configuration. The SDK ships that ImGui as
+// CyxWiz::PluginImGui (plugin-api-reference.md, IPanelProvider), which
+// defines CYXWIZ_PLUGIN_IMGUI; the Engine's plugin host defines it too. Only
+// then does the fingerprint name the ImGui ("imgui=" below): a plugin without
+// panels is never judged by an ImGui that merely happens to be on its include
+// path. Define IMGUI_DEFINE_MATH_OPERATORS as a compile definition, not in a
+// source file, since this header includes <imgui.h> first.
+#if defined(CYXWIZ_PLUGIN_IMGUI)
+#include <imgui.h>
+#endif
+
 namespace cyxwiz::plugin {
 
-// Plugin API version this SDK provides (plugin_types.h keeps the same numbers
-// as PLUGIN_API_VERSION_*). Raise it whenever a class a plugin derives from
-// changes shape (a new virtual in Module or Optimizer, a new member): a
-// plugin built before must be refused, not run with the old layout.
-// 1.4: RNNLayer gained its dropout (a member and a constructor argument),
-// LSTMModule / GRUModule / RNNModule a dropout constructor argument.
-// 1.5: LSTMLayer / GRULayer / RNNLayer gained their sequence lengths (members
-// and SetSequenceLengths), LSTMModule / GRUModule / RNNModule derive from
-// SequenceLengthReader (sequence_lengths.h; Module itself is unchanged);
-// MultiHeadAttentionLayer, TransformerEncoderLayer and the attention modules
-// likewise, and NeuralOpRequest gained key_lengths (the fused attention
-// kernels' padded keys) (no release between them: one version).
+// Plugin API version this SDK provides: the same numbers as
+// PLUGIN_API_VERSION_* in plugin_types.h, which checks at compile time that
+// they match (plugin_types.h includes this header, so the numbers cannot be
+// read from there). Raise both whenever the SDK's interfaces or the classes a
+// plugin derives from change shape. A plugin whose minor is higher than the
+// Engine's is refused.
+// 1.6: the two unreleased 1.5 lines merged (TOFIX242 NI merge): the manifest
+// without its signature field, and the recurrent and attention layers' shape
+// (RNNLayer dropout, sequence lengths, SequenceLengthReader,
+// NeuralOpRequest::key_lengths). One number for both, above either.
 inline constexpr int kFingerprintApiMajor = 1;
-inline constexpr int kFingerprintApiMinor = 5;
+inline constexpr int kFingerprintApiMinor = 6;
+// The oldest minor whose binary shape this Engine still reads. Raise it with
+// kFingerprintApiMinor when a type the Engine and a plugin pass to each other
+// by value, or a class a plugin derives from, changes layout (1.5: PluginManifest
+// lost its signature field; 1.6: the recurrent and attention layers gained
+// members and NeuralOpRequest gained key_lengths), so a plugin built on the
+// older headers is refused with "rebuild" instead of being read wrongly.
+inline constexpr int kFingerprintOldestApiMinor = 6;
+static_assert(kFingerprintOldestApiMinor <= kFingerprintApiMinor,
+              "the oldest plugin API minor read cannot be newer than the one provided");
 
 inline std::string CurrentBuildFingerprint() {
 #ifdef CYXWIZ_TEST_BUILD_FINGERPRINT
@@ -82,10 +102,28 @@ inline std::string CurrentBuildFingerprint() {
     const std::string arrayfire = "none";  // a plugin that does not include the backend
 #endif
 
+#if defined(CYXWIZ_PLUGIN_IMGUI)
+    // The version, docking, and the sizes of the structures a configuration
+    // change alters (imconfig.h: ImDrawIdx, ImTextureID, ImWchar, user
+    // fields), so a plugin built with another ImGui is refused instead of
+    // crashing as it draws.
+#if defined(IMGUI_HAS_DOCK)
+    const char* docking = "dock";
+#else
+    const char* docking = "nodock";
+#endif
+    const std::string imgui = std::to_string(IMGUI_VERSION_NUM) + "-" + docking +
+                              "-io" + std::to_string(sizeof(ImGuiIO)) + "-style" + std::to_string(sizeof(ImGuiStyle)) +
+                              "-vtx" + std::to_string(sizeof(ImDrawVert)) + "-idx" + std::to_string(sizeof(ImDrawIdx)) +
+                              "-tex" + std::to_string(sizeof(ImTextureID)) + "-wc" + std::to_string(sizeof(ImWchar));
+#else
+    const std::string imgui = "none";  // a plugin that does not draw
+#endif
+
     return "sdk=" + std::to_string(CYXWIZ_VERSION_MAJOR) + "." + std::to_string(CYXWIZ_VERSION_MINOR) +
            ";api=" + std::to_string(kFingerprintApiMajor) + "." + std::to_string(kFingerprintApiMinor) +
            ";compiler=" + compiler + ";stdlib=" + stdlib + ";build=" + build +
-           ";ptr=" + std::to_string(sizeof(void*) * 8) + ";arrayfire=" + arrayfire;
+           ";ptr=" + std::to_string(sizeof(void*) * 8) + ";arrayfire=" + arrayfire + ";imgui=" + imgui;
 #endif
 }
 
@@ -99,8 +137,9 @@ struct FingerprintDifference {
 std::vector<std::pair<std::string, std::string>> ParseBuildFingerprint(const std::string& text);
 
 // What differs in a way that matters. Equal: sdk (major.minor), compiler,
-// stdlib, build, ptr, arrayfire (when both name one), api major; the plugin's
-// api minor may not be newer than the Engine's.
+// stdlib, build, ptr, arrayfire and imgui (each when both name one), api
+// major; the plugin's api minor may be neither newer than the Engine's nor
+// older than kFingerprintOldestApiMinor.
 std::vector<FingerprintDifference> CompareBuildFingerprints(const std::string& engine, const std::string& plugin);
 
 // "The plugin was built with build=debug, arrayfire=3.9; this Engine with

@@ -1,0 +1,21 @@
+# A starting server_config.yaml for the server node quick start.
+#
+# Copy this file to config/server_config.yaml in the folder you start
+# cyxwiz-server-daemon and cyxwiz-server-gui from (both programs look there
+# first), then replace the placeholder below. Every key left out keeps its
+# default; the full list is in docs/server-and-cloud/server-node/settings.md.
+
+network:
+  # The one server address: https://HOST (front door with TLS),
+  # http://HOST:8000 (front door on this machine or a private network),
+  # or a bare HOST (no front door). See docs/server-and-cloud/server-address.md.
+  cyxwiz_server: <central-server-address>
+
+  # The file that holds the P2P secret, relative to this file's folder.
+  # Get the secret from whoever runs the server side. Never put the secret
+  # itself in this file: the daemon does not read it from here.
+  p2p_secret_file: p2p.secret
+
+logging:
+  level: info
+  file: ./logs/server-node.log

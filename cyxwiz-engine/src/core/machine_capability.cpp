@@ -54,6 +54,14 @@ MachineCapability BuildMachineCapability(const RouteQualificationSnapshot& snaps
         }
         identity += "|" + RouteName(route) + "," + route.physical_fingerprint + "," + route.driver_version + "," +
                     route.runtime_version + "," + (route.certified ? "certified" : "not_certified");
+        // Verify's provider checks on the route: the module checked and the
+        // result. A route without them adds nothing, so the fingerprint of a
+        // machine with no provider evidence is what it was before they existed
+        for (const auto& path : route.compute_paths) {
+            identity += ";" + path.family + "," + path.provider_id + "," + path.module_file + "," +
+                        path.module_version + "," + std::to_string(path.module_abi) + "," + path.module_sha256 + "," +
+                        ComputePathEvidenceResultName(path.result);
+        }
         capability.routes.push_back(std::move(entry));
     }
 

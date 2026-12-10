@@ -333,28 +333,20 @@ void TestBuildSequentialTabular() {
     ExpectTrue(!marker_built.module_provenance.back().created(),
                "Output marker provenance should not own a module");
 
-    auto skipped_cfg = MakeTabularConfig();
-    // A layer type the builder has no module for (Lambda is still
-    // a template node). Conv2D used to be that type; since c5433f95 (TOFIX140
-    // A1) it builds a real module and needs the spatial head's input shape.
+    // A layer type the builder has no module for (Lambda is still a
+    // template node, never a compiled model layer) fails the build with its
+    // name: built without it, the layers after it would read the wrong
+    // weights (TOFIX211).
+    auto unsupported_cfg = MakeTabularConfig();
     CompiledLayer unsupported;
     unsupported.type = gui::NodeType::Lambda;
     unsupported.node_id = 99;
     unsupported.name = "Unsupported Lambda";
-    skipped_cfg.layers.insert(skipped_cfg.layers.begin(), unsupported);
-    auto skipped = BuildSequentialFromConfig(skipped_cfg);
-    ExpectTrue(skipped.ok(),
-               "supported layers after a skipped layer should still build");
-    ExpectEq(skipped.module_provenance.size(), 4,
-             "skipped module provenance size");
-    ExpectTrue(!skipped.module_provenance[0].created(),
-               "unsupported compiled layer should be recorded as skipped");
-    ExpectEq(skipped.module_provenance[0].node_id, 99,
-             "skipped provenance node id");
-    ExpectEq(*skipped.module_provenance[1].module_index, 0,
-             "first created module index after skipped layer");
-    ExpectEq(skipped.module_provenance[1].compiled_layer_index, 1,
-             "compiled index should not be inferred from module index");
+    unsupported_cfg.layers.insert(unsupported_cfg.layers.begin(), unsupported);
+    auto unsupported_built = BuildSequentialFromConfig(unsupported_cfg);
+    ExpectTrue(!unsupported_built.ok() &&
+                   unsupported_built.error_message.find("'Unsupported Lambda'") != std::string::npos,
+               "a layer with no model module must fail the build and name the layer");
     spdlog::info("  OK: model has {} modules", built.model->Size());
 }
 
@@ -3376,8 +3368,15 @@ void TestLayerEmbedding() {
         for (size_t i = 0; i < n; ++i)
             spread[labels[i]] = std::max(spread[labels[i]], std::hypot(p.x[i] - cx[labels[i]], p.y[i] - cy[labels[i]]));
         const double apart = std::hypot(cx[0] - cx[1], cy[0] - cy[1]);
+        size_t nearer_own = 0;  // items nearer their own cloud's centre than the other's
+        for (size_t i = 0; i < n; ++i) {
+            const int own = labels[i], other = 1 - own;
+            nearer_own += std::hypot(p.x[i] - cx[own], p.y[i] - cy[own]) < std::hypot(p.x[i] - cx[other], p.y[i] - cy[other]);
+        }
         ExpectTrue(apart > spread[0] && apart > spread[1],
-                   std::string(le::MethodName(method)) + " keeps the two clouds apart");
+                   std::string(le::MethodName(method)) + " keeps the two clouds apart (centres " + std::to_string(apart) +
+                       " apart, widest " + std::to_string(spread[0]) + " / " + std::to_string(spread[1]) + ", " +
+                       std::to_string(nearer_own) + " of " + std::to_string(n) + " items nearer their own centre)");
         ExpectTrue(!p.about.empty(), "the projection says how it was made");
     }
     const auto few = le::Project({1, 2}, 2, 1, le::Method::PCA);
@@ -4105,13 +4104,14 @@ void TestDebugExecutorFirstShapeMismatch() {
     spdlog::info("  OK: first shape divergence and upstream node are exact");
 }
 
-void TestDebugExecutorSkippedLayerMapping() {
-    spdlog::info("--- TestDebugExecutorSkippedLayerMapping ---");
+void TestDebugExecutorUnsupportedLayerStopsBuild() {
+    spdlog::info("--- TestDebugExecutorUnsupportedLayerStopsBuild ---");
     auto cfg = MakeTabularConfig();
 
-    // A layer type the builder has no module for (Lambda is still
-    // a template node). Conv2D used to be that type; since c5433f95 (TOFIX140
-    // A1) it builds a real module and needs the spatial head's input shape.
+    // A layer type the builder has no module for (Lambda is still a template
+    // node, never a compiled model layer) stops the run at BuildModel with the
+    // layer's name: built without it, the layers after it would read the
+    // wrong weights (TOFIX211).
     CompiledLayer unsupported;
     unsupported.type = gui::NodeType::Lambda;
     unsupported.node_id = 99;
@@ -4120,34 +4120,13 @@ void TestDebugExecutorSkippedLayerMapping() {
 
     DebugExecutor exe(cfg);
     auto res = exe.Run();
-    ExpectTrue(res.reached == DebugStage::Complete,
-               "supported modules after a skipped layer should execute");
-    ExpectEq(res.model_build_traces.size(), 4,
-             "skipped layer model build traces");
-
-    const auto& skipped = res.model_build_traces.front();
-    ExpectTrue(skipped.status == "skipped",
-               "unsupported compiled layer should emit a skipped build trace");
-    ExpectTrue(!skipped.payload["module_created"].get<bool>(),
-               "skipped build trace should not claim module creation");
-    ExpectTrue(skipped.payload["module_index"].is_null(),
-               "skipped build trace should not have a module index");
-    ExpectTrue(!skipped.warnings.empty(),
-               "skipped build trace should explain the omission");
-
-    ExpectEq(
-        res.model_build_traces[1].payload["module_index"].get<size_t>(),
-        0,
-        "first created module index after skipped layer");
-    ExpectEq(
-        res.model_build_traces[1].payload["compiled_layer_index"].get<size_t>(),
-        1,
-        "first created module compiled index after skipped layer");
-    ExpectEq(res.layer_traces.front().node_id, 101,
-             "forward trace should map to the actual first graph module");
-    ExpectEq(res.layer_traces.front().compiled_layer_index, 1,
-             "forward trace should retain the non-positional compiled index");
-    spdlog::info("  OK: skipped layers cannot shift module trace identity");
+    ExpectTrue(res.reached == DebugStage::BuildModel,
+               "a layer with no model module must stop the run at BuildModel");
+    ExpectTrue(res.failure_summary.find("'Unsupported Lambda'") != std::string::npos,
+               "the build failure names the layer: " + res.failure_summary);
+    ExpectTrue(!res.issues.empty() && res.issues.back().level == IssueLevel::Error,
+               "the build failure is reported as an error");
+    spdlog::info("  OK: a layer with no module stops the build with its name");
 }
 
 void TestDebugExecutorGradNormBookkeeping() {
@@ -4567,7 +4546,7 @@ int main(int argc, char** argv) {
         TestWhereItLooksPresentation();
         TestDebugExecutorBinaryHeadBackward();
         TestDebugExecutorFirstShapeMismatch();
-        TestDebugExecutorSkippedLayerMapping();
+        TestDebugExecutorUnsupportedLayerStopsBuild();
         TestDebugExecutorGradNormBookkeeping();
         TestDebugExecutorTextGraph();
         TestLossMetricExplainerContract();

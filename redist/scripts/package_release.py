@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -23,7 +24,11 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from backend_pack_contract import (  # noqa: E402
+    PLUGIN_DESCRIPTION_MAX_BYTES,
+    PLUGIN_NAME_MAX_BYTES,
+    ContractError,
     canonical_json_bytes,
+    display_text,
     validate_pack_manifest,
 )
 from backend_pack_target import (  # noqa: E402
@@ -400,23 +405,123 @@ def backend_runtime(paths: PackagePaths, lib_suffix: str) -> Path:
     raise PackageError(f"Missing CyxWiz backend runtime in {paths.build}")
 
 
-# The NVIDIA neural provider (cyxwiz.nvidia-cublas-cell, TOFIX178 1.0(c)): a
-# module of its own that the backend loads when it is installed. It needs
-# the CUDA libraries, so it ships in the CUDA GPU pack beside afcuda, never
-# in the base.
-NVIDIA_PROVIDER_MODULE_NAMES = ("cyxwiz-nvidia-provider.dll", "libcyxwiz-nvidia-provider.so")
+# The neural provider modules (the compute path standard, TOFIX116 S3; the
+# NVIDIA one since TOFIX178 1.0(c)). Each is a library of its own that the
+# backend loads when it is installed; it needs its device family's runtime,
+# so it ships in that family's GPU pack (runtime/, on the Engine's library
+# path), never in the base. Which providers a pack carries, and whether it
+# must, is read from the registry of record
+# (cyxwiz-backend/include/cyxwiz/gpu_execution_modes.h, kDeclaredComputePaths,
+# through scripts/docs/generate_compute_paths.py): a provider of a shipped row
+# of the pack's device family is required; one of an experimental row goes in
+# when the build made it, and the pack summary says when it did not. This map
+# only says which file holds each provider; a provider the registry names that
+# is missing here fails packaging.
+@dataclass(frozen=True)
+class ProviderModule:
+    names: tuple[str, ...]  # the file on Windows, then elsewhere
+    build_hint: str  # how a build makes it
 
 
-def nvidia_provider_module(paths: PackagePaths) -> Path:
+PROVIDER_MODULES = {
+    "cyxwiz.nvidia-cublas-cell": ProviderModule(
+        ("cyxwiz-nvidia-provider.dll", "libcyxwiz-nvidia-provider.so"),
+        "configure the build with -DCYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER=ON and the CUDA Toolkit",
+    ),
+    "cyxwiz.opencl-cell": ProviderModule(
+        ("cyxwiz-opencl-provider.dll", "libcyxwiz-opencl-provider.so"),
+        "configure the build with -DCYXWIZ_ENABLE_OPENCL_DNN_PROVIDER=ON and an OpenCL SDK",
+    ),
+    "cyxwiz.oneapi-sycl-attention": ProviderModule(
+        ("cyxwiz-oneapi-kernels.dll", "libcyxwiz-oneapi-kernels.so"),
+        "configure the build with -DCYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER=ON and the Intel DPC++ compiler",
+    ),
+}
+PROVIDER_MODULE_NAMES = frozenset(name for module in PROVIDER_MODULES.values() for name in module.names)
+# The registry's device family of each GPU pack.
+PACK_DEVICE_FAMILY = {"cuda": "CUDA", "opencl": "OPENCL", "oneapi": "ONEAPI"}
+REGISTRY_OF_RECORD = Path("cyxwiz-backend") / "include" / "cyxwiz" / "gpu_execution_modes.h"
+COMPUTE_PATHS_READER = Path(__file__).resolve().parents[2] / "scripts" / "docs" / "generate_compute_paths.py"
+
+
+@dataclass(frozen=True)
+class PackProvider:
+    provider: str
+    status: str  # the registry's: "Shipped" or "Experimental"
+    module: ProviderModule
+
+
+def compute_paths_reader():
+    """scripts/docs/generate_compute_paths.py, the registry of record's reader."""
+    spec = importlib.util.spec_from_file_location("generate_compute_paths", COMPUTE_PATHS_READER)
+    if spec is None or spec.loader is None:
+        raise PackageError(f"Cannot load the registry of record's reader {COMPUTE_PATHS_READER}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def pack_providers(root: Path, backend: str) -> list[PackProvider]:
+    """The providers the registry of record runs on the pack's device family."""
+    family = PACK_DEVICE_FAMILY.get(backend)
+    if family is None:
+        return []
+    reader = compute_paths_reader()
+    header = root / REGISTRY_OF_RECORD
+    try:
+        rows = reader.read_table(header)
+    except (reader.TableError, OSError) as error:
+        raise PackageError(f"Cannot read the registry of record {header}: {error}") from error
+    status: dict[str, str] = {}
+    for row in rows:
+        if row["device"] != family or not reader.runs_on_provider(row):
+            continue
+        provider = row["provider"]
+        if provider not in PROVIDER_MODULES:
+            raise PackageError(
+                f"The registry of record runs {provider} on {family}, and package_release.py does not know "
+                "its module: add it to PROVIDER_MODULES"
+            )
+        if status.get(provider) != "Shipped":
+            status[provider] = row["status"]
+    return [PackProvider(provider, status[provider], PROVIDER_MODULES[provider]) for provider in sorted(status)]
+
+
+def built_provider_module(paths: PackagePaths, module: ProviderModule) -> Path | None:
     for directory in build_library_directories(paths):
-        for name in NVIDIA_PROVIDER_MODULE_NAMES:
+        for name in module.names:
             candidate = directory / name
             if candidate.is_file():
                 return candidate
-    raise PackageError(
-        f"Missing the NVIDIA provider module (cyxwiz-nvidia-provider) in {paths.build}: configure the "
-        "build with -DCYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER=ON and the CUDA Toolkit"
-    )
+    return None
+
+
+def stage_provider_modules(paths: PackagePaths, backend: str, destination: Path) -> list[str]:
+    """Copies the pack's provider modules; the pack summary's lines.
+
+    Fails when a provider of a shipped registry row is not built."""
+    lines = []
+    for entry in pack_providers(paths.root, backend):
+        stem = Path(entry.module.names[0]).stem
+        module = built_provider_module(paths, entry.module)
+        if module is not None:
+            destination.mkdir(parents=True, exist_ok=True)
+            copy_file(module, destination / module.name)
+            lines.append(f"{backend} pack: {entry.provider} ({entry.status.lower()}) from {module.name}")
+        elif entry.status == "Shipped":
+            raise PackageError(
+                f"Missing the {entry.provider} provider module ({stem}) in {paths.build}: the registry of record "
+                f"ships it on {PACK_DEVICE_FAMILY[backend]}, so the {backend} pack must carry it; "
+                f"{entry.module.build_hint}"
+            )
+        else:
+            lines.append(
+                f"{backend} pack: {entry.provider} (experimental) not carried: this build did not make {stem} "
+                f"({entry.module.build_hint})"
+            )
+    for line in lines:
+        print(f"[PROVIDER] {line}")
+    return lines
 
 
 def vcpkg_installed_roots(paths: PackagePaths) -> tuple[Path, ...]:
@@ -530,8 +635,8 @@ def copy_build_payload(
     for library in dynamic_library_matches(paths.build, lib_suffix):
         if re.fullmatch(r"python\d+\.dll", library.name, re.IGNORECASE):
             continue
-        if library.name in NVIDIA_PROVIDER_MODULE_NAMES:
-            continue  # the CUDA GPU pack carries it
+        if library.name in PROVIDER_MODULE_NAMES:
+            continue  # its GPU pack carries it (stage_provider_modules)
         copy_file(library, stage / library.name)
 
     for pattern in ("*.pyd", "pycyxwiz*.so", "*.dylib"):
@@ -1396,9 +1501,7 @@ def build_split_artifact(
         stage = paths.output_root / "staging" / pack_id
         safe_clean(stage, paths.output_root)
         package_arrayfire_backend(arrayfire_root, stage, backend, lib_suffix)
-        if backend == "cuda":
-            module = nvidia_provider_module(paths)
-            copy_file(module, stage / "runtime" / module.name)
+        stage_provider_modules(paths, backend, stage / "runtime")
         if backend == "oneapi":
             intel_notices = args.intel_runtime_license_dir or os.environ.get("INTEL_RUNTIME_LICENSE_DIR")
             if intel_notices is None:
@@ -1478,6 +1581,28 @@ def _license_source(name: str) -> str:
     return source
 
 
+def plugin_license_file(plugin_dir: Path) -> Path:
+    """The plugin's own licence text: LICENSE or LICENSE.txt of its folder.
+
+    A plugin pack ships the licence of the plugin, the one its plugin.json
+    declares. A plugin without one is refused: the Engine's licence is never
+    put in its place.
+    """
+    for name in ("LICENSE", "LICENSE.txt"):
+        candidate = plugin_dir / name
+        if candidate.is_symlink():
+            raise PackageError(f"The plugin's {name} must be a file of the plugin folder, not a link: {candidate}")
+        if candidate.is_file():
+            if candidate.stat().st_size == 0:
+                raise PackageError(f"The plugin's {name} is empty: {candidate}")
+            return candidate
+    raise PackageError(
+        f"The plugin folder has no LICENSE (or LICENSE.txt): {plugin_dir}. A plugin pack ships the "
+        "plugin's own licence, the one its plugin.json declares; add the licence text to the plugin folder "
+        "(see BACKEND_PACK_CONTRACT.md, Plugin Packs)"
+    )
+
+
 def build_plugin_pack(
     args: argparse.Namespace,
     paths: PackagePaths,
@@ -1491,9 +1616,10 @@ def build_plugin_pack(
     """Package one built Engine plugin as a schema-2 plugin pack.
 
     The pack folder is the plugin folder the Engine loads: plugin.json, the
-    plugin library and the shared libraries beside it, assets/, LICENSE and the
-    named third-party notices. The vcpkg runtime libraries the CPU base ships
-    are left out (base_shared_libraries): the plugin uses the base's copies.
+    plugin library and the shared libraries beside it, assets/, the plugin's
+    own LICENSE (plugin_license_file) and the named third-party notices. The
+    vcpkg runtime libraries the CPU base ships are left out
+    (base_shared_libraries): the plugin uses the base's copies.
     """
     if system != "windows":
         raise PackageError(f"Plugin packs are not yet qualified on {system}")
@@ -1514,8 +1640,23 @@ def build_plugin_pack(
     if not isinstance(plugin_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", plugin_id):
         raise PackageError(f"plugin id {plugin_id!r} is not a canonical identifier")
     validate_release_version(str(plugin_version), "plugin")
+    # The add-on is shown under the plugin's own words: they are signed with
+    # the pack. A plugin.json without one leaves that field out.
+    plugin_words: dict[str, str] = {}
+    for field, source, maximum in (
+        ("plugin_name", "name", PLUGIN_NAME_MAX_BYTES),
+        ("plugin_description", "description", PLUGIN_DESCRIPTION_MAX_BYTES),
+    ):
+        value = plugin_manifest.get(source) if isinstance(plugin_manifest, dict) else None
+        if value is None or value == "":
+            continue
+        try:
+            plugin_words[field] = display_text(value, f"plugin.json {source}", maximum)
+        except ContractError as error:
+            raise PackageError(str(error)) from error
     library = plugin_dir / library_relative
     require_file(library, "plugin library")
+    plugin_license = plugin_license_file(plugin_dir)
     pack_version = validate_release_version(args.pack_version, "pack")
     companion_base_id = args.base_pack_id or (
         f"cyxwiz-base-{version}-{pack_version}-{artifact_suffix}"
@@ -1544,7 +1685,7 @@ def build_plugin_pack(
         copy_file(item, stage / library_folder.relative_to(plugin_dir) / item.name)
     if (plugin_dir / "assets").is_dir():
         copy_tree(plugin_dir / "assets", stage / "assets")
-    copy_file(require_file(paths.root / "LICENSE", "CyxWiz LICENSE"), stage / "LICENSE")
+    copy_file(plugin_license, stage / "LICENSE")
     license_sources: dict[str, str] = {}
     for entry in args.third_party_license:
         name, separator, relative = entry.partition("=")
@@ -1566,7 +1707,7 @@ def build_plugin_pack(
         if component.path in license_sources:
             source = license_sources[component.path]
         elif component.path == "LICENSE":
-            source = "cyxwiz-package"
+            source = "plugin-license"
         elif (
             component.path.startswith(library_stage_relative + "/")
             and component.path != Path(library_relative).as_posix()
@@ -1594,6 +1735,7 @@ def build_plugin_pack(
         "pack_id": pack_id,
         "pack_kind": "plugin_pack",
         "plugin_id": plugin_id,
+        **plugin_words,
         "package_version": pack_version,
         "platform": platform_name,
         "architecture": architecture,
@@ -1705,10 +1847,9 @@ def build_package(args: argparse.Namespace, script: Path | None = None) -> tuple
         assert full_python_version is not None
         assert intel_notices is not None
         versions["arrayfire"] = package_arrayfire(arrayfire_root, stage, backends, lib_suffix)
-        if "cuda" in backends:
-            # Beside afcuda, as in the CUDA GPU pack.
-            module = nvidia_provider_module(paths)
-            copy_file(module, stage / "arrayfire" / ("bin" if lib_suffix == ".dll" else "lib") / module.name)
+        for backend in backends:
+            # Beside ArrayFire's backend libraries, as in the GPU packs.
+            stage_provider_modules(paths, backend, stage / "arrayfire" / ("bin" if lib_suffix == ".dll" else "lib"))
         versions["python"] = full_python_version
         copy_python_runtime(python_root, stage / "python")
         copy_runtime_notices(stage, intel_notices, nvidia_notices)

@@ -902,6 +902,7 @@ void CheckPropertyTruthInventory(cyxwiz::NodeMetadataRegistry& metadata) {
     const std::vector<gui::NodeType> expected_supported_catalog_nodes = {
         gui::NodeType::TransformerEncoder,
         gui::NodeType::TransformerDecoder,
+        gui::NodeType::CyxTransformerDecoder,  // TOFIX124
         gui::NodeType::PositionalEncoding,
         gui::NodeType::ELU,
         gui::NodeType::Swish,
@@ -1077,12 +1078,13 @@ void CheckStandardScalerReferenceContract(
 void CheckTransformerFamilyReferenceContract(
     cyxwiz::NodeMetadataRegistry& metadata) {
     for (const auto type : {gui::NodeType::TransformerEncoder,
-                            gui::NodeType::TransformerDecoder}) {
+                            gui::NodeType::TransformerDecoder,
+                            gui::NodeType::CyxTransformerDecoder}) {
         const auto* meta = metadata.GetMetadata(type);
         Check(meta != nullptr && meta->IsImplemented(),
               "Transformer block metadata should be executable: " + TypeId(type));
         const char* expected_dropout =
-            type == gui::NodeType::TransformerDecoder ? "0.0" : "0.1";
+            gui::IsDecoderBlockNode(type) ? "0.0" : "0.1";
         Check(ParameterMatches(meta, "d_model", "int", "512") &&
                   ParameterMatches(meta, "num_heads", "int", "8") &&
                   ParameterMatches(meta, "dim_feedforward", "int", "2048") &&
@@ -1143,6 +1145,46 @@ void CheckTransformerFamilyReferenceContract(
                              "attn_logit_softcap", "residual_init_scale"}) {
         Check(!HasParameter(encoder, name),
               std::string("TransformerEncoder rejects block choices and must not offer ") + name);
+    }
+
+    {
+        // Cyx Transformer Decoder (TOFIX124): every Transformer Decoder setting,
+        // same names, types, defaults and order, plus Repeat and Step Signal
+        // right after dim_feedforward. Only the Cyx node has those two.
+        const auto* cyx = metadata.GetMetadata(gui::NodeType::CyxTransformerDecoder);
+        Check(cyx != nullptr && cyx->name == "Cyx Transformer Decoder",
+              "Cyx Transformer Decoder should be registered under its name");
+        Check(ParameterMatches(cyx, "repeat", "int", "1") &&
+                  choices(cyx, "step_signal") ==
+                      std::vector<std::string>{"none", "step_embedding", "input_injection"},
+              "Cyx Transformer Decoder should offer repeat and step_signal");
+        std::vector<std::string> cyx_names;
+        for (const auto& param : cyx->parameters) {
+            if (param.name == "repeat" || param.name == "step_signal") continue;
+            cyx_names.push_back(param.name);
+            bool same = false;
+            for (const auto& plain : decoder->parameters) {
+                same = same || (plain.name == param.name && plain.type == param.type &&
+                                plain.default_value == param.default_value &&
+                                plain.enum_values == param.enum_values);
+            }
+            Check(same, "Cyx Transformer Decoder parameter should equal the decoder's: " + param.name);
+        }
+        std::vector<std::string> decoder_names;
+        for (const auto& param : decoder->parameters) decoder_names.push_back(param.name);
+        Check(cyx_names == decoder_names, "Cyx Transformer Decoder keeps the decoder's parameters in order");
+        const auto position = [&](const std::string& name) {
+            for (size_t i = 0; i < cyx->parameters.size(); ++i)
+                if (cyx->parameters[i].name == name) return i;
+            return cyx->parameters.size();
+        };
+        Check(position("repeat") == position("dim_feedforward") + 1 &&
+                  position("step_signal") == position("repeat") + 1,
+              "Repeat and Step Signal sit after dim_feedforward");
+        for (const auto* plain : {decoder, encoder}) {
+            Check(!HasParameter(plain, "repeat") && !HasParameter(plain, "step_signal"),
+                  "only the Cyx Transformer Decoder offers repeat and step_signal");
+        }
     }
 
     {

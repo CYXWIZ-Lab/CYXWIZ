@@ -42,6 +42,11 @@ struct RouteProbeInvocation {
     // hang is caught within one operation instead of the whole batch.
     std::chrono::milliseconds per_operation_timeout{0};
     std::function<void(size_t)> on_operation_passed;
+    // Batch mode, after every operation passed: each provider check that
+    // begins, with its provider, its family, its place (1-based) and how many
+    // the probe plans.
+    std::function<void(const std::string& provider_id, const std::string& family, size_t index, size_t count)>
+        on_provider_check_began;
 };
 
 struct RouteProbeResult {
@@ -84,6 +89,12 @@ struct RouteQualificationProgress {
     int device_id = -1;
     std::string operation;
     std::string message;
+    // While a batch probe checks the GPU providers (every operation passed):
+    // the check that runs, 1-based, of how many; count 0 before
+    std::string provider_id;
+    std::string provider_family;
+    size_t provider_check_index = 0;
+    size_t provider_check_count = 0;
 };
 
 struct RouteQualificationOptions {

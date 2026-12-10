@@ -15,7 +15,6 @@ namespace {
 const char *UnavailableReason(ConsoleSessionKind kind) {
   switch (kind) {
   case ConsoleSessionKind::PythonRepl:
-    return "Python REPL migration is scheduled for the next Console slice.";
   case ConsoleSessionKind::AgentLlm:
     return "";
   case ConsoleSessionKind::CommandPrompt:

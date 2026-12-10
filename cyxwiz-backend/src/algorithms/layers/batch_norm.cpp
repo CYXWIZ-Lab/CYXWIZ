@@ -1,6 +1,7 @@
 #include "cyxwiz/layers/normalization.h"
 #include "layer_arrayfire_utils.h"
 #include "layer_utils.h"
+#include "../arrayfire_eval.h"
 #include "../arrayfire_host_values.h"
 
 #include <cmath>
@@ -92,16 +93,20 @@ Tensor BatchNorm2DLayer::Forward(const Tensor& input) {
         const af::array y = normalized * af::tile(ChannelRow(gamma_), down) + af::tile(ChannelRow(beta_), down);
         const af::array y4 = FromChannelColumns(y, x4.dims());
         const af::array normalized4 = FromChannelColumns(normalized, x4.dims());
-        af::eval(y4, normalized4);
+        EvalArrays(y4, normalized4);
         // Publish state only once every device result exists.
         if (training_) {
-            const af::array next_mean = (1.0f - momentum_) * ChannelRow(running_mean_) + momentum_ * mean;
+            const af::array next_mean = af::flat((1.0f - momentum_) * ChannelRow(running_mean_) + momentum_ * mean);
             // PyTorch keeps the unbiased variance in the running estimate.
             const dim_t count = x.dims(0);
             const float unbiased = count > 1 ? static_cast<float>(count) / static_cast<float>(count - 1) : 1.0f;
-            const af::array next_var = (1.0f - momentum_) * ChannelRow(running_var_) + momentum_ * unbiased * var;
-            running_mean_ = Tensor::FromSemanticArray(af::flat(next_mean), channel_shape);
-            running_var_ = Tensor::FromSemanticArray(af::flat(next_var), channel_shape);
+            const af::array next_var =
+                af::flat((1.0f - momentum_) * ChannelRow(running_var_) + momentum_ * unbiased * var);
+            // Evaluated here: left lazy, each estimate is an expression over
+            // the previous one, a kernel that grows every batch.
+            EvalArrays(next_mean, next_var);
+            running_mean_ = Tensor::FromSemanticArray(next_mean, channel_shape);
+            running_var_ = Tensor::FromSemanticArray(next_var, channel_shape);
         }
         std_inv_ = Tensor::FromSemanticArray(af::flat(inverse), channel_shape);
         normalized_ = Tensor::FromSemanticArray(normalized4, input.Shape());

@@ -70,19 +70,20 @@ void EmitModelLayerTrace(const char* stage,
 // SequentialModel Implementation
 // ============================================================================
 
+// The input goes to the first module as it is: modules take their input by
+// const reference and keep what their backward needs, so a copy here would
+// only copy a host batch again (a Tensor copy copies the host buffer).
 Tensor SequentialModel::Forward(const Tensor& input) {
-    intermediate_outputs_.clear();
-    intermediate_outputs_.reserve(modules_.size() + 1);
-
-    Tensor current = input.Clone();
-    intermediate_outputs_.push_back(input.Clone());  // Store input
+    if (modules_.empty()) return input;
 
     const bool trace_layers = BackendDebugHooks::HasDebugEventCallback();
+    Tensor current;
     for (size_t i = 0; i < modules_.size(); ++i) {
         auto& module = modules_[i];
-        const auto input_shape = trace_layers ? current.Shape() : std::vector<size_t>{};
+        const Tensor& layer_input = i == 0 ? input : current;
+        const auto input_shape = trace_layers ? layer_input.Shape() : std::vector<size_t>{};
         const auto layer_start = std::chrono::steady_clock::now();
-        current = module->Forward(current);
+        current = module->Forward(layer_input);
         if (trace_layers) {
             ProfileLayerFence();
             const auto duration_ms = std::chrono::duration<float, std::milli>(
@@ -90,7 +91,6 @@ Tensor SequentialModel::Forward(const Tensor& input) {
             EmitModelLayerTrace("ModelForward", i, module->GetName(),
                                 input_shape, current.Shape(), duration_ms);
         }
-        intermediate_outputs_.push_back(current.Clone());
         if (forward_observer_) forward_observer_(i, *module, current);
     }
 
@@ -138,8 +138,6 @@ Tensor SequentialModel::ForwardSparseCsr(
             "SequentialModel sparse CSR input requires Linear as the first module");
     }
 
-    intermediate_outputs_.clear();
-    intermediate_outputs_.reserve(modules_.size());
     const bool trace_layers = BackendDebugHooks::HasDebugEventCallback();
     const auto first_start = std::chrono::steady_clock::now();
     Tensor current = first->ForwardSparseCsr(input);
@@ -154,7 +152,6 @@ Tensor SequentialModel::ForwardSparseCsr(
             current.Shape(),
             duration_ms);
     }
-    intermediate_outputs_.push_back(current.Clone());
 
     for (size_t index = 1; index < modules_.size(); ++index) {
         auto& module = modules_[index];
@@ -175,20 +172,23 @@ Tensor SequentialModel::ForwardSparseCsr(
                 current.Shape(),
                 duration_ms);
         }
-        intermediate_outputs_.push_back(current.Clone());
     }
     return current;
 }
 
 Tensor SequentialModel::Backward(const Tensor& grad_output) {
-    Tensor grad = grad_output.Clone();
+    if (modules_.empty()) return grad_output;
 
-    // Backward through modules in reverse order
+    // Backward through modules in reverse order; the last module reads
+    // grad_output as it is (no copy, as in Forward)
     const bool trace_layers = BackendDebugHooks::HasDebugEventCallback();
-    for (int i = static_cast<int>(modules_.size()) - 1; i >= 0; --i) {
-        const auto input_shape = trace_layers ? grad.Shape() : std::vector<size_t>{};
+    const int last = static_cast<int>(modules_.size()) - 1;
+    Tensor grad;
+    for (int i = last; i >= 0; --i) {
+        const Tensor& layer_grad = i == last ? grad_output : grad;
+        const auto input_shape = trace_layers ? layer_grad.Shape() : std::vector<size_t>{};
         const auto layer_start = std::chrono::steady_clock::now();
-        grad = modules_[i]->Backward(grad);
+        grad = modules_[i]->Backward(layer_grad);
         if (trace_layers) {
             ProfileLayerFence();
             const auto duration_ms = std::chrono::duration<float, std::milli>(
@@ -213,16 +213,18 @@ void SequentialModel::BackwardSparseCsr(
             "SequentialModel sparse CSR input requires Linear as the first module");
     }
 
-    Tensor grad = grad_output.Clone();
     const bool trace_layers = BackendDebugHooks::HasDebugEventCallback();
-    for (int index = static_cast<int>(modules_.size()) - 1;
+    const int last = static_cast<int>(modules_.size()) - 1;
+    Tensor grad;
+    for (int index = last;
          index >= 1;
          --index) {
+        const Tensor& layer_grad = index == last ? grad_output : grad;
         const auto input_shape = trace_layers
-            ? grad.Shape()
+            ? layer_grad.Shape()
             : std::vector<size_t>{};
         const auto layer_start = std::chrono::steady_clock::now();
-        grad = modules_[static_cast<size_t>(index)]->Backward(grad);
+        grad = modules_[static_cast<size_t>(index)]->Backward(layer_grad);
         if (trace_layers) {
             const auto duration_ms = std::chrono::duration<float, std::milli>(
                 std::chrono::steady_clock::now() - layer_start).count();
@@ -236,8 +238,9 @@ void SequentialModel::BackwardSparseCsr(
         }
     }
 
+    const Tensor& first_grad = last == 0 ? grad_output : grad;
     const auto layer_start = std::chrono::steady_clock::now();
-    first->BackwardSparseCsr(input, grad);
+    first->BackwardSparseCsr(input, first_grad);
     if (trace_layers) {
         const auto duration_ms = std::chrono::duration<float, std::milli>(
             std::chrono::steady_clock::now() - layer_start).count();
@@ -245,7 +248,7 @@ void SequentialModel::BackwardSparseCsr(
             "ModelBackwardSparseCsr",
             0,
             first->GetName(),
-            grad.Shape(),
+            first_grad.Shape(),
             {},
             duration_ms);
     }
@@ -740,7 +743,9 @@ size_t TransformerEncoderModule::CachedElementsPerSample(const std::vector<size_
 }
 
 size_t TransformerDecoderModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
-    return TransformerBlockCache(SequenceLength(sample_input_shape), d_model_, num_heads_, dim_feedforward_,
+    // A looped block (repeat > 1) keeps one block's caches per pass.
+    return static_cast<size_t>(layer_->GetBlockOptions().repeat) *
+           TransformerBlockCache(SequenceLength(sample_input_shape), d_model_, num_heads_, dim_feedforward_,
                                  dropout_ > 0.0f);
 }
 

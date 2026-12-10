@@ -204,6 +204,60 @@ RouteFailureCategory ParseFailureCategory(const std::string& value) {
     throw std::runtime_error("Qualification route has unknown failure_category");
 }
 
+nlohmann::json TextOrNull(const std::string& value) {
+    return value.empty() ? nlohmann::json(nullptr) : nlohmann::json(value);
+}
+
+nlohmann::json ComputePathToJson(const ComputePathEvidence& evidence) {
+    return {
+        {"family", evidence.family},
+        {"provider_id", evidence.provider_id},
+        {"status", TextOrNull(evidence.status)},
+        {"result", ComputePathEvidenceResultName(evidence.result)},
+        {"reason", TextOrNull(evidence.reason)},
+        {"stage", TextOrNull(evidence.stage)},
+        {"detail", TextOrNull(evidence.detail)},
+        {"largest_difference", evidence.largest_difference},
+        {"check_ms", evidence.check_ms},
+        {"module_file", TextOrNull(evidence.module_file)},
+        {"module_version", TextOrNull(evidence.module_version)},
+        {"module_abi", evidence.module_abi == 0 ? nlohmann::json(nullptr)
+                                                : nlohmann::json(evidence.module_abi)},
+        {"module_sha256", TextOrNull(evidence.module_sha256)}};
+}
+
+// Throws for a malformed entry, as the route fields do.
+ComputePathEvidence ComputePathFromJson(const nlohmann::json& value) {
+    if (!value.is_object()) {
+        throw std::runtime_error("Qualification compute path must be an object");
+    }
+    ComputePathEvidence evidence;
+    evidence.family = OptionalString(value, "family");
+    evidence.provider_id = OptionalString(value, "provider_id");
+    if (evidence.family.empty() || evidence.provider_id.empty()) {
+        throw std::runtime_error(
+            "Qualification compute path requires family and provider_id");
+    }
+    evidence.status = OptionalString(value, "status");
+    evidence.result =
+        ParseComputePathEvidenceResult(OptionalString(value, "result"));
+    evidence.reason = OptionalString(value, "reason");
+    evidence.stage = OptionalString(value, "stage");
+    evidence.detail = OptionalString(value, "detail");
+    evidence.largest_difference = OptionalDouble(value, "largest_difference");
+    evidence.check_ms = OptionalDouble(value, "check_ms");
+    evidence.module_file = OptionalString(value, "module_file");
+    evidence.module_version = OptionalString(value, "module_version");
+    evidence.module_abi = OptionalInt(value, "module_abi");
+    evidence.module_sha256 = OptionalString(value, "module_sha256");
+    if (evidence.largest_difference < 0.0 || evidence.check_ms < 0.0 ||
+        evidence.module_abi < 0) {
+        throw std::runtime_error(
+            "Qualification compute path contains a negative measurement");
+    }
+    return evidence;
+}
+
 RouteFailureDiagnostic DeriveFailureDiagnostic(
     const RouteQualificationRecord& route,
     const std::string& matrix_id) {
@@ -436,6 +490,18 @@ RouteQualificationSnapshot ParseSnapshot(const nlohmann::json& document) {
             OptionalDouble(route_json, "benchmark_median_iteration_ms");
         route.benchmark_message =
             OptionalString(route_json, "benchmark_message");
+        // Optional: evidence written before providers were checked has none
+        if (route_json.contains("compute_paths") &&
+            !route_json.at("compute_paths").is_null()) {
+            const auto& paths = route_json.at("compute_paths");
+            if (!paths.is_array()) {
+                throw std::runtime_error(
+                    "Qualification route compute_paths must be an array");
+            }
+            for (const auto& path_json : paths) {
+                route.compute_paths.push_back(ComputePathFromJson(path_json));
+            }
+        }
         if (!route_json.contains("certified") ||
             !route_json.at("certified").is_boolean()) {
             throw std::runtime_error(
@@ -602,6 +668,17 @@ bool SaveRouteQualificationSnapshotAtomic(
         record["benchmark_message"] = route.benchmark_message.empty()
             ? nlohmann::json(nullptr)
             : nlohmann::json(route.benchmark_message);
+        if (!route.compute_paths.empty()) {
+            nlohmann::json paths = nlohmann::json::array();
+            for (const auto& evidence : route.compute_paths) {
+                if (evidence.family.empty() || evidence.provider_id.empty()) {
+                    error = "Qualification compute path requires family and provider_id";
+                    return false;
+                }
+                paths.push_back(ComputePathToJson(evidence));
+            }
+            record["compute_paths"] = std::move(paths);
+        }
 
         const auto failure = DeriveFailureDiagnostic(route, snapshot.matrix_id);
         if (failure.category != RouteFailureCategory::None) {
@@ -683,6 +760,48 @@ void ClearRouteQualificationSnapshot() {
 std::optional<RouteQualificationSnapshot> GetRouteQualificationSnapshot() {
     std::lock_guard<std::mutex> lock(SnapshotMutex());
     return SnapshotSlot();
+}
+
+const char* ComputePathEvidenceResultName(ComputePathEvidenceResult result) {
+    switch (result) {
+        case ComputePathEvidenceResult::Verified: return "verified";
+        case ComputePathEvidenceResult::Failed: return "failed";
+        case ComputePathEvidenceResult::TimedOut: return "timed_out";
+        case ComputePathEvidenceResult::Crashed: return "crashed";
+        case ComputePathEvidenceResult::Absent: return "absent";
+        case ComputePathEvidenceResult::NotChecked: return "not_checked";
+    }
+    return "not_checked";
+}
+
+ComputePathEvidenceResult ParseComputePathEvidenceResult(std::string_view name) {
+    for (const auto result : {ComputePathEvidenceResult::Verified,
+                              ComputePathEvidenceResult::Failed,
+                              ComputePathEvidenceResult::TimedOut,
+                              ComputePathEvidenceResult::Crashed,
+                              ComputePathEvidenceResult::Absent}) {
+        if (name == ComputePathEvidenceResultName(result)) return result;
+    }
+    return ComputePathEvidenceResult::NotChecked;
+}
+
+std::string ComputePathEvidenceJson(const ComputePathEvidence& evidence) {
+    // A system error in the detail may be in the system code page, not
+    // UTF-8: such bytes become U+FFFD instead of failing the line
+    return ComputePathToJson(evidence).dump(
+        -1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
+bool ParseComputePathEvidenceJson(std::string_view text,
+                                  ComputePathEvidence& evidence,
+                                  std::string& error) {
+    try {
+        evidence = ComputePathFromJson(nlohmann::json::parse(text));
+        return true;
+    } catch (const std::exception& exception) {
+        error = exception.what();
+        return false;
+    }
 }
 
 std::string RuntimePackIdForRoute(

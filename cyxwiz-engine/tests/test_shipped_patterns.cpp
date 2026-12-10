@@ -252,8 +252,8 @@ void SelectArrayFireCpu() {
     if (cpu == devices.end()) return;
     cyxwiz::ClearPendingExecutionDeviceSelection();
     cyxwiz::SetPendingExecutionDeviceSelection(cyxwiz::DeviceType::CPU, cpu->device_id);
-    cyxwiz::ClearNextRunExecutionPolicy();
-    cyxwiz::SetNextRunExecutionPolicy(cyxwiz::ExecutionPolicy::Strict);
+    cyxwiz::ClearSessionExecutionPolicy();
+    cyxwiz::SetSessionExecutionPolicy(cyxwiz::ExecutionPolicy::Strict);
 }
 
 void TrainBriefly(const Pattern& pattern, cyxwiz::TrainingConfiguration config, int classes, int vocabulary) {
@@ -375,7 +375,7 @@ int main() {
         {"transformer_decoder", {5000, 5000}}};
 
     // Written by scripts/examples/torch_to_cyxgraph.py: {layers with weights, the head}, as
-    // docs/usage/pretrained_weights.md lists them.
+    // docs/user-guide/training/start-from-pretrained-weights.md lists them.
     const std::map<std::string, std::pair<size_t, std::string>> published = {
         {"resnet18", {41, "fc"}}, {"mobilenet_v2", {105, "classifier.1"}}, {"mobilenet_v3_small", {79, "classifier.3"}}};
 

@@ -4,7 +4,8 @@
 // normalised observations and rewards train, bad setups are refused with the
 // reason, and every update says how it ran (fused kernels on a provider, or
 // ArrayFire operations); a provider failing mid-run moves the run to ArrayFire
-// operations and it trains on. With a MuJoCo plugin folder as the argument it also
+// operations and it trains on; a gradient that becomes NaN ends the run with
+// the reason and the last good update's networks. With a MuJoCo plugin folder as the argument it also
 // trains InvertedPendulum-v5 (continuous) to 950. Stop is checked through
 // RLTrainingRun (test_rl_graph_training).
 //
@@ -12,11 +13,16 @@
 //
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl|cpu picks the device.
 
+#include "../src/core/compute_path_record.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/rl/ppo_trainer.h"
+#include "../src/core/rl_graph_compile.h"
+#include "../src/core/rl_placement_plan.h"
 #include "../src/plugin/plugin_manager.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
+#include "../../tests/unit/opencl_mlp_ceiling_override.h"
 #include "algorithms/arrayfire_backend_utils.h"
+#include "computation_truth/expected_compute_path.h"
 #include "computation_truth/test_device_selection.h"
 
 #include <arrayfire.h>
@@ -27,8 +33,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <filesystem>
 #include <functional>
+#include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -36,6 +45,8 @@
 namespace {
 
 int failures = 0;
+// CYXWIZ_EXPECT_PATH: the provider every RL op must have run on (unset: none required)
+cyxwiz::test::ExpectedComputePath g_expected;
 
 void Check(bool ok, const std::string& what) {
     if (ok) return;
@@ -111,6 +122,33 @@ Outcome Train(const std::string& key, int copies, rl::PpoConfig config, float ta
     return outcome;
 }
 
+// CYXWIZ_EXPECT_PATH=registry: the CartPole run as a Strict + path run of the
+// Engine. Its placement plan is built for the test's device before training
+// (a plan with a Strict blocker is a refused run: the test fails with the
+// refusal), and after training the plan is joined with what ran: the record
+// must show no part off its expected path and no declined call.
+RLTrainingConfiguration CartPolePlanConfig(const rl::PpoConfig& ppo, int copies) {
+    RLTrainingConfiguration c;
+    c.algorithm = RLAlgorithm::PPO;
+    c.copies = copies;
+    c.observation_size = 4;
+    c.policy_outputs = 2;
+    c.environment.discrete_actions = true;
+    c.ppo = ppo;
+    for (auto* layers : {&c.policy_layers, &c.value_layers}) {  // the test's Mlp: 64 tanh, 64 tanh
+        for (int i = 0; i < 2; ++i) {
+            CompiledLayer dense;
+            dense.type = gui::NodeType::Dense;
+            dense.units = 64;
+            layers->push_back(dense);
+            CompiledLayer tanh;
+            tanh.type = gui::NodeType::Tanh;
+            layers->push_back(tanh);
+        }
+    }
+    return c;
+}
+
 // RL Zoo's tuned CartPole-v1 PPO (lr and clip constant instead of linear)
 rl::PpoConfig CartPoleConfig(uint64_t seed) {
     rl::PpoConfig config;
@@ -128,8 +166,22 @@ rl::PpoConfig CartPoleConfig(uint64_t seed) {
 
 void CheckCartPole() {
     const std::string key = "cyxwiz.builtin:CartPole-v1";
+    // Strict + path (CYXWIZ_EXPECT_PATH=registry): the run's plan, and its preflight
+    const ExecutionDeviceContext context = CaptureCurrentExecutionDeviceContext(ExecutionPolicy::StrictPath);
+    ExecutionPlacementPlan plan;
+    if (g_expected.registry) {
+        plan = BuildRLExecutionPlacementPlan(CartPolePlanConfig(CartPoleConfig(1), 8), context);
+        Check(plan.IsStrictlyExecutable(),
+              "Strict + path refuses the run before it starts: " + plan.StrictBlockerSummary());
+        if (!plan.IsStrictlyExecutable()) return;  // a refused run trains nothing
+    }
     const auto start = std::chrono::steady_clock::now();
-    const auto outcome = Train(key, 8, CartPoleConfig(1), 475.0f, 1);
+    const auto outcome = [&]() {
+        // Under Strict + path a provider failure stops the run
+        std::optional<ScopedNeuralProviderFailurePolicy> strict;
+        if (g_expected.registry) strict.emplace(NeuralProviderFailurePolicy::Fail);
+        return Train(key, 8, CartPoleConfig(1), 475.0f, 1);
+    }();
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     Check(outcome.ok, "CartPole trains: " + outcome.error);
     const bool reached = !outcome.updates.empty() && outcome.updates.back().reached_target &&
@@ -138,20 +190,71 @@ void CheckCartPole() {
     Check(!outcome.updates.empty() && !outcome.updates.back().compute_path.empty(),
           "an update says how it ran");
     if (!outcome.updates.empty()) std::printf("CartPole-v1 ran as %s\n", outcome.updates.back().compute_path.c_str());
+    // Every part of the path is named: the networks, Adam, and PPO's three ops
+    if (!outcome.updates.empty()) {
+        const auto& parts = outcome.updates.back().compute_parts;
+        bool named = parts.size() == 5 && parts[0].what == "networks" && parts[1].what == "Adam" &&
+                     parts[2].what == "PPO sample" && parts[3].what == "PPO loss" && parts[4].what == "PPO GAE";
+        Check(named, "the compute path lists the networks, Adam and PPO's sample, loss and GAE");
+        const std::string& path = outcome.updates.back().compute_path;
+        // Parts that run the same way share one entry ("Adam, PPO sample, ...: <provider>")
+        Check(path.find("Adam") != std::string::npos && path.find("PPO sample") != std::string::npos &&
+                  path.find("PPO loss") != std::string::npos && path.find("PPO GAE") != std::string::npos,
+              "and says so in words: " + path);
+        // CYXWIZ_EXPECT_PATH: each of them on the named provider, or the test fails
+        if (g_expected.set && !g_expected.registry)
+            Check(cyxwiz::test::ReportComputePathViolations(
+                      g_expected, cyxwiz::test::ComputePathViolations(parts, g_expected.provider_id), "CartPole-v1"),
+                  "every RL op ran on " + g_expected.provider_id);
+        // CYXWIZ_EXPECT_PATH=registry: the run's record, judged as a Strict +
+        // path run is at its end
+        if (g_expected.registry) {
+            const ComputePathRecord record = JoinComputePathRecord(plan, parts, context, true);
+            std::printf("record (%s on %s): %s\n", record.policy.c_str(), record.requested_device.c_str(),
+                        ComputePathRecordLine(record).c_str());
+            for (const auto& row : record.rows)
+                if (row.counted || row.deviation) std::printf("  %s\n", ComputePathRecordRowText(row).c_str());
+            Check(record.policy == "strict_path" && record.rows.size() >= 5,
+                  "the record is a Strict + path run's, with the networks, Adam and PPO's three ops");
+            Check(cyxwiz::test::ReportComputePathViolations(g_expected, ComputePathRecordViolations(record), "CartPole-v1"),
+                  "the record shows no part off its expected path and no declined call");
+            Check(cyxwiz::test::ReportComputePathViolations(
+                      g_expected, cyxwiz::test::RegistryPathViolations(parts, NeuralTargetOfExecutionContext(context).platform),
+                      "CartPole-v1"),
+                  "every part the registry of record requires on a provider ran there");
+        }
+    }
     if (!outcome.updates.empty())
         std::printf("CartPole-v1: mean return %.1f after %lld steps (%d updates, %.0f s)\n",
                     outcome.updates.back().mean_episode_return, static_cast<long long>(outcome.updates.back().timesteps),
                     outcome.updates.back().update, seconds);
 
-    // The same seeds give the same first updates
+    // The same seeds give the same first updates: bit for bit on the CPU, CUDA and
+    // OpenCL. On oneAPI ArrayFire's a^T b matrix product gives different last bits run
+    // to run (scripts/arrayfire_probes/oneapi_signed_zero, Iris Xe), so there the
+    // updates agree closely: last-bit differences stay near 1e-5 over the updates, and
+    // one near-tie action flipped in a 256-step batch moves a loss by about 4e-3.
     auto short_config = CartPoleConfig(5);
     short_config.total_timesteps = 3 * 8 * 32;
     const auto a = Train(key, 8, short_config, 1e9f, 9);
     const auto b = Train(key, 8, short_config, 1e9f, 9);
+    const bool bitwise = af::getActiveBackend() != AF_BACKEND_ONEAPI;
+    const auto agree = [bitwise](float x, float y) {
+        return bitwise ? x == y : std::fabs(x - y) <= 1e-2f * std::fmax(1e-3f, std::fmax(std::fabs(x), std::fabs(y)));
+    };
     bool same = a.updates.size() == 3 && b.updates.size() == 3;
-    for (size_t i = 0; same && i < 3; ++i)
-        same = a.updates[i].policy_loss == b.updates[i].policy_loss && a.updates[i].value_loss == b.updates[i].value_loss;
-    Check(same, "the same seeds give the same first three updates");
+    std::string losses;
+    for (size_t i = 0; i < 3 && i < a.updates.size() && i < b.updates.size(); ++i) {
+        same = same && agree(a.updates[i].policy_loss, b.updates[i].policy_loss) &&
+               agree(a.updates[i].value_loss, b.updates[i].value_loss);
+        char line[160];
+        std::snprintf(line, sizeof line, " [%.9g %.9g | %.9g %.9g]", a.updates[i].policy_loss, b.updates[i].policy_loss,
+                      a.updates[i].value_loss, b.updates[i].value_loss);
+        losses += line;
+    }
+    Check(same, std::string(bitwise ? "the same seeds give the same first three updates"
+                                    : "the same seeds give closely the same first three updates (oneAPI)") +
+                    " (policy | value loss per update:" + losses + ")");
 
     // Normalised observations and rewards (VecNormalize) train too
     auto normalised = short_config;
@@ -182,7 +285,14 @@ void CheckFallbackMidRun() {
     if (!fused) {
         Check(!provider_on_cuda, "a CUDA run with a provider installed uses the fused kernels: " +
                                      (outcome.updates.empty() ? outcome.error : outcome.updates.front().compute_path));
-        if (!provider_on_cuda)
+        // CYXWIZ_EXPECT_PATH: the fused kernels were required, so there is something to check
+        const bool fused_required =
+            !cyxwiz::test::RequiredProvider(g_expected, GpuOperationFamily::FusedMlp,
+                                            CaptureCurrentNeuralDeviceTarget().platform)
+                 .empty();
+        Check(!fused_required, "CYXWIZ_EXPECT_PATH=" + g_expected.name + ", but the run does not use the fused kernels: " +
+                                   (outcome.updates.empty() ? outcome.error : outcome.updates.front().compute_path));
+        if (!provider_on_cuda && !fused_required)
             std::printf("mid-run provider failure not checked: the run does not use the fused kernels here\n");
         return;
     }
@@ -192,11 +302,208 @@ void CheckFallbackMidRun() {
     const std::string& after = outcome.updates.back().compute_path;
     Check(before.rfind("fused", 0) == 0, "before the failure the run uses the fused kernels: " + before);
     Check(after.find("ArrayFire operations (the fused kernels failed") != std::string::npos &&
-              after.find("optimizers per tensor") != std::string::npos,
+              after.find("Adam: ArrayFire, per tensor") != std::string::npos,
           "after it, each update says it runs on ArrayFire operations: " + after);
+    Check(after.find("turned off for this run after a provider failure") != std::string::npos &&
+              !outcome.updates.back().compute_parts.empty() &&
+              outcome.updates.back().compute_parts.front().reason == "provider_latched",
+          "and that this run's latch turned the provider off (provider_latched): " + after);
     bool finite = true;
     for (const auto& u : outcome.updates) finite = finite && std::isfinite(u.policy_loss) && std::isfinite(u.value_loss);
     Check(finite, "every update's losses stay finite across the fallback");
+}
+
+// On OpenCL, the provider's ceiling (rows x weights) set below CartPole's
+// minibatch: the run plans its networks once, from every call it will send,
+// and never fails a call. Set below the pair's minibatch but above each
+// network's own: the networks run fused one by one. Set below a network's own
+// minibatch (its rollout forwards still under it): the run is on ArrayFire
+// from the start, in the "declined" words with the provider's detail, never
+// "failed" and no latch; Compile's forecast for the same graph says the same.
+void CheckCeilingPlans() {
+#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
+    const NeuralDeviceTarget target = CaptureCurrentNeuralDeviceTarget();
+    if (target.platform != DeviceType::OPENCL || NeuralProviderRegistry::Instance().ListServing(target).empty()) {
+        std::printf("ceiling plans not checked: no OpenCL provider on this device\n");
+        return;
+    }
+    auto config = CartPoleConfig(3);
+    config.total_timesteps = 2 * 8 * 32;
+    const RLTrainingConfiguration graph = CartPolePlanConfig(config, 8);
+    const auto run = [&](size_t ceiling, rl_device::NetworkForecast& forecast) {
+        const OpenclMlpCeilingOverride low(ceiling);
+        forecast = ForecastRLNetworks(graph, target.platform, target.device_id);
+        return Train("cyxwiz.builtin:CartPole-v1", 8, config, 1e9f, 3);
+    };
+    // The pair's minibatch is 2,277,376 rows x weights; the policy's alone
+    // 1,146,880, the value network's 1,130,496
+    rl_device::NetworkForecast split_forecast;
+    const auto split = run(1500000, split_forecast);
+    Check(split.ok && split.updates.size() == 2, "a run with the pair declined trains: " + split.error);
+    if (!split.updates.empty()) {
+        const std::string& path = split.updates.back().compute_path;
+        std::printf("ceiling 1,500,000: %s\n", path.c_str());
+        Check(path.rfind("fused small-network kernels (cyxwiz.opencl-cell)", 0) == 0,
+              "the pair declined, each network taken: the networks run fused, one by one: " + path);
+    }
+    Check(split_forecast.fused && split_forecast.provider_id == "cyxwiz.opencl-cell",
+          "and Compile forecasts them fused: " + split_forecast.why);
+
+    rl_device::NetworkForecast forecast;
+    const auto declined = run(100000, forecast);
+    Check(declined.ok && declined.updates.size() == 2, "a run whose minibatch is declined trains: " + declined.error);
+    if (declined.updates.empty()) return;
+    const auto& last = declined.updates.back();
+    std::printf("ceiling 100,000: %s\n", last.compute_path.c_str());
+    const std::string words = "ArrayFire operations (policy network: cyxwiz.opencl-cell declined this network: this "
+                              "call is 1,146,880 rows x weights; above 100,000 the provider is slower than ArrayFire";
+    Check(declined.updates.front().compute_path.rfind(words, 0) == 0 && last.compute_path.rfind(words, 0) == 0,
+          "from the first update on, the networks are on ArrayFire in the declined words: " + last.compute_path);
+    Check(last.compute_path.find("failed") == std::string::npos &&
+              last.compute_path.find("turned off for this run") == std::string::npos,
+          "a declined call is not a failure and latches nothing: " + last.compute_path);
+    Check(!last.compute_parts.empty() && last.compute_parts.front().reason == "opencl_provider_above_retention_ceiling",
+          "the networks' part carries the provider's reason: " +
+              (last.compute_parts.empty() ? std::string() : last.compute_parts.front().reason));
+    std::printf("forecast: %s\n  %s\n", forecast.why.c_str(), forecast.detail.c_str());
+    Check(!forecast.fused && forecast.reason == "opencl_provider_above_retention_ceiling" &&
+              last.compute_path.rfind("ArrayFire operations (" + forecast.why + ")", 0) == 0,
+          "Compile's forecast names the same network, provider and detail as the run: " + forecast.why);
+#endif
+}
+
+// The values of a set of tensors, by name, read to the host
+std::map<std::string, std::vector<float>> Values(const std::map<std::string, Tensor>& tensors) {
+    std::map<std::string, std::vector<float>> out;
+    for (const auto& [name, tensor] : tensors) {
+        if (tensor.NumElements() == 0) {
+            out[name];
+            continue;
+        }
+        const float* data = tensor.ReadData<float>();
+        out[name].assign(data, data + tensor.NumElements());
+    }
+    return out;
+}
+
+// An optimizer's Adam moments (float tensors), without its per-tensor step
+// counters (compared through step_count)
+std::map<std::string, std::vector<float>> Moments(const OptimizerState& state) {
+    std::map<std::string, Tensor> moments;
+    for (const auto& [key, tensor] : state.tensors)
+        if (key.rfind("first_moment/", 0) == 0 || key.rfind("second_moment/", 0) == 0) moments.emplace(key, tensor);
+    return Values(moments);
+}
+
+bool SameStats(const rl::RunningMeanStd& a, const rl::RunningMeanStd& b) {
+    return a.mean == b.mean && a.var == b.var && a.count == b.count;
+}
+
+// A gradient that becomes NaN (rewards turned NaN from the third update's
+// rollout on) ends the run at update 3 with the reason, and everything the
+// trainer hands over stays as it was after update 2: both networks, the log
+// standard deviations, the three optimizers' state and the observation and
+// reward statistics (which the bad rollout had already learned from). A run of
+// exactly two updates with the same seeds is the reference for the networks
+// and optimizers (bit for bit on the CPU, CUDA and OpenCL; on oneAPI only the
+// step counts are compared); the policy and the statistics are compared with
+// this run's own copy at update 2, on every backend.
+void CheckNonFiniteGradientStops() {
+    auto batch = Make("cyxwiz.builtin:CartPole-v1", 4);
+    if (!batch) return;
+    // after_second / stats_after_second: the policy and its statistics as
+    // CopyPolicy gives them after update 2 of this run
+    const auto run = [&batch](int64_t timesteps, bool nan_after_two, std::map<std::string, std::vector<float>>* after_second,
+                              std::unique_ptr<rl::VecNormalize>* stats_after_second, int& updates, std::string& error,
+                              rl::PpoTrainedState& state, bool& ended_on_nan) {
+        auto config = CartPoleConfig(5);
+        config.total_timesteps = timesteps;
+        config.normalize_observations = true;
+        config.normalize_rewards = true;
+        rl::TrainingEnvironment env = Adapt(batch);
+        auto step = env.step;
+        auto steps = std::make_shared<int>(0);
+        env.step = [step, steps, nan_after_two](const float* actions,
+                                                const cyxwiz::plugin::PluginEnvironmentStepBuffers& out,
+                                                std::string& step_error) {
+            if (!step(actions, out, step_error)) return false;
+            if (nan_after_two && ++*steps > 2 * 32)
+                for (int i = 0; i < 4; ++i) out.rewards[i] = std::numeric_limits<float>::quiet_NaN();
+            return true;
+        };
+        SeedCurrentArrayFireRandomEngine(5);
+        rl::PpoTrainer trainer(std::move(env), Mlp(4, 2, 0.01f), Mlp(4, 1, 1.0f), config);
+        const bool ok = trainer.Train(
+            [&](const rl::PpoUpdateMetrics& m) {
+                updates = m.update;
+                if (m.update != 2 || !after_second) return;
+                rl::PpoPolicyCopy copy;
+                std::string copy_error;
+                Check(trainer.CopyPolicy(copy, copy_error), "the policy copies after update 2: " + copy_error);
+                *after_second = Values(copy.parameters);
+                if (stats_after_second) *stats_after_second = std::move(copy.normalizer);
+            },
+            error);
+        ended_on_nan = trainer.EndedOnNonFiniteGradient();
+        std::string take_error;
+        Check(trainer.TakeTrained(state, take_error), "the networks can be taken: " + take_error);
+        return ok;
+    };
+
+    std::map<std::string, std::vector<float>> after_second;
+    std::unique_ptr<rl::VecNormalize> stats_after_second;
+    int updates = 0;
+    std::string error;
+    rl::PpoTrainedState kept;
+    bool ended_on_nan = false;
+    const bool ok = run(5 * 4 * 32, true, &after_second, &stats_after_second, updates, error, kept, ended_on_nan);
+    Check(!ok && ended_on_nan, "a NaN gradient ends the run: " + error);
+    Check(error.find("gradient became NaN/inf at update 3") != std::string::npos,
+          "the reason names the update: " + error);
+    Check(updates == 2, "update 3 is not reported (" + std::to_string(updates) + " updates)");
+    if (!kept.policy || !kept.value || !kept.normalizer) return;
+    bool finite = true;
+    for (auto* network : {kept.policy.get(), kept.value.get()})
+        for (const auto& [name, values] : Values(network->GetParameters()))
+            for (const float v : values) finite = finite && std::isfinite(v);
+    Check(finite, "the kept networks are finite");
+    Check(!after_second.empty() && Values(kept.policy->GetParameters()) == after_second,
+          "the policy's weights stay as they were after update 2");
+    // The bad rollout's NaN rewards were learned into the reward statistics
+    // before the update failed; on every backend they are as at update 2
+    Check(stats_after_second &&
+              SameStats(kept.normalizer->ObservationStats(), stats_after_second->ObservationStats()) &&
+              SameStats(kept.normalizer->ReturnStats(), stats_after_second->ReturnStats()),
+          "the observation and reward statistics stay as they were after update 2");
+
+    int reference_updates = 0;
+    std::string reference_error;
+    rl::PpoTrainedState reference;
+    bool reference_nan = false;
+    Check(run(2 * 4 * 32, false, nullptr, nullptr, reference_updates, reference_error, reference, reference_nan) &&
+              reference_updates == 2,
+          "a run of two updates is the reference: " + reference_error);
+    if (!reference.value) return;
+
+    bool steps_same = !reference.optimizers.empty() && kept.optimizers.size() == reference.optimizers.size();
+    std::string steps;
+    for (const auto& [name, state] : reference.optimizers) {
+        const int kept_steps = kept.optimizers.count(name) ? kept.optimizers.at(name).step_count : -1;
+        steps_same = steps_same && kept_steps == state.step_count;
+        steps += " " + name + " " + std::to_string(kept_steps) + "/" + std::to_string(state.step_count);
+    }
+    Check(steps_same, "the optimizers' step counts are those after update 2 (kept/reference:" + steps + ")");
+    if (af::getActiveBackend() == AF_BACKEND_ONEAPI) return;  // not bit for bit there (see CheckCartPole)
+
+    Check(Values(kept.value->GetParameters()) == Values(reference.value->GetParameters()),
+          "the value network stays as it was after update 2");
+    Check(Values({{"log_std", kept.log_std}}) == Values({{"log_std", reference.log_std}}),
+          "the log standard deviations stay as they were after update 2");
+    bool optimizers_same = steps_same;
+    for (const auto& [name, state] : reference.optimizers)
+        optimizers_same = optimizers_same && kept.optimizers.count(name) &&
+                          !Moments(state).empty() && Moments(kept.optimizers.at(name)) == Moments(state);
+    Check(optimizers_same, "the optimizers' moments stay as they were after update 2");
 }
 
 void CheckRefusals() {
@@ -248,10 +555,19 @@ void CheckPendulum(const std::filesystem::path& plugin) {
 
 int main(int argc, char** argv) {
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) return EXIT_FAILURE;
+    g_expected = cyxwiz::test::ReadExpectedComputePath();
     CheckRefusals();
+    CheckNonFiniteGradientStops();
     CheckCartPole();
     CheckFallbackMidRun();
+    CheckCeilingPlans();
     if (argc > 1) CheckPendulum(std::filesystem::absolute(argv[1]));
+    // Every joint Adam step the learner made had the tensor count the placement plan asks with
+    if (cyxwiz::rl::JointAdamStepMismatchesForTesting() != 0) {
+        std::printf("FAIL: %lld joint Adam steps differ from the count in rl/joint_adam_steps.h\n",
+                    cyxwiz::rl::JointAdamStepMismatchesForTesting());
+        ++failures;
+    }
     if (failures == 0) std::printf("test_ppo_trainer: all checks passed\n");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

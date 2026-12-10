@@ -1,5 +1,6 @@
 #include "replay_buffer.h"
 
+#include "../device_data_budget.h"
 #include "algorithms/device_random.h"
 
 #include <arrayfire.h>
@@ -35,15 +36,27 @@ ReplayBuffer::ReplayBuffer(int64_t capacity, size_t observation_size, size_t act
       action_size_(action_size) {
     if (capacity < 1) throw std::invalid_argument("The replay buffer needs room for at least one step.");
     if (observation_size < 1 || action_size < 1) throw std::invalid_argument("The replay buffer needs observations and actions.");
+    const auto refuse = [&](const std::string& why) {
+        return std::runtime_error("The replay buffer of " + std::to_string(capacity) + " steps (" + Megabytes(Bytes()) +
+                                  ") does not fit on the training device (" + why + "). Lower Buffer size on the " +
+                                  learner + " node.");
+    };
+    // More than the whole GPU holds: refused before ArrayFire is asked. On
+    // OpenCL such an allocation fails inside ArrayFire's JIT evaluation, which
+    // leaves the thread's JIT state stale (ArrayFire 3.10.0): every later
+    // evaluation on the thread then fails or crashes
+    // (scripts/arrayfire_probes/opencl_failed_eval_state)
+    const uint64_t device_bytes = ActiveDeviceMemoryBytes();
+    const uint64_t row_bytes = Width(observation_size, action_size) * sizeof(float);
+    if (device_bytes > 0 && static_cast<uint64_t>(capacity) > device_bytes / row_bytes)
+        throw refuse("the device has " + Megabytes(device_bytes));
     try {
         table_->rows = af::constant(0.0f, static_cast<dim_t>(capacity),
                                     static_cast<dim_t>(Width(observation_size, action_size)), f32);
         table_->rows.eval();
         af::sync();
     } catch (const std::exception& e) {  // af::exception, or the host's bad_alloc on the CPU device
-        throw std::runtime_error("The replay buffer of " + std::to_string(capacity) + " steps (" + Megabytes(Bytes()) +
-                                 ") does not fit on the training device (" + e.what() +
-                                 "). Lower Buffer size on the " + learner + " node.");
+        throw refuse(e.what());
     }
 }
 

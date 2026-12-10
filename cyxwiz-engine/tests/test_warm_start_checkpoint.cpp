@@ -74,9 +74,20 @@ int main() {
                                                {{"tokenizer_sha256", "abc123"}, {"context", 256}}),
                 "save");
         auto metadata = ReadJson(best / "metadata.json");
+        std::string error;
+        // A format 1.0 checkpoint whose Engine recorded the run's compute path keeps it.
+        {
+            auto with_path = metadata;
+            with_path["compute_path"] = {{"policy", "default"}, {"parts", nlohmann::json::array()}};
+            WriteJson(best / "metadata.json", with_path);
+            const auto opened = OpenCheckpoint(best, error);
+            Require(opened && nlohmann::json::parse(opened->Record().compute_path_json, nullptr, false) ==
+                                  with_path["compute_path"],
+                    "a format 1.0 checkpoint's compute path record is read: " + error);
+            WriteJson(best / "metadata.json", metadata);
+        }
 
         // Weights arrive exactly; the source checkpoint's learning rate is not applied.
-        std::string error;
         auto target = Model(3);
         Require(Weights(*target) != Weights(*source), "fresh model differs before warm start");
         auto loaded = WarmStart(best, target, "abc123", error);
@@ -145,6 +156,9 @@ int main() {
             TrainingCheckpointState state;
             state.identity.run_id = "train-2";
             state.runtime.initialized_from = best.string();
+            // The run's compute path record so far, as the executor sets it before each save
+            state.runtime.compute_path_json =
+                R"({"policy":"strict_path","requested_device":"cuda:0","parts":[{"family":"recurrent","expected":"cyxwiz.nvidia-cublas-cell","ran":"cyxwiz.nvidia-cublas-cell"}]})";
             SequentialExecutableModel executable(target);
             AdamOptimizer optimizer(0.01);
             const fs::path warm = run.parent_path() / "train-2" / TrainingBestCheckpointName(1);
@@ -152,6 +166,12 @@ int main() {
                     "save warm-started: " + error);
             const auto reloaded = OpenCheckpoint(warm, error);
             Require(reloaded && reloaded->Record().initialized_from == best.string(), "provenance round trip: " + error);
+            const auto written = ReadJson(warm / "runtime.json");
+            Require(written.contains("compute_path") && written["compute_path"]["policy"] == "strict_path" &&
+                        written["compute_path"]["parts"][0]["family"] == "recurrent",
+                    "the compute path record is written into the checkpoint's runtime");
+            const auto record = nlohmann::json::parse(reloaded->Record().compute_path_json, nullptr, false);
+            Require(record.is_object() && record == written["compute_path"], "and comes back with the checkpoint");
         }
         // BatchNorm's running statistics are state, not trained: named as
         // such, saved with the weights; a checkpoint from before they were

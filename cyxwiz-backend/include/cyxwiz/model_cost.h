@@ -44,7 +44,7 @@ struct CYXWIZ_API LayerCostInput {
     std::vector<size_t> input, output;
     long long kernel = 0;            // convolutions: the (square / cubic) kernel side
     long long hidden = 0;            // recurrent: hidden size; squeeze-excitation: squeeze width
-    long long stacked = 1;           // recurrent: layers stacked in this one
+    long long stacked = 1;           // recurrent: layers stacked in this one; transformer block: passes (repeat)
     bool bidirectional = false;      // recurrent
     long long heads = 1;             // attention
     long long kv_heads = 0;          // attention: key / value heads (0 = heads)

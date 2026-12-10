@@ -146,6 +146,13 @@ void DataInputDialog::Apply() {
             data_input::FileTypeParam(detected_type_);
         node_->parameters.erase("type");
         node_->parameters["archive_member"] = archive_member_;
+        // A Text file's cut (TOFIX248); other formats do not keep it.
+        if (IsTextFileSource()) {
+            RefreshZipFiles();
+            cyxwiz::WritePlainTextOptions(TextCutOptions(), node_->parameters);
+        } else {
+            for (const char* key : cyxwiz::PlainTextParameterKeys()) node_->parameters.erase(key);
+        }
         node_->parameters["has_header"] = has_header_ ? "true" : "false";
         node_->parameters["delimiter"] = custom_delimiter_;
         node_->parameters["decimal_point"] = std::string(1, decimal_point_);
@@ -280,10 +287,12 @@ void DataInputDialog::Apply() {
     // texts and labels, then calls RegisterTextDataset under its own
     // lock. PollAsyncLoadResult drains the result onto the UI thread
     // on the next frame.
+    // A Text file is cut into a table by the tabular loader (below), with
+    // the reader Train uses; the text loader is for text in a table.
     const bool text_single_ready =
         file_category_ == FileCategory::Text &&
         text_layout_ == TextLayout::SingleFile &&
-        strlen(file_path_) > 0;
+        strlen(file_path_) > 0 && !IsTextFileSource();
     const bool text_corpus_ready =
         file_category_ == FileCategory::Text &&
         text_layout_ == TextLayout::CorpusSubdirs &&
@@ -370,7 +379,7 @@ void DataInputDialog::Apply() {
         return;
     } else if (strlen(file_path_) > 0 &&
                (file_category_ == FileCategory::Tabular ||
-                file_category_ == FileCategory::TimeSeries)) {
+                file_category_ == FileCategory::TimeSeries || IsTextFileSource())) {
         // Tabular / TimeSeries load. All sub-formats (CSV / TSV / TXT /
         // ARFF, Parquet, JSON, Excel, auto-detect) route through
         // TabularLoader, which runs the work on an AsyncTaskManager
@@ -393,7 +402,8 @@ void DataInputDialog::Apply() {
             return;
         }
 
-        auto* loader = cyxwiz::loaders::GetByCategory(file_category_);
+        auto* loader = cyxwiz::loaders::GetByCategory(
+            IsTextFileSource() ? FileCategory::Tabular : file_category_);
         if (!loader) {
             // Defensive — TabularLoader is registered at startup and
             // GetByCategory also routes TimeSeries back to Tabular, so
@@ -467,6 +477,7 @@ void DataInputDialog::Apply() {
 
         ctx.detected_file_type = data_input::FileTypeParam(detected_type_);
         ctx.archive_member = archive_member_;
+        if (IsTextFileSource()) cyxwiz::WritePlainTextOptions(TextCutOptions(), ctx.plain_text_parameters);
         ctx.has_header         = has_header_;
         ctx.delimiter          = custom_delimiter_[0];
         ctx.decimal_point      = decimal_point_;

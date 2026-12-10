@@ -1,5 +1,7 @@
 #include "sac_trainer.h"
 
+#include "joint_adam_steps.h"
+
 #include <cyxwiz/fused_mlp.h>
 #include <cyxwiz/rl/sac.h>
 
@@ -13,7 +15,8 @@ namespace cyxwiz::rl {
 
 // ---------------------------------------------------------------- SacLearner
 
-SacLearner::SacLearner(SacNetworks networks, size_t observation_size, size_t action_size, const SacConfig& config)
+SacLearner::SacLearner(SacNetworks networks, size_t observation_size, size_t action_size, const SacConfig& config,
+                       int copies)
     : networks_(std::move(networks)), observation_size_(observation_size), action_size_(action_size),
       config_(config) {
     if (!networks_.actor || !networks_.q1 || !networks_.q2 || !networks_.q1_target || !networks_.q2_target)
@@ -33,21 +36,20 @@ SacLearner::SacLearner(SacNetworks networks, size_t observation_size, size_t act
     if (config_.ent_coef_auto) ent_coef_optimizer_ = OffPolicyAdam(config_.learning_rate);
 
     // The five networks fused on the device's provider, or none of them (one
-    // path to report)
-    std::string why;
-    actor_fused_ = FuseNetwork(*networks_.actor, why);
-    if (actor_fused_) q1_fused_ = FuseNetwork(*networks_.q1, why);
-    if (q1_fused_) q2_fused_ = FuseNetwork(*networks_.q2, why);
-    if (q2_fused_) q1_target_fused_ = FuseNetwork(*networks_.q1_target, why);
-    if (q1_target_fused_) q2_target_fused_ = FuseNetwork(*networks_.q2_target, why);
-    if (q2_target_fused_) {
-        network_path_ = "fused small-network kernels (" + actor_fused_->ProviderId() + ")";
-    } else {
-        actor_fused_.reset();
-        q1_fused_.reset();
-        q2_fused_.reset();
-        q1_target_fused_.reset();
-        spdlog::debug("SAC: the networks run as ArrayFire operations ({})", why);
+    // path to report), planned once from every call the run sends
+    // (learner_networks.h). The path and its reason are logged by the loop
+    // when the run starts (Info, as PPO logs its own)
+    auto& n = networks_;
+    PlannedNetworks planned =
+        PlanNetworks(SacNetworkCalls(static_cast<size_t>(std::max(copies, 1)), static_cast<size_t>(std::max(config_.batch_size, 1))),
+                     {n.actor.get(), n.q1.get(), n.q2.get(), n.q1_target.get(), n.q2_target.get()});
+    network_route_ = planned.route;
+    if (!planned.fused.empty()) {
+        actor_fused_ = std::move(planned.fused[0]);
+        q1_fused_ = std::move(planned.fused[1]);
+        q2_fused_ = std::move(planned.fused[2]);
+        q1_target_fused_ = std::move(planned.fused[3]);
+        q2_target_fused_ = std::move(planned.fused[4]);
     }
 }
 
@@ -61,7 +63,7 @@ void SacLearner::DropFused(const std::exception& e) {
     q2_fused_.reset();
     q1_target_fused_.reset();
     q2_target_fused_.reset();
-    network_path_ = std::string("ArrayFire operations (the fused kernels failed: ") + e.what() + ")";
+    network_route_ = FailedNetworkRoute(e);
 }
 
 Tensor SacActorActions(IExecutableModel& actor, const Tensor& observations, size_t action_size, const Tensor* noise) {
@@ -196,13 +198,13 @@ SacLearner::ActorPass SacLearner::ActorLayers(const ReplayBuffer::Batch& batch, 
     return p;
 }
 
-void SacLearner::StepOptimizers(const std::vector<OffPolicyUpdate>& updates) {
+void SacLearner::StepOptimizers(const std::vector<OffPolicyUpdate>& updates, size_t planned_tensors) {
     // The entropy weight goes as a loose tensor and comes back the same way
     std::map<std::string, Tensor> ent{{"log_ent_coef", log_ent_coef_}};
     std::vector<OffPolicyUpdate> all = updates;
     for (auto& u : all)
         if (!u.model) u.parameters = &ent;
-    StepOffPolicyOptimizers(all, adam_together_, "SAC");
+    StepOffPolicyOptimizers(all, adam_, "SAC", planned_tensors);
     log_ent_coef_ = ent.at("log_ent_coef");
 }
 
@@ -244,7 +246,11 @@ SacStepLosses SacLearner::Step(const ReplayBuffer::Batch& batch, const Tensor& n
     }
     updates.push_back({q1_optimizer_.get(), n.q1.get(), nullptr, &c.q1_grads});
     updates.push_back({q2_optimizer_.get(), n.q2.get(), nullptr, &c.q2_grads});
-    StepOptimizers(updates);
+    if (critics_adam_tensors_ == 0) {
+        critics_adam_tensors_ = SacCriticsAdamTensors(n.q1->GetParameters().size(), config_.ent_coef_auto);
+        actor_adam_tensors_ = ActorAdamTensors(n.actor->GetParameters().size());
+    }
+    StepOptimizers(updates, critics_adam_tensors_);
 
     // ---- The actor against the updated critics
     ActorPass p;
@@ -260,7 +266,7 @@ SacStepLosses SacLearner::Step(const ReplayBuffer::Batch& batch, const Tensor& n
     if (!done) p = ActorLayers(batch, c, noise_pi, alpha);
     losses.actor_loss = p.loss;
     losses.mean_q = p.mean_q;
-    StepOptimizers({{actor_optimizer_.get(), n.actor.get(), nullptr, &p.grads}});
+    StepOptimizers({{actor_optimizer_.get(), n.actor.get(), nullptr, &p.grads}}, actor_adam_tensors_);
 
     if (update_targets) {
         PolyakUpdate(*n.q1, *n.q1_target, config_.tau);
@@ -335,7 +341,7 @@ bool SacTrainer::CheckSetup(std::string& error) const {
 std::unique_ptr<SacLearner> SacTrainer::MakeLearner(SacNetworks networks) {
     const auto& info = loop_.Environment().info;
     return std::make_unique<SacLearner>(std::move(networks), static_cast<size_t>(info.observation_size),
-                                        static_cast<size_t>(info.action_size), config_);
+                                        static_cast<size_t>(info.action_size), config_, loop_.Environment().count);
 }
 
 void SacTrainer::TakeMore(SacLearner& learner, SacTrainedState& out) { out.log_ent_coef = learner.LogEntCoef(); }

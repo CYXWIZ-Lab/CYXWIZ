@@ -68,7 +68,9 @@ RunFacts Training(const std::vector<Update>& updates) {
     f.target = 100;
     f.running = true;
     f.device = Cpu();
-    f.compute_path = "ArrayFire operations (policy: no neural provider runs this network on cpu), optimizers per tensor";
+    f.compute_path = "ArrayFire operations (NVIDIA provider not installed. Install the CUDA GPU pack.); Adam: ArrayFire, "
+                     "per tensor; PPO sample, PPO loss, PPO GAE: ArrayFire";
+    f.compute_record = "Compute path as expected on the CPU: ArrayFire runs every part.";
     f.reference_label = "SB3 2.7.1, 3 seeds";
     f.reference_now = 118.31;
     f.updates = updates;
@@ -111,6 +113,7 @@ void CheckTraining() {
     Check(h.result.empty() && h.policy_line.empty(), "training: no result yet");
     Same(Detail(h, "Device"), "arrayfire_cpu device 0" + kDot + "Intel" + kDot + "policy Compatibility", "details: device");
     Same(Detail(h, "Computes as"), f.compute_path, "details: compute path");
+    Same(Detail(h, "Expected path"), f.compute_record, "details: the record against the expected path");
     Same(Detail(h, "Updates"), "256 steps each (8 \xC3\x97 32 steps)", "details: updates");
     Same(Detail(h, "Reference"), "SB3 2.7.1, 3 seeds, the same settings: under the Mean return chart", "details: reference");
     Same(Detail(h, "Device note"), "(none)", "details: no device note row when there is none");
@@ -230,10 +233,14 @@ void CheckWhileRunning() {
         Same(h.pill, "Waiting for the GPU", "waiting: pill");
         Same(h.where_line, f.waiting, "waiting: says why");
         Check(h.where_tone == Tone::Caution, "waiting: caution");
+        Check(!h.pause_offered, "waiting: Stop only");
+        f.paused = true;
+        Check(BuildHeader(f).pause_offered, "paused before the wait keeps Resume");
     }
     {
         std::vector<Update> u = Updates();
         RunFacts f = Training(u);
+        Check(BuildHeader(f).pause_offered, "training: Pause offered");
         f.paused = true;
         Same(BuildHeader(f).pill, "Paused", "paused: pill");
     }

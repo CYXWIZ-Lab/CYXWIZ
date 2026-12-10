@@ -7,7 +7,10 @@
 
 namespace {
 
+int g_checks = 0;
+
 void Check(bool condition, const std::string& message) {
+    ++g_checks;
     if (!condition) {
         std::cerr << "FAIL: " << message << '\n';
         std::exit(1);
@@ -242,6 +245,44 @@ void TestVerificationReconcilesWithoutChangingCompatibilityPolicy() {
           "stale evidence must clear local authorization and recommendation");
 }
 
+// The Verification tab shows each GPU route's provider line from the saved
+// evidence: the summary keeps the provider checks and when they were saved.
+void TestProviderChecksReachTheVerificationTab() {
+    cyxwiz::RouteQualificationSnapshot snapshot;
+    snapshot.runtime_set_id = "runtime-v1";
+    snapshot.base_pack_id = "base-v1";
+    snapshot.captured_at = "2026-12-03T23:14:14Z";
+    auto cuda = PassedRoute(cyxwiz::DeviceType::CUDA, 0, "cuda-v1", "NVIDIA GeForce GTX 1050 Ti", 0.5);
+    cyxwiz::ComputePathEvidence check;
+    check.family = "fused_attention";
+    check.provider_id = "cyxwiz.nvidia-cublas-cell";
+    check.status = "shipped";
+    check.result = cyxwiz::ComputePathEvidenceResult::Failed;
+    check.reason = "provider_failed_verification";
+    check.stage = "parity";
+    check.largest_difference = 0.31;
+    check.module_file = "cyxwiz-nvidia-provider.dll";
+    check.module_version = "cyxwiz.nvidia-cublas-cell 0.8.0-conv2d / CUDA runtime 12060";
+    check.module_abi = 4;
+    cuda.compute_paths.push_back(check);
+    snapshot.routes.push_back(cuda);
+    cyxwiz::RuntimeQualificationIdentity active;
+    active.runtime_set_id = "runtime-v1";
+    active.base_pack_id = "base-v1";
+    active.backend_packs.push_back({cyxwiz::DeviceType::CUDA, "cuda-v1"});
+
+    const auto summary = cyxwiz::BuildInstallerVerificationSummary(snapshot, active);
+    Check(summary.captured_at == "2026-12-03T23:14:14Z", "the evidence's time reaches the tab");
+    Check(summary.records.size() == 1 && summary.records[0].compute_paths.size() == 1 &&
+              summary.records[0].compute_paths[0].result == cyxwiz::ComputePathEvidenceResult::Failed &&
+              summary.records[0].compute_paths[0].module_version == check.module_version,
+          "the provider checks reach the tab unchanged");
+    Check(summary.routes.size() == 1 &&
+              summary.routes[0].status == cyxwiz::InstallerRouteVerificationStatus::Passed &&
+              summary.passed_count == 1 && summary.attention_count == 0,
+          "a failed provider check leaves the route passed");
+}
+
 }  // namespace
 
 int main() {
@@ -249,6 +290,7 @@ int main() {
     TestSingleBenchmarkDoesNotClaimFastest();
     TestStaleRuntimeEvidenceIsNotPresentedAsCurrent();
     TestVerificationReconcilesWithoutChangingCompatibilityPolicy();
-    std::cout << "Installer verification summary tests passed\n";
+    TestProviderChecksReachTheVerificationTab();
+    std::cout << "Installer verification summary tests passed (" << g_checks << " checks)\n";
     return 0;
 }

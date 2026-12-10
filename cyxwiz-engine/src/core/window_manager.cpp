@@ -1,4 +1,5 @@
 #include "window_manager.h"
+#include "child_process.h"
 #include <spdlog/spdlog.h>
 #include <filesystem>
 #include <cstdlib>
@@ -157,35 +158,25 @@ std::string WindowManager::GetExecutablePath() {
 bool WindowManager::LaunchProcess(const std::string& executable_path,
                                   const std::vector<std::string>& args) {
 #ifdef _WIN32
-    // Windows: Use CreateProcessA
+    // Windows: CreateProcessW with a command line the child reads back as
+    // exactly these arguments (child_process.h: quotes, and backslashes before
+    // a quote or a trailing one). The narrow strings come from path::string(),
+    // the system code page, so path::wstring() widens them back the same way.
+    std::vector<std::wstring> wide_args;
+    wide_args.reserve(args.size());
+    for (const auto& arg : args) wide_args.push_back(std::filesystem::path(arg).wstring());
+    std::wstring cmdline = WindowsCommandLine(wide_args);
+    const std::wstring application = std::filesystem::path(executable_path).wstring();
 
-    // Build command line string (need to quote paths with spaces)
-    std::string cmdline;
-    for (const auto& arg : args) {
-        if (!cmdline.empty()) {
-            cmdline += " ";
-        }
-        // Quote argument if it contains spaces
-        if (arg.find(' ') != std::string::npos) {
-            cmdline += "\"" + arg + "\"";
-        } else {
-            cmdline += arg;
-        }
-    }
+    spdlog::debug("WindowManager::LaunchProcess - {} argument(s) for {}", args.size(), executable_path);
 
-    spdlog::debug("WindowManager::LaunchProcess - command line: {}", cmdline);
-
-    // CreateProcessA requires a modifiable string
-    std::vector<char> cmdline_buf(cmdline.begin(), cmdline.end());
-    cmdline_buf.push_back('\0');
-
-    STARTUPINFOA si = {};
+    STARTUPINFOW si = {};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
 
-    BOOL success = CreateProcessA(
-        executable_path.c_str(),  // lpApplicationName
-        cmdline_buf.data(),       // lpCommandLine
+    BOOL success = CreateProcessW(
+        application.c_str(),      // lpApplicationName
+        cmdline.data(),           // lpCommandLine (modifiable)
         NULL,                     // lpProcessAttributes
         NULL,                     // lpThreadAttributes
         FALSE,                    // bInheritHandles
@@ -198,7 +189,7 @@ bool WindowManager::LaunchProcess(const std::string& executable_path,
 
     if (!success) {
         DWORD error = GetLastError();
-        spdlog::error("WindowManager::LaunchProcess - CreateProcessA failed with error: {}", error);
+        spdlog::error("WindowManager::LaunchProcess - CreateProcessW failed with error: {}", error);
         return false;
     }
 

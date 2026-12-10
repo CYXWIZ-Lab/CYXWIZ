@@ -10,6 +10,7 @@
 // trained policy (TOFIX195 S5) until the next Start. Engine side: it links the
 // plugin host.
 
+#include "../compute_path_record.h"
 #include "../execution_device_context.h"
 #include "../rl_graph_compile.h"
 #include "ppo_trainer.h"
@@ -66,7 +67,8 @@ public:
     // An off-policy run's reports (SAC's, TD3's or DQN's) since the last call (UI thread)
     std::vector<OffPolicyUpdateMetrics> TakeOffPolicyReports();
 
-    // The policy of the last finished or stopped run (null otherwise)
+    // The policy of the last finished or stopped run, or of a PPO run that
+    // ended on a NaN or infinite gradient (its last good update); null otherwise
     std::shared_ptr<TrainedPolicy> Trained() const;
 
     // Watching the run while it trains (TOFIX212 P5), applied by the worker
@@ -90,11 +92,21 @@ public:
     void PreviewHolds(int& update, long long& steps) const;
 
     // The device the run trains on: the user's route from Preferences >
-    // Devices under the next-run policy, as supervised training resolves it
+    // Devices under the session's execution policy, as supervised training resolves it
     // (run_execution_device). Not valid before the run's preflight.
     ExecutionDeviceContext Device() const;
 
+    // The run's compute path record (compute_path_record.h): per part, what
+    // the registry of record expects on the requested device, what the run's
+    // placement plan placed it on, and what ran so far with the dispatch's
+    // counts. Its plan-only form before the first update; empty before the
+    // run's preflight. After the run it is the run's final record.
+    ComputePathRecord ComputeRecord() const;
+
 private:
+    // Joins the plan with the parts an update reported, as the run's record
+    void FollowComputeRecord(const std::vector<ComputePathPart>& parts, bool ended);
+
     // A copy of the policy for the preview (PPO's policy, SAC's or TD3's actor, DQN's Q network)
     struct PreviewNetworks {
         std::map<std::string, Tensor> parameters;
@@ -144,6 +156,9 @@ private:
     OffPolicyLoop* off_policy_ = nullptr;  // while Run trains SAC, TD3 or DQN
     std::shared_ptr<TrainedPolicy> trained_;
     ExecutionDeviceContext device_;
+    ExecutionPlacementPlan plan_;             // what each part is placed on (rl_placement_plan.h)
+    ComputePathRecord record_;                // the plan joined with what ran so far
+    std::vector<ComputePathPart> last_parts_;  // of the last update
 
     // Watching (P5): the UI's choice, read by the worker
     std::atomic<int> watch_{0};

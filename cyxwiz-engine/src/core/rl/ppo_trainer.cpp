@@ -1,5 +1,7 @@
 #include "ppo_trainer.h"
 
+#include "joint_adam_steps.h"
+
 #include "../optimizer_step.h"
 #include "rl_common.h"
 
@@ -18,6 +20,7 @@
 #include <limits>
 #include <numeric>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz::rl {
@@ -45,6 +48,23 @@ float ExplainedVariance(const std::vector<float>& values, const std::vector<floa
     for (size_t i = 0; i < returns.size(); ++i) residual[i] = static_cast<double>(returns[i]) - values[i];
     const double var_y = variance(y);
     return var_y == 0.0 ? std::numeric_limits<float>::quiet_NaN() : static_cast<float>(1.0 - variance(residual) / var_y);
+}
+
+// How many elements of the tensors are NaN or infinite, counted on the device: one read
+float NonFiniteCount(const std::vector<Tensor>& tensors) {
+    af::array count = af::constant(0.0f, 1);
+    for (const Tensor& t : tensors) {
+        if (t.NumElements() == 0) continue;
+        const af::array a = af::flat(t.GetSemanticArray());
+        count = count + af::count(af::isNaN(a) || af::isInf(a)).as(f32);
+    }
+    return Host(Tensor::FromSemanticArray(count, {1})).at(0);
+}
+
+std::map<std::string, Tensor> Clones(const std::map<std::string, Tensor>& tensors) {
+    std::map<std::string, Tensor> out;
+    for (const auto& [name, tensor] : tensors) out[name] = tensor.Clone();
+    return out;
 }
 
 }  // namespace
@@ -141,6 +161,7 @@ bool PpoTrainer::CheckSetup(std::string& error) const {
 
 bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_update, std::string& error) {
     error.clear();
+    ended_on_nonfinite_gradient_ = false;
     if (!CheckSetup(error)) return false;
     const auto& info = environment_.info;
     const bool discrete = info.discrete_actions;
@@ -174,17 +195,28 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
     // few launches per forward and backward instead of several per layer
     // (TOFIX206 3.2). Otherwise, or when a fused call fails, the layers run
     // as ArrayFire operations.
-    std::string policy_why, value_why;
-    policy_fused_ = FuseNetwork(*policy_, policy_why);
-    value_fused_ = FuseNetwork(*value_, value_why);
-    if (policy_fused_ && value_fused_) {
-        network_path_ = "fused small-network kernels (" + policy_fused_->ProviderId() + ")";
-    } else {
-        policy_fused_.reset();  // both or neither: one path to report
-        value_fused_.reset();
-        network_path_ = "ArrayFire operations (" + (policy_why.empty() ? "value: " + value_why : "policy: " + policy_why) + ")";
+    // What this run's provider calls did, per op, for the compute path each
+    // update reports; the run's own observer (its trace) still sees them all
+    const NeuralDispatchTally tally;
+    // The device family its calls ask for: the run's bound device
+    const DeviceType device = CaptureCurrentNeuralDeviceTarget().platform;
+    // This run's latch for PPO's own ops (sampling, loss, GAE): one that
+    // fails stays on ArrayFire until the run ends, as a fused network and the
+    // joint Adam step do. The next run starts on the provider again.
+    const ScopedPpoProviderRun ppo_run;
+    // Planned once from every call the run sends (learner_networks.h): both
+    // networks in one launch, one by one when the provider declines the pair,
+    // or both on ArrayFire (one path to report)
+    PlannedNetworks planned = PlanNetworks(PpoNetworkCalls(n, steps, static_cast<size_t>(config_.batch_size)),
+                                           {policy_.get(), value_.get()});
+    network_route_ = planned.route;
+    policy_fused_.reset();
+    value_fused_.reset();
+    if (!planned.fused.empty()) {
+        policy_fused_ = std::move(planned.fused[0]);
+        value_fused_ = std::move(planned.fused[1]);
     }
-    spdlog::info("PPO: the networks run as {}", network_path_);
+    spdlog::info("PPO: the networks run as {}", network_route_.text);
     const auto forward = [this](IExecutableModel& model, std::unique_ptr<FusedMlp>& fused, const Tensor& x,
                                 bool keep) -> Tensor {
         if (fused) {
@@ -194,7 +226,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                 RethrowProviderRouteError(e);
                 spdlog::warn("PPO: the fused network failed ({}); ArrayFire operations from now on", e.what());
                 fused.reset();  // this network only: its forward and backward stay on one path
-                network_path_ = std::string("ArrayFire operations (the fused kernels failed: ") + e.what() + ")";
+                network_route_ = FailedNetworkRoute(e);
             }
         }
         return model.Forward(x);
@@ -205,7 +237,9 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
     auto* policy_adam = dynamic_cast<AdamOptimizer*>(policy_optimizer_.get());
     auto* value_adam = dynamic_cast<AdamOptimizer*>(value_optimizer_.get());
     auto* log_std_adam = dynamic_cast<AdamOptimizer*>(log_std_optimizer_.get());
-    bool adam_together = policy_adam && value_adam && log_std_adam;
+    AdamRoute adam_route;
+    adam_route.together = policy_adam && value_adam && log_std_adam;
+    if (!adam_route.together) adam_route.why = "only plain Adam steps together";
     // x: the minibatch's input, to run the layers' own forward when the
     // fused backward fails (the layers have no forward of it cached)
     const auto backward = [this](IExecutableModel& model, std::unique_ptr<FusedMlp>& fused, const Tensor& x,
@@ -217,7 +251,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                 RethrowProviderRouteError(e);
                 spdlog::warn("PPO: the fused network failed ({}); ArrayFire operations from now on", e.what());
                 fused.reset();
-                network_path_ = std::string("ArrayFire operations (the fused kernels failed: ") + e.what() + ")";
+                network_route_ = FailedNetworkRoute(e);
                 model.Forward(x);
             }
         }
@@ -226,9 +260,10 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
     };
     // Both networks over the same rows (the rollout's observations, a
     // minibatch): one launch forward and two backward for the two when both
-    // are fused (TOFIX206 3.2 B2). A failed pair call leaves each network on
-    // its own launches (and its own fallback) from then on.
-    bool pair_ok = true;
+    // are fused (TOFIX206 3.2 B2), unless the plan sends them one by one. A
+    // failed pair call leaves each network on its own launches (and its own
+    // fallback) from then on.
+    bool pair_ok = !planned.one_by_one;
     const auto unpair = [&pair_ok](const std::exception& e) {
         RethrowProviderRouteError(e);
         spdlog::warn("PPO: the two networks in one launch failed ({}); one network per launch from now on", e.what());
@@ -262,6 +297,10 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
         if (!environment_.reset(config_.seed, obs.data(), error)) return false;
         normalizer_->Reset(obs.data());
         while (metrics.timesteps < config_.total_timesteps && !stop_) {
+            // The observation statistics before this update's rollout learns
+            // from it: a non-finite gradient in the update puts them back with
+            // the networks (the rollout's NaN observations or rewards are in them)
+            const VecNormalize normalizer_before = *normalizer_;
             const auto update_start = std::chrono::steady_clock::now();
             double paused_seconds = 0.0;  // left out of the update's speed
             policy_->SetTraining(false);
@@ -369,6 +408,27 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
             }
             const af::array orders_device(static_cast<dim_t>(orders.size()), orders.data());
 
+            // ---- The networks and optimizers as this update starts, copied: a
+            // non-finite gradient in it puts them back (the weights stay at
+            // the last good update)
+            const auto policy_before = Clones(policy_->GetParameters());
+            const auto value_before = Clones(value_->GetParameters());
+            const Tensor log_std_before = log_std_.Clone();
+            std::map<std::string, OptimizerState> optimizers_before;
+            {
+                std::string export_error;
+                const std::pair<const char*, Optimizer*> optimizers[] = {
+                    {"policy", policy_optimizer_.get()}, {"value", value_optimizer_.get()}, {"log_std", log_std_optimizer_.get()}};
+                for (const auto& [name, optimizer] : optimizers) {
+                    OptimizerState& state = optimizers_before[name];
+                    if (!optimizer->ExportState(state, export_error)) {
+                        error = std::string("PPO: the ") + name + " optimizer's state cannot be kept: " + export_error;
+                        return false;
+                    }
+                    for (auto& [key, tensor] : state.tensors) tensor = tensor.Clone();
+                }
+            }
+
             // ---- K epochs of minibatches
             policy_->SetTraining(true);
             value_->SetTraining(true);
@@ -401,13 +461,17 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                     std::map<std::string, Tensor> log_std_grads;
                     if (!discrete) log_std_grads["log_std"] = r.grad_log_std;
                     bool stepped = false;
-                    if (adam_together) {
+                    if (adam_route.together) {
                         auto policy_params = policy_->GetParameters();
                         auto value_params = value_->GetParameters();
                         std::map<std::string, Tensor> log_std_params{{"log_std", log_std_}};
                         std::vector<AdamOptimizer::Group> groups{{policy_adam, &policy_params, &policy_grads},
                                                                  {value_adam, &value_params, &value_grads}};
                         if (!discrete) groups.push_back({log_std_adam, &log_std_params, &log_std_grads});
+                        // The step it makes against the count the placement plan asks with
+                        NoteJointAdamStep("PPO",
+                                          policy_grads.size() + value_grads.size() + (discrete ? 0 : log_std_grads.size()),
+                                          PpoAdamTensors(policy_params.size(), value_params.size(), !discrete));
                         std::string why;
                         if (AdamOptimizer::StepTogether(groups, config_.max_grad_norm, why)) {
                             policy_->SetParameters(policy_params);
@@ -415,7 +479,8 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                             if (!discrete) log_std_ = log_std_params.at("log_std");
                             stepped = true;
                         } else {
-                            adam_together = false;
+                            adam_route.together = false;
+                            adam_route.why = why;
                             spdlog::info("PPO: the optimizers step per tensor ({})", why);
                         }
                     }
@@ -445,9 +510,54 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                 }
             }
 
+            // A NaN or infinite gradient norm ends the run, as a non-finite
+            // loss ends a supervised one. The weights are checked once per
+            // update, not each minibatch's norm (no read per minibatch): with
+            // Adam a non-finite gradient always leaves a non-finite weight
+            // (inf / sqrt(inf) is NaN; the clip of an infinite norm scales the
+            // infinite element by 0), and a finite one never does.
+            if (minibatches > 0) {
+                std::vector<Tensor> weights{log_std_};
+                for (IExecutableModel* network : {policy_.get(), value_.get()})
+                    for (const auto& [name, tensor] : network->GetParameters()) weights.push_back(tensor);
+                if (NonFiniteCount(weights) > 0.0f) {
+                    policy_->SetParameters(policy_before);
+                    value_->SetParameters(value_before);
+                    log_std_ = log_std_before;
+                    *normalizer_ = normalizer_before;
+                    std::string import_error;
+                    if (!policy_optimizer_->ImportState(optimizers_before.at("policy"), import_error) ||
+                        !value_optimizer_->ImportState(optimizers_before.at("value"), import_error) ||
+                        !log_std_optimizer_->ImportState(optimizers_before.at("log_std"), import_error))
+                        spdlog::warn("PPO: the optimizers' state was not put back: {}", import_error);
+                    const int bad = metrics.update + 1;
+                    error = "The gradient became NaN/inf at update " + std::to_string(bad) + "; the networks stay " +
+                            (bad == 1 ? std::string("as they started")
+                                      : "as they were after update " + std::to_string(bad - 1)) +
+                            " (a learning rate too high, or NaN or infinite rewards or observations).";
+                    ended_on_nonfinite_gradient_ = true;
+                    return false;
+                }
+            }
             if (stop_) break;  // a stopped update is not reported as one
             ++metrics.update;
-            metrics.compute_path = network_path_ + (adam_together ? "" : ", optimizers per tensor");
+            // The path as it ran: the networks, then each op with the provider
+            // the dispatch counted for it, or ArrayFire with the reason
+            {
+                // After an update the optimizers have stepped: the Adam part is known
+                std::vector<ComputePathPart> ops;
+                if (const auto adam = AdamPart(tally, device, adam_route)) ops.push_back(*adam);
+                const std::pair<const char*, NeuralOp> ppo_ops[] = {
+                    {"PPO sample", NeuralOp::PpoSample}, {"PPO loss", NeuralOp::PpoLoss}, {"PPO GAE", NeuralOp::PpoGae}};
+                for (int k = 0; k < 3; ++k) {
+                    ComputePathPart part = DispatchedPart(ppo_ops[k].first, tally, "PPO", ppo_ops[k].second, device);
+                    if (ppo_run.IsOff(k)) MarkProviderLatched(part);  // this run's latch turned it off
+                    ops.push_back(std::move(part));
+                }
+                metrics.compute_path = FormatComputePath(network_route_, ops);
+                metrics.compute_parts = ComputePathParts(network_route_, ops, tally, device);
+                metrics.missing_provider = network_route_.missing_provider;
+            }
             if (minibatches > 0) {  // the minibatches' mean, and the last one's loss
                 const PpoLossStatistics mean = ReadPpoLossStatistics(statistics_sum, static_cast<float>(minibatches));
                 metrics.policy_loss = mean.policy_loss;

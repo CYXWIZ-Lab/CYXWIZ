@@ -148,6 +148,7 @@ std::string Duration(double seconds) {
 Header BuildHeader(const RunFacts& f) {
     Header h;
     h.state = StateOf(f);
+    h.pause_offered = f.paused || f.waiting.empty();
     const Update* last = Last(f);
     const double steps = last ? last->steps : 0.0;
     const std::string of_total = Thousands(steps) + " of " + Thousands(static_cast<double>(f.total_steps)) + " steps";
@@ -247,6 +248,7 @@ Header BuildHeader(const RunFacts& f) {
     // Run details: the codes behind the lines above
     if (f.device.valid) h.details.push_back({"Device", rl_device::DeviceRoute(f.device)});
     if (!f.compute_path.empty()) h.details.push_back({"Computes as", f.compute_path});
+    if (!f.compute_record.empty()) h.details.push_back({"Expected path", f.compute_record});
     if (last && last->steps > 0 && f.off_policy) {
         // A report every so many steps; the gradient steps per environment step
         h.details.push_back({"Reports", "every " + Thousands(f.updates.front().steps) + " steps"});

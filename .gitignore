@@ -22,6 +22,7 @@ cmake_install.cmake
 !cmake/*.cmake
 !cmake/sdk/*.cmake
 !tests/smoke/run_oneapi_operation_matrix.cmake
+!vcpkg-ports/**/*.cmake
 
 # Compiled files
 *.o
@@ -164,6 +165,8 @@ install-solana*.ps1
 /examples/startup_scripts/
 /examples/cyxgraph/Sentiment analysis/sentiment/
 /examples/cyxgraph/Sentiment analysis/fitted_state.cyxstate.json
+# Downloaded by examples/datasets/make_speech_sentiment.py (CREMA-D); never committed.
+/examples/datasets/speech_sentiment/
 /scripts/token-metadata/
 /plugins/simulation/mujoco/mujoco-*.zip
 /engine_todo.md

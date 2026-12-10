@@ -81,8 +81,8 @@ KMeansRun RunLloyd(const af::array& data, af::array centers, int max_iter, doubl
 af::array RandomRows(const af::array& data, int k, af::randomEngine& engine) {
     af::array keys, order;
     SortWithIndex(keys, order, af::randu(data.dims(0), f32, engine));
-    const af::array chosen = order(af::seq(0, k - 1));
-    return data(chosen, af::span);
+    // af::lookup, not data(index slice, span): see arrayfire_indexed.h
+    return af::lookup(data, order(af::seq(0, k - 1)), 0);
 }
 
 }  // namespace

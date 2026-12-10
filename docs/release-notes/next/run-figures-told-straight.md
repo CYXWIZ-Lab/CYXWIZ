@@ -1,6 +1,6 @@
 kind: fixed
 area: training
-page: usage/training_dashboard.md
+page: main-window/training-dashboard.md
 
 A few run figures now tell the truth.
 - **Samples per second:** the Dashboard and the log time the training pass alone; the validation pass used to be counted in its time, so the rate read low.

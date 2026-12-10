@@ -1,5 +1,7 @@
 #include "rl_device_presentation.h"
 
+#include "execution_policy.h"
+
 #include <algorithm>
 
 namespace cyxwiz::rl_device {
@@ -17,18 +19,11 @@ std::string Join(const std::vector<int>& units) {
 }
 
 std::string PolicyWord(const std::string& policy) {
-    return policy == "strict" ? "Strict" : policy == "compatibility" ? "Compatibility" : policy;
+    const auto parsed = ParseExecutionPolicy(policy);
+    return parsed ? std::string(ExecutionPolicyWord(*parsed)) : policy;
 }
 
 }  // namespace
-
-std::string BackendWord(const std::string& backend) {
-    if (backend == "arrayfire_cpu") return "CPU";
-    if (backend == "arrayfire_cuda") return "CUDA";
-    if (backend == "arrayfire_opencl") return "OpenCL";
-    if (backend == "arrayfire_oneapi") return "oneAPI";
-    return backend;
-}
 
 std::string DeviceRoute(const RunDevice& d) {
     if (!d.valid) return {};
@@ -58,24 +53,51 @@ std::string Widths(const std::vector<int>& policy_units, const std::vector<int>&
     return p == v ? p : p + " and " + v;
 }
 
+namespace {
+
+// "The networks run as ArrayFire operations on CUDA, not as fused kernels: NVIDIA provider not installed. Install ..."
+std::string MissingProviderLine(const std::string& backend_word, const std::string& missing_provider) {
+    return "The networks run as ArrayFire operations on " + backend_word + ", not as fused kernels: " + missing_provider;
+}
+
+}  // namespace
+
 std::string CompileAdvice(const std::string& backend_word, const std::vector<int>& policy_units,
-                          const std::vector<int>& value_units, bool fused_expected) {
-    if (fused_expected || backend_word.empty() || backend_word == "CPU" || !SmallNetworks(policy_units, value_units))
-        return {};
-    return "Small networks (" + Widths(policy_units, value_units) + ") " + kDriverReason + " Training uses " +
-           backend_word + ", as chosen in Preferences > Devices.";
+                          const std::vector<int>& value_units, const NetworkForecast& forecast, bool path_required) {
+    if (backend_word.empty() || backend_word == "CPU") return {};
+    const std::string chosen = " Training uses " + backend_word + ", as chosen in Preferences > Devices.";
+    if (forecast.fused)
+        return "The networks run as fused small-network kernels on " + forecast.provider_id + "." + chosen;
+    // Under Strict + path such a run does not start
+    const std::string refused =
+        path_required ? " The policy Strict + path refuses this run until the networks run on the provider."
+                      : std::string();
+    // A missing provider is the cause and has its own remedy: the
+    // small-network advice would name the wrong one
+    if (!forecast.missing_provider.empty())
+        return MissingProviderLine(backend_word, forecast.missing_provider) + chosen + refused;
+    std::string text = "The networks run as ArrayFire operations on " + backend_word +
+                       (forecast.why.empty() ? std::string() : ": " + forecast.why) + ".";
+    if (SmallNetworks(policy_units, value_units) && !path_required)
+        text += " Small networks (" + Widths(policy_units, value_units) + ") " + kDriverReason;
+    return text + chosen + refused;
 }
 
 std::string DashboardNote(const RunDevice& d, const std::vector<int>& policy_units,
-                          const std::vector<int>& value_units, const std::string& compute_path) {
+                          const std::vector<int>& value_units, const std::string& compute_path,
+                          const std::string& missing_provider) {
     if (!d.valid) return {};
     if (d.fallback)
         return "Trained on the " + BackendWord(d.effective_backend) + ": the chosen " +
                BackendWord(d.requested_backend) +
                " device failed its check, and the Compatibility policy fell back. Strict would have refused the "
                "run instead.";
-    if (BackendWord(d.effective_backend) == "CPU" || !SmallNetworks(policy_units, value_units)) return {};
+    const std::string backend = BackendWord(d.effective_backend);
+    if (backend == "CPU") return {};
     if (compute_path.empty() || compute_path.rfind("fused", 0) == 0) return {};  // not known yet, or no launch cost
+    // The cause first: a missing provider is not a matter of network size
+    if (!missing_provider.empty()) return MissingProviderLine(backend, missing_provider);
+    if (!SmallNetworks(policy_units, value_units)) return {};
     return "Small networks (" + Widths(policy_units, value_units) + ") " + kDriverReason +
            " Preferences > Devices chooses where training runs.";
 }

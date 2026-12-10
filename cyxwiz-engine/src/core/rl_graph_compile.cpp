@@ -1,11 +1,14 @@
 #include "rl_graph_compile.h"
 
 #include "rl_graph_presentation.h"
+#include "rl/learner_networks.h"
 
 #include <cyxwiz/error_codes.h>
+#include <cyxwiz/fused_mlp.h>
 #include <cyxwiz/neural_provider.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <mutex>
 #include <set>
@@ -170,46 +173,83 @@ int RLBatchSize(const RLTrainingConfiguration& c) {
 
 }  // namespace
 
-bool FusedNetworksExpected(const RLTrainingConfiguration& config, DeviceType platform, int device_id) {
-    if (platform == DeviceType::CPU) return false;
+rl_device::NetworkForecast ForecastRLNetworks(const RLTrainingConfiguration& config, DeviceType platform,
+                                              int device_id) {
+    rl_device::NetworkForecast forecast;
+    if (platform == DeviceType::CPU) {
+        const NeuralProviderAbsence absence = WhyNoNeuralProviderServes({platform, device_id}, NeuralOp::MlpForward);
+        forecast.why = absence.name;
+        forecast.reason = BackendFallbackReasonName(absence.reason);
+        forecast.detail = absence.Sentence();
+        return forecast;
+    }
+    // The networks and every call the run will send them, as the learner
+    // plans its run (learner_networks.h): the same questions, so the
+    // forecast and the run cannot disagree
+    const size_t copies = static_cast<size_t>(std::max(config.copies, 1));
+    const size_t batch = static_cast<size_t>(std::max(RLBatchSize(config), 1));
+    rl::LearnerNetworks learner;
+    switch (config.algorithm) {
+        case RLAlgorithm::SAC: learner = rl::SacNetworkCalls(copies, batch); break;
+        case RLAlgorithm::TD3: learner = rl::Td3NetworkCalls(copies, batch); break;
+        case RLAlgorithm::DQN: learner = rl::DqnNetworkCalls(copies, batch); break;
+        case RLAlgorithm::PPO:
+            learner = rl::PpoNetworkCalls(copies, static_cast<size_t>(std::max(config.ppo.n_steps, 1)), batch);
+            break;
+    }
     const bool sac = config.algorithm == RLAlgorithm::SAC;
     const size_t observations = std::max<size_t>(config.observation_size, 1);
     const size_t actions = std::max<size_t>(config.policy_outputs, 1);
-    // PPO: the policy (logits or means) and the value network. SAC: the actor
-    // (mean and log std per action); TD3: the actor (one action each); both
-    // with the Q network on [observation | action] (its twin and the targets
-    // are the same chain). DQN: the Q network, one value per choice (its
-    // target the same chain).
-    struct Network {
-        const std::vector<CompiledLayer>* layers;
-        size_t inputs, outputs;
-    };
-    std::vector<Network> networks;
-    if (config.algorithm == RLAlgorithm::DQN) {
-        networks.push_back({&config.q_layers, observations, actions});
-    } else {
-        networks.push_back({&config.policy_layers, observations, sac ? 2 * actions : actions});
-        networks.push_back(UsesTwinQ(config.algorithm) ? Network{&config.q_layers, observations + actions, 1}
-                                                       : Network{&config.value_layers, observations, 1});
+    // Each network's chain from its role: the policy (logits or means; SAC's
+    // actor a mean and a log std per action), PPO's value network, a Q
+    // network (SAC's and TD3's on [observation | action], one value; DQN's on
+    // the observation, one value per choice)
+    std::vector<NeuralOpRequest> chains;
+    for (const rl::NetworkRole role : learner.roles) {
+        const std::vector<CompiledLayer>* layers = &config.policy_layers;
+        size_t inputs = observations, outputs = sac ? 2 * actions : actions;
+        if (role == rl::NetworkRole::Value) {
+            layers = &config.value_layers;
+            outputs = 1;
+        } else if (role == rl::NetworkRole::Q) {
+            layers = &config.q_layers;
+            if (UsesTwinQ(config.algorithm)) {
+                inputs = observations + actions;
+                outputs = 1;
+            }
+        }
+        NeuralOpRequest chain;
+        if (!MlpChain(*layers, inputs, outputs, chain.mlp_layers, chain.mlp_widths, chain.mlp_activations,
+                      chain.mlp_negative_slope, chain.mlp_elu_alpha)) {
+            forecast.why = "a network is not a chain of Dense layers and fused activations";
+            forecast.not_a_chain = true;
+            return forecast;
+        }
+        chains.push_back(chain);
     }
-    const int batch = RLBatchSize(config);
-    for (const auto& n : networks) {
-        NeuralOpRequest r;
-        r.op = NeuralOp::MlpForward;
-        r.target.platform = platform;
-        r.target.device_id = device_id;
-        r.device_resident = true;
-        r.dtype = DataType::Float32;
-        r.batch = 1;
-        if (!MlpChain(*n.layers, n.inputs, n.outputs, r.mlp_layers, r.mlp_widths, r.mlp_activations,
-                      r.mlp_negative_slope, r.mlp_elu_alpha))
-            return false;
-        if (!NeuralProviderRegistry::Instance().FindSupporting(r)) return false;
-        r.op = NeuralOp::MlpBackward;  // the minibatch's backward, with its row limit
-        r.batch = static_cast<size_t>(std::max(batch, 1));
-        if (!NeuralProviderRegistry::Instance().FindSupporting(r)) return false;
+    const FusedMlp::Plan plan = FusedMlp::PlanChains(chains, learner.calls, {platform, device_id}, learner.one_by_one);
+    if (plan.launch != FusedMlp::Plan::Launch::ArrayFire) {
+        forecast.fused = true;
+        forecast.provider_id = plan.provider_id;
+        return forecast;
     }
-    return true;
+    // Why not: none serves the device (missing, or none offered), or the one
+    // that does declines a call, in the run's words
+    const FusedMlp::Refusal& refusal = plan.refusal;
+    forecast.reason = refusal.reason;
+    if (refusal.no_provider) {
+        if (refusal.absence.fixable) forecast.missing_provider = refusal.absence.Sentence();
+        else forecast.why = refusal.absence.name;
+        forecast.detail = refusal.absence.Sentence();
+        return forecast;
+    }
+    const std::string which = rl::NetworksNamed(learner, plan.refused);
+    forecast.why = which.empty() ? refusal.text : which + ": " + refusal.text;
+    const auto serving = NeuralProviderRegistry::Instance().ListServing({platform, device_id});
+    std::string who = serving.empty() ? std::string() : ComputeProviderDisplayName(serving.front()->ProviderId());
+    if (!who.empty()) who[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(who[0])));
+    forecast.detail = who + " does not take the " + which + ": " + plan.detail + ".";
+    return forecast;
 }
 
 bool IsRLLearnerNode(gui::NodeType type) {

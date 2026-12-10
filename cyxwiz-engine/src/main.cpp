@@ -3,6 +3,7 @@
 #include "runtime_layout.h"
 #include "backend_pack_platform.h"
 #include "plugin/plugin_manager.h"
+#include "plugin/plugin_pack_trust.h"
 #include "plugin/plugin_data_formats.h"
 #include "plugin/plugin_session.h"
 #include "plugin/engine_plugin_context.h"
@@ -15,6 +16,7 @@
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include "core/runtime_log_sink.h"
 #include "core/arrayfire_backend_discovery_isolation.h"
+#include "core/compute_path_evidence.h"
 #include "core/compute_runtime_config.h"
 #include "core/compute_runtime_paths.h"
 #include "core/execution_device_preferences.h"
@@ -22,6 +24,8 @@
 #include "core/route_qualification_snapshot.h"
 #include "core/python_package_smoke.h"
 #include "core/user_folders.h"
+#include "core/engine_instance.h"
+#include "core/settings_folder_move.h"
 #include "gui/node_editor.h"
 #include <imgui.h>
 #include <imnodes.h>
@@ -95,15 +99,6 @@ bool IsPackageSmokeRequested(int argc, char** argv) {
 const char* EnvironmentValue(const char* name) {
     const char* value = std::getenv(name);
     return value != nullptr ? value : "";
-}
-
-std::filesystem::path EnvironmentRuntimeRoot() {
-#ifdef _WIN32
-    const auto* value = ::_wgetenv(L"CYXWIZ_ACTIVE_RUNTIME_ROOT");
-    return value ? std::filesystem::path(value) : std::filesystem::path{};
-#else
-    return EnvironmentValue("CYXWIZ_ACTIVE_RUNTIME_ROOT");
-#endif
 }
 
 int RunPackageSmoke() {
@@ -199,7 +194,7 @@ int main(int argc, char** argv) {
     std::string ownership_error;
     if (!cyxwiz::runtime::AcquirePackagedEngineOwnership(
             cyxwiz::core::ExecutableDirectory() / cyxwiz::runtime::CurrentEngineExecutableName(),
-            EnvironmentRuntimeRoot(), engine_ownership, ownership_error)) {
+            cyxwiz::ActiveRuntimeRootFromEnvironment(), engine_ownership, ownership_error)) {
         std::cerr << "CyxWiz Engine launch is blocked: " << ownership_error << '\n';
         return 78;
     }
@@ -237,9 +232,22 @@ int main(int argc, char** argv) {
     const bool bytecode_set =
         !run_files.installed || cyxwiz::SetPythonBytecodeEnvironment(cyxwiz::PythonBytecodeDir());
 
-    // Logging: the console, the Console panel and engine_log.txt. Without a
+    // Which running Engine this is (core/engine_instance.h): the first keeps
+    // engine_log.txt and writes the layout; a second running at the same time
+    // writes engine_log-2.txt and only reads the layout. Held until exit.
+    static cyxwiz::core::EngineInstanceLock instance_lock;
+    std::string instance_problem;  // logged once the logger exists
+    int instance = 1;
+    if (!run_files.log_dir.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(run_files.log_dir, ec);
+        instance = instance_lock.Acquire(run_files.log_dir, instance_problem);
+    }
+    cyxwiz::core::SetEngineInstanceNumber(instance);
+
+    // Logging: the console, the Console panel and this Engine's log file. Without a
     // writable log folder the Engine still runs and says why it has no file.
-    const auto log_path = cyxwiz::UserFile(run_files.log_dir, "engine_log.txt");
+    const auto log_path = cyxwiz::UserFile(run_files.log_dir, cyxwiz::core::EngineInstanceLogName(instance));
     std::string log_file_problem;
     try {
         std::vector<spdlog::sink_ptr> sinks;
@@ -250,9 +258,10 @@ int main(int argc, char** argv) {
             std::filesystem::create_directories(run_files.log_dir, ec);
             // Keep the last five launches (TOFIX159 D7): engine_log.txt is this one,
             // engine_log.1.txt the one before, ... engine_log.4.txt the oldest. A
-            // crashed launch's log survives the restart that follows it.
-            const auto numbered = [&run_files](int n) {
-                return run_files.log_dir / ("engine_log." + std::to_string(n) + ".txt");
+            // crashed launch's log survives the restart that follows it. A second
+            // running Engine keeps its own five (engine_log-2.txt, engine_log-2.1.txt, ...).
+            const auto numbered = [&run_files, instance](int n) {
+                return run_files.log_dir / cyxwiz::core::EngineInstanceOlderLogName(instance, n);
             };
             std::filesystem::remove(numbered(4), ec);
             for (int n = 3; n >= 1; --n) std::filesystem::rename(numbered(n), numbered(n + 1), ec);
@@ -270,6 +279,8 @@ int main(int argc, char** argv) {
         logger->set_level(spdlog::level::info);
         spdlog::set_default_logger(logger);
         spdlog::flush_on(spdlog::level::info);
+        // The backend's lines go to the same sinks, at the same level.
+        cyxwiz::UseHostLogger(logger);
     } catch (const spdlog::spdlog_ex& ex) {
         std::cerr << "Log initialization failed: " << ex.what() << std::endl;
     }
@@ -305,9 +316,22 @@ int main(int argc, char** argv) {
     }
     if (!bytecode_set)
         spdlog::warn("Python's bytecode folder could not be set; Python may write __pycache__ beside its files");
+    // One settings folder on Linux and macOS (~/.cyxwiz): what an older Engine
+    // kept elsewhere moves once, before the sign-in and recent projects are
+    // read. Only the first running Engine moves (a second never races it).
+    if (instance <= 1)
+        for (const auto& line : cyxwiz::core::MoveLegacySettingsFiles(cyxwiz::core::LegacySettingsFiles(
+                 cyxwiz::CurrentUserFolderPlatform(), cyxwiz::user_folders_detail::CurrentEnvironment())))
+            spdlog::info("{}", line);
     spdlog::debug("Launch working directory: {}", launch_cwd.string());
 
     spdlog::info("Starting CyxWiz Engine {} from {}", cyxwiz::GetVersionString(), exe_dir.string());
+    if (!instance_problem.empty())
+        spdlog::warn("This Engine could not tell whether another one runs ({}); it uses engine_log.txt and the layout",
+                     instance_problem);
+    else if (instance > 1)
+        spdlog::info("Another Engine is running: this one is number {}, logs to {} and does not save the layout",
+                     instance, log_path.filename().string());
     if (log_file_problem.empty()) {
         spdlog::debug("Engine log: {}", log_path.string());
     } else {
@@ -397,6 +421,9 @@ int main(int argc, char** argv) {
     // The devices: one line each at Debug with its backend and index (the
     // number used to be the backend's enum value); one count per backend at Info.
     auto devices = cyxwiz::Device::GetAvailableDevices();
+    // The saved choice resolved against them now, so the first Compile and
+    // the ones after it report the same device
+    cyxwiz::RefreshExecutionRouteResolution(devices);
     std::map<std::string, int> per_backend;
     for (const auto& device : devices) {
         const std::string backend = cyxwiz::ExecutionDeviceSelectionBackendName(device.type);
@@ -407,6 +434,13 @@ int main(int argc, char** argv) {
     for (const auto& [backend, count] : per_backend)
         counts += (counts.empty() ? "" : ", ") + backend + " " + std::to_string(count);
     spdlog::info("Compute devices: {} ({})", devices.size(), counts);
+
+    // Verify's provider checks, for the provider modules loaded now: a
+    // provider whose check failed on a device is left out there
+    if (const auto snapshot = cyxwiz::GetRouteQualificationSnapshot()) {
+        const auto applied = cyxwiz::ApplyComputePathEvidence(*snapshot, devices);
+        if (!applied.entries.empty()) spdlog::info("{}", applied.OutcomeLine());
+    }
 
     // Create and run application
     try {
@@ -422,25 +456,14 @@ int main(int argc, char** argv) {
             if (!user_dir.empty()) search_paths.push_back(user_dir);
             pm.SetSearchPaths(search_paths);
             spdlog::debug("Plugin system: {} search paths configured", search_paths.size());
-            // An installed Engine also loads the plugin packs active in its
-            // runtime (runtime/active-plugins.json), from their exact folders.
-            if (const auto runtime_root = EnvironmentRuntimeRoot(); !runtime_root.empty()) {
-                cyxwiz::runtime::ActiveRuntimeState active;
-                std::vector<cyxwiz::runtime::ActivePluginPack> packs;
-                std::vector<std::string> skipped;
-                std::string error;
-                if (cyxwiz::runtime::LoadActiveRuntimeState(runtime_root / "active-runtime.json",
-                                                            active, error) &&
-                    cyxwiz::runtime::ResolveActivePluginPacks(runtime_root, active.base_pack_id,
-                                                              packs, skipped, error)) {
-                    std::vector<std::pair<std::string, std::filesystem::path>> pack_plugins;
-                    for (auto& pack : packs) pack_plugins.emplace_back(pack.plugin_id, pack.directory);
-                    pm.SetPackPlugins(std::move(pack_plugins));
-                    for (const auto& reason : skipped)
-                        spdlog::warn("Plugin pack not loaded: {}", reason);
-                } else {
-                    spdlog::warn("Installed plugin packs were not read: {}", error);
-                }
+            // An installed Engine also loads the add-ons (plugin packs) active
+            // in its runtime (runtime/active-plugins.json), from their exact
+            // folders, each checked against its signed inventory first.
+            // Also when the installed Engine was started directly (a shortcut,
+            // a double-click in the install folder): the same add-ons and the
+            // same checks as through the bootstrapper.
+            if (const auto runtime_root = cyxwiz::core::InstalledRuntimeRoot(); !runtime_root.empty()) {
+                cyxwiz::plugin::ConfigureInstalledPluginPacks(pm, runtime_root);
             }
             // Plugins loaded in an earlier session and set to load at startup
             // (TOFIX125 step 2.9); others load from the Plugin Manager.

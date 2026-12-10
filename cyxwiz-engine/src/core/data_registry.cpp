@@ -1183,7 +1183,8 @@ static bool PersistArrowCacheAtomically(
 //
 // Decision rule:
 //   - If force_disk_backed is true, always take the Parquet path.
-//   - If file_size < 0.75 * available RAM, take the in-memory Arrow path
+//   - If the file is no larger than the data budget's result threshold
+//     (DataResultThresholdBytes), take the in-memory Arrow path
 //     (LoadCSVToArrow). This is the fast common case.
 //   - Otherwise, convert the CSV to a Snappy-compressed persistent Parquet
 //     cache (with parser-contract identity and mtime freshness), open it via

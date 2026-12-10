@@ -387,6 +387,15 @@ private:
         return nullptr;
     }
 
+    // A Cyx Transformer Decoder that repeats its block (TOFIX124): the export
+    // then defines and uses RepeatedDecoderBlock.
+    bool HasRepeatedDecoder() const {
+        return std::any_of(nodes_.begin(), nodes_.end(), [this](const MLNode& node) {
+            return node.type == NodeType::CyxTransformerDecoder &&
+                   std::strtol(GetParamOrDefault(node, "repeat", "1").c_str(), nullptr, 10) > 1;
+        });
+    }
+
     const std::vector<MLNode>& nodes_;
     const std::vector<NodeLink>& links_;
     const CodeExportOptions& options_;
@@ -1101,6 +1110,30 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     code += "\n";
     code += "    def forward(self, x):\n";
     code += "        return x + self.weight[:x.size(1)]\n\n";
+    // Only where a Cyx Transformer Decoder repeats its block (TOFIX124), so
+    // other exports keep their text. One block, applied `repeat` times;
+    // verify_transformer_block_options.py executes these lines as its
+    // reference, so keep them one `code +=` per source line.
+    if (HasRepeatedDecoder()) {
+        code += "class RepeatedDecoderBlock(nn.Module):\n";
+        code += "    # Cyx Transformer Decoder: one block applied `repeat` times with one set of weights.\n";
+        code += "    # step_embedding adds a learned vector (zero at start) before each pass;\n";
+        code += "    # input_injection adds the block's input again before passes 2..repeat.\n";
+        code += "    def __init__(self, block, repeat, step_signal='none', d_model=None):\n";
+        code += "        super().__init__()\n";
+        code += "        self.block, self.repeat, self.step_signal = block, repeat, step_signal\n";
+        code += "        self.step_embedding = nn.Parameter(torch.zeros(repeat, d_model)) if step_signal == 'step_embedding' else None\n";
+        code += "\n";
+        code += "    def forward(self, x):\n";
+        code += "        x0 = x\n";
+        code += "        for k in range(self.repeat):\n";
+        code += "            if self.step_embedding is not None:\n";
+        code += "                x = x + self.step_embedding[k]\n";
+        code += "            elif self.step_signal == 'input_injection' and k > 0:\n";
+        code += "                x = x + x0\n";
+        code += "            x = self.block(x)\n";
+        code += "        return x\n\n";
+    }
     // Only where a LayerNorm's width comes from the data (other exports keep
     // their text). Weights a checkpoint loaded before the first forward stay.
     const bool lazy_layer_norm = std::any_of(sorted_ids.begin(), sorted_ids.end(), [this](int id) {
@@ -1411,6 +1444,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                         (packed(node->id) ? "(x, src_key_padding_mask=key_padding)\n" : "(x)\n");
                 break;
 
+            case NodeType::CyxTransformerDecoder:
             case NodeType::TransformerDecoder:
                 code += "        x = self.layer" + std::to_string(layer_idx++) + "(x)\n";
                 break;
@@ -1659,6 +1693,9 @@ std::string GraphCodeExporter::PyTorchOptimizerSetup() const {
         code += exclude == "norms_biases_embeddings" ? " and embedding tables skip decay\n" : " skip decay\n";
         if (exclude == "norms_biases_embeddings")
             code += "    embedding_ids = {id(m.weight) for m in model.modules() if isinstance(m, (nn.Embedding, LearnedPositionalEncoding))}\n";
+        // A looped block's step embedding is an embedding table too (TOFIX124 E7).
+        if (exclude == "norms_biases_embeddings" && HasRepeatedDecoder())
+            code += "    embedding_ids |= {id(m.step_embedding) for m in model.modules() if isinstance(m, RepeatedDecoderBlock) and m.step_embedding is not None}\n";
         code += "    no_decay = [p for p in model.parameters() if p.ndim < 2";
         code += exclude == "norms_biases_embeddings" ? " or id(p) in embedding_ids]\n" : "]\n";
         code += "    decay = [p for p in model.parameters() if all(p is not q for q in no_decay)]\n";
@@ -1823,7 +1860,7 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
     for (int node_id : sorted_ids) {
         const MLNode* node = FindNodeById(node_id);
         if (node && (node->type == NodeType::TransformerEncoder ||
-                     node->type == NodeType::TransformerDecoder ||
+                     IsDecoderBlockNode(node->type) ||
                      node->type == NodeType::PositionalEncoding)) {
             return "# TensorFlow export is blocked for the current CyxWiz "
                    "Transformer/PositionalEncoding runtime contract.\n"
@@ -1972,7 +2009,7 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
     for (int node_id : sorted_ids) {
         const MLNode* node = FindNodeById(node_id);
         if (node && (node->type == NodeType::TransformerEncoder ||
-                     node->type == NodeType::TransformerDecoder ||
+                     IsDecoderBlockNode(node->type) ||
                      node->type == NodeType::PositionalEncoding)) {
             return "# Keras export is blocked for the current CyxWiz "
                    "Transformer/PositionalEncoding runtime contract.\n"
@@ -2435,6 +2472,7 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
 
             case NodeType::MultiHeadAttention:
             case NodeType::TransformerEncoder:
+            case NodeType::CyxTransformerDecoder:
             case NodeType::TransformerDecoder:
             case NodeType::PositionalEncoding:
             case NodeType::LayerNorm:
@@ -2538,6 +2576,7 @@ GraphCodeExporter::InputLayout GraphCodeExporter::LayoutRead(const MLNode& node)
             case NodeType::Embedding:
             case NodeType::MultiHeadAttention:
             case NodeType::TransformerEncoder:
+            case NodeType::CyxTransformerDecoder:
             case NodeType::TransformerDecoder:
             case NodeType::PositionalEncoding:
             case NodeType::TimeDistributed:
@@ -2616,6 +2655,7 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node) const {
             case NodeType::MultiHeadAttention:
                 return param({"embed_dim", "d_model"});
             case NodeType::TransformerEncoder:
+            case NodeType::CyxTransformerDecoder:
             case NodeType::TransformerDecoder:
                 return param({"d_model", "embed_dim"});
             case NodeType::PositionalEncoding: {
@@ -2830,6 +2870,7 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
             break;
         }
 
+        case NodeType::CyxTransformerDecoder:
         case NodeType::TransformerDecoder: {
             const std::string d_model = GetParamOrAliases(
                 node, {"d_model", "embed_dim"}, "512");
@@ -2885,6 +2926,13 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
                        ", residual_init_scale=" + residual_init_scale + ", attn_logit_softcap=" +
                        attn_logit_softcap + ", sliding_window=" + sliding_window +
                        ", num_kv_heads=" + num_kv_heads + ")";
+            }
+            if (node.type == NodeType::CyxTransformerDecoder) {
+                const std::string repeat = GetParamOrDefault(node, "repeat", "1");
+                if (std::strtol(repeat.c_str(), nullptr, 10) > 1) {
+                    code = "RepeatedDecoderBlock(" + code + ", repeat=" + repeat + ", step_signal='" +
+                           GetParamOrDefault(node, "step_signal", "none") + "', d_model=" + d_model + ")";
+                }
             }
             break;
         }
@@ -3223,6 +3271,7 @@ std::string GraphCodeExporter::NodeTypeToPyCyxWizLayer(const MLNode& node) {
             break;
         }
 
+        case NodeType::CyxTransformerDecoder:
         case NodeType::TransformerDecoder: {
             const std::string d_model = GetParamOrAliases(
                 node, {"d_model", "embed_dim"}, "512");
@@ -3253,7 +3302,15 @@ std::string GraphCodeExporter::NodeTypeToPyCyxWizLayer(const MLNode& node) {
                    ", residual_init_scale=" + GetParamOrDefault(node, "residual_init_scale", "1.0") +
                    ", attn_logit_softcap=" + GetParamOrDefault(node, "attn_logit_softcap", "0") +
                    ", sliding_window=" + GetParamOrDefault(node, "sliding_window", "0") +
-                   ", num_kv_heads=" + GetParamOrDefault(node, "num_kv_heads", "0") + ")";
+                   ", num_kv_heads=" + GetParamOrDefault(node, "num_kv_heads", "0");
+            // Cyx Transformer Decoder (TOFIX124): only when not default, so
+            // other exports keep their text.
+            if (node.type == NodeType::CyxTransformerDecoder &&
+                std::strtol(GetParamOrDefault(node, "repeat", "1").c_str(), nullptr, 10) > 1) {
+                code += ", repeat=" + GetParamOrDefault(node, "repeat", "1") + ", step_signal='" +
+                        GetParamOrDefault(node, "step_signal", "none") + "'";
+            }
+            code += ")";
             break;
         }
 

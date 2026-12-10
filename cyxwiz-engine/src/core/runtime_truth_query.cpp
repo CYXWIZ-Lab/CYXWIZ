@@ -602,12 +602,9 @@ public:
                 ExecutionDeviceSelectionBackendName(pending->type);
             truth.queued_device_id = pending->device_id;
         }
-        const auto policy = GetNextRunExecutionPolicy();
-        truth.next_run_policy = policy.has_value()
-            ? (*policy == ExecutionPolicy::Strict
-                   ? "strict"
-                   : "compatibility")
-            : "compatibility";
+        const auto policy = GetSessionExecutionPolicy();
+        truth.next_run_policy = ExecutionPolicyName(
+            policy.value_or(ExecutionPolicy::Compatibility));
         truth.next_run_policy_source = policy.has_value() ? "queued"
                                                           : "default";
 

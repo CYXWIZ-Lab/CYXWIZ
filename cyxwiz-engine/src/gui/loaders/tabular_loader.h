@@ -53,6 +53,10 @@ inline bool ValidateTabularApplyContext(const ApplyContext& ctx, std::string& er
         err = "ZIP text uses a bounded in-memory document table; disable Force disk-backed";
         return false;
     }
+    if (file_type == "txt" && ctx.force_disk_backed) {
+        err = "A text file is cut into a table in memory; turn off Force disk-backed";
+        return false;
+    }
     if (IsUnsupportedTabularFileType(file_type)) {
         err = UnsupportedTabularFileTypeMessage(file_type);
         return false;

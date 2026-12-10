@@ -65,15 +65,18 @@ void SetLoadAtStartup(const std::string& plugin_id, const std::string& folder, b
     WritePluginStartupList(list);
 }
 
-bool LoadsAtStartup(const std::string& plugin_id) {
-    return PluginLoadsAtStartup(ReadPluginStartupList(), plugin_id);
-}
-
 size_t LoadStartupPlugins(PluginManager& manager) {
     size_t loaded = 0;
     std::vector<PluginStartupEntry> packs;
-    for (const auto& [id, folder] : manager.GetPackPlugins()) packs.push_back({id, folder.generic_string(), true});
+    for (const auto& pack : manager.GetPackPlugins())
+        packs.push_back({pack.plugin_id, pack.directory.generic_string(), true});
     const auto entries = PluginsToLoadAtStartup(ReadPluginStartupList(), packs);
+    // An add-on checked now reads "verified at start" / "check failed at start".
+    struct StartupLoading {
+        PluginManager& manager;
+        explicit StartupLoading(PluginManager& m) : manager(m) { manager.SetStartupLoading(true); }
+        ~StartupLoading() { manager.SetStartupLoading(false); }
+    } startup_loading(manager);
     for (const auto& entry : entries) {
         if (manager.GetLoadedPlugin(entry.id)) continue;
         if (!std::filesystem::exists(std::filesystem::path(entry.folder) / "plugin.json")) {

@@ -6,6 +6,7 @@
 // Preferences > Installed packs. Pure data in, data out: no ImGui, no global
 // state, no backend DLL calls (the installer compiles this file too).
 
+#include "addon_identity.h"
 #include "backend_pack_manager_model.h"
 #include "installer_pack_presentation.h"
 
@@ -27,7 +28,8 @@ enum class AddOnCardStatus {
     WithEngineUpdate,   // installed; the CPU base update reinstalls it
     AfterEngineUpdate,  // not installed; it can be added after the CPU base update
     Unavailable,        // not offered by the signed catalog, or unverifiable
-    NotPublished        // a known add-on with no pack for this platform
+    NotPublished,       // a known add-on with no pack for this platform
+    Damaged             // installed; its files differ from its signed package
 };
 
 using AddOnDetail = std::pair<std::string, std::string>;
@@ -43,6 +45,7 @@ struct AddOnCardView {
     std::string licence;             // third-party licences in the pack
     std::string action_hint;         // a warning line (an update to select, a loss)
     std::string error;               // why signed metadata could not be read
+    std::string files_note;          // muted: its files are being checked, or could not be
     AddOnCardStatus status = AddOnCardStatus::Optional;
     std::string status_text;
     InstallerPackPresentationTone tone = InstallerPackPresentationTone::Neutral;
@@ -52,18 +55,10 @@ struct AddOnCardView {
     // when the explanation already says why.
     std::string select_disabled_reason;
     bool can_install = false;        // Engine: Install add-on... (opens the installer)
+    bool can_repair = false;         // Engine: Repair add-on... (opens the installer, ticked)
     bool can_uninstall = false;      // Uninstall add-on
     std::vector<AddOnDetail> details;  // every fact, empty values skipped
 };
-
-// The add-ons this release knows by plugin id, in card order. A known
-// add-on with no catalog pack for this platform still gets a Not published
-// card, as the compute backends do.
-const std::vector<std::string>& KnownAddOnPluginIds();
-
-// Display name of an add-on: its own wording for a known plugin id, else the
-// plugin id itself.
-std::string AddOnTitle(const std::string& plugin_id);
 
 // Where the cards are shown. The CyxWiz Installer applies a CPU Engine update
 // with its plan; the Engine's Installed packs only shows that one is
@@ -81,7 +76,7 @@ std::vector<AddOnCardView> BuildAddOnCards(
 
 // The installer summary's lines for the add-ons a plan installs: each one's
 // name, and what happens to it when it is installed already ("Simulation
-// (MuJoCo), reinstalled for the new CPU Engine"). Plan order.
+// (MuJoCo), reinstalled for the new CPU Engine", "..., repaired"). Plan order.
 std::vector<std::string> PlannedAddOnLines(
     const BackendPackInstallerPlan& plan,
     const std::vector<BackendPackManagerRecord>& records);

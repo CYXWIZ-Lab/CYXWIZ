@@ -114,6 +114,10 @@ struct TrainingResumeRuntime {
     bool dataloader_seed_drawn = false;
     bool data_order_exact = false;     // every batcher replays its epoch order
     std::string initialized_from;      // the checkpoint or weights file the run started from
+    // The run's compute path record when the checkpoint was saved
+    // (compute_path_record.h JSON): per operation family, the path expected
+    // on the device, the path planned and what ran. Empty: not recorded.
+    std::string compute_path_json;
     std::vector<float> loss_history, accuracy_history, mae_history, rmse_history;
     std::vector<float> val_loss_history, val_accuracy_history, val_mae_history, val_rmse_history;
     std::vector<double> learning_rate_history;
@@ -205,6 +209,7 @@ struct CheckpointMetadata {
     std::string initialized_from;   // warm-start checkpoint this run started from
     CheckpointDataSplit split;      // the Data Split training used
     std::string decision_json;      // the kept decision (ModelDecision JSON), or empty
+    std::string compute_path_json;  // the run's compute path record when saved, or empty
 };
 
 // preparation.json: how the run read its data (the run-level part of the

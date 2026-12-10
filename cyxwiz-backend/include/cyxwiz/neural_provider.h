@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-// Native neural-network provider contract (tofix68 phase 2), implementing
+// Native neural-network provider contract, implementing
 // the boundary in backend_provider_boundary_design.md:
 //  - operation-level boundary; CyxWiz Tensors are the interchange type,
 //    explicit host copies in v1;
@@ -35,7 +35,7 @@ enum class NeuralOp {
     GruBackward,
     AttentionForward,
     AttentionBackward,
-    // Device-resident interface check (tofix112 phase 5b): outputs[0] =
+    // Device-resident interface check: outputs[0] =
     // 2 * inputs[0], elementwise. Exercises caller-owned device memory on the
     // caller's queue without any attention math.
     DeviceProbe,
@@ -58,6 +58,15 @@ enum class NeuralOp {
     PpoLoss,
     PpoGae,
 };
+
+// How many provider ops there are: one past the last value of NeuralOp. A
+// constant beside the enum, not a sentinel value in it, so plugins that
+// switch over NeuralOp see no new case. When an op is appended, raise this
+// with it: NeuralOpFamily (neural_provider_dispatch.h) must then give the op
+// a family and gpu_execution_modes.h an entry, or the [gpu_execution] tests
+// fail (an op past the count with a name, or an op in the count without a
+// family).
+inline constexpr int kNeuralOpCount = static_cast<int>(NeuralOp::PpoGae) + 1;
 
 CYXWIZ_API const char* NeuralOpName(NeuralOp op);
 
@@ -110,9 +119,39 @@ struct NeuralDeviceTarget {
     int device_id = 0;
 };
 
-// The run's current target: the active ArrayFire backend and device (the
-// same source ExecutionDeviceContext reads); CPU when ArrayFire is absent
-// or the query fails.
+inline bool SameNeuralDeviceTarget(const NeuralDeviceTarget& a, const NeuralDeviceTarget& b) {
+    return a.platform == b.platform && a.device_id == b.device_id;
+}
+
+// The device the calling thread's run bound, as a provider target. A run's
+// target is the device the run selected and bound (its
+// ExecutionDeviceContext), never a thread's incidental ArrayFire state. The
+// Engine opens this scope wherever it binds a run's device: training, Run
+// Test, RL training, policy playback and the stress test. Nested scopes
+// restore the outer target.
+class CYXWIZ_API ScopedNeuralRunTarget {
+public:
+    explicit ScopedNeuralRunTarget(NeuralDeviceTarget target);
+    ~ScopedNeuralRunTarget();
+    ScopedNeuralRunTarget(const ScopedNeuralRunTarget&) = delete;
+    ScopedNeuralRunTarget& operator=(const ScopedNeuralRunTarget&) = delete;
+
+private:
+    bool had_previous_ = false;
+    NeuralDeviceTarget previous_;
+};
+// The target this thread's run bound; false outside a run.
+CYXWIZ_API bool BoundNeuralRunTarget(NeuralDeviceTarget& target);
+// The calling thread's active ArrayFire backend and device; false, with
+// why, when the query fails.
+CYXWIZ_API bool QueryArrayFireNeuralTarget(NeuralDeviceTarget& target, std::string& error);
+
+// The target of a request made now: the run's bound device inside a run
+// (ScopedNeuralRunTarget), else the thread's active ArrayFire backend and
+// device. A failed query outside a run is logged as a warning (once per
+// process, reason target_mismatch) and gives the CPU target, which no
+// provider serves; inside a run the dispatch reports a thread whose
+// ArrayFire state differs from the bound device as target_mismatch.
 CYXWIZ_API NeuralDeviceTarget CaptureCurrentNeuralDeviceTarget();
 // Stable lowercase names ("cpu", "cuda", "opencl", "oneapi", ...) matching
 // CurrentArrayFireBackendName's vocabulary.
@@ -149,7 +188,7 @@ struct NeuralOpRequest {
     // answer capability for this mode separately from host (v1) execution.
     bool device_resident = false;
     size_t elements = 0;  // DeviceProbe only
-    // Attention (device-resident) contract, tofix112 phase 5b:
+    // Attention (device-resident) contract:
     //   inputs  Q [head_dim, seq, batch, heads]            (head_dim fastest)
     //           K, V [head_dim, kv_seq, batch, kv_heads]
     //           slopes [heads] when position_strategy == Alibi
@@ -283,8 +322,7 @@ struct NeuralOpRequest {
 };
 
 // Host-side CyxWiz-owned buffers, explicit copies at the boundary (v1).
-// Per-op slot meaning is documented with each op's execution contract when
-// it lights up (phase 3+); the skeleton executes nothing.
+// Per-op slot meaning is documented with each op's execution contract.
 struct NeuralOpBuffers {
     std::vector<const Tensor*> inputs;
     std::vector<const Tensor*> weights;
@@ -292,7 +330,7 @@ struct NeuralOpBuffers {
     std::vector<Tensor*> gradients;
 };
 
-// v2 device-resident execution (tofix112 phase 5b). The caller's device
+// v2 device-resident execution. The caller's device
 // queue: ArrayFire's own CUDA stream, or its OpenCL context/queue/device, so
 // provider kernels are ordered with ArrayFire work without host syncs.
 struct NeuralDeviceQueue {
@@ -396,9 +434,9 @@ CYXWIZ_API void SetNeuralProvidersDisabledForTesting(bool disabled);
 CYXWIZ_API bool NeuralProvidersDisabledForTesting();
 
 // The run-time interface of a provider module (cyxwiz-nvidia-provider,
-// TOFIX178 1.0(c)): it exports cyxwiz_<name>_abi() returning this number and
-// cyxwiz_<name>_register(NeuralProviderRegistry*). A module with another
-// number is not loaded. Raise it when the provider interface changes.
+// cyxwiz-opencl-provider): it exports cyxwiz_<name>_abi() returning this
+// number and cyxwiz_<name>_register(NeuralProviderRegistry*). A module with
+// another number is not loaded. Raise it when the provider interface changes.
 // 2: the small-MLP, Adam and PPO ops (MlpForward/Backward, AdamStep,
 // PpoSample/Loss/Gae), their request fields and NeuralActivation::LeakyRelu
 // (TOFIX206 3.2).
@@ -424,11 +462,88 @@ CYXWIZ_API bool NvidiaProviderDeviceMemoryForTesting(size_t& free_bytes,
 // OpenclProviderBelowRetentionFloor so they stay on the portable path. The
 // tenant measured 0.82x of native CPU at hidden=8 and 2.4x at hidden=16;
 // the CUDA tenant has no floor because it is never slower (GRU ruling).
+// The value is the OpenCL provider module's; 16 while the module is not
+// loaded.
 CYXWIZ_API size_t OpenclProviderRetentionFloorHidden();
 // Test-only: override the floor (0 disables it) so small-tuple parity tests
-// keep exercising the provider math. Never set in production code.
+// keep exercising the provider math; no effect while the module is not
+// loaded. Never set in production code.
 CYXWIZ_API void SetOpenclProviderRetentionFloorForTesting(size_t hidden_floor);
+// OpenCL provider small-network ceiling: an MlpForward or MlpBackward call
+// whose work (rows times the sum over its networks and layers of inputs times
+// units) is above this is declined with OpenclProviderAboveRetentionCeiling
+// and the networks stay on ArrayFire, where the provider measured slower
+// (0.3x to 0.9x of ArrayFire on an Intel Iris Xe above it). The value is the
+// OpenCL provider module's; 5,000,000 while the module is not loaded.
+CYXWIZ_API size_t OpenclProviderMlpCeilingWork();
+// Test-only: override the ceiling (0 disables it) so parity tests and
+// benchmarks can run larger networks on the provider; no effect while the
+// module is not loaded. Never set in production code.
+CYXWIZ_API void SetOpenclProviderMlpCeilingForTesting(size_t ceiling_work);
 #endif
+
+#ifdef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER
+// oneAPI provider attention floor: attention whose score matrix (seq x
+// kv_seq) holds fewer entries than this is declined with
+// OneapiProviderBelowRetentionFloor and stays on ArrayFire. The host-staged
+// provider measured 0.45x of ArrayFire at 256 tokens, 0.57x at 512, 1.3x at
+// 1,024 and 3.1x at 2,048 on an integrated GPU; 1,048,576 (1,024 x 1,024)
+// unless a test set another value.
+CYXWIZ_API size_t OneapiProviderAttentionFloorScores();
+// Test-only: override the floor (0 disables it) so small-shape parity tests
+// keep exercising the provider's kernels. Never set in production code.
+CYXWIZ_API void SetOneapiProviderAttentionFloorForTesting(size_t floor_scores);
+#endif
+
+// Why no provider serves a device family, with the words shown wherever the
+// reason is shown: a display name ("NVIDIA provider not installed") and one
+// sentence saying what to do ("Install the CUDA GPU pack."). `fixable` is
+// false when there is nothing to do: no provider is offered for the operation
+// on that family, and ArrayFire is the designed path.
+struct NeuralProviderAbsence {
+    BackendFallbackReason reason = BackendFallbackReason::ProviderNotOffered;
+    bool fixable = false;
+    std::string name;
+    std::string fix;
+    // "<name>. <fix>"
+    std::string Sentence() const { return fix.empty() ? name : name + ". " + fix; }
+};
+
+// Whether any provider implements `op` for a device family, in any build:
+// every op on CUDA, recurrent layers and attention on OpenCL, attention on
+// oneAPI, nothing on the CPU. It says what exists, not what is installed.
+// Read from the registry of record (gpu_execution_modes.h): the op's family
+// has a shipped or experimental provider entry on that device family.
+CYXWIZ_API bool NeuralProviderOfferedFor(DeviceType platform, NeuralOp op);
+
+// Why no registered provider serves `target` (a device of a family) for `op`
+// in this process, decided in this order:
+//  - no provider is offered for the op on that family: provider_not_offered;
+//  - providers are turned off for the process: provider_disabled;
+//  - a registered provider of the family failed its check on this device
+//    (NeuralProviderRegistry::MarkFailedVerification):
+//    provider_failed_verification;
+//  - NVIDIA (CUDA): the module file is there and the system could not load it
+//    (a library it needs is missing): provider_load_failed, its words naming
+//    the file and the system's error; it was found with another ABI or
+//    without its entry points: provider_abi_mismatch; it loaded and found no
+//    CUDA device: nvidia_provider_unavailable; it was not found:
+//    provider_not_installed when this build made the module
+//    (CYXWIZ_HAS_NVIDIA_DNN_PROVIDER), else provider_not_built. A module that
+//    is found is used whatever the build flag says, so "built" is judged by
+//    the define only when none is found;
+//  - OpenCL: the same as NVIDIA, for its module (cyxwiz-opencl-provider,
+//    CYXWIZ_HAS_OPENCL_DNN_PROVIDER), with opencl_provider_unavailable when it
+//    loaded and found no OpenCL GPU;
+//  - oneAPI: compiled out: provider_not_built; the kernel library is absent:
+//    provider_not_installed; it has another ABI: provider_abi_mismatch.
+// Meant for the case where ListServing(target) is empty; when a provider
+// does serve the device, ask its QueryCapability instead.
+CYXWIZ_API NeuralProviderAbsence WhyNoNeuralProviderServes(const NeuralDeviceTarget& target, NeuralOp op);
+// The words of `reason` on a device family, for any of the reasons above.
+// For provider_load_failed these are the general words; the file and the
+// system's error are in WhyNoNeuralProviderServes' answer.
+CYXWIZ_API NeuralProviderAbsence DescribeNeuralProviderAbsence(BackendFallbackReason reason, DeviceType platform);
 
 // The single provider registry (no parallel provider lists anywhere else).
 // Built-in providers self-register on first access when their build flag
@@ -445,15 +560,33 @@ public:
     void UnregisterForTesting(const std::string& provider_id);
     std::vector<std::shared_ptr<INeuralNetworkProvider>> List() const;
     // Registered providers whose Platform() serves the target's device
-    // family (device-keyed dispatch: stage 1 of lookup).
+    // family (device-keyed dispatch: stage 1 of lookup), less those that
+    // failed their check on the target's device (MarkFailedVerification).
     std::vector<std::shared_ptr<INeuralNetworkProvider>> ListServing(
         const NeuralDeviceTarget& target) const;
     // First provider SERVING request.target that reports Supported for the
     // exact tuple (stage 2), or nullptr — the caller (compiler placement,
     // layer dispatch) owns the fallback decision. Providers on other
-    // device families are never consulted.
+    // device families, and a provider that failed its check on the target's
+    // device, are never consulted.
     std::shared_ptr<INeuralNetworkProvider> FindSupporting(
         const NeuralOpRequest& request) const;
+
+    // A provider that failed its check (Verify) on one device: from then on
+    // ListServing and FindSupporting leave it out for that device only (the
+    // platform and the device id), so placement, Strict + path, the dispatch
+    // and the run record follow, and WhyNoNeuralProviderServes answers
+    // provider_failed_verification there. Another device of the same family
+    // keeps it. `detail` is what the check found. Marking again replaces the
+    // detail; the mark lasts until cleared or the process ends.
+    void MarkFailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target,
+                                const std::string& detail);
+    // Takes the mark off (a later check passed); nothing when there is none.
+    void ClearFailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target);
+    // Whether `provider_id` failed its check on `target`; `detail`, when
+    // given, gets what the check found.
+    bool FailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target,
+                            std::string* detail = nullptr) const;
 
     NeuralProviderRegistry(const NeuralProviderRegistry&) = delete;
     NeuralProviderRegistry& operator=(const NeuralProviderRegistry&) = delete;

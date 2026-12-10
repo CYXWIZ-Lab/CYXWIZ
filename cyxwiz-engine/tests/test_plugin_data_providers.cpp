@@ -252,7 +252,12 @@ int main() {
     {
         std::ifstream in(dir / "plugin.json");
         std::string manifest((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        manifest.replace(manifest.find("\"1.4.0\""), 7, "\"1.2.0\"");
+        // The declared api_version, whatever the example says, becomes 1.2.0
+        const auto key = manifest.find("\"api_version\"");
+        const auto open = key == std::string::npos ? key : manifest.find('"', manifest.find(':', key));
+        const auto close = open == std::string::npos ? open : manifest.find('"', open + 1);
+        Check(close != std::string::npos, "the example plugin.json declares an api_version");
+        if (close != std::string::npos) manifest.replace(open, close - open + 1, "\"1.2.0\"");
         Write(old_dir / "plugin.json", manifest);
     }
     Check(manager.LoadPlugin(old_dir), "the API 1.2 copy loads");

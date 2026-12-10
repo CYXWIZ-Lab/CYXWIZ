@@ -6,6 +6,7 @@
 // registry is asked for the device given (the run's bound device for the
 // executable plan, the active device for the Compile report).
 
+#include "backend_placement_capabilities.h"
 #include "execution_device_context.h"
 #include "graph_compiler.h"
 #include "recurrent_configuration_policy.h"
@@ -14,9 +15,11 @@
 #include "spatial_sequential_head.h"
 #include "transformer_configuration_policy.h"
 
+#include <cyxwiz/gpu_execution_modes.h>
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/neural_provider_dispatch.h>
 
+#include <cctype>
 #include <cmath>
 #include <memory>
 #include <optional>
@@ -24,17 +27,6 @@
 #include <vector>
 
 namespace cyxwiz {
-
-// The device a run bound, as a provider target.
-inline NeuralDeviceTarget NeuralTargetOfExecutionContext(const ExecutionDeviceContext& context) {
-    NeuralDeviceTarget target;
-    target.device_id = context.effective_device_id;
-    if (context.effective_backend == "arrayfire_cuda") target.platform = DeviceType::CUDA;
-    else if (context.effective_backend == "arrayfire_opencl") target.platform = DeviceType::OPENCL;
-    else if (context.effective_backend == "arrayfire_oneapi") target.platform = DeviceType::ONEAPI;
-    else target.platform = DeviceType::CPU;
-    return target;
-}
 
 namespace provider_placement_detail {
 
@@ -156,7 +148,7 @@ inline std::vector<NeuralOpRequest> AttentionRequests(const TrainingConfiguratio
     if (ResolveTransformerConfiguration(layer.type, layer.parameters, c)) return {};
     const size_t embed = layer.input_shape[1];
     if (c.num_heads == 0 || embed % c.num_heads != 0) return {};
-    const bool decoder = layer.type == gui::NodeType::TransformerDecoder;
+    const bool decoder = gui::IsDecoderBlockNode(layer.type);
     AttentionProviderShape shape;
     shape.batch = static_cast<size_t>(std::max(1, config.batch_size));
     shape.seq = layer.input_shape[0];
@@ -197,6 +189,7 @@ inline std::vector<NeuralOpRequest> ProviderRequestsForLayer(const TrainingConfi
         case gui::NodeType::Conv2D:
             return provider_placement_detail::Conv2dRequests(config, index, target);
         case gui::NodeType::MultiHeadAttention:
+        case gui::NodeType::CyxTransformerDecoder:
         case gui::NodeType::TransformerDecoder:
             // Padded keys: the fused kernels take the keys' lengths (TOFIX242
             // 2.5h); a provider that does not declines, and the placement
@@ -211,27 +204,60 @@ inline std::vector<NeuralOpRequest> ProviderRequestsForLayer(const TrainingConfi
 struct LayerProviderSelection {
     // The provider that serves every request; null: ArrayFire runs the layer.
     std::shared_ptr<INeuralNetworkProvider> provider;
-    // Why, for the placement's explanation (empty when no provider is registered).
+    // Why, for the placement's explanation. Empty when the layer asks no
+    // provider, and when none is offered for it on the device family (the
+    // CPU): ArrayFire is the designed path there.
     std::string note;
+    // "<name>. <fix>" when no provider serves the device and one can be
+    // supplied ("NVIDIA provider not installed. Install the CUDA GPU pack.")
+    std::string missing_provider;
+    // Why no provider runs the layer, for the placement record: the reason's
+    // name (BackendFallbackReasonName) and its plain words with what to do
+    // (display names, no ids). Empty when a provider runs it or the layer
+    // asks none.
+    std::string reason;
+    std::string detail;
 };
+
+// Whether a layer's shapes are known at compile time, so its provider
+// requests can be built before the run (ProviderRequestsForLayer). True for a
+// layer that asks no provider.
+inline bool LayerProviderShapesKnown(const TrainingConfiguration& config, size_t index) {
+    if (index >= config.layers.size()) return true;
+    const auto& layer = config.layers[index];
+    switch (layer.type) {
+        case gui::NodeType::LSTM:
+        case gui::NodeType::GRU:
+        case gui::NodeType::RNN:
+        case gui::NodeType::MultiHeadAttention:
+        case gui::NodeType::TransformerDecoder:
+        case gui::NodeType::CyxTransformerDecoder:
+            return layer.input_shape.size() == 2;
+        case gui::NodeType::Conv2D:
+            return provider_placement_detail::SpatialInputShape(config, index).has_value();
+        default:
+            return true;
+    }
+}
 
 inline LayerProviderSelection SelectLayerProvider(const std::vector<NeuralOpRequest>& requests) {
     LayerProviderSelection selection;
     if (requests.empty()) return selection;
     auto& registry = NeuralProviderRegistry::Instance();
-    const auto providers = registry.List();
-    if (providers.empty()) return selection;
     const NeuralDeviceTarget& target = requests.front().target;
     const auto serving = registry.ListServing(target);
     if (serving.empty()) {
-        std::string registered;
-        for (const auto& provider : providers) {
-            if (!registered.empty()) registered += ", ";
-            registered += std::string(provider->ProviderId()) + ": " + NeuralDevicePlatformName(provider->Platform());
+        // No provider serves the device family: the reason (not built, not
+        // installed, another ABI, turned off), with what to do about it
+        const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(target, requests.front().op);
+        selection.reason = BackendFallbackReasonName(absence.reason);
+        selection.detail = absence.Sentence();
+        if (absence.fixable) {
+            selection.missing_provider = absence.Sentence();
+            selection.note = std::string(" No native provider serves the run's device (") +
+                             NeuralDevicePlatformName(target.platform) + ", " +
+                             BackendFallbackReasonName(absence.reason) + "): " + selection.missing_provider;
         }
-        selection.note = " Native provider(s) registered (" + registered +
-                         ") do not serve the run's target device (" + NeuralDevicePlatformName(target.platform) +
-                         "); portable path retained.";
         return selection;
     }
     std::shared_ptr<INeuralNetworkProvider> chosen;
@@ -242,6 +268,10 @@ inline LayerProviderSelection SelectLayerProvider(const std::vector<NeuralOpRequ
             const auto capability = serving.front()->QueryCapability(request);
             selection.note = std::string(" Native provider (") + serving.front()->ProviderId() + ") declined " +
                              NeuralOpName(request.op) + ": " + capability.detail + ".";
+            selection.reason = BackendFallbackReasonName(capability.reason);
+            std::string who = ComputeProviderDisplayName(serving.front()->ProviderId());
+            if (!who.empty()) who[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(who[0])));
+            selection.detail = who + " does not take it: " + capability.detail + ".";
             return selection;
         }
         if (!chosen) chosen = provider;
@@ -253,12 +283,60 @@ inline LayerProviderSelection SelectLayerProvider(const std::vector<NeuralOpRequ
     return selection;
 }
 
+// Stamps the compute path standard's fields on a placement entry: the
+// family, the path the registry of record expects for it on `requested` (the
+// device family the run was asked for), the path it is placed on, and, when
+// the two differ, why.
+inline void StampComputePath(BackendPlacementEntry& placement, GpuOperationFamily family, DeviceType requested,
+                             const std::string& planned_path, const std::string& reason = {},
+                             const std::string& detail = {}) {
+    placement.compute_family = GpuOperationFamilyName(family);
+    const DeclaredComputePath* expected = FindDeclaredComputePath(family, requested);
+    placement.expected_path = expected ? DeclaredComputePathName(*expected) : "arrayfire";
+    placement.expected_path_status = ComputePathStatusName(expected ? expected->status : ComputePathStatus::Shipped);
+    placement.planned_path = planned_path;
+    placement.path_reason.clear();
+    placement.path_detail.clear();
+    if (!planned_path.empty() && planned_path != placement.expected_path) {
+        placement.path_reason = reason;
+        placement.path_detail = detail;
+    }
+}
+
+// The same for a layer and what the registry answered for it. The one rule
+// for a layer of a provider-served family whose shapes are not known before
+// the run (shapes_known false, no request could be built): nothing is planned
+// for it, so it is no pre-run blocker; it asks its provider at run time and
+// the run's record judges it at the end.
+inline void StampLayerComputePath(BackendPlacementEntry& placement, gui::NodeType type, DeviceType requested,
+                                  const std::vector<NeuralOpRequest>& requests,
+                                  const LayerProviderSelection& selection, bool shapes_known) {
+    using backend_placement::LayerProviderAsk;
+    const LayerProviderAsk ask = !requests.empty() ? LayerProviderAsk::Asks
+                                 : shapes_known    ? LayerProviderAsk::Never
+                                                   : LayerProviderAsk::ShapesUnknown;
+    const auto family = backend_placement::OperationFamilyOfLayer(type, ask);
+    if (!family) return;
+    const DeclaredComputePath* expected = FindDeclaredComputePath(*family, requested);
+    const bool expects_provider = expected && ComputePathRunsOnProvider(*expected);
+    std::string planned = "arrayfire";
+    if (selection.provider) planned = selection.provider->ProviderId();
+    else if (ask == LayerProviderAsk::ShapesUnknown && expects_provider) planned.clear();
+    StampComputePath(placement, *family, requested, planned, selection.reason, selection.detail);
+}
+
 // The Compile report's entry: names the provider when one serves every
 // request of the layer; otherwise records why not. A provider failure runs
-// the layer's ArrayFire path in a Compatibility run.
-inline void ApplyProviderPlacement(BackendPlacementEntry& placement, const std::vector<NeuralOpRequest>& requests) {
+// the layer's ArrayFire path in a Compatibility run and stops a Strict run.
+// type, target: the layer and the device the report is for, for the entry's
+// expected compute path. shapes_known: LayerProviderShapesKnown of the layer.
+inline void ApplyProviderPlacement(BackendPlacementEntry& placement, gui::NodeType type,
+                                   const NeuralDeviceTarget& target, const std::vector<NeuralOpRequest>& requests,
+                                   bool shapes_known = true) {
     const LayerProviderSelection selection = SelectLayerProvider(requests);
     placement.explanation += selection.note;
+    placement.missing_provider = selection.missing_provider;
+    StampLayerComputePath(placement, type, target.platform, requests, selection, shapes_known);
     if (!selection.provider) return;
     placement.expected_backend = std::string("native provider ") + selection.provider->ProviderId();
     placement.fallback_backend = "ArrayFire";

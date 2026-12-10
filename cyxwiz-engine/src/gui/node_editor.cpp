@@ -1023,22 +1023,53 @@ void NodeEditor::RenderEmptyCanvas() {
         starter_graphs_found_ = true;
     }
     const st::EmptyCanvas text;
-    // Two small windows of their own in the canvas centre: the words take no
-    // input (a node dropped on them, a right-click or the wheel reach the
-    // canvas, as the hint says), only the row of buttons below them does.
+    // Two overlays of the canvas, in its centre, drawn and clipped with it (a
+    // window of its own was drawn over windows floating above the Studio). The
+    // words take no input (a node dropped on them, a right-click or the wheel
+    // reach the canvas, as the hint says); only the buttons below them do.
+    // Both are sized here, so they are centred in the frame they first show.
+    const ImGuiStyle& style = ImGui::GetStyle();
     const float centre_x = canvas_origin_.x + canvas_size_.x * 0.5f;
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
-                                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground |
+                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav |
                                    ImGuiWindowFlags_NoMove;
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ::gui::NextWindowFollowsCurrent();
-    ImGui::SetNextWindowPos(ImVec2(centre_x, canvas_origin_.y + canvas_size_.y * 0.40f), ImGuiCond_Always,
-                            ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowBgAlpha(0.0f);
-    float words_bottom = canvas_origin_.y + canvas_size_.y * 0.45f;
-    if (ImGui::Begin("##EmptyCanvas", nullptr, flags | ImGuiWindowFlags_NoInputs)) {
-        const float wrap = std::min(canvas_size_.x - 48.0f, ImGui::GetFontSize() * 26.0f);
+
+    const float wrap = std::min(canvas_size_.x - 48.0f, ImGui::GetFontSize() * 26.0f);
+    const float words_w = wrap + style.WindowPadding.x * 2.0f;
+    const float words_h = style.WindowPadding.y * 2.0f + style.ItemSpacing.y * 2.0f +
+                          ImGui::CalcTextSize(text.title, nullptr, false, wrap).y +
+                          ImGui::CalcTextSize(text.hint, nullptr, false, wrap).y;
+
+    const char* search = ICON_FA_MAGNIFYING_GLASS " Search nodes";
+    const char* panel = ICON_FA_CUBES " Open the Nodes panel";
+    const char* example = ICON_FA_DIAGRAM_PROJECT " Open an example graph " ICON_FA_CHEVRON_DOWN;
+    std::vector<const char*> labels{search};
+    if (open_nodes_panel_callback_) labels.push_back(panel);
+    if (!starter_graphs_.empty()) labels.push_back(example);
+    float row_w = 0.0f;
+    float widest = 0.0f;
+    for (const char* label : labels) {
+        const float w = ui::ButtonWidth(label, ui::ButtonSize::Small);
+        row_w += w;
+        widest = std::max(widest, w);
+    }
+    row_w += style.ItemSpacing.x * static_cast<float>(labels.size() - 1);
+    // One row when it fits the canvas, else one button per line, centred
+    const bool one_row = row_w + style.WindowPadding.x * 2.0f <= canvas_size_.x - 24.0f;
+    const float rows = one_row ? 1.0f : static_cast<float>(labels.size());
+    const float actions_w = (one_row ? row_w : widest) + style.WindowPadding.x * 2.0f;
+    const float actions_h = rows * ui::ButtonHeight(ui::ButtonSize::Small) + (rows - 1.0f) * style.ItemSpacing.y +
+                            style.WindowPadding.y * 2.0f;
+
+    // Shown whole or not at all: never cut by the canvas edges or the footer
+    const float room_h = canvas_size_.y - kCanvasFooterHeight - 16.0f;
+    if (words_h + actions_h > room_h || std::max(words_w, actions_w) > canvas_size_.x - 16.0f) return;
+    const float top = canvas_origin_.y + 8.0f;
+    const float words_y = std::clamp(canvas_origin_.y + canvas_size_.y * 0.40f - words_h * 0.5f, top,
+                                     top + room_h - words_h - actions_h);
+
+    if (::gui::BeginCanvasOverlay("##EmptyCanvas", centre_x - words_w * 0.5f, words_y, words_w, words_h,
+                                  flags | ImGuiWindowFlags_NoInputs, true)) {
         const auto centred = [wrap](const char* line, const ImVec4& colour) {
             const float w = std::min(ImGui::CalcTextSize(line).x, wrap);
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (wrap - w) * 0.5f));
@@ -1049,29 +1080,32 @@ void NodeEditor::RenderEmptyCanvas() {
         ImGui::Dummy(ImVec2(wrap, 0.0f));
         centred(text.title, t.text_bright);
         centred(text.hint, t.text_dim);
-        words_bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
     }
-    ImGui::End();
+    ::gui::EndCanvasOverlay();
 
-    ::gui::NextWindowFollowsCurrent();
-    ImGui::SetNextWindowPos(ImVec2(centre_x, words_bottom), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
-    ImGui::SetNextWindowBgAlpha(0.0f);
-    if (ImGui::Begin("##EmptyCanvasActions", nullptr, flags)) {
-        const char* search = ICON_FA_MAGNIFYING_GLASS " Search nodes";
-        const char* panel = ICON_FA_CUBES " Open the Nodes panel";
-        const char* example = ICON_FA_DIAGRAM_PROJECT " Open an example graph " ICON_FA_CHEVRON_DOWN;
+    // Before each button: beside the last one, or centred on a line of its own
+    const auto place = [&](const char* label, bool first) {
+        if (one_row) {
+            if (!first) ImGui::SameLine();
+            return;
+        }
+        ImGui::SetCursorPosX(style.WindowPadding.x + (widest - ui::ButtonWidth(label, ui::ButtonSize::Small)) * 0.5f);
+    };
+    if (::gui::BeginCanvasOverlay("##EmptyCanvasActions", centre_x - actions_w * 0.5f, words_y + words_h, actions_w,
+                                  actions_h, flags, true)) {
+        place(search, true);
         if (ui::SecondaryButton(search)) {
             node_add_search_.just_activated = true;
             node_add_search_.is_active = true;
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("The box at the top right of the canvas: type a node's name");
         if (open_nodes_panel_callback_) {
-            ImGui::SameLine();
+            place(panel, false);
             if (ui::SecondaryButton(panel)) open_nodes_panel_callback_();
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Drag a node from it onto the canvas");
         }
         if (!starter_graphs_.empty()) {
-            ImGui::SameLine();
+            place(example, false);
             if (ui::SecondaryButton(example)) ImGui::OpenPopup("##example_graphs");
             if (ImGui::BeginPopup("##example_graphs")) {
                 for (const auto& starter : starter_graphs_) {
@@ -1083,8 +1117,7 @@ void NodeEditor::RenderEmptyCanvas() {
             }
         }
     }
-    ImGui::End();
-    ImGui::PopStyleVar();
+    ::gui::EndCanvasOverlay();
 }
 
 // The Studio's notices and questions (TOFIX129 A3-8), on the shared dialog
@@ -2571,6 +2604,28 @@ void NodeEditor::RenderNodes() {
             ImVec2 node_pos = ImNodes::GetNodeScreenSpacePos(node.id);
             ImVec2 node_dims = ImNodes::GetNodeDimensions(node.id);
             ImDrawList* draw_list = ImGui::GetWindowDrawList();
+            // Badges sit at the header's right edge, right to left.
+            float badge_right = node_pos.x + node_dims.x - 8.0f * zoom_;
+
+            // Cyx Transformer Decoder: "×N" while its block repeats (TOFIX124 mockup).
+            if (node.type == NodeType::CyxTransformerDecoder) {
+                const auto repeat = node.parameters.find("repeat");
+                const int passes = repeat == node.parameters.end() ? 1 : std::atoi(repeat->second.c_str());
+                if (passes > 1) {
+                    const std::string text = "\xC3\x97" + std::to_string(passes);  // U+00D7
+                    const ImVec2 text_size = ImGui::CalcTextSize(text.c_str());
+                    const float pad_x = 7.0f * zoom_;
+                    const float pad_y = 2.0f * zoom_;
+                    const ImVec2 repeat_min(badge_right - text_size.x - pad_x * 2.0f, node_pos.y + 6.0f * zoom_);
+                    const ImVec2 repeat_max(badge_right, repeat_min.y + text_size.y + pad_y * 2.0f);
+                    draw_list->AddRectFilled(repeat_min, repeat_max,
+                                             ui::ToU32(ui::WithAlpha(t.bg_raised, 235.0f / 255.0f)),
+                                             9.0f * zoom_);
+                    draw_list->AddText(ImVec2(repeat_min.x + pad_x, repeat_min.y + pad_y),
+                                       ui::ToU32(t.accent_text), text.c_str());
+                    badge_right = repeat_min.x - 4.0f * zoom_;
+                }
+            }
 
             if (is_training_) {
                 const bool is_active_trace_node =
@@ -2590,7 +2645,7 @@ void NodeEditor::RenderNodes() {
                 const float pad_x = 7.0f * zoom_;
                 const float pad_y = 3.0f * zoom_;
                 ImVec2 badge_min(
-                    node_pos.x + node_dims.x - text_size.x - pad_x * 2.0f - 8.0f * zoom_,
+                    badge_right - text_size.x - pad_x * 2.0f,
                     node_pos.y + 6.0f * zoom_);
                 ImVec2 badge_max(
                     badge_min.x + text_size.x + pad_x * 2.0f,
@@ -3763,8 +3818,10 @@ void NodeEditor::RenderGroups() {
 
         // Convert to screen coordinates (grid positions scale with the zoom, as
         // the nodes and frames do)
+        // The canvas origin, not the ImGui cursor: each group's name band and
+        // each note move the cursor, so it is not the origin here.
         ImVec2 panning = ImNodes::EditorContextGetPanning();
-        ImVec2 origin = ImGui::GetCursorScreenPos();
+        const ImVec2 origin = canvas_origin_;
 
         ImVec2 screen_min = ImVec2(origin.x + min_x * zoom_ + panning.x, origin.y + min_y * zoom_ + panning.y);
         ImVec2 screen_max = ImVec2(origin.x + max_x * zoom_ + panning.x, origin.y + max_y * zoom_ + panning.y);
@@ -3824,8 +3881,10 @@ void NodeEditor::RenderFrames() {
     const float BORDER_WIDTH = 2.0f;
     const float RESIZE_HANDLE = 14.0f * zoom_;
 
+    // The canvas origin, as GridAt places a dropped frame: the notes' and
+    // groups' widgets drawn before the frames move the ImGui cursor.
     ImVec2 panning = ImNodes::EditorContextGetPanning();
-    ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImVec2 origin = canvas_origin_;
 
     for (auto& frame : frames_) {
         // Convert to screen coordinates
@@ -3973,6 +4032,7 @@ void NodeEditor::RenderFrames() {
                 break;  // List modified, exit loop
             }
             if (ImGui::MenuItem(ICON_FA_TRASH " Delete", "Del")) {
+                SaveUndoState();
                 DeleteFrame(frame.id);
                 ImGui::EndPopup();
                 break;  // List modified, exit loop
@@ -4053,6 +4113,7 @@ void NodeEditor::RenderFrames() {
 
         ImGui::Spacing();
         if (ImGui::Button("Save", ImVec2(100, 0))) {
+            SaveUndoState();
             for (auto& frame : frames_) {
                 if (frame.id == editing_frame_id_) {
                     frame.title = frame_edit_title_;
@@ -4073,6 +4134,7 @@ void NodeEditor::RenderFrames() {
 }
 
 void NodeEditor::AddFrameAt(const ImVec2& canvas_position) {
+    SaveUndoState();
     CanvasFrame frame;
     frame.id = next_frame_id_++;
     frame.title = "Frame " + std::to_string(frame.id);
@@ -4348,6 +4410,7 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
     rl_device_shown_ = false;
     rl_run_device_ = {};
     rl_compute_path_.clear();
+    rl_missing_provider_.clear();
 
     if (!rl_dashboard_) rl_dashboard_ = std::make_shared<cyxwiz::TrainingDashboardPanel>();
     cyxwiz::TrainingDashboardPanel::RunInfo info;
@@ -4470,10 +4533,12 @@ void NodeEditor::PollRLTraining() {
     if (!rl_run_ || !rl_dashboard_) return;
     const auto* config = rl_run_->Config();
     const std::string learner = config ? cyxwiz::RLAlgorithmName(config->algorithm) : "PPO";
-    // The dashboard's note on small networks: the learner's two networks' widths
+    // The dashboard's note on how the networks compute: a missing provider,
+    // or the small-network advice (the learner's two networks' widths)
     const auto note = [&]() {
         const auto [first, second] = cyxwiz::RLNetworkUnits(*config);
-        return cyxwiz::rl_device::DashboardNote(rl_run_device_, first, second, rl_compute_path_);
+        return cyxwiz::rl_device::DashboardNote(rl_run_device_, first, second, rl_compute_path_,
+                                                rl_missing_provider_);
     };
     // Another training run holds the GPU: the run waits and says so (TOFIX206 3.2 E)
     if (!rl_device_shown_) {
@@ -4512,21 +4577,28 @@ void NodeEditor::PollRLTraining() {
         }
     }
     // How the run computes, once known (or changed by a fallback): the note follows it
-    const auto follow_path = [&](const std::string& path) {
+    const auto follow_path = [&](const std::string& path, const std::string& missing_provider) {
         if (path.empty() || path == rl_compute_path_) return;
         rl_compute_path_ = path;
+        rl_missing_provider_ = missing_provider;
         rl_dashboard_->SetRunComputePath(path);
         if (rl_run_device_.valid && config) rl_dashboard_->SetRunNote(note());
     };
+    // The run's record against its expected path follows its updates
+    const auto follow_record = [&]() {
+        rl_dashboard_->SetRunComputeRecord(cyxwiz::ComputePathRecordLine(rl_run_->ComputeRecord()));
+    };
     for (const auto& m : rl_run_->TakeUpdates()) {
         rl_dashboard_->AddPpoUpdate(m);
-        follow_path(m.compute_path);
+        follow_path(m.compute_path, m.missing_provider);
+        follow_record();
         rl_status_ = "PPO update " + std::to_string(m.update) + " \xC2\xB7 " +
                      cyxwiz::plot::Thousands(static_cast<long long>(m.timesteps)) + " steps" + rl_device_suffix_;
     }
     for (const auto& m : rl_run_->TakeOffPolicyReports()) {
         rl_dashboard_->AddOffPolicyReport(m);
-        follow_path(m.compute_path);
+        follow_path(m.compute_path, m.missing_provider);
+        follow_record();
         rl_status_ = learner + " " + cyxwiz::plot::Thousands(static_cast<long long>(m.timesteps)) + " steps" +
                      rl_device_suffix_;
     }
@@ -4538,6 +4610,7 @@ void NodeEditor::PollRLTraining() {
     const auto state = rl_run_->GetState();
     // A run that ended before it had a device (stopped while it waited for the GPU) no longer waits
     if (!rl_device_shown_) rl_device_tooltip_.clear();
+    follow_record();  // the run's final record
     using RunState = cyxwiz::rl::RLTrainingRun::State;
     rl_dashboard_->EndRun(state == RunState::Failed    ? cyxwiz::rl_dashboard::End::Failed
                           : state == RunState::Stopped ? cyxwiz::rl_dashboard::End::Stopped

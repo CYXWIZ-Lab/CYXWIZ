@@ -2,6 +2,7 @@
 // their training benchmarks, the compute score and the environment
 // fingerprint.
 #include "../src/core/machine_capability.h"
+#include "../src/core/sha256_digest.h"
 
 #include <iostream>
 #include <string>
@@ -95,6 +96,66 @@ int main() {
     Check(capability.environment.cyxwiz_build == "1.2.3" && capability.environment.route_matrix_id == "matrix" &&
               !capability.environment.os.empty(),
           "environment names build, OS and route matrix");
+
+    // Verify's provider checks on a GPU route (the compute path standard):
+    // the module checked and the result are part of the environment
+    std::cout << "provider checks in the fingerprint\n";
+    {
+        // A machine with no provider evidence keeps the fingerprint it had
+        // before provider checks were added: build|OS|matrix|contract, then
+        // per route its name, identity, driver, runtime and verdict
+        std::string identity = "1.2.3|" + capability.environment.os + "|matrix|contract";
+        identity += "|arrayfire_cuda:0,uuid:gpu,1.0,3.10.0,certified";
+        identity += "|arrayfire_opencl:0,uuid:gpu,1.0,3.10.0,certified";
+        identity += "|arrayfire_opencl:1,uuid:igpu,1.0,3.10.0,not_certified";
+        identity += "|arrayfire_cpu:0,,1.0,3.10.0,certified";
+        cyxwiz::Sha256Hasher hasher;
+        std::string expected;
+        std::string error;
+        Check(hasher.Update(identity, error) && hasher.Finish(expected, error), "reference digest computed");
+        Check(capability.environment.fingerprint == expected,
+              "without provider evidence the fingerprint is the one it was before");
+    }
+    cyxwiz::ComputePathEvidence checked;
+    checked.family = "recurrent";
+    checked.provider_id = "cyxwiz.nvidia-cublas-cell";
+    checked.status = "shipped";
+    checked.result = cyxwiz::ComputePathEvidenceResult::Verified;
+    checked.module_file = "cyxwiz_provider_nvidia.dll";
+    checked.module_version = "0.8.0";
+    checked.module_abi = 4;
+    checked.module_sha256 = std::string(64, 'a');
+    checked.check_ms = 120.0;
+    auto with_checks = snapshot;
+    with_checks.routes[0].compute_paths = {checked};
+    const auto fingerprint_of = [](const cyxwiz::RouteQualificationSnapshot& s) {
+        return cyxwiz::BuildMachineCapability(s, {}, "1.2.3").environment.fingerprint;
+    };
+    const std::string checked_fingerprint = fingerprint_of(with_checks);
+    Check(checked_fingerprint.size() == 64 && checked_fingerprint != capability.environment.fingerprint,
+          "a provider check on a route changes the fingerprint");
+    Check(cyxwiz::BuildMachineCapability(with_checks, {}, "1.2.3").routes[0].route.compute_paths.size() == 1,
+          "the route's capability carries its provider checks");
+    auto other_module = with_checks;
+    other_module.routes[0].compute_paths[0].module_sha256 = std::string(64, 'b');
+    Check(fingerprint_of(other_module) != checked_fingerprint, "another provider module hash changes the fingerprint");
+    auto other_version = with_checks;
+    other_version.routes[0].compute_paths[0].module_version = "0.9.0";
+    Check(fingerprint_of(other_version) != checked_fingerprint, "another provider module version changes the fingerprint");
+    auto failed = with_checks;
+    failed.routes[0].compute_paths[0].result = cyxwiz::ComputePathEvidenceResult::Failed;
+    failed.routes[0].compute_paths[0].reason = "provider_failed_verification";
+    Check(fingerprint_of(failed) != checked_fingerprint, "another check result changes the fingerprint");
+    auto timed_out = failed;
+    timed_out.routes[0].compute_paths[0].result = cyxwiz::ComputePathEvidenceResult::TimedOut;
+    Check(fingerprint_of(timed_out) != fingerprint_of(failed), "each result is its own fingerprint");
+    auto measured_again = with_checks;
+    measured_again.routes[0].compute_paths[0].check_ms = 95.0;
+    measured_again.routes[0].compute_paths[0].largest_difference = 1e-6;
+    measured_again.routes[0].compute_paths[0].detail = "checked again";
+    Check(fingerprint_of(measured_again) == checked_fingerprint,
+          "the check's time, difference and wording do not change the fingerprint");
+    Check(fingerprint_of(with_checks) == checked_fingerprint, "the fingerprint is stable");
 
     std::cout << (g_failures == 0 ? "PASS" : "FAILED") << " (" << g_failures << " failures)\n";
     return g_failures == 0 ? 0 : 1;

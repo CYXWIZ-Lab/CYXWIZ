@@ -38,6 +38,7 @@
 #include "terminal_handler.h"
 #include "node_client.h"
 #include "job_executor.h"
+#include "core/compute_path_evidence.h"
 #include "core/compute_runtime_paths.h"
 #include "core/route_qualification_snapshot.h"
 #include "core/machine_compute_preference.h"
@@ -220,6 +221,16 @@ std::filesystem::path CurrentExecutablePath(const char* argv0) {
     return std::filesystem::absolute(argv0);
 }
 
+// Verify's provider checks, for the provider modules this process loads: a
+// provider whose check failed on a device is left out there, as the Engine
+// does at start. Call it once the route evidence is installed.
+void ApplyVerifiedProviderChecks() {
+    const auto snapshot = cyxwiz::GetRouteQualificationSnapshot();
+    if (!snapshot) return;
+    const auto applied = cyxwiz::ApplyComputePathEvidence(*snapshot, cyxwiz::Device::GetAvailableDevices());
+    if (!applied.entries.empty()) spdlog::info("{}", applied.OutcomeLine());
+}
+
 bool LoadVerifiedRoutes(cyxwiz::RouteQualificationSnapshot& snapshot) {
     const auto qualification =
         cyxwiz::LoadAndInstallRouteQualificationSnapshot(cyxwiz::GetRouteQualificationCachePath());
@@ -255,6 +266,8 @@ int RunBenchmarkRouteCommand(const std::string& route, const std::string& out) {
         return 1;
     };
     if (!record) return fail("route " + route + " is not verified on this machine");
+    // The benchmark measures the path a job takes on this route
+    ApplyVerifiedProviderChecks();
     cyxwiz::CommitExecutionDeviceSelectionState({record->type, record->device_id, record->physical_fingerprint});
     cyxwiz::TrainingBenchmarkOptions options;
     options.should_cancel = [] { return g_shutdown.load(); };
@@ -648,6 +661,7 @@ int main(int argc, char** argv) {
                              preference.message.empty() ? "no preferred route" : preference.message);
             }
         }
+        ApplyVerifiedProviderChecks();
 
         // Get current device for job execution
         cyxwiz::Device* device = cyxwiz::Device::GetCurrentDevice();

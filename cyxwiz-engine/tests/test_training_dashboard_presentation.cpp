@@ -245,6 +245,10 @@ int main() {
     Check(head.state == td::RunState::WaitingForGpu && head.status == "Starts when the other run ends" &&
               head.where.empty(),
           "waiting for the GPU: no route yet");
+    Check(!head.pause_offered && td::BuildHeader(running, h).pause_offered, "waiting for the GPU: Stop only");
+    live.paused = true;
+    Check(td::BuildHeader(running, live).pause_offered, "paused before the wait keeps Resume");
+    live.paused = false;
 
     // Early stopped: 7 of 10 epochs, the eighth running when it stopped.
     td::RunFacts early = Run(7, 0);
@@ -320,6 +324,12 @@ int main() {
           "fallback: " + head.where);
     fb.route = td::Route{"arrayfire_cuda", "arrayfire_cuda", 0, "GeForce GTX 1050 Ti", "strict", false};
     Check(td::BuildHeader(done, fb).where == "Ran on CUDA (GeForce GTX 1050 Ti) \xC2\xB7 strict policy", "a GPU run");
+    // The third level is named too (it was dropped: only the two older names were known)
+    fb.route = td::Route{"arrayfire_cuda", "arrayfire_cuda", 0, "GeForce GTX 1050 Ti", "strict_path", false};
+    Check(td::BuildHeader(done, fb).where == "Ran on CUDA (GeForce GTX 1050 Ti) \xC2\xB7 strict + path policy",
+          "a Strict + path run: " + td::BuildHeader(done, fb).where);
+    fb.route = td::Route{"arrayfire_cuda", "arrayfire_cuda", 0, "GeForce GTX 1050 Ti", "", false};
+    Check(td::BuildHeader(done, fb).where == "Ran on CUDA (GeForce GTX 1050 Ti)", "no policy recorded: none named");
 
     // Nothing yet; a checkpoint loaded for testing.
     td::RunFacts none;

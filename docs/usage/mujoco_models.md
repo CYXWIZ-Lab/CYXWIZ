@@ -1,6 +1,6 @@
 # MuJoCo models: the Environment Library and your projects
 
-The MuJoCo Simulation plugin's **Environment Library** (Simulation >
+The Simulation (MuJoCo) plugin's **Environment Library** (Simulation >
 Environment Library) lists the models you can load into the
 [MuJoCo Viewport](mujoco_viewport.md) and name in a **MuJoCo Plant** node:
 
@@ -12,6 +12,11 @@ Environment Library) lists the models you can load into the
 - **In this project**: models kept in the open project's `mujoco/models/`
   folder.
 - **Imported**: models imported from a URL while no project was open.
+
+Every model here loads and runs in the viewport. Only Inverted
+Pendulum and Half Cheetah also have a task the Engine can train (see
+[Training a policy](rl_training.md#not-yet)); for the others, write the task
+in Python ([Your own task in Python](rl_environments.md#your-own-task-in-python)).
 
 ## Where downloads go
 

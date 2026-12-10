@@ -48,6 +48,7 @@ on:
       - "redist/tests/test_pe_runtime_closure.py"
       - "redist/tests/test_python_runtime_package.py"
       - "redist/tests/test_verify_cpu_base_package.py"
+      - "scripts/docs/generate_compute_paths.py"
       - "tests/smoke/test_oneapi_operation_probe.cpp"
       - "vcpkg-ci.json"
       - "vcpkg-ports/**"
@@ -83,6 +84,7 @@ on:
       - "redist/tests/test_pe_runtime_closure.py"
       - "redist/tests/test_python_runtime_package.py"
       - "redist/tests/test_verify_cpu_base_package.py"
+      - "scripts/docs/generate_compute_paths.py"
       - "tests/smoke/test_oneapi_operation_probe.cpp"
       - "vcpkg-ci.json"
       - "vcpkg-ports/**"
@@ -301,6 +303,27 @@ jobs:
           pycyxwiz
           data_formats
 
+      # The SDK and Python library pages against the built pycyxwiz and SDK
+      # headers, and their Python samples run. numpy goes into a virtual
+      # environment of its own, so the bundled runtime that ships stays as is.
+      - name: Check the SDK and Python library docs
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          CYXWIZ_TEST_ARRAYFIRE_BACKEND: cpu
+        run: |
+          $venv = Join-Path $env:RUNNER_TEMP docs-venv
+          & "$env:CYXWIZ_PYTHON_ROOT/python.exe" -m venv $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = Join-Path $venv Scripts/python.exe
+          & $python -m pip install --disable-pip-version-check numpy==2.2.6
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PATH = "C:\Program Files\ArrayFire\v3\lib;${env:CYXWIZ_PYTHON_ROOT};${env:PATH}"
+          & $python scripts/docs/generate_extension_reference.py build/lib/Release build/bin/Release --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python scripts/docs/check_extension_docs.py build/lib/Release build/bin/Release
+          exit $LASTEXITCODE
+
       - name: Download pinned redistribution inputs
         shell: pwsh
         run: |
@@ -348,6 +371,12 @@ jobs:
           test_mujoco_graph_clock test_mujoco_environments test_mujoco_viewport
           test_plugin_presentation test_rl_graph_training
 
+      # Tests keep their files in a scratch folder of their own: prove they
+      # leave the user's CyxWiz folders alone (checked after the tests).
+      - name: Record the user's CyxWiz folders before the tests
+        id: user-folders
+        run: python scripts/checks/check_user_folders_untouched.py record "${{ runner.temp }}/user-folders.json"
+
       # CPU only: the runners have no GPU.
       - name: Run the MuJoCo plugin tests on the CPU
         shell: pwsh
@@ -366,7 +395,14 @@ jobs:
             Write-Host '::endgroup::'
             if ($code -ne 0) { throw "$Name failed with exit code $code" }
           }
+          # cyxwiz-plugin-check ships, so it uses the user's folders (it copies the
+          # plugin's libraries into the plugin cache): a profile of its own here,
+          # so the check of the user's folders below covers the tests only.
+          $userFolders = @($env:LOCALAPPDATA, $env:APPDATA)
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'plugin-check-profile/Local'
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP 'plugin-check-profile/Roaming'
           Invoke-Check cyxwiz-plugin-check $plugin
+          $env:LOCALAPPDATA, $env:APPDATA = $userFolders
           Invoke-Check test_mujoco_graph_clock
           Invoke-Check test_mujoco_environments
           Invoke-Check test_mujoco_viewport
@@ -460,12 +496,20 @@ jobs:
           Write-Host ('test_rl_graph_training: {0:N0} s' -f ((Get-Date) - $started).TotalSeconds)
           if ($code -ne 0) { throw "test_rl_graph_training failed with exit code $code" }
 
+      - name: Check the tests left the user's CyxWiz folders alone
+        if: ${{ !cancelled() && steps.user-folders.outcome == 'success' }}
+        run: python scripts/checks/check_user_folders_untouched.py check "${{ runner.temp }}/user-folders.json"
+
       # Accelerator packs redistribute the CUDA, OpenCL and oneAPI runtimes
       # from the ArrayFire 3.10 install above; nothing is compiled. CI cannot
       # qualify them (no GPUs): they ship only after route verification on
       # real hardware, and only for Windows for now.
       # The CUDA pack carries the NVIDIA provider module built above: keep it
-      # aside before the build folder goes.
+      # aside before the build folder goes. package_release.py reads which
+      # provider modules a pack carries from the registry of record
+      # (gpu_execution_modes.h): a shipped provider (NVIDIA on CUDA) is
+      # required; the experimental OpenCL provider and oneAPI kernels are not
+      # built here, and the OpenCL and oneAPI packs' summaries say so.
       - name: Free build space before accelerator packs
         shell: pwsh
         run: |

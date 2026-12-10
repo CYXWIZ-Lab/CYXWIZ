@@ -57,7 +57,6 @@ TransformerEncoderModule::TransformerEncoderModule(size_t d_model, size_t num_he
 }
 
 Tensor TransformerEncoderModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
     layer_->SetSequenceLengths(std::move(lengths_));
     lengths_.reset();
     return layer_->Forward(input);
@@ -139,7 +138,6 @@ TransformerDecoderModule::TransformerDecoderModule(size_t d_model, size_t num_he
 }
 
 Tensor TransformerDecoderModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
     return layer_->Forward(input);
 }
 
@@ -186,6 +184,13 @@ std::map<std::string, Tensor> TransformerDecoderModule::GetGradients() {
 }
 
 std::string TransformerDecoderModule::GetName() const {
+    const auto& options = layer_->GetBlockOptions();
+    if (options.repeat > 1) {
+        return "CyxTransformerDecoder(d_model=" + std::to_string(d_model_) +
+               ", heads=" + std::to_string(num_heads_) +
+               ", repeat=" + std::to_string(options.repeat) +
+               ", step_signal=" + TransformerStepSignalName(options.step_signal) + ")";
+    }
     return "TransformerDecoder(d_model=" + std::to_string(d_model_) +
            ", heads=" + std::to_string(num_heads_) + ")";
 }

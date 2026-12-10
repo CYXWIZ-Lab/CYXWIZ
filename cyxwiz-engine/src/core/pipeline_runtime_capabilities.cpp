@@ -1297,6 +1297,8 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "compiled as a deterministic sequence-position model layer"},
         {gui::NodeType::TransformerDecoder, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable causal decoder layer for tested language-model stacks"},
+        {gui::NodeType::CyxTransformerDecoder, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a trainable causal decoder layer whose block runs repeat times with one set of weights"},
         {gui::NodeType::Flatten, PipelineTrainingSupportRole::ModelLayer,
          "compiled and built as a shape-preserving model layer"},
         {gui::NodeType::Reshape, PipelineTrainingSupportRole::ModelLayer,

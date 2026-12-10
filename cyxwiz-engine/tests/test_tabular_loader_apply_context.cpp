@@ -131,11 +131,10 @@ int main() {
               "HDF5 loading is not supported") != std::string::npos,
           "HDF5 failure should explain unsupported loader");
 
-    Check(cyxwiz::loaders::IsUnsupportedTabularFileType("txt"),
-          "TXT should fail closed on tabular path");
-    Check(cyxwiz::loaders::UnsupportedTabularFileTypeMessage("txt").find(
-              "use Text source") != std::string::npos,
-          "TXT failure should point to Text source");
+    // A text file is cut into document rows on this path since TOFIX248.
+    Check(!cyxwiz::loaders::IsUnsupportedTabularFileType("txt") &&
+              cyxwiz::loaders::ResolveTabularFileType("auto", "/datasets/corpus.txt") == "txt",
+          "A .txt loads on the tabular path as a Text file");
 
     Check(cyxwiz::loaders::IsUnsupportedTabularFileType("arff"),
           "ARFF should fail closed before async tabular load");

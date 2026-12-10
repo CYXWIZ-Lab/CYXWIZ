@@ -120,6 +120,10 @@ void DataInputDialog::SetSource(const std::string& path) {
             file_category_ = FileCategory::Tabular;
         if (file_category_ == FileCategory::Text) text_layout_ = TextLayout::SingleFile;
         if (data_input::FileTypeParam(detected_type_) == std::string("zip_text")) format_options_open_ = true;
+        if (IsTextFileSource()) {
+            archive_member_[0] = '\0';  // a member chosen for another file does not carry over
+            UseAsTextFile();
+        }
         RefreshColumnList();
     }
     SyncHdf5InspectorSource();
@@ -164,7 +168,21 @@ void DataInputDialog::RenderFileSource() {
     const bool is_folder = folder_path_[0] != '\0' && file_path_[0] == '\0';
     const bool is_file = file_path_[0] != '\0';
     FieldLabel("Detected");
-    if (is_file) {
+    if (is_file && IsTextFileSource()) {
+        // One text, not a table: where it is, and its size on disk.
+        ImGui::TextUnformatted("Text file");
+        RefreshZipFiles();
+        std::string facts = zip_files_.empty() ? std::string() : "in a ZIP";
+        if (file_size_ > 0) facts += (facts.empty() ? "" : " \xC2\xB7 ") + FormatBytes(file_size_);
+        if (zip_files_.size() == 1) facts += " \xC2\xB7 " + zip_files_.front();
+        if (!facts.empty()) {
+            ImGui::SameLine();
+            ImGui::TextColored(t.text_dim, "%s", facts.c_str());
+        }
+        ImGui::SameLine();
+        if (cyxwiz::ui::LinkButton(format_options_open_ ? "Hide format options" : "Format options"))
+            format_options_open_ = !format_options_open_;
+    } else if (is_file) {
         ImGui::Text("%s table", GetFileTypeName());
         std::string facts = file_size_ > 0 ? FormatBytes(file_size_) : std::string();
         if (!available_columns_.empty())
@@ -211,7 +229,9 @@ void DataInputDialog::RenderFileSource() {
     // === 2. Use the rows as ================================================
     ImGui::Spacing();
     ImGui::Separator();
-    if (is_file) {
+    if (is_file && IsTextFileSource()) {
+        RenderTextCut();
+    } else if (is_file) {
         SectionTitle("2. Use the rows as");
         static const char* kUses[] = {"Table", "Text", "Token tagging", "Time series"};
         int use = sequence_tagging_ ? 2
@@ -263,6 +283,7 @@ void DataInputDialog::RenderFormatOptions() {
             const bool selected = detected_type_ == option.id;
             if (ImGui::Selectable(option.label, selected)) {
                 detected_type_ = option.id;
+                if (IsTextFileSource()) UseAsTextFile();
                 RefreshColumnList();
                 has_changes_ = true;
             }
@@ -290,6 +311,8 @@ void DataInputDialog::RenderFormatOptions() {
         ImGui::TextDisabled("%s", cyxwiz::data_input::UnsupportedReason(
             file_type, cyxwiz::data_input::kHdf5BuildAvailable));
     }
+
+    if (IsTextFileSource()) RenderTextFileOptions();
 
     if (detected_type_ == 11) {
         FieldLabel("Members to read");
@@ -458,7 +481,7 @@ void DataInputDialog::RenderTextColumns() {
     if (ColumnPicker("##textlabelcol", text_label_column_, sizeof(text_label_column_), available_columns_,
                      "(none: unlabeled)"))
         has_changes_ = true;
-    ImGui::TextDisabled("CSV / TSV: a text column and a label column; JSON Lines: fields; TXT: one sample per line.");
+    ImGui::TextDisabled("CSV / TSV: a text column and a label column; JSON Lines: fields.");
 }
 
 void DataInputDialog::RenderImageLabels() {

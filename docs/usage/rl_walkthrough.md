@@ -18,16 +18,16 @@ real robots). For every setting and panel, see
 - **A device.** Training runs on the device chosen in **Preferences >
   Devices**. On an NVIDIA GPU with the **CUDA GPU pack**, PPO and SAC run
   their small networks as fused GPU kernels and train several times faster
-  than on the CPU (see [What runs where on a GPU](gpu_providers.md)). On the CPU every
+  than on the CPU (see [What runs where on a GPU](../concepts/gpu-providers.md)). On the CPU every
   example still trains; it just takes longer.
-- **The MuJoCo Simulation plugin** (InvertedPendulum and HalfCheetah only).
+- **The Simulation (MuJoCo) plugin** (InvertedPendulum and HalfCheetah only).
   Open **Apps > Plugin Manager**:
   - if the plugin is already in the Engine's `plugins` folder, click
     **Refresh**;
   - otherwise click **Install...** and choose the plugin's folder (the one
     holding `plugin.json`).
 
-  The Plugin Manager then lists *MuJoCo Simulation* as initialised, and the
+  The Plugin Manager then lists *Simulation (MuJoCo)* as initialised, and the
   Console says `Registered 2 environments for 'com.cyxwiz.simulation.mujoco'`.
   A plugin loaded this way stays loaded for the session.
 - **The examples** are in `examples/cyxgraph/rl/`. Open one with **File >
@@ -80,8 +80,9 @@ cost for the effort, summed over 1,000 steps.
    HalfCheetah. It runs all 1,000,000 steps (no target stop).
 3. **Train** (F5). Measured: about 8-13 minutes on the GPU (over an hour on
    the CPU), ending at a mean return of about 3,800-5,100 depending on the
-   seed (4,675.9 with seed 1). Stable-Baselines3 with the same settings ends
-   at 2,970-4,660.
+   seed (4,675.9 with seed 1; measured on MuJoCo 3.17.0). Stable-Baselines3
+   with the same settings ends at about 4,810-5,120 on MuJoCo 4.0.1, the
+   version the add-on uses.
 4. **Play policy**. The MuJoCo Viewport shows the cheetah running, seen
    through the model's **track** camera, which runs beside it; the top left
    of the scene shows the episode, step, return and action. **Record >

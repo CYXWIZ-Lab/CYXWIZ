@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../plugin/plugin_pack.h"
 #include "backend_pack_compatibility.h"
 #include "backend_pack_update_policy.h"
 
@@ -55,6 +56,13 @@ struct BackendPackManagerRecord {
   BackendPackRecordKind pack_kind = BackendPackRecordKind::Compute;
   std::string backend;     // empty for a plugin pack
   std::string plugin_id;   // set for a plugin pack only
+  // A plugin pack's own name and description, from its signed manifest;
+  // empty for a pack made before manifests carried them. No screen reads
+  // them from one record: AddOnWordsFor chooses the add-on's words once.
+  std::string plugin_name;
+  std::string plugin_description;
+  // When that manifest was generated (signed, UTC): which pack is newest.
+  std::string plugin_words_utc;
   std::string pack_id;
   std::string installed_pack_id;
   std::string package_version;
@@ -80,7 +88,21 @@ struct BackendPackManagerRecord {
   bool delivery_metadata_available = false;
   std::string delivery_metadata_error;
   std::optional<runtime::BackendPackCompatibilityDecision> compatibility;
+  // An installed add-on's files against its signed inventory
+  // (CheckInstalledAddOnFiles, core/addon_pack_files.h); nothing is known
+  // when files_checked is false. integrity_verified is set when they match.
+  bool files_checked = false;
+  std::size_t files_listed = 0;
+  std::vector<plugin::PackFileIssue> file_issues;
+  std::string files_error;       // its signed metadata or the check itself failed
+  std::string files_checked_at;  // "14:02"
+  bool files_check_pending = false;  // being checked off the UI thread
+  std::string files_check_note;      // why its files could not be checked (not damaged)
 };
+
+// An installed add-on whose files differ from its signed inventory: the
+// Engine does not load it, and Repair puts the signed files back.
+bool IsDamagedAddOn(const BackendPackManagerRecord &record);
 
 struct BackendPackManagerContext {
   bool packaged_runtime = false;
@@ -117,6 +139,9 @@ struct BackendPackInstallerPlan {
   // and the backend packs, with no route qualification. A base update also
   // queues the new base's pack of every installed add-on, so none is lost.
   std::vector<std::string> plugin_pack_ids;
+  // The ones of plugin_pack_ids that are installed and damaged: repaired
+  // from their signed pack (the helper's --plugin-pack-id with --repair).
+  std::vector<std::string> repair_plugin_pack_ids;
   std::vector<std::string> remove_pack_ids;
   std::vector<std::string> deactivate_backends;
   std::uint64_t download_size_bytes = 0;
@@ -153,6 +178,21 @@ bool IsBackendPackRecommended(const BackendPackManagerRecord &record);
 const BackendPackManagerRecord *
 FindBaseUpdate(const std::vector<BackendPackManagerRecord> &records,
                CyxWizInstallerMode mode);
+
+// What an add-on is called, everywhere: on its cards, in the summaries and
+// plans, in the uninstall confirmation. One choice per plugin from all its
+// records, so two screens never name it differently: the signed name and
+// description of its newest pack that carries a name (by the manifest's signed
+// generation time; on equal times a pack this Engine release can take before
+// one for another release, then the higher package version, then the pack
+// id; never the order of the list), then this release's wording for an add-on
+// it expects, then the plugin id.
+struct AddOnWords {
+  std::string title;
+  std::string description;
+};
+AddOnWords AddOnWordsFor(const std::vector<BackendPackManagerRecord> &records,
+                         const std::string &plugin_id);
 
 // The catalog's pack of an add-on built for a CPU base, as a base update
 // installs it (supported, with verified metadata). nullptr when there is none.

@@ -123,6 +123,10 @@ struct TrainingRunLive {
     bool is_complete = false;
     std::string status_message;
     std::string waiting_for_gpu;  // why, while the run waits for another run's GPU (else empty)
+    // The run's compute path record in one line, once the run has ended
+    // (compute_path_record.h), and whether a part left its expected path
+    std::string compute_path;
+    bool compute_path_off_expected = false;
     std::string terminal_status;
     std::string terminal_reason;
     // A run refused for missing values: the columns and counts, so the
@@ -503,6 +507,9 @@ private:
     std::filesystem::path run_folder_;
     std::optional<TrainingBestRecord> best_record_;  // the run's best checkpoint so far
     RunIdentity resume_identity_;
+    // The running Train()'s compute path record as JSON, for the checkpoints
+    // it saves; empty outside Train().
+    std::function<std::string()> compute_path_now_;
     int resume_keep_ = 2;
     std::filesystem::path resume_from_;
     std::optional<TrainingSchedulerResumeState> graph_schedule_resume_;

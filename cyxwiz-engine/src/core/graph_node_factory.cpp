@@ -256,6 +256,7 @@ MLNode CreateGraphNode(NodeType type,
         }
 
         case NodeType::TransformerEncoder:
+        case NodeType::CyxTransformerDecoder:
         case NodeType::TransformerDecoder:
         case NodeType::PositionalEncoding: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);

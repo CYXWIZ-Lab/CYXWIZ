@@ -664,14 +664,12 @@ HyperparamSearch::SampleBayesian() {
     const size_t best_index = static_cast<size_t>(std::min_element(y.begin(), y.end()) - y.begin());
     const double best = y[best_index];
 
-    std::uniform_real_distribution<double> uniform(0.0, 1.0);
-    std::normal_distribution<double> nudge(0.0, 0.05);
     std::vector<double> chosen;
     double chosen_ei = -1.0;
     for (int c = 0; c < 1200; ++c) {
         std::vector<double> candidate(parameters.size());
         for (size_t d = 0; d < candidate.size(); ++d)
-            candidate[d] = c < 1000 ? uniform(rng_) : std::clamp(points[best_index][d] + nudge(rng_), 0.0, 1.0);
+            candidate[d] = c < 1000 ? cyxwiz::portable::Uniform01(rng_) : std::clamp(points[best_index][d] + cyxwiz::portable::Normal(rng_, 0.0, 0.05), 0.0, 1.0);
         double m = 0.0, s = 0.0;
         gp.Predict(candidate, m, s);
         const double ei = ExpectedImprovement(m, s, best);

@@ -1,16 +1,19 @@
 #include "rl_training_run.h"
 
 #include "../../plugin/registries/plugin_environment_registry.h"
+#include "../rl_placement_plan.h"
 #include "../rl_playback_presentation.h"
 #include "../run_execution_device.h"
 #include "../training_trace_collector.h"
 #include "algorithms/arrayfire_backend_utils.h"
 
 #include <cyxwiz/device.h>
+#include <cyxwiz/gpu_execution_modes.h>
 #include <cyxwiz/neural_provider_dispatch.h>
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 
@@ -189,6 +192,17 @@ void RLTrainingRun::CopyForPreview(std::unique_ptr<PreviewNetworks> next, const 
     preview_next_ = std::move(next);
 }
 
+ComputePathRecord RLTrainingRun::ComputeRecord() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return record_;
+}
+
+void RLTrainingRun::FollowComputeRecord(const std::vector<ComputePathPart>& parts, bool ended) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    last_parts_ = parts;
+    record_ = JoinComputePathRecord(plan_, parts, device_, ended);
+}
+
 std::vector<PpoUpdateMetrics> RLTrainingRun::TakeUpdates() {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<PpoUpdateMetrics> out;
@@ -281,6 +295,7 @@ bool RLTrainingRun::TrainPpo(const std::shared_ptr<plugin::EnvironmentBatch>& ba
                 }
             }
             TraceComputePath("PPO", m.compute_path, traced_path);
+            FollowComputeRecord(m.compute_parts, false);
             history.push_back(m);
             std::lock_guard<std::mutex> lock(mutex_);
             updates_.push_back(m);
@@ -291,7 +306,19 @@ bool RLTrainingRun::TrainPpo(const std::shared_ptr<plugin::EnvironmentBatch>& ba
         trainer_ = nullptr;
     }
     EndRawWatch(*batch, raw_shown);
-    if (!ok) return false;
+    if (!ok) {
+        // A gradient that became NaN or infinite ends the run with the last
+        // good update's networks: they stay for playback and Save
+        if (trainer.EndedOnNonFiniteGradient() && !history.empty()) {
+            PpoTrainedState state;
+            std::string take_error;
+            if (trainer.TakeTrained(state, take_error))
+                trained = MakeTrainedPolicy(c, graph_json_, std::move(state), std::move(history));
+            else
+                spdlog::warn("PPO: the last good networks are not kept: {}", take_error);
+        }
+        return false;
+    }
     // The policy stays for playback and Save (a run stopped before its first update has none)
     if (history.empty()) return true;
     PpoTrainedState state;
@@ -338,6 +365,7 @@ bool RLTrainingRun::TrainOffPolicy(const std::shared_ptr<plugin::EnvironmentBatc
                     }
                 }
                 TraceComputePath(learner, m.compute_path, traced_path);
+                FollowComputeRecord(m.compute_parts, false);
                 history.push_back(m);
                 std::lock_guard<std::mutex> lock(mutex_);
                 reports_.push_back(m);
@@ -403,7 +431,7 @@ void RLTrainingRun::Run() {
         state_ = State::Failed;
     };
     try {
-        // The device: the user's route under the next-run policy, as supervised
+        // The device: the user's route under the session's execution policy, as supervised
         // training takes it; held on this worker for the whole run, so the
         // Engine knows a training uses it (Preferences > Devices waits)
         ExecutionDeviceContext device;
@@ -446,11 +474,36 @@ void RLTrainingRun::Run() {
         // of changing its route, as in graph training (TOFIX233 B)
         const ScopedNeuralDispatchObserver provider_observer(&RecordNeuralDispatchForActiveTrace);
         const ScopedNeuralProviderFailurePolicy provider_policy(
-            policy == ExecutionPolicy::Strict ? NeuralProviderFailurePolicy::Fail : NeuralProviderFailurePolicy::FallBack);
+            IsStrictExecutionPolicy(policy) ? NeuralProviderFailurePolicy::Fail : NeuralProviderFailurePolicy::FallBack);
         RecordRunExecutionDeviceBind(device, run_id, learner);
+        // The run's placement plan, as a model graph's run builds one: what
+        // each part is placed on for the bound device, with the path the
+        // registry of record expects on the device the run was asked for.
+        // Strict refuses a plan that is not on the device; Strict + path also
+        // one whose shipped provider parts would run on ArrayFire.
+        const ExecutionPlacementPlan plan = BuildRLExecutionPlacementPlan(c, device);
+        TrainingTraceCollector::Instance().RecordPlacementPlan(
+            plan.fingerprint, static_cast<uint64_t>(plan.entries.size()), plan.summary,
+            "placement_entries=" + std::to_string(plan.entries.size()) + " fingerprint=" + plan.fingerprint +
+                " summary=" + plan.summary);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             device_ = device;
+            plan_ = plan;
+            record_ = JoinComputePathRecord(plan_, {}, device_, false);
+        }
+        if (!plan.IsExecutable()) {
+            return fail("execution_preflight_failed: " + plan.FatalBlockerSummary());
+        }
+        if (IsStrictExecutionPolicy(policy) && !plan.IsStrictlyExecutable()) {
+            const std::string blockers = plan.StrictBlockerSummary();
+            TrainingTraceCollector::Instance().RecordRuntimeWarning(std::string(learner) + ".PlacementPreflight",
+                                                                    "placement_preflight_failed: " + blockers);
+            // The ids and reason codes behind the plain words
+            if (!plan.strict_blocker_codes.empty())
+                spdlog::error("{}: placement_preflight_failed: {}", learner, plan.StrictBlockerCodeSummary());
+            return fail(std::string("The run was refused before it started (policy ") + ExecutionPolicyWord(policy) +
+                        "): " + blockers);
         }
 
         std::string error;
@@ -478,12 +531,56 @@ void RLTrainingRun::Run() {
         std::shared_ptr<TrainedPolicy> trained;
         const bool ok = off_policy ? TrainOffPolicy(batch, std::move(env), preview_network, trained, error)
                                    : TrainPpo(batch, std::move(env), preview_network, trained, error);
-        if (!ok) return fail(error);
         if (trained) {
             if (const auto* active = cyxwiz::Device::GetCurrentDevice()) {  // where its networks live
                 trained->device_type = active->GetType();
                 trained->device_id = active->GetDeviceId();
             }
+        }
+        if (!ok) {
+            // A failed run keeps a policy only when it ended on a non-finite gradient (its last good update)
+            if (trained) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                trained_ = std::move(trained);
+            }
+            return fail(error);
+        }
+        // The run's record: what was expected, what was planned and what ran.
+        // One outcome line: information when the run kept to its expected
+        // path, a warning when it did not. A run that never reported an
+        // update keeps its plan-only record (nothing ran to judge).
+        {
+            std::vector<ComputePathPart> parts;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                parts = last_parts_;
+            }
+            // A learner leaves its Adam part out until an optimizer step was
+            // asked. A run that reported and ended before its first step (SAC,
+            // TD3 and DQN stopped before learning starts) made none: neither
+            // path ran, which is not "ran on ArrayFire".
+            const std::string adam_family = GpuOperationFamilyName(GpuOperationFamily::JointAdam);
+            if (!parts.empty() && std::none_of(parts.begin(), parts.end(), [&adam_family](const ComputePathPart& p) {
+                    return p.family == adam_family;
+                })) {
+                ComputePathPart adam;
+                adam.what = "Adam";
+                adam.family = adam_family;
+                adam.idle = true;
+                adam.detail = "no optimizer step was made";
+                parts.push_back(std::move(adam));
+            }
+            if (!parts.empty()) FollowComputeRecord(parts, true);
+            const ComputePathRecord record = ComputeRecord();
+            const std::string line = ComputePathRecordLine(record);
+            const bool off_path = record.OffExpectedPath();
+            if (off_path) spdlog::warn("{}: {}", learner, line);
+            else spdlog::info("{}: {}", learner, line);
+            // The ids and reason codes behind the plain line
+            if (record.Deviations() > 0) spdlog::info("{}: compute path record: {}", learner, ComputePathRecordDeviationCodes(record));
+            TrainingTraceCollector::Instance().RecordComputePathRecord(std::string(learner) + ".ComputePathRecord",
+                                                                       line, off_path);
+            if (trained) trained->compute_path_json = ComputePathRecordJson(record).dump();
         }
         TrainingTraceCollector::Instance().FinishRun(stop_requested_ ? "stopped" : "completed");
         traced = false;

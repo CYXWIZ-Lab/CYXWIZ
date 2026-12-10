@@ -212,18 +212,6 @@ struct CanvasAnnotation {
         , is_minimized(false) {}
 };
 
-struct GraphSnapshot {
-    std::vector<SubgraphData> subgraphs;
-    std::map<int, ImVec2> positions;
-    std::vector<MLNode> nodes;
-    std::vector<NodeLink> links;
-    int next_node_id;
-    int next_pin_id;
-    int next_link_id;
-    std::vector<CanvasAnnotation> annotations;  // notes undo with the graph
-    int next_annotation_id = 1;
-};
-
 // Canvas Frame - visual organization box (drag from Node Browser)
 struct CanvasFrame {
     int id;
@@ -240,6 +228,23 @@ struct CanvasFrame {
         , position(0, 0)
         , size(300, 200)
         , color(0.3f, 0.5f, 0.7f, 0.8f) {}  // Default blue
+};
+
+struct GraphSnapshot {
+    std::vector<SubgraphData> subgraphs;
+    std::map<int, ImVec2> positions;
+    std::vector<MLNode> nodes;
+    std::vector<NodeLink> links;
+    int next_node_id;
+    int next_pin_id;
+    int next_link_id;
+    std::vector<CanvasAnnotation> annotations;  // notes undo with the graph
+    int next_annotation_id = 1;
+    // Frames and groups undo with the graph too (a cut frame comes back).
+    std::vector<CanvasFrame> frames;
+    int next_frame_id = 1;
+    std::vector<NodeGroup> groups;
+    int next_group_id = 1;
 };
 
 // Clipboard data for copy/paste: the nodes, the links between them, where
@@ -505,7 +510,7 @@ public:
     // Several steps in one run (Data Studio Validate's "Run checks").
     bool ExecuteDataPipelineThrough(const std::vector<int>& node_ids, bool with_checks, bool include_step = true);
     bool IsDataPipelineRunning() const { return pipeline_execution_active_; }
-    // The Task View task of the latest data run (0: none), for a dialog that
+    // The Background Tasks task of the latest data run (0: none), for a dialog that
     // shows its progress or stops it.
     uint64_t GetDataPipelineTaskId() const { return pipeline_task_id_; }
 
@@ -1035,6 +1040,9 @@ private:
     void SaveUndoState();
     GraphSnapshot CaptureSnapshot() const;
     void PushUndoSnapshot(GraphSnapshot snapshot);
+    // Undo / Redo: put back a snapshot's frames and groups, and end any
+    // frame drag, resize or edit that pointed at the replaced ones.
+    void RestoreFramesAndGroups(const GraphSnapshot& snapshot);
     // A loaded graph starts its own history: undo never brings back the graph
     // that was on the canvas before, under the new graph's file name.
     void ForgetUndoHistory() {
@@ -1564,6 +1572,7 @@ private:
     std::string rl_status_ = "PPO starting";  // the toolbar's line while it runs ("SAC ..." for SAC)
     cyxwiz::rl_device::RunDevice rl_run_device_;  // the run's device, once its preflight is done
     std::string rl_compute_path_;                  // how the run computes, as its updates report it
+    std::string rl_missing_provider_;              // the provider whose absence put it on ArrayFire, with its fix
     std::string rl_device_suffix_;   // " · CPU" once the run's device is known
     std::string rl_device_tooltip_;  // its full route, on hover
     bool rl_device_shown_ = false;

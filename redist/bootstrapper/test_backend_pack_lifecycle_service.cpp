@@ -1,4 +1,5 @@
 #include "backend_pack_hash.h"
+#include "backend_pack_installed_files.h"
 #include "backend_pack_installed_metadata.h"
 #include "backend_pack_lifecycle_service.h"
 #include "backend_pack_metadata_cache.h"
@@ -17,12 +18,23 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <aclapi.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -149,6 +161,50 @@ bool WriteZip(
     archive_write_free(writer);
     return closed == ARCHIVE_OK;
 }
+
+// Denies (and gives back) the right to list a folder, to stand in for a
+// folder the process cannot read.
+#ifdef _WIN32
+bool SetListing(const std::filesystem::path& folder, ACCESS_MODE mode) {
+    EXPLICIT_ACCESS_W access{};
+    access.grfAccessPermissions = FILE_LIST_DIRECTORY;
+    access.grfAccessMode = mode;
+    access.grfInheritance = NO_INHERITANCE;
+    access.Trustee.TrusteeForm = TRUSTEE_IS_NAME;
+    access.Trustee.TrusteeType = TRUSTEE_IS_USER;
+    access.Trustee.ptstrName = const_cast<wchar_t*>(L"CURRENT_USER");
+    PACL current = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (GetNamedSecurityInfoW(folder.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                              &current, nullptr, &descriptor) != ERROR_SUCCESS) {
+        return false;
+    }
+    PACL updated = nullptr;
+    bool ok = SetEntriesInAclW(1, &access, current, &updated) == ERROR_SUCCESS &&
+              SetNamedSecurityInfoW(const_cast<wchar_t*>(folder.c_str()), SE_FILE_OBJECT,
+                                    DACL_SECURITY_INFORMATION, nullptr, nullptr, updated,
+                                    nullptr) == ERROR_SUCCESS;
+    if (updated) LocalFree(updated);
+    LocalFree(descriptor);
+    return ok;
+}
+bool DenyListing(const std::filesystem::path& folder) { return SetListing(folder, DENY_ACCESS); }
+void AllowListing(const std::filesystem::path& folder) {
+    // REVOKE_ACCESS removes the deny entry for CURRENT_USER.
+    SetListing(folder, REVOKE_ACCESS);
+}
+#else
+bool DenyListing(const std::filesystem::path& folder) {
+    if (::geteuid() == 0) return false;  // root lists anything
+    std::error_code error;
+    std::filesystem::permissions(folder, std::filesystem::perms::none, error);
+    return !error;
+}
+void AllowListing(const std::filesystem::path& folder) {
+    std::error_code error;
+    std::filesystem::permissions(folder, std::filesystem::perms::owner_all, error);
+}
+#endif
 
 class Fixture {
 public:
@@ -354,7 +410,10 @@ public:
         };
         Json body = {
             {"pack_id", "mujoco-v1"}, {"pack_kind", "plugin_pack"},
-            {"plugin_id", "com.cyxwiz.simulation.mujoco"}, {"package_version", "1.0.0"},
+            {"plugin_id", "com.cyxwiz.simulation.mujoco"},
+            {"plugin_name", "Simulation (MuJoCo)"},
+            {"plugin_description", "Physics simulation for robotics and RL training."},
+            {"package_version", "1.0.0"},
             {"platform", "win64"}, {"architecture", "x86_64"},
             {"cyxwiz_release", {{"minimum", "0.2.0"}, {"maximum", "0.2.x"}}},
             {"companion_base_id", "base-v1"}, {"conflicts", Json::array()},
@@ -383,6 +442,46 @@ public:
                 {"support_status", support}}})}};
         WriteJson(catalog_path, Envelope("cyxwiz-backend-pack-catalog", std::move(catalog),
                                          "catalog-2026", catalog_key_));
+    }
+
+    static std::string ReadBytes(const std::filesystem::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    }
+
+    // A signed catalog of these manifests (pack id, manifest file), each
+    // named by its SHA-256 and served from downloads.cyxwiz.com/<id>.json.
+    void WriteCatalogOf(
+        const std::filesystem::path& path,
+        const std::vector<std::pair<std::string, std::filesystem::path>>& packs,
+        const std::set<std::string>& revoked = {}) const {
+        Json entries = Json::array();
+        for (const auto& [pack_id, manifest] : packs) {
+            entries.push_back({{"pack_id", pack_id},
+                {"manifest_url", "https://downloads.cyxwiz.com/" + pack_id + ".json"},
+                {"manifest_sha256", Hash(ReadBytes(manifest))},
+                {"signing_key_id", "pack-2026"},
+                {"support_status", revoked.contains(pack_id) ? "revoked" : "supported"}});
+        }
+        Json catalog = {
+            {"catalog_id", "production-2026-08"},
+            {"generated_utc", "2026-08-13T20:00:00Z"},
+            {"expires_utc", "2026-09-13T20:00:00Z"},
+            {"minimum_client_version", "0.2.0"},
+            {"packs", std::move(entries)}};
+        WriteJson(path, Envelope("cyxwiz-backend-pack-catalog", std::move(catalog),
+                                 "catalog-2026", catalog_key_));
+    }
+
+    // The manifest `source` as another pack, validly signed in an envelope
+    // schema this client does not know (a later release's format).
+    void WriteNewerSchemaManifest(
+        const std::filesystem::path& source, const std::filesystem::path& destination,
+        const std::string& pack_id) const {
+        Json body = Json::parse(ReadBytes(source)).at("signed");
+        body["pack_id"] = pack_id;
+        WriteJson(destination, Envelope("cyxwiz-backend-pack-manifest", std::move(body),
+                                        "pack-2026", pack_key_, 3));
     }
 
     BackendPackMetadataVerifier Verifier() const {
@@ -582,6 +681,11 @@ int main() {
                 snapshot.records.front().manifest.has_value(),
             "remote metadata refresh must verify and atomically publish a complete catalog snapshot");
 
+        // A corrupt remote manifest costs only its entry in that refresh and
+        // is never published: the manifest verified before stays the cached
+        // one, so the pack is still offered from verified bytes only.
+        const auto cached = BackendPackCachedManifestPath(destination, "opencl-v1");
+        const auto cached_before = Fixture::ReadBytes(cached);
         const auto corrupt = fixture.root / "corrupt-manifest.json";
         std::ofstream(corrupt, std::ios::binary | std::ios::trunc)
             << "{\"corrupt\":true}";
@@ -593,12 +697,205 @@ int main() {
         const bool previous_remains = reader.ReadCatalogSnapshot(
             request.current_utc, snapshot, read_error);
         failures += !Expect(
-            rejected.status ==
-                    BackendPackMetadataRefreshStatus::VerificationFailure &&
+            rejected.status == BackendPackMetadataRefreshStatus::Refreshed &&
+                rejected.verified_pack_count == 0 && rejected.mismatched_pack_count == 1 &&
+                rejected.message.find("did not match the signed catalog") != std::string::npos &&
                 previous_remains &&
                 snapshot.catalog.catalog_id == "production-2026-08" &&
-                snapshot.records.front().manifest.has_value(),
-            "a corrupt remote manifest must leave the previous verified catalog readable");
+                snapshot.records.front().manifest.has_value() &&
+                !cached_before.empty() && Fixture::ReadBytes(cached) == cached_before,
+            "a corrupt remote manifest must not be published; the verified one stays (" +
+                rejected.message + ")");
+    }
+    {
+        // Whoever controls the mirror, without a key, damages or withholds
+        // one manifest of a newly signed catalog that also revokes a pack.
+        // The catalog still reaches the client with its revocation; only the
+        // touched entry is not offered, and nothing unverified is.
+        for (const bool withheld : {false, true}) {
+            Fixture fixture;
+            const auto opencl_manifest = fixture.manifest_path;
+            fixture.PreparePlugin();
+            const auto plugin_manifest = fixture.manifest_path;
+            constexpr const char* catalog_url = "https://downloads.cyxwiz.com/catalogs/current.json";
+            constexpr const char* opencl_url = "https://downloads.cyxwiz.com/opencl-v1.json";
+            constexpr const char* plugin_url = "https://downloads.cyxwiz.com/mujoco-v1.json";
+            const auto catalog = fixture.root / "first-catalog.json";
+            fixture.WriteCatalogOf(catalog, {{"opencl-v1", opencl_manifest}, {"mujoco-v1", plugin_manifest}});
+            FixtureMetadataSource source;
+            source.Set(catalog_url, catalog);
+            source.Set(opencl_url, opencl_manifest);
+            source.Set(plugin_url, plugin_manifest);
+            const auto destination = fixture.root / "refreshed-under-attack";
+            BackendPackMetadataRefreshRequest request;
+            request.catalog_url = catalog_url;
+            request.trusted_keys_path = fixture.trust_path;
+            request.destination_root = destination;
+            request.current_utc = "2026-08-14T12:00:00Z";
+            const auto first = RefreshBackendPackMetadata(request, fixture.Verifier(), source);
+
+            // The next catalog revokes the plugin pack and renews the OpenCL
+            // manifest (new bytes, so the cached one no longer matches).
+            const auto renewed_manifest = fixture.root / "opencl-renewed.json";
+            std::ofstream(renewed_manifest, std::ios::binary | std::ios::trunc)
+                << Fixture::ReadBytes(opencl_manifest) << "\n";
+            const auto next_catalog = fixture.root / "next-catalog.json";
+            fixture.WriteCatalogOf(next_catalog,
+                                   {{"opencl-v1", renewed_manifest}, {"mujoco-v1", plugin_manifest}},
+                                   {"mujoco-v1"});
+            source.Set(catalog_url, next_catalog);
+            const auto bad = fixture.root / "attacked-manifest.json";
+            if (withheld) {
+                source.Set(opencl_url, fixture.root / "no-such-manifest.json");
+            } else {
+                std::ofstream(bad, std::ios::binary | std::ios::trunc) << "{\"not\":\"the manifest\"}";
+                source.Set(opencl_url, bad);
+            }
+            const auto attacked = RefreshBackendPackMetadata(request, fixture.Verifier(), source);
+            BackendPackLifecycleService reader(destination, fixture.Verifier());
+            VerifiedBackendPackCatalogSnapshot snapshot;
+            std::string read_error;
+            const bool readable = reader.ReadCatalogSnapshot(request.current_utc, snapshot, read_error);
+            const auto record = [&](const char* pack_id) -> const VerifiedBackendPackCatalogRecord* {
+                for (const auto& candidate : snapshot.records)
+                    if (candidate.catalog_entry.pack_id == pack_id) return &candidate;
+                return nullptr;
+            };
+            const std::string label = withheld ? "withheld" : "corrupted";
+            failures += !Expect(
+                first.status == BackendPackMetadataRefreshStatus::Refreshed && first.verified_pack_count == 2 &&
+                    attacked.status == BackendPackMetadataRefreshStatus::Refreshed &&
+                    attacked.verified_pack_count == 0 && attacked.refused_pack_count == 0 &&
+                    attacked.unfetched_pack_count == (withheld ? 1u : 0u) &&
+                    attacked.mismatched_pack_count == (withheld ? 0u : 1u) &&
+                    attacked.message.find("1 entry is not offered") != std::string::npos &&
+                    attacked.message.find(withheld ? "could not be downloaded"
+                                                   : "did not match the signed catalog") != std::string::npos,
+                "a " + label + " manifest must cost only its entry (" +
+                    std::string(BackendPackMetadataRefreshStatusName(attacked.status)) + ": " +
+                    attacked.message + ")");
+            failures += !Expect(
+                readable && snapshot.records.size() == 2 && record("mujoco-v1") &&
+                    record("mujoco-v1")->catalog_entry.support_status == BackendPackSupportStatus::Revoked &&
+                    !record("mujoco-v1")->manifest,
+                "the revocation in the catalog must be published although another manifest was " + label);
+            failures += !Expect(
+                readable && record("opencl-v1") && !record("opencl-v1")->manifest &&
+                    !record("opencl-v1")->manifest_error.empty() &&
+                    Fixture::ReadBytes(BackendPackCachedManifestPath(destination, "opencl-v1")) ==
+                        Fixture::ReadBytes(opencl_manifest),
+                "the " + label + " entry must not be offered, and its bad manifest never published");
+
+            // The mirror serves the right manifest again: the next refresh heals the entry
+            source.Set(opencl_url, renewed_manifest);
+            const auto healed = RefreshBackendPackMetadata(request, fixture.Verifier(), source);
+            snapshot = {};
+            const bool healed_readable = reader.ReadCatalogSnapshot(request.current_utc, snapshot, read_error);
+            failures += !Expect(
+                healed.status == BackendPackMetadataRefreshStatus::Refreshed && healed.verified_pack_count == 1 &&
+                    healed.unfetched_pack_count + healed.mismatched_pack_count == 0 && healed_readable &&
+                    record("opencl-v1") && record("opencl-v1")->manifest &&
+                    record("mujoco-v1")->catalog_entry.support_status == BackendPackSupportStatus::Revoked,
+                "a later refresh must heal a " + label + " entry (" + healed.message + ")");
+
+            // An unverified catalog still publishes nothing
+            const auto forged = fixture.root / "forged-catalog.json";
+            Json forged_document = Json::parse(Fixture::ReadBytes(catalog));
+            forged_document["signed"]["catalog_id"] = "forged-2026-08";
+            std::ofstream(forged, std::ios::binary | std::ios::trunc) << forged_document.dump();
+            source.Set(catalog_url, forged);
+            const auto refused = RefreshBackendPackMetadata(request, fixture.Verifier(), source);
+            snapshot = {};
+            const bool kept = reader.ReadCatalogSnapshot(request.current_utc, snapshot, read_error);
+            failures += !Expect(
+                refused.status == BackendPackMetadataRefreshStatus::VerificationFailure && kept &&
+                    record("mujoco-v1")->catalog_entry.support_status == BackendPackSupportStatus::Revoked,
+                "a catalog whose signature does not hold must publish nothing");
+        }
+    }
+    {
+        // A catalog that lists a plugin pack refreshes online, as it reads
+        // locally: the refresh knows the three kinds of manifest.
+        Fixture fixture;
+        const auto opencl_manifest = fixture.manifest_path;
+        fixture.PreparePlugin();
+        const auto plugin_manifest = fixture.manifest_path;
+        const auto future_manifest = fixture.root / "future-manifest.json";
+        fixture.WriteNewerSchemaManifest(plugin_manifest, future_manifest, "future-v1");
+        const auto catalog = fixture.root / "mixed-catalog.json";
+        fixture.WriteCatalogOf(catalog, {{"opencl-v1", opencl_manifest}, {"mujoco-v1", plugin_manifest}});
+        constexpr const char* catalog_url = "https://downloads.cyxwiz.com/catalogs/current.json";
+        FixtureMetadataSource source;
+        source.Set(catalog_url, catalog);
+        source.Set("https://downloads.cyxwiz.com/opencl-v1.json", opencl_manifest);
+        source.Set("https://downloads.cyxwiz.com/mujoco-v1.json", plugin_manifest);
+        source.Set("https://downloads.cyxwiz.com/future-v1.json", future_manifest);
+        const auto destination = fixture.root / "refreshed-with-plugin";
+        BackendPackMetadataRefreshRequest request;
+        request.catalog_url = catalog_url;
+        request.trusted_keys_path = fixture.trust_path;
+        request.destination_root = destination;
+        request.current_utc = "2026-08-14T12:00:00Z";
+        const auto refreshed = RefreshBackendPackMetadata(request, fixture.Verifier(), source);
+        BackendPackLifecycleService reader(destination, fixture.Verifier());
+        VerifiedBackendPackCatalogSnapshot snapshot;
+        std::string read_error;
+        const bool readable = reader.ReadCatalogSnapshot(request.current_utc, snapshot, read_error);
+        const auto record = [&](const char* pack_id) -> const VerifiedBackendPackCatalogRecord* {
+            for (const auto& candidate : snapshot.records)
+                if (candidate.catalog_entry.pack_id == pack_id) return &candidate;
+            return nullptr;
+        };
+        failures += !Expect(
+            refreshed.status == BackendPackMetadataRefreshStatus::Refreshed &&
+                refreshed.verified_pack_count == 2 && refreshed.refused_pack_count == 0 && readable &&
+                snapshot.records.size() == 2 && record("opencl-v1") && record("opencl-v1")->manifest &&
+                record("mujoco-v1") && record("mujoco-v1")->manifest &&
+                record("mujoco-v1")->manifest->kind == BackendPackManifestKind::PluginPack &&
+                record("mujoco-v1")->manifest->plugin_name == "Simulation (MuJoCo)",
+            "a catalog that lists a plugin pack must refresh online (" +
+                std::string(BackendPackMetadataRefreshStatusName(refreshed.status)) + ": " +
+                refreshed.message + ")");
+
+        // An entry whose manifest is the one the signed catalog names, in a
+        // format this client does not know: only that entry is refused. The
+        // catalog and its other packs are published; the refused manifest is
+        // not, so the entry cannot be delivered.
+        fixture.WriteCatalogOf(catalog, {{"opencl-v1", opencl_manifest}, {"mujoco-v1", plugin_manifest},
+                                         {"future-v1", future_manifest}});
+        const auto partly = RefreshBackendPackMetadata(request, fixture.Verifier(), source);
+        snapshot = {};
+        read_error.clear();
+        const bool partly_readable = reader.ReadCatalogSnapshot(request.current_utc, snapshot, read_error);
+        failures += !Expect(
+            partly.status == BackendPackMetadataRefreshStatus::Refreshed &&
+                partly.verified_pack_count == 2 && partly.refused_pack_count == 1 &&
+                partly.message.find("1 entry is not offered") != std::string::npos && partly_readable &&
+                snapshot.records.size() == 3 && record("opencl-v1")->manifest &&
+                record("mujoco-v1")->manifest && record("future-v1") && !record("future-v1")->manifest &&
+                !record("future-v1")->manifest_error.empty() &&
+                !std::filesystem::exists(BackendPackCachedManifestPath(destination, "future-v1")),
+            "an entry this client cannot read must be refused alone, unpublished (" +
+                std::string(BackendPackMetadataRefreshStatusName(partly.status)) + ": " + partly.message + ")");
+
+        // Bytes other than the ones the signed catalog names are never
+        // published: the plugin stays offered from the manifest verified before.
+        const auto tampered = fixture.root / "tampered-plugin-manifest.json";
+        std::ofstream(tampered, std::ios::binary | std::ios::trunc)
+            << Fixture::ReadBytes(plugin_manifest) << " ";
+        source.Set("https://downloads.cyxwiz.com/mujoco-v1.json", tampered);
+        const auto rejected = RefreshBackendPackMetadata(request, fixture.Verifier(), source);
+        snapshot = {};
+        read_error.clear();
+        const bool kept = reader.ReadCatalogSnapshot(request.current_utc, snapshot, read_error);
+        failures += !Expect(
+            rejected.status == BackendPackMetadataRefreshStatus::Refreshed &&
+                rejected.mismatched_pack_count == 1 && rejected.refused_pack_count == 1 &&
+                rejected.verified_pack_count == 1 && kept &&
+                snapshot.records.size() == 3 && record("mujoco-v1")->manifest &&
+                Fixture::ReadBytes(BackendPackCachedManifestPath(destination, "mujoco-v1")) ==
+                    Fixture::ReadBytes(plugin_manifest),
+            "a plugin manifest that is not the catalog's must not be published (" + rejected.message + ")");
     }
     {
         Fixture fixture;
@@ -1308,8 +1605,136 @@ int main() {
             ReadInstalledBackendPackMetadata(fixture.runtime, "mujoco-v1",
                                              BackendPackManifestKind::PluginPack,
                                              fixture.Verifier(), evidence, error) &&
-                evidence.plugin_id == "com.cyxwiz.simulation.mujoco",
-            "plugin delivery must retain signed installed-version evidence");
+                evidence.plugin_id == "com.cyxwiz.simulation.mujoco" &&
+                evidence.plugin_name == "Simulation (MuJoCo)" &&
+                evidence.plugin_description ==
+                    "Physics simulation for robotics and RL training.",
+            "plugin delivery must retain signed installed-version evidence, with the "
+            "plugin's own name and description");
+
+        // The installed add-on against its signed inventory: the check the
+        // Engine runs before it loads the pack, and the add-on cards' Damaged.
+        {
+            const auto folder = PluginPackDirectory(
+                fixture.runtime, "com.cyxwiz.simulation.mujoco", "mujoco-v1");
+            VerifiedBackendPackManifest installed;
+            failures += !Expect(
+                VerifyInstalledPluginPack(fixture.runtime, "com.cyxwiz.simulation.mujoco",
+                                          "mujoco-v1", fixture.Verifier(), installed, error) &&
+                    installed.components.size() == 3 &&
+                    CheckInstalledPackFiles(folder, installed.components).ok() &&
+                    CheckInstalledPackFiles(folder, installed.components).files_checked == 3,
+                "a delivered add-on must verify with its signed inventory (" + error + ")");
+
+            const auto finding = [&](const std::string& path, PackFileFault fault) {
+                const auto check = CheckInstalledPackFiles(folder, installed.components);
+                return std::any_of(check.findings.begin(), check.findings.end(),
+                                   [&](const PackFileFinding& item) {
+                                       return item.relative_path == path && item.fault == fault;
+                                   });
+            };
+            const auto write_byte = [](const std::filesystem::path& path, char value) {
+                std::ofstream(path, std::ios::binary | std::ios::trunc).put(value);
+            };
+            // Same size, other contents: the reason names the file.
+            write_byte(folder / "bin" / "mujoco.dll", '\x01');
+            PackFileFault fault = PackFileFault::None;
+            std::string file_error;
+            failures += !Expect(
+                finding("bin/mujoco.dll", PackFileFault::ContentDiffers) &&
+                    !VerifyPackComponentFile(folder / "bin" / "mujoco.dll",
+                                             *std::find_if(installed.components.begin(),
+                                                           installed.components.end(),
+                                                           [](const VerifiedPackComponent& item) {
+                                                               return item.relative_path == "bin/mujoco.dll";
+                                                           }),
+                                             file_error, {}, &fault) &&
+                    fault == PackFileFault::ContentDiffers &&
+                    file_error.find("bin/mujoco.dll") != std::string::npos,
+                "a changed add-on library of the same size must be refused, naming the file");
+            write_byte(folder / "bin" / "mujoco.dll", '\0');
+
+            std::filesystem::rename(folder / "THIRD_PARTY_LICENSES" / "MuJoCo" / "LICENSE.txt",
+                                    fixture.root / "LICENSE.aside");
+            failures += !Expect(
+                finding("THIRD_PARTY_LICENSES/MuJoCo/LICENSE.txt", PackFileFault::Missing),
+                "a missing add-on component must be refused");
+            std::filesystem::rename(fixture.root / "LICENSE.aside",
+                                    folder / "THIRD_PARTY_LICENSES" / "MuJoCo" / "LICENSE.txt");
+
+            write_byte(folder / "bin" / "extra.dll", '\0');
+            failures += !Expect(finding("bin/extra.dll", PackFileFault::NotListed),
+                                "an unlisted library in an add-on folder must be refused");
+            std::filesystem::remove(folder / "bin" / "extra.dll");
+            write_byte(folder / "notes.txt", '\0');
+            failures += !Expect(finding("notes.txt", PackFileFault::NotListed),
+                                "an unlisted file of any kind in an add-on folder must be refused");
+            std::filesystem::remove(folder / "notes.txt");
+            failures += !Expect(CheckInstalledPackFiles(folder, installed.components).ok(),
+                                "the restored add-on must verify again");
+
+            // A folder inside that cannot be listed refuses the pack; the
+            // check never throws (at Engine start that would end the Engine).
+            const auto locked = folder / "locked";
+            std::filesystem::create_directories(locked);
+            if (DenyListing(locked)) {
+                bool threw = false;
+                PackFilesCheck unreadable;
+                try {
+                    unreadable = CheckInstalledPackFiles(folder, installed.components);
+                } catch (...) {
+                    threw = true;
+                }
+                AllowListing(locked);
+                failures += !Expect(!threw && !unreadable.ok() && !unreadable.error.empty(),
+                                    "an add-on folder that cannot be listed must be refused, not throw (" +
+                                        unreadable.error + ")");
+            } else {
+                std::cout << "SKIP: listing of a folder cannot be denied here\n";
+            }
+            std::filesystem::remove_all(locked);
+
+            VerifiedBackendPackManifest other;
+            failures += !Expect(
+                !VerifyInstalledPluginPack(fixture.runtime, "com.example.other", "mujoco-v1",
+                                           fixture.Verifier(), other, error),
+                "signed metadata of another plugin must be refused");
+
+            // A revoked pack key refuses the installed metadata.
+            std::ifstream trust_stream(fixture.trust_path);
+            Json trust = Json::parse(trust_stream);
+            for (auto& key : trust["keys"]) key["revoked"] = key["key_id"] == "pack-2026";
+            const auto revoked_path = fixture.root / "revoked-keys.json";
+            WriteJson(revoked_path, trust);
+            auto revoked_trust = BackendPackTrustStore::Load(revoked_path, error);
+            failures += !Expect(
+                revoked_trust &&
+                    !VerifyInstalledPluginPack(
+                        fixture.runtime, "com.cyxwiz.simulation.mujoco", "mujoco-v1",
+                        BackendPackMetadataVerifier(std::move(*revoked_trust), "0.2.0", "win64",
+                                                    "x86_64"),
+                        other, error),
+                "add-on metadata signed by a revoked key must be refused");
+
+            // No installed metadata (nor the cached manifest older installs use).
+            const std::filesystem::path evidence_files[] = {
+                fixture.runtime / "installed-metadata" / "mujoco-v1.json",
+                fixture.runtime / "catalogs" / "manifests" / "mujoco-v1.json"};
+            for (std::size_t index = 0; index < 2; ++index) {
+                std::error_code ignored;
+                std::filesystem::rename(evidence_files[index],
+                                        fixture.root / ("evidence-" + std::to_string(index)), ignored);
+            }
+            failures += !Expect(
+                !VerifyInstalledPluginPack(fixture.runtime, "com.cyxwiz.simulation.mujoco",
+                                           "mujoco-v1", fixture.Verifier(), other, error),
+                "an add-on with no installed metadata must be refused");
+            for (std::size_t index = 0; index < 2; ++index) {
+                std::error_code ignored;
+                std::filesystem::rename(fixture.root / ("evidence-" + std::to_string(index)),
+                                        evidence_files[index], ignored);
+            }
+        }
 
         // After a CPU base update the add-on is installed for another base:
         // its retained manifest is still read, so its card keeps its version.

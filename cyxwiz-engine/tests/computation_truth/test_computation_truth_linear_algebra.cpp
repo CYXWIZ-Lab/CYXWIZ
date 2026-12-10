@@ -302,7 +302,8 @@ int main(int, char** argv) {
         double worst = 0;
         for (int i = 0; i < 5000; ++i)
             for (int j = 0; j < 8; ++j) worst = std::max(worst, std::fabs(back.matrix[i][j] - tall[i][j]));
-        Check(worst < 1e-6, "a tall SVD by the Gram route gives A back: " + std::to_string(worst));
+        // float32 on a GPU without float64: 3e-6 on an Iris Xe for values up to about 4.
+        Check(worst < DeviceTolerance(1e-6, 5e-5), "a tall SVD by the Gram route gives A back: " + std::to_string(worst));
         Check(!cyxwiz::LinearAlgebra::SVD(tall, true).success, "a tall SVD's full U (5000 x 5000) is refused");
         passed += 3;
     }

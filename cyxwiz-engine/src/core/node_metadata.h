@@ -19,7 +19,7 @@ using gui::PinType;
  */
 enum class NodeImplementationStatus {
     Implemented,    // Fully working - can be used
-    Template,       // Defined but not implemented (future/coming soon)
+    Template,       // Defined but not implemented
     Deprecated,     // Being phased out
     External        // Requires external integration
 };
@@ -211,7 +211,7 @@ struct NodeMetadata {
 
     // Status
     NodeImplementationStatus status = NodeImplementationStatus::Implemented;
-    std::string badge;          // Optional badge text (e.g., "Coming Soon", "Beta")
+    std::string badge;          // Optional badge text (e.g., "Beta")
     std::vector<SupportAxisDefinition> support_axes;
     NodePropertiesEditor properties_editor = NodePropertiesEditor::Automatic;
     // Non-empty: the node is made another way, never added from the palette

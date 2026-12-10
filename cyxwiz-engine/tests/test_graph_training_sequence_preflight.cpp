@@ -1,3 +1,4 @@
+#include "../src/core/user_folders.h"
 #include "../src/core/sequence_arrow_batcher.h"
 #include "../src/core/node_executors/text_tokenizer_operator.h"
 #include <arrow/util/key_value_metadata.h>
@@ -211,7 +212,7 @@ bool HasActiveTaskNamed(const std::string& name) {
 
 std::string LatestFailedTaskError() {
     for (const auto& task :
-         cyxwiz::AsyncTaskManager::Instance().GetRecentTasks(10)) {
+         cyxwiz::AsyncTaskManager::Instance().GetFinishedTasks(10)) {
         if (task.state == cyxwiz::TaskState::Failed) {
             return task.error_message;
         }
@@ -343,6 +344,22 @@ void CheckLaunchReadinessAtCompile(cyxwiz::DataRegistry& registry) {
     issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&unqualified);
     Check(count(issues,cyxwiz::IssueLevel::Warning,"fall back to ArrayFire CPU")==1 &&
           count(issues,cyxwiz::IssueLevel::Error,"")==0,"a qualified CPU fallback is a warning");
+    // The saved device is gone: choosing it again is the fix, not Verify.
+    cyxwiz::RequestedRouteTrainingReadiness unresolved=unqualified;
+    unresolved.route_unresolved=true;unresolved.route_name.clear();
+    unresolved.message="The device chosen in Preferences > Devices (arrayfire_opencl device 1) is not among this "
+                       "machine's devices (unplugged, or its driver changed). Open Preferences > Devices and choose "
+                       "the device again.";
+    issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&unresolved);
+    Check(issues.size()==1 && count(issues,cyxwiz::IssueLevel::Warning,"choose the device again")==1 &&
+          count(issues,cyxwiz::IssueLevel::Warning,"falls back to ArrayFire CPU")==1 &&
+          issues.front().message.find("Verify Selected")==std::string::npos,
+          "a saved device that is gone is a warning that says to choose it again");
+    config.strict_execution=true;
+    issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&unresolved);
+    Check(count(issues,cyxwiz::IssueLevel::Error,"training cannot start")==1,
+          "under Strict it is an error");
+    config.strict_execution=false;
     // Qualified device, fallback allowed, CPU recovery unverified: an Info note.
     cyxwiz::RequestedRouteTrainingReadiness no_recovery=qualified;
     no_recovery.type=cyxwiz::DeviceType::OPENCL;no_recovery.route_name="Iris Xe";
@@ -429,7 +446,7 @@ void CheckMissingValuesFoundByTheLaunchTask(cyxwiz::DataRegistry& registry) {
     WaitFor([&] { return ended.load(); }, std::chrono::milliseconds(500));
     Check(!dispatched.load() && !ended.load(), "nothing is dispatched, and the canvas is not told a run ended");
     const auto last_launch_state = [] {
-        for (const auto& task : cyxwiz::AsyncTaskManager::Instance().GetRecentTasks(10))
+        for (const auto& task : cyxwiz::AsyncTaskManager::Instance().GetFinishedTasks(10))
             if (task.name == "Prepare graph training") return task.state;
         return cyxwiz::TaskState::Pending;
     };
@@ -473,7 +490,7 @@ int main() {
     // (TOFIX237 moved it there; this check still expected .cyxwiz).
     const auto standalone_cache = gui::GraphMaterializationCacheConfig();
     Check(standalone_cache.cache_root == cyxwiz::NoProjectRunDir("prepared"),
-          "with no project the graph cache is the user's no-project folder");
+          "with no project open the graph cache is the user's no-project prepared folder");
 
     auto& registry = cyxwiz::DataRegistry::Instance();
     registry.UnregisterTabularDataset(kDatasetName);

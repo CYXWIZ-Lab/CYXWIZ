@@ -53,9 +53,9 @@ Save) and when the Engine closes.
 
 ### Logs, Windows, Data
 
-- **Record Debug messages**: see [Console logs](console_logs.md).
-- **Any window can have a window of its own**: see [Windows of their own](windows.md).
-- **Data budget (MB)**: see [Big data](big_data.md).
+- **Record Debug messages**: see [Console logs](../main-window/console.md).
+- **Any window can have a window of its own**: see [Windows of their own](../main-window/layouts-and-docking.md#windows-of-their-own).
+- **Data budget (MB)**: see [Big data](../concepts/data-bigger-than-memory.md).
 
 ## Studio
 
@@ -133,6 +133,13 @@ way.
 - **Python console > Commands kept**: how many commands, each with its
   output, the Python console keeps (100 to 10,000; 500 by default).
 
+## Devices
+
+**Execution Policy > Next runs** (Compatibility, Strict, Strict + path), the
+compute devices and their **GPU provider** line are described in
+[Devices](../main-window/devices.md); what Strict + path checks is in
+[The expected compute path](../concepts/expected-compute-path.md).
+
 ## Training
 
 - **Fine-tuning > A frozen BatchNorm**: what a new BatchNorm node's "When
@@ -160,5 +167,7 @@ before; each window also has "Save as my default"):
   the unit category, the hash, the JSON indent, the regex flags.
 - **Monitoring**: how often it samples, how long it keeps readings (5 min,
   15 min, 1 hour) and the tab it opens on.
+- **Background Tasks**: whether it lists the finished tasks
+  ([Background Tasks](../main-window/background-tasks.md)).
 - **Diagnostics**: log frame-rate changes, log every Python command, and the
   frame time overlay; on at once and kept.

@@ -1,8 +1,9 @@
 // Preferences > Installed packs > Add-ons: the same add-on card as the CyxWiz
-// Installer's Individual components (core/addon_pack_presentation). Install
-// and uninstall open the installer, which runs the signed pack helper
-// (--plugin-pack-id, --remove-pack-id); the Engine never changes pack files
-// itself.
+// Installer's Individual components (core/addon_pack_presentation). Install,
+// repair and uninstall open the installer, which runs the signed pack helper
+// (--plugin-pack-id, with --repair, --remove-pack-id); the Engine never
+// changes pack files itself. An Engine started with a test or local catalog
+// passes it on (core/installer_catalog_arguments).
 
 #include "toolbar.h"
 
@@ -11,6 +12,7 @@
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
 #include "../../core/addon_pack_presentation.h"
+#include "../../core/installer_catalog_arguments.h"
 #include "../../core/window_manager.h"
 
 #include <imgui.h>
@@ -64,7 +66,8 @@ void ToolbarPanel::RenderBackendAddOns(
         if (!card.explanation.empty()) {
             const bool warn = card.status == AddOnCardStatus::NeedsEngineUpdate ||
                               card.status == AddOnCardStatus::NeedsReinstall ||
-                              card.status == AddOnCardStatus::UpdateBlocked;
+                              card.status == AddOnCardStatus::UpdateBlocked ||
+                              card.status == AddOnCardStatus::Damaged;
             if (warn) ImGui::PushStyleColor(ImGuiCol_Text, t.warning);
             ImGui::TextUnformatted(card.explanation.c_str());
             if (warn) ImGui::PopStyleColor();
@@ -74,6 +77,7 @@ void ToolbarPanel::RenderBackendAddOns(
             ImGui::TextColored(t.warning, "%s", card.action_hint.c_str());
         }
         if (!card.error.empty()) ImGui::TextColored(t.error, "%s", card.error.c_str());
+        if (!card.files_note.empty()) ImGui::TextDisabled("%s", card.files_note.c_str());
         ImGui::PopTextWrapPos();
 
         // Row actions: the one that applies, then Details.
@@ -87,21 +91,37 @@ void ToolbarPanel::RenderBackendAddOns(
                                     ui::ButtonSize::Regular)) {
                 core::WindowManager::LaunchExecutable(
                     installer.string(),
-                    {"--runtime-root", runtime_root.string(), "--select", card.pack_id});
+                    core::WithInstallerCatalog({"--runtime-root", runtime_root.string(), "--select", card.pack_id},
+                                               core::EngineInstallerCatalog()));
             }
             if (installer_available && ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Opens the CyxWiz Installer with this add-on selected.");
             }
             action_drawn = true;
         }
+        if (card.can_repair) {
+            if (action_drawn) ui::NextInRow("Repair add-on...");
+            if (ui::SecondaryButton("Repair add-on...", installer_available, kNoInstaller,
+                                    ui::ButtonSize::Regular)) {
+                core::WindowManager::LaunchExecutable(
+                    installer.string(),
+                    core::WithInstallerCatalog({"--runtime-root", runtime_root.string(), "--select", card.pack_id},
+                                               core::EngineInstallerCatalog()));
+            }
+            if (installer_available && ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Opens the CyxWiz Installer with this add-on selected for repair.");
+            }
+            action_drawn = true;
+        }
         if (card.can_uninstall) {
-            if (action_drawn) ImGui::SameLine();
+            if (action_drawn) ui::NextInRow("Uninstall add-on...");
             if (ui::DangerButton("Uninstall add-on...", installer_available, kNoInstaller,
                                  ui::ButtonSize::Regular)) {
                 core::WindowManager::LaunchExecutable(
                     installer.string(),
-                    {"--runtime-root", runtime_root.string(), "--uninstall-pack",
-                     card.installed_pack_id});
+                    core::WithInstallerCatalog({"--runtime-root", runtime_root.string(), "--uninstall-pack",
+                                                card.installed_pack_id},
+                                               core::EngineInstallerCatalog()));
             }
             if (installer_available && ImGui::IsItemHovered()) {
                 ImGui::SetTooltip(
@@ -110,8 +130,8 @@ void ToolbarPanel::RenderBackendAddOns(
             }
             action_drawn = true;
         }
-        if (action_drawn) ImGui::SameLine();
         const bool details_open = backend_pack_details_id_ == card.key;
+        if (action_drawn) ui::NextInRow(details_open ? "Hide" : "Details", ui::ButtonSize::Regular, true);
         if (ui::LinkButton(details_open ? "Hide" : "Details")) {
             backend_pack_details_id_ = details_open ? std::string{} : card.key;
         }

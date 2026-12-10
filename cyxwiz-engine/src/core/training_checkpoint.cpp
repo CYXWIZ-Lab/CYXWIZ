@@ -227,6 +227,10 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
              {"val_mae", r.val_mae_history},
              {"val_rmse", r.val_rmse_history},
              {"learning_rate", r.learning_rate_history}}}};
+    if (!r.compute_path_json.empty()) {
+        const json record = json::parse(r.compute_path_json, nullptr, false);
+        if (record.is_object()) j["compute_path"] = record;
+    }
     if (r.in_epoch) {
         const auto& e = *r.in_epoch;
         const MetricTotals& t = e.totals;
@@ -270,6 +274,7 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     r.dataloader_seed_drawn = rng.at("dataloader_seed_drawn").get<bool>();
     r.data_order_exact = j.at("data_order_exact").get<bool>();
     r.initialized_from = j.at("initialized_from").get<std::string>();
+    if (j.contains("compute_path") && j["compute_path"].is_object()) r.compute_path_json = j["compute_path"].dump();
     if (!j.at("best").is_null()) {
         const auto& b = j.at("best");
         TrainingBestRecord best;
@@ -530,6 +535,8 @@ bool ReadFormatOneMetadata(const fs::path& dir, CheckpointMetadata& m, std::stri
         m.context = j.value("context", 0);
         m.initialized_from = j.value("initialized_from", std::string());
         if (j.contains("decision") && j["decision"].is_object()) m.decision_json = j["decision"].dump();
+        if (j.contains("compute_path") && j["compute_path"].is_object())
+            m.compute_path_json = j["compute_path"].dump();
         if (j.contains("data_split") && j["data_split"].is_object()) {
             const auto& s = j["data_split"];
             m.split.known = true;
@@ -680,6 +687,7 @@ CheckpointMetadata RecordOf(const CheckpointManifestV2& manifest, const Training
     m.initialized_from = r.initialized_from;
     m.split = state.preparation.data_split;
     m.decision_json = decision_json;
+    m.compute_path_json = r.compute_path_json;
     return m;
 }
 

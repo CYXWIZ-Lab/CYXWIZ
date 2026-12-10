@@ -16,6 +16,7 @@
 #include "error_codes.h"
 #include "backend_placement_capabilities.h"
 #include "execution_placement_plan.h"
+#include "execution_device_preferences.h"
 #include "provider_placement.h"
 #include "extension_node_registry.h"
 #include "guarded_extension_module.h"
@@ -2100,9 +2101,11 @@ size_t ParseSizeParam(const std::map<std::string, std::string>& params,
 }
 
 void AddBackendPlacementReports(TrainingConfiguration& config) {
-    // The Compile report asks the providers about the device active now; the
-    // executable plan asks again for the device the run binds.
-    const NeuralDeviceTarget compile_target = CaptureCurrentNeuralDeviceTarget();
+    // The Compile report asks the providers about the device a run would
+    // bind (the route chosen in Preferences > Devices), not about the calling
+    // thread's ArrayFire state; the executable plan asks again for the device
+    // the run binds.
+    const NeuralDeviceTarget compile_target = RequestedRouteNeuralTarget();
     for (size_t layer_index = 0; layer_index < config.layers.size(); ++layer_index) {
         const auto& layer = config.layers[layer_index];
         if (layer.type == gui::NodeType::PluginCustom) {
@@ -2117,7 +2120,9 @@ void AddBackendPlacementReports(TrainingConfiguration& config) {
                 auto placement =
                     backend_placement::BuildArrayFireTensorPlacement(layer);
                 // Conv2D and attention ask a provider at run time too.
-                ApplyProviderPlacement(placement, ProviderRequestsForLayer(config, layer_index, compile_target));
+                ApplyProviderPlacement(placement, layer.type, compile_target,
+                                       ProviderRequestsForLayer(config, layer_index, compile_target),
+                                       LayerProviderShapesKnown(config, layer_index));
                 config.backend_placements.push_back(placement);
                 if (placement.status == BackendPlacementStatus::Cpu) {
                     AddIssue(config, IssueLevel::Warning,
@@ -2178,7 +2183,9 @@ void AddBackendPlacementReports(TrainingConfiguration& config) {
                 " Bidirectional runs as split forward/reverse branches; "
                 "the native provider verdict below applies per branch.";
         }
-        ApplyProviderPlacement(placement, ProviderRequestsForLayer(config, layer_index, compile_target));
+        ApplyProviderPlacement(placement, layer.type, compile_target,
+                               ProviderRequestsForLayer(config, layer_index, compile_target),
+                               LayerProviderShapesKnown(config, layer_index));
         config.backend_placements.push_back(placement);
     }
 
@@ -3845,7 +3852,7 @@ void ValidateTrainingPathImplementationStatus(
             continue;
         }
 
-        if (node.type == gui::NodeType::TransformerDecoder &&
+        if (gui::IsDecoderBlockNode(node.type) &&
             HasConnectedSelectedInputPinNamed(
                 node,
                 links,
@@ -5689,7 +5696,7 @@ TrainingConfiguration GraphCompiler::Compile(
                 !ResolveTransformerConfiguration(node->type, layer.parameters, transformer) &&
                 (node->type == gui::NodeType::MultiHeadAttention ||
                  node->type == gui::NodeType::TransformerEncoder ||
-                 node->type == gui::NodeType::TransformerDecoder ||
+                 gui::IsDecoderBlockNode(node->type) ||
                  node->type == gui::NodeType::PositionalEncoding) &&
                 transformer.model_width != layer.input_shape.back()) {
                 const char* width_name =
@@ -6480,28 +6487,57 @@ TrainingConfiguration GraphCompiler::Compile(
                     throw std::invalid_argument("Generation previews require causal next-token targets");
                 auto dataset = GraphArrowDataset(config.dataset_name);
                 auto metadata = dataset ? dataset->GetSchema()->metadata() : nullptr;
+                // A Tokenizer in causal_windows mode makes the windows when Train
+                // prepares the data, after this check; the run then takes the
+                // vocabulary and context from them
+                // (ApplySequenceBatcherBuildResultToTrainingConfig, TOFIX124 B10).
+                const gui::MLNode* windows = FindFirstReachableNodeOfType(
+                    nodes, dataset_reachable, gui::NodeType::TextTokenizer);
+                const auto window_param = [&windows](const char* key) {
+                    const auto it = windows->parameters.find(key);
+                    return it == windows->parameters.end() ? std::string() : it->second;
+                };
+                if (windows && window_param("output_mode") != "causal_windows")
+                    windows = nullptr;
+                const bool windows_made_later =
+                    windows && (!metadata || metadata->FindKey("cyxwiz.token_windows.version") < 0);
+                if (windows_made_later) {
+                    const std::string window_length = window_param("max_length");
+                    if (!window_length.empty() && std::strtoll(window_length.c_str(), nullptr, 10) !=
+                                                      static_cast<long long>(config.sequence_batch.max_sequence_length))
+                        throw std::invalid_argument("Generation preview context differs from training context: '" +
+                                                    windows->name + "' makes windows of " + window_length +
+                                                    " tokens, the Data Loader trains on " +
+                                                    std::to_string(config.sequence_batch.max_sequence_length));
+                    AddIssue(config, IssueLevel::Info,
+                             "Generation previews decode with the vocabulary '" + windows->name +
+                                 "' builds when Train prepares the data",
+                             loader_node->id, loader_node->name, errors::Compiler::InvalidParameter);
+                }
                 auto get = [&](const char* key) -> std::string {
                     if (!metadata) throw std::invalid_argument("Generation previews require an Arrow token-window dataset with vocabulary metadata");
                     auto value = metadata->Get(key);
                     if (!value.ok()) throw std::invalid_argument(std::string("Generation preview missing metadata: ") + key);
                     return *value;
                 };
-                if (get("cyxwiz.token_windows.version") != "1")
-                    throw std::invalid_argument("Generation preview token-window version is unsupported");
-                preview.vocabulary_artifact = get("cyxwiz.token_windows.vocabulary");
-                const auto type = get("cyxwiz.token_windows.tokenizer_type");
-                if (type!="0" && type!="1" && type!="2" && type!="3")
-                    throw std::invalid_argument("Generation preview tokenizer strategy is invalid");
-                preview.tokenizer_type = type[0]-'0';
-                const auto lowercase = get("cyxwiz.token_windows.lowercase");
-                if (lowercase!="true" && lowercase!="false") throw std::invalid_argument("Generation preview lowercase metadata is invalid");
-                preview.lowercase = lowercase=="true";
-                const auto context = get("cyxwiz.token_windows.context");
-                size_t consumed=0;
-                preview.context = std::stoi(context,&consumed);
-                if(consumed!=context.size() || preview.context<2 || preview.context>65536 ||
-                   preview.context!=static_cast<int>(config.sequence_batch.max_sequence_length))
-                    throw std::invalid_argument("Generation preview context differs from training context");
+                if (!windows_made_later) {
+                    if (get("cyxwiz.token_windows.version") != "1")
+                        throw std::invalid_argument("Generation preview token-window version is unsupported");
+                    preview.vocabulary_artifact = get("cyxwiz.token_windows.vocabulary");
+                    const auto type = get("cyxwiz.token_windows.tokenizer_type");
+                    if (type!="0" && type!="1" && type!="2" && type!="3")
+                        throw std::invalid_argument("Generation preview tokenizer strategy is invalid");
+                    preview.tokenizer_type = type[0]-'0';
+                    const auto lowercase = get("cyxwiz.token_windows.lowercase");
+                    if (lowercase!="true" && lowercase!="false") throw std::invalid_argument("Generation preview lowercase metadata is invalid");
+                    preview.lowercase = lowercase=="true";
+                    const auto context = get("cyxwiz.token_windows.context");
+                    size_t consumed=0;
+                    preview.context = std::stoi(context,&consumed);
+                    if(consumed!=context.size() || preview.context<2 || preview.context>65536 ||
+                       preview.context!=static_cast<int>(config.sequence_batch.max_sequence_length))
+                        throw std::invalid_argument("Generation preview context differs from training context");
+                }
             }
         } catch (const std::exception& error) {
             AddIssue(config, IssueLevel::Error, error.what(),
@@ -7005,6 +7041,7 @@ bool GraphCompiler::IsModelLayer(gui::NodeType type) const {
         case gui::NodeType::Embedding:
         case gui::NodeType::TransformerEncoder:
         case gui::NodeType::PositionalEncoding:
+        case gui::NodeType::CyxTransformerDecoder:
         case gui::NodeType::TransformerDecoder:
         // Recurrent layers — required for text/time-series models.
         // Omitting them here caused the LSTM smoke test to silently

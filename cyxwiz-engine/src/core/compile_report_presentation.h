@@ -116,7 +116,7 @@ struct PlacementRow {
     std::string layer;          // node name, else its type
     std::string runs_on;        // "GPU", "CPU", "GPU and CPU", "At risk", "Unsupported", "Unknown"
     Tone tone = Tone::Neutral;
-    std::string engine;         // "ArrayFire", "native provider cyxwiz.nvidia-cublas-cell"
+    std::string engine;         // "ArrayFire", "NVIDIA provider" (its id in details)
     std::string why;            // a short plain sentence; with the suggested action when it needs attention
     bool attention = false;
     std::vector<std::pair<std::string, std::string>> details;

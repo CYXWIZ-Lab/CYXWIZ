@@ -16,13 +16,16 @@ Tensor SequentialExecutableModel::Forward(const Tensor& input) {
     ReadSequenceLengthsFromInput(input);
     if (!layer_forward_observer_) return model_->Forward(input);
     // Module by module, so the observer sees each layer (Backward reads only
-    // what each module kept from its own forward).
-    Tensor current = input.Clone();
+    // what each module kept from its own forward). The first module reads the
+    // input as it is, as SequentialModel::Forward does (no host copy).
+    if (model_->Size() == 0) return input;
+    Tensor current;
     for (size_t i = 0; i < model_->Size(); ++i) {
+        const Tensor& layer_input = i == 0 ? input : current;
         const auto start = std::chrono::steady_clock::now();
-        Tensor output = model_->GetModule(i)->Forward(current);
+        Tensor output = model_->GetModule(i)->Forward(layer_input);
         layer_forward_observer_(
-            i, current, output,
+            i, layer_input, output,
             std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count());
         current = std::move(output);
     }
@@ -31,10 +34,13 @@ Tensor SequentialExecutableModel::Forward(const Tensor& input) {
 
 Tensor SequentialExecutableModel::Backward(const Tensor& grad_output) {
     if (!layer_backward_observer_) return model_->Backward(grad_output);
-    Tensor grad = grad_output.Clone();
-    for (size_t i = model_->Size(); i-- > 0;) {
-        layer_backward_observer_(i, grad);
-        grad = model_->GetModule(i)->Backward(grad);
+    const size_t count = model_->Size();
+    if (count == 0) return grad_output;
+    Tensor grad;
+    for (size_t i = count; i-- > 0;) {
+        const Tensor& layer_grad = i + 1 == count ? grad_output : grad;
+        layer_backward_observer_(i, layer_grad);
+        grad = model_->GetModule(i)->Backward(layer_grad);
     }
     return grad;
 }
