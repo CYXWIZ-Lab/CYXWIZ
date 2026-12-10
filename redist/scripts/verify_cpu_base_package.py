@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import sys
 import time
-from typing import Any
+from typing import Any, Callable
 import zipfile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -464,11 +464,55 @@ def base_inventory_from_package(
     }
 
 
-def note_symbol_store(base: Path, step: str, first_step: list[str]) -> None:
+SYMBOL_PATH_VARIABLES = ("_NT_SYMBOL_PATH", "_NT_ALT_SYMBOL_PATH")
+# ArrayFire, exception and stack-trace lines first, then other error lines
+SYMBOL_EVIDENCE_LINES = (
+    re.compile(r"arrayfire|exception|stack ?trace", re.IGNORECASE),
+    re.compile(r"error", re.IGNORECASE),
+)
+SYMBOL_EVIDENCE_MAX_LINES = 8
+SYMBOL_EVIDENCE_LINE_CHARS = 300
+
+
+def symbol_store_evidence(sources: list[tuple[str, str]], environment: dict[str, str]) -> str:
+    """What may have started the symbolizer: the symbol path the check saw and
+    its ArrayFire, exception, stack-trace and error lines, each named by the
+    text it came from (the output, the log)."""
+    paths = ", ".join(
+        f"{name}={environment[name]}" if environment.get(name) else f"{name} unset"
+        for name in SYMBOL_PATH_VARIABLES
+    )
+    lines: list[str] = []
+    for pattern in SYMBOL_EVIDENCE_LINES:
+        for label, text in sources:
+            for line in text.splitlines():
+                entry = f"{label}: {line.strip()[:SYMBOL_EVIDENCE_LINE_CHARS]}"
+                if pattern.search(line) and entry not in lines:
+                    lines.append(entry)
+    shown = lines[:SYMBOL_EVIDENCE_MAX_LINES]
+    return f"{paths}; its lines: " + (" | ".join(shown) if shown else "none about errors or ArrayFire")
+
+
+def note_symbol_store(
+    base: Path, step: str, first_step: list[str],
+    sources: Callable[[], list[tuple[str, str]]] | None = None,
+    environment: dict[str, str] | None = None,
+) -> None:
     """Windows symbol-server downloads land in sym/ of the working folder (the
-    base): remember the first check after which it exists, so a failure names it."""
+    base): remember the first check after which it exists, with what may have
+    started it, so a failure names both. The sources are read only then."""
     if not first_step and (base / "sym").exists():
-        first_step.append(step)
+        texts = sources() if sources is not None else []
+        seen = dict(os.environ) if environment is None else environment
+        first_step.append(f"{step} ({symbol_store_evidence(texts, seen)})")
+
+
+def read_text_if_any(path: Path) -> str:
+    """A file's text for evidence, or nothing when it is missing or cannot be read."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
 
 
 def require_base_unchanged(base: Path, before: dict[str, str], symbol_step: list[str]) -> None:
@@ -543,7 +587,11 @@ def verify(
     )
     parse_engine_smoke(engine_output, declared_python_version(base))
     symbol_step: list[str] = []
-    note_symbol_store(base, "the Engine package smoke", symbol_step)
+    note_symbol_store(
+        base, "the Engine package smoke", symbol_step,
+        lambda: [("output", engine_output), ("log", read_text_if_any(expected_engine_log(profile)))],
+        contaminated_environment(install_root),
+    )
 
     # cyxwiz-cli reaches the base's plugin check tool with the runtime's
     # library path: with no folder the tool starts (its libraries load) and
@@ -564,7 +612,8 @@ def verify(
             f"cyxwiz-cli plugin-check did not reach the plugin check tool "
             f"(exit {cli_result.returncode}): {cli_result.stdout.strip()}"
         )
-    note_symbol_store(base, "cyxwiz-cli plugin-check", symbol_step)
+    note_symbol_store(base, "cyxwiz-cli plugin-check", symbol_step,
+                      lambda: [("output", cli_result.stdout)], contaminated_environment(install_root))
 
     probe = base / f"cyxwiz-route-probe{suffix}"
     if not probe.is_file():
@@ -591,7 +640,8 @@ def verify(
                 "median_iteration_ms": float(timing.group(1)),
             }
         checks.append(check)
-        note_symbol_store(base, f"the route probe's {operation}", symbol_step)
+        note_symbol_store(base, f"the route probe's {operation}", symbol_step,
+                          lambda: [("output", output)], package_environment(install_root, base))
 
     if platform.system() == "Darwin":
         module_paths = audit_macos_dependencies(base)
