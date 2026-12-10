@@ -2402,6 +2402,39 @@ int main() {
     cyxwiz::DataRegistry::Instance().RegisterArrowTable(
         schema_contract_table, "compiler_schema_contract");
 
+    {
+        // A text Data Input names its label in text_label_column only (the
+        // starters and the dialog's text Label column): it is the graph's
+        // label, read from the raw table, so a Text Tokenizer's y is found
+        // as the label at run time (it was no label: y trained as a feature).
+        arrow::StringBuilder texts, statuses;
+        for (const char* t : {"calm day", "bad night", "fine"}) (void)texts.Append(t);
+        for (const char* s : {"Normal", "Anxiety", "Normal"}) (void)statuses.Append(s);
+        std::shared_ptr<arrow::Array> text_array, status_array;
+        (void)texts.Finish(&text_array);
+        (void)statuses.Finish(&status_array);
+        cyxwiz::DataRegistry::Instance().RegisterArrowTable(
+            arrow::Table::Make(arrow::schema({arrow::field("statement", arrow::utf8()),
+                                              arrow::field("status", arrow::utf8())}),
+                               {text_array, status_array}),
+            "compiler_text_label");
+        auto text_label_data = data;
+        text_label_data.parameters["dataset_name"] = "compiler_text_label";
+        text_label_data.parameters["file_category"] = "text";
+        text_label_data.parameters["text_column"] = "statement";
+        text_label_data.parameters["text_label_column"] = "status";
+        const auto text_config = compiler.Compile({text_label_data, binary_dense, binary_loss, optimizer}, links, true);
+        Check(text_config.dataset_roles.train.label_column == "status" &&
+                  text_config.target.origin == cyxwiz::TargetOrigin::DatasetColumn &&
+                  text_config.target.primary_column == "status",
+              "a text Data Input's text_label_column is the graph's label (got '" +
+                  text_config.dataset_roles.train.label_column + "')");
+        // Its features come from the Text Tokenizer, not the raw table's
+        // number columns (a table of texts has none).
+        Check(!HasIssueText(text_config, "no numeric feature columns"),
+              "a text table's features are not counted from its raw columns");
+    }
+
     const std::string schema_contract_name = "compiler_schema_contract";
     const std::string parquet_contract_name =
         schema_contract_name + "_parquet";

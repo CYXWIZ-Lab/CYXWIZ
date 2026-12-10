@@ -4660,6 +4660,16 @@ TrainingConfiguration GraphCompiler::Compile(
         std::string requested_label_col = dataset_node->parameters.count("label_column")
             ? dataset_node->parameters.at("label_column")
             : std::string();
+        // A text Data Input names its label in text_label_column (its dialog's
+        // text Label column) and leaves label_column empty: that is the label
+        // the graph asks for. Without it a text graph trained with no label:
+        // the Text Tokenizer's class column y was read as a feature (the
+        // review starter stopped on its input width), and no label policy
+        // checked the classes (found in TOFIX242 2.7c).
+        if (TrimAscii(requested_label_col).empty() && cat_str == "text") {
+            const auto text_label = dataset_node->parameters.find("text_label_column");
+            if (text_label != dataset_node->parameters.end()) requested_label_col = TrimAscii(text_label->second);
+        }
         // The Data Split's Label column wins (TOFIX178 S0-e): steps before the
         // Split can make or rename the label.
         if (const gui::MLNode* label_split =
@@ -4872,8 +4882,11 @@ TrainingConfiguration GraphCompiler::Compile(
         const bool windowed_series = std::any_of(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
             return node.type == gui::NodeType::TimeSeriesWindow && ContainsWhenFiltered(training_path_ids, node.id);
         });
+        // Text gets its features from the Text Tokenizer or a vectorizer, not
+        // from the raw table's number columns (its label resolved since the
+        // text label fix, TOFIX242 2.7c).
         if (tabular_schema && config.input_shape.empty() &&
-            resolved_label_index >= 0 && !windowed_series) {
+            resolved_label_index >= 0 && !windowed_series && cat_str != "text") {
             const size_t feature_count = CountNumericBatchFeatureColumns(
                 tabular_schema, resolved_label_index, {}, config.excluded_feature_columns);
             if (feature_count == 0) {
