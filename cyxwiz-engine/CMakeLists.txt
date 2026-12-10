@@ -2853,6 +2853,7 @@ endif()
 set_target_properties(test_node_contract_gates PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+add_test(NAME node_contract_gates COMMAND test_node_contract_gates)
 
 # ===== Tool: the Node reference of the docs =====
 # Dumps the node contract inventory plus the palette placement and the Node

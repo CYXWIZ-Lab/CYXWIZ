@@ -4502,12 +4502,12 @@ void NodeMetadataRegistry::InitializeTextNodes() {
          {"min_word_freq", "int", "2", "Minimum token frequency", {}, ""},
          {"max_vocab_size", "int", "10000", "Vocabulary cap: the most tokens the vocabulary keeps, its 4 special tokens ([PAD], [UNK], [BOS], [EOS]) included, so ids run from 0 to this - 1. The Embedding that reads the ids needs at least this many rows (num_embeddings); compiling warns when it has fewer, and the run checks the real vocabulary when it starts", {}, ""},
          {"vocab_file", "string", "", "Vocabulary file", {}, ""},
-         {"pad_value", "int", "0", "Padding token id", {},
-          "The id after each row's tokens, up to Max length (the vocabulary's [PAD], 0, by default). Training counts "
+         {"pad_value", "int", "0",
+          "Padding token id: the id after each row's tokens, up to Max length (the vocabulary's [PAD], 0, by default). Training counts "
           "each row's real tokens up to its first pad, so a row with a token after a pad (padded at the front, or a "
           "pad inside the text) stops the run with its row, and a row of pads only reads as one token. It cannot be "
           "a real token's id (such as [UNK]'s): that value is refused, since padding and the token would read the "
-          "same; use the vocabulary's pad id or an id no token has."},
+          "same; use the vocabulary's pad id or an id no token has.", {}, ""},
          {"vocab_build_if_missing", "bool", "false", "Build and save a missing vocabulary", {}, ""},
          {"source_csv", "file", "", "Optional corpus used by the vocabulary builder", {}, "*.csv", "", "", false, false,
           ParameterConsumption::UiOnly}},
