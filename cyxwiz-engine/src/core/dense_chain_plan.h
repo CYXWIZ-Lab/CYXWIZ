@@ -50,7 +50,10 @@ namespace cyxwiz {
 // ArrayFire's under 4 million (0.14 ms against 0.28 ms for 784-128-10 at 32
 // rows, 3.2 million), 1.2x at 8.7 million, even at 13 million and 0.5x at 17
 // million (tests/unit/test_neural_device_resident.cpp, [dense_cost]). The
-// chain planner's own ceiling: the provider takes larger calls.
+// chain planner's own ceiling: the provider takes larger calls. The
+// reinforcement learning networks keep their own, measured on whole learner
+// updates, in the same measure and with the same reason
+// (rl::kFusedNetworkLimitWork, rl/learner_networks.h).
 inline constexpr uint64_t kDenseChainCeilingWork = 8'000'000;
 
 struct DenseChain {

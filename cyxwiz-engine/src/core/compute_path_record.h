@@ -63,6 +63,11 @@ struct ComputePathRecordRow {
     // Strict + path run requires it.
     bool deviation = false;
     bool required = false;
+    // The plan left the part, or some of its layers, to ArrayFire above a size
+    // limit of the Engine's planners (IsSizeLimitPathReason), and nothing else
+    // took it off its path: within the expected path's design, no deviation.
+    // planned_reason and planned_detail say which limit.
+    bool size_limited = false;
 };
 
 struct ComputePathRecord {
@@ -185,6 +190,13 @@ inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& pla
     record.physical_device = context.physical_fingerprint;
     record.ended = ended;
 
+    // Per row: some entry was planned off its path above a planner's size
+    // limit, and some entry for another cause
+    struct OffPath {
+        bool size_limit = false;
+        bool other = false;
+    };
+    std::vector<OffPath> off_path;
     for (const auto& entry : plan.entries) {
         if (record.runtime_device.empty() || IsProviderComputePath(entry.planned_path)) {
             // A provider entry carries the provider's own numbering too
@@ -202,6 +214,7 @@ inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& pla
             row->planned = entry.planned_path;
             row->required = IsProviderComputePath(entry.expected_path) &&
                             entry.expected_path_status == ComputePathStatusName(ComputePathStatus::Shipped);
+            off_path.emplace_back();
         } else if (row->planned != entry.planned_path) {
             // Some of the family's layers on the provider, some not: the
             // family as a whole is not on the expected path
@@ -215,13 +228,22 @@ inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& pla
                                                                                                     : entry.node_name);
         // Why the plan left the expected path: a reason code, or words alone
         // (a part off an experimental path by design, such as a network that
-        // is not a chain)
-        if (row->planned_reason.empty() && row->planned_detail.empty() &&
-            (!entry.path_reason.empty() || !entry.path_detail.empty())) {
+        // is not a chain). A cause that takes the part off its path is said
+        // before a size limit.
+        const bool off = !entry.planned_path.empty() && entry.planned_path != entry.expected_path;
+        const bool size_limit = off && IsSizeLimitPathReason(entry.path_reason);
+        OffPath& kind = off_path[static_cast<size_t>(row - record.rows.begin())];
+        kind.size_limit |= size_limit;
+        kind.other |= off && !size_limit;
+        const bool said = !row->planned_reason.empty() || !row->planned_detail.empty();
+        if ((!entry.path_reason.empty() || !entry.path_detail.empty()) &&
+            (!said || (IsSizeLimitPathReason(row->planned_reason) && off && !size_limit))) {
             row->planned_reason = entry.path_reason;
             row->planned_detail = entry.path_detail;
         }
     }
+    for (size_t i = 0; i < off_path.size(); ++i)
+        record.rows[i].size_limited = off_path[i].size_limit && !off_path[i].other;
     // What ran with no row in the plan: judged against the registry of record too
     for (const auto& part : parts) {
         if (part.family.empty() || part.idle) continue;
@@ -270,8 +292,13 @@ inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& pla
             row.reason = row.planned_reason;
             row.detail = row.planned_detail;
         }
-        const bool planned_off = !row.planned.empty() && row.planned != row.expected;
-        const bool ran_off = !row.ran.empty() && (row.ran != row.expected || row.mixed);
+        // Above a planner's size limit the plan's ArrayFire is the path's own
+        // design, and so is ArrayFire running it, when no provider call was
+        // declined, failed or not served
+        const bool planned_off = !row.planned.empty() && row.planned != row.expected && !row.size_limited;
+        const bool ran_as_limited = row.size_limited && row.ran == "arrayfire" && !row.mixed &&
+                                    row.declined + row.failed + row.not_served == 0;
+        const bool ran_off = !row.ran.empty() && (row.ran != row.expected || row.mixed) && !ran_as_limited;
         row.deviation = expects_provider && (planned_off || ran_off);
         if (row.deviation && row.reason.empty() && row.detail.empty() && row.ran == "arrayfire" && !row.counted)
             row.detail = "the provider was never asked";
@@ -310,6 +337,9 @@ inline std::string ComputePathRecordRowTail(const ComputePathRecordRow& row, boo
         if (!row.detail.empty() && row.detail != row.reason) why += (why.empty() ? "" : ": ") + row.detail;
         if (why.empty()) why = row.reason;  // no words for it: the code is better than nothing
         if (!why.empty()) text += ": " + why;
+    } else if (row.size_limited) {
+        // By design, and still said: which limit, and the sizes
+        text += ": " + (plain ? std::string() : row.planned_reason + ": ") + row.planned_detail;
     }
     return text;
 }
@@ -366,6 +396,11 @@ inline std::string ComputePathRecordLine(const ComputePathRecord& record) {
         if (!idle.empty()) text += (by_provider.empty() && pending == 0 ? " " : "; ") + idle;
         const uint64_t off = record.CallsOffThePath();
         if (off > 0) text += " (" + std::to_string(off) + " provider calls declined, failed or not served)";
+        // Parts left to ArrayFire above a size limit, by design: which, and why
+        for (const auto& row : record.rows)
+            if (row.size_limited && !row.planned_detail.empty())
+                text += ". ArrayFire by design for " + (row.what.empty() ? row.family : row.what) + ": " +
+                        row.planned_detail;
         return text + ".";
     }
     // Only experimental providers are not used: said, and no more than that
@@ -423,6 +458,7 @@ inline nlohmann::json ComputePathRecordJson(const ComputePathRecord& record) {
                         {"detail", row.detail},
                         {"deviation", row.deviation},
                         {"required", row.required},
+                        {"size_limited", row.size_limited},
                         {"idle", row.idle}});
     }
     return {{"policy", record.policy},

@@ -241,8 +241,9 @@ there too: on the CPU, in the computer's memory):
   NVIDIA provider on CUDA, but would run on ArrayFire: NVIDIA provider not
   installed. Install the CUDA GPU pack." On the CPU it asks nothing more than
   Strict. Networks that are not a
-  chain of Dense layers and activations (with a Layer Norm or a Dropout) run
-  on ArrayFire by design and are not refused.
+  chain of Dense layers and activations (with a Layer Norm or a Dropout), and
+  networks above the size limit on CUDA (below), run on ArrayFire by design
+  and are not refused.
 - **Compatibility**: if the chosen device fails its check, the run trains on
   the CPU and says so (the dashboard's "Runs on" line turns to the caution
   colour and names the device that failed; the note under it gives the reason).
@@ -289,6 +290,13 @@ calls must also be at most 5,000,000 rows x weights, where the provider was
 measured faster than ArrayFire: CartPole-sized PPO runs fused, standard SAC
 and TD3 sizes (256-wide networks at a batch of 256) run on ArrayFire (see
 [Sizes a provider leaves to ArrayFire](../concepts/gpu-providers.md#sizes-a-provider-leaves-to-arrayfire)).
+On CUDA each network's calls must be at most 20,000,000 rows x weights
+(the rows times the inputs x units of its layers); up to there the fused
+kernels were measured at least as fast as ArrayFire over a whole update.
+Standard SAC and TD3 sizes (256-wide networks at a batch of 256, about
+18,700,000) stay fused; TD3's 400-300 networks at a batch of 256 (33,152,000
+for each critic) run on ArrayFire by design, where an update took 3.8-4.0 ms in
+place of 6.7-6.9 ms on a GTX 1050 Ti.
 The run decides this once, when it starts, from every call it will send.
 Otherwise (other
 layers such as Dropout or LayerNorm, oneAPI, OpenCL or CUDA without their

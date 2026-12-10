@@ -124,6 +124,11 @@ What counts as a part that should run on the provider:
   that are not a chain of Dense layers and activations (with a Layer Norm or
   a Dropout) are such Dense layers too: they run on ArrayFire layer by
   layer, under every policy, and are not refused.
+- Reinforcement learning networks on CUDA whose largest call is above
+  20,000,000 rows x weights per network, where ArrayFire was measured
+  faster than the fused kernels, run on ArrayFire by design: the run is not
+  refused, and its record says "as expected", naming the networks and their
+  size (`dense_chain_above_ceiling`).
 - A layer whose shapes are only known during the run is not judged before
   it: the run starts, and its record says at the end whether the layer ran
   on the provider.

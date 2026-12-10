@@ -92,8 +92,10 @@ enum class BackendFallbackReason {
     // Appended: a supervised model's chain of Dense layers whose fused call
     // (rows times weights) is above the ceiling under which the fused
     // small-network kernels measured faster than ArrayFire stays on
-    // ArrayFire. The Engine's chain planner decides it, not a provider: by
-    // design, not a contract failure.
+    // ArrayFire; so do reinforcement learning networks on CUDA whose largest
+    // call (rows times one network's weights) is above their size limit. The
+    // Engine's planners decide it, not a provider: by design, within the
+    // expected path, not a contract failure.
     DenseChainAboveCeiling,
 };
 

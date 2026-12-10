@@ -343,13 +343,26 @@ void TestPlacement() {
         Check(above_plan.IsStrictlyExecutable(),
               std::string("a run whose chain is above the ceiling starts under ") +
                   (strict_path ? "Strict + path" : "Strict") + ": " + above_plan.StrictBlockerSummary());
-        // The record: the Dense layers' row says ArrayFire and why
+        // The record: the Dense layers' row says ArrayFire and why. When the
+        // ceiling is all that keeps them off the expected provider (the other
+        // chain on it), that is by design (the ceiling is the path's own), not
+        // a deviation; where the other chain runs elsewhere (this test's stub
+        // provider off CUDA), that takes them off the path, as information
+        // (the path is experimental)
+        const auto* a3 = Entry(above_plan, 103);
+        const bool only_ceiling = a3 && a3->planned_path == a3->expected_path;
         const auto record = cyxwiz::JoinComputePathRecord(above_plan, {}, context, true);
         const auto row = std::find_if(record.rows.begin(), record.rows.end(),
                                       [](const cyxwiz::ComputePathRecordRow& r) { return r.family == "dense_matmul"; });
-        Check(row != record.rows.end() && row->deviation && !row->required && row->ran == "arrayfire" &&
-                  row->reason == "dense_chain_above_ceiling" && !record.OffExpectedPath(),
-              "the record names the ceiling as the reason, as information");
+        Check(row != record.rows.end() && row->deviation != only_ceiling && row->size_limited == only_ceiling &&
+                  !row->required && row->ran == "arrayfire" &&
+                  row->reason == "dense_chain_above_ceiling" && !record.OffExpectedPath() &&
+                  cyxwiz::ComputePathRecordRowText(*row).find("dense_chain_above_ceiling: ") != std::string::npos,
+              "the record names the ceiling as the reason, by design where it alone keeps them off the provider: " +
+                  (row == record.rows.end() ? std::string("no row")
+                                            : cyxwiz::ComputePathRecordRowText(*row) + " (deviation " +
+                                                  std::to_string(row->deviation) + ", L3 planned " +
+                                                  (a3 ? a3->planned_path : std::string("-")) + ")"));
     }
     // Compile's report stamps the same chains (AddBackendPlacementReports
     // plans from the same function): StampDenseChainPath on its entries

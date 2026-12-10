@@ -77,9 +77,11 @@ NetworkRoute FailedNetworkRoute(const std::exception& e);
 // per layer), planned once for the whole run from every call it will send
 // (learner_networks.h; FusedMlp::PlanFor). `models` in the order of
 // `learner`'s networks. ArrayFire for all of them, with the route's reason
-// naming the network, when one is not a fusable chain, the device's
-// provider declines a call (its size, its contract) or no provider serves
-// the device: a declined call is known before the run, never met in it.
+// naming the network, when one is not a fusable chain, a call is above the
+// fused networks' size limit on the device (AboveFusedNetworkLimit, by
+// design), the device's provider declines a call (its size, its contract) or
+// no provider serves the device: a declined call is known before the run,
+// never met in it.
 struct PlannedNetworks {
     std::vector<std::unique_ptr<FusedMlp>> fused;  // in the order of the networks; empty: ArrayFire
     bool one_by_one = false;                       // a pair's networks are sent one at a time

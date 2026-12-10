@@ -68,6 +68,10 @@ std::string CompileAdvice(const std::string& backend_word, const std::vector<int
     const std::string chosen = " Training uses " + backend_word + ", as chosen in Preferences > Devices.";
     if (forecast.fused)
         return "The networks run as fused small-network kernels on " + forecast.provider_id + "." + chosen;
+    // ArrayFire is faster for them: their path by design, never a refusal
+    if (forecast.above_limit)
+        return "The networks run as ArrayFire operations on " + backend_word + " by design: " + forecast.why + "." +
+               chosen;
     // Under Strict + path such a run does not start
     const std::string refused =
         path_required ? " The policy Strict + path refuses this run until the networks run on the provider."
@@ -97,6 +101,9 @@ std::string DashboardNote(const RunDevice& d, const std::vector<int>& policy_uni
     if (compute_path.empty() || compute_path.rfind("fused", 0) == 0) return {};  // not known yet, or no launch cost
     // The cause first: a missing provider is not a matter of network size
     if (!missing_provider.empty()) return MissingProviderLine(backend, missing_provider);
+    // Above the fused networks' size limit: ArrayFire is the faster path by
+    // design, and networks that large gain nothing on the CPU
+    if (compute_path.find(kFusedNetworkLimitWords) != std::string::npos) return {};
     if (!SmallNetworks(policy_units, value_units)) return {};
     return "Small networks (" + Widths(policy_units, value_units) + ") " + kDriverReason +
            " Preferences > Devices chooses where training runs.";

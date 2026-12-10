@@ -270,11 +270,14 @@ inline NeuralDeviceTarget RequestedNeuralTargetOfExecutionContext(const Executio
 
 // Whether a placement keeps a Strict + path run from starting: its expected
 // path is a shipped provider and it is placed on something else. An entry the
-// run decides (no planned path yet) is judged by the run's record.
+// run decides (no planned path yet) is judged by the run's record. A size the
+// Engine's planners leave to ArrayFire (IsSizeLimitPathReason) is the
+// expected path's own design, not something else.
 inline bool IsStrictPathBlocker(const BackendPlacementEntry& placement) {
     return IsProviderComputePath(placement.expected_path) &&
            placement.expected_path_status == ComputePathStatusName(ComputePathStatus::Shipped) &&
-           !placement.planned_path.empty() && placement.planned_path != placement.expected_path;
+           !placement.planned_path.empty() && placement.planned_path != placement.expected_path &&
+           !IsSizeLimitPathReason(placement.path_reason);
 }
 
 // The refusal of one part in plain words: what it is, the path it should

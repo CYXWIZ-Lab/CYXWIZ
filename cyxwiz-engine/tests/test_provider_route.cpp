@@ -12,7 +12,9 @@
 #include "../src/core/execution_device_preferences.h"
 #include "../src/core/execution_placement_plan.h"
 #include "../src/core/provider_placement.h"
+#include "../src/core/rl_graph_compile.h"
 #include "../src/core/rl_placement_plan.h"
+#include "../src/core/rl/learner_networks.h"
 #include "../src/core/rl/rl_common.h"
 #include "../src/core/training_trace_collector.h"
 #include "../src/gui/loaders/data_loader.h"
@@ -991,6 +993,112 @@ cyxwiz::RLTrainingConfiguration PpoPlanConfig() {
     return c;
 }
 
+// TD3 at HalfCheetah's sizes (17 observations, 6 actions, 400-300 with ReLU,
+// batch 256): each critic is 33,152,000 rows x weights per call, above the
+// fused networks' size limit on CUDA, so the networks run on ArrayFire by
+// design. The registry's expected path stays the NVIDIA provider: the plan
+// says ArrayFire with the limit's reason, Strict + path does not refuse it,
+// the run's record shows it within the path's design (no deviation) with the
+// same words, and Compile's line says them too.
+void TestRLSizeLimitPlan() {
+    using cyxwiz::ExecutionPolicy;
+    cyxwiz::RLTrainingConfiguration td3 = PpoPlanConfig();
+    td3.algorithm = cyxwiz::RLAlgorithm::TD3;
+    td3.copies = 1;
+    td3.td3.batch_size = 256;
+    td3.policy_layers.clear();
+    for (const int units : {400, 300}) {
+        cyxwiz::CompiledLayer dense;
+        dense.type = gui::NodeType::Dense;
+        dense.units = units;
+        td3.policy_layers.push_back(dense);
+        cyxwiz::CompiledLayer relu;
+        relu.type = gui::NodeType::ReLU;
+        td3.policy_layers.push_back(relu);
+    }
+    td3.q_layers = td3.policy_layers;
+    td3.value_layers.clear();
+    const auto context = DeviceContext("arrayfire_cuda", ExecutionPolicy::StrictPath);
+    const auto plan = cyxwiz::BuildRLExecutionPlacementPlan(td3, context);
+    const auto networks = std::find_if(plan.entries.begin(), plan.entries.end(),
+                                       [](const cyxwiz::BackendPlacementEntry& e) { return e.node_name == "networks"; });
+    std::string limit = std::to_string(cyxwiz::rl::kFusedNetworkLimitWork);
+    for (size_t at = limit.size(); at > 3; at -= 3) limit.insert(at - 3, ",");
+    const std::string words = "critic, twin critic, target critic and twin target critic: 33,152,000 rows x weights "
+                              "per call each, above the limit of " + limit +
+                              " under which the fused small-network kernels are faster than ArrayFire";
+    Check(networks != plan.entries.end() && networks->compute_family == "fused_mlp" &&
+              networks->expected_path == "cyxwiz.nvidia-cublas-cell" && networks->expected_path_status == "shipped" &&
+              networks->planned_path == "arrayfire" && networks->path_reason == "dense_chain_above_ceiling" &&
+              networks->path_detail == words && !cyxwiz::IsStrictPathBlocker(*networks),
+          "TD3 400-300 at 256 on CUDA: the networks planned on ArrayFire above the size limit, no Strict + path "
+          "blocker: " + (networks == plan.entries.end() ? std::string("no entry") : networks->path_reason + " / " +
+                                                                                          networks->path_detail));
+    for (const auto& blocker : plan.strict_blockers)
+        Check(!Contains(blocker, "networks"), "the networks are no Strict + path blocker: " + blocker);
+
+    // What the run plans for the same networks (rl_common.cpp, PlanNetworks):
+    // the same limit, the same words
+    const auto chain = [](std::vector<size_t> widths) {
+        cyxwiz::NeuralOpRequest c;
+        c.mlp_layers = widths.size() - 1;
+        for (size_t l = 0; l < widths.size(); ++l) c.mlp_widths[l] = widths[l];
+        return c;
+    };
+    const cyxwiz::rl::LearnerNetworks learner = cyxwiz::rl::Td3NetworkCalls(1, 256);
+    std::vector<cyxwiz::NeuralOpRequest> chains{chain({17, 400, 300, 6}), chain({17, 400, 300, 6})};
+    for (int i = 0; i < 4; ++i) chains.push_back(chain({23, 400, 300, 1}));
+    cyxwiz::FusedMlp::Plan above;
+    Check(cyxwiz::rl::AboveFusedNetworkLimit(learner, chains,
+                                             cyxwiz::rl::FusedNetworkLimitWork(cyxwiz::DeviceType::CUDA), above),
+          "the run's planner finds the same networks above the limit");
+    const cyxwiz::rl::NetworkRoute route =
+        cyxwiz::rl::ArrayFireNetworkRoute(above.refusal, cyxwiz::rl::NetworksNamed(learner, above.refused));
+    Check(route.detail == words && route.reason == "dense_chain_above_ceiling" && !route.not_a_chain &&
+              route.missing_provider.empty() && route.text == "ArrayFire operations (" + words + ")",
+          "the run's route says it in the same words: " + route.text);
+
+    // The record of a run that ran so: the networks on ArrayFire by design, Adam on the provider
+    cyxwiz::ComputePathPart adam;
+    adam.what = "Adam";
+    adam.family = "joint_adam";
+    adam.provider_id = "cyxwiz.nvidia-cublas-cell";
+    adam.ran = 4000;
+    cyxwiz::ExecutionPlacementPlan ran_plan = plan;
+    for (auto& entry : ran_plan.entries)  // as where the provider serves the Adam step
+        if (entry.node_name == "Adam") cyxwiz::StampComputePath(entry, cyxwiz::GpuOperationFamily::JointAdam,
+                                                                cyxwiz::DeviceType::CUDA, adam.provider_id);
+    const auto record =
+        cyxwiz::JoinComputePathRecord(ran_plan, {cyxwiz::rl::NetworksPart(route), adam}, context, true);
+    const auto row = std::find_if(record.rows.begin(), record.rows.end(),
+                                  [](const cyxwiz::ComputePathRecordRow& r) { return r.what == "networks"; });
+    Check(row != record.rows.end() && row->size_limited && !row->deviation && row->required && row->ran == "arrayfire" &&
+              row->reason == "dense_chain_above_ceiling" && row->detail == words,
+          "the record: the networks on ArrayFire above the limit, by design and with why: " +
+              (row == record.rows.end() ? std::string("no row") : cyxwiz::ComputePathRecordRowText(*row)));
+    Check(!record.OffExpectedPath() && cyxwiz::ComputePathRecordViolations(record).empty(),
+          "a Strict + path run above the limit keeps to its expected path at its end: " +
+              cyxwiz::ComputePathRecordLine(record));
+    const std::string line = cyxwiz::ComputePathRecordLine(record);
+    Check(line == "Compute path as expected on CUDA: networks on ArrayFire; Adam on the NVIDIA provider. ArrayFire by "
+                  "design for networks: " + words + ".",
+          "the record's line says the networks are above the limit, not failed: " + line);
+    Check(cyxwiz::ComputePathRecordRowText(*row) ==
+              "networks: expected cyxwiz.nvidia-cublas-cell, planned ArrayFire, ran ArrayFire (0 provider calls): "
+              "dense_chain_above_ceiling: " + words,
+          "the row's text with its code: " + cyxwiz::ComputePathRecordRowText(*row));
+    bool marked = false;
+    const nlohmann::json record_data = cyxwiz::ComputePathRecordJson(record);
+    for (const auto& data : record_data["parts"])
+        marked |= data["what"] == "networks" && data["size_limited"] == true && data["deviation"] == false;
+    Check(marked, "the record's data marks the part");
+
+    // Compile's forecast says the same (its note's wording: test_rl_graph_compile)
+    const auto forecast = cyxwiz::ForecastRLNetworks(td3, cyxwiz::DeviceType::CUDA, 0);
+    Check(forecast.above_limit && !forecast.fused && forecast.why == words,
+          "Compile's forecast names the same networks and size: " + forecast.why);
+}
+
 void TestRLPlan() {
     using cyxwiz::ExecutionPolicy;
     const auto config = PpoPlanConfig();
@@ -1149,6 +1257,7 @@ void TestRLPlan() {
     Check(plan.strict_blockers.size() == 2 && part(plan, "replay buffer") && !part(plan, "PPO loss"),
           "a SAC plan has its networks, its Adam step and its replay buffer: " + plan.StrictBlockerSummary());
     cyxwiz::SetNeuralProvidersDisabledForTesting(false);
+    TestRLSizeLimitPlan();
 }
 
 // The mid-run decline rule: a provider that declines a request does not stop

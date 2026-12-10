@@ -50,6 +50,12 @@ std::string DeviceRoute(const RunDevice& device);
 // The toolbar line's end: " · CPU", " · CPU (fallback)"; empty before preflight
 std::string ToolbarSuffix(const RunDevice& device);
 
+// The end of the words of networks above their size limit on CUDA, after
+// the limit (rl::AboveFusedNetworkLimit): the dashboard knows such a run by
+// them in its compute path
+inline constexpr const char* kFusedNetworkLimitWords =
+    " under which the fused small-network kernels are faster than ArrayFire";
+
 // The dashboard's note under the header: the fallback explained; else, on a
 // GPU whose networks run layer by layer, the cause: a missing provider with
 // what to do about it, or the small-network advice when small networks are
@@ -57,8 +63,9 @@ std::string ToolbarSuffix(const RunDevice& device);
 // report it ("" before the first update). missing_provider: "<name>. <fix>"
 // when the networks are on ArrayFire because a provider is missing and can be
 // supplied ("NVIDIA provider not installed. Install the CUDA GPU pack."),
-// else empty. A run on the fused small-network kernels has no note, and
-// before the first update nothing is known yet.
+// else empty. A run on the fused small-network kernels has no note, nor one
+// whose networks are above their size limit (on ArrayFire by design, as the
+// faster path), and before the first update nothing is known yet.
 std::string DashboardNote(const RunDevice& device, const std::vector<int>& policy_units,
                           const std::vector<int>& value_units, const std::string& compute_path,
                           const std::string& missing_provider);
@@ -87,6 +94,10 @@ struct NetworkForecast {
     // outside the fused small-network family. Their Dense layers are a model's
     // (DenseMatmul), which ArrayFire runs layer by layer here
     bool not_a_chain = false;
+    // A call is above the fused networks' size limit on this device
+    // (rl/learner_networks.h): ArrayFire is faster for them, so it is their
+    // path by design; `why` gives the sizes. Never refused by Strict + path.
+    bool above_limit = false;
 };
 // Compile's Info line when the chosen route is a GPU (backend_word "CUDA"):
 // the path the networks will take and its reason, with what to do when a
@@ -94,7 +105,9 @@ struct NetworkForecast {
 // small and the cause is not a missing provider. Empty on the CPU.
 // path_required: the chosen policy is Strict + path and the networks'
 // expected path on this device is a shipped provider; when they would not run
-// on it, the line says the run will be refused.
+// on it, the line says the run will be refused. Networks above the size limit
+// (above_limit) run on ArrayFire by design: the line gives the sizes, and
+// neither the refusal nor the small-network advice.
 std::string CompileAdvice(const std::string& backend_word, const std::vector<int>& policy_units,
                           const std::vector<int>& value_units, const NetworkForecast& forecast,
                           bool path_required = false);
