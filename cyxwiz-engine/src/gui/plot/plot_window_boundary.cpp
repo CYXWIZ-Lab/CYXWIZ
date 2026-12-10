@@ -41,6 +41,11 @@ void PlotWindow::SetBoundarySource(std::shared_ptr<const BoundarySource> source)
     }
 }
 
+void PlotWindow::SetBoundaryLink(const std::string& model_node, bool reading) {
+    boundary_link_ = model_node;
+    boundary_reading_ = reading;
+}
+
 bool PlotWindow::CanOpenBoundaryConfusion() const {
     if (!boundary_ || !boundary_->test_rows || boundary_->target_column.empty() || boundary_->test_prediction_column.empty())
         return false;
@@ -155,6 +160,11 @@ bool PlotWindow::DrawBoundarySettings(float w) {
                            Thousands(static_cast<long long>(m->fit_rows)).c_str());
         if (boundary_ && !boundary_->test_node.empty())
             ImGui::TextColored(t.text_dim, "tested by %s", boundary_->test_node.c_str());
+    } else if (!boundary_ && !boundary_link_.empty()) {
+        // Linked, not drawn yet: the model's name, and whether it is being read.
+        ImGui::TextColored(t.text_dim, "from node %s", boundary_link_.c_str());
+        ImGui::TextColored(t.text_dim, "%s",
+                           boundary_reading_ ? "Reading the model and its rows..." : "Not drawn yet.");
     } else if (!boundary_) {
         ImGui::TextColored(t.text_dim, "Link this Plot to a classifier's Model output to draw its decision boundary.");
     } else {

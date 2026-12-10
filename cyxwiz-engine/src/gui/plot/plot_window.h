@@ -71,6 +71,10 @@ public:
     // SetArrowTable: with no plot chosen yet a classic model opens as its
     // decision boundary.
     void SetBoundarySource(std::shared_ptr<const BoundarySource> source);
+    // The trainer whose Model output the plot is linked to ("" when none) and
+    // whether its run is reading it now: before the boundary is drawn the
+    // side names the model instead of asking for a link.
+    void SetBoundaryLink(const std::string& model_node, bool reading);
     // Opens a dataset in Data Studio (the decision boundary's test results).
     std::function<void(const std::string& dataset)> on_open_dataset;
     bool ShowsImages() const { return has_images_ && !spec_.image_file_list; }
@@ -119,6 +123,8 @@ private:
     bool CanOpenBoundaryConfusion() const;
     void OpenBoundaryConfusion();  // sets its data; Focus() shows it
     std::shared_ptr<const BoundarySource> boundary_;
+    std::string boundary_link_;  // SetBoundaryLink
+    bool boundary_reading_ = false;
     std::unique_ptr<PlotWindow> confusion_;
 
     std::string id_;

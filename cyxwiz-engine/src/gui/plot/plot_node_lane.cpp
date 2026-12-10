@@ -203,6 +203,7 @@ void PlotNodeLane::Plan(int plot_id, Entry& e, const std::vector<gui::MLNode>& n
     s.image_input_name = s.images ? e.plan.image_input_name : std::string();
     s.needs_run = e.plan.state == NodeResultPlan::State::Run;
     s.run_node_count = e.plan.run_node_count;
+    s.model = e.plan.model;
     if (s.state == Status::State::Running) return;  // finishes first
     // Nothing to show: the rows it read go (a deleted or unwired input's
     // table stayed held here).

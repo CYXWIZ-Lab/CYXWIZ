@@ -559,6 +559,7 @@ void NodeEditor::RenderPlotNodes() {
         } else {
             window->SetImageSource(std::nullopt);
         }
+        window->SetBoundaryLink(st.model ? st.feeder_name : std::string(), st.state == State::Running);
         uint64_t& shown = plot_window_data_versions_[id];
         const bool has_data = st.table && (st.state == State::Ready || st.state == State::OutOfDate || st.state == State::Running);
         if (has_data && shown != st.data_version) {
