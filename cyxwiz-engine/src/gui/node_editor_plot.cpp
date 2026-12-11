@@ -339,9 +339,11 @@ void NodeEditor::DrawPlotNodeHeader(int node_id) {
             ImGui::TextUnformatted("The graph changed after this model was trained: the plot shows the model as it was "
                                    "trained.");
             ImGui::PopTextWrapPos();
-            if (train_callback_ && cyxwiz::ui::SecondaryButton("Train again##plot_train_again"))
-                train_callback_(nodes_, links_);
-            if (ImGui::IsItemHovered()) cyxwiz::ui::Tooltip("Trains the graph as it is now; the plot then draws the new model.");
+            if (train_callback_) {
+                if (cyxwiz::ui::SecondaryButton("Train again##plot_train_again")) train_callback_(nodes_, links_);
+                if (ImGui::IsItemHovered())
+                    cyxwiz::ui::Tooltip("Trains the graph as it is now; the plot then draws the new model.");
+            }
         });
     } else if (st.network == Lane::Status::Network::Ready && !st.network_tested) {
         // D3: before a test the dots are a training sample.
@@ -350,11 +352,12 @@ void NodeEditor::DrawPlotNodeHeader(int node_id) {
             ImGui::TextUnformatted("No test rows yet: the dots are a sample of the training rows. Run Test draws the test "
                                    "rows and rings the wrong ones.");
             ImGui::PopTextWrapPos();
-            if (run_test_callback_ && cyxwiz::ui::SecondaryButton("Run Test##plot_run_test"))
-                run_test_callback_(nodes_, links_);
-            if (ImGui::IsItemHovered())
-                cyxwiz::ui::Tooltip("Tests this model on the graph's test rows (Train > Test > Run Test); the plot then "
-                                    "draws them.");
+            if (run_test_callback_) {
+                if (cyxwiz::ui::SecondaryButton("Run Test##plot_run_test")) run_test_callback_(nodes_, links_);
+                if (ImGui::IsItemHovered())
+                    cyxwiz::ui::Tooltip("Tests this model on the graph's test rows (Train > Test > Run Test); the plot "
+                                        "then draws them.");
+            }
         });
     } else if (st.state == State::Failed) {
         banner(t.error, [&]() {
