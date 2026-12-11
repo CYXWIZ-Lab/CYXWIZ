@@ -3,6 +3,7 @@
 #include "training_batcher_setup.h"
 #include "cyxwiz/portable_random.h"
 #include <cyxwiz/error_codes.h>
+#include <arrayfire.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cmath>
@@ -211,8 +212,18 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
     // (TOFIX223 0.12).
     std::mutex error_mutex;
     std::exception_ptr worker_error;
+    // ArrayFire's backend and device are per thread, and a clip's features
+    // compute on the device (the mel filterbank and the DCT of the audio DSP
+    // core): a worker takes this thread's, not ArrayFire's default.
+    const af::Backend backend = af::getActiveBackend();
+    const int device = af::getDevice();
+    const std::thread::id batch_thread = std::this_thread::get_id();
     auto load_range = [&](size_t begin, size_t end) {
         try {
+            if (std::this_thread::get_id() != batch_thread) {
+                af::setBackend(backend);
+                af::setDevice(device);
+            }
             for (size_t i = begin; i < end; ++i) {
                 size_t idx = indices[i];
                 samples[i] = dataset_->GetItem(idx, augment);

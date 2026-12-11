@@ -2,7 +2,7 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 51,
+  "covered": 62,
   "gap": 27,
   "partial": 63
  },
@@ -810,6 +810,28 @@
     }
    ],
    "gap": "no multi-step training trajectory vs PyTorch; small shapes, float32 only"
+  },
+  {
+   "component": "DeviceRfft",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "through the STFT cases: an even n_fft (ArrayFire's real FFT), n_fft 257 (a prime: Bluestein on OpenCL) and 375 (odd) vs torch.stft, 1e-5; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/stft/hann_reflect_400",
+      "cases/stft/hann_reflect_win_lt_nfft",
+      "cases/stft/hamming_constant",
+      "cases/stft/rectangular_no_center",
+      "cases/stft/hann_reflect_257_prime",
+      "cases/stft/hann_replicate_375_odd"
+     ]
+    }
+   ],
+   "gap": ""
   },
   {
    "component": "DropoutLayer",
@@ -2890,6 +2912,202 @@
    "checks": "",
    "evidence": [],
    "gap": "no PyTorch fixture or oracle test found (lifecycle tests only)"
+  },
+  {
+   "component": "audio::DctMatrix",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "torchaudio.functional.create_dct(norm='ortho') 13 x 40 and 40 x 128, 1e-5; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/dct/ortho_13_40",
+      "cases/dct/ortho_40_128"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::FftWindow",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "through the STFT cases: periodic Hann / Hamming / rectangular windows, win_length < n_fft centred as torch.stft pads it, 1e-5; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/stft/hann_reflect_400",
+      "cases/stft/hann_reflect_win_lt_nfft",
+      "cases/stft/hamming_constant",
+      "cases/stft/rectangular_no_center",
+      "cases/stft/hann_reflect_257_prime",
+      "cases/stft/hann_replicate_375_odd"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::MelFilterbank",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "torchaudio.functional.melscale_fbanks htk / slaney x none / slaney, 16 and 22.05 kHz, 1e-4; the count of all-zero filters equals torchaudio's; one table per spec and device; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/melscale_fbanks/htk_none_512_128_16k",
+      "cases/melscale_fbanks/htk_none_400_80_16k",
+      "cases/melscale_fbanks/htk_slaney_256_40_16k",
+      "cases/melscale_fbanks/slaney_none_256_40_16k",
+      "cases/melscale_fbanks/slaney_slaney_1024_64_22k"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::MelScaleSpectrogram",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "through MelSpectrogram vs torchaudio, 1e-4, and the SDK wrapper's mel path (its spectrogram projected by the core); ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/mel_spectrogram/defaults",
+      "cases/mel_spectrogram/engine_node_512_128",
+      "cases/mel_spectrogram/slaney_magnitude"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::MelSpectrogram",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "torchaudio.transforms.MelSpectrogram: defaults, the Engine node's 512 / 256 / 128, slaney scale and norm at power 1, 1e-4; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/mel_spectrogram/defaults",
+      "cases/mel_spectrogram/engine_node_512_128",
+      "cases/mel_spectrogram/slaney_magnitude"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::Mfcc",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "torchaudio.transforms.MFCC (defaults; 13 of 40 mels, f_min 20, f_max 7600) one clip at a time, and the DCT of ln mel, 1e-3; refusals (n_mfcc above n_mels, linear mel energies); ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/mfcc/defaults",
+      "cases/mfcc/small_13_40",
+      "cases/mfcc/log_floor_13_40"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::MfccFromMel",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "through MFCC vs torchaudio, 1e-3, and the SDK wrapper's MFCC (the core's DCT of its mel); ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/mfcc/defaults",
+      "cases/mfcc/small_13_40",
+      "cases/mfcc/log_floor_13_40"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::ScaleFeatures",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "AmplitudeToDB (power, top_db 80 per clip; magnitude, no top_db) and ln(max(x, 1e-10)) vs torchaudio / torch, 1e-4; torchaudio's 3-D batch rule shown to differ; dB at power 3 refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/amplitude_to_db/power_top80",
+      "cases/amplitude_to_db/magnitude_no_top",
+      "cases/log/ln_floor_1e-10"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::Spectrogram",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "|STFT|^power through MelSpectrogram (power 2 and 1) and AmplitudeToDB vs torchaudio, 1e-4; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/mel_spectrogram/defaults",
+      "cases/amplitude_to_db/power_top80"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::Stft",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "torch.stft(return_complex) on a 2-clip batch: windows, reflect / constant / replicate padding, center off, win_length < n_fft, n_fft 400 / 257 / 375, the reflect edge frames reported apart, 1e-5; refusals (win_length > n_fft, hop 0, a clip too short for reflect padding, integer samples); ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/stft/hann_reflect_400",
+      "cases/stft/hann_reflect_win_lt_nfft",
+      "cases/stft/hamming_constant",
+      "cases/stft/rectangular_no_center",
+      "cases/stft/hann_reflect_257_prime",
+      "cases/stft/hann_replicate_375_odd"
+     ]
+    }
+   ],
+   "gap": ""
   }
  ]
 }

@@ -6,6 +6,11 @@
    "generator": "reference/generate_attention_padding_fixtures.py",
    "generator_sha256": "54cb15e456ab9976546c1e797b93a51f95beadda86c0f7e3584e5665abaa40ae"
   },
+  "audio_dsp_torchaudio.json": {
+   "fixture_sha256": "a5f3322f14235c50c84c3198b770787edc7f7d2d713925330efc1f22a23075c9",
+   "generator": "reference/generate_audio_dsp_fixtures.py",
+   "generator_sha256": "d468e508dcf6066df47fa7b255bd815dcdba50717dbffbc0fcd44a47ace4449a"
+  },
   "batchnorm1d_pytorch.json": {
    "fixture_sha256": "44068eb704bbab597e49ac0b31e8d7b72490bd45e86aafe1619586df3371f5f7",
    "generator": "reference/generate_batchnorm1d_fixtures.py",

@@ -282,6 +282,7 @@ set(BACKEND_SOURCES
     src/algorithms/tokenizer/vocabulary_persistence.cpp
     src/algorithms/tokenizer/byte_bpe.cpp
     src/algorithms/audio_processing.cpp
+    src/algorithms/audio_dsp.cpp
     src/algorithms/utilities.cpp
     src/algorithms/rl_interface.cpp
     src/algorithms/rl/ppo.cpp
@@ -362,6 +363,7 @@ set(BACKEND_HEADERS
     include/cyxwiz/model_interpretability.h
     include/cyxwiz/linear_algebra.h
     include/cyxwiz/signal_processing.h
+    include/cyxwiz/audio_dsp.h
     include/cyxwiz/calculus.h
     include/cyxwiz/calibration.h
     include/cyxwiz/learning_rate_range.h

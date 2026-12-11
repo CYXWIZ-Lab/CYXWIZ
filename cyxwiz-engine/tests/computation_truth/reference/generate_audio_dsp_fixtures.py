@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""torchaudio fixtures for the Engine's audio DSP core (cyxwiz/audio_dsp.h).
+
+torchaudio is the oracle for the audio features: torch.stft and
+torchaudio.functional / torchaudio.transforms DSP only (no torchaudio I/O).
+Each case stores its settings, the input clips and torchaudio's output in the
+Engine's layout: features (bins, frames, clips) column-major, which is the
+row-major [clips, frames, bins] order written here (torchaudio gives
+[clips, bins, frames]). Clips are float32 and every clip of a case has the
+same length.
+
+Cases (fixtures/audio_dsp_torchaudio.json):
+  stft             torch.stft: periodic Hann / Hamming / rectangular windows,
+                   reflect / constant / replicate padding, center on and off,
+                   win_length < n_fft, n_fft 400, 257 (prime: Bluestein on
+                   OpenCL) and 375 (odd, ArrayFire's own real FFT)
+  melscale_fbanks  torchaudio.functional.melscale_fbanks, htk / slaney scale x
+                   none / slaney norm, with the count of all-zero filters
+  dct              torchaudio.functional.create_dct(norm "ortho")
+  mel_spectrogram  torchaudio.transforms.MelSpectrogram
+  amplitude_to_db  torchaudio.transforms.AmplitudeToDB, one clip at a time
+                   (the per-clip top_db the Engine computes); "joint_3d" keeps
+                   what torchaudio gives a 3-D batch (one top_db over all
+                   clips) to show the two differ
+  log              torch.log(torch.clamp(mel, min=floor))
+  mfcc             torchaudio.transforms.MFCC, one clip at a time, and the DCT
+                   of ln(max(mel, 1e-10)) for the Engine's Log scale
+
+Run it with the oracle venv (D:/dev/tools/oracle-venv: Python 3.12, torch
+2.10.0+cpu, torchaudio 2.10.0+cpu, numpy, scipy; see the computation_truth
+README), then record the fixture:
+
+    D:/dev/tools/oracle-venv/Scripts/python.exe generate_audio_dsp_fixtures.py
+    py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+from typing import Any
+
+import torch
+import torchaudio
+import torchaudio.functional as AF
+import torchaudio.transforms as AT
+
+SCHEMA_VERSION = 1
+FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
+DSP_OUTPUT = FIXTURES / "audio_dsp_torchaudio.json"
+RATE = 16000
+
+
+def values(t: torch.Tensor) -> list[float]:
+    """Nine significant digits: every float32 value exactly."""
+    return [float(f"{v:.9g}") for v in t.detach().reshape(-1).double().tolist()]
+
+
+def engine_order(features: torch.Tensor) -> torch.Tensor:
+    """torchaudio [clips, bins, frames] -> the Engine's [clips, frames, bins]."""
+    return features.transpose(-1, -2).contiguous()
+
+
+def clip_set() -> dict[str, torch.Tensor]:
+    """Two 0.1 s clips at 16 kHz, float32. The second is quieter, so a top_db
+    over both clips differs from each clip's own."""
+    g = torch.Generator().manual_seed(251)
+    t = torch.arange(1600, dtype=torch.float64) / RATE
+    noise = torch.randn(1600, generator=g, dtype=torch.float64)
+    tone = 0.3 * noise + 0.5 * torch.sin(2 * math.pi * 440 * t) + 0.2 * torch.sin(2 * math.pi * 3000 * t)
+    # A linear chirp 100 Hz -> 7 kHz over the clip, plus a little noise.
+    phase = 2 * math.pi * (100 * t + 0.5 * (6900 / t[-1].item()) * t * t)
+    chirp = 0.05 * torch.sin(phase) + 0.001 * torch.randn(1600, generator=g, dtype=torch.float64)
+    return {"noise_tone": tone.float(), "quiet_chirp": chirp.float()}
+
+
+CLIPS = clip_set()
+BATCH = torch.stack([CLIPS["noise_tone"], CLIPS["quiet_chirp"]])  # [clips, samples]
+
+
+def window_fn(name: str, length: int) -> torch.Tensor:
+    if name == "hann":
+        return torch.hann_window(length, periodic=True)
+    if name == "hamming":
+        return torch.hamming_window(length, periodic=True)
+    if name == "rectangular":
+        return torch.ones(length)
+    raise ValueError(name)
+
+
+def stft_cases() -> list[dict[str, Any]]:
+    settings = [
+        ("hann_reflect_400", dict(n_fft=400, win_length=400, hop_length=160, window="hann", center=True, pad_mode="reflect")),
+        ("hann_reflect_win_lt_nfft", dict(n_fft=512, win_length=400, hop_length=160, window="hann", center=True, pad_mode="reflect")),
+        ("hamming_constant", dict(n_fft=256, win_length=256, hop_length=64, window="hamming", center=True, pad_mode="constant")),
+        ("rectangular_no_center", dict(n_fft=256, win_length=256, hop_length=128, window="rectangular", center=False, pad_mode="reflect")),
+        ("hann_reflect_257_prime", dict(n_fft=257, win_length=257, hop_length=100, window="hann", center=True, pad_mode="reflect")),
+        ("hann_replicate_375_odd", dict(n_fft=375, win_length=300, hop_length=120, window="hann", center=True, pad_mode="replicate")),
+    ]
+    cases = []
+    for name, s in settings:
+        spectrum = torch.stft(BATCH, n_fft=s["n_fft"], hop_length=s["hop_length"], win_length=s["win_length"],
+                              window=window_fn(s["window"], s["win_length"]), center=s["center"],
+                              pad_mode=s["pad_mode"], normalized=False, onesided=True, return_complex=True)
+        ordered = engine_order(spectrum)
+        cases.append({"name": name, **s, "bins": spectrum.shape[1], "frames": spectrum.shape[2],
+                      "re": values(ordered.real), "im": values(ordered.imag)})
+    return cases
+
+
+def fbank_cases() -> list[dict[str, Any]]:
+    settings = [
+        ("htk_none_512_128_16k", dict(n_fft=512, n_mels=128, sample_rate=16000, f_min=0.0, f_max=8000.0, mel_scale="htk", norm=None)),
+        ("htk_none_400_80_16k", dict(n_fft=400, n_mels=80, sample_rate=16000, f_min=0.0, f_max=8000.0, mel_scale="htk", norm=None)),
+        ("htk_slaney_256_40_16k", dict(n_fft=256, n_mels=40, sample_rate=16000, f_min=0.0, f_max=8000.0, mel_scale="htk", norm="slaney")),
+        ("slaney_none_256_40_16k", dict(n_fft=256, n_mels=40, sample_rate=16000, f_min=0.0, f_max=8000.0, mel_scale="slaney", norm=None)),
+        ("slaney_slaney_1024_64_22k", dict(n_fft=1024, n_mels=64, sample_rate=22050, f_min=20.0, f_max=7600.0, mel_scale="slaney", norm="slaney")),
+    ]
+    cases = []
+    for name, s in settings:
+        fb = AF.melscale_fbanks(s["n_fft"] // 2 + 1, s["f_min"], s["f_max"], s["n_mels"], s["sample_rate"],
+                                s["norm"], s["mel_scale"])
+        empty = int((fb.max(dim=0).values == 0).sum())
+        cases.append({"name": name, **s, "norm": s["norm"] or "none", "empty_filters": empty,
+                      "fb": values(fb.t())})  # (bins, n_mels) column-major
+    return cases
+
+
+def dct_cases() -> list[dict[str, Any]]:
+    cases = []
+    for n_mfcc, n_mels in [(13, 40), (40, 128)]:
+        dct = AF.create_dct(n_mfcc, n_mels, "ortho")  # (n_mels, n_mfcc)
+        cases.append({"name": f"ortho_{n_mfcc}_{n_mels}", "n_mfcc": n_mfcc, "n_mels": n_mels, "dct": values(dct.t())})
+    return cases
+
+
+MEL_SETTINGS = {
+    "defaults": dict(sample_rate=RATE),
+    "engine_node_512_128": dict(sample_rate=RATE, n_fft=512, hop_length=256, n_mels=128),
+    "slaney_magnitude": dict(sample_rate=RATE, n_fft=512, hop_length=128, f_min=50.0, f_max=7000.0, n_mels=64,
+                             power=1.0, norm="slaney", mel_scale="slaney"),
+}
+
+
+def mel_of(name: str) -> torch.Tensor:
+    return AT.MelSpectrogram(**MEL_SETTINGS[name])(BATCH)  # [clips, n_mels, frames]
+
+
+def described(settings: dict[str, Any]) -> dict[str, Any]:
+    """Every setting the Engine needs, torchaudio's defaults filled in."""
+    full = dict(sample_rate=RATE, n_fft=400, win_length=None, hop_length=None, f_min=0.0, f_max=None, n_mels=128,
+                power=2.0, norm=None, mel_scale="htk")
+    full.update(settings)
+    full["win_length"] = full["win_length"] or full["n_fft"]
+    full["hop_length"] = full["hop_length"] or full["win_length"] // 2
+    full["f_max"] = full["f_max"] or float(full["sample_rate"] // 2)
+    full["norm"] = full["norm"] or "none"
+    return full
+
+
+def mel_cases() -> list[dict[str, Any]]:
+    return [{"name": name, **described(s), "out": values(engine_order(mel_of(name)))} for name, s in MEL_SETTINGS.items()]
+
+
+def per_clip(fn, batch: torch.Tensor) -> torch.Tensor:
+    return torch.stack([fn(batch[i]) for i in range(batch.shape[0])])
+
+
+def db_cases() -> list[dict[str, Any]]:
+    power_mel = mel_of("defaults")
+    magnitude_mel = mel_of("slaney_magnitude")
+    to_db80 = AT.AmplitudeToDB("power", top_db=80.0)
+    per_clip_db = per_clip(to_db80, power_mel)
+    joint = to_db80(power_mel)  # a 3-D batch: one top_db over every clip
+    return [
+        {"name": "power_top80", "mel": "defaults", "multiplier": 10.0, "top_db": 80.0, "out": values(engine_order(per_clip_db))},
+        {"name": "magnitude_no_top", "mel": "slaney_magnitude", "multiplier": 20.0, "top_db": 0.0,
+         "out": values(engine_order(per_clip(AT.AmplitudeToDB("magnitude", top_db=None), magnitude_mel)))},
+        {"name": "joint_3d", "mel": "defaults", "multiplier": 10.0, "top_db": 80.0,
+         "largest_difference_from_per_clip": float((joint - per_clip_db).abs().max()),
+         "out": values(engine_order(joint))},
+    ]
+
+
+def log_cases() -> list[dict[str, Any]]:
+    mel = mel_of("defaults")
+    return [{"name": "ln_floor_1e-10", "mel": "defaults", "floor": 1e-10,
+             "out": values(engine_order(torch.log(torch.clamp(mel, min=1e-10))))}]
+
+
+def mfcc_cases() -> list[dict[str, Any]]:
+    small_mel = dict(n_fft=512, hop_length=160, n_mels=40, f_min=20.0, f_max=7600.0)
+    cases = []
+    for name, n_mfcc, melkwargs in [("defaults", 40, {}), ("small_13_40", 13, small_mel)]:
+        transform = AT.MFCC(sample_rate=RATE, n_mfcc=n_mfcc, melkwargs=dict(melkwargs))
+        out = per_clip(transform, BATCH)
+        cases.append({"name": name, "n_mfcc": n_mfcc, "top_db": 80.0, "scale": "decibel",
+                      **described(dict(sample_rate=RATE, **melkwargs)), "out": values(engine_order(out))})
+    mel = AT.MelSpectrogram(sample_rate=RATE, **small_mel)(BATCH)
+    dct = AF.create_dct(13, 40, "ortho")
+    log_mfcc = torch.matmul(torch.log(torch.clamp(mel, min=1e-10)).transpose(-1, -2), dct).transpose(-1, -2)
+    cases.append({"name": "log_floor_13_40", "n_mfcc": 13, "floor": 1e-10, "scale": "log",
+                  **described(dict(sample_rate=RATE, **small_mel)), "out": values(engine_order(log_mfcc))})
+    return cases
+
+
+def versions() -> dict[str, str]:
+    import numpy
+    return {"python": sys.version.split()[0], "torch": torch.__version__, "torchaudio": torchaudio.__version__,
+            "numpy": numpy.__version__}
+
+
+def dsp_payload() -> dict[str, Any]:
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "generator": "generate_audio_dsp_fixtures.py",
+        "versions": versions(),
+        "sample_rate": RATE,
+        "clips": {name: values(clip) for name, clip in CLIPS.items()},
+        "batch": list(CLIPS),
+        "cases": {
+            "stft": stft_cases(),
+            "melscale_fbanks": fbank_cases(),
+            "dct": dct_cases(),
+            "mel_spectrogram": mel_cases(),
+            "amplitude_to_db": db_cases(),
+            "log": log_cases(),
+            "mfcc": mfcc_cases(),
+        },
+    }
+
+
+def write(path: Path, payload: dict[str, Any]) -> None:
+    # One line: it is nearly all numbers (half the size of an indented file).
+    path.write_text(json.dumps(payload, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
+    print(f"wrote {path}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--dsp-output", type=Path, default=DSP_OUTPUT)
+    args = parser.parse_args()
+    torch.use_deterministic_algorithms(True)
+    write(args.dsp_output, dsp_payload())
+
+
+if __name__ == "__main__":
+    main()

@@ -7895,6 +7895,19 @@ target_link_libraries(test_oracle_resume PRIVATE cyxwiz-engine-lib)
 configure_training_executor_harness(test_oracle_resume)
 target_link_libraries(test_oracle_resume PRIVATE duckdb cyxwiz-image-cv ${OpenCV_LIBS})
 
+# ===== Oracle: the audio DSP core against torchaudio (TOFIX251 251.1) =====
+# cyxwiz/audio_dsp.h (STFT, mel filterbank, dB / log, MFCC) and the SDK
+# wrapper's mel path, fixtures/audio_dsp_torchaudio.json
+# (reference/generate_audio_dsp_fixtures.py, run from the oracle venv).
+add_executable(test_oracle_audio_dsp
+    tests/oracle/test_oracle_audio_dsp.cpp
+)
+target_include_directories(test_oracle_audio_dsp PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_audio_dsp PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_audio_dsp PRIVATE
+    CYXWIZ_AUDIO_DSP_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_dsp_torchaudio.json")
+set_target_properties(test_oracle_audio_dsp PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 # ===== Benchmark: Conv2D provider vs ArrayFire/native (TOFIX140 A1b), not a ctest =====
 add_executable(benchmark_conv2d_provider
     tests/benchmarks_conv2d_provider.cpp
@@ -8997,6 +9010,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_oracle_train
     test_oracle_data
     test_oracle_resume
+    test_oracle_audio_dsp
     test_computation_truth_batchnorm1d
     test_computation_truth_classic_ml
     test_computation_truth_clustering

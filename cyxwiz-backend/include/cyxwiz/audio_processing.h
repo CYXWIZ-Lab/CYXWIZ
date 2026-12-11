@@ -70,7 +70,9 @@ struct CYXWIZ_API AudioFeatures {
 
 // ============================================================================
 // Audio Processing Class
-// Uses libsndfile for I/O and FFTW3 for FFT
+// Uses libsndfile for I/O and FFTW3 for the STFT; the mel filterbank and the
+// DCT are the audio DSP core's (cyxwiz/audio_dsp.h: torchaudio's, on the
+// ArrayFire device the calling thread is on)
 // ============================================================================
 
 class CYXWIZ_API AudioProcessing {
@@ -97,7 +99,8 @@ public:
                                             const SpectrogramConfig& config = {});
 
     /**
-     * Compute mel spectrogram
+     * Compute the log mel spectrogram: ln(max(mel, 1e-10)) of the magnitude
+     * spectrogram projected on torchaudio's mel filterbank (HTK, no norm)
      * @param audio Audio data
      * @param config Mel spectrogram configuration
      * @return AudioFeatures [n_mels, time_frames]
@@ -106,7 +109,8 @@ public:
                                                const MelConfig& config = {});
 
     /**
-     * Compute MFCCs (Mel-Frequency Cepstral Coefficients)
+     * Compute MFCCs (Mel-Frequency Cepstral Coefficients): the type-2 ortho
+     * DCT of the log mel spectrogram; n_mfcc at most n_mels
      * @param audio Audio data
      * @param config MFCC configuration
      * @return AudioFeatures [n_mfcc, time_frames]
@@ -154,15 +158,6 @@ private:
     // Window functions
     static std::vector<float> HannWindow(int size);
     static std::vector<float> HammingWindow(int size);
-
-    // Mel filterbank
-    static float HzToMel(float hz);
-    static float MelToHz(float mel);
-    static std::vector<std::vector<float>> CreateMelFilterbank(
-        int n_mels, int n_fft, int sample_rate, float fmin, float fmax);
-
-    // DCT for MFCC
-    static std::vector<std::vector<float>> DCTMatrix(int n_mfcc, int n_mels);
 };
 
 } // namespace cyxwiz

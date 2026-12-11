@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: Apache-2.0
+// Part of the CyxWiz plugin SDK (see cmake/sdk/NOTICE).
+#pragma once
+
+// Audio features on the ArrayFire device, batched over clips: the short-time
+// Fourier transform, power or magnitude spectrograms, the mel filterbank, log
+// and decibel scaling, and MFCCs. torchaudio is the oracle: every default and
+// option follows torchaudio.functional / torchaudio.transforms 2.10, and
+// test_oracle_audio_dsp checks them against its fixtures on CPU, CUDA and
+// OpenCL. Everything computes in float32 on the device the calling thread is
+// on (ArrayFire's backend and device are per thread); nothing comes back to
+// the host. A function that cannot run throws std::invalid_argument naming
+// the setting (the spec or the clip length), or ArrayFire's af::exception
+// from the device.
+//
+// Layout (column-major ArrayFire dimensions): waveforms are (samples, clips),
+// one clip per column, every clip the same length. Features are
+// (bins, frames, clips): bins fastest, which is the row-major [clips, frames,
+// bins] layout of a Tensor (time-major, as text is [B, T, E]). torchaudio's
+// (..., bins, frames) is the transpose of each clip.
+
+#include "api_export.h"
+
+#include <cstdint>
+#include <string>
+
+namespace af {
+class array;
+}
+
+namespace cyxwiz {
+
+// Bins 0 .. n/2 of the discrete Fourier transform of real signals along
+// dimension 0 (each column one signal), unnormalised: torch.fft.rfft /
+// numpy.fft.rfft. Complex float32 for a float32 signal. Every length on every
+// backend: ArrayFire's own real FFT where it plans the length, otherwise the
+// full transform of DeviceFft (Bluestein's algorithm on OpenCL for lengths
+// with a prime factor above 7) and its first n/2 + 1 bins.
+CYXWIZ_API af::array DeviceRfft(const af::array& signals);
+
+namespace audio {
+
+// The version of these computations. A store of prepared features keys on it:
+// a change that alters any result raises it.
+inline constexpr int kDspVersion = 1;
+
+// Periodic windows of win_length samples (torch.hann_window(periodic=True),
+// torch.hamming_window(periodic=True), torch.ones), centred in n_fft as
+// torch.stft pads them: (n_fft - win_length) / 2 zeros on the left.
+enum class WindowType { Hann, Hamming, Rectangular };
+
+// How center=true pads each end of a clip by n_fft / 2 samples
+// (torch.nn.functional.pad): Reflect mirrors without repeating the edge sample
+// (needs a clip longer than n_fft / 2), Constant pads zeros, Replicate repeats
+// the edge sample.
+enum class PadMode { Reflect, Constant, Replicate };
+
+// torchaudio's mel scales: Htk = 2595 log10(1 + f / 700); Slaney = linear
+// below 1 kHz, logarithmic above (librosa's default).
+enum class MelScale { Htk, Slaney };
+
+// None leaves the triangles with peak 1; Slaney divides each by its width in
+// Hz (equal area).
+enum class MelNorm { None, Slaney };
+
+// What a feature's values are: Linear as computed; Log = ln(max(x, floor));
+// Decibel = AmplitudeToDB: m log10(max(x, floor)) with m = 10 for power 2 and
+// 20 for power 1, then, when top_db > 0, every value at least
+// (the clip's largest - top_db).
+enum class FeatureScale { Linear, Log, Decibel };
+
+// One spec for every feature. The defaults are torchaudio's
+// (transforms.Spectrogram / MelSpectrogram / MFCC): n_fft 400, hop
+// win_length / 2, periodic Hann, center with reflect padding, power 2, 128
+// mels on the HTK scale without normalisation, f_min 0, f_max the Nyquist
+// frequency, linear values; MFCC takes 40 coefficients of the dB mel energies
+// with top_db 80.
+struct CYXWIZ_API AudioFeatureSpec {
+    int sample_rate = 16000;          // Hz
+    int n_fft = 400;                  // FFT size; bins = n_fft / 2 + 1
+    int win_length = 0;               // window samples, 1 .. n_fft (0 = n_fft)
+    int hop_length = 0;               // samples between frames (0 = win_length / 2)
+    WindowType window = WindowType::Hann;
+    bool center = true;               // pad n_fft / 2 each end: frames = 1 + samples / hop
+    PadMode pad_mode = PadMode::Reflect;
+    float power = 2.0f;               // |X|^power: 2 power, 1 magnitude
+    int n_mels = 128;
+    float f_min = 0.0f;               // Hz
+    float f_max = 0.0f;               // Hz (0 = sample_rate / 2, integer division as torchaudio)
+    MelScale mel_scale = MelScale::Htk;
+    MelNorm mel_norm = MelNorm::None;
+    FeatureScale scale = FeatureScale::Linear;
+    float floor = 1e-10f;             // Log and Decibel clamp (AmplitudeToDB's amin)
+    float top_db = 80.0f;             // Decibel: dynamic range kept per clip (<= 0: no limit)
+    int n_mfcc = 40;
+    int dsp_version = kDspVersion;    // a spec from another version is refused
+
+    int WinLength() const;            // win_length, or n_fft when 0
+    int HopLength() const;            // hop_length, or WinLength() / 2 when 0
+    int Bins() const;                 // n_fft / 2 + 1
+    float FMax() const;               // f_max, or sample_rate / 2 when 0
+};
+
+// Empty when the spec can be computed (clip length aside), otherwise why not.
+CYXWIZ_API std::string ValidateSpec(const AudioFeatureSpec& spec);
+
+// Frames of a clip of `samples` samples: 1 + (samples + 2 (n_fft / 2) - n_fft)
+// / hop with center, 1 + (samples - n_fft) / hop without; 0 when the clip is
+// too short (shorter than n_fft without center; not longer than n_fft / 2 with
+// reflect padding, as torch refuses).
+CYXWIZ_API int64_t FrameCount(const AudioFeatureSpec& spec, int64_t samples);
+
+// The analysis window (n_fft), win_length samples centred in zeros.
+CYXWIZ_API af::array FftWindow(const AudioFeatureSpec& spec);
+
+// torch.stft(return_complex=True, normalized=False, onesided=True):
+// (samples, clips) -> complex (bins, frames, clips).
+CYXWIZ_API af::array Stft(const af::array& waveforms, const AudioFeatureSpec& spec);
+
+// torchaudio.functional.spectrogram (|STFT|^power), then the spec's scale:
+// (bins, frames, clips).
+CYXWIZ_API af::array Spectrogram(const af::array& waveforms, const AudioFeatureSpec& spec);
+
+// torchaudio.functional.melscale_fbanks(bins, f_min, f_max, n_mels,
+// sample_rate, norm, mel_scale): (bins, n_mels), one triangle per column. Made
+// once per spec and device, then reused. A filter can be all zero when n_mels
+// is high for n_fft, as in torchaudio (512 / 128 mels at 16 kHz has one).
+CYXWIZ_API af::array MelFilterbank(const AudioFeatureSpec& spec);
+
+// A spectrogram (bins, frames, clips) projected on the mel filterbank:
+// (n_mels, frames, clips), torchaudio.transforms.MelScale. No scaling.
+CYXWIZ_API af::array MelScaleSpectrogram(const af::array& spectrogram, const AudioFeatureSpec& spec);
+
+// torchaudio.transforms.MelSpectrogram, then the spec's scale:
+// (n_mels, frames, clips).
+CYXWIZ_API af::array MelSpectrogram(const af::array& waveforms, const AudioFeatureSpec& spec);
+
+// The spec's scale applied to features (rows, frames, clips): Linear returns
+// them, Log and Decibel as FeatureScale says. top_db is per clip (each clip's
+// own largest value), which is torchaudio's AmplitudeToDB on one clip or on a
+// 4-D (batch, channel, freq, time) input; on a 3-D batch torchaudio takes one
+// largest value over every clip.
+CYXWIZ_API af::array ScaleFeatures(const af::array& features, const AudioFeatureSpec& spec);
+
+// torchaudio.functional.create_dct(n_mfcc, n_mels, "ortho"): the type-2 DCT,
+// (n_mels, n_mfcc). Made once per size and device.
+CYXWIZ_API af::array DctMatrix(int n_mfcc, int n_mels);
+
+// The DCT of scaled mel energies (n_mels, frames, clips) -> (n_mfcc, frames,
+// clips).
+CYXWIZ_API af::array MfccFromMel(const af::array& scaled_mel, int n_mfcc);
+
+// torchaudio.transforms.MFCC(n_mfcc, dct_type 2, norm "ortho"): the mel
+// spectrogram, then dB (log_mels false: AmplitudeToDB("power", top_db), whatever
+// the power, as torchaudio) or ln(max(x, floor)) (scale Log; torchaudio's
+// log_mels adds 1e-6 instead), then the DCT: (n_mfcc, frames, clips). The
+// scale must be Log or Decibel, and n_mfcc at most n_mels.
+CYXWIZ_API af::array Mfcc(const af::array& waveforms, const AudioFeatureSpec& spec);
+
+}  // namespace audio
+}  // namespace cyxwiz

@@ -104,7 +104,7 @@ MFCC configuration
 
   Returns: AudioFeatures [n_fft/2 + 1, time_frames]
 
-- `static AudioFeatures ComputeMelSpectrogram(const AudioData& audio, const MelConfig& config = {})`: Compute mel spectrogram
+- `static AudioFeatures ComputeMelSpectrogram(const AudioData& audio, const MelConfig& config = {})`: Compute the log mel spectrogram: ln(max(mel, 1e-10)) of the magnitude spectrogram projected on torchaudio's mel filterbank (HTK, no norm)
 
   Parameters:
 
@@ -113,7 +113,7 @@ MFCC configuration
 
   Returns: AudioFeatures [n_mels, time_frames]
 
-- `static AudioFeatures ComputeMFCC(const AudioData& audio, const MFCCConfig& config = {})`: Compute MFCCs (Mel-Frequency Cepstral Coefficients)
+- `static AudioFeatures ComputeMFCC(const AudioData& audio, const MFCCConfig& config = {})`: Compute MFCCs (Mel-Frequency Cepstral Coefficients): the type-2 ortho DCT of the log mel spectrogram; n_mfcc at most n_mels
 
   Parameters:
 

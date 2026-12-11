@@ -1,5 +1,7 @@
 #include "device_fft.h"
 
+#include "cyxwiz/audio_dsp.h"
+
 #include <cmath>
 #include <vector>
 
@@ -88,6 +90,12 @@ bool NativeFftLength(dim_t length) {
 af::array DeviceFft(const af::array& signal) {
     if (NativeFftLength(signal.dims(0))) return af::fft(signal);
     return Bluestein(signal);
+}
+
+af::array DeviceRfft(const af::array& signals) {
+    const dim_t n = signals.dims(0);
+    if (NativeFftLength(n)) return af::fftR2C<1>(signals);
+    return DeviceFft(signals)(af::seq(0, static_cast<double>(n / 2)), af::span, af::span, af::span);
 }
 
 af::array DeviceIfftNorm(const af::array& spectrum, double scale) {

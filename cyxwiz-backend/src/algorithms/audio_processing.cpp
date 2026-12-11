@@ -1,11 +1,18 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include "cyxwiz/audio_processing.h"
+#include "cyxwiz/audio_dsp.h"
 #include "cyxwiz/portable_random.h"
+#include <arrayfire.h>
 #include <cmath>
 #include <algorithm>
 #include <numeric>
 #include <random>
 #include <cstring>
 #include <mutex>
+#include <stdexcept>
 #include <spdlog/spdlog.h>
 
 #ifdef CYXWIZ_HAS_SNDFILE
@@ -21,6 +28,8 @@
 #endif
 
 namespace cyxwiz {
+
+namespace dsp = audio;
 
 // ============================================================================
 // Audio Loading via libsndfile
@@ -244,142 +253,76 @@ AudioFeatures AudioProcessing::ComputeSpectrogram(const AudioData& audio,
 }
 
 // ============================================================================
-// Mel Spectrogram
+// Mel Spectrogram and MFCC: the DSP core's filterbank and DCT on the device
 // ============================================================================
 
-float AudioProcessing::HzToMel(float hz) {
-    return 2595.0f * std::log10(1.0f + hz / 700.0f);
+namespace {
+
+// The wrapper keeps its meanings (the FFTW magnitude spectrogram above, ln
+// with a 1e-10 floor) and takes the core's torchaudio filterbank (HTK, no
+// norm) and DCT (type 2, ortho), on the device the calling thread is on.
+dsp::AudioFeatureSpec WrapperMelSpec(const MelConfig& config, int sample_rate) {
+    dsp::AudioFeatureSpec spec;
+    spec.sample_rate = sample_rate;
+    spec.n_fft = config.n_fft;
+    spec.n_mels = config.n_mels;
+    spec.f_min = config.fmin;
+    spec.f_max = config.fmax;
+    spec.power = 1.0f;
+    spec.scale = dsp::FeatureScale::Log;
+    spec.floor = 1e-10f;
+    return spec;
 }
 
-float AudioProcessing::MelToHz(float mel) {
-    return 700.0f * (std::pow(10.0f, mel / 2595.0f) - 1.0f);
+// A host [rows, cols] row-major map as a device (rows, cols) array, and back.
+af::array ToDevice(const AudioFeatures& map) {
+    return af::transpose(af::array(map.cols, map.rows, map.data.data()));
 }
 
-std::vector<std::vector<float>> AudioProcessing::CreateMelFilterbank(
-    int n_mels, int n_fft, int sample_rate, float fmin, float fmax) {
-
-    if (fmax <= 0.0f) fmax = static_cast<float>(sample_rate) / 2.0f;
-
-    int freq_bins = n_fft / 2 + 1;
-    float mel_min = HzToMel(fmin);
-    float mel_max = HzToMel(fmax);
-
-    // Create n_mels + 2 equally spaced mel points
-    std::vector<float> mel_points(n_mels + 2);
-    for (int i = 0; i < n_mels + 2; i++) {
-        mel_points[i] = mel_min + (mel_max - mel_min) * i / (n_mels + 1);
-    }
-
-    // Convert to Hz and then to FFT bin indices
-    std::vector<int> bin_indices(n_mels + 2);
-    for (int i = 0; i < n_mels + 2; i++) {
-        float hz = MelToHz(mel_points[i]);
-        bin_indices[i] = std::clamp(
-            static_cast<int>(std::floor((n_fft + 1) * hz / sample_rate)),
-            0, freq_bins - 1);
-    }
-
-    // Create triangular filters
-    std::vector<std::vector<float>> filterbank(n_mels, std::vector<float>(freq_bins, 0.0f));
-
-    for (int m = 0; m < n_mels; m++) {
-        int f_left = bin_indices[m];
-        int f_center = bin_indices[m + 1];
-        int f_right = bin_indices[m + 2];
-
-        for (int f = std::max(0, f_left); f < f_center && f < freq_bins; f++) {
-            if (f_center != f_left) {
-                filterbank[m][f] = static_cast<float>(f - f_left) / (f_center - f_left);
-            }
-        }
-        for (int f = std::max(0, f_center); f < f_right && f < freq_bins; f++) {
-            if (f_right != f_center) {
-                filterbank[m][f] = static_cast<float>(f_right - f) / (f_right - f_center);
-            }
-        }
-    }
-
-    return filterbank;
+AudioFeatures ToHost(const af::array& map) {
+    AudioFeatures out;
+    out.rows = static_cast<int>(map.dims(0));
+    out.cols = static_cast<int>(map.dims(1));
+    out.data.resize(static_cast<size_t>(map.elements()));
+    af::transpose(map).host(out.data.data());
+    out.valid = true;
+    return out;
 }
+
+// ln of the mel energies of the wrapper's spectrogram: (n_mels, frames).
+af::array LogMel(const AudioFeatures& spectrogram, const MelConfig& config, int sample_rate) {
+    const dsp::AudioFeatureSpec spec = WrapperMelSpec(config, sample_rate);
+    return dsp::ScaleFeatures(dsp::MelScaleSpectrogram(ToDevice(spectrogram), spec), spec);
+}
+
+}  // namespace
 
 AudioFeatures AudioProcessing::ComputeMelSpectrogram(const AudioData& audio,
                                                       const MelConfig& config) {
     AudioFeatures spec = ComputeSpectrogram(audio, config);
     if (!spec.valid) return spec;
-
-    auto filterbank = CreateMelFilterbank(config.n_mels, config.n_fft,
-                                          audio.sample_rate, config.fmin, config.fmax);
-
-    int freq_bins = spec.rows;
-    int n_frames = spec.cols;
-
     AudioFeatures result;
-    result.rows = config.n_mels;
-    result.cols = n_frames;
-    result.data.resize(config.n_mels * n_frames);
-
-    for (int m = 0; m < config.n_mels; m++) {
-        for (int t = 0; t < n_frames; t++) {
-            float sum = 0.0f;
-            for (int f = 0; f < freq_bins; f++) {
-                sum += filterbank[m][f] * spec.data[f * n_frames + t];
-            }
-            result.data[m * n_frames + t] = std::log(std::max(sum, 1e-10f));
-        }
+    try {
+        return ToHost(LogMel(spec, config, audio.sample_rate));
+    } catch (const std::invalid_argument& e) {
+        result.error_message = e.what();
+    } catch (const af::exception& e) {
+        result.error_message = std::string("Mel spectrogram failed on the ArrayFire device: ") + e.what();
     }
-
-    result.valid = true;
     return result;
 }
 
-// ============================================================================
-// MFCC
-// ============================================================================
-
-std::vector<std::vector<float>> AudioProcessing::DCTMatrix(int n_mfcc, int n_mels) {
-    std::vector<std::vector<float>> dct(n_mfcc, std::vector<float>(n_mels));
-
-    for (int k = 0; k < n_mfcc; k++) {
-        for (int n = 0; n < n_mels; n++) {
-            dct[k][n] = std::cos(static_cast<float>(M_PI) * k * (2 * n + 1) / (2 * n_mels));
-        }
-    }
-
-    float norm0 = std::sqrt(1.0f / n_mels);
-    float normk = std::sqrt(2.0f / n_mels);
-    for (int n = 0; n < n_mels; n++) dct[0][n] *= norm0;
-    for (int k = 1; k < n_mfcc; k++) {
-        for (int n = 0; n < n_mels; n++) dct[k][n] *= normk;
-    }
-
-    return dct;
-}
-
 AudioFeatures AudioProcessing::ComputeMFCC(const AudioData& audio, const MFCCConfig& config) {
-    AudioFeatures mel = ComputeMelSpectrogram(audio, config);
-    if (!mel.valid) return mel;
-
-    int n_mels = mel.rows;
-    int n_frames = mel.cols;
-
-    auto dct = DCTMatrix(config.n_mfcc, n_mels);
-
+    AudioFeatures spec = ComputeSpectrogram(audio, config);
+    if (!spec.valid) return spec;
     AudioFeatures result;
-    result.rows = config.n_mfcc;
-    result.cols = n_frames;
-    result.data.resize(config.n_mfcc * n_frames);
-
-    for (int k = 0; k < config.n_mfcc; k++) {
-        for (int t = 0; t < n_frames; t++) {
-            float sum = 0.0f;
-            for (int m = 0; m < n_mels; m++) {
-                sum += dct[k][m] * mel.data[m * n_frames + t];
-            }
-            result.data[k * n_frames + t] = sum;
-        }
+    try {
+        return ToHost(dsp::MfccFromMel(LogMel(spec, config, audio.sample_rate), config.n_mfcc));
+    } catch (const std::invalid_argument& e) {
+        result.error_message = e.what();
+    } catch (const af::exception& e) {
+        result.error_message = std::string("MFCC failed on the ArrayFire device: ") + e.what();
     }
-
-    result.valid = true;
     return result;
 }
 
