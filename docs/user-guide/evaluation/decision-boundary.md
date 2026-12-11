@@ -45,7 +45,9 @@ measures after a Standard Scaler. Its README says how the data was made, and
 2. Double-click the Plot node. The nodes above it run in the background (the
    classifier, and the Classic Model Predictor with its Data Input), and the
    plot opens on **Decision boundary**, under **Model results** in the type
-   list.
+   list. A tree model (**Decision Tree**, **Random Forest**, **Gradient
+   Boosting**) opens on its **Tree** instead: pick **Decision boundary** in
+   the type list.
 3. Read the heading: the model, its feature count and the grid; under it,
    the test rows, how many are wrong and the accuracy.
 4. Optional: in the plot's toolbar, set **Shading** to **Probability**
