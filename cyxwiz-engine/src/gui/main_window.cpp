@@ -5882,7 +5882,10 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
         return;
     }
 
-    const auto active_model_info = tm.GetActiveModelInfo();
+    // The model and its info together: the serial kept with the test's rows
+    // is the tested model's.
+    const auto active = tm.GetActiveModelSnapshot();
+    const auto& active_model_info = active.info;
     test_model_serial_ = active_model_info.serial;  // kept with the test's rows
     if (active_model_info.origin ==
             cyxwiz::ActiveModelOrigin::LoadedCheckpoint &&
@@ -5961,7 +5964,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
             ? "entire_provided_dataset"
             : "configured_test_split");
 
-    auto model = tm.GetActiveModel();
+    auto model = active.model;
     if (!model) {
         spdlog::error(
             "StartTestingFromGraph: active model became unavailable before testing.");
@@ -6590,7 +6593,8 @@ void MainWindow::OpenModelExport(cyxwiz::ModelFormat requested_format) {
         // Get trained model from TrainingManager
         auto& tm = cyxwiz::TrainingManager::Instance();
         if (tm.HasTrainedModel()) {
-            auto model = tm.GetActiveModel();
+            const auto active = tm.GetActiveModelSnapshot();
+            const auto& model = active.model;
             auto* optimizer = tm.GetLastOptimizer();
             auto& metrics = tm.GetLastMetrics();
 
@@ -6600,7 +6604,7 @@ void MainWindow::OpenModelExport(cyxwiz::ModelFormat requested_format) {
                 graph_json = node_editor_->GetGraphJson();
             }
 
-            const auto trained_info = tm.GetActiveModelInfo();
+            const auto& trained_info = active.info;
             const auto nodes = node_editor_
                 ? node_editor_->GetNodes()
                 : std::vector<MLNode>{};

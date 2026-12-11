@@ -257,8 +257,9 @@ LoadedLanguageModel LoadFromSession() {
     loaded.source = "This session's model";
     auto& training = TrainingManager::Instance();
     if (training.IsTrainingActive()) throw std::runtime_error("Training is running; use the model when it ends");
-    loaded.model = training.GetActiveModel();
-    const auto info = training.GetActiveModelInfo();
+    const auto active = training.GetActiveModelSnapshot();
+    loaded.model = active.model;
+    const ActiveModelInfo& info = active.info;
     if (!loaded.model || !info.evaluation_config)
         throw std::runtime_error("This session has no trained or loaded model");
     loaded.device = info.model_device;

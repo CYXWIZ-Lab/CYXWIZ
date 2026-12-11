@@ -54,8 +54,9 @@ bool SourceRow(const char* id, const char* title, const char* description, const
 std::string SessionStatus() {
     auto& training = TrainingManager::Instance();
     if (training.IsTrainingActive()) return "Training is running";
-    if (!training.GetActiveModel()) return "None in this session";
-    const auto info = training.GetActiveModelInfo();
+    const auto active = training.GetActiveModelSnapshot();
+    if (!active.model) return "None in this session";
+    const ActiveModelInfo& info = active.info;
     if (info.origin == ActiveModelOrigin::LoadedCheckpoint) {
         const std::filesystem::path path = info.checkpoint_path;
         return "Loaded checkpoint " + path.parent_path().filename().string() + " \xC2\xB7 " + path.filename().string();
@@ -245,11 +246,12 @@ void LanguageModelLoadDialog::RenderSession() {
     const auto& t = ui::CurrentTokens();
     ImGui::TextColored(t.text_bright, "This session's model");
     auto& training = TrainingManager::Instance();
-    if (!training.GetActiveModel()) {
+    const auto active = training.GetActiveModelSnapshot();
+    if (!active.model) {
         ui::EmptyState("", "No model in this session", "Train a graph, or use Train > Test > Load Checkpoint.");
         return;
     }
-    const auto info = training.GetActiveModelInfo();
+    const ActiveModelInfo& info = active.info;
     std::vector<ui::KeyValue> facts = {{"Model", SessionStatus()},
                                        {"Data", info.effective_dataset_name},
                                        {"Checkpoint", info.checkpoint_path}};

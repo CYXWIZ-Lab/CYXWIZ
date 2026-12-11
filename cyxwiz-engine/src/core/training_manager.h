@@ -171,6 +171,13 @@ public:
     std::shared_ptr<SequentialModel> GetActiveSequentialModel() const;
 
     ActiveModelInfo GetActiveModelInfo() const;
+    // The active model with its info, read under one lock: two separate reads
+    // can pair one model with another's info when a run ends between them.
+    struct ActiveModelSnapshot {
+        std::shared_ptr<IExecutableModel> model;
+        ActiveModelInfo info;
+    };
+    ActiveModelSnapshot GetActiveModelSnapshot() const;
     // The active model's preprocessing (the Normalize values it trained
     // with), without copying its whole configuration; nullopt with no model.
     std::optional<GraphPreprocessingConfig> GetActiveModelPreprocessing() const;

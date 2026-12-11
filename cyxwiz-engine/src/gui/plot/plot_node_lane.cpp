@@ -301,8 +301,9 @@ void PlotNodeLane::Plan(int plot_id, Entry& e, const std::vector<gui::MLNode>& n
 void PlotNodeLane::PlanNetwork(Entry& e, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
     Status& s = e.status;
     auto& training = TrainingManager::Instance();
-    const std::shared_ptr<IExecutableModel> model = training.GetActiveModel();
-    const ActiveModelInfo info = training.GetActiveModelInfo();
+    const auto active = training.GetActiveModelSnapshot();
+    const std::shared_ptr<IExecutableModel>& model = active.model;
+    const ActiveModelInfo& info = active.info;
     s.alternative_id = -1;
     s.alternative_name.clear();
     if (!model || !info.evaluation_config) {

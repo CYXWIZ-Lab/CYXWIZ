@@ -772,8 +772,9 @@ void ModelPanel::StartExplain(const std::vector<ExplainRowChoice>& all) {
     const std::string key = std::to_string(found->sample) + "/" + std::to_string(target) + "/" + std::to_string(ig_steps_);
     if (key == explain_asked_) return;
     auto& training = TrainingManager::Instance();
-    const std::shared_ptr<IExecutableModel> model = training.GetActiveModel();
-    const ActiveModelInfo info = training.GetActiveModelInfo();
+    const auto active = training.GetActiveModelSnapshot();
+    const std::shared_ptr<IExecutableModel>& model = active.model;
+    const ActiveModelInfo& info = active.info;
     if (!model || !info.evaluation_config) return;
     std::string busy;
     auto use = ActiveModelUse::TryClaim("Explain", training.IsTrainingActive(),

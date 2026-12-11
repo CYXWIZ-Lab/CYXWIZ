@@ -46,13 +46,14 @@ void FeatureImportancePanel::Render() {
         // The active model: the last trained model or a loaded checkpoint, the
         // same one Test and Inference use. A result for another model is stale.
         auto& training = TrainingManager::Instance();
-        const std::shared_ptr<IExecutableModel> model = training.GetActiveModel();
+        const auto active = training.GetActiveModelSnapshot();
+        const std::shared_ptr<IExecutableModel>& model = active.model;
         if (model.get() != result_model_ && !is_computing_.load()) {
             has_result_ = false;
             result_model_ = nullptr;
         }
 
-        const ActiveModelInfo info = training.GetActiveModelInfo();
+        const ActiveModelInfo& info = active.info;
         RefreshModelInputs(model.get(), info);
         // Why the picked table cannot be measured with this model ("" = ready).
         std::string refusal;
@@ -532,15 +533,16 @@ void FeatureImportancePanel::PrepareData() {
 
 void FeatureImportancePanel::RunImportanceAnalysis() {
     auto& training = TrainingManager::Instance();
-    std::shared_ptr<IExecutableModel> model = training.GetActiveModel();
+    const auto active = training.GetActiveModelSnapshot();
+    std::shared_ptr<IExecutableModel> model = active.model;
     if (is_computing_.load() || !model || !current_table_ || target_column_ < 0) return;
-    const std::optional<ProcessDeviceSelection> model_device = training.GetActiveModelInfo().model_device;
+    const std::optional<ProcessDeviceSelection> model_device = active.info.model_device;
 
     if (compute_thread_ && compute_thread_->joinable()) {
         compute_thread_->join();
     }
 
-    const std::optional<TrainingConfiguration> trained = training.GetActiveModelInfo().evaluation_config;
+    const std::optional<TrainingConfiguration> trained = active.info.evaluation_config;
     if (!trained) return;  // refused before Compute
 
     PrepareData();
