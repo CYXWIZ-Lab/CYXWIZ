@@ -167,8 +167,10 @@ Tensor MaskPastLength(const Tensor& sequence, const SequenceLengths& lengths) {
     RequireLengthsFit(lengths, true, shape[0], shape[1], "MaskPastLength");
     try {
         const af::array valid = af::moddims(lengths.Valid().GetSemanticArray(),
-                                            af::dim4(static_cast<dim_t>(shape[0]), static_cast<dim_t>(shape[1]), 1));
-        af::array masked = sequence.GetSemanticArray() * af::tile(valid, 1, 1, static_cast<unsigned>(shape[2]));
+                                            af::dim4(static_cast<dim_t>(shape[0]), static_cast<dim_t>(shape[1]), 1)) >
+                                0.5f;
+        af::array masked =
+            af::select(af::tile(valid, 1, 1, static_cast<unsigned>(shape[2])), sequence.GetSemanticArray(), 0.0);
         masked.eval();
         return Tensor::FromSemanticArray(masked, shape);
     } catch (const af::exception& e) {
@@ -193,13 +195,19 @@ Tensor ReverseWithinLength(const Tensor& sequence, const SequenceLengths& length
     }
 }
 
-af::array StateAtLength(const af::array& states, const SequenceLengths& lengths) {
-    const dim_t steps = states.dims(0), batch = states.dims(1), hidden = states.dims(2);
-    const af::array rows = af::moddims(states, af::dim4(steps * batch, hidden));
-    // The row of (t = length[b], b): length[b] + steps * b
-    const af::array index =
-        (lengths.Lengths().GetSemanticArray() + static_cast<int>(steps) * af::range(af::dim4(batch), 0, s32)).as(s32);
-    return af::moddims(af::lookup(rows, index, 0), af::dim4(1, batch, hidden));
+af::array ValidSteps(const SequenceLengths& lengths) {
+    try {
+        af::array valid = af::transpose(lengths.Valid().GetSemanticArray()) > 0.5f;  // [seq, batch]
+        valid.eval();
+        return valid;
+    } catch (const af::exception& e) {
+        throw std::runtime_error(std::string("Recurrent step mask failed on the ArrayFire device: ") + e.what());
+    }
+}
+
+af::array StepRows(const af::array& valid_steps, int t, dim_t width) {
+    return af::tile(af::moddims(valid_steps(t, af::span), af::dim4(valid_steps.dims(1), 1)), 1,
+                    static_cast<unsigned>(width));
 }
 
 Tensor MakeDropoutMask(const std::vector<size_t>& shape, float dropout) {

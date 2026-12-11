@@ -4,15 +4,11 @@
 #include "../missing_values_view.h"
 #include "../../core/training_dashboard_presentation.h"
 #include "../separate_windows.h"
-// Test builds that draw the dashboard without the training system define
-// CYXWIZ_DASHBOARD_WITHOUT_TRAINING (no TrainingManager, task manager or crash recorder).
-#ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
 #include "../../core/async_task_manager.h"
 #include "../../core/crash_run_recorder.h"
 #include "../../core/execution_policy.h"
 #include "../../core/training_manager.h"
 #include "../../core/training_trace_collector.h"
-#endif
 #include "../../core/training_run_comparison.h"
 #include "../../core/route_qualification_snapshot.h"
 #include "../icons.h"
@@ -204,8 +200,7 @@ bool OpenDirectoryInFileBrowser(const std::string& directory) {
 #endif
 }
 
-// The header and Run details read the execution trace (training builds only).
-#ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
+// The header and Run details read the execution trace.
 const char* ClassifyTrainingWarning(const std::string& text) {
     std::string lower = text;
     std::transform(lower.begin(), lower.end(), lower.begin(),
@@ -384,7 +379,6 @@ std::vector<std::string> TraceWarnings(const TrainingTraceSummary& trace) {
     }
     return lines;
 }
-#endif
 
 // One group of Run details: its title and key / value rows, the key column
 // as wide as its longest key, the values wrapped.
@@ -2006,13 +2000,11 @@ void TrainingPlotPanel::RenderSequenceMetricsSummary() {
 }
 
 void TrainingPlotPanel::RenderActiveTaskSummary() {
-#ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
     std::vector<training_dashboard::EngineTask> tasks;
     for (const auto& task : AsyncTaskManager::Instance().GetActiveTasks()) {
         tasks.push_back({task.name, task.progress, task.status_message});
     }
     DetailGroup("Engine tasks", training_dashboard::TaskRows(tasks));
-#endif
 }
 
 void TrainingPlotPanel::RenderMaterializationSummary() {
@@ -2595,7 +2587,6 @@ void TrainingPlotPanel::RenderTrainingStatus() {
     td::HeaderFacts facts = HeaderFactsNow();
     std::vector<td::DetailRow> where_rows;
     std::vector<std::string> warnings;
-#ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
     auto& tm = TrainingManager::Instance();
     const bool training_active = tm.IsTrainingActive();
     facts.paused = tm.IsPaused();
@@ -2605,11 +2596,7 @@ void TrainingPlotPanel::RenderTrainingStatus() {
     for (const auto& task : AsyncTaskManager::Instance().GetActiveTasks()) {
         facts.tasks.push_back({task.name, task.progress, task.status_message});
     }
-#else
-    const bool training_active = false;
-#endif
     const td::Header header = td::BuildHeader(facts_, facts);
-#ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
     // The trace is the last run's: shown for a run that trains or ended, not
     // while idle, preparing, waiting or with a loaded checkpoint.
     switch (header.state) {
@@ -2628,7 +2615,6 @@ void TrainingPlotPanel::RenderTrainingStatus() {
     case td::RunState::Preparing:
     case td::RunState::ModelLoaded: break;
     }
-#endif
 
     ImVec4 state_colour = c.text_dim;
     switch (header.state) {
@@ -2691,7 +2677,6 @@ void TrainingPlotPanel::RenderTrainingStatus() {
     if (show_pause) actions_width += ui::ButtonWidth(pause_label, ui::ButtonSize::Small) + spacing;
     ui::SameLineRight(actions_width);
     ui::FlowRow buttons;
-#ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
     if (show_pause) {
         buttons.Next(ui::ButtonWidth(pause_label, ui::ButtonSize::Small));
         if (ui::SecondaryButton(pause_label)) {
@@ -2707,11 +2692,9 @@ void TrainingPlotPanel::RenderTrainingStatus() {
         if (ui::DangerButton(stop_label)) tm.StopTraining();
         ui::Tooltip("Stops training at the next batch boundary and keeps the current model state.");
     }
-#endif
     buttons.Next(ui::ButtonWidth(more_label, ui::ButtonSize::Small));
     if (ui::SecondaryButton(more_label)) ImGui::OpenPopup("##dash_actions");
     if (ImGui::BeginPopup("##dash_actions")) {
-#ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
         if (training_active) {
             const bool keeps = tm.RunKeepsCheckpoints();
             if (ImGui::MenuItem(ICON_FA_FLOPPY_DISK " Stop and keep a checkpoint", nullptr, false, keeps))
@@ -2723,7 +2706,6 @@ void TrainingPlotPanel::RenderTrainingStatus() {
                                 "is 0.");
             ImGui::Separator();
         }
-#endif
         if (ImGui::MenuItem(ICON_FA_FILE_EXPORT " Export metrics (CSV)...")) {
             pending_export_ = PendingExport::Metrics;
             pending_note_at_ = ExportNoteAt::Header;
@@ -2896,12 +2878,7 @@ void TrainingPlotPanel::TrimDataIfNeeded(MetricSeries& series) {
 
 void TrainingPlotPanel::RecordPanelEvent(const std::string& action,
                                          const std::string& detail) const {
-#ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
     CrashRunRecorder::Instance().MarkPanelEvent(action, detail);
-#else
-    (void)action;
-    (void)detail;
-#endif
 }
 
 std::pair<double, double> TrainingPlotPanel::CalculateEpochWindow(const MetricSeries& series) const {

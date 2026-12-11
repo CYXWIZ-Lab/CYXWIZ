@@ -1093,10 +1093,12 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
-    // A padded batch's lengths for the next Forward (TOFIX242 2.5g): a
-    // non-causal attention gives padded keys no attention (PyTorch's
-    // key_padding_mask); a causal one needs none (no real query sees a later
-    // pad) and ignores them. Null: every key is real.
+    // A padded batch's lengths for the next Forward: padded keys get no
+    // attention (PyTorch's key_padding_mask). A causal attention's real
+    // queries see no later pad anyway, so they are unchanged; its padded
+    // queries attend to the real keys only (is_causal with key_padding_mask);
+    // with a sliding window it ignores them (a padded query past the window
+    // would see no key). Null: every key is real.
     void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
@@ -1176,9 +1178,9 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
-    // A padded batch's lengths for the next Forward (TOFIX242 2.5g): a
-    // non-causal linear attention leaves padded keys out of its sums (their
-    // phi(K) and V rows count 0); a causal one ignores them.
+    // A padded batch's lengths for the next Forward: padded keys are left out
+    // of the sums (their phi(K) rows count 0). A causal one's real queries
+    // see no later pad anyway; its padded queries read the real keys only.
     void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;

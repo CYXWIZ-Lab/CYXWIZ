@@ -1300,7 +1300,7 @@ Consumes and returns `[batch, seq_len, embed_dim]` tensors. Cross attention (sep
 
   Returns: Gradient w.r.t input
 
-- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`: A padded batch's lengths for the next Forward: a non-causal attention gives padded keys no attention (PyTorch's key_padding_mask); a causal one needs none (no real query sees a later pad) and ignores them. Null: every key is real.
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`: A padded batch's lengths for the next Forward: padded keys get no attention (PyTorch's key_padding_mask). A causal attention's real queries see no later pad anyway, so they are unchanged; its padded queries attend to the real keys only (is_causal with key_padding_mask); with a sliding window it ignores them (a padded query past the window would see no key). Null: every key is real.
 
 - `void SetTraining(bool training) override`: Set training mode (affects Dropout, BatchNorm)
 
@@ -1417,7 +1417,7 @@ Input and output [batch, seq_len, embed_dim]. Per head, with learned projections
 
   Returns: Gradient w.r.t input
 
-- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`: A padded batch's lengths for the next Forward: a non-causal linear attention leaves padded keys out of its sums (their phi(K) and V rows count 0); a causal one ignores them.
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`: A padded batch's lengths for the next Forward: padded keys are left out of the sums (their phi(K) rows count 0). A causal one's real queries see no later pad anyway; its padded queries read the real keys only.
 
 - `std::map<std::string, Tensor> GetParameters() override`: Get trainable parameters.
 

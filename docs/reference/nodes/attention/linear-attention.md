@@ -48,7 +48,7 @@ Self-attention without softmax (Katharopoulos et al. 2020): per head, out_i = ph
 | Attention | Attention Heads | `num_heads` | Integer | `8` | `1-4096` | The run | Number of heads; embed_dim must divide evenly. Required. |
 | Attention | Feature Map | `feature_map` | Choice | `elu` | `elu`, `relu` | The run | Kernel feature map phi: elu = elu(x) + 1 (always positive), relu = max(x, 0) Required. |
 | Advanced | Epsilon | `eps` | Number | `1e-6` | `0.0-1.0` | The run | Added to each normaliser to avoid division by zero. Advanced. |
-| Attention | Causal | `causal` | On / off | `false` |   | The run | Attend to the current and earlier positions only. Off: every position, and on padded token rows the padded keys are left out of the sums. |
+| Attention | Causal | `causal` | On / off | `false` |   | The run | Attend to the current and earlier positions only. Off: every position. On padded token rows the padded keys are left out of the sums either way. |
 | Advanced | Use Bias | `use_bias` | On / off | `true` |   | The run | Enable bias in the Q, K, V and output projections. Advanced. |
 | Fine-tuning | Frozen | `frozen` | On / off | `false` |   | The run | Keeps this layer's weights as they are while the rest of the model trains: no gradient step, no weight decay, no optimizer memory. Use it on layers that start from a weights file (fine-tuning), then turn it off to train them too. |
 

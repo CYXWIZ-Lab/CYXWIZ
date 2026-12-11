@@ -14,6 +14,10 @@
 namespace cyxwiz {
 
 Tensor LSTMLayer::Forward(const Tensor& input) {
+    // A padded batch's lengths, for this Forward and its Backward (one-shot):
+    // taken first, so a Forward that throws does not leave them for the next.
+    forward_lengths_ = std::move(lengths_);
+    lengths_.reset();
     const auto& input_shape = input.Shape();
     if (input.GetDataType() != DataType::Float32) {
         throw std::invalid_argument("LSTMLayer::Forward expects Float32 input");
@@ -38,9 +42,6 @@ Tensor LSTMLayer::Forward(const Tensor& input) {
         c_n_ = Tensor();
     }
     provider_forward_used_ = false;
-    // A padded batch's lengths, for this Forward and its Backward (one-shot).
-    forward_lengths_ = std::move(lengths_);
-    lengths_.reset();
     if (forward_lengths_) {
         recurrent_detail::RequireLengthsFit(*forward_lengths_, batch_first_, batch_first_ ? input_shape[0] : input_shape[1], batch_first_ ? input_shape[1] : input_shape[0], "LSTMLayer");
     }
@@ -177,6 +178,9 @@ Tensor LSTMLayer::ForwardArrayFire(const Tensor& input, bool use_initial_state) 
         cached_cell_states_.clear();
         cached_hidden_states_.clear();
         dropout_masks_.clear();
+        // A padded batch: each row's h and c stay as they were after its last
+        // real step (PyTorch's packed sequence), so the pads never step them.
+        const af::array valid_steps = forward_lengths_ ? recurrent_detail::ValidSteps(*forward_lengths_) : af::array();
 
         for (int layer = 0; layer < num_layers_; ++layer) {
             const af::array W_ih = W_ih_[layer].GetSemanticArray();
@@ -214,9 +218,17 @@ Tensor LSTMLayer::ForwardArrayFire(const Tensor& input, bool use_initial_state) 
                 const af::array f_gate = af::sigmoid(gates(af::span, af::seq(H, 2 * H - 1)));
                 const af::array g_gate = af::tanh(gates(af::span, af::seq(2 * H, 3 * H - 1)));
                 const af::array o_gate = af::sigmoid(gates(af::span, af::seq(3 * H, 4 * H - 1)));
-                c = f_gate * c + i_gate * g_gate;
+                const af::array c_stepped = f_gate * c + i_gate * g_gate;
+                const af::array h_stepped = o_gate * af::tanh(c_stepped);
+                if (forward_lengths_) {
+                    const af::array keep = recurrent_detail::StepRows(valid_steps, t, H);
+                    c = af::select(keep, c_stepped, c);
+                    h = af::select(keep, h_stepped, h);
+                } else {
+                    c = c_stepped;
+                    h = h_stepped;
+                }
                 c.eval();
-                h = o_gate * af::tanh(c);
                 h.eval();
                 // Per-step barriers keep the lazy JIT graph (and CUDA's
                 // generated-kernel parameter block) bounded.
@@ -234,13 +246,9 @@ Tensor LSTMLayer::ForwardArrayFire(const Tensor& input, bool use_initial_state) 
                 all_gates, {seq, batch, static_cast<size_t>(G)}));
             cached_hidden_states_.push_back(Tensor::FromSemanticArray(h_states, {seq + 1, batch, hidden}));
             cached_cell_states_.push_back(Tensor::FromSemanticArray(c_states, {seq + 1, batch, hidden}));
-            // A padded batch: each row's states after its last real step
-            h_final(layer, af::span, af::span) = forward_lengths_
-                ? recurrent_detail::StateAtLength(h_states, *forward_lengths_)
-                : af::moddims(h, af::dim4(1, batch_i, H));
-            c_final(layer, af::span, af::span) = forward_lengths_
-                ? recurrent_detail::StateAtLength(c_states, *forward_lengths_)
-                : af::moddims(c, af::dim4(1, batch_i, H));
+            // A padded batch: h and c are frozen at each row's last real step
+            h_final(layer, af::span, af::span) = af::moddims(h, af::dim4(1, batch_i, H));
+            c_final(layer, af::span, af::span) = af::moddims(c, af::dim4(1, batch_i, H));
 
             af::array layer_output = h_states(af::seq(1, seq_i), af::span, af::span);
             if (training_ && dropout_ > 0.0f && layer + 1 < num_layers_) {

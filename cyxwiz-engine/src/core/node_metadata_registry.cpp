@@ -3150,9 +3150,10 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"attention", "transformer", "self-attention"}, 0, false,
         "Trainable self-attention over a sequence tensor",
         "Connect one sequence tensor to Query. Studio uses it as query, key, and value. "
-        "For attention over another sequence use the Cross Attention node. On padded token rows a "
-        "bidirectional (not causal) attention gives the padded keys no attention, as PyTorch's "
-        "key_padding_mask; a causal one needs none. On a GPU its attention runs on the device's "
+        "For attention over another sequence use the Cross Attention node. On padded token rows the "
+        "padded keys get no attention, as PyTorch's key_padding_mask (causal: as is_causal with it, so a "
+        "padded position reads the row's real tokens only; not with a sliding window). On a GPU its "
+        "attention runs on the device's "
         "provider where one takes it. "
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.",
         "",
@@ -3175,8 +3176,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Dropout", "Regularization", false, false},
          {"use_bias", "bool", "true", "Enable bias in the attention projections", {}, "",
           "Use Bias", "Advanced", false, true},
-         {"causal", "bool", "false", "Hide future positions (decoder / language-model attention). Off = bidirectional (encoder): "
-          "on padded token rows the padded keys are hidden instead.", {}, "",
+         {"causal", "bool", "false", "Hide future positions (decoder / language-model attention). Off = bidirectional (encoder). "
+          "On padded token rows the padded keys are hidden either way (causal with a sliding window: not hidden).", {}, "",
           "Causal", "Attention", false, false},
          {"position_encoding", "enum", "none", "none (positions come from elsewhere), rope (rotary embedding on queries and keys) or alibi (linear distance penalty; needs causal).", {"none", "rope", "alibi"}, "",
           "Position Encoding", "Attention", false, false},
@@ -3388,8 +3389,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           {"elu", "relu"}, "", "Feature Map", "Attention", true, false},
          {"eps", "float", "1e-6", "Added to each normaliser to avoid division by zero", {}, "0.0-1.0",
           "Epsilon", "Advanced", false, true},
-         {"causal", "bool", "false", "Attend to the current and earlier positions only. Off: every position, and on "
-          "padded token rows the padded keys are left out of the sums.", {}, "",
+         {"causal", "bool", "false", "Attend to the current and earlier positions only. Off: every position. On "
+          "padded token rows the padded keys are left out of the sums either way.", {}, "",
           "Causal", "Attention", false, false},
          {"use_bias", "bool", "true", "Enable bias in the Q, K, V and output projections", {}, "",
           "Use Bias", "Advanced", false, true}},

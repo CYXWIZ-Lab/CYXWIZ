@@ -1,9 +1,7 @@
 #include "engine_graph_training_dispatch.h"
 
 #include "../core/data_registry.h"
-#ifndef CYXWIZ_TRAINING_MANAGER_ARROW_HARNESS
 #include "../core/media_training_recipe.h"
-#endif
 #include "../core/run_resolver.h"
 #include "../core/training_manager.h"
 
@@ -21,11 +19,9 @@ cyxwiz::TrainingRecipe GraphTrainingRecipe(cyxwiz::DataRegistry& registry,
     data.parquet = [&registry](const std::string& name) { return registry.GetParquetBackedDataset(name); };
     data.sparse = [&registry](const std::string& name) { return registry.GetSparseFeatureDataset(name); };
     // Images before audio before text, as the dataset catalog ranks a name
-    // that has more than one kind of entry. The harness builds (tests) carry
-    // no image or audio batchers, so there the configuration goes unread.
-    data.media = [&registry]([[maybe_unused]] const cyxwiz::TrainingConfiguration& run,
+    // that has more than one kind of entry.
+    data.media = [&registry](const cyxwiz::TrainingConfiguration& run,
                              const std::string& name) -> std::optional<cyxwiz::TrainingRecipe> {
-#ifndef CYXWIZ_TRAINING_MANAGER_ARROW_HARNESS
         if (const auto* image = registry.GetImageDatasetEntry(name)) {
             spdlog::info("GraphTrainingRecipe: image training: dataset={}, {} images, {} classes", name,
                          image->num_images, image->num_classes);
@@ -37,7 +33,6 @@ cyxwiz::TrainingRecipe GraphTrainingRecipe(cyxwiz::DataRegistry& registry,
                          static_cast<int>(run.audio_preprocessing.feature_type));
             return cyxwiz::AudioTrainingRecipe(*audio);
         }
-#endif
         // Raw text also keeps its table under the same name; it trains only
         // through a tokenized (or vectorized) table.
         if (registry.IsTextDataset(name)) {

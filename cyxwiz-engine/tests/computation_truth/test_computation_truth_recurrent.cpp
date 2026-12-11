@@ -3,9 +3,11 @@
 //
 // fixtures/recurrent_pytorch.json (generate_recurrent_fixtures.py): batch-first,
 // 1-2 layers, uni- and bidirectional, full sequence or last step, hidden up to 64,
-// and padded rows (TOFIX242 2.5f): the module and the layer read the batch's
-// lengths and give PyTorch's packed result (pack_padded_sequence); a padded
-// row's output is also the one the same row gives unpadded in a batch of its own.
+// and padded rows: the module and the layer read the batch's lengths and give
+// PyTorch's packed result (pack_padded_sequence); a padded row's output is
+// also the one the same row gives unpadded in a batch of its own, and a row's
+// state is frozen past its length, so long pads after a short row never
+// overflow (a ReLU RNN with W_hh = 2 I over 195 pads stays finite).
 // Each case checks the output, dL/dx and every weight / bias gradient on the
 // active ArrayFire backend (CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl|cpu),
 // once through the neural providers where they serve the case and once with
@@ -235,6 +237,103 @@ void CheckUnchangedAtRealSteps(const json& c, const std::map<std::string, cyxwiz
                                      "the ones without lengths");
 }
 
+// Long pads after short rows: a ReLU RNN whose W_hh is 2 I (spectral radius
+// 2) grows its state 2x a step, so 200 steps would overflow float. A padded
+// row's state is frozen past its length (PyTorch's packed sequence), so the
+// output, h_n, dL/dx and every weight gradient stay finite, the pads' outputs
+// are 0, and each row gives at its real steps what it gives alone, unpadded,
+// with the weight gradients the rows' sums (dW_hh takes nothing from a pad).
+// Before the freeze the pads kept stepping the state to infinity, and
+// inf * 0 put NaN in the output and in dW_hh.
+std::map<std::string, cyxwiz::Tensor> GrowingReluParameters(size_t in, size_t hidden, int layers, bool bi) {
+    std::map<std::string, cyxwiz::Tensor> parameters;
+    std::vector<float> eye(hidden * hidden, 0.0f);
+    for (size_t i = 0; i < hidden; ++i) eye[i * hidden + i] = 2.0f;
+    const std::vector<float> bias(hidden, 0.1f);
+    for (int level = 0; level < layers; ++level) {
+        const size_t level_in = level == 0 ? in : (bi ? 2 * hidden : hidden);
+        const std::vector<float> w_ih(hidden * level_in, 0.5f);
+        for (const std::string suffix : {"", "_reverse"}) {
+            if (!bi && !suffix.empty()) continue;
+            const std::string prefix = "layer" + std::to_string(level) + "_";
+            parameters[prefix + "W_ih" + suffix] =
+                cyxwiz::Tensor({hidden, level_in}, w_ih.data(), cyxwiz::DataType::Float32);
+            parameters[prefix + "W_hh" + suffix] = cyxwiz::Tensor({hidden, hidden}, eye.data(), cyxwiz::DataType::Float32);
+            parameters[prefix + "b_ih" + suffix] = cyxwiz::Tensor({hidden}, bias.data(), cyxwiz::DataType::Float32);
+            parameters[prefix + "b_hh" + suffix] = cyxwiz::Tensor({hidden}, bias.data(), cyxwiz::DataType::Float32);
+        }
+    }
+    return parameters;
+}
+
+void CheckLongPadsStayFinite(bool bi, int layers) {
+    const size_t batch = 2, seq = 200, in = 2, hidden = 4;
+    const std::vector<int32_t> lengths{3, 5};
+    const size_t width = bi ? 2 * hidden : hidden;
+    const std::string name = std::string("ReLU RNN") + (bi ? " bi" : "") + " l" + std::to_string(layers) +
+                             " over long pads";
+    const auto parameters = GrowingReluParameters(in, hidden, layers, bi);
+    const auto host = [](const cyxwiz::Tensor& t) {
+        const float* d = t.ReadData<float>();
+        return std::vector<float>(d, d + t.NumElements());
+    };
+    const auto finite = [](const std::vector<float>& values) {
+        for (const float v : values)
+            if (!std::isfinite(v)) return false;
+        return true;
+    };
+    const auto gradients_of = [&](cyxwiz::RNNLayer& layer) {
+        std::map<std::string, std::vector<float>> out;
+        for (const auto& [key, tensor] : layer.GetParameters())
+            if (key.find("_grad_") != std::string::npos) out[key] = host(tensor);
+        return out;
+    };
+    const auto close_enough = [](float a, float b) { return std::abs(static_cast<double>(a) - b) <= 1e-3 + 1e-4 * std::abs(b); };
+
+    cyxwiz::RNNLayer layer(static_cast<int>(in), static_cast<int>(hidden), layers, true, bi, "relu");
+    layer.SetParameters(parameters);
+    layer.SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(
+        cyxwiz::Tensor({batch}, lengths.data(), cyxwiz::DataType::Int32), seq));
+    const auto y = host(layer.Forward(cyxwiz::Tensor::Ones({batch, seq, in}, cyxwiz::DataType::Float32)));
+    Check(finite(y), name + ": the output is finite");
+    Check(finite(host(layer.GetHiddenState())), name + ": h_n is finite");
+    bool pads_zero = true;
+    for (size_t b = 0; b < batch; ++b)
+        for (size_t t = static_cast<size_t>(lengths[b]); t < seq; ++t)
+            for (size_t f = 0; f < width; ++f) pads_zero = pads_zero && y[(b * seq + t) * width + f] == 0.0f;
+    Check(pads_zero, name + ": the pads' outputs are 0");
+    const auto dx = host(layer.Backward(cyxwiz::Tensor::Ones({batch, seq, width}, cyxwiz::DataType::Float32)));
+    Check(finite(dx), name + ": dL/dx is finite");
+    const auto gradients = gradients_of(layer);
+    for (const auto& [key, values] : gradients) Check(finite(values), name + ": " + key + " is finite");
+
+    std::map<std::string, std::vector<float>> summed;
+    for (size_t b = 0; b < batch; ++b) {
+        const size_t steps = static_cast<size_t>(lengths[b]);
+        cyxwiz::RNNLayer alone(static_cast<int>(in), static_cast<int>(hidden), layers, true, bi, "relu");
+        alone.SetParameters(parameters);
+        const auto y_row = host(alone.Forward(cyxwiz::Tensor::Ones({1, steps, in}, cyxwiz::DataType::Float32)));
+        const auto dx_row = host(alone.Backward(cyxwiz::Tensor::Ones({1, steps, width}, cyxwiz::DataType::Float32)));
+        bool same_y = true, same_dx = true;
+        for (size_t i = 0; i < steps * width; ++i) same_y = same_y && close_enough(y[b * seq * width + i], y_row[i]);
+        for (size_t i = 0; i < steps * in; ++i) same_dx = same_dx && close_enough(dx[b * seq * in + i], dx_row[i]);
+        Check(same_y, name + ": row " + std::to_string(b) + " gives at its real steps what it gives alone");
+        Check(same_dx, name + ": row " + std::to_string(b) + "'s dL/dx at its real steps is the one alone");
+        for (const auto& [key, values] : gradients_of(alone)) {
+            auto& sum = summed[key];
+            if (sum.empty()) sum.assign(values.size(), 0.0f);
+            for (size_t i = 0; i < values.size(); ++i) sum[i] += values[i];
+        }
+    }
+    for (const auto& [key, values] : gradients) {
+        const auto it = summed.find(key);
+        bool same = it != summed.end() && it->second.size() == values.size();
+        for (size_t i = 0; same && i < values.size(); ++i) same = close_enough(values[i], it->second[i]);
+        Check(same, name + ": " + key + " is the sum of the rows' alone (nothing from the pads)");
+    }
+    std::cout << "  ok " << name << std::endl;
+}
+
 std::filesystem::path FixturePath(const char* argv0) {
     const auto beside = std::filesystem::path(argv0).parent_path() / "computation_truth_fixtures" /
                         "recurrent_pytorch.json";
@@ -321,6 +420,9 @@ int main(int, char** argv) {
                 Check(false, name + ": " + error.what());
             }
         }
+    }
+    for (const bool bi : {false, true}) {
+        for (const int layers : {1, 2}) CheckLongPadsStayFinite(bi, layers);
     }
     cyxwiz::SetNeuralProvidersDisabledForTesting(false);
     std::cout << "recurrent modules match PyTorch: " << passed << " cases" << std::endl;

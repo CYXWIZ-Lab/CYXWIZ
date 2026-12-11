@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 related:
   - ../user-guide/data-studio/text.md
   - gpu-providers.md
@@ -98,8 +98,10 @@ sequence (PyTorch's `torch.cat([h_n[-2], h_n[-1]], 1)`, Keras'
 
 On padded token rows (a Tokenizer's table, token tagging, language-model
 windows) an LSTM, GRU or RNN reads each row up to its length, as PyTorch's
-packed sequences (`pack_padded_sequence`): the steps past a row's length
-give 0 and get no gradient, the reverse direction of a bidirectional layer
+packed sequences (`pack_padded_sequence`): a row's state stops at its last
+real step (the padding never steps it, so a long run of padding after a short
+row cannot overflow it), the steps past a row's length give 0 and get no
+gradient, the reverse direction of a bidirectional layer
 reads the row backwards from its last real token, and without **Return
 Sequences** the layer gives the row's last real step. Layers after the time
 axis ends (after a layer without Return Sequences, a Flatten, a convolution
@@ -112,14 +114,18 @@ packs the rows the same way.
 
 ## Attention on tokens
 
-On padded token rows a Multi-Head Attention (not causal), a Transformer
-Encoder and a Linear Attention (not causal) give the padded keys no attention,
-as PyTorch's `key_padding_mask` / `src_key_padding_mask`: each row's real
-tokens give what the row gives alone, and a padded token gets no gradient
-when its own output takes none. The padded positions themselves are still
-computed (from the real keys), as PyTorch's standard path does, so a Flatten
-after the encoder reads them. A causal attention (a language model) needs no
-key mask: no real token sees a later pad. On a CUDA or OpenCL GPU a
+On padded token rows a Multi-Head Attention, a Transformer Encoder and a
+Linear Attention give the padded keys no attention, as PyTorch's
+`key_padding_mask` / `src_key_padding_mask`: each row's real tokens give what
+the row gives alone, and a padded token gets no gradient when its own output
+takes none. The padded positions themselves are still computed (from the real
+keys), as PyTorch's standard path does, so a Flatten after the encoder reads
+them. A causal attention (a language model) masks them too, as PyTorch's
+`is_causal` with `key_padding_mask`: its real tokens are unchanged (no real
+token sees a later pad), and a padded position attends to the row's real
+tokens only. With a sliding window a causal Multi-Head Attention leaves the
+padding unmasked (a padded position past the window would see no token); its
+real tokens see no pad either way. On a CUDA or OpenCL GPU a
 Multi-Head Attention over padded keys runs the providers' fused kernels,
 which stop each row's keys at its length; on oneAPI and on the CPU it runs
 ArrayFire's masked path on the chosen device ([GPU

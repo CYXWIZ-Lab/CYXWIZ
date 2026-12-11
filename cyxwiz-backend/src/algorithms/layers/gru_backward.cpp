@@ -78,6 +78,9 @@ bool GRULayer::TryProviderBackward(const Tensor& grad_output, Tensor& grad_input
 //   dn_pre = dn (1 - n^2), dr = dn_pre hn, d_hn = dn_pre r
 //   dgates_x = [dr r(1-r) | dz z(1-z) | dn_pre]   (x-side projections)
 //   dgates_h = [dr r(1-r) | dz z(1-z) | d_hn  ]   (h-side; the n slot differs)
+// A padded batch: a step past a row's length froze its state (h_{t+1} =
+// h_t), so there the gates get no gradient (nothing reaches the weights or
+// x_t) and the carry passes through unchanged.
 Tensor GRULayer::BackwardArrayFire(const Tensor& grad_output) {
     if (cached_inputs_.size() != static_cast<size_t>(num_layers_)) {
         throw std::runtime_error("GRULayer::Backward needs a Forward first");
@@ -101,6 +104,7 @@ Tensor GRULayer::BackwardArrayFire(const Tensor& grad_output) {
         if (batch_first_) {
             layer_grad = af::reorder(layer_grad, 1, 0, 2);
         }
+        const af::array valid_steps = forward_lengths_ ? recurrent_detail::ValidSteps(*forward_lengths_) : af::array();
 
         for (int layer = num_layers_ - 1; layer >= 0; --layer) {
             const af::array W_ih = W_ih_[layer].GetSemanticArray();
@@ -133,8 +137,14 @@ Tensor GRULayer::BackwardArrayFire(const Tensor& grad_output) {
                 const af::array dn_pre = dh * (1.0f - z) * (1.0f - n * n);
                 const af::array d_r_pre = dn_pre * hn_pre * r * (1.0f - r);
                 const af::array d_z_pre = dh * (h_prev - n) * z * (1.0f - z);
-                const af::array dgates_x = af::join(1, d_r_pre, d_z_pre, dn_pre);
-                const af::array dgates_h = af::join(1, d_r_pre, d_z_pre, dn_pre * r);
+                const af::array keep = forward_lengths_ ? recurrent_detail::StepRows(valid_steps, t, H) : af::array();
+                const af::array keep_gates = forward_lengths_ ? af::tile(keep, 1, 3) : af::array();
+                const af::array dgates_x_step = af::join(1, d_r_pre, d_z_pre, dn_pre);
+                const af::array dgates_h_step = af::join(1, d_r_pre, d_z_pre, dn_pre * r);
+                const af::array dgates_x =
+                    forward_lengths_ ? af::select(keep_gates, dgates_x_step, 0.0) : dgates_x_step;
+                const af::array dgates_h =
+                    forward_lengths_ ? af::select(keep_gates, dgates_h_step, 0.0) : dgates_h_step;
 
                 dW_ih = dW_ih + cyxwiz::DeviceMatMul(af::transpose(dgates_x), x_t);
                 dW_hh = dW_hh + cyxwiz::DeviceMatMul(af::transpose(dgates_h), h_prev);
@@ -142,7 +152,9 @@ Tensor GRULayer::BackwardArrayFire(const Tensor& grad_output) {
                 db_hh = db_hh + af::moddims(af::sum(dgates_h, 0), af::dim4(G));
                 d_layer_input(t, af::span, af::span) =
                     af::moddims(cyxwiz::DeviceMatMul(dgates_x, W_ih), af::dim4(1, batch_i, in_i));
-                dh_next = dh * z + cyxwiz::DeviceMatMul(dgates_h, W_hh);
+                dh_next = forward_lengths_
+                              ? af::select(keep, dh * z + cyxwiz::DeviceMatMul(dgates_h, W_hh), dh)
+                              : dh * z + cyxwiz::DeviceMatMul(dgates_h, W_hh);
                 dW_ih.eval();
                 dW_hh.eval();
                 db_ih.eval();

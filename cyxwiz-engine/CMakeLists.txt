@@ -4079,7 +4079,6 @@ set_target_properties(test_text_arrow_training_launch PROPERTIES
 # ===== Test: Graph Training Sequence Preflight =====
 add_executable(test_graph_training_sequence_preflight
     tests/test_graph_training_sequence_preflight.cpp
-    src/gui/panels/training_plot_panel.cpp
 )
 target_link_libraries(test_graph_training_sequence_preflight PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_graph_training_sequence_preflight PRIVATE duckdb Parquet::parquet_shared)
@@ -4103,10 +4102,6 @@ target_link_libraries(test_graph_training_sequence_preflight PRIVATE
     cyxwiz-backend
 )
 
-target_compile_definitions(test_graph_training_sequence_preflight PRIVATE
-    CYXWIZ_DASHBOARD_WITHOUT_TRAINING
-)
-
 if(WIN32)
     target_compile_definitions(test_graph_training_sequence_preflight PRIVATE
         _CRT_SECURE_NO_WARNINGS
@@ -4122,7 +4117,6 @@ set_target_properties(test_graph_training_sequence_preflight PROPERTIES
 add_executable(test_text_gui_training_launch
     tests/test_text_gui_training_launch.cpp
     tests/support/stb_image_impl.cpp
-    src/gui/panels/training_plot_panel.cpp
 )
 target_link_libraries(test_text_gui_training_launch PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_text_gui_training_launch PRIVATE cyxwiz-training-core)
@@ -4144,10 +4138,6 @@ target_link_libraries(test_text_gui_training_launch PRIVATE
     fmt::fmt
     nlohmann_json::nlohmann_json
     cyxwiz-backend
-)
-
-target_compile_definitions(test_text_gui_training_launch PRIVATE
-    CYXWIZ_DASHBOARD_WITHOUT_TRAINING
 )
 
 if(WIN32)
@@ -5629,13 +5619,9 @@ configure_training_executor_harness(test_training_scheduler_lifecycle)
 # ===== Test: TrainingManager Session Orchestration =====
 add_executable(test_training_manager_session
     tests/test_training_manager_session.cpp
-    src/gui/panels/training_plot_panel.cpp
 )
 target_link_libraries(test_training_manager_session PRIVATE cyxwiz-engine-lib)
 configure_training_executor_harness(test_training_manager_session)
-target_compile_definitions(test_training_manager_session PRIVATE
-    CYXWIZ_DASHBOARD_WITHOUT_TRAINING
-)
 target_link_libraries(test_training_manager_session PRIVATE
     cyxwiz-implot3d
     imgui::imgui
@@ -8713,9 +8699,10 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
         cyxwiz-backend-pack-service cyxwiz-runtime-bootstrap)
     # The static libraries go into a Python module (a shared object): on
     # Linux their code must be position independent (GCC's default -fPIE is
-    # not enough for a .so).
-    set_target_properties(cyxwiz-training-core cyxwiz-backend-pack-service cyxwiz-runtime-bootstrap PROPERTIES
-        POSITION_INDEPENDENT_CODE ON)
+    # not enough for a .so). cyxwiz-backend-pack-maintenance comes in through
+    # cyxwiz-backend-pack-service.
+    set_target_properties(cyxwiz-training-core cyxwiz-backend-pack-service cyxwiz-runtime-bootstrap
+        cyxwiz-backend-pack-maintenance PROPERTIES POSITION_INDEPENDENT_CODE ON)
     # Beside pycyxwiz and the backend DLLs it loads
     set_target_properties(_cyxwiz_envs PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     if(WIN32)
@@ -8902,27 +8889,22 @@ endif()
 # ===== Test: Engine vs Server Node training parity (TOFIX118 P2 slice 4) =====
 # The Engine path (launcher preparation + MainWindow's dispatch + TrainingManager)
 # and the node path (RunGraphTrainingJob) train the same graph, data and seed.
-# Train's whole path in one process comes from cyxwiz-engine-lib; these two are
-# compiled here with the harness definitions (no Training Dashboard, the Arrow
-# TrainingManager harness).
-set(CYXWIZ_TRAIN_PATH_TEST_SOURCES
-    src/gui/engine_graph_training_dispatch.cpp
-    src/gui/panels/training_plot_panel.cpp
-)
+# Train's whole path in one process comes from cyxwiz-engine-lib, the
+# dispatch and the Training Dashboard included: a test compiles no Engine
+# source itself (a second copy, built with other definitions, beside the
+# library's would be a duplicate-symbol hazard).
 function(configure_train_path_test target_name)
     target_link_libraries(${target_name} PRIVATE duckdb Parquet::parquet_shared)
     target_include_directories(${target_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${Stb_INCLUDE_DIR})
     target_link_libraries(${target_name} PRIVATE cyxwiz-implot3d cyxwiz-training-core imgui::imgui implot::implot)
-    target_compile_definitions(${target_name} PRIVATE CYXWIZ_DASHBOARD_WITHOUT_TRAINING
-        CYXWIZ_TRAINING_MANAGER_ARROW_HARNESS CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+    target_compile_definitions(${target_name} PRIVATE CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
     set_target_properties(${target_name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 endfunction()
-add_executable(test_engine_node_parity tests/test_engine_node_parity.cpp ${CYXWIZ_TRAIN_PATH_TEST_SOURCES})
+add_executable(test_engine_node_parity tests/test_engine_node_parity.cpp)
 target_link_libraries(test_engine_node_parity PRIVATE cyxwiz-engine-lib)
 configure_train_path_test(test_engine_node_parity)
 # A search trial trains from Train's recipe like Train (TOFIX178 trial runner).
-add_executable(test_trial_runner tests/test_trial_runner.cpp
-    ${CYXWIZ_TRAIN_PATH_TEST_SOURCES})
+add_executable(test_trial_runner tests/test_trial_runner.cpp)
 target_link_libraries(test_trial_runner PRIVATE cyxwiz-engine-lib)
 configure_train_path_test(test_trial_runner)
 # Hyperparameter search logic: strategies, failures, Bayesian, CSV (TOFIX178 T3).

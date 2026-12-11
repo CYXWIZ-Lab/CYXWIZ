@@ -73,6 +73,11 @@ MultiHeadAttentionModule::MultiHeadAttentionModule(size_t embed_dim, size_t num_
 }
 
 Tensor MultiHeadAttentionModule::Forward(const Tensor& input) {
+    // Causal or not, the padded keys get no attention: a causal one's real
+    // queries never see a later pad, and its padded queries then attend to
+    // the real keys only (PyTorch's is_causal with key_padding_mask). Not
+    // with a sliding window: a padded query a window past the row's end
+    // would see no key at all (its real queries see no pad either way).
     std::shared_ptr<const SequenceLengths> lengths = std::move(lengths_);
     lengths_.reset();
     if (!options_.causal) {
@@ -85,6 +90,7 @@ Tensor MultiHeadAttentionModule::Forward(const Tensor& input) {
     }
     const Tensor mask = TransformerDecoderLayer::GenerateCausalMask(static_cast<int>(shape[1]),
                                                                      options_.sliding_window);
+    if (options_.sliding_window == 0) layer_->SetSequenceLengths(std::move(lengths));
     return layer_->Forward(input, input, input, &mask);
 }
 
@@ -253,6 +259,10 @@ Tensor LinearAttentionModule::JoinHeads(const Tensor& heads) const {
 }
 
 Tensor LinearAttentionModule::Forward(const Tensor& input) {
+    // For this Forward only: taken first, so a Forward that throws does not
+    // leave them for the next one.
+    const std::shared_ptr<const SequenceLengths> lengths = std::move(lengths_);
+    lengths_.reset();
     const auto& shape = input.Shape();
     if (input.GetDataType() != DataType::Float32 || shape.size() != 3 || shape[2] != embed_dim_ || shape[0] == 0 ||
         shape[1] == 0) {
@@ -272,12 +282,12 @@ Tensor LinearAttentionModule::Forward(const Tensor& input) {
     };
     phi_q_ = phi(q_pre_);
     phi_k_ = phi(k_pre_);
-    // A padded batch, non-causal: the keys past each row's length count 0 in
-    // the sums (TOFIX242 2.5g); the mask is the keys' own head layout.
-    const std::shared_ptr<const SequenceLengths> lengths = std::move(lengths_);
-    lengths_.reset();
+    // A padded batch: the keys past each row's length count 0 in the sums
+    // (causal too: its padded queries then read the real keys only, as
+    // PyTorch's is_causal with key_padding_mask); the mask is the keys' own
+    // head layout.
     key_mask_ = Tensor();
-    if (lengths && !causal_) {
+    if (lengths) {
         if (lengths->Batch() != shape[0] || lengths->MaxLength() != seq) {
             throw std::invalid_argument("LinearAttention: the sequence lengths do not fit the input");
         }

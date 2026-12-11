@@ -47,10 +47,11 @@ public:
     void SetCellState(const Tensor& c0);
     Tensor GetHiddenState() const { return h_n_; }
     Tensor GetCellState() const { return c_n_; }
-    // Each row's real steps for the next Forward only (TOFIX242 2.5f): a
-    // batch-first input padded at the end gives each row PyTorch's packed
-    // result (pack_padded_sequence): outputs past the row's length are 0,
-    // h_n (and c_n) are the states after its last real step, the reverse
+    // Each row's real steps for the next Forward only: a batch-first input
+    // padded at the end gives each row PyTorch's packed result
+    // (pack_padded_sequence): the row's state is frozen past its length (the
+    // pads never step it), outputs past the length are 0, h_n (and c_n) are
+    // the states after its last real step, the reverse
     // direction reads the row reversed within its length; Backward goes
     // through the same steps. Null: every step is real. A Forward with
     // lengths runs on ArrayFire (the providers run whole sequences).
@@ -148,10 +149,11 @@ public:
 
     void ResetState();
     Tensor GetHiddenState() const { return h_n_; }
-    // Each row's real steps for the next Forward only (TOFIX242 2.5f): a
-    // batch-first input padded at the end gives each row PyTorch's packed
-    // result (pack_padded_sequence): outputs past the row's length are 0,
-    // h_n (and c_n) are the states after its last real step, the reverse
+    // Each row's real steps for the next Forward only: a batch-first input
+    // padded at the end gives each row PyTorch's packed result
+    // (pack_padded_sequence): the row's state is frozen past its length (the
+    // pads never step it), outputs past the length are 0, h_n (and c_n) are
+    // the states after its last real step, the reverse
     // direction reads the row reversed within its length; Backward goes
     // through the same steps. Null: every step is real. A Forward with
     // lengths runs on ArrayFire (the providers run whole sequences).
@@ -236,10 +238,11 @@ public:
     void ResetState();
     void SetHiddenState(const Tensor& h0);
     Tensor GetHiddenState() const { return h_n_; }
-    // Each row's real steps for the next Forward only (TOFIX242 2.5f): a
-    // batch-first input padded at the end gives each row PyTorch's packed
-    // result (pack_padded_sequence): outputs past the row's length are 0,
-    // h_n (and c_n) are the states after its last real step, the reverse
+    // Each row's real steps for the next Forward only: a batch-first input
+    // padded at the end gives each row PyTorch's packed result
+    // (pack_padded_sequence): the row's state is frozen past its length (the
+    // pads never step it), outputs past the length are 0, h_n (and c_n) are
+    // the states after its last real step, the reverse
     // direction reads the row reversed within its length; Backward goes
     // through the same steps. Null: every step is real. A Forward with
     // lengths runs on ArrayFire (the providers run whole sequences).

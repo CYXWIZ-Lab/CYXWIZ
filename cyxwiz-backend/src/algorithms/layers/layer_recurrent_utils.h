@@ -37,17 +37,22 @@ Tensor FinalStep(const Tensor& sequence, size_t reverse_width, const SequenceLen
 // FinalStep read it in a [batch, seq_len, features] sequence, zeros elsewhere.
 Tensor ExpandFinalStep(const Tensor& final_step_gradient, size_t seq_len, size_t reverse_width,
                        const SequenceLengths* lengths = nullptr);
-// Padded rows (TOFIX242 2.5f, Q23): a batch-first [batch, seq, features]
-// sequence with every step past its row's length set to 0 (its backward is
-// itself).
+// Padded rows: a batch-first [batch, seq, features] sequence with every
+// step past its row's length set to 0 (its backward is itself). A select,
+// not a product, so a value past the length never reaches the result
+// (inf * 0 would be NaN).
 Tensor MaskPastLength(const Tensor& sequence, const SequenceLengths& lengths);
+// The real steps of a padded batch in time-major order: b8 [seq, batch],
+// true at a real step. The ArrayFire recurrences read it once per Forward /
+// Backward and freeze each row's state past its length.
+af::array ValidSteps(const SequenceLengths& lengths);
+// Step t of ValidSteps as a [batch, width] mask (one row per batch row),
+// the shape af::select needs beside a [batch, width] state or gradient.
+af::array StepRows(const af::array& valid_steps, int t, dim_t width);
 // Each row of a batch-first sequence reversed within its length, the pads
 // left where they are: what the reverse direction of a packed sequence
 // reads. It is its own inverse (and its own backward).
 Tensor ReverseWithinLength(const Tensor& sequence, const SequenceLengths& lengths);
-// The states after each row's last real step, [1, batch, hidden], from the
-// per-step states [seq + 1, batch, hidden] (index t + 1 after step t).
-af::array StateAtLength(const af::array& states, const SequenceLengths& lengths);
 // Throws unless `lengths` fit a batch-first [batch, seq, ...] input.
 void RequireLengthsFit(const SequenceLengths& lengths, bool batch_first, size_t batch, size_t seq,
                        const char* layer);

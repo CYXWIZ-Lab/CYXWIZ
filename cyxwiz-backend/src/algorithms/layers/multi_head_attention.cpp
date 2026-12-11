@@ -195,7 +195,13 @@ void MultiHeadAttentionLayer::SetQKNorm(bool enabled, float eps) {
 
 Tensor MultiHeadAttentionLayer::Forward(const Tensor& query, const Tensor& key,
                                          const Tensor& value, const Tensor* attn_mask) {
+    // The keys' lengths, for this Forward only: taken first, so an
+    // incremental step or a Forward that throws does not leave them for the
+    // next one.
+    forward_key_lengths_ = std::move(key_lengths_);
+    key_lengths_.reset();
     if (incremental_) {
+        forward_key_lengths_.reset();  // one decoded step reads no padding
         return ForwardIncrementalArrayFire(query);
     }
     const auto& q_shape = query.Shape();
@@ -248,9 +254,6 @@ Tensor MultiHeadAttentionLayer::Forward(const Tensor& query, const Tensor& key,
         }
     }
 
-    // The keys' lengths, for this Forward only
-    forward_key_lengths_ = std::move(key_lengths_);
-    key_lengths_.reset();
     if (forward_key_lengths_ &&
         (forward_key_lengths_->Batch() != k_shape[0] || forward_key_lengths_->MaxLength() != k_shape[1])) {
         throw std::invalid_argument("MultiHeadAttention: the key lengths are for " +
