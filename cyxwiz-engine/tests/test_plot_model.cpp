@@ -357,6 +357,16 @@ int main() {
               "the spec's own settings over the defaults");
         PlotSpec odd;
         Check(!SpecFromJson(R"({"version":1,"kind":"decision_boundary","boundary":{"view":"sideways"}})", odd), "an unknown view is refused");
+        // A value of another type (a spec saved before the choice had a
+        // default) is refused, never thrown.
+        std::string refusal;
+        bool parsed = true;
+        try {
+            parsed = SpecFromJson(R"({"version":1,"kind":"decision_boundary","boundary":{"only_wrong":false}})", odd, &refusal);
+        } catch (const std::exception& e) {
+            refusal = std::string("threw: ") + e.what();
+        }
+        Check(!parsed && refusal == "unknown decision boundary rows on top", "a value that is not a choice is refused: " + refusal);
         Check(SpecFromJson(R"({"version":1,"kind":"decision_boundary","boundary":{"grid":9999}})", odd) && odd.boundary_grid == kBoundaryGridMax,
               "grid kept in range");
         b.boundary_view = 1;

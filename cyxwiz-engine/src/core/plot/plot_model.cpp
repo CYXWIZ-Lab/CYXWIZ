@@ -622,8 +622,14 @@ bool SpecFromJson(const std::string& text, PlotSpec& s, std::string* problem) {
     // Decision boundary (TOFIX134 decision boundary S1); "default" and 0 keep the user's default.
     if (j.contains("boundary") && j["boundary"].is_object()) {
         const auto& b = j["boundary"];
+        // A value that is not a string (a spec saved before the choice had
+        // a default) is refused like an unknown one, never thrown.
         const auto one_of = [&](const char* key, std::initializer_list<const char*> ids, int& index) {
-            const std::string v = b.value(key, std::string(*ids.begin()));
+            std::string v = *ids.begin();
+            if (const auto found = b.find(key); found != b.end()) {
+                if (!found->is_string()) return false;
+                v = found->get<std::string>();
+            }
             int i = 0;
             for (const char* id : ids) {
                 if (v == id) {
