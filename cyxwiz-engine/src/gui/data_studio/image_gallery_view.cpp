@@ -12,7 +12,6 @@
 #include "../../core/live_graph_compile.h"
 #include "../../core/texture_manager.h"
 
-#include <arrow/api.h>
 #include <imgui.h>
 #include <imgui_internal.h>  // SetKeyOwner
 

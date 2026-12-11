@@ -15,7 +15,6 @@
 #include "../../core/prepared_image_set.h"
 #include "../../core/texture_manager.h"
 
-#include <arrow/api.h>
 #include <imgui.h>
 
 #include <algorithm>
@@ -668,8 +667,7 @@ void PlotImagesView::DrawPairs(const PlotSpec& spec) {
     }
 }
 
-void PlotImagesView::DrawPairDetail(const PlotSpec& spec) {
-    (void)spec;
+void PlotImagesView::DrawPairDetail() {
     const ui::Tokens& t = ui::CurrentTokens();
     if (open_sample_ < 0 || static_cast<size_t>(open_sample_) >= shown_.size()) {
         open_sample_ = -1;
@@ -759,8 +757,9 @@ bool PlotImagesView::DrawGallery(PlotSpec& spec) {
     }
     const float tile = static_cast<float>(TileSize(spec));
     const float gap = ImGui::GetStyle().ItemSpacing.x;
-    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
     ImGui::BeginChild("##gallery_tiles", ImVec2(0, 0));
+    // Inside the child: its scrollbar takes from the width.
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
     for (size_t k = 0; k < view.shown.size(); ++k) {
         const size_t i = view.shown[k];
         const ig::Row& row = rows_.rows[i];
@@ -813,7 +812,7 @@ bool PlotImagesView::DrawCentre(PlotSpec& spec) {
         return false;
     }
     if (open_sample_ >= 0) {
-        DrawPairDetail(spec);
+        DrawPairDetail();
         return false;
     }
     DrawStrip();

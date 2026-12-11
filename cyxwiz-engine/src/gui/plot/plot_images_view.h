@@ -104,7 +104,7 @@ private:
 
     void DrawStrip();
     void DrawPairs(const PlotSpec& spec);
-    void DrawPairDetail(const PlotSpec& spec);
+    void DrawPairDetail();
     bool DrawGallery(PlotSpec& spec);
     void DrawGalleryDetail();
     std::string PythonScript() const;
