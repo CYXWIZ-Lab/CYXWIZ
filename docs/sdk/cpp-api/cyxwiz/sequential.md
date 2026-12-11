@@ -652,6 +652,8 @@ Wrapper for LinearLayer.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void SetGradients(Tensor weight_grad, Tensor bias_grad)`: The gradients a backward computed elsewhere (a chain's fused kernels, FusedMlp::BackwardIntoLayers), kept as Backward keeps its own (LinearLayer::SetGradients).
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -2373,6 +2375,12 @@ Example: SequentialModel model; model.Add&lt;LinearModule>(784, 128); model.Add&
 
 - `void BackwardSparseCsr(const LinearSparseCsrBatchView& input, const Tensor& grad_output)`: Backpropagate to, and through, the Linear first module without dX.
 
+- `Tensor ForwardModules(const Tensor& input, size_t first, size_t end)`: Modules [first, end) only, as Forward and Backward run every module (the same per-layer trace and forward observer): a caller that runs some modules another way (a chain of Dense layers on fused kernels) runs the others with these. Forward(x) is ForwardModules(x, 0, Size()).
+
+- `Tensor BackwardModules(const Tensor& grad_output, size_t first, size_t end)`
+
+- `Tensor TraceModules(bool backward, size_t first, size_t end, const Tensor& input, const std::function<Tensor()>& work)`: Runs `work`, the forward (or, `backward`, the backward) of modules [first, end) done another way, timed in the per-layer trace as Forward and Backward time one module: one "ModelForward" ("ModelBackward") event at module `first` while a trace listener is set (BackendDebugHooks). Returns what `work` returns.
+
 - `bool SupportsSparseCsrInput() const`
 
 - `std::map<std::string, Tensor> GetParameters()`: Get every parameter the model holds, frozen layers included (what a checkpoint or an export must keep)
@@ -2408,6 +2416,8 @@ Example: SequentialModel model; model.Add&lt;LinearModule>(784, 128); model.Add&
 - `using ForwardObserver = std::function<void(size_t, const Module&, const Tensor&)>`: Called after each module's forward pass with its index, the module and its output (training-health statistics, interpretability). Pass an empty function to stop.
 
 - `void SetForwardObserver(ForwardObserver observer)`
+
+- `bool HasForwardObserver() const`
 
 - `size_t Size() const`: Get number of modules.
 
