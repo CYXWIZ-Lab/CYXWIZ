@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 related:
   - data-bigger-than-memory.md
   - disk-caches.md
@@ -90,8 +90,15 @@ flowchart LR
 
 - Every step that fits (the scalers, Quantile and Power, Missing Value,
   PCA, Truncated SVD, Whitening, Count and TF-IDF) has a **State** output in
-  **Mode** *Fit + Transform*. It saves its values in the project at each
-  run; the State output carries them.
+  **Mode** *Fit + Transform*. It saves its values in the project's
+  artifacts folder at each run (`preprocessing/<run>/`); the State output
+  carries them. The run picks that file itself: a **State file** typed in
+  *Fit + Transform* by an older graph is no longer used.
+- Each step keeps only its latest values file. When a refit saves new
+  values, the file they replace is deleted (with its run folder once it is
+  empty), unless a *Transform Only* step has used it as its **State file**
+  or an open Plot still reads it. Files from earlier sessions stay. To keep
+  values for another project, copy the file out of the artifacts folder.
 - In *Transform Only* the step has a **State** input instead. A linked State
   wins and the **State file** field hides; unlinked, the step reads a
   `.cyxstate.json` file saved by another project or an earlier run. With
