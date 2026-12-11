@@ -249,7 +249,23 @@ SavedStates& Saved() {
     return saved;
 }
 
-std::string PathKey(const std::string& path) { return fs::path(path).lexically_normal().generic_string(); }
+// One spelling per file, whoever names it: trimmed (the run trims a
+// state_path), absolute (a relative path from the working folder, as the run
+// opens it), normalised, and lower case on Windows, whose paths ignore case.
+std::string PathKey(const std::string& path) {
+    const char* const kSpace = " \t\r\n\f\v";
+    const size_t first = path.find_first_not_of(kSpace);
+    if (first == std::string::npos) return {};
+    const fs::path trimmed(path.substr(first, path.find_last_not_of(kSpace) - first + 1));
+    std::error_code error;
+    const fs::path absolute = fs::absolute(trimmed, error);
+    std::string key = (error ? trimmed : absolute).lexically_normal().generic_string();
+#ifdef _WIN32
+    std::transform(key.begin(), key.end(), key.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+#endif
+    return key;
+}
 
 // Deletes a replaced file (and its run folder when left empty) unless
 // something keeps it; it then waits.
@@ -313,7 +329,8 @@ void KeepNamedFittedStateFiles(const std::vector<gui::MLNode>& nodes) {
     std::vector<std::string> paths;
     for (const auto& node : nodes) {
         const auto path = node.parameters.find("state_path");
-        if (path != node.parameters.end() && !path->second.empty()) paths.push_back(PathKey(path->second));
+        if (path == node.parameters.end()) continue;
+        if (std::string key = PathKey(path->second); !key.empty()) paths.push_back(std::move(key));
     }
     if (paths.empty()) return;
     auto& s = Saved();

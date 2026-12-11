@@ -565,6 +565,44 @@ void CheckNamedFileKept() {
     fs::remove_all(dir, ec);
 }
 
+// A named file is kept however its path is spelled: in another case
+// (Windows), with a trailing space (the run trims it), relative to the
+// working folder.
+void CheckNamedSpellings() {
+    const fs::path dir = fs::absolute(fs::temp_directory_path() / "cyxwiz_fitted_state_spelling");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    const fs::path pre = dir / "artifacts" / "preprocessing";
+    for (const char* run : {"run1", "run2"}) fs::create_directories(pre / run);
+    std::vector<std::string> old_files, new_files;
+    for (const char* name : {"1_a.cyxstate.json", "2_b.cyxstate.json", "3_c.cyxstate.json", "4_d.cyxstate.json"}) {
+        old_files.push_back(WriteFile(pre / "run1" / name, "{}"));
+        new_files.push_back(WriteFile(pre / "run2" / name, "{}"));
+    }
+    BeginFittedStateRun((pre / "run1").string(), {});
+    EndFittedStateRun((pre / "run1").string(), old_files, {});
+    gui::MLNode other_case, trailing_space, relative;
+    std::string spelled = old_files[0];
+#ifdef _WIN32
+    std::transform(spelled.begin(), spelled.end(), spelled.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+#endif
+    other_case.parameters["state_path"] = spelled;
+    trailing_space.parameters["state_path"] = old_files[1] + "  ";
+    relative.parameters["state_path"] = "artifacts/preprocessing/run1/3_c.cyxstate.json";
+    const fs::path working = fs::current_path();
+    fs::current_path(dir);
+    KeepNamedFittedStateFiles({other_case, trailing_space, relative});
+    fs::current_path(working);
+    BeginFittedStateRun((pre / "run2").string(), {});
+    EndFittedStateRun((pre / "run2").string(), new_files, {});
+    Check(fs::exists(old_files[0]), "a file named in another case is kept");
+    Check(fs::exists(old_files[1]), "a file named with a trailing space is kept");
+    Check(fs::exists(old_files[2]), "a file named relative to the working folder is kept");
+    Check(!fs::exists(old_files[3]), "a file nothing names is replaced");
+    fs::remove_all(dir, ec);
+}
+
 // A file a run takes from its kept results stays while that run goes on,
 // even when another run replaces it meanwhile.
 void CheckFileInUseKept() {
@@ -718,6 +756,7 @@ int main() {
     CheckRun();
     CheckNamedFileKept();
     CheckFileInUseKept();
+    CheckNamedSpellings();
     CheckEveryFittingNode();
     CheckExample();
     std::cout << "fitted state link: all checks passed\n";
