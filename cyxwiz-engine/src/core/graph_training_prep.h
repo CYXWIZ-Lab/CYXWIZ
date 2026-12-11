@@ -29,6 +29,8 @@ std::string FindGraphDatasetName(const std::vector<gui::MLNode>& nodes);
 std::string FindGraphLabelColumn(const std::vector<gui::MLNode>& nodes, const std::string& dataset_name,
                                  int data_source_node_id);
 
+// Schema of a catalog table the Arrow or Parquet batchers read, or null.
+std::shared_ptr<arrow::Schema> TabularDatasetSchema(const std::string& dataset_name);
 // Schema of a catalog dataset (Arrow, Parquet or sparse CSR), or null.
 std::shared_ptr<arrow::Schema> FindGraphDatasetSchema(const std::string& dataset_name);
 

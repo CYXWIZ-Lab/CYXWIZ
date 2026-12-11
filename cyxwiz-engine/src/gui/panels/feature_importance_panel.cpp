@@ -48,12 +48,11 @@ void FeatureImportancePanel::Render() {
         auto& training = TrainingManager::Instance();
         const auto active = training.GetActiveModelSnapshot();
         const std::shared_ptr<IExecutableModel>& model = active.model;
-        if (model.get() != result_model_ && !is_computing_.load()) {
-            has_result_ = false;
-            result_model_ = nullptr;
-        }
-
         const ActiveModelInfo& info = active.info;
+        if (info.serial != result_serial_ && !is_computing_.load()) {
+            has_result_ = false;
+            result_serial_ = 0;
+        }
         RefreshModelInputs(model.get(), info);
         // Why the picked table cannot be measured with this model ("" = ready).
         std::string refusal;
@@ -434,17 +433,24 @@ void FeatureImportancePanel::SuggestTarget(const std::string& label_column) {
 }
 
 void FeatureImportancePanel::RefreshModelInputs(const IExecutableModel* model, const ActiveModelInfo& info) {
-    if (model == inputs_model_ && info.effective_dataset_name == inputs_dataset_) return;
-    inputs_model_ = model;
-    inputs_dataset_ = info.effective_dataset_name;
-    model_inputs_.clear();
+    const std::shared_ptr<arrow::Schema> schema = TabularDatasetSchema(info.effective_dataset_name);
+    const ModelInputsSource now{info.serial, info.effective_dataset_name, schema.get()};
+    if (!ModelInputsOutOfDate({inputs_serial_, inputs_dataset_, inputs_schema_}, now, !model_inputs_.empty())) return;
+    const bool another_model = now.serial != inputs_serial_;
+    inputs_serial_ = now.serial;
+    inputs_dataset_ = now.dataset;
+    inputs_schema_ = now.schema;
+    std::vector<std::string> names;
     if (model && info.evaluation_config) {
         const TrainingConfiguration& trained = *info.evaluation_config;
-        model_inputs_ = TabularModelInputNames(info.effective_dataset_name, info.effective_label_column,
-                                               trained.excluded_feature_columns);
+        names = TabularModelInputNames(info.effective_dataset_name, info.effective_label_column,
+                                       trained.excluded_feature_columns);
         // Not this model's inputs when the width differs (a reshaped input).
-        if (model_inputs_.size() != trained.input_size) model_inputs_.clear();
+        if (names.size() != trained.input_size) names.clear();
     }
+    // Still the same inputs (looked for again while unknown): the picks stay.
+    if (names == model_inputs_ && !another_model) return;
+    model_inputs_ = std::move(names);
     ResetFeatures();
 }
 
@@ -552,7 +558,7 @@ void FeatureImportancePanel::RunImportanceAnalysis() {
         result_ = FeatureImportanceResult{};
         result_.error_message = "No rows to measure: every row has a missing input or target.";
         has_result_ = true;
-        result_model_ = model.get();
+        result_serial_ = active.info.serial;
         return;
     }
     std::string busy;
@@ -563,7 +569,7 @@ void FeatureImportancePanel::RunImportanceAnalysis() {
         result_ = FeatureImportanceResult{};
         result_.error_message = busy + "; compute importance when it has finished.";
         has_result_ = true;
-        result_model_ = model.get();
+        result_serial_ = active.info.serial;
         return;
     }
 
@@ -571,7 +577,7 @@ void FeatureImportancePanel::RunImportanceAnalysis() {
     progress_feature_ = 0;
     total_features_ = static_cast<int>(scored_.size());
 
-    result_model_ = model.get();
+    result_serial_ = active.info.serial;
     auto inputs = inputs_data_;
     auto scored = scored_;
     auto y = y_data_;

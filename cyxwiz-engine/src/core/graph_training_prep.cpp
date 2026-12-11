@@ -193,14 +193,15 @@ void ReconcileRuntimeTabularFeatureWidth(
     config.input_size = feature_count;
 }
 
+std::shared_ptr<arrow::Schema> TabularDatasetSchema(const std::string& dataset_name) {
+    if (auto arrow_ds = GraphArrowDataset(dataset_name)) return arrow_ds->GetSchema();
+    if (auto parquet_ds = GraphParquetDataset(dataset_name)) return parquet_ds->GetSchema();
+    return nullptr;
+}
+
 std::vector<std::string> TabularModelInputNames(const std::string& dataset_name, const std::string& label_column,
                                                 const std::vector<std::string>& excluded) {
-    std::shared_ptr<arrow::Schema> schema;
-    if (auto arrow_ds = GraphArrowDataset(dataset_name)) {
-        schema = arrow_ds->GetSchema();
-    } else if (auto parquet_ds = GraphParquetDataset(dataset_name)) {
-        schema = parquet_ds->GetSchema();
-    }
+    const std::shared_ptr<arrow::Schema> schema = TabularDatasetSchema(dataset_name);
     const int label_index = cyxwiz::ResolveLabelColumnIndex(schema, label_column);
     if (label_index < 0) return {};
     return cyxwiz::NumericBatchFeatureColumnNames(schema, label_index, {}, excluded);
@@ -213,12 +214,7 @@ std::string DefaultSequenceColumn(const std::string& value,
 
 std::shared_ptr<arrow::Schema> FindGraphDatasetSchema(
     const std::string& dataset_name) {
-    if (auto arrow_ds = GraphArrowDataset(dataset_name)) {
-        return arrow_ds->GetSchema();
-    }
-    if (auto parquet_ds = GraphParquetDataset(dataset_name)) {
-        return parquet_ds->GetSchema();
-    }
+    if (auto schema = TabularDatasetSchema(dataset_name)) return schema;
     if (auto sparse_ds = GraphSparseDataset(dataset_name)) {
         std::vector<std::shared_ptr<arrow::Field>> fields;
         fields.reserve(static_cast<size_t>(sparse_ds->GetNumFeatures()) + 1);

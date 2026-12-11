@@ -116,12 +116,28 @@ void CheckScoredImportance() {
           "the picked inputs, ranked again");
 }
 
+// The model inputs are worked out again for another model, even one at the
+// same address (the serial), another table or the table loaded again, and
+// while none are known (a checkpoint loaded before its Data Input was applied).
+void CheckModelInputsCache() {
+    int schema_a = 0, schema_b = 0;
+    const ModelInputsSource known{3, "moons", &schema_a};
+    Check(!ModelInputsOutOfDate(known, {3, "moons", &schema_a}, true), "the same model and table: kept");
+    Check(ModelInputsOutOfDate(known, {3, "moons", &schema_a}, false), "none known yet: worked out again");
+    Check(ModelInputsOutOfDate({3, "moons", nullptr}, {3, "moons", &schema_a}, false),
+          "the Data Input applied after the checkpoint load: worked out again");
+    Check(ModelInputsOutOfDate(known, {4, "moons", &schema_a}, true), "a retrain (a new serial): worked out again");
+    Check(ModelInputsOutOfDate(known, {3, "moons", &schema_b}, true), "the table loaded again: worked out again");
+    Check(ModelInputsOutOfDate(known, {3, "circles", &schema_a}, true), "another table: worked out again");
+}
+
 }  // namespace
 
 int main() {
     try {
         CheckRefusals();
         CheckScoredImportance();
+        CheckModelInputsCache();
         CheckBaselineIsTheTestAccuracy();
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << "\n";

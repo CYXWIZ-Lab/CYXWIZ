@@ -24,6 +24,10 @@ std::string ImportanceInputsRefusal(const TrainingConfiguration& trained, const 
     return ModelInputNormalizationRefusal(trained.preprocessing);
 }
 
+bool ModelInputsOutOfDate(const ModelInputsSource& known, const ModelInputsSource& now, bool inputs_known) {
+    return !inputs_known || known.serial != now.serial || known.dataset != now.dataset || known.schema != now.schema;
+}
+
 std::vector<std::vector<double>> ScoredColumns(const std::vector<std::vector<double>>& inputs,
                                                const std::vector<size_t>& scored) {
     std::vector<std::vector<double>> out(inputs.size(), std::vector<double>(scored.size(), 0.0));

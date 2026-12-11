@@ -3,6 +3,7 @@
 #include <cyxwiz/feature_importance.h>
 #include "../dataset_source.h"
 #include <imgui.h>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -58,7 +59,8 @@ private:
     // Once per picked dataset: the model's label column becomes the target.
     void SuggestTarget(const std::string& label_column);
     void RenderDataSelector(const std::string& refusal);
-    // The active model's inputs by name, read when the model changes.
+    // The active model's inputs by name, worked out again when the model or
+    // its training table changes, and while they are not known.
     void RefreshModelInputs(const IExecutableModel* model, const ActiveModelInfo& info);
     // The feature list is the model's inputs, all picked.
     void ResetFeatures();
@@ -78,12 +80,15 @@ private:
 
     // Model: TrainingManager's active model, read each frame.
     std::function<void()> load_checkpoint_;
-    const IExecutableModel* result_model_ = nullptr;  // the model the current result is for
+    uint64_t result_serial_ = 0;  // the model the current result is for (ActiveModelInfo::serial)
 
     // The model's inputs, by name in training order; empty when not known.
     std::vector<std::string> model_inputs_;
-    const IExecutableModel* inputs_model_ = nullptr;  // the model they are for
-    std::string inputs_dataset_;                      // and its training data
+    // What they were worked out for (ModelInputsSource): the model's serial,
+    // its training table and that table's schema.
+    uint64_t inputs_serial_ = 0;
+    std::string inputs_dataset_;
+    const void* inputs_schema_ = nullptr;
 
     // Dataset
     ui::DatasetSource source_;  // the picked dataset (Data Input or a node result)

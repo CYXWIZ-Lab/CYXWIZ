@@ -11,6 +11,7 @@
 
 #include <cyxwiz/feature_importance.h>
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -34,6 +35,20 @@ FeatureImportanceAnalyzer::ModelForward ImportanceForward(std::shared_ptr<IExecu
                                                           const TrainingConfiguration& trained,
                                                           std::vector<std::vector<double>> inputs,
                                                           std::vector<size_t> scored, bool classes);
+
+// What the panel's model inputs were worked out for: the active model
+// (ActiveModelInfo::serial, new at each training run and checkpoint load), its
+// training table and that table's columns (its schema object, new at each load).
+struct ModelInputsSource {
+    uint64_t serial = 0;
+    std::string dataset;
+    const void* schema = nullptr;
+};
+
+// Whether the model inputs are worked out again: another model (a model at the
+// same address included), another table, the table loaded again, or none known
+// yet (a checkpoint loaded before its Data Input was applied).
+bool ModelInputsOutOfDate(const ModelInputsSource& known, const ModelInputsSource& now, bool inputs_known);
 
 // The `scored` columns of `inputs`, the rows the analyzer takes.
 std::vector<std::vector<double>> ScoredColumns(const std::vector<std::vector<double>>& inputs,
