@@ -121,7 +121,7 @@ window keeps its own in `plot_spec`.
 | ... predicts numbers, not classes | An **SVM Regressor** has no classes to draw. |
 | Decision boundary not available for this model | The model reads images. Two pixels say nothing about how it tells images apart. |
 | No test rows: link the Model output into a Classic Model Predictor | Add one with its **Data** input on other rows, then **Refresh**. |
-| Probability shading draws classes | An SVM fitted without **Probability columns**, and the tree models, give classes only. |
+| **Shading** shows **Class** after you chose **Probability** | The model gives classes only: an SVM fitted without **Probability columns**, or a tree model. The caption and the **Shading** tooltip say which; refit the SVM with **Probability columns** on to shade by how sure it is. |
 
 The classic classifiers fit on every row they get. To keep the test rows out
 of the fit, give the classifier and the Classic Model Predictor separate

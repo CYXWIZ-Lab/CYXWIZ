@@ -99,6 +99,7 @@ struct BoundaryPoint {
 struct BoundaryMap {
     BoundaryView view = BoundaryView::Slice;
     BoundaryShading shading = BoundaryShading::Class;  // as drawn (Class when the model has no probabilities)
+    std::string no_probabilities;        // Probability was asked for and the model has none: why ("" otherwise)
     std::vector<std::string> classes;
     std::string model_name, model_kind;
     size_t features = 0;

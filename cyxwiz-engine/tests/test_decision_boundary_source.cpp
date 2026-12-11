@@ -218,6 +218,8 @@ int main() {
         const Prepared q = run(plain_model, moons_train, plain_tested, "label", "SVM Classifier");
         Check(q.boundary && q.boundary->shading == BoundaryShading::Class && Has(q.boundary->caption, "without Probability columns"),
               "an SVM without probabilities draws classes");
+        Check(q.boundary->no_probabilities == "the SVM was fitted without Probability columns",
+              "the window says why Probability is not drawn: " + q.boundary->no_probabilities);
 
         // No test rows: a training sample, and the plot says so.
         const Prepared t = run(model, moons_train, nullptr, "label", "SVM Classifier");

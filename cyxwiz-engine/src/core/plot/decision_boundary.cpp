@@ -206,6 +206,8 @@ BoundaryMap BuildBoundary(const BoundaryModel& model, const BoundaryRows& fit, c
     m.view = d >= 3 ? settings.view : BoundaryView::Slice;
     m.shading = settings.shading == BoundaryShading::Probability && model.has_probabilities ? BoundaryShading::Probability
                                                                                          : BoundaryShading::Class;
+    if (settings.shading == BoundaryShading::Probability && m.shading == BoundaryShading::Class)
+        m.no_probabilities = model.no_probabilities.empty() ? "this model gives classes only" : model.no_probabilities;
 
     // The rows on top: the test rows (all of them for the accuracy), else an
     // even sample of the rows the model was fitted on.
@@ -408,13 +410,14 @@ BoundaryMap BuildBoundary(const BoundaryModel& model, const BoundaryRows& fit, c
                         (m.held.size() == 1 ? " is" : " are") + where +
                         " Rows whose other features differ from these values can sit on the \"wrong\" side in this "
                         "picture and still be predicted right.";
+            if (!m.no_probabilities.empty()) m.caption += " Shade = the predicted class (" + m.no_probabilities + ").";
         } else {
             std::string shade;
             if (m.shading == BoundaryShading::Probability)
                 shade = std::string("Shade = how sure the model is: strong colour = sure, close to the background = near ") +
                         (k == 2 ? "50 / 50. " : "a tie. ");
-            else if (settings.shading == BoundaryShading::Probability && !model.no_probabilities.empty())
-                shade = "Shade = the predicted class (" + model.no_probabilities + "). ";
+            else if (!m.no_probabilities.empty())
+                shade = "Shade = the predicted class (" + m.no_probabilities + "). ";
             else
                 shade = "Shade = the predicted class. ";
             m.caption = shade + "The model is run on every grid point (" + CountText(static_cast<size_t>(m.grid) * static_cast<size_t>(m.grid)) +

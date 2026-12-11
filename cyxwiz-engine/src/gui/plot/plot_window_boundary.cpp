@@ -130,15 +130,23 @@ void PlotWindow::DrawBoundaryViews() {
         ImGui::TextColored(t.text_dim, "Shading");
         ImGui::SameLine();
         static const char* const kShading[] = {"Class", "Probability"};
+        // The shading drawn (a model without probabilities draws classes,
+        // whatever was asked), else the one asked for while it draws.
         const BoundarySettings resolved = ResolveBoundarySettings(spec_, UserBoundaryDefaults());
-        int shading = resolved.shading == BoundaryShading::Probability ? 1 : 0;
+        const BoundaryShading in_use = m ? m->shading : resolved.shading;
+        int shading = in_use == BoundaryShading::Probability ? 1 : 0;
         if (ui::SegmentedControl("##boundary_shading", kShading, 2, &shading)) {
             spec_.boundary_shading = shading == 1 ? 2 : 1;
             changed = true;
         }
-        if (ImGui::IsItemHovered())
-            ui::Tooltip("Class: every cell in its predicted class's colour. Probability: strong where the model is sure, "
-                        "close to the background near a tie (models without probabilities draw classes).");
+        if (ImGui::IsItemHovered()) {
+            const std::string why = m && !m->no_probabilities.empty()
+                                        ? "\n\nThis model draws classes: " + m->no_probabilities + "."
+                                        : std::string();
+            ui::Tooltip(("Class: every cell in its predicted class's colour. Probability: strong where the model is sure, "
+                         "close to the background near a tie (models without probabilities draw classes)." + why)
+                            .c_str());
+        }
     }
     if (changed) Rebuild();
 }
@@ -189,8 +197,12 @@ bool PlotWindow::DrawBoundarySettings(float w) {
     } else if (m) {
         heading("FEATURES");
         // X and Y: two of the model's features.
+        // The features asked for (a pick not drawn yet counts), else the ones drawn.
+        const auto asked_x = [&]() { return spec_.x_column.empty() ? m->x_feature : spec_.x_column; };
+        const auto asked_y = [&]() { return spec_.y_columns.empty() || spec_.y_columns.front().empty() ? m->y_feature
+                                                                                                         : spec_.y_columns.front(); };
         const auto pick = [&](const char* label, const char* id, bool is_x) {
-            const std::string& current = is_x ? m->x_feature : m->y_feature;
+            const std::string current = is_x ? asked_x() : asked_y();
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(label);
             ImGui::SameLine();
@@ -199,7 +211,7 @@ bool PlotWindow::DrawBoundarySettings(float w) {
             for (const auto& f : m->feature_names) {
                 if (!ImGui::Selectable(f.c_str(), f == current) || f == current) continue;
                 // Picking the feature on the other axis swaps the two.
-                std::string x = m->x_feature, y = m->y_feature;
+                std::string x = asked_x(), y = asked_y();
                 if (is_x) {
                     if (f == y) y = x;
                     x = f;
