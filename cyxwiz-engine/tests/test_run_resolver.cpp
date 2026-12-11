@@ -1,4 +1,4 @@
-// One run resolver for every host (Engine 2.0 core, step 2.3a): ResolveRun
+// One run resolver for every host: ResolveRun
 // picks how a prepared configuration trains - sequence, a host's media
 // dataset, supplied roles, a table in memory, a file on disk - and the Engine
 // and the headless job get the same answer for the same configuration,

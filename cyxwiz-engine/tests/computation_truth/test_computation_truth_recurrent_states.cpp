@@ -1,5 +1,5 @@
 // LSTMLayer / GRULayer / RNNLayer final and initial states against PyTorch
-// nn.LSTM / nn.GRU / nn.RNN (Engine 2.0 core): h_n (and c_n for an LSTM) are
+// nn.LSTM / nn.GRU / nn.RNN: h_n (and c_n for an LSTM) are
 // (num_layers * num_directions, batch, hidden) with index level * directions
 // + direction, and an initial state (h0, c0) is read in the same order.
 //

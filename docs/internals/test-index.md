@@ -65,8 +65,8 @@ its own program and exits with a non-zero code when a check fails.
 | `test_computation_truth_optimizer_trajectory` | 50-step optimizer trajectories against PyTorch, in which epsilon matters. | yes |
 | `test_computation_truth_ppo` | Stable-Baselines3 loss and its gradients for Gaussian and categorical policies under three settings, log-probabilities, GAE, and the samplers' seeds and distributions, and orthogonal weight init. | yes |
 | `test_computation_truth_recurrent` | LSTMModule / GRUModule / RNNModule and bidirectional LSTMLayer / GRULayer / RNNLayer against PyTorch nn.LSTM / nn.GRU / nn.RNN. | yes |
-| `test_computation_truth_recurrent_dropout` | Dropout between stacked LSTM / GRU / RNN layers with PyTorch's rules (Engine 2.0 core). | yes |
-| `test_computation_truth_recurrent_states` | LSTMLayer / GRULayer / RNNLayer final and initial states against PyTorch nn.LSTM / nn.GRU / nn.RNN (Engine 2.0 core). | yes |
+| `test_computation_truth_recurrent_dropout` | Dropout between stacked LSTM / GRU / RNN layers with PyTorch's rules. | yes |
+| `test_computation_truth_recurrent_states` | LSTMLayer / GRULayer / RNNLayer final and initial states against PyTorch nn.LSTM / nn.GRU / nn.RNN. | yes |
 | `test_computation_truth_roc_pr` | ROC and precision-recall curves (ModelEvaluation, on the ArrayFire device) against scikit-learn. | yes |
 | `test_computation_truth_sac` | Stable-Baselines3 2.7. | yes |
 | `test_computation_truth_signal` | cyxwiz::SignalProcessing against numpy.fft, scipy.signal and PyWavelets: fixtures/signal_scipy.json from reference/generate_signal_fixtures.py. | yes |
@@ -349,7 +349,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_training_core_link` | Links only cyxwiz-training-core + cyxwiz-backend (no Engine sources, no stubs): proves the core is self-contained, as a Server Node needs it. | no |
 | `test_training_executor_arrow_parquet` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | yes |
 | `test_training_executor_dataset_handle` | Checks `core/crash_run_recorder.h` *(no description in the source yet)* | no |
-| `test_training_executor_one_entry` | One way into a training run (Engine 2.0 core, step 2.3f). | yes |
+| `test_training_executor_one_entry` | One way into a training run. | yes |
 | `test_training_health` | Training health. 1. The recorder against numpy / torch (generate_training_health_fixtures.py). | yes |
 | `test_training_manager_session` | Train starts tables through an Arrow recipe (training_recipe.h). | no |
 | `test_training_progress_estimate` | Training progress fraction and remaining-time estimate (dashboard + Tasks). | no |
@@ -561,7 +561,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_class_weights` | Class weights in the run's label policy. | yes |
 | `test_engine_instance` | Each running Engine gets its own log. | yes |
 | `test_role_transform` | The run's role transform. | yes |
-| `test_run_resolver` | One run resolver for every host (Engine 2.0 core, step 2.3a). | yes |
+| `test_run_resolver` | One run resolver for every host. | yes |
 | `test_sequence_ignore_index` | One ignore_index for token tagging, as causal LM targets already had. | yes |
 | `test_tutorial_content` | The built-in tutorials. | yes |
 | `test_user_folders` | Where the Engine writes (core/user_folders.h). | yes |

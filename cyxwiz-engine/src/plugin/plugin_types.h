@@ -24,11 +24,11 @@ constexpr uint16_t PLUGIN_API_VERSION_MAJOR = 1;
 // RequestFullFrameRate, ICommandProvider, ISimulationProvider and
 // IEnvironmentProvider (TOFIX195), GetProjectDir, GetSetting / SetSetting and
 // IPreferencesProvider (TOFIX212); 1.5: PluginManifest lost its signature
-// field (TOFIX185), so the manifest a plugin returns changed shape; 1.6 (the
-// merge of two unreleased 1.5 lines): the recurrent and attention layers'
-// dropout and sequence lengths (SequenceLengths, SequenceLengthReader; TOFIX242
-// 2.5c-2.5g) and NeuralOpRequest::key_lengths (2.5h), on top of 1.5. Plugins
-// built before 1.6 are refused (kFingerprintOldestApiMinor) and are rebuilt.
+// field (TOFIX185), so the manifest a plugin returns changed shape; 1.6: the
+// recurrent and attention layers' dropout and sequence lengths
+// (SequenceLengths, SequenceLengthReader) and NeuralOpRequest::key_lengths,
+// on top of 1.5. Plugins built before 1.6 are refused
+// (kFingerprintOldestApiMinor) and are rebuilt.
 constexpr uint16_t PLUGIN_API_VERSION_MINOR = 6;
 constexpr uint16_t PLUGIN_API_VERSION_PATCH = 0;
 static_assert(kFingerprintApiMajor == PLUGIN_API_VERSION_MAJOR && kFingerprintApiMinor == PLUGIN_API_VERSION_MINOR,

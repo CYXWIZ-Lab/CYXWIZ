@@ -1,5 +1,5 @@
-// Dropout between stacked LSTM / GRU / RNN layers with PyTorch's rules (Engine
-// 2.0 core): nn.LSTM / nn.GRU / nn.RNN(num_layers=2, dropout=p) drop every
+// Dropout between stacked LSTM / GRU / RNN layers with PyTorch's rules:
+// nn.LSTM / nn.GRU / nn.RNN(num_layers=2, dropout=p) drop every
 // level's output but the last, while training only.
 //
 // fixtures/recurrent_dropout_pytorch.json (generate_recurrent_dropout_fixtures.py):

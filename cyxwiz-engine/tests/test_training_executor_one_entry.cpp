@@ -1,4 +1,4 @@
-// One way into a training run (Engine 2.0 core, step 2.3f): every kind of
+// One way into a training run: every kind of
 // data reaches TrainingExecutor through its one constructor, and trains the
 // same batches, in the same order, with the same losses as before it.
 #include "oracle/training_oracle_test.h"

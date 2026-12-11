@@ -47,10 +47,9 @@ namespace cyxwiz::plugin {
 // read from there). Raise both whenever the SDK's interfaces or the classes a
 // plugin derives from change shape. A plugin whose minor is higher than the
 // Engine's is refused.
-// 1.6: the two unreleased 1.5 lines merged (TOFIX242 NI merge): the manifest
-// without its signature field, and the recurrent and attention layers' shape
-// (RNNLayer dropout, sequence lengths, SequenceLengthReader,
-// NeuralOpRequest::key_lengths). One number for both, above either.
+// 1.6: the recurrent and attention layers' shape (RNNLayer dropout, sequence
+// lengths, SequenceLengthReader, NeuralOpRequest::key_lengths), on top of
+// 1.5's manifest without its signature field.
 inline constexpr int kFingerprintApiMajor = 1;
 inline constexpr int kFingerprintApiMinor = 6;
 // The oldest minor whose binary shape this Engine still reads. Raise it with

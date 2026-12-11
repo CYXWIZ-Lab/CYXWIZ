@@ -9,7 +9,6 @@
 // PyTorch's packed row (pack_padded_sequence) or key-masked row
 // (key_padding_mask). The masks and indices are made on the device from the
 // lengths, once per batch, when first asked for.
-// (Engine 2.0 core, TOFIX242 2.5f, design Q21-Q23.)
 
 #include "api_export.h"
 #include "tensor.h"
