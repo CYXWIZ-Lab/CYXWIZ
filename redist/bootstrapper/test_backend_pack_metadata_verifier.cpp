@@ -749,7 +749,7 @@ int main() {
         }
         // Bytes that are not UTF-8 never reach a signed manifest (the JSON
         // reader refuses them); the rule refuses them as well.
-        for (const std::string text : {std::string("Fluid\xFFLab"), std::string("Fluid\xC3"),
+        for (const std::string& text : {std::string("Fluid\xFFLab"), std::string("Fluid\xC3"),
                                        std::string("\xC0\xAF"), std::string("\xE0\x80\xAF"),
                                        std::string("\xED\xA0\x80"), std::string("\xF4\x90\x80\x80"),
                                        std::string("\x80"), std::string("\xF8\x88\x80\x80\x80")}) {

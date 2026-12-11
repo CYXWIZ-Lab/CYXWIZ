@@ -120,7 +120,7 @@ bool LoadTemplate(const fs::path& path, std::vector<gui::MLNode>& nodes, std::ve
 void CheckLossAgainstLastActivation(const fs::path& repo) {
     const std::string form_code = cyxwiz::errors::Compiler::LossPredictionForm;
     size_t with_loss = 0;
-    for (const fs::path folder : {repo / "examples", repo / "cyxwiz-engine" / "resources",
+    for (const fs::path& folder : {repo / "examples", repo / "cyxwiz-engine" / "resources",
                                   repo / "cyxwiz-engine" / "tests" / "computation_truth" / "fixtures"}) {
         if (!fs::exists(folder)) continue;
         for (const auto& entry : fs::recursive_directory_iterator(folder)) {

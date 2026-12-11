@@ -39,7 +39,7 @@ namespace {
 
 // Whether a provider module is in this test program's folder, where a build
 // puts it beside the backend (`stem`: "cyxwiz-opencl-provider").
-bool ProviderModuleBesideTests(const std::string& stem) {
+[[maybe_unused]] bool ProviderModuleBesideTests(const std::string& stem) {
 #ifdef _WIN32
     wchar_t path[MAX_PATH];
     const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);

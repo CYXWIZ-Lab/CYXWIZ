@@ -127,16 +127,16 @@ struct TrainingResumeRuntime {
 
 // Who the checkpoint belongs to; resume refuses a different graph or data.
 struct RunIdentity {
-    std::string run_id;
-    std::string graph_json;             // snapshot stored with the checkpoint
-    std::string dataset_manifest_json;  // the data files it trained on
-    std::string graph_fingerprint;      // SHA-256 of graph_json
-    std::string dataset_fingerprint;
-    std::string partition_fingerprint;  // the resolved partition (dataset_partitions.h)
+    std::string run_id{};
+    std::string graph_json{};             // snapshot stored with the checkpoint
+    std::string dataset_manifest_json{};  // the data files it trained on
+    std::string graph_fingerprint{};      // SHA-256 of graph_json
+    std::string dataset_fingerprint{};
+    std::string partition_fingerprint{};  // the resolved partition (dataset_partitions.h)
     std::string model_type = "executable_model";
-    std::string optimizer_type;
-    std::string loss_type;
-    std::string scheduler_type;         // empty: no scheduler
+    std::string optimizer_type{};
+    std::string loss_type{};
+    std::string scheduler_type{};         // empty: no scheduler
 };
 
 // The data files a run reads, by name: each one's path, size in bytes and
@@ -222,11 +222,11 @@ struct PreparationManifest {
 };
 
 struct TrainingCheckpointState {
-    RunIdentity identity;
-    TrainingResumeRuntime runtime;
-    std::optional<TrainingSchedulerResumeState> scheduler;
-    PreparationManifest preparation;
-    CheckpointTokenizer tokenizer;  // empty: the run has no tokenizer
+    RunIdentity identity{};
+    TrainingResumeRuntime runtime{};
+    std::optional<TrainingSchedulerResumeState> scheduler{};
+    PreparationManifest preparation{};
+    CheckpointTokenizer tokenizer{};  // empty: the run has no tokenizer
 };
 
 // Writes `directory` (it must not exist yet) and publishes its manifest

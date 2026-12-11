@@ -108,7 +108,7 @@ struct Gap {
     double atol = 1e-6, rtol = 1e-5;
     size_t compared = 0, differ = 0, missing = 0;
     double worst = 0.0;
-    std::string where;
+    std::string where{};
     void Add(double got, double want, const std::string& what) {
         ++compared;
         if (got == want) return;
