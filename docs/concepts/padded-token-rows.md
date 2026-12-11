@@ -56,7 +56,10 @@ Tokenizer writes its vocabulary size and pad id with its table, so:
   warns when `num_embeddings` is below the Tokenizer's **Max vocabulary size**
   (the real vocabulary, checked when the run starts, may be smaller);
 - an Embedding `padding_idx` that is set and is not the Tokenizer's pad value
-  is warned: the padding would be learned as a token.
+  is warned: the padding would be learned as a token. The warning advises
+  the pad value as `padding_idx` when the Embedding has that row; when the
+  pad value is past its rows, it advises raising `num_embeddings` first
+  (or `padding_idx` -1), since `padding_idx` must name a row of the table.
 
 A table of token ids made elsewhere carries no vocabulary size: it is not
 checked. Token tagging and language models build their vocabularies from the

@@ -366,11 +366,18 @@ TokenVocabularyCheck CheckTokenVocabulary(const TrainingConfiguration& config,
                         "num_embeddings to " + std::to_string(vocabulary->size) + " or more.";
     }
     if (padding >= 0 && padding != vocabulary->pad_id) {
+        const std::string pad = std::to_string(vocabulary->pad_id);
+        // padding_idx names a row of the table: a pad id past it cannot be
+        // named until the table has that row (the Embedding refuses it).
+        const std::string fix = vocabulary->pad_id < rows
+                                    ? "Set padding_idx to " + pad + "."
+                                    : "The pad id is past the Embedding's " + std::to_string(rows) +
+                                          " rows: set num_embeddings to " + std::to_string(vocabulary->pad_id + 1) +
+                                          " or more and padding_idx to " + pad + ", or padding_idx to -1.";
         check.warning = "Embedding " + name + " keeps row " + std::to_string(padding) +
-                        " at zero (padding_idx), and the Text Tokenizer pads with " +
-                        std::to_string(vocabulary->pad_id) + ": the padding is learned as a token and row " +
-                        std::to_string(padding) + " is a real token kept at zero. Set padding_idx to " +
-                        std::to_string(vocabulary->pad_id) + ".";
+                        " at zero (padding_idx), and the Text Tokenizer pads with " + pad +
+                        ": the padding is learned as a token and row " + std::to_string(padding) +
+                        " is a real token kept at zero. " + fix;
     }
     return check;
 }

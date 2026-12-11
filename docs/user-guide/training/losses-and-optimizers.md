@@ -114,7 +114,8 @@ the compile report and on the node.
 - Code export (PyTorch, TensorFlow, Keras, pycyxwiz) leaves out the same
   activation, so the exported script trains the model the Engine trains.
   TensorFlow and Keras write the cross-entropy with `from_logits=True` (raw
-  scores in).
+  scores in). The **Output** node is a marker: no export writes a layer for
+  it.
 
 ## Unbalanced classes
 

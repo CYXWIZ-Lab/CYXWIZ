@@ -223,6 +223,19 @@ void CheckPaddingWarned() {
     const auto config = Compiled(g);
     Check(HasIssue(config, cyxwiz::IssueLevel::Warning, g.embedding, "padding_idx"),
           "padding_idx 3 against the pad id 0 is warned" + IssuesText(config));
+    Check(HasIssue(config, cyxwiz::IssueLevel::Warning, g.embedding, "Set padding_idx to 0."),
+          "the warning advises the pad id 0 as padding_idx" + IssuesText(config));
+    // A pad id past the Embedding's rows: padding_idx cannot name it (the
+    // Embedding refuses a padding_idx outside its table), so the advice is
+    // to widen the table first, never to set padding_idx to the pad id alone.
+    cyxwiz::DataRegistry::Instance().RegisterArrowTable(TokenTable(50, 50), "token_vocabulary_pad_past");
+    const Graph past = MakeGraph("token_vocabulary_pad_past", "50", "3");
+    const auto past_config = Compiled(past);
+    Check(HasIssue(past_config, cyxwiz::IssueLevel::Warning, past.embedding, "padding_idx") &&
+              !HasIssue(past_config, cyxwiz::IssueLevel::Warning, past.embedding, "Set padding_idx to 50.") &&
+              HasIssue(past_config, cyxwiz::IssueLevel::Warning, past.embedding, "set num_embeddings to 51"),
+          "a pad id past the Embedding's 50 rows: the advice widens the table, not padding_idx 50 alone" +
+              IssuesText(past_config));
 }
 
 void CheckTokenizerCapWarned() {

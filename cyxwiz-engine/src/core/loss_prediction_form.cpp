@@ -180,18 +180,14 @@ LossFormCheck CheckLossPredictionForm(gui::NodeType loss_type,
                                       const LastPredictionOp& last_op,
                                       size_t output_width) {
     LossFormCheck out;
-    const bool checked = loss_type == gui::NodeType::CrossEntropyLoss || loss_type == gui::NodeType::FocalLoss ||
-                         loss_type == gui::NodeType::BCELoss || loss_type == gui::NodeType::BCEWithLogits ||
-                         loss_type == gui::NodeType::NLLLoss || IsContinuousLoss(loss_type) ||
-                         IsProbabilityMaskLoss(loss_type);
-    if (!checked || last_op.form == PredictionForm::Unknown) {
+    if (last_op.form == PredictionForm::Unknown) {
         out.verdict = LossFormVerdict::NoCheck;
         return out;
     }
-    const std::string loss = LossDisplayName(loss_type);
     const std::string op = Quoted(last_op);
 
-    // A Softmax over one value is always 1, whatever the loss.
+    // A Softmax over one value is always 1, whatever the loss (embedding
+    // losses and extension losses too).
     if (last_op.form == PredictionForm::Softmax && output_width == 1) {
         out.verdict = LossFormVerdict::Error;
         out.on_last_op = true;
@@ -200,6 +196,16 @@ LossFormCheck CheckLossPredictionForm(gui::NodeType loss_type,
                       "or no activation";
         return out;
     }
+
+    const bool checked = loss_type == gui::NodeType::CrossEntropyLoss || loss_type == gui::NodeType::FocalLoss ||
+                         loss_type == gui::NodeType::BCELoss || loss_type == gui::NodeType::BCEWithLogits ||
+                         loss_type == gui::NodeType::NLLLoss || IsContinuousLoss(loss_type) ||
+                         IsProbabilityMaskLoss(loss_type);
+    if (!checked) {
+        out.verdict = LossFormVerdict::NoCheck;
+        return out;
+    }
+    const std::string loss = LossDisplayName(loss_type);
 
     switch (loss_type) {
         case gui::NodeType::CrossEntropyLoss:

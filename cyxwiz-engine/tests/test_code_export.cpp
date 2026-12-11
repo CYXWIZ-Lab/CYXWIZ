@@ -654,7 +654,8 @@ void CheckSplitAndChainOnlyExports() {
 // leaves the last Softmax before Cross Entropy (and the last Sigmoid before
 // BCE with Logits) out of the trained model, and every export leaves it out
 // too, so the script trains the Engine's model (it trained a double softmax).
-Graph WithLastActivation(gui::NodeType activation, gui::NodeType loss_type, const std::string& units, bool branched) {
+Graph WithLastActivation(gui::NodeType activation, gui::NodeType loss_type, const std::string& units, bool branched,
+                         bool output_node = false) {
     Graph g;
     const int data = g.Add(gui::NodeType::DataInput, "Data", {{"shape", "[8]"}});
     int last = g.Add(gui::NodeType::Dense, "Hidden", {{"units", "16"}});
@@ -675,6 +676,11 @@ Graph WithLastActivation(gui::NodeType activation, gui::NodeType loss_type, cons
     g.Connect(head, act);
     g.Connect(act, loss);
     g.Connect(loss, opt);
+    if (output_node) {
+        // As the committed graphs place it: after the optimizer, a marker.
+        const int out = g.Add(gui::NodeType::Output, "Output");
+        g.Connect(opt, out);
+    }
     return g;
 }
 
@@ -717,6 +723,43 @@ void CheckLeftOutActivation() {
         cyxwiz::ExportGraphCode(branched.nodes, branched.links, cyxwiz::CodeFramework::PyTorch).code;
     Check(!Contains(forward(branched_torch), "softmax") && !Contains(branched_torch, "straight chain"),
           "PyTorch with branches: no softmax, the head's scores go to the loss");
+
+    // An Output node is a marker in every export: no layer of its own, so no
+    // second softmax and no extra Dense before the cross-entropy that takes
+    // raw scores (Keras wrote Dense(10, activation='softmax') for it).
+    const Graph with_output =
+        WithLastActivation(gui::NodeType::Softmax, gui::NodeType::CrossEntropyLoss, "3", false, true);
+    const auto lower = [](std::string text) {
+        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+        return text;
+    };
+    const std::string out_keras =
+        lower(cyxwiz::ExportGraphCode(with_output.nodes, with_output.links, cyxwiz::CodeFramework::Keras).code);
+    Check(!Contains(out_keras, "softmax") && !Contains(out_keras, "dense(10") && Contains(out_keras, "dense(3)") &&
+              Contains(out_keras, "sparsecategoricalcrossentropy(from_logits=true)"),
+          "Keras with an Output node: no layer for the Output, no softmax, the head's 3 scores to the loss");
+    const std::string out_tf =
+        lower(cyxwiz::ExportGraphCode(with_output.nodes, with_output.links, cyxwiz::CodeFramework::TensorFlow).code);
+    Check(!Contains(out_tf, "softmax") && !Contains(out_tf, "dense(10"),
+          "TensorFlow with an Output node: no layer for the Output, no softmax");
+    const std::string out_torch =
+        cyxwiz::ExportGraphCode(with_output.nodes, with_output.links, cyxwiz::CodeFramework::PyTorch).code;
+    Check(Contains(out_torch, "nn.CrossEntropyLoss(") && !Contains(forward(out_torch), "softmax") &&
+              !Contains(out_torch, "Linear(10)") && !Contains(out_torch, ", 10, bias"),
+          "PyTorch with an Output node: no layer for the Output, no softmax");
+    const std::string out_cx =
+        lower(cyxwiz::ExportGraphCode(with_output.nodes, with_output.links, cyxwiz::CodeFramework::PyCyxWiz).code);
+    Check(!Contains(out_cx, "softmax") && !Contains(out_cx, "out_features=10"),
+          "PyCyxWiz with an Output node: no layer for the Output, no softmax");
+
+    // A caller that compiled the graph passes the left-out node; the export
+    // then takes it as given and does not compile again (here: none left out,
+    // so the Softmax stays).
+    cyxwiz::CodeExportOptions compiled;
+    compiled.output_activation_left_out_node_id = -1;
+    Check(Contains(forward(cyxwiz::ExportGraphCode(ce.nodes, ce.links, cyxwiz::CodeFramework::PyTorch, compiled).code),
+                   "softmax"),
+          "the export takes the caller's compiled left-out node (-1: the Softmax stays)");
 }
 
 // Cyx Transformer Decoder (TOFIX124): with repeat > 1 the PyTorch export

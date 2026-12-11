@@ -6,6 +6,7 @@
 #include "normalize_statistics.h"
 #include "sample_split.h"
 #include "count_text.h"
+#include "class_label_range.h"
 #include "classification_decision.h"
 #include "loss_prediction_form.h"
 #include "training_batcher_setup.h"
@@ -7118,23 +7119,22 @@ void WarnEmbeddingBelowTokenizerCap(TrainingConfiguration& config, const std::ve
 
 // An image folder's classes against the model's class outputs (TOFIX242
 // 2.7c): more classes than outputs, or other than two for a binary loss, is
-// refused when the run starts; said here, on the Data Input.
+// refused when the run starts (the one-hot width check; for a binary loss
+// ItemRoleTransform, with the same message); said here, on the Data Input.
 void CheckImageClassesAgainstOutputs(TrainingConfiguration& config, const gui::MLNode& dataset_node) {
     const auto& names = config.image_split.class_names;
     if (!config.image_split.known || names.empty()) return;
+    if (UsesScalarBinaryTargets(config.loss_type)) {
+        const std::string refusal = BinaryLossClassCountRefusal("'" + dataset_node.name + "'", names);
+        if (!refusal.empty())
+            AddIssue(config, IssueLevel::Error, refusal, dataset_node.id, dataset_node.name,
+                     errors::Data::ClassLabelMismatch);
+        return;
+    }
     std::string listed;
     for (size_t c = 0; c < names.size() && c < 6; ++c) listed += (c ? ", " : "") + names[c];
     if (names.size() > 6) listed += " ...";
     const std::string classes = std::to_string(names.size()) + " classes (" + listed + ")";
-    if (UsesScalarBinaryTargets(config.loss_type)) {
-        if (names.size() != 2) {
-            AddIssue(config, IssueLevel::Error,
-                     "'" + dataset_node.name + "' holds " + classes + ", and a binary loss (BCE) takes 2: use Cross "
-                     "Entropy with " + std::to_string(names.size()) + " outputs, or keep two classes",
-                     dataset_node.id, dataset_node.name, errors::Data::ClassLabelMismatch);
-        }
-        return;
-    }
     const size_t outputs = RunClassOutputs(config);
     if (UsesClassIndexTargets(config.loss_type) && outputs > 0 && names.size() > outputs) {
         AddIssue(config, IssueLevel::Error,

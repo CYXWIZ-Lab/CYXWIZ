@@ -111,6 +111,9 @@ audio:
   One-Hot node only states the class count). With **mixup** or **cutmix**,
   Cross Entropy trains on the mixed class shares instead.
 - A binary loss (BCE, BCE with logits) trains on the 0 or 1 of each row.
+  Image and audio class folders (or a labels file's classes) must then be
+  exactly two: other than two is refused when the run starts, for audio as
+  for images, with the message the compile shows on an image Data Input.
 - A regression loss (MSE, L1, Smooth L1, Huber) trains on the values. On
   images and audio it reads the numbers of the labels CSV: ages `7`, `21`
   and `35` are the targets 7, 21 and 35. Class folders named by numbers

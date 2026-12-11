@@ -11,6 +11,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace cyxwiz {
 
@@ -38,6 +39,22 @@ inline int WholeClassLabel(const char* batcher, const std::string& column, float
 
 inline void CheckClassLabelInWidth(const char* batcher, int64_t label, size_t num_classes) {
     if (label < 0 || static_cast<uint64_t>(label) >= num_classes) ThrowClassLabelOutsideWidth(batcher, label, num_classes);
+}
+
+// A binary loss (BCE, BCE with Logits) reads one target per item, 0 or 1, so
+// a dataset whose classes come from its structure (image or audio class
+// folders, a labels file) must hold exactly two: with three, the third class
+// would train as the target 2. One message for the compile (on the Data
+// Input) and the run start (ItemRoleTransform); empty when there are two.
+// `holder` names the data ("'Images'", "the audio dataset").
+inline std::string BinaryLossClassCountRefusal(const std::string& holder, const std::vector<std::string>& class_names) {
+    if (class_names.size() == 2) return {};
+    std::string listed;
+    for (size_t c = 0; c < class_names.size() && c < 6; ++c) listed += (c ? ", " : "") + class_names[c];
+    if (class_names.size() > 6) listed += " ...";
+    const std::string count = std::to_string(class_names.size());
+    return holder + " holds " + count + " classes (" + listed + "), and a binary loss (BCE) takes 2: use Cross "
+           "Entropy with " + count + " outputs, or keep two classes";
 }
 
 }  // namespace cyxwiz

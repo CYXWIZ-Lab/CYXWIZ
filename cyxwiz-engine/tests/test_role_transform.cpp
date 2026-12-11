@@ -719,6 +719,57 @@ void TestMediaRegression(const fs::path& work, const json& fixture) {
     }
 }
 
+// A binary loss (BCE, BCE with Logits) reads each item's class number as its
+// 0 / 1 target: class folders other than two are refused when the run
+// starts, with the compile's message (graph_compiler's image check). Before,
+// audio trained on the targets 0 / 1 / 2 with no word, and images were
+// refused only at compile.
+void TestBinaryLossNeedsTwoClasses(const fs::path& work) {
+    const fs::path root = work / "three_audio";
+    for (const char* name : {"class_a", "class_b", "class_c"})
+        for (int i = 0; i < 2; ++i) WriteClip(root / name / (std::string(name) + std::to_string(i) + ".wav"), i);
+    cyxwiz::DataRegistry::AudioDatasetEntry three;
+    three.folder_path = root.string();
+    three.labeled_subdirs = true;
+    three.target_sr = 8000;
+    three.max_duration = 0.016f;
+    three.num_samples = 6;
+    three.num_classes = 3;
+    three.class_names = {"class_a", "class_b", "class_c"};
+
+    auto config = MediaConfig("three_audio", gui::NodeType::BCEWithLogits);
+    config.loss_params.clear();
+    AudioFeatures(config);
+    config.output_size = 1;
+    config.layers.back().units = 1;
+    std::string refusal;
+    try {
+        auto batcher = cyxwiz::MakeAudioTrainingBatcher(three, config, 6, cyxwiz::AudioTrainingSplit(config));
+        batcher->Reset();
+        refusal = "built; targets " + Shown(ValuesOf(batcher->GetNextBatch().labels));
+    } catch (const std::exception& e) {
+        refusal = e.what();
+    }
+    Check(refusal.find("audio dataset holds 3 classes (class_a, class_b, class_c)") != std::string::npos &&
+              refusal.find("binary loss (BCE) takes 2") != std::string::npos,
+          "three audio class folders + BCE with Logits are refused at the run start, as the compile says (got '" +
+              refusal + "')");
+
+    // Two classes: the targets are 0 and 1.
+    std::string two;
+    try {
+        auto batcher =
+            cyxwiz::MakeAudioTrainingBatcher(FiveToOneClips(work), config, 6, cyxwiz::AudioTrainingSplit(config));
+        batcher->Reset();
+        const auto values = ValuesOf(batcher->GetNextBatch().labels);
+        for (const double v : values)
+            if (v != 0.0 && v != 1.0) two = "a target " + std::to_string(v);
+    } catch (const std::exception& e) {
+        two = e.what();
+    }
+    Check(two.empty(), "two audio class folders + BCE with Logits train on 0 / 1 (got '" + two + "')");
+}
+
 // Q20: a supplied Validation table not joined to the training rows gets the
 // Train target transform (a fitted StandardScaler on the target): its raw
 // 110 / 90 read 1 / -1, as the Train rows the step scaled.
@@ -855,6 +906,7 @@ int main() {
     TestSmokeRunTable();
     TestStratifiedRegressionSplit(work);
     TestSuppliedRoleGetsTargetTransform(work);
+    TestBinaryLossNeedsTwoClasses(work);
     TestNoTransformRefuses();
     TestRunsTrain(work);
 

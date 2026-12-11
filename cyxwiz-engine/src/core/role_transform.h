@@ -94,7 +94,9 @@ RoleTransform BuildRoleTransform(const TrainingConfiguration& config, std::share
 // `class_names` (in class order): a continuous loss reads each class's name
 // as its number (an image CSV's ages 7 / 21 / 35, owner Q18). Throws
 // std::runtime_error, naming the loss and `data_kind`, when a name is no
-// number (class folders) or the model has more than one output to fill.
+// number (class folders) or the model has more than one output to fill; and
+// when a binary loss (BCE) reads other than two classes
+// (BinaryLossClassCountRefusal, the compile's message).
 RoleTransform ItemRoleTransform(const TrainingConfiguration& config, std::shared_ptr<const LabelPolicy> labels,
                                 const std::vector<std::string>& class_names, const std::string& data_kind);
 

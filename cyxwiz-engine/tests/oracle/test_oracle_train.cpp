@@ -432,6 +432,7 @@ cyxwiz::GraphCodeExport Export(const ZooModel& model) {
     cyxwiz::GraphCompiler compiler;
     cyxwiz::TrainingConfiguration config = compiler.Compile(model.nodes, model.links, true);
     ApplyTokenContract(model, config);
+    options.output_activation_left_out_node_id = config.output_activation_left_out_node_id;
     cyxwiz::AddSequenceLengthsToExport(config, options);
     return cyxwiz::ExportGraphCode(model.nodes, model.links, cyxwiz::CodeFramework::PyTorch, options);
 }

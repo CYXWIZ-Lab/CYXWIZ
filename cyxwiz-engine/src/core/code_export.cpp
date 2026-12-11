@@ -417,9 +417,16 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
         return out;
     }
     // The model the Engine trains: without the activation the loss applies
-    // itself (loss_prediction_form.h), which the compiler decides.
-    left_out_node_id_ = GraphCompiler{}.Compile(nodes_, links_, /*allow_unloaded_data=*/true)
-                            .output_activation_left_out_node_id;
+    // itself (loss_prediction_form.h), which the compiler decides; a caller
+    // that compiled the graph already passes it.
+    if (options_.output_activation_left_out_node_id) {
+        left_out_node_id_ = *options_.output_activation_left_out_node_id;
+    } else {
+        left_out_node_id_ = GraphCompiler{}
+                                .Compile(nodes_, links_, /*allow_unloaded_data=*/true,
+                                         GraphCompiler::Purpose::ModelImport)
+                                .output_activation_left_out_node_id;
+    }
     sorted_ids.erase(std::remove(sorted_ids.begin(), sorted_ids.end(), left_out_node_id_), sorted_ids.end());
     modules_.clear();
     switch (framework) {
@@ -2045,6 +2052,10 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
         const MLNode* node = FindNodeById(node_id);
         if (!node) continue;
 
+        // Output nodes are markers, as in the other exports: no layer (the
+        // model's last layer gives the scores the loss reads).
+        if (node->type == NodeType::Output || node->type == NodeType::SequenceTagOutput) continue;
+
         if (node->type == NodeType::PluginCustom) {
             simulation_comments += cyxwiz::SimulationNodeCodeComment(*node, "keras", "");
             continue;
@@ -3122,20 +3133,6 @@ std::string GraphCodeExporter::NodeTypeToKerasLayer(const MLNode& node) {
                    GetParamOrAliases(node, {"eps", "epsilon"}, "1e-5") +
                    ", momentum=(1.0 - " +
                    GetParamOrDefault(node, "momentum", "0.1") + "))";
-            break;
-
-        case NodeType::Output: {
-            std::string units = "10";
-            auto it = node.parameters.find("units");
-            if (it != node.parameters.end()) {
-                units = it->second;
-            }
-            code = "layers.Dense(" + units + ", activation='softmax')";
-            break;
-        }
-
-        case NodeType::SequenceTagOutput:
-            code = "# SequenceTagOutput marker";
             break;
 
         case NodeType::MultiHeadAttention: {

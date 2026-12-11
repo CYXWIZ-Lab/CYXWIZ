@@ -59,7 +59,7 @@ struct LossFormCheck {
 std::string LossDisplayName(gui::NodeType loss_type);
 
 // One cell of the table. output_width is the model's output width (0 when
-// unknown); a Softmax over one value is refused for every checked loss.
+// unknown); a Softmax over one value is refused for every loss.
 LossFormCheck CheckLossPredictionForm(gui::NodeType loss_type,
                                       const LastPredictionOp& last_op,
                                       size_t output_width);

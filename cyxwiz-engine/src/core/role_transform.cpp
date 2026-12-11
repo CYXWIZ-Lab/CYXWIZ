@@ -86,6 +86,12 @@ std::string RoleTransformChange(const RoleTransform& trained, const RoleTransfor
 RoleTransform ItemRoleTransform(const TrainingConfiguration& config, std::shared_ptr<const LabelPolicy> labels,
                                 const std::vector<std::string>& class_names, const std::string& data_kind) {
     RoleTransform transform = BuildRoleTransform(config, std::move(labels));
+    // A binary loss reads each item's class number as its 0 / 1 target: two
+    // classes, or the run would train a third class as the target 2.
+    if (UsesScalarBinaryTargets(config.loss_type) && !UsesContinuousTargetMetrics(config) && !class_names.empty()) {
+        const std::string refusal = BinaryLossClassCountRefusal("the " + data_kind + " dataset", class_names);
+        if (!refusal.empty()) throw std::runtime_error(refusal);
+    }
     if (transform.form != TargetForm::Float || !UsesContinuousTargetMetrics(config)) return transform;
     // One number per item: the labels give one value each.
     if (transform.target_width > 1)

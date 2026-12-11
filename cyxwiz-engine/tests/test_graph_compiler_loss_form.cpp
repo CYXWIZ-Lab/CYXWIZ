@@ -268,10 +268,15 @@ void CheckTable() {
                   false, "probability masks");
     }
 
-    // Embedding losses: no form; a Softmax stays a layer.
+    // Embedding losses: no form; a Softmax stays a layer. A Softmax over one
+    // value is refused for them too: it is always 1, whatever the loss.
     CheckCell("Triplet after Dense", T::TripletLoss, 4, {}, Expect::Nothing, false, "");
     CheckCell("Triplet after Softmax", T::TripletLoss, 4, {T::Softmax}, Expect::Nothing, false, "");
     CheckCell("Contrastive after Sigmoid", T::ContrastiveLoss, 4, {T::Sigmoid}, Expect::Nothing, false, "");
+    for (const T loss : {T::TripletLoss, T::ContrastiveLoss, T::CosineEmbeddingLoss}) {
+        const std::string n = "embedding loss " + std::to_string(static_cast<int>(loss));
+        CheckCell(n + " after Softmax over 1", loss, 1, {T::Softmax}, Expect::Error, true, "always 1");
+    }
 
     // An op outside the table (a tensor op) gets no check.
     CheckCell("NLL after Tensor Exp", T::NLLLoss, 3, {T::TensorExp}, Expect::Nothing, false, "");
