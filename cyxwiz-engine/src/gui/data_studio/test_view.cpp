@@ -1146,7 +1146,6 @@ void TestView::RenderComparison() {
 
 void TestView::RenderFooter(const TestingMetrics& m) {
     const ui::Tokens& t = ui::CurrentTokens();
-    (void)m;
     ImGui::Dummy(ImVec2(0.0f, 2.0f));
     ui::FlowRow row;
     row.Next(ui::ButtonWidth("Export CSV...", ui::ButtonSize::Small));
@@ -1162,6 +1161,14 @@ void TestView::RenderFooter(const TestingMetrics& m) {
     if (latest) {
         row.Next(ui::ButtonWidth("Clear", ui::ButtonSize::Small));
         if (ui::DangerButton("Clear", true, nullptr, ui::ButtonSize::Small)) ImGui::OpenPopup("Clear the latest test?");
+    }
+    if (open_decision_boundary && latest && !m.regression_mode) {
+        // D-d: the trained network's classes over two input columns, this test's rows on top.
+        row.Next(ImGui::CalcTextSize("Decision boundary").x);
+        if (ui::LinkButton("Decision boundary")) open_decision_boundary();
+        if (ImGui::IsItemHovered())
+            ui::Tooltip("Opens the Model window on Decision boundary: the trained network's classes over two of its "
+                        "input columns, with this test's rows on top and the wrong ones ringed.");
     }
     if (run_test && latest) {
         row.Next(ui::ButtonWidth("Run test again", ui::ButtonSize::Regular));

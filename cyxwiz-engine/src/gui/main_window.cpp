@@ -1374,6 +1374,9 @@ MainWindow::MainWindow()
         test->explain_sample = [this](int sample) {
             if (model_panel_) model_panel_->ExplainSample(sample);
         };
+        test->open_decision_boundary = [this]() {
+            if (model_panel_) model_panel_->Open("decision_boundary");
+        };
         // Results > Test's Keep: merges a threshold or a calibration into the
         // model's kept decision; an empty part with neither forgets it.
         test->kept_decision = []() -> std::optional<cyxwiz::ModelDecision> {

@@ -207,6 +207,41 @@ NetworkOutput PlanNetworkOutput(const std::vector<gui::MLNode>& nodes, const std
     return out;
 }
 
+const char* const kCanvasBoundaryChangedRefusal =
+    "The graph on the canvas changed after this model was trained: train it again, then put the plot on the canvas.";
+
+CanvasBoundaryPlot DecideCanvasBoundaryPlot(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                                            const std::string& model_fingerprint, const std::string& graph_fingerprint) {
+    CanvasBoundaryPlot d;
+    if (model_fingerprint.empty() || model_fingerprint != graph_fingerprint) {
+        d.message = kCanvasBoundaryChangedRefusal;
+        return d;
+    }
+    const NetworkOutput output = PlanNetworkOutput(nodes, links);
+    if (output.layer_id < 0) {
+        d.message = "The graph on the canvas has no network output (a layer linked into a loss or into Output) to put a "
+                    "Plot on.";
+        return d;
+    }
+    d.layer_id = output.layer_id;
+    d.layer_name = output.layer_name;
+    for (const auto& link : links) {
+        if (link.from_node != output.layer_id) continue;
+        const auto plot = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& n) {
+            return n.id == link.to_node && n.type == gui::NodeType::Plot;
+        });
+        if (plot == nodes.end()) continue;
+        d.action = CanvasBoundaryPlot::Action::Reuse;
+        d.plot_id = plot->id;
+        d.plot_name = plot->name;
+        d.message = "The Plot node \"" + plot->name + "\" already reads \"" + output.layer_name +
+                    "\": it is selected on the canvas.";
+        return d;
+    }
+    d.action = CanvasBoundaryPlot::Action::Add;
+    return d;
+}
+
 NodeResultPlan PlanNodeResult(int plot_node_id, const std::vector<gui::MLNode>& nodes,
                               const std::vector<gui::NodeLink>& links,
                               const std::function<bool(const std::string&)>& dataset_loaded) {

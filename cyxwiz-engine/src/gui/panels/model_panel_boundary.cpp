@@ -71,6 +71,7 @@ void ModelPanel::PlanDecisionBoundary(bool fresh) {
     boundary_ = std::move(planned);
     boundary_model_ = model_node;
     boundary_problem_.clear();
+    boundary_note_.clear();
     if (!boundary_.trained || !boundary_.refusal.empty()) {
         boundary_plot_.reset();  // stops a drawing and waits for it
         return;
@@ -116,8 +117,28 @@ void ModelPanel::DrawBoundaryHeader() {
     ImGui::PopTextWrapPos();
     ui::FlowRow row;
     row.Next(ui::ButtonWidth("Refresh", ui::ButtonSize::Small));
-    if (ui::SecondaryButton("Refresh##boundary_refresh")) PlanDecisionBoundary(true);
+    if (ui::SecondaryButton("Refresh##boundary_refresh", true, nullptr, ui::ButtonSize::Small)) PlanDecisionBoundary(true);
     if (ImGui::IsItemHovered()) ui::Tooltip("Reads the model and its rows again and draws the boundary.");
+    if (node_editor_) {
+        const char* put = "Put it on the canvas as a Plot node";
+        row.Next(ImGui::CalcTextSize(put).x);
+        if (ui::LinkButton(put)) {
+            const plot::PlotSpec spec = boundary_plot_ ? boundary_plot_->Spec() : plot::PlotSpec{};
+            const std::string trained = TrainingManager::Instance().GetActiveModelInfo().graph_fingerprint;
+            boundary_note_failed_ = !node_editor_->AddDecisionBoundaryPlot(plot::SpecToJson(spec), trained, boundary_note_);
+        }
+        if (ImGui::IsItemHovered())
+            ui::Tooltip("Adds a Plot node reading the network's output layer, with this view's settings: it draws this "
+                        "boundary on the canvas and is saved with the graph. A Plot already reading that layer is "
+                        "selected instead.");
+    }
+    if (!boundary_note_.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, boundary_note_failed_ ? t.warning : t.success);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(boundary_note_.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+    }
     cyxwiz::plot::DrawNetworkBanner(plot::NetworkBannerFor(true, boundary_.changed, boundary_.tested), {}, boundary_train_,
                                     boundary_run_test_);
 }

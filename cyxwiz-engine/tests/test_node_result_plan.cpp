@@ -347,6 +347,34 @@ int main() {
                   "the network's output layer is the loss's first input");
         }
         {
+            // Put it on the canvas (slice S3, D-a and D-b).
+            using Action = CanvasBoundaryPlot::Action;
+            CanvasBoundaryPlot d = DecideCanvasBoundaryPlot(g, l, "trained", "trained");
+            Check(d.action == Action::Reuse && d.plot_id == 106 && d.layer_id == 104 &&
+                      d.message == "The Plot node \"Network boundary\" already reads \"Dense 2\": it is selected on the canvas.",
+                  "a Plot already on the output layer is reused: " + d.message);
+            auto no_plot = l;
+            no_plot.pop_back();  // the Plot's link
+            d = DecideCanvasBoundaryPlot(g, no_plot, "trained", "trained");
+            Check(d.action == Action::Add && d.layer_id == 104 && d.layer_name == "Dense 2" && d.plot_id == -1,
+                  "no Plot on the output layer: one is added reading it");
+            auto other_reader = no_plot;
+            other_reader.push_back(Link(210, relu, 0, plot_node, 0));  // a Plot on a middle layer is another plot
+            Check(DecideCanvasBoundaryPlot(g, other_reader, "trained", "trained").action == Action::Add,
+                  "a Plot on another layer is not reused");
+            d = DecideCanvasBoundaryPlot(g, no_plot, "trained", "edited");
+            Check(d.action == Action::Refuse &&
+                      d.message == "The graph on the canvas changed after this model was trained: train it again, then "
+                                   "put the plot on the canvas.",
+                  "the canvas changed after training: refused (D-a)");
+            Check(DecideCanvasBoundaryPlot(g, no_plot, "", "").action == Action::Refuse,
+                  "a model without a fingerprint is refused");
+            auto no_output = no_plot;
+            no_output.erase(no_output.begin() + 4);  // the loss's link: no network output
+            d = DecideCanvasBoundaryPlot(g, no_output, "trained", "trained");
+            Check(d.action == Action::Refuse && d.layer_id == -1 && !d.message.empty(), "no network output: refused");
+        }
+        {
             // A scaler between the Data Input and the Data Loader: the rows
             // are its output, in its units.
             auto scaled_g = g;

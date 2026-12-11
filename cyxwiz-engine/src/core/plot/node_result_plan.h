@@ -120,6 +120,25 @@ struct NetworkOutput {
 NetworkOutput PlanNetworkOutput(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                                 int from = -1);
 
+// The Model window's "Put it on the canvas as a Plot node" (TOFIX134 S3,
+// D-a and D-b): refused when the canvas graph is not the one the model was
+// trained on (`model_fingerprint` against `graph_fingerprint`; a Plot added
+// then would draw a model that is not the graph's) or has no network
+// output; a Plot already reading the output layer is reused (selected, not
+// added twice); else a Plot is added reading the output layer.
+struct CanvasBoundaryPlot {
+    enum class Action { Refuse, Reuse, Add };
+    Action action = Action::Refuse;
+    int layer_id = -1;
+    std::string layer_name;
+    int plot_id = -1;  // Reuse: the Plot reading the layer
+    std::string plot_name;
+    std::string message;  // Refuse and Reuse: what the user is told
+};
+extern const char* const kCanvasBoundaryChangedRefusal;
+CanvasBoundaryPlot DecideCanvasBoundaryPlot(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                                            const std::string& model_fingerprint, const std::string& graph_fingerprint);
+
 // `dataset_loaded(name)` says whether a dataset is in memory (Arrow). A
 // Dashboard node reads tables only: it never gets the Images state.
 NodeResultPlan PlanNodeResult(int plot_node_id, const std::vector<gui::MLNode>& nodes,

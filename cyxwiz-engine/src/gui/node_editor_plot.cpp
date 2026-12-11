@@ -11,6 +11,7 @@
 #include "dashboard/dashboard_links.h"
 #include "dashboard/dashboard_window.h"
 #include "../core/dashboard/dashboard_model.h"
+#include "../core/explore_presentation.h"
 #include "subgraph_document.h"
 #include "ui_buttons.h"
 #include "ui_tokens.h"
@@ -229,6 +230,27 @@ void NodeEditor::PlotNodeInput(int plot_id, int source_id) {
         const auto& g = PlotGraph();
         plot_lane_->Refresh(plot_id, g.nodes, g.links, task_owner_token_);
     }
+}
+
+bool NodeEditor::AddDecisionBoundaryPlot(const std::string& spec_json, const std::string& model_fingerprint,
+                                         std::string& message) {
+    using Action = cyxwiz::plot::CanvasBoundaryPlot::Action;
+    const auto d = cyxwiz::plot::DecideCanvasBoundaryPlot(nodes_, links_, model_fingerprint, ModelFingerprint(nodes_, links_));
+    message = d.message;
+    if (d.action == Action::Refuse) return false;
+    if (d.action == Action::Reuse) {
+        FocusNode(d.plot_id, true);  // D-b: selected, framed, Studio forward
+        return true;
+    }
+    // D-c: added as Data Studio's Keep as Plot node adds one; the new node is
+    // selected and framed once drawn, and Studio comes forward (its window
+    // opens when the user opens the node).
+    const std::string name = "Plot: Decision boundary";
+    RequestBranchAfter(d.layer_id, NodeType::Plot, {{"plot_spec", spec_json}}, name);
+    Raise();
+    message = "Added the Plot node \"" + name + "\" reading \"" + d.layer_name + "\" (Ctrl+Z on the canvas undoes it). " +
+              cyxwiz::explore_view::BranchAddedNote();
+    return true;
 }
 
 void NodeEditor::DrawPlotNodeHeader(int node_id) {

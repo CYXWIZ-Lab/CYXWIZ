@@ -762,6 +762,14 @@ public:
     // a model and what a checkpoint load, Run Test, the Plot node and the
     // Model window compare it with.
     std::string ModelFingerprint(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) const;
+    // Model window > Decision boundary's "Put it on the canvas as a Plot
+    // node" (TOFIX134 S3): a Plot drawing `spec_json`, reading the canvas
+    // graph's output layer beside what already reads it (undoable), selected
+    // with CyxWiz Studio brought forward; a Plot already reading that layer
+    // is selected instead. Refused when the canvas graph is not the one the
+    // model (`model_fingerprint`) was trained on. `message` says what was
+    // done or why not; false when nothing was done.
+    bool AddDecisionBoundaryPlot(const std::string& spec_json, const std::string& model_fingerprint, std::string& message);
     // The graph the Plot and Dashboard nodes read (TOFIX148), and the Model
     // window's Decision boundary: Preparation Recipes lowered to their steps,
     // as the Data Pipeline runs them, so a plot can read a recipe's result.

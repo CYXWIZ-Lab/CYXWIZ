@@ -174,6 +174,8 @@ private:
     int64_t boundary_rows_ = 0;
     std::string boundary_read_at_;
     std::string boundary_problem_;  // that table is not loaded
+    std::string boundary_note_;     // Put it on the canvas: what was done or why not
+    bool boundary_note_failed_ = false;
     double boundary_planned_at_ = -1.0;
     std::function<void()> boundary_train_, boundary_run_test_;
     std::function<void(const std::string&)> boundary_open_dataset_;
