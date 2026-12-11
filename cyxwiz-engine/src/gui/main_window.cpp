@@ -3761,7 +3761,8 @@ void MainWindow::StartTrialsFromGraph(SearchRunner runner, std::vector<MLNode> n
         not_started("Not started: " + why + ".");
         return;
     }
-    marked_launch_ = MarkedLaunch{what, MakeTrialsDispatch(nodes, links, begin, not_started), not_started};
+    marked_launch_ = MarkedLaunch{what, MakeTrialsDispatch(nodes, links, begin, not_started), not_started,
+                                  runner != SearchRunner::Architecture};
     StartTrainingFromGraph(nodes, links);
 }
 
@@ -3986,8 +3987,10 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         cyxwiz::GraphCompiler compiler;
         cyxwiz::TrainingConfiguration config = compiler.Compile(nodes, links);
         // Kept with the trained model: a later edit shows it out of date. The
-        // graph with its recipes lowered, as the Plot node compares it.
-        config.graph_fingerprint = node_editor_ ? node_editor_->ModelFingerprint(nodes, links) : std::string();
+        // graph with its recipes lowered, as the Plot node compares it; an
+        // architecture search's graph is not the canvas's (none of its recipes).
+        const bool editor_graph = !marked || marked->editor_graph;
+        config.graph_fingerprint = node_editor_ ? node_editor_->ModelFingerprint(nodes, links, editor_graph) : std::string();
 
         if (!config.is_valid) {
             // Defensive - should be unreachable because BuildCompileResult
@@ -5906,7 +5909,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     if (active_model_info.origin ==
             cyxwiz::ActiveModelOrigin::LoadedCheckpoint &&
         !active_model_info.graph_fingerprint.empty()) {
-        if (!node_editor_ || node_editor_->ModelFingerprint(nodes, links) != active_model_info.graph_fingerprint) {
+        if (!node_editor_ || node_editor_->ModelFingerprint(nodes, links, true) != active_model_info.graph_fingerprint) {
             ShowOperationError("Cannot run test",
                 "The graph changed after the checkpoint was loaded (any edit, including "
                 "a Data Input file, counts). Load the checkpoint again with this graph open, "
@@ -6503,7 +6506,7 @@ void MainWindow::LoadCheckpointForTesting() {
         return;
     }
 
-    const std::string graph_fingerprint = node_editor_ ? node_editor_->ModelFingerprint(nodes, links) : std::string();
+    const std::string graph_fingerprint = node_editor_ ? node_editor_->ModelFingerprint(nodes, links, true) : std::string();
     const std::string selected_path = *selected;
     const cyxwiz::StepRunRoots step_roots{project.GetProjectRoot(), project.GetArtifactsPath(),
                                           project.GetExportsPath(), project.GetIngestionCachePath()};

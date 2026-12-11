@@ -212,6 +212,9 @@ private:
         std::string what;  // "Cross-validation", for the log
         ::gui::GraphTrainingDispatch dispatch;
         std::function<void(const std::string&)> not_started;  // it stopped before its dispatch: why
+        // The graph launched is the canvas's (its recipes count in the model
+        // fingerprint); false: an architecture search's graph.
+        bool editor_graph = true;
     };
     std::optional<MarkedLaunch> marked_launch_;
     void EndMarkedLaunch(const std::string& why);

@@ -151,8 +151,11 @@ const NodeEditor::PlotLaneGraph& NodeEditor::PlotGraph(bool fresh) {
     return g;
 }
 
-std::string NodeEditor::ModelFingerprint(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) const {
-    return detail::EditorModelFingerprint(nodes, links, subgraphs_);
+std::string NodeEditor::ModelFingerprint(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                         bool editor_graph) const {
+    static const std::vector<SubgraphData> kNone;
+    const std::vector<SubgraphData>& subgraphs = editor_graph ? subgraphs_ : kNone;  // both lvalues: no copy
+    return detail::EditorModelFingerprint(nodes, links, subgraphs);
 }
 
 NodeEditor::PlotImageInfo NodeEditor::PlotImageInfoOf(int node_id) const {
@@ -240,7 +243,7 @@ bool NodeEditor::AddDecisionBoundaryPlot(const std::string& spec_json, const std
     std::vector<int> plot_pending_after;
     for (const auto& request : pending_steps_after_)
         if (request.branch && request.type == NodeType::Plot) plot_pending_after.push_back(request.after);
-    const auto d = cyxwiz::plot::DecideCanvasBoundaryPlot(nodes_, links_, model_fingerprint, ModelFingerprint(nodes_, links_),
+    const auto d = cyxwiz::plot::DecideCanvasBoundaryPlot(nodes_, links_, model_fingerprint, ModelFingerprint(nodes_, links_, true),
                                                           plot_pending_after);
     message = d.message;
     if (d.action == Action::Refuse) return false;

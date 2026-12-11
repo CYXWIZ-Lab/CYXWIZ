@@ -756,12 +756,16 @@ public:
     // Select a node in the canvas and frame it into view; `raise` brings
     // CyxWiz Studio forward (false: framed when it next shows).
     void FocusNode(int node_id, bool raise = true);
-    // The model fingerprint of `nodes` / `links` (this editor's graph or a
-    // copy of it) with its Preparation Recipes lowered to their steps
-    // (subgraph_document.h EditorModelFingerprint): what training keeps with
-    // a model and what a checkpoint load, Run Test, the Plot node and the
-    // Model window compare it with.
-    std::string ModelFingerprint(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) const;
+    // The model fingerprint of `nodes` / `links` with their Preparation
+    // Recipes lowered to their steps (subgraph_document.h
+    // EditorModelFingerprint): what training keeps with a model and what a
+    // checkpoint load, Run Test, the Plot node and the Model window compare it
+    // with. `editor_graph`: the graph is this editor's (or a copy of it), whose
+    // recipes are this editor's; false for a graph that is not (an
+    // architecture search's), fingerprinted without them, never lowered
+    // against the canvas's recipes.
+    std::string ModelFingerprint(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                 bool editor_graph) const;
     // Model window > Decision boundary's "Put it on the canvas as a Plot
     // node" (TOFIX134 S3): a Plot drawing `spec_json`, reading the canvas
     // graph's output layer beside what already reads it (undoable), selected
