@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <map>
 #include <mutex>
+#include <set>
 
 namespace cyxwiz {
 
@@ -224,6 +226,93 @@ std::string LatestFittedState(int node_id, NodeType type) {
 void ForgetLatestFittedStates() {
     std::lock_guard<std::mutex> lock(LatestMutex());
     Latest().clear();
+}
+
+namespace {
+
+namespace fs = std::filesystem;
+
+// The session's saved values files.
+struct SavedStates {
+    std::mutex mutex;
+    std::multiset<std::string> busy_runs;      // run folders of runs in progress
+    std::map<std::string, std::string> latest; // "<artifacts>/preprocessing|<file name>" -> its latest file
+    std::map<std::string, int> holds;
+    std::set<std::string> named;               // named by a node as its State file: never deleted
+    std::set<std::string> waiting;             // replaced, deleted when nothing keeps them any more
+};
+
+SavedStates& Saved() {
+    static SavedStates saved;
+    return saved;
+}
+
+std::string PathKey(const std::string& path) { return fs::path(path).lexically_normal().generic_string(); }
+
+// Deletes a replaced file (and its run folder when left empty) unless
+// something keeps it; it then waits.
+void DeleteReplaced(SavedStates& s, const std::string& path) {
+    const std::string folder = PathKey(fs::path(path).parent_path().string());
+    if (s.named.count(path)) {
+        s.waiting.erase(path);
+        return;
+    }
+    if (s.busy_runs.count(folder) || s.holds.count(path)) {
+        s.waiting.insert(path);
+        return;
+    }
+    s.waiting.erase(path);
+    std::error_code error;
+    fs::remove(path, error);
+    if (fs::is_directory(folder, error) && fs::is_empty(folder, error)) fs::remove(folder, error);
+}
+
+}  // namespace
+
+void BeginFittedStateRun(const std::string& run_folder) {
+    auto& s = Saved();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    s.busy_runs.insert(PathKey(run_folder));
+}
+
+void EndFittedStateRun(const std::string& run_folder, const std::vector<std::string>& saved,
+                       const std::vector<std::string>& named) {
+    auto& s = Saved();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    if (const auto it = s.busy_runs.find(PathKey(run_folder)); it != s.busy_runs.end()) s.busy_runs.erase(it);
+    for (const auto& path : named)
+        if (!path.empty()) s.named.insert(PathKey(path));
+    for (const auto& file : saved) {
+        const std::string path = PathKey(file);
+        const fs::path p(path);
+        const std::string key = p.parent_path().parent_path().generic_string() + "|" + p.filename().generic_string();
+        auto& latest = s.latest[key];
+        const std::string replaced = latest;
+        latest = path;
+        if (!replaced.empty() && replaced != path) DeleteReplaced(s, replaced);
+    }
+    // Files that waited on a run that has now ended.
+    const std::set<std::string> waiting = s.waiting;
+    for (const auto& path : waiting) DeleteReplaced(s, path);
+}
+
+std::shared_ptr<void> HoldFittedStateFile(const std::string& file) {
+    if (file.empty()) return nullptr;
+    const std::string path = PathKey(file);
+    {
+        auto& s = Saved();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        ++s.holds[path];
+    }
+    return std::shared_ptr<void>(nullptr, [path](void*) {
+        auto& s = Saved();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        const auto it = s.holds.find(path);
+        if (it == s.holds.end()) return;
+        if (--it->second > 0) return;
+        s.holds.erase(it);
+        if (s.waiting.count(path)) DeleteReplaced(s, path);
+    });
 }
 
 }  // namespace cyxwiz

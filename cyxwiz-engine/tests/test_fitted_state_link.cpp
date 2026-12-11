@@ -375,6 +375,9 @@ void CheckRun() {
     auto facts = executor.GetNodeRunFacts();
     const std::string saved = facts[3].fitted_state;
     const std::string fill_saved = facts[5].fitted_state;
+    // A values file kept outside the run folders (a refit deletes the run's own).
+    const fs::path fill_kept = dir / "spend_fill.cyxstate.json";
+    fs::copy_file(fill_saved, fill_kept, fs::copy_options::overwrite_existing, ec);
     Check(!saved.empty() && fs::is_regular_file(saved), "the fitting scaler saved its values: '" + saved + "'");
     Check(fs::path(saved).generic_string().find("artifacts/preprocessing/") != std::string::npos,
           "the values are in the project's artifacts: " + saved);
@@ -420,7 +423,7 @@ void CheckRun() {
             {InputNode(1, "Training rows", labelled_csv), StepNode(3, "StandardScaler", "Standard Scaler", false, {})});
         all_numeric["links"] = nlohmann::json::array({LinkJson(1, 0, 3, 0)});
         PipelineExecutor labelled;
-        labelled.SetArtifactRoot((dir / "artifacts").string());
+        labelled.SetArtifactRoot((dir / "artifacts_labelled").string());
         Check(labelled.ExecutePipeline(all_numeric.dump()), "a scaler over every numeric column: " + labelled.GetLastError());
         const std::string every = labelled.GetNodeRunFacts()[3].fitted_state;
         const std::vector<plot::BoundaryStep> steps{{NodeType::StandardScaler, "Standard Scaler", {}, every}};
@@ -458,6 +461,10 @@ void CheckRun() {
     facts = executor.GetNodeRunFacts();
     Check(facts[3].fitted_state != saved && fs::is_regular_file(facts[3].fitted_state),
           "a refit saves its values in a new file");
+    // Each fitting node keeps only its latest file: the refit's replace the
+    // first run's, whose run folder goes with them.
+    Check(!fs::exists(saved) && !fs::exists(fill_saved) && !fs::exists(fs::path(saved).parent_path()),
+          "the replaced values files and their run folder are deleted");
     Check(facts[4].fitted_state == facts[3].fitted_state, "the test copy applies the new values");
     Expect(Column(Result(executor, 4), "visits"), Standardized({10, 20, 30, 60}, {10, 0}),
            "the test rows follow the refit");
@@ -475,6 +482,17 @@ void CheckRun() {
         const std::string latest = other.GetNodeRunFacts()[3].fitted_state;
         Check(latest != facts[3].fitted_state && LatestFittedState(3, NodeType::StandardScaler) == latest,
               "the other run's values are the latest");
+        Check(!fs::exists(facts[3].fitted_state), "another run's refit replaces this run's file too");
+        // A file something holds (a plot that reads it again) stays until it is let go.
+        auto hold = HoldFittedStateFile(latest);
+        Check(other.ExecutePipeline(scale.dump()), "the other run again");
+        Check(other.ModelArtifacts().at(3) == latest, "nothing changed: no refit, the same file");
+        PipelineExecutor third;
+        third.SetArtifactRoot((dir / "artifacts").string());
+        Check(third.ExecutePipeline(scale.dump()), "a third run: " + third.GetLastError());
+        Check(fs::exists(latest), "a held file is kept after a refit replaced it");
+        hold.reset();
+        Check(!fs::exists(latest), "...and deleted when it is let go");
         ForgetLatestFittedStates();
         Check(LatestFittedState(3, NodeType::StandardScaler).empty(), "a new graph starts with none");
     }
@@ -500,7 +518,7 @@ void CheckRun() {
     Check(!refused.ExecutePipeline(alone.dump()) && refused.GetLastError().find("is not ready") != std::string::npos,
           "Transform Only without fitted values is not ready: " + refused.GetLastError());
     // ...and a state file from an earlier run is used when nothing is linked.
-    alone["nodes"][5]["parameters"]["state_path"] = fill_saved;
+    alone["nodes"][5]["parameters"]["state_path"] = fill_kept.string();
     Check(refused.ExecutePipeline(alone.dump()), "a state file from an earlier run: " + refused.GetLastError());
     Expect(Column(Result(refused, 6), "spend"), {100.0, 80.0 / 3.0}, "the earlier run's fill value");
     fs::remove_all(dir, ec);

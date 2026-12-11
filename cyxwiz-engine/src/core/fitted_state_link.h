@@ -19,6 +19,7 @@
 #include "graph_model.h"
 
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -80,5 +81,21 @@ void NoteLatestFittedState(int node_id, gui::NodeType type, const std::string& p
 std::string LatestFittedState(int node_id, gui::NodeType type);
 // The graph is replaced: its node ids start again.
 void ForgetLatestFittedStates();
+
+// Each fitting node keeps only its latest values file. A run saves them at
+// <artifacts>/preprocessing/<run>/<id>_<name>.cyxstate.json; its folder is
+// busy while it runs. When it ends, each file it saved replaces the one
+// saved before in this session for the same node (the same artifacts folder
+// and file name), which is deleted, with its run folder when that is left
+// empty. A file is never deleted while a run in progress wrote it, while
+// something holds it (HoldFittedStateFile), or once any run has named it as
+// a Transform Only State file (a path typed or picked); files of earlier
+// sessions are left alone.
+void BeginFittedStateRun(const std::string& run_folder);
+void EndFittedStateRun(const std::string& run_folder, const std::vector<std::string>& saved,
+                       const std::vector<std::string>& named);
+// Keeps a saved file while the handle lives (a plot that reads it again
+// later); a file replaced meanwhile goes with the last handle.
+std::shared_ptr<void> HoldFittedStateFile(const std::string& path);
 
 }  // namespace cyxwiz

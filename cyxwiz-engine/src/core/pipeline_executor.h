@@ -369,6 +369,8 @@ private:
     // Pipeline execution steps
     bool ParsePipeline(const std::string& pipeline_json, std::vector<Node>& nodes);
     bool ResolveAutomaticPreprocessingStatePaths(std::vector<Node>& nodes);
+    // The folder the run saves its fitted values in (<artifacts>/preprocessing/<run>).
+    std::string fitted_state_run_;
     bool ValidatePipeline(const std::vector<Node>& nodes);
     std::vector<int> TopologicalSort(const std::vector<Node>& nodes);
     // A node that fits values hands them on by its State link (TOFIX253);

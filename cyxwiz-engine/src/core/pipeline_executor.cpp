@@ -3156,6 +3156,22 @@ bool PipelineExecutor::ExecutePipeline(const std::string& pipeline_json) {
         NotifyCompletion(false);
         return false;
     }
+    // Each fitting node keeps only its latest values file (fitted_state_link.h):
+    // when the run ends, the files it saved replace the ones saved before.
+    const std::string fitted_state_run = fitted_state_run_;
+    BeginFittedStateRun(fitted_state_run);
+    const auto end_fitted_state_run = [&fitted_state_run, &nodes](void*) {
+        std::vector<std::string> saved, named;
+        for (const auto& node : nodes) {
+            const auto path = node.parameters.find("state_path");
+            if (path == node.parameters.end() || path->second.empty()) continue;
+            std::error_code error;
+            if (!node.automatic_parameters.count("state_path")) named.push_back(path->second);
+            else if (std::filesystem::is_regular_file(path->second, error)) saved.push_back(path->second);
+        }
+        EndFittedStateRun(fitted_state_run, saved, named);
+    };
+    std::unique_ptr<void, decltype(end_fitted_state_run)> end_run(this, end_fitted_state_run);
 
     UpdateProgress(0.1f, "Pipeline parsed successfully");
 
@@ -3491,6 +3507,7 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
         ? RequireNoProjectRunDir("artifacts")
         : std::filesystem::path(artifact_root_);
 
+    fitted_state_run_ = (artifact_root / "preprocessing" / run_id.str()).string();
     const auto node_slug = [](const Node& node, const std::string& fallback) {
         std::string slug = node.name.empty() ? node.type : node.name;
         std::transform(slug.begin(), slug.end(), slug.begin(),
@@ -3574,8 +3591,7 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
         if (!IsFittingStep(node.runtime_type) || IsTransformOnly(node.parameters)) {
             continue;
         }
-        const auto path = artifact_root / "preprocessing" /
-            run_id.str() /
+        const auto path = std::filesystem::path(fitted_state_run_) /
             (std::to_string(node.id) + "_" +
              node_slug(node, "preprocessing") +
              ".cyxstate.json");

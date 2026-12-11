@@ -3,6 +3,7 @@
 #include "../../core/arrow_dataset.h"
 #include "../../core/async_task_manager.h"
 #include "../../core/data_registry.h"
+#include "../../core/fitted_state_link.h"
 #include "../../core/parquet_backed_dataset.h"
 #include "../../core/pipeline_execution_task.h"
 #include "../../core/pipeline_executor.h"
@@ -75,8 +76,12 @@ void AddStepsBeforeModel(
         }
     }
     boundary.real_units = true;
-    boundary.to_model = [steps](const std::vector<std::string>& features, const arrow::Table& raw_rows,
-                                std::string& error) -> BoundarySource::ToModel {
+    // The steps' values files stay while the plot can read them again (a
+    // later run of the graph replaces them, fitted_state_link.h).
+    std::vector<std::shared_ptr<void>> held;
+    for (const auto& step : steps) held.push_back(HoldFittedStateFile(step.state_path));
+    boundary.to_model = [steps, held](const std::vector<std::string>& features, const arrow::Table& raw_rows,
+                                      std::string& error) -> BoundarySource::ToModel {
         auto runner = std::make_shared<BoundaryStepRunner>();
         if (!runner->Prepare(steps, features, raw_rows, error)) return {};
         return [runner](const BoundaryMatrix& rows, BoundaryMatrix& out, std::string& apply_error) {
