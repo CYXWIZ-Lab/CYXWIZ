@@ -148,7 +148,7 @@ The trained network's decision boundary: the class it predicts over a grid
 of two of its input columns, with the rows of its last test on top and the
 wrong ones ringed. It is what a Plot node on the network's output layer
 draws, with the same view, shading, X and Y, grid and rows on top on the
-right (see
+right; in a narrow window they move below the plot (see
 [Draw a classifier's decision boundary](../user-guide/evaluation/decision-boundary.md#from-the-model-window)).
 Its settings belong to the window and start from **Preferences > Studio >
 Plot node decision boundary**. **Decision boundary** in Data Studio's

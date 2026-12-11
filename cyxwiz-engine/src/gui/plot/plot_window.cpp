@@ -421,6 +421,12 @@ void PlotWindow::DrawBody(const PlotView::Options& vo, bool kinds_list) {
     }
 
     const float kinds_w = 190.0f, settings_w = 290.0f;
+    // The plot keeps a usable width: where the settings column would leave it
+    // narrower than this (a narrow Model window, a small docked Plot window),
+    // the settings go below the plot, at its width. The window scrolls when
+    // there is no room for both heights; nothing is cut off.
+    constexpr float kMinPlotWidth = 360.0f, kMinStackedPlotHeight = 240.0f, kMinStackedSettingsHeight = 200.0f;
+    const ImVec2 spacing = ImGui::GetStyle().ItemSpacing;
     const float h = ImGui::GetContentRegionAvail().y;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, t.plot_bg);
     if (kinds_list) {
@@ -429,7 +435,12 @@ void PlotWindow::DrawBody(const PlotView::Options& vo, bool kinds_list) {
         ImGui::EndChild();
         ImGui::SameLine();
     }
-    ImGui::BeginChild("##plot", ImVec2(ImGui::GetContentRegionAvail().x - settings_w - ImGui::GetStyle().ItemSpacing.x, h),
+    const float side_w = ImGui::GetContentRegionAvail().x;  // right of the plot-type list
+    const bool stacked = side_w - settings_w - spacing.x < kMinPlotWidth;
+    const float settings_h = stacked ? std::max(kMinStackedSettingsHeight, h * 0.4f) : h;
+    const float plot_h = stacked ? std::max(kMinStackedPlotHeight, h - settings_h - spacing.y) : h;
+    if (stacked) ImGui::BeginGroup();  // beside the plot-type list, the plot over the settings
+    ImGui::BeginChild("##plot", ImVec2(stacked ? side_w : side_w - settings_w - spacing.x, plot_h),
                       ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleColor();
     if (images) {
@@ -444,13 +455,14 @@ void PlotWindow::DrawBody(const PlotView::Options& vo, bool kinds_list) {
         DrawTableArea(vo);
     }
     ImGui::EndChild();
-    ImGui::SameLine();
+    if (!stacked) ImGui::SameLine();
     ImGui::PushStyleColor(ImGuiCol_ChildBg, t.plot_bg);
-    ImGui::BeginChild("##settings", ImVec2(0, h), ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::BeginChild("##settings", ImVec2(stacked ? side_w : 0.0f, settings_h), ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleColor();
     if (images) images_changed |= images_->DrawSettings(spec_);
     else DrawSettings();
     ImGui::EndChild();
+    if (stacked) ImGui::EndGroup();
     if (images_changed && on_spec_changed) on_spec_changed(spec_);
 }
 
