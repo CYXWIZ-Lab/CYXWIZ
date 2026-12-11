@@ -243,6 +243,16 @@ int main() {
         Check(waiting.busy && Has(waiting.problem, "Explain"), "a held claim gives the busy words: " + waiting.problem);
         explain.reset();
 
+        // A window closed while the rows load: nothing is drawn, the claim is let go.
+        {
+            const TrainedBoundary stopped =
+                LoadTrainedBoundary(Request(moons, dataset->GetName(), 1, nullptr), []() { return true; });
+            Check(!stopped.hold && stopped.fit.x.empty() && !stopped.model.predict && Has(stopped.problem, "Stopped"),
+                  "a stop ends the load: " + stopped.problem);
+            std::string held;
+            Check(ActiveModelUse::TryClaim("Explain", false, false, &held) != nullptr, "the stopped load let go of the model");
+        }
+
         // Run Test, then the plot's test rows are the test's.
         TestExecutor run(moons.trained, dataset, "label", TestDatasetScope::ConfiguredTestSplit);
         run.SetModel(moons.model);

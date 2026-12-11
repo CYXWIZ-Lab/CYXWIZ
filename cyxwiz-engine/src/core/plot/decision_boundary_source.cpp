@@ -277,7 +277,8 @@ Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& sou
     // A network trained in the Engine: its rows are read raw and every point
     // goes through its own Normalize, so the axes are real units.
     if (source.trained) {
-        TrainedBoundary trained = source.trained();
+        TrainedBoundary trained = source.trained(stop);
+        if (stop && stop()) return p;
         if (!trained.problem.empty()) {
             p.problem = trained.problem;
             return p;

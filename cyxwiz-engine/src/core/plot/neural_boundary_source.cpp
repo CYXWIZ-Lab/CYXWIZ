@@ -70,11 +70,15 @@ std::vector<int> BatchClasses(const Tensor& labels, size_t rows) {
 }
 
 // Rows `items` of the batcher's source, raw (the batcher's Normalize is off),
-// in chunks. `truth` (when given) replaces the batch's labels.
+// in chunks; false with `problem` "stopped" when `stop` says to end.
 bool ReadItems(IBatcher& batcher, const std::vector<size_t>& items, size_t features, BoundaryRows& out,
-               std::string& problem) {
+               std::string& problem, const std::function<bool()>& stop) {
     constexpr size_t kChunk = 4096;
     for (size_t start = 0; start < items.size(); start += kChunk) {
+        if (stop && stop()) {
+            problem = "stopped";
+            return false;
+        }
         const std::vector<size_t> chunk(items.begin() + static_cast<std::ptrdiff_t>(start),
                                         items.begin() + static_cast<std::ptrdiff_t>(std::min(items.size(), start + kChunk)));
         std::optional<Batch> batch;
@@ -232,8 +236,15 @@ BoundaryModel NeuralBoundaryModel(std::shared_ptr<IExecutableModel> model, const
     return m;
 }
 
-TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& r) {
+TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& r, const std::function<bool()>& stop) {
     TrainedBoundary out;
+    // Asked between the steps: a closed window does not wait for the rows.
+    const auto stopped = [&]() {
+        if (!stop || !stop()) return false;
+        out = TrainedBoundary{};
+        out.problem = "Stopped before the boundary was drawn.";
+        return true;
+    };
     if (!r.model) {
         out.problem = "No model is trained yet: train the graph, then the boundary is drawn.";
         return out;
@@ -260,8 +271,10 @@ TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& r) {
         }
     }
 
+    if (stopped()) return out;
     RowReader fit_reader;
     if (!OpenRows(r.trained, r.dataset, r.label, fit_reader, out.problem)) return out;
+    if (stopped()) return out;
     if (fit_reader.features.size() != r.trained.input_size) {
         out.problem = "The table " + r.dataset + " no longer has the " + std::to_string(r.trained.input_size) +
                       " columns the model was trained on: train it again.";
@@ -277,7 +290,8 @@ TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& r) {
     }
     const std::vector<size_t> fit_items = EvenSample(*train_items, kNeuralBoundaryRows);
     std::string why;
-    if (!ReadItems(*fit_reader.train, fit_items, d, out.fit, why)) {
+    if (!ReadItems(*fit_reader.train, fit_items, d, out.fit, why, stop)) {
+        if (stopped()) return out;
         out.problem = "The training rows of " + r.dataset + ": " + why;
         return out;
     }
@@ -295,7 +309,8 @@ TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& r) {
             RowReader* reader = &fit_reader;
             bool ok = true;
             if (source != r.dataset) {
-                ok = OpenRows(r.trained, source, r.label, test_reader, why) && test_reader.features == fit_reader.features;
+                ok = !stopped() && OpenRows(r.trained, source, r.label, test_reader, why) &&
+                     test_reader.features == fit_reader.features;
                 reader = &test_reader;
             }
             if (ok) {
@@ -316,7 +331,7 @@ TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& r) {
                 items.reserve(picked.size());
                 for (const size_t i : picked) items.push_back(static_cast<size_t>(ids[i]));
                 BoundaryRows test;
-                if (ReadItems(*reader->train, items, d, test, why)) {
+                if (ReadItems(*reader->train, items, d, test, why, stop)) {
                     // The class the test read for each row (as Run Test counted it).
                     std::vector<int> truth_of(items.size());
                     for (size_t i = 0; i < picked.size(); ++i) {
@@ -335,6 +350,8 @@ TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& r) {
         }
     }
 
+    // Nothing is predicted for a closed window.
+    if (stopped()) return out;
     // The classes: the label's names, else the class numbers.
     std::vector<std::string> classes = fit_reader.set.label_classes;
     if (classes.empty()) {

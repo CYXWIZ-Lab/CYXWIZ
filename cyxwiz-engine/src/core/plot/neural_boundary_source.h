@@ -18,6 +18,7 @@
 #include <cyxwiz/device.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -63,7 +64,9 @@ struct TrainedBoundaryRequest {
 
 // Takes the model's claim, switches to its device, reads the rows and gives
 // the model: on the worker thread that then builds the plot. The claim stays
-// held while the result's `hold` lives.
-TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& request);
+// held while the result's `hold` lives. `stop` (optional) is asked between
+// the steps and every chunk of rows read: when it says to end, the result has
+// no model and the claim is released.
+TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& request, const std::function<bool()>& stop = {});
 
 }  // namespace cyxwiz::plot

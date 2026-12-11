@@ -355,10 +355,10 @@ void PlotNodeLane::PlanNetwork(Entry& e, const std::vector<gui::MLNode>& nodes, 
     boundary->model_node = e.plan.feeder_name;
     boundary->image_data = e.plan.image_data;
     // Train and Test are asked when the plot is drawn (the claim waits for them).
-    boundary->trained = [request]() mutable {
+    boundary->trained = [request](const std::function<bool()>& stop) mutable {
         request.training_active = TrainingManager::Instance().IsTrainingActive();
         request.testing_active = TestManager::Instance().IsTestingActive();
-        return LoadTrainedBoundary(request);
+        return LoadTrainedBoundary(request, stop);
     };
     if (tested) {
         // The confusion matrix and Open the test results read the test's table.

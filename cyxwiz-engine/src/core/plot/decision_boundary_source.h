@@ -68,10 +68,11 @@ struct BoundarySource {
     std::function<ToModel(const std::vector<std::string>& features, const arrow::Table& raw_rows, std::string& error)>
         to_model;
     // A network trained in the Engine (TOFIX134 slice S2): loads the model and
-    // its rows on the worker that draws (claim, device); set instead of
-    // model_path. test_rows is then the last Run Test's table (for the
-    // confusion matrix and Open the test results only).
-    std::function<TrainedBoundary()> trained;
+    // its rows on the worker that draws (claim, device), until `stop` says to
+    // end (the window closes); set instead of model_path. test_rows is then
+    // the last Run Test's table (for the confusion matrix and Open the test
+    // results only).
+    std::function<TrainedBoundary(const std::function<bool()>& stop)> trained;
 };
 
 // Loads a classic or tree model file. False with `problem` in words when it
