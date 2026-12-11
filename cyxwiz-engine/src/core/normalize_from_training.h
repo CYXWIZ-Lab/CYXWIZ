@@ -3,8 +3,9 @@
 // Normalize from the training rows (TOFIX253 Part B, IMG-05): at the start of
 // every run the mean and std are measured on the Train part of the Data Split
 // only, the same values go to validation and test, and they are kept with the
-// trained model (its checkpoints and .cyxmodel), so Run Test, a supplied test
-// file and later inference reuse them; retraining measures again.
+// trained model (its checkpoints and .cyxmodel), so Run Test and a supplied
+// test file (from the checkpoint) reuse them; serving a .cyxmodel with them
+// is TOFIX188's. Retraining measures again.
 //
 //   images  - from the prepared images (Resize and the fixed steps done), as
 //             Data Studio's Channel statistics measure them: one value or one
