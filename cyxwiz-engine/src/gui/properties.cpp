@@ -734,12 +734,14 @@ void Properties::RenderFittedState(MLNode& node, const cyxwiz::properties_view::
     if (!node_editor_) return;
     constexpr size_t kStateSummariesKept = 64;
     const auto summary_of = [this](const std::string& path) -> std::optional<fv::StateSummary> {
-        if (const auto cached = state_summaries_.find(path); cached != state_summaries_.end()) return cached->second;
-        auto summary = fv::ReadStateSummary(path);
-        if (!summary) return std::nullopt;  // not there (yet): read again next time
+        const double now = ImGui::GetTime();
+        if (const auto cached = state_summaries_.find(path); cached != state_summaries_.end()) {
+            // Not there yet (a run still writing it, a path being typed): again a second later.
+            if (cached->second.summary || now - cached->second.read_at < 1.0) return cached->second.summary;
+            state_summaries_.erase(cached);
+        }
         if (state_summaries_.size() >= kStateSummariesKept) state_summaries_.clear();
-        state_summaries_.emplace(path, *summary);
-        return summary;
+        return state_summaries_.emplace(path, StateSummaryRead{fv::ReadStateSummary(path), now}).first->second.summary;
     };
     fv::Inputs in;
     in.node = &node;

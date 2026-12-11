@@ -140,8 +140,13 @@ private:
     // Kernel settings shown as text, not as a grid: "<node id>:<setting>".
     std::set<std::string> kernel_as_text_;
     // What each state file holds, read once per file (a run writes a new
-    // file, never changes one); started afresh past kStateSummariesKept.
-    std::map<std::string, cyxwiz::fitted_state_view::StateSummary> state_summaries_;
+    // file, never changes one); a file that cannot be read yet is tried
+    // again a second later. Started afresh past kStateSummariesKept.
+    struct StateSummaryRead {
+        std::optional<cyxwiz::fitted_state_view::StateSummary> summary;
+        double read_at = 0.0;  // ImGui time of the read
+    };
+    std::map<std::string, StateSummaryRead> state_summaries_;
     // Dataset facts of the Data Input nodes (registry probes), refreshed
     // at most once a second.
     std::vector<properties_truth::DatasetTruthFact> dataset_facts_;
