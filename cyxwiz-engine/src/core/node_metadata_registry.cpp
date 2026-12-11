@@ -1681,7 +1681,9 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
         // node saved without the choice keeps its typed mean and std).
         ParameterDefinition statistics{"statistics", "enum", "training",
                                        "training: measured at the start of every run on the training part of the "
-                                       "split only, then used unchanged for validation, test and the trained model; "
+                                       "split only, then used unchanged for validation, test and the trained model "
+                                       "(not for sparse features, a loader plugin's batches or sequence batches: "
+                                       "Compile refuses them); "
                                        "same: one typed mean and std for every value (tables, audio, images); "
                                        "per_channel: one typed pair per image channel; imagenet: torchvision's "
                                        "ImageNet values",

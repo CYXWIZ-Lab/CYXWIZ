@@ -4,6 +4,7 @@
 #include "column_list.h"
 #include "fitted_state_link.h"
 #include <tuple>
+#include "normalize_from_training.h"
 #include "normalize_statistics.h"
 #include "sample_split.h"
 #include "count_text.h"
@@ -656,7 +657,9 @@ bool IsTrainingModelLayerType(gui::NodeType type) {
            PipelineTrainingBackendSupportMode::UnsupportedSequentialModelLayer;
 }
 
-void ValidateSparseFeatureTrainingContract(
+// True when sparse features reach training (one vectorizer's sparse output,
+// not densified by a Truncated SVD).
+bool ValidateSparseFeatureTrainingContract(
     TrainingConfiguration& config,
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links,
@@ -683,7 +686,7 @@ void ValidateSparseFeatureTrainingContract(
         densified = densified && !other;
         if (!densified) sparse_vectorizers.push_back(node);
     }
-    if (sparse_vectorizers.empty()) return;
+    if (sparse_vectorizers.empty()) return false;
 
     const auto* vectorizer = sparse_vectorizers.front();
     const size_t sparse_width = ParsePositiveSizeParam(
@@ -766,6 +769,7 @@ void ValidateSparseFeatureTrainingContract(
                  role.source_node_id, role.dataset_name,
                  errors::Compiler::UnsupportedTrainingNode);
     }
+    return true;
 }
 
 // TextVocabulary and TextPadding linked from a tokenizer are legacy: their
@@ -5291,7 +5295,7 @@ TrainingConfiguration GraphCompiler::Compile(
     std::vector<int> sorted_ids = TopologicalSort(nodes, links);
     SuggestSparseFeatureOutput(config, nodes, links, training_path_ids, sorted_ids);
     ReportLegacyTextConfigNodes(config, nodes, links);
-    ValidateSparseFeatureTrainingContract(
+    const bool sparse_features = ValidateSparseFeatureTrainingContract(
         config, nodes, links, training_path_ids, sorted_ids);
     const auto sequence_fusion =
         DetectSequenceFeatureFusion(nodes, links, training_path_ids, config);
@@ -6619,6 +6623,18 @@ TrainingConfiguration GraphCompiler::Compile(
             ResolveSpatialSequentialHead(config);
         } catch (const std::invalid_argument& error) {
             report_layer_rule(error.what());
+        }
+    }
+
+    // Normalize from the training rows on data it cannot measure: refused
+    // here, with the words the run start would give (normalize_from_training.h).
+    if (config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training") {
+        const std::string refusal = NormalizeMeasureRefusal(config.dataset_roles.train.storage_kind,
+                                                            config.sequence_batch.enabled, sparse_features);
+        if (!refusal.empty()) {
+            const auto* normalize = FindNodeById(config.preprocessing.norm_node_id, nodes);
+            AddIssue(config, IssueLevel::Error, refusal, config.preprocessing.norm_node_id,
+                     normalize ? normalize->name : std::string("Normalize"), errors::Compiler::InvalidParameter);
         }
     }
 

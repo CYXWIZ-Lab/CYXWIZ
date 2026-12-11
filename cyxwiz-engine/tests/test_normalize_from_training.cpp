@@ -104,8 +104,31 @@ void CheckTables() {
 
     // Nothing to measure: refused, with what to do.
     GraphPreprocessingConfig flat = config.preprocessing;
-    Check(!MeasureNormalizationOnTrain(*set.val, flat, error) && error.find("typed values") != std::string::npos,
+    const bool measured_val = MeasureNormalizationOnTrain(*set.val, flat, error);
+    Check(!measured_val && error == NormalizeCannotMeasureWords("its batches cannot be read back row by row"),
           "a batcher without a Train part cannot measure: " + error);
+}
+
+// The one check Compile and the run start share: which data can be measured.
+void CheckWhatCanBeMeasured() {
+    Check(NormalizeMeasureRefusal(DatasetStorageKind::InMemoryArrow, false, false).empty() &&
+              NormalizeMeasureRefusal(DatasetStorageKind::DiskBackedParquet, false, false).empty() &&
+              NormalizeMeasureRefusal(DatasetStorageKind::ImageCached, false, false).empty() &&
+              NormalizeMeasureRefusal(DatasetStorageKind::AudioCached, false, false).empty() &&
+              NormalizeMeasureRefusal(DatasetStorageKind::Unknown, false, false).empty(),
+          "tables, images and audio can be measured; data not loaded yet is left to the run start");
+    Check(NormalizeMeasureRefusal(DatasetStorageKind::InMemoryArrow, true, false) ==
+              "Normalize cannot measure this data's training rows (sequence batches of tokens): choose Statistics: "
+              "Same for every channel and type the mean and std",
+          "sequence batches cannot");
+    Check(NormalizeMeasureRefusal(DatasetStorageKind::SparseFeatureCSR, false, false) ==
+                  NormalizeCannotMeasureWords("sparse features") &&
+              NormalizeMeasureRefusal(DatasetStorageKind::InMemoryArrow, false, true) ==
+                  NormalizeCannotMeasureWords("sparse features"),
+          "sparse features cannot");
+    Check(NormalizeMeasureRefusal(DatasetStorageKind::AdapterDefined, false, false) ==
+              NormalizeCannotMeasureWords("a loader plugin makes its batches"),
+          "a loader plugin's batches cannot");
 }
 
 void CheckKeptWithTheModel() {
@@ -205,6 +228,7 @@ void CheckWords() {
 int main() {
     try {
         CheckTables();
+        CheckWhatCanBeMeasured();
         CheckKeptWithTheModel();
         CheckWords();
     } catch (const std::exception& e) {

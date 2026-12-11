@@ -17,6 +17,20 @@ const char* const kNormalizeFromTrainingNote =
     "Measured at the start of every run from the training part of the split only; validation and test use the "
     "same values. Changing the split or the steps before Normalize changes them at the next run.";
 
+std::string NormalizeCannotMeasureWords(const std::string& why) {
+    return "Normalize cannot measure this data's training rows (" + why +
+           "): choose Statistics: Same for every channel and type the mean and std";
+}
+
+std::string NormalizeMeasureRefusal(DatasetStorageKind train_storage, bool sequence_batches, bool sparse_features) {
+    if (sequence_batches) return NormalizeCannotMeasureWords("sequence batches of tokens");
+    if (sparse_features || train_storage == DatasetStorageKind::SparseFeatureCSR)
+        return NormalizeCannotMeasureWords("sparse features");
+    if (train_storage == DatasetStorageKind::AdapterDefined)
+        return NormalizeCannotMeasureWords("a loader plugin makes its batches");
+    return {};
+}
+
 namespace {
 
 constexpr size_t kFirstItems = 64;             // Train items in the first read
@@ -85,8 +99,7 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
     } else {
         const auto items = train.TrainSourceItems();
         if (!items || items->empty()) {
-            error = "Normalize cannot measure the training rows of this data: choose typed values "
-                    "(Same for every channel)";
+            error = NormalizeCannotMeasureWords("its batches cannot be read back row by row");
             return false;
         }
         // Per value of the last axis (an image's channel; a table row's

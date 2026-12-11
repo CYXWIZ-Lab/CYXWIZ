@@ -18,6 +18,7 @@
 #include "../src/core/image_index.h"
 #include "../src/core/image_split_counts.h"
 #include "../src/core/image_quality_analysis.h"
+#include "../src/core/normalize_from_training.h"
 #include "../src/core/normalize_statistics.h"
 #include "../src/gui/loaders/data_loader.h"
 
@@ -553,6 +554,19 @@ void CheckCompiler() {
               each.preprocessing.norm_channel_mean.empty(),
           "from the training rows, each channel: the channels after Grayscale, nothing typed; errors:\n" +
               Errors(each));
+    // Data it cannot measure (a loader plugin's own batches): Compile says
+    // so with the run start's words, before any run.
+    {
+        const auto catalog = cyxwiz::GetGraphDatasetCatalog();
+        auto plugin = catalog;
+        plugin.storage_kind = [](const std::string&) { return cyxwiz::DatasetStorageKind::AdapterDefined; };
+        cyxwiz::SetGraphDatasetCatalog(plugin);
+        const auto refused = Compile({kResize, {gui::NodeType::Normalize, "Normalize", {{"statistics", "training"}}}});
+        cyxwiz::SetGraphDatasetCatalog(catalog);
+        const std::string words = cyxwiz::NormalizeCannotMeasureWords("a loader plugin makes its batches");
+        Check(!refused.is_valid && Errors(refused).find("Normalize: " + words) != std::string::npos,
+              "a plugin's batches cannot be measured: refused at Compile; errors:\n" + Errors(refused));
+    }
 }
 
 void WriteLe(std::ofstream& out, uint32_t value, int bytes) {

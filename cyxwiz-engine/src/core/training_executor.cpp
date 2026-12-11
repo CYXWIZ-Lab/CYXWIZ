@@ -1134,14 +1134,19 @@ void TrainingExecutor::Train(
     // Normalize from the training rows (TOFIX253 Part B): measured now, on the
     // Train part only, and the same values given to every part; config_ keeps
     // them, so the checkpoints and the trained model carry them.
-    if (config_.preprocessing.has_normalization && config_.preprocessing.norm_statistics == "training" &&
-        active_train_ibatcher) {
-        std::string error;
+    // Data it cannot measure (sequence batches have no Train items here)
+    // stops the run with the words Compile gives, never trains on 0 / 1.
+    if (config_.preprocessing.has_normalization && config_.preprocessing.norm_statistics == "training") {
+        std::string error = NormalizeMeasureRefusal(config_.dataset_roles.train.storage_kind,
+                                                    mode_ == DatasetMode::SequenceExternal || !active_train_ibatcher,
+                                                    false);
         bool measured = false;
-        try {
-            measured = MeasureNormalizationOnTrain(*active_train_ibatcher, config_.preprocessing, error);
-        } catch (const std::exception& e) {
-            error = e.what();
+        if (error.empty()) {
+            try {
+                measured = MeasureNormalizationOnTrain(*active_train_ibatcher, config_.preprocessing, error);
+            } catch (const std::exception& e) {
+                error = e.what();
+            }
         }
         if (!measured) {
             spdlog::error("TrainingExecutor: Normalize: {}", error);

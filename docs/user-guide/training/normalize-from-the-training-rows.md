@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 related:
   - ../../reference/nodes/preprocessing/normalize.md
   - ../data-studio/profile.md
@@ -85,9 +85,14 @@ typed mean and std.
   when a checkpoint keeps them; Run Test from the checkpoint still uses
   them.
 - **Each channel** needs images; on other data, choose **One value**.
-- A batcher that cannot read its training rows one by one (a sparse
-  feature table, a Parquet file split by a partition column) cannot
-  measure: training stops and says to choose typed values.
+- Some data cannot be measured from its training rows: sparse features,
+  batches a loader plugin makes, and sequence batches of tokens. **Compile**
+  refuses such a graph on the Normalize node: *Normalize cannot measure
+  this data's training rows (sparse features): choose Statistics: Same for
+  every channel and type the mean and std*. Data whose batches cannot be
+  read back row by row (a Parquet file split by a partition column, data
+  loaded the old way) is only known when the run starts: training stops
+  before the first epoch with the same words. It never trains on 0 and 1.
 
 See also: [Normalize](../../reference/nodes/preprocessing/normalize.md),
 [Profile a dataset](../data-studio/profile.md#set-normalize-from-the-channel-statistics),
