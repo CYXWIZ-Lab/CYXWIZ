@@ -185,8 +185,12 @@ int main() {
 
         // Python: the cells, the rows and the classes.
         const std::string py = BoundaryPythonScript(m, "Moons 'SVM'", {"#8f83e8", "#e8a33d"});
-        Check(Has(py, "pcolormesh") && Has(py, "classes = ['low', 'high']") && Has(py, "ax.set_title('Moons \\'SVM\\'')"),
+        Check(Has(py, "imshow") && Has(py, "classes = ['low', 'high']") && Has(py, "ax.set_title('Moons \\'SVM\\'')"),
               "python script");
+        // The shading as drawn: how sure the model is per cell, or the class only.
+        Check(m.shading == BoundaryShading::Probability ? Has(py, "levels = np.array") && Has(py, "alpha = 0.1 + 0.55")
+                                                        : Has(py, "alpha = np.full(cells.shape, 0.42"),
+              "the script's shading follows the plot's");
         Compiles(py, "decision boundary script");
     }
 

@@ -1,5 +1,8 @@
 #include "decision_boundary.h"
 
+#include "../count_text.h"
+#include "../python_literal.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -11,16 +14,6 @@ namespace cyxwiz::plot {
 namespace {
 
 constexpr size_t kPredictChunk = 8192;
-
-std::string Count(size_t n) {
-    std::string digits = std::to_string(n);
-    std::string out;
-    for (size_t i = 0; i < digits.size(); ++i) {
-        if (i > 0 && (digits.size() - i) % 3 == 0) out += ',';
-        out += digits[i];
-    }
-    return out;
-}
 
 std::string Percent(double share) {
     char buf[32];
@@ -407,7 +400,7 @@ BoundaryMap BuildBoundary(const BoundaryModel& model, const BoundaryRows& fit, c
             if (m.held_at == BoundaryHeld::Median)
                 where = " held at their training median.";
             else
-                where = " held at the values of training row " + Count(m.held_row) +
+                where = " held at the values of training row " + CountText(m.held_row) +
                         (m.held_typed ? ", with the values typed here." : ".");
             m.caption = "A slice: " + m.x_feature + " and " + m.y_feature + " vary; " + ListAnd(held) +
                         (m.held.size() == 1 ? " is" : " are") + where +
@@ -422,19 +415,19 @@ BoundaryMap BuildBoundary(const BoundaryModel& model, const BoundaryRows& fit, c
                 shade = "Shade = the predicted class (" + model.no_probabilities + "). ";
             else
                 shade = "Shade = the predicted class. ";
-            m.caption = shade + "The model is run on every grid point (" + Count(static_cast<size_t>(m.grid) * static_cast<size_t>(m.grid)) +
+            m.caption = shade + "The model is run on every grid point (" + CountText(static_cast<size_t>(m.grid) * static_cast<size_t>(m.grid)) +
                         " points); nothing is trained.";
         }
     }
     if (use_test) {
-        m.summary = Count(m.rows_in_set) + " test rows";
-        if (m.rows_counted > 0) m.summary += " \xC2\xB7 " + Count(m.wrong) + " wrong \xC2\xB7 accuracy " + Percent(m.accuracy);
-        if (m.rows_counted < m.rows_in_set) m.summary += " \xC2\xB7 " + Count(m.rows_in_set - m.rows_counted) + " without a known class";
-        if (m.rows_drawn < m.rows_in_set) m.summary += " \xC2\xB7 " + Count(m.rows_drawn) + " drawn";
+        m.summary = CountText(m.rows_in_set) + " test rows";
+        if (m.rows_counted > 0) m.summary += " \xC2\xB7 " + CountText(m.wrong) + " wrong \xC2\xB7 accuracy " + Percent(m.accuracy);
+        if (m.rows_counted < m.rows_in_set) m.summary += " \xC2\xB7 " + CountText(m.rows_in_set - m.rows_counted) + " without a known class";
+        if (m.rows_drawn < m.rows_in_set) m.summary += " \xC2\xB7 " + CountText(m.rows_drawn) + " drawn";
     } else {
-        m.summary = Count(m.rows_in_set) + " training rows" +
-                    (m.rows_in_set < fit.x.size() ? " (sample of " + Count(fit.x.size()) + ")" : std::string());
-        if (m.rows_counted > 0) m.summary += " \xC2\xB7 " + Count(m.wrong) + " wrong";
+        m.summary = CountText(m.rows_in_set) + " training rows" +
+                    (m.rows_in_set < fit.x.size() ? " (sample of " + CountText(fit.x.size()) + ")" : std::string());
+        if (m.rows_counted > 0) m.summary += " \xC2\xB7 " + CountText(m.wrong) + " wrong";
         if (m.no_test_rows) m.summary += " \xC2\xB7 no test rows yet";
     }
     if (m.no_test_rows)
@@ -446,20 +439,9 @@ BoundaryMap BuildBoundary(const BoundaryModel& model, const BoundaryRows& fit, c
 std::string BoundaryPythonScript(const BoundaryMap& m, const std::string& title, const std::vector<std::string>& colours) {
     std::ostringstream o;
     o.precision(10);
-    const auto quoted = [](const std::string& s) {
-        std::string out = "'";
-        for (char c : s) {
-            if (c == '\\' || c == '\'') out += '\\';
-            if (c == '\n') {
-                out += "\\n";
-                continue;
-            }
-            out += c;
-        }
-        return out + "'";
-    };
+    const auto quoted = [](const std::string& s) { return PythonStringLiteral(s); };
     o << "# " << (m.view == BoundaryView::PcaMap ? "PCA map of the rows" : "Decision boundary") << " from the CyxWiz Plot node.\n";
-    o << "import numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.colors import ListedColormap\n\n";
+    o << "import numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.colors import to_rgba_array\n\n";
     o << "classes = [";
     for (size_t i = 0; i < m.classes.size(); ++i) o << (i ? ", " : "") << quoted(m.classes[i]);
     o << "]\ncolours = [";
@@ -476,10 +458,31 @@ std::string BoundaryPythonScript(const BoundaryMap& m, const std::string& title,
             o << "],\n";
         }
         o << "])\n";
-        o << "xs = np.linspace(" << m.x_min << ", " << m.x_max << ", " << g + 1 << ")\n";
-        o << "ys = np.linspace(" << m.y_min << ", " << m.y_max << ", " << g + 1 << ")\n";
-        o << "ax.pcolormesh(xs, ys, cells, cmap=ListedColormap(colours), vmin=-0.5, vmax=len(classes) - 0.5, alpha=0.42, "
-             "shading='flat')\n";
+        // The cells' strength as the plot draws it (BoundaryShadeAlpha).
+        const float faint = BoundaryShadeAlpha(m.shading, 0);
+        const float strong = BoundaryShadeAlpha(m.shading, static_cast<uint8_t>(kBoundaryShadeLevels - 1));
+        const auto alpha_text = [](float a) {
+            char text[16];
+            std::snprintf(text, sizeof(text), "%.3g", a);
+            return std::string(text);
+        };
+        if (m.shading == BoundaryShading::Probability && m.cell_shade.size() == g * g) {
+            o << "# How sure the model is in each cell: 0 (a tie) to " << kBoundaryShadeLevels - 1 << " (sure).\n";
+            o << "levels = np.array([\n";
+            for (size_t r = 0; r < g; ++r) {
+                o << "    [";
+                for (size_t c = 0; c < g; ++c) o << (c ? "," : "") << static_cast<int>(m.cell_shade[r * g + c]);
+                o << "],\n";
+            }
+            o << "])\n";
+            o << "alpha = " << alpha_text(faint) << " + " << alpha_text(strong - faint) << " * levels / "
+              << kBoundaryShadeLevels - 1 << "\n";
+        } else {
+            o << "alpha = np.full(cells.shape, " << alpha_text(strong) << ")  # every cell alike: the class only\n";
+        }
+        o << "rgba = to_rgba_array(colours)[cells]\nrgba[..., 3] = alpha\n";
+        o << "ax.imshow(rgba, origin='lower', extent=(" << m.x_min << ", " << m.x_max << ", " << m.y_min << ", " << m.y_max
+          << "), aspect='auto', interpolation='nearest')\n";
     }
     o << "# The rows on top: x, y, true class (-1: unknown), predicted class.\n";
     o << "rows = np.array([\n";
