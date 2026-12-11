@@ -218,8 +218,14 @@ Tensor LSTMLayer::ForwardArrayFire(const Tensor& input, bool use_initial_state) 
                 const af::array f_gate = af::sigmoid(gates(af::span, af::seq(H, 2 * H - 1)));
                 const af::array g_gate = af::tanh(gates(af::span, af::seq(2 * H, 3 * H - 1)));
                 const af::array o_gate = af::sigmoid(gates(af::span, af::seq(3 * H, 4 * H - 1)));
-                const af::array c_stepped = f_gate * c + i_gate * g_gate;
-                const af::array h_stepped = o_gate * af::tanh(c_stepped);
+                // The step as without lengths, evaluated before any select: a
+                // select in the same generated kernel lets a GPU compiler
+                // round the step differently, and the real steps must give
+                // what they give without lengths, bit for bit.
+                af::array c_stepped = f_gate * c + i_gate * g_gate;
+                c_stepped.eval();
+                af::array h_stepped = o_gate * af::tanh(c_stepped);
+                h_stepped.eval();
                 if (forward_lengths_) {
                     const af::array keep = recurrent_detail::StepRows(valid_steps, t, H);
                     c = af::select(keep, c_stepped, c);
