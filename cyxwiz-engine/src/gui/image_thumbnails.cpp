@@ -43,6 +43,26 @@ void ThumbnailPlacement(const ImageThumbnails::Thumb& thumb, bool fill, const Im
     }
 }
 
+PreviewTextures UploadPreviewPicture(const cyxwiz::PreviewPicture& picture, std::vector<uint32_t>& made,
+                                     bool with_sheet) {
+    PreviewTextures out;
+    if (picture.rgba.empty() || picture.width <= 0 || picture.height <= 0) return out;
+    auto& textures = cyxwiz::TextureManager::Instance();
+    const auto upload = [&](const uint8_t* rgba, int width, int height) {
+        const uint32_t id = textures.CreateTextureFromUint8Data(rgba, width, height, 4);
+        if (id) made.push_back(id);
+        return id;
+    };
+    out.first = upload(picture.rgba.data(), picture.width, picture.height);
+    if (!with_sheet || picture.more.empty()) return out;
+    out.sheet.push_back({static_cast<ImTextureID>(out.first), picture.first_name});
+    for (const auto& tile : picture.more)
+        out.sheet.push_back({static_cast<ImTextureID>(upload(tile.rgba.data(), static_cast<int>(tile.width),
+                                                             static_cast<int>(tile.height))),
+                             tile.name});
+    return out;
+}
+
 bool ThumbnailTile(ImageThumbnails& thumbs, const cyxwiz::image_gallery::Row& row, float size, bool fill,
                    const ThumbnailText& text, bool selected, bool* opened) {
     const cyxwiz::ui::Tokens& t = cyxwiz::ui::CurrentTokens();

@@ -8,6 +8,8 @@
 // are kept, the least recently drawn go first.
 
 #include "../core/image_gallery_presentation.h"
+#include "../core/image_pipeline_preview.h"
+#include "ui_widgets.h"
 
 #include <imgui.h>
 
@@ -88,5 +90,17 @@ void ThumbnailPlacement(const ImageThumbnails::Thumb& thumb, bool fill, const Im
 // on a double-click.
 bool ThumbnailTile(ImageThumbnails& thumbs, const cyxwiz::image_gallery::Row& row, float size, bool fill,
                    const ThumbnailText& text, bool selected, bool* opened = nullptr);
+
+// A preview picture on the GPU (Data Studio's image recipe, a Plot node's
+// before-and-after): `first` its texture (a sheet's first tile), `sheet`
+// every tile with its name when the picture is a sheet of channels and
+// `with_sheet` asks for them (empty otherwise). Each texture made is added
+// to `made`, for the caller to delete; a picture without pixels makes none.
+struct PreviewTextures {
+    uint32_t first = 0;
+    std::vector<cyxwiz::ui::SheetTile> sheet;
+};
+PreviewTextures UploadPreviewPicture(const cyxwiz::PreviewPicture& picture, std::vector<uint32_t>& made,
+                                     bool with_sheet = true);
 
 }  // namespace gui

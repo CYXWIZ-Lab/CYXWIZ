@@ -1,6 +1,7 @@
 #include "image_recipe_view.h"
 
 #include "../icons.h"
+#include "../image_thumbnails.h"
 #include "../node_editor.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
@@ -42,10 +43,6 @@ const NodeType kPerBatchSteps[] = {NodeType::RandomCrop,        NodeType::Random
                                    NodeType::VerticalFlip,      NodeType::ImageRotate,       NodeType::RandomAffine,
                                    NodeType::RandomPerspective, NodeType::ColorJitter,       NodeType::RandomGrayscale,
                                    NodeType::GaussianNoise,     NodeType::AdvancedAugment,   NodeType::AugmentationPreset};
-
-uint32_t Upload(const PreviewPicture& p) {
-    return p.rgba.empty() ? 0u : TextureManager::Instance().CreateTextureFromUint8Data(p.rgba.data(), p.width, p.height, 4);
-}
 
 const char* GroupTitle(ir::Group g) {
     return g == ir::Group::Once ? "Once, before training" : g == ir::Group::PerBatch ? "Per batch, training images only" : "";
@@ -154,22 +151,10 @@ void ImageRecipeView::UpdatePreviews(const TrainingConfiguration& config, const 
             task_ = 0;
             ReleaseTextures();
             previews_ = std::make_unique<Previews>(std::move(*result));
-            const auto keep = [&](uint32_t id) {
-                if (id) textures_.push_back(id);
-                return id;
-            };
-            sample_texture_ = keep(Upload(previews_->full.decoded));
-            // A picture's whole sheet: its texture first, then its further channels.
-            const auto sheet_of = [&](const PreviewPicture& p, uint32_t first) {
-                std::vector<ui::SheetTile> tiles;
-                if (p.more.empty()) return tiles;
-                tiles.push_back({static_cast<ImTextureID>(first), p.first_name});
-                for (const auto& tile : p.more)
-                    tiles.push_back({static_cast<ImTextureID>(keep(TextureManager::Instance().CreateTextureFromUint8Data(
-                                         tile.rgba.data(), static_cast<int>(tile.width), static_cast<int>(tile.height), 4))),
-                                     tile.name});
-                sheet_aspect_[first] = p.width > 0 ? static_cast<float>(p.height) / static_cast<float>(p.width) : 1.0f;
-                return tiles;
+            sample_texture_ = ::gui::UploadPreviewPicture(previews_->full.decoded, textures_, false).first;
+            // A sheet's tiles keep the picture's shape.
+            const auto aspect_of = [](const PreviewPicture& p) {
+                return p.width > 0 ? static_cast<float>(p.height) / static_cast<float>(p.width) : 1.0f;
             };
             // Pictures done once: a row takes the last of its steps (a
             // preset's ops share a row).
@@ -178,9 +163,12 @@ void ImageRecipeView::UpdatePreviews(const TrainingConfiguration& config, const 
             for (const auto& [node, picture] : once_pictures) {
                 if (picture < 1 || picture > previews_->full.fixed.size()) continue;
                 const PreviewPicture& p = previews_->full.fixed[picture - 1];
-                const uint32_t first = keep(Upload(p));
-                row_texture_[node] = first;
-                if (auto tiles = sheet_of(p, first); !tiles.empty()) row_sheet_[node] = std::move(tiles);
+                auto uploaded = ::gui::UploadPreviewPicture(p, textures_);
+                row_texture_[node] = uploaded.first;
+                if (!uploaded.sheet.empty()) {
+                    sheet_aspect_[uploaded.first] = aspect_of(p);
+                    row_sheet_[node] = std::move(uploaded.sheet);
+                }
             }
             uint32_t model_input = sample_texture_;
             std::vector<ui::SheetTile> model_sheet;
@@ -193,11 +181,17 @@ void ImageRecipeView::UpdatePreviews(const TrainingConfiguration& config, const 
                     }
             for (const auto& [node, preview] : previews_->per_row) {
                 auto& draws = row_draws_[node];
-                for (const auto& p : preview.draws) draws.push_back(keep(Upload(p)));
-                if (!draws.empty() && draws.front()) {
-                    model_input = draws.front();
-                    model_sheet = sheet_of(preview.draws.front(), draws.front());
-                    if (!model_sheet.empty()) row_sheet_[node] = model_sheet;
+                for (size_t d = 0; d < preview.draws.size(); ++d) {
+                    // The first draw is what the model gets: its sheet too.
+                    auto uploaded = ::gui::UploadPreviewPicture(preview.draws[d], textures_, d == 0);
+                    draws.push_back(uploaded.first);
+                    if (d > 0 || !uploaded.first) continue;
+                    model_input = uploaded.first;
+                    model_sheet = std::move(uploaded.sheet);
+                    if (!model_sheet.empty()) {
+                        sheet_aspect_[uploaded.first] = aspect_of(preview.draws[d]);
+                        row_sheet_[node] = model_sheet;
+                    }
                 }
             }
             // Normalize: the picture the model gets (it scales values, not pixels).

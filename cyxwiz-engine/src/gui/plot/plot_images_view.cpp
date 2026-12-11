@@ -63,11 +63,9 @@ bool Picture(const char* id, ImTextureID texture, int width, int height, float b
     const ImVec2 end(at.x + box, at.y + box);
     dl->AddRectFilled(at, end, ui::ToU32(t.bg_input), 4.0f);
     if (texture && width > 0 && height > 0) {
-        const float aspect = static_cast<float>(width) / static_cast<float>(height);
-        const float w = aspect >= 1.0f ? box : box * aspect;
-        const float h = aspect >= 1.0f ? box / aspect : box;
-        const ImVec2 p0(at.x + (box - w) * 0.5f, at.y + (box - h) * 0.5f);
-        dl->AddImage(texture, p0, ImVec2(p0.x + w, p0.y + h));
+        ImVec2 p0, p1, uv0, uv1;
+        ::gui::ThumbnailPlacement({texture, width, height, false}, false, at, box, &p0, &p1, &uv0, &uv1);
+        dl->AddImage(texture, p0, p1, uv0, uv1);
     }
     if (hovered) {
         dl->AddRectFilled(at, end, ui::ToU32(t.hover), 4.0f);
@@ -364,19 +362,10 @@ void PlotImagesView::Start(const Steps& steps) {
 }
 
 std::vector<ui::SheetTile> PlotImagesView::Upload(const PreviewPicture& picture) {
-    std::vector<ui::SheetTile> tiles;
-    if (picture.rgba.empty() || picture.width <= 0 || picture.height <= 0) return tiles;
-    auto& textures = TextureManager::Instance();
-    const uint32_t first = textures.CreateTextureFromUint8Data(picture.rgba.data(), picture.width, picture.height, 4);
-    if (first) textures_.push_back(first);
-    tiles.push_back({static_cast<ImTextureID>(first), picture.first_name});
-    for (const auto& tile : picture.more) {
-        const uint32_t id = textures.CreateTextureFromUint8Data(tile.rgba.data(), static_cast<int>(tile.width),
-                                                                static_cast<int>(tile.height), 4);
-        if (id) textures_.push_back(id);
-        tiles.push_back({static_cast<ImTextureID>(id), tile.name});
-    }
-    return tiles;
+    auto uploaded = ::gui::UploadPreviewPicture(picture, textures_);
+    if (!uploaded.sheet.empty()) return std::move(uploaded.sheet);
+    if (!uploaded.first) return {};
+    return {{static_cast<ImTextureID>(uploaded.first), picture.first_name}};
 }
 
 void PlotImagesView::Collect() {

@@ -1,5 +1,6 @@
 #include "image_profile_view.h"
 #include "../../core/normalize_statistics.h"
+#include "../../core/count_text.h"
 
 #include "explore_plots.h"
 #include "../icons.h"
@@ -410,8 +411,7 @@ void ImageProfileView::UseInNormalize() {
     };
     // Properties names it: "cat_dog, the 64 x 64 set this graph trains from,
     // 20,000 training images, measured 2026-10-29".
-    std::string images = std::to_string(input_.stats_images);
-    for (int i = static_cast<int>(images.size()) - 3; i > 0; i -= 3) images.insert(static_cast<size_t>(i), ",");
+    const std::string images = cyxwiz::CountText(input_.stats_images);
     const std::string source = dataset_ + ", the " + std::to_string(input_.stats_width) + " \xC3\x97 " +
                                std::to_string(input_.stats_height) + " set this graph trains from, " + images +
                                (input_.stats_val + input_.stats_test ? " training images" : " images") +
