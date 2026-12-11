@@ -1,11 +1,20 @@
 #pragma once
 
-#include "dataset_batcher.h"
+// Whether a graph or a built model fuses word and POS embeddings in its first
+// layer (sequence feature fusion): its sequence batches then hold both ids
+// side by side, [batch, seq, 2] (SequenceBatcherConfig::pack_pos_ids); and a
+// served request's input in the same form.
+
 #include "graph_compiler.h"
+#include "sequence_batcher.h"
+#include "sequence_length_readers.h"
+#include "token_lengths.h"
 
 #include <cyxwiz/sequential.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -21,67 +30,8 @@ inline bool IsSequenceFeatureFusionLayer(const CompiledLayer& layer) {
            (it->second == "true" || it->second == "1");
 }
 
-inline int FindSequenceFeatureFusionLayerIndex(
-    const TrainingConfiguration& config) {
-    for (size_t i = 0; i < config.layers.size(); ++i) {
-        if (IsSequenceFeatureFusionLayer(config.layers[i])) {
-            return static_cast<int>(i);
-        }
-    }
-    return -1;
-}
-
 inline bool UsesSequenceFeatureFusion(const TrainingConfiguration& config) {
-    return FindSequenceFeatureFusionLayerIndex(config) >= 0;
-}
-
-inline int64_t ReadSequenceIdAt(const Tensor& tensor, size_t index) {
-    switch (tensor.GetDataType()) {
-        case DataType::Float32:
-            return static_cast<int64_t>(tensor.ReadData<float>()[index]);
-        case DataType::Int32:
-            return static_cast<int64_t>(tensor.ReadData<int32_t>()[index]);
-        case DataType::Int64:
-            return tensor.ReadData<int64_t>()[index];
-        default:
-            throw std::runtime_error(
-                "sequence model ids must be Float32, Int32, or Int64");
-    }
-}
-
-inline bool ReadSequenceMaskAt(const Tensor& tensor, size_t index) {
-    switch (tensor.GetDataType()) {
-        case DataType::Float32:
-            return tensor.ReadData<float>()[index] != 0.0f;
-        case DataType::Float64:
-            return tensor.ReadData<double>()[index] != 0.0;
-        case DataType::Int32:
-            return tensor.ReadData<int32_t>()[index] != 0;
-        case DataType::Int64:
-            return tensor.ReadData<int64_t>()[index] != 0;
-        case DataType::UInt8:
-            return tensor.ReadData<uint8_t>()[index] != 0;
-        default:
-            throw std::runtime_error(
-                "sequence attention mask must be numeric");
-    }
-}
-
-inline void WriteSequenceIdAt(Tensor& tensor, size_t index, int64_t value) {
-    switch (tensor.GetDataType()) {
-        case DataType::Float32:
-            tensor.MutableData<float>()[index] = static_cast<float>(value);
-            return;
-        case DataType::Int32:
-            tensor.MutableData<int32_t>()[index] = static_cast<int32_t>(value);
-            return;
-        case DataType::Int64:
-            tensor.MutableData<int64_t>()[index] = value;
-            return;
-        default:
-            throw std::runtime_error(
-                "sequence model ids must be Float32, Int32, or Int64");
-    }
+    return std::any_of(config.layers.begin(), config.layers.end(), IsSequenceFeatureFusionLayer);
 }
 
 inline bool ModelUsesSequenceFeatureFusion(const SequentialModel& model) {
@@ -89,101 +39,73 @@ inline bool ModelUsesSequenceFeatureFusion(const SequentialModel& model) {
                model.GetModule(0)) != nullptr;
 }
 
-inline void ValidateSequenceAttentionMaskShape(const Tensor& ids,
-                                               const Tensor& mask,
-                                               const std::string& name) {
-    const auto& id_shape = ids.Shape();
-    if (id_shape.size() != 2) {
-        throw std::runtime_error(
-            name + " ids must have shape [batch, seq] before masking");
+// A served request's model input (the inference server): the word ids
+// [batch, seq], or for a model with word and POS fusion both side by side
+// [batch, seq, 2], as training's batches hold them (SequenceBatcher). The
+// positions the client's attention mask marks 0 read the pad ids. The ids
+// are the request's, already on the host.
+inline Tensor SequenceRequestInput(std::vector<int64_t> words, std::vector<int64_t> pos,
+                                   const std::vector<int64_t>& mask, size_t batch, size_t length,
+                                   int64_t word_pad_id, int64_t pos_pad_id, bool fusion) {
+    for (size_t i = 0; i < mask.size(); ++i) {
+        if (mask[i] != 0) continue;
+        words[i] = word_pad_id;
+        if (!pos.empty()) pos[i] = pos_pad_id;
     }
-    if (mask.Shape() != id_shape) {
-        throw std::runtime_error(
-            "sequence attention mask shape must match " + name +
-            " ids shape");
-    }
+    if (!fusion) return Tensor({batch, length}, words.data(), DataType::Int64);
+    if (pos.empty()) throw std::runtime_error("sequence feature fusion requires POS ids");
+    const std::vector<int64_t> packed = PackWordPosIds(words, pos);
+    return Tensor({batch, length, 2}, packed.data(), DataType::Int64);
 }
 
-inline Tensor ApplySequenceAttentionMask(const Tensor& ids,
-                                         const Tensor& mask,
-                                         int64_t pad_id,
-                                         const std::string& name) {
-    ValidateSequenceAttentionMaskShape(ids, mask, name);
+// A saved model's lengths contract, served (TOFIX242 2.5i): the modules that
+// read padded token rows' lengths and the pad id of their token ids, from the
+// .cyxmodel's input contract (ModelManifest::token_pad_id and
+// sequence_length_readers). A model saved without it (older files) is served
+// without lengths, as it trained.
+struct ServedSequenceLengths {
+    std::vector<size_t> reader_modules;
+    std::optional<int64_t> pad_id;
 
-    Tensor masked = ids.Clone();
-    for (size_t i = 0; i < masked.NumElements(); ++i) {
-        if (!ReadSequenceMaskAt(mask, i)) {
-            WriteSequenceIdAt(masked, i, pad_id);
+    bool Active() const { return pad_id.has_value() && !reader_modules.empty(); }
+
+    // Before a forward of token ids [rows, steps] (or word + POS
+    // [rows, steps, 2]): each row's length, counted from its ids on the device
+    // as training counts them, to the reading modules for that forward.
+    void Give(SequentialModel& model, const Tensor& ids) const {
+        if (!Active()) return;
+        const auto lengths = SequenceLengthsFromTokenIds(ids, *pad_id);
+        for (const size_t index : reader_modules)
+            if (auto* reader = dynamic_cast<SequenceLengthReader*>(model.GetModule(index)))
+                reader->SetSequenceLengths(lengths);
+    }
+};
+
+inline ServedSequenceLengths ServedSequenceLengthsOf(SequentialModel& model, std::optional<int64_t> pad_id,
+                                                     const std::vector<bool>& reader_flags) {
+    ServedSequenceLengths served;
+    if (!pad_id) return served;
+    served.reader_modules = LengthReaderModules(reader_flags, model.Size(),
+                                                [&model](size_t m) { return model.GetModule(m); }, "Model package");
+    if (!served.reader_modules.empty()) served.pad_id = pad_id;
+    return served;
+}
+
+// Rows of `width` values each, row-major: the first row with a real value
+// after a padded one (is_pad), as "row r", or empty. A served model that
+// reads lengths takes rows padded at the end only, as training does.
+template <class T, class IsPad>
+std::string FirstRowPaddedInside(const std::vector<T>& values, size_t width, IsPad is_pad) {
+    if (width == 0) return {};
+    for (size_t row = 0; row * width < values.size(); ++row) {
+        bool padded = false;
+        for (size_t i = 0; i < width && row * width + i < values.size(); ++i) {
+            const bool pad = is_pad(values[row * width + i]);
+            if (padded && !pad) return "row " + std::to_string(row);
+            padded = padded || pad;
         }
     }
-    return masked;
-}
-
-inline Tensor BuildPackedWordPosSequenceInput(const Tensor& word_ids,
-                                              const Tensor& pos_ids) {
-    const auto& word_shape = word_ids.Shape();
-    const auto& pos_shape = pos_ids.Shape();
-    if (word_shape.size() != 2) {
-        throw std::runtime_error(
-            "sequence feature fusion expects word ids with shape [batch, seq]");
-    }
-    if (pos_shape != word_shape) {
-        throw std::runtime_error(
-            "sequence feature fusion requires POS ids shape to match word ids");
-    }
-
-    const size_t token_count = word_ids.NumElements();
-    std::vector<int64_t> packed(token_count * 2, 0);
-    for (size_t i = 0; i < token_count; ++i) {
-        packed[i * 2] = ReadSequenceIdAt(word_ids, i);
-        packed[i * 2 + 1] = ReadSequenceIdAt(pos_ids, i);
-    }
-    return Tensor({word_shape[0], word_shape[1], 2},
-                  packed.data(),
-                  DataType::Int64);
-}
-
-inline Tensor BuildSequenceModelInput(const SequenceBatch& batch,
-                                      const TrainingConfiguration& config) {
-    const int fusion_index = FindSequenceFeatureFusionLayerIndex(config);
-    if (fusion_index < 0) {
-        if (batch.HasAttentionMask()) {
-            return ApplySequenceAttentionMask(
-                batch.word_ids,
-                batch.attention_mask,
-                config.sequence_batch.word_pad_id,
-                "word");
-        }
-        return batch.word_ids.Clone();
-    }
-    if (fusion_index != 0) {
-        throw std::runtime_error(
-            "sequence feature fusion must be the first model layer");
-    }
-    if (!batch.HasWordIds()) {
-        throw std::runtime_error(
-            "sequence feature fusion requires word ids");
-    }
-    if (!batch.HasPosIds()) {
-        throw std::runtime_error(
-            "sequence feature fusion requires POS ids");
-    }
-
-    if (batch.HasAttentionMask()) {
-        Tensor masked_words = ApplySequenceAttentionMask(
-            batch.word_ids,
-            batch.attention_mask,
-            config.sequence_batch.word_pad_id,
-            "word");
-        Tensor masked_pos = ApplySequenceAttentionMask(
-            batch.pos_ids,
-            batch.attention_mask,
-            config.sequence_batch.pos_pad_id,
-            "POS");
-        return BuildPackedWordPosSequenceInput(masked_words, masked_pos);
-    }
-
-    return BuildPackedWordPosSequenceInput(batch.word_ids, batch.pos_ids);
+    return {};
 }
 
 } // namespace cyxwiz

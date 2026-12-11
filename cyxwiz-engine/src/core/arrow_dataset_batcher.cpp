@@ -1,6 +1,7 @@
 #include "dataset_batcher.h"
 #include "batch_uploads.h"
 #include "label_vocabulary.h"
+#include "label_policy.h"
 #include "label_column_resolver.h"
 #include "feature_column_gather.h"
 #include "split_partitioning.h"
@@ -10,6 +11,7 @@
 #include "data_budget.h"
 #include "device_data_budget.h"
 #include "cyxwiz/portable_random.h"
+#include "node_executors/text_column_utils.h"
 
 #include <arrayfire.h>
 #include <arrow/api.h>
@@ -17,13 +19,13 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <cctype>
 #include <limits>
 #include <map>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 namespace cyxwiz {
@@ -33,16 +35,6 @@ namespace {
 constexpr size_t kBatchInspectionColumnPreviewLimit = 32;
 // The copy budget's name for this batcher's uploads (batch_uploads.h).
 constexpr const char* kUploader = "ArrowDatasetBatcher";
-
-bool IsTokenSlotColumnName(const std::string& name) {
-    if (name.rfind("tok_", 0) != 0 || name.size() == 4) {
-        return false;
-    }
-    return std::all_of(
-        name.begin() + 4,
-        name.end(),
-        [](unsigned char ch) { return std::isdigit(ch) != 0; });
-}
 
 bool TryIsNullAt(const std::shared_ptr<arrow::ChunkedArray>& column,
                  int64_t global_row,
@@ -87,11 +79,9 @@ void PopulateBatchInspection(
         feature_columns.size() > kBatchInspectionColumnPreviewLimit;
     inspection.label_columns_truncated =
         label_columns.size() > kBatchInspectionColumnPreviewLimit;
-    inspection.token_sequence_columns = !feature_columns.empty();
 
     const auto append_preview = [&](const std::vector<int>& columns,
-                                    std::vector<BatchColumnInspection>& preview,
-                                    bool inspect_token_names) {
+                                    std::vector<BatchColumnInspection>& preview) {
         const size_t count = std::min(
             columns.size(), kBatchInspectionColumnPreviewLimit);
         preview.reserve(count);
@@ -103,19 +93,9 @@ void PopulateBatchInspection(
             const auto& field = schema->field(column_index);
             preview.push_back({field->name(), field->type()->ToString()});
         }
-        if (inspect_token_names) {
-            for (int column_index : columns) {
-                if (column_index < 0 || column_index >= schema->num_fields() ||
-                    !IsTokenSlotColumnName(schema->field(column_index)->name())) {
-                    inspection.token_sequence_columns = false;
-                    break;
-                }
-            }
-        }
     };
-    append_preview(
-        feature_columns, inspection.feature_columns_preview, true);
-    append_preview(label_columns, inspection.label_columns_preview, false);
+    append_preview(feature_columns, inspection.feature_columns_preview);
+    append_preview(label_columns, inspection.label_columns_preview);
 
     inspection.null_summary_available = true;
     const auto count_nulls = [&](const std::vector<int>& columns,
@@ -170,9 +150,11 @@ ArrowDatasetBatcher::ArrowDatasetBatcher(
     bool balance_classes,
     const std::string& balance_mode,
     const std::string& balance_target,
-    uint32_t balance_seed)
+    uint32_t balance_seed,
+    std::shared_ptr<const LabelPolicy> label_policy)
     : dataset_(dataset)
     , label_column_(label_column)
+    , label_policy_(std::move(label_policy))
     , batch_size_(batch_size)
     , shuffle_(shuffle)
     , is_training_(is_training)
@@ -304,62 +286,28 @@ void ArrowDatasetBatcher::InitializeColumns() {
     label_col_idx_ = -1;
     label_col_indices_.clear();
 
-    // First pass: find explicit label column or auto-detect
-    for (int i = 0; i < schema->num_fields(); ++i) {
-        auto field = schema->field(i);
-        std::string name = field->name();
-
-        // Check for explicit match
-        if (!label_column_.empty() && name == label_column_) {
-            label_col_idx_ = i;
-            spdlog::info("ArrowDatasetBatcher: Found explicit label column '{}' at index {}", name, i);
-        }
-        // Auto-detect common label names if no explicit label given
-        else if (label_column_.empty() && label_col_idx_ < 0) {
-            if (IsCommonLabelColumnName(name)) {
-                label_col_idx_ = i;
-                spdlog::info("ArrowDatasetBatcher: Auto-detected label column '{}' at index {}", name, i);
-            }
-        }
-    }
-    if (!label_column_.empty() && label_col_idx_ < 0) {
-        spdlog::warn("ArrowDatasetBatcher: explicit label column '{}' not found; "
-                     "falling back to common label-name auto-detection",
-                     label_column_);
-        label_col_idx_ = FindCommonLabelColumnIndex(schema);
-        if (label_col_idx_ >= 0) {
-            spdlog::info("ArrowDatasetBatcher: Auto-detected fallback label "
-                         "column '{}' at index {}",
-                         schema->field(label_col_idx_)->name(), label_col_idx_);
-        }
-    }
-
-    // Keep the stored label contract aligned with the column that will
-    // actually be read. Class balancing and later target reads must not keep
-    // using a stale pre-materialization name after fallback selected `y`.
-    if (label_col_idx_ >= 0) {
-        const std::string& effective_label =
-            schema->field(label_col_idx_)->name();
-        if (label_column_ != effective_label) {
-            spdlog::info(
-                "ArrowDatasetBatcher: effective label column '{}' -> '{}'",
-                label_column_.empty() ? "<auto>" : label_column_,
-                effective_label);
-            label_column_ = effective_label;
+    // The label is the column the caller names; no name is no label. A named
+    // column the table lacks is refused: this batcher once read a column with
+    // a label-like name (label, class, target, y ...) in its place, and took
+    // one by such a name when none was asked for.
+    if (!label_column_.empty()) {
+        label_col_idx_ = schema->GetFieldIndex(label_column_);
+        if (label_col_idx_ < 0) {
+            throw std::invalid_argument("ArrowDatasetBatcher: label column '" + label_column_ +
+                                        "' is not in the table (columns: " + ColumnNamesOf(*schema) + ")");
         }
     }
 
     if (label_col_idx_ >= 0) {
         label_col_indices_.push_back(label_col_idx_);
-        // Labels are read as numbers; any other column type used to train
-        // every row as class 0 (TOFIX145). Training encodes text labels
-        // (EncodeLabelColumn) before it builds a batcher.
+        // Labels are numbers, or texts read through the run's label policy;
+        // any other column type used to train every row as class 0 (TOFIX145).
         const auto& label_type = *schema->field(label_col_idx_)->type();
         if (!arrow::is_integer(label_type.id()) && !arrow::is_floating(label_type.id()) &&
-            label_type.id() != arrow::Type::BOOL) {
+            label_type.id() != arrow::Type::BOOL && !(label_policy_ && IsTextLabelType(label_type))) {
             throw std::invalid_argument("ArrowDatasetBatcher: label column '" + label_column_ + "' holds " +
                                         label_type.ToString() +
-                                        (IsTextLabelType(label_type) ? "; encode it with EncodeLabelColumn first"
+                                        (IsTextLabelType(label_type) ? "; a text label needs the run's label policy"
                                                                      : "; labels must be numbers"));
         }
     }
@@ -391,7 +339,7 @@ void ArrowDatasetBatcher::InitializeColumns() {
                  num_features_, label_col_idx_);
 }
 
-void ArrowDatasetBatcher::ExcludeFeatureColumns(const std::vector<std::string>& names) {
+void ArrowDatasetBatcher::ExcludeColumns(const std::vector<std::string>& names) {
     if (names.empty() || !dataset_ || !dataset_->GetSchema()) return;
     const auto schema = dataset_->GetSchema();
     std::vector<std::string> removed;
@@ -412,8 +360,7 @@ void ArrowDatasetBatcher::ExcludeFeatureColumns(const std::vector<std::string>& 
                  removed.size(), list, num_features_);
 }
 
-void ArrowDatasetBatcher::SetRegressionTargetWidth(
-    size_t width, const std::string& target_base) {
+void ArrowDatasetBatcher::SetTargetColumns(size_t width) {
     if (width < 1) {
         throw std::invalid_argument(
             "ArrowDatasetBatcher regression target width must be at least 1");
@@ -424,12 +371,10 @@ void ArrowDatasetBatcher::SetRegressionTargetWidth(
     }
 
     auto schema = dataset_->GetSchema();
-    const std::string base =
-        target_base.empty() ? label_column_ : target_base;
     label_col_indices_.clear();
     label_col_indices_.push_back(label_col_idx_);
     for (size_t target = 1; target < width; ++target) {
-        const std::string name = base + "_" + std::to_string(target);
+        const std::string name = label_column_ + "_" + std::to_string(target);
         const int index = schema->GetFieldIndex(name);
         if (index < 0) {
             throw std::invalid_argument(
@@ -454,6 +399,49 @@ void ArrowDatasetBatcher::SetRegressionTargetWidth(
         label_col_indices_.size(), num_features_);
 }
 
+void ArrowDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
+    role_transform_ = transform;
+    if (transform.labels && transform.labels != label_policy_)
+        throw std::logic_error("ArrowDatasetBatcher: the role transform's label policy is not the run's policy "
+                               "this batcher was made with");
+    ExcludeColumns(transform.excluded_columns);
+    if (transform.form == TargetForm::Float && transform.target_width > 0) SetTargetColumns(transform.target_width);
+    const size_t width = std::max<size_t>(1, label_col_indices_.size());
+    if (!transform.target_scales.empty() &&
+        (transform.target_scales.size() != width || transform.target_offsets.size() != width))
+        throw std::invalid_argument("ArrowDatasetBatcher: the target transform has " +
+                                    std::to_string(transform.target_scales.size()) + " columns, the target " +
+                                    std::to_string(width));
+    if (transform.form == TargetForm::OneHot && transform.classes == 0)
+        throw std::invalid_argument("ArrowDatasetBatcher: one-hot targets need the number of classes");
+    target_form_ = transform.form;
+    num_classes_ = transform.classes;
+    target_offsets_ = transform.target_offsets;
+    target_scales_ = transform.target_scales;
+    std::vector<std::string> feature_names;
+    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
+    for (const int col : feature_cols_)
+        feature_names.push_back(schema && col >= 0 && col < schema->num_fields() ? schema->field(col)->name() : "");
+    token_lengths_.Configure(transform.token_padding, feature_names, kUploader, BatcherPhaseName(split_phase_));
+    if (transform.normalize) {
+        normalize_ = true;
+        norm_mean_ = transform.norm_mean;
+        norm_std_ = transform.norm_std;
+    }
+    // The resident rows are prepared with the role's normalisation and lengths.
+    if (transform.normalize || token_lengths_.Active()) DropResidentFeatures();
+}
+
+std::vector<std::string> ArrowDatasetBatcher::ClassNames() const {
+    // A continuous target's columns hold values, not classes.
+    if (!target_form_ || (*target_form_ == TargetForm::Float && !label_col_indices_.empty())) return {};
+    if (label_policy_ && !label_policy_->classes.empty()) return label_policy_->classes;
+    // Class numbers from a Text Tokenizer carry their names.
+    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
+    const auto field = schema && !label_column_.empty() ? schema->GetFieldByName(label_column_) : nullptr;
+    return field ? ClassNamesOfField(*field) : std::vector<std::string>{};
+}
+
 // An empty batch means the epoch is over and nothing else: a failure while
 // building a batch throws, so the run fails with the reason instead of ending
 // the epoch early (TOFIX223 0.2).
@@ -470,7 +458,15 @@ Batch ArrowDatasetBatcher::GetNextBatch() {
     const size_t batch_end = std::min(current_index_ + batch_size_, indices_.size());
     Batch batch = AssembleBatch(indices_.data() + batch_start, batch_end - batch_start);
     current_index_ = batch_end;
+    batch.last = IsEpochComplete();
+    if (batch.last) token_lengths_.EndPass();
     return batch;
+}
+
+void ArrowDatasetBatcher::SkipBatches(size_t batches) {
+    if (IsEpochComplete()) return;
+    current_index_ = std::min(indices_.size(), current_index_ + batches * batch_size_);
+    if (IsEpochComplete()) token_lengths_.EndPass();
 }
 
 size_t ArrowDatasetBatcher::SourceSampleCount() const {
@@ -495,27 +491,6 @@ std::optional<BatcherPhase> ArrowDatasetBatcher::SourceSamplePart(size_t index) 
     return std::find(base_indices_.begin(), base_indices_.end(), static_cast<int64_t>(index)) != base_indices_.end()
                ? std::optional<BatcherPhase>(split_phase_)
                : std::nullopt;
-}
-
-std::optional<std::vector<size_t>> ArrowDatasetBatcher::TrainClassCounts() const {
-    if (split_phase_ != BatcherPhase::Train || !is_training_ || !dataset_ || label_col_idx_ < 0 ||
-        (!partition_column_.empty() && partition_value_ != 0))
-        return std::nullopt;
-    // Empty or NaN labels are refused with their own message, not reported as
-    // classes that cannot be counted.
-    if (const auto table = dataset_->GetArrowTable()) RefuseMissingValues(table);
-    auto labels = ReadNumericLabelColumn(dataset_->GetArrowTable(), label_column_);
-    if (!labels.ok()) return std::nullopt;
-    const auto& values = labels.ValueOrDie();
-    std::vector<size_t> counts;
-    for (const int64_t row : base_indices_) {
-        if (row < 0 || static_cast<size_t>(row) >= values.size()) continue;
-        // A negative class (a -1 / +1 label) has no output: the class-range
-        // refusal, as at the first batch, not a row left out of the counts.
-        const int64_t label = values[static_cast<size_t>(row)];
-        if (!CountClass(counts, label)) ThrowNegativeClassLabel("ArrowDatasetBatcher", label);
-    }
-    return counts;
 }
 
 void ArrowDatasetBatcher::RefuseMissingValues(const std::shared_ptr<arrow::Table>& table) const {
@@ -569,13 +544,20 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
                 actual_batch_size);
         }
 
+        // A label is read in the run's target form; without one it is not
+        // read (no form is guessed).
+        if (label_col_idx_ >= 0 && !target_form_)
+            throw std::runtime_error("ArrowDatasetBatcher: the label column '" + label_column_ +
+                                     "' has no target form: the run's role transform was not set before the "
+                                     "first batch");
+        const bool float_targets = target_form_ == TargetForm::Float;
         // Classification: int labels; regression: float labels. Only one
-        // of the two is populated based on scalar_label_mode_.
+        // of the two is populated, by the target form.
         std::vector<int> batch_labels(actual_batch_size, 0);
         const size_t regression_target_width =
             std::max<size_t>(1, label_col_indices_.size());
         std::vector<float> batch_labels_float(
-            scalar_label_mode_
+            float_targets
                 ? actual_batch_size * regression_target_width
                 : 0,
             0.0f);
@@ -594,6 +576,12 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
                                              : -1;
                 resident = position >= 0;
                 positions[b] = position;
+            }
+            if (resident && token_lengths_.Active()) {
+                std::vector<int32_t> lengths(actual_batch_size);
+                for (size_t b = 0; b < actual_batch_size; ++b)
+                    lengths[b] = resident_lengths_[static_cast<size_t>(positions[b])];
+                batch.lengths = token_lengths_.Upload(lengths);
             }
             if (resident && !resident_host_.empty()) {
                 // ArrayFire's CPU backend: the rows are already float and
@@ -618,29 +606,44 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
         if (!resident) {
             batch_data.assign(actual_batch_size * num_features_, 0.0f);
             GatherFeatures(table, batch_rows, actual_batch_size, batch_data.data());
+            // The real tokens of each row, from the ids before Normalize
+            if (token_lengths_.Active())
+                batch.lengths = token_lengths_.Upload(
+                    token_lengths_.Count(batch_data.data(), actual_batch_size, num_features_, batch_rows));
         }
 
         // The label and any further regression targets through the one typed
         // reader the features use: every number type and bool, any chunking
         // (a uint64 label, or a bool label in scalar mode, was read as 0).
         // Missing cells were refused before the first batch.
-        if (label_col_idx_ >= 0 && label_col_idx_ < num_cols) {
+        if (label_col_idx_ >= 0 && label_col_idx_ < num_cols && label_policy_) {
+            // Each label cell's class through the run's label policy (a text,
+            // or a number it renumbers); missing cells were refused above.
+            const auto& column = table->column(label_col_idx_);
+            std::vector<int32_t> classes(actual_batch_size, 0);
+            ClassesOfRows(*label_policy_, *column, batch_rows, actual_batch_size, classes.data(),
+                          BatcherPhaseName(split_phase_));
+            for (size_t b = 0; b < actual_batch_size; ++b) {
+                if (float_targets) batch_labels_float[b * regression_target_width] = static_cast<float>(classes[b]);
+                else batch_labels[b] = classes[b];
+            }
+        } else if (label_col_idx_ >= 0 && label_col_idx_ < num_cols) {
             RequireNumberColumns("ArrowDatasetBatcher", *table, {label_col_idx_}, "label", /*allow_bool=*/true);
             const auto& column = table->column(label_col_idx_);
             if (column && column->num_chunks() > 0) {
                 std::vector<float> values(actual_batch_size, 0.0f);
                 GatherNumberColumn(*column, batch_rows, actual_batch_size, num_rows, values.data(), 1);
                 for (size_t b = 0; b < actual_batch_size; ++b) {
-                    if (scalar_label_mode_) {
+                    if (float_targets) {
                         batch_labels_float[b * regression_target_width] = values[b];
                     } else {
-                        batch_labels[b] = ClassLabelFromValue(values[b]);
+                        batch_labels[b] = WholeClassLabel("ArrowDatasetBatcher", label_column_, values[b]);
                     }
                 }
             }
         }
 
-        if (scalar_label_mode_ && label_col_indices_.size() > 1) {
+        if (float_targets && label_col_indices_.size() > 1) {
             RequireNumberColumns("ArrowDatasetBatcher", *table,
                                  std::vector<int>(label_col_indices_.begin() + 1, label_col_indices_.end()), "target");
             for (size_t target = 1; target < label_col_indices_.size(); ++target) {
@@ -649,6 +652,16 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
                 GatherNumberColumn(*table->column(column_index), batch_rows, actual_batch_size, num_rows,
                                    batch_labels_float.data() + target, regression_target_width);
             }
+        }
+
+        // A fitted target transform on the targets (a supplied role the
+        // steps did not transform, owner Q20).
+        if (float_targets && !target_scales_.empty()) {
+            for (size_t b = 0; b < actual_batch_size; ++b)
+                for (size_t t = 0; t < regression_target_width; ++t) {
+                    float& value = batch_labels_float[b * regression_target_width + t];
+                    value = static_cast<float>((value - target_offsets_[t]) / target_scales_[t]);
+                }
         }
 
         if (!resident) NormalizeInPlace(batch_data);
@@ -667,14 +680,14 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
         // Create labels tensor
         // Float labels [batch, target_width] are used for regression and
         // scalar binary classification. This mode takes precedence over one-hot.
-        if (scalar_label_mode_ && !batch_labels_float.empty()) {
+        if (float_targets && !batch_labels_float.empty()) {
             std::vector<size_t> label_shape = {
                 actual_batch_size, regression_target_width};
             batch.labels = HostBatchTensor(kUploader, "labels", label_shape, batch_labels_float.data());
-        } else if (class_index_label_mode_ && !batch_labels.empty()) {
+        } else if (target_form_ == TargetForm::ClassIndex && !batch_labels.empty()) {
             std::vector<size_t> label_shape = {actual_batch_size};
             batch.labels = HostBatchTensor(kUploader, "labels", label_shape, batch_labels.data(), DataType::Int32);
-        } else if (one_hot_ && !batch_labels.empty()) {
+        } else if (target_form_ == TargetForm::OneHot && !batch_labels.empty()) {
             // One-hot encoding
             std::vector<float> onehot_data(actual_batch_size * num_classes_, 0.0f);
             for (size_t i = 0; i < batch_labels.size(); ++i) {
@@ -684,15 +697,6 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
             }
             std::vector<size_t> label_shape = {actual_batch_size, num_classes_};
             batch.labels = HostBatchTensor(kUploader, "labels", label_shape, onehot_data.data());
-        } else if (!batch_labels.empty()) {
-            // Integer labels
-            std::vector<float> label_data;
-            label_data.reserve(batch_labels.size());
-            for (int label : batch_labels) {
-                label_data.push_back(static_cast<float>(label));
-            }
-            std::vector<size_t> label_shape = {actual_batch_size};
-            batch.labels = HostBatchTensor(kUploader, "labels", label_shape, label_data.data());
         }
 
         return batch;
@@ -730,13 +734,6 @@ size_t ArrowDatasetBatcher::GetNumBatches() const {
         return indices_.size() / batch_size_;
     }
     return (indices_.size() + batch_size_ - 1) / batch_size_;
-}
-
-void ArrowDatasetBatcher::SetNormalization(float mean, float std) {
-    normalize_ = true;
-    norm_mean_ = mean;
-    norm_std_ = std;
-    DropResidentFeatures();
 }
 
 // Converts the feature columns of `rows` to float into `out` ([count, num_features_],
@@ -795,6 +792,7 @@ void ArrowDatasetBatcher::DropResidentFeatures() {
     resident_host_.clear();
     resident_host_.shrink_to_fit();
     resident_position_.clear();
+    resident_lengths_.clear();
 }
 
 bool ArrowDatasetBatcher::PrepareResidentFeatures(const std::shared_ptr<arrow::Table>& table) {
@@ -819,6 +817,8 @@ bool ArrowDatasetBatcher::PrepareResidentFeatures(const std::shared_ptr<arrow::T
     try {
         std::vector<float> values(rows * num_features_, 0.0f);
         GatherFeatures(table, base_indices_.data(), rows, values.data());
+        if (token_lengths_.Active())
+            resident_lengths_ = token_lengths_.Count(values.data(), rows, num_features_, base_indices_.data());
         NormalizeInPlace(values);
         std::vector<int32_t> position(static_cast<size_t>(table->num_rows()), -1);
         for (size_t i = 0; i < rows; ++i) {
@@ -845,6 +845,8 @@ bool ArrowDatasetBatcher::PrepareResidentFeatures(const std::shared_ptr<arrow::T
             spdlog::info("ArrowDatasetBatcher: {} rows x {} features ({:.1f} MB) on the device for the run",
                          rows, num_features_, bytes / 1048576.0);
         return true;
+    } catch (const TokenPaddingError&) {
+        throw;
     } catch (const std::exception& e) {
         spdlog::warn("ArrowDatasetBatcher: the features could not stay on the device ({}); batches are "
                      "prepared per batch", e.what());
@@ -852,11 +854,6 @@ bool ArrowDatasetBatcher::PrepareResidentFeatures(const std::shared_ptr<arrow::T
         resident_tried_ = true;
         return false;
     }
-}
-
-void ArrowDatasetBatcher::SetOneHotEncoding(size_t num_classes) {
-    one_hot_ = true;
-    num_classes_ = num_classes;
 }
 
 void ArrowDatasetBatcher::ShuffleIndices() {
@@ -874,20 +871,30 @@ void ArrowDatasetBatcher::RebuildBalancedIndices() {
         return;
     }
 
-    auto labels_result = ReadNumericLabelColumn(
-        dataset_->GetArrowTable(), label_column_);
-    if (!labels_result.ok()) {
-        spdlog::warn("ArrowDatasetBatcher: class balancing requested but "
-                     "labels could not be read ({}); using unbalanced train split",
-                     labels_result.status().ToString());
-        return;
-    }
-
-    const auto& labels = labels_result.ValueOrDie();
     std::map<int64_t, std::vector<int64_t>> by_label;
-    for (int64_t row : base_indices_) {
-        if (row >= 0 && static_cast<size_t>(row) < labels.size()) {
-            by_label[labels[static_cast<size_t>(row)]].push_back(row);
+    if (label_policy_) {
+        // The rows' classes through the run's label policy (a text label
+        // too); a missing label is refused at the first batch.
+        const auto column = dataset_->GetArrowTable()->column(label_col_idx_);
+        std::vector<int32_t> classes(base_indices_.size(), -1);
+        ClassesOfRows(*label_policy_, *column, base_indices_.data(), base_indices_.size(), classes.data(),
+                      BatcherPhaseName(split_phase_));
+        for (size_t i = 0; i < base_indices_.size(); ++i)
+            if (classes[i] >= 0) by_label[classes[i]].push_back(base_indices_[i]);
+    } else {
+        auto labels_result = ReadNumericLabelColumn(
+            dataset_->GetArrowTable(), label_column_);
+        if (!labels_result.ok()) {
+            spdlog::warn("ArrowDatasetBatcher: class balancing requested but "
+                         "labels could not be read ({}); using unbalanced train split",
+                         labels_result.status().ToString());
+            return;
+        }
+        const auto& labels = labels_result.ValueOrDie();
+        for (int64_t row : base_indices_) {
+            if (row >= 0 && static_cast<size_t>(row) < labels.size()) {
+                by_label[labels[static_cast<size_t>(row)]].push_back(row);
+            }
         }
     }
 
@@ -908,7 +915,9 @@ void ArrowDatasetBatcher::RebuildBalancedIndices() {
         return;
     }
 
-    balance_rng_.seed(balance_seed_ + balance_epoch_++);
+    // balance_rng_ is the epoch's (BeginEpoch seeds it) or, between epochs, the
+    // constructor's draw continued: never a count of rebuilds, which a resumed
+    // run could not replay (TAB-20)
 
     std::ostringstream original_dist;
     bool first = true;
@@ -961,11 +970,13 @@ void ArrowDatasetBatcher::RebuildBalancedIndices() {
 
     indices_ = std::move(balanced);
 
+    std::unordered_map<int64_t, int64_t> class_of_row;
+    for (const auto& [label, rows] : by_label)
+        for (const int64_t row : rows) class_of_row.emplace(row, label);
     std::map<int64_t, size_t> effective_counts;
     for (int64_t row : indices_) {
-        if (row >= 0 && static_cast<size_t>(row) < labels.size()) {
-            ++effective_counts[labels[static_cast<size_t>(row)]];
-        }
+        const auto it = class_of_row.find(row);
+        if (it != class_of_row.end()) ++effective_counts[it->second];
     }
     std::ostringstream effective_dist;
     first = true;

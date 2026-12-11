@@ -132,9 +132,10 @@ that one, whichever is asked for.
    training code as the Engine. See
    [How data reaches the node](../../distributed-training/data-shipping.md).
 4. Jobs run until the reservation ends. When time runs out mid-job, the node
-   saves a checkpoint, stops the job and tells the Engine "Reservation
-   ended". The checkpoint stays on the node (under the job data folder), so
-   the job resumes when it is sent again in a new reservation. An extension
+   saves a checkpoint at the batch the job stops on (any kind of data),
+   stops the job and tells the Engine "Reservation ended". The checkpoint
+   stays on the node (under the job data folder), so the job resumes when it
+   is sent again in a new reservation and continues from that batch. An extension
    bought in the Engine moves the node's deadline at once.
 5. The node reports each job's result and the end of the reservation to the
    central server.

@@ -2,9 +2,9 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 49,
-  "gap": 31,
-  "partial": 62
+  "covered": 51,
+  "gap": 27,
+  "partial": 63
  },
  "components": [
   {
@@ -66,7 +66,7 @@
    "kind": "optimizer",
    "header": "cyxwiz-backend/include/cyxwiz/optimizers/adam.h",
    "status": "covered",
-   "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss; 3-step fixture; Adam after global-norm clipping (host, device, fused StepTogether) incl. NaN/Inf norms; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export",
+   "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss; 3-step fixture; Adam after global-norm clipping (host, device, fused StepTogether) incl. NaN/Inf norms; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export; the restored best checkpoint (weights + optimizer state) continues as torch.optim after load_state_dict, one step, and holds its state at the best step; a run resumed from a checkpoint v2 after each epoch continues as torch.optim after load_state_dict (moments, steps, velocity at the checkpoint)",
    "evidence": [
     {
      "test": "test_computation_truth_optimizer_trajectory",
@@ -100,6 +100,20 @@
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
       "models/gru_regressor"
+     ]
+    },
+    {
+     "test": "test_training_checkpoint",
+     "fixture": "best_restore_pytorch.json",
+     "cases": [
+      "cases/adam"
+     ]
+    },
+    {
+     "test": "test_oracle_resume",
+     "fixture": "resume_pytorch.json",
+     "cases": [
+      "cases/adam_plateau"
      ]
     }
    ],
@@ -678,7 +692,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/classification.h",
    "status": "covered",
-   "checks": "forward and gradient vs PyTorch (12 cases: rank 1-3, index and soft targets, weights, ignore_index, label smoothing); also a Linear+CE+SGD gradient-accumulation trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "checks": "forward and gradient vs PyTorch (12 cases: rank 1-3, index and soft targets, weights, ignore_index, label smoothing); also a Linear+CE+SGD gradient-accumulation trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); class_weight=balanced from the Train part of a table (in memory, on disk), images and audio, against nn.CrossEntropyLoss(weight=w) on the 5:1 fixture; with manual weights and a One-Hot node a table and images serve class indices and the loss divides by the weight sum, nn.CrossEntropyLoss(weight=[1, 4]) on the 5:1 fixture; Run Test reads the trained run's balanced weights (the fixture's) and gives the run's test loss for a table in memory, on disk, a supplied Test table, a sparse set, images and audio; token tagging pads with the loss's ignore_index: an NER Sequence Builder's -1 beside the loss's -100 trains bitwise as -100 / -100 (the run test_oracle_train holds to nn.CrossEntropyLoss(ignore_index=-100) on the bilstm_tagger trajectory), the metrics counting the real tokens only; level 2: a Softmax before cross-entropy is left out of the trained model (the loss applies it) and out of the PyTorch export alike, 5 steps through TrainingExecutor vs PyTorch running that export (mlp_softmax_head)",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -694,18 +708,40 @@
      "cases": [
       "cases/gradient_accumulation_linear_ce_sgd_f32"
      ]
+    },
+    {
+     "test": "test_class_weights",
+     "fixture": "class_weight_balanced_pytorch.json",
+     "cases": [
+      "cases/five_to_one"
+     ]
+    },
+    {
+     "test": "test_run_test_trained_labels",
+     "fixture": "class_weight_balanced_pytorch.json",
+     "cases": [
+      "cases/five_to_one"
+     ]
+    },
+    {
+     "test": "test_role_transform",
+     "fixture": "role_transform_pytorch.json",
+     "cases": [
+      "cases/weighted_ce_five_to_one"
+     ]
+    },
+    {
+     "test": "test_sequence_ignore_index"
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/mlp_softmax_head"
+     ]
     }
    ],
    "gap": ""
-  },
-  {
-   "component": "DatasetBatcherAdapter",
-   "kind": "batcher",
-   "header": "cyxwiz-engine/src/core/legacy_dataset_batchers.h",
-   "status": "gap",
-   "checks": "",
-   "evidence": [],
-   "gap": "legacy adapter; no reference comparison found"
   },
   {
    "component": "DenseLayer",
@@ -964,28 +1000,7 @@
    "kind": "layer",
    "header": "cyxwiz-backend/include/cyxwiz/layers/recurrent.h",
    "status": "partial",
-   "checks": "through GRUModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
-   "evidence": [
-    {
-     "test": "test_computation_truth_recurrent",
-     "fixture": "recurrent_pytorch.json",
-     "cases": [
-      "cases/gru_h8_l1_seq",
-      "cases/gru_h16_l2_last",
-      "cases/gru_bi_h8_l1_seq",
-      "cases/gru_bi_h16_l2_last",
-      "cases/gru_h64_l1_seq"
-     ]
-    }
-   ],
-   "gap": "no multi-step trajectory vs PyTorch"
-  },
-  {
-   "component": "GRUModule",
-   "kind": "module",
-   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
-   "status": "partial",
-   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.GRU (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export",
+   "checks": "through GRUModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); final states h_n in PyTorch's order (index 2 * level + direction) and the initial state it reads (h0), uni / bidirectional, 1-2 layers",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -999,10 +1014,55 @@
      ]
     },
     {
+     "test": "test_computation_truth_recurrent_states",
+     "fixture": "recurrent_states_pytorch.json",
+     "cases": [
+      "cases/gru_bi_l2_zero",
+      "cases/gru_bi_l2_h0",
+      "cases/gru_bi_l1_zero",
+      "cases/gru_bi_l1_h0",
+      "cases/gru_l2_zero",
+      "cases/gru_l2_h0"
+     ]
+    }
+   ],
+   "gap": "no multi-step trajectory vs PyTorch"
+  },
+  {
+   "component": "GRUModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
+   "status": "partial",
+   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.GRU (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export; dropout 0.3 between 2 stacked levels (uni / bidirectional): evaluation equals nn.GRU(dropout=0.3).eval(), training drops between the levels only, with the run's seed, and the backward goes through the forward's masks (central differences); padded rows (lengths 6, 2, 1, 4 of 6 steps, uni / bi, 1-2 levels): outputs, the last real step and every gradient vs pack_padded_sequence, each row alone gives its padded output, a one-direction layer returning every step is bit for bit unchanged at the real steps",
+   "evidence": [
+    {
+     "test": "test_computation_truth_recurrent",
+     "fixture": "recurrent_pytorch.json",
+     "cases": [
+      "cases/gru_h8_l1_seq",
+      "cases/gru_h16_l2_last",
+      "cases/gru_bi_h8_l1_seq",
+      "cases/gru_bi_h16_l2_last",
+      "cases/gru_h64_l1_seq",
+      "cases/gru_padded_l1_seq",
+      "cases/gru_padded_l2_last",
+      "cases/gru_padded_bi_l1_seq",
+      "cases/gru_padded_bi_l2_last"
+     ]
+    },
+    {
      "test": "test_oracle_train",
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
       "models/gru_regressor"
+     ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_dropout",
+     "fixture": "recurrent_dropout_pytorch.json",
+     "cases": [
+      "cases/gru_l2_dropout",
+      "cases/gru_bi_l2_dropout"
      ]
     }
    ],
@@ -1343,28 +1403,7 @@
    "kind": "layer",
    "header": "cyxwiz-backend/include/cyxwiz/layers/recurrent.h",
    "status": "partial",
-   "checks": "through LSTMModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
-   "evidence": [
-    {
-     "test": "test_computation_truth_recurrent",
-     "fixture": "recurrent_pytorch.json",
-     "cases": [
-      "cases/lstm_h8_l1_seq",
-      "cases/lstm_h16_l2_last",
-      "cases/lstm_bi_h8_l1_seq",
-      "cases/lstm_bi_h16_l2_last",
-      "cases/lstm_h64_l1_seq"
-     ]
-    }
-   ],
-   "gap": "no multi-step trajectory vs PyTorch"
-  },
-  {
-   "component": "LSTMModule",
-   "kind": "module",
-   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
-   "status": "partial",
-   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.LSTM (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a bidirectional LSTM after an embedding, 5 steps vs PyTorch running the Engine's export (Adam, clip)",
+   "checks": "through LSTMModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); final states h_n and c_n in PyTorch's order (index 2 * level + direction) and the initial state it reads (h0, c0), uni / bidirectional, 1-2 layers",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -1378,10 +1417,57 @@
      ]
     },
     {
+     "test": "test_computation_truth_recurrent_states",
+     "fixture": "recurrent_states_pytorch.json",
+     "cases": [
+      "cases/lstm_bi_l2_zero",
+      "cases/lstm_bi_l2_h0",
+      "cases/lstm_bi_l1_zero",
+      "cases/lstm_bi_l1_h0",
+      "cases/lstm_l2_zero",
+      "cases/lstm_l2_h0"
+     ]
+    }
+   ],
+   "gap": "no multi-step trajectory vs PyTorch"
+  },
+  {
+   "component": "LSTMModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
+   "status": "partial",
+   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.LSTM (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a bidirectional LSTM after an embedding, 5 steps vs PyTorch running the Engine's export (Adam, clip); dropout 0.3 between 2 stacked levels (uni / bidirectional): evaluation equals nn.LSTM(dropout=0.3).eval(), training drops between the levels only, with the run's seed, and the backward goes through the forward's masks (central differences); padded rows (lengths 6, 2, 1, 4 of 6 steps, uni / bi, 1-2 levels): outputs, the last real step and every gradient vs pack_padded_sequence, each row alone gives its padded output, a one-direction layer returning every step is bit for bit unchanged at the real steps; level 2: a bidirectional tagger and an LSTM classifier on padded token rows (the Text Tokenizer's lengths) vs PyTorch packing them",
+   "evidence": [
+    {
+     "test": "test_computation_truth_recurrent",
+     "fixture": "recurrent_pytorch.json",
+     "cases": [
+      "cases/lstm_h8_l1_seq",
+      "cases/lstm_h16_l2_last",
+      "cases/lstm_bi_h8_l1_seq",
+      "cases/lstm_bi_h16_l2_last",
+      "cases/lstm_h64_l1_seq",
+      "cases/lstm_padded_l1_seq",
+      "cases/lstm_padded_l2_last",
+      "cases/lstm_padded_bi_l1_seq",
+      "cases/lstm_padded_bi_l2_last"
+     ]
+    },
+    {
      "test": "test_oracle_train",
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
-      "models/bilstm_classifier"
+      "models/bilstm_classifier",
+      "models/bilstm_tagger",
+      "models/lstm_text_padded"
+     ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_dropout",
+     "fixture": "recurrent_dropout_pytorch.json",
+     "cases": [
+      "cases/lstm_l2_dropout",
+      "cases/lstm_bi_l2_dropout"
      ]
     }
    ],
@@ -1449,7 +1535,7 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "partial",
-   "checks": "graph -> Linear Attention -> Flatten -> Dense -> MSE: forward, input gradient, parameter gradients vs a PyTorch full-kernel reference (4 cases: elu/relu, causal or not, 1-4 heads); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "graph -> Linear Attention -> Flatten -> Dense -> MSE: forward, input gradient, parameter gradients vs a PyTorch full-kernel reference (4 cases: elu/relu, causal or not, 1-4 heads); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); padded token rows (not causal): the padded keys count 0 in the sums: each row gives what it gives alone, no gradient at the pads, the weight gradients the rows' sums (test_computation_truth_attention_padding, engine vs engine on the fixture-checked module)",
    "evidence": [
     {
      "test": "test_linear_attention_training",
@@ -1571,7 +1657,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/regression.h",
    "status": "covered",
-   "checks": "forward and gradient vs PyTorch (3 reductions); also a 3-epoch Dense+MSE+SGD trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "checks": "forward and gradient vs PyTorch (3 reductions); also a 3-epoch Dense+MSE+SGD trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); images and audio with a labels CSV serve its numbers (ages 7 / 21 / 35) as float targets, nn.MSELoss on them",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -1587,6 +1673,13 @@
      "fixture": "regularization_node_pytorch.json",
      "cases": [
       "cases/none"
+     ]
+    },
+    {
+     "test": "test_role_transform",
+     "fixture": "role_transform_pytorch.json",
+     "cases": [
+      "cases/mse_image_ages"
      ]
     }
    ],
@@ -1647,7 +1740,7 @@
    "status": "gap",
    "checks": "",
    "evidence": [],
-   "gap": "picks are checked against a Python mirror of the Engine's own picker in metric_graph_pytorch.json (not a library reference); the losses and trained parameters downstream are checked vs PyTorch"
+   "gap": "picks are checked against a Python mirror of the Engine's own picker in metric_graph_pytorch.json (not a library reference); the losses and trained parameters downstream are checked vs PyTorch; a run resumed at each epoch serves the uninterrupted run's rows and values (engine vs engine, test_oracle_data replay)"
   },
   {
    "component": "MishActivation",
@@ -1680,10 +1773,20 @@
    "kind": "layer",
    "header": "cyxwiz-backend/include/cyxwiz/layers/attention.h",
    "status": "covered",
-   "checks": "self- and cross-attention forward and backward vs torch multi-head attention, fully blocked rows; inline reference: live LibTorch in Release builds with CYXWIZ_HAS_PYTORCH, else torch-derived constants; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "self- and cross-attention forward and backward vs torch multi-head attention, fully blocked rows; inline reference: live LibTorch in Release builds with CYXWIZ_HAS_PYTORCH, else torch-derived constants; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); padded keys: the fused CUDA / OpenCL kernels with each row's key length against the materialized reference (test_neural_device_resident) and against ArrayFire's masked path on the same batch, and both against PyTorch's key_padding_mask (test_computation_truth_attention_padding)",
    "evidence": [
     {
      "test": "test_computation_truth_transformer_primitives"
+    },
+    {
+     "test": "test_computation_truth_attention_padding",
+     "fixture": "attention_padding_pytorch.json",
+     "cases": [
+      "cases/mha_e8_h2_padded",
+      "cases/mha_e64_h4_padded_40",
+      "cases/mha_e64_h2_padded_70",
+      "cases/mha_e64_h1_padded_66"
+     ]
     }
    ],
    "gap": ""
@@ -1692,10 +1795,28 @@
    "component": "MultiHeadAttentionModule",
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
-   "status": "gap",
-   "checks": "",
-   "evidence": [],
-   "gap": "no oracle: test_transformer_constructor only compares the module with MultiHeadAttentionLayer (engine vs engine); the layer it wraps is checked in test_computation_truth_transformer_primitives"
+   "status": "partial",
+   "checks": "level 2: an embedding, a non-causal multi-head attention over padded token rows (padded keys hidden), Flatten and a head trained 5 steps vs PyTorch running the Engine's export with key_padding_mask (SGD momentum, clip); the padded batch gives each row's tokens what the row gives alone, no gradient at the pads, the weight gradients the rows' sums, and a causal attention is bit for bit unchanged by lengths (test_computation_truth_attention_padding, engine vs engine); layer level: nn.MultiheadAttention(key_padding_mask), standard path, 4 cases (head widths 4, 16, 32, 64; 6-70 steps; a row of one token): the output at every position, the input gradient and every weight / bias gradient, on the device's route (the fused kernels with the keys' lengths on CUDA / OpenCL) and on ArrayFire",
+   "evidence": [
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/mha_text_padded"
+     ]
+    },
+    {
+     "test": "test_computation_truth_attention_padding",
+     "fixture": "attention_padding_pytorch.json",
+     "cases": [
+      "cases/mha_e8_h2_padded",
+      "cases/mha_e64_h4_padded_40",
+      "cases/mha_e64_h2_padded_70",
+      "cases/mha_e64_h1_padded_66"
+     ]
+    }
+   ],
+   "gap": "the module's options beyond padding (RoPE, ALiBi, QK-norm, GQA) have no PyTorch oracle of their own; its layer is checked in test_computation_truth_transformer_primitives"
   },
   {
    "component": "NAdamOptimizer",
@@ -1729,7 +1850,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/classification.h",
    "status": "covered",
-   "checks": "forward and gradient vs PyTorch (5 cases incl. ignore_index, class-last rank 3); ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "checks": "forward and gradient vs PyTorch (5 cases incl. ignore_index, class-last rank 3); ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); every kind of data (a table in memory and on disk, images, audio) serves NLL int class indices and gives nn.NLLLoss's value on the 5:1 fixture, and an NLL graph trains on a table; token tagging pads with the loss's ignore_index: an NER Sequence Builder's -1 beside the loss's -100 trains bitwise as -100 / -100, the metrics counting the real tokens only",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -1737,6 +1858,16 @@
      "cases": [
       "cases/nll_loss_matrix_f32"
      ]
+    },
+    {
+     "test": "test_role_transform",
+     "fixture": "role_transform_pytorch.json",
+     "cases": [
+      "cases/nll_five_to_one"
+     ]
+    },
+    {
+     "test": "test_sequence_ignore_index"
     }
    ],
    "gap": ""
@@ -1745,10 +1876,18 @@
    "component": "OneCycleLR",
    "kind": "scheduler",
    "header": "cyxwiz-backend/include/cyxwiz/scheduler.h",
-   "status": "gap",
-   "checks": "",
-   "evidence": [],
-   "gap": "no oracle test: one_cycle_two_phase_cosine_sequence (training_core scheduler_lr_sequences) is read only by the non-oracle tests/unit/test_scheduler.cpp; not a case of scheduler_node_pytorch.json"
+   "status": "covered",
+   "checks": "a run resumed from a checkpoint v2 after each epoch k = 1..3 (SGD with momentum, OneCycleLR each optimizer step through TrainingSchedulerController): the scheduler's step and rate at k and every later step's rate and parameters vs torch after load_state_dict; the resumed run equals the Engine's straight run bit for bit; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl)",
+   "evidence": [
+    {
+     "test": "test_oracle_resume",
+     "fixture": "resume_pytorch.json",
+     "cases": [
+      "cases/sgd_one_cycle"
+     ]
+    }
+   ],
+   "gap": ""
   },
   {
    "component": "PReLUActivation",
@@ -1800,7 +1939,7 @@
    "status": "gap",
    "checks": "",
    "evidence": [],
-   "gap": "no PyTorch DataLoader comparison: Arrow vs Parquet and seed determinism are engine vs engine"
+   "gap": "no PyTorch DataLoader comparison: Arrow vs Parquet and seed determinism are engine vs engine; a run resumed at each epoch serves the uninterrupted run's rows and values (engine vs engine, test_oracle_data replay)"
   },
   {
    "component": "ParquetSequenceBatcher",
@@ -1809,7 +1948,7 @@
    "status": "gap",
    "checks": "",
    "evidence": [],
-   "gap": "no reference comparison found (engine contracts only)"
+   "gap": "no reference comparison found (engine contracts only); a run resumed at each epoch serves the uninterrupted run's rows and values (engine vs engine, test_oracle_data replay)"
   },
   {
    "component": "PermuteModule",
@@ -1878,7 +2017,7 @@
    "status": "gap",
    "checks": "",
    "evidence": [],
-   "gap": "wrapper (prefetches another batcher); no reference comparison, the weighted-sampler oracle runs with prefetch off"
+   "gap": "wrapper (prefetches another batcher); no reference comparison, the weighted-sampler oracle runs with prefetch off; a run resumed at each epoch serves the uninterrupted run's rows and values (engine vs engine, test_oracle_data replay)"
   },
   {
    "component": "RMSNormLayer",
@@ -1932,7 +2071,7 @@
    "kind": "layer",
    "header": "cyxwiz-backend/include/cyxwiz/layers/recurrent.h",
    "status": "partial",
-   "checks": "through RNNModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "through RNNModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); final states h_n in PyTorch's order (index 2 * level + direction), uni / bidirectional, 1-2 layers; dropout 0.3 between 2 stacked levels (uni / bidirectional): evaluation equals nn.RNN(dropout=0.3).eval(), training drops between the levels only, with the run's seed, and the backward goes through the forward's masks (central differences)",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -1944,6 +2083,23 @@
       "cases/rnn_relu_bi_h16_l1_last",
       "cases/rnn_tanh_h64_l1_seq"
      ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_states",
+     "fixture": "recurrent_states_pytorch.json",
+     "cases": [
+      "cases/rnn_bi_l2_zero",
+      "cases/rnn_bi_l1_zero",
+      "cases/rnn_l2_zero"
+     ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_dropout",
+     "fixture": "recurrent_dropout_pytorch.json",
+     "cases": [
+      "cases/rnn_l2_dropout",
+      "cases/rnn_bi_l2_dropout"
+     ]
     }
    ],
    "gap": "no multi-step trajectory vs PyTorch"
@@ -1953,7 +2109,7 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "partial",
-   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.RNN (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.RNN (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); dropout 0.3 between 2 stacked levels (uni / bidirectional): evaluation equals nn.RNN(dropout=0.3).eval(), training drops between the levels only, with the run's seed, and the backward goes through the forward's masks (central differences); padded rows (lengths 6, 2, 1, 4 of 6 steps, uni / bi, 1-2 levels): outputs, the last real step and every gradient vs pack_padded_sequence, each row alone gives its padded output, a one-direction layer returning every step is bit for bit unchanged at the real steps",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -1963,7 +2119,19 @@
       "cases/rnn_relu_h16_l2_last",
       "cases/rnn_tanh_bi_h8_l2_seq",
       "cases/rnn_relu_bi_h16_l1_last",
-      "cases/rnn_tanh_h64_l1_seq"
+      "cases/rnn_tanh_h64_l1_seq",
+      "cases/rnn_padded_l1_seq",
+      "cases/rnn_padded_l2_last",
+      "cases/rnn_padded_bi_l1_seq",
+      "cases/rnn_padded_bi_l2_last"
+     ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_dropout",
+     "fixture": "recurrent_dropout_pytorch.json",
+     "cases": [
+      "cases/rnn_l2_dropout",
+      "cases/rnn_bi_l2_dropout"
      ]
     }
    ],
@@ -2090,10 +2258,18 @@
    "component": "ReduceLROnPlateau",
    "kind": "scheduler",
    "header": "cyxwiz-backend/include/cyxwiz/scheduler.h",
-   "status": "gap",
-   "checks": "",
-   "evidence": [],
-   "gap": "no oracle: test_scheduler_node_training replays the run's validation losses through the backend ReduceLROnPlateau (engine vs engine); the torch plateau sequences in training_core scheduler_lr_sequences are read only by the non-oracle tests/unit/test_scheduler.cpp"
+   "status": "covered",
+   "checks": "a run resumed from a checkpoint v2 after each epoch k = 1..3 (Adam, ReduceLROnPlateau each epoch on fixed validation losses, absolute threshold): the scheduler's step, rate, best and bad epochs at k and every later step's rate and parameters vs torch after load_state_dict (threshold_mode abs); the resumed run equals the Engine's straight run bit for bit; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl)",
+   "evidence": [
+    {
+     "test": "test_oracle_resume",
+     "fixture": "resume_pytorch.json",
+     "cases": [
+      "cases/adam_plateau"
+     ]
+    }
+   ],
+   "gap": ""
   },
   {
    "component": "ReshapeModule",
@@ -2150,7 +2326,7 @@
    "kind": "optimizer",
    "header": "cyxwiz-backend/include/cyxwiz/optimizers/sgd.h",
    "status": "covered",
-   "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss (momentum; Nesterov + weight decay); 3-step momentum fixture; Linear/Dense SGD updates; regularization-node SGD runs (weight decay, Nesterov) through TrainingExecutor; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export",
+   "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss (momentum; Nesterov + weight decay); 3-step momentum fixture; Linear/Dense SGD updates; regularization-node SGD runs (weight decay, Nesterov) through TrainingExecutor; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export; the restored best checkpoint (weights + optimizer state) continues as torch.optim after load_state_dict, one step, and holds its state at the best step; a run resumed from a checkpoint v2 after each epoch continues as torch.optim after load_state_dict (moments, steps, velocity at the checkpoint)",
    "evidence": [
     {
      "test": "test_computation_truth_optimizer_trajectory",
@@ -2189,6 +2365,20 @@
      "cases": [
       "models/mlp_batchnorm"
      ]
+    },
+    {
+     "test": "test_training_checkpoint",
+     "fixture": "best_restore_pytorch.json",
+     "cases": [
+      "cases/sgd_momentum"
+     ]
+    },
+    {
+     "test": "test_oracle_resume",
+     "fixture": "resume_pytorch.json",
+     "cases": [
+      "cases/sgd_one_cycle"
+     ]
     }
    ],
    "gap": ""
@@ -2200,7 +2390,7 @@
    "status": "gap",
    "checks": "",
    "evidence": [],
-   "gap": "no reference comparison found: drop_last, padding and seed checks are engine contracts"
+   "gap": "no reference comparison found: drop_last, padding and seed checks are engine contracts; a run resumed at each epoch serves the uninterrupted run's rows and values (engine vs engine, test_oracle_data replay); the one Batch it makes (ids, word + POS packed, tags or next tokens) and the trajectories it trains, unchanged by the batch merge (engine vs engine, test_one_batch_type)"
   },
   {
    "component": "SequenceFeatureFusionModule",
@@ -2580,7 +2770,7 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "partial",
-   "checks": "one-block forward and two-block stack backward (input and parameter gradients) vs PyTorch, BERT head logits; inline reference: live LibTorch in Release builds with CYXWIZ_HAS_PYTORCH, else torch-derived constants; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export",
+   "checks": "one-block forward and two-block stack backward (input and parameter gradients) vs PyTorch, BERT head logits; inline reference: live LibTorch in Release builds with CYXWIZ_HAS_PYTORCH, else torch-derived constants; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export; padded token rows: padded keys hidden (src_key_padding_mask) at level 2 (transformer_text_padded), and each row as alone, no gradient at the pads (test_computation_truth_attention_padding)",
    "evidence": [
     {
      "test": "test_computation_truth_transformer_primitives"
@@ -2589,7 +2779,8 @@
      "test": "test_oracle_train",
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
-      "models/transformer_classifier"
+      "models/transformer_classifier",
+      "models/transformer_text_padded"
      ]
     }
    ],

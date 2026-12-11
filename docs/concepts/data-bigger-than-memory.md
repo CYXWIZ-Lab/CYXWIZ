@@ -113,14 +113,21 @@ A Data Input kept on disk can feed training:
   > Word, Whitespace or Character tokenizer or a saved vocabulary, checks);
   > raise the data budget (Preferences > Data) to load it in memory.
 
+- **Text labels on disk** (a label column of `no` / `yes`, `cat` / `dog`)
+  are numbered in sorted order as in memory and give the same targets for
+  every loss: 0 / 1 for BCE and BCE With Logits, the class number for Cross
+  Entropy.
 - **The split.** A table on disk trains a row group at a time, with the
   Data Split made row by row by the same rule as in memory, so the same
-  rows land in Train, Validation and Test either way. When the Data Loader
-  shuffles, each row's share is drawn by the Split's seed (each class's
-  shares with **Stratified**, the whole table's without), like
-  scikit-learn's `train_test_split`; without shuffling, each class (or the
-  table) fills Train, then Validation, then Test in file order. Without a
-  Data Split, Train is the first rows and Validation the rest. The draw is
+  rows land in Train, Validation and Test either way. With the Split's
+  **Shuffle** on (its default), each row's share is drawn by the Split's
+  seed (each class's shares with **Stratified**, the whole table's
+  without), like scikit-learn's `train_test_split`; with it off, each class
+  (or the table) fills Train, then Validation, then Test in file order. The
+  Data Loader's shuffle orders the batches and has no say in the split.
+  Without a Data Split the rows are split by the same rule at 80 / 10 / 10
+  with seed 42, shuffled. A file that carries the data steps' marks (a
+  prepared result kept on disk) keeps them, as a table in memory does. The draw is
   the same on Windows, Linux and macOS. The split takes one byte of memory
   per row (100 MB for 100 million rows).
 - **Class balancing** in the Data Loader works on disk with the same modes
@@ -131,10 +138,21 @@ A Data Input kept on disk can feed training:
   kept. Oversampling a 240-row class to 560 rows serves each row twice and a
   different 80 of them a third time each epoch. It does not work with a
   time-series split (a warning says so).
-- **Causal-LM token windows** (a `tokens` list column) on disk are read one
-  row group at a time while training: memory holds one row group's windows.
-  The row-group order is shuffled every epoch, and the windows within each
-  group. Validation and Test windows come from datasets of their own (a Data
+- **Shuffled batches mix row groups.** When the Data Loader shuffles, each
+  epoch orders the row groups from its seed and keeps several in memory: as
+  many as fit in a quarter of the data budget, at least 4. Every row of a
+  batch is drawn at random from all the rows left in them, and a row group
+  that runs out is replaced by the next one, so each row is still served
+  once an epoch. The run log names the window ("batches mix rows of 4 of 40
+  row groups at a time"). A file sorted by class mixes only as far as the
+  window reaches: when most row groups hold one class, a warning says so;
+  shuffle the rows before saving the file, or raise the data budget.
+- **Causal-LM token windows** (a `tokens` list column) on disk are read a
+  few row groups at a time while training: memory holds those row groups'
+  windows. When shuffling, each epoch orders the row groups from its seed
+  and reads them as many at a time as the data budget allows (as above, at
+  least 4), the windows of all of them mixed; without shuffling, one row
+  group at a time in file order. Validation and Test windows come from datasets of their own (a Data
   Split with named inputs). A share left to cut from the training set (for
   example a 10% test share beside a Validation input) is refused on disk
   with the reason; set it to 0 or give it an input of its own.

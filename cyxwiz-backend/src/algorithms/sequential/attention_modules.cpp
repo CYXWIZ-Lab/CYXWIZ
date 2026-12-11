@@ -73,7 +73,15 @@ MultiHeadAttentionModule::MultiHeadAttentionModule(size_t embed_dim, size_t num_
 }
 
 Tensor MultiHeadAttentionModule::Forward(const Tensor& input) {
+    // Causal or not, the padded keys get no attention: a causal one's real
+    // queries never see a later pad, and its padded queries then attend to
+    // the real keys only (PyTorch's is_causal with key_padding_mask). Not
+    // with a sliding window: a padded query a window past the row's end
+    // would see no key at all (its real queries see no pad either way).
+    std::shared_ptr<const SequenceLengths> lengths = std::move(lengths_);
+    lengths_.reset();
     if (!options_.causal) {
+        layer_->SetSequenceLengths(std::move(lengths));
         return layer_->Forward(input);
     }
     const auto& shape = input.Shape();
@@ -82,6 +90,7 @@ Tensor MultiHeadAttentionModule::Forward(const Tensor& input) {
     }
     const Tensor mask = TransformerDecoderLayer::GenerateCausalMask(static_cast<int>(shape[1]),
                                                                      options_.sliding_window);
+    if (options_.sliding_window == 0) layer_->SetSequenceLengths(std::move(lengths));
     return layer_->Forward(input, input, input, &mask);
 }
 
@@ -250,6 +259,10 @@ Tensor LinearAttentionModule::JoinHeads(const Tensor& heads) const {
 }
 
 Tensor LinearAttentionModule::Forward(const Tensor& input) {
+    // For this Forward only: taken first, so a Forward that throws does not
+    // leave them for the next one.
+    const std::shared_ptr<const SequenceLengths> lengths = std::move(lengths_);
+    lengths_.reset();
     const auto& shape = input.Shape();
     if (input.GetDataType() != DataType::Float32 || shape.size() != 3 || shape[2] != embed_dim_ || shape[0] == 0 ||
         shape[1] == 0) {
@@ -269,6 +282,19 @@ Tensor LinearAttentionModule::Forward(const Tensor& input) {
     };
     phi_q_ = phi(q_pre_);
     phi_k_ = phi(k_pre_);
+    // A padded batch: the keys past each row's length count 0 in the sums
+    // (causal too: its padded queries then read the real keys only, as
+    // PyTorch's is_causal with key_padding_mask); the mask is the keys' own
+    // head layout.
+    key_mask_ = Tensor();
+    if (lengths) {
+        if (lengths->Batch() != shape[0] || lengths->MaxLength() != seq) {
+            throw std::invalid_argument("LinearAttention: the sequence lengths do not fit the input");
+        }
+        key_mask_ = SplitHeads(Tensor::Ones({shape[0] * seq, embed_dim_}, DataType::Float32) *
+                               lengths->Valid().Reshape({shape[0] * seq, 1}));
+        phi_k_ = phi_k_ * key_mask_;
+    }
     Tensor numerator;
     if (causal_) {
         // A = (phi(Q) phi(K)^T) masked to j <= i; out = A V / (A 1 + eps).
@@ -298,16 +324,16 @@ Tensor LinearAttentionModule::Backward(const Tensor& grad_output) {
         throw std::invalid_argument("LinearAttention backward needs a forward pass with the same shape first");
     }
     const size_t rows = input_shape_[0] * input_shape_[1];
-    const auto matmul = [](const Tensor& a, const Tensor& b) {
+    const auto product = [](const Tensor& a, const Tensor& b) {
         return a.Reshape({1, a.Shape()[0], a.Shape()[1]})
             .BatchMatMul(b.Reshape({1, b.Shape()[0], b.Shape()[1]}))
             .Reshape({a.Shape()[0], b.Shape()[1]});
     };
     // d(rows W^T + b): dW = dY^T X, db = sum dY, dX = dY W.
     const auto project_backward = [&](const Tensor& dy, const Tensor& x, const std::string& name) {
-        grads_["W_" + name] = matmul(dy.Transpose(), x);
+        grads_["W_" + name] = product(dy.Transpose(), x);
         if (use_bias_) grads_["b_" + name] = dy.Sum(0);
-        return matmul(dy, params_.at("W_" + name));
+        return product(dy, params_.at("W_" + name));
     };
     const Tensor dy = grad_output.Reshape({rows, embed_dim_});
     const Tensor d_out = SplitHeads(project_backward(dy, context_, "o"));
@@ -332,6 +358,7 @@ Tensor LinearAttentionModule::Backward(const Tensor& grad_output) {
         return feature_map_ == FeatureMap::Relu ? x.Clip(0.0f, kLinearAttentionUnbounded).Sign()
                                                 : x.Clip(-kLinearAttentionUnbounded, 0.0f).Exp();
     };
+    if (!key_mask_.Shape().empty()) d_phi_k = d_phi_k * key_mask_;
     const Tensor dq = JoinHeads(d_phi_q * phi_grad(q_pre_));
     const Tensor dk = JoinHeads(d_phi_k * phi_grad(k_pre_));
     const Tensor dx = project_backward(dq, rows_, "q") + project_backward(dk, rows_, "k") +

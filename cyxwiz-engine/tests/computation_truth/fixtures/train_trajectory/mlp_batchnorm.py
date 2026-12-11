@@ -75,7 +75,7 @@ class ConfigurableAttention(nn.Module):
         closest = 2 ** math.floor(math.log2(self.nhead))
         return power_of_two(closest) + power_of_two(2 * closest)[0::2][:self.nhead - closest]
 
-    def forward(self, x, key=None, value=None, need_weights=False):
+    def forward(self, x, key=None, value=None, need_weights=False, key_padding_mask=None):
         batch, seq, width = x.shape
         q = self.q_proj(x).view(batch, seq, self.nhead, self.head_dim).transpose(1, 2)
         k = self.k_proj(x).view(batch, seq, self.kv_heads, self.head_dim).transpose(1, 2)
@@ -98,6 +98,8 @@ class ConfigurableAttention(nn.Module):
             if self.sliding_window > 0:
                 hidden = hidden | (pos[:, None] - pos[None, :] >= self.sliding_window)
             scores = scores.masked_fill(hidden, float('-inf'))
+        if key_padding_mask is not None:  # True: a pad key, no attention
+            scores = scores.masked_fill(key_padding_mask[:, None, None, :], float('-inf'))
         context = self.dropout(torch.softmax(scores, -1)) @ v
         return self.out_proj(context.transpose(1, 2).reshape(batch, seq, width)), None
 

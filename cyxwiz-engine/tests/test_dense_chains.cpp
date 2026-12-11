@@ -652,7 +652,7 @@ Trained Train(const std::shared_ptr<cyxwiz::ArrowDataset>& dataset, bool provide
     config.log_interval = 1;
     config.model_seed = 11;
     cyxwiz::SetNeuralProvidersDisabledForTesting(!providers);
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     // A layer capture every second epoch and at the end, as the Studio Debugger takes them
     cyxwiz::TrainingExecutor::LayerSnapshotSchedule capture;
     capture.every_epochs = 2;

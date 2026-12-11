@@ -3,6 +3,7 @@
 #include "../core/training_randomness.h"
 #include "../core/dense_activation_configuration_policy.h"
 #include "../core/normalization_regularization_configuration_policy.h"
+#include "../core/recurrent_configuration_policy.h"
 #include "../core/transformer_configuration_policy.h"
 #include "../core/sequence_fusion_presentation.h"
 #include "../core/frozen_layers.h"
@@ -1208,8 +1209,9 @@ void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
             false);
         if (class_weight.effective_value == "balanced") {
             class_weight.message =
-                "Computed when training starts from the Train part's class counts: "
-                "rows / (classes x rows of the class). A class with no Train rows stops the run.";
+                "Computed when training starts from the Train part's class counts, for tables, sparse sets, "
+                "images and audio: rows / (classes x rows of the class). Local Debug and the Smoke Run use the "
+                "same weights. A class with no Train rows stops the run.";
         } else if (class_weight.effective_value == "manual" &&
                    !HasNonEmptyParameter(node, "class_weights")) {
             class_weight.statuses.clear();
@@ -2124,7 +2126,9 @@ void AddNERSequenceBuilderTruth(NodeTruthReport& report, const MLNode& node) {
         "-100",
         TruthOwner::Compiler,
         true,
-        false));
+        false,
+        "Training pads with the loss's ignore_index when the Cross Entropy or NLL loss sets one; this value "
+        "when it does not."));
     report.properties.push_back(ResolveIntProperty(
         node,
         "Target ignore index",
@@ -2132,14 +2136,6 @@ void AddNERSequenceBuilderTruth(NodeTruthReport& report, const MLNode& node) {
         "-100",
         TruthOwner::Compiler,
         false,
-        false));
-    report.properties.push_back(ResolveBoolProperty(
-        node,
-        "Create attention mask",
-        "create_attention_mask",
-        true,
-        TruthOwner::Compiler,
-        true,
         false));
 
     auto min_frequency = ResolveAliasedIntProperty(
@@ -2974,9 +2970,19 @@ static void AddSequenceDataInputTruth(NodeTruthReport& report, const MLNode& nod
     report.properties.push_back(ResolveAliasedStringPropertyWithDefault(
         node, "Max sequence length", "max_sequence_length", {}, "0", TruthOwner::Compiler,
         false, true, false, "0 = the longest in the data."));
-    report.properties.push_back(ResolveAliasedStringPropertyWithDefault(
-        node, "Attention mask", "create_attention_mask", {}, "false", TruthOwner::Compiler,
-        false, true, false));
+    // Each batch carries every sentence's real tokens (TOFIX242 2.5f).
+    PropertyTruth lengths;
+    lengths.label = "Sequence lengths";
+    lengths.canonical_key = "sequence_lengths";
+    lengths.effective_value = "each sentence's tokens";
+    lengths.owner = TruthOwner::Compiler;
+    lengths.message =
+        "LSTM, GRU and RNN layers read each sentence up to its length, as PyTorch's packed sequences: the steps "
+        "after it give 0 and get no gradient, a bidirectional layer reads the sentence backwards from its last "
+        "token, and without Return Sequences the layer gives its last real step. Multi-Head Attention and Linear "
+        "Attention (not causal) and the Transformer Encoder give the padding no attention. The padding is always "
+        "masked; a saved model and the inference server read the lengths the same way.";
+    report.properties.push_back(std::move(lengths));
 }
 
 NodeTruthReport ResolveNodeTruth(const MLNode& node,
@@ -3142,7 +3148,7 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
     if (node.type == NodeType::DataLoader) {
         auto seed = ResolveStringProperty(node, "Model RNG seed", "model_seed", "-1",
             TruthOwner::Runtime, false, true, false,
-            "-1 leaves unset. Seeds fresh-run ArrayFire weights/dropout; DataLoader seed controls data order. Not checkpoint continuation.");
+            "-1 draws a seed when the run starts and records it; a resumed run continues with it. Seeds weights, dropout and noise layers; the DataLoader seed controls data order.");
         try {
             if (const auto* configured = FindParameter(node, "model_seed"))
                 (void)cyxwiz::ParseModelRandomSeed(*configured);
@@ -3304,16 +3310,16 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
             TruthOwner::Runtime,
             true,
             false,
-            "Engine recurrent modules currently require dropout=0.0; use an "
-            "explicit Dropout node for executable regularization.");
+            "Dropped between stacked layers while training (not after the last "
+            "layer; off in validation, test and inference), as PyTorch.");
         double parsed_dropout = 0.0;
-        if (ParseDoubleValue(dropout.effective_value, parsed_dropout) &&
-            parsed_dropout != 0.0) {
+        const bool dropout_parsed = ParseDoubleValue(dropout.effective_value, parsed_dropout);
+        if (!dropout_parsed || parsed_dropout < 0.0 || parsed_dropout >= 1.0) {
             dropout.statuses.clear();
             AddStatus(dropout, TruthStatus::Unsupported);
-            dropout.message =
-                "This value is not wired into the Engine recurrent module. "
-                "Set dropout=0.0 and add an explicit Dropout node.";
+            dropout.message = "Dropout must be a number from 0 up to (not including) 1.";
+        } else if (const auto warning = cyxwiz::RecurrentDropoutWarning(node.type, node.parameters)) {
+            dropout.message = *warning;
         }
         report.properties.push_back(std::move(dropout));
 
@@ -3439,11 +3445,19 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
                           "Dataset class count from '" +
                               dataset_fact->dataset_name + "': " +
                               std::to_string(dataset_fact->class_count) + ".");
+            // Fewer outputs than the label's classes: the run refuses it. More
+            // trains (TOFIX242 2.7f): an output no row has is never chosen.
             if (configured_classes > 0 &&
-                configured_classes != static_cast<int>(dataset_fact->class_count)) {
+                configured_classes < static_cast<int>(dataset_fact->class_count)) {
                 AddStatus(classes, TruthStatus::Conflicting);
                 AppendMessage(classes,
-                              "Output classes should match the loaded dataset class count.");
+                              "Fewer output classes than the label's " + std::to_string(dataset_fact->class_count) +
+                                  ": training refuses it. Set the classes and the last layer's units to " +
+                                  std::to_string(dataset_fact->class_count) + ".");
+            } else if (configured_classes > static_cast<int>(dataset_fact->class_count)) {
+                AppendMessage(classes,
+                              "More output classes than the label's " + std::to_string(dataset_fact->class_count) +
+                                  ": it trains, and the outputs without rows are never chosen.");
             }
         }
         report.properties.push_back(std::move(classes));

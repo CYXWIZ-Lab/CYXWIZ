@@ -2,6 +2,8 @@
 #include "../src/core/async_task_manager.h"
 #include "../src/core/crash_run_recorder.h"
 #include "../src/core/debug_run_paths.h"
+#include "../src/core/test_executor.h"
+#include "../src/core/training_checkpoint.h"
 #include "../src/core/training_manager.h"
 #include "../src/core/training_recipe.h"
 #include "../src/core/training_trace_collector.h"
@@ -13,6 +15,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -92,6 +95,7 @@ cyxwiz::TrainingConfiguration MakeConfig(
     config.val_ratio = 1.0f / 3.0f;
     config.test_ratio = 0.0f;
     config.has_data_split = true;
+    config.dataset_roles.policy.shuffle = false;  // the split in file order (it once followed config.shuffle)
     config.shuffle = false;
     config.num_workers = 0;
     config.prefetch_factor = 0;
@@ -248,6 +252,179 @@ int main(int argc, char** argv) {
     manager.SetOnTrainingEnd(nullptr);
     manager.ClearTrainedModel();
     std::cout << "PASS: completion barrier rejects premature restart; inactive model is ready\n";
+
+    // While a run trains, the manager's current metrics hold its series so
+    // far: the Health of the epochs done (TOFIX242 2.2d). They held none
+    // until the run ended, so the Model window's Health and the Dashboard's
+    // health warning stayed empty during training.
+    {
+        std::atomic<int> health_epochs{-1};
+        std::atomic<float> samples_per_second{-1.0f};
+        manager.SetOnProgress([&](int epoch, float, float) {
+            if (epoch != 2) return;
+            health_epochs.store(static_cast<int>(manager.GetCurrentMetrics().health.epochs.size()));
+            samples_per_second.store(manager.GetLiveMetrics().samples_per_second);
+        });
+        Check(StartArrow(manager, MakeConfig(work_dir / "live_series"), MakeDataset(), "label", 3, 2, {}),
+              "the live-series run should start");
+        WaitForTerminalTask(manager, tasks, manager.GetCurrentTaskId(), "live series");
+        manager.SetOnProgress(nullptr);
+        manager.ClearTrainedModel();
+        Check(health_epochs.load() == 2, "during the run the manager's metrics hold the Health of the 2 epochs done (" +
+                                             std::to_string(health_epochs.load()) + ")");
+        // The Dashboard's samples per second (TOFIX242 2.2e): the manager's
+        // figure was never set, so it read 0 during every run.
+        Check(samples_per_second.load() > 0.0f, "during the run the manager reports the samples per second (" +
+                                                     std::to_string(samples_per_second.load()) + ")");
+        std::cout << "PASS: the manager's metrics hold the run's series while it trains\n";
+    }
+
+    // The run is made on the training thread (TOFIX242 2.3d): the caller only
+    // hands the recipe over, and a make that fails ends the run as a failed
+    // training does (it once failed the start, on the caller's thread).
+    {
+        std::atomic<bool> made_on_caller{true};
+        const auto caller = std::this_thread::get_id();
+        const auto failing = cyxwiz::MakeTrainingRecipe(
+            "Training Model (failing make)", "Training from a recipe that cannot be made",
+            [&made_on_caller, caller](cyxwiz::TrainingConfiguration, int, std::string& error)
+                -> std::unique_ptr<cyxwiz::TrainingExecutor> {
+                made_on_caller.store(std::this_thread::get_id() == caller);
+                error = "the test's data cannot be read";
+                return nullptr;
+            });
+        // The end callback holds the run open until its task id is read (the
+        // failure ends it at once and clears the id).
+        std::atomic<int> failed_ends{0};
+        std::atomic<bool> release_end{false};
+        manager.SetOnTrainingEnd([&](bool success, const cyxwiz::TrainingMetrics&) {
+            if (!success) ++failed_ends;
+            while (!release_end.load()) std::this_thread::yield();
+        });
+        Check(manager.StartTrainingRecipe(failing, MakeConfig(work_dir / "failing_make"), 1, 2, {}),
+              "a recipe is handed over without being made on the caller's thread");
+        const uint64_t failed_task_id = manager.GetCurrentTaskId();
+        release_end.store(true);
+        const auto failed_task = WaitForTerminalTask(manager, tasks, failed_task_id, "failing make");
+        manager.SetOnTrainingEnd(nullptr);
+        const auto failed = manager.GetCurrentMetrics();
+        Check(!made_on_caller.load(), "the run is made on the training thread");
+        Check(failed.terminal_status == "failed" &&
+                  failed.terminal_reason.find("the test's data cannot be read") != std::string::npos,
+              "a make that fails ends the run failed, with its reason: " + failed.terminal_reason);
+        Check(failed_ends.load() == 1, "the end callback reports the failed run once");
+        Check(failed_task && failed_task->GetState() == cyxwiz::TaskState::Failed,
+              "the Tasks panel shows the run failed");
+        Check(!manager.HasTrainedModel(), "a run that was never made leaves no model in use");
+        std::cout << "PASS: the run is made on the training thread; a failed make ends it as failed\n";
+    }
+
+    // A stop is never lost (TOFIX242 2.6a, TRN-19): Train once cleared the
+    // executor's stop flag, so a Stop that came before Train (the manager
+    // publishes the executor, then calls Train) was erased and the run
+    // trained every epoch. An executor trains once.
+    {
+        std::string error;
+        auto stopped = cyxwiz::ArrowTrainingRecipe(MakeDataset(), "label")
+                           .make(MakeConfig(work_dir / "stopped_before_train"), 2, error);
+        Check(stopped != nullptr, "the stopped run is made: " + error);
+        int batches = 0;
+        stopped->Stop();
+        stopped->Train(3, 2, [&](int, int, int, float, float) { ++batches; });
+        const auto metrics = stopped->GetMetrics();
+        Check(metrics.terminal_status == "cancelled" && batches == 0,
+              "a Stop before Train ends the run cancelled before its first epoch (" + metrics.terminal_status +
+                  ", " + std::to_string(batches) + " batches)");
+
+        auto once = cyxwiz::ArrowTrainingRecipe(MakeDataset(), "label")
+                        .make(MakeConfig(work_dir / "trains_once"), 2, error);
+        Check(once != nullptr, "the run is made: " + error);
+        int first_batches = 0, second_batches = 0;
+        once->Train(1, 2, [&](int, int, int, float, float) { ++first_batches; });
+        const auto first = once->GetMetrics();
+        once->Train(1, 2, [&](int, int, int, float, float) { ++second_batches; });
+        Check(first.terminal_status == "completed" && first_batches > 0 && second_batches == 0 &&
+                  once->GetMetrics().terminal_status == "completed",
+              "an executor trains once: a second Train is refused (" + std::to_string(second_batches) +
+                  " batches)");
+
+        // The manager: a StopTraining while the run is made (no executor to
+        // stop yet) reaches the executor when it is published.
+        std::atomic<int> manager_epochs{0};
+        const auto make_then_stop = cyxwiz::MakeTrainingRecipe(
+            "Training Model (stopped while made)", "Training stopped while it was made",
+            [&manager](cyxwiz::TrainingConfiguration config, int batch_size, std::string& make_error)
+                -> std::unique_ptr<cyxwiz::TrainingExecutor> {
+                auto made = cyxwiz::ArrowTrainingRecipe(MakeDataset(), "label").make(config, batch_size, make_error);
+                manager.StopTraining();
+                return made;
+            });
+        manager.SetOnProgress([&](int, float, float) { ++manager_epochs; });
+        // The end callback holds the run open until its task id is read.
+        std::atomic<bool> release_end{false};
+        manager.SetOnTrainingEnd([&](bool, const cyxwiz::TrainingMetrics&) {
+            while (!release_end.load()) std::this_thread::yield();
+        });
+        Check(manager.StartTrainingRecipe(make_then_stop, MakeConfig(work_dir / "stopped_while_made"), 3, 2, {}),
+              "the run stopped while made starts");
+        const uint64_t stopped_task_id = manager.GetCurrentTaskId();
+        release_end.store(true);
+        WaitForTerminalTask(manager, tasks, stopped_task_id, "stopped while made");
+        manager.SetOnTrainingEnd(nullptr);
+        manager.SetOnProgress(nullptr);
+        const auto stopped_metrics = manager.GetCurrentMetrics();
+        Check(stopped_metrics.terminal_status == "cancelled" && manager_epochs.load() == 0 &&
+                  stopped_metrics.last_executed_epoch == 0,
+              "a StopTraining while the run is made ends it cancelled before epoch 1 (" +
+                  stopped_metrics.terminal_status + ", " + std::to_string(manager_epochs.load()) + " epochs)");
+        manager.ClearTrainedModel();
+        std::cout << "PASS: a stop before Train is kept; an executor trains once\n";
+    }
+
+    // Load Checkpoint for Testing reads a checkpoint v2 (TOFIX242 2.6c): the
+    // run's label policy and Train role transform come with it, and Run Test
+    // with them gives the run's own test loss. It once needed metadata.json.
+    {
+        auto config = MakeConfig(work_dir / "v2_for_testing");
+        config.train_ratio = 0.5f;
+        config.val_ratio = 1.0f / 6.0f;
+        config.test_ratio = 1.0f / 3.0f;
+        config.target.required_by_objective = true;
+        config.target.origin = cyxwiz::TargetOrigin::DatasetColumn;
+        config.dataset_roles.train = {"training_manager_session", "label", 1, true};
+        std::string error;
+        auto executor = cyxwiz::ArrowTrainingRecipe(MakeDataset(), "label").make(config, 2, error);
+        Check(executor != nullptr, "the run is made: " + error);
+        cyxwiz::RunIdentity identity;
+        identity.run_id = "v2-for-testing";
+        executor->SetRunFolder(work_dir / "v2_for_testing_run");
+        executor->EnableResumeCheckpoints(identity, 5);
+        cyxwiz::TrainingMetrics trained;
+        executor->Train(2, 2, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { trained = m; });
+        Check(trained.terminal_status == "completed" && trained.has_test_metrics,
+              "the run trains and tests its held-out rows: " + trained.terminal_reason);
+        const auto checkpoint =
+            cyxwiz::FindRunCheckpoint(work_dir / "v2_for_testing_run", cyxwiz::RunCheckpoint::LatestResume);
+        Check(checkpoint.has_value(), "the run's last checkpoint");
+        const auto loaded =
+            manager.LoadCheckpointForEvaluation(executor->GetConfig(), MakeDataset(), checkpoint->string());
+        Check(loaded.success, "a checkpoint v2 loads for testing: " + loaded.error_message);
+        const auto info = manager.GetActiveModelInfo();
+        const auto run_policy = executor->GetLabelPolicy();
+        Check(info.label_policy && run_policy && info.label_policy->train_counts == run_policy->train_counts &&
+                  info.label_policy->class_weights == run_policy->class_weights && info.trained_role_transform,
+              "the loaded checkpoint keeps the run's classes, class weights and Train role transform");
+        cyxwiz::TestExecutor tester(*info.evaluation_config, cyxwiz::ArrowTrainingRecipe(MakeDataset(), "label").make_test);
+        tester.SetModel(manager.GetActiveModel());
+        tester.SetTrainedRun(cyxwiz::TrainedRun{*info.evaluation_config, info.label_policy});
+        tester.Test(2);
+        const auto tested = tester.GetMetrics();
+        Check(tested.is_complete && std::fabs(tested.test_loss - trained.test_loss) <= 1e-6,
+              "Run Test of the loaded checkpoint gives the run's test loss (Run Test " +
+                  std::to_string(tested.test_loss) + ", run " + std::to_string(trained.test_loss) + ")");
+        manager.ClearTrainedModel();
+        std::cout << "PASS: a checkpoint v2 loads for testing with the run's classes; Run Test gives its loss\n";
+    }
 
     std::atomic<int> start_callbacks{0};
     std::atomic<int> end_callbacks{0};

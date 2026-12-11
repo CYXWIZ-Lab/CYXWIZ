@@ -49,7 +49,7 @@ The **Preprocessing** group of the node palette has 40 nodes: all run.
 | [MinMax Scaler](../preprocessing/minmax-scaler.md) | Runs | Min-Max normalization. |
 | [Morphology Transform](../preprocessing/morphology-transform.md) | Runs | Erode, dilate, open or close every image with a square kernel. |
 | [Normalize](../preprocessing/normalize.md) | Runs | Centre and scale the inputs with a fixed mean and standard deviation. |
-| [One-Hot Encode](../preprocessing/one-hot-encode.md) | Runs | Convert integer class indices into one-hot vectors. |
+| [One-Hot Encode](../preprocessing/one-hot-encode.md) | Runs | States the class count of the labels. |
 | [Ordinal Encoder](../preprocessing/ordinal-encoder.md) | Runs | Encode categorical columns. |
 | [Outlier Detector](../preprocessing/outlier-detector.md) | Runs | Flag, clip or drop numeric outliers. |
 | [Power Transform](../preprocessing/power-transform.md) | Runs | Box-Cox / Yeo-Johnson. |

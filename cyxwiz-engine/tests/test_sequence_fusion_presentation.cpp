@@ -81,8 +81,7 @@ void CheckContract(const cyxwiz::GraphDocument& graph) {
     Check(contract.token_column == "tokens" && contract.pos_column == "pos_tags" &&
               contract.tag_column == "ner_tags" && contract.sentence_id_column == "sentence_id",
           "the contract reads the canonical column keys");
-    Check(contract.max_sequence_length == 96 && contract.create_attention_mask,
-          "the contract reads max length and attention mask");
+    Check(contract.max_sequence_length == 96, "the contract reads max length");
 
     gui::MLNode legacy;
     legacy.parameters = {{"file_category", "ner"}, {"token_sequence_column", "w"}, {"pos_sequence_column", "p"}};

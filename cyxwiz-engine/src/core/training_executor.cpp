@@ -1,6 +1,8 @@
 #include "training_executor.h"
 #include "user_folders.h"
 #include "training_report_window.h"
+#include "metric_accumulator.h"
+#include "training_pass.h"
 #include <set>
 #include <cyxwiz/optimizers/adam.h>
 #include "optimizer_step.h"
@@ -10,7 +12,7 @@
 #include "classification_decision.h"
 #include "metric_learning_evaluation.h"
 #include "metric_learning_sampling.h"
-#include "checkpoint_manager.h"
+#include "sha256_digest.h"
 #include "weight_start.h"
 #include "layer_capture_store.h"
 #include "dense_chain_runner.h"
@@ -33,8 +35,7 @@
 #include "backend_placement_capabilities.h"
 #include "model_builder.h"
 #include "run_execution_device.h"
-#include "sequence_model_input.h"
-#include "sequence_training_step.h"
+#include "sequence_tag_metrics.h"
 #include "training_batcher_setup.h"
 #include "training_parameter_contract.h"
 #include "../plugin/registries/plugin_training_hook_manager.h"
@@ -47,6 +48,7 @@
 #include <filesystem>
 #include <limits>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <cstdio>
@@ -145,24 +147,6 @@ bool ShouldLogTrainingBatch(const TrainingConfiguration& config, int batch_num) 
     return config.log_interval > 0 && batch_num % config.log_interval == 0;
 }
 
-// Target tokens that count toward the loss (not ignore_index). The batcher
-// builds targets on the host, so this needs no device round trip.
-size_t CountValidTargetTokens(const Tensor& targets, int64_t ignore_index) {
-    size_t valid = 0;
-    const size_t count = targets.NumElements();
-    if (targets.GetDataType() == DataType::Int64) {
-        const int64_t* ids = targets.ReadData<int64_t>();
-        for (size_t i = 0; i < count; ++i) valid += ids[i] != ignore_index ? 1 : 0;
-    } else if (targets.GetDataType() == DataType::Int32) {
-        const int32_t* ids = targets.ReadData<int32_t>();
-        for (size_t i = 0; i < count; ++i) valid += static_cast<int64_t>(ids[i]) != ignore_index ? 1 : 0;
-    } else {
-        const float* ids = targets.ReadData<float>();
-        for (size_t i = 0; i < count; ++i) valid += static_cast<int64_t>(ids[i]) != ignore_index ? 1 : 0;
-    }
-    return valid;
-}
-
 bool ShouldReportTrainingBatch(const TrainingConfiguration& config,
                                int batch_num,
                                int total_batches,
@@ -173,6 +157,21 @@ bool ShouldReportTrainingBatch(const TrainingConfiguration& config,
     }
     return config.log_interval > 0 &&
            batch_num % config.log_interval == 0;
+}
+
+// A batch stage in the run's trace (TOFIX242 2.2b, TRN-07): its time goes into
+// the stage's counters on every batch; a full event (the device, the memory
+// held, the stage's values) only on a report batch, where the loss and metrics
+// are read. Every batch built one, with two memory queries.
+void TraceBatchStage(bool full_event, TrainingTraceStage stage, int epoch, int batch, int total_batches,
+                     float loss = 0.0f, float accuracy = 0.0f, float duration_ms = 0.0f,
+                     const std::string& status = "ok") {
+    auto& trace = TrainingTraceCollector::Instance();
+    if (full_event) {
+        trace.RecordStage(stage, epoch, batch, total_batches, loss, accuracy, duration_ms, status, "");
+    } else {
+        trace.RecordStageTiming(stage, duration_ms);
+    }
 }
 
 void AccumulateDeviceValue(Tensor& accumulator,
@@ -202,22 +201,6 @@ void AccumulateDeviceScalar(Tensor& accumulator,
         accumulator, initialized, value, 1, "scalar");
 }
 
-void AccumulateDeviceClassificationCounts(Tensor& accumulator,
-                                          bool& initialized,
-                                          const Tensor& value) {
-    AccumulateDeviceValue(
-        accumulator, initialized, value, 2, "classification count");
-}
-
-std::optional<int> ClassificationMetricIgnoreIndex(
-    const TrainingConfiguration& config) {
-    const auto loss_config = ResolveLossConfiguration(config);
-    if (!loss_config.ignore_index_applicable) {
-        return std::nullopt;
-    }
-    return loss_config.ignore_index;
-}
-
 Tensor ApplyDeviceScalar(const Tensor& value,
                          const Tensor& scalar,
                          bool divide) {
@@ -232,108 +215,6 @@ Tensor ApplyDeviceScalar(const Tensor& value,
         : value.GetSemanticArray() * scalar.GetSemanticArray();
     result.eval();
     return Tensor::FromSemanticArray(result, value.Shape());
-}
-
-struct LossAggregationWeightValue {
-    float host = 1.0f;
-    const Tensor* device = nullptr;
-};
-
-LossAggregationWeightValue ResolveLossAggregationWeight(
-    const Loss& loss,
-    size_t observation_count) {
-    switch (loss.GetReduction()) {
-        case Reduction::Mean:
-            return {
-                static_cast<float>(observation_count),
-                loss.GetLastMeanReductionDenominator(),
-            };
-        case Reduction::Sum:
-            return {1.0f, nullptr};
-        case Reduction::None:
-            throw std::runtime_error(
-                "TrainingExecutor requires a scalar loss reduction");
-    }
-    throw std::runtime_error("TrainingExecutor received an unknown loss reduction");
-}
-
-// Adds one batch's loss to the epoch's device sums: loss x weight to
-// `loss_sum` and, for a device weight (a mean's denominator), the weight to
-// `weight_sum`; a host weight is summed by the caller. Both sums are one
-// launch: weighting the loss and adding it are a single expression, not a
-// pass of their own.
-void AccumulateWeightedDeviceLoss(Tensor& loss_sum,
-                                  bool& loss_sum_initialized,
-                                  Tensor& weight_sum,
-                                  bool& weight_sum_initialized,
-                                  const Tensor& loss,
-                                  const LossAggregationWeightValue& weight) {
-    if (loss.GetDataType() != DataType::Float32 || loss.NumElements() != 1 ||
-        (weight.device != nullptr &&
-         (weight.device->GetDataType() != DataType::Float32 ||
-          weight.device->NumElements() != 1))) {
-        throw std::runtime_error(
-            "Training loss accumulator requires one Float32 loss and weight value");
-    }
-    const af::array weighted = weight.device != nullptr
-        ? loss.GetSemanticArray() * weight.device->GetSemanticArray()
-        : loss.GetSemanticArray() * weight.host;
-    af::array next_loss = loss_sum_initialized
-        ? loss_sum.GetSemanticArray() + weighted
-        : weighted;
-    if (weight.device == nullptr) {
-        next_loss.eval();
-    } else {
-        af::array next_weight = weight_sum_initialized
-            ? weight_sum.GetSemanticArray() + weight.device->GetSemanticArray()
-            : weight.device->GetSemanticArray();
-        EvalArrays(next_loss, next_weight);
-        weight_sum = Tensor::FromSemanticArray(next_weight, {1});
-        weight_sum_initialized = true;
-    }
-    loss_sum = Tensor::FromSemanticArray(next_loss, {1});
-    loss_sum_initialized = true;
-}
-
-float LossAggregationWeight(const Loss& loss, size_t observation_count) {
-    return ResolveLossAggregationWeight(loss, observation_count).host;
-}
-
-float FinalizeAggregatedLoss(const Loss& loss,
-                             float weighted_loss_sum,
-                             float weight_sum) {
-    if (loss.GetReduction() == Reduction::Sum) {
-        return weighted_loss_sum;
-    }
-    return weight_sum > 0.0f ? weighted_loss_sum / weight_sum : 0.0f;
-}
-
-float ReadAccumulatedLoss(const Tensor& loss_sum,
-                          const Loss& loss,
-                          float weight_sum,
-                          const Tensor* device_weight_sum = nullptr,
-                          std::string_view operation =
-                              "TrainingExecutor::ReadAccumulatedLoss") {
-    if (loss.GetReduction() == Reduction::Mean &&
-        device_weight_sum != nullptr) {
-        Tensor safe_weight = device_weight_sum->Clip(
-            std::numeric_limits<float>::min(),
-            std::numeric_limits<float>::max());
-        Tensor mean_loss = ApplyDeviceScalar(
-            loss_sum, safe_weight, true);
-        const ScopedArrayFireHostSyncAttribution loss_sync_attribution(
-            ArrayFireHostSyncCategory::LossScalarReadback,
-            std::string(operation));
-        return mean_loss.ReadData<float>()[0];
-    }
-    if (weight_sum <= 0.0f) {
-        return 0.0f;
-    }
-    const ScopedArrayFireHostSyncAttribution loss_sync_attribution(
-        ArrayFireHostSyncCategory::LossScalarReadback,
-        std::string(operation));
-    return FinalizeAggregatedLoss(
-        loss, loss_sum.ReadData<float>()[0], weight_sum);
 }
 
 bool ShouldRunValidationEpoch(const TrainingConfiguration& config,
@@ -390,191 +271,63 @@ void RecordDeclaredScalarLossOutputBoundary() {
         message);
 }
 
-void AddRegressionMetricsArrayFire(
-    RegressionMetricAccumulator& regression,
-    const Tensor& predictions,
-    const Tensor& targets,
-    size_t batch_size,
-    size_t output_width,
-    const RegressionTargetTransform& transform) {
-    // [batch, width] rows on the device from any layout with that element count.
-    const auto rows = [batch_size, output_width](const Tensor& values, const char* what) {
-        if (values.NumElements() != batch_size * output_width) {
-            throw std::invalid_argument(std::string("RegressionMetricAccumulator: ") + what + " hold " +
-                                        std::to_string(values.NumElements()) + " values, expected " +
-                                        std::to_string(batch_size) + " x " + std::to_string(output_width));
-        }
-        return values.Reshape({batch_size, output_width}).GetArrayRowMajor2D().as(f32);
-    };
-    af::array error = rows(predictions, "predictions") - rows(targets, "targets");
-
-    const bool restore_original_units =
-        transform.enabled && transform.resolved &&
-        transform.scales.size() == output_width;
-    if (restore_original_units) {
-        std::vector<float> scales;
-        scales.reserve(output_width);
-        for (double scale : transform.scales) {
-            scales.push_back(static_cast<float>(scale));
-        }
-
-        const af::array scale_row(
-            1,
-            static_cast<dim_t>(output_width),
-            scales.data());
-        error = error * af::tile(scale_row,
-                                 static_cast<unsigned>(batch_size),
-                                 1U);
-    }
-
-    af::array absolute_error =
-        af::sum(af::flat(af::abs(error.as(f32))));
-    af::array squared_error =
-        af::sum(af::flat((error * error).as(f32)));
-    absolute_error.eval();
-    squared_error.eval();
-
-    float absolute_error_sum = 0.0f;
-    float squared_error_sum = 0.0f;
-    MaterializeArrayFireToHost(
-        absolute_error,
-        &absolute_error_sum,
-        ArrayFireHostSyncCategory::MetricScalarReadback,
-        "TrainingExecutor::RegressionAbsoluteError",
-        "arrayfire_native",
-        "bounded_scalar_readback",
-        "scalar=absolute_error_sum");
-    MaterializeArrayFireToHost(
-        squared_error,
-        &squared_error_sum,
-        ArrayFireHostSyncCategory::MetricScalarReadback,
-        "TrainingExecutor::RegressionSquaredError",
-        "arrayfire_native",
-        "bounded_scalar_readback",
-        "scalar=squared_error_sum");
-
-    regression.absolute_error_sum +=
-        static_cast<double>(absolute_error_sum);
-    regression.squared_error_sum +=
-        static_cast<double>(squared_error_sum);
-    regression.value_count += batch_size * output_width;
-}
-
-void AddRegressionMetricScalars(
-    RegressionMetricAccumulator& regression,
-    const Tensor& predictions,
-    const Tensor& targets,
-    size_t batch_size,
-    size_t output_width,
-    const TrainingConfiguration& config) {
-    if (batch_size == 0 || output_width == 0) {
-        return;
-    }
-
-    try {
-        AddRegressionMetricsArrayFire(
-            regression,
-            predictions,
-            targets,
-            batch_size,
-            output_width,
-            config.regression_target_transform);
-    } catch (const af::exception& e) {
-        throw std::runtime_error(std::string("RegressionMetricAccumulator failed on the ArrayFire device: ") +
-                                 e.what());
-    }
-}
-
 } // namespace
 
 // ============================================================================
 // TrainingExecutor Implementation
 // ============================================================================
 
-TrainingExecutor::TrainingExecutor(TrainingConfiguration config,
-                                   ExternalBatcherFactory batcher_factory)
-    : config_(std::move(config))
-    , mode_(DatasetMode::External)
-    , external_batcher_factory_(std::move(batcher_factory))
-{
-    spdlog::info("TrainingExecutor: Created with host-built batchers, {} layers, "
-                 "input_size={}, output_size={}",
-                 config_.layers.size(), config_.input_size, config_.output_size);
+RunBatchers RunBatchers::Roles(RoleBatchers built) {
+    RunBatchers run;
+    run.rows = [built = std::move(built)](const TrainingConfiguration&, int) { return built; };
+    return run;
 }
 
-TrainingExecutor::TrainingExecutor(TrainingConfiguration config,
-                                   std::shared_ptr<ArrowDataset> arrow_dataset,
-                                   const std::string& label_column)
-    : config_(std::move(config))
-    , arrow_dataset_(arrow_dataset)
-    , label_column_(label_column)
-    , mode_(DatasetMode::Arrow)
-{
-    spdlog::info("TrainingExecutor: Created with Arrow dataset ({} rows, {} cols), label='{}'",
-                 arrow_dataset_ ? arrow_dataset_->GetNumRows() : 0,
-                 arrow_dataset_ ? arrow_dataset_->GetNumColumns() : 0,
-                 label_column_);
-    spdlog::info("TrainingExecutor: Model has {} layers, input_size={}, output_size={}",
-                 config_.layers.size(), config_.input_size, config_.output_size);
+RunBatchers RunBatchers::RolesFrom(RoleBatcherFactory build) {
+    RunBatchers run;
+    run.rows = std::move(build);
+    return run;
 }
 
-TrainingExecutor::TrainingExecutor(TrainingConfiguration config,
-                                   std::shared_ptr<ParquetBackedDataset> parquet_dataset,
-                                   const std::string& label_column)
-    : config_(std::move(config))
-    , parquet_dataset_(parquet_dataset)
-    , label_column_(label_column)
-    , mode_(DatasetMode::Parquet)
-{
-    spdlog::info("TrainingExecutor: Created with Parquet-backed dataset "
-                 "({} rows, {} cols, {} row groups, {:.1f} MB on disk), label='{}'",
-                 parquet_dataset_ ? parquet_dataset_->GetNumRows() : 0,
-                 parquet_dataset_ ? parquet_dataset_->GetNumColumns() : 0,
-                 parquet_dataset_ ? parquet_dataset_->GetNumRowGroups() : 0,
-                 parquet_dataset_ ? parquet_dataset_->GetFileSizeBytes() / (1024.0 * 1024.0) : 0.0,
-                 label_column_);
-    spdlog::info("TrainingExecutor: Model has {} layers, input_size={}, output_size={}",
-                 config_.layers.size(), config_.input_size, config_.output_size);
+RunBatchers RunBatchers::Table(std::shared_ptr<ArrowDataset> dataset, std::string label_column) {
+    RunBatchers run;
+    run.rows = [dataset = std::move(dataset), label_column = std::move(label_column)](
+                   const TrainingConfiguration& config, int batch_size) {
+        return TakeRoleBatchers(BuildArrowTrainingBatchers(config, dataset, label_column, batch_size));
+    };
+    run.split_table = true;
+    return run;
 }
 
-TrainingExecutor::TrainingExecutor(TrainingConfiguration config,
-                                   std::unique_ptr<IBatcher> external_batcher)
-    : config_(std::move(config))
-    , mode_(DatasetMode::External)
-{
-    external_batchers_.train = std::shared_ptr<IBatcher>(std::move(external_batcher));
-    external_batchers_.dev = external_batchers_.train;
-    spdlog::info("TrainingExecutor: Created with external IBatcher, "
-                 "{} layers, input_size={}, output_size={}",
-                 config_.layers.size(), config_.input_size, config_.output_size);
+RunBatchers RunBatchers::Table(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column) {
+    RunBatchers run;
+    run.rows = [dataset = std::move(dataset), label_column = std::move(label_column)](
+                   const TrainingConfiguration& config, int batch_size) {
+        return TakeRoleBatchers(BuildParquetTrainingBatchers(config, dataset, label_column, batch_size));
+    };
+    run.split_table = true;
+    return run;
 }
 
-TrainingExecutor::TrainingExecutor(TrainingConfiguration config,
-                                   ResolvedExternalBatchers external_batchers)
-    : config_(std::move(config))
-    , mode_(DatasetMode::External)
-    , external_batchers_(std::move(external_batchers))
-{
-    spdlog::info("TrainingExecutor: Created with resolved external role batchers, "
-                 "{} layers, input_size={}, output_size={}",
-                 config_.layers.size(), config_.input_size, config_.output_size);
+RunBatchers RunBatchers::Sequence(std::unique_ptr<IBatcher> batcher, std::vector<std::string> labels) {
+    RunBatchers run;
+    run.sequences = std::move(batcher);
+    run.sequence_labels = std::move(labels);
+    return run;
 }
 
-TrainingExecutor::TrainingExecutor(
-    TrainingConfiguration config,
-    std::unique_ptr<ISequenceBatcher> sequence_batcher,
-    std::vector<std::string> id_to_label)
+TrainingExecutor::TrainingExecutor(TrainingConfiguration config, RunBatchers batchers)
     : config_(std::move(config))
-    , mode_(DatasetMode::SequenceExternal)
-    , sequence_batcher_(std::move(sequence_batcher))
-    , sequence_id_to_label_(std::move(id_to_label))
+    , batchers_(std::move(batchers))
 {
-    if (config_.sequence_batch.create_causal_lm_targets)
-        config_.sequence_batch.expected_token_vocabulary = sequence_id_to_label_;
-    spdlog::info("TrainingExecutor: Created with external ISequenceBatcher, "
-                 "{} layers, input_size={}, output_size={}, labels={}",
-                 config_.layers.size(), config_.input_size,
-                 config_.output_size, sequence_id_to_label_.size());
+    if (batchers_.sequences && config_.sequence_batch.create_causal_lm_targets)
+        config_.sequence_batch.expected_token_vocabulary = batchers_.sequence_labels;
+    spdlog::info("TrainingExecutor: Created with {}, {} layers, input_size={}, output_size={}",
+                 batchers_.sequences ? "a sequence batcher (" + std::to_string(batchers_.sequence_labels.size()) +
+                                           " labels)"
+                 : batchers_.split_table ? std::string("a table split on the training thread")
+                                         : std::string("role batchers"),
+                 config_.layers.size(), config_.input_size, config_.output_size);
 }
 
 TrainingExecutor::~TrainingExecutor() {
@@ -643,15 +396,8 @@ TrainingExecutor::ExportSchedulerResumeState(std::string& error) const {
 
 bool TrainingExecutor::Initialize(int /*batch_size*/) {
     std::string target_transform_error;
-    if (!ResolveRegressionTargetTransform(
-            config_.regression_target_transform,
-            target_transform_error) ||
-        !config_.regression_target_transform.IsResolvedForWidth(
-            config_.output_size)) {
-        if (target_transform_error.empty()) {
-            target_transform_error =
-                "resolved target transform width does not match model output";
-        }
+    if (!ResolveRunTargetTransform(config_.regression_target_transform, config_.output_size,
+                                   target_transform_error)) {
         spdlog::error(
             "TrainingExecutor: regression target transform is invalid: {}",
             target_transform_error);
@@ -666,15 +412,14 @@ bool TrainingExecutor::Initialize(int /*batch_size*/) {
             config_.regression_target_transform.scales.size());
     }
 
-    if (config_.sequence_batch.enabled &&
-        mode_ != DatasetMode::SequenceExternal) {
+    if (config_.sequence_batch.enabled && !batchers_.sequences) {
         spdlog::error("TrainingExecutor: {}",
                       errors::FormatError(
                           errors::Runtime::UnsupportedNode,
                           SequenceBatchRuntimeUnsupportedMessage()));
         return false;
     }
-    if (mode_ == DatasetMode::SequenceExternal) {
+    if (batchers_.sequences) {
         if (!config_.sequence_batch.enabled) {
             spdlog::error("TrainingExecutor: {}",
                           errors::FormatError(
@@ -682,14 +427,7 @@ bool TrainingExecutor::Initialize(int /*batch_size*/) {
                               "sequence batch config is not enabled"));
             return false;
         }
-        if (!sequence_batcher_) {
-            spdlog::error("TrainingExecutor: {}",
-                          errors::FormatError(
-                              errors::Training::InvalidTrainingSetup,
-                              "sequence batcher is null"));
-            return false;
-        }
-        if (sequence_id_to_label_.empty()) {
+        if (batchers_.sequence_labels.empty()) {
             spdlog::error("TrainingExecutor: {}",
                           errors::FormatError(
                               errors::Data::RequiredLabelColumnMissing,
@@ -710,13 +448,18 @@ bool TrainingExecutor::Initialize(int /*batch_size*/) {
     }
     model_ = std::move(built.model);
     module_provenance_ = std::move(built.module_provenance);
-    loss_ = std::move(built.loss);
+    // The loss is built once the run's data is known (Train, after its
+    // batchers): its class weights come from the run's label policy.
+    loss_.reset();
+    label_policy_.reset();
     optimizer_ = std::move(built.optimizer);
     scheduler_controller_.reset();
     ConfigureWeightDecayExclusions();
     graph_schedule_pending_ = false;
     range_test_.reset();
+    range_test_done_ = false;
     health_.reset();
+    health_sample_pending_ = false;
     if (config_.learning_rate_range.enabled) {
         // The range test sets the rate of every step: no schedule.
         range_test_ = std::make_unique<LearningRateRangeTest>(config_.learning_rate_range);
@@ -777,8 +520,10 @@ void TrainingExecutor::Train(
     EpochCallback epoch_cb,
     TrainingCompleteCallback complete_cb)
 {
-    if (is_training_.load()) {
-        spdlog::warn("TrainingExecutor: Already training");
+    // One run per executor (TOFIX242 2.6a): a second Train, while the first
+    // runs or after it ended, is refused; callers make a new executor.
+    if (train_started_.exchange(true)) {
+        spdlog::error("TrainingExecutor: this executor has already trained; a new run needs a new executor");
         return;
     }
 
@@ -790,7 +535,8 @@ void TrainingExecutor::Train(
         config_.early_stopping_patience = 0;
         config_.generation_preview.enabled = false;
     }
-    stop_requested_.store(false);
+    // The stop flag is never cleared (TOFIX242 2.6a, TRN-19): a Stop that
+    // came before Train (while the caller made the run) ends it below.
     is_paused_.store(false);
 
     // The run's device follows the same flow for every kind of run (run_execution_device)
@@ -804,8 +550,10 @@ void TrainingExecutor::Train(
         batch_size,
         0);
     const auto started_run = CrashRunRecorder::LoadLastRun();
+    // Without the recorder's file (an unwritable debug folder) the run still
+    // gets an id of its own: its run folder must not be another run's.
     const std::string training_run_id =
-        started_run ? started_run->run_id : "training-run";
+        started_run ? started_run->run_id : CrashRunRecorder::NewTrainingRunId();
     auto& training_trace = TrainingTraceCollector::Instance();
     if (!training_trace.ContinueRun(training_run_id)) {
         training_trace.StartRun(training_run_id);
@@ -871,6 +619,12 @@ void TrainingExecutor::Train(
         is_training_.store(false);
     };
 
+    if (stop_requested_.load()) {
+        spdlog::info("TrainingExecutor: stopped before the run started");
+        cancel_run("Training cancelled before it started");
+        return;
+    }
+
     // Pre-device failures must close the same run as later setup/epoch failures.
     // Do not publish an effective device until preflight actually succeeds.
     ExecutionDeviceContext execution_context;
@@ -920,6 +674,9 @@ void TrainingExecutor::Train(
     CrashRunRecorder::Instance().MarkBackendEvent(
         "ExecutionDeviceContext.Bind", execution_context.Describe());
     RecordRunExecutionDeviceBind(execution_context, training_run_id, "TrainingExecutor");
+    run_plan_ = TrainingRunPlan{};
+    run_plan_.execution_device =
+        execution_context.effective_backend + ":" + std::to_string(execution_context.effective_device_id);
     const auto execution_placement_plan =
         BuildExecutionPlacementPlan(config_, execution_context);
     training_trace.RecordPlacementPlan(
@@ -968,6 +725,13 @@ void TrainingExecutor::Train(
         }
         return JoinComputePathRecord(execution_placement_plan, parts, execution_context, ended);
     };
+    // Every checkpoint this run saves carries its compute path record so far
+    // (CheckpointStateNow); the reader lives as long as this scope.
+    compute_path_now_ = [&] { return ComputePathRecordJson(compute_record(false)).dump(); };
+    struct ComputePathReaderReset {
+        std::function<std::string()>& reader;
+        ~ComputePathReaderReset() { reader = nullptr; }
+    } compute_path_reader_reset{compute_path_now_};
     training_trace.RecordRuntimeEvent(
         "TrainingDevicePolicy",
         std::string("Execution policy: ") +
@@ -1004,7 +768,19 @@ void TrainingExecutor::Train(
 
     try {
         // Bind/reset only here on the execution worker, before randomized construction.
+        // A run without a model or DataLoader seed draws one here, before
+        // anything draws from it, and records it, so it can resume exactly
+        // as a seeded run does (TOFIX242 2.1b, owner Q3).
         TrainingRandomness randomness;
+        const auto draw_seed = [] { return static_cast<int>(std::random_device{}() & 0x7FFFFFFF); };
+        if (config_.model_seed < 0) {
+            config_.model_seed = draw_seed();
+            randomness.model_seed_drawn = true;
+        }
+        if (config_.dataloader_seed < 0) {
+            config_.dataloader_seed = draw_seed();
+            randomness.dataloader_seed_drawn = true;
+        }
         randomness.model_seed = ParseModelRandomSeed(std::to_string(config_.model_seed));
         randomness.dataloader_seed = config_.dataloader_seed;
         randomness.execution_device = execution_context.Describe();
@@ -1079,20 +855,20 @@ void TrainingExecutor::Train(
     CrashRunRecorder::Instance().MarkActiveModelCheckpoint(
         "", 0, 0, "run_final_state");
 
-    // Create batchers - Arrow in-memory, Parquet disk-backed, host-built
-    // (external) or sequence. All flow through IBatcher / ISequenceBatcher.
-    TrainingBatcherSet modern_batchers;
+    // The run's batchers (RunBatchers): rows by role, built here on the
+    // training thread now that the batch size is known, or token / tag
+    // windows. Every kind runs through the one IBatcher loop.
+    RoleBatchers roles;
 
-    // Non-owning IBatcher pointers point at whichever concrete batcher the
-    // selected mode owns. Arrow, Parquet, image, audio, and text all share the
-    // IBatcher-aware loop; legacy DatasetHandle keeps its older loop.
+    // Non-owning IBatcher pointers into the roles (or the metric samplers
+    // that wrap them below).
     IBatcher* active_train_ibatcher = nullptr;
     IBatcher* active_val_ibatcher = nullptr;
     IBatcher* active_test_ibatcher = nullptr;
     BatcherPhase train_batcher_phase = BatcherPhase::Train;
     BatcherPhase val_batcher_phase = BatcherPhase::Val;
     BatcherPhase test_batcher_phase = BatcherPhase::Test;
-    ISequenceBatcher* active_sequence_batcher = nullptr;
+    IBatcher* active_sequence_batcher = nullptr;
     // Pair / Triplet Dataset Builder (TOFIX140 A5): one sampler per distinct batcher.
     std::vector<std::unique_ptr<MetricBatchSampler>> metric_samplers;
     // Pair / Retrieval Metrics and Embedding Output read the plain rows.
@@ -1104,28 +880,20 @@ void TrainingExecutor::Train(
     size_t num_val_samples = 0;
     size_t num_test_samples = 0;
 
-    if (mode_ == DatasetMode::Arrow) {
-        modern_batchers = BuildArrowTrainingBatchers(
-            config_, arrow_dataset_, label_column_, batch_size);
-        num_train_samples = modern_batchers.num_train_samples;
-        active_train_ibatcher = modern_batchers.train;
-        active_val_ibatcher = modern_batchers.val;
-        active_test_ibatcher = modern_batchers.test;
-    } else if (mode_ == DatasetMode::Parquet) {
-        modern_batchers = BuildParquetTrainingBatchers(
-            config_, parquet_dataset_, label_column_, batch_size);
-        num_train_samples = modern_batchers.num_train_samples;
-        active_train_ibatcher = modern_batchers.train;
-        active_val_ibatcher = modern_batchers.val;
-        active_test_ibatcher = modern_batchers.test;
-    } else if (mode_ == DatasetMode::External) {
-        // External batchers come from the host: built by TrainingManager for
-        // image/audio/text datasets, or by the host's factory here on the
-        // training thread (DataRegistry datasets, whose setup may compute
-        // statistics). The executor only owns the common training loop.
-        if (external_batcher_factory_ && !external_batchers_.train) {
+    if (batchers_.sequences) {
+        active_sequence_batcher = batchers_.sequences.get();
+        spdlog::info("TrainingExecutor: Using a sequence batcher for "
+                     "token tagging ({} samples, {} batches)",
+                     active_sequence_batcher->GetNumSamples(), active_sequence_batcher->GetNumBatches());
+        num_train_samples = active_sequence_batcher->GetNumSamples();
+    } else {
+        if (batchers_.rows) {
+            // One rule for every kind (a table's split, a host's batchers):
+            // a build that fails ends the run with the setup reason, and a
+            // Stop while the data was being prepared (images may take long)
+            // cancels it. Train does not throw for either.
             try {
-                external_batchers_ = external_batcher_factory_(config_, batch_size);
+                roles = batchers_.rows(config_, batch_size);
             } catch (const std::exception& e) {
                 if (stop_requested_.load()) {
                     // Stopped while the data was being prepared: cancelled, not failed.
@@ -1133,70 +901,59 @@ void TrainingExecutor::Train(
                     cancel_run("Training cancelled while preparing the data");
                     return;
                 }
+                if (const auto* missing = dynamic_cast<const MissingValuesError*>(&e)) {
+                    keep_missing_columns(*missing);
+                }
                 spdlog::error("TrainingExecutor: preparing the dataset batchers failed: {}", e.what());
                 fail_run(std::string("dataset_batcher_setup_failed: ") + e.what());
                 return;
             }
         }
-        spdlog::info("TrainingExecutor: Using external batcher for training "
+        spdlog::info("TrainingExecutor: Using role batchers for training "
                      "(batch_size={}, num_workers={}, {} samples)",
                      batch_size, config_.num_workers,
-                     external_batchers_.train ? external_batchers_.train->GetNumSamples() : 0);
+                     roles.train ? roles.train->GetNumSamples() : 0);
 
-        if (!external_batchers_.train) {
-            spdlog::error("TrainingExecutor: external batcher mode but no Train batcher");
+        if (!roles.train) {
+            spdlog::error("TrainingExecutor: the run has no Train batcher");
             fail_run("missing_external_train_batcher");
             return;
         }
 
-        active_train_ibatcher = external_batchers_.train.get();
-        active_val_ibatcher = external_batchers_.dev
-            ? external_batchers_.dev.get() : active_train_ibatcher;
-        active_test_ibatcher = external_batchers_.test.get();
-        train_batcher_phase = external_batchers_.train_phase;
-        val_batcher_phase = external_batchers_.dev
-            ? external_batchers_.dev_phase : BatcherPhase::Val;
-        test_batcher_phase = external_batchers_.test_phase;
-    } else if (mode_ == DatasetMode::SequenceExternal) {
-        spdlog::info("TrainingExecutor: Using external sequence batcher for "
-                     "token tagging ({} samples, {} batches)",
-                     sequence_batcher_ ? sequence_batcher_->GetNumSamples() : 0,
-                     sequence_batcher_ ? sequence_batcher_->GetNumBatches() : 0);
-
-        if (!sequence_batcher_) {
-            spdlog::error("TrainingExecutor: sequence mode but no sequence batcher");
-            fail_run("missing_sequence_batcher");
-            return;
-        }
-
-        num_train_samples = sequence_batcher_->GetNumSamples();
-        active_sequence_batcher = sequence_batcher_.get();
-    } else {
-        spdlog::error("TrainingExecutor: no batcher for this dataset mode");
-        fail_run("unsupported_dataset_mode");
-        return;
+        active_train_ibatcher = roles.train.get();
+        active_val_ibatcher = roles.dev ? roles.dev.get() : active_train_ibatcher;
+        active_test_ibatcher = roles.test.get();
+        train_batcher_phase = roles.train_phase;
+        val_batcher_phase = roles.dev ? roles.dev_phase : BatcherPhase::Val;
+        test_batcher_phase = roles.test_phase;
     }
 
-    // class_weight=balanced, for every kind of data: from the Train part's
-    // class counts, now that the batchers exist; the loss is rebuilt with the
-    // weights. When the counts cannot be had, the run stops with the reason
-    // instead of training unweighted (TOFIX223 0.16).
-    if (IsBalancedClassWeightRequest(config_)) {
-        try {
-            ResolveBalancedClassWeights(config_, active_train_ibatcher);
-            loss_ = BuildLossFromConfig(config_);
-        } catch (const MissingValuesError& e) {
-            // Counting the classes met the missing values first: the run
-            // stops with that refusal and its columns, as at the first batch.
-            keep_missing_columns(e);
-            fail_run(errors::FormatError(errors::Training::TrainingExecutionFailed, "Training failed", e.what()));
-            spdlog::error("TrainingExecutor: {}", e.what());
-            return;
-        } catch (const std::exception& e) {
-            spdlog::error("TrainingExecutor: {}", e.what());
-            fail_run(std::string("class_weight_failed: ") + e.what());
-            return;
+    // The run's loss, built once now that its data is known: Cross Entropy's
+    // class_weight=balanced takes the weights its label policy worked out
+    // from the Train part's class counts, for every kind of data (TOFIX242
+    // 2.4c, TRN-02). A run that reads no class label has no counts: it stops
+    // with the reason instead of training unweighted (TOFIX223 0.16).
+    // Token tagging and causal LM (TOFIX242 2.4f): the policy holds the
+    // run's one ignore_index, which the batcher filled the padded targets
+    // with (RunIgnoreIndex); the loss and the metrics read it here.
+    label_policy_ =
+        batchers_.sequences ? SequenceLabelPolicy(config_, batchers_.sequence_labels.size()) : roles.labels;
+    train_role_transform_.reset();
+    if (active_train_ibatcher) {
+        if (const RoleTransform* transform = active_train_ibatcher->GetRoleTransform()) {
+            train_role_transform_ = *transform;
         }
+    }
+    try {
+        if (IsBalancedClassWeightRequest(config_) && (!label_policy_ || label_policy_->class_weights.empty()))
+            throw std::runtime_error(
+                "class_weight=balanced cannot be computed: this run reads no class labels from its data, so its "
+                "Train part has no class counts. Set the loss's class weight to none, or give manual weights.");
+        loss_ = BuildLossFromConfig(config_, label_policy_.get());
+    } catch (const std::exception& e) {
+        spdlog::error("TrainingExecutor: {}", e.what());
+        fail_run(std::string("class_weight_failed: ") + e.what());
+        return;
     }
 
     // Layer snapshots on items by number (6.1c): from the batchers built
@@ -1254,8 +1011,10 @@ void TrainingExecutor::Train(
     if (config_.metric_sampling != MetricSampling::None) {
         // Table batchers hand out class-index labels; the image, audio and
         // text batchers only one-hot to the model width (the embedding size).
-        if (mode_ != DatasetMode::Arrow && mode_ != DatasetMode::Parquet) {
-            fail_run("The Pair / Triplet Dataset Builder trains on table datasets (Arrow or Parquet) in this version");
+        if (!batchers_.split_table) {
+            fail_run("The Pair / Triplet Dataset Builder trains on table datasets (Arrow or Parquet) in this version, "
+                     "one table that the run splits: a table with its own Validation or Test input, "
+                     "sparse features, images, audio and text are not sampled into pairs");
             return;
         }
         // The epoch shuffle seed keys the training picks; a batcher never
@@ -1300,7 +1059,7 @@ void TrainingExecutor::Train(
                               : "disabled; using dense batch compatibility");
     }
 
-    if (mode_ == DatasetMode::SequenceExternal && active_sequence_batcher) {
+    if (active_sequence_batcher) {
         active_sequence_batcher->SetPhase(BatcherPhase::Train);
         num_train_samples = active_sequence_batcher->GetNumSamples();
         active_sequence_batcher->SetPhase(BatcherPhase::Val);
@@ -1334,6 +1093,7 @@ void TrainingExecutor::Train(
         m.train_sample_count = num_train_samples;
         m.val_sample_count = num_val_samples;
         m.test_sample_count = num_test_samples;
+        m.samples_trained = 0;
     });
     FinalizePartitionManifest(
         config_.dataset_roles,
@@ -1394,11 +1154,9 @@ void TrainingExecutor::Train(
             TrainingTraceCollector::Instance().RecordRuntimeWarning(source, message);
         }
     });
-    const auto last_run = CrashRunRecorder::LoadLastRun();
     const auto trace_snapshot = TrainingTraceCollector::Instance().Snapshot();
     if (!trace_snapshot.available || trace_snapshot.status != "running") {
-        TrainingTraceCollector::Instance().StartRun(
-            last_run ? last_run->run_id : "training-run");
+        TrainingTraceCollector::Instance().StartRun(training_run_id);
     } else {
         TrainingTraceCollector::Instance().RecordRuntimeEvent(
             "TrainingLoop",
@@ -1418,8 +1176,6 @@ void TrainingExecutor::Train(
     joint_adam_ = AdamRoute{};
     pending_grad_norm_.reset();
 
-    std::unique_ptr<CheckpointManager> checkpoint_manager;
-    std::optional<TrainingSchedulerResumeState> best_scheduler_state;
     float best_val_loss = std::numeric_limits<float>::infinity();
     int epochs_without_improvement = 0;
     const int early_stopping_patience = std::max(0, config_.early_stopping_patience);
@@ -1443,13 +1199,27 @@ void TrainingExecutor::Train(
     std::string terminal_status;
     std::string terminal_reason;
 
-    // No folder given (no project open): the user's no-project folder, never
-    // the working folder (an installed Engine's base is read-only).
-    std::filesystem::path checkpoint_root = config_.checkpoint_dir.empty()
-        ? RequireNoProjectRunDir("checkpoints")
-        : std::filesystem::path(config_.checkpoint_dir);
-    checkpoint_root /= last_run ? last_run->run_id : "training-run";
-    checkpoint_manager = std::make_unique<CheckpointManager>(checkpoint_root.string());
+    // The run folder (TOFIX242 2.6d, TRN-06): the run's best and resume
+    // checkpoints. A resumed run continues in its checkpoint's folder and
+    // adopts its run id, so it keeps the best of its first part; a job names
+    // its folder; else checkpoint_dir/<run id>. No folder given (no project
+    // open): the user's no-project folder, never the working folder (an
+    // installed Engine's base is read-only).
+    std::string checkpoint_run_id = !resume_identity_.run_id.empty() ? resume_identity_.run_id : training_run_id;
+    best_record_.reset();
+    if (!resume_from_.empty()) {
+        const std::filesystem::path from = resume_from_.lexically_normal();
+        run_folder_ = (from.filename().empty() ? from.parent_path() : from).parent_path();
+        std::string summary_error;
+        if (const auto summary = ReadCheckpointSummary(from, summary_error)) checkpoint_run_id = summary->run_id;
+    } else if (!run_folder_override_.empty()) {
+        run_folder_ = run_folder_override_;
+    } else {
+        run_folder_ = (config_.checkpoint_dir.empty() ? RequireNoProjectRunDir("checkpoints")
+                                                      : std::filesystem::path(config_.checkpoint_dir)) /
+                      checkpoint_run_id;
+    }
+    resume_identity_.run_id = checkpoint_run_id;
 
     // Warm start (TOFIX143): a new run that begins from another run's weights.
     // Unlike resume, the optimizer, schedule, data order and epochs start fresh.
@@ -1501,74 +1271,106 @@ void TrainingExecutor::Train(
         }
         TrainingTraceCollector::Instance().RecordRuntimeEvent("WeightsFile", initialized_from + ": " + summary);
     }
-    checkpoint_manager->SetProvenance(tokenizer_sha256,
-                                      static_cast<int>(config_.sequence_batch.enabled ? config_.input_size : 0),
-                                      initialized_from);
-    checkpoint_manager->SetTokenizer(CheckpointTokenizerFromConfig(config_));
-    CheckpointDataSplit split;
-    split.known = true;
-    split.train = config_.train_ratio;
-    split.val = config_.val_ratio;
-    split.test = config_.test_ratio;
-    split.stratified = config_.stratified;
-    split.seed = config_.split_seed;
-    split.excluded_files = config_.image_excluded_files;
-    checkpoint_manager->SetDataSplit(std::move(split));
-
     generation_preview_.reset();
-    generation_preview_checkpoints_ = nullptr;
     last_generation_preview_step_ = -1;
     if (config_.generation_preview.enabled) {
         if (!config_.sequence_batch.create_causal_lm_targets || !model_->AsSequentialModel())
             throw std::invalid_argument("Generation previews require a causal SequentialModel");
         generation_preview_ = std::make_unique<TrainingGenerationPreview>(
             config_.generation_preview, config_.output_size);
-        generation_preview_dir_ = checkpoint_root / "generation_previews";
+        generation_preview_dir_ = run_folder_ / "generation_previews";
         generation_preview_run_id_ = training_run_id;
-        generation_preview_checkpoints_ = checkpoint_manager.get();
     }
-    // The checkpoint manager is local to this call.
+    // The preview is local to this call.
     struct GenerationPreviewRelease {
         TrainingExecutor& executor;
-        ~GenerationPreviewRelease() {
-            executor.generation_preview_.reset();
-            executor.generation_preview_checkpoints_ = nullptr;
-        }
+        ~GenerationPreviewRelease() { executor.generation_preview_.reset(); }
     } generation_preview_release{*this};
 
     // Resume (TOFIX118 P4e): restore the checkpoint into the model and
     // optimizer just built, and continue at the epoch after it.
     int start_epoch = 1;
-    const int run_model_seed = GetMetrics().randomness.model_seed;
-    resume_total_epochs_ = epochs;
+    int run_model_seed = GetLiveMetrics().randomness.model_seed;
+    FillRunPlan(epochs, batch_size);
     resume_model_seed_ = run_model_seed;
     resume_best_val_loss_ = best_val_loss;
     resume_epochs_without_improvement_ = epochs_without_improvement;
     pending_epoch_resume_.reset();
     last_mid_epoch_checkpoint_step_ = -1;
     if (!resume_from_.empty()) {
-        TrainingResumeRuntime restored;
-        TrainingResumeIdentity checkpoint_identity;
+        // One reader (TOFIX242 2.6b): a checkpoint of runtime schema 1 is
+        // refused here with the reason (it opens for testing only).
         std::string resume_error;
-        if (!LoadTrainingResumeCheckpoint(resume_from_, *model_, *optimizer_, restored, checkpoint_identity,
-                                          resume_error)) {
+        const auto checkpoint = OpenCheckpoint(resume_from_, resume_error);
+        // The plan first (TOFIX242 2.6f, D6-11), before anything is loaded:
+        // a difference that changes the run's course refuses it by name.
+        ResumePlanCheck plan_check;
+        if (checkpoint && checkpoint->Summary().runtime_schema_version == kTrainingRuntimeSchemaVersion) {
+            RunIdentity run_identity = resume_identity_;
+            if (run_identity.partition_fingerprint.empty())
+                run_identity.partition_fingerprint = config_.dataset_roles.manifest.manifest_fingerprint;
+            plan_check = CheckResumePlan(checkpoint->Identity(), checkpoint->Runtime().plan, run_identity, run_plan_);
+            if (!plan_check.refusal.empty()) {
+                fail_run("resume_failed: " + plan_check.refusal);
+                return;
+            }
+        }
+        TrainingCheckpointState resumed_state;
+        if (!checkpoint || !checkpoint->LoadTrainingState(*model_, *optimizer_, resumed_state, resume_error)) {
             fail_run("resume_failed: " + resume_error);
             return;
         }
-        if (!resume_identity_.graph_fingerprint.empty() && checkpoint_identity.graph_fingerprint != "unrecorded" &&
-            checkpoint_identity.graph_fingerprint != resume_identity_.graph_fingerprint) {
-            fail_run("resume_failed: the checkpoint belongs to a different graph");
-            return;
+        for (const auto& note : plan_check.notes) spdlog::info("TrainingExecutor: the resumed run's plan changed: {}", note);
+        const TrainingResumeRuntime& restored = resumed_state.runtime;
+        // The run's best (TRN-06): the very checkpoint the first part saved,
+        // verified by its manifest's SHA-256; without it the resumed run
+        // could not end on the first part's best.
+        if (restored.best) {
+            const std::filesystem::path best_manifest = run_folder_ / restored.best->folder / "manifest.json";
+            std::string digest, digest_error;
+            std::error_code exists_error;
+            if (!std::filesystem::exists(best_manifest, exists_error)) {
+                fail_run("resume_failed: the run's best checkpoint " + restored.best->folder + " is missing");
+                return;
+            }
+            if (!Sha256File(best_manifest, digest, digest_error) || digest != restored.best->manifest_sha256) {
+                fail_run("resume_failed: the run's best checkpoint " + restored.best->folder +
+                         " changed after the resume checkpoint was saved");
+                return;
+            }
+            best_record_ = restored.best;
+        }
+        // A checkpoint that is not the folder's newest starts another timeline
+        // in the same run folder (design D6-6): the first timeline's later
+        // resume checkpoints and its bests after this point go aside first, so
+        // this run's checkpoints neither meet theirs nor lose to their names.
+        {
+            const int resume_epoch = restored.in_epoch ? restored.in_epoch->epoch : restored.completed_epoch + 1;
+            const int resume_batch = restored.in_epoch ? restored.in_epoch->next_batch : 0;
+            std::vector<std::filesystem::path> set_aside;
+            std::string aside_error;
+            if (!SetAsideLaterCheckpoints(run_folder_, resume_epoch, resume_batch, restored.completed_epoch,
+                                          restored.best ? restored.best->folder : std::string(), set_aside,
+                                          aside_error)) {
+                fail_run("resume_failed: the checkpoints after the resumed one could not be set aside: " +
+                         aside_error);
+                return;
+            }
+            for (const auto& folder : set_aside) {
+                spdlog::info("TrainingExecutor: a checkpoint after the resumed one is kept aside as {}",
+                             folder.string());
+                TrainingTraceCollector::Instance().RecordRuntimeEvent("Resume.SetAside", folder.string());
+            }
         }
         if (scheduler_controller_) {
             // Attached at build (a scheduler node or one set on the executor):
             // continue from the checkpoint's scheduler state.
             std::string scheduler_error;
-            if (!restored.scheduler) {
+            if (!resumed_state.scheduler) {
                 fail_run("resume_failed: the checkpoint has no scheduler state, but this run has a scheduler");
                 return;
             }
-            if (!scheduler_controller_->Restore(*restored.scheduler, scheduler_error)) {
+            if (!scheduler_controller_->Restore(*resumed_state.scheduler, scheduler_error)) {
                 fail_run("resume_failed: the scheduler state does not match this run's scheduler: " +
                          scheduler_error);
                 return;
@@ -1576,14 +1378,34 @@ void TrainingExecutor::Train(
             const double resumed_lr = scheduler_controller_->GetScheduler()->GetLR();
             UpdateMetrics([resumed_lr](TrainingMetrics& m) { m.learning_rate = resumed_lr; });
         } else {
-            graph_schedule_resume_ = restored.scheduler;
+            graph_schedule_resume_ = resumed_state.scheduler;
+        }
+        // A run that drew its own seeds continues the checkpoint's, so the
+        // resumed epochs draw what the original run would have (TOFIX242 2.1b)
+        {
+            const TrainingRandomness drawn = GetLiveMetrics().randomness;
+            TrainingRandomness adopted = drawn;
+            if (drawn.model_seed_drawn && restored.model_seed >= 0) {
+                run_model_seed = static_cast<int>(restored.model_seed);
+                config_.model_seed = run_model_seed;
+                adopted.model_seed = run_model_seed;
+                resume_model_seed_ = run_model_seed;
+            }
+            if (drawn.dataloader_seed_drawn && restored.dataloader_seed >= 0) {
+                config_.dataloader_seed = static_cast<int>(restored.dataloader_seed);
+                adopted.dataloader_seed = config_.dataloader_seed;
+            }
+            if (adopted.model_seed != drawn.model_seed || adopted.dataloader_seed != drawn.dataloader_seed) {
+                UpdateMetrics([&](TrainingMetrics& m) { m.randomness = adopted; });
+                TrainingTraceCollector::Instance().RecordTrainingRandomness(adopted);
+                spdlog::info("TrainingExecutor: resumed with the checkpoint's seeds (model {}, DataLoader {})",
+                             adopted.model_seed, adopted.dataloader_seed);
+            }
         }
         start_epoch = restored.completed_epoch + 1;
+        // Inside an epoch: any kind of data skips the batches it trained
+        // (TOFIX242 2.6e).
         if (restored.in_epoch) {
-            if (mode_ != DatasetMode::SequenceExternal) {
-                fail_run("resume_failed: a checkpoint taken inside an epoch needs the sequence data path");
-                return;
-            }
             start_epoch = restored.in_epoch->epoch;
             pending_epoch_resume_ = restored.in_epoch;
         }
@@ -1591,8 +1413,17 @@ void TrainingExecutor::Train(
         epochs_without_improvement = restored.epochs_without_improvement;
         resume_best_val_loss_ = best_val_loss;
         resume_epochs_without_improvement_ = epochs_without_improvement;
-        const bool exact = restored.model_seed >= 0 && restored.model_seed == run_model_seed &&
-                           restored.data_order_exact;
+        // Exact: seeded, order-exact, on the same type of device (K12).
+        std::string not_exact;
+        if (restored.model_seed < 0 || restored.model_seed != run_model_seed)
+            not_exact = "the run's model seed is not the checkpoint's run's";
+        else if (!restored.data_order_exact)
+            not_exact = "the checkpoint's run did not replay its data order (no DataLoader seed)";
+        else
+            not_exact = plan_check.not_exact;
+        const bool exact = not_exact.empty();
+        // A run whose first epochs were not order-exact stays so after a resume
+        data_order_exact_ = data_order_exact_ && restored.data_order_exact;
         UpdateMetrics([&](TrainingMetrics& m) {
             m.loss_history = restored.loss_history;
             m.accuracy_history = restored.accuracy_history;
@@ -1609,10 +1440,11 @@ void TrainingExecutor::Train(
             m.current_epoch = restored.completed_epoch;
             m.resumed_after_epoch = restored.completed_epoch;
             m.resume_exact = exact;
+            m.resume_not_exact_reason = not_exact;
             m.last_resume_checkpoint = resume_from_.string();
         });
         spdlog::info("TrainingExecutor: resumed from {} after epoch {} ({})", resume_from_.string(),
-                     restored.completed_epoch, exact ? "exact" : "not exact: unseeded run or unseeded data order");
+                     restored.completed_epoch, exact ? std::string("exact") : "not exact: " + not_exact);
         TrainingTraceCollector::Instance().RecordRuntimeEvent(
             "Resume", resume_from_.string() + "; completed_epoch=" + std::to_string(restored.completed_epoch));
     }
@@ -1657,16 +1489,22 @@ void TrainingExecutor::Train(
             SeedCurrentArrayFireRandomEngine(TrainingEpochSeed(static_cast<std::uint64_t>(run_model_seed), epoch));
         }
         {
-            bool seeded = config_.dataloader_seed >= 0;
-            if (seeded) {
-                const auto shuffle_seed = TrainingEpochSeed(static_cast<std::uint64_t>(config_.dataloader_seed), epoch);
-                if (mode_ == DatasetMode::SequenceExternal && active_sequence_batcher) {
-                    seeded = active_sequence_batcher->SetEpochShuffleSeed(shuffle_seed);
-                } else if (active_train_ibatcher) {
-                    seeded = active_train_ibatcher->SetEpochShuffleSeed(shuffle_seed);
-                }
+            // The Train batcher's epoch begins here with that seed (TOFIX242
+            // 2.1a): its order, balancing and augmentation come from it, and
+            // the epoch's batch count is read after it (an Image or Audio
+            // batcher still held validation's part before, N1).
+            const bool seeded = config_.dataloader_seed >= 0;
+            const auto shuffle_seed =
+                seeded ? TrainingEpochSeed(static_cast<std::uint64_t>(config_.dataloader_seed), epoch) : 0;
+            bool exact = false;
+            if (active_sequence_batcher) {
+                if (seeded) exact = active_sequence_batcher->BeginEpoch(shuffle_seed);
+                else active_sequence_batcher->Reset();
+            } else if (active_train_ibatcher) {
+                if (seeded) exact = active_train_ibatcher->BeginEpoch(shuffle_seed);
+                else active_train_ibatcher->Reset();
             }
-            data_order_exact_ = data_order_exact_ && seeded;
+            data_order_exact_ = data_order_exact_ && exact;
         }
 
         auto epoch_start = std::chrono::steady_clock::now();
@@ -1687,17 +1525,32 @@ void TrainingExecutor::Train(
             cyxwiz::plugin::PluginTrainingHookManager::Instance().NotifyEpochStart(ctx);
         }
 
-        spdlog::debug("TrainingExecutor: About to call RunTrainingEpoch");
-        // Run training epoch - dispatch by dataset mode. Sequence batchers
-        // use the sequence loop; every other mode is an IBatcher.
-        if (mode_ == DatasetMode::SequenceExternal &&
-                   active_sequence_batcher) {
-            RunTrainingEpochSequence(*active_sequence_batcher, epoch, batch_cb);
+        // One epoch loop for every kind of batch (TOFIX242 2.2c)
+        size_t pass_samples = 0;
+        if (active_sequence_batcher) {
+            TrainingPassBatches batches(*active_sequence_batcher, *label_policy_);
+            pass_samples = RunTrainingEpoch(batches, epoch, batch_cb);
         } else if (active_train_ibatcher) {
-            RunTrainingEpochArrow(*active_train_ibatcher, epoch, batch_cb);
+            TrainingPassBatches batches(*active_train_ibatcher);
+            pass_samples = RunTrainingEpoch(batches, epoch, batch_cb);
         }
+        // The training pass alone, for samples per second (validation came into it: TRN-23)
+        const float pass_seconds =
+            std::chrono::duration<float>(std::chrono::steady_clock::now() - epoch_start).count();
 
-        if (ShouldStop()) break;
+        // A stop after the epoch's last batch, before or during its
+        // validation (TOFIX242 2.6e, K6): with a checkpoint asked for, the
+        // trained epoch is kept at its end (every batch), and the resumed run
+        // runs the validation. A validation a stop cut short is not the
+        // epoch's: its figures are not used.
+        const auto stop_after_training_pass = [&]() {
+            if (checkpoint_on_stop_.load() && resume_enabled_ && trained_epoch_)
+                SaveResumeCheckpoint(epoch - 1, trained_epoch_);
+        };
+        if (ShouldStop()) {
+            stop_after_training_pass();
+            break;
+        }
 
         // Run validation (eval mode).
         //
@@ -1723,24 +1576,27 @@ void TrainingExecutor::Train(
                 recorder->OnValidationOutput(index, module, output);
             });
         }
-        if (should_validate_this_epoch &&
-                   mode_ == DatasetMode::SequenceExternal &&
-                   active_sequence_batcher) {
+        if (should_validate_this_epoch && active_sequence_batcher) {
             active_sequence_batcher->SetPhase(BatcherPhase::Val);
-            validation_ran_this_epoch = RunValidationSequence(*active_sequence_batcher);
+            if (active_sequence_batcher->HasPhase(BatcherPhase::Val) && active_sequence_batcher->GetNumSamples() > 0) {
+                TrainingPassBatches validation(*active_sequence_batcher, *label_policy_);
+                validation_ran_this_epoch = RunValidation(validation);
+            } else {
+                validation_ran_this_epoch = NoValidation();
+            }
             active_sequence_batcher->SetPhase(BatcherPhase::Train);
         } else if (should_validate_this_epoch && active_val_ibatcher && num_val_samples > 0) {
             // Not without a validation part (an image Data Split at 0.9 / 0 /
             // 0.1): it scored 0 samples and gave early stopping metrics of 0.
             active_val_ibatcher->SetPhase(val_batcher_phase);
             try {
-                RunValidationArrow(*active_val_ibatcher);
+                TrainingPassBatches validation(*active_val_ibatcher);
+                validation_ran_this_epoch = RunValidation(validation);
             } catch (MissingValuesError& e) {
                 if (supplied_role_input(config_.dataset_roles.dev)) e.SetSuppliedRole("Validation");
                 throw;
             }
             active_val_ibatcher->SetPhase(train_batcher_phase);
-            validation_ran_this_epoch = true;
             if ((config_.pair_metrics || config_.retrieval_metrics) && metric_eval_val) {
                 metric_eval_val->SetPhase(val_batcher_phase);
                 const MetricEvaluation evaluation = EvaluateMetricLearning(
@@ -1760,6 +1616,11 @@ void TrainingExecutor::Train(
         if (should_validate_this_epoch) {
             model_->SetTraining(true);
         }
+        if (ShouldStop()) {
+            if (observed) observed->SetForwardObserver({});
+            stop_after_training_pass();
+            break;
+        }
 
         auto epoch_end = std::chrono::steady_clock::now();
         float epoch_time = std::chrono::duration<float>(epoch_end - epoch_start).count();
@@ -1773,10 +1634,11 @@ void TrainingExecutor::Train(
         }
 
         // Get current metrics for callback
-        TrainingMetrics current = GetMetrics();
+        TrainingRunLive current = GetLiveMetrics();
 
         // Compute samples per second
-        float samples_per_sec = static_cast<float>(num_train_samples) / epoch_time;
+        const float samples_per_sec =
+            pass_seconds > 0.0f ? static_cast<float>(pass_samples) / pass_seconds : 0.0f;
 
         // Update history
         UpdateMetrics([&](TrainingMetrics& m) {
@@ -1812,7 +1674,7 @@ void TrainingExecutor::Train(
             ApplySchedulerAdvance(
                 scheduler_controller_->OnEpochCompleted(
                     scheduler_validation_loss));
-            current = GetMetrics();
+            current = GetLiveMetrics();
         }
 
         // Epoch callback
@@ -1860,38 +1722,36 @@ void TrainingExecutor::Train(
         }
 
         bool stop_after_epoch = false;
+        // The epoch-end resume checkpoint. A failed save is reported, not
+        // fatal: training continues. The epoch is whole here, so a stop with
+        // a checkpoint that came after its validation keeps it too.
+        const auto keep_epoch_end_checkpoint = [&]() {
+            resume_best_val_loss_ = best_val_loss;
+            resume_epochs_without_improvement_ = epochs_without_improvement;
+            if (resume_enabled_ && (!ShouldStop() || checkpoint_on_stop_.load())) SaveResumeCheckpoint(epoch, std::nullopt);
+        };
         if (validation_ran_this_epoch && std::isfinite(current.val_loss)) {
             if (current.val_loss < best_val_loss) {
+                const float recorded_best_val_loss = best_val_loss;
                 best_val_loss = current.val_loss;
                 epochs_without_improvement = 0;
-                if (checkpoint_manager && save_best_checkpoint) {
-                    // The checkpoint's provenance: how the run computed up to here
-                    checkpoint_manager->SetComputePath(ComputePathRecordJson(compute_record(false)).dump());
-                    // Any model: a checkpoint holds its parameter map (a graph
-                    // with branches too, TOFIX157).
-                    if (checkpoint_manager->SaveBestModel(
-                            *model_,
-                            optimizer_.get(),
-                            current,
-                            current.val_loss)) {
-                        if (scheduler_controller_) {
-                            TrainingSchedulerResumeState scheduler_state;
-                            std::string scheduler_error;
-                            if (!scheduler_controller_->ExportResumeState(
-                                    scheduler_state,
-                                    scheduler_error)) {
-                                throw std::runtime_error(
-                                    "TrainingExecutor: best checkpoint "
-                                    "scheduler state export failed: " +
-                                    scheduler_error);
-                            }
-                            best_scheduler_state =
-                                std::move(scheduler_state);
-                        }
+                if (save_best_checkpoint) {
+                    // A checkpoint v2 (TRN-20): the weights with the optimizer
+                    // and the scheduler of this epoch, so the end-of-run
+                    // restore puts back all three.
+                    resume_best_val_loss_ = best_val_loss;
+                    resume_epochs_without_improvement_ = 0;
+                    if (!SaveBestCheckpoint(epoch, current.val_loss)) {
+                        // Not recorded: the best stays the one on disk, and a
+                        // later epoch is compared with it, so the end of the
+                        // run restores the best that was really kept.
+                        best_val_loss = recorded_best_val_loss;
+                        resume_best_val_loss_ = recorded_best_val_loss;
+                    } else {
                         TrainingTraceCollector::Instance()
                             .RecordCheckpointSaved(
                                 epoch,
-                                checkpoint_manager->GetBestCheckpoint(),
+                                (run_folder_ / best_record_->folder).string(),
                                 current.val_loss,
                                 current.val_accuracy,
                                 true);
@@ -1930,13 +1790,18 @@ void TrainingExecutor::Train(
             point.kind = "epoch";
             point.epoch = epoch;
             point.total_epochs = epochs;
-            point.step = GetMetrics().optimizer_step_count;
+            point.step = OptimizerSteps();
             if (validation_ran_this_epoch) point.validation_loss = current.val_loss;
-            if (!RunGenerationPreview(point)) break;
+            if (!RunGenerationPreview(point)) {
+                // A stop during the preview: the epoch is whole, so a stop
+                // with a checkpoint keeps it as the epoch's end would.
+                keep_epoch_end_checkpoint();
+                break;
+            }
         }
 
         if (layer_snapshot_schedule_) {
-            const TrainingMetrics m = GetMetrics();
+            const TrainingRunLive m = GetLiveMetrics();
             TrainingEpochRecord record;
             record.epoch = epoch;
             record.train_loss = m.train_loss;
@@ -1978,19 +1843,13 @@ void TrainingExecutor::Train(
             break;
         }
 
-        // Resume checkpoint at the epoch boundary (TOFIX118 P4e). A failed
-        // save is reported, not fatal: training continues.
-        resume_best_val_loss_ = best_val_loss;
-        resume_epochs_without_improvement_ = epochs_without_improvement;
-        if (!resume_root_.empty() && !ShouldStop()) {
-            SaveResumeCheckpoint(epoch, std::nullopt);
-        }
+        // Resume checkpoint at the epoch boundary (TOFIX118 P4e).
+        keep_epoch_end_checkpoint();
 
         // Reset batchers for next epoch
         {
-            if (mode_ == DatasetMode::SequenceExternal &&
-                active_sequence_batcher) {
-                active_sequence_batcher->Reset();
+            if (active_sequence_batcher) {
+                // The next epoch begins with its own seed (BeginEpoch).
             } else {
                 // Batch coverage (TOFIX140 A5): the training sampler is the
                 // first one; rows whose class had no partner in their batch
@@ -2005,8 +1864,8 @@ void TrainingExecutor::Train(
                         100.0 * static_cast<double>(sampler.RowsLeftOut()) /
                             static_cast<double>(std::max<size_t>(sampler.RowsSeen(), 1)));
                 }
-                // The Train batcher is reset at the start of the next epoch
-                // (RunTrainingEpochArrow), with that epoch's seed.
+                // The Train batcher's next epoch begins with its own seed
+                // (BeginEpoch, at the epoch's start).
                 if (active_val_ibatcher != active_train_ibatcher) {
                     active_val_ibatcher->Reset();
                 }
@@ -2023,12 +1882,13 @@ void TrainingExecutor::Train(
     PublishGradNorm();
     TrainingMetrics final_metrics = GetMetrics();
 
-    // Mark complete
+    // Mark complete. A range test that has its curve completed (TOFIX242
+    // 2.2e, TRN-23: it ended as a stop, "cancelled / user_cancelled").
     if (terminal_status.empty()) {
         terminal_status = stop_requested_.load() ? "cancelled" : "completed";
-        terminal_reason = stop_requested_.load()
-            ? "user_cancelled"
-            : "completed_all_epochs";
+        terminal_reason = stop_requested_.load() ? "user_cancelled"
+                          : range_test_done_      ? "range_test_finished"
+                                                  : "completed_all_epochs";
     }
     UpdateMetrics([&](TrainingMetrics& m) {
         m.is_training = false;
@@ -2040,6 +1900,8 @@ void TrainingExecutor::Train(
             m.status_message = "Training early-stopped: " + terminal_reason;
         } else if (terminal_status == "cancelled") {
             m.status_message = "Training cancelled";
+        } else if (range_test_) {
+            m.status_message = "Learning rate range test finished";
         } else {
             m.status_message = "Training complete";
         }
@@ -2070,16 +1932,27 @@ void TrainingExecutor::Train(
         final_metrics.train_loss,
         final_metrics.train_accuracy);
 
-    if (!stop_requested_.load() && checkpoint_manager && save_best_checkpoint) {
-        const std::string best_checkpoint = checkpoint_manager->GetBestCheckpoint();
-        if (!best_checkpoint.empty()) {
-            const std::optional<CheckpointMetadata> restored =
-                checkpoint_manager->LoadCheckpoint(*model_, optimizer_.get(), "best");
-            if (restored) {
-                if (scheduler_controller_ && best_scheduler_state) {
+    // The best restore and the held-out test follow a training run; a stop
+    // skips them, and a range test (which trains a throwaway copy) by intent.
+    const bool after_training = !stop_requested_.load() && !range_test_;
+    // The best is restored whole (TRN-20): the weights, the optimizer's
+    // moments and steps, and the scheduler, as saved at the best epoch.
+    if (after_training && save_best_checkpoint && best_record_) {
+        const std::string best_checkpoint = (run_folder_ / best_record_->folder).string();
+        std::string best_error;
+        const auto best = OpenCheckpoint(best_checkpoint, best_error);
+        TrainingCheckpointState best_state;
+        if (!best || !best->LoadTrainingState(*model_, *optimizer_, best_state, best_error)) {
+            spdlog::warn("TrainingExecutor: the best checkpoint {} could not be restored ({}); the final weights are "
+                         "the last epoch's", best_checkpoint, best_error);
+        } else {
+            const CheckpointMetadata restored_record = best->Record();
+            const CheckpointMetadata* restored = &restored_record;
+            {
+                if (scheduler_controller_ && best_state.scheduler) {
                     std::string scheduler_error;
                     if (!scheduler_controller_->Restore(
-                            *best_scheduler_state,
+                            *best_state.scheduler,
                             scheduler_error)) {
                         throw std::runtime_error(
                             "TrainingExecutor: best checkpoint scheduler "
@@ -2092,12 +1965,16 @@ void TrainingExecutor::Train(
                 final_metrics.checkpoint_used = best_checkpoint;
                 final_metrics.restored_checkpoint_epoch = restored->epoch;
                 final_metrics.restored_checkpoint_step = restored->global_step;
+                final_metrics.restored_checkpoint_val_loss = restored->val_loss;
+                final_metrics.restored_checkpoint_val_accuracy = restored->val_accuracy;
                 final_metrics.active_model_provenance =
                     "restored_best_checkpoint";
                 UpdateMetrics([&](TrainingMetrics& m) {
                     m.checkpoint_used = best_checkpoint;
                     m.restored_checkpoint_epoch = restored->epoch;
                     m.restored_checkpoint_step = restored->global_step;
+                    m.restored_checkpoint_val_loss = restored->val_loss;
+                    m.restored_checkpoint_val_accuracy = restored->val_accuracy;
                     m.active_model_provenance =
                         "restored_best_checkpoint";
                     m.learning_rate = active_learning_rate;
@@ -2123,8 +2000,7 @@ void TrainingExecutor::Train(
         }
     }
 
-    if (!stop_requested_.load() && mode_ == DatasetMode::SequenceExternal &&
-        active_sequence_batcher) {
+    if (after_training && active_sequence_batcher) {
         if (!active_sequence_batcher->HasPhase(BatcherPhase::Test)) {
             spdlog::debug(
                 "TrainingExecutor: no explicit Sequence Test phase; "
@@ -2135,8 +2011,8 @@ void TrainingExecutor::Train(
         if (active_sequence_batcher->HasPhase(BatcherPhase::Test) &&
             active_sequence_batcher->GetNumSamples() > 0) {
             model_->SetTraining(false);
-            const auto test_evaluation =
-                EvaluateSequenceBatcher(*active_sequence_batcher);
+            TrainingPassBatches test_batches(*active_sequence_batcher, *label_policy_);
+            const auto test_evaluation = Evaluate(test_batches);
             UpdateMetrics([test_evaluation](TrainingMetrics& m) {
                 m.test_loss = test_evaluation.loss;
                 m.test_accuracy = test_evaluation.accuracy;
@@ -2173,14 +2049,15 @@ void TrainingExecutor::Train(
                 "TrainingExecutor: configured Sequence test split produced "
                 "0 held-out samples; test metrics were skipped");
         }
-    } else if (!stop_requested_.load() && active_test_ibatcher && num_test_samples > 0) {
+    } else if (after_training && active_test_ibatcher && num_test_samples > 0) {
         // num_test_samples: counted in the test phase (a batcher's count
         // follows its phase; out of it, a wired test set reads 0).
         model_->SetTraining(false);
         active_test_ibatcher->SetPhase(test_batcher_phase);
         const auto test_evaluation = [&] {
             try {
-                return EvaluateArrowBatcher(*active_test_ibatcher);
+                TrainingPassBatches test_batches(*active_test_ibatcher);
+                return Evaluate(test_batches);
             } catch (MissingValuesError& e) {
                 if (supplied_role_input(config_.dataset_roles.test)) e.SetSuppliedRole("Test");
                 throw;
@@ -2230,14 +2107,15 @@ void TrainingExecutor::Train(
                 m.test_retrieval_metrics = evaluation.retrieval;
             });
         }
-    } else if (!stop_requested_.load() && active_test_ibatcher) {
+    } else if (after_training && active_test_ibatcher) {
         spdlog::warn("TrainingExecutor: configured test split produced 0 held-out samples; "
                      "test metrics were skipped");
     }
 
     // Embedding Output (TOFIX140 A5): the trained encoder's embeddings of the
-    // chosen partition, written to a Parquet file.
-    if (config_.embedding_output && !stop_requested_.load()) {
+    // chosen partition, written to a Parquet file. Not after a range test: its
+    // model trained at rising rates and is thrown away (TOFIX242 push review).
+    if (config_.embedding_output && after_training) {
         std::vector<EmbeddingExportPart> parts;
         const std::string& partition = config_.embedding_output_partition;
         if (partition == "all" || partition == "train") parts.push_back({"train", metric_eval_train});
@@ -2291,7 +2169,7 @@ void TrainingExecutor::Train(
         CrashRunRecorder::Instance().MarkEarlyStopped(terminal_reason);
         TrainingTraceCollector::Instance().FinishRun("early_stopped");
     } else {
-        CrashRunRecorder::Instance().MarkCompleted();
+        CrashRunRecorder::Instance().MarkCompleted(terminal_reason);
         TrainingTraceCollector::Instance().FinishRun("completed");
     }
     BackendDebugHooks::SetDebugEventCallback({});
@@ -2331,36 +2209,9 @@ void TrainingExecutor::Train(
     }
 }
 
-Tensor TrainingExecutor::Forward(const Tensor& input) {
-    if (!model_) {
-        spdlog::error("TrainingExecutor::Forward: Model not initialized");
-        return Tensor();
-    }
-
-    // Batcher ownership stays batch-first, including prefetch. Convert only
-    // here on the bound execution thread; no layout work on loader workers.
-    last_predictions_ = UsesSpatialSequentialInput(config_)
-        ? model_->Forward(SpatialBatchFromRows(input, config_.input_shape))
-        : model_->Forward(input);
-    return last_predictions_;
-}
-
 Tensor TrainingExecutor::ForwardBatch(const Batch& batch) {
-    if (!batch.HasSparseFeatures()) {
-        return Forward(batch.data);
-    }
-    if (!model_ || !model_->SupportsSparseCsrInput()) {
-        throw std::runtime_error(
-            "TrainingExecutor received sparse features for a model without "
-            "a Linear first projection");
-    }
-    const auto sparse_view = batch.sparse_features->View();
-    last_predictions_ = model_->ForwardSparseCsr(sparse_view);
-    TrainingTraceCollector::Instance().RecordRuntimeEvent(
-        "SparseFirstProjection.Forward",
-        "rows=" + std::to_string(sparse_view.rows) +
-            " features=" + std::to_string(sparse_view.columns) +
-            " nnz=" + std::to_string(sparse_view.nnz));
+    if (!model_) throw std::runtime_error("TrainingExecutor::ForwardBatch: the model is not built");
+    last_predictions_ = ForwardRows(*model_, config_, batch);
     return last_predictions_;
 }
 
@@ -2373,93 +2224,6 @@ Tensor TrainingExecutor::ComputeLossTensor(
     }
 
     return loss_->Forward(predictions, targets);
-}
-
-float TrainingExecutor::ComputeLoss(
-    const Tensor& predictions,
-    const Tensor& targets) {
-    Tensor loss_tensor = ComputeLossTensor(predictions, targets);
-    const ScopedArrayFireHostSyncAttribution loss_sync_attribution(
-        ArrayFireHostSyncCategory::LossScalarReadback,
-        "TrainingExecutor::ComputeLoss");
-    const float* loss_data = loss_tensor.ReadData<float>();
-    return loss_data[0];
-}
-
-float TrainingExecutor::ComputeAccuracy(const Tensor& predictions, const Tensor& targets) {
-    const auto& shape = predictions.Shape();
-    if (shape.size() != 2) return 0.0f;
-
-    size_t batch_size = shape[0];
-    size_t num_classes = shape[1];
-
-    const auto accuracy_count = CountClassificationDecisionScalars(
-        predictions, targets, batch_size, num_classes,
-        ClassificationDecisionModeForLoss(config_.loss_type, config_.metric_mining),
-        ClassificationMetricIgnoreIndex(config_),
-        config_.pair_decision_threshold);
-    return accuracy_count.total > 0
-        ? static_cast<float>(accuracy_count.correct) /
-              static_cast<float>(accuracy_count.total)
-        : 0.0f;
-}
-
-void TrainingExecutor::Backward(const Tensor& predictions, const Tensor& targets) {
-    if (!model_) {
-        spdlog::error("TrainingExecutor::Backward: Model not initialized");
-        return;
-    }
-
-    if (!loss_) {
-        spdlog::error("TrainingExecutor::Backward: No loss function");
-        return;
-    }
-
-    // Compute loss gradient
-    Tensor grad = loss_->Backward(predictions, targets);
-
-    // ArrayFire can flatten trailing-1 dimensions (e.g. [16,1] -> [16]).
-    // Restore the semantic model shape without materializing on the host.
-    if (grad.Shape() != predictions.Shape() &&
-        grad.NumElements() == predictions.NumElements()) {
-        grad = grad.Reshape(predictions.Shape());
-    }
-
-    // Backward through model
-    model_->Backward(grad);
-}
-
-void TrainingExecutor::BackwardBatch(
-    const Tensor& predictions,
-    const Tensor& targets,
-    const Batch& batch) {
-    if (!batch.HasSparseFeatures()) {
-        Backward(predictions, targets);
-        return;
-    }
-    if (!model_ || !model_->SupportsSparseCsrInput()) {
-        throw std::runtime_error(
-            "TrainingExecutor cannot backpropagate sparse features through "
-            "a model without a Linear first projection");
-    }
-    if (!loss_) {
-        throw std::runtime_error(
-            "TrainingExecutor cannot backpropagate without a loss function");
-    }
-
-    Tensor grad = loss_->Backward(predictions, targets);
-    if (grad.Shape() != predictions.Shape() &&
-        grad.NumElements() == predictions.NumElements()) {
-        grad = grad.Reshape(predictions.Shape());
-    }
-    const auto sparse_view = batch.sparse_features->View();
-    model_->BackwardSparseCsr(sparse_view, grad);
-    TrainingTraceCollector::Instance().RecordRuntimeEvent(
-        "SparseFirstProjection.Backward",
-        "rows=" + std::to_string(sparse_view.rows) +
-            " features=" + std::to_string(sparse_view.columns) +
-            " nnz=" + std::to_string(sparse_view.nnz) +
-            " input_gradient=not_materialized");
 }
 
 void TrainingExecutor::PublishGradNorm() {
@@ -2482,7 +2246,8 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
     float current_acc,
     float gradient_weight,
     const Tensor* device_gradient_weight,
-    bool force_step) {
+    bool force_step,
+    bool report) {
     if (!model_ || !optimizer_) {
         return false;
     }
@@ -2498,6 +2263,24 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
     auto grads = model_->GetGradients();
     if (grads.empty()) {
         return false;
+    }
+    if (report) health_sample_pending_ = true;
+
+    const int grad_accum_steps =
+        training_contract::ClampGradientAccumulationSteps(
+            config_.grad_accum_steps);
+    const bool steps_now = force_step || gradient_accumulated_batches_ + 1 >= grad_accum_steps;
+    // (A Mean batch weighing 0 on the host counted nothing: the window steps it as zeros, as before.)
+    const bool counted = loss_->GetReduction() != Reduction::Mean || device_gradient_weight != nullptr ||
+                         gradient_weight > 0.0f;
+    if (gradient_accumulated_batches_ == 0 && steps_now && counted) {
+        // A window of one batch (TOFIX242 2.2b, TRN-09): the step's gradients
+        // are the backward's as they are. Weighing them by the batch's loss
+        // denominator and dividing again was two more passes over every
+        // gradient, and (g * w) / w is not g in the last bits.
+        record_accumulation();
+        StepWith(std::move(grads), epoch, batch_num, total_batches, batch_loss, current_acc, report);
+        return true;
     }
 
     if (device_gradient_weight == nullptr &&
@@ -2518,82 +2301,81 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
                 "TrainingExecutor: gradient accumulation requires Float32 gradients for '" +
                 name + "'");
         }
+
+        Tensor weighted_grad = !mean_reduction
+            ? grad
+            : device_gradient_weight != nullptr
+                ? ApplyDeviceScalar(grad, *device_gradient_weight, false)
+                : grad * gradient_weight;
+        auto found = gradient_accumulator_.find(name);
+        if (found == gradient_accumulator_.end()) {
+            gradient_accumulator_[name] = std::move(weighted_grad);
+            continue;
+        }
+
+        Tensor& accumulated = found->second;
+        if (accumulated.Shape() != grad.Shape()) {
+            throw std::runtime_error(
+                "TrainingExecutor: gradient accumulation shape mismatch for '" +
+                name + "'");
+        }
+
+        accumulated = accumulated + weighted_grad;
     }
-    const int grad_accum_steps =
-        training_contract::ClampGradientAccumulationSteps(
-            config_.grad_accum_steps);
 
-    std::map<std::string, Tensor> averaged_grads;
-    if (gradient_accumulated_batches_ == 0 &&
-        (force_step || grad_accum_steps <= 1)) {
-        // A step from this batch alone: its weighted gradient divided by its
-        // own weight is the gradient the model gave, so that goes to the
-        // optimizer as it is. Weighting and dividing cost two device passes
-        // per parameter tensor every step and changed nothing but rounding
-        // (none for a power-of-two batch size).
-        averaged_grads = std::move(grads);
-    } else {
-        for (const auto& [name, grad] : grads) {
-            Tensor weighted_grad = !mean_reduction
-                ? grad
-                : device_gradient_weight != nullptr
-                    ? ApplyDeviceScalar(grad, *device_gradient_weight, false)
-                    : grad * gradient_weight;
-            auto found = gradient_accumulator_.find(name);
-            if (found == gradient_accumulator_.end()) {
-                gradient_accumulator_[name] = std::move(weighted_grad);
-                continue;
-            }
-
-            Tensor& accumulated = found->second;
-            if (accumulated.Shape() != grad.Shape()) {
-                throw std::runtime_error(
-                    "TrainingExecutor: gradient accumulation shape mismatch for '" +
-                    name + "'");
-            }
-
-            accumulated = accumulated + weighted_grad;
-        }
-
-        ++gradient_accumulated_batches_;
-        if (mean_reduction) {
-            if (device_gradient_weight != nullptr) {
-                AccumulateDeviceScalar(
-                    gradient_accumulation_device_weight_,
-                    gradient_accumulation_device_weight_initialized_,
-                    *device_gradient_weight);
-            } else {
-                gradient_accumulation_weight_ += gradient_weight;
-            }
-        }
-        if (!force_step && gradient_accumulated_batches_ < grad_accum_steps) {
-            record_accumulation();
-            // A reported batch shows the last step's norm
-            if (ShouldReportTrainingBatch(config_, batch_num, total_batches, force_step)) PublishGradNorm();
-            return false;
-        }
-
-        const bool device_weight = mean_reduction &&
-                                   gradient_accumulation_device_weight_initialized_;
-        const float host_scale = mean_reduction && !device_weight
-            ? (gradient_accumulation_weight_ > 0.0f
-                   ? 1.0f / gradient_accumulation_weight_
-                   : 0.0f)
-            : 1.0f;
-        // One clipped weight for every tensor of the step.
-        const Tensor safe_weight = device_weight
-            ? gradient_accumulation_device_weight_.Clip(
-                  std::numeric_limits<float>::min(),
-                  std::numeric_limits<float>::max())
-            : Tensor();
-        for (const auto& [name, accumulated] : gradient_accumulator_) {
-            averaged_grads[name] = device_weight
-                ? ApplyDeviceScalar(accumulated, safe_weight, true)
-                : accumulated * host_scale;
+    ++gradient_accumulated_batches_;
+    if (mean_reduction) {
+        if (device_gradient_weight != nullptr) {
+            AccumulateDeviceScalar(
+                gradient_accumulation_device_weight_,
+                gradient_accumulation_device_weight_initialized_,
+                *device_gradient_weight);
+        } else {
+            gradient_accumulation_weight_ += gradient_weight;
         }
     }
+    if (!steps_now) {
+        record_accumulation();
+        // A reported batch shows the last step's norm
+        if (report) PublishGradNorm();
+        return false;
+    }
+    std::map<std::string, Tensor> averaged_grads = AverageGradientWindow();
     record_accumulation();
+    StepWith(std::move(averaged_grads), epoch, batch_num, total_batches, batch_loss, current_acc, report);
+    return true;
+}
 
+std::map<std::string, Tensor> TrainingExecutor::AverageGradientWindow() const {
+    const bool mean_reduction = loss_->GetReduction() == Reduction::Mean;
+    const bool device_weight = mean_reduction && gradient_accumulation_device_weight_initialized_;
+    const float host_scale = mean_reduction && !device_weight
+        ? (gradient_accumulation_weight_ > 0.0f
+               ? 1.0f / gradient_accumulation_weight_
+               : 0.0f)
+        : 1.0f;
+    // One clipped weight for every tensor of the step.
+    const Tensor safe_weight = device_weight
+        ? gradient_accumulation_device_weight_.Clip(
+              std::numeric_limits<float>::min(),
+              std::numeric_limits<float>::max())
+        : Tensor();
+    std::map<std::string, Tensor> averaged_grads;
+    for (const auto& [name, accumulated] : gradient_accumulator_) {
+        averaged_grads[name] = device_weight
+            ? ApplyDeviceScalar(accumulated, safe_weight, true)
+            : accumulated * host_scale;
+    }
+    return averaged_grads;
+}
+
+void TrainingExecutor::StepGradientWindow(int epoch, int batch_num, int total_batches,
+                                          float batch_loss, float current_acc, bool report) {
+    StepWith(AverageGradientWindow(), epoch, batch_num, total_batches, batch_loss, current_acc, report);
+}
+
+void TrainingExecutor::StepWith(std::map<std::string, Tensor> gradients, int epoch, int batch_num,
+                                int total_batches, float batch_loss, float current_acc, bool report) {
     CrashRunRecorder::Instance().MarkStage(
         TrainingTraceStage::UpdateParameters, epoch, batch_num,
         total_batches, batch_loss, current_acc);
@@ -2603,7 +2385,9 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
     step_settings.regularization_l1 = config_.regularization_l1;
     step_settings.regularization_l2 = config_.regularization_l2;
     step_settings.grad_clip_norm = config_.grad_clip_norm;
-    if (health_) {
+    // The health's gradient norms on the report cadence, not a pass over
+    // every weight gradient each step (TOFIX242 2.2b, TRN-09)
+    if (health_ && health_sample_pending_) {
         step_settings.on_gradients = [this](const std::map<std::string, Tensor>& g) {
             // Part of the step's time, also shown on its own.
             const auto health_start = std::chrono::steady_clock::now();
@@ -2614,11 +2398,12 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
                 std::chrono::duration<float, std::milli>(
                     std::chrono::steady_clock::now() - health_start).count());
         };
+        health_sample_pending_ = false;
     }
     // A plain Adam steps every tensor, with the clip, in one provider launch
     // while the run's provider takes it (optimizer_step.h)
     if (config_.optimizer_type == gui::NodeType::Adam) step_settings.joint_adam = &joint_adam_;
-    GradientNorm norm = ApplyOptimizerStep(*model_, *optimizer_, averaged_grads, step_settings);
+    GradientNorm norm = ApplyOptimizerStep(*model_, *optimizer_, gradients, step_settings);
     // With clipping on, the norm as computed: NaN and infinite ones too (they
     // are not refused). The joint step's stays on the device until a reported
     // batch reads it.
@@ -2626,14 +2411,13 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         pending_grad_norm_ = std::move(norm.device);
         if (!pending_grad_norm_) UpdateMetrics([host = norm.host](TrainingMetrics& m) { m.grad_norm = host; });
     }
-    if (ShouldReportTrainingBatch(config_, batch_num, total_batches, force_step)) PublishGradNorm();
+    if (report) PublishGradNorm();
     TrainingProfileStageFence();
     const auto optimizer_ms = std::chrono::duration<float, std::milli>(
         std::chrono::steady_clock::now() - optimizer_start).count();
 
-    TrainingTraceCollector::Instance().RecordStage(
-        TrainingTraceStage::UpdateParameters, epoch, batch_num,
-        total_batches, batch_loss, current_acc, optimizer_ms);
+    TraceBatchStage(report, TrainingTraceStage::UpdateParameters, epoch, batch_num,
+                    total_batches, batch_loss, current_acc, optimizer_ms);
 
     UpdateMetrics([](TrainingMetrics& m) {
         ++m.optimizer_step_count;
@@ -2646,20 +2430,44 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         const bool done = range_test_->Record(range_batch_loss_);
         const double next = range_test_->CurrentLearningRate();
         UpdateMetrics([this, next](TrainingMetrics& m) {
-            m.range_points = range_test_->Points();
+            // Append-only: the points the test added (the whole list was
+            // copied every step)
+            const auto& points = range_test_->Points();
+            if (points.size() < m.range_points.size()) m.range_points.clear();
+            m.range_points.insert(m.range_points.end(),
+                                  points.begin() + static_cast<std::ptrdiff_t>(m.range_points.size()), points.end());
             m.range_stop_reason = range_test_->StopReason();
             m.learning_rate = next;
         });
-        if (done) Stop();
+        // The test has its curve: the run's own end, not a stop asked for
+        if (done) range_test_done_ = true;
         else optimizer_->SetLearningRate(next);
     }
 
+    ClearGradientWindow();
+}
+
+void TrainingExecutor::ClearGradientWindow() {
     gradient_accumulator_.clear();
     gradient_accumulated_batches_ = 0;
     gradient_accumulation_weight_ = 0.0f;
     gradient_accumulation_device_weight_ = Tensor();
     gradient_accumulation_device_weight_initialized_ = false;
-    return true;
+}
+
+void TrainingExecutor::CloseGradientWindow(int epoch, int batch_num, int total_batches,
+                                           float batch_loss, float current_acc) {
+    if (gradient_accumulated_batches_ == 0) return;
+    if (ShouldStop()) {
+        // The run ends here: a part window is not a step it took
+        ClearGradientWindow();
+        return;
+    }
+    // The pass ended on a batch not marked last (a wrapper skipped the source's
+    // last batch, or trailing empty units): its window is still this epoch's.
+    spdlog::debug("TrainingExecutor: epoch {} ended with {} batch(es) of gradients pending; stepping them",
+                  epoch, gradient_accumulated_batches_);
+    StepGradientWindow(epoch, batch_num, total_batches, batch_loss, current_acc, true);  // the pass end reports
 }
 
 void TrainingExecutor::EnableLayerSnapshots(LayerSnapshotSchedule schedule) {
@@ -2716,13 +2524,15 @@ bool TrainingExecutor::RunGenerationPreview(GenerationPreviewPoint point) {
     // current weights back afterwards; until a best exists, current is used.
     std::optional<std::map<std::string, Tensor>> current_weights;
     if (config_.generation_preview.weights == GenerationPreviewWeights::Best &&
-        generation_preview_checkpoints_ && !generation_preview_checkpoints_->GetBestCheckpoint().empty()) {
+        best_record_) {
         current_weights = model_->GetParameters();
-        if (generation_preview_checkpoints_->LoadCheckpoint(*model_, nullptr, "best")) {
+        std::string best_error;
+        const auto best = OpenCheckpoint(run_folder_ / best_record_->folder, best_error);
+        if (best && best->LoadModel(*model_, best_error)) {
             point.weights = "best";
         } else {
             spdlog::warn("Generation preview at {}: the best checkpoint could not be loaded ({}); using the current "
-                         "weights", where, generation_preview_checkpoints_->GetLastError());
+                         "weights", where, best_error);
             model_->SetParameters(*current_weights);
             current_weights.reset();
         }
@@ -2790,20 +2600,58 @@ void TrainingExecutor::ConfigureWeightDecayExclusions() {
     else sgd->SetNoDecayParameters(std::move(excluded));
 }
 
-void TrainingExecutor::EnableResumeCheckpoints(std::filesystem::path root, TrainingResumeIdentity identity,
-                                               int keep, int every_optimizer_steps) {
-    resume_root_ = std::move(root);
+void TrainingExecutor::EnableResumeCheckpoints(RunIdentity identity, int keep, int every_optimizer_steps) {
+    resume_enabled_ = true;
     resume_identity_ = std::move(identity);
     resume_keep_ = std::max(1, keep);
     resume_every_steps_ = std::max(0, every_optimizer_steps);
 }
 
-bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
-                                            const std::optional<TrainingEpochProgress>& in_epoch) {
+PreparationManifest TrainingExecutor::CheckpointPreparation() const {
+    PreparationManifest preparation;
+    preparation.label_policy = label_policy_;
+    preparation.role_transform = train_role_transform_;
+    auto& split = preparation.data_split;
+    split.known = true;
+    split.train = config_.train_ratio;
+    split.val = config_.val_ratio;
+    split.test = config_.test_ratio;
+    split.stratified = config_.stratified;
+    split.seed = config_.split_seed;
+    split.shuffle = config_.dataset_roles.policy.shuffle;
+    split.excluded_files = config_.image_excluded_files;
+    return preparation;
+}
+
+void TrainingExecutor::FillRunPlan(int epochs, int batch_size) {
+    run_plan_.epochs = epochs;
+    run_plan_.batch_size = batch_size;
+    run_plan_.grad_accum_steps = training_contract::ClampGradientAccumulationSteps(config_.grad_accum_steps);
+    run_plan_.validation_freq = std::max(1, config_.validation_freq);
+    run_plan_.patience = std::max(0, config_.early_stopping_patience);
+    run_plan_.strict = config_.strict_execution;
+    // The optimizer as built (no step taken yet): its own name and settings.
+    OptimizerState fresh;
+    std::string error;
+    if (optimizer_ && optimizer_->ExportState(fresh, error)) {
+        run_plan_.optimizer = fresh.optimizer_type;
+        run_plan_.optimizer_hyperparameters = fresh.hyperparameters;
+    }
+    run_plan_.learning_rate = config_.learning_rate;
+    run_plan_.loss = loss_ ? loss_->GetName() : std::string();
+    run_plan_.loss_parameters = config_.loss_params;
+    // The optimizer node's schedule is laid over the epochs when the first
+    // epoch attaches it (AttachGraphScheduleIfPending).
+    run_plan_.schedule_over_epochs = graph_schedule_pending_ ? config_.lr_schedule : std::string();
+}
+
+TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch,
+                                                            const std::optional<TrainingEpochProgress>& in_epoch) {
     const TrainingMetrics snapshot = GetMetrics();
-    TrainingResumeRuntime runtime;
+    TrainingCheckpointState state;
+    TrainingResumeRuntime& runtime = state.runtime;
+    runtime.plan = run_plan_;
     runtime.completed_epoch = completed_epoch;
-    runtime.total_epochs = resume_total_epochs_;
     runtime.optimizer_step_count = snapshot.optimizer_step_count;
     runtime.scheduler_step_count = snapshot.scheduler_step_count;
     runtime.best_val_loss_set = std::isfinite(resume_best_val_loss_);
@@ -2811,7 +2659,11 @@ bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
     runtime.epochs_without_improvement = resume_epochs_without_improvement_;
     runtime.model_seed = resume_model_seed_;
     runtime.dataloader_seed = config_.dataloader_seed;
+    runtime.model_seed_drawn = snapshot.randomness.model_seed_drawn;
+    runtime.dataloader_seed_drawn = snapshot.randomness.dataloader_seed_drawn;
     runtime.data_order_exact = data_order_exact_;
+    runtime.initialized_from = snapshot.initialized_from;
+    if (compute_path_now_) runtime.compute_path_json = compute_path_now_();
     runtime.loss_history = snapshot.loss_history;
     runtime.accuracy_history = snapshot.accuracy_history;
     runtime.mae_history = snapshot.mae_history;
@@ -2822,26 +2674,76 @@ bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
     runtime.val_rmse_history = snapshot.val_rmse_history;
     runtime.learning_rate_history = snapshot.learning_rate_history;
     runtime.in_epoch = in_epoch;
-    std::string save_error;
+    runtime.best = best_record_;
     if (scheduler_controller_) {
         TrainingSchedulerResumeState scheduler_state;
-        if (scheduler_controller_->ExportResumeState(scheduler_state, save_error)) {
-            runtime.scheduler = std::move(scheduler_state);
-        }
+        std::string scheduler_error;
+        if (!scheduler_controller_->ExportResumeState(scheduler_state, scheduler_error))
+            throw std::runtime_error("TrainingExecutor: the scheduler's state could not be exported for a "
+                                     "checkpoint: " + scheduler_error);
+        state.scheduler = std::move(scheduler_state);
     }
-    TrainingResumeIdentity identity = resume_identity_;
+    RunIdentity& identity = state.identity;
+    identity = resume_identity_;
     if (identity.loss_type.empty() && loss_) identity.loss_type = loss_->GetName();
-    if (identity.optimizer_type.empty()) {
-        identity.optimizer_type = "node_type_" + std::to_string(static_cast<int>(config_.optimizer_type));
+    if (identity.optimizer_type.empty()) identity.optimizer_type = run_plan_.optimizer;  // its own name (K5)
+    if (identity.partition_fingerprint.empty())
+        identity.partition_fingerprint = config_.dataset_roles.manifest.manifest_fingerprint;
+    state.preparation = CheckpointPreparation();
+    state.tokenizer = CheckpointTokenizerFromConfig(config_);
+    return state;
+}
+
+bool TrainingExecutor::SaveBestCheckpoint(int epoch, float val_loss) {
+    const std::string name = TrainingBestCheckpointName(epoch);
+    const auto directory = run_folder_ / name;
+    std::string save_error;
+    TrainingCheckpointState state;
+    try {
+        state = CheckpointStateNow(epoch, std::nullopt);
+    } catch (const std::exception& e) {
+        save_error = e.what();
     }
-    const auto directory = resume_root_ / (in_epoch ? TrainingResumeCheckpointName(in_epoch->epoch, in_epoch->next_batch)
+    state.runtime.best.reset();  // it is the best
+    std::string digest;
+    if (!save_error.empty() ||
+        !SaveTrainingCheckpoint(directory, CheckpointKind::Best, *model_, *optimizer_, state, save_error) ||
+        !Sha256File(directory / "manifest.json", digest, save_error)) {
+        // Loud: the run trains on, but the end restores the best kept before
+        // this one (or the last weights), not this epoch's.
+        const std::string kept = best_record_ ? "the best stays epoch " + std::to_string(best_record_->epoch)
+                                              : std::string("no best is kept yet");
+        spdlog::error("TrainingExecutor: the best checkpoint of epoch {} was not saved ({}): {}; {}", epoch,
+                      directory.string(), save_error, kept);
+        TrainingTraceCollector::Instance().RecordRuntimeWarning(
+            "BestCheckpoint.Failed", "epoch " + std::to_string(epoch) + ": " + save_error + "; " + kept);
+        return false;
+    }
+    best_record_ = TrainingBestRecord{name, state.identity.run_id + "-" + name, digest, epoch, val_loss};
+    // The older best goes unless a kept resume checkpoint names it; without
+    // resume checkpoints, every resume checkpoint already there stays.
+    PruneRunCheckpoints(run_folder_, resume_enabled_ ? resume_keep_ : std::numeric_limits<int>::max());
+    return true;
+}
+
+bool TrainingExecutor::SaveResumeCheckpoint(int completed_epoch,
+                                            const std::optional<TrainingEpochProgress>& in_epoch) {
+    std::string save_error;
+    TrainingCheckpointState state;
+    try {
+        state = CheckpointStateNow(completed_epoch, in_epoch);
+    } catch (const std::exception& e) {
+        save_error = e.what();
+    }
+    const auto directory = run_folder_ / (in_epoch ? TrainingResumeCheckpointName(in_epoch->epoch, in_epoch->next_batch)
                                                     : TrainingResumeCheckpointName(completed_epoch + 1, 0));
-    if (!SaveTrainingResumeCheckpoint(directory, identity, *model_, *optimizer_, runtime, save_error)) {
+    if (!save_error.empty() ||
+        !SaveTrainingCheckpoint(directory, CheckpointKind::Resume, *model_, *optimizer_, state, save_error)) {
         spdlog::warn("TrainingExecutor: resume checkpoint {} not saved: {}", directory.string(), save_error);
         TrainingTraceCollector::Instance().RecordRuntimeEvent("ResumeCheckpoint.Failed", save_error);
         return false;
     }
-    PruneTrainingResumeCheckpoints(resume_root_, resume_keep_);
+    PruneRunCheckpoints(run_folder_, resume_keep_);
     UpdateMetrics([&](TrainingMetrics& m) { m.last_resume_checkpoint = directory.string(); });
     TrainingTraceCollector::Instance().RecordRuntimeEvent("ResumeCheckpoint.Saved", directory.string());
     if (resume_checkpoint_callback_) {
@@ -2974,6 +2876,39 @@ TrainingMetrics TrainingExecutor::GetMetrics() const {
     return metrics_;
 }
 
+TrainingRunLive TrainingExecutor::GetLiveMetrics() const {
+    std::lock_guard<std::mutex> lock(metrics_mutex_);
+    return static_cast<const TrainingRunLive&>(metrics_);
+}
+
+namespace {
+template <typename T>
+std::vector<T> EntriesSince(const std::vector<T>& series, size_t from) {
+    return from < series.size() ? std::vector<T>(series.begin() + static_cast<std::ptrdiff_t>(from), series.end())
+                                : std::vector<T>{};
+}
+}  // namespace
+
+std::vector<EpochHealth> TrainingExecutor::HealthEpochsSince(size_t from) const {
+    std::lock_guard<std::mutex> lock(metrics_mutex_);
+    return EntriesSince(metrics_.health.epochs, from);
+}
+
+std::vector<LearningRateRangePoint> TrainingExecutor::RangePointsSince(size_t from) const {
+    std::lock_guard<std::mutex> lock(metrics_mutex_);
+    return EntriesSince(metrics_.range_points, from);
+}
+
+std::vector<double> TrainingExecutor::LearningRatesSince(size_t from) const {
+    std::lock_guard<std::mutex> lock(metrics_mutex_);
+    return EntriesSince(metrics_.learning_rate_history, from);
+}
+
+int TrainingExecutor::OptimizerSteps() const {
+    std::lock_guard<std::mutex> lock(metrics_mutex_);
+    return metrics_.optimizer_step_count;
+}
+
 void TrainingExecutor::NotifyPluginBatch(bool start, int epoch, int batch, int total_batches,
                                          float loss, float accuracy) {
     auto& hooks = cyxwiz::plugin::PluginTrainingHookManager::Instance();
@@ -3005,957 +2940,524 @@ bool TrainingExecutor::WaitWhilePaused() {
     return !stop_requested_.load();
 }
 
-void TrainingExecutor::PreprocessBatch(Batch& /*batch*/) {
-    // Preprocessing is handled by DatasetBatcher
-}
+// =============================================================================
+// The pass loops (TOFIX242 2.2c): one training epoch and one evaluation for
+// every kind of batch. Rows and sequences had a loop each (and an evaluation
+// each), already different (TRN-21): the per-batch reseed, the plugin hook's
+// loss, the stop / mid-epoch checkpoints and the timings were each one's own.
+// =============================================================================
 
 namespace {
 
+bool PluginBatchHooksListen() {
+    return cyxwiz::plugin::PluginTrainingHookManager::Instance().GetHookCount() > 0;
+}
 
-} // namespace
+}  // namespace
 
-void TrainingExecutor::RunTrainingEpochSequence(
-    ISequenceBatcher& batcher,
-    int epoch,
-    BatchCallback batch_cb)
-{
-    float epoch_loss = 0.0f;
-    float loss_weight_sum = 0.0f;
+Tensor TrainingExecutor::StepForward(const TrainingStepInput& step) {
+    if (!model_) throw std::runtime_error("TrainingExecutor::StepForward: the model is not built");
+    last_predictions_ = ForwardStep(*model_, config_, step);
+    return last_predictions_;
+}
+
+void TrainingExecutor::StepBackward(const Tensor& predictions, const TrainingStepInput& step) {
+    if (!model_ || !loss_) throw std::runtime_error("TrainingExecutor::StepBackward: the model or loss is not built");
+    BackwardStep(*model_, *loss_, predictions, step);
+}
+
+size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoch, BatchCallback batch_cb) {
+    // The epoch's loss and metrics summed on the device (TOFIX242 2.2a): no
+    // batch waits for the device; they are read on a report batch, and after
+    // the loop when its last batch was not one (a pass that ended on an
+    // unmarked batch, 2.1c).
+    PassMetrics metrics(config_, batchers_.sequence_labels, batches.Sequences());
     int batch_num = 0;
-    size_t sample_count = 0;
-    SequenceTagMetrics aggregate_metrics;
+    size_t sample_count = 0;  // the epoch's (a resumed epoch's continue the checkpoint's)
+    size_t pass_samples = 0;  // this pass's
+    float current_loss = 0.0f;
+    float current_acc = 0.0f;
     ReportWindow report_window;
+    double fetch_total_ms = 0.0;
+    double fetch_max_ms = 0.0;
+    bool last_batch_reported = false;
+    int last_checked_batch = 0;
+    const auto read_epoch_sums = [&]() {
+        metrics.Read("TrainingExecutor::ReadAccumulatedLoss", "TrainingExecutor::ReadAccumulatedAccuracy");
+        current_loss = metrics.Loss(loss_->GetReduction());
+        current_acc = metrics.Accuracy();
+    };
+    // A NaN or infinite loss fails the run (TOFIX223 0.6) where the sums are
+    // read: on the report cadence and at the pass's end (owner decision Q6,
+    // 2026-11-27), naming the batches since the last check. A learning rate
+    // range test ends on a non-finite loss itself (its Record, after the
+    // step): that is its result, not a failure.
+    const auto check_finite = [&]() {
+        if (!range_test_ && !metrics.totals.finite) {
+            const int from = last_checked_batch + 1;
+            throw std::runtime_error(
+                "the training loss became " +
+                std::string(std::isnan(metrics.totals.loss_sum) ? "NaN" : "infinite") + " in epoch " +
+                std::to_string(epoch) + ", " +
+                (from == batch_num ? "batch " + std::to_string(batch_num)
+                                   : "batches " + std::to_string(from) + "-" + std::to_string(batch_num)) +
+                " (a learning rate too high, or NaN / infinite values in the data)");
+        }
+        last_checked_batch = batch_num;
+    };
+    // The epoch so far, for a resume checkpoint saved inside it. The loss is
+    // checked first: a non-finite one fails the run here, before a checkpoint
+    // (or a generation preview) holds the weights it made.
+    const auto progress_read = [&]() {
+        TrainingEpochProgress progress;
+        progress.epoch = epoch;
+        progress.next_batch = batch_num;
+        progress.totals = metrics.totals;
+        progress.sample_count = sample_count;
+        progress.metrics = metrics.tags;
+        return progress;
+    };
+    const auto progress_now = [&]() {
+        read_epoch_sums();
+        check_finite();
+        return progress_read();
+    };
+    const auto publish = [&](TrainingMetrics& m) {
+        m.train_loss = current_loss;
+        m.train_accuracy = current_acc;
+        if (metrics.Sequences()) {
+            m.train_token_accuracy = current_acc;
+            m.train_entity_f1 = metrics.EntityF1();
+            m.train_token_count = metrics.tags.total_tokens;
+        } else {
+            m.train_mae = metrics.Mae();
+            m.train_rmse = metrics.Rmse();
+        }
+    };
 
-    const size_t total_batches = batcher.GetNumBatches();
+    const size_t total_batches = batches.NumBatches();
+    const int total = static_cast<int>(total_batches);
     AttachGraphScheduleIfPending(total_batches);
-    UpdateMetrics([total_batches](TrainingMetrics& m) {
-        m.total_batches = static_cast<int>(total_batches);
+    UpdateMetrics([total](TrainingMetrics& m) {
+        m.total_batches = total;
         m.current_batch = 0;
     });
 
+    // Wall-clock start for the periodic progress log (training is not silent
+    // between the first batch and the epoch's end).
     const auto epoch_start_time = std::chrono::steady_clock::now();
-    batcher.Reset();
-    // Resumed inside this epoch (TOFIX118 P4e-2): same order, so skip what
-    // the checkpoint already trained and continue its running sums.
+    // The epoch began in Train (BeginEpoch with its seed, TOFIX242 2.1a): its
+    // order comes from (run seed, epoch) alone. Resumed inside this epoch
+    // (TOFIX118 P4e-2; every kind of data, TOFIX242 2.6e): same order, so
+    // skip what the checkpoint already trained (a skip reads what a batch
+    // draws) and continue its running sums, whole.
+    trained_epoch_.reset();
     if (pending_epoch_resume_ && pending_epoch_resume_->epoch == epoch) {
         const auto resume_point = *pending_epoch_resume_;
         pending_epoch_resume_.reset();
-        batcher.SkipBatches(static_cast<size_t>(resume_point.next_batch));
+        if (resume_point.next_batch < 0 || static_cast<size_t>(resume_point.next_batch) > total_batches) {
+            throw std::runtime_error("the checkpoint was taken after batch " + std::to_string(resume_point.next_batch) +
+                                     " of epoch " + std::to_string(epoch) + ", but this epoch has " +
+                                     std::to_string(total_batches) + " batches");
+        }
+        batches.Skip(static_cast<size_t>(resume_point.next_batch));
         batch_num = resume_point.next_batch;
-        epoch_loss = resume_point.epoch_loss;
-        loss_weight_sum = resume_point.loss_weight_sum;
+        last_checked_batch = batch_num;
+        metrics.Restore(resume_point.totals, resume_point.metrics);
         sample_count = static_cast<size_t>(resume_point.sample_count);
-        aggregate_metrics = resume_point.metrics;
     }
-    const int run_model_seed = GetMetrics().randomness.model_seed;
+    const int run_model_seed = GetLiveMetrics().randomness.model_seed;
 
-    while (!batcher.IsEpochComplete()) {
-        if (ShouldStop()) {
+    TrainingStepInput step;
+    bool stopped = false;  // the pass ended before its last batch
+    while (!batches.Complete()) {
+        // A stop between batches, or one that ends a pause (WaitWhilePaused
+        // returns false): the same stop, so a paused run stopped with a
+        // checkpoint keeps the batch it paused on.
+        if (ShouldStop() || !WaitWhilePaused()) {
             // Keep the work done so far in this epoch (TOFIX118 gap 6): only
             // on a completed optimizer step, like the periodic checkpoint.
-            if (checkpoint_on_stop_.load() && !resume_root_.empty() && batch_num > 0 &&
-                gradient_accumulated_batches_ == 0) {
-                TrainingEpochProgress progress;
-                progress.epoch = epoch;
-                progress.next_batch = batch_num;
-                progress.epoch_loss = epoch_loss;
-                progress.loss_weight_sum = loss_weight_sum;
-                progress.sample_count = sample_count;
-                progress.metrics = aggregate_metrics;
-                SaveResumeCheckpoint(epoch - 1, progress);
+            if (checkpoint_on_stop_.load() && resume_enabled_ && batch_num > 0) {
+                if (gradient_accumulated_batches_ == 0) {
+                    SaveResumeCheckpoint(epoch - 1, progress_now());
+                } else {
+                    // Inside a gradient-accumulation window the batches since
+                    // the last step are not in the weights yet: no checkpoint
+                    // can hold this batch, and the run says so.
+                    const std::string newest = GetMetrics().last_resume_checkpoint;
+                    const std::string message =
+                        "stopped inside a gradient-accumulation window (" +
+                        std::to_string(gradient_accumulated_batches_) + " batch(es) since the last optimizer " +
+                        "step): no checkpoint at epoch " + std::to_string(epoch) + " batch " +
+                        std::to_string(batch_num) + "; a resumed run continues from the newest resume checkpoint" +
+                        (newest.empty() ? std::string(" (none yet)")
+                                        : ", " + std::filesystem::path(newest).filename().string());
+                    spdlog::warn("TrainingExecutor: {}", message);
+                    TrainingTraceCollector::Instance().RecordRuntimeWarning("ResumeCheckpoint.Skipped", message);
+                }
             }
+            stopped = true;
             break;
         }
-        if (!WaitWhilePaused()) break;
 
-        // Each batch draws from (seed, epoch, batch): a batch replayed after
-        // a mid-epoch resume draws the same numbers.
+        // Each batch draws from (seed, epoch, batch), every kind of data
+        // (owner decision Q5): its dropout and noise do not depend on what
+        // drew before it, and a batch replayed after a mid-epoch resume draws
+        // the same numbers.
         if (run_model_seed >= 0) {
             SeedCurrentArrayFireRandomEngine(
                 TrainingStepSeed(static_cast<std::uint64_t>(run_model_seed), epoch, batch_num + 1));
         }
 
-        CrashRunRecorder::Instance().MarkStage(
-            TrainingTraceStage::GetNextBatch, epoch, batch_num + 1,
-            static_cast<int>(total_batches));
+        CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::GetNextBatch, epoch, batch_num + 1, total);
         const auto fetch_start = std::chrono::steady_clock::now();
-        SequenceBatch batch = batcher.GetNextSequenceBatch();
+        if (!batches.Next(step)) break;
         TrainingProfileStageFence();
-        const auto fetch_ms = std::chrono::duration<float, std::milli>(
-            std::chrono::steady_clock::now() - fetch_start).count();
-        if (!batch.IsValid()) break;
-        TrainingTraceCollector::Instance().RecordStage(
-            TrainingTraceStage::GetNextBatch, epoch, batch_num + 1,
-            static_cast<int>(total_batches), 0.0f, 0.0f, fetch_ms);
-        if (!batch.IsSupervised()) {
-            throw std::runtime_error(
-                "TrainingExecutor: sequence batch is missing tag_ids or target_ids");
-        }
-        const bool is_language_modeling = batch.HasTargetIds();
-        const Tensor& targets =
-            is_language_modeling ? batch.target_ids : batch.tag_ids;
-        const int64_t ignore_index = is_language_modeling
-            ? config_.sequence_batch.target_ignore_index
-            : config_.sequence_batch.ignore_index;
-
+        const double fetch_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fetch_start).count();
+        const bool should_report = ShouldReportTrainingBatch(config_, batch_num + 1, total, step.last);
+        TraceBatchStage(should_report, TrainingTraceStage::GetNextBatch, epoch, batch_num + 1, total, 0.0f, 0.0f,
+                        static_cast<float>(fetch_ms));
         ++batch_num;
-        sample_count += batch.size;
-        NotifyPluginBatch(true, epoch, batch_num, static_cast<int>(total_batches), 0.0f, 0.0f);
+        sample_count += step.size;
+        pass_samples += step.size;
+        fetch_total_ms += fetch_ms;
+        fetch_max_ms = std::max(fetch_max_ms, fetch_ms);
+        NotifyPluginBatch(true, epoch, batch_num, total, 0.0f, 0.0f);
 
-        CrashRunRecorder::Instance().MarkStage(
-            TrainingTraceStage::Forward, epoch, batch_num,
-            static_cast<int>(total_batches));
+        CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Forward, epoch, batch_num, total);
         const auto forward_start = std::chrono::steady_clock::now();
-        Tensor model_input = BuildSequenceModelInput(batch, config_);
-        Tensor predictions = Forward(model_input);
+        Tensor predictions = StepForward(step);
         TrainingProfileStageFence();
-        const auto forward_ms = std::chrono::duration<float, std::milli>(
-            std::chrono::steady_clock::now() - forward_start).count();
-        TrainingTraceCollector::Instance().RecordStage(
-            TrainingTraceStage::Forward, epoch, batch_num,
-            static_cast<int>(total_batches), 0.0f, 0.0f, forward_ms);
+        const auto forward_ms =
+            std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - forward_start).count();
+        TraceBatchStage(should_report, TrainingTraceStage::Forward, epoch, batch_num, total, 0.0f, 0.0f, forward_ms);
+        if (epoch == 1 && batch_num == 1 && step.Rows()) {
+            if (ShouldMaterializeFirstBatchDebugSamples(config_)) LogFirstBatchSample(*step.batch, predictions);
+            else RecordSkippedFirstBatchDebugSampleDump();
+        }
 
-        CrashRunRecorder::Instance().MarkStage(
-            TrainingTraceStage::ComputeLoss, epoch, batch_num,
-            static_cast<int>(total_batches));
+        CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::ComputeLoss, epoch, batch_num, total);
         const auto loss_start = std::chrono::steady_clock::now();
-        const float batch_loss = ComputeLoss(predictions, targets);
-        range_batch_loss_ = batch_loss;
-        const std::string loss_status =
-            std::isfinite(batch_loss) ? "ok" : "failed";
-        TrainingTraceCollector::Instance().RecordStage(
-            TrainingTraceStage::ComputeLoss, epoch, batch_num,
-            static_cast<int>(total_batches), batch_loss, 0.0f, 0.0f,
-            loss_status,
-            std::isfinite(batch_loss) ? "" :
-                "Sequence training loss became NaN or Inf.");
-        if (!std::isfinite(batch_loss)) {
-            throw std::runtime_error(
-                "TrainingExecutor: sequence training loss is not finite");
+        const Tensor loss_tensor = ComputeLossTensor(predictions, *step.targets);
+        // The batch's own loss: the range test reads every batch's (the run
+        // is short); a plugin's OnBatchEnd gets it (the plugin API's promise),
+        // read only while a plugin listens.
+        std::optional<float> own_loss;
+        if (range_test_ || PluginBatchHooksListen()) {
+            const ScopedArrayFireHostSyncAttribution own_loss_attribution(
+                ArrayFireHostSyncCategory::LossScalarReadback,
+                range_test_ ? "TrainingExecutor::RangeTestBatchLoss" : "TrainingExecutor::PluginBatchLoss");
+            own_loss = loss_tensor.ReadData<float>()[0];
+            if (range_test_) range_batch_loss_ = *own_loss;
         }
-        size_t batch_loss_observations = 0;
+        TraceBatchStage(should_report, TrainingTraceStage::ComputeLoss, epoch, batch_num, total, current_loss, 0.0f,
+                        0.0f, "device_resident");
         TrainingProfileStageFence();
-        const auto metric_start = std::chrono::steady_clock::now();
-        TrainingTraceCollector::Instance().RecordNamedTiming(
-            "ComputeLoss.loss",
-            std::chrono::duration<float, std::milli>(metric_start - loss_start).count());
-        if (is_language_modeling) {
-            // Training accuracy is sampled on the reporting cadence (batch 1,
-            // every log_interval batches, the final batch): the argmax over the
-            // vocabulary logits costs ~10% of a step (owner decision
-            // 2026-09-26, TOFIX118 P8). The loss weighting still counts every
-            // batch's valid tokens; validation accuracy stays exact.
-            batch_loss_observations = CountValidTargetTokens(targets, ignore_index);
-            if (ShouldReportTrainingBatch(config_, batch_num, static_cast<int>(total_batches), false)) {
-                const auto accuracy_count = CountNextTokenAccuracyFromLogits(
-                    predictions, targets, ignore_index);
-                TrainingTraceCollector::Instance().RecordNamedTiming(
-                    "ComputeLoss.accuracy",
-                    std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - metric_start).count());
-                aggregate_metrics.total_tokens += accuracy_count.valid;
-                aggregate_metrics.correct_tokens += accuracy_count.correct;
-                aggregate_metrics.token_accuracy =
-                    aggregate_metrics.total_tokens == 0 ? 0.0 :
-                        static_cast<double>(aggregate_metrics.correct_tokens) /
-                        static_cast<double>(aggregate_metrics.total_tokens);
-            }
-        } else {
-            const auto batch_metrics = ComputeSequenceTagMetricsFromLogits(
-                predictions, targets, sequence_id_to_label_, ignore_index);
-            batch_loss_observations = batch_metrics.total_tokens;
-            AccumulateSequenceTagMetrics(aggregate_metrics, batch_metrics);
-            FinalizeSequenceTagMetricRates(aggregate_metrics);
-        }
-        const float loss_weight = LossAggregationWeight(
-            *loss_, batch_loss_observations);
-        epoch_loss += batch_loss * loss_weight;
-        loss_weight_sum += loss_weight;
-        // Loss plus the per-batch accuracy readback (both wait for the device).
+        auto metrics_start = std::chrono::steady_clock::now();
         TrainingTraceCollector::Instance().RecordStageTiming(
-            TrainingTraceStage::ComputeLoss,
-            std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - loss_start).count());
-
-        CrashRunRecorder::Instance().MarkStage(
-            TrainingTraceStage::Backward, epoch, batch_num,
-            static_cast<int>(total_batches), batch_loss);
-        const auto backward_start = std::chrono::steady_clock::now();
-        Backward(predictions, targets);
+            TrainingTraceStage::ComputeLoss, std::chrono::duration<float, std::milli>(metrics_start - loss_start).count());
+        // The batch's loss and metric sums, and below the report interval's
+        // reads: the batch's metric work (timing only).
+        const LossAggregationWeightValue loss_weight = StepLossWeight(*loss_, step);
+        metrics.AddLoss(loss_tensor, loss_weight);
+        metrics.Add(step, predictions, should_report);
         TrainingProfileStageFence();
-        const auto backward_ms = std::chrono::duration<float, std::milli>(
-            std::chrono::steady_clock::now() - backward_start).count();
-        TrainingTraceCollector::Instance().RecordStage(
-            TrainingTraceStage::Backward, epoch, batch_num,
-            static_cast<int>(total_batches), batch_loss, 0.0f, backward_ms);
+        float metrics_ms =
+            std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - metrics_start).count();
 
-        const float current_loss = FinalizeAggregatedLoss(
-            *loss_, epoch_loss, loss_weight_sum);
-        const float current_acc =
-            static_cast<float>(aggregate_metrics.token_accuracy);
-        const float current_f1 =
-            static_cast<float>(aggregate_metrics.entity_f1);
+        CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Backward, epoch, batch_num, total, current_loss);
+        const auto backward_start = std::chrono::steady_clock::now();
+        StepBackward(predictions, step);
+        TrainingProfileStageFence();
+        const auto backward_ms =
+            std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - backward_start).count();
+        TraceBatchStage(should_report, TrainingTraceStage::Backward, epoch, batch_num, total, current_loss, 0.0f,
+                        backward_ms);
 
-        AccumulateGradientsAndMaybeStep(
-            epoch, batch_num, static_cast<int>(total_batches),
-            batch_loss, current_acc, loss_weight, nullptr,
-            batcher.IsEpochComplete());
+        metrics_start = std::chrono::steady_clock::now();
+        last_batch_reported = should_report;
+        if (should_report) {
+            read_epoch_sums();
+            if (ReportWindow::Ends(epoch, batch_num)) {
+                const float window_loss =
+                    report_window.Loss(loss_->GetReduction(), current_loss, metrics.totals.weight_sum);
+                const float window_acc = report_window.Accuracy(metrics.Correct(), metrics.Total(), current_acc);
+                const bool regression = metrics.Regression();
+                UpdateMetrics([window_loss, window_acc, regression](TrainingMetrics& m) {
+                    m.report_loss = window_loss;
+                    if (!regression) m.report_accuracy = window_acc;
+                });
+            }
+            // Before the optimizer step: a non-finite loss is not stepped
+            check_finite();
+        }
+        // Token tagging's accuracy is counted on the host after every batch
+        if (metrics.Tagging()) current_acc = metrics.Accuracy();
+        metrics_ms +=
+            std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - metrics_start).count();
+        TrainingTraceCollector::Instance().RecordStageTiming(TrainingTraceStage::Metrics, metrics_ms);
 
-        UpdateMetrics([batch_num,
-                       current_loss,
-                       current_acc,
-                       current_f1,
-                       token_count = aggregate_metrics.total_tokens]
-                      (TrainingMetrics& m) {
+        AccumulateGradientsAndMaybeStep(epoch, batch_num, total, current_loss, current_acc, loss_weight.host,
+                                        loss_weight.device, step.last, should_report);
+
+        UpdateMetrics([&](TrainingMetrics& m) {
             m.current_batch = batch_num;
-            m.train_loss = current_loss;
-            m.train_accuracy = current_acc;
-            m.train_token_accuracy = current_acc;
-            m.train_entity_f1 = current_f1;
-            m.train_token_count = token_count;
+            m.samples_trained += static_cast<int64_t>(step.size);
+            publish(m);
         });
 
+        // Periodic progress log: batch 1, then every log interval
         if (ShouldLogTrainingBatch(config_, batch_num)) {
-            const auto now = std::chrono::steady_clock::now();
-            const auto elapsed_ms =
-                std::chrono::duration_cast<std::chrono::milliseconds>(
-                    now - epoch_start_time).count();
+            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::steady_clock::now() - epoch_start_time)
+                                        .count();
             const float elapsed_s = elapsed_ms / 1000.0f;
-            const float rate = elapsed_ms > 0
-                ? (batch_num * 1000.0f / static_cast<float>(elapsed_ms))
-                : 0.0f;
-            const auto snapshot = GetMetrics();
-            // Entity F1 is a token-tagging metric; a language model has no entities.
-            const std::string entity_f1 = config_.sequence_batch.create_causal_lm_targets
-                ? std::string()
-                : fmt::format(" entity_f1={:.2f}%", current_f1 * 100.0f);
-            spdlog::info("Epoch {} [{}/{}] seq_loss={:.4f} "
-                         "token_acc={:.2f}%{} "
-                         "({:.1f}s, {:.1f} batches/s) lr={:.3g}{}",
-                         epoch, batch_num, total_batches, current_loss,
-                         current_acc * 100.0f, entity_f1,
-                         elapsed_s, rate,
-                         snapshot.learning_rate > 0.0 ? snapshot.learning_rate
-                                                      : static_cast<double>(config_.learning_rate),
-                         config_.grad_clip_norm > 0.0f
-                             ? fmt::format(" grad_norm={:.3g}", snapshot.grad_norm) : std::string());
+            const float rate = elapsed_ms > 0 ? (batch_num * 1000.0f / static_cast<float>(elapsed_ms)) : 0.0f;
+            if (metrics.Sequences()) {
+                const auto snapshot = GetLiveMetrics();
+                // Entity F1 is a token-tagging metric; a language model has no entities.
+                const std::string entity_f1 =
+                    metrics.Tagging() ? fmt::format(" entity_f1={:.2f}%", metrics.EntityF1() * 100.0f) : std::string();
+                spdlog::info("Epoch {} [{}/{}] seq_loss={:.4f} token_acc={:.2f}%{} ({:.1f}s, {:.1f} batches/s) lr={:.3g}{}",
+                             epoch, batch_num, total_batches, current_loss, current_acc * 100.0f, entity_f1,
+                             elapsed_s, rate,
+                             snapshot.learning_rate > 0.0 ? snapshot.learning_rate
+                                                          : static_cast<double>(config_.learning_rate),
+                             config_.grad_clip_norm > 0.0f ? fmt::format(" grad_norm={:.3g}", snapshot.grad_norm)
+                                                           : std::string());
+            } else if (metrics.Regression()) {
+                spdlog::info("Epoch {} [{}/{}] loss={:.4f} mae={:.4f} rmse={:.4f} ({:.1f}s, {:.1f} batches/s)", epoch,
+                             batch_num, total_batches, current_loss, metrics.Mae(), metrics.Rmse(), elapsed_s, rate);
+            } else {
+                spdlog::info("Epoch {} [{}/{}] loss={:.4f} acc={:.2f}% ({:.1f}s, {:.1f} batches/s)", epoch, batch_num,
+                             total_batches, current_loss, current_acc * 100.0f, elapsed_s, rate);
+            }
         }
 
-        if (ShouldReportTrainingBatch(config_, batch_num, static_cast<int>(total_batches), false) &&
-            ReportWindow::Ends(epoch, batch_num)) {
-            const float window_loss = report_window.Loss(loss_->GetReduction(), current_loss, loss_weight_sum);
-            const float window_acc = report_window.Accuracy(aggregate_metrics.correct_tokens,
-                                                            aggregate_metrics.total_tokens, current_acc);
-            UpdateMetrics([window_loss, window_acc](TrainingMetrics& m) {
-                m.report_loss = window_loss;
-                m.report_accuracy = window_acc;
-            });
-        }
-        NotifyPluginBatch(false, epoch, batch_num, static_cast<int>(total_batches), batch_loss, current_acc);
+        NotifyPluginBatch(false, epoch, batch_num, total, own_loss.value_or(current_loss), current_acc);
         if (batch_cb) {
-            CrashRunRecorder::Instance().MarkStage(
-                TrainingTraceStage::BatchCallback, epoch, batch_num,
-                static_cast<int>(total_batches), batch_loss, current_acc);
-            TrainingTraceCollector::Instance().RecordStage(
-                TrainingTraceStage::BatchCallback, epoch, batch_num,
-                static_cast<int>(total_batches), batch_loss, current_acc);
-            // The epoch's running loss with its running accuracy, as the
-            // Arrow epoch reports them (the batch's own loss went here, beside
-            // the running accuracy: ORA-33).
-            batch_cb(epoch, batch_num, static_cast<int>(total_batches),
-                     current_loss, current_acc);
+            CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::BatchCallback, epoch, batch_num, total,
+                                                   current_loss, current_acc);
+            TraceBatchStage(should_report, TrainingTraceStage::BatchCallback, epoch, batch_num, total, current_loss,
+                            current_acc);
+            // The epoch's running loss with its running accuracy
+            const auto callback_start = std::chrono::steady_clock::now();
+            batch_cb(epoch, batch_num, total, current_loss, current_acc);
+            TrainingTraceCollector::Instance().RecordStageTiming(
+                TrainingTraceStage::BatchCallback,
+                std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - callback_start).count());
         }
 
         // Mid-epoch resume checkpoint (TOFIX118 P4e-2): every N optimizer
-        // steps, only on a completed step (no accumulated gradients pending)
-        // and not on the epoch's last batch (the epoch-end checkpoint covers it).
-        if (resume_every_steps_ > 0 && !resume_root_.empty() && gradient_accumulated_batches_ == 0 &&
-            !batcher.IsEpochComplete() && !ShouldStop()) {
-            const int steps = GetMetrics().optimizer_step_count;
+        // steps, only on a completed step (no accumulated gradients pending),
+        // not on the epoch's last batch (the epoch-end checkpoint covers it).
+        if (resume_every_steps_ > 0 && resume_enabled_ &&
+            gradient_accumulated_batches_ == 0 && !step.last && !ShouldStop()) {
+            const int steps = OptimizerSteps();
             if (steps > 0 && steps % resume_every_steps_ == 0 && steps != last_mid_epoch_checkpoint_step_) {
                 last_mid_epoch_checkpoint_step_ = steps;
-                TrainingEpochProgress progress;
-                progress.epoch = epoch;
-                progress.next_batch = batch_num;
-                progress.epoch_loss = epoch_loss;
-                progress.loss_weight_sum = loss_weight_sum;
-                progress.sample_count = sample_count;
-                progress.metrics = aggregate_metrics;
-                SaveResumeCheckpoint(epoch - 1, progress);
+                SaveResumeCheckpoint(epoch - 1, progress_now());
             }
         }
 
         // Generation previews every N optimizer steps (TOFIX159), on a
         // completed step; the epoch's last batch is covered by the epoch end.
-        if (generation_preview_ && gradient_accumulated_batches_ == 0 &&
-            !batcher.IsEpochComplete() && !ShouldStop()) {
-            const long long steps = GetMetrics().optimizer_step_count;
+        if (generation_preview_ && gradient_accumulated_batches_ == 0 && !step.last && !ShouldStop()) {
+            const long long steps = OptimizerSteps();
             if (steps != last_generation_preview_step_ &&
                 ShouldRunPreviewAfterStep(config_.generation_preview, steps)) {
                 last_generation_preview_step_ = steps;
                 GenerationPreviewPoint point;
                 point.kind = "step";
                 point.epoch = epoch - 1;
-                point.total_epochs = resume_total_epochs_;
+                point.total_epochs = run_plan_.epochs;
                 point.step = steps;
                 RunGenerationPreview(point);
             }
         }
     }
+    if (batch_num > 0 && !last_batch_reported) {
+        read_epoch_sums();
+        check_finite();
+    }
+    // A window still open when a stop came is dropped (CloseGradientWindow):
+    // the epoch is then not whole.
+    const bool window_dropped = gradient_accumulated_batches_ > 0 && ShouldStop();
+    CloseGradientWindow(epoch, batch_num, total, current_loss, current_acc);
+    // The epoch trained to its end (its sums read above or on its last
+    // batch): what a stop that comes before its validation ends keeps (Train).
+    if (!stopped && !window_dropped && batch_num > 0) trained_epoch_ = progress_read();
 
-    FinalizeSequenceTagMetricRates(aggregate_metrics);
-    const float final_loss = FinalizeAggregatedLoss(
-        *loss_, epoch_loss, loss_weight_sum);
-    const float final_acc =
-        static_cast<float>(aggregate_metrics.token_accuracy);
-    const float final_f1 =
-        static_cast<float>(aggregate_metrics.entity_f1);
-
-    UpdateMetrics([final_loss,
-                   final_acc,
-                   final_f1,
-                   token_count = aggregate_metrics.total_tokens]
-                  (TrainingMetrics& m) {
-        m.train_loss = final_loss;
-        m.train_accuracy = final_acc;
-        m.train_token_accuracy = final_acc;
-        m.train_entity_f1 = final_f1;
-        m.train_token_count = token_count;
-    });
-    CrashRunRecorder::Instance().MarkStage(
-        TrainingTraceStage::EpochComplete, epoch, batch_num,
-        static_cast<int>(total_batches), final_loss, final_acc);
-    TrainingTraceCollector::Instance().RecordStage(
-        TrainingTraceStage::EpochComplete, epoch, batch_num,
-        static_cast<int>(total_batches), final_loss, final_acc);
-
-    spdlog::debug("TrainingExecutor: sequence epoch {} consumed {} samples",
-                  epoch, sample_count);
+    UpdateMetrics([&](TrainingMetrics& m) { publish(m); });
+    if (batch_num > 0) {
+        spdlog::info("Loader timing epoch {}: batches={}, samples={}, avg_fetch={:.2f} ms, max_fetch={:.2f} ms", epoch,
+                     batch_num, sample_count, fetch_total_ms / static_cast<double>(batch_num), fetch_max_ms);
+    }
+    CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::EpochComplete, epoch, batch_num, total, current_loss,
+                                           current_acc);
+    TrainingTraceCollector::Instance().RecordStage(TrainingTraceStage::EpochComplete, epoch, batch_num, total,
+                                                   current_loss, current_acc);
+    return pass_samples;
 }
 
-bool TrainingExecutor::RunValidationSequence(ISequenceBatcher& batcher) {
-    // An empty validation partition (e.g. a ratio split that rounds to zero
-    // units) is no validation: reporting its loss as 0 would make epoch 1 the
-    // "best" checkpoint and restore it at the end.
-    const bool has_validation = batcher.HasPhase(BatcherPhase::Val) && batcher.GetNumSamples() > 0;
-    const auto evaluation = has_validation ? EvaluateSequenceBatcher(batcher) : SequenceEvaluationMetrics{};
-    if (evaluation.token_count == 0) {
-        if (!empty_validation_reported_) {
-            empty_validation_reported_ = true;
-            spdlog::warn("TrainingExecutor: the validation partition is empty; this run has no validation "
-                         "metrics (check the Data Split ratios against the number of documents)");
-            TrainingTraceCollector::Instance().RecordRuntimeWarning(
-                "TrainingExecutor.Validation", "validation partition is empty");
-        }
-        return false;
+ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batches) {
+    // The pass's loss and metrics summed on the device, read once at its end
+    // (TOFIX242 2.2a); one pass for every kind of data (2.2c).
+    PassMetrics metrics(config_, batchers_.sequence_labels, batches.Sequences());
+    ObjectiveEvaluationMetrics evaluation;
+    double fetch_total_ms = 0.0;
+    double fetch_max_ms = 0.0;
+
+    batches.Reset();
+    TrainingStepInput step;
+    while (!batches.Complete()) {
+        if (ShouldStop()) break;
+        const auto fetch_start = std::chrono::steady_clock::now();
+        if (!batches.Next(step)) break;
+        const double fetch_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fetch_start).count();
+        ++evaluation.batches;
+        fetch_total_ms += fetch_ms;
+        fetch_max_ms = std::max(fetch_max_ms, fetch_ms);
+
+        // Forward pass only (no backprop): the step Run Test takes too
+        // (TOFIX242 2.3e)
+        last_predictions_ = EvaluateStep(*model_, *loss_, config_, step, metrics);
     }
-    UpdateMetrics([evaluation](TrainingMetrics& m) {
+    if (evaluation.batches == 0) return evaluation;
+
+    metrics.Read("TrainingExecutor::ReadValidationLoss", "TrainingExecutor::ReadValidationAccuracy");
+    if (!metrics.totals.finite) {
+        // Early stopping and the best model cannot use a NaN or infinite loss (TOFIX223 0.6).
+        throw std::runtime_error("the evaluation loss became " +
+                                 std::string(std::isnan(metrics.totals.loss_sum) ? "NaN" : "infinite") +
+                                 " (NaN / infinite values in the evaluation data, or a diverged model)");
+    }
+    evaluation.loss = metrics.Loss(loss_->GetReduction());
+    evaluation.accuracy = metrics.Accuracy();
+    evaluation.mae = metrics.Mae();
+    evaluation.rmse = metrics.Rmse();
+    evaluation.entity_f1 = metrics.EntityF1();
+    evaluation.token_count = metrics.tags.total_tokens;
+    spdlog::info("Loader timing evaluation: batches={}, avg_fetch={:.2f} ms, max_fetch={:.2f} ms", evaluation.batches,
+                 fetch_total_ms / static_cast<double>(evaluation.batches), fetch_max_ms);
+    return evaluation;
+}
+
+bool TrainingExecutor::NoValidation() {
+    // An empty validation part (a ratio split that rounds to zero) is no
+    // validation: reporting its loss as 0 would make epoch 1 the "best"
+    // checkpoint and restore it at the end.
+    if (!empty_validation_reported_) {
+        empty_validation_reported_ = true;
+        spdlog::warn("TrainingExecutor: the validation partition is empty; this run has no validation "
+                     "metrics (check the Data Split ratios against the number of rows or documents)");
+        TrainingTraceCollector::Instance().RecordRuntimeWarning("TrainingExecutor.Validation",
+                                                                "validation partition is empty");
+    }
+    return false;
+}
+
+bool TrainingExecutor::RunValidation(TrainingPassBatches& batches) {
+    const auto evaluation = Evaluate(batches);
+    const bool sequences = batches.Sequences();
+    if (evaluation.batches == 0 || (sequences && evaluation.token_count == 0)) return NoValidation();
+    UpdateMetrics([evaluation, sequences](TrainingMetrics& m) {
         m.val_loss = evaluation.loss;
         m.val_accuracy = evaluation.accuracy;
         m.has_validation_metrics = true;
-        m.val_token_accuracy = evaluation.accuracy;
-        m.val_entity_f1 = evaluation.entity_f1;
-        m.val_token_count = evaluation.token_count;
+        if (sequences) {
+            m.val_token_accuracy = evaluation.accuracy;
+            m.val_entity_f1 = evaluation.entity_f1;
+            m.val_token_count = evaluation.token_count;
+        } else {
+            m.val_mae = evaluation.mae;
+            m.val_rmse = evaluation.rmse;
+        }
     });
     return true;
 }
 
-TrainingExecutor::SequenceEvaluationMetrics
-TrainingExecutor::EvaluateSequenceBatcher(ISequenceBatcher& batcher) {
-    float evaluation_loss = 0.0f;
-    float loss_weight_sum = 0.0f;
-    SequenceTagMetrics aggregate_metrics;
-
-    batcher.Reset();
-    while (!batcher.IsEpochComplete()) {
-        if (ShouldStop()) break;
-
-        SequenceBatch batch = batcher.GetNextSequenceBatch();
-        if (!batch.IsValid()) break;
-        if (!batch.IsSupervised()) {
-            throw std::runtime_error(
-                "TrainingExecutor: sequence validation batch is missing tag_ids or target_ids");
-        }
-        const bool is_language_modeling = batch.HasTargetIds();
-        const Tensor& targets =
-            is_language_modeling ? batch.target_ids : batch.tag_ids;
-        const int64_t ignore_index = is_language_modeling
-            ? config_.sequence_batch.target_ignore_index
-            : config_.sequence_batch.ignore_index;
-
-        Tensor model_input = BuildSequenceModelInput(batch, config_);
-        Tensor predictions = Forward(model_input);
-        const float batch_loss = ComputeLoss(predictions, targets);
-        if (!std::isfinite(batch_loss)) {
-            throw std::runtime_error(
-                "TrainingExecutor: sequence evaluation loss is not finite");
-        }
-        size_t batch_loss_observations = 0;
-        if (is_language_modeling) {
-            const auto accuracy_count = CountNextTokenAccuracyFromLogits(
-                predictions, targets, ignore_index);
-            batch_loss_observations = accuracy_count.valid;
-            aggregate_metrics.total_tokens += accuracy_count.valid;
-            aggregate_metrics.correct_tokens += accuracy_count.correct;
-            aggregate_metrics.token_accuracy =
-                aggregate_metrics.total_tokens == 0 ? 0.0 :
-                    static_cast<double>(aggregate_metrics.correct_tokens) /
-                    static_cast<double>(aggregate_metrics.total_tokens);
-        } else {
-            const auto batch_metrics = ComputeSequenceTagMetricsFromLogits(
-                predictions, targets, sequence_id_to_label_, ignore_index);
-            batch_loss_observations = batch_metrics.total_tokens;
-            AccumulateSequenceTagMetrics(aggregate_metrics, batch_metrics);
-        }
-        const float loss_weight = LossAggregationWeight(
-            *loss_, batch_loss_observations);
-        evaluation_loss += batch_loss * loss_weight;
-        loss_weight_sum += loss_weight;
-    }
-
-    FinalizeSequenceTagMetricRates(aggregate_metrics);
-    SequenceEvaluationMetrics evaluation;
-    evaluation.loss = FinalizeAggregatedLoss(
-        *loss_, evaluation_loss, loss_weight_sum);
-    evaluation.accuracy =
-        static_cast<float>(aggregate_metrics.token_accuracy);
-    evaluation.entity_f1 =
-        static_cast<float>(aggregate_metrics.entity_f1);
-    evaluation.token_count = aggregate_metrics.total_tokens;
-    return evaluation;
-}
-
-// =============================================================================
-// Arrow-specific training methods
-// =============================================================================
-
-void TrainingExecutor::RunTrainingEpochArrow(
-    IBatcher& batcher,
-    int epoch,
-    BatchCallback batch_cb)
-{
-    spdlog::debug("RunTrainingEpochArrow: Entered, epoch={}", epoch);
-
-    float epoch_loss = 0.0f;
-    float loss_weight_sum = 0.0f;
-    const bool regression_metrics = UsesRegressionMetrics(config_);
-    RegressionMetricAccumulator regression(
-        &config_.regression_target_transform);
-    Tensor device_loss_sum;
-    bool device_loss_sum_initialized = false;
-    Tensor device_loss_weight_sum;
-    bool device_loss_weight_sum_initialized = false;
-    Tensor device_accuracy_counts;
-    bool device_accuracy_counts_initialized = false;
-    const auto metric_ignore_index = ClassificationMetricIgnoreIndex(config_);
-    int batch_num = 0;
-    float current_loss = 0.0f;
-    float current_acc = 0.0f;
-    ReportWindow report_window;
-    double fetch_total_ms = 0.0;
-    double fetch_max_ms = 0.0;
-
-    spdlog::debug("RunTrainingEpochArrow: Getting num batches");
-    size_t total_batches = batcher.GetNumBatches();
-    spdlog::debug("RunTrainingEpochArrow: total_batches={}", total_batches);
-    AttachGraphScheduleIfPending(total_batches);
-
-    UpdateMetrics([total_batches](TrainingMetrics& m) {
-        m.total_batches = static_cast<int>(total_batches);
-        m.current_batch = 0;
-    });
-
-    // Epoch wall-clock start for the periodic progress log below.
-    // Without per-batch logging the training run goes completely
-    // silent between the first-batch debug dump and the epoch-end
-    // summary, which can be 100+ seconds on a real dataset - making
-    // it impossible to tell "alive but slow" from "hung". This is
-    // the fix for the tofix.md entry "Training logs silent mid-epoch".
-    const auto epoch_start_time = std::chrono::steady_clock::now();
-
-    // The epoch's order comes from its own seed (set just before, from
-    // (run seed, epoch)), as in RunTrainingEpochSequence. Without this Reset
-    // the seed took effect only at the epoch's end: epoch 1 trained in the
-    // batcher's construction order and epoch k in epoch k-1's, so a resumed
-    // run did not replay its data order (TOFIX228 1.6, the level 3 oracle).
-    batcher.Reset();
-
-    spdlog::debug("RunTrainingEpochArrow: Entering batch loop");
-    while (!batcher.IsEpochComplete()) {
-        if (ShouldStop()) break;
-        if (!WaitWhilePaused()) break;
-
-        CrashRunRecorder::Instance().MarkStage(
-            TrainingTraceStage::GetNextBatch, epoch, batch_num + 1,
-            static_cast<int>(total_batches));
-        const auto fetch_start = std::chrono::steady_clock::now();
-        Batch batch = batcher.GetNextBatch();
-        TrainingProfileStageFence();
-        const double fetch_ms = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - fetch_start).count();
-        if (!batch.IsValid()) break;
-
-        TrainingTraceCollector::Instance().RecordStage(
-            TrainingTraceStage::GetNextBatch, epoch, batch_num + 1,
-            static_cast<int>(total_batches), 0.0f, 0.0f,
-            static_cast<float>(fetch_ms));
-
-        batch_num++;
-        fetch_total_ms += fetch_ms;
-        fetch_max_ms = std::max(fetch_max_ms, fetch_ms);
-        NotifyPluginBatch(true, epoch, batch_num, static_cast<int>(total_batches), 0.0f, 0.0f);
-
-        // Forward pass through model
-        CrashRunRecorder::Instance().MarkStage(
-            TrainingTraceStage::Forward, epoch, batch_num,
-            static_cast<int>(total_batches));
-        const auto forward_start = std::chrono::steady_clock::now();
-        Tensor predictions = ForwardBatch(batch);
-        TrainingProfileStageFence();
-        const auto forward_ms = std::chrono::duration<float, std::milli>(
-            std::chrono::steady_clock::now() - forward_start).count();
-        TrainingTraceCollector::Instance().RecordStage(
-            TrainingTraceStage::Forward, epoch, batch_num,
-            static_cast<int>(total_batches), 0.0f, 0.0f, forward_ms);
-
-        // DEBUG: Log sample values for first batch of first epoch.
-        if (epoch == 1 && batch_num == 1 &&
-            !ShouldMaterializeFirstBatchDebugSamples(config_)) {
-            RecordSkippedFirstBatchDebugSampleDump();
-        } else if (epoch == 1 && batch_num == 1) {
-            const ScopedArrayFireHostSyncAttribution debug_sync_attribution(
-                ArrayFireHostSyncCategory::DebugSampleDump,
-                "TrainingExecutor::FirstArrowBatchDebugSampleDump");
-            if (batch.HasSparseFeatures()) {
-                const auto& sparse = *batch.sparse_features;
-                const double cells = static_cast<double>(sparse.rows) *
-                                     static_cast<double>(sparse.columns);
-                const double density = cells > 0.0
-                    ? static_cast<double>(sparse.values.size()) / cells
-                    : 0.0;
-                spdlog::info(
-                    "DEBUG Arrow: Sparse CSR input rows={}, features={}, "
-                    "nnz={}, density={:.6f}",
-                    sparse.rows,
-                    sparse.columns,
-                    sparse.values.size(),
-                    density);
-            } else {
-                const float* input_data = batch.data.ReadData<float>();
-                float min_input = input_data[0], max_input = input_data[0];
-                const auto& input_shape = batch.data.Shape();
-                if (input_shape.size() >= 2) {
-                    size_t input_size = input_shape[0] * input_shape[1];
-                    for (size_t i = 1;
-                         i < std::min(input_size, size_t(1000));
-                         ++i) {
-                        min_input = std::min(min_input, input_data[i]);
-                        max_input = std::max(max_input, input_data[i]);
-                    }
-                    spdlog::info(
-                        "DEBUG Arrow: Input data range: [{:.4f}, {:.4f}]",
-                        min_input,
-                        max_input);
-                }
-            }
-
-            // Debug labels
-            const auto& label_shape = batch.labels.Shape();
-            std::string shape_str;
-            for (auto d : label_shape) shape_str += std::to_string(d) + " ";
-            spdlog::info("DEBUG Arrow: Label shape: [{}], output_size={}", shape_str, config_.output_size);
-
-            size_t label_count = 0;
-            if (!label_shape.empty()) {
-                label_count = 1;
-                for (size_t dim : label_shape) {
-                    label_count *= dim;
-                }
-            }
-            if (label_count > 0) {
-                const size_t sample_count = std::min<size_t>(label_count, 3);
-                std::string label_str = "  [";
-                if (batch.labels.GetDataType() == DataType::Int32) {
-                    const int32_t* label_data =
-                        batch.labels.ReadData<int32_t>();
-                    for (size_t i = 0; i < sample_count; ++i) {
-                        label_str += fmt::format("{}", label_data[i]);
-                        if (i + 1 < sample_count) label_str += ", ";
-                    }
-                } else {
-                    const float* label_data =
-                        batch.labels.ReadData<float>();
-                    for (size_t i = 0; i < sample_count; ++i) {
-                        label_str += fmt::format("{:.1f}", label_data[i]);
-                        if (i + 1 < sample_count) label_str += ", ";
-                    }
-                }
-                label_str += "]";
-                spdlog::info("DEBUG Arrow: First label values: {}", label_str);
-            } else {
-                spdlog::error("DEBUG Arrow: Labels tensor is empty or invalid!");
-            }
-
-            // Debug predictions
-            const auto& pred_shape = predictions.Shape();
-            std::string pred_shape_str;
-            for (auto d : pred_shape) pred_shape_str += std::to_string(d) + " ";
-            spdlog::info("DEBUG Arrow: Predictions shape: [{}]", pred_shape_str);
-        }
-
-        // Compute loss
-        CrashRunRecorder::Instance().MarkStage(
-            TrainingTraceStage::ComputeLoss, epoch, batch_num,
-            static_cast<int>(total_batches));
-        const auto loss_start = std::chrono::steady_clock::now();
-        float batch_loss = current_loss;
-        std::string loss_status = "device_resident";
-        LossAggregationWeightValue loss_weight;
-        if (regression_metrics) {
-            batch_loss = ComputeLoss(predictions, batch.labels);
-            range_batch_loss_ = batch_loss;
-            loss_weight = ResolveLossAggregationWeight(*loss_, batch.size);
-            loss_weight_sum += loss_weight.host;
-            epoch_loss += batch_loss * loss_weight.host;
-            loss_status = std::isfinite(batch_loss) ? "ok" : "failed";
-        } else {
-            Tensor loss_tensor = ComputeLossTensor(predictions, batch.labels);
-            if (range_test_) {
-                // The range test reads every batch's loss (the run is short).
-                const ScopedArrayFireHostSyncAttribution range_sync_attribution(
-                    ArrayFireHostSyncCategory::LossScalarReadback,
-                    "TrainingExecutor::RangeTestBatchLoss");
-                range_batch_loss_ = loss_tensor.ReadData<float>()[0];
-            }
-            loss_weight = ResolveLossAggregationWeight(*loss_, batch.size);
-            AccumulateWeightedDeviceLoss(
-                device_loss_sum, device_loss_sum_initialized,
-                device_loss_weight_sum, device_loss_weight_sum_initialized,
-                loss_tensor, loss_weight);
-            if (loss_weight.device == nullptr) {
-                loss_weight_sum += loss_weight.host;
-            }
-        }
-        TrainingProfileStageFence();
-        const auto loss_ms = std::chrono::duration<float, std::milli>(
-            std::chrono::steady_clock::now() - loss_start).count();
-        TrainingTraceCollector::Instance().RecordStage(
-            TrainingTraceStage::ComputeLoss, epoch, batch_num,
-            static_cast<int>(total_batches), batch_loss, 0.0f, loss_ms,
-            loss_status,
-            loss_status == "failed" ? "Training loss became NaN or Inf." : "");
-
-        // Compute accuracy
-        auto metrics_start = std::chrono::steady_clock::now();
-        if (regression_metrics) {
-            AddRegressionMetricScalars(
-                regression,
-                predictions,
-                batch.labels,
-                batch.size,
-                config_.output_size,
-                config_);
-        } else {
-            const auto accuracy_scalar = BuildClassificationDecisionScalar(
-                predictions, batch.labels, batch.size, config_.output_size,
-                ClassificationDecisionModeForLoss(config_.loss_type, config_.metric_mining),
-                metric_ignore_index, config_.pair_decision_threshold);
-            AccumulateDeviceClassificationCounts(
-                device_accuracy_counts,
-                device_accuracy_counts_initialized,
-                accuracy_scalar.counts);
-        }
-        TrainingProfileStageFence();
-        float metrics_ms = std::chrono::duration<float, std::milli>(
-            std::chrono::steady_clock::now() - metrics_start).count();
-
-        // Backward pass
-        CrashRunRecorder::Instance().MarkStage(
-            TrainingTraceStage::Backward, epoch, batch_num,
-            static_cast<int>(total_batches), batch_loss);
-        const auto backward_start = std::chrono::steady_clock::now();
-        BackwardBatch(predictions, batch.labels, batch);
-        TrainingProfileStageFence();
-        const auto backward_ms = std::chrono::duration<float, std::milli>(
-            std::chrono::steady_clock::now() - backward_start).count();
-        TrainingTraceCollector::Instance().RecordStage(
-            TrainingTraceStage::Backward, epoch, batch_num,
-            static_cast<int>(total_batches), batch_loss, 0.0f, backward_ms);
-
-        // The report interval's reads count as the batch's metric work.
-        metrics_start = std::chrono::steady_clock::now();
-        const bool should_report = ShouldReportTrainingBatch(
-            config_, batch_num, static_cast<int>(total_batches),
-            batcher.IsEpochComplete());
-        if (!regression_metrics && should_report) {
-            current_loss = ReadAccumulatedLoss(
-                device_loss_sum, *loss_, loss_weight_sum,
-                device_loss_weight_sum_initialized
-                    ? &device_loss_weight_sum
-                    : nullptr);
-            const auto accuracy_count = ReadClassificationDecisionScalar(
-                ClassificationDecisionScalar{device_accuracy_counts},
-                "TrainingExecutor::ReadAccumulatedAccuracy");
-            current_acc = accuracy_count.total > 0
-                ? static_cast<float>(accuracy_count.correct) /
-                      static_cast<float>(accuracy_count.total)
-                : 0.0f;
-            batch_loss = current_loss;
-            if (ReportWindow::Ends(epoch, batch_num)) {
-                double weight = loss_weight_sum;
-                if (device_loss_weight_sum_initialized) {
-                    const ScopedArrayFireHostSyncAttribution weight_sync_attribution(
-                        ArrayFireHostSyncCategory::LossScalarReadback,
-                        "TrainingExecutor::ReportWindowWeight");
-                    weight = device_loss_weight_sum.ReadData<float>()[0];
-                }
-                const float window_loss = report_window.Loss(loss_->GetReduction(), current_loss, weight);
-                const float window_acc =
-                    report_window.Accuracy(accuracy_count.correct, accuracy_count.total, current_acc);
-                UpdateMetrics([window_loss, window_acc](TrainingMetrics& m) {
-                    m.report_loss = window_loss;
-                    m.report_accuracy = window_acc;
-                });
-            }
-        } else if (regression_metrics) {
-            current_loss = FinalizeAggregatedLoss(
-                *loss_, epoch_loss, loss_weight_sum);
-            if (should_report && ReportWindow::Ends(epoch, batch_num)) {
-                const float window_loss = report_window.Loss(loss_->GetReduction(), current_loss, loss_weight_sum);
-                UpdateMetrics([window_loss](TrainingMetrics& m) { m.report_loss = window_loss; });
-            }
-        }
-
-        // A NaN or infinite loss fails the run, before the optimizer step, as
-        // the sequence loop does (TOFIX223 0.6). The classification loss is
-        // summed on the device and read on the report interval (always on an
-        // epoch's last batch), so it is checked there: no extra device sync.
-        // A learning rate range test ends on a non-finite loss itself (its
-        // Record, after the step): that is its result, not a failure.
-        if (!range_test_ && (regression_metrics || should_report)) {
-            const float checked_loss = regression_metrics ? batch_loss : current_loss;
-            if (!std::isfinite(checked_loss)) {
-                throw std::runtime_error("the training loss became " +
-                                         std::string(std::isnan(checked_loss) ? "NaN" : "infinite") +
-                                         " at epoch " + std::to_string(epoch) + ", batch " +
-                                         std::to_string(batch_num) +
-                                         " (a learning rate too high, or NaN / infinite values in the data)");
-            }
-        }
-
-        // Update metrics
-        const float current_mae = regression.Mae();
-        const float current_rmse = regression.Rmse();
-        metrics_ms += std::chrono::duration<float, std::milli>(
-            std::chrono::steady_clock::now() - metrics_start).count();
-        TrainingTraceCollector::Instance().RecordStageTiming(
-            TrainingTraceStage::Metrics, metrics_ms);
-
-        AccumulateGradientsAndMaybeStep(
-            epoch, batch_num, static_cast<int>(total_batches),
-            batch_loss, current_acc, loss_weight.host, loss_weight.device,
-            batcher.IsEpochComplete());
-
-        UpdateMetrics([batch_num, current_loss, current_acc,
-                       current_mae, current_rmse](TrainingMetrics& m) {
-            m.current_batch = batch_num;
-            m.train_loss = current_loss;
-            m.train_accuracy = current_acc;
-            m.train_mae = current_mae;
-            m.train_rmse = current_rmse;
-        });
-
-        // Periodic progress log so the user knows training is alive.
-        // Fires on batch 1 (so they see immediate feedback that the
-        // loop entered) and every 50 batches after. Throughput is
-        // computed against epoch_start_time so the "batches/s" reading
-        // naturally warms up as the batcher + GPU pools stabilize.
-        if (ShouldLogTrainingBatch(config_, batch_num)) {
-            const auto now = std::chrono::steady_clock::now();
-            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                now - epoch_start_time).count();
-            const float elapsed_s = elapsed_ms / 1000.0f;
-            const float rate = elapsed_ms > 0
-                ? (batch_num * 1000.0f / static_cast<float>(elapsed_ms))
-                : 0.0f;
-            if (regression_metrics) {
-                spdlog::info(
-                    "Epoch {} [{}/{}] loss={:.4f} mae={:.4f} rmse={:.4f} "
-                    "({:.1f}s, {:.1f} batches/s)",
-                    epoch, batch_num, total_batches,
-                    current_loss, current_mae, current_rmse,
-                    elapsed_s, rate);
-            } else {
-                spdlog::info("Epoch {} [{}/{}] loss={:.4f} acc={:.2f}% "
-                             "({:.1f}s, {:.1f} batches/s)",
-                             epoch, batch_num, total_batches,
-                             current_loss, current_acc * 100.0f,
-                             elapsed_s, rate);
-            }
-        }
-
-        NotifyPluginBatch(false, epoch, batch_num, static_cast<int>(total_batches), batch_loss, current_acc);
-        // Batch callback
-        if (batch_cb) {
-            CrashRunRecorder::Instance().MarkStage(
-                TrainingTraceStage::BatchCallback, epoch, batch_num,
-                static_cast<int>(total_batches), batch_loss, current_acc);
-            TrainingTraceCollector::Instance().RecordStage(
-                TrainingTraceStage::BatchCallback, epoch, batch_num,
-                static_cast<int>(total_batches), batch_loss, current_acc);
-            const auto callback_start = std::chrono::steady_clock::now();
-            batch_cb(epoch, batch_num, static_cast<int>(total_batches), current_loss, current_acc);
-            TrainingTraceCollector::Instance().RecordStageTiming(
-                TrainingTraceStage::BatchCallback,
-                std::chrono::duration<float, std::milli>(
-                    std::chrono::steady_clock::now() - callback_start).count());
-        }
-    }
-
-    // Final epoch metrics
-    float final_loss = current_loss;
-    float final_acc = current_acc;
-    const float final_mae = regression.Mae();
-    const float final_rmse = regression.Rmse();
-
-    UpdateMetrics([final_loss, final_acc, final_mae, final_rmse](TrainingMetrics& m) {
-        m.train_loss = final_loss;
-        m.train_accuracy = final_acc;
-        m.train_mae = final_mae;
-        m.train_rmse = final_rmse;
-    });
-    if (batch_num > 0) {
+void TrainingExecutor::LogFirstBatchSample(const Batch& batch, const Tensor& predictions) {
+    const ScopedArrayFireHostSyncAttribution debug_sync_attribution(
+        ArrayFireHostSyncCategory::DebugSampleDump,
+        "TrainingExecutor::FirstArrowBatchDebugSampleDump");
+    if (batch.HasSparseFeatures()) {
+        const auto& sparse = *batch.sparse_features;
+        const double cells = static_cast<double>(sparse.rows) *
+                             static_cast<double>(sparse.columns);
+        const double density = cells > 0.0
+            ? static_cast<double>(sparse.values.size()) / cells
+            : 0.0;
         spdlog::info(
-            "Arrow loader timing epoch {}: batches={}, avg_fetch={:.2f} ms, max_fetch={:.2f} ms",
-            epoch,
-            batch_num,
-            fetch_total_ms / static_cast<double>(batch_num),
-            fetch_max_ms);
+            "DEBUG Arrow: Sparse CSR input rows={}, features={}, "
+            "nnz={}, density={:.6f}",
+            sparse.rows,
+            sparse.columns,
+            sparse.values.size(),
+            density);
+    } else {
+        const float* input_data = batch.data.ReadData<float>();
+        float min_input = input_data[0], max_input = input_data[0];
+        const auto& input_shape = batch.data.Shape();
+        if (input_shape.size() >= 2) {
+            size_t input_size = input_shape[0] * input_shape[1];
+            for (size_t i = 1;
+                 i < std::min(input_size, size_t(1000));
+                 ++i) {
+                min_input = std::min(min_input, input_data[i]);
+                max_input = std::max(max_input, input_data[i]);
+            }
+            spdlog::info(
+                "DEBUG Arrow: Input data range: [{:.4f}, {:.4f}]",
+                min_input,
+                max_input);
+        }
     }
-    CrashRunRecorder::Instance().MarkStage(
-        TrainingTraceStage::EpochComplete, epoch, batch_num,
-        static_cast<int>(total_batches), final_loss, final_acc);
-    TrainingTraceCollector::Instance().RecordStage(
-        TrainingTraceStage::EpochComplete, epoch, batch_num,
-        static_cast<int>(total_batches), final_loss, final_acc);
-}
 
-ObjectiveEvaluationMetrics TrainingExecutor::EvaluateArrowBatcher(
-    IBatcher& batcher) {
-    float val_loss = 0.0f;
-    float loss_weight_sum = 0.0f;
-    Tensor device_loss_sum;
-    bool device_loss_sum_initialized = false;
-    Tensor device_loss_weight_sum;
-    bool device_loss_weight_sum_initialized = false;
-    const bool regression_metrics = UsesRegressionMetrics(config_);
-    RegressionMetricAccumulator regression(
-        &config_.regression_target_transform);
-    int correct = 0;
-    int total = 0;
-    const auto metric_ignore_index = ClassificationMetricIgnoreIndex(config_);
-    int batch_num = 0;
-    double fetch_total_ms = 0.0;
-    double fetch_max_ms = 0.0;
+    // Debug labels
+    const auto& label_shape = batch.labels.Shape();
+    std::string shape_str;
+    for (auto d : label_shape) shape_str += std::to_string(d) + " ";
+    spdlog::info("DEBUG Arrow: Label shape: [{}], output_size={}", shape_str, config_.output_size);
 
-    batcher.Reset();
-
-    while (!batcher.IsEpochComplete()) {
-        if (ShouldStop()) break;
-
-        const auto fetch_start = std::chrono::steady_clock::now();
-        Batch batch = batcher.GetNextBatch();
-        const double fetch_ms = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - fetch_start).count();
-        if (!batch.IsValid()) break;
-
-        batch_num++;
-        fetch_total_ms += fetch_ms;
-        fetch_max_ms = std::max(fetch_max_ms, fetch_ms);
-
-        // Forward pass only (no backprop)
-        Tensor predictions = ForwardBatch(batch);
-
-        // Compute loss
-        if (regression_metrics) {
-            const float batch_loss = ComputeLoss(predictions, batch.labels);
-            const float loss_weight = LossAggregationWeight(*loss_, batch.size);
-            val_loss += batch_loss * loss_weight;
-            loss_weight_sum += loss_weight;
+    size_t label_count = 0;
+    if (!label_shape.empty()) {
+        label_count = 1;
+        for (size_t dim : label_shape) {
+            label_count *= dim;
+        }
+    }
+    if (label_count > 0) {
+        const size_t sample_count = std::min<size_t>(label_count, 3);
+        std::string label_str = "  [";
+        if (batch.labels.GetDataType() == DataType::Int32) {
+            const int32_t* label_data =
+                batch.labels.ReadData<int32_t>();
+            for (size_t i = 0; i < sample_count; ++i) {
+                label_str += fmt::format("{}", label_data[i]);
+                if (i + 1 < sample_count) label_str += ", ";
+            }
         } else {
-            Tensor loss_tensor = ComputeLossTensor(predictions, batch.labels);
-            const auto loss_weight =
-                ResolveLossAggregationWeight(*loss_, batch.size);
-            AccumulateWeightedDeviceLoss(
-                device_loss_sum, device_loss_sum_initialized,
-                device_loss_weight_sum, device_loss_weight_sum_initialized,
-                loss_tensor, loss_weight);
-            if (loss_weight.device == nullptr) {
-                loss_weight_sum += loss_weight.host;
+            const float* label_data =
+                batch.labels.ReadData<float>();
+            for (size_t i = 0; i < sample_count; ++i) {
+                label_str += fmt::format("{:.1f}", label_data[i]);
+                if (i + 1 < sample_count) label_str += ", ";
             }
         }
-
-        // Compute accuracy
-        if (regression_metrics) {
-            AddRegressionMetricScalars(
-                regression,
-                predictions,
-                batch.labels,
-                batch.size,
-                config_.output_size,
-                config_);
-        } else {
-            const auto accuracy_count = CountClassificationDecisionScalars(
-                predictions, batch.labels, batch.size, config_.output_size,
-                ClassificationDecisionModeForLoss(config_.loss_type, config_.metric_mining),
-                metric_ignore_index, config_.pair_decision_threshold);
-            correct += static_cast<int>(accuracy_count.correct);
-            total += static_cast<int>(accuracy_count.total);
-        }
+        label_str += "]";
+        spdlog::info("DEBUG Arrow: First label values: {}", label_str);
+    } else {
+        spdlog::error("DEBUG Arrow: Labels tensor is empty or invalid!");
     }
 
-    float final_loss = 0.0f;
-    if (regression_metrics) {
-        final_loss = FinalizeAggregatedLoss(
-            *loss_, val_loss, loss_weight_sum);
-    } else if (device_loss_sum_initialized) {
-        final_loss = ReadAccumulatedLoss(
-            device_loss_sum,
-            *loss_,
-            loss_weight_sum,
-            device_loss_weight_sum_initialized
-                ? &device_loss_weight_sum
-                : nullptr,
-            "TrainingExecutor::ReadValidationLoss");
-    }
-    if (batch_num > 0 && !std::isfinite(final_loss)) {
-        // As the sequence evaluation does: early stopping and the best model
-        // cannot use a NaN or infinite loss (TOFIX223 0.6).
-        throw std::runtime_error("the evaluation loss became " +
-                                 std::string(std::isnan(final_loss) ? "NaN" : "infinite") +
-                                 " (NaN / infinite values in the evaluation data, or a diverged model)");
-    }
-    float final_acc = total > 0 ? static_cast<float>(correct) / total : 0.0f;
-
-    if (batch_num > 0) {
-        spdlog::info(
-            "Arrow loader timing validation: batches={}, avg_fetch={:.2f} ms, max_fetch={:.2f} ms",
-            batch_num,
-            fetch_total_ms / static_cast<double>(batch_num),
-            fetch_max_ms);
-    }
-
-    return {final_loss, final_acc, regression.Mae(), regression.Rmse()};
-}
-
-void TrainingExecutor::RunValidationArrow(IBatcher& batcher) {
-    const auto evaluation = EvaluateArrowBatcher(batcher);
-
-    UpdateMetrics([evaluation](TrainingMetrics& m) {
-        m.val_loss = evaluation.loss;
-        m.val_accuracy = evaluation.accuracy;
-        m.val_mae = evaluation.mae;
-        m.val_rmse = evaluation.rmse;
-        m.has_validation_metrics = true;
-    });
+    // Debug predictions
+    const auto& pred_shape = predictions.Shape();
+    std::string pred_shape_str;
+    for (auto d : pred_shape) pred_shape_str += std::to_string(d) + " ";
+    spdlog::info("DEBUG Arrow: Predictions shape: [{}]", pred_shape_str);
 }
 
 } // namespace cyxwiz

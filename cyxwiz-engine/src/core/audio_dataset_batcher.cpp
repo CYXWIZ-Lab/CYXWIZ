@@ -1,7 +1,6 @@
 #include "audio_dataset_batcher.h"
 #include "batch_uploads.h"
-#include "classification_decision.h"
-#include "class_label_range.h"
+#include "training_batcher_setup.h"
 #include "cyxwiz/portable_random.h"
 #include <cyxwiz/error_codes.h>
 #include <spdlog/spdlog.h>
@@ -139,6 +138,7 @@ Batch AudioDatasetBatcher::GetNextBatch() {
     Batch batch = AssembleBatch(epoch_order_.data() + current_idx_, actual_size,
                                 current_phase_ == BatcherPhase::Train);
     current_idx_ += actual_size;
+    batch.last = IsEpochComplete();
     return batch;
 }
 
@@ -179,13 +179,13 @@ std::string AudioDatasetBatcher::SourceSampleName(size_t index) const {
                                      : std::string();
 }
 
-std::optional<std::vector<size_t>> AudioDatasetBatcher::TrainClassCounts() const {
-    if (!dataset_) return std::nullopt;
+std::vector<int> AudioDatasetBatcher::ClassesOf(BatcherPhase phase) const {
+    std::vector<int> classes;
+    if (!dataset_) return classes;
     const auto& labels = dataset_->Labels();
-    std::vector<size_t> counts;
-    for (const size_t index : Part(BatcherPhase::Train))
-        if (index < labels.size()) CountClass(counts, labels[index]);
-    return counts;
+    for (const size_t index : Part(phase))
+        if (index < labels.size()) classes.push_back(labels[index]);
+    return classes;
 }
 
 std::vector<std::string> AudioDatasetBatcher::ClassNames() const { return dataset_->GetClassNames(); }
@@ -198,13 +198,11 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
 
     std::vector<float> batch_data;
     batch_data.reserve(actual_size * sample_dim);
-    std::vector<float> batch_labels;
-
-    if (!scalar_label_mode_ && do_onehot_ && num_classes_ > 0) {
-        batch_labels.resize(actual_size * num_classes_, 0.0f);
-    } else {
-        batch_labels.reserve(actual_size);
-    }
+    if (!targets_)
+        throw std::runtime_error("AudioDatasetBatcher: the clips' labels have no target form: the run's role "
+                                 "transform was not set before the first batch");
+    std::vector<int> classes;
+    classes.reserve(actual_size);
 
     std::vector<std::pair<std::vector<float>, int>> samples(actual_size);
 
@@ -264,9 +262,6 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
         throw std::runtime_error("AudioDatasetBatcher: none of the " + std::to_string(actual_size) +
                                  " clips of this batch could be read (see the log for each file)");
     }
-    if (kept.size() < actual_size && !scalar_label_mode_ && do_onehot_ && num_classes_ > 0) {
-        batch_labels.assign(kept.size() * num_classes_, 0.0f);
-    }
 
     for (size_t k = 0; k < kept.size(); ++k) {
         const size_t i = kept[k];
@@ -302,12 +297,7 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
 
         batch_data.insert(batch_data.end(), features.begin(), features.end());
 
-        if (!scalar_label_mode_ && do_onehot_ && num_classes_ > 0) {
-            CheckClassLabelInWidth("AudioDatasetBatcher", label, num_classes_);
-            batch_labels[k * num_classes_ + static_cast<size_t>(label)] = 1.0f;
-        } else {
-            batch_labels.push_back(static_cast<float>(label));
-        }
+        classes.push_back(label);
     }
 
     const size_t used = kept.size();
@@ -319,13 +309,7 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
                                      batch_data.data());
     }
 
-    if (!scalar_label_mode_ && do_onehot_ && num_classes_ > 0) {
-        batch.labels = HostBatchTensor("AudioDatasetBatcher", "labels", {used, num_classes_}, batch_labels.data());
-    } else if (scalar_label_mode_) {
-        batch.labels = HostBatchTensor("AudioDatasetBatcher", "labels", {used, 1}, batch_labels.data());
-    } else {
-        batch.labels = HostBatchTensor("AudioDatasetBatcher", "labels", {used}, batch_labels.data());
-    }
+    batch.labels = ItemTargets(*targets_, classes, "AudioDatasetBatcher");
 
     // Clip numbers in the dataset: test results name the clips with them.
     batch.row_ids.clear();
@@ -338,11 +322,16 @@ void AudioDatasetBatcher::Reset() {
     // The current phase's part; only train batches are shuffled, so
     // validation and test metrics are reproducible across epochs.
     epoch_order_ = Part(current_phase_);
-    if (current_phase_ == BatcherPhase::Train && dataset_) dataset_->SetAugmentationRound(++augmentation_round_);
     if (current_phase_ == BatcherPhase::Train && pending_epoch_seed_) {
         rng_.seed(static_cast<std::mt19937::result_type>(*pending_epoch_seed_));
+        // The clips' augmentation draws from the epoch's seed too, so a
+        // resumed run replays them (a running round count could not)
+        augmentation_round_ = static_cast<uint32_t>(*pending_epoch_seed_ ^ (*pending_epoch_seed_ >> 32));
         pending_epoch_seed_.reset();
+    } else if (current_phase_ == BatcherPhase::Train) {
+        ++augmentation_round_;
     }
+    if (current_phase_ == BatcherPhase::Train && dataset_) dataset_->SetAugmentationRound(augmentation_round_);
     if (current_phase_ == BatcherPhase::Train && shuffle_) cyxwiz::portable::Shuffle(epoch_order_.begin(), epoch_order_.end(), rng_);
     current_idx_ = 0;
 }
@@ -350,8 +339,7 @@ void AudioDatasetBatcher::Reset() {
 void AudioDatasetBatcher::SetPhase(BatcherPhase phase) {
     current_phase_ = phase;
     // Caller is expected to call Reset() afterwards so the new epoch
-    // order picks up. The training executor's RunValidationArrow does
-    // exactly that.
+    // order picks up. The training executor's Evaluate does exactly that.
 }
 
 bool AudioDatasetBatcher::IsEpochComplete() const {
@@ -377,15 +365,12 @@ const std::vector<size_t>& AudioDatasetBatcher::Part(BatcherPhase phase) const {
     return phase == BatcherPhase::Val ? val_indices_ : phase == BatcherPhase::Test ? test_indices_ : train_indices_;
 }
 
-void AudioDatasetBatcher::SetNormalization(float mean, float std_dev) {
-    norm_mean_ = mean;
-    norm_std_ = (std_dev > 0.0f) ? std_dev : 1.0f;
+void AudioDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
+    targets_ = transform;
+    if (!transform.normalize) return;
+    norm_mean_ = transform.norm_mean;
+    norm_std_ = (transform.norm_std > 0.0f) ? transform.norm_std : 1.0f;
     do_normalize_ = true;
-}
-
-void AudioDatasetBatcher::SetOneHotEncoding(size_t num_classes) {
-    num_classes_ = num_classes;
-    do_onehot_ = true;
 }
 
 void AudioDatasetBatcher::SetFlatten(bool flatten) {
@@ -394,23 +379,24 @@ void AudioDatasetBatcher::SetFlatten(bool flatten) {
 
 SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config) {
     return {config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
-            static_cast<uint32_t>(config.split_seed)};
+            static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle};
 }
 
 std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(const DataRegistry::AudioDatasetEntry& entry,
                                                               const TrainingConfiguration& config, int batch_size,
-                                                              const SampleSplitSettings& split) {
+                                                              const SampleSplitSettings& split,
+                                                              std::shared_ptr<const LabelPolicy>* run_labels) {
     auto batcher = std::make_shared<AudioDatasetBatcher>(entry, config.audio_preprocessing, batch_size, split,
                                                          config.shuffle, config.num_workers,
                                                          static_cast<uint32_t>(config.dataloader_seed));
     batcher->SetDropLast(config.drop_last);
-    if (config.preprocessing.has_normalization)
-        batcher->SetNormalization(config.preprocessing.norm_mean, config.preprocessing.norm_std);
-    if (UsesScalarBinaryTargets(config.loss_type)) {
-        batcher->SetScalarLabelMode(true);
-    } else if (config.preprocessing.has_onehot && config.preprocessing.num_classes > 0) {
-        batcher->SetOneHotEncoding(config.preprocessing.num_classes);
+    std::shared_ptr<const LabelPolicy> labels;
+    if (run_labels) {
+        if (!*run_labels) *run_labels = ItemLabelPolicy(config, batcher->ClassesOf(BatcherPhase::Train),
+                                                        batcher->ClassNames());
+        labels = *run_labels;
     }
+    batcher->SetRoleTransform(ItemRoleTransform(config, labels, batcher->ClassNames(), "audio"));
     return batcher;
 }
 

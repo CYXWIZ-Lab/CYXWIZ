@@ -28,8 +28,8 @@ Binary cross-entropy loss for probability predictions.
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Predictions** | Tensor | Yes | 1 | Predicted probabilities |
-| **Targets** | Labels | Yes | 1 | Same-shaped binary Float32 targets |
+| **Predictions** | Tensor | Yes | 1 | Probabilities 0..1, one per row: put a Sigmoid right before the loss. Raw scores (a layer, Tanh, ReLU) and log-probabilities are refused when the graph compiles; for raw scores use BCE with Logits |
+| **Targets** | Labels | Yes | 1 | Binary targets, one per row: a label column of 0 / 1 (or probabilities between 0 and 1) is read as it is; exactly two other whole values (1 / 2, -1 / +1) are numbered 0 and 1 in number order; two texts (no / yes) in sorted order. Anything else (a third value, a value outside 0..1 that is not one of two whole values) stops the run naming the values (PyTorch's BCE refuses a target outside [0, 1]) |
 
 ## Outputs
 
@@ -79,5 +79,5 @@ Use BCEWithLogits for better numerical stability.
 
 ## Tips
 
-- Input must be in (0,1) - apply Sigmoid first.
+- Input must be in (0,1): put a Sigmoid right before it; raw scores are refused.
 - Prefer BCEWithLogits in practice.

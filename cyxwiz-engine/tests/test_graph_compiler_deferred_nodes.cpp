@@ -248,6 +248,63 @@ void CheckLabelMadeBySteps(const gui::MLNode& source,
           "without a pipeline-run step a missing label is reported as before");
 }
 
+// A Weight column weighs no rows yet (TOFIX242 2.1g): Compile warns, on the
+// Data Input, naming the column; an ID column (also kept out) is not warned.
+// Its own function: main's frame is near the stack limit.
+// No layer guesses a label by a column's name (TOFIX242 2.3c, Q8 / Q12).
+// `unlabelled`: a Data Input whose Label column is "(none)" (an empty
+// label_column) over a table with a `class` column. With a loss on the graph
+// the compile stops and names the fix (it once took `class`, with a note);
+// with no loss nothing needs a label, and none is taken. Its own function:
+// main's frame is near the stack limit.
+void CheckNoLabelIsNoLabel(const gui::MLNode& unlabelled, const gui::MLNode& dense, const gui::MLNode& loss,
+                           const gui::MLNode& optimizer, const std::vector<gui::NodeLink>& links) {
+    cyxwiz::GraphCompiler compiler;
+    auto config = compiler.Compile({unlabelled, dense, loss, optimizer}, links, true);
+    Check(!config.is_valid && HasIssueCode(config, cyxwiz::errors::Data::RequiredLabelColumnMissing),
+          "a loss with Label (none) is a compile error, though the table has a `class` column");
+    Check(config.dataset_roles.train.label_column.empty() &&
+              config.target.origin != cyxwiz::TargetOrigin::DatasetColumn && config.target.primary_column.empty(),
+          "the `class` column is not taken as the label: '" + config.dataset_roles.train.label_column + "'");
+    Check(HasIssueText(config, cyxwiz::IssueLevel::Error, "pick a Label column on the Data Input") &&
+              HasIssueText(config, cyxwiz::IssueLevel::Error, "Data Split"),
+          "the error names the fix: a Label column on the Data Input or the Data Split");
+    Check(!HasIssueText(config, "Auto-resolved label column"), "no label is resolved by its name");
+
+    // The same input with no loss: nothing needs a label.
+    const std::vector<gui::NodeLink> to_dense = {links.front()};
+    const auto no_loss = compiler.Compile({unlabelled, dense}, to_dense, true);
+    Check(!no_loss.target.required_by_objective &&
+              !HasIssueCode(no_loss, cyxwiz::errors::Data::RequiredLabelColumnMissing),
+          "without a loss, Label (none) is not an error");
+    Check(no_loss.dataset_roles.train.label_column.empty() && no_loss.target.primary_column.empty() &&
+              !HasIssueText(no_loss, "Auto-resolved label column"),
+          "without a loss the graph has no label: '" + no_loss.dataset_roles.train.label_column + "'");
+}
+
+void CheckWeightColumnWarned(const gui::MLNode& source, const std::vector<gui::MLNode>& to_model,
+                             const std::vector<gui::NodeLink>& links) {
+    cyxwiz::GraphCompiler compiler;
+    const auto compile = [&](const std::string& roles) {
+        auto data = source;
+        data.parameters["column_roles"] = roles;
+        std::vector<gui::MLNode> nodes{data};
+        nodes.insert(nodes.end(), to_model.begin(), to_model.end());
+        return compiler.Compile(nodes, links, true);
+    };
+    auto config = compile(R"({"sensor_b": "weight"})");
+    bool warned = false;
+    for (const auto& issue : config.issues)
+        warned |= issue.level == cyxwiz::IssueLevel::Warning && issue.node_id == source.id &&
+                  issue.error_code == std::string(cyxwiz::errors::Compiler::WeightColumnUnused) &&
+                  issue.message.find("The Weight column 'sensor_b' is not used in training yet") != std::string::npos;
+    Check(warned, "a Weight column is warned as not used in training yet (CW-C-0208)");
+    Check(config.is_valid && config.input_size == 1, "a Weight column still compiles, kept out of the features");
+    config = compile(R"({"sensor_b": "id"})");
+    Check(config.is_valid && !HasIssueCode(config, cyxwiz::errors::Compiler::WeightColumnUnused),
+          "an ID column is kept out without the Weight warning");
+}
+
 // A series with only its date and its value (the airline starter: Month,
 // Passengers): the Time Series Window builds the features from the value, so
 // the tabular "no numeric feature columns" check must not refuse it; the same
@@ -604,6 +661,27 @@ int main() {
               HasIssueText(downstream_config,
                            "must be the final preprocessing output"),
           "sparse output must reject downstream Arrow materializers at compile time");
+
+    // A Text Tokenizer's token table is padded at the end with its pad_value:
+    // the run counts each row's real tokens from it (TOFIX242 2.5d). Its
+    // causal windows are batched as sequences, which count their own.
+    auto padded_tokenizer = tokenizer;
+    padded_tokenizer.parameters["pad_value"] = "3";
+    const std::vector<gui::NodeLink> tokenizer_links = {
+        Link(1, 1, 101, 10, 1001), Link(3, 10, 1002, 2, 201), Link(4, 2, 202, 4, 401),
+        Link(5, 1, 102, 4, 402),   Link(6, 4, 403, 5, 501),
+    };
+    const auto token_config =
+        compiler.Compile({data, padded_tokenizer, dense, loss, optimizer}, tokenizer_links, true);
+    Check(token_config.token_padding && token_config.token_padding->pad_id == 3,
+          "a Text Tokenizer's table gives the run its pad id (3) for the rows' lengths");
+    padded_tokenizer.parameters["output_mode"] = "causal_windows";
+    const auto window_config =
+        compiler.Compile({data, padded_tokenizer, dense, loss, optimizer}, tokenizer_links, true);
+    Check(!window_config.token_padding, "a Text Tokenizer's causal windows give no table pad id");
+    const auto plain_config = compiler.Compile({data, dense, loss, optimizer}, {
+        Link(3, 1, 101, 2, 201), Link(4, 2, 202, 4, 401), Link(5, 1, 102, 4, 402), Link(6, 4, 403, 5, 501)}, true);
+    Check(!plain_config.token_padding, "a graph without a tokenizer has no token padding");
 
     // Truncated SVD reads the sparse features and gives dense columns
     // (TOFIX129 D9): the path after it is a table, not a sparse batch.
@@ -1025,22 +1103,33 @@ int main() {
                         cyxwiz::errors::Compiler::UnsupportedTrainingNode),
           "bidirectional LSTM must not carry the unsupported-node code");
 
+    // Dropout between stacked layers, PyTorch's rules: trained with two
+    // layers; one layer has nothing to drop (a warning); 1 or more refused.
     recurrent.parameters["bidirectional"] = "false";
     recurrent.parameters["dropout"] = "0.1";
+    recurrent.parameters["num_layers"] = "2";
     nodes = {data, recurrent, loss, optimizer};
     config = compiler.Compile(nodes, links, true);
-    Check(!config.is_valid &&
-              HasIssueText(config, "not wired through the Engine sequential module"),
-          "nonzero LSTM dropout should fail closed instead of being ignored");
+    Check(config.is_valid && !HasIssueText(config, "dropout"),
+          "LSTM dropout 0.1 over 2 layers compiles without a word");
+
+    recurrent.parameters["num_layers"] = "1";
+    nodes = {data, recurrent, loss, optimizer};
+    config = compiler.Compile(nodes, links, true);
+    Check(config.is_valid && HasIssueText(config, "with 1 layer it does nothing"),
+          "LSTM dropout with 1 layer compiles with a warning that it does nothing");
 
     recurrent.type = gui::NodeType::GRU;
     recurrent.parameters["bidirectional"] = "true";
+    recurrent.parameters["dropout"] = "1.0";
+    recurrent.parameters["num_layers"] = "2";
     nodes = {data, recurrent, loss, optimizer};
     config = compiler.Compile(nodes, links, true);
     Check(!config.is_valid &&
-              HasIssueText(config, "not wired through the Engine sequential module") &&
+              HasIssueText(config, "dropout must be a number from 0 up to (not including) 1") &&
               !HasIssueText(config, "reverse-direction backward gradients"),
-          "bidirectional GRU should preserve its supported directionality but reject ignored dropout");
+          "bidirectional GRU dropout 1.0 is refused (PyTorch's range is 0 <= p < 1)");
+    recurrent.parameters["num_layers"] = "1";
 
     recurrent.type = gui::NodeType::LSTM;
     recurrent.parameters["bidirectional"] = "false";
@@ -1315,7 +1404,6 @@ int main() {
     sequence_builder.parameters["sentence_id_column"] = "sentence_id";
     sequence_builder.parameters["max_sequence_length"] = "8";
     sequence_builder.parameters["ignore_index"] = "-100";
-    sequence_builder.parameters["create_attention_mask"] = "true";
 
     nodes = {data, sequence_builder, dense, loss, optimizer};
     links = {
@@ -1341,8 +1429,6 @@ int main() {
           "first-class NERSequenceBuilder should capture tag column");
     Check(config.sequence_batch.sentence_id_column == "sentence_id",
           "first-class NERSequenceBuilder should capture sentence id column");
-    Check(config.sequence_batch.create_attention_mask,
-          "first-class NERSequenceBuilder should capture attention mask setting");
     Check(config.sequence_batch.max_sequence_length == 8,
           "first-class NERSequenceBuilder should capture max sequence length");
     Check(config.sequence_batch.ignore_index == -100,
@@ -2259,11 +2345,37 @@ int main() {
     binary_dense.parameters["units"] = "1";
     nodes = {data, binary_dense, binary_loss, optimizer};
 
+    // BCE Loss takes probabilities: one raw score is refused (TOFIX242 2.7a;
+    // PyTorch refuses an input outside [0, 1]).
     config = compiler.Compile(nodes, links, true);
+    Check(!config.is_valid && HasIssueText(config, cyxwiz::IssueLevel::Error, "BCE Loss takes probabilities"),
+          "BCE loss on one raw score is refused, naming the Sigmoid it needs");
+    Check(!HasIssueText(config, "requires a single prediction output"),
+          "BCE loss on one raw score reports no output-size mismatch");
+
+    auto binary_sigmoid = Node(15,
+                               gui::NodeType::Sigmoid,
+                               "Binary Sigmoid",
+                               {Pin(1501, gui::PinType::Tensor, "Input", true)},
+                               {Pin(1502, gui::PinType::Tensor, "Output", false)});
+    const std::vector<gui::NodeLink> sigmoid_links = {
+        Link(1, 1, 101, 2, 201),
+        Link(2, 2, 202, 15, 1501),
+        Link(3, 15, 1502, 14, 1401),
+        Link(4, 1, 102, 14, 1402),
+        Link(5, 14, 1403, 5, 501),
+    };
+    config = compiler.Compile({data, binary_dense, binary_sigmoid, binary_loss, optimizer}, sigmoid_links, true);
     Check(config.is_valid,
           "BCE loss with one prediction output should compile");
     Check(!HasIssueText(config, "requires a single prediction output"),
           "BCE loss should not report output-size mismatch for one output");
+
+    // The graphs below read one raw score: BCE with Logits, the loss that
+    // takes it.
+    binary_loss.type = gui::NodeType::BCEWithLogits;
+    config = compiler.Compile({data, binary_dense, binary_loss, optimizer}, links, true);
+    Check(config.is_valid, "BCE with Logits on one raw score compiles");
 
     std::shared_ptr<arrow::Array> sensor_a;
     std::shared_ptr<arrow::Array> sensor_b;
@@ -2290,6 +2402,39 @@ int main() {
     cyxwiz::DataRegistry::Instance().RegisterArrowTable(
         schema_contract_table, "compiler_schema_contract");
 
+    {
+        // A text Data Input names its label in text_label_column only (the
+        // starters and the dialog's text Label column): it is the graph's
+        // label, read from the raw table, so a Text Tokenizer's y is found
+        // as the label at run time (it was no label: y trained as a feature).
+        arrow::StringBuilder texts, statuses;
+        for (const char* t : {"calm day", "bad night", "fine"}) (void)texts.Append(t);
+        for (const char* s : {"Normal", "Anxiety", "Normal"}) (void)statuses.Append(s);
+        std::shared_ptr<arrow::Array> text_array, status_array;
+        (void)texts.Finish(&text_array);
+        (void)statuses.Finish(&status_array);
+        cyxwiz::DataRegistry::Instance().RegisterArrowTable(
+            arrow::Table::Make(arrow::schema({arrow::field("statement", arrow::utf8()),
+                                              arrow::field("status", arrow::utf8())}),
+                               {text_array, status_array}),
+            "compiler_text_label");
+        auto text_label_data = data;
+        text_label_data.parameters["dataset_name"] = "compiler_text_label";
+        text_label_data.parameters["file_category"] = "text";
+        text_label_data.parameters["text_column"] = "statement";
+        text_label_data.parameters["text_label_column"] = "status";
+        const auto text_config = compiler.Compile({text_label_data, binary_dense, binary_loss, optimizer}, links, true);
+        Check(text_config.dataset_roles.train.label_column == "status" &&
+                  text_config.target.origin == cyxwiz::TargetOrigin::DatasetColumn &&
+                  text_config.target.primary_column == "status",
+              "a text Data Input's text_label_column is the graph's label (got '" +
+                  text_config.dataset_roles.train.label_column + "')");
+        // Its features come from the Text Tokenizer, not the raw table's
+        // number columns (a table of texts has none).
+        Check(!HasIssueText(text_config, "no numeric feature columns"),
+              "a text table's features are not counted from its raw columns");
+    }
+
     const std::string schema_contract_name = "compiler_schema_contract";
     const std::string parquet_contract_name =
         schema_contract_name + "_parquet";
@@ -2315,18 +2460,22 @@ int main() {
     auto schema_data = data;
     schema_data.parameters["dataset_name"] = "compiler_schema_contract";
     schema_data.parameters["file_category"] = "tabular";
+    // Label "(none)": no label, never the `class` column by its name.
     schema_data.parameters["label_column"] = "";
+    CheckNoLabelIsNoLabel(schema_data, binary_dense, binary_loss, optimizer, links);
+    // The chosen label compiles.
+    schema_data.parameters["label_column"] = "class";
     nodes = {schema_data, binary_dense, binary_loss, optimizer};
     config = compiler.Compile(nodes, links, true);
     Check(config.is_valid,
-          "a registered tabular schema with a conventional label should compile");
+          "a registered tabular schema with its label chosen should compile");
     Check(config.input_size == 2 && config.input_shape == std::vector<size_t>{2},
           "compiler input width must match the two numeric batch features");
-    Check(config.dataset_roles.train.label_column == "class",
-          "compiler should auto-resolve the tabular class label");
-    Check(!HasIssueText(config, cyxwiz::IssueLevel::Warning,
-                        "No label column selected"),
-          "an auto-resolved schema label should not emit the missing-label warning");
+    Check(config.dataset_roles.train.label_column == "class" && config.target.primary_column == "class",
+          "the compiled label is the chosen `class` column");
+    Check(!HasIssueText(config, "Auto-resolved label column"),
+          "a chosen label is not reported as resolved by its name");
+    CheckWeightColumnWarned(schema_data, {binary_dense, binary_loss, optimizer}, links);
 
     auto generated_target_table = arrow::Table::Make(
         arrow::schema({arrow::field("MT_320", arrow::float32())}),
@@ -2926,6 +3075,8 @@ int main() {
     auto parquet_stratified_data = data;
     parquet_stratified_data.parameters["dataset_name"] =
         parquet_contract_name;
+    // The table's label is chosen (no column is taken by its name).
+    parquet_stratified_data.parameters["label_column"] = "class";
     nodes = {parquet_stratified_data, stratified_split, balanced_loader,
              dense, weighted_loss, optimizer};
     config = compiler.Compile(nodes, links, true);

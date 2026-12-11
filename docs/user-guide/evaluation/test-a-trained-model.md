@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: evaluation
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-10
 related:
   - test-results.md
   - threshold-and-calibration.md
@@ -52,17 +52,73 @@ test still reads the part the model never saw. A checkpoint from an older
 Engine that has no split recorded is tested with the graph's current split.
 
 Image and audio graphs test their Data Split's test part through the same
-image steps as training. Each image's file is kept with its result.
+image steps as training. Each image's file is kept with its result. An
+audio dataset wired to the Test input must have the training dataset's
+classes, in the same order: Run Test refuses one with other classes and
+names it, as training does.
+
+Run Test reads its data the way Train does: from the dataset the model
+trained on (its prepared table when steps before the Data Split made one),
+through the same batchers, for every kind of data Train reads (tables in
+memory or on disk, sparse features, images, audio, token windows). A dataset
+that was registered without a Data Input is refused by name, as Train
+refuses it: load its file through a Data Input and Apply it.
+
+Its loss, accuracy, MAE and RMSE are worked out as the run's own validation
+and test figures are: the loss weighs each batch by its rows (a short last
+batch counts for its rows, not as a whole batch), so Run Test on the rows the
+run left out shows the test loss and accuracy the Training Dashboard showed
+for them.
 
 A graph with branches (Split, Add, Concatenate) is tested like any other:
 the model it trained in this session is the one tested.
+
+## The trained run's classes and weights
+
+A model trained in this session is tested with what its run worked out from
+its Train rows: which class each label value is (texts, or numbers such as
+1, 2, 3, numbered from 0), the class names, and a Cross Entropy loss's class
+weights (`class_weight = balanced`). Run Test on a balanced graph therefore
+shows the test loss the Training Dashboard showed for the same rows. Manual
+class weights are read from the loss settings the model trained with.
+
+A Test dataset on the Data Split's Test input, and the rows each
+cross-validation fold scores, are read with the model's classes: a Test
+table that holds only the classes `2` and `3` of a run trained on `1`, `2`
+and `3` is read as the run's second and third class, not numbered again
+from 0.
+
+Run Test refuses a graph that changed since the model trained in a way that
+changes what the test scores: the loss or its settings (the class weight
+mode, for example), the output width (the last layer's units, the One-Hot
+node's count), a batch mix (mixup, cutmix), the Normalize node's settings or
+the Data Input's column roles. The message names the change, for example
+*The graph changed since training (the loss is now NLL; the model trained
+with CrossEntropy). Train again, or load the matching checkpoint.* It also
+refuses when the training data's Train rows now give other classes than the
+model trained on (*the training data changed since training*), naming both.
+
+A checkpoint keeps the run's classes, their numbering and its class weights
+(`preparation.json`, see [Checkpoints](../../reference/user-files.md#checkpoints)):
+for a model loaded with **Load Checkpoint for Testing**, Run Test reads them
+from it, as for a model trained in this session, and refuses a graph whose
+targets, Normalize or excluded columns changed since (*The graph changed
+since the checkpoint was trained (the Normalize node's settings changed).
+Load a checkpoint of this graph, or train again.*). A checkpoint from an
+older Engine (a `metadata.json` folder) keeps none: Run Test works them out
+again from the training data's Train rows, as training did, and the log says
+so. With the same data they are the run's own.
 
 ## Test a saved checkpoint
 
 1. Choose **Train > Test > Load Checkpoint for Testing...**. A folder picker
    opens in the project's `checkpoints` folder, listing each training run
    (`train-<id>`).
-2. Pick a run (its best checkpoint is used) or a checkpoint folder.
+2. Pick a run (its best checkpoint is used) or a checkpoint folder: a best
+   or a resume checkpoint, or a checkpoint from an older Engine, which opens
+   read only (its weights, Data Split, tokenizer and kept decision). A
+   checkpoint from an older Engine whose BatchNorm layers did not save their
+   running statistics is refused with that reason: train the model again.
 3. The Engine builds the graph's own model and loads the checkpoint into
    it. The graph on the canvas must compile with its Data Inputs applied;
    otherwise the load stops and lists what to fix.
@@ -118,6 +174,11 @@ Confusion Matrix, ROC / AUC and PR Curve windows) into Data Studio's
 **The test failed**: Results > Test shows the reason above the last
 successful results; a failed run is never compared against. Background
 Tasks shows the failed task, and `engine_log.txt` has the details.
+
+**The loss is infinite or NaN**: a diverged model's loss is shown as it is,
+with a warning in the **Console**; the test is not failed. A model whose
+outputs themselves hold NaN or infinite values is refused with that reason,
+as in training: no class can be read from them.
 
 ## Related
 

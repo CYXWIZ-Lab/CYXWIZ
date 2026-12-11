@@ -36,13 +36,13 @@ flowchart LR
 | On | Who runs it |
 | --- | --- |
 | Every layer, by default | ArrayFire on the chosen device |
-| RNN / LSTM / GRU on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` |
+| RNN / LSTM / GRU on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` (a stacked one-direction layer with dropout: ArrayFire, which drops between its layers; a layer reading padded token rows' lengths: ArrayFire, the provider runs whole sequences) |
 | Conv2D on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` |
 | Conv2D on an OpenCL GPU (its backward up to 8,192 weights) | `cyxwiz.opencl-cell` |
-| RNN / LSTM / GRU on an OpenCL GPU | `cyxwiz.opencl-cell` |
-| Attention (MultiHeadAttention with a causal or no mask, a decoder block's self-attention) on CUDA | `cyxwiz.nvidia-cublas-cell` |
-| Attention on an OpenCL GPU | `cyxwiz.opencl-cell` |
-| Attention on oneAPI | `cyxwiz.oneapi-sycl-attention` |
+| RNN / LSTM / GRU on an OpenCL GPU | `cyxwiz.opencl-cell` (with dropout and padded token rows as on CUDA) |
+| Attention (MultiHeadAttention with a causal or no mask, a decoder block's self-attention) on CUDA | `cyxwiz.nvidia-cublas-cell` (over padded token rows too: the kernels stop each row's keys at its length) |
+| Attention on an OpenCL GPU | `cyxwiz.opencl-cell` (padded keys as on CUDA) |
+| Attention on oneAPI | `cyxwiz.oneapi-sycl-attention` (attention over padded token rows' keys: ArrayFire's masked path on the device, until the kernel is checked on a oneAPI device; Compile's placement says so) |
 | PPO's networks (Dense + activations, up to 256 units), its sampling, loss and GAE on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` |
 | Reinforcement learning networks (Dense + activations, up to 512 units), PPO's sampling, loss and advantages (GAE), on an OpenCL GPU | `cyxwiz.opencl-cell` |
 | The Adam step (plain Adam, in graph training and in reinforcement learning): every weight tensor of a step in one launch, with the gradient clip | `cyxwiz.nvidia-cublas-cell` on CUDA; `cyxwiz.opencl-cell` on an OpenCL GPU |

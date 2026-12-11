@@ -126,8 +126,11 @@ Each refusal is reported on the scheduler node:
 - `step_size`, `T_max` and `warmup_epochs` are whole numbers of at least 1;
   `start_factor` is above 0 and at most 1.
 
-Resume checkpoints store the scheduler's state, so a resumed run continues
-the schedule where it stopped. The PyTorch code export writes the scheduler
+Resume checkpoints store the scheduler's state (`scheduler.json`, with how
+many epochs and optimizer steps it has counted), so a resumed run continues
+the schedule where it stopped. A checkpoint from a run without a scheduler
+cannot resume a run that has one ([checkpoints](../../user-files.md#checkpoints)).
+The PyTorch code export writes the scheduler
 and steps it once per epoch (`scheduler.step(val_loss)` for Reduce LR). The
 learning rate after every epoch is checked against torch's for each node,
 including Reduce LR on the run's own validation losses and a resumed run.

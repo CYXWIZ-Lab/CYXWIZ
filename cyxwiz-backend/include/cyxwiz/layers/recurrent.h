@@ -4,11 +4,13 @@
 
 #include "cyxwiz/api_export.h"
 #include "cyxwiz/layers/layer_base.h"
+#include "cyxwiz/sequence_lengths.h"
 #include "cyxwiz/tensor.h"
 
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -21,8 +23,9 @@ namespace cyxwiz {
 // the feature axis, forward first (PyTorch). Parameter keys: layer{L}_W_ih ...
 // and, when bidirectional, layer{L}_W_ih_reverse ...; gradients under
 // layer{L}_grad_W_ih (+ _reverse). Final states h_n / c_n are
-// [layers * directions, batch, hidden]: index L is level L forward, index
-// num_layers + L its reverse.
+// [layers * directions, batch, hidden] in PyTorch's order: index 2L is level
+// L forward, 2L + 1 its reverse (unidirectional: index L); SetHiddenState /
+// SetCellState read an initial state in the same order.
 class CYXWIZ_API LSTMLayer : public Layer {
 public:
     LSTMLayer(int input_size, int hidden_size, int num_layers = 1,
@@ -44,6 +47,15 @@ public:
     void SetCellState(const Tensor& c0);
     Tensor GetHiddenState() const { return h_n_; }
     Tensor GetCellState() const { return c_n_; }
+    // Each row's real steps for the next Forward only: a batch-first input
+    // padded at the end gives each row PyTorch's packed result
+    // (pack_padded_sequence): the row's state is frozen past its length (the
+    // pads never step it), outputs past the length are 0, h_n (and c_n) are
+    // the states after its last real step, the reverse
+    // direction reads the row reversed within its length; Backward goes
+    // through the same steps. Null: every step is real. A Forward with
+    // lengths runs on ArrayFire (the providers run whole sequences).
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
 
     int GetInputSize() const { return input_size_; }
     int GetHiddenSize() const { return hidden_size_; }
@@ -59,6 +71,9 @@ private:
     bool batch_first_;
     bool bidirectional_;
     float dropout_;
+    // SetSequenceLengths' lengths, and the ones the last Forward used.
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::shared_ptr<const SequenceLengths> forward_lengths_;
 
     // Unidirectional weights and gradients, one entry per layer.
     std::vector<Tensor> W_ih_;
@@ -110,9 +125,10 @@ private:
 
 // Vanilla (Elman) RNN on ArrayFire: h_t = act(W_ih x_t + b_ih + W_hh h_{t-1}
 // + b_hh), act in {tanh, relu}. Batch-first [batch, seq, features], returns
-// the full hidden sequence. Same routing and bidirectional composition as
-// LSTMLayer (native provider for a unidirectional layer where one serves the
-// exact shape, else the ArrayFire recurrence). Keys layer{L}_W_ih ... (+
+// the full hidden sequence. Same routing, bidirectional composition and
+// dropout as LSTMLayer (native provider for a unidirectional layer where one
+// serves the exact shape, else the ArrayFire recurrence; dropout on every
+// level's output but the last, while training, as PyTorch's nn.RNN). Keys layer{L}_W_ih ... (+
 // _reverse), gradients layer{L}_grad_W_ih ...; h_n is
 // [layers * directions, batch, hidden], index 2L level L forward, 2L + 1 its
 // reverse (unidirectional: index L).
@@ -120,7 +136,7 @@ class CYXWIZ_API RNNLayer : public Layer {
 public:
     RNNLayer(int input_size, int hidden_size, int num_layers = 1,
              bool batch_first = true, bool bidirectional = false,
-             const std::string& nonlinearity = "tanh");
+             const std::string& nonlinearity = "tanh", float dropout = 0.0f);
     ~RNNLayer() override;
     RNNLayer(const RNNLayer&) = delete;
     RNNLayer& operator=(const RNNLayer&) = delete;
@@ -133,12 +149,22 @@ public:
 
     void ResetState();
     Tensor GetHiddenState() const { return h_n_; }
+    // Each row's real steps for the next Forward only: a batch-first input
+    // padded at the end gives each row PyTorch's packed result
+    // (pack_padded_sequence): the row's state is frozen past its length (the
+    // pads never step it), outputs past the length are 0, h_n (and c_n) are
+    // the states after its last real step, the reverse
+    // direction reads the row reversed within its length; Backward goes
+    // through the same steps. Null: every step is real. A Forward with
+    // lengths runs on ArrayFire (the providers run whole sequences).
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
 
     int GetInputSize() const { return input_size_; }
     int GetHiddenSize() const { return hidden_size_; }
     int GetNumLayers() const { return num_layers_; }
     bool IsBidirectional() const { return bidirectional_; }
     bool UsesTanh() const { return use_tanh_; }
+    float GetDropout() const { return dropout_; }
 
 private:
     int input_size_;
@@ -146,6 +172,10 @@ private:
     int num_layers_;
     bool bidirectional_;
     bool use_tanh_;
+    float dropout_;
+    // SetSequenceLengths' lengths, and the ones the last Forward used.
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::shared_ptr<const SequenceLengths> forward_lengths_;
 
     std::vector<Tensor> W_ih_;
     std::vector<Tensor> W_hh_;
@@ -159,7 +189,9 @@ private:
     // Bidirectional: one forward and one reverse child per level.
     std::vector<std::unique_ptr<RNNLayer>> forward_levels_;
     std::vector<std::unique_ptr<RNNLayer>> reverse_levels_;
-    std::vector<Tensor> dropout_masks_;  // always empty: RNN has no dropout
+    // Inter-level dropout keep masks of the last training Forward, reused
+    // by Backward.
+    std::vector<Tensor> dropout_masks_;
 
     Tensor h_n_;
     Tensor cached_input_;
@@ -206,6 +238,15 @@ public:
     void ResetState();
     void SetHiddenState(const Tensor& h0);
     Tensor GetHiddenState() const { return h_n_; }
+    // Each row's real steps for the next Forward only: a batch-first input
+    // padded at the end gives each row PyTorch's packed result
+    // (pack_padded_sequence): the row's state is frozen past its length (the
+    // pads never step it), outputs past the length are 0, h_n (and c_n) are
+    // the states after its last real step, the reverse
+    // direction reads the row reversed within its length; Backward goes
+    // through the same steps. Null: every step is real. A Forward with
+    // lengths runs on ArrayFire (the providers run whole sequences).
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
 
     int GetInputSize() const { return input_size_; }
     int GetHiddenSize() const { return hidden_size_; }
@@ -221,6 +262,9 @@ private:
     bool batch_first_;
     bool bidirectional_;
     float dropout_;
+    // SetSequenceLengths' lengths, and the ones the last Forward used.
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::shared_ptr<const SequenceLengths> forward_lengths_;
 
     std::vector<Tensor> W_ih_;
     std::vector<Tensor> W_hh_;

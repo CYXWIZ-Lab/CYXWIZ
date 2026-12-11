@@ -4283,7 +4283,7 @@ int main(int argc, char** argv) {
         R"(","type":"csv","has_header":"true"}},)"
         R"({"id":1441,"type":"NERSequenceBuilder","name":"NER Sequences","parameters":{)"
         R"("token_column":"tokens","pos_column":"pos_tags","tag_column":"ner_tags",)"
-        R"("max_sequence_length":"4","ignore_index":"-100","create_attention_mask":"true"}})"
+        R"("max_sequence_length":"4","ignore_index":"-100"}})"
         R"(],"links":[{"start_node":1440,"end_node":1441}]})";
     cyxwiz::PipelineExecutor ner_sequence_builder_executor;
     Check(ner_sequence_builder_executor.ExecutePipeline(
@@ -4301,8 +4301,9 @@ int main(int argc, char** argv) {
     Check(ReadStringValue(ner_sequence_table, "attention_mask", 0) ==
               "1 1 0 0",
           "NERSequenceBuilder should pad attention masks to max_sequence_length");
-    Check(ReadNumericValue(ner_sequence_table, "sequence_length", 0) == 4.0,
-          "NERSequenceBuilder should report padded sequence length");
+    Check(ReadNumericValue(ner_sequence_table, "sequence_length", 0) == 2.0,
+          "NERSequenceBuilder reports the sentence's real tokens (2 in 4 slots), as the batcher counts them: " +
+              std::to_string(ReadNumericValue(ner_sequence_table, "sequence_length", 0)));
 
     const fs::path bad_ner_sequence_csv_path =
         fs::temp_directory_path() / "cyxwiz_pipeline_executor_bad_ner_sequence.csv";
@@ -8381,7 +8382,7 @@ int main(int argc, char** argv) {
     // Test Evaluation (TOFIX157): a test's per-row table through a Data Input
     // (a kept test) gives the Test Results panel's figures on four outputs.
     {
-        const fs::path rows_path = fs::temp_directory_path() / "cyxwiz_tofix157_kept_test.csv";
+        const fs::path rows_path = fs::temp_directory_path() / "cyxwiz_kept_rows_test.csv";
         {
             std::ofstream csv(rows_path, std::ios::binary | std::ios::trunc);
             csv << "row_id,true_class,predicted_class,confidence\n"

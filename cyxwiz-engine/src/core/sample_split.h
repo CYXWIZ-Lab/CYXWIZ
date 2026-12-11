@@ -21,6 +21,9 @@ struct SampleSplitSettings {
     float test = 0.1f;
     bool stratified = true;
     uint32_t seed = 42;
+    // The Data Split's Shuffle: a seeded draw; off, the samples fill Train,
+    // then Validation, then Test in set order (each class when stratified).
+    bool shuffle{true};
 };
 
 struct SampleSplitParts {
@@ -46,7 +49,8 @@ inline SampleSplitParts SplitSamples(const std::vector<size_t>& usable, const st
         }
     }
     const auto partitions =
-        AssignSplitPartitions(usable.size(), class_of_row, split.train, split.val, split.test, true, split.seed);
+        AssignSplitPartitions(usable.size(), class_of_row, split.train, split.val, split.test, split.shuffle,
+                              split.seed);
     SampleSplitParts parts;
     for (size_t row = 0; row < usable.size(); ++row) {
         auto& part = partitions[row] == 0 ? parts.train : partitions[row] == 1 ? parts.val : parts.test;

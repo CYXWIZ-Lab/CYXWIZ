@@ -1,13 +1,16 @@
 #include "parquet_arrow_batcher.h"
 #include "batch_uploads.h"
 
+#include "data_budget.h"
 #include "label_column_resolver.h"
+#include "label_vocabulary.h"
 #include "class_label_range.h"
 #include "missing_values.h"
 #include "feature_column_gather.h"
 #include "class_balance.h"
 #include "split_partitioning.h"
 #include "cyxwiz/portable_random.h"
+#include "node_executors/text_column_utils.h"
 
 #include <arrow/array.h>
 #include <arrow/chunked_array.h>
@@ -17,6 +20,7 @@
 #include <cmath>
 #include <cstring>
 #include <numeric>
+#include <optional>
 #include <unordered_map>
 #include <stdexcept>
 #include <thread>
@@ -41,7 +45,7 @@ ParquetArrowBatcher::ParquetArrowBatcher(
     BatcherPhase split_phase,
     float val_split,
     uint32_t seed,
-    std::shared_ptr<const LabelVocabulary> label_vocabulary)
+    std::shared_ptr<const LabelPolicy> label_policy)
     : dataset_(std::move(dataset)),
       label_column_(label_column),
       batch_size_(batch_size),
@@ -54,7 +58,7 @@ ParquetArrowBatcher::ParquetArrowBatcher(
       partition_column_(partition_column),
       partition_value_(partition_value),
       rng_(seed),
-      label_vocabulary_(std::move(label_vocabulary)) {
+      label_policy_(std::move(label_policy)) {
 
     if (!dataset_) {
         spdlog::error("ParquetArrowBatcher: null dataset");
@@ -106,35 +110,24 @@ void ParquetArrowBatcher::InitializeColumns() {
     label_col_idx_ = -1;
     label_col_indices_.clear();
 
-    label_col_idx_ = ResolveLabelColumnIndex(schema, label_column_);
-    if (!label_column_.empty() && label_col_idx_ < 0) {
-        spdlog::warn("ParquetArrowBatcher: explicit label column '{}' not found; "
-                     "falling back to common label-name auto-detection",
-                     label_column_);
-        label_col_idx_ = FindCommonLabelColumnIndex(schema);
-        if (label_col_idx_ >= 0) {
-            spdlog::info("ParquetArrowBatcher: auto-detected fallback label "
-                         "column at index {} ('{}')",
-                         label_col_idx_, schema->field(label_col_idx_)->name());
+    // The label is the column the caller names; no name is no label. A named
+    // column the file lacks is refused: this batcher once took a column with
+    // a label-like name, then the last column, in its place.
+    if (!label_column_.empty()) {
+        label_col_idx_ = schema->GetFieldIndex(label_column_);
+        if (label_col_idx_ < 0) {
+            throw std::invalid_argument("ParquetArrowBatcher: label column '" + label_column_ +
+                                        "' is not in the table (columns: " + ColumnNamesOf(*schema) + ")");
         }
-    }
-
-    // Legacy fallback for schemas without a conventional label name. The
-    // compiler now blocks this ambiguity for supervised graph launches, but
-    // direct batcher callers retain the historical last-column behavior.
-    if (label_col_idx_ < 0 && num_cols > 1) {
-        label_col_idx_ = num_cols - 1;
-        spdlog::info("ParquetArrowBatcher: auto-detected label column at index {} ('{}')",
-                     label_col_idx_, schema->field(label_col_idx_)->name());
     }
     if (label_col_idx_ >= 0) {
         label_col_indices_.push_back(label_col_idx_);
-        // Text class labels need their vocabulary; reading them as numbers
-        // trained every row as class 0 (TOFIX145).
-        if (IsTextLabelType(*schema->field(label_col_idx_)->type()) && !label_vocabulary_) {
+        // Text class labels need the run's label policy; reading them as
+        // numbers trained every row as class 0 (TOFIX145).
+        if (IsTextLabelType(*schema->field(label_col_idx_)->type()) && !label_policy_) {
             throw std::invalid_argument("ParquetArrowBatcher: label column '" +
                                         schema->field(label_col_idx_)->name() +
-                                        "' holds text; build its LabelVocabulary first");
+                                        "' holds text; a text label needs the run's label policy");
         }
     }
 
@@ -154,7 +147,7 @@ void ParquetArrowBatcher::InitializeColumns() {
     num_features_ = feature_cols_.size();
 }
 
-void ParquetArrowBatcher::ExcludeFeatureColumns(const std::vector<std::string>& names) {
+void ParquetArrowBatcher::ExcludeColumns(const std::vector<std::string>& names) {
     auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
     if (names.empty() || !schema) return;
     std::vector<std::string> removed;
@@ -174,8 +167,7 @@ void ParquetArrowBatcher::ExcludeFeatureColumns(const std::vector<std::string>& 
                  removed.size(), list, num_features_);
 }
 
-void ParquetArrowBatcher::SetRegressionTargetWidth(
-    size_t width, const std::string& target_base) {
+void ParquetArrowBatcher::SetTargetColumns(size_t width) {
     if (width < 1) {
         throw std::invalid_argument(
             "ParquetArrowBatcher regression target width must be at least 1");
@@ -186,12 +178,10 @@ void ParquetArrowBatcher::SetRegressionTargetWidth(
             "ParquetArrowBatcher cannot configure regression targets without a primary target");
     }
 
-    const std::string base =
-        target_base.empty() ? label_column_ : target_base;
     label_col_indices_.clear();
     label_col_indices_.push_back(label_col_idx_);
     for (size_t target = 1; target < width; ++target) {
-        const std::string name = base + "_" + std::to_string(target);
+        const std::string name = label_column_ + "_" + std::to_string(target);
         const int index = schema->GetFieldIndex(name);
         if (index < 0) {
             throw std::invalid_argument(
@@ -266,68 +256,17 @@ void AppendClassIds(const arrow::Array& chunk, std::unordered_map<std::string, u
     }
 }
 
-// A label cell with no value (empty, NaN, empty text): apart from a negative
-// class, which is a value the class-range check refuses.
-constexpr int64_t kMissingLabelClass = std::numeric_limits<int64_t>::min();
-
-template <typename ArrayT>
-void AppendIntegerClasses(const arrow::Array& chunk, std::vector<int64_t>& out) {
-    const auto& values = static_cast<const ArrayT&>(chunk);
-    for (int64_t i = 0; i < values.length(); ++i) {
-        if (values.IsNull(i)) {
-            out.push_back(kMissingLabelClass);
-            continue;
-        }
-        // A float label as FillRows reads it (truncated, saturated); NaN is missing.
-        if constexpr (std::is_floating_point_v<typename ArrayT::TypeClass::c_type>)
-            out.push_back(std::isnan(values.Value(i)) ? kMissingLabelClass
-                                                      : ClassLabelFromValue(static_cast<float>(values.Value(i))));
-        else
-            out.push_back(static_cast<int64_t>(values.Value(i)));
+// A split over the file's rows with nothing assigned yet: each row group's
+// first row, and one bucket per row.
+std::shared_ptr<ParquetRowSplit> UnassignedRowSplit(const ParquetBackedDataset& dataset) {
+    auto split = std::make_shared<ParquetRowSplit>();
+    int64_t rows = 0;
+    for (int g = 0; g < dataset.GetNumRowGroups(); ++g) {
+        split->group_offset.push_back(rows);
+        rows += dataset.GetRowGroupSize(g);
     }
-}
-
-// The class of each label cell as FillRows reads it: a number is its class
-// (a float truncated, a negative number stays negative), a text its
-// vocabulary index (-1 when unknown); kMissingLabelClass for a missing label
-// (empty cell, NaN, empty text). False for a label type FillRows does not
-// read, or a text label without its vocabulary.
-bool AppendLabelClasses(const arrow::Array& chunk, const LabelVocabulary* vocabulary, std::vector<int64_t>& out) {
-    switch (chunk.type_id()) {
-    case arrow::Type::INT8: AppendIntegerClasses<arrow::Int8Array>(chunk, out); return true;
-    case arrow::Type::INT16: AppendIntegerClasses<arrow::Int16Array>(chunk, out); return true;
-    case arrow::Type::INT32: AppendIntegerClasses<arrow::Int32Array>(chunk, out); return true;
-    case arrow::Type::INT64: AppendIntegerClasses<arrow::Int64Array>(chunk, out); return true;
-    case arrow::Type::UINT8: AppendIntegerClasses<arrow::UInt8Array>(chunk, out); return true;
-    case arrow::Type::UINT16: AppendIntegerClasses<arrow::UInt16Array>(chunk, out); return true;
-    case arrow::Type::UINT32: AppendIntegerClasses<arrow::UInt32Array>(chunk, out); return true;
-    case arrow::Type::UINT64: AppendIntegerClasses<arrow::UInt64Array>(chunk, out); return true;
-    case arrow::Type::FLOAT: AppendIntegerClasses<arrow::FloatArray>(chunk, out); return true;
-    case arrow::Type::DOUBLE: AppendIntegerClasses<arrow::DoubleArray>(chunk, out); return true;
-    case arrow::Type::BOOL: {
-        const auto& values = static_cast<const arrow::BooleanArray&>(chunk);
-        for (int64_t i = 0; i < values.length(); ++i)
-            out.push_back(values.IsNull(i) ? kMissingLabelClass : (values.Value(i) ? 1 : 0));
-        return true;
-    }
-    case arrow::Type::STRING:
-    case arrow::Type::LARGE_STRING:
-        if (!vocabulary) return false;
-        for (int64_t i = 0; i < chunk.length(); ++i) {
-            if (chunk.IsNull(i)) {
-                out.push_back(kMissingLabelClass);
-                continue;
-            }
-            const std::string value =
-                chunk.type_id() == arrow::Type::STRING
-                    ? std::string(static_cast<const arrow::StringArray&>(chunk).GetView(i))
-                    : std::string(static_cast<const arrow::LargeStringArray&>(chunk).GetView(i));
-            out.push_back(value.empty() ? kMissingLabelClass : vocabulary->IndexOf(value));
-        }
-        return true;
-    default:
-        return false;
-    }
+    split->bucket.resize(static_cast<size_t>(rows));
+    return split;
 }
 
 }  // namespace
@@ -335,36 +274,18 @@ bool AppendLabelClasses(const arrow::Array& chunk, const LabelVocabulary* vocabu
 std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedDataset& dataset,
                                                             const std::string& stratify_column,
                                                             const std::array<double, 3>& ratios,
-                                                            bool shuffle, bool shared_rule, uint32_t seed,
-                                                            std::string& error) {
-    auto split = std::make_shared<ParquetRowSplit>();
+                                                            bool shuffle, uint32_t seed,
+                                                            std::string& error, bool quantile_bins) {
+    auto split = UnassignedRowSplit(dataset);
     const int groups = dataset.GetNumRowGroups();
-    int64_t rows = 0;
-    for (int g = 0; g < groups; ++g) {
-        split->group_offset.push_back(rows);
-        rows += dataset.GetRowGroupSize(g);
-    }
-    split->bucket.resize(static_cast<size_t>(rows));
+    const auto rows = static_cast<int64_t>(split->bucket.size());
 
-    if (stratify_column.empty() && shared_rule) {
+    if (stratify_column.empty()) {
         // The shared split rule (split_partitioning.h), one class.
         SplitAssigner assigner({static_cast<uint64_t>(rows)}, static_cast<float>(ratios[0]),
                                static_cast<float>(ratios[1]), static_cast<float>(ratios[2]), shuffle, seed);
         for (int64_t row = 0; row < rows; ++row) {
             const auto bucket = static_cast<uint8_t>(assigner.Next(0));
-            split->bucket[static_cast<size_t>(row)] = bucket;
-            ++split->counts[bucket];
-        }
-        return split;
-    }
-    if (stratify_column.empty()) {
-        // ArrowDatasetBatcher's slices, row by row.
-        const auto train = static_cast<int64_t>(rows * std::clamp(ratios[0], 0.0, 1.0));
-        const auto val = ratios[1] > 0.0 ? static_cast<int64_t>(rows * std::clamp(ratios[1], 0.0, 1.0))
-                                         : rows - train;
-        const auto val_end = std::min(rows, train + std::max<int64_t>(0, val));
-        for (int64_t row = 0; row < rows; ++row) {
-            const uint8_t bucket = row < train ? 0 : row < val_end ? 1 : 2;
             split->bucket[static_cast<size_t>(row)] = bucket;
             ++split->counts[bucket];
         }
@@ -376,8 +297,60 @@ std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedD
     std::unordered_map<std::string, uint32_t> ids;
     std::vector<uint64_t> class_rows;
     std::vector<uint32_t> class_of;
+    // A continuous target (owner Q19): each row's quantile bin, the bin
+    // edges read first from the same rows the in-memory split reads them.
+    std::vector<double> group_values;
+    const auto values_of_group = [&](int g) -> bool {
+        group_values.clear();
+        const auto column = dataset.ReadRowGroupColumn(g, stratify_column);
+        if (!column) {
+            error = "could not read the column '" + stratify_column + "' to split the rows";
+            return false;
+        }
+        if (!arrow::is_integer(column->type()->id()) && !arrow::is_floating(column->type()->id())) {
+            error = "stratified split by quantile bins needs a number column; '" + stratify_column + "' holds " +
+                    column->type()->ToString();
+            return false;
+        }
+        const auto cast = arrow::compute::Cast(column, arrow::float64());
+        if (!cast.ok()) {
+            error = "could not read the column '" + stratify_column + "' as numbers to split the rows";
+            return false;
+        }
+        for (const auto& chunk : cast->chunked_array()->chunks()) {
+            const auto doubles = std::static_pointer_cast<arrow::DoubleArray>(chunk);
+            for (int64_t i = 0; i < doubles->length(); ++i) {
+                if (doubles->IsNull(i) || std::isnan(doubles->Value(i))) {
+                    error = "stratified split requires labels that are numbers, not empty or NaN";
+                    return false;
+                }
+                group_values.push_back(doubles->Value(i));
+            }
+        }
+        return true;
+    };
+    std::optional<QuantileBins> bins;
+    if (quantile_bins) {
+        const size_t stride = QuantileBins::SampleStride(static_cast<size_t>(rows));
+        std::vector<double> sample;
+        for (int g = 0; g < groups; ++g) {
+            if (!values_of_group(g)) return nullptr;
+            const auto offset = static_cast<size_t>(split->group_offset[static_cast<size_t>(g)]);
+            for (size_t i = 0; i < group_values.size(); ++i)
+                if ((offset + i) % stride == 0) sample.push_back(group_values[i]);
+        }
+        bins = QuantileBins::FromSample(std::move(sample), static_cast<size_t>(rows));
+    }
     const auto classes_of_group = [&](int g) -> bool {
         class_of.clear();
+        if (bins) {
+            if (!values_of_group(g)) return false;
+            for (const double value : group_values) class_of.push_back(bins->BinOf(value));
+            // Every bin up to the highest is a class (an empty one counts 0).
+            for (const uint32_t id : class_of)
+                while (ids.size() <= id) ids.emplace(std::to_string(ids.size()), static_cast<uint32_t>(ids.size()));
+            return true;
+        }
         const auto column = dataset.ReadRowGroupColumn(g, stratify_column);
         if (!column) {
             error = "could not read the column '" + stratify_column + "' to split the rows";
@@ -403,6 +376,42 @@ std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedD
             const auto bucket = static_cast<uint8_t>(assigner.Next(class_of[i]));
             split->bucket[static_cast<size_t>(offset) + i] = bucket;
             ++split->counts[bucket];
+        }
+    }
+    return split;
+}
+
+std::shared_ptr<const ParquetRowSplit> ParquetRowSplitFromPartition(const ParquetBackedDataset& dataset,
+                                                                    std::string& error) {
+    auto split = UnassignedRowSplit(dataset);
+    const std::string column_name = kSplitPartitionColumn;
+    for (int g = 0; g < dataset.GetNumRowGroups(); ++g) {
+        const auto column = dataset.ReadRowGroupColumn(g, column_name);
+        if (!column) {
+            error = "could not read the rows' partition column '" + column_name + "'";
+            return nullptr;
+        }
+        auto row = static_cast<size_t>(split->group_offset[static_cast<size_t>(g)]);
+        for (const auto& chunk : column->chunks()) {
+            if (chunk->type_id() != arrow::Type::INT8) {
+                error = "the rows' partition column '" + column_name + "' is " + chunk->type()->ToString() +
+                        ", not int8";
+                return nullptr;
+            }
+            const auto& values = static_cast<const arrow::Int8Array&>(*chunk);
+            for (int64_t i = 0; i < values.length(); ++i, ++row) {
+                // A row without a mark is a Train row, as in memory (PartitionValues).
+                const int part = values.IsNull(i) ? 0 : static_cast<int>(values.Value(i));
+                if (part < 0 || part > 2 || row >= split->bucket.size()) {
+                    error = part < 0 || part > 2
+                                ? "a row's partition in '" + column_name + "' is " + std::to_string(part) +
+                                      ", not 0 (train), 1 (validation) or 2 (test)"
+                                : "the partition column '" + column_name + "' holds more rows than the file";
+                    return nullptr;
+                }
+                split->bucket[row] = static_cast<uint8_t>(part);
+                ++split->counts[static_cast<size_t>(part)];
+            }
         }
     }
     return split;
@@ -438,7 +447,7 @@ void ParquetArrowBatcher::SetClassBalancing(const std::string& mode, const std::
     balance_mode_ = mode == "undersample" || mode == "weighted_sampler" ? mode : "oversample";
     balance_target_ = target;
     balance_seed_ = seed;
-    balance_epoch_ = 0;
+    balance_rng_.seed(static_cast<uint64_t>(seed));
     balancing_ = CountBalanceClasses();
     Reset();
 }
@@ -476,8 +485,9 @@ bool ParquetArrowBatcher::CountBalanceClasses() {
 }
 
 void ParquetArrowBatcher::StartBalancedEpoch() {
-    // A new draw each epoch, as the in-memory batcher reseeds per rebuild.
-    balance_rng_.seed(static_cast<uint64_t>(balance_seed_) + balance_epoch_++);
+    // A new draw each epoch: from the epoch's seed (BeginEpoch), or the draw
+    // continued between epochs; never a count of epochs, which a resumed run
+    // could not replay (TAB-20)
     std::vector<size_t> counts;
     uint64_t rows = 0;
     size_t present = 0;
@@ -515,14 +525,14 @@ void ParquetArrowBatcher::StartBalancedEpoch() {
     num_samples_ = static_cast<size_t>(served);
 }
 
-void ParquetArrowBatcher::BalanceCurrentGroupRows() {
-    const auto column = current_table_ ? current_table_->GetColumnByName(label_column_) : nullptr;
+void ParquetArrowBatcher::BalanceGroupRows(ResidentGroup& group) {
+    const auto column = group.table ? group.table->GetColumnByName(label_column_) : nullptr;
     if (!column) return;
     std::vector<uint32_t> class_of;
     for (const auto& chunk : column->chunks()) AppendClassIds(*chunk, balance_ids_, class_of);
     std::vector<size_t> repeated;
-    repeated.reserve(current_row_indices_.size());
-    for (const size_t row : current_row_indices_) {
+    repeated.reserve(group.rows.size());
+    for (const size_t row : group.rows) {
         if (row >= class_of.size() || class_of[row] >= balance_classes_.size()) continue;
         auto& entry = balance_classes_[class_of[row]];
         if (entry.rows_left == 0) continue;
@@ -543,7 +553,7 @@ void ParquetArrowBatcher::BalanceCurrentGroupRows() {
         --entry.rows_left;
         repeated.insert(repeated.end(), static_cast<size_t>(copies), row);
     }
-    current_row_indices_ = std::move(repeated);
+    group.rows = std::move(repeated);
 }
 
 // -----------------------------------------------------------------------------
@@ -602,77 +612,75 @@ void ParquetArrowBatcher::ShuffleEpochGroupOrder() {
 }
 
 // -----------------------------------------------------------------------------
-// LoadNextRowGroup - advance to the next row group in epoch order and load it
+// LoadNextRowGroup - load the next row group of the epoch's order into the
+// shuffle window (groups with none of this split's rows are passed over)
 // -----------------------------------------------------------------------------
 
 bool ParquetArrowBatcher::LoadNextRowGroup() {
-    if (current_group_position_ >= epoch_group_order_.size()) {
-        current_table_.reset();
-        return false;
-    }
-
-    const int group_idx = epoch_group_order_[current_group_position_];
-    current_table_ = dataset_->ReadRowGroup(group_idx);
-    if (!current_table_) {
-        // Its rows would vanish from every epoch (TOFIX223 0.3b, TAB-18).
-        throw std::runtime_error("ParquetArrowBatcher: row group " + std::to_string(group_idx) + " of '" +
-                                 dataset_->GetFilePath() + "' could not be read");
-    }
-
-    current_group_first_row_ = 0;
-    for (int g = 0; g < group_idx; ++g) current_group_first_row_ += dataset_->GetRowGroupSize(g);
-
-    // Build a row index for this group and shuffle it if shuffling is enabled.
-    const int64_t rows_in_group = current_table_->num_rows();
-    current_row_indices_.clear();
-    current_row_indices_.reserve(static_cast<size_t>(rows_in_group));
-    if (!partition_column_.empty()) {
-        auto column = current_table_->GetColumnByName(partition_column_);
-        if (!column || column->num_chunks() == 0) {
-            spdlog::warn("ParquetArrowBatcher: partition_column '{}' not found in row group {}",
-                         partition_column_, group_idx);
-        } else {
-            int64_t offset = 0;
-            for (int c = 0; c < column->num_chunks(); ++c) {
-                auto chunk = column->chunk(c);
-                const int64_t chunk_len = chunk->length();
-                if (chunk->type_id() != arrow::Type::INT8) {
-                    spdlog::warn("ParquetArrowBatcher: partition_column '{}' chunk {} has type {} "
-                                 "(expected int8)",
-                                 partition_column_, c, chunk->type()->ToString());
-                    current_row_indices_.clear();
-                    break;
-                }
-                auto arr = std::static_pointer_cast<arrow::Int8Array>(chunk);
-                const int8_t* data = arr->raw_values();
-                for (int64_t i = 0; i < chunk_len; ++i) {
-                    if (static_cast<int>(data[i]) == partition_value_) {
-                        current_row_indices_.push_back(static_cast<size_t>(offset + i));
-                    }
-                }
-                offset += chunk_len;
-            }
+    while (current_group_position_ < epoch_group_order_.size()) {
+        const int group_idx = epoch_group_order_[current_group_position_++];
+        ResidentGroup group;
+        group.table = dataset_->ReadRowGroup(group_idx);
+        if (!group.table) {
+            // Its rows would vanish from every epoch (TOFIX223 0.3b, TAB-18).
+            throw std::runtime_error("ParquetArrowBatcher: row group " + std::to_string(group_idx) + " of '" +
+                                     dataset_->GetFilePath() + "' could not be read");
         }
-    } else if (row_split_) {
-        const uint8_t phase = split_phase_ == BatcherPhase::Val ? 1 : split_phase_ == BatcherPhase::Test ? 2 : 0;
-        const auto offset = static_cast<size_t>(row_split_->group_offset[static_cast<size_t>(group_idx)]);
-        for (int64_t i = 0; i < rows_in_group; ++i)
-            if (row_split_->bucket[offset + static_cast<size_t>(i)] == phase)
-                current_row_indices_.push_back(static_cast<size_t>(i));
-    } else {
-        current_row_indices_.resize(static_cast<size_t>(rows_in_group));
-        std::iota(current_row_indices_.begin(), current_row_indices_.end(), size_t{0});
+        for (int g = 0; g < group_idx; ++g) group.first_row += dataset_->GetRowGroupSize(g);
+
+        // This split's rows of the group, then in a seeded order when shuffling.
+        const int64_t rows_in_group = group.table->num_rows();
+        group.rows.reserve(static_cast<size_t>(rows_in_group));
+        if (!partition_column_.empty()) {
+            auto column = group.table->GetColumnByName(partition_column_);
+            if (!column || column->num_chunks() == 0) {
+                spdlog::warn("ParquetArrowBatcher: partition_column '{}' not found in row group {}",
+                             partition_column_, group_idx);
+            } else {
+                int64_t offset = 0;
+                for (int c = 0; c < column->num_chunks(); ++c) {
+                    auto chunk = column->chunk(c);
+                    const int64_t chunk_len = chunk->length();
+                    if (chunk->type_id() != arrow::Type::INT8) {
+                        spdlog::warn("ParquetArrowBatcher: partition_column '{}' chunk {} has type {} "
+                                     "(expected int8)",
+                                     partition_column_, c, chunk->type()->ToString());
+                        group.rows.clear();
+                        break;
+                    }
+                    auto arr = std::static_pointer_cast<arrow::Int8Array>(chunk);
+                    const int8_t* data = arr->raw_values();
+                    for (int64_t i = 0; i < chunk_len; ++i) {
+                        if (static_cast<int>(data[i]) == partition_value_) {
+                            group.rows.push_back(static_cast<size_t>(offset + i));
+                        }
+                    }
+                    offset += chunk_len;
+                }
+            }
+        } else if (row_split_) {
+            const uint8_t phase = split_phase_ == BatcherPhase::Val ? 1 : split_phase_ == BatcherPhase::Test ? 2 : 0;
+            const auto offset = static_cast<size_t>(row_split_->group_offset[static_cast<size_t>(group_idx)]);
+            for (int64_t i = 0; i < rows_in_group; ++i)
+                if (row_split_->bucket[offset + static_cast<size_t>(i)] == phase)
+                    group.rows.push_back(static_cast<size_t>(i));
+        } else {
+            group.rows.resize(static_cast<size_t>(rows_in_group));
+            std::iota(group.rows.begin(), group.rows.end(), size_t{0});
+        }
+        if (balancing_) BalanceGroupRows(group);
+        if (group.rows.empty()) continue;
+        if (shuffle_) cyxwiz::portable::Shuffle(group.rows.begin(), group.rows.end(), rng_);
+        window_rows_left_ += group.rows.size();
+        window_.push_back(std::move(group));
+        return true;
     }
-    if (balancing_) BalanceCurrentGroupRows();
-    if (shuffle_) {
-        cyxwiz::portable::Shuffle(current_row_indices_.begin(), current_row_indices_.end(), rng_);
+    return false;
+}
+
+void ParquetArrowBatcher::FillWindow() {
+    while (window_.size() < window_groups_ && LoadNextRowGroup()) {
     }
-    current_row_cursor_ = 0;
-    current_group_position_++;
-    if (current_row_indices_.empty()) {
-        return LoadNextRowGroup();
-    }
-    return true;
 }
 
 size_t ParquetArrowBatcher::CountPartitionRowsInGroup(int row_group_idx) const {
@@ -708,22 +716,48 @@ size_t ParquetArrowBatcher::CountPartitionRowsInGroup(int row_group_idx) const {
 // -----------------------------------------------------------------------------
 
 void ParquetArrowBatcher::Reset() {
+    const bool training_epoch = pending_epoch_seed_.has_value();  // BeginEpoch, after the split and balancing
     if (pending_epoch_seed_) {
         // The group order restarts from assigned_row_groups_ (canonical); the
         // generator is the only history.
         rng_.seed(static_cast<std::mt19937::result_type>(*pending_epoch_seed_));
+        balance_rng_.seed(*pending_epoch_seed_ ^ 0x9E3779B97F4A7C15ull);
         pending_epoch_seed_.reset();
     }
     ShuffleEpochGroupOrder();
     if (balancing_) StartBalancedEpoch();
     current_group_position_ = 0;
-    current_table_.reset();
-    current_row_indices_.clear();
-    current_row_cursor_ = 0;
+    window_.clear();
+    window_rows_left_ = 0;
     samples_served_ = 0;
+    const size_t groups = assigned_row_groups_.size();
+    const int file_groups = dataset_->GetNumRowGroups();
+    const uint64_t group_bytes =
+        file_groups > 0 ? dataset_->GetInMemoryBytesEstimate() / static_cast<uint64_t>(file_groups) : 0;
+    window_groups_ = shuffle_ ? ShuffleWindowParts(DataBudgetBytes(), group_bytes, groups) : 1;
+    if (shuffle_ && training_epoch && !window_logged_ && groups > 0) {
+        window_logged_ = true;
+        spdlog::info("ParquetArrowBatcher: batches mix rows of {} of {} row groups at a time (about {} in memory)",
+                     window_groups_, groups, FormatDataBytes(group_bytes * window_groups_));
+        WarnSingleClassGroups();
+    }
 
-    // Pre-load the first row group so the first GetNextBatch call has data ready
-    LoadNextRowGroup();
+    // Load the window so the first GetNextBatch call has data ready
+    FillWindow();
+}
+
+// A file sorted by class mixes only as far as the window reaches: with more
+// groups than the window, groups that hold one class each are said once.
+void ParquetArrowBatcher::WarnSingleClassGroups() const {
+    if (label_col_idx_ < 0 || window_groups_ >= assigned_row_groups_.size()) return;
+    size_t single = 0;
+    for (const int g : assigned_row_groups_)
+        if (dataset_->RowGroupHoldsOneValue(g, label_column_)) ++single;
+    if (single * 2 < assigned_row_groups_.size()) return;
+    spdlog::warn("ParquetArrowBatcher: the label column '{}' holds one class in {} of {} row groups (the file "
+                 "looks sorted by class); batches mix {} row groups at a time, so a class can fill many batches "
+                 "in a row. Shuffle the rows before saving the file, or raise the data budget.",
+                 label_column_, single, assigned_row_groups_.size(), window_groups_);
 }
 
 // -----------------------------------------------------------------------------
@@ -735,9 +769,8 @@ bool ParquetArrowBatcher::IsEpochComplete() const {
         ? (num_samples_ / batch_size_) * batch_size_
         : num_samples_;
     if (samples_served_ >= effective_samples) return true;
-    // Also complete if we have no current table and no more groups to load
-    if (!current_table_ && current_group_position_ >= epoch_group_order_.size()) return true;
-    return false;
+    // Also complete when the window is empty and no group is left to load
+    return window_rows_left_ == 0 && current_group_position_ >= epoch_group_order_.size();
 }
 
 // -----------------------------------------------------------------------------
@@ -754,15 +787,45 @@ size_t ParquetArrowBatcher::GetNumBatches() const {
 // Preprocessing setters (same semantics as ArrowDatasetBatcher)
 // -----------------------------------------------------------------------------
 
-void ParquetArrowBatcher::SetNormalization(float mean, float std_dev) {
-    normalize_ = true;
-    norm_mean_ = mean;
-    norm_std_ = (std_dev != 0.0f) ? std_dev : 1.0f;
+void ParquetArrowBatcher::SetRoleTransform(const RoleTransform& transform) {
+    role_transform_ = transform;
+    if (transform.labels && transform.labels != label_policy_)
+        throw std::logic_error("ParquetArrowBatcher: the role transform's label policy is not the run's policy "
+                               "this batcher was made with");
+    ExcludeColumns(transform.excluded_columns);
+    if (transform.form == TargetForm::Float && transform.target_width > 0) SetTargetColumns(transform.target_width);
+    const size_t width = std::max<size_t>(1, label_col_indices_.size());
+    if (!transform.target_scales.empty() &&
+        (transform.target_scales.size() != width || transform.target_offsets.size() != width))
+        throw std::invalid_argument("ParquetArrowBatcher: the target transform has " +
+                                    std::to_string(transform.target_scales.size()) + " columns, the target " +
+                                    std::to_string(width));
+    if (transform.form == TargetForm::OneHot && transform.classes == 0)
+        throw std::invalid_argument("ParquetArrowBatcher: one-hot targets need the number of classes");
+    target_form_ = transform.form;
+    num_classes_ = transform.classes;
+    target_offsets_ = transform.target_offsets;
+    target_scales_ = transform.target_scales;
+    std::vector<std::string> feature_names;
+    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
+    for (const int col : feature_cols_)
+        feature_names.push_back(schema && col >= 0 && col < schema->num_fields() ? schema->field(col)->name() : "");
+    token_lengths_.Configure(transform.token_padding, feature_names, kUploader, BatcherPhaseName(split_phase_));
+    if (transform.normalize) {
+        normalize_ = true;
+        norm_mean_ = transform.norm_mean;
+        norm_std_ = (transform.norm_std != 0.0f) ? transform.norm_std : 1.0f;
+    }
 }
 
-void ParquetArrowBatcher::SetOneHotEncoding(size_t num_classes) {
-    one_hot_ = true;
-    num_classes_ = num_classes;
+std::vector<std::string> ParquetArrowBatcher::ClassNames() const {
+    // A continuous target's columns hold values, not classes.
+    if (!target_form_ || (*target_form_ == TargetForm::Float && !label_col_indices_.empty())) return {};
+    if (label_policy_ && !label_policy_->classes.empty()) return label_policy_->classes;
+    // Class numbers from a Text Tokenizer carry their names.
+    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
+    const auto field = schema && !label_column_.empty() ? schema->GetFieldByName(label_column_) : nullptr;
+    return field ? ClassNamesOfField(*field) : std::vector<std::string>{};
 }
 
 // -----------------------------------------------------------------------------
@@ -813,40 +876,42 @@ Batch ParquetArrowBatcher::GetNextBatch() {
     }
     RefuseMissingValues();
 
-    // We don't yet know the final batch size (the epoch might end mid-batch),
-    // so allocate max capacity and truncate at the end if needed.
+    // Each row of the batch is drawn at random from all the rows left in the
+    // window (without shuffle: the one resident group, in order). A group the
+    // draw drains leaves the window for the next one of the epoch's order; the
+    // batch keeps its table until its rows are read.
+    struct Source {
+        std::shared_ptr<arrow::Table> table;
+        std::vector<size_t> rows;   // local rows, in the order drawn
+        std::vector<size_t> slots;  // each one's place in the batch
+    };
+    std::vector<Source> sources;
     const size_t capacity = batch_size_;
-    std::vector<float> batch_data(capacity * num_features_, 0.0f);
-    std::vector<int> batch_labels(capacity, 0);
-    const size_t regression_target_width =
-        std::max<size_t>(1, label_col_indices_.size());
-    std::vector<float> batch_labels_float(
-        scalar_label_mode_ ? capacity * regression_target_width : 0, 0.0f);
     size_t rows_filled = 0;
-
-    while (rows_filled < capacity) {
-        // Ensure we have a current row group with rows left.
-        if (!current_table_ || current_row_cursor_ >= current_row_indices_.size()) {
-            if (!LoadNextRowGroup()) {
-                break;  // epoch exhausted
-            }
-            continue;   // retry with the freshly loaded group
+    while (rows_filled < capacity && window_rows_left_ > 0) {
+        size_t pick = shuffle_ ? static_cast<size_t>(cyxwiz::portable::Below(rng_, window_rows_left_)) : 0;
+        size_t g = 0;
+        while (pick >= window_[g].Left()) {
+            pick -= window_[g].Left();
+            ++g;
         }
-
-        // How many rows can we take from the current group in one sweep?
-        const size_t rows_available = current_row_indices_.size() - current_row_cursor_;
-        const size_t rows_needed = capacity - rows_filled;
-        const size_t rows_this_sweep = std::min(rows_available, rows_needed);
-        for (size_t b = 0; b < rows_this_sweep; ++b)
-            batch.row_ids.push_back(current_group_first_row_ +
-                                    static_cast<int64_t>(current_row_indices_[current_row_cursor_ + b]));
-
-        FillRows(*current_table_, current_row_indices_.data() + current_row_cursor_, rows_this_sweep,
-                 rows_filled, batch_data, batch_labels, batch_labels_float);
-
-        rows_filled += rows_this_sweep;
-        current_row_cursor_ += rows_this_sweep;
-        samples_served_ += rows_this_sweep;
+        ResidentGroup& group = window_[g];
+        const size_t local = group.rows[group.cursor++];
+        --window_rows_left_;
+        auto source = std::find_if(sources.begin(), sources.end(),
+                                   [&](const Source& s) { return s.table == group.table; });
+        if (source == sources.end()) {
+            sources.push_back({group.table, {}, {}});
+            source = sources.end() - 1;
+        }
+        source->rows.push_back(local);
+        source->slots.push_back(rows_filled);
+        batch.row_ids.push_back(group.first_row + static_cast<int64_t>(local));
+        ++rows_filled;
+        if (group.Left() == 0) {
+            window_.erase(window_.begin() + static_cast<std::ptrdiff_t>(g));
+            LoadNextRowGroup();
+        }
     }
 
     // If we filled zero rows, the epoch is over and there's no partial batch
@@ -854,8 +919,43 @@ Batch ParquetArrowBatcher::GetNextBatch() {
     if (rows_filled == 0) {
         return batch;
     }
+    samples_served_ += rows_filled;
 
+    // The rows are read a group at a time (one typed pass per column), then
+    // put in the order they were drawn.
+    const size_t regression_target_width = std::max<size_t>(1, label_col_indices_.size());
+    std::vector<float> batch_data(rows_filled * num_features_, 0.0f);
+    std::vector<int> batch_labels(rows_filled, 0);
+    std::vector<float> batch_labels_float(target_form_ == TargetForm::Float ? rows_filled * regression_target_width : 0, 0.0f);
+    std::vector<size_t> slot_of;  // read position -> place in the batch
+    slot_of.reserve(rows_filled);
+    for (const Source& source : sources) {
+        FillRows(*source.table, source.rows.data(), source.rows.size(), slot_of.size(), batch_data, batch_labels,
+                 batch_labels_float);
+        slot_of.insert(slot_of.end(), source.slots.begin(), source.slots.end());
+    }
+    bool in_order = true;
+    for (size_t i = 0; i < slot_of.size() && in_order; ++i) in_order = slot_of[i] == i;
+    if (!in_order) {
+        const auto place = [&](auto& values, size_t width) {
+            auto placed = values;
+            for (size_t i = 0; i < slot_of.size(); ++i)
+                std::copy_n(values.begin() + static_cast<std::ptrdiff_t>(i * width), width,
+                            placed.begin() + static_cast<std::ptrdiff_t>(slot_of[i] * width));
+            values = std::move(placed);
+        };
+        place(batch_data, num_features_);
+        place(batch_labels, 1);
+        if (target_form_ == TargetForm::Float) place(batch_labels_float, regression_target_width);
+    }
+
+    // The real tokens of each row, from the ids before Normalize
+    if (token_lengths_.Active())
+        batch.lengths = token_lengths_.Upload(
+            token_lengths_.Count(batch_data.data(), rows_filled, num_features_, batch.row_ids.data()));
     FinishBatch(batch, rows_filled, batch_data, batch_labels, batch_labels_float);
+    batch.last = IsEpochComplete();
+    if (batch.last) token_lengths_.EndPass();
     return batch;
 }
 
@@ -927,47 +1027,32 @@ void ParquetArrowBatcher::FillRows(const arrow::Table& table, const size_t* loca
         refuse_nan();
         return;
     }
+    // A label is read in the run's target form; without one it is not read
+    // (no form is guessed).
+    if (!target_form_)
+        throw std::runtime_error("ParquetArrowBatcher: the label column '" + label_column_ +
+                                 "' has no target form: the run's role transform was not set before the first batch");
+    const bool float_targets = target_form_ == TargetForm::Float;
     const auto& label = *table.column(label_col_idx_);
-    const auto label_type = label.type()->id();
-    if (label_type == arrow::Type::STRING || label_type == arrow::Type::LARGE_STRING) {
-        // Text class labels through the shared vocabulary. A text it does not
-        // hold is no class: refused (it was trained as class 0).
-        std::vector<int64_t> starts;
-        int64_t start = 0;
-        for (const auto& chunk : label.chunks()) {
-            starts.push_back(start);
-            start += chunk->length();
-        }
-        int64_t missing_labels = 0;  // empty cells and empty texts: missing labels, refused below
+    if (label_policy_) {
+        // Each label cell's class through the run's label policy (a text, or
+        // a number it renumbers). Empty cells, NaN and empty texts are
+        // missing labels, refused below.
+        std::vector<int32_t> classes(n, 0);
+        const int64_t missing_labels = ClassesOfRows(*label_policy_, label, rows.data(), n, classes.data(),
+                                                     BatcherPhaseName(split_phase_));
         for (size_t b = 0; b < n; ++b) {
-            const int64_t row = rows[b];
-            if (row < 0 || row >= num_rows) continue;
-            const size_t c =
-                static_cast<size_t>(std::upper_bound(starts.begin(), starts.end(), row) - starts.begin()) - 1;
-            const auto& chunk = *label.chunk(static_cast<int>(c));
-            const int64_t local = row - starts[c];
-            if (chunk.IsNull(local)) {
-                ++missing_labels;
-                continue;
+            // The class number in every label form: a scalar target (BCE)
+            // reads it as a float.
+            if (float_targets) {
+                batch_labels_float[(dst + b) * regression_target_width] = static_cast<float>(classes[b]);
+            } else {
+                batch_labels[dst + b] = classes[b];
             }
-            const std::string value =
-                label_type == arrow::Type::STRING
-                    ? std::string(static_cast<const arrow::StringArray&>(chunk).GetView(local))
-                    : std::string(static_cast<const arrow::LargeStringArray&>(chunk).GetView(local));
-            if (value.empty()) {
-                ++missing_labels;
-                continue;
-            }
-            const int32_t index = label_vocabulary_ ? label_vocabulary_->IndexOf(value) : -1;
-            if (index < 0) {
-                throw std::runtime_error("ParquetArrowBatcher: label '" + value + "' in column '" +
-                                         table.schema()->field(label_col_idx_)->name() +
-                                         "' is not one of the training classes");
-            }
-            batch_labels[dst + b] = index;
         }
         if (missing_labels > 0)
-            nan_columns.push_back({table.schema()->field(label_col_idx_)->name(), missing_labels, true, true, 0, true});
+            nan_columns.push_back({table.schema()->field(label_col_idx_)->name(), missing_labels, true, true, 0,
+                                   IsTextLabelType(*label.type())});
     } else {
         RequireNumberColumns("ParquetArrowBatcher", table, {label_col_idx_}, "label", /*allow_bool=*/true);
         std::vector<float> values(n, 0.0f);
@@ -975,15 +1060,15 @@ void ParquetArrowBatcher::FillRows(const arrow::Table& table, const size_t* loca
         count_nan(label_col_idx_, values.data(), 1, true);
         refuse_nan();
         for (size_t b = 0; b < n; ++b) {
-            if (scalar_label_mode_) {
+            if (float_targets) {
                 batch_labels_float[(dst + b) * regression_target_width] = values[b];
             } else {
-                batch_labels[dst + b] = ClassLabelFromValue(values[b]);
+                batch_labels[dst + b] = WholeClassLabel("ParquetArrowBatcher", label_column_, values[b]);
             }
         }
     }
 
-    if (scalar_label_mode_ && label_col_indices_.size() > 1) {
+    if (float_targets && label_col_indices_.size() > 1) {
         const std::vector<int> targets(label_col_indices_.begin() + 1, label_col_indices_.end());
         RequireNumberColumns("ParquetArrowBatcher", table, targets, "target");
         for (size_t target = 1; target < label_col_indices_.size(); ++target) {
@@ -1017,15 +1102,24 @@ void ParquetArrowBatcher::FinishBatch(Batch& batch, size_t rows_filled, std::vec
     std::vector<size_t> data_shape = {rows_filled, num_features_};
     batch.data = HostBatchTensor(kUploader, "features", data_shape, batch_data.data());
 
-    // Materialize scalar float, one-hot, or index labels.
-    if (scalar_label_mode_ && label_col_idx_ >= 0) {
+    // Materialize float, one-hot, or class-index labels.
+    if (target_form_ == TargetForm::Float && label_col_idx_ >= 0) {
+        // A fitted target transform on the targets (a supplied role the
+        // steps did not transform, owner Q20).
+        std::vector<float> targets = batch_labels_float;
+        if (!target_scales_.empty())
+            for (size_t i = 0; i < rows_filled; ++i)
+                for (size_t t = 0; t < regression_target_width; ++t) {
+                    float& value = targets[i * regression_target_width + t];
+                    value = static_cast<float>((value - target_offsets_[t]) / target_scales_[t]);
+                }
         std::vector<size_t> label_shape = {
             rows_filled, regression_target_width};
-        batch.labels = HostBatchTensor(kUploader, "labels", label_shape, batch_labels_float.data());
-    } else if (class_index_label_mode_ && label_col_idx_ >= 0) {
+        batch.labels = HostBatchTensor(kUploader, "labels", label_shape, targets.data());
+    } else if (target_form_ == TargetForm::ClassIndex && label_col_idx_ >= 0) {
         std::vector<size_t> label_shape = {rows_filled};
         batch.labels = HostBatchTensor(kUploader, "labels", label_shape, batch_labels.data(), DataType::Int32);
-    } else if (one_hot_ && label_col_idx_ >= 0) {
+    } else if (target_form_ == TargetForm::OneHot && label_col_idx_ >= 0) {
         std::vector<float> onehot(rows_filled * num_classes_, 0.0f);
         for (size_t i = 0; i < rows_filled; ++i) {
             const int lbl = batch_labels[i];
@@ -1034,13 +1128,6 @@ void ParquetArrowBatcher::FinishBatch(Batch& batch, size_t rows_filled, std::vec
         }
         std::vector<size_t> label_shape = {rows_filled, num_classes_};
         batch.labels = HostBatchTensor(kUploader, "labels", label_shape, onehot.data());
-    } else if (label_col_idx_ >= 0) {
-        std::vector<float> label_floats(rows_filled, 0.0f);
-        for (size_t i = 0; i < rows_filled; ++i) {
-            label_floats[i] = static_cast<float>(batch_labels[i]);
-        }
-        std::vector<size_t> label_shape = {rows_filled};
-        batch.labels = HostBatchTensor(kUploader, "labels", label_shape, label_floats.data());
     }
 
     batch.size = rows_filled;
@@ -1056,7 +1143,7 @@ std::optional<Batch> ParquetArrowBatcher::GetSourceSamples(const std::vector<siz
     const size_t regression_target_width = std::max<size_t>(1, label_col_indices_.size());
     std::vector<float> batch_data(indices.size() * num_features_, 0.0f);
     std::vector<int> batch_labels(indices.size(), 0);
-    std::vector<float> batch_labels_float(scalar_label_mode_ ? indices.size() * regression_target_width : 0, 0.0f);
+    std::vector<float> batch_labels_float(target_form_ == TargetForm::Float ? indices.size() * regression_target_width : 0, 0.0f);
     Batch batch;
     int loaded_group = -1;
     std::shared_ptr<arrow::Table> table;
@@ -1082,65 +1169,11 @@ std::optional<Batch> ParquetArrowBatcher::GetSourceSamples(const std::vector<siz
         FillRows(*table, &local, 1, i, batch_data, batch_labels, batch_labels_float);
         batch.row_ids.push_back(static_cast<int64_t>(index));
     }
+    if (token_lengths_.Active())
+        batch.lengths = token_lengths_.Upload(
+            token_lengths_.Count(batch_data.data(), indices.size(), num_features_, batch.row_ids.data()));
     FinishBatch(batch, indices.size(), batch_data, batch_labels, batch_labels_float);
     return batch;
-}
-
-// The Train rows of the assigned row groups, as LoadNextRowGroup serves
-// them: the row split's Train bucket, or the partition column's 0. Only the
-// label (and partition) column is read.
-std::optional<std::vector<size_t>> ParquetArrowBatcher::TrainClassCounts() const {
-    if (split_phase_ != BatcherPhase::Train || !is_training_ || !dataset_ || label_col_idx_ < 0 ||
-        (!partition_column_.empty() && partition_value_ != 0))
-        return std::nullopt;
-    // Empty labels are refused with their own message, not counted as no class.
-    RefuseMissingValues();
-    const std::string label_name = dataset_->GetSchema()->field(label_col_idx_)->name();
-    std::vector<size_t> counts;
-    std::vector<int64_t> classes;
-    std::vector<int8_t> parts;
-    int64_t missing = 0;
-    for (const int g : assigned_row_groups_) {
-        const auto labels = dataset_->ReadRowGroupColumn(g, label_name);
-        if (!labels) return std::nullopt;
-        classes.clear();
-        for (const auto& chunk : labels->chunks())
-            if (!AppendLabelClasses(*chunk, label_vocabulary_.get(), classes)) return std::nullopt;
-        parts.clear();
-        if (!partition_column_.empty()) {
-            const auto column = dataset_->ReadRowGroupColumn(g, partition_column_);
-            if (!column) return std::nullopt;
-            for (const auto& chunk : column->chunks()) {
-                if (chunk->type_id() != arrow::Type::INT8) return std::nullopt;
-                const auto& values = static_cast<const arrow::Int8Array&>(*chunk);
-                for (int64_t i = 0; i < values.length(); ++i) parts.push_back(values.IsNull(i) ? -1 : values.Value(i));
-            }
-            if (parts.size() != classes.size()) return std::nullopt;
-        }
-        const size_t offset = row_split_ ? static_cast<size_t>(row_split_->group_offset[static_cast<size_t>(g)]) : 0;
-        for (size_t i = 0; i < classes.size(); ++i) {
-            if (row_split_ && (offset + i >= row_split_->bucket.size() || row_split_->bucket[offset + i] != 0)) continue;
-            if (!parts.empty() && parts[i] != 0) continue;
-            if (classes[i] == kMissingLabelClass) {
-                ++missing;
-                continue;
-            }
-            // A negative class (a -1 / +1 label, an unknown text) has no output:
-            // the class-range refusal, as at the first batch.
-            if (!CountClass(counts, classes[i]))
-                ThrowNegativeClassLabel("ParquetArrowBatcher", classes[i]);
-        }
-    }
-    // A Train row without a class (an empty cell or an empty text) is a
-    // missing label: the same refusal as at the first batch, not a class
-    // count that leaves it out.
-    if (missing > 0) {
-        const auto type = dataset_->GetSchema()->field(label_col_idx_)->type()->id();
-        // Counted in the Train rows only, out of the whole file's rows.
-        ThrowIfMissingValues("ParquetArrowBatcher",
-                             {{label_name, missing, true, true, 0, IsTextArrowType(type)}}, dataset_->GetNumRows());
-    }
-    return counts;
 }
 
 std::optional<BatcherPhase> ParquetArrowBatcher::SourceSamplePart(size_t index) const {

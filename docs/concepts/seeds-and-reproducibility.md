@@ -23,18 +23,73 @@ CUDA and OpenCL devices.
 
 | Seed | Where you set it | What it draws |
 | --- | --- | --- |
-| Data Split seed | Data Split node | Which rows go to Train, Validation and Test |
+| Data Split seed | Data Split node (42 in a graph without one) | Which rows go to Train, Validation and Test, when the split shuffles |
 | DataLoader seed | DataLoader node (`seed`, `balance_seed`) | Batch order each epoch; under- and oversampling; the weighted sampler; image and audio augmentation |
 | Model seed | DataLoader node (`model_seed`; -1 leaves it unset) | Weight initialisation, dropout masks and noise layers |
 | Cross-validation seed | Data Studio, Results > Cross-validation | Fold membership (k-fold and stratified) and learning-curve subsets |
 | Tool seeds | Explore tabs (Groups, Text), Tools > Utilities > Random, word embeddings, k-means, GMM, Random Forest, hyperparameter search, text generation | Each tool's own sample or start |
 
-Each epoch reseeds the model draws from the model seed and the batch order
-from the DataLoader seed, each with the epoch number, so a run resumed from
-a checkpoint draws what the full run would have drawn. Image and audio
-datasets are the exception: their batch order and augmentation after a
-resume differ from the full run's, and the run says so (its data order is
-marked not exact).
+The split shuffles by its own setting, the Data Split's **Shuffle** (on by
+default): on, the rows are drawn into the three parts by the Data Split seed;
+off, they are cut in file order. The Data Loader's shuffle orders the batches
+of each epoch by the DataLoader seed and never changes which rows are in a
+part, so batch shuffling can be turned off to debug without the split moving.
+A graph without a Data Split is split by the same rule at 80 / 10 / 10 with
+seed 42, shuffled; it is not the last rows of the file. A time series is cut
+in time order, whatever the setting.
+
+Text sequences (token tagging and causal-LM windows) split by the same rule as
+tables: the shares, the split's seed and its Shuffle decide each sequence's
+part (a sentence or document id keeps its rows together), with or without a
+Data Split. Causal-LM windows without a document column and without a Data
+Split all train, with no validation part, since a cut could put one document
+in two parts. **Stratified** does not apply to sequences (a sequence has no
+one class), and a warning says so.
+
+Each epoch reseeds the model draws from the model seed, and the batch order,
+the class balancing (under- and oversampling, the weighted sampler) and image
+and audio augmentation from the DataLoader seed, each with the epoch number,
+so a run resumed from a checkpoint draws what the full run would have drawn,
+for tables in memory and on disk, sparse features, images, audio and
+sequences. Every training batch then reseeds the model draws from the model
+seed, the epoch and the batch number: a batch's dropout masks and noise are
+its own, whatever drew random numbers before it.
+
+The DataLoader seed is 42 when you set none. A run without a model seed draws
+one at its start and records it (in the run's trace, marked as drawn), so it
+resumes exactly as a seeded run does: the resumed run continues with the seed
+the first run drew. Set the model seed yourself to repeat a run from its
+start.
+
+## What a resumed run needs
+
+A run continued from a resume checkpoint trains what the uninterrupted run
+would have trained only on the plan it was saved with, so the resume compares
+them first and refuses a difference by name, before anything is loaded:
+
+- the graph, and the data files (each one's path, size and modification time:
+  a file that grew or was rewritten is another file; a file a server node
+  fetched for the job is compared by its content's SHA-256, since the node
+  fetches it again when the job is sent again);
+- the Data Split's parts (which rows are Train, Validation and Test);
+- the batch size and gradient accumulation;
+- the optimizer and its settings, the learning rate among them (the schedule's
+  base rate when it has one);
+- the loss and its settings (class weights, label smoothing ...);
+- the epochs, when the optimizer's learning rate schedule (`one_cycle`,
+  `warmup_cosine` ...) is laid over them: more epochs would change every
+  later step's rate.
+
+For example: "the batch size is 12; the checkpoint's run trained with 6".
+More or fewer epochs at a constant rate continue, with a line in the log.
+
+The resume is **exact** (the resumed run's steps are the uninterrupted run's)
+when the run has its model seed, its data order replays, and it trains on the
+same type of device. On another type (a CUDA run continued on the CPU) it
+continues, but not exactly: each device adds float sums in its own order. The
+run's record says why it is not exact. On the CPU an exact resume is the same
+bit for bit; on one GPU its losses and weights agree with the uninterrupted
+run's to about 1e-6.
 
 ## How close "the same" is
 

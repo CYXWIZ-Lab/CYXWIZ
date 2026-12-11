@@ -122,12 +122,12 @@ int main(int argc, char** argv) {
                      Layer(gui::NodeType::Dense, classes)};
 
     auto batchers = cyxwiz::BuildSparseTrainingBatchers(config, MakeDataset(rows, features, nnz, classes), batch);
-    auto resolved = cyxwiz::TakeResolvedExternalBatchers(std::move(batchers));
+    auto resolved = cyxwiz::TakeRoleBatchers(std::move(batchers));
     if (!resolved.train) {
         std::cerr << "the sparse batchers could not be built\n";
         return 1;
     }
-    cyxwiz::TrainingExecutor executor(config, std::move(resolved));
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Roles(std::move(resolved)));
     int train_batches = 0;
     executor.Train(
         epochs, batch, [&](int, int, int, float, float) { ++train_batches; },

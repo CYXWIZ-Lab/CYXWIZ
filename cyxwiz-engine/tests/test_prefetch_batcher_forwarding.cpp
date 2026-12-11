@@ -1,0 +1,127 @@
+// A prefetching batcher answers the item lookups as its source does (Engine
+// 2.0 core, TOFIX242 2.3d, TRN-15): items by number, how many there are, the
+// part and name of an item, and the class names. Before, PrefetchBatcher fell
+// back to the IBatcher defaults, so layer snapshots and sample lookups
+// switched off whenever prefetch was on. The lookups also work while the
+// worker is filling the queue, and leave the epoch's batches as they were.
+#include "oracle/oracle_test.h"
+#include "../src/core/prefetch_batcher.h"
+
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+
+void Check(bool condition, const std::string& what) {
+    std::cout << (condition ? "  ok   " : "  FAIL ") << what << "\n";
+    if (!condition) ++g_failures;
+}
+
+// Six named items in two classes; items 0-3 are Train, 4 Val, 5 in no part.
+// Batches carry row ids only (no tensors): the wrapper's forwarding is under
+// test, not a real batcher's features.
+class KnownSource final : public cyxwiz::IBatcher {
+public:
+    cyxwiz::Batch GetNextBatch() override {
+        if (cursor_ >= 4) return {};
+        cyxwiz::Batch batch;
+        batch.size = 2;
+        batch.row_ids = {static_cast<int64_t>(cursor_), static_cast<int64_t>(cursor_ + 1)};
+        cursor_ += 2;
+        batch.last = cursor_ >= 4;
+        return batch;
+    }
+    void Reset() override { cursor_ = 0; }
+    bool IsEpochComplete() const override { return cursor_ >= 4; }
+    size_t GetNumBatches() const override { return 2; }
+    size_t GetNumSamples() const override { return 4; }
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
+    void SetFlatten(bool) override {}
+
+    std::optional<cyxwiz::Batch> GetSourceSamples(const std::vector<size_t>& indices) override {
+        cyxwiz::Batch batch;
+        for (size_t index : indices) {
+            if (index >= kCount) throw std::out_of_range("item " + std::to_string(index) + " is past the data");
+            batch.row_ids.push_back(static_cast<int64_t>(index));
+        }
+        batch.size = indices.size();
+        return batch;
+    }
+    size_t SourceSampleCount() const override { return kCount; }
+    std::optional<cyxwiz::BatcherPhase> SourceSamplePart(size_t index) const override {
+        if (index < 4) return cyxwiz::BatcherPhase::Train;
+        if (index == 4) return cyxwiz::BatcherPhase::Val;
+        return std::nullopt;
+    }
+    std::string SourceSampleName(size_t index) const override { return "item" + std::to_string(index) + ".png"; }
+    std::vector<std::string> ClassNames() const override { return {"cat", "dog"}; }
+
+private:
+    static constexpr size_t kCount = 6;
+    size_t cursor_ = 0;
+};
+
+void CheckLookups(cyxwiz::IBatcher& prefetch, cyxwiz::IBatcher& source, const std::string& when) {
+    const auto picked = prefetch.GetSourceSamples({1, 4});
+    const auto expected = source.GetSourceSamples({1, 4});
+    Check(picked.has_value() && expected.has_value() && picked->size == expected->size &&
+              picked->row_ids == expected->row_ids,
+          when + ": items by number are the source's");
+    Check(prefetch.SourceSampleCount() == source.SourceSampleCount() && prefetch.SourceSampleCount() == 6,
+          when + ": the item count is the source's");
+    bool same_parts = true;
+    for (size_t i = 0; i < 6; ++i) same_parts = same_parts && prefetch.SourceSamplePart(i) == source.SourceSamplePart(i);
+    Check(same_parts, when + ": every item's part is the source's (none for an item left out)");
+    Check(prefetch.SourceSampleName(4) == "item4.png", when + ": an item's name is the source's");
+    Check(prefetch.ClassNames() == std::vector<std::string>({"cat", "dog"}), when + ": the class names are the source's");
+    bool refused = false;
+    try {
+        prefetch.GetSourceSamples({6});
+    } catch (const std::out_of_range&) {
+        refused = true;
+    }
+    Check(refused, when + ": an item past the data is refused, as the source refuses it");
+}
+
+}  // namespace
+
+int main() {
+    if (!cyxwiz::test::BeginOracleTest("test_prefetch_batcher_forwarding")) return 1;
+
+    auto source = std::make_shared<KnownSource>();
+    KnownSource reference;
+    cyxwiz::PrefetchBatcher prefetch(source, 2, "forwarding test");
+
+    CheckLookups(prefetch, reference, "before the first batch");
+
+    // With the worker running: the lookups answer and the epoch keeps its batches.
+    prefetch.Reset();
+    std::vector<int64_t> rows;
+    cyxwiz::Batch first = prefetch.GetNextBatch();
+    rows.insert(rows.end(), first.row_ids.begin(), first.row_ids.end());
+    CheckLookups(prefetch, reference, "mid-epoch");
+    while (!prefetch.IsEpochComplete()) {
+        const cyxwiz::Batch batch = prefetch.GetNextBatch();
+        if (!batch.IsValid()) break;
+        rows.insert(rows.end(), batch.row_ids.begin(), batch.row_ids.end());
+    }
+    Check(rows == std::vector<int64_t>({0, 1, 2, 3}), "a lookup mid-epoch leaves the epoch's batches as they were");
+
+    // The same answers when the wrapper borrows its source.
+    KnownSource borrowed;
+    cyxwiz::PrefetchBatcher borrowing(borrowed, 1, "forwarding test, borrowed source");
+    CheckLookups(borrowing, reference, "borrowed source");
+
+    if (g_failures) {
+        std::cerr << g_failures << " check(s) failed\n";
+        return 1;
+    }
+    std::cout << "a prefetching batcher answers item lookups as its source does\n";
+    return 0;
+}

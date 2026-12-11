@@ -31,6 +31,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: The keys' lengths for the next Forward only: each batch row's keys past its length get no attention (PyTorch's key_padding_mask), added to the scores as -infinity by a select, with a causal mask too (PyTorch's is_causal with key_padding_mask); padded queries are computed as torch's standard path does. The fused kernels take the lengths where a provider serves them (CUDA, OpenCL); otherwise such a Forward runs ArrayFire's masked path. Null: every key is real.
 - `Tensor GetAttentionWeights() const`
 - `Tensor GetLastKeyGradient() const`
 - `Tensor GetLastValueGradient() const`

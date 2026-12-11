@@ -14,10 +14,13 @@
 
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace cyxwiz {
+
+struct LabelPolicy;  // label_policy.h
 
 struct DebugSample {
     Tensor features;
@@ -30,6 +33,10 @@ struct DebugSample {
     // Each item's number in its source, in batch order.
     std::vector<size_t> item_indices;
     std::vector<std::string> class_names;
+    // The run's label policy of this data, as training makes it from the
+    // Train part (its class weights reach the Local Debug step's loss); null
+    // when the data reads no class label.
+    std::shared_ptr<const LabelPolicy> label_policy;
     // Why the picked item cannot run (Local Debug then runs a synthetic sample
     // and says so); empty when it can.
     std::string unavailable;

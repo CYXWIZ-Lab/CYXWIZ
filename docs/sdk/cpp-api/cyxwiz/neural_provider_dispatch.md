@@ -71,6 +71,7 @@ Fused attention (NeuralOpRequest's attention contract). Only a layer whose mask 
 - `bool training = false`
 - `float attention_dropout = 0.0f`: applied only when training
 - `uint64_t dropout_seed = 0`
+- `bool key_lengths = false`: the inputs end with the keys' lengths (NeuralOpRequest::key_lengths)
 
 ## NeuralDispatchOutcome
 

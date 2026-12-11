@@ -26,7 +26,10 @@
 #include "../src/core/graph_document.h"
 #include "../src/core/checkpoint_manifest.h"
 #include "../src/core/checkpoint_payload_io.h"
-#include "../src/core/checkpoint_manager.h"
+#include "../src/core/training_checkpoint.h"
+#include "../src/core/training_executor.h"
+#include "format_one_checkpoint_fixture.h"
+#include "../src/core/executable_model.h"
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/layer_capture_store.h"
 #include "../src/core/layer_tensor_reader.h"
@@ -34,6 +37,7 @@
 #include "algorithms/arrayfire_backend_utils.h"
 
 #include <cyxwiz/loss.h>
+#include <cyxwiz/optimizers/lr_warmup.h>
 #include <cyxwiz/optimizers/sgd.h>
 #include <cyxwiz/tensor.h>
 #include <nlohmann/json.hpp>
@@ -439,14 +443,19 @@ void TestRecurrentConfigurationFailClosed() {
                "forward/reverse path");
 
     recurrent.type = gui::NodeType::GRU;
-    recurrent.name = "Unsupported GRU Dropout";
+    recurrent.name = "GRU Dropout";
     recurrent.parameters["bidirectional"] = "false";
     recurrent.parameters["dropout"] = "0.25";
     cfg.layers = {recurrent};
     built = BuildSequentialFromConfig(cfg);
+    ExpectTrue(built.ok(), "ModelBuilder builds a GRU with dropout (PyTorch's rules)");
+
+    recurrent.parameters["dropout"] = "1.5";
+    cfg.layers = {recurrent};
+    built = BuildSequentialFromConfig(cfg);
     ExpectTrue(!built.ok() &&
-                   built.error_message.find("not wired") != std::string::npos,
-               "ModelBuilder must reject ignored recurrent dropout if compiler validation is bypassed");
+                   built.error_message.find("from 0 up to (not including) 1") != std::string::npos,
+               "ModelBuilder must reject a recurrent dropout outside [0, 1) if compiler validation is bypassed");
 }
 
 void TestTransformerConfigurationFailClosed() {
@@ -705,6 +714,38 @@ void TestBuildSequentialMultiHeadAttention() {
     spdlog::info("  OK: MultiHeadAttention builds, runs, and exposes gradients");
 }
 
+// Checkpoints of format 1.0, the tensor-file folders an older Engine wrote
+// (format_one_checkpoint_fixture.h), opened by the one reader
+// (OpenCheckpoint, read only): its tensor files, metadata and refusals.
+class FormatOneFolder {
+public:
+    explicit FormatOneFolder(std::filesystem::path root) : root_(std::move(root)) {}
+
+    std::string SaveCheckpoint(SequentialModel& model, std::nullptr_t, const TrainingMetrics& metrics,
+                               const std::string& name) {
+        const auto folder = root_ / name;
+        const nlohmann::json metadata{{"epoch", metrics.current_epoch}, {"global_step", metrics.current_batch},
+                                      {"train_loss", metrics.train_loss}, {"val_loss", metrics.val_loss}};
+        return test::WriteFormatOneCheckpoint(folder, model.GetParameters(), metadata) ? folder.string()
+                                                                                       : std::string();
+    }
+
+    std::optional<CheckpointMetadata> LoadCheckpoint(SequentialModel& model, std::nullptr_t, const std::string& name) {
+        last_error_.clear();
+        const auto view = OpenCheckpoint(root_ / name, last_error_);
+        if (!view) return std::nullopt;
+        SequentialExecutableModel executable(std::shared_ptr<SequentialModel>(&model, [](SequentialModel*) {}));
+        if (!view->LoadModel(executable, last_error_)) return std::nullopt;
+        return view->Record();
+    }
+
+    const std::string& GetLastError() const { return last_error_; }
+
+private:
+    std::filesystem::path root_;
+    std::string last_error_;
+};
+
 void TestLayerNormCheckpointRoundTrip() {
     spdlog::info("--- TestLayerNormCheckpointRoundTrip ---");
     auto source = BuildSequentialFromConfig(MakeLayerNormConfig());
@@ -725,7 +766,7 @@ void TestLayerNormCheckpointRoundTrip() {
         std::filesystem::temp_directory_path() /
         "cyxwiz_layernorm_checkpoint_test";
     std::filesystem::remove_all(root);
-    CheckpointManager manager(root.string());
+    FormatOneFolder manager(root);
 
     TrainingMetrics metrics;
     metrics.current_epoch = 3;
@@ -802,7 +843,7 @@ void CheckCheckpointParameterRoundTrip(
         std::filesystem::temp_directory_path() /
         ("cyxwiz_checkpoint_" + label + "_compatibility_test");
     std::filesystem::remove_all(root);
-    CheckpointManager manager(root.string());
+    FormatOneFolder manager(root);
 
     TrainingMetrics metrics;
     metrics.current_epoch = 4;
@@ -856,7 +897,7 @@ void TestCheckpointTensorSerializationCompatibility() {
         std::filesystem::temp_directory_path() /
         "cyxwiz_checkpoint_tensor_corruption_test";
     std::filesystem::remove_all(root);
-    CheckpointManager manager(root.string());
+    FormatOneFolder manager(root);
     SequentialModel source;
     source.AddModule(std::make_unique<CheckpointParameterModule>(
         Tensor({source_values.size()}, source_values.data(), DataType::Float64)));
@@ -949,7 +990,7 @@ void TestBatchNormCheckpointRoundTrip() {
         std::filesystem::temp_directory_path() /
         "cyxwiz_batchnorm_checkpoint_test";
     std::filesystem::remove_all(root);
-    CheckpointManager manager(root.string());
+    FormatOneFolder manager(root);
     TrainingMetrics metrics;
     metrics.current_epoch = 4;
     const std::string saved =
@@ -997,25 +1038,23 @@ void TestBatchNormCheckpointRoundTrip() {
         std::ofstream output_stream(manifest_path, std::ios::trunc);
         output_stream << manifest.dump(2);
     }
-    const auto legacy_loaded =
-        manager.LoadCheckpoint(*legacy_target.model, nullptr, "batchnorm");
-    ExpectTrue(legacy_loaded.has_value(),
-               "legacy BatchNorm checkpoint without running statistics should load");
-    const auto legacy_state = legacy_target.model->GetParameters();
-    const float* legacy_mean =
-        legacy_state.at("layer0.running_mean").ReadData<float>();
-    const float* legacy_var =
-        legacy_state.at("layer0.running_var").ReadData<float>();
-    for (size_t i = 0; i < 2; ++i) {
-        ExpectNear(legacy_mean[i], 0.0f, 1e-6f,
-                   "legacy BatchNorm checkpoint should initialize running mean");
-        ExpectNear(legacy_var[i], 1.0f, 1e-6f,
-                   "legacy BatchNorm checkpoint should initialize running variance");
-    }
+    // Saved before BatchNorm kept its running statistics: refused with the
+    // reason (no loader fills them in), the model left as it was.
+    std::string legacy_error;
+    const auto legacy_view = OpenCheckpoint(root / "batchnorm", legacy_error);
+    ExpectTrue(legacy_view.has_value(), "a format 1.0 checkpoint opens: " + legacy_error);
+    SequentialExecutableModel legacy_executable(
+        std::shared_ptr<SequentialModel>(std::move(legacy_target.model)));
+    const auto legacy_before = legacy_executable.GetParameters();
+    ExpectTrue(legacy_view && !legacy_view->LoadModel(legacy_executable, legacy_error) &&
+                   legacy_error.find("running statistics") != std::string::npos,
+               "a checkpoint without BatchNorm's running statistics is refused, naming why: " + legacy_error);
+    ExpectTrue(legacy_executable.GetParameters().size() == legacy_before.size(),
+               "the refused checkpoint leaves the model unchanged");
 
     std::filesystem::remove_all(root);
     spdlog::info(
-        "  OK: BatchNorm state round-trips and legacy checkpoints migrate");
+        "  OK: BatchNorm state round-trips; a checkpoint without it is refused");
 }
 
 void TestCheckpointRejectsIncompatibleModelWithoutMutation() {
@@ -1032,7 +1071,7 @@ void TestCheckpointRejectsIncompatibleModelWithoutMutation() {
         std::filesystem::temp_directory_path() /
         "cyxwiz_checkpoint_shape_guard_test";
     std::filesystem::remove_all(root);
-    CheckpointManager manager(root.string());
+    FormatOneFolder manager(root);
 
     TrainingMetrics metrics;
     metrics.current_epoch = 2;
@@ -1074,7 +1113,7 @@ void TestCheckpointFormatCapabilitiesFailClosed() {
         std::filesystem::temp_directory_path() /
         "cyxwiz_checkpoint_format_capabilities_test";
     std::filesystem::remove_all(root);
-    CheckpointManager manager(root.string());
+    FormatOneFolder manager(root);
 
     TrainingMetrics metrics;
     metrics.current_epoch = 2;
@@ -1082,18 +1121,13 @@ void TestCheckpointFormatCapabilitiesFailClosed() {
         manager.SaveCheckpoint(*source.model, nullptr, metrics, "format");
     ExpectTrue(!saved.empty(), "format checkpoint should save");
 
-    const auto v1 = manager.InspectCheckpoint("format");
-    ExpectTrue(v1.valid, "v1 checkpoint metadata should be valid");
-    ExpectTrue(v1.format_version == "1.0",
-               "v1 checkpoint format should be explicit");
-    ExpectTrue(v1.can_load_for_testing,
-               "v1 should support loading for testing");
-    ExpectTrue(v1.can_warm_start, "v1 should support warm start");
-    ExpectTrue(!v1.can_exact_resume,
-               "v1 must not claim exact-resume capability");
-    ExpectTrue(v1.exact_resume_reason.find("optimizer tensors") !=
-                   std::string::npos,
-               "v1 inspection should explain missing exact-resume state");
+    std::string open_error;
+    const auto v1 = OpenCheckpoint(root / "format", open_error);
+    ExpectTrue(v1.has_value(), "a format 1.0 checkpoint opens: " + open_error);
+    ExpectTrue(v1 && v1->Summary().format == 1, "its format is named");
+    ExpectTrue(v1 && !v1->Summary().can_resume, "format 1.0 must not claim exact resume");
+    ExpectTrue(v1 && v1->Summary().resume_refusal.find("optimizer") != std::string::npos,
+               "format 1.0 explains what an exact resume misses");
 
     const auto before = target.model->GetParameters();
     const auto metadata_path = root / "format" / "metadata.json";
@@ -1106,19 +1140,15 @@ void TestCheckpointFormatCapabilitiesFailClosed() {
         output << metadata.dump(2);
     }
 
-    const auto unsupported = manager.InspectCheckpoint("format");
-    ExpectTrue(!unsupported.valid,
-               "unimplemented future checkpoint format must be invalid");
-    ExpectTrue(!unsupported.can_load_for_testing &&
-                   !unsupported.can_warm_start &&
-                   !unsupported.can_exact_resume,
-               "unsupported checkpoint format must expose no capabilities");
+    ExpectTrue(!OpenCheckpoint(root / "format", open_error) &&
+                   open_error.find("unsupported checkpoint format") != std::string::npos,
+               "an unknown checkpoint format does not open: " + open_error);
 
     const auto loaded =
         manager.LoadCheckpoint(*target.model, nullptr, "format");
     ExpectTrue(!loaded.has_value(),
                "future checkpoint format must fail closed before loading");
-    ExpectTrue(manager.GetLastError().find("Unsupported checkpoint format") !=
+    ExpectTrue(manager.GetLastError().find("unsupported checkpoint format") !=
                    std::string::npos,
                "future format rejection should be corrective");
 
@@ -1347,60 +1377,6 @@ void TestCheckpointPayloadV2RoundTripAndCorruptionGuard() {
                    restored_unstepped_state.tensors.empty(),
                "v2 Adam payload should preserve valid step-zero state");
 
-    SGDOptimizer scheduler_source_optimizer(0.1);
-    ReduceLROnPlateau scheduler_source(
-        &scheduler_source_optimizer, "max", 0.5, 1, 0.05, 0.01);
-    scheduler_source.Step(1, 0.50f);
-    scheduler_source.Step(2, 0.54f);
-    scheduler_source.Step(3, 0.56f);
-    scheduler_source.Step(4, 0.55f);
-    scheduler_source.Step(5, 0.54f);
-    CheckpointPayloadDescriptor scheduler_descriptor;
-    if (!SaveSchedulerPayloadV2(root, "scheduler/state.bin",
-                                scheduler_source, scheduler_descriptor,
-                                error)) {
-        throw std::runtime_error("v2 scheduler payload save failed: " + error);
-    }
-    ExpectTrue(scheduler_descriptor.kind ==
-                   CheckpointPayloadKind::SchedulerState &&
-                   VerifyCheckpointPayloadFile(
-                       root, scheduler_descriptor, error),
-               "v2 scheduler payload should have a verified SHA-256");
-
-    SGDOptimizer scheduler_resumed_optimizer(0.1);
-    ReduceLROnPlateau scheduler_resumed(
-        &scheduler_resumed_optimizer, "max", 0.5, 1, 0.05, 0.01);
-    if (!LoadSchedulerPayloadV2(root, scheduler_descriptor,
-                                scheduler_resumed, error)) {
-        throw std::runtime_error("v2 scheduler payload load failed: " + error);
-    }
-    ExpectNear(
-        static_cast<float>(scheduler_resumed.GetLR()),
-        static_cast<float>(scheduler_source.GetLR()), 0.0f,
-        "v2 scheduler payload current learning rate");
-    ExpectEq(scheduler_resumed.GetBadEpochs(), scheduler_source.GetBadEpochs(),
-             "v2 scheduler payload plateau counter");
-    scheduler_source.Step(6, 0.53f);
-    scheduler_resumed.Step(6, 0.53f);
-    scheduler_source.Step(7, 0.52f);
-    scheduler_resumed.Step(7, 0.52f);
-    ExpectNear(
-        static_cast<float>(scheduler_resumed.GetLR()),
-        static_cast<float>(scheduler_source.GetLR()), 0.0f,
-        "v2 scheduler payload exact continuation");
-
-    SGDOptimizer incompatible_scheduler_optimizer(0.1);
-    ReduceLROnPlateau incompatible_scheduler(
-        &incompatible_scheduler_optimizer, "max", 0.25, 1, 0.05, 0.01);
-    ExpectTrue(!LoadSchedulerPayloadV2(
-                   root, scheduler_descriptor, incompatible_scheduler, error),
-               "incompatible v2 scheduler payload must be rejected");
-    ExpectTrue(error.find("configuration does not match") != std::string::npos,
-               "incompatible scheduler payload should identify config drift");
-    ExpectNear(
-        static_cast<float>(incompatible_scheduler.GetLR()), 0.1f, 0.0f,
-        "incompatible scheduler payload must not mutate active state");
-
     float warmup_parameter_value = 1.0f;
     float warmup_gradient_value = 0.25f;
     std::map<std::string, Tensor> warmup_source_parameters{
@@ -1416,23 +1392,17 @@ void TestCheckpointPayloadV2RoundTripAndCorruptionGuard() {
     warmup_source.Step(warmup_source_parameters, warmup_gradients);
     warmup_source.ZeroGrad();
 
-    CheckpointPayloadDescriptor warmup_descriptor;
-    if (!SaveLRWarmupPayloadV2(root, "scheduler/warmup.bin", warmup_source,
-                               warmup_descriptor, error)) {
-        throw std::runtime_error("v2 LRWarmup payload save failed: " + error);
+    LRWarmupState warmup_state;
+    if (!warmup_source.ExportState(warmup_state, error)) {
+        throw std::runtime_error("LRWarmup state export failed: " + error);
     }
-    ExpectTrue(
-        warmup_descriptor.kind == CheckpointPayloadKind::SchedulerState &&
-            VerifyCheckpointPayloadFile(root, warmup_descriptor, error),
-        "v2 LRWarmup payload should have a verified SHA-256");
 
     auto warmup_resumed_optimizer =
         std::make_unique<SGDOptimizer>(0.1, 0.9);
     LRWarmup warmup_resumed(
         std::move(warmup_resumed_optimizer), 4, WarmupType::Linear, 0.1);
-    if (!LoadLRWarmupPayloadV2(
-            root, warmup_descriptor, warmup_resumed, error)) {
-        throw std::runtime_error("v2 LRWarmup payload load failed: " + error);
+    if (!warmup_resumed.ImportState(warmup_state, error)) {
+        throw std::runtime_error("LRWarmup state import failed: " + error);
     }
     auto warmup_resumed_parameters = warmup_source_parameters;
     warmup_source.Step(warmup_source_parameters, warmup_gradients);
@@ -1440,11 +1410,11 @@ void TestCheckpointPayloadV2RoundTripAndCorruptionGuard() {
     ExpectNear(
         warmup_resumed_parameters.at("w").ReadData<float>()[0],
         warmup_source_parameters.at("w").ReadData<float>()[0], 1.0e-7f,
-        "v2 LRWarmup payload exact nested-SGD continuation");
+        "LRWarmup state exact nested-SGD continuation");
     ExpectNear(
         static_cast<float>(warmup_resumed.GetCurrentLR()),
         static_cast<float>(warmup_source.GetCurrentLR()), 0.0f,
-        "v2 LRWarmup payload exact learning-rate continuation");
+        "LRWarmup state exact learning-rate continuation");
 
     auto incompatible_warmup_optimizer =
         std::make_unique<SGDOptimizer>(0.1, 0.9);
@@ -1452,14 +1422,13 @@ void TestCheckpointPayloadV2RoundTripAndCorruptionGuard() {
         std::move(incompatible_warmup_optimizer), 5,
         WarmupType::Linear, 0.1);
     ExpectTrue(
-        !LoadLRWarmupPayloadV2(
-            root, warmup_descriptor, incompatible_warmup, error),
-        "incompatible v2 LRWarmup payload must be rejected");
+        !incompatible_warmup.ImportState(warmup_state, error),
+        "an incompatible LRWarmup state must be rejected");
     ExpectTrue(error.find("configuration does not match") != std::string::npos,
-               "incompatible LRWarmup payload should identify config drift");
+               "an incompatible LRWarmup state should identify config drift");
     ExpectNear(
         static_cast<float>(incompatible_warmup.GetCurrentLR()), 0.0f, 0.0f,
-        "incompatible LRWarmup payload must not mutate active state");
+        "an incompatible LRWarmup state must not mutate active state");
 
     const auto before_corruption = target.model->GetParameters();
     const auto model_path = root / model_descriptor.relative_path;
@@ -1539,7 +1508,7 @@ void TestTransformerDecoderCheckpointRoundTrip() {
         std::filesystem::temp_directory_path() /
         "cyxwiz_transformer_decoder_checkpoint_test";
     std::filesystem::remove_all(root);
-    CheckpointManager manager(root.string());
+    FormatOneFolder manager(root);
 
     TrainingMetrics metrics;
     metrics.current_epoch = 4;
@@ -2634,16 +2603,18 @@ float MaxAbsDifference(const std::vector<float>& a, const std::vector<float>& b)
     return worst;
 }
 
-const CapturedLayer& CapturedNamed(const LayerCapture& capture, const std::string& name) {
+const CapturedLayer& CapturedNamed(const LayerCapture& capture, std::string_view name) {
     for (const auto& layer : capture.Layers())
         if (layer.node_name == name) return layer;
     std::cerr << "FAIL: no captured layer named " << name << "\n";
     std::exit(1);
 }
 
-const Tensor& CapturedTensorOf(const CapturedLayer& layer, CapturedTensorRole role, const std::string& name = {}) {
+// The name by value: a temporary bound to a const reference read as a
+// dangling one to GCC (-Wdangling-reference) at every call.
+const Tensor& CapturedTensorOf(const CapturedLayer& layer, CapturedTensorRole role, std::string_view name = {}) {
     const CapturedTensor* t = layer.Find(role, name);
-    ExpectTrue(t != nullptr, layer.node_name + " captured its " + CapturedTensorRoleName(role) + " " + name);
+    ExpectTrue(t != nullptr, layer.node_name + " captured its " + CapturedTensorRoleName(role) + " " + std::string(name));
     return t->tensor;
 }
 
@@ -3294,8 +3265,7 @@ void TestTopImages() {
         bool IsEpochComplete() const override { return true; }
         size_t GetNumBatches() const override { return 0; }
         size_t GetNumSamples() const override { return 0; }
-        void SetNormalization(float, float) override {}
-        void SetOneHotEncoding(size_t) override {}
+        void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
         void SetFlatten(bool) override {}
         size_t SourceSampleCount() const override { return 40; }
         std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override {

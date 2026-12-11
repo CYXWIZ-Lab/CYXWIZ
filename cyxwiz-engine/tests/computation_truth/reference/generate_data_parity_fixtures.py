@@ -184,7 +184,7 @@ def assign_split(class_of_row: list[int], shares, shuffled: bool, seed: int) -> 
 
 
 def training_epoch_seed(run_seed: int, epoch: int) -> int:
-    """TrainingEpochSeed (training_resume_checkpoint.cpp)."""
+    """TrainingEpochSeed (training_checkpoint.cpp)."""
     z = (run_seed + 0x9E3779B97F4A7C15 * (epoch + 1)) & M64
     z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M64
     z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M64

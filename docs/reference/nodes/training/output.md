@@ -41,7 +41,7 @@ Acts as an identity marker: place it after the optimizer as the terminal trainin
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Output | Classes | `num_classes` | Integer | `10` | `1-1048576` | The run | Expected classification output width. |
+| Output | Classes | `num_classes` | Integer | `10` | `1-1048576` | The run | Expected classification output width: the last layer's units. At least the label's classes: fewer is refused when the run starts (and when the graph compiles, for a table in memory or an image folder); more trains, and an output no row has is never chosen. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

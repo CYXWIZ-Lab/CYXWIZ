@@ -10,8 +10,8 @@ namespace cyxwiz {
 
 namespace {
 
-using recurrent_detail::ExpandLastTimeStep;
-using recurrent_detail::LastTimeStep;
+using recurrent_detail::ExpandFinalStep;
+using recurrent_detail::FinalStep;
 
 // A bidirectional layer's "layer{L}_X" / "layer{L}_X_reverse" key as the
 // module's "layer{L}.forward.X" / "layer{L}.reverse.X".
@@ -77,22 +77,28 @@ void SetModuleParameters(LayerT& layer, const std::map<std::string, Tensor>& par
     layer.SetParameters(layer_params);
 }
 
-// Keras-style return_sequences=false: the last time step of the full
-// [batch, seq, features] output, sliced on the device.
-Tensor ReduceSequence(const Tensor& full_output, bool return_sequences, std::vector<size_t>& full_shape) {
+// return_sequences=false: the final step of the full [batch, seq, features]
+// output, sliced on the device (with `lengths`: each row's last real step):
+// the last step of one direction; for a
+// bidirectional layer (`reverse_width` its hidden size) the forward half at
+// the last step and the reverse half at the first, PyTorch's
+// torch.cat([h_n[-2], h_n[-1]], 1) (TOFIX242 2.5e, Q27).
+Tensor ReduceSequence(const Tensor& full_output, bool return_sequences, size_t reverse_width,
+                      const SequenceLengths* lengths, std::vector<size_t>& full_shape) {
     full_shape = full_output.Shape();
-    return return_sequences ? full_output : LastTimeStep(full_output);
+    return return_sequences ? full_output : FinalStep(full_output, reverse_width, lengths);
 }
 
-// Backward of ReduceSequence: the last-step gradient re-expanded to the
-// full sequence (zeros at every earlier step), on the device.
-Tensor ExpandSequenceGradient(const Tensor& grad_output, bool return_sequences,
-                              const std::vector<size_t>& full_shape, const char* module) {
+// Backward of ReduceSequence: the final-step gradient put back where it was
+// read (zeros at every other step), on the device.
+Tensor ExpandSequenceGradient(const Tensor& grad_output, bool return_sequences, size_t reverse_width,
+                              const SequenceLengths* lengths, const std::vector<size_t>& full_shape,
+                              const char* module) {
     if (return_sequences) return grad_output;
     if (full_shape.size() != 3) {
         throw std::runtime_error(std::string(module) + "::Backward needs a Forward first");
     }
-    return ExpandLastTimeStep(grad_output, full_shape[1]);
+    return ExpandFinalStep(grad_output, full_shape[1], reverse_width, lengths);
 }
 
 }  // namespace
@@ -104,22 +110,33 @@ Tensor ExpandSequenceGradient(const Tensor& grad_output, bool return_sequences,
 
 LSTMModule::LSTMModule(size_t input_size, size_t hidden_size,
                        size_t num_layers, bool bidirectional,
-                       bool return_sequences)
+                       bool return_sequences, float dropout)
     : layer_(std::make_unique<LSTMLayer>(static_cast<int>(input_size), static_cast<int>(hidden_size),
                                          static_cast<int>(num_layers), /*batch_first=*/true,
-                                         bidirectional, /*dropout=*/0.0f))
+                                         bidirectional, dropout))
     , input_size_(input_size)
     , hidden_size_(hidden_size)
     , bidirectional_(bidirectional)
     , return_sequences_(return_sequences) {}
 
 Tensor LSTMModule::Forward(const Tensor& input) {
-    return ReduceSequence(layer_->Forward(input), return_sequences_, last_full_output_shape_);
+    forward_lengths_ = std::move(lengths_);
+    lengths_.reset();
+    layer_->SetSequenceLengths(forward_lengths_);
+    return ReduceSequence(layer_->Forward(input), return_sequences_, bidirectional_ ? hidden_size_ : 0,
+                          forward_lengths_.get(), last_full_output_shape_);
 }
 
 Tensor LSTMModule::Backward(const Tensor& grad_output) {
-    return layer_->Backward(
-        ExpandSequenceGradient(grad_output, return_sequences_, last_full_output_shape_, "LSTMModule"));
+    return layer_->Backward(ExpandSequenceGradient(grad_output, return_sequences_, bidirectional_ ? hidden_size_ : 0,
+                                                   forward_lengths_.get(), last_full_output_shape_, "LSTMModule"));
+}
+
+// Evaluation (validation, test, inference) runs without dropout: the layer
+// follows the module.
+void LSTMModule::SetTraining(bool training) {
+    Module::SetTraining(training);
+    layer_->SetTraining(training);
 }
 
 std::map<std::string, Tensor> LSTMModule::GetParameters() {
@@ -142,22 +159,26 @@ std::string LSTMModule::GetName() const {
 
 GRUModule::GRUModule(size_t input_size, size_t hidden_size,
                      size_t num_layers, bool bidirectional,
-                     bool return_sequences)
+                     bool return_sequences, float dropout)
     : layer_(std::make_unique<GRULayer>(static_cast<int>(input_size), static_cast<int>(hidden_size),
                                         static_cast<int>(num_layers), /*batch_first=*/true,
-                                        bidirectional, /*dropout=*/0.0f))
+                                        bidirectional, dropout))
     , input_size_(input_size)
     , hidden_size_(hidden_size)
     , bidirectional_(bidirectional)
     , return_sequences_(return_sequences) {}
 
 Tensor GRUModule::Forward(const Tensor& input) {
-    return ReduceSequence(layer_->Forward(input), return_sequences_, last_full_output_shape_);
+    forward_lengths_ = std::move(lengths_);
+    lengths_.reset();
+    layer_->SetSequenceLengths(forward_lengths_);
+    return ReduceSequence(layer_->Forward(input), return_sequences_, bidirectional_ ? hidden_size_ : 0,
+                          forward_lengths_.get(), last_full_output_shape_);
 }
 
 Tensor GRUModule::Backward(const Tensor& grad_output) {
-    return layer_->Backward(
-        ExpandSequenceGradient(grad_output, return_sequences_, last_full_output_shape_, "GRUModule"));
+    return layer_->Backward(ExpandSequenceGradient(grad_output, return_sequences_, bidirectional_ ? hidden_size_ : 0,
+                                                   forward_lengths_.get(), last_full_output_shape_, "GRUModule"));
 }
 
 std::map<std::string, Tensor> GRUModule::GetParameters() {
@@ -191,10 +212,10 @@ void GRUModule::SetTraining(bool training) {
 
 RNNModule::RNNModule(size_t input_size, size_t hidden_size,
                      size_t num_layers, bool return_sequences,
-                     const std::string& nonlinearity, bool bidirectional)
+                     const std::string& nonlinearity, bool bidirectional, float dropout)
     : layer_(std::make_unique<RNNLayer>(static_cast<int>(input_size), static_cast<int>(hidden_size),
                                         static_cast<int>(num_layers), /*batch_first=*/true,
-                                        bidirectional, nonlinearity))
+                                        bidirectional, nonlinearity, dropout))
     , input_size_(input_size)
     , hidden_size_(hidden_size)
     , return_sequences_(return_sequences)
@@ -202,12 +223,21 @@ RNNModule::RNNModule(size_t input_size, size_t hidden_size,
     , bidirectional_(bidirectional) {}
 
 Tensor RNNModule::Forward(const Tensor& input) {
-    return ReduceSequence(layer_->Forward(input), return_sequences_, last_full_output_shape_);
+    forward_lengths_ = std::move(lengths_);
+    lengths_.reset();
+    layer_->SetSequenceLengths(forward_lengths_);
+    return ReduceSequence(layer_->Forward(input), return_sequences_, bidirectional_ ? hidden_size_ : 0,
+                          forward_lengths_.get(), last_full_output_shape_);
 }
 
 Tensor RNNModule::Backward(const Tensor& grad_output) {
-    return layer_->Backward(
-        ExpandSequenceGradient(grad_output, return_sequences_, last_full_output_shape_, "RNNModule"));
+    return layer_->Backward(ExpandSequenceGradient(grad_output, return_sequences_, bidirectional_ ? hidden_size_ : 0,
+                                                   forward_lengths_.get(), last_full_output_shape_, "RNNModule"));
+}
+
+void RNNModule::SetTraining(bool training) {
+    Module::SetTraining(training);
+    layer_->SetTraining(training);
 }
 
 std::map<std::string, Tensor> RNNModule::GetParameters() {

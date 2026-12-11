@@ -21,7 +21,7 @@ today. For a walk-through read the [quickstart](get-started/first-cpp-plugin.md)
 [developer guide](guides/trainable-nodes.md); for the rules a trainable
 module must keep, the [node contract](../reference/graph-spec/node-contract.md).
 
-> Checked against plugin API 1.5.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.6.0 and pycyxwiz 0.2.0.
 > The CyxWiz SDK is version 0.2.
 
 ## 1. Headers
@@ -110,7 +110,7 @@ Plugin Manager card and in the log. A `signature` field left in an older
 | `id` | string | Required. `a-z`, `0-9`, `.`, `-`, `_`; a plugin whose id has other characters loads, but all its nodes are refused. Part of every node's saved type id (`<id>:<TypeName>`), so do not change it once graphs use it. A plugin whose id is already loaded is not loaded again: **Refresh** skips it, **Install...** says it is already loaded |
 | `name` | string | Shown in the Plugin Manager (default: `id`) |
 | `version` | `"major.minor.patch"` | Your plugin's version (default `0.0.0`). Permission answers are stored per version |
-| `api_version` | `"major.minor.patch"` | The plugin API you built against (default `1.0.0`). Loads when the major equals the Engine's and the minor is not higher (1.5 today). The library itself must be built against plugin API 1.5 or newer: its build fingerprint is checked too ([build fingerprint](guides/trainable-nodes.md#10-build-fingerprint)) |
+| `api_version` | `"major.minor.patch"` | The plugin API you built against (default `1.0.0`). Loads when the major equals the Engine's and the minor is not higher (1.6 today). The library itself must be built against plugin API 1.6 or newer: its build fingerprint is checked too ([build fingerprint](guides/trainable-nodes.md#10-build-fingerprint)) |
 | `description`, `author`, `license`, `homepage`, `repository` | string | Stored; the Plugin Manager card shows `description` and `author` |
 | `capabilities` | array of strings | What the plugin says it provides (table below). Informational: the Engine finds interfaces through `QueryInterface` whatever this says |
 | `permissions` | array of strings | What it may do (table below) |
@@ -327,7 +327,7 @@ All members have empty defaults; override what you need. The
 | `OnTrainingStart`, `OnTrainingEnd` | Yes |
 | `OnEpochStart`, `OnEpochEnd` | Yes |
 | `bool ShouldStopEarly(const TrainingContext&)` | Yes, after each epoch; `true` stops training |
-| `OnBatchStart`, `OnBatchEnd` | Yes, around every training batch (not validation): `current_batch` counts 1 to `total_batches` in each epoch; `OnBatchEnd` has the batch's `train_loss` and the running `train_accuracy`. They run on the training thread for every batch, so keep them fast |
+| `OnBatchStart`, `OnBatchEnd` | Yes, around every training batch (not validation): `current_batch` counts 1 to `total_batches` in each epoch; `OnBatchEnd` has the batch's `train_loss` and the running `train_accuracy` (as of the last report batch; a token-tagging run's after every batch). They run on the training thread for every batch, so keep them fast. While a plugin with a training hook is loaded, each batch's loss is read from the device for `OnBatchEnd`, which makes each batch wait for the device |
 
 ## 9. Other interfaces
 
@@ -675,7 +675,7 @@ returned, then frees its library. Data already read stays readable.
 | `CyxWiz::Backend` | The backend's import library alone |
 | `cyxwiz_plugin_folder(<target> [FOLDER <dir>])` | Puts the library in `<dir>/bin` for every configuration and copies `plugin.json` from the current source folder to `<dir>` (default `<build>/<target>`). With MSVC every configuration uses the release C++ runtime (`MultiThreadedDLL`), so Debug builds load. Needs policy CMP0091, which `cmake_minimum_required(VERSION 3.15)` or later turns on |
 | `CyxWizSDK_VERSION` | The SDK version (0.2.0) |
-| `CyxWizSDK_PLUGIN_API_VERSION` | The plugin API version (1.5) |
+| `CyxWizSDK_PLUGIN_API_VERSION` | The plugin API version (1.6) |
 | `CyxWizSDK_TEMPLATE_DIR` | The template plugin's folder |
 
 <!-- excerpt: cmake/sdk/CyxWizPluginHelpers.cmake -->

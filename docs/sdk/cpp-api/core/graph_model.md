@@ -834,13 +834,13 @@ Attribute for node pins (inputs/outputs)
 
 Node pin structure.
 
-- `int id`
+- `int id = 0`
 
-- `PinType type`
+- `PinType type = PinType::Tensor`
 
-- `std::string name`
+- `std::string name {}`
 
-- `bool is_input`: true = input pin, false = output pin
+- `bool is_input = false`: true = input pin, false = output pin
 
 - `std::string description {}`: Hover tooltip text — what does this pin carry, where does it come from, what should connect to it. Empty string = no extra tooltip line (the generic name/type/connection-count tooltip still renders). Author this on the data-chain pins so users know "Labels here is the y in (X, y) ground truth, sourced from the DataInput's label_column setting" without having to read the source.
 

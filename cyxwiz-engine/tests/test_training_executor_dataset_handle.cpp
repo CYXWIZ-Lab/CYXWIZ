@@ -1,4 +1,3 @@
-#include "../src/core/legacy_dataset_batchers.h"
 #include "../src/core/crash_run_recorder.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/dataset_base.h"
@@ -11,6 +10,8 @@
 
 #include <cyxwiz/device.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -107,6 +108,57 @@ cyxwiz::TrainingConfiguration MakeConfig(
     return config;
 }
 
+// Host-built batchers over the DatasetHandle (TOFIX242 2.3d): training no
+// longer reads DatasetHandle datasets (the Engine refuses them), so the
+// lifecycle runs on the test's own factory: one split's rows in order, two
+// features and a class index each (the DatasetBatcher went with 2.3e).
+class HandleRows final : public cyxwiz::IBatcher {
+public:
+    HandleRows(cyxwiz::DatasetHandle dataset, cyxwiz::DatasetSplit split, size_t batch_size)
+        : dataset_(std::move(dataset)), rows_(dataset_.GetSplitIndices(split)), batch_size_(batch_size) {}
+
+    cyxwiz::Batch GetNextBatch() override {
+        cyxwiz::Batch batch;
+        if (next_ >= rows_.size()) return batch;
+        const size_t count = std::min(batch_size_, rows_.size() - next_);
+        std::vector<float> features;
+        std::vector<int32_t> labels;
+        for (size_t i = 0; i < count; ++i) {
+            const auto sample = dataset_.GetSample(rows_[next_ + i]);
+            features.insert(features.end(), sample.first.begin(), sample.first.end());
+            labels.push_back(static_cast<int32_t>(sample.second));
+            batch.row_ids.push_back(static_cast<int64_t>(rows_[next_ + i]));
+        }
+        next_ += count;
+        batch.data = cyxwiz::Tensor(std::vector<size_t>{count, 2}, features.data());
+        batch.labels = cyxwiz::Tensor(std::vector<size_t>{count}, labels.data(), cyxwiz::DataType::Int32);
+        batch.size = count;
+        batch.last = next_ >= rows_.size();
+        return batch;
+    }
+    void Reset() override { next_ = 0; }
+    bool IsEpochComplete() const override { return next_ >= rows_.size(); }
+    size_t GetNumBatches() const override { return (rows_.size() + batch_size_ - 1) / batch_size_; }
+    size_t GetNumSamples() const override { return rows_.size(); }
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
+    void SetFlatten(bool) override {}
+
+private:
+    cyxwiz::DatasetHandle dataset_;
+    std::vector<size_t> rows_;
+    size_t batch_size_ = 1;
+    size_t next_ = 0;
+};
+
+cyxwiz::RoleBatcherFactory HostBatchers(cyxwiz::DatasetHandle dataset) {
+    return [dataset](const cyxwiz::TrainingConfiguration&, int batch_size) {
+        cyxwiz::RoleBatchers batchers;
+        batchers.train = std::make_shared<HandleRows>(dataset, cyxwiz::DatasetSplit::Train, batch_size);
+        batchers.dev = std::make_shared<HandleRows>(dataset, cyxwiz::DatasetSplit::Validation, batch_size);
+        return batchers;
+    };
+}
+
 enum class PausedAction {
     Resume,
     Cancel,
@@ -135,7 +187,7 @@ void CheckPausedLifecycle(
     const std::string action_name = cancel ? "cancel" : "resume";
     CommitCpuPreferencesSelection();
     cyxwiz::TrainingExecutor executor(
-        MakeConfig(work_dir / action_name), cyxwiz::LegacyTrainingBatcherFactory(dataset));
+        MakeConfig(work_dir / action_name), cyxwiz::RunBatchers::RolesFrom(HostBatchers(dataset)));
     std::atomic<int> batch_callback_count{0};
     std::atomic<bool> pause_requested{false};
     cyxwiz::TrainingMetrics final_metrics;
@@ -255,7 +307,7 @@ void CheckRuntimeFailureLifecycle(
     const std::filesystem::path& work_dir) {
     CommitCpuPreferencesSelection();
     cyxwiz::TrainingExecutor executor(
-        MakeConfig(work_dir / "runtime-failure"), cyxwiz::LegacyTrainingBatcherFactory(dataset));
+        MakeConfig(work_dir / "runtime-failure"), cyxwiz::RunBatchers::RolesFrom(HostBatchers(dataset)));
     constexpr const char* reason =
         "injected_legacy_dataset_lifecycle_failure";
     int completion_callback_count = 0;
@@ -310,6 +362,8 @@ void CheckRuntimeFailureLifecycle(
           "legacy runtime failure should record one terminal event");
 }
 
+// Each sample names its dataset row (TOFIX242 2.1f): a shuffled pass serves
+// every row once, and the features of a batch row are that row's sample.
 } // namespace
 
 int main() {

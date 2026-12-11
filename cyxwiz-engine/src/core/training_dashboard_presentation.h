@@ -159,6 +159,12 @@ struct HeaderFacts {
     double test_accuracy = 0.0;  // a fraction
     double test_mae = 0.0;
     std::vector<EngineTask> tasks;
+    // A run that continued a resume checkpoint (Train > Resume a run): the
+    // epoch it continued after (0: a new run) and whether it replays the
+    // stopped run exactly. Its time is the resumed part's only.
+    int resumed_after_epoch = 0;
+    bool resume_exact = false;
+    std::string resume_not_exact_reason;
 };
 
 struct DetailRow {

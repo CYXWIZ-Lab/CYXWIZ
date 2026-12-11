@@ -62,7 +62,9 @@ When the table is a Data Input of the graph, the roles you set are also
 written into that node (`column_roles`; Ctrl+Z on the canvas undoes it), and
 training keeps every ID, Group, Weight and Ignore column out of the
 features. The line under the table names them. Group is not used to split,
-and Weight is not used to weigh rows. A table that is not a Data Input says
+and Weight is not used to weigh rows: every row counts the same, and Compile
+warns about each Weight column (*CW-C-0208*, "The Weight column ... is not
+used in training yet"). A table that is not a Data Input says
 its roles guide dashboards and plots only.
 
 Setting a different role on the graph's target shows a warning: training

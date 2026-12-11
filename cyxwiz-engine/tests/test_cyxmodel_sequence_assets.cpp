@@ -64,7 +64,8 @@ int main() {
     manifest.has_sequence_pos_vocabulary = true;
     manifest.has_sequence_tag_vocabulary = true;
     manifest.sequence_batch_first = true;
-    manifest.sequence_create_attention_mask = true;
+    manifest.token_pad_id = 0;
+    manifest.sequence_length_readers = {true, false};
     manifest.sequence_create_causal_lm_targets = false;
     manifest.sequence_max_sequence_length = 96;
     manifest.sequence_word_pad_id = 0;
@@ -113,6 +114,20 @@ int main() {
           "probe should preserve max sequence length");
     Check(probe.sequence_tag_ignore_index == -100,
           "probe should preserve tag ignore index");
+    Check(probe.token_pad_id == std::optional<int64_t>{0} &&
+              probe.sequence_length_readers == std::vector<bool>({true, false}),
+          "probe should preserve the lengths contract (the token pad id and the reading modules)");
+    {
+        // A package saved before the lengths contract: none, so the server
+        // serves it without lengths, as it trained.
+        nlohmann::json older = cyxwiz::formats::CyxModelFormat::ManifestToJson(manifest);
+        older["content"].erase("token_pad_id");
+        older["content"].erase("sequence_length_readers");
+        older["content"]["sequence_create_attention_mask"] = true;
+        const auto read = cyxwiz::formats::CyxModelFormat::JsonToManifest(older);
+        Check(!read.token_pad_id && read.sequence_length_readers.empty(),
+              "an older package has no lengths contract (its extra key is ignored)");
+    }
     Check(probe.sequence_token_vocabulary_path == "sequence/token_vocab.txt",
           "probe should preserve token vocab package path");
     Check(probe.sequence_pos_vocabulary_path == "sequence/pos_vocab.txt",
@@ -192,80 +207,37 @@ int main() {
 
     const std::vector<int64_t> word_ids = {2, 3, 0, 4};
     const std::vector<int64_t> pos_ids = {1, 2, 0, 3};
-    const cyxwiz::Tensor word_tensor(
-        {2, 2}, word_ids.data(), cyxwiz::DataType::Int64);
-    const cyxwiz::Tensor pos_tensor(
-        {2, 2}, pos_ids.data(), cyxwiz::DataType::Int64);
+    const std::vector<int64_t> no_mask;
     const cyxwiz::Tensor packed =
-        cyxwiz::BuildPackedWordPosSequenceInput(word_tensor, pos_tensor);
+        cyxwiz::SequenceRequestInput(word_ids, pos_ids, no_mask, 2, 2, 0, 0, true);
     Check(packed.Shape() == std::vector<size_t>({2, 2, 2}),
           "packed sequence inference input should be [batch, seq, 2]");
-    const auto* packed_ids = packed.Data<int64_t>();
-    Check(std::vector<int64_t>(packed_ids, packed_ids + packed.NumElements()) ==
-              std::vector<int64_t>({2, 1, 3, 2, 0, 0, 4, 3}),
+    Check(TensorToInt64Vector(packed) == std::vector<int64_t>({2, 1, 3, 2, 0, 0, 4, 3}),
           "packed sequence inference input should interleave word/POS ids");
 
     const std::vector<int64_t> mask_data = {1, 0, 0, 1};
-    cyxwiz::SequenceBatch masked_batch;
-    masked_batch.word_ids = word_tensor;
-    masked_batch.pos_ids = pos_tensor;
-    masked_batch.attention_mask = cyxwiz::Tensor(
-        {2, 2}, mask_data.data(), cyxwiz::DataType::Int64);
-    masked_batch.size = 2;
-    masked_batch.sequence_length = 2;
-
-    cyxwiz::TrainingConfiguration word_only_config;
-    word_only_config.sequence_batch.word_pad_id = 99;
     const cyxwiz::Tensor masked_words =
-        cyxwiz::BuildSequenceModelInput(masked_batch, word_only_config);
-    Check(TensorToInt64Vector(masked_words) ==
-              std::vector<int64_t>({2, 99, 99, 4}),
+        cyxwiz::SequenceRequestInput(word_ids, pos_ids, mask_data, 2, 2, 99, 0, false);
+    Check(masked_words.Shape() == std::vector<size_t>({2, 2}) &&
+              TensorToInt64Vector(masked_words) == std::vector<int64_t>({2, 99, 99, 4}),
           "sequence attention mask should normalize word-only padded tokens");
-    Check(TensorToInt64Vector(masked_batch.word_ids) == word_ids,
-          "sequence attention mask should not mutate the source word tensor");
 
-    cyxwiz::TrainingConfiguration fused_config;
-    fused_config.sequence_batch.word_pad_id = 9;
-    fused_config.sequence_batch.pos_pad_id = 7;
-    cyxwiz::CompiledLayer fusion_layer;
-    fusion_layer.type = gui::NodeType::Concatenate;
-    fusion_layer.parameters["sequence_feature_fusion"] = "true";
-    fused_config.layers.push_back(fusion_layer);
     const cyxwiz::Tensor masked_packed =
-        cyxwiz::BuildSequenceModelInput(masked_batch, fused_config);
+        cyxwiz::SequenceRequestInput(word_ids, pos_ids, mask_data, 2, 2, 9, 7, true);
     Check(masked_packed.Shape() == std::vector<size_t>({2, 2, 2}),
           "masked fused sequence input should keep [batch, seq, 2] shape");
     Check(TensorToInt64Vector(masked_packed) ==
               std::vector<int64_t>({2, 1, 9, 7, 9, 7, 4, 3}),
           "sequence attention mask should normalize word/POS padded tokens");
 
-    const std::vector<int64_t> bad_mask_data = {1, 0, 1};
-    cyxwiz::SequenceBatch bad_mask_batch = masked_batch;
-    bad_mask_batch.attention_mask = cyxwiz::Tensor(
-        {1, 3}, bad_mask_data.data(), cyxwiz::DataType::Int64);
-    bool mask_shape_failed = false;
+    bool missing_pos_failed = false;
     try {
-        (void)cyxwiz::BuildSequenceModelInput(
-            bad_mask_batch, word_only_config);
+        (void)cyxwiz::SequenceRequestInput(word_ids, {}, no_mask, 2, 2, 0, 0, true);
     } catch (const std::exception& e) {
-        mask_shape_failed =
-            std::string(e.what()).find("attention mask shape") !=
-            std::string::npos;
+        missing_pos_failed = std::string(e.what()).find("POS ids") != std::string::npos;
     }
-    Check(mask_shape_failed,
-          "sequence attention mask should reject shape mismatches");
-
-    bool pos_shape_failed = false;
-    try {
-        const cyxwiz::Tensor bad_pos(
-            {1, 4}, pos_ids.data(), cyxwiz::DataType::Int64);
-        (void)cyxwiz::BuildPackedWordPosSequenceInput(word_tensor, bad_pos);
-    } catch (const std::exception& e) {
-        pos_shape_failed =
-            std::string(e.what()).find("POS ids shape") != std::string::npos;
-    }
-    Check(pos_shape_failed,
-          "packed sequence inference input should reject POS shape mismatch");
+    Check(missing_pos_failed,
+          "packed sequence inference input should require POS ids");
 
     fs::remove_all(root);
     std::cout << "CyxModel sequence asset packaging test passed\n";

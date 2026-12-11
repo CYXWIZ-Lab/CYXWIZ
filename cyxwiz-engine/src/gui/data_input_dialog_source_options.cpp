@@ -11,6 +11,7 @@
 #include "../core/arrow_dataset.h"
 #include "../core/data_registry.h"
 #include "../core/image_index.h"
+#include "../core/label_column_resolver.h"
 #include "../core/normalize_statistics.h"
 
 #include <arrow/api.h>
@@ -427,7 +428,18 @@ void DataInputDialog::RenderLabelColumn() {
         ImGui::TextColored(t.text_faint, "The columns show once the file is read (Preview or Apply).");
         return;
     }
-    if (ColumnPicker("##labelcol", label, sizeof(label), available_columns_, "(none)")) {
+    const bool picked = ColumnPicker("##labelcol", label, sizeof(label), available_columns_, "(none)");
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "How training reads a class label: from the Train rows, whole numbers 0 to K-1 (K: the model's class\n"
+            "outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted\n"
+            "order (texts that are all numbers as numbers: 1, 2, 10). A fraction, more different values than the K\n"
+            "outputs, or a Validation / Test class the Train rows lack stops the run, naming the value and its rows.\n"
+            "A regression loss reads the values as they are, one per row: its last layer has one output.\n"
+            "When the table is loaded in memory and no step runs before the Data Split, compiling the graph\n"
+            "already checks every row (a fraction, more different values than outputs) and says so on this node.");
+    }
+    if (picked) {
         label_column_idx_ = -1;
         for (int i = 0; i < static_cast<int>(available_columns_.size()); ++i) {
             if (available_columns_[static_cast<size_t>(i)] == label) {
@@ -438,11 +450,10 @@ void DataInputDialog::RenderLabelColumn() {
         has_changes_ = true;
     }
     if (label_column_idx_ < 0) {
-        // A column named like a label: offer it.
+        // A column named like a label: offer it. Only an offer: "(none)" is
+        // no label, and nothing else picks a column by its name.
         for (int i = 0; i < static_cast<int>(available_columns_.size()); ++i) {
-            std::string lower = available_columns_[static_cast<size_t>(i)];
-            std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-            if (lower == "label" || lower == "labels" || lower == "class" || lower == "target" || lower == "y") {
+            if (cyxwiz::LooksLikeLabelColumnName(available_columns_[static_cast<size_t>(i)])) {
                 ImGui::SameLine();
                 const std::string& name = available_columns_[static_cast<size_t>(i)];
                 ImGui::TextColored(t.text_dim, "'%s' looks like the label", name.c_str());
@@ -457,7 +468,10 @@ void DataInputDialog::RenderLabelColumn() {
             }
         }
     }
-    ImGui::TextColored(t.text_dim, "Every other column is an input feature.");
+    ImGui::TextColored(t.text_dim, "%s",
+                       label_column_idx_ < 0
+                           ? "No label: every column is an input feature. A graph with a loss needs a label column."
+                           : "Every other column is an input feature.");
 }
 
 void DataInputDialog::RenderTextColumns() {

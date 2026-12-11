@@ -26,7 +26,7 @@
 #include "../src/core/test_executor.h"
 #include "../src/core/training_export_metadata.h"
 #include "../src/core/training_executor.h"
-#include "../src/core/training_resume_checkpoint.h"
+#include "../src/core/training_checkpoint.h"
 #include "route_qualification_test_fixture.h"
 
 #include <cyxwiz/device.h>
@@ -283,7 +283,7 @@ struct Trained {
 Trained Train(const cyxwiz::TrainingConfiguration& config, const std::shared_ptr<cyxwiz::ArrowDataset>& dataset,
               int epochs, const std::string& what) {
     cyxwiz::test::PinTrainingDevice();
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     Trained trained;
     bool completed = false;
     const auto on_batch = [&](int, int, int, float loss, float) { trained.batch_losses.push_back(loss); };
@@ -370,6 +370,50 @@ void CheckSampler(const json& fixture) {
     const auto one_class = cyxwiz::SelectBatchPairs({3, 3, 3}, key, 0);
     Check(one_class.size() == 3 && one_class[0][2] == 1 && one_class[1][2] == 1, "one class: all similar");
     Check(cyxwiz::SelectBatchPairs({7}, key, 0).empty(), "one row: no pair");
+}
+
+// One batch of rows 10..15 (feature = the row, classes 0, 0, 1, 1, 2, 2).
+class OneBatchSource final : public cyxwiz::IBatcher {
+public:
+    cyxwiz::Batch GetNextBatch() override {
+        if (served_) return {};
+        served_ = true;
+        const float features[] = {10, 11, 12, 13, 14, 15};
+        const float classes[] = {0, 0, 1, 1, 2, 2};
+        cyxwiz::Batch batch;
+        batch.data = cyxwiz::Tensor({6, 1}, features, cyxwiz::DataType::Float32);
+        batch.labels = cyxwiz::Tensor({6}, classes, cyxwiz::DataType::Float32);
+        batch.size = 6;
+        batch.row_ids = {10, 11, 12, 13, 14, 15};
+        batch.last = true;
+        return batch;
+    }
+    void Reset() override { served_ = false; }
+    bool IsEpochComplete() const override { return served_; }
+    size_t GetNumBatches() const override { return 1; }
+    size_t GetNumSamples() const override { return 6; }
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
+    void SetFlatten(bool) override {}
+
+private:
+    bool served_ = false;
+};
+
+// A stacked pair / triplet batch names the row of each stacked row (TOFIX242
+// 2.1f): anchors, then positives, then negatives (or firsts, then seconds).
+void CheckStackedRowIds() {
+    for (const auto sampling : {cyxwiz::MetricSampling::Triplets, cyxwiz::MetricSampling::Pairs}) {
+        OneBatchSource source;
+        cyxwiz::MetricBatchSampler sampler(source, sampling, cyxwiz::MetricMining::Random, 7);
+        sampler.Reset();
+        const auto batch = sampler.GetNextBatch();
+        const size_t rows = batch.data.Shape()[0];
+        Check(batch.IsValid() && rows > batch.size && batch.row_ids.size() == rows,
+              "a stacked batch names one row per stacked row");
+        const float* features = batch.data.ReadData<float>();
+        for (size_t r = 0; r < rows && r < batch.row_ids.size(); ++r)
+            Check(batch.row_ids[r] == static_cast<int64_t>(features[r]), "a stacked row is its named row");
+    }
 }
 
 void CheckStackedLoss() {
@@ -565,6 +609,7 @@ int RunChecks(char** argv) {
     const int epochs = fixture.at("epochs").get<int>();
 
     CheckSampler(fixture);
+    CheckStackedRowIds();
     CheckStackedLoss();
     CheckRefusals();
     CheckMining();
@@ -640,6 +685,24 @@ int RunChecks(char** argv) {
                   trained.metrics.val_pair_metrics->accuracy >= 0.0 &&
                   trained.metrics.val_pair_metrics->accuracy <= 1.0,
               "a validated epoch reports the Pair / Retrieval Metrics of the 6 validation rows");
+    }
+
+    // A learning rate range test on a graph with an Embedding Output writes no
+    // file: its model trained at rising rates and is thrown away (push review
+    // of TOFIX242 2.2e; the range test ends without a stop request).
+    {
+        const fs::path file = work_dir / "exports" / "range_test_embeddings.parquet";
+        auto config = CompileValid(BuildGraph(gui::NodeType::TripletDatasetBuilder, gui::NodeType::TripletLoss,
+                                              "1", learning_rate, "random", false, 5, "2", file.string()),
+                                   fixture, "the range test graph");
+        config.learning_rate_range.start = 1e-4;
+        config.learning_rate_range.end = 1.0;
+        config.learning_rate_range.steps = 4;
+        config.learning_rate_range.enabled = true;
+        const auto ranged = Train(config, dataset, 4, "the range test");
+        Check(ranged.metrics.terminal_reason == "range_test_finished" && !fs::exists(file) &&
+                  ranged.metrics.embedding_output_file.empty(),
+              "a range test writes no Embedding Output file (" + ranged.metrics.terminal_reason + ")");
     }
 
     // Embedding Output and Pair Score Output: after training, the file holds

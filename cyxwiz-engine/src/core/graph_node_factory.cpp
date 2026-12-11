@@ -528,7 +528,6 @@ MLNode CreateGraphNode(NodeType type,
             node.parameters["sentence_id_column"] = "";
             node.parameters["max_sequence_length"] = "0";
             node.parameters["ignore_index"] = "-100";
-            node.parameters["create_attention_mask"] = "true";
             break;
         }
 

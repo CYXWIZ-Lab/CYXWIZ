@@ -4,11 +4,14 @@
 
 #include "cyxwiz/api_export.h"
 #include "cyxwiz/layers/layer_base.h"
+#include "cyxwiz/sequence_lengths.h"
 #include "cyxwiz/tensor.h"
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -35,6 +38,15 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "MultiHeadAttention"; }
+
+    // The keys' lengths for the next Forward only: each batch row's keys past
+    // its length get no attention (PyTorch's key_padding_mask), added to the
+    // scores as -infinity by a select, with a causal mask too (PyTorch's
+    // is_causal with key_padding_mask); padded queries are computed as
+    // torch's standard path does. The fused kernels
+    // take the lengths where a provider serves them (CUDA, OpenCL); otherwise
+    // such a Forward runs ArrayFire's masked path. Null: every key is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { key_lengths_ = std::move(lengths); }
 
     Tensor GetAttentionWeights() const { return cached_attn_weights_; }
     Tensor GetLastKeyGradient() const { return cached_grad_key_; }
@@ -130,6 +142,9 @@ private:
     Tensor cached_grad_value_;
     bool cached_self_attention_ = false;
     bool cached_attention_dropout_ = false;
+    // SetSequenceLengths' lengths, and the ones the current Forward uses.
+    std::shared_ptr<const SequenceLengths> key_lengths_;
+    std::shared_ptr<const SequenceLengths> forward_key_lengths_;
 
     void InitializeWeights();
     Tensor ForwardArrayFire(const Tensor& query, const Tensor& key,
@@ -138,8 +153,10 @@ private:
     Tensor ForwardIncrementalArrayFire(const Tensor& input);
     // Returns true and fills context_heads ([Sq, head_dim, B, heads]) when the
     // fused provider ran; q/k/v heads are post QK-norm/RoPE, k/v not expanded.
+    // key_lengths (null: none) bounds each batch row's keys.
     bool TryFusedAttention(const void* qh, const void* kh, const void* vh, size_t batch, size_t sq,
-                           size_t sk, size_t query_offset, bool causal, int window, void* context_heads);
+                           size_t sk, size_t query_offset, bool causal, int window,
+                           const SequenceLengths* key_lengths, void* context_heads);
     bool fused_declared_ = false;
     bool fused_causal_ = false;
     int fused_window_ = 0;
@@ -153,6 +170,8 @@ private:
     bool fused_logged_ = false;
     bool cached_fused_ = false;
     Tensor cached_fused_q_, cached_fused_k_, cached_fused_v_, cached_fused_o_, cached_fused_lse_;
+    Tensor cached_fused_lengths_;           // the keys' lengths (Float32 [B]) the fused backward reads
+    bool cached_fused_has_lengths_ = false;
     Tensor fused_slopes_;
     uint64_t fused_dropout_seed_ = 0;  // seed of the last fused training forward (backward reuses it)
     bool incremental_ = false;

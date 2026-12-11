@@ -4,7 +4,8 @@
 #include "core/test_executor.h"
 #include "core/arrow_dataset.h"
 #include "core/sequence_arrow_batcher.h"
-#include "core/checkpoint_manager.h"
+#include "core/executable_model.h"
+#include "core/training_checkpoint.h"
 #include "core/node_executors/text_tokenizer_operator.h"
 #include <filesystem>
 #include <map>
@@ -14,6 +15,7 @@
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <cmath>
+#include <limits>
 #include <iostream>
 #include <stdexcept>
 
@@ -72,7 +74,7 @@ void CheckSupervisedRunTest() {
 
     cyxwiz::TrainingConfiguration config;
     config.sequence_batch.enabled = true; config.sequence_batch.create_causal_lm_targets = true;
-    config.sequence_batch.create_attention_mask = true; config.sequence_batch.token_column = "token_ids";
+    config.sequence_batch.token_column = "token_ids";
     config.sequence_batch.max_sequence_length = 8; config.shuffle = false; config.drop_last = false; config.has_data_split = false;
     config.sequence_batch.sentence_id_column = "document_id";
     config.loss_type = gui::NodeType::CrossEntropyLoss;
@@ -118,7 +120,6 @@ int main(int argc, char** argv) {
             config.input_size=fixture.at("context"); config.input_shape={config.input_size};
             config.sequence_batch.enabled=true;
             config.sequence_batch.create_causal_lm_targets=true;
-            config.sequence_batch.create_attention_mask=true;
             config.sequence_batch.token_column="tokens"; config.sequence_batch.sentence_id_column="group";
             config.sequence_batch.max_sequence_length=static_cast<int>(config.input_size);
             config.sequence_batch.expected_token_vocabulary=fixture.at("vocabulary").get<std::vector<std::string>>();
@@ -126,6 +127,7 @@ int main(int argc, char** argv) {
             config.has_data_split=true; config.train_ratio=fixture.at("train_ratio");
             config.val_ratio=fixture.at("val_ratio"); config.test_ratio=fixture.at("test_ratio");
             config.shuffle=false; config.drop_last=false; config.strict_execution=true;
+            config.dataset_roles.policy.shuffle=false;  // the split in file order (it once followed config.shuffle)
             config.loss_type=gui::NodeType::CrossEntropyLoss;
             config.loss_params["ignore_index"]="-100"; config.loss_params["reduction"]="mean";
             for(const auto& entry:fixture.at("layers")) {
@@ -139,8 +141,12 @@ int main(int argc, char** argv) {
             Check(built.ok(),"checkpoint model build");
             auto model=std::shared_ptr<cyxwiz::SequentialModel>(std::move(built.model));
             const std::filesystem::path checkpoint=fixture.at("checkpoint").get<std::string>();
-            cyxwiz::CheckpointManager manager(checkpoint.parent_path().string());
-            Check(manager.LoadCheckpoint(*model,nullptr,checkpoint.filename().string()).has_value(),"checkpoint load");
+            {
+                std::string load_error;
+                cyxwiz::SequentialExecutableModel loading(model);
+                const auto view=cyxwiz::OpenCheckpoint(checkpoint,load_error);
+                Check(view && view->LoadModel(loading,load_error),("checkpoint load: "+load_error).c_str());
+            }
             Json results=Json::array();
             for(int batch_size:{2,7}) {
                 cyxwiz::TestExecutor test(config,dataset,"target_ids",cyxwiz::TestDatasetScope::ConfiguredTestSplit);
@@ -171,13 +177,13 @@ int main(int argc, char** argv) {
         cyxwiz::TrainingConfiguration config;
         config.sequence_batch.enabled=true;
         config.sequence_batch.create_causal_lm_targets=true;
-        config.sequence_batch.create_attention_mask=true;
         config.sequence_batch.token_column="tokens";
         config.sequence_batch.sentence_id_column="group";
         config.sequence_batch.max_sequence_length=4;
         config.has_data_split=true;
         config.train_ratio=.6f; config.val_ratio=.2f; config.test_ratio=.2f;
         config.shuffle=false; config.drop_last=false;
+        config.dataset_roles.policy.shuffle=false;  // the split in file order (it once followed config.shuffle)
         config.loss_type=gui::NodeType::CrossEntropyLoss;
         config.loss_params["ignore_index"]="-100";
         config.loss_params["reduction"]="mean";
@@ -205,6 +211,38 @@ int main(int argc, char** argv) {
         cyxwiz::TestExecutor summed(sum_config,dataset,"",cyxwiz::TestDatasetScope::ConfiguredTestSplit);
         summed.SetModel(model); summed.Test(1);
         Check(std::abs(summed.GetMetrics().test_loss-(-std::log(.6)-2*std::log(.2)))<1e-5,"sum loss");
+        // A non-finite test loss from finite outputs is reported (with a
+        // warning in the log), not a failed run, as Run Test does for rows
+        // (owner 2026-12-03): logits at the float limit, "y" at the other
+        // end, overflow the log-softmax for every "y" target.
+        {
+            const float big=std::numeric_limits<float>::max();
+            std::vector<float> extreme_row;
+            for (auto word : built.id_to_label) extreme_row.push_back(word=="y"?-big:big);
+            auto extreme_model=std::make_shared<cyxwiz::SequentialModel>();
+            extreme_model->Add<FixedTokenLogits>(extreme_row);
+            cyxwiz::TestExecutor diverged(config,dataset,"",cyxwiz::TestDatasetScope::ConfiguredTestSplit);
+            diverged.SetModel(extreme_model);
+            std::string thrown;
+            try { diverged.Test(2); } catch(const std::exception& e) { thrown=e.what(); }
+            const auto d=diverged.GetMetrics();
+            if (!thrown.empty()) std::cerr<<"non-finite sequence test threw: "<<thrown<<'\n';
+            Check(thrown.empty() && d.is_complete && !diverged.IsTesting(),"a non-finite sequence test loss completes the run");
+            Check(!std::isfinite(d.test_loss),"the non-finite loss is shown as it is");
+        }
+        // NaN outputs are refused with the reason, as in Train and Run Test
+        // on rows: no class can be read from them.
+        {
+            auto nan_row=row; nan_row[0]=std::nanf("");
+            auto nan_model=std::make_shared<cyxwiz::SequentialModel>();
+            nan_model->Add<FixedTokenLogits>(nan_row);
+            cyxwiz::TestExecutor refused(config,dataset,"",cyxwiz::TestDatasetScope::ConfiguredTestSplit);
+            refused.SetModel(nan_model);
+            std::string thrown;
+            try { refused.Test(2); } catch(const std::exception& e) { thrown=e.what(); }
+            Check(thrown.find("NaN or infinite")!=std::string::npos && !refused.IsTesting() &&
+                  !refused.GetMetrics().is_complete,"NaN outputs are refused with the reason");
+        }
         auto changed=config;
         std::swap(changed.sequence_batch.expected_token_vocabulary[2],changed.sequence_batch.expected_token_vocabulary[3]);
         // Loading a checkpoint for testing: a compiled config has no frozen
@@ -261,8 +299,8 @@ int main(int argc, char** argv) {
             Check(ok&&metrics.causal_lm_mode,"manager causal result");++callbacks;
         });
         for(int run=0;run<12;++run) {
-            Check(manager.StartTestingArrow(config,dataset,"target_ids",
-                cyxwiz::TestDatasetScope::ConfiguredTestSplit,1,std::make_shared<cyxwiz::SequentialExecutableModel>(model),
+            Check(manager.StartTesting(config,cyxwiz::ArrowTestRole(dataset,"target_ids",
+                cyxwiz::TestDatasetScope::ConfiguredTestSplit),1,std::make_shared<cyxwiz::SequentialExecutableModel>(model),
                 [&](const cyxwiz::TestingMetrics& metrics) {
                     Check(std::this_thread::get_id()==ui,"manager completion must be on UI thread");
                     Check(std::abs(metrics.test_accuracy-1.0/3)<1e-6,"manager parity");

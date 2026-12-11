@@ -1,0 +1,73 @@
+{
+ "schema_version": 1,
+ "generator": "cyxwiz-engine/tests/computation_truth/reference/generate_role_transform_fixtures.py",
+ "torch_version": "2.10.0+cpu",
+ "reference": "torch.nn.NLLLoss and torch.nn.CrossEntropyLoss(weight=w) with int64 class-index targets (mean reduction); torch.nn.MSELoss on float targets",
+ "cases": {
+  "nll_five_to_one": {
+   "train_labels": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    1
+   ],
+   "classes": 2,
+   "log_probabilities_by_class": [
+    [
+     -0.25192904472351074,
+     -1.5019290447235107
+    ],
+    [
+     -1.31326162815094,
+     -0.31326165795326233
+    ]
+   ],
+   "loss": 0.26215115189552307,
+   "tolerance": 1e-06
+  },
+  "weighted_ce_five_to_one": {
+   "train_labels": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    1
+   ],
+   "classes": 2,
+   "class_weights": [
+    1.0,
+    4.0
+   ],
+   "logits_by_class": [
+    [
+     0.75,
+     -0.5
+    ],
+    [
+     0.25,
+     1.25
+    ]
+   ],
+   "loss": 0.27918797731399536,
+   "loss_one_hot_targets": 0.41878199577331543,
+   "tolerance": 1e-06
+  },
+  "mse_image_ages": {
+   "values": [
+    7.0,
+    21.0,
+    35.0
+   ],
+   "prediction_by_value": [
+    10.0,
+    20.0,
+    30.0
+   ],
+   "loss": 11.666666984558105,
+   "tolerance": 1e-05
+  }
+ }
+}

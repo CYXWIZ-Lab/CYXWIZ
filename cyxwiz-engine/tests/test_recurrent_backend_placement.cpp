@@ -375,6 +375,124 @@ void TestNativeProviderSelectionPlacement() {
           "mismatch must be explained, not silent");
 }
 
+// The placement asks what the layer asks (PyTorch's dropout rules): a
+// stacked unidirectional layer with dropout trains on ArrayFire (no request);
+// one level, no dropout or a bidirectional layer (its children are single
+// levels, the dropout sits between them) ask as before.
+void TestRecurrentDropoutPlacement() {
+    cyxwiz::TrainingConfiguration config;
+    config.batch_size = 4;
+    cyxwiz::CompiledLayer lstm;
+    lstm.type = gui::NodeType::LSTM;
+    lstm.input_shape = {6, 4};
+    lstm.parameters = {{"hidden_size", "3"}, {"num_layers", "2"}, {"dropout", "0.3"}};
+    config.layers = {lstm};
+    const cyxwiz::NeuralDeviceTarget target{cyxwiz::DeviceType::CUDA, 0};
+    Check(cyxwiz::ProviderRequestsForLayer(config, 0, target).empty(),
+          "a stacked LSTM with dropout asks no provider (ArrayFire drops between its levels)");
+    config.layers[0].parameters["dropout"] = "0";
+    Check(cyxwiz::ProviderRequestsForLayer(config, 0, target).size() == 2,
+          "a stacked LSTM without dropout asks for its forward and backward");
+    config.layers[0].parameters["dropout"] = "0.3";
+    config.layers[0].parameters["num_layers"] = "1";
+    Check(cyxwiz::ProviderRequestsForLayer(config, 0, target).size() == 2,
+          "one LSTM level with dropout asks as before (nothing to drop)");
+    config.layers[0].parameters["num_layers"] = "2";
+    config.layers[0].parameters["bidirectional"] = "true";
+    Check(cyxwiz::ProviderRequestsForLayer(config, 0, target).size() == 4,
+          "a bidirectional stacked LSTM with dropout asks for its single-level children");
+    config.layers[0].type = gui::NodeType::GRU;
+    config.layers[0].parameters["bidirectional"] = "false";
+    Check(cyxwiz::ProviderRequestsForLayer(config, 0, target).empty(), "a stacked GRU with dropout asks no provider");
+    config.layers[0].type = gui::NodeType::RNN;
+    Check(cyxwiz::ProviderRequestsForLayer(config, 0, target).empty(), "a stacked RNN with dropout asks no provider");
+}
+
+// A layer that reads a padded batch's lengths runs on ArrayFire (the
+// providers run whole sequences), so the placement asks no provider for it;
+// the same layer without lengths, or after the time axis ends, asks as before
+// (TOFIX242 2.5f, Q24).
+void TestSequenceLengthPlacement() {
+    cyxwiz::TrainingConfiguration config;
+    config.batch_size = 4;
+    cyxwiz::CompiledLayer embedding;
+    embedding.type = gui::NodeType::Embedding;
+    cyxwiz::CompiledLayer lstm;
+    lstm.type = gui::NodeType::LSTM;
+    lstm.input_shape = {6, 4};
+    lstm.parameters = {{"hidden_size", "3"}, {"num_layers", "1"}, {"return_sequences", "false"}};
+    config.layers = {embedding, lstm, lstm};
+    const cyxwiz::NeuralDeviceTarget target{cyxwiz::DeviceType::CUDA, 0};
+    Check(cyxwiz::ProviderRequestsForLayer(config, 1, target).size() == 2,
+          "an LSTM on rows without lengths asks for its forward and backward");
+    config.sequence_batch.enabled = true;
+    Check(cyxwiz::ProviderRequestsForLayer(config, 1, target).empty(),
+          "an LSTM reading token sequences' lengths asks no provider");
+    Check(cyxwiz::ProviderRequestsForLayer(config, 2, target).size() == 2,
+          "an LSTM after the last step (the time axis ended) reads no lengths and asks as before");
+    config.sequence_batch.enabled = false;
+    config.token_padding = cyxwiz::TokenPadding{0};
+    Check(cyxwiz::ProviderRequestsForLayer(config, 1, target).empty(),
+          "an LSTM reading a Text Tokenizer table's lengths asks no provider");
+
+    // Attention over padded keys asks for the fused kernels with the keys'
+    // lengths (TOFIX242 2.5h); a causal one reads no lengths and asks as
+    // before (2.5g, Q26).
+    cyxwiz::CompiledLayer attention;
+    attention.type = gui::NodeType::MultiHeadAttention;
+    attention.input_shape = {6, 8};
+    attention.parameters = {{"embed_dim", "8"}, {"num_heads", "2"}, {"dropout", "0.0"}};
+    config.layers = {embedding, attention};
+    config.token_padding.reset();
+    Check(cyxwiz::ProviderRequestsForLayer(config, 1, target).size() == 2,
+          "a Multi-Head Attention on rows without lengths asks for its fused forward and backward");
+    Check(!cyxwiz::ProviderRequestsForLayer(config, 1, target).front().key_lengths,
+          "a Multi-Head Attention on rows without lengths passes no key lengths");
+    config.token_padding = cyxwiz::TokenPadding{0};
+    const auto padded = cyxwiz::ProviderRequestsForLayer(config, 1, target);
+    Check(padded.size() == 2 && padded[0].key_lengths && padded[1].key_lengths,
+          "a Multi-Head Attention over padded keys asks for its fused forward and backward with the keys' lengths");
+    config.layers[1].parameters["causal"] = "true";
+    const auto causal = cyxwiz::ProviderRequestsForLayer(config, 1, target);
+    Check(causal.size() == 2 && !causal[0].key_lengths,
+          "a causal Multi-Head Attention reads no lengths and asks as before");
+}
+
+// Which provider takes a padded Multi-Head Attention (TOFIX242 2.5h, Q25 as
+// amended): the CUDA and OpenCL fused kernels take the keys' lengths; the
+// oneAPI kernel declines them, so the layer stays on ArrayFire's masked path
+// and the placement says why. Each target is checked where its provider is
+// registered.
+void TestKeyLengthProviders() {
+    cyxwiz::TrainingConfiguration config;
+    config.batch_size = 4;
+    config.token_padding = cyxwiz::TokenPadding{0};
+    cyxwiz::CompiledLayer embedding;
+    embedding.type = gui::NodeType::Embedding;
+    cyxwiz::CompiledLayer attention;
+    attention.type = gui::NodeType::MultiHeadAttention;
+    attention.input_shape = {6, 8};
+    attention.parameters = {{"embed_dim", "8"}, {"num_heads", "2"}, {"dropout", "0.0"}};
+    config.layers = {embedding, attention};
+    auto& registry = cyxwiz::NeuralProviderRegistry::Instance();
+    for (const auto platform : {cyxwiz::DeviceType::CUDA, cyxwiz::DeviceType::OPENCL, cyxwiz::DeviceType::ONEAPI}) {
+        const cyxwiz::NeuralDeviceTarget target{platform, 0};
+        const std::string name = cyxwiz::NeuralDevicePlatformName(platform);
+        if (registry.ListServing(target).empty()) {
+            std::cout << "no " << name << " provider registered: padded attention placement not checked there" << std::endl;
+            continue;
+        }
+        const auto selection = cyxwiz::SelectLayerProvider(cyxwiz::ProviderRequestsForLayer(config, 1, target));
+        if (platform == cyxwiz::DeviceType::ONEAPI) {
+            Check(!selection.provider && selection.note.find("key lengths") != std::string::npos,
+                  "the oneAPI provider declines padded keys and the placement says so (" + selection.note + ")");
+        } else {
+            Check(selection.provider != nullptr,
+                  "the " + name + " provider runs a padded Multi-Head Attention (" + selection.note + ")");
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -861,7 +979,10 @@ int main() {
     Check(unclassified_config.SummarizeBackendPlacements().unknown == 0,
           "Supported TimeDistributed should not count as unknown");
 
+    TestRecurrentDropoutPlacement();
+    TestSequenceLengthPlacement();
     cyxwiz::SetNeuralProvidersDisabledForTesting(false);
+    TestKeyLengthProviders();
     TestCompileNeverEnumeratesDevices();
     TestNativeProviderSelectionPlacement();
 

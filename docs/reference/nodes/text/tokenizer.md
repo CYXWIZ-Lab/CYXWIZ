@@ -54,9 +54,9 @@ Tokenize text, build/load vocabulary, and pad/truncate sequences.
 | padding | `padding` | On / off | `true` |   | The run | Pad short sequences. |
 | truncation | `truncation` | On / off | `true` |   | The run | Truncate long sequences. |
 | min_word_freq | `min_word_freq` | Integer | `2` |   | The run | Minimum token frequency. |
-| max_vocab_size | `max_vocab_size` | Integer | `10000` |   | The run | Vocabulary cap. |
+| max_vocab_size | `max_vocab_size` | Integer | `10000` |   | The run | Vocabulary cap: the most tokens the vocabulary keeps, its 4 special tokens ([PAD], [UNK], [BOS], [EOS]) included, so ids run from 0 to this - 1. The Embedding that reads the ids needs at least this many rows (num_embeddings); compiling warns when it has fewer, and the run checks the real vocabulary when it starts. |
 | vocab_file | `vocab_file` | Text | (empty) |   | The run | Vocabulary file. |
-| pad_value | `pad_value` | Integer | `0` |   | The run | Padding token id. |
+| pad_value | `pad_value` | Integer | `0` |   | The run | Padding token id: the id after each row's tokens, up to Max length (the vocabulary's [PAD], 0, by default). Training counts each row's real tokens up to its first pad, so a row with a token after a pad (padded at the front, or a pad inside the text) stops the run with its row, and a row of pads only reads as one token. It cannot be a real token's id (such as [UNK]'s): that value is refused, since padding and the token would read the same; use the vocabulary's pad id or an id no token has. |
 | vocab_build_if_missing | `vocab_build_if_missing` | On / off | `false` |   | The run | Build and save a missing vocabulary. |
 | source_csv | `source_csv` | File | (empty) | `*.csv` | The editor only | Optional corpus used by the vocabulary builder. |
 

@@ -76,6 +76,11 @@ public:
     // File > Save: project settings, open scripts and the graph (TOFIX129 G4).
     void SetSaveProjectCallback(std::function<void()> callback) { save_project_callback_ = callback; }
     void SetStopTrainingCallback(std::function<void()> callback) { stop_training_callback_ = callback; }
+    // Train > Stop and keep a checkpoint, Train > Resume a run...
+    void SetStopTrainingWithCheckpointCallback(std::function<void()> callback) {
+        stop_training_with_checkpoint_callback_ = std::move(callback);
+    }
+    void SetResumeRunCallback(std::function<void()> callback) { resume_run_callback_ = std::move(callback); }
     void SetTrainingSettingsCallback(std::function<void()> callback) { training_settings_callback_ = callback; }
     void SetRLDashboardCallback(std::function<void()> callback) { rl_dashboard_callback_ = std::move(callback); }
     void SetOptimizerSettingsCallback(std::function<void()> callback) { optimizer_settings_callback_ = callback; }
@@ -111,6 +116,8 @@ public:
         menu::Context focus = menu::Context::Any;
         int selected_nodes = 0;
         menu::TrainingState training = menu::TrainingState::Idle;
+        bool run_keeps_checkpoints = false;  // Stop and keep a checkpoint
+        bool rl_training = false;            // a PPO run trains (it has its own dashboard)
         bool script_open = false;
         bool script_running = false;
         // The open graph's simulation run (Simulation menu)
@@ -439,6 +446,8 @@ private:
     std::function<void()> resume_training_callback_;
     std::function<void()> save_project_callback_;
     std::function<void()> stop_training_callback_;
+    std::function<void()> stop_training_with_checkpoint_callback_;
+    std::function<void()> resume_run_callback_;
     std::function<void()> training_settings_callback_;
     std::function<void()> rl_dashboard_callback_;
     std::function<void()> optimizer_settings_callback_;

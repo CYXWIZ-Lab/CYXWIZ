@@ -261,7 +261,28 @@ struct AttentionCase {
     int window;
     float softcap;
     bool alibi;
+    // Padded keys (NeuralOpRequest::key_lengths): each batch row's real keys;
+    // empty: every key is real.
+    std::vector<int> lengths = {};
 };
+
+// Keys at or past each row's length hidden: [Sq, Sk, B, H].
+af::array PaddedKeys(const AttentionCase& c) {
+    if (c.lengths.empty()) return af::constant(0, af::dim4(c.sq, c.sk, c.batch, c.heads), b8);
+    std::vector<float> host;
+    for (const int length : c.lengths) host.push_back(static_cast<float>(length));
+    const af::array lengths = af::moddims(af::array(c.batch, host.data()), af::dim4(1, 1, c.batch));
+    const af::array kpos = af::range(af::dim4(c.sq, c.sk, c.batch), 1, f32);
+    return af::tile(kpos >= af::tile(lengths, af::dim4(c.sq, c.sk, 1)), af::dim4(1, 1, 1, c.heads));
+}
+
+// The lengths input the kernels read (Float32 [batch]).
+cyxwiz::Tensor KeyLengths(const AttentionCase& c) {
+    if (c.lengths.empty()) return cyxwiz::Tensor();
+    std::vector<float> host;
+    for (const int length : c.lengths) host.push_back(static_cast<float>(length));
+    return cyxwiz::Tensor::FromSemanticArray(af::array(c.batch, host.data()), {size_t(c.batch)});
+}
 
 // Materialized ArrayFire reference in the provider layouts:
 // Q [D, Sq, B, H], K/V [D, Sk, B, KVH] -> O [D, Sq, B, H], LSE [Sq, B, H].
@@ -288,7 +309,7 @@ void ReferenceAttention(const AttentionCase& c, const af::array& Q, const af::ar
     af::array hidden = af::constant(0, grid, b8);
     if (c.causal) hidden = hidden || (kpos > qpos);
     if (c.window > 0) hidden = hidden || (qpos - kpos >= static_cast<float>(c.window));
-    scores = af::select(af::tile(hidden, af::dim4(1, 1, c.batch, c.heads)), -INFINITY, scores);
+    scores = af::select(af::tile(hidden, af::dim4(1, 1, c.batch, c.heads)) || PaddedKeys(c), -INFINITY, scores);
     const af::array row_max = af::max(scores, 1);
     const af::array e = af::exp(scores - af::tile(row_max, af::dim4(1, c.sk)));
     const af::array sum = af::sum(e, 1);
@@ -314,6 +335,7 @@ void RunAttentionForward(const AttentionCase& c) {
     request.logit_softcap = c.softcap;
     request.softmax_scale = 1.0f / std::sqrt(static_cast<float>(c.head_dim));
     request.position_strategy = c.alibi ? cyxwiz::NeuralPositionStrategy::Alibi : cyxwiz::NeuralPositionStrategy::None;
+    request.key_lengths = !c.lengths.empty();
     auto provider = cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(request);
     REQUIRE(provider);
     af::setSeed(52);
@@ -325,8 +347,10 @@ void RunAttentionForward(const AttentionCase& c) {
     const cyxwiz::Tensor k = cyxwiz::Tensor::FromSemanticArray(K, {size_t(c.head_dim), size_t(c.sk), size_t(c.batch), size_t(c.kv_heads)});
     const cyxwiz::Tensor v = cyxwiz::Tensor::FromSemanticArray(V, {size_t(c.head_dim), size_t(c.sk), size_t(c.batch), size_t(c.kv_heads)});
     const cyxwiz::Tensor s = cyxwiz::Tensor::FromSemanticArray(slopes, {size_t(c.heads)});
+    const cyxwiz::Tensor lengths = KeyLengths(c);
     std::vector<const cyxwiz::Tensor*> inputs{&q, &k, &v};
     if (c.alibi) inputs.push_back(&s);
+    if (request.key_lengths) inputs.push_back(&lengths);
     std::vector<cyxwiz::Tensor> outputs;
     g_host_syncs = 0;
     cyxwiz::NeuralOpStatus status;
@@ -389,7 +413,7 @@ void ReferenceAttentionBackward(const AttentionCase& c, const af::array& Q, cons
     af::array hidden = af::constant(0, grid, b8);
     if (c.causal) hidden = hidden || (kpos > qpos);
     if (c.window > 0) hidden = hidden || (qpos - kpos >= static_cast<float>(c.window));
-    scores = af::select(af::tile(hidden, af::dim4(1, 1, c.batch, c.heads)), -INFINITY, scores);
+    scores = af::select(af::tile(hidden, af::dim4(1, 1, c.batch, c.heads)) || PaddedKeys(c), -INFINITY, scores);
     const af::array e = af::exp(scores - af::tile(af::max(scores, 1), af::dim4(1, c.sk)));
     const af::array p = e / af::tile(af::sum(e, 1), af::dim4(1, c.sk));
     const af::array dp = af::matmul(go, v, AF_MAT_NONE, AF_MAT_TRANS);            // [Sq, Sk, B, H]
@@ -427,6 +451,7 @@ void RunAttentionBackward(const AttentionCase& c) {
     request.logit_softcap = c.softcap;
     request.softmax_scale = 1.0f / std::sqrt(static_cast<float>(c.head_dim));
     request.position_strategy = c.alibi ? cyxwiz::NeuralPositionStrategy::Alibi : cyxwiz::NeuralPositionStrategy::None;
+    request.key_lengths = !c.lengths.empty();
     auto provider = cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(request);
     REQUIRE(provider);
     af::setSeed(97);
@@ -441,14 +466,17 @@ void RunAttentionBackward(const AttentionCase& c) {
     const cyxwiz::Tensor v = cyxwiz::Tensor::FromSemanticArray(V, {d, sk, b, hk});
     const cyxwiz::Tensor go = cyxwiz::Tensor::FromSemanticArray(dO, {d, sq, b, hq});
     const cyxwiz::Tensor s = cyxwiz::Tensor::FromSemanticArray(slopes, {hq});
+    const cyxwiz::Tensor lengths = KeyLengths(c);
     std::vector<const cyxwiz::Tensor*> fwd_inputs{&q, &k, &v};
     if (c.alibi) fwd_inputs.push_back(&s);
+    if (request.key_lengths) fwd_inputs.push_back(&lengths);
     std::vector<cyxwiz::Tensor> forward;
     REQUIRE(cyxwiz::ExecuteNeuralOpOnDevice(*provider, request, fwd_inputs, {{d, sq, b, hq}, {sq, b, hq}}, forward).ok);
 
     request.op = cyxwiz::NeuralOp::AttentionBackward;
     std::vector<const cyxwiz::Tensor*> inputs{&q, &k, &v, &forward[0], &go, &forward[1]};
     if (c.alibi) inputs.push_back(&s);
+    if (request.key_lengths) inputs.push_back(&lengths);
     std::vector<cyxwiz::Tensor> grads;
     g_host_syncs = 0;
     cyxwiz::NeuralOpStatus status;
@@ -513,6 +541,10 @@ TEST_CASE("Fused attention forward matches the materialized reference on CUDA",
         {"kv-cache prefill chunk (offset 64)", 1, 2, 2, 7, 71, 64, 64, true, 9, 2.0f, false},
         {"head_dim 128", 1, 2, 2, 33, 33, 128, 0, true, 0, 0.0f, false},
         {"head_dim 8", 3, 2, 2, 257, 257, 8, 0, true, 0, 0.0f, false},
+        {"padded keys d32", 3, 2, 2, 70, 70, 32, 0, false, 0, 0.0f, false, {70, 33, 1}},
+        {"padded keys d64 gqa", 2, 4, 2, 40, 40, 64, 0, false, 0, 0.0f, false, {17, 40}},
+        {"padded keys d4 (cross lengths)", 2, 2, 2, 6, 9, 4, 0, false, 0, 0.0f, false, {3, 9}},
+        {"padded keys + causal + softcap", 2, 2, 2, 50, 50, 16, 0, true, 0, 3.0f, false, {20, 50}},
     };
     for (const auto& c : cases) RunAttentionForward(c);
     for (const auto& c : cases) RunAttentionBackward(c);
@@ -538,6 +570,10 @@ TEST_CASE("Fused attention matches the materialized reference on OpenCL",
         {"sliding window 17 + softcap", 2, 2, 2, 130, 130, 32, 0, true, 17, 3.0f, false},
         {"alibi + kv-cache step", 2, 4, 2, 1, 101, 32, 100, true, 0, 0.0f, true},
         {"head_dim 128", 1, 2, 2, 33, 33, 128, 0, true, 0, 0.0f, false},
+        {"padded keys d32", 3, 2, 2, 70, 70, 32, 0, false, 0, 0.0f, false, {70, 33, 1}},
+        {"padded keys d64 gqa", 2, 4, 2, 40, 40, 64, 0, false, 0, 0.0f, false, {17, 40}},
+        {"padded keys d4 (cross lengths)", 2, 2, 2, 6, 9, 4, 0, false, 0, 0.0f, false, {3, 9}},
+        {"padded keys + causal + softcap", 2, 2, 2, 50, 50, 16, 0, true, 0, 3.0f, false, {20, 50}},
     };
     for (int device = 0; device < count; ++device) {
         BackendGuard guard;
@@ -1009,6 +1045,40 @@ TEST_CASE("Device-resident requests fail closed without a serving provider",
         CHECK_FALSE(capability.supported);
     }
     CHECK(std::string(cyxwiz::NeuralOpName(cyxwiz::NeuralOp::DeviceProbe)) == "device_probe");
+}
+
+// Padded keys on oneAPI (TOFIX242 2.5h, review amendment): its kernel takes no
+// key lengths until it is verified on a oneAPI device, so the provider
+// declines such requests and the layer runs ArrayFire's masked path. The
+// capability is answered without a device.
+TEST_CASE("The oneAPI attention kernel declines padded keys",
+          "[neural_provider][device_resident][attention][oneapi]") {
+    const cyxwiz::NeuralDeviceTarget target{cyxwiz::DeviceType::ONEAPI, 0};
+    const auto serving = cyxwiz::NeuralProviderRegistry::Instance().ListServing(target);
+    if (serving.empty()) {
+        WARN("no oneAPI provider registered (kernel library not built); not exercised");
+        return;
+    }
+#ifdef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER
+    // The shapes below are under the provider's attention floor
+    const OneapiAttentionFloorOverride no_floor(0);
+#endif
+    cyxwiz::AttentionProviderShape shape;
+    shape.batch = 2;
+    shape.seq = shape.kv_seq = 8;
+    shape.heads = shape.kv_heads = 2;
+    shape.head_dim = 4;
+    shape.softmax_scale = 0.5f;
+    for (const auto op : {cyxwiz::NeuralOp::AttentionForward, cyxwiz::NeuralOp::AttentionBackward}) {
+        const cyxwiz::NeuralOpRequest plain = cyxwiz::AttentionProviderRequest(op, target, shape);
+        CHECK(serving.front()->QueryCapability(plain).supported);
+        shape.key_lengths = true;
+        const cyxwiz::NeuralOpRequest padded = cyxwiz::AttentionProviderRequest(op, target, shape);
+        shape.key_lengths = false;
+        const auto capability = serving.front()->QueryCapability(padded);
+        CHECK_FALSE(capability.supported);
+        CHECK(capability.detail.find("key lengths") != std::string::npos);
+    }
 }
 
 // What one device-resident provider call costs beside one ArrayFire op on the

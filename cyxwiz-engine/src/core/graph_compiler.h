@@ -14,6 +14,7 @@
 #include "graph_model.h"
 #include "image_cv_steps.h"
 #include "image_split_counts.h"
+#include "token_lengths.h"
 #include "../preprocessing/preprocessing_config.h"
 #include <cyxwiz/image_augmentation.h>
 #include <cyxwiz/tensor.h>
@@ -178,17 +179,16 @@ struct AudioPreprocessingConfig {
 
 /**
  * Text shape contract the compiler reads from the graph: the reachable Text
- * Tokenizer's max_length (and pad value) or a vectorizer's max_features.
- * Tokenizing itself runs in the pipeline run before training.
+ * Tokenizer's max_length or a vectorizer's max_features. Tokenizing itself
+ * runs in the pipeline run before training.
  */
 struct TextPreprocessingConfig {
     int max_length = 512;
-    int pad_value = 0;
 };
 
 // Sequence tagging / NER batch contract. Compile identifies the intended
 // named payloads. Runtime training must enter through SequenceTrainingRecipe
-// with a prebuilt ISequenceBatcher; generic tabular dispatch still fails closed.
+// with a prebuilt sequence batcher; generic tabular dispatch still fails closed.
 struct SequenceBatchConfig {
     // Runtime-only identity captured when preparing the active model.
     std::vector<std::string> expected_token_vocabulary;
@@ -201,7 +201,6 @@ struct SequenceBatchConfig {
     std::string target_column;
     std::string sentence_id_column;
     bool batch_first = true;
-    bool create_attention_mask = false;
     bool create_causal_lm_targets = false;
     int max_sequence_length = 0;
     int64_t word_pad_id = 0;
@@ -211,7 +210,7 @@ struct SequenceBatchConfig {
 };
 
 inline std::string SequenceBatchRuntimeUnsupportedMessage() {
-    return "Sequence/NER graph training requires a prebuilt ISequenceBatcher. "
+    return "Sequence/NER graph training requires a prebuilt sequence batcher. "
            "Use the Studio graph-training launcher or SequenceTrainingRecipe; "
            "generic tabular TrainingExecutor dispatch cannot consume named "
            "sequence payloads.";
@@ -459,6 +458,12 @@ struct TrainingConfiguration {
     // lands; `layers` remains the source for current SequentialModel training.
     CompiledGraphPlan graph_plan;
 
+    // The last activation the loss applies itself (a Softmax before Cross
+    // Entropy / Focal, a Sigmoid before BCE with Logits; loss_prediction_form.h),
+    // left out of `layers` with an Info issue on its node; -1 when none. Every
+    // code export leaves the same node out, so both train one model.
+    int output_activation_left_out_node_id = -1;
+
     // Opt-in graph-runtime nodes that are executable outside SequentialModel.
     // The compiler leaves this empty until a node group is deliberately
     // exposed. Focused backend tests may populate it directly.
@@ -504,7 +509,9 @@ struct TrainingConfiguration {
     TargetContract target;              // Objective target provenance
     RegressionTargetTransform regression_target_transform;
 
-    // DataSplit configuration (from DataSplit node, or defaults if absent)
+    // DataSplit configuration (from DataSplit node, or defaults if absent:
+    // a graph without one is split by the same seeded rule at these shares).
+    // The split's own Shuffle is dataset_roles.policy.shuffle.
     float train_ratio = 0.8f;
     float val_ratio = 0.1f;
     float test_ratio = 0.1f;
@@ -522,13 +529,13 @@ struct TrainingConfiguration {
     // epochs lives here too — DataLoader owns all training-loop hyperparams.
     int batch_size = 32;
     int epochs = 10;
-    bool shuffle = true;
+    bool shuffle = true;                // the batch order each epoch; never the split
     bool drop_last = false;
     int num_workers = 0;                // forwarded to supported batchers
     int prefetch_factor = 0;            // bounded async batch queue depth; 0 disables prefetch
     int log_interval = 10;              // batch metric/log cadence; 0 samples first/final only
     int validation_freq = 1;            // epoch-based validation cadence; final epoch always validates
-    int model_seed = -1;               // optional model initialization/dropout seed; -1 leaves RNG unchanged
+    int model_seed = -1;               // optional model initialization/dropout seed; -1: the run draws one and records it
     int dataloader_seed = 42;           // deterministic DataLoader split/shuffle seed
     int grad_accum_steps = training_contract::kGradientAccumulationStepsDefault;
     TrainingGenerationPreviewSettings generation_preview;
@@ -540,6 +547,9 @@ struct TrainingConfiguration {
     bool save_best_checkpoint = true;   // keep best validation epoch
     int early_stopping_patience = 5;    // stop after this many non-improving epochs
     std::string checkpoint_dir;         // optional override, defaults to run-local path
+    // Resume checkpoints an Engine run keeps in its folder, written at each
+    // epoch end (the newest N; 0: none). TOFIX242 2.6h, D6-14.
+    int keep_resume_checkpoints = 1;
     std::string initialize_from_checkpoint; // warm start: model weights only (TOFIX143)
     // A published weight file (.pth / .pt state-dict, .safetensors): layers named
     // as the file's entries start from its weights, the others start fresh.
@@ -591,6 +601,10 @@ struct TrainingConfiguration {
     // Preprocessing - text-specific legacy override bundle. Graph text
     // nodes now run in the pipeline run instead of this config.
     TextPreprocessingConfig text_preprocessing;
+    // The Text Tokenizer's pad id when the model reads its token table
+    // (output_mode wide): the batchers count each row's real tokens into
+    // Batch::lengths (TOFIX242 2.5d). Unset: no tokenizer, no lengths.
+    std::optional<TokenPadding> token_padding;
 
     // Structured sequence tagging / NER contract. Populated when the selected
     // training path advertises token/tag/POS sequence semantics.

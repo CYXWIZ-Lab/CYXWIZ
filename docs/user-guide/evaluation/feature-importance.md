@@ -38,7 +38,13 @@ inference use). Any model works, a layer stack or a graph with branches
    - **Features**: the columns the model reads, all selected at first ("8
      selected");
    - **Target column**: the label, suggested from the training run
-     ("class").
+     ("class"). Its values are read as the classes the model's outputs
+     stand for: when it is the trained run's label, through that run's own
+     numbering (text labels, and numbers it renumbered, such as 1 to 3
+     trained as 0 to 2); otherwise texts in sorted order (all-number texts
+     as numbers: 1, 2, 10) and numbers as they are. A row whose target is
+     empty, or a class the trained run does not know, is left out of the
+     analysis (the log says how many), not scored as a wrong prediction.
 3. Pick the method (see the table that follows) and, for Permutation and
    Drop-Column, the **Scoring**: *Accuracy* for classification, *MSE* for
    regression. Permutation also has **Repeats** (10 by default; more repeats,

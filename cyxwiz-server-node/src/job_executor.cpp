@@ -3,7 +3,7 @@
 #include "node_job_timing.h"
 #include "node_job_route.h"
 #include "node_data_dir.h"
-#include "core/training_resume_checkpoint.h"
+#include "core/training_checkpoint.h"
 #include "core/training_progress_estimate.h"
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
@@ -647,10 +647,10 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
         }
     }
 
-    // Resume checkpoints (TOFIX118 P4e-3): every epoch end, and inside
-    // language-model epochs every N optimizer steps (the job's
-    // "resume_checkpoint_every_steps", default 500). A job that already has
-    // checkpoints (re-sent after a node restart or reconnect) resumes.
+    // Resume checkpoints (TOFIX118 P4e-3): every epoch end, and inside every
+    // epoch, any kind of data (TOFIX242 2.6e), every N optimizer steps (the
+    // job's "resume_checkpoint_every_steps", default 500). A job that already
+    // has checkpoints (re-sent after a node restart or reconnect) resumes.
     const auto checkpoint_dir = NodeJobCheckpointDir(job_id);
     request.resume_checkpoint_root = checkpoint_dir.string();
     request.resume_checkpoint_every_steps = 500;
@@ -662,10 +662,32 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
                          "settings are used", job_id, key);
         }
     }
-    if (const auto latest = cyxwiz::FindLatestTrainingResumeCheckpoint(checkpoint_dir)) {
-        request.resume_from = "latest";
-        spdlog::info("Job {}: resuming from {}", job_id, latest->string());
+    // A checkpoint an older Engine wrote (runtime schema 1) cannot continue
+    // the job exactly (TOFIX242 2.6b): the job starts fresh, and the folder is
+    // kept aside as older-<name> so the new run's checkpoints are the ones
+    // found after the next restart.
+    while (const auto latest = cyxwiz::FindRunCheckpoint(checkpoint_dir, cyxwiz::RunCheckpoint::LatestResume)) {
+        std::string open_error;
+        const auto view = cyxwiz::OpenCheckpoint(*latest, open_error);
+        if (view && view->Summary().can_resume) {
+            request.resume_from = "latest";
+            spdlog::info("Job {}: resuming from {}", job_id, latest->string());
+            break;
+        }
+        const std::string why = view ? view->Summary().resume_refusal : open_error;
+        // Left in place it would stay the newest, and the fresh run would
+        // train beside it: a folder that cannot be moved fails the job.
+        std::filesystem::path aside;
+        std::string aside_error;
+        if (!cyxwiz::SetCheckpointAside(*latest, aside, aside_error)) {
+            refuse(cyxwiz::TrainingFailureKind::Refused,
+                   "the checkpoint " + latest->string() + " cannot continue the job (" + why +
+                       ") and cannot be set aside: " + aside_error);
+        }
+        spdlog::warn("Job {}: the checkpoint {} cannot continue the job: {}; it is kept as {}", job_id,
+                     latest->string(), why, aside.filename().string());
     }
+    if (request.resume_from.empty()) spdlog::info("Job {}: no checkpoint to continue; the job starts fresh", job_id);
 
     cyxwiz::GraphTrainingJobCallbacks callbacks;
     int run_batch_size = 0;

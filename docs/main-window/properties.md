@@ -93,11 +93,14 @@ label column, owned by the loader) are listed read-only below the rows.
 A **Data Input** also gets a **Data** row: the file, whether it is loaded
 ("Not loaded" with a clock until you **Apply** in its dialog), and the rows
 × columns (or images and classes) once it is. Its **Dataset classes** row
-counts the classes of the label column: text labels count their distinct
-values, true / false labels are 2, and whole numbers from 0 are class
-numbers, so the count is the largest one plus 1 (labels 0 to 3: 4
-classes). Fractional or negative labels are a regression target: the row
-says *unknown* and why. An Output node's class count is checked against it.
+counts the classes of the label column as training reads them: its
+different labels (texts, true / false, or whole numbers: labels 1 to 3 are
+3 classes, -1 / +1 are 2). A label with fractions, or with more than 65,536
+different values (an id or a measurement), is not classes: the row says
+*unknown* and why. An Output node's class count is checked against it: fewer
+classes than the label's is marked **Conflicting** (training refuses it);
+more trains, and the row notes that an output no row has is never chosen.
+The count is read once per loaded table, not on every look.
 
 A node with no settings says **No editable settings for this node type**.
 Plot and Dashboard nodes show the settings saved by their window, in words;

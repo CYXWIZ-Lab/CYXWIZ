@@ -77,7 +77,10 @@ reads *as sales (time series by date)*. A table kept on disk cannot be put
 in order, and the load says so.
 
 Training, validation and test roles come from the graph's Data Split, not
-from this node.
+from this node. The label column is the one you pick: **(none)** means the
+table has no label, and nothing takes a column by its name for you. How
+training reads it, and when it refuses it, is in [How training reads the
+label](../user-guide/training/labels-and-targets.md).
 
 ### Sequence columns for token tagging
 
@@ -92,7 +95,10 @@ per token.
 | **Tag column** | Required. The per-token labels (BIO tags). It replaces the label column. |
 | **Sentence id column (optional)** | Groups rows into sentences; without it each row is one sentence. |
 | **Max sequence length** | Longer sentences are cut; `0` uses the longest in the data. |
-| **Create attention mask** | Batches also carry a mask that marks the real tokens, not the padding. On at first. |
+
+The padding that fills a sentence up to the batch's longest is always
+masked: the layers that read along the sentence, the loss and the metrics
+count each sentence's real tokens only.
 
 When the file has columns with the usual names (`tokens`, `pos_tags`,
 `ner_tags`, `sentence_id` and similar) that differ from the chosen ones, a

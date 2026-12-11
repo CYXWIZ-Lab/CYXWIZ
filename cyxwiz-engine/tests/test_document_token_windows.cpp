@@ -10,6 +10,7 @@ static void Require(bool value,const char* expression) { ++checks; if(!value) th
 #include "core/gcc_diagnostics.h"
 #include "core/sequence_arrow_batcher.h"
 #include "core/arrow_dataset.h"
+#include "core/split_partitioning.h"
 #include <arrow/api.h>
 #include <arrow/util/key_value_metadata.h>
 #include <arrow/io/file.h>
@@ -41,8 +42,14 @@ static std::shared_ptr<arrow::Table> Windows() {
 static TrainingConfiguration Config() {
     TrainingConfiguration cfg;
     cfg.sequence_batch.enabled=true; cfg.sequence_batch.create_causal_lm_targets=true;
-    cfg.sequence_batch.create_attention_mask=true; cfg.sequence_batch.max_sequence_length=3;
+    cfg.sequence_batch.max_sequence_length=3;
     cfg.sequence_batch.token_column="token_ids"; cfg.shuffle=false;
+    // Every window trains unless a check sets shares: without a Data Split the
+    // shares cut Train, Validation and Test (TOFIX242 2.1e). The split's own
+    // Shuffle is off (2.3c): a check that cuts does so in file order unless
+    // it turns the Shuffle on (the batch shuffle, cfg.shuffle, has no say).
+    cfg.train_ratio=1.0f; cfg.val_ratio=0.0f; cfg.test_ratio=0.0f;
+    cfg.dataset_roles.policy.shuffle=false;
     return cfg;
 }
 
@@ -71,21 +78,22 @@ void CheckReloadAndTargets() {
     REQUIRE(table->Equals(*loaded->GetArrowTable(),true));
     auto cfg=Config(); auto result=BuildSequenceBatcherFromArrowDataset(loaded,cfg,4);
     INFO(result.error_message); REQUIRE(result.success()); REQUIRE(result.token_vocabulary_size==260);
-    auto batch=result.batcher->GetNextSequenceBatch(); REQUIRE(batch.size==4);
-    REQUIRE(batch.word_ids.GetDataType()==DataType::Int64); REQUIRE(batch.target_ids.GetDataType()==DataType::Int64);
-    const auto* target=static_cast<const Tensor&>(batch.target_ids).Data<int64_t>();
+    auto batch=result.batcher->GetNextBatch(); REQUIRE(batch.size==4);
+    REQUIRE(batch.data.GetDataType()==DataType::Int64); REQUIRE(batch.labels.GetDataType()==DataType::Int64);
+    const auto* target=static_cast<const Tensor&>(batch.labels).Data<int64_t>();
     REQUIRE(target[0]==102); REQUIRE(target[2]==104); REQUIRE(target[3]==105);
     REQUIRE(target[5]==107); REQUIRE(target[6]==3);
     REQUIRE(target[7]==-100); REQUIRE(target[9]==93); REQUIRE(target[10]==3); REQUIRE(target[11]==-100);
-    const auto* mask=static_cast<const Tensor&>(batch.attention_mask).Data<int64_t>();
-    REQUIRE(mask[8]==0); REQUIRE(mask[11]==1);
+    // Padding is the pad id at the end (no mask: the ids say it)
+    const auto* words=static_cast<const Tensor&>(batch.data).Data<int64_t>();
+    REQUIRE(words[8]==result.word_pad_id); REQUIRE(words[11]!=result.word_pad_id);
     cfg.sequence_batch.max_sequence_length=2;
     REQUIRE_FALSE(BuildSequenceBatcherFromArrowDataset(loaded,cfg,4).success());
     cfg=Config(); cfg.sequence_batch.expected_token_vocabulary={"different"};
     REQUIRE_FALSE(BuildSequenceBatcherFromArrowDataset(loaded,cfg,4).success());
     auto no_metadata=std::make_shared<ArrowDataset>(table->ReplaceSchemaMetadata(nullptr),"bad");
     REQUIRE_FALSE(BuildSequenceBatcherFromArrowDataset(no_metadata,Config(),4).success());
-    cfg=Config(); cfg.has_data_split=true; cfg.train_ratio=0.5f; cfg.val_ratio=0.0f;
+    cfg=Config(); cfg.has_data_split=true; cfg.train_ratio=0.5f; cfg.val_ratio=0.0f; cfg.test_ratio=0.5f;
     REQUIRE_FALSE(BuildSequenceBatcherFromArrowDataset(loaded,cfg,4).success());
     cfg.sequence_batch.sentence_id_column="document_id";
     auto grouped=BuildSequenceBatcherFromArrowDataset(loaded,cfg,4);
@@ -120,8 +128,8 @@ void CheckReloadAndTargets() {
     auto beta=std::find(legacy.id_to_label.begin(),legacy.id_to_label.end(),"beta");
     auto gamma=std::find(legacy.id_to_label.begin(),legacy.id_to_label.end(),"gamma");
     REQUIRE(beta!=legacy.id_to_label.end()); REQUIRE(gamma!=legacy.id_to_label.end());
-    auto legacy_batch=legacy.batcher->GetNextSequenceBatch(); REQUIRE(legacy_batch.size==2);
-    const auto* legacy_targets=static_cast<const Tensor&>(legacy_batch.target_ids).Data<int64_t>();
+    auto legacy_batch=legacy.batcher->GetNextBatch(); REQUIRE(legacy_batch.size==2);
+    const auto* legacy_targets=static_cast<const Tensor&>(legacy_batch.labels).Data<int64_t>();
     REQUIRE(legacy_targets[0]==std::distance(legacy.id_to_label.begin(),beta));
     REQUIRE(legacy_targets[3]==std::distance(legacy.id_to_label.begin(),gamma));
     std::filesystem::remove(path);
@@ -162,6 +170,8 @@ void CheckInvalidInput() {
 }
 
 
+static void CheckRowsNamed(IBatcher& batcher, const std::shared_ptr<arrow::Table>& table);
+
 void CheckExternalRolesAndMetadata() {
     auto all = Windows();
     auto train = std::make_shared<ArrowDataset>(all->Slice(0,3), "train");
@@ -187,11 +197,14 @@ void CheckExternalRolesAndMetadata() {
     for(auto phase : {BatcherPhase::Val, BatcherPhase::Test}) {
         built.batcher->SetPhase(phase); built.batcher->Reset();
         REQUIRE(built.batcher->GetNumSamples()==1); REQUIRE(built.batcher->GetNumBatches()==1);
-        auto batch=built.batcher->GetNextSequenceBatch(); REQUIRE(batch.size==1);
-        const auto* target=static_cast<const Tensor&>(batch.target_ids).Data<int64_t>();
+        auto batch=built.batcher->GetNextBatch(); REQUIRE(batch.size==1);
+        const auto* target=static_cast<const Tensor&>(batch.labels).Data<int64_t>();
         REQUIRE(target[0]==93 && target[1]==3 && target[2]==-100);
         REQUIRE(built.batcher->IsEpochComplete());
     }
+    // A supplied role's windows by their row in its own table (TOFIX242 2.1f)
+    built.batcher->SetPhase(BatcherPhase::Val);
+    CheckRowsNamed(*built.batcher, all->Slice(3, 1));
     REQUIRE_FALSE(BuildSequenceBatcherFromArrowDataset(train,cfg,2,train,test).success());
     auto missing=std::make_shared<ArrowDataset>(test_table->ReplaceSchemaMetadata(nullptr),"missing");
     REQUIRE_FALSE(BuildSequenceBatcherFromArrowDataset(train,cfg,2,missing).success());
@@ -209,19 +222,129 @@ void CheckExternalRolesAndMetadata() {
     external_test.batcher->SetPhase(BatcherPhase::Test);REQUIRE(external_test.batcher->GetNumSamples()==1);
 }
 
+static std::vector<std::vector<int64_t>> AllRows(IBatcher& batcher);
+
+// The sequence split is the shared split (TOFIX242 2.1e, TXT-16): a seeded,
+// shuffled Data Split puts each window in the part the rule every other path
+// uses gives its row (it took floor slices in file order); without a Data
+// Split, Validation reads the rows after Train (it read every row, Train's
+// too).
+void CheckSequenceSplitIsShared() {
+    // A window is named by its first token (distinct for the 4 windows)
+    auto all = Windows();
+    const auto tokens = std::static_pointer_cast<arrow::ListArray>(all->GetColumnByName("token_ids")->chunk(0));
+    const auto ids = std::static_pointer_cast<arrow::Int64Array>(tokens->values());
+    const auto first_token = [&](int64_t row) { return ids->Value(tokens->value_offset(row)); };
+    const auto part_rows = [&](IBatcher& batcher, BatcherPhase phase) {
+        batcher.SetPhase(phase);
+        std::vector<int64_t> rows;
+        for (const auto& row : AllRows(batcher)) rows.push_back(row.at(0));
+        std::sort(rows.begin(), rows.end());
+        return rows;
+    };
+    const auto expected_rows = [&](const std::vector<int8_t>& partitions, int8_t part) {
+        std::vector<int64_t> rows;
+        for (int64_t row = 0; row < all->num_rows(); ++row)
+            if (partitions[static_cast<size_t>(row)] == part) rows.push_back(first_token(row));
+        std::sort(rows.begin(), rows.end());
+        return rows;
+    };
+    const auto named = expected_rows({0, 0, 0, 0}, 0);
+    REQUIRE(named.size() == 4 && std::adjacent_find(named.begin(), named.end()) == named.end());
+    // Windows split by document (a ratio split needs the column): A holds
+    // windows 0-2, B window 3. A seed whose draw differs from file order
+    // (A Train, B Test).
+    const std::vector<int8_t> in_order = {0, 2};
+    uint32_t seed = 1;
+    while (AssignSplitPartitions(2, {}, 0.5f, 0.0f, 0.5f, true, seed) == in_order) ++seed;
+    const auto documents = AssignSplitPartitions(2, {}, 0.5f, 0.0f, 0.5f, true, seed);
+    const std::vector<int8_t> partitions = {documents[0], documents[0], documents[0], documents[1]};
+    auto cfg = Config();
+    cfg.sequence_batch.sentence_id_column = "document_id";
+    // The split's own Shuffle on, the batches in order: the Data Loader's
+    // shuffle has no say in the split (2.3c; it once decided it).
+    cfg.has_data_split = true; cfg.dataset_roles.policy.shuffle = true; cfg.shuffle = false;
+    cfg.split_seed = static_cast<int>(seed);
+    cfg.train_ratio = 0.5f; cfg.val_ratio = 0.0f; cfg.test_ratio = 0.5f;
+    auto split = BuildSequenceBatcherFromArrowDataset(std::make_shared<ArrowDataset>(all, "split"), cfg, 1);
+    INFO(split.error_message); REQUIRE(split.success());
+    REQUIRE(part_rows(*split.batcher, BatcherPhase::Train) == expected_rows(partitions, 0));
+    REQUIRE(part_rows(*split.batcher, BatcherPhase::Test) == expected_rows(partitions, 2));
+    // The Shuffle off with shuffled batches: the file-order cut (A Train, B Test)
+    cfg.dataset_roles.policy.shuffle = false; cfg.shuffle = true;
+    auto cut = BuildSequenceBatcherFromArrowDataset(std::make_shared<ArrowDataset>(all, "cut"), cfg, 1);
+    INFO(cut.error_message); REQUIRE(cut.success());
+    REQUIRE(part_rows(*cut.batcher, BatcherPhase::Train) == expected_rows({0, 0, 0, 2}, 0));
+    REQUIRE(part_rows(*cut.batcher, BatcherPhase::Test) == expected_rows({0, 0, 0, 2}, 2));
+    // No Data Split, by document: the same rule over the run's shares (2.3c;
+    // it was a two-way cut in file order). In file order: A Train, B Validation
+    auto unsplit_cfg = Config();
+    unsplit_cfg.sequence_batch.sentence_id_column = "document_id";
+    unsplit_cfg.train_ratio = 0.5f; unsplit_cfg.val_ratio = 0.5f;
+    auto unsplit = BuildSequenceBatcherFromArrowDataset(std::make_shared<ArrowDataset>(all, "unsplit"), unsplit_cfg, 1);
+    REQUIRE(unsplit.success());
+    REQUIRE(part_rows(*unsplit.batcher, BatcherPhase::Train) == expected_rows({0, 0, 0, 1}, 0));
+    REQUIRE(part_rows(*unsplit.batcher, BatcherPhase::Val) == expected_rows({0, 0, 0, 1}, 1));
+    // ... and with the split's Shuffle on (its default), the seeded draw
+    uint32_t unsplit_seed = 1;
+    while (AssignSplitPartitions(2, {}, 0.5f, 0.5f, 0.0f, true, unsplit_seed) == std::vector<int8_t>{0, 1}) ++unsplit_seed;
+    const auto drawn = AssignSplitPartitions(2, {}, 0.5f, 0.5f, 0.0f, true, unsplit_seed);
+    unsplit_cfg.dataset_roles.policy.shuffle = true; unsplit_cfg.split_seed = static_cast<int>(unsplit_seed);
+    auto unsplit_drawn =
+        BuildSequenceBatcherFromArrowDataset(std::make_shared<ArrowDataset>(all, "unsplit_drawn"), unsplit_cfg, 1);
+    REQUIRE(unsplit_drawn.success());
+    const std::vector<int8_t> drawn_rows = {drawn[0], drawn[0], drawn[0], drawn[1]};
+    REQUIRE(part_rows(*unsplit_drawn.batcher, BatcherPhase::Train) == expected_rows(drawn_rows, 0));
+    REQUIRE(part_rows(*unsplit_drawn.batcher, BatcherPhase::Val) == expected_rows(drawn_rows, 1));
+    // Without a document column a cut would split a document: every window
+    // trains and there is no validation part
+    auto whole_cfg = Config();
+    whole_cfg.train_ratio = 0.5f;
+    auto whole = BuildSequenceBatcherFromArrowDataset(std::make_shared<ArrowDataset>(all, "whole"), whole_cfg, 1);
+    REQUIRE(whole.success());
+    REQUIRE(part_rows(*whole.batcher, BatcherPhase::Train) == named);
+    REQUIRE_FALSE(whole.batcher->HasPhase(BatcherPhase::Val));
+}
+
 // Token windows kept on disk (TOFIX154 step 6): read a row group at a time,
 // they give the samples the in-memory path gives.
-static std::vector<std::vector<int64_t>> AllRows(ISequenceBatcher& batcher) {
+static std::vector<std::vector<int64_t>> AllRows(IBatcher& batcher) {
     std::vector<std::vector<int64_t>> rows;
     batcher.Reset();
     while (!batcher.IsEpochComplete()) {
-        auto batch = batcher.GetNextSequenceBatch();
+        auto batch = batcher.GetNextBatch();
         if (batch.size == 0) break;
-        const auto* ids = static_cast<const Tensor&>(batch.word_ids).Data<int64_t>();
+        REQUIRE(batch.last == batcher.IsEpochComplete());  // only the pass's final batch (TOFIX242 2.1c)
+        const auto* ids = static_cast<const Tensor&>(batch.data).Data<int64_t>();
+        const size_t length = batch.data.Shape().at(1);
         for (size_t r = 0; r < batch.size; ++r)
-            rows.emplace_back(ids + r * batch.sequence_length, ids + (r + 1) * batch.sequence_length);
+            rows.emplace_back(ids + r * length, ids + (r + 1) * length);
     }
     return rows;
+}
+
+// Each window names its row in the table it was read from (TOFIX242 2.1f): the
+// batch row starts with that row's first token, and no row is named twice.
+static void CheckRowsNamed(IBatcher& batcher, const std::shared_ptr<arrow::Table>& table) {
+    const auto tokens = std::static_pointer_cast<arrow::ListArray>(table->GetColumnByName("token_ids")->chunk(0));
+    const auto ids = std::static_pointer_cast<arrow::Int64Array>(tokens->values());
+    std::vector<int64_t> named;
+    batcher.Reset();
+    while (!batcher.IsEpochComplete()) {
+        auto batch = batcher.GetNextBatch();
+        if (batch.size == 0) break;
+        REQUIRE(batch.row_ids.size() == batch.size);
+        const auto* words = static_cast<const Tensor&>(batch.data).Data<int64_t>();
+        const size_t length = batch.data.Shape().at(1);
+        for (size_t r = 0; r < batch.size && r < batch.row_ids.size(); ++r) {
+            const int64_t row = batch.row_ids[r];
+            REQUIRE((row >= 0 && row < table->num_rows()));
+            REQUIRE(words[r * length] == ids->Value(tokens->value_offset(row)));
+            named.push_back(row);
+        }
+    }
+    std::sort(named.begin(), named.end());
+    REQUIRE(std::adjacent_find(named.begin(), named.end()) == named.end());
 }
 
 void CheckWindowsOnDisk() {
@@ -254,13 +377,24 @@ void CheckWindowsOnDisk() {
     auto rows = AllRows(*shuffled.batcher), expected = memory_rows;
     std::sort(rows.begin(), rows.end()); std::sort(expected.begin(), expected.end());
     REQUIRE(rows == expected);  // the same windows, another order
+    // Shuffled, the 4 row groups are read as one window (TOFIX242 2.1d): a
+    // batch of 2 mixes windows of 2 row groups (each holds one window), and
+    // the epoch's count says so.
+    shuffled.batcher->BeginEpoch(5);
+    size_t shuffled_batches = 0;
+    while (!shuffled.batcher->IsEpochComplete() && shuffled.batcher->GetNextBatch().size == 2) ++shuffled_batches;
+    REQUIRE(shuffled_batches == 2);
+    REQUIRE(shuffled.batcher->GetNumBatches() == 2);
+    CheckRowsNamed(*memory.batcher, all);
+    CheckRowsNamed(*shuffled.batcher, all);  // a row group's windows by their row in the file
     // Validation from a table in memory beside a training set on disk.
-    cfg = Config(); cfg.has_data_split = true; cfg.test_ratio = 0.0f;
+    cfg = Config(); cfg.has_data_split = true; cfg.train_ratio = 0.9f; cfg.val_ratio = 0.1f; cfg.test_ratio = 0.0f;
     SequenceWindowSource dev; dev.table = all->Slice(3, 1);
     auto with_dev = BuildSequenceBatcherFromWindowSources(train, cfg, 2, dev);
     INFO(with_dev.error_message); REQUIRE(with_dev.success());
     REQUIRE(with_dev.batcher->HasPhase(BatcherPhase::Val)); REQUIRE_FALSE(with_dev.batcher->HasPhase(BatcherPhase::Test));
     with_dev.batcher->SetPhase(BatcherPhase::Val); REQUIRE(AllRows(*with_dev.batcher).size() == 1);
+    CheckRowsNamed(*with_dev.batcher, dev.table);
     // A ratio split of a file is refused (also a test share left to cut from
     // Train beside a supplied validation set); a role with other metadata too.
     REQUIRE_FALSE(BuildSequenceBatcherFromWindowSources(train, cfg, 2).success());
@@ -317,15 +451,14 @@ void CheckSupervisedWindows() {
     auto cfg=Config(); cfg.sequence_batch.max_sequence_length=8;
     auto built=BuildSequenceBatcherFromArrowDataset(loaded,cfg,2);
     INFO(built.error_message); REQUIRE(built.success());
-    auto batch=built.batcher->GetNextSequenceBatch(); REQUIRE(batch.size==2);
-    REQUIRE(batch.sequence_length==8);
-    const auto* target=static_cast<const Tensor&>(batch.target_ids).Data<int64_t>();
+    auto batch=built.batcher->GetNextBatch(); REQUIRE(batch.size==2);
+    REQUIRE(batch.data.Shape()==std::vector<size_t>{2,8});
+    const auto* target=static_cast<const Tensor&>(batch.labels).Data<int64_t>();
     const int64_t expected_targets[]={-100,103,104,3,-100,-100,-100,-100, 3,-100,-100,-100,-100,-100,-100,-100};
     for(int i=0;i<16;++i) REQUIRE(target[i]==expected_targets[i]);
-    const auto* word=static_cast<const Tensor&>(batch.word_ids).Data<int64_t>();
+    const auto* word=static_cast<const Tensor&>(batch.data).Data<int64_t>();
     REQUIRE(word[0]==101); REQUIRE(word[4]==3); REQUIRE(word[8]==124);
-    const auto* attention=static_cast<const Tensor&>(batch.attention_mask).Data<int64_t>();
-    REQUIRE(attention[0]==1); REQUIRE(attention[4]==1); REQUIRE(attention[5]==0);
+    REQUIRE(word[5]==built.word_pad_id);
 
     // Reader: column without metadata, metadata without column, and a wrong count all fail.
     auto no_key=table->schema()->metadata()->Copy(); REQUIRE(no_key->Delete("cyxwiz.token_windows.supervision").ok());
@@ -369,7 +502,7 @@ void CheckSupervisedWindows() {
 int main() {
     try {
         CheckCoverage(); CheckReloadAndTargets(); CheckInvalidInput(); CheckExternalRolesAndMetadata(); CheckSupervisedWindows();
-        CheckWindowsOnDisk();
+        CheckWindowsOnDisk(); CheckSequenceSplitIsShared();
         std::cout << "Document token windows passed: " << checks << " checks\n";
         return 0;
     } catch(const std::exception& e) {

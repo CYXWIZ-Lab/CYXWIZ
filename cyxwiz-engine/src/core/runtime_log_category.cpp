@@ -18,7 +18,6 @@ constexpr Rule kRules[] = {
     {Match::Starts, "TrainingExecutor", "training"},
     {Match::Starts, "TrainingManager", "training"},
     {Match::Starts, "TrainingPlotPanel", "training"},
-    {Match::Starts, "CheckpointManager", "training"},
     {Match::Starts, "Generation", "training"},
     {Match::Starts, "Epoch ", "training"},
     {Match::Starts, "StartTrainingFromGraph", "training"},

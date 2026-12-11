@@ -1,6 +1,7 @@
 #include "training_progress_estimate.h"
 #include <chrono>
 #include "training_manager.h"
+#include "resume_run_presentation.h"
 #include "training_recipe.h"
 #include "sequence_arrow_batcher.h"
 #include "classification_decision.h"
@@ -78,8 +79,39 @@ TrainingManager::~TrainingManager() {
 }
 
 TrainingMetrics TrainingManager::GetCurrentMetrics() const {
+    TrainingMetrics metrics;
+    {
+        std::lock_guard<std::mutex> lock(metrics_mutex_);
+        metrics = cached_metrics_;
+    }
+    // While a run trains, the series the executor keeps (TOFIX242 2.2d): this
+    // record had none of them until the run ended.
+    if (is_training_.load()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (current_executor_) {
+            metrics.health.epochs = current_executor_->HealthEpochsSince(0);
+            metrics.range_points = current_executor_->RangePointsSince(0);
+            metrics.learning_rate_history = current_executor_->LearningRatesSince(0);
+        }
+    }
+    return metrics;
+}
+
+TrainingRunLive TrainingManager::GetLiveMetrics() const {
     std::lock_guard<std::mutex> lock(metrics_mutex_);
-    return cached_metrics_;
+    return static_cast<const TrainingRunLive&>(cached_metrics_);
+}
+
+std::vector<EpochHealth> TrainingManager::HealthEpochsSince(size_t from) const {
+    if (!is_training_.load()) return {};
+    std::lock_guard<std::mutex> lock(mutex_);
+    return current_executor_ ? current_executor_->HealthEpochsSince(from) : std::vector<EpochHealth>{};
+}
+
+std::vector<LearningRateRangePoint> TrainingManager::RangePointsSince(size_t from) const {
+    if (!is_training_.load()) return {};
+    std::lock_guard<std::mutex> lock(mutex_);
+    return current_executor_ ? current_executor_->RangePointsSince(from) : std::vector<LearningRateRangePoint>{};
 }
 
 std::string TrainingManager::WaitingForGpu() const {
@@ -88,18 +120,17 @@ std::string TrainingManager::WaitingForGpu() const {
 }
 
 bool TrainingManager::StartTrainingCommon(
-    std::unique_ptr<TrainingExecutor> executor,
+    const TrainingRecipe& recipe,
+    TrainingConfiguration config,
     int epochs,
     int batch_size,
     std::weak_ptr<TrainingPlotPanel> plot_panel,
-    std::function<void(bool)> node_editor_callback,
-    const std::string& task_name,
-    const std::string& start_msg)
+    std::function<void(bool)> node_editor_callback)
 {
     // Caller has already verified !is_training_.load() and acquired
-    // mutex_. This helper carries the common plumbing that used to
-    // be duplicated across the per-data start functions (legacy, Arrow, Parquet,
-    // image, audio, text) verbatim.
+    // mutex_.
+    const std::string& task_name = recipe.task_name;
+    const std::string& start_msg = recipe.start_message;
     is_training_.store(true);
     stop_requested_.store(false);
     {
@@ -108,15 +139,23 @@ bool TrainingManager::StartTrainingCommon(
         cached_metrics_.total_epochs = epochs;
         cached_metrics_.is_training = true;
     }
+    // The snapshots asked for this start go with it to the training thread,
+    // which enables them on the run it makes.
+    std::optional<TrainingExecutor::LayerSnapshotSchedule> layer_snapshots;
+    std::optional<RunCheckpointPlan> run_checkpoints;
     {
         std::lock_guard<std::mutex> lock(next_layer_snapshots_mutex_);
-        if (executor && next_layer_snapshots_) executor->EnableLayerSnapshots(std::move(*next_layer_snapshots_));
+        layer_snapshots = std::move(next_layer_snapshots_);
         next_layer_snapshots_.reset();
+        run_checkpoints = std::move(next_run_checkpoints_);
+        next_run_checkpoints_.reset();
     }
-    const bool sequence_mode =
-        executor && executor->GetConfig().sequence_batch.enabled;
-    const bool regression_mode =
-        executor && UsesRegressionMetrics(executor->GetConfig());
+    stop_with_checkpoint_requested_.store(false);
+    run_keeps_checkpoints_.store(run_checkpoints && run_checkpoints->keep > 0);
+    // The compiled configuration says the run's kind; making the run only
+    // finishes data-dependent fields (input size, workers, feature shape).
+    const bool sequence_mode = config.sequence_batch.enabled;
+    const bool regression_mode = UsesRegressionMetrics(config);
 
     if (node_editor_callback) {
         node_editor_callback(true);
@@ -172,7 +211,7 @@ bool TrainingManager::StartTrainingCommon(
                 if (!mgr.IsTrainingActive()) {
                     break;
                 }
-                auto metrics = mgr.GetCurrentMetrics();
+                const auto metrics = mgr.GetLiveMetrics();
                 // Progress counts the batches of the epoch in progress; the
                 // epoch counter alone reads 1/1 = 100% for a whole 1-epoch run.
                 const double now_seconds = std::chrono::duration<double>(
@@ -231,7 +270,9 @@ bool TrainingManager::StartTrainingCommon(
     spdlog::info("TrainingManager: creating training thread for '{}'", task_name);
     training_thread_ = std::make_unique<std::thread>(
         &TrainingManager::TrainingThreadFunc, this,
-        std::move(executor), epochs, batch_size, plot_panel, node_editor_callback
+        recipe, std::move(config), std::move(layer_snapshots), std::move(run_checkpoints), epochs, batch_size,
+        plot_panel,
+        node_editor_callback
     );
 
     spdlog::info("TrainingManager: Started {} ({} epochs, batch_size={})",
@@ -259,15 +300,11 @@ bool TrainingManager::StartTrainingRecipe(
     std::lock_guard<std::mutex> lock(mutex_);
     if (is_training_.load()) return false;
 
-    std::string error;
-    auto executor = recipe.make(std::move(config), batch_size, error);
-    if (!executor) {
-        spdlog::error("TrainingManager: Cannot start training - {}", error);
-        return false;
-    }
-    return StartTrainingCommon(
-        std::move(executor), epochs, batch_size, plot_panel,
-        std::move(node_editor_callback), recipe.task_name, recipe.start_message);
+    // The recipe is made on the training thread (TOFIX242 2.3d): building the
+    // batchers of a large Parquet, audio or resolved set no longer blocks the
+    // caller (the UI thread).
+    return StartTrainingCommon(recipe, std::move(config), epochs, batch_size, plot_panel,
+                               std::move(node_editor_callback));
 }
 
 std::shared_ptr<IExecutableModel> TrainingManager::GetActiveModel() const {
@@ -338,14 +375,19 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
                                checkpoint_path;
         return result;
     }
-    if (!fs::exists(resolved / "metadata.json", ec) &&
-        fs::exists(resolved / "best" / "metadata.json", ec)) {
-        resolved /= "best";
-    }
-    if (!fs::exists(resolved / "metadata.json", ec)) {
+    // One reader (TOFIX242 2.6c): a checkpoint folder of either format, or a
+    // training-run folder (its best).
+    resolved = ResolveCheckpointFolder(resolved);
+    if (resolved.empty()) {
         result.error_message =
-            "Select a checkpoint directory containing metadata.json, or a "
-            "training-run directory containing best/metadata.json.";
+            "Select a checkpoint folder (it holds manifest.json, or metadata.json from an older Engine), or a "
+            "training-run folder that has a best checkpoint.";
+        return result;
+    }
+    std::string open_error;
+    const auto checkpoint = OpenCheckpoint(resolved, open_error);
+    if (!checkpoint) {
+        result.error_message = open_error;
         return result;
     }
 
@@ -356,14 +398,9 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
     // (token-window metadata), so Run Test can verify that test data uses the
     // model's vocabulary.
     result.prepared = config;
-    std::string tokenizer_error;
-    const auto stored = ReadCheckpointTokenizer(resolved, tokenizer_error);
-    if (!tokenizer_error.empty()) {
-        result.error_message = "The checkpoint's tokenizer cannot be read: " + tokenizer_error;
-        return result;
-    }
-    if (stored && config.sequence_batch.enabled) {
-        ApplyCheckpointTokenizer(*stored, result.prepared);
+    const CheckpointTokenizer& stored = checkpoint->Tokenizer();
+    if (!stored.empty() && config.sequence_batch.enabled) {
+        ApplyCheckpointTokenizer(stored, result.prepared);
         result.tokenizer_from_checkpoint = true;
     }
     if (!PrepareSequenceEvaluationVocabulary(result.prepared, dataset, result.error_message)) {
@@ -372,7 +409,8 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
 
     // The graph's own model: a layer stack, or a graph with branches
     // (TOFIX157; its layers alone were tested as a stack before).
-    auto built = BuildExecutableFromConfig(result.prepared);
+    const auto& preparation = checkpoint->Preparation();
+    auto built = BuildExecutableFromConfig(result.prepared, preparation.label_policy.get());
     if (!built.ok() || !built.model) {
         result.error_message = built.error_message.empty()
             ? "The active graph could not build a model for this checkpoint."
@@ -385,22 +423,21 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
         return result;
     }
 
-    CheckpointManager manager(resolved.parent_path().string());
-    auto metadata = manager.LoadCheckpoint(
-        *built.model, nullptr, resolved.filename().string());
-    if (!metadata) {
-        result.error_message = manager.GetLastError().empty()
-            ? "Checkpoint loading failed."
-            : manager.GetLastError();
-        return result;
-    }
-    if (stored && !metadata->tokenizer_sha256.empty() && stored->Sha256() != metadata->tokenizer_sha256) {
+    if (!checkpoint->LoadModel(*built.model, result.error_message)) return result;
+    const CheckpointMetadata& record = checkpoint->Record();
+    // Format 1.0 names its tokenizer in metadata.json; v2's identity is the
+    // stored tokenizer itself.
+    if (checkpoint->Summary().format == 1 && !stored.empty() && !record.tokenizer_sha256.empty() &&
+        stored.Sha256() != record.tokenizer_sha256) {
         result.error_message = "The checkpoint's stored tokenizer is not the one its metadata names.";
         return result;
     }
     result.model = std::move(built.model);
     result.resolved_checkpoint_path = resolved.string();
-    result.metadata = *metadata;
+    result.metadata = record;
+    result.format = checkpoint->Summary().format;
+    result.label_policy = preparation.label_policy;
+    result.role_transform = preparation.role_transform;
     return result;
 }
 
@@ -492,6 +529,14 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
                 : config.dataset_roles.train.label_column;
         active_model_info_.checkpoint_metadata = *metadata;
         active_model_info_.evaluation_config = prepared;
+        // The trained run's classes and class weights (checkpoint v2's
+        // preparation.json); format 1.0 kept none: Run Test rebuilds them
+        // from the training data's Train rows (owner Q17).
+        active_model_info_.label_policy = built.label_policy;
+        active_model_info_.trained_role_transform = built.role_transform;
+        if (built.format == 1)
+            spdlog::info("TrainingManager: the checkpoint is of format 1.0 and keeps no label policy; Run Test "
+                         "rebuilds the classes and class weights from the training data's Train rows");
         // The threshold / calibration kept with this checkpoint (TOFIX129 D11).
         active_model_info_.evaluation_config->decision = ModelDecision{};
         if (!metadata->decision_json.empty() &&
@@ -506,6 +551,7 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
             trained.test_ratio = metadata->split.test;
             trained.stratified = metadata->split.stratified;
             trained.split_seed = metadata->split.seed;
+            trained.dataset_roles.policy.shuffle = metadata->split.shuffle;
             trained.image_excluded_files = metadata->split.excluded_files;
         }
     }
@@ -541,6 +587,22 @@ void TrainingManager::StopTraining() {
     if (task_id != 0) {
         AsyncTaskManager::Instance().Cancel(task_id);
     }
+}
+
+void TrainingManager::StopTrainingWithCheckpoint() {
+    if (!is_training_.load()) return;
+    if (!run_keeps_checkpoints_.load()) {
+        StopTraining();
+        return;
+    }
+    spdlog::info("TrainingManager: Stopping training, keeping a resume checkpoint...");
+    stop_with_checkpoint_requested_.store(true);
+    stop_requested_.store(true);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (current_executor_) current_executor_->StopWithCheckpoint();
+    }
+    if (const uint64_t task_id = current_task_id_.load(); task_id != 0) AsyncTaskManager::Instance().Cancel(task_id);
 }
 
 void TrainingManager::WaitForTrainingStop() {
@@ -583,7 +645,10 @@ bool TrainingManager::IsPaused() const {
 }
 
 void TrainingManager::TrainingThreadFunc(
-    std::unique_ptr<TrainingExecutor> executor,
+    TrainingRecipe recipe,
+    TrainingConfiguration config,
+    std::optional<TrainingExecutor::LayerSnapshotSchedule> layer_snapshots,
+    std::optional<RunCheckpointPlan> run_checkpoints,
     int epochs,
     int batch_size,
     std::weak_ptr<TrainingPlotPanel> plot_panel,
@@ -591,10 +656,39 @@ void TrainingManager::TrainingThreadFunc(
 {
     spdlog::info("TrainingManager: Training thread started");
 
-    // Store executor reference
-    {
+    // Make the run here (TOFIX242 2.3d): its batchers are built on this
+    // thread, on the device the caller's thread had selected (ArrayFire's
+    // backend and device are per thread; Train still checks its own route).
+    std::string make_error;
+    if (!stop_requested_.load()) {
+        std::unique_ptr<TrainingExecutor> made;
+        try {
+            Device::ActivateProcessDeviceOnThisThread();
+            made = recipe.make(config, batch_size, make_error);
+        } catch (const std::exception& e) {
+            make_error = e.what();
+        } catch (...) {
+            make_error = "an unknown error while building the run";
+        }
+        if (!made && make_error.empty()) make_error = "the run could not be built";
+        if (made && layer_snapshots) made->EnableLayerSnapshots(std::move(*layer_snapshots));
+        // The run's identity and resume checkpoints (TOFIX242 2.6h): written
+        // in its folder at epoch ends; a resume continues its checkpoint.
+        if (made && run_checkpoints) {
+            if (run_checkpoints->keep > 0) made->EnableResumeCheckpoints(run_checkpoints->identity, run_checkpoints->keep);
+            else made->SetRunIdentity(run_checkpoints->identity);
+            if (!run_checkpoints->resume_from.empty()) made->SetResumeFrom(run_checkpoints->resume_from);
+        }
+        if (made) make_error.clear();
         std::lock_guard<std::mutex> lock(mutex_);
-        current_executor_ = std::move(executor);
+        // A StopTraining while the run was made found no executor to stop:
+        // hand it over here, under the lock StopTraining takes (TOFIX242
+        // 2.6a, TRN-19), so Train ends the run as cancelled before epoch 1.
+        if (made && stop_requested_.load()) {
+            if (stop_with_checkpoint_requested_.load()) made->StopWithCheckpoint();
+            else made->Stop();
+        }
+        current_executor_ = std::move(made);
     }
 
     // Track training start time for total duration
@@ -602,19 +696,78 @@ void TrainingManager::TrainingThreadFunc(
 
     TrainingExecutor* exec = nullptr;
 
+    // A resumed run (TOFIX242 2.6h, Q-6h7): the epochs it had trained go back
+    // onto the Dashboard at its first report, so the curves go on from where
+    // it stopped.
+    auto resumed_drawn = std::make_shared<bool>(false);
+    auto draw_resumed_epochs = [this, plot_panel, &exec, resumed_drawn]() {
+        if (*resumed_drawn || !exec) return;
+        *resumed_drawn = true;
+        const int resumed_after = exec->GetLiveMetrics().resumed_after_epoch;
+        if (resumed_after <= 0) return;
+        const TrainingMetrics run = exec->GetMetrics();
+        if (auto panel = plot_panel.lock()) {
+            panel->SetResumedRun(resumed_after, run.resume_exact, run.resume_not_exact_reason);
+        }
+        TrainingResumeRuntime restored;
+        restored.completed_epoch = resumed_after;
+        restored.plan.validation_freq = exec->GetConfig().validation_freq;
+        restored.loss_history = run.loss_history;
+        restored.accuracy_history = run.accuracy_history;
+        restored.mae_history = run.mae_history;
+        restored.rmse_history = run.rmse_history;
+        restored.val_loss_history = run.val_loss_history;
+        restored.val_accuracy_history = run.val_accuracy_history;
+        restored.val_mae_history = run.val_mae_history;
+        restored.val_rmse_history = run.val_rmse_history;
+        const auto epochs_done = ResumedEpochs(restored);
+        const bool regression = UsesRegressionMetrics(exec->GetConfig());
+        {
+            std::lock_guard<std::mutex> lock(metrics_mutex_);
+            for (const auto& e : epochs_done) {
+                cached_metrics_.loss_history.push_back(static_cast<float>(e.train_loss));
+                if (regression) {
+                    cached_metrics_.mae_history.push_back(static_cast<float>(e.train_mae));
+                    cached_metrics_.rmse_history.push_back(static_cast<float>(e.train_rmse));
+                } else {
+                    cached_metrics_.accuracy_history.push_back(static_cast<float>(e.train_accuracy));
+                }
+                if (e.val_loss >= 0.0) cached_metrics_.val_loss_history.push_back(static_cast<float>(e.val_loss));
+            }
+        }
+        if (auto panel = plot_panel.lock()) {
+            for (const auto& e : epochs_done) {
+                panel->AddEpochLoss(e.epoch, e.train_loss, e.val_loss);
+                if (regression) {
+                    panel->AddCustomMetric("Train MAE", e.epoch, e.train_mae);
+                    panel->AddCustomMetric("Train RMSE", e.epoch, e.train_rmse);
+                    if (e.val_loss >= 0.0) {
+                        panel->AddCustomMetric("Val MAE", e.epoch, e.val_mae);
+                        panel->AddCustomMetric("Val RMSE", e.epoch, e.val_rmse);
+                    }
+                } else if (e.train_accuracy >= 0.0) {
+                    panel->AddEpochAccuracy(e.epoch, e.train_accuracy * 100.0,
+                                            e.val_accuracy >= 0.0 ? e.val_accuracy * 100.0 : -1.0);
+                }
+            }
+        }
+        spdlog::info("TrainingManager: the resumed run's {} earlier epochs are back on the Dashboard", epochs_done.size());
+    };
+
     // Set up callbacks
-    auto epoch_callback = [this, plot_panel, epochs, &exec](int epoch, float train_loss, float train_acc,
+    auto epoch_callback = [this, plot_panel, epochs, &exec, draw_resumed_epochs](int epoch, float train_loss, float train_acc,
                                                float val_loss, float val_acc, float epoch_time) {
+        draw_resumed_epochs();
         // Update cached metrics
         float samples_per_sec = 0.0f;
-        TrainingMetrics seq_metrics;
+        TrainingRunLive seq_metrics;
         const bool sequence_mode =
             exec && exec->GetConfig().sequence_batch.enabled;
         const bool regression_mode =
             exec && UsesRegressionMetrics(exec->GetConfig());
-        const TrainingMetrics objective_metrics = exec
-            ? exec->GetMetrics()
-            : TrainingMetrics{};
+        const TrainingRunLive objective_metrics = exec
+            ? exec->GetLiveMetrics()
+            : TrainingRunLive{};
         {
             std::lock_guard<std::mutex> lock(metrics_mutex_);
             cached_metrics_.current_epoch = epoch;
@@ -652,14 +805,14 @@ void TrainingManager::TrainingThreadFunc(
                 cached_metrics_.has_validation_metrics = true;
             }
 
-            // Calculate samples/sec from cached metrics
-            if (epoch_time > 0) {
-                samples_per_sec = cached_metrics_.samples_per_second;
-            }
+            // The executor's rate over the training pass (TOFIX242 2.2e). The
+            // cache's own was never set, so the Dashboard read 0 samples/s.
+            cached_metrics_.samples_per_second = objective_metrics.samples_per_second;
+            samples_per_sec = objective_metrics.samples_per_second;
         }
 
         if (sequence_mode) {
-            seq_metrics = exec->GetMetrics();
+            seq_metrics = exec->GetLiveMetrics();
             {
                 std::lock_guard<std::mutex> lock(metrics_mutex_);
                 cached_metrics_.train_token_accuracy = seq_metrics.train_token_accuracy;
@@ -698,7 +851,7 @@ void TrainingManager::TrainingThreadFunc(
             }
             // Pair / Retrieval Metrics (TOFIX140 A5), in percent like accuracy.
             {
-                const TrainingMetrics latest = exec->GetMetrics();
+                const TrainingRunLive latest = exec->GetLiveMetrics();
                 if (latest.val_pair_metrics && val_loss >= 0.0f) {
                     panel->AddCustomMetric("Val Pair Accuracy", epoch, latest.val_pair_metrics->accuracy * 100.0);
                 }
@@ -759,10 +912,15 @@ void TrainingManager::TrainingThreadFunc(
 
     TrainingMetrics final_metrics;
 
-    // Check if stop was requested before training started
-    if (stop_requested_.load()) {
-        spdlog::info("TrainingManager: Training cancelled before start");
+    if (!make_error.empty()) {
+        // The run could not be made: it ends failed, as a training failure.
+        spdlog::error("TrainingManager: Cannot start training - {}", make_error);
+        final_metrics.total_epochs = epochs;
+        final_metrics.terminal_status = "failed";
+        final_metrics.terminal_reason = make_error;
     } else {
+        // A stop before this point reached the executor (above, or through
+        // StopTraining once it was published): its Train ends the run.
         // Run training
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -788,8 +946,9 @@ void TrainingManager::TrainingThreadFunc(
             // previews (TOFIX159 A4) and the split once the batchers are made:
             // the first batch tells the Dashboard both.
             auto first_batch_told = std::make_shared<bool>(false);
-            auto batch_callback = [this, plot_panel, &exec, first_batch_told](int epoch, int batch, int total_batches,
-                                                       float batch_loss, float batch_acc) {
+            auto batch_callback = [this, plot_panel, &exec, first_batch_told, draw_resumed_epochs](
+                                      int epoch, int batch, int total_batches, float batch_loss, float batch_acc) {
+                draw_resumed_epochs();
                 const bool regression_mode =
                     exec && UsesRegressionMetrics(exec->GetConfig());
                 const int report_interval =
@@ -817,7 +976,7 @@ void TrainingManager::TrainingThreadFunc(
                         *first_batch_told = true;
                         if (const auto folder = exec->GenerationPreviewDir(); !folder.empty())
                             panel->SetGenerationPreviewFolder(folder);
-                        const TrainingMetrics split = exec->GetMetrics();
+                        const TrainingRunLive split = exec->GetLiveMetrics();
                         panel->SetRunData(exec->GetConfig().dataset_name, split.train_sample_count,
                                           split.val_sample_count, split.test_sample_count);
                         // The executor may have started a trace of its own.
@@ -834,7 +993,7 @@ void TrainingManager::TrainingThreadFunc(
                                             static_cast<double>(total_batches);
                         // The point is the mean since the previous one (the
                         // executor's report window), not the epoch's running mean.
-                        const TrainingMetrics point = exec ? exec->GetMetrics() : TrainingMetrics{};
+                        const TrainingRunLive point = exec ? exec->GetLiveMetrics() : TrainingRunLive{};
                         panel->AddLossPoint(frac_epoch,
                                             static_cast<double>(exec ? point.report_loss : batch_loss),
                                             -1.0);
@@ -891,7 +1050,7 @@ void TrainingManager::TrainingThreadFunc(
 
     // Get final metrics
     const bool completed_regression_mode =
-        exec && UsesRegressionMetrics(exec->GetConfig());
+        UsesRegressionMetrics(exec ? exec->GetConfig() : config);
     const TrainingMetrics executor_metrics =
         exec ? exec->GetMetrics() : TrainingMetrics{};
     {
@@ -927,14 +1086,16 @@ void TrainingManager::TrainingThreadFunc(
         cached_metrics_ = final_metrics;
     }
 
-    // A range test leaves the Dashboard's runs and the trained model alone.
-    const bool range_test = exec && exec->GetConfig().learning_rate_range.enabled;
+    // A range test leaves the Dashboard's runs and the trained model alone;
+    // one whose run could not be made still records its outcome (the failure).
+    const bool range_test = (exec ? exec->GetConfig() : config).learning_rate_range.enabled;
 
     // Update plot panel with completion status
     if (auto panel = range_test ? nullptr : plot_panel.lock()) {
         std::string run_id =
             "training-task-" + std::to_string(current_task_id_.load());
-        TrainingConfiguration completed_config;
+        // The run's configuration; the compiled one when it was never made.
+        TrainingConfiguration completed_config = config;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (current_executor_) {
@@ -1010,7 +1171,9 @@ void TrainingManager::TrainingThreadFunc(
             outcome.stop_reason = final_metrics.range_stop_reason.empty() ? executor_metrics.range_stop_reason
                                                                           : final_metrics.range_stop_reason;
             if (failed) outcome.failure = final_metrics.terminal_reason;
-            outcome.cancelled = !failed && outcome.stop_reason.empty();
+            // The run says so (TOFIX242 2.2e): a finished test completes; it
+            // ended as "cancelled" and the stop reason told them apart.
+            outcome.cancelled = final_metrics.terminal_status == "cancelled";
             last_range_test_ = std::move(outcome);
             spdlog::info("TrainingManager: learning rate range test finished with {} steps ({})",
                          last_range_test_.points.size(),
@@ -1027,6 +1190,7 @@ void TrainingManager::TrainingThreadFunc(
             active_model_info_.checkpoint_path = final_metrics.checkpoint_used;
             const auto& completed_config = current_executor_->GetConfig();
             active_model_info_.evaluation_config = completed_config;
+            active_model_info_.label_policy = current_executor_->GetLabelPolicy();
             active_model_info_.effective_dataset_name =
                 completed_config.dataset_name;
             active_model_info_.effective_label_column =

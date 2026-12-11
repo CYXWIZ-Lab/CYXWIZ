@@ -25,7 +25,7 @@
 #include "core/job_admission.h"
 #include "../src/node_data_dir.h"
 #include "../src/node_doctor.h"
-#include "core/training_resume_checkpoint.h"
+#include "core/training_checkpoint.h"
 #include "../src/node_job_timing.h"
 #include "core/compute_runtime_paths.h"
 #include "core/training_benchmark.h"
@@ -597,6 +597,11 @@ TEST_CASE("The node stops a job when its reservation ends", "[p2p][reservation]"
     // the Engine is told why, and the stream closes.
     JobExecutionServiceTest test;
     const std::string job_id = "test_job_expiry";
+    // A fresh job: the stop keeps the job's checkpoints by design, and a job
+    // sent again with the same id resumes them, so a checkpoint an earlier
+    // run of this test left could finish the job within the reservation.
+    std::error_code cleared;
+    std::filesystem::remove_all(cyxwiz::servernode::NodeJobCheckpointDir(job_id), cleared);
 
     ConnectRequest conn_req;
     conn_req.set_job_id(job_id);
@@ -967,7 +972,7 @@ TEST_CASE("A job re-sent after an interruption resumes from its checkpoints", "[
     run_job(interrupted, true);
     CHECK_FALSE(interrupted.success);
     CHECK(interrupted.checkpoints_reported >= 1);
-    CHECK(cyxwiz::FindLatestTrainingResumeCheckpoint(checkpoints).has_value());
+    CHECK(cyxwiz::FindRunCheckpoint(checkpoints, cyxwiz::RunCheckpoint::LatestResume).has_value());
 
     Run resent;
     run_job(resent, false);

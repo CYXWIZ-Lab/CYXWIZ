@@ -1,19 +1,17 @@
 #include "training_recipe.h"
 
 #include "arrow_dataset.h"
+#include "label_column_resolver.h"
+#include "label_policy.h"
+#include "model_builder.h"
 #include "parquet_backed_dataset.h"
+#include "role_transform.h"
+#include "sequence_arrow_batcher.h"
 #include "training_batcher_setup.h"
 #include "worker_defaults.h"
-#ifndef CYXWIZ_TRAINING_MANAGER_ARROW_HARNESS
-#include "audio_dataset_batcher.h"
-#include "image_batchers.h"
-#include "image_dataset_batcher.h"
-#include <cyxwiz/error_codes.h>
-#endif
 
 #include <spdlog/spdlog.h>
 
-#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -25,44 +23,192 @@ void NormalizeTrainingNumWorkers(TrainingConfiguration& config) {
     const int requested = config.num_workers;
     const int normalized = ClampNumWorkersToPlatform(requested);
     if (normalized != requested) {
-        spdlog::warn("TrainingManager: clamping num_workers from {} to {} based on platform", requested, normalized);
+        spdlog::warn("TrainingRecipe: clamping num_workers from {} to {} based on platform", requested, normalized);
         config.num_workers = normalized;
     } else if (config.num_workers > 0) {
-        spdlog::info("TrainingManager: using num_workers={}", config.num_workers);
+        spdlog::info("TrainingRecipe: using num_workers={}", config.num_workers);
     }
 }
 
-TrainingRecipe Recipe(std::string task_name, std::string start_message,
-                      std::function<std::unique_ptr<TrainingExecutor>(TrainingConfiguration, int, std::string&)> make) {
-    TrainingRecipe recipe;
-    recipe.task_name = std::move(task_name);
-    recipe.start_message = std::move(start_message);
-    recipe.make = [make = std::move(make)](TrainingConfiguration config, int batch_size, std::string& error) {
-        NormalizeTrainingNumWorkers(config);
-        return make(std::move(config), batch_size, error);
-    };
-    return recipe;
-}
-
-// The model's input width from the table: every column but the label (and
-// the compiler's own width for time-series windows).
-void ResolveTableInputSize(TrainingConfiguration& config, const std::shared_ptr<arrow::Schema>& schema,
-                           const std::string& label_column, size_t rows, size_t columns, const char* kind) {
+// The model's input width from the table: every numeric column but the label
+// (and the compiler's own width for time-series windows); with no label
+// named, every numeric column. False with `error` when the run names a label
+// the table does not have: the run is not made (it once went on with every
+// column, the missing label's stand-in among them, counted as an input).
+bool ResolveTableInputSize(TrainingConfiguration& config, const std::shared_ptr<arrow::Schema>& schema,
+                           const std::string& label_column, size_t rows, size_t columns, const char* kind,
+                           std::string& error) {
     const auto input_resolution = ResolveTabularTrainingInputSize(config, schema, label_column);
+    if (input_resolution.label_column_missing) {
+        error = "the label column '" + label_column + "' is not in the " + kind + " dataset" +
+                (schema ? " (columns: " + ColumnNamesOf(*schema) + ")" : std::string()) +
+                "; pick the Label column on the Data Input or the Data Split";
+        return false;
+    }
     config.input_size = input_resolution.input_size;
     if (input_resolution.used_compiled_override) {
-        spdlog::info("TrainingManager: {} dataset has {} rows, {} cols, input_size={} (from GraphCompiler's "
+        spdlog::info("TrainingRecipe: {} dataset has {} rows, {} cols, input_size={} (from GraphCompiler's "
                      "TimeSeriesWindow override)", kind, rows, columns, config.input_size);
     } else if (input_resolution.has_separate_label_column) {
-        spdlog::info("TrainingManager: {} dataset has {} rows, {} cols, input_size={} (label '{}')", kind, rows,
+        spdlog::info("TrainingRecipe: {} dataset has {} rows, {} cols, input_size={} (label '{}')", kind, rows,
                      columns, config.input_size, label_column);
     } else {
-        spdlog::warn("TrainingManager: {} dataset has no label column '{}' ({} cols, input_size={})", kind,
-                     label_column, columns, config.input_size);
+        spdlog::info("TrainingRecipe: {} dataset has {} rows, {} cols, input_size={} (no label column)", kind, rows,
+                     columns, config.input_size);
     }
+    return true;
+}
+
+// Every row of a table through the train phase (whole-dataset semantics),
+// without the run's other roles: a table given as Test is not split again.
+TrainingConfiguration WholeTableConfig(const TrainingConfiguration& config) {
+    TrainingConfiguration whole = ConfigureTestDatasetScope(config, TestDatasetScope::EntireProvidedDataset);
+    whole.dataset_roles.dev = {};
+    whole.dataset_roles.test = {};
+    return whole;
+}
+
+// The test part of a table's batchers (the train part when the table is the
+// test set whole); the set lives as long as the role's batcher.
+TestRoleBatcher RoleFromBatcherSet(TrainingBatcherSet set, bool whole) {
+    auto owned = std::make_shared<TrainingBatcherSet>(std::move(set));
+    TestRoleBatcher role;
+    if (IBatcher* chosen = whole ? owned->train : owned->test) {
+        role.rows = std::shared_ptr<IBatcher>(owned, chosen);
+        role.class_names = chosen->ClassNames();
+    }
+    role.labels = owned->label_policy;
+    return role;
+}
+
+// The label policy a table read whole as the Test set reads through: the
+// trained run's. With none kept, the table's own policy stands only when its
+// classes are the class numbers as they are (0..K-1), or only group rows
+// (pair / triplet ids): texts or other numbers would be numbered from this
+// table alone, not as the model learnt them (a Test table holding 2 and 3 of
+// a 1..3 set would read 0 and 1), so they are refused.
+const std::shared_ptr<const LabelPolicy>* WholeTableLabels(const TrainedRun* trained) {
+    return trained ? &trained->labels : nullptr;
+}
+
+void RefuseOwnNumbering(const TestRoleBatcher& role, const std::string& table) {
+    const auto& policy = role.labels;
+    if (!policy || policy->classes.empty() || policy->num_classes == 0) return;
+    std::string shown;
+    for (size_t c = 0; c < policy->classes.size() && c < 4; ++c) shown += (c ? ", '" : "'") + policy->classes[c] + "'";
+    if (policy->classes.size() > 4) shown += ", ...";
+    throw std::runtime_error("the table '" + table + "' is read whole as the Test set, and its label column '" +
+                             policy->column + "' holds classes that need numbering (" + shown +
+                             "): they are numbered as the trained run's classes, and no trained run is kept with this "
+                             "model. Test a model trained in this session, or label the rows with class numbers 0 to " +
+                             std::to_string(policy->num_classes - 1));
 }
 
 }  // namespace
+
+// The model's frozen vocabulary stays in the configuration: the caller
+// compares it with the windows'.
+TestRoleBatcher SequenceTestRole(SequenceArrowBatcherBuildResult&& built, bool whole) {
+    if (!built.success()) throw std::runtime_error(built.error_message);
+    built.batcher->SetPhase(whole ? BatcherPhase::Train : BatcherPhase::Test);
+    built.batcher->Reset();
+    TestRoleBatcher role;
+    role.sequences = std::move(built.batcher);
+    role.id_to_label = std::move(built.id_to_label);
+    role.token_vocabulary = built.token_vocabulary_size;
+    role.labels = std::move(built.labels);
+    return role;
+}
+
+TestRoleBuilder ArrowTestRole(std::shared_ptr<ArrowDataset> dataset, std::string label_column, TestDatasetScope scope) {
+    return [dataset, label_column, scope](TrainingConfiguration& config, int batch_size, const TrainedRun* trained) {
+        if (!dataset) throw std::runtime_error("the test table is missing");
+        const bool whole = scope == TestDatasetScope::EntireProvidedDataset;
+        const TrainingConfiguration build = whole ? WholeTableConfig(config) : config;
+        if (config.sequence_batch.enabled)
+            return SequenceTestRole(BuildSequenceBatcherFromArrowDataset(dataset, build, batch_size), whole);
+        auto role = RoleFromBatcherSet(BuildArrowTrainingBatchers(build, dataset, label_column, batch_size,
+                                                                  whole ? WholeTableLabels(trained) : nullptr),
+                                       whole);
+        if (whole && !trained) RefuseOwnNumbering(role, dataset->GetName());
+        role.source_dataset = dataset->GetName();
+        return role;
+    };
+}
+
+TestRoleBuilder ParquetTestRole(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column,
+                                TestDatasetScope scope) {
+    return [dataset, label_column, scope](TrainingConfiguration& config, int batch_size, const TrainedRun* trained) {
+        if (!dataset) throw std::runtime_error("the test file is missing");
+        const bool whole = scope == TestDatasetScope::EntireProvidedDataset;
+        const TrainingConfiguration build = whole ? WholeTableConfig(config) : config;
+        if (config.sequence_batch.enabled) {
+            SequenceWindowSource source;
+            source.file = dataset;
+            return SequenceTestRole(BuildSequenceBatcherFromWindowSources(source, build, batch_size), whole);
+        }
+        auto role = RoleFromBatcherSet(BuildParquetTrainingBatchers(build, dataset, label_column, batch_size,
+                                                                    whole ? WholeTableLabels(trained) : nullptr),
+                                       whole);
+        if (whole && !trained) RefuseOwnNumbering(role, dataset->GetName());
+        role.source_dataset = dataset->GetName();
+        return role;
+    };
+}
+
+TestRoleBatcher TestRoleOf(const RoleBatchers& batchers) {
+    TestRoleBatcher role;
+    role.labels = batchers.labels;
+    if (!batchers.test) return role;
+    batchers.test->SetPhase(batchers.test_phase);
+    batchers.test->Reset();
+    role.rows = batchers.test;
+    role.class_names = batchers.test->ClassNames();
+    return role;
+}
+
+std::string TrainedGraphChange(const TrainingConfiguration& trained, const TrainingConfiguration& now) {
+    // A sequence graph's width is its vocabulary, built when it trains (its
+    // Run Test checks the vocabulary); its ignore_index is compared, since
+    // the test windows are padded with the current one (TOFIX242 2.4f).
+    if (trained.sequence_batch.enabled) {
+        const int was = RunIgnoreIndex(trained);
+        const int is = RunIgnoreIndex(now);
+        if (was != is)
+            return "the ignore_index is now " + std::to_string(is) + "; the model trained with " + std::to_string(was);
+        return {};
+    }
+    if (trained.loss_type != now.loss_type)
+        return "the loss is now " + now.GetLossName() + "; the model trained with " + trained.GetLossName();
+    if (trained.loss_params != now.loss_params) {
+        for (const auto& [key, value] : trained.loss_params) {
+            const auto it = now.loss_params.find(key);
+            if (it == now.loss_params.end() || it->second != value)
+                return "the loss's '" + key + "' is now '" + (it == now.loss_params.end() ? std::string() : it->second) +
+                       "'; the model trained with '" + value + "'";
+        }
+        for (const auto& [key, value] : now.loss_params)
+            if (!trained.loss_params.count(key))
+                return "the loss's '" + key + "' is now '" + value + "'; the model trained without it";
+    }
+    if (trained.output_size != now.output_size)
+        return "the model's output width is now " + std::to_string(now.output_size) + "; the model trained with " +
+               std::to_string(trained.output_size);
+    if (RunClassOutputs(trained) != RunClassOutputs(now))
+        return "the model's class outputs (the One-Hot node's count) are now " + std::to_string(RunClassOutputs(now)) +
+               "; the model trained with " + std::to_string(RunClassOutputs(trained));
+    if (RunTargetForm(trained) != RunTargetForm(now))
+        return "the targets the loss reads changed (a batch mix, or a Pair / Triplet Dataset Builder, was added or "
+               "removed)";
+    const auto& a = trained.preprocessing;
+    const auto& b = now.preprocessing;
+    if (a.has_normalization != b.has_normalization || a.norm_mean != b.norm_mean || a.norm_std != b.norm_std ||
+        a.norm_channel_mean != b.norm_channel_mean || a.norm_channel_std != b.norm_channel_std)
+        return "the Normalize node's settings changed";
+    if (trained.excluded_feature_columns != now.excluded_feature_columns)
+        return "the columns kept out of the features (the Data Input's roles) changed";
+    return {};
+}
 
 TrainingRecipe FailedTrainingRecipe(std::string error) {
     TrainingRecipe recipe;
@@ -70,228 +216,103 @@ TrainingRecipe FailedTrainingRecipe(std::string error) {
     return recipe;
 }
 
+TrainingRecipe MakeTrainingRecipe(
+    std::string task_name, std::string start_message,
+    std::function<std::unique_ptr<TrainingExecutor>(TrainingConfiguration, int, std::string&)> make,
+    TestRoleBuilder make_test) {
+    TrainingRecipe recipe;
+    recipe.task_name = std::move(task_name);
+    recipe.start_message = std::move(start_message);
+    recipe.make = [make = std::move(make)](TrainingConfiguration config, int batch_size, std::string& error) {
+        NormalizeTrainingNumWorkers(config);
+        return make(std::move(config), batch_size, error);
+    };
+    if (make_test) {
+        recipe.make_test = [make_test = std::move(make_test)](TrainingConfiguration& config, int batch_size,
+                                                              const TrainedRun* trained) {
+            NormalizeTrainingNumWorkers(config);
+            return make_test(config, batch_size, trained);
+        };
+    }
+    return recipe;
+}
+
 TrainingRecipe ArrowTrainingRecipe(std::shared_ptr<ArrowDataset> dataset, std::string label_column) {
     if (!dataset) return FailedTrainingRecipe("the Arrow dataset is missing");
-    return Recipe("Training Model (Arrow)", "Training from Arrow Dataset",
-                  [dataset, label_column](TrainingConfiguration config, int, std::string&) {
-                      ResolveTableInputSize(config, dataset->GetSchema(), label_column, dataset->GetNumRows(),
-                                            dataset->GetNumColumns(), "Arrow");
-                      return std::make_unique<TrainingExecutor>(std::move(config), dataset, label_column);
-                  });
+    return MakeTrainingRecipe(
+        "Training Model (Arrow)", "Training from Arrow Dataset",
+        [dataset, label_column](TrainingConfiguration config, int,
+                                std::string& error) -> std::unique_ptr<TrainingExecutor> {
+            if (!ResolveTableInputSize(config, dataset->GetSchema(), label_column, dataset->GetNumRows(),
+                                       dataset->GetNumColumns(), "Arrow", error))
+                return nullptr;
+            return std::make_unique<TrainingExecutor>(std::move(config), RunBatchers::Table(dataset, label_column));
+        },
+        ArrowTestRole(dataset, label_column));
 }
 
 TrainingRecipe ParquetTrainingRecipe(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column) {
     if (!dataset) return FailedTrainingRecipe("the Parquet dataset is missing");
-    return Recipe("Training Model (Parquet)", "Training from Parquet-backed Dataset",
-                  [dataset, label_column](TrainingConfiguration config, int, std::string&) {
-                      // Column counts come from the cached schema: metadata, not a disk read.
-                      ResolveTableInputSize(config, dataset->GetSchema(), label_column, dataset->GetNumRows(),
-                                            dataset->GetNumColumns(), "Parquet");
-                      return std::make_unique<TrainingExecutor>(std::move(config), dataset, label_column);
-                  });
-}
-
-TrainingRecipe BatcherFactoryTrainingRecipe(ExternalBatcherFactory factory, std::string task_name,
-                                            std::string start_message) {
-    if (!factory) return FailedTrainingRecipe("no batcher factory");
-    return Recipe(std::move(task_name), std::move(start_message),
-                  [factory](TrainingConfiguration config, int, std::string&) {
-                      return std::make_unique<TrainingExecutor>(std::move(config), factory);
-                  });
+    return MakeTrainingRecipe(
+        "Training Model (Parquet)", "Training from Parquet-backed Dataset",
+        [dataset, label_column](TrainingConfiguration config, int,
+                                std::string& error) -> std::unique_ptr<TrainingExecutor> {
+            // Column counts come from the cached schema: metadata, not a disk read.
+            if (!ResolveTableInputSize(config, dataset->GetSchema(), label_column, dataset->GetNumRows(),
+                                       dataset->GetNumColumns(), "Parquet", error))
+                return nullptr;
+            return std::make_unique<TrainingExecutor>(std::move(config), RunBatchers::Table(dataset, label_column));
+        },
+        ParquetTestRole(dataset, label_column));
 }
 
 TrainingRecipe ResolvedBatchersTrainingRecipe(ResolvedBatchersBuilder build, std::string task_name,
                                               std::string start_message) {
     if (!build) return FailedTrainingRecipe("no batcher builder");
-    return Recipe(std::move(task_name), std::move(start_message),
-                  [build](TrainingConfiguration config, int batch_size,
-                          std::string& error) -> std::unique_ptr<TrainingExecutor> {
-                      ResolvedExternalBatchers batchers;
-                      if (!build(config, batch_size, batchers, error)) return nullptr;
-                      if (!batchers.train) {
-                          error = "there is no training data";
-                          return nullptr;
-                      }
-                      return std::make_unique<TrainingExecutor>(std::move(config), std::move(batchers));
-                  });
+    return MakeTrainingRecipe(
+        std::move(task_name), std::move(start_message),
+        [build](TrainingConfiguration config, int batch_size, std::string& error) -> std::unique_ptr<TrainingExecutor> {
+            RoleBatchers batchers;
+            if (!build(config, batch_size, batchers, error)) return nullptr;
+            if (!batchers.train) {
+                error = "there is no training data";
+                return nullptr;
+            }
+            return std::make_unique<TrainingExecutor>(std::move(config), RunBatchers::Roles(std::move(batchers)));
+        },
+        // Its label policy comes from the Train rows, as training made it; Run
+        // Test compares it with the trained run's.
+        [build](TrainingConfiguration& config, int batch_size, const TrainedRun*) {
+            RoleBatchers batchers;
+            std::string error;
+            if (!build(config, batch_size, batchers, error)) throw std::runtime_error(error);
+            auto role = TestRoleOf(batchers);
+            // The rows' table: a supplied Test dataset read whole, else the
+            // training table whose test part (or joined Test rows) it is.
+            const auto& roles = config.dataset_roles;
+            const bool own_table = roles.test.IsSupplied() && !roles.test.joined_to_training;
+            role.source_dataset = own_table ? roles.test.dataset_name
+                                            : (roles.train.IsSupplied() ? roles.train.dataset_name : config.dataset_name);
+            return role;
+        });
 }
 
-TrainingRecipe SequenceTrainingRecipe(SequenceBatcherBuilder build) {
+TrainingRecipe SequenceTrainingRecipe(SequenceBatcherBuilder build, TestRoleBuilder make_test) {
     if (!build) return FailedTrainingRecipe("no sequence batcher builder");
-    return Recipe("Training Model (Sequence)", "Training from sequence dataset",
-                  [build](TrainingConfiguration config, int batch_size,
-                          std::string& error) -> std::unique_ptr<TrainingExecutor> {
-                      std::unique_ptr<ISequenceBatcher> batcher;
-                      std::vector<std::string> id_to_label;
-                      if (!build(config, batch_size, batcher, id_to_label, error)) return nullptr;
-                      if (!batcher) {
-                          error = "the sequence batcher is missing";
-                          return nullptr;
-                      }
-                      return std::make_unique<TrainingExecutor>(std::move(config), std::move(batcher),
-                                                                std::move(id_to_label));
-                  });
-}
-
-#ifndef CYXWIZ_TRAINING_MANAGER_ARROW_HARNESS
-TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) {
-    return Recipe(
-        "Training Model (Image)", "Training from Image Dataset",
-        [image_entry](TrainingConfiguration config, int, std::string& error) -> std::unique_ptr<TrainingExecutor> {
-            // A Validation or Test image dataset wired to the Data Split (TOFIX178
-            // 1.5): read in full as that part, through the same image steps.
-            std::optional<DataRegistry::ImageDatasetEntry> dev_entry, test_entry;
-            for (auto [role, entry] : {std::pair{&config.dataset_roles.dev, &dev_entry},
-                                       std::pair{&config.dataset_roles.test, &test_entry}}) {
-                if (!role->IsSupplied() || role->joined_to_training) continue;
-                const auto* found = DataRegistry::Instance().GetImageDatasetEntry(role->dataset_name);
-                if (!found) {
-                    error = "'" + role->dataset_name + "' is wired as " +
-                            (role == &config.dataset_roles.dev ? "validation" : "test") +
-                            " but is not a loaded image dataset";
-                    return nullptr;
-                }
-                *entry = *found;
-            }
-
-            // On the training thread: the images decoded once at the graph's
-            // Resize size and mode (from the project's cache/images when they
-            // were before; TOFIX178 1.3b), then the batcher gathers from them and
-            // runs the image transforms and Normalize on the device. A Stop stops
-            // the decoding.
-            auto stop_requested = std::make_shared<std::function<bool()>>();
-            ExternalBatcherFactory factory = [image_entry, dev_entry, test_entry, stop_requested](
-                                                 const TrainingConfiguration& run, int run_batch_size) {
-                const auto stop = [stop_requested] { return *stop_requested && (*stop_requested)(); };
-                const auto make_batcher = [&](const DataRegistry::ImageDatasetEntry& entry,
-                                              const SampleSplitSettings& split) {
-                    return std::shared_ptr<ImageDatasetBatcher>(
-                        MakeImageBatcher(entry, run, run_batch_size, split, stop));
-                };
-                // The Data Split's shares (a wired role's share is 0: the compiler
-                // gave it to train) and its seed, by class when stratified.
-                const SampleSplitSettings split = ImageSplitOf(run);
-                auto batcher = make_batcher(image_entry, split);
-                if (batcher->SamplesIn(BatcherPhase::Train) == 0)
-                    throw std::runtime_error("the image dataset has no images to train on");
-
-                // The compiler set input_shape [H, W, C] from the same Resize size
-                // and transforms (ApplyImageInputShape), so the model and the
-                // batches agree.
-                spdlog::info("TrainingManager: Image dataset {} train / {} validation / {} test images, "
-                             "input_size={}, {} image steps, split seed={}",
-                             batcher->SamplesIn(BatcherPhase::Train), batcher->SamplesIn(BatcherPhase::Val),
-                             batcher->SamplesIn(BatcherPhase::Test), run.input_size,
-                             run.image_augmentation.ops.size() + run.image_cv_steps.size(), run.split_seed);
-
-                // One batcher, three parts by phase; a wired role reads its own set.
-                ResolvedExternalBatchers batchers;
-                batchers.train = batcher;
-                if (dev_entry) {
-                    batchers.dev = make_batcher(*dev_entry, SampleSplitSettings{0.0f, 1.0f, 0.0f, false, split.seed});
-                } else if (batcher->SamplesIn(BatcherPhase::Val) > 0) {
-                    batchers.dev = batcher;
-                }
-                if (test_entry) {
-                    batchers.test = make_batcher(*test_entry, SampleSplitSettings{0.0f, 0.0f, 1.0f, false, split.seed});
-                } else if (batcher->SamplesIn(BatcherPhase::Test) > 0) {
-                    batchers.test = batcher;
-                }
-                return batchers;
-            };
-
-            auto executor = std::make_unique<TrainingExecutor>(std::move(config), std::move(factory));
-            *stop_requested = [run = executor.get()] { return run->StopRequested(); };
-            return executor;
-        });
-}
-
-TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) {
-    return Recipe(
-        "Training Model (Audio)", "Training from Audio Dataset",
-        [audio_entry](TrainingConfiguration config, int batch_size,
-                      std::string& error) -> std::unique_ptr<TrainingExecutor> {
-            if (!config.audio_preprocessing.has_feature_node) {
-                error = std::string("[") + errors::Compiler::AudioFeaturesMissing + "] " + kAudioFeaturesMissingMessage;
+    return MakeTrainingRecipe(
+        "Training Model (Sequence)", "Training from sequence dataset",
+        [build](TrainingConfiguration config, int batch_size, std::string& error) -> std::unique_ptr<TrainingExecutor> {
+            std::unique_ptr<IBatcher> batcher;
+            std::vector<std::string> id_to_label;
+            if (!build(config, batch_size, batcher, id_to_label, error)) return nullptr;
+            if (!batcher) {
+                error = "the sequence batcher is missing";
                 return nullptr;
             }
-
-            // AudioDatasetBatcher loads with the entry's settings, extracts the
-            // features config.audio_preprocessing describes (Spectrogram /
-            // MelSpectrogram / MFCC / AudioAugmentation nodes) and probes a
-            // sample for the actual feature shape.
-            auto batcher = MakeAudioTrainingBatcher(audio_entry, config, batch_size, AudioTrainingSplit(config));
-            if (batcher->GetNumSamples() == 0) {
-                error = "the audio dataset has 0 samples";
-                if (!batcher->LoadError().empty()) error += ": " + batcher->LoadError();
-                return nullptr;
-            }
-
-            // input_size is feature_rows x feature_cols (the flattened feature
-            // map): the model's first Dense layer sees this many features.
-            ApplyAudioInputShape(*batcher, config);
-
-            spdlog::info("TrainingManager: Audio dataset {} train / {} validation / {} test clips, input_size={} "
-                         "({}x{}), num_workers={}, split seed={}", batcher->SamplesIn(BatcherPhase::Train),
-                         batcher->SamplesIn(BatcherPhase::Val), batcher->SamplesIn(BatcherPhase::Test),
-                         config.input_size, batcher->GetFeatureRows(), batcher->GetFeatureCols(), config.num_workers,
-                         config.split_seed);
-
-            // A Validation or Test audio dataset wired to the Data Split (the
-            // compiler gave its share to train): read whole as that part, with
-            // the same features. Its classes must be the training set's, in the
-            // same order, and its features the same shape, or the model's inputs
-            // and outputs would not line up.
-            std::shared_ptr<AudioDatasetBatcher> wired_dev, wired_test;
-            for (auto [role, wired] : {std::pair{&config.dataset_roles.dev, &wired_dev},
-                                       std::pair{&config.dataset_roles.test, &wired_test}}) {
-                if (!role->IsSupplied() || role->joined_to_training) continue;
-                const bool dev = role == &config.dataset_roles.dev;
-                const std::string part = dev ? "validation" : "test";
-                const auto* entry = DataRegistry::Instance().GetAudioDatasetEntry(role->dataset_name);
-                if (!entry) {
-                    error = "'" + role->dataset_name + "' is wired as " + part + " but is not a loaded audio dataset";
-                    return nullptr;
-                }
-                if (!entry->class_names.empty() && !audio_entry.class_names.empty() &&
-                    entry->class_names != audio_entry.class_names) {
-                    error = "'" + role->dataset_name + "' (wired as " + part +
-                            ") has other classes than the training dataset; they must be the same, in the same order";
-                    return nullptr;
-                }
-                auto set = MakeAudioTrainingBatcher(*entry, config, batch_size,
-                                                    SampleSplitSettings{0.0f, dev ? 1.0f : 0.0f, dev ? 0.0f : 1.0f,
-                                                                        false,
-                                                                        static_cast<uint32_t>(config.split_seed)});
-                if (set->SamplesIn(dev ? BatcherPhase::Val : BatcherPhase::Test) == 0) {
-                    error = "'" + role->dataset_name + "' (wired as " + part + ") has no clips";
-                    return nullptr;
-                }
-                if (set->GetFeatureRows() != batcher->GetFeatureRows() ||
-                    set->GetFeatureCols() != batcher->GetFeatureCols()) {
-                    error = "'" + role->dataset_name + "' (wired as " + part + ") gives " +
-                            std::to_string(set->GetFeatureRows()) + "x" + std::to_string(set->GetFeatureCols()) +
-                            " features, the training dataset " + std::to_string(batcher->GetFeatureRows()) + "x" +
-                            std::to_string(batcher->GetFeatureCols()) +
-                            "; load it with the same sample rate and duration";
-                    return nullptr;
-                }
-                spdlog::info("TrainingManager: '{}' is the {} part: {} clips", role->dataset_name, part,
-                             set->SamplesIn(dev ? BatcherPhase::Val : BatcherPhase::Test));
-                *wired = std::move(set);
-            }
-
-            // One batcher, three parts by phase (the held-out test runs at the
-            // end); a wired role reads its own set.
-            ResolvedExternalBatchers batchers;
-            batchers.train = batcher;
-            if (wired_dev) batchers.dev = wired_dev;
-            else if (batcher->SamplesIn(BatcherPhase::Val) > 0) batchers.dev = batcher;
-            if (wired_test) batchers.test = wired_test;
-            else if (batcher->SamplesIn(BatcherPhase::Test) > 0) batchers.test = batcher;
-            return std::make_unique<TrainingExecutor>(std::move(config), std::move(batchers));
-        });
+            return std::make_unique<TrainingExecutor>(std::move(config),
+                                                      RunBatchers::Sequence(std::move(batcher), std::move(id_to_label)));
+        },
+        std::move(make_test));
 }
-#endif
 
 }  // namespace cyxwiz

@@ -14,21 +14,6 @@
 namespace cyxwiz {
 namespace {
 
-bool RequiresClassIndexTargetsForSparse(
-    const TrainingConfiguration& config) {
-    if (config.metric_sampling != MetricSampling::None) return true;
-    if (!UsesClassIndexTargets(config.loss_type) ||
-        config.preprocessing.has_onehot) {
-        return false;
-    }
-    const auto weights = config.loss_params.find("class_weights");
-    const bool has_weights = weights != config.loss_params.end() &&
-                             !weights->second.empty();
-    // Balanced weights are resolved after the batchers exist (see
-    // RequiresClassIndexTargets in training_batcher_setup.cpp).
-    return has_weights || IsBalancedClassWeightRequest(config) || config.loss_params.contains("ignore_index");
-}
-
 void ValidateSparseTrainingContract(
     const TrainingConfiguration& config,
     const SparseFeatureDataset& dataset) {
@@ -48,31 +33,41 @@ void ValidateSparseTrainingContract(
     }
 }
 
-void ApplySparseBatcherTransforms(
-    SparseFeatureDatasetBatcher& batcher,
-    const TrainingConfiguration& config) {
-    if (config.preprocessing.has_normalization) {
-        batcher.SetNormalization(
-            config.preprocessing.norm_mean,
-            config.preprocessing.norm_std);
-    }
-    if (UsesContinuousTargetMetrics(config) ||
-        UsesScalarBinaryTargets(config.loss_type)) {
-        batcher.SetScalarLabelMode(true);
-    } else if (RequiresClassIndexTargetsForSparse(config)) {
-        batcher.SetClassIndexLabelMode(true);
-    } else if (config.preprocessing.has_onehot) {
-        batcher.SetOneHotEncoding(config.preprocessing.num_classes);
-    } else {
-        batcher.SetOneHotEncoding(config.output_size);
-    }
+// The run's label policy over a sparse set's labels: the Train part's rows
+// make it, the Validation and Test parts' rows are checked against it (as a
+// table's, training_batcher_setup.cpp). Null when the run reads no class
+// label (RunLabelMode) or a binary loss's targets are 0..1 (read as they are).
+std::shared_ptr<const LabelPolicy> SparseLabelPolicy(const TrainingConfiguration& config,
+                                                     const SparseFeatureDataset& dataset,
+                                                     const TrainingBatcherSet& set) {
+    const LabelMode mode = RunLabelMode(config);
+    if (mode == LabelMode::None || !dataset.GetLabels()) return nullptr;
+    std::vector<int8_t> parts(static_cast<size_t>(dataset.GetNumRows()), -1);
+    const auto mark = [&parts](const SparseFeatureDatasetBatcher* batcher, int8_t part) {
+        if (!batcher) return;
+        for (const int64_t row : batcher->PartRows())
+            if (row >= 0 && static_cast<size_t>(row) < parts.size()) parts[static_cast<size_t>(row)] = part;
+    };
+    mark(set.sparse_train.get(), 0);
+    mark(set.sparse_val.get(), 1);
+    mark(set.sparse_test.get(), 2);
+    const std::string column = dataset.GetLabelName().empty() ? std::string("label") : dataset.GetLabelName();
+    LabelPass pass(mode, column, RunClassOutputs(config));
+    pass.Add(*dataset.GetLabels(), parts.data());
+    return RunLabelPolicy(config, pass);
 }
 
+// A supplied sparse Validation / Test set not joined to the Training set:
+// Train's role transform and fitted target transform (SuppliedRoleTransform,
+// owner Q20), its labels checked against the Train part's classes (Q14).
 std::unique_ptr<SparseFeatureDatasetBatcher> MakeExternalSparseRole(
-    const TrainingConfiguration& config,
+    TrainingConfiguration& config,
     const std::shared_ptr<const SparseFeatureDataset>& dataset,
     int batch_size,
-    BatcherPhase phase) {
+    BatcherPhase phase,
+    const RoleTransform& train_transform,
+    const DatasetSourceRef& role) {
+    const auto& label_policy = train_transform.labels;
     ValidateSparseTrainingContract(config, *dataset);
     auto batcher = std::make_unique<SparseFeatureDatasetBatcher>(
         dataset, static_cast<size_t>(batch_size), false, 1.0f, false,
@@ -80,7 +75,15 @@ std::unique_ptr<SparseFeatureDatasetBatcher> MakeExternalSparseRole(
         static_cast<uint32_t>(config.dataloader_seed), false, "none", "max",
         static_cast<uint32_t>(config.dataloader_seed),
         MaterializationMemoryContext{}, false, true, true);
-    ApplySparseBatcherTransforms(*batcher, config);
+    if (label_policy) {
+        // Its labels against the Train part's classes (owner Q14).
+        LabelPass pass(label_policy->mode, label_policy->column, label_policy->num_classes);
+        const int8_t part = phase == BatcherPhase::Test ? 2 : 1;
+        for (const auto& chunk : dataset->GetLabels()->chunks()) pass.Add(*chunk, part);
+        for (const auto& warning : pass.CheckAgainst(*label_policy)) spdlog::warn("TrainingExecutor: {}", warning);
+    }
+    batcher->SetRoleTransform(
+        SuppliedRoleTransform(config, train_transform, role, phase == BatcherPhase::Test ? "Test" : "Validation"));
     return batcher;
 }
 
@@ -129,21 +132,24 @@ TrainingBatcherSet BuildSparseTrainingBatchers(
     ValidateSparseTrainingContract(config, *dataset);
 
     TrainingBatcherSet result;
-    const float effective_val_ratio =
-        config.has_data_split ? config.val_ratio : 0.0f;
+    // The shared split rule over the run's three shares, with or without a
+    // Data Split, as a table splits (training_batcher_setup.cpp): shuffled by
+    // the split's own Shuffle, not by the Data Loader's (`shuffle` below,
+    // the batch order). It once applied only with a Data Split and batch
+    // shuffling on; otherwise the rows were cut in file order.
     const auto make = [&](bool shuffle, bool is_training,
                           BatcherPhase phase,
                           bool balance) {
         return std::make_unique<SparseFeatureDatasetBatcher>(
             dataset, static_cast<size_t>(batch_size), shuffle,
-            config.train_ratio, is_training, phase, effective_val_ratio,
+            config.train_ratio, is_training, phase, config.val_ratio,
             static_cast<uint32_t>(config.dataloader_seed),
             balance, config.balance_mode, config.balance_target,
             static_cast<uint32_t>(std::max(0, config.balance_seed)),
             MaterializationMemoryContext{}, config.stratified, false, true,
-            SparseSplitRule{config.has_data_split && config.shuffle, config.shuffle,
+            SparseSplitRule{true, config.dataset_roles.policy.shuffle,
                             static_cast<uint32_t>(std::max(0, config.split_seed)),
-                            config.has_data_split ? config.test_ratio : 0.0f});
+                            config.test_ratio, UsesContinuousTargetMetrics(config)});
     };
     const bool continuous_target = UsesContinuousTargetMetrics(config);
     result.sparse_train = make(
@@ -155,9 +161,12 @@ TrainingBatcherSet BuildSparseTrainingBatchers(
     if (config.drop_last) {
         result.sparse_train->SetDropLast(true);
     }
-    ApplySparseBatcherTransforms(*result.sparse_train, config);
-    ApplySparseBatcherTransforms(*result.sparse_val, config);
-    ApplySparseBatcherTransforms(*result.sparse_test, config);
+    // The run's label policy from the Train part, before any batch is read,
+    // and the run's role transform on every part.
+    result.label_policy = SparseLabelPolicy(config, *dataset, result);
+    const RoleTransform transform = BuildRoleTransform(config, result.label_policy);
+    for (auto* batcher : {result.sparse_train.get(), result.sparse_val.get(), result.sparse_test.get()})
+        batcher->SetRoleTransform(transform);
 
     result.num_train_samples = result.sparse_train->GetNumSamples();
     result.num_val_samples = result.sparse_val->GetNumSamples();
@@ -225,14 +234,15 @@ ResolvedTabularBatcherBuildResult BuildResolvedSparseTrainingBatchers(
             result.batchers.val = nullptr;
             result.batchers.test = result.batchers.sparse_test.get();
         }
+        const RoleTransform train_transform = BuildRoleTransform(config, result.batchers.label_policy);
         if (external_dev && datasets.dev_sparse) {
             result.batchers.sparse_val = MakeExternalSparseRole(
-                config, datasets.dev_sparse, batch_size, BatcherPhase::Val);
+                config, datasets.dev_sparse, batch_size, BatcherPhase::Val, train_transform, partitions.dev);
             result.batchers.val = result.batchers.sparse_val.get();
         }
         if (external_test && datasets.test_sparse) {
             result.batchers.sparse_test = MakeExternalSparseRole(
-                config, datasets.test_sparse, batch_size, BatcherPhase::Test);
+                config, datasets.test_sparse, batch_size, BatcherPhase::Test, train_transform, partitions.test);
             result.batchers.test = result.batchers.sparse_test.get();
         }
     } catch (const std::exception& error) {

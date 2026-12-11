@@ -22,9 +22,8 @@ namespace arrow {
     class RecordBatchReader;
 }
 
-// Forward declarations for preprocessing and augmentation
+// Forward declarations for annotations
 namespace cyxwiz {
-    struct PreprocessingConfig;
     class AnnotationManager;
     class ArrowDataset;
     class SparseFeatureDataset;
@@ -664,12 +663,6 @@ public:
     std::vector<DatasetVersion> GetVersionHistory(const std::string& name) const;
     bool SaveVersion(const std::string& name, const std::string& description = "");
 
-    // Preprocessing configuration management
-    void SetPreprocessingConfig(const std::string& dataset_id, const PreprocessingConfig& config);
-    PreprocessingConfig GetPreprocessingConfig(const std::string& dataset_id) const;
-    bool HasPreprocessingConfig(const std::string& dataset_id) const;
-    void ClearPreprocessingConfig(const std::string& dataset_id);
-
     // Annotation management (for labeling and export)
     AnnotationManager& GetAnnotationManager();
     const AnnotationManager& GetAnnotationManager() const;
@@ -784,9 +777,6 @@ private:
 
     // Version history storage (in-memory, could be persisted)
     std::map<std::string, std::vector<DatasetVersion>> version_history_;
-
-    // Preprocessing configurations per dataset
-    mutable std::map<std::string, PreprocessingConfig> preprocessing_configs_;
 
     // Annotation manager
     mutable std::unique_ptr<AnnotationManager> annotation_manager_;

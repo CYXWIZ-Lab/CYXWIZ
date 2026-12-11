@@ -645,21 +645,21 @@ void NodeDocumentationManager::InitializeDocumentation() {
     docs_[NodeType::LSTM] = {
         "LSTM",
         "Long Short-Term Memory network for sequence modeling. Uses gates to "
-        "control information flow. Engine training currently supports the "
-        "unidirectional configuration with dropout=0.0.",
+        "control information flow. Engine training supports unidirectional and "
+        "split-path bidirectional LSTM, with dropout between stacked layers.",
         "Input: [batch, sequence_length, features]. Output can retain all "
         "timesteps or select the final timestep.",
         {
             {"input_size", "Read-only input feature size derived from upstream"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked LSTM layers"},
-            {"bidirectional", "Must remain false for Engine training; reverse backward is incomplete"},
-            {"return_sequences", "Return all timesteps instead of only the final timestep"},
-            {"dropout", "Must remain 0.0; use a separate Dropout node"}
+            {"bidirectional", "Run explicit forward and reverse LSTM branches (on padded tokens the reverse branch reads each row backwards from its last real token)"},
+            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; on padded tokens each row's last real step)"},
+            {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"}
         },
         {
             "Use the Output pin; the legacy Hidden pin is not routed separately",
-            "Compile fails closed for bidirectional training or nonzero recurrent dropout"
+            "Dropout must be at least 0 and below 1"
         },
         "Recurrent"
     };
@@ -668,16 +668,16 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "GRU",
         "Gated Recurrent Unit - simplified LSTM with fewer parameters. "
         "Engine training supports unidirectional and split-path bidirectional "
-        "execution with dropout=0.0.",
+        "execution, with dropout between stacked layers.",
         "Input: [batch, sequence_length, features]. Output can retain all "
         "timesteps or select the final timestep.",
         {
             {"input_size", "Read-only input feature size derived from upstream"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked GRU layers"},
-            {"bidirectional", "Run explicit forward and reverse GRU branches"},
-            {"return_sequences", "Return all timesteps instead of only the final timestep"},
-            {"dropout", "Must remain 0.0; use a separate Dropout node"}
+            {"bidirectional", "Run explicit forward and reverse GRU branches (on padded tokens the reverse branch reads each row backwards from its last real token)"},
+            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; on padded tokens each row's last real step)"},
+            {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"}
         },
         {
             "Use the Output pin; the legacy Hidden pin is not routed separately"
@@ -690,15 +690,15 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Trainable simple (Elman) recurrent layer: h_t = act(W_ih x_t + b_ih + W_hh h_{t-1} + b_hh).",
         "Runs on the native neural provider (CUDA/OpenCL) when one serves the "
         "run's device, else on ArrayFire (the CPU option is ArrayFire's CPU "
-        "backend), with tanh or relu nonlinearity. dropout=0.0 only; "
-        "bidirectional runs forward and reverse branches on the device.",
+        "backend), with tanh or relu nonlinearity and dropout between stacked "
+        "layers; bidirectional runs forward and reverse branches on the device.",
         {
             {"input_size", "Input feature size per timestep (auto-derived)"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked layers"},
-            {"bidirectional", "Run explicit forward and reverse RNN branches"},
-            {"return_sequences", "Return every timestep instead of the last"},
-            {"dropout", "Must remain 0.0; use an explicit Dropout node"},
+            {"bidirectional", "Run explicit forward and reverse RNN branches (on padded tokens the reverse branch reads each row backwards from its last real token)"},
+            {"return_sequences", "Return every timestep instead of the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; on padded tokens each row's last real step)"},
+            {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"},
             {"nonlinearity", "Cell activation: tanh or relu"}
         },
         {
@@ -888,7 +888,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "cache grow Repeat times. Step Signal: how the passes are told apart (none, as in ALBERT; "
             "step_embedding, a learned vector per pass, as in the Universal Transformer; input_injection, the "
             "input added again, as in Huginn). Looped transformers are published work (Universal Transformer, "
-            "Huginn, Ouro, Mixture-of-Recursions). In the CyxBlock enwik8 test (TOFIX124 A2b) a loop beat "
+            "Huginn, Ouro, Mixture-of-Recursions). In the CyxBlock enwik8 test a loop beat "
             "separate blocks with the same parameters, lost to separate blocks with the same compute, and the "
             "step embedding helped.";
         cyx.usage =
@@ -1074,7 +1074,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Suffers from vanishing gradients in deep networks.",
         {},
         {
-            "Use only for output layer (binary)",
+            "Right before BCE Loss (which takes probabilities)",
+            "Right before BCE with Logits it is left out of the trained model: the loss applies it",
             "ReLU/GELU better for hidden layers"
         },
         "Activation"
@@ -1102,8 +1103,9 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"dim", "Dimension to apply softmax (default: -1)"}
         },
         {
-            "Use with CrossEntropyLoss (which includes Softmax)",
-            "Don't use Softmax + NLLLoss (redundant)"
+            "Right before Cross Entropy or Focal Loss it is left out of the trained model: the loss applies it",
+            "Softmax then Tensor Log gives the log-probabilities NLL Loss takes",
+            "Over one output it is always 1: use a Sigmoid for one output"
         },
         "Activation"
     };
@@ -1273,7 +1275,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
     docs_[NodeType::MSELoss] = {
         "Mean Squared Error Loss",
         "Average of squared differences: mean((y_pred - y_true)^2). "
-        "Standard loss for regression tasks.",
+        "Standard loss for regression tasks. On images or audio the targets are the labels CSV's numbers, "
+        "or the numbers that name the class folders (7, 21).",
         "Heavily penalizes large errors (outliers).",
         {},
         {
@@ -1290,10 +1293,14 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Numerically stable implementation.",
         {
             {"weight", "Class weights for imbalanced data"},
-            {"label_smoothing", "Smooth labels to prevent overconfidence"}
+            {"label_smoothing", "Smooth labels to prevent overconfidence"},
+            {"ignore_index", "Target id the loss skips (-100, as PyTorch). Padded tags and a language model's "
+                             "positions without a next token hold it, and the token metrics leave it out; it "
+                             "replaces an NER Sequence Builder's or Data Loader's own value"}
         },
         {
-            "Don't apply Softmax before this loss",
+            "A Softmax right before it is left out of the trained model (the compile report says so)",
+            "A Sigmoid before it trains worse and is warned",
             "Use class weights for imbalanced datasets"
         },
         "Loss Functions"
@@ -1306,7 +1313,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Use BCEWithLogits for better numerical stability.",
         {},
         {
-            "Input must be in (0,1) - apply Sigmoid first",
+            "Input must be in (0,1): put a Sigmoid right before it; raw scores are refused",
             "Prefer BCEWithLogits in practice"
         },
         "Loss Functions"
@@ -1323,6 +1330,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         },
         {
             "Standard choice for binary classification",
+            "A Sigmoid right before it is left out of the trained model (the loss applies it)",
             "Works well for multi-label classification too"
         },
         "Loss Functions"
@@ -1372,14 +1380,16 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::NLLLoss] = {
         "Negative Log Likelihood Loss",
-        "Use with LogSoftmax output. For multi-class classification. "
-        "Usually prefer CrossEntropyLoss which combines both.",
+        "Takes log-probabilities: Softmax then Tensor Log right before it. For multi-class classification. "
+        "Usually prefer CrossEntropyLoss, the same maths on raw scores.",
         "Target: class indices (not one-hot).",
         {
-            {"weight", "Class weights"}
+            {"weight", "Class weights"},
+            {"ignore_index", "Target id the loss skips (-100, as PyTorch). Padded tags hold it and the token "
+                             "metrics leave it out; it replaces an NER Sequence Builder's or Data Loader's own value"}
         },
         {
-            "Requires LogSoftmax activation before",
+            "Needs Softmax then Tensor Log right before it; anything else is refused",
             "CrossEntropyLoss is usually more convenient"
         },
         "Loss Functions"
@@ -1749,7 +1759,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Consumes one Partitions Dataset contract and emits model-facing batched Data/Labels.",
         {
             {"batch_size", "Samples per batch"},
-            {"shuffle", "Randomize training order each epoch"},
+            {"shuffle", "Randomize training order each epoch (a table on disk mixes several row groups)"},
             {"drop_last", "Drop incomplete final training batch"}
         },
         {
@@ -1770,10 +1780,16 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"train_ratio", "Fraction for training when a role is derived (e.g., 0.8)"},
             {"val_ratio", "Fraction for validation when derived from Train (e.g., 0.1)"},
             {"test_ratio", "Fraction for test when derived from Train (e.g., 0.1)"},
-            {"stratified", "Preserve class distribution when supported"},
-            {"seed", "Deterministic split seed"}
+            {"stratified", "Preserve class distribution when labels allow (not for text sequences); with a regression loss, each quantile bin of the target"},
+            {"shuffle", "Shuffle the rows before splitting them (seeded); off cuts them in file order. "
+                        "Time series are always cut in time order"},
+            {"seed", "Deterministic split seed"},
+            {"label_column", "Label column when a step before the split makes or renames it; empty uses the Data Input's"}
         },
         {
+            "The Data Loader's Shuffle orders the batches; it does not change which rows are in each part",
+            "A label is never guessed from a column's name: a graph with a loss needs a Label column here or on the Data Input",
+            "Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows",
             "External Dev/Test sources are preserved by role resolution",
             "Do not build separate Val/Test model branches from legacy pins"
         },
@@ -2256,9 +2272,9 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::OneHotEncode] = {
         "One-Hot Encode",
-        "Converts class indices to one-hot vectors. "
+        "States the class count of the labels. "
         "[0,1,2] with 3 classes -> [[1,0,0], [0,1,0], [0,0,1]].",
-        "Used when loss function expects one-hot labels.",
+        "Cross Entropy, NLL and Focal still train on class indices; one-hot rows go to the other class losses and mixup / cutmix.",
         {
             {"num_classes", "Total number of classes"}
         },

@@ -458,29 +458,43 @@ void FeatureImportancePanel::PrepareData() {
         }
     }
 
-    // Extract y data. A text target (class names) maps through the sorted
-    // label vocabulary training uses, so the classes match the model's
-    // outputs; reading it as numbers made every target 0 (TOFIX145).
-    y_data_.resize(n_rows);
+    // Extract y data: the classes the model's outputs stand for (TOFIX242
+    // 2.7f, Q-b2). The analysed column is the active model's label: every cell
+    // through the trained run's label policy (texts and renumbered numbers
+    // alike). Otherwise texts in the policy's order and numbers as they are.
     bool text_target = false;
     for (size_t row = 0; row < n_rows && !text_target; row++) {
         const auto cell = current_table_->GetCell(row, target_column_);
         text_target = !DataAnalyzer::ToDouble(cell).has_value() &&
                       !current_table_->GetCellAsString(row, static_cast<size_t>(target_column_)).empty();
     }
-    if (text_target) {
-        std::vector<std::string> names(n_rows);
-        for (size_t row = 0; row < n_rows; row++)
-            names[row] = current_table_->GetCellAsString(row, static_cast<size_t>(target_column_));
-        const LabelVocabulary vocabulary = BuildLabelVocabulary(names);
-        for (size_t row = 0; row < n_rows; row++)
-            y_data_[row] = std::max(0, vocabulary.IndexOf(names[row]));
-    } else {
-        for (size_t row = 0; row < n_rows; row++) {
-            auto val = DataAnalyzer::ToDouble(current_table_->GetCell(row, target_column_));
-            y_data_[row] = val.value_or(0.0);
+    std::vector<std::string> cells(n_rows);
+    for (size_t row = 0; row < n_rows; row++)
+        cells[row] = current_table_->GetCellAsString(row, static_cast<size_t>(target_column_));
+    const ActiveModelInfo info = TrainingManager::Instance().GetActiveModelInfo();
+    const auto& headers = current_table_->GetHeaders();
+    const bool trained_label = info.label_policy && static_cast<size_t>(target_column_) < headers.size() &&
+                               headers[static_cast<size_t>(target_column_)] == info.effective_label_column;
+    y_data_ = AnalysisClassTargets(cells, text_target, trained_label ? info.label_policy.get() : nullptr);
+    // A row with no class (an empty cell, or a value the trained run does not
+    // know) has nothing to score against: it is left out, not counted wrong.
+    size_t kept = 0;
+    for (size_t row = 0; row < y_data_.size(); ++row) {
+        if (std::isnan(y_data_[row])) continue;
+        if (kept != row) {
+            X_data_[kept] = std::move(X_data_[row]);
+            y_data_[kept] = y_data_[row];
         }
+        ++kept;
     }
+    if (kept < y_data_.size())
+        spdlog::info("Feature importance: {} of {} rows have no class in '{}' (empty, or not one the model trained "
+                     "on) and are left out", y_data_.size() - kept, y_data_.size(),
+                     static_cast<size_t>(target_column_) < headers.size()
+                         ? headers[static_cast<size_t>(target_column_)]
+                         : std::string());
+    X_data_.resize(kept);
+    y_data_.resize(kept);
 }
 
 void FeatureImportancePanel::RunImportanceAnalysis() {

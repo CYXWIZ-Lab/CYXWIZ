@@ -62,7 +62,7 @@ std::shared_ptr<grpc::Channel> CloudDatasetFetcher::ChannelFor(const std::string
 void CloudDatasetFetcher::Cancel() { cancelled_.store(true); }
 
 bool CloudDatasetFetcher::Fetch(const cyxwiz::protocol::CloudDatasetSource& source, fs::path& file,
-                                std::string& error) {
+                                std::string& error, std::string* sha256) {
     bytes_received_ = 0;
     const std::string where = "dataset '" + source.dataset_name() + "' (file " + source.file_id() + ") from " +
                               source.gateway_address();
@@ -183,6 +183,7 @@ bool CloudDatasetFetcher::Fetch(const cyxwiz::protocol::CloudDatasetSource& sour
     if (ec) return fail("could not move the file into place: " + ec.message());
     file = final_path;
     spdlog::info("Fetched {} ({} bytes, SHA-256 verified)", where, bytes_received_);
+    if (sha256) *sha256 = digest;
     return true;
 }
 

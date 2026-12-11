@@ -19,11 +19,9 @@ using namespace training_input;
 std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::MLNode>& nodes,
                                                          const std::vector<gui::NodeLink>& links) {
     const gui::MLNode* split = nullptr;
-    const gui::MLNode* loader = nullptr;
     for (const auto& node : nodes) {
         if (node.type == gui::NodeType::TimeSeriesWindow || node.type == gui::NodeType::TimeSeriesSplit) return std::nullopt;
         if (node.type == gui::NodeType::DataSplit && !split) split = &node;
-        if (node.type == gui::NodeType::DataLoader && !loader) loader = &node;
     }
     if (!split) return std::nullopt;
 
@@ -46,8 +44,18 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     policy.seed = static_cast<uint32_t>(std::max(0.0f, number(*split, "seed", 42.0f)));
     const std::string stratified = param(*split, "stratified");
     policy.stratified = stratified == "true" || stratified == "1";
-    policy.shuffle = !loader || param(*loader, "shuffle").empty() || param(*loader, "shuffle") == "true";
+    // The split's own Shuffle (on when the node does not say), as the compiler
+    // reads it: the Data Loader's shuffle orders the batches and has no say.
+    const std::string shuffle = param(*split, "shuffle");
+    policy.shuffle = shuffle.empty() || shuffle == "true" || shuffle == "1";
     policy.label_column = param(*split, "label_column");
+    // A continuous loss stratifies by the target's quantile bins (the loss
+    // types UsesContinuousTargetMetrics reads; a plugin loss's targets are
+    // known only at compile).
+    for (const auto& node : nodes)
+        if (node.type == gui::NodeType::MSELoss || node.type == gui::NodeType::L1Loss ||
+            node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss)
+            policy.continuous_target = true;
     std::vector<const gui::MLNode*> training_sources;
     for (const int id : Upstream(links, TrainingInputFeeder(nodes, links)))
         if (const gui::MLNode* node = FindNode(nodes, id); node && IsSource(*node)) training_sources.push_back(node);

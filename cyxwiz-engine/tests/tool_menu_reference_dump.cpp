@@ -15,10 +15,11 @@
 // gets one marked entry, so the commands that only show beside a list (Clear
 // Recent Projects) appear; the generator writes one line for each such list.
 // The menus are then built again with the lists empty, training paused or
-// running, signed in, no project, the canvas or the Script Editor focused,
-// and a build without ONNX export or KNOWN_ISSUES.md. A command that only one
-// of those inputs shows is added with "only_when"; every reason a command is
-// greyed out under any of them is kept in "disabled_reasons".
+// running, a PPO run training, signed in, no project, the canvas or the
+// Script Editor focused, and a build without ONNX export or KNOWN_ISSUES.md.
+// A command that only one of those inputs shows is added with "only_when";
+// every reason a command is greyed out under any of them is kept in
+// "disabled_reasons".
 
 #include "../src/core/menu_presentation.h"
 
@@ -273,6 +274,11 @@ std::vector<Variant> Variants() {
     {
         Variant v{"training_waiting_for_gpu", "training_not_waiting_for_gpu", true, stated};
         v.inputs.training = menu::TrainingState::WaitingForGpu;
+        out.push_back(v);
+    }
+    {
+        Variant v{"ppo_training", "", false, stated};
+        v.inputs.rl_training = true;
         out.push_back(v);
     }
     {

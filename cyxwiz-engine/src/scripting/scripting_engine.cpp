@@ -1819,7 +1819,7 @@ def _cyxwiz_trace(frame, event, arg):
         raise KeyboardInterrupt("Script cancelled by user")
     return _cyxwiz_trace
 
-# Notebook cells (TOFIX133 P4): one namespace per notebook, kept between
+# Notebook cells: one namespace per notebook, kept between
 # runs until Restart; the last expression's value is echoed as in Jupyter.
 try:
     _cyxwiz_notebook_ns

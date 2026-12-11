@@ -35,8 +35,11 @@ reason, in the words of
   expected path, a warning when a part left it.
 - **Compile**, per layer: the row's details give **Operation family**,
   **Expected path**, **Planned path** and, when they differ, **Path reason**.
-- A saved checkpoint (`metadata.json`, `compute_path`) and a saved policy
-  (`compute_path`) keep the record of the run that made them.
+- A saved checkpoint (`runtime.json`, `compute_path`; see
+  [Checkpoints](../reference/user-files.md#checkpoints)) and a saved policy
+  (`compute_path`) keep the record of the run that made them. A checkpoint
+  from an older Engine keeps it in its `metadata.json`, which is still
+  read.
 
 A run on its expected path reads:
 

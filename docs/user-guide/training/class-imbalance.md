@@ -34,11 +34,30 @@ On a **CrossEntropy / Token CE** node, set **Class Weight**:
 | `balanced` | The Engine counts the classes in the Train part when training starts and weights each class by rows / (classes x rows of the class), as scikit-learn's `balanced` does. The log names the counts and the weights. |
 | `manual` | Uses **Class Weights**: one number per class, in class order, separated by commas or spaces, for example `1, 4.5, 2`. |
 
+With weights the loss is the weighted mean, `sum(w[y] x loss) / sum(w[y])`,
+as PyTorch's `CrossEntropyLoss(weight=w)` computes it with class numbers as
+targets, with or without a One-Hot node (with mixup or cutmix, which train on
+class shares, it divides by the number of rows). Five Train rows of class 0
+and one of class 1 give `balanced` weights `0.6` and `3`. `balanced` is the
+same for every kind of data: a table in memory or on disk, a sparse set,
+images and audio (their folder or CSV classes).
+
+The Local Debug step and the Smoke Run use the run's weights, worked out from
+the Train part of their data, so the debug step's loss on a balanced graph is
+Train's first-batch loss, and the Studio Debugger's **Loss and Metric
+Explainer** shows the weights the step used, each beside its class name
+(`class weights: delta 0.825, east 0.825, ...`). Run Test uses the weights of
+the run that trained the model, so its loss on a balanced graph is the test
+loss the Training Dashboard showed (see [Test a trained
+model](../evaluation/test-a-trained-model.md#the-trained-runs-classes-and-weights)).
+
 Compile refuses `manual` without weights ("CrossEntropy class_weight=manual
 requires class_weights."), a weight that is not a non-negative number, and a
 list whose length differs from the number of classes. `balanced` stops the
-run, with the reason, when a class has no rows in the Train part, and for
-time-series windows, which have no class counts.
+run, with the reason, when a class has no rows in the Train part (its weight
+would be infinite), and for data with no class labels to count (a forecast
+window, a graph whose loss reads no label column): set the mode to `none`, or
+give manual weights.
 
 Class weights exist only on CrossEntropy. On another loss they are ignored,
 and Compile warns. For two classes with **BCE with Logits**, use **Pos

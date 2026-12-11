@@ -1,4 +1,4 @@
-"""Plots in CyxWiz Engine windows from Python, like pyplot (TOFIX134 P5, board 18).
+"""Plots in CyxWiz Engine windows from Python, like pyplot.
 
     import cyxwiz as cx
     cx.scatter("artist_popularity", "track_popularity", data=df, color="album_type", title="Popularity")

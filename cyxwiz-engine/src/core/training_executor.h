@@ -15,7 +15,7 @@
 #include "arrow_dataset.h"
 #include "training_scheduler_controller.h"
 #include "training_randomness.h"
-#include "training_resume_checkpoint.h"
+#include "training_checkpoint.h"
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/optimizer.h>
 #include <cyxwiz/sequential.h>
@@ -31,7 +31,6 @@
 
 namespace cyxwiz {
 
-class CheckpointManager;
 class TrainingGenerationPreview;
 struct GenerationPreviewPoint;
 
@@ -39,10 +38,10 @@ inline bool UsesRegressionMetrics(const TrainingConfiguration& config) {
     return UsesContinuousTargetMetrics(config);
 }
 
-/**
- * Training metrics updated during training
- */
-struct TrainingMetrics {
+// A training run's state as it goes (TOFIX242 2.2d, TRN-17): counters,
+// current values and the outcome. Small: the loop reads it per batch and the
+// GUI per frame (GetLiveMetrics), without the series.
+struct TrainingRunLive {
     TrainingRandomness randomness;
     // Current progress
     int current_epoch = 0;
@@ -55,12 +54,7 @@ struct TrainingMetrics {
     int optimizer_step_count = 0;
     int scheduler_step_count = 0;
     double learning_rate = 0.0;
-    // A learning rate range test (config.learning_rate_range): every step's
-    // rate, loss and smoothed loss so far, and why it stopped once it has.
-    std::vector<LearningRateRangePoint> range_points;
-    std::string range_stop_reason;
-    // Weights, gradients and dead units once an epoch (the Model window's Health).
-    TrainingHealth health;
+    std::string range_stop_reason;  // why a learning rate range test stopped, once it has
     float grad_norm = 0.0f;  // global gradient norm before clipping (grad_clip_norm > 0)
     size_t train_sample_count = 0;
     size_t val_sample_count = 0;
@@ -105,6 +99,10 @@ struct TrainingMetrics {
     std::string checkpoint_used;
     int restored_checkpoint_epoch = 0;
     int restored_checkpoint_step = 0;
+    // The restored best's own validation figures (val_loss / val_accuracy
+    // above stay the last epoch's).
+    float restored_checkpoint_val_loss = 0.0f;
+    float restored_checkpoint_val_accuracy = 0.0f;
     std::string active_model_provenance;
 
     // Token-level sequence tagging metrics. For sequence training,
@@ -121,8 +119,9 @@ struct TrainingMetrics {
     size_t test_token_count = 0;
 
     // Timing
-    float epoch_time_seconds = 0.0f;
-    float samples_per_second = 0.0f;
+    float epoch_time_seconds = 0.0f;   // the epoch's training and validation
+    float samples_per_second = 0.0f;   // over the training pass alone (TOFIX242 2.2e)
+    int64_t samples_trained = 0;       // by this run: its batches' sizes summed
 
     // State
     bool is_training = false;
@@ -142,6 +141,23 @@ struct TrainingMetrics {
     int64_t missing_values_total_rows = -1;
     std::string missing_values_supplied_role;  // "Validation" / "Test": a supplied input refused (fix its file)
 
+    // Resume checkpoints (TOFIX118 P4e).
+    std::string last_resume_checkpoint;  // newest complete one written by this run
+    std::string initialized_from;        // warm-start checkpoint or weights file (model weights only)
+    int resumed_after_epoch = 0;         // > 0: this run continued a checkpoint
+    bool resume_exact = false;           // seeds and data order replay exactly
+    std::string resume_not_exact_reason;  // why not, when it is not
+};
+
+// A training run's series: append-only, one entry an epoch (losses, metrics,
+// health) or a step (learning rates, range points). A reader takes the new
+// entries by range while the run goes.
+struct TrainingRunSeries {
+    // A learning rate range test (config.learning_rate_range): every step's
+    // rate, loss and smoothed loss so far.
+    std::vector<LearningRateRangePoint> range_points;
+    // Weights, gradients and dead units once an epoch (the Model window's Health).
+    TrainingHealth health;
     // History (for plotting)
     std::vector<float> loss_history;
     std::vector<float> accuracy_history;
@@ -154,20 +170,27 @@ struct TrainingMetrics {
     // Post-step learning rates, one entry per scheduler advance. The initial
     // rate is reported separately by learning_rate before the first advance.
     std::vector<double> learning_rate_history;
-
-    // Resume checkpoints (TOFIX118 P4e).
-    std::string last_resume_checkpoint;  // newest complete one written by this run
-    std::string initialized_from;        // warm-start checkpoint or weights file (model weights only)
-    int resumed_after_epoch = 0;         // > 0: this run continued a checkpoint
-    bool resume_exact = false;           // seeds and data order replay exactly
 };
 
+// A run's whole record: what a finished run reports, and what a checkpoint
+// keeps. Copying it copies every series: not per batch or per frame.
+struct TrainingMetrics : TrainingRunLive, TrainingRunSeries {};
+
+// One evaluation pass (validation or test) of any kind of data.
 struct ObjectiveEvaluationMetrics {
     float loss = 0.0f;
-    float accuracy = 0.0f;
+    float accuracy = 0.0f;  // decisions, or a sequence pass's tokens
     float mae = 0.0f;
     float rmse = 0.0f;
+    float entity_f1 = 0.0f;   // token tagging
+    size_t token_count = 0;   // a sequence pass's scored tokens
+    size_t batches = 0;
 };
+
+// One batch as the training and evaluation loops see it, and one pass's
+// batches from a row or a sequence batcher (TOFIX242 2.2c; training_pass.h).
+struct TrainingStepInput;
+class TrainingPassBatches;
 
 /**
  * Callback types for training progress
@@ -179,25 +202,61 @@ using EpochCallback = std::function<void(int epoch, float train_loss, float trai
 using TrainingCompleteCallback = std::function<void(const TrainingMetrics& final_metrics)>;
 
 /**
- * Batchers resolved to semantic Train/Dev/Test roles before execution.
- * A role carries its iteration phase because a supplied Dev/Test dataset is
- * consumed in full, while one source can expose derived partitions by
- * switching the same batcher between phases.
+ * A run's batchers by semantic role: Train, Dev and Test. A role carries its
+ * iteration phase because a supplied Dev/Test dataset is consumed in full,
+ * while one source can expose derived partitions by switching the same
+ * batcher between phases. Without a Dev batcher, validation reads the Train
+ * batcher in its Val phase.
  */
-struct ResolvedExternalBatchers {
+struct RoleBatchers {
     std::shared_ptr<IBatcher> train;
     std::shared_ptr<IBatcher> dev;
     std::shared_ptr<IBatcher> test;
     BatcherPhase train_phase = BatcherPhase::Train;
     BatcherPhase dev_phase = BatcherPhase::Val;
     BatcherPhase test_phase = BatcherPhase::Test;
+    // The run's label policy from its Train part (label_policy.h): the
+    // classes and the loss's class weights; null when the run reads no class
+    // label (TOFIX242 2.4c: the executor builds its loss from it).
+    std::shared_ptr<const LabelPolicy> labels{};
 };
 
-// Builds a run's role batchers on the training thread once the batch size is
-// known. Hosts adapt their own dataset types with it (the Engine's DataRegistry
-// datasets: legacy_dataset_batchers.h).
-using ExternalBatcherFactory =
-    std::function<ResolvedExternalBatchers(const TrainingConfiguration& config, int batch_size)>;
+// Builds a run's role batchers on the training thread once Train knows the
+// batch size. Hosts adapt their own dataset types with it (the Engine's image
+// datasets: media_training_recipe.cpp).
+using RoleBatcherFactory =
+    std::function<RoleBatchers(const TrainingConfiguration& config, int batch_size)>;
+
+// What one training run reads: TrainingExecutor's one input (TOFIX242 2.3f).
+// Rows through role batchers, or token / tag windows through a sequence
+// batcher. Made by the functions below, one for each kind of data.
+struct RunBatchers {
+    // Rows: the role batchers, from `rows`, called on the training thread
+    // once Train knows the batch size.
+    RoleBatcherFactory rows;
+    // The rows are one Arrow or Parquet table split into its parts (Table).
+    // The Pair / Triplet Dataset Builder's sampler reads these alone. Role
+    // batchers of every kind (this split, a host's batchers) that fail to
+    // build end the run "dataset_batcher_setup_failed: <why>" without a
+    // throw, or cancelled when Stop came while they were prepared.
+    bool split_table = false;
+    // Token / tag windows and the tag names, in place of rows.
+    std::unique_ptr<IBatcher> sequences;
+    std::vector<std::string> sequence_labels;
+
+    // Role batchers built when the run was made (supplied roles, sparse
+    // sets, audio).
+    static RunBatchers Roles(RoleBatchers built);
+    // Role batchers a host builds on the training thread (images).
+    static RunBatchers RolesFrom(RoleBatcherFactory build);
+    // A table in memory or a Parquet file kept on disk, split into its parts
+    // on the training thread (BuildArrowTrainingBatchers /
+    // BuildParquetTrainingBatchers) with its label column.
+    static RunBatchers Table(std::shared_ptr<ArrowDataset> dataset, std::string label_column);
+    static RunBatchers Table(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column);
+    // Token / tag windows and their labels.
+    static RunBatchers Sequence(std::unique_ptr<IBatcher> batcher, std::vector<std::string> labels);
+};
 
 /**
  * TrainingExecutor - Executes ML training based on compiled graph configuration
@@ -212,40 +271,9 @@ using ExternalBatcherFactory =
  */
 class TrainingExecutor {
 public:
-    /**
-     * Create a training executor whose batchers the host builds on the
-     * training thread (External mode), e.g. for DataRegistry datasets.
-     */
-    TrainingExecutor(TrainingConfiguration config, ExternalBatcherFactory batcher_factory);
-
-    /**
-     * Create a training executor with Arrow dataset (modern API)
-     * @param config Compiled training configuration from GraphCompiler
-     * @param arrow_dataset Arrow dataset with features and labels
-     * @param label_column Name of the label column
-     */
-    TrainingExecutor(TrainingConfiguration config,
-                     std::shared_ptr<ArrowDataset> arrow_dataset,
-                     const std::string& label_column);
-
-    /**
-     * Create a training executor for a disk-backed Parquet dataset.
-     * Used when DataRegistry::LoadTabularCSV picked the disk-backed path
-     * because the CSV was too big to fit in RAM.
-     */
-    TrainingExecutor(TrainingConfiguration config,
-                     std::shared_ptr<ParquetBackedDataset> parquet_dataset,
-                     const std::string& label_column);
-
-    TrainingExecutor(TrainingConfiguration config,
-                     std::unique_ptr<IBatcher> external_batcher);
-
-    TrainingExecutor(TrainingConfiguration config,
-                     ResolvedExternalBatchers external_batchers);
-
-    TrainingExecutor(TrainingConfiguration config,
-                     std::unique_ptr<ISequenceBatcher> sequence_batcher,
-                     std::vector<std::string> id_to_label);
+    // The run's configuration and the data it reads (RunBatchers: rows by
+    // role, a split table, or token windows).
+    TrainingExecutor(TrainingConfiguration config, RunBatchers batchers);
 
     ~TrainingExecutor();
 
@@ -266,7 +294,9 @@ public:
     );
 
     /**
-     * Stop training (thread-safe, cooperative cancellation)
+     * Stop training (thread-safe, cooperative cancellation). The flag is
+     * never cleared: a Stop before Train ends the run before its first
+     * epoch, as "cancelled". An executor trains once.
      */
     void Stop();
     // True once Stop was asked for; long setup work (a batcher factory
@@ -282,20 +312,35 @@ public:
         std::function<bool()> should_cancel;
     };
     void SetGpuWaitHooks(GpuWaitHooks hooks) { gpu_wait_hooks_ = std::move(hooks); }
-    // Stop, first writing a resume checkpoint at the batch it stops on where
-    // the loop supports mid-epoch resume (sequence batches); the other loops
-    // keep their epoch-end checkpoint. Needs EnableResumeCheckpoints. Used
-    // when a node's reservation ends (TOFIX118 gap 6).
+    // Stop, first writing a resume checkpoint at the batch it stops on, for
+    // every kind of data (TOFIX242 2.6e): on a completed optimizer step; a
+    // stop after an epoch's last batch, before or during its validation,
+    // keeps the whole epoch (the resumed run validates it). Needs
+    // EnableResumeCheckpoints. Used when a node's reservation ends (TOFIX118
+    // gap 6).
     void StopWithCheckpoint();
 
+    // The run folder (TOFIX242 2.6d) holds the run's checkpoints, its best
+    // (best-EEEE) and its resume checkpoints: checkpoint_dir/<run id>, a
+    // resumed run's own folder (it adopts the run id), or this folder (a
+    // job's). Set before Train.
+    void SetRunFolder(std::filesystem::path folder) { run_folder_override_ = std::move(folder); }
     // Resume checkpoints (TOFIX118 P4e). Enable before Train: a checkpoint is
-    // written under `root` at every epoch end (the newest `keep` are kept).
-    // With `every_optimizer_steps` > 0, sequence (language-model) epochs are
-    // also checkpointed every that many optimizer steps (P4e-2).
-    void EnableResumeCheckpoints(std::filesystem::path root, TrainingResumeIdentity identity, int keep = 2,
-                                 int every_optimizer_steps = 0);
+    // written in the run folder at every epoch end (the newest `keep` are
+    // kept). With `every_optimizer_steps` > 0, epochs are also checkpointed
+    // every that many optimizer steps (P4e-2; every kind of data since
+    // TOFIX242 2.6e).
+    void EnableResumeCheckpoints(RunIdentity identity, int keep = 2, int every_optimizer_steps = 0);
+    // Who the run is (its graph and data files) without resume checkpoints
+    // (TOFIX242 2.6h: an Engine run whose Data Loader keeps none): its best
+    // checkpoints record it, and a resume compares it. Set before Train.
+    void SetRunIdentity(RunIdentity identity) { resume_identity_ = std::move(identity); }
+    // Resume checkpoints are on for this run (EnableResumeCheckpoints), so
+    // StopWithCheckpoint keeps one.
+    bool ResumeCheckpointsEnabled() const { return resume_enabled_; }
     // Continue from a checkpoint: Train restores it after building the model
-    // and starts at the epoch after it (refused for a different graph).
+    // and starts at the epoch after it (refused for a different graph), in
+    // the checkpoint's run folder, with the run's best.
     void SetResumeFrom(std::filesystem::path checkpoint);
     // Called after each resume checkpoint is written: its folder, the epoch it
     // belongs to (the completed epoch at an epoch end, the epoch in progress
@@ -361,15 +406,27 @@ public:
      */
     bool IsPaused() const { return is_paused_.load(); }
 
-    /**
-     * Get current training metrics (thread-safe)
-     */
+    // The run's whole record so far, series included (thread-safe). It copies
+    // every series: for the run's end and rare reads, not per batch or frame.
     TrainingMetrics GetMetrics() const;
+    // Counters, current values and the outcome, without the series (TOFIX242
+    // 2.2d): per batch or per frame.
+    TrainingRunLive GetLiveMetrics() const;
+    // A series' entries from `from` on (append-only): a reader keeps its copy
+    // and asks for what is new.
+    std::vector<EpochHealth> HealthEpochsSince(size_t from) const;
+    std::vector<LearningRateRangePoint> RangePointsSince(size_t from) const;
+    std::vector<double> LearningRatesSince(size_t from) const;
+    int OptimizerSteps() const;
 
     /**
      * Get the training configuration
      */
     const TrainingConfiguration& GetConfig() const { return config_; }
+    // The run's label policy (its classes, Train counts and class weights),
+    // once Train has built the data; null before, and for a run that reads
+    // no class label. Read after Train returns.
+    std::shared_ptr<const LabelPolicy> GetLabelPolicy() const { return label_policy_; }
     // The run's generation_previews folder while Train runs with previews on;
     // empty otherwise. Read from the training thread (the batch callback).
     std::filesystem::path GenerationPreviewDir() const {
@@ -423,42 +480,13 @@ public:
     std::optional<TrainingSchedulerResumeState>
     ExportSchedulerResumeState(std::string& error) const;
 
-    const LRScheduler* GetScheduler() const {
-        return scheduler_controller_
-            ? scheduler_controller_->GetScheduler()
-            : nullptr;
-    }
-
 private:
-    struct SequenceEvaluationMetrics {
-        float loss = 0.0f;
-        float accuracy = 0.0f;
-        float entity_f1 = 0.0f;
-        size_t token_count = 0;
-    };
-
-    // Dataset backing chosen by the constructor; mode_ is the tag Train()
-    // uses to pick the batcher implementation. Every mode runs through the
-    // IBatcher (or ISequenceBatcher) loops.
-    enum class DatasetMode {
-        Arrow,    // ArrowDataset + ArrowDatasetBatcher
-        External, // IBatchers from the host (image/audio/text, DataRegistry datasets)
-        SequenceExternal, // Token-tagging ISequenceBatcher constructed upstream
-        Parquet   // ParquetBackedDataset + ParquetArrowBatcher (disk-backed)
-    };
-
     TrainingConfiguration config_;
-    std::shared_ptr<ArrowDataset> arrow_dataset_;
-    std::shared_ptr<ParquetBackedDataset> parquet_dataset_;
-    std::string label_column_;
-    DatasetMode mode_ = DatasetMode::External;
-    ResolvedExternalBatchers external_batchers_;
-    ExternalBatcherFactory external_batcher_factory_;
-    std::unique_ptr<ISequenceBatcher> sequence_batcher_;
-    std::vector<std::string> sequence_id_to_label_;
+    RunBatchers batchers_;
 
     // Thread safety
     std::atomic<bool> is_training_{false};
+    std::atomic<bool> train_started_{false};  // set by the first Train, never cleared
     std::atomic<bool> stop_requested_{false};
     GpuWaitHooks gpu_wait_hooks_;
     std::atomic<bool> checkpoint_on_stop_{false};
@@ -471,15 +499,22 @@ private:
     std::unique_ptr<IExecutableModel> model_;
     std::unique_ptr<Optimizer> optimizer_;
     std::unique_ptr<Loss> loss_;  // Unified loss function (MSE, CrossEntropy, BCE, etc.)
+    std::shared_ptr<const LabelPolicy> label_policy_;  // the run's, from its data (GetLabelPolicy)
     std::optional<TrainingSchedulerSpec> scheduler_specification_;
     std::optional<TrainingSchedulerResumeState> scheduler_resume_state_;
     std::unique_ptr<TrainingSchedulerController> scheduler_controller_;
     // Graph lr_schedule (optimizer node): attached when the first epoch knows
     // its batch count, because the schedule is defined over optimizer updates.
     bool graph_schedule_pending_ = false;
-    // Resume checkpoints (TOFIX118 P4e).
-    std::filesystem::path resume_root_;
-    TrainingResumeIdentity resume_identity_;
+    // Resume checkpoints (TOFIX118 P4e) and the run folder (2.6d).
+    bool resume_enabled_ = false;
+    std::filesystem::path run_folder_override_;
+    std::filesystem::path run_folder_;
+    std::optional<TrainingBestRecord> best_record_;  // the run's best checkpoint so far
+    RunIdentity resume_identity_;
+    // The running Train()'s compute path record as JSON, for the checkpoints
+    // it saves; empty outside Train().
+    std::function<std::string()> compute_path_now_;
     int resume_keep_ = 2;
     std::filesystem::path resume_from_;
     std::optional<TrainingSchedulerResumeState> graph_schedule_resume_;
@@ -488,6 +523,9 @@ private:
     ResumeCheckpointCallback resume_checkpoint_callback_;
     int last_mid_epoch_checkpoint_step_ = -1;
     std::optional<TrainingEpochProgress> pending_epoch_resume_;
+    // The epoch just trained to its end, until its validation ends (a stop
+    // then keeps it whole, TOFIX242 2.6e).
+    std::optional<TrainingEpochProgress> trained_epoch_;
     std::optional<LayerSnapshotSchedule> layer_snapshot_schedule_;
     std::vector<BuiltModuleProvenance> module_provenance_;
     mutable std::mutex layer_snapshots_mutex_;
@@ -500,23 +538,35 @@ private:
     // The range test of a learning_rate_range run; the loss of the batch
     // just computed, which it records after the optimizer step.
     std::unique_ptr<LearningRateRangeTest> range_test_;
+    bool range_test_done_ = false;
     std::unique_ptr<TrainingHealthRecorder> health_;
     double range_batch_loss_ = 0.0;
     std::filesystem::path generation_preview_dir_;
     std::string generation_preview_run_id_;
-    CheckpointManager* generation_preview_checkpoints_ = nullptr;
     long long last_generation_preview_step_ = -1;
     // Runs one pass, with the best checkpoint's weights swapped in when asked
     // and available; returns false when cancelled.
     bool RunGenerationPreview(GenerationPreviewPoint point);
     // Run state a checkpoint records, kept current by Train.
-    int resume_total_epochs_ = 0;
+    TrainingRunPlan run_plan_;  // the plan this run trains under (FillRunPlan)
+    void FillRunPlan(int epochs, int batch_size);
     int hook_total_epochs_ = 0;  // the run's epochs, for plugin batch hooks
     int resume_model_seed_ = -1;
     float resume_best_val_loss_ = 0.0f;
     int resume_epochs_without_improvement_ = 0;
-    // Writes resume-<epoch>-<batch> under resume_root_; false = not saved.
+    // The Train role's transform (its batcher's), kept in checkpoints.
+    std::optional<RoleTransform> train_role_transform_;
+    // The run's preparation a checkpoint keeps: its label policy, the Train
+    // role's transform and the Data Split (TOFIX242 2.6b, 2.4 Q17).
+    PreparationManifest CheckpointPreparation() const;
+    // The run's state for a checkpoint taken now (both kinds).
+    TrainingCheckpointState CheckpointStateNow(int completed_epoch, const std::optional<TrainingEpochProgress>& in_epoch);
+    // Writes resume-<epoch>-<batch> in the run folder; false = not saved.
     bool SaveResumeCheckpoint(int completed_epoch, const std::optional<TrainingEpochProgress>& in_epoch);
+    // Writes best-<epoch> in the run folder and makes it the run's best (the
+    // older best goes unless a kept resume checkpoint names it); false = not
+    // saved.
+    bool SaveBestCheckpoint(int epoch, float val_loss);
     bool empty_validation_reported_ = false;  // warned once per run
     int training_epochs_ = 1;
     void AttachGraphScheduleIfPending(size_t batches_per_epoch);
@@ -529,73 +579,38 @@ private:
      */
     bool Initialize(int batch_size);
 
-    /**
-     * Run a single training epoch through any IBatcher implementation.
-     * Used for both ArrowDatasetBatcher (in-memory) and ParquetArrowBatcher
-     * (disk-backed) — polymorphism via IBatcher lets the same loop drive
-     * either one. Name kept as *Arrow for backwards compat with callers
-     * that haven't been renamed yet; the implementation is batcher-agnostic.
-     */
-    void RunTrainingEpochArrow(
-        IBatcher& batcher,
-        int epoch,
-        BatchCallback batch_cb
-    );
+    // One training epoch over any batches (TOFIX242 2.2c: rows and sequences
+    // had a loop each): fetch, forward, loss, metrics on the device, backward,
+    // the step, the report cadence.
+    // Returns the samples this pass trained (its batches' sizes summed).
+    size_t RunTrainingEpoch(TrainingPassBatches& batches, int epoch, BatchCallback batch_cb);
+    // One evaluation pass (forward only), read once at its end.
+    ObjectiveEvaluationMetrics Evaluate(TrainingPassBatches& batches);
+    // Validation into the metrics; false when nothing was evaluated (an empty
+    // validation part, warned once a run).
+    bool RunValidation(TrainingPassBatches& batches);
+    bool NoValidation();
+    Tensor StepForward(const TrainingStepInput& step);
+    void StepBackward(const Tensor& predictions, const TrainingStepInput& step);
+    // The first training batch's values in the log (a debug aid, not under
+    // strict execution).
+    void LogFirstBatchSample(const Batch& batch, const Tensor& predictions);
 
-    /**
-     * Run validation through any IBatcher implementation.
-     */
-    void RunValidationArrow(IBatcher& batcher);
-    ObjectiveEvaluationMetrics EvaluateArrowBatcher(IBatcher& batcher);
-
-    /**
-     * Run a single token-tagging epoch through an ISequenceBatcher.
-     */
-    void RunTrainingEpochSequence(
-        ISequenceBatcher& batcher,
-        int epoch,
-        BatchCallback batch_cb
-    );
-
-    /**
-     * Run validation for token-tagging batches.
-     */
-    // False when the validation partition is empty (nothing was evaluated).
-    bool RunValidationSequence(ISequenceBatcher& batcher);
-    SequenceEvaluationMetrics EvaluateSequenceBatcher(
-        ISequenceBatcher& batcher);
-
-    /**
-     * Forward pass through the model
-     * @param input Input tensor [batch_size, input_features]
-     * @return Output tensor [batch_size, num_classes]
-     */
-    Tensor Forward(const Tensor& input);
+    // A row batch through the model (training_pass.h's ForwardRows).
     Tensor ForwardBatch(const Batch& batch);
 
     /**
      * Compute loss between predictions and targets
      */
     Tensor ComputeLossTensor(const Tensor& predictions, const Tensor& targets);
-    float ComputeLoss(const Tensor& predictions, const Tensor& targets);
 
-    /**
-     * Compute accuracy (for classification)
-     */
-    float ComputeAccuracy(const Tensor& predictions, const Tensor& targets);
-
-    /**
-     * Backward pass through the model
-     */
-    void Backward(const Tensor& predictions, const Tensor& targets);
-    void BackwardBatch(const Tensor& predictions,
-                       const Tensor& targets,
-                       const Batch& batch);
 
     /**
      * Accumulate current model gradients and step optimizer at the configured
      * grad_accum_steps boundary, or when force_step is true for a final partial
-     * accumulation window.
+     * accumulation window. A window of one batch steps the model's gradients
+     * as they are (TOFIX242 2.2b). report: a report batch (its step's trace
+     * event and the health's gradient norms are taken there).
      */
     bool AccumulateGradientsAndMaybeStep(
         int epoch,
@@ -605,16 +620,28 @@ private:
         float current_acc,
         float gradient_weight,
         const Tensor* device_gradient_weight,
-        bool force_step
+        bool force_step,
+        bool report
     );
+    // The accumulated window's gradients divided by its summed weight.
+    std::map<std::string, Tensor> AverageGradientWindow() const;
+    // One optimizer step from the accumulated window, which it then empties.
+    void StepGradientWindow(int epoch, int batch_num, int total_batches,
+                            float batch_loss, float current_acc, bool report);
+    // One optimizer step from these gradients (the penalty, the clip, the
+    // optimizer, the scheduler), then the window emptied.
+    void StepWith(std::map<std::string, Tensor> gradients, int epoch, int batch_num, int total_batches,
+                  float batch_loss, float current_acc, bool report);
+    void ClearGradientWindow();
+    // After an epoch's batch loop (TOFIX242 2.1c): a window its last batch did
+    // not close is stepped when the epoch ran to its end and dropped when the
+    // run stopped, so no epoch's gradients reach the next epoch's first step
+    // or its epoch-end checkpoint.
+    void CloseGradientWindow(int epoch, int batch_num, int total_batches,
+                             float batch_loss, float current_acc);
 
     void ApplySchedulerAdvance(
         const TrainingSchedulerAdvanceResult& result);
-
-    /**
-     * Apply preprocessing to batch data
-     */
-    void PreprocessBatch(Batch& batch);
 
     /**
      * Update metrics (thread-safe)
@@ -628,7 +655,9 @@ private:
     /**
      * Check if we should stop (for cooperative cancellation)
      */
-    bool ShouldStop() const { return stop_requested_.load(); }
+    // A stop asked for, or a learning rate range test that has its curve (the
+    // run's own end, not a stop: TOFIX242 2.2e).
+    bool ShouldStop() const { return stop_requested_.load() || range_test_done_; }
 
     /**
      * Wait while paused and report whether execution may continue.
@@ -637,7 +666,6 @@ private:
 
     // Cached tensors for backward pass
     Tensor last_predictions_;
-    Tensor loss_gradient_;
     std::map<std::string, Tensor> gradient_accumulator_;
     int gradient_accumulated_batches_ = 0;
     float gradient_accumulation_weight_ = 0.0f;
@@ -650,6 +678,9 @@ private:
     // a reported batch reads it into the metrics: no host read every step
     std::optional<Tensor> pending_grad_norm_;
     void PublishGradNorm();
+    // The health's gradient norms are taken at the first step on or after a
+    // report batch, not on every step (TOFIX242 2.2b, TRN-09).
+    bool health_sample_pending_ = false;
 };
 
 } // namespace cyxwiz

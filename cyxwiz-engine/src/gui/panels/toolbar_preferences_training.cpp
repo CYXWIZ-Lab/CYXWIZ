@@ -32,6 +32,28 @@ void ToolbarPanel::RenderTrainingPreferences() {
                         "requires_grad is off. Each node can still be set on its own in Properties.");
     ImGui::PopTextWrapPos();
 
+    ImGui::Spacing();
+    ImGui::Spacing();
+    ImGui::Text("Resume checkpoints");
+    ImGui::Separator();
+    ImGui::Spacing();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("A new Data Loader keeps");
+    ImGui::SameLine();
+    ui::NumberField("##keep_resume_checkpoints", &settings.keep_resume_checkpoints,
+                    core::TrainingDefaultsConfig::kMinKeepResumeCheckpoints,
+                    core::TrainingDefaultsConfig::kMaxKeepResumeCheckpoints, 1, 44.0f,
+                    "Resume checkpoints a run keeps in its folder");
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("per run");
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("What a new Data Loader node's \"Keep resume checkpoints\" starts as. A run writes one at each "
+                        "epoch end and keeps the newest this many; Train > Resume a run... lists each one kept and "
+                        "continues the one you pick. 0 keeps none: a stopped run then cannot be continued. Each Data Loader can still "
+                        "be set on its own in Properties.");
+    ImGui::PopTextWrapPos();
+
     if (!(settings == saved)) {
         engine_config.SetTrainingDefaults(settings);
         engine_config.Save();

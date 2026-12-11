@@ -73,7 +73,8 @@ bool RemoteDatasetFetcher::Request(const std::string& dataset_name, int64_t offs
     return write_(update);
 }
 
-bool RemoteDatasetFetcher::Fetch(const std::string& dataset_name, fs::path& file, std::string& error) {
+bool RemoteDatasetFetcher::Fetch(const std::string& dataset_name, fs::path& file, std::string& error,
+                                 std::string* sha256) {
     std::error_code ec;
     fs::create_directories(directory_, ec);
     const fs::path part = directory_ / (SafeName(dataset_name) + ".part");
@@ -175,6 +176,7 @@ bool RemoteDatasetFetcher::Fetch(const std::string& dataset_name, fs::path& file
             return false;
         }
         spdlog::info("Job {}: dataset '{}' received ({} bytes, SHA-256 verified)", job_id_, dataset_name, total);
+        if (sha256) *sha256 = digest;
         return true;
     }
 }
@@ -184,9 +186,10 @@ bool FetchRemoteJobDatasets(RemoteDatasetFetcher& engine, CloudDatasetFetcher* c
     cyxwiz::GraphJobDatasetPlan plan;
     if (!cyxwiz::PlanGraphJobDatasets(config.model_definition(), plan, error)) return false;
     std::map<std::string, std::string> files;
+    std::map<std::string, std::string> digests;  // each fetched file's verified SHA-256: its identity for a resume
     for (const auto& name : plan.ship) {
         fs::path file;
-        if (!engine.Fetch(name, file, error)) return false;
+        if (!engine.Fetch(name, file, error, &digests[name])) return false;
         files[name] = file.string();
     }
     if (!plan.cloud.empty()) {
@@ -206,12 +209,12 @@ bool FetchRemoteJobDatasets(RemoteDatasetFetcher& engine, CloudDatasetFetcher* c
                 return false;
             }
             fs::path file;
-            if (!cloud->Fetch(*source->second, file, error)) return false;
+            if (!cloud->Fetch(*source->second, file, error, &digests[entry.dataset_name])) return false;
             files[entry.dataset_name] = file.string();
         }
     }
     std::string bound;
-    if (!cyxwiz::BindGraphJobDatasets(config.model_definition(), files, plan.kept_private, bound, error)) {
+    if (!cyxwiz::BindGraphJobDatasets(config.model_definition(), files, digests, plan.kept_private, bound, error)) {
         return false;
     }
     if (!plan.kept_private.empty()) {

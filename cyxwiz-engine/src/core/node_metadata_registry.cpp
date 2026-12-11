@@ -1296,18 +1296,18 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
          {"Labels", PinType::Labels, false, "Batched training labels"}},
         {{"epochs", "int", "10", "Training epochs", {}, "1-10000", "", "Training", false, false},
          {"batch_size", "int", "32", "Samples per batch", {}, "1-100000", "", "Training", false, false},
-         {"shuffle", "bool", "true", "Shuffle training batches", {}, "", "", "Training", false, false},
+         {"shuffle", "bool", "true", "Shuffle the Train rows every epoch, from the seed; a table kept on disk draws each batch from several row groups at once (as many as a quarter of the data budget holds, at least 4). It orders the batches only: which rows are training, validation and test is the Data Split's own Shuffle", {}, "", "", "Training", false, false},
          {"drop_last", "bool", "false", "Drop incomplete final batch", {}, "", "", "Training", false, false},
          {"num_workers", "int", "0", "Worker count for batch preparation", {}, "0-128", "", "Runtime", false, true},
          {"prefetch_factor", "int", "2", "Prefetch factor when workers are active", {}, "0-64", "", "Runtime", false, true},
-         {"log_interval", "int", "10", "Training metric and log interval in batches", {}, "0-100000", "", "Training", false, true},
+         {"log_interval", "int", "10", "Batches between training loss and metric reports; the loss and metrics are read from the device there, and a NaN or infinite loss stops the run at the next one; the trace's full events and the Health gradient sizes are taken there too (0: each epoch's first and last batch)", {}, "0-100000", "", "Training", false, true},
          {"validation_freq", "int", "1", "Validation frequency in epochs", {}, "1-10000", "", "Training", false, true},
-         {"seed", "int", "42", "Batching random seed", {}, "0-2147483647", "", "Training", false, true},
-         {"model_seed", "int", "-1", "Model RNG seed: -1 leaves unset; seeds fresh-run ArrayFire initialization and dropout, not checkpoint continuation", {}, "-1-2147483647", "", "Training", false, true},
+         {"seed", "int", "42", "DataLoader seed: each epoch's batch order, class balancing draw and image / audio augmentation (the Data Split's seed decides the split)", {}, "0-2147483647", "", "Training", false, true},
+         {"model_seed", "int", "-1", "Model seed: weight initialisation, dropout and noise layers (each batch's draws come from it, the epoch and the batch number). -1 draws a seed when the run starts and records it in the run's trace, so a resumed run continues with it", {}, "-1-2147483647", "", "Training", false, true},
          {training_contract::kGradientAccumulationStepsKey,
           "int",
           training_contract::kGradientAccumulationStepsDefaultValue,
-          "Gradient accumulation steps",
+          "Batches per optimizer step; the batches left at an epoch's end get one more step, so no epoch's gradients reach the next",
           {},
           training_contract::kGradientAccumulationStepsValidation,
           "",
@@ -1323,11 +1323,12 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
          {"balance_mode", "enum", "none", "Class balancing mode", {"none", "oversample", "undersample", "weighted_sampler"}, "", "", "Balancing", false, true},
          {"balance_target", "string", "max", "Class balancing target", {}, "", "", "Balancing", false, true},
          {"balance_seed", "int", "42", "Class balancing seed", {}, "0-2147483647", "", "Balancing", false, true},
-         {"save_best_checkpoint", "bool", "true", "Save best validation checkpoint", {}, "", "", "Checkpoint", false, true},
+         {"save_best_checkpoint", "bool", "true", "Save best validation checkpoint: each better validation loss saves best-<epoch> in the run's folder with the weights, the optimizer and the learning rate schedule of that epoch (the older best goes), and the run ends on it, all three put back", {}, "", "", "Checkpoint", false, true},
          {"early_stopping_patience", "int", "5", "Early stopping patience in validation checks", {}, "0-10000", "", "Checkpoint", false, true},
-         {"checkpoint_dir", "directory", "", "Checkpoint output directory", {}, "", "", "Checkpoint", false, true},
+         {"checkpoint_dir", "directory", "", "Checkpoint output directory: each run writes its checkpoints into <this folder>/<run>/ (best-<epoch>, resume checkpoints); empty = the project's checkpoints folder, or with no project open the Engine's own checkpoints cache", {}, "", "", "Checkpoint", false, true},
+         {"keep_resume_checkpoints", "int", "1", "Resume checkpoints kept in the run's folder: one is written at each epoch end (resume-<next epoch>-0000000: the weights, the optimizer, the learning rate schedule, the seeds and where the run is) and the newest this many stay; Stop and keep a checkpoint writes one where the run stops. Train > Resume a run... lists each one kept and continues the one you pick. 0 = none: a stopped run cannot be continued. A new Data Loader starts with Preferences > Training > Resume checkpoints", {}, "0-100", "Keep resume checkpoints", "Checkpoint", false, true},
          {"initialize_from_checkpoint", "directory", "",
-          "A checkpoint folder from an earlier run (for example checkpoints/<run>/train-<id>/best). Its weights become this model's starting point (warm start): every layer starts from the trained values and keeps training on this run's data (full fine-tuning; no layers are frozen). Only the weights are loaded: the optimizer, learning-rate schedule, epochs and random seed start fresh. Layer names and shapes, and for language models the tokenizer, must match the checkpoint exactly, or the run stops with the reason and the model is left untouched. New checkpoints record this folder as initialized_from. Empty = start from random weights.",
+          "A checkpoint folder from an earlier run (for example checkpoints/train-<id>/best-0007), or the run's folder (its best). Its weights become this model's starting point (warm start): every layer starts from the trained values and keeps training on this run's data (full fine-tuning; no layers are frozen). Only the weights are loaded: the optimizer, learning-rate schedule, epochs and random seed start fresh. Layer names and shapes, and for language models the tokenizer, must match the checkpoint exactly, or the run stops with the reason and the model is left untouched. New checkpoints record this folder as initialized_from. Empty = start from random weights.",
           {}, "", "Start from", "Checkpoint", false, true},
          {"initialize_from_weights_file", "file", "",
           "A published weight file: a PyTorch state-dict (.pth, .pt) or a .safetensors file. A layer takes the "
@@ -1351,9 +1352,10 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         {{"train_ratio", "float", "0.8", "Training fraction", {}, "0-1", "", "Split", false, false},
          {"val_ratio", "float", "0.1", "Validation fraction", {}, "0-1", "", "Split", false, false},
          {"test_ratio", "float", "0.1", "Held-out test fraction", {}, "0-1", "", "Split", false, false},
-         {"stratified", "bool", "true", "Preserve class proportions when labels allow it", {}, "", "", "Split", false, false},
+         {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class). With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk", {}, "", "", "Split", false, false},
+         {"shuffle", "bool", "true", "Shuffle the rows before splitting them into training, validation and test (seeded). Off: the rows are cut in file order. Time series are always cut in time order. The Data Loader's Shuffle orders the batches and does not change the split", {}, "", "", "Split", false, false},
          {"seed", "int", "42", "Deterministic split seed", {}, "0-2147483647", "", "Split", false, false},
-         {"label_column", "column", "", "Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label", {}, "", "", "Split", false, false}},
+         {"label_column", "column", "", "Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label. A label is never picked by a column's name: a graph with a loss and no label here or on the Data Input does not compile. Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows; with class numbers 0 to K-1 such a number is a class of the model, kept with a warning in the run log. A table loaded in memory with no step before the Split is checked when the graph compiles (every row: a fraction, more values than outputs), and an image folder's classes against the outputs; a regression loss on one label column needs one output", {}, "", "", "Split", false, false}},
         NodeImplementationStatus::Implemented});
     RegisterNode({NodeType::DeployToNodeEditorNode, NodeCategory::DataSources, "Deploy to Node Editor", ICON_FA_FILE_EXPORT,
         {"deploy", "node", "editor", "handoff", "dataset"}, 0, false,
@@ -1701,10 +1703,10 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
 
     RegisterNode({NodeType::OneHotEncode, NodeCategory::Preprocessing, "One-Hot Encode", ICON_FA_TH,
         {"onehot", "encode", "categorical", "labels"}, 0, false,
-        "Convert integer class indices into one-hot vectors", "", "",
+        "States the class count of the labels. Cross Entropy, NLL and Focal still train on the class numbers (as PyTorch takes them), so a weighted Cross Entropy divides by the weight sum; other class losses (Dice, Tversky, Jaccard, plugin losses on classes) and mixup / cutmix train on one-hot rows of this width", "", "",
         {{"Labels", PinType::Labels, true, "Integer class indices in [0, num_classes)"}},
         {{"OneHot", PinType::Tensor, true, "One-hot tensor with shape [batch, num_classes]"}},
-        {{"num_classes", "int", "10", "Total number of target classes", {}, "1-100000"}},
+        {{"num_classes", "int", "10", "Total number of target classes: the model's class outputs", {}, "1-100000"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Resize, NodeCategory::Preprocessing, "Resize", ICON_FA_EXPAND,
@@ -2919,9 +2921,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"lstm", "recurrent", "sequence"}, 0, false,
         "Trainable long short-term memory sequence layer",
         "Engine training supports unidirectional and split-path bidirectional "
-        "LSTM with dropout=0.0; each direction runs as an independent "
-        "single-direction LSTM on ArrayFire (the selected device), or on the "
-        "native neural provider when one serves the run's device. When none "
+        "LSTM, with dropout between stacked layers; each direction runs as an "
+        "independent single-direction LSTM on ArrayFire (the selected device), or "
+        "on the native neural provider when one serves the run's device. When none "
         "does, Compile says why and what to do (for example: install the CUDA "
         "GPU pack). "
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
@@ -2937,11 +2939,17 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Hidden Size", "Recurrent", true, false},
          {"num_layers", "int", "1", "Number of stacked recurrent layers", {}, "1-1048576",
           "Layers", "Recurrent", true, false},
-         {"bidirectional", "bool", "false", "Run explicit forward and reverse LSTM branches", {}, "",
+         {"bidirectional", "bool", "false", "Run explicit forward and reverse LSTM branches. On padded tokens the reverse branch reads each row "
+          "backwards from its last real token, as PyTorch's packed sequences", {}, "",
           "Bidirectional", "Recurrent", true, false},
-         {"return_sequences", "bool", "false", "Return every timestep instead of the final timestep", {}, "",
+         {"return_sequences", "bool", "false", "Return every timestep instead of the final step. Off: the last step; "
+          "bidirectional, the forward direction at the last step joined with the reverse direction at the first "
+          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). On padded tokens the "
+          "last step is each row's last real token, and with it on the steps past a row's length are 0", {}, "",
           "Return Sequences", "Output", true, false},
-         {"dropout", "float", "0.0", "Must remain 0.0; use an explicit Dropout node", {}, "0.0-0.0",
+         {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
+          "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
+          "nothing; with Layers 1 it has nothing to drop (a warning)", {}, "0.0-0.999",
           "Dropout", "Regularization", true, false}},
         NodeImplementationStatus::Implemented});
 
@@ -2949,9 +2957,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"gru", "recurrent", "sequence"}, 0, false,
         "Trainable gated recurrent unit sequence layer",
         "Engine training supports unidirectional and split-path bidirectional "
-        "GRU with dropout=0.0; each direction runs as an independent "
-        "single-direction GRU on ArrayFire (the selected device), or on the "
-        "native neural provider when one serves the run's device. When none "
+        "GRU, with dropout between stacked layers; each direction runs as an "
+        "independent single-direction GRU on ArrayFire (the selected device), or "
+        "on the native neural provider when one serves the run's device. When none "
         "does, Compile says why and what to do (for example: install the CUDA "
         "GPU pack). "
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
@@ -2967,11 +2975,17 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Hidden Size", "Recurrent", true, false},
          {"num_layers", "int", "1", "Number of stacked recurrent layers", {}, "1-1048576",
           "Layers", "Recurrent", true, false},
-         {"bidirectional", "bool", "false", "Run explicit forward and reverse GRU branches", {}, "",
+         {"bidirectional", "bool", "false", "Run explicit forward and reverse GRU branches. On padded tokens the reverse branch reads each row "
+          "backwards from its last real token, as PyTorch's packed sequences", {}, "",
           "Bidirectional", "Recurrent", true, false},
-         {"return_sequences", "bool", "false", "Return every timestep instead of the final timestep", {}, "",
+         {"return_sequences", "bool", "false", "Return every timestep instead of the final step. Off: the last step; "
+          "bidirectional, the forward direction at the last step joined with the reverse direction at the first "
+          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). On padded tokens the "
+          "last step is each row's last real token, and with it on the steps past a row's length are 0", {}, "",
           "Return Sequences", "Output", true, false},
-         {"dropout", "float", "0.0", "Must remain 0.0; use an explicit Dropout node", {}, "0.0-0.0",
+         {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
+          "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
+          "nothing; with Layers 1 it has nothing to drop (a warning)", {}, "0.0-0.999",
           "Dropout", "Regularization", true, false}},
         NodeImplementationStatus::Implemented});
 
@@ -2979,9 +2993,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"rnn", "recurrent", "sequence"}, 0, false,
         "Trainable simple (Elman) recurrent sequence layer",
         "Engine training supports stacked simple RNN with tanh or relu "
-        "nonlinearity and dropout=0.0, unidirectional or split-path "
-        "bidirectional, on ArrayFire (the selected device) or the native "
-        "neural provider (CUDA/OpenCL). When no provider serves the device, "
+        "nonlinearity and dropout between stacked layers, unidirectional or "
+        "split-path bidirectional, on ArrayFire (the selected device) or the "
+        "native neural provider (CUDA/OpenCL). When no provider serves the device, "
         "Compile says why and what to do (for example: install the CUDA GPU "
         "pack). "
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
@@ -2997,11 +3011,17 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Hidden Size", "Recurrent", true, false},
          {"num_layers", "int", "1", "Number of stacked recurrent layers", {}, "1-1048576",
           "Layers", "Recurrent", true, false},
-         {"bidirectional", "bool", "false", "Run explicit forward and reverse RNN branches", {}, "",
+         {"bidirectional", "bool", "false", "Run explicit forward and reverse RNN branches. On padded tokens the reverse branch reads each row "
+          "backwards from its last real token, as PyTorch's packed sequences", {}, "",
           "Bidirectional", "Recurrent", true, false},
-         {"return_sequences", "bool", "false", "Return every timestep instead of the final timestep", {}, "",
+         {"return_sequences", "bool", "false", "Return every timestep instead of the final step. Off: the last step; "
+          "bidirectional, the forward direction at the last step joined with the reverse direction at the first "
+          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). On padded tokens the "
+          "last step is each row's last real token, and with it on the steps past a row's length are 0", {}, "",
           "Return Sequences", "Output", true, false},
-         {"dropout", "float", "0.0", "Must remain 0.0; use an explicit Dropout node", {}, "0.0-0.0",
+         {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
+          "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
+          "nothing; with Layers 1 it has nothing to drop (a warning)", {}, "0.0-0.999",
           "Dropout", "Regularization", true, false},
          {"nonlinearity", "enum", "tanh", "Cell nonlinearity: tanh or relu", {"tanh", "relu"}, "",
           "Nonlinearity", "Recurrent", true, false}},
@@ -3134,8 +3154,11 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"attention", "transformer", "self-attention"}, 0, false,
         "Trainable self-attention over a sequence tensor",
         "Connect one sequence tensor to Query. Studio uses it as query, key, and value. "
-        "For attention over another sequence use the Cross Attention node; attention masks "
-        "remain fail-closed. On a GPU its attention runs on the device's provider where one takes it. "
+        "For attention over another sequence use the Cross Attention node. On padded token rows the "
+        "padded keys get no attention, as PyTorch's key_padding_mask (causal: as is_causal with it, so a "
+        "padded position reads the row's real tokens only; not with a sliding window). On a GPU its "
+        "attention runs on the device's "
+        "provider where one takes it. "
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.",
         "",
         {{"Query", PinType::Tensor, true,
@@ -3157,7 +3180,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Dropout", "Regularization", false, false},
          {"use_bias", "bool", "true", "Enable bias in the attention projections", {}, "",
           "Use Bias", "Advanced", false, true},
-         {"causal", "bool", "false", "Hide future positions (decoder / language-model attention). Off = bidirectional (encoder).", {}, "",
+         {"causal", "bool", "false", "Hide future positions (decoder / language-model attention). Off = bidirectional (encoder). "
+          "On padded token rows the padded keys are hidden either way (causal with a sliding window: not hidden).", {}, "",
           "Causal", "Attention", false, false},
          {"position_encoding", "enum", "none", "none (positions come from elsewhere), rope (rotary embedding on queries and keys) or alibi (linear distance penalty; needs causal).", {"none", "rope", "alibi"}, "",
           "Position Encoding", "Attention", false, false},
@@ -3179,7 +3203,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"transformer", "attention", "encoder"}, 0, false,
         "One trainable transformer encoder block for sequence tensors",
         "Connect Float32 [batch, sequence, d_model]. This node constructs one "
-        "self-attention/feed-forward block; stack nodes to create multiple layers.", "",
+        "self-attention/feed-forward block; stack nodes to create multiple layers. On padded token rows "
+        "the padded keys get no attention, as PyTorch's src_key_padding_mask.", "",
         {{"Input", PinType::Tensor, true, "Float32 sequence [batch, sequence, d_model]."}},
         {{"Output", PinType::Tensor, true, "Same-shape encoded Float32 sequence."}},
         {{"d_model", "int", "512", "Required input/output feature width", {}, "1-65536",
@@ -3368,7 +3393,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           {"elu", "relu"}, "", "Feature Map", "Attention", true, false},
          {"eps", "float", "1e-6", "Added to each normaliser to avoid division by zero", {}, "0.0-1.0",
           "Epsilon", "Advanced", false, true},
-         {"causal", "bool", "false", "Attend to the current and earlier positions only", {}, "",
+         {"causal", "bool", "false", "Attend to the current and earlier positions only. Off: every position. On "
+          "padded token rows the padded keys are left out of the sums either way.", {}, "",
           "Causal", "Attention", false, false},
          {"use_bias", "bool", "true", "Enable bias in the Q, K, V and output projections", {}, "",
           "Use Bias", "Advanced", false, true}},
@@ -3753,11 +3779,11 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Exact integer token IDs [sequence] or [batch, sequence]; Float32, Int32, and Int64 ingress are accepted."}},
         {{"Embeddings", PinType::Tensor, true,
           "Float32 vectors [sequence, embedding_dim] or [batch, sequence, embedding_dim]."}},
-        {{"num_embeddings", "int", "10000", "Number of token rows in the lookup table", {},
+        {{"num_embeddings", "int", "10000", "Number of token rows in the lookup table: at least the Text Tokenizer's vocabulary size (its Max vocabulary size, 4 special tokens included, or its vocabulary file's tokens). Fewer is refused when the run starts (and when the graph compiles, if the tokenized table is loaded); compiling warns when it is below the tokenizer's Max vocabulary size. Token tagging and language models set it from the vocabulary built from the data, and the run log says so", {},
           "2-2147483647", "Vocabulary Size", "Shape", true, false},
          {"embedding_dim", "int", "256", "Features in each learned token vector", {},
           "1-2147483647", "Embedding Dimension", "Shape", true, false},
-         {"padding_idx", "int", "-1", "Token row forced to zero and excluded from gradients; -1 disables padding", {},
+         {"padding_idx", "int", "-1", "Token row forced to zero and excluded from gradients; -1 disables padding. Use the Text Tokenizer's pad value (0 by default): another row is warned when the run starts, since the padding is then learned as a token", {},
           "", "Padding Index", "Lookup", false, false},
          {"max_norm", "float", "0", "Maximum L2 norm applied before lookup; 0 disables clipping", {},
           "0-3.402823e38", "Maximum Norm", "Lookup", false, true},
@@ -3783,13 +3809,23 @@ void NodeMetadataRegistry::InitializeActivationNodes() {
         {}, NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Sigmoid, NodeCategory::Activation, "Sigmoid", ICON_FA_BOLT,
-        {"sigmoid", "logistic"}, 0, false, "Sigmoid activation", "", "",
+        {"sigmoid", "logistic"}, 0, false,
+        "Sigmoid activation: each value squeezed to 0..1",
+        "As the last operation before BCE with Logits it is left out of the trained model (the loss applies the "
+        "sigmoid itself); BCE Loss needs it right before; before Cross Entropy or Focal Loss it is warned (they "
+        "apply softmax themselves).",
+        "",
         {{"Input", PinType::Tensor, true, "Input"}},
         {{"Output", PinType::Tensor, true, "Activated"}},
         {}, NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Softmax, NodeCategory::Activation, "Softmax", ICON_FA_BOLT,
-        {"softmax", "probability"}, 0, false, "Softmax activation", "", "",
+        {"softmax", "probability"}, 0, false,
+        "Softmax activation: a probability distribution over the last axis",
+        "As the last operation before Cross Entropy or Focal Loss it is left out of the trained model (the loss "
+        "applies softmax itself); a Softmax inside the model stays. Softmax then Tensor Log gives the "
+        "log-probabilities NLL Loss takes. Over one output it is always 1, and the graph is refused.",
+        "",
         {{"Input", PinType::Tensor, true, "Input"}},
         {{"Output", PinType::Tensor, true, "Probabilities"}},
         {},
@@ -3867,7 +3903,8 @@ void NodeMetadataRegistry::InitializeActivationNodes() {
         {"hardsigmoid", "hard sigmoid", "h-sigmoid", "activation", "gate", "mobilenet"}, 0, false,
         "Hardsigmoid activation: relu6(x + 3) / 6",
         "A sigmoid made of straight pieces: 0 below -3, 1 above 3, (x + 3) / 6 between. "
-        "Cheap to compute; MobileNetV3 uses it as the gate of its Squeeze-Excitation blocks. Same as torch.nn.Hardsigmoid.",
+        "Cheap to compute; MobileNetV3 uses it as the gate of its Squeeze-Excitation blocks. Same as torch.nn.Hardsigmoid. "
+        "As the last operation before BCE with Logits it is left out of the trained model, as a Sigmoid is.",
         "Dense -> Hardsigmoid",
         {{"Input", PinType::Tensor, true, "Input"}},
         {{"Output", PinType::Tensor, true, "A value between 0 and 1"}},
@@ -3890,7 +3927,7 @@ void NodeMetadataRegistry::InitializeActivationNodes() {
 void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::MSELoss, NodeCategory::Training, "MSE Loss", ICON_FA_CHART_LINE,
         {"mse", "loss", "regression", "criterion", "objective", "optimization"},
-        0, false, "Squared-error loss for same-shaped numeric predictions and targets", "", "",
+        0, false, "Squared-error loss for same-shaped numeric predictions and targets. On images or audio the targets are the numbers of the labels CSV, or of class folders named by numbers (7, 21); folders named by words are refused", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
          {"Targets", PinType::Labels, true, "Same-shaped numeric target values"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
@@ -3903,14 +3940,14 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          "optimization", "loss"},
         0, false,
         "Class or token-level cross-entropy loss", "", "",
-        {{"Logits", PinType::Tensor, true, "Class logits [N,C] or token logits [N,T,C]"},
+        {{"Logits", PinType::Tensor, true, "Raw class scores (logits) [N,C] or token scores [N,T,C]. Cross Entropy applies softmax itself: a Softmax right before it is left out of the trained model (the compile report says so on the Softmax), a Sigmoid before it is warned, and Softmax then Tensor Log trains the same. At least two outputs"},
          {"Labels", PinType::Labels, true, "Class labels [N] or token labels [N,T]"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
-         {"ignore_index", "int", "-100", "Padding label ignore index", {}, ""},
+         {"ignore_index", "int", "-100", "Target id the loss skips (-100, as PyTorch). Token tagging and language models: the padded tags, and the positions without a next token, hold this id, and the token accuracy and entity scores leave it out. One value for the padding, the loss and the metrics: it replaces the NER Sequence Builder's or the Data Loader's own ignore_index", {}, ""},
          {"label_smoothing", "float", "0.0", "Label smoothing", {}, ""},
-         {"class_weight", "enum", "none", "Class weight mode", {"none", "manual", "balanced"}, ""},
-         {"class_weights", "string", "", "Manual per-class weights", {}, ""}},
+         {"class_weight", "enum", "none", "Class weight mode. none: every class counts the same. manual: the Manual per-class weights, one per class output. balanced: n / (K x n_c) from the Train part's class counts (n Train rows, K class outputs, n_c rows of class c), worked out once when the run starts, for every kind of data (tables in memory or on disk, sparse sets, images, audio). The Local Debug step and the Smoke Run use the run's weights, from the Train part of their data; Run Test uses the weights of the run that trained the model (a loaded checkpoint's are worked out again from the training data's Train part). The weighted loss divides by the weight sum (PyTorch's class-index mean), with a One-Hot node too. A class with no Train rows, or data with no class labels to count, stops the run with the reason", {"none", "manual", "balanced"}, ""},
+         {"class_weights", "string", "", "Manual per-class weights, one per class output in class order, e.g. [1, 4] (class_weight manual)", {}, ""}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::FocalLoss, NodeCategory::Training, "Focal Loss", ICON_FA_CHART_PIE,
@@ -3918,7 +3955,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          "class imbalance", "criterion", "objective", "optimization", "loss"},
         0, false,
         "Focal loss for imbalanced multiclass classification logits", "", "",
-        {{"Logits", PinType::Tensor, true, "Class logits [N,C]"},
+        {{"Logits", PinType::Tensor, true, "Raw class scores (logits) [N,C]. Focal Loss applies softmax itself: a Softmax right before it is left out of the trained model (the compile report says so on the Softmax), and a Sigmoid before it is warned. At least two outputs"},
          {"Labels", PinType::Labels, true, "Class labels [N]"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
@@ -3969,8 +4006,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {"bce", "binary", "binary cross entropy", "classification", "criterion",
          "objective", "optimization", "loss"},
         0, false, "Binary cross-entropy loss for probability predictions", "", "",
-        {{"Predictions", PinType::Tensor, true, "Predicted probabilities"},
-         {"Targets", PinType::Labels, true, "Same-shaped binary Float32 targets"}},
+        {{"Predictions", PinType::Tensor, true, "Probabilities 0..1, one per row: put a Sigmoid right before the loss. Raw scores (a layer, Tanh, ReLU) and log-probabilities are refused when the graph compiles; for raw scores use BCE with Logits"},
+         {"Targets", PinType::Labels, true, "Binary targets, one per row: a label column of 0 / 1 (or probabilities between 0 and 1) is read as it is; exactly two other whole values (1 / 2, -1 / +1) are numbered 0 and 1 in number order; two texts (no / yes) in sorted order. Anything else (a third value, a value outside 0..1 that is not one of two whole values) stops the run naming the values (PyTorch's BCE refuses a target outside [0, 1])"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""}},
         NodeImplementationStatus::Implemented});
@@ -3980,8 +4017,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          "classification", "criterion", "objective", "optimization", "loss"},
         0, false,
         "Numerically stable binary cross-entropy loss for logits", "", "",
-        {{"Logits", PinType::Tensor, true, "Binary logits"},
-         {"Targets", PinType::Labels, true, "Same-shaped binary Float32 targets"}},
+        {{"Logits", PinType::Tensor, true, "Raw scores (logits), one per row. BCE with Logits applies the sigmoid itself: a Sigmoid or Hardsigmoid right before it is left out of the trained model (the compile report says so on that node); Softmax then Tensor Log is refused"},
+         {"Targets", PinType::Labels, true, "Binary targets, one per row: a label column of 0 / 1 (or probabilities between 0 and 1) is read as it is; exactly two other whole values (1 / 2, -1 / +1) are numbered 0 and 1 in number order; two texts (no / yes) in sorted order. Anything else (a third value, a value outside 0..1 that is not one of two whole values) stops the run naming the values"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
          {"pos_weight", "float", "1.0", "Positive-class weight", {}, ""},
@@ -4024,11 +4061,11 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {"nll", "negative log likelihood", "log likelihood", "classification",
          "multiclass", "criterion", "objective", "optimization", "loss"},
         0, false, "Negative log-likelihood loss for log-probability inputs", "", "",
-        {{"Log Probabilities", PinType::Tensor, true, "Log-probability predictions"},
+        {{"Log Probabilities", PinType::Tensor, true, "Log-probabilities: put Softmax then Tensor Log right before the loss. Raw scores, a Sigmoid or a Softmax alone are refused when the graph compiles; Cross Entropy does the same maths on raw scores. At least two outputs"},
          {"Labels", PinType::Labels, true, "Class labels"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
-         {"ignore_index", "int", "-100", "Padding label ignore index", {}, ""}},
+         {"ignore_index", "int", "-100", "Target id the loss skips (-100, as PyTorch). Token tagging: the padded tags hold this id and the token accuracy and entity scores leave it out. One value for the padding, the loss and the metrics: it replaces the NER Sequence Builder's or the Data Loader's own ignore_index", {}, ""}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Adam, NodeCategory::Training, "Adam", ICON_FA_GRADUATION_CAP,
@@ -4258,7 +4295,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {{"Predictions", PinType::Tensor, false,
           "Optional identity relay for the final model tensor."}},
         {{"num_classes", "int", "10",
-          "Expected classification output width", {}, "1-1048576",
+          "Expected classification output width: the last layer's units. At least the label's classes: fewer is refused when the run starts (and when the graph compiles, for a table in memory or an image folder); more trains, and an output no row has is never chosen", {}, "1-1048576",
           "Classes", "Output", false, false}},
         NodeImplementationStatus::Implemented});
 
@@ -4468,9 +4505,14 @@ void NodeMetadataRegistry::InitializeTextNodes() {
          {"padding", "bool", "true", "Pad short sequences", {}, ""},
          {"truncation", "bool", "true", "Truncate long sequences", {}, ""},
          {"min_word_freq", "int", "2", "Minimum token frequency", {}, ""},
-         {"max_vocab_size", "int", "10000", "Vocabulary cap", {}, ""},
+         {"max_vocab_size", "int", "10000", "Vocabulary cap: the most tokens the vocabulary keeps, its 4 special tokens ([PAD], [UNK], [BOS], [EOS]) included, so ids run from 0 to this - 1. The Embedding that reads the ids needs at least this many rows (num_embeddings); compiling warns when it has fewer, and the run checks the real vocabulary when it starts", {}, ""},
          {"vocab_file", "string", "", "Vocabulary file", {}, ""},
-         {"pad_value", "int", "0", "Padding token id", {}, ""},
+         {"pad_value", "int", "0",
+          "Padding token id: the id after each row's tokens, up to Max length (the vocabulary's [PAD], 0, by default). Training counts "
+          "each row's real tokens up to its first pad, so a row with a token after a pad (padded at the front, or a "
+          "pad inside the text) stops the run with its row, and a row of pads only reads as one token. It cannot be "
+          "a real token's id (such as [UNK]'s): that value is refused, since padding and the token would read the "
+          "same; use the vocabulary's pad id or an id no token has.", {}, ""},
          {"vocab_build_if_missing", "bool", "false", "Build and save a missing vocabulary", {}, ""},
          {"source_csv", "file", "", "Optional corpus used by the vocabulary builder", {}, "*.csv", "", "", false, false,
           ParameterConsumption::UiOnly}},
@@ -4494,16 +4536,16 @@ void NodeMetadataRegistry::InitializeTextNodes() {
 
     RegisterNode(WithPropertiesEditor({NodeType::NERSequenceBuilder, NodeCategory::TextProcessing, "NER Sequence Builder", ICON_FA_TAG,
         {"ner", "sequence", "builder", "token", "tagging"}, 0, false,
-        "Build token-level sequence samples for NER", "", "",
+        "Build token-level sequence samples for NER. Training reads each sentence up to its length (the padding "
+        "is always masked), and so do Run Test, the Studio Debugger and a served model", "", "",
         {{"Rows", PinType::Dataset, true, "Already-tokenized token/POS/tag rows"}},
-        {{"Sequence Samples", PinType::Tensor, true, "word_ids, optional pos_ids, attention_mask, tag_ids"}},
+        {{"Sequence Samples", PinType::Tensor, true, "word_ids, optional pos_ids, tag_ids; each sentence's length (its padding is masked)"}},
         {{"token_column", "string", "tokens", "Token column", {}, ""},
          {"pos_column", "string", "", "Optional POS column", {}, ""},
          {"tag_column", "string", "ner_tags", "NER tag column", {}, ""},
          {"sentence_id_column", "string", "", "Optional sentence id column", {}, ""},
          {"max_sequence_length", "int", "0", "Max sequence length (0 = infer)", {}, ""},
-         {"ignore_index", "int", "-100", "Padding label ignore index", {}, ""},
-        {"create_attention_mask", "bool", "true", "Create attention mask", {}, ""}},
+         {"ignore_index", "int", "-100", "Tag id the padded positions hold. Training uses the loss's ignore_index instead when the Cross Entropy or NLL loss sets one (one value for the padding, the loss and the metrics; the run log says so); this value when the loss sets none, and in the Data Studio preview table", {}, ""}},
         NodeImplementationStatus::Implemented}, NodePropertiesEditor::Custom));
 
     RegisterNode(WithPropertiesEditor({NodeType::TokenVocabulary, NodeCategory::TextProcessing, "Token Vocabulary", ICON_FA_BOOK,

@@ -1,4 +1,4 @@
-"""pycyxwiz.nodes: describe a Python module as a CyxWiz node (TOFIX125 P3).
+"""pycyxwiz.nodes: describe a Python module as a CyxWiz node.
 
 Two ways to write a node (Part C4):
 

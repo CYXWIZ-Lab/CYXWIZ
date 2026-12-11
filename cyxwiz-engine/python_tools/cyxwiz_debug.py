@@ -1,4 +1,4 @@
-"""Script Editor debugger runtime (TOFIX133 P6, boards 11-12).
+"""Script Editor debugger runtime.
 
 The Engine runs a script or notebook cell under `session` on its script
 worker thread. Pausing waits on that thread (the GIL is released while

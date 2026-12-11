@@ -78,8 +78,8 @@ public:
 
     // Cancel a running job
     bool CancelJob(const std::string& job_id);
-    // Stop a running job, writing a resume checkpoint where the run supports
-    // one mid-epoch; its checkpoints stay for a resume (TOFIX118 gap 6).
+    // Stop a running job, writing a resume checkpoint at the batch it stops
+    // on; its checkpoints stay for a resume (TOFIX118 gap 6).
     bool StopJobWithCheckpoint(const std::string& job_id);
 
     // Pause a running job

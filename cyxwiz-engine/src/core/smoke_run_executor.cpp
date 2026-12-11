@@ -2,17 +2,18 @@
 
 #include <cstdint>
 
-#include "classification_decision.h"
 #include "data_registry.h"
 #include "debug_batch_inspector.h"
 #include "debug_numerics.h"
 #include "error_codes.h"
-#include "label_column_resolver.h"
+#include "graph_training_prep.h"
 #include "metric_learning_sampling.h"
 #include "model_builder.h"
+#include "optimizer_step.h"
 #include "training_input_preparation.h"
 #include "sparse_feature_dataset_batcher.h"
 #include "training_batcher_setup.h"
+#include "training_pass.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -23,42 +24,8 @@ namespace cyxwiz {
 
 namespace {
 
-float ExtractLossScalar(const Tensor& t) {
-    if (t.NumElements() == 0 || t.GetDataType() != DataType::Float32) {
-        return std::numeric_limits<float>::quiet_NaN();
-    }
-    return t.Data<float>()[0];
-}
-
-float Accuracy(const Tensor& predictions,
-               const Tensor& targets,
-               ClassificationDecisionMode mode,
-               float pair_threshold) {
-    const auto& shape = predictions.Shape();
-    if (shape.size() != 2 || shape[0] == 0 || shape[1] == 0) {
-        return 0.0f;
-    }
-
-    const bool pairs = mode == ClassificationDecisionMode::PairDistance ||
-                       mode == ClassificationDecisionMode::PairCosine;
-    const bool mined = IsMinedMetricDecision(mode);
-    if (mode == ClassificationDecisionMode::TripletOrder || pairs || mined) {
-        // Stacked [anchors; positives; negatives] or [firsts; seconds], or
-        // the unstacked batch the loss mines from.
-        const size_t units = mined ? shape[0] : shape[0] / (pairs ? 2 : 3);
-        const auto count = CountClassificationDecisionScalars(
-            predictions, targets, units, shape[1], mode, std::nullopt, pair_threshold);
-        return count.total > 0
-            ? static_cast<float>(count.correct) / static_cast<float>(count.total)
-            : 0.0f;
-    }
-
-    const size_t batch_size = shape[0];
-    const size_t num_classes = shape[1];
-    return ClassificationAccuracy(
-        predictions.Data<float>(), targets.Data<float>(),
-        batch_size, num_classes, mode);
-}
+// A run's batches have no tag labels (PassMetrics reads them for token tagging).
+const std::vector<std::string> kNoTagLabels;
 
 std::vector<size_t> ShapeOf(const Tensor& t) {
     return t.Shape();
@@ -169,7 +136,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
     if (config.sequence_batch.enabled) {
         result.summary = SequenceBatchRuntimeUnsupportedMessage();
         result.issues.push_back({
-            IssueLevel::Error, -1, "SequenceBatch", result.summary,
+            IssueLevel::Error, -1, "SequenceBatcher", result.summary,
             errors::Runtime::UnsupportedNode
         });
         return result;
@@ -181,6 +148,9 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
     std::unique_ptr<IBatcher> metric_source;
     std::unique_ptr<IBatcher> batcher;
     std::string batcher_source;
+    // The run's label policy of the data (its class weights reach the
+    // loss, as a training run's do; L9: the Smoke Run was unweighted).
+    std::shared_ptr<const LabelPolicy> label_policy;
 
     const int feeder = TrainingInputFeeder(nodes, links);
     if (registry.IsArrowDataset(config.dataset_name) && feeder >= 0) {
@@ -212,6 +182,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
             try {
                 auto batchers = BuildSparseTrainingBatchers(
                     config, sparse_dataset, batch_size);
+                label_policy = batchers.label_policy;
                 batcher = std::move(batchers.sparse_train);
                 // Train feeds CSR batches to a sparse-aware first layer; the
                 // Smoke model is dense, so densify each (bounded) batch.
@@ -239,10 +210,15 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
                 return result;
             }
 
-            const int label_idx =
-                FindCommonLabelColumnIndex(arrow_dataset->GetSchema());
-            if (label_idx < 0) {
-                result.summary = "The prepared text table has no label column.";
+            // The label Train reads from the prepared table: the graph's own,
+            // or the column a step wrote it out to (graph_training_prep.h);
+            // never a column picked by its name.
+            const RuntimeLabelColumn runtime_label = ResolveRuntimeLabelColumn(
+                prepared.dataset, config.dataset_roles.train.label_column, config, &nodes);
+            if (!runtime_label.error.empty() || runtime_label.column.empty()) {
+                result.summary = !runtime_label.error.empty()
+                    ? runtime_label.error
+                    : "The prepared text table has no label column: pick a Label column on the Data Input.";
                 result.issues.push_back({
                     IssueLevel::Error, -1, "ArrowDataset", result.summary,
                     errors::Data::RequiredLabelColumnMissing
@@ -250,31 +226,24 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
                 return result;
             }
 
-            const std::string label_column =
-                arrow_dataset->GetSchema()->field(label_idx)->name();
-            if (auto text = TextLabelColumn(arrow_dataset->GetArrowTable(), label_column)) {
-                arrow_dataset = WithEncodedLabels(arrow_dataset, label_column, BuildLabelVocabulary({text}));
-            }
-            batcher = std::make_unique<ArrowDatasetBatcher>(
-                arrow_dataset,
-                label_column,
-                static_cast<size_t>(batch_size),
-                config.shuffle,
-                config.train_ratio,
-                /*is_training=*/true,
-                "",
-                0,
-                config.num_workers,
-                BatcherPhase::Train,
-                0.0f,
-                static_cast<uint32_t>(config.dataloader_seed));
-            batcher_source = "prepared Arrow text";
-
-            if (arrow_dataset->GetNumColumns() > 1) {
-                config.input_size =
-                    static_cast<size_t>(arrow_dataset->GetNumColumns() - 1);
+            // The table's Train part as training reads it (TOFIX242 2.4d, L10):
+            // the run's split, its label policy from the Train rows (a text
+            // label's classes, the class weights) and its role transform (the
+            // target form, the excluded columns, Normalize); the model's input
+            // is the features the batcher gives.
+            try {
+                auto part = BuildTrainPartBatcher(config, arrow_dataset, runtime_label.column, batch_size);
+                label_policy = part.label_policy;
+                batcher = std::move(part.batcher);
+                config.input_size = part.input_size;
                 config.input_shape = {config.input_size};
+            } catch (const std::exception& e) {
+                result.summary = std::string("Smoke Run could not read the labels: ") + e.what();
+                result.issues.push_back({IssueLevel::Error, -1, "ArrowDataset", result.summary,
+                                         errors::Data::MaterializationFailed});
+                return result;
             }
+            batcher_source = "prepared Arrow text";
         }
     }
 
@@ -296,17 +265,6 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
     }
 
     if (config.metric_sampling != MetricSampling::None) {
-        batcher->SetClassIndexLabelMode(true);
-    } else if (UsesScalarBinaryTargets(config.loss_type)) {
-        batcher->SetScalarLabelMode(true);
-    } else if (config.preprocessing.has_onehot &&
-               config.preprocessing.num_classes > 0) {
-        batcher->SetOneHotEncoding(config.preprocessing.num_classes);
-    } else if (config.output_size > 0) {
-        batcher->SetOneHotEncoding(config.output_size);
-    }
-
-    if (config.metric_sampling != MetricSampling::None) {
         // Same stacked pair / triplet batches as Train (TOFIX140 A5).
         auto source = std::move(batcher);
         batcher = std::make_unique<MetricBatchSampler>(
@@ -316,8 +274,10 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
     }
     batcher->SetBatchInspectionEnabled(true);
 
-    BuiltModel built = BuildSequentialFromConfig(config);
-    // Training mode, as a training run sets it (a frozen BatchNorm then runs on its kept statistics).
+    // The model training builds (a graph with branches runs by its plan), in
+    // training mode as a training run sets it (a frozen BatchNorm then runs on
+    // its kept statistics).
+    BuiltExecutableModel built = BuildExecutableFromConfig(config, label_policy.get());
     if (built.ok()) built.model->SetTraining(true);
     if (!built.ok() || !built.loss || !built.optimizer) {
         result.summary = built.error_message.empty()
@@ -328,6 +288,9 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
                                  errors::Training::ModelBuildFailed});
         return result;
     }
+    IExecutableModel& model = *built.model;
+    Loss& loss = *built.loss;
+    const OptimizerStepSettings step_settings = OptimizerStepSettingsFor(config);
 
     const int max_batches = std::max(
         1,
@@ -338,20 +301,27 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
     const gui::NodeType output_node_type = config.layers.empty()
         ? gui::NodeType::Dense
         : config.layers.back().type;
-    float loss_sum = 0.0f;
+    // The run's loss over its batches, weighed as a training pass weighs them.
+    MetricAccumulator::Totals run_totals;
 
-    for (int batch_index = 1; batch_index <= max_batches && !batcher->IsEpochComplete(); ++batch_index) {
+    // Each batch is one training step (TOFIX242 2.3e, training_pass.h): the
+    // forward, loss, backward and optimizer step a training run takes on a
+    // window of one batch; its loss and accuracy are read after it, the
+    // Smoke Run's per-batch report.
+    TrainingPassBatches batches(*batcher);
+    TrainingStepInput step;
+    for (int batch_index = 1; batch_index <= max_batches && !batches.Complete(); ++batch_index) {
         if (stop_requested()) {
             result.stopped = true;
             break;
         }
         const auto fetch_start = std::chrono::steady_clock::now();
-        Batch batch = batcher->GetNextBatch();
-        const float fetch_ms = std::chrono::duration<float, std::milli>(
-            std::chrono::steady_clock::now() - fetch_start).count();
-        if (!batch.IsValid()) {
+        if (!batches.Next(step)) {
             break;
         }
+        const Batch& batch = *step.batch;
+        const float fetch_ms = std::chrono::duration<float, std::milli>(
+            std::chrono::steady_clock::now() - fetch_start).count();
 
         result.samples_seen += static_cast<int>(batch.size);
         result.batches_seen++;
@@ -377,7 +347,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         result.traces.push_back(std::move(input_record));
 
         const auto forward_start = std::chrono::steady_clock::now();
-        Tensor predictions = built.model->Forward(batch.data);
+        Tensor predictions = ForwardStep(model, config, step);
         const float forward_ms = std::chrono::duration<float, std::milli>(
             std::chrono::steady_clock::now() - forward_start).count();
         const auto prediction_numerics = ScanDebugTensorNumerics(
@@ -393,11 +363,13 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         }
 
         const auto loss_start = std::chrono::steady_clock::now();
-        Tensor loss_tensor = built.loss->Forward(predictions, batch.labels);
+        PassMetrics batch_metrics(config, kNoTagLabels, false);
+        const Tensor loss_tensor = AddStepLoss(loss, predictions, step, batch_metrics, true);
+        batch_metrics.Read("SmokeRun::ReadBatchLoss", "SmokeRun::ReadBatchAccuracy");
         const float loss_ms = std::chrono::duration<float, std::milli>(
             std::chrono::steady_clock::now() - loss_start).count();
-        const float loss = ExtractLossScalar(loss_tensor);
-        const bool loss_ok = std::isfinite(loss);
+        const float batch_loss = batch_metrics.Loss(loss.GetReduction());
+        const bool loss_ok = batch_metrics.totals.finite && std::isfinite(batch_loss);
         if (!loss_ok) {
             result.issues.push_back({
                 IssueLevel::Error, model_node_id, "SmokeRun",
@@ -405,13 +377,11 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
                 errors::Training::TrainingExecutionFailed
             });
         } else {
-            loss_sum += loss;
+            run_totals.loss_sum += batch_metrics.totals.loss_sum;
+            run_totals.weight_sum += batch_metrics.totals.weight_sum;
         }
 
-        result.last_accuracy = Accuracy(
-            predictions, batch.labels,
-            ClassificationDecisionModeForLoss(config.loss_type, config.metric_mining),
-            config.pair_decision_threshold);
+        result.last_accuracy = batch_metrics.Accuracy();
 
         const auto shape_compatibility = CheckDebugPredictionTargetShapes(
             predictions.Shape(), batch.labels.Shape(), config.loss_type);
@@ -424,7 +394,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
                 (target_shape_mismatch ? "warning" : "ok"),
             ShapeOf(predictions), ShapeOf(loss_tensor));
         loss_record.payload["batch"] = batch_index;
-        loss_record.payload["loss"] = loss;
+        loss_record.payload["loss"] = batch_loss;
         loss_record.payload["accuracy"] = result.last_accuracy;
         loss_record.payload["predictions_have_non_finite"] = pred_bad;
         loss_record.payload["prediction_shape"] = predictions.Shape();
@@ -457,20 +427,18 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         }
 
         const auto backward_start = std::chrono::steady_clock::now();
-        Tensor grad = built.loss->Backward(predictions, batch.labels);
-        built.model->Backward(grad);
+        BackwardStep(model, loss, predictions, step);
         const float backward_ms = std::chrono::duration<float, std::milli>(
             std::chrono::steady_clock::now() - backward_start).count();
-        const auto optimizer_start = std::chrono::steady_clock::now();
-        built.model->UpdateParameters(built.optimizer.get());
-        const float optimizer_ms = std::chrono::duration<float, std::milli>(
-            std::chrono::steady_clock::now() - optimizer_start).count();
 
+        // The backward's gradients as they are (the debug view), before the
+        // step's penalty and clip.
+        auto gradients = model.GetGradients();
         size_t grad_count = 0;
         size_t zero_grad_count = 0;
         float max_grad_norm = 0.0f;
         DebugTensorNumericSummary gradient_numerics;
-        for (const auto& [name, tensor] : built.model->GetGradients()) {
+        for (const auto& [name, tensor] : gradients) {
             (void)name;
             const auto tensor_numerics = ScanDebugTensorNumerics(
                 tensor, gui::NodeType::Dense);
@@ -482,6 +450,11 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
                 zero_grad_count++;
             }
         }
+
+        const auto optimizer_start = std::chrono::steady_clock::now();
+        if (!gradients.empty()) ApplyOptimizerStep(model, *built.optimizer, gradients, step_settings);
+        const float optimizer_ms = std::chrono::duration<float, std::milli>(
+            std::chrono::steady_clock::now() - optimizer_start).count();
 
         const bool all_gradients_zero = grad_count > 0 && zero_grad_count >= grad_count;
         auto grad_record = MakeSmokeRecord(
@@ -521,9 +494,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         result.traces.push_back(std::move(grad_record));
     }
 
-    result.average_loss = result.batches_seen > 0
-        ? loss_sum / static_cast<float>(result.batches_seen)
-        : 0.0f;
+    result.average_loss = static_cast<float>(run_totals.Loss(loss.GetReduction()));
 
     const bool has_error = std::any_of(
         result.issues.begin(), result.issues.end(),

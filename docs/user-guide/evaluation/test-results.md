@@ -67,7 +67,11 @@ shown.
 | Comparison | The latest test beside the one before (**Train > Test > Compare Test Results...**). Shown for the latest test only. |
 
 Metric-learning tests have no Errors, Curves or Calibration sections.
-Class names come from the data: a Text Tokenizer's label keeps the names of
+Class names come from the data, for every kind of data Run Test reads: a
+text label column's classes (in memory, on disk, or a supplied Test
+dataset), numbers that were numbered from 0 (`1`, `2`, `3`), a sparse
+feature set's label names, image classes (with the names typed on the Data
+Input) and audio class folders. A Text Tokenizer's label keeps the names of
 its label column, so a sentiment model shows *Anxiety*, *Normal*,
 *Depression* instead of class numbers.
 

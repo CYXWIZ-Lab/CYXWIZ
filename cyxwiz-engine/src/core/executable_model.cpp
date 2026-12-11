@@ -15,6 +15,7 @@ SequentialExecutableModel::SequentialExecutableModel(std::shared_ptr<SequentialM
 }
 
 Tensor SequentialExecutableModel::Forward(const Tensor& input) {
+    ReadSequenceLengthsFromInput(input);
     if (dense_chains_) {
         if (!layer_forward_observer_ && !layer_backward_observer_) return dense_chains_->Forward(input);
         dense_chains_->NoteObserved();  // every layer below, where the observers see it

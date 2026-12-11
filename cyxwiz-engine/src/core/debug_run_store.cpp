@@ -193,6 +193,7 @@ DebugReplayCompiledConfigSummary CompiledConfigSummaryFromJson(
     config.val_ratio = j.value("val_ratio", 0.0f);
     config.test_ratio = j.value("test_ratio", 0.0f);
     config.stratified = j.value("stratified", false);
+    config.split_shuffle = j.value("split_shuffle", true);
     config.loss = j.value("loss", "");
     config.optimizer = j.value("optimizer", "");
     config.learning_rate = j.value("learning_rate", 0.0f);
@@ -404,6 +405,7 @@ DebugRunReplayCapsule MakeDebugRunReplayCapsule(
         compiled.val_ratio = config->val_ratio;
         compiled.test_ratio = config->test_ratio;
         compiled.stratified = config->stratified;
+        compiled.split_shuffle = config->dataset_roles.policy.shuffle;
         compiled.loss = config->GetLossName();
         compiled.optimizer = config->GetOptimizerName();
         compiled.learning_rate = config->learning_rate;
@@ -476,6 +478,7 @@ nlohmann::json DebugRunReplayCapsuleToJson(
             {"val_ratio", config.val_ratio},
             {"test_ratio", config.test_ratio},
             {"stratified", config.stratified},
+            {"split_shuffle", config.split_shuffle},
             {"loss", config.loss},
             {"optimizer", config.optimizer},
             {"learning_rate", config.learning_rate},

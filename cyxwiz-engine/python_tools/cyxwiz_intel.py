@@ -1,4 +1,4 @@
-"""Language intelligence for the CyxWiz Script Editor (TOFIX133 P3, decision D2).
+"""Language intelligence for the CyxWiz Script Editor.
 
 Runs in the Engine's own Python on a worker thread: Jedi for completion,
 hover, signature help and go to definition; pyflakes for problems. Jedi,

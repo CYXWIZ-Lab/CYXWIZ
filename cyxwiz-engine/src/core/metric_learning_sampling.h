@@ -54,15 +54,13 @@ public:
 
     Batch GetNextBatch() override;
     void Reset() override;
-    bool SetEpochShuffleSeed(uint64_t seed) override;
+    bool BeginEpoch(uint64_t seed) override;
     bool IsEpochComplete() const override { return source_->IsEpochComplete(); }
     size_t GetNumBatches() const override { return source_->GetNumBatches(); }
     size_t GetNumSamples() const override { return source_->GetNumSamples(); }
 
-    void SetNormalization(float mean, float std_dev) override { source_->SetNormalization(mean, std_dev); }
-    void SetOneHotEncoding(size_t num_classes) override { source_->SetOneHotEncoding(num_classes); }
-    void SetScalarLabelMode(bool enable) override { source_->SetScalarLabelMode(enable); }
-    void SetClassIndexLabelMode(bool enable) override { source_->SetClassIndexLabelMode(enable); }
+    void SetRoleTransform(const RoleTransform& transform) override { source_->SetRoleTransform(transform); }
+    const RoleTransform* GetRoleTransform() const override { return source_->GetRoleTransform(); }
     void SetFlatten(bool flatten) override { source_->SetFlatten(flatten); }
     void SetBatchInspectionEnabled(bool enable) override { source_->SetBatchInspectionEnabled(enable); }
     void SetDropLast(bool drop_last) override { source_->SetDropLast(drop_last); }
@@ -81,7 +79,7 @@ private:
     IBatcher* source_;
     MetricSampling sampling_;
     MetricMining mining_;
-    uint64_t epoch_key_;  // the constructor's seed, then each epoch's (SetEpochShuffleSeed)
+    uint64_t epoch_key_;  // the constructor's seed, then each epoch's (BeginEpoch)
     uint64_t batch_index_ = 0;
     size_t skipped_batches_ = 0;
     size_t rows_seen_ = 0;

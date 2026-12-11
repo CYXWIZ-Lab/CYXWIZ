@@ -6,6 +6,8 @@
 // Tokenizer's Tensor output feeding Data Split) shipped and no example with a
 // tokenizer compiled.
 
+#include "../src/core/code_export.h"
+#include "../src/core/error_codes.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_document.h"
@@ -14,6 +16,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -57,11 +60,20 @@ std::string Substitute(std::string value, const std::map<std::string, std::strin
     return value;
 }
 
-bool LoadTemplate(const fs::path& path, std::vector<gui::MLNode>& nodes, std::vector<gui::NodeLink>& links) {
+// `report`: a graph that does not load is a failure (false: it is skipped).
+bool LoadTemplate(const fs::path& path, std::vector<gui::MLNode>& nodes, std::vector<gui::NodeLink>& links,
+                  bool report = true) {
+    const auto Check = [report](bool condition, const std::string& message) {
+        if (report) ::Check(condition, message);
+    };
     std::ifstream in(path);
     if (!in) return false;
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    const json document = json::parse(text);
+    const json document = json::parse(text, nullptr, /*allow_exceptions=*/false);
+    if (document.is_discarded()) {
+        Check(false, path.filename().string() + ": not JSON");
+        return false;
+    }
     if (!document.contains("template")) {
         // A saved graph: read by the editor's own document loader.
         cyxwiz::GraphDocument graph;
@@ -100,6 +112,68 @@ bool LoadTemplate(const fs::path& path, std::vector<gui::MLNode>& nodes, std::ve
         links.push_back({next_link_id++, from.id, from.outputs[from_pin].id, to.id, to.inputs[to_pin].id});
     }
     return true;
+}
+
+// Every committed graph and pattern with a loss, against the loss / last-op
+// table (TOFIX242 2.7a, loss_prediction_form.h): none is refused or warned;
+// mnist_classifier's Softmax before Cross Entropy is left out with one Info.
+void CheckLossAgainstLastActivation(const fs::path& repo) {
+    const std::string form_code = cyxwiz::errors::Compiler::LossPredictionForm;
+    size_t with_loss = 0;
+    for (const fs::path& folder : {repo / "examples", repo / "cyxwiz-engine" / "resources",
+                                  repo / "cyxwiz-engine" / "tests" / "computation_truth" / "fixtures"}) {
+        if (!fs::exists(folder)) continue;
+        for (const auto& entry : fs::recursive_directory_iterator(folder)) {
+            if (!entry.is_regular_file() || entry.path().extension() != ".cyxgraph") continue;
+            std::vector<gui::MLNode> nodes;
+            std::vector<gui::NodeLink> links;
+            const std::string name = fs::relative(entry.path(), repo).generic_string();
+            try {
+                if (!LoadTemplate(entry.path(), nodes, links, /*report=*/false)) continue;
+            } catch (const std::exception&) {
+                continue;
+            }
+            const bool has_loss = std::any_of(nodes.begin(), nodes.end(), [](const gui::MLNode& node) {
+                return !node.outputs.empty() && node.outputs.front().type == gui::PinType::Loss;
+            });
+            if (!has_loss) continue;
+            ++with_loss;
+            cyxwiz::TrainingConfiguration config;
+            try {
+                config = cyxwiz::GraphCompiler{}.Compile(nodes, links, /*allow_unloaded_data=*/true);
+            } catch (const std::exception& e) {
+                Check(false, name + ": compile threw: " + e.what());
+                continue;
+            }
+            size_t infos = 0;
+            for (const auto& issue : config.issues) {
+                if (issue.error_code != form_code) continue;
+                if (issue.level == cyxwiz::IssueLevel::Info) {
+                    ++infos;
+                    continue;
+                }
+                Check(false, name + ": [" + issue.node_name + "] " + issue.message);
+            }
+            const bool mnist_classifier = entry.path().filename() == "mnist_classifier.cyxgraph";
+            if (mnist_classifier) {
+                // Its export trains the Engine's model (TOFIX242 2.7b): no
+                // softmax before nn.CrossEntropyLoss.
+                const std::string code =
+                    cyxwiz::ExportGraphCode(nodes, links, cyxwiz::CodeFramework::PyTorch).code;
+                // The model's forward is the last one (helper modules, such as
+                // the attention one with its own softmax, come first).
+                const size_t forward = code.rfind("def forward");
+                const size_t softmax = forward == std::string::npos ? forward : code.find("softmax", forward);
+                Check(code.find("nn.CrossEntropyLoss(") != std::string::npos && forward != std::string::npos &&
+                          softmax == std::string::npos,
+                      name + ": the PyTorch export's forward leaves the Softmax out, as the Engine does");
+            }
+            Check(infos == (mnist_classifier ? 1u : 0u),
+                  name + ": " + std::to_string(infos) + " left-out activation note(s)");
+        }
+    }
+    Check(with_loss >= 60, "the committed graphs with a loss were found (" + std::to_string(with_loss) + ")");
+    std::cout << with_loss << " committed graphs with a loss checked against their last activation\n";
 }
 
 }  // namespace
@@ -204,6 +278,7 @@ int main() {
         Check(!sample.empty() && fs::path(sample).is_relative(), std::string(starter) + ": names no repo-relative sample");
         Check(!sample.empty() && fs::exists(repo / sample), std::string(starter) + ": sample missing: " + sample);
     }
+    CheckLossAgainstLastActivation(repo);
     if (failures > 0) return 1;
     std::cout << "example graphs compile\n";
     return 0;

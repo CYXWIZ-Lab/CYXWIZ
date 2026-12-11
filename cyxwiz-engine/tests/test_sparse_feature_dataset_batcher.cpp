@@ -1,4 +1,5 @@
 #include "oracle/oracle_test.h"
+#include "role_transform_test_util.h"
 #include "core/prefetch_batcher.h"
 #include "core/sparse_feature_dataset.h"
 #include "core/sparse_feature_dataset_batcher.h"
@@ -59,8 +60,21 @@ void CheckNear(float actual, float expected, const std::string& message) {
 
 void TestDenseBatchAndLabelModes() {
     auto dataset = MakeDataset();
+    {
+        // A label is never read in a guessed form: no role transform, no batch.
+        cyxwiz::SparseFeatureDatasetBatcher unset(dataset, 2, false, 1.0f, true);
+        std::string refusal;
+        try {
+            (void)unset.GetNextBatch();
+        } catch (const std::exception& e) {
+            refusal = e.what();
+        }
+        Check(refusal.find("target form") != std::string::npos,
+              "a sparse batcher without a role transform refuses its first batch");
+    }
     cyxwiz::SparseFeatureDatasetBatcher batcher(
         dataset, 2, false, 1.0f, true);
+    batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     Check(batcher.GetNumSamples() == 6 && batcher.GetNumBatches() == 3,
           "full split shape mismatch");
     Check(batcher.GetDenseBatchMemoryEstimate().raw_output_bytes == 32 &&
@@ -87,10 +101,10 @@ void TestDenseBatchAndLabelModes() {
                   "float32 (CSR)",
           "sparse batch inspection truth mismatch");
     Check(batch.labels.Shape() == std::vector<size_t>({2}) &&
-              batch.labels.GetDataType() == cyxwiz::DataType::Float32,
-          "default label mode mismatch");
+              batch.labels.GetDataType() == cyxwiz::DataType::Int32,
+          "class-index label mode mismatch");
 
-    batcher.SetOneHotEncoding(2);
+    batcher.SetRoleTransform(cyxwiz::test::OneHotTargets(2));
     batcher.Reset();
     batch = batcher.GetNextBatch();
     Check(batch.labels.Shape() == std::vector<size_t>({2, 2}),
@@ -99,20 +113,20 @@ void TestDenseBatchAndLabelModes() {
     CheckNear(one_hot[0], 1.0f, "one-hot class zero mismatch");
     CheckNear(one_hot[1], 0.0f, "one-hot class one mismatch");
 
-    batcher.SetClassIndexLabelMode(true);
+    batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     batcher.Reset();
     batch = batcher.GetNextBatch();
     Check(batch.labels.GetDataType() == cyxwiz::DataType::Int32,
           "class-index labels must be int32");
 
-    batcher.SetScalarLabelMode(true);
+    batcher.SetRoleTransform(cyxwiz::test::FloatTargets());
     batcher.Reset();
     batch = batcher.GetNextBatch();
     Check(batch.labels.Shape() == std::vector<size_t>({2, 1}) &&
               batch.labels.GetDataType() == cyxwiz::DataType::Float32,
           "scalar label mode mismatch");
 
-    batcher.SetNormalization(1.0f, 2.0f);
+    batcher.SetRoleTransform(cyxwiz::test::Normalized(cyxwiz::test::FloatTargets(), 1.0f, 2.0f));
     batcher.Reset();
     batch = batcher.GetNextBatch();
     data = batch.data.ReadData<float>();
@@ -121,6 +135,8 @@ void TestDenseBatchAndLabelModes() {
 
     cyxwiz::SparseFeatureDatasetBatcher sparse_output(
         dataset, 2, false, 1.0f, true);
+
+    sparse_output.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     sparse_output.SetSparseFeatureOutput(true);
     auto sparse_batch = sparse_output.GetNextBatch();
     Check(sparse_batch.HasSparseFeatures(),
@@ -136,7 +152,10 @@ void TestDenseBatchAndLabelModes() {
 
     cyxwiz::SparseFeatureDatasetBatcher zero_mean_normalized(
         dataset, 2, false, 1.0f, true);
-    zero_mean_normalized.SetNormalization(0.0f, 2.0f);
+
+    zero_mean_normalized.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+    zero_mean_normalized.SetRoleTransform(
+        cyxwiz::test::Normalized(cyxwiz::test::ClassIndexTargets(), 0.0f, 2.0f));
     zero_mean_normalized.SetSparseFeatureOutput(true);
     sparse_batch = zero_mean_normalized.GetNextBatch();
     Check(sparse_batch.HasSparseFeatures() &&
@@ -146,7 +165,10 @@ void TestDenseBatchAndLabelModes() {
 
     cyxwiz::SparseFeatureDatasetBatcher nonzero_mean_normalized(
         dataset, 2, false, 1.0f, true);
-    nonzero_mean_normalized.SetNormalization(1.0f, 2.0f);
+
+    nonzero_mean_normalized.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+    nonzero_mean_normalized.SetRoleTransform(
+        cyxwiz::test::Normalized(cyxwiz::test::ClassIndexTargets(), 1.0f, 2.0f));
     nonzero_mean_normalized.SetSparseFeatureOutput(true);
     sparse_batch = nonzero_mean_normalized.GetNextBatch();
     Check(!sparse_batch.HasSparseFeatures() &&
@@ -158,16 +180,21 @@ void TestSplitsDropLastShuffleAndBalancing() {
     auto dataset = MakeDataset();
     cyxwiz::SparseFeatureDatasetBatcher train(
         dataset, 2, false, 0.5f, true, cyxwiz::BatcherPhase::Train, 0.33f);
+    train.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     cyxwiz::SparseFeatureDatasetBatcher val(
         dataset, 2, false, 0.5f, false, cyxwiz::BatcherPhase::Val, 0.33f);
+    val.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     cyxwiz::SparseFeatureDatasetBatcher test(
         dataset, 2, false, 0.5f, false, cyxwiz::BatcherPhase::Test, 0.33f);
+    test.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     Check(train.GetNumSamples() == 3 && val.GetNumSamples() == 1 &&
               test.GetNumSamples() == 2,
           "train/val/test split semantics mismatch");
 
     cyxwiz::SparseFeatureDatasetBatcher drop_last(
         dataset, 4, false, 1.0f, true);
+
+    drop_last.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     drop_last.SetDropLast(true);
     Check(drop_last.GetNumBatches() == 1, "drop-last batch count mismatch");
     Check(drop_last.GetNextBatch().size == 4 && drop_last.IsEpochComplete(),
@@ -176,9 +203,12 @@ void TestSplitsDropLastShuffleAndBalancing() {
     cyxwiz::SparseFeatureDatasetBatcher first(
         dataset, 3, true, 1.0f, true,
         cyxwiz::BatcherPhase::Train, 0.0f, 77);
+
+    first.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     cyxwiz::SparseFeatureDatasetBatcher second(
         dataset, 3, true, 1.0f, true,
         cyxwiz::BatcherPhase::Train, 0.0f, 77);
+    second.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     const auto first_batch = first.GetNextBatch();
     const auto second_batch = second.GetNextBatch();
     const auto* first_data = first_batch.data.ReadData<float>();
@@ -192,12 +222,15 @@ void TestSplitsDropLastShuffleAndBalancing() {
         dataset, 2, false, 1.0f, true,
         cyxwiz::BatcherPhase::Train, 0.0f, 42,
         true, "oversample", "max", 91);
+
+    oversample.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     Check(oversample.GetNumSamples() == 8,
           "oversampling should match the majority class");
     cyxwiz::SparseFeatureDatasetBatcher weighted(
         dataset, 2, false, 1.0f, true,
         cyxwiz::BatcherPhase::Train, 0.0f, 42,
         true, "weighted_sampler", "max", 91);
+    weighted.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     Check(weighted.GetNumSamples() == 6,
           "weighted sampling must preserve epoch length");
 
@@ -205,16 +238,18 @@ void TestSplitsDropLastShuffleAndBalancing() {
         dataset, 6, true, 0.5f, true,
         cyxwiz::BatcherPhase::Train, 0.25f, 123,
         false, "none", "max", 42, {}, true);
+
+    stratified.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     const auto stratified_batch = stratified.GetNextBatch();
     Check(stratified_batch.size == 3,
           "stratified train split size mismatch");
     const auto* stratified_labels =
-        stratified_batch.labels.ReadData<float>();
+        stratified_batch.labels.ReadData<int32_t>();
     size_t zeros = 0;
     size_t ones = 0;
     for (size_t row = 0; row < stratified_batch.size; ++row) {
-        zeros += stratified_labels[row] == 0.0f ? 1 : 0;
-        ones += stratified_labels[row] == 1.0f ? 1 : 0;
+        zeros += stratified_labels[row] == 0 ? 1 : 0;
+        ones += stratified_labels[row] == 1 ? 1 : 0;
     }
     Check(zeros == 2 && ones == 1,
           "stratified split must preserve per-class proportions");
@@ -232,6 +267,7 @@ void TestMemoryAndFailurePropagation() {
             dataset, 2, false, 1.0f, true,
             cyxwiz::BatcherPhase::Train, 0.0f, 42,
             false, "none", "max", 42, context);
+        batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     } catch (const std::length_error& error) {
         blocked = std::string(error.what()).find("hard limit") !=
             std::string::npos;
@@ -242,12 +278,16 @@ void TestMemoryAndFailurePropagation() {
         dataset, 2, false, 1.0f, true,
         cyxwiz::BatcherPhase::Train, 0.0f, 42,
         false, "none", "max", 42, context, false, false, true);
+
+    direct_sparse.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     Check(direct_sparse.GetNextBatch().HasSparseFeatures(),
           "direct sparse batches must not be blocked by dense memory limits");
 
     auto prefetched_source =
         std::make_shared<cyxwiz::SparseFeatureDatasetBatcher>(
             dataset, 2, false, 1.0f, true);
+
+    prefetched_source->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     cyxwiz::PrefetchBatcher sparse_prefetch(
         prefetched_source, 1, "sparse_direct");
     sparse_prefetch.SetSparseFeatureOutput(true);
@@ -257,6 +297,7 @@ void TestMemoryAndFailurePropagation() {
     auto null_labels = MakeDataset(true);
     cyxwiz::SparseFeatureDatasetBatcher failing(
         null_labels, 2, false, 1.0f, true);
+    failing.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     auto source = std::make_shared<cyxwiz::SparseFeatureDatasetBatcher>(
         std::move(failing));
     cyxwiz::PrefetchBatcher prefetch(source, 1, "sparse_failure");
@@ -284,6 +325,7 @@ void TestOneSplitForEveryPhase() {
     const auto rows_of = [&](bool shuffle, bool training, cyxwiz::BatcherPhase phase) {
         cyxwiz::SparseFeatureDatasetBatcher batcher(dataset, 1, shuffle, 0.5f, training, phase, 0.2f, 99, false,
                                                     "none", "max", 42, {}, false, false, false, rule);
+        batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         std::vector<int> sums;
         while (!batcher.IsEpochComplete()) {
             auto batch = batcher.GetNextBatch();
@@ -312,9 +354,11 @@ void TestPickedRows() {
     auto dataset = MakeDataset();
     const cyxwiz::SparseSplitRule rule{true, true, 17, 0.3f};
     const auto make = [&](bool training, cyxwiz::BatcherPhase phase) {
-        return std::make_unique<cyxwiz::SparseFeatureDatasetBatcher>(
+        auto batcher = std::make_unique<cyxwiz::SparseFeatureDatasetBatcher>(
             dataset, 1, false, 0.5f, training, phase, 0.2f, 99, false, "none", "max", 42,
             cyxwiz::MaterializationMemoryContext{}, false, false, false, rule);
+        batcher->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+        return batcher;
     };
     auto train = make(true, cyxwiz::BatcherPhase::Train);
     auto val = make(false, cyxwiz::BatcherPhase::Val);
@@ -328,7 +372,8 @@ void TestPickedRows() {
               "a sparse row is picked by number");
         const auto* data = picked->data.ReadData<float>();
         CheckNear(data[0] + data[1] + data[2] + data[3], row_sums[row], "a picked sparse row holds that row");
-        CheckNear(picked->labels.ReadData<float>()[0], labels[row], "a picked sparse row carries its label");
+        CheckNear(static_cast<float>(picked->labels.ReadData<int32_t>()[0]), labels[row],
+                  "a picked sparse row carries its label");
         int parts = 0;
         for (const auto* batcher : {train.get(), val.get(), test.get()}) {
             if (const auto part = batcher->SourceSamplePart(row)) {

@@ -8,12 +8,14 @@
 // Also: the compiler's refusals, and resume continuing the schedule.
 #include "oracle/training_oracle_test.h"
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/checkpoint_manifest.h"
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/execution_device_context.h"
 #include "../src/core/execution_device_preferences.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/sha256_digest.h"
 #include "../src/core/training_executor.h"
 #include "route_qualification_test_fixture.h"
 
@@ -191,6 +193,7 @@ cyxwiz::TrainingConfiguration CompileValid(const Graph& graph, const std::string
     config.train_ratio = 0.5f;
     config.val_ratio = 0.5f;
     config.test_ratio = 0.0f;
+    config.dataset_roles.policy.shuffle = false;  // the split in file order (it once followed config.shuffle)
     config.shuffle = false;
     config.num_workers = 0;
     config.save_best_checkpoint = false;
@@ -247,7 +250,7 @@ void CheckPyTorchCase(const json& c, const std::shared_ptr<cyxwiz::ArrowDataset>
     Check(cyxwiz::GetTrainingSchedulerCadence(*config.scheduler) == cyxwiz::TrainingSchedulerCadence::CompletedEpoch,
           name + ": stepped after each completed epoch");
 
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     const auto metrics = Train(executor, static_cast<int>(expected.size()));
     CheckCompleted(metrics, name);
     Check(metrics.learning_rate_history.size() == expected.size(), name + ": one learning rate per epoch");
@@ -311,7 +314,7 @@ void CheckPlateau(const std::shared_ptr<cyxwiz::ArrowDataset>& dataset) {
         "Reduce LR");
     Check(cyxwiz::GetTrainingSchedulerCadence(*config.scheduler) == cyxwiz::TrainingSchedulerCadence::ValidatedEpoch,
           "Reduce LR steps after validated epochs");
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     const auto metrics = Train(executor, 6);
     CheckCompleted(metrics, "Reduce LR");
     Check(metrics.val_loss_history.size() == 6 && metrics.learning_rate_history.size() == 6,
@@ -326,6 +329,53 @@ void CheckPlateau(const std::shared_ptr<cyxwiz::ArrowDataset>& dataset) {
     }
 }
 
+// A copy of a resume checkpoint as an older Engine wrote it (runtime schema
+// 1): runtime.json without runtime_schema_version, the scheduler inside it,
+// no scheduler, preparation or tokenizer payloads; the manifest published
+// again for the files.
+void CopyAsSchemaOne(const std::filesystem::path& from, const std::filesystem::path& to) {
+    namespace fs = std::filesystem;
+    fs::create_directories(to.parent_path());
+    fs::copy(from, to, fs::copy_options::recursive);
+    std::ifstream runtime_in(to / "runtime.json");
+    const json now = json::parse(runtime_in);
+    runtime_in.close();
+    if (!now.contains("runtime_schema_version")) return;  // written so already
+    std::ifstream scheduler_in(to / "scheduler.json");
+    const json scheduler = json::parse(scheduler_in);
+    scheduler_in.close();
+    const json older{{"completed_epoch", now["position"]["completed_epoch"]},
+                     {"total_epochs", now["plan"]["epochs"]},
+                     {"optimizer_step_count", now["position"]["optimizer_step"]},
+                     {"scheduler_step_count", now["position"]["scheduler_step"]},
+                     {"best_val_loss_set", false},
+                     {"best_val_loss", 0.0},
+                     {"epochs_without_improvement", 0},
+                     {"model_seed", now["rng"]["model_seed"]},
+                     {"dataloader_seed", now["rng"]["dataloader_seed"]},
+                     {"data_order_exact", now["data_order_exact"]},
+                     {"loss_history", now["histories"]["loss"]},
+                     {"learning_rate_history", now["histories"]["learning_rate"]},
+                     {"scheduler", scheduler}};
+    std::ofstream(to / "runtime.json", std::ios::binary | std::ios::trunc) << older.dump(2);
+    std::string error;
+    auto manifest = cyxwiz::LoadCheckpointManifestV2(to, error);
+    Check(manifest.has_value(), "the copied manifest reads: " + error);
+    std::vector<cyxwiz::CheckpointPayloadDescriptor> kept;
+    for (auto payload : manifest->payloads) {
+        const std::string kind = cyxwiz::ToString(payload.kind);
+        if (kind == "scheduler_state" || kind == "preparation_manifest" || kind == "tokenizer") continue;
+        if (kind == "runtime_state") {
+            payload.byte_size = fs::file_size(to / payload.relative_path);
+            Check(cyxwiz::Sha256File(to / payload.relative_path, payload.sha256, error), "runtime.json hashes");
+        }
+        kept.push_back(payload);
+    }
+    manifest->payloads = kept;
+    fs::remove(to / "manifest.json");
+    Check(cyxwiz::SaveCheckpointManifestV2Atomic(to, *manifest, error), "the copy's manifest publishes: " + error);
+}
+
 // Resume continues the node's schedule from the checkpoint: epochs 4-6 of a
 // resumed run give torch's rates for epochs 4-6.
 void CheckResume(const json& step_case, const std::shared_ptr<cyxwiz::ArrowDataset>& dataset,
@@ -333,13 +383,16 @@ void CheckResume(const json& step_case, const std::shared_ptr<cyxwiz::ArrowDatas
     const auto params = step_case.at("parameters").get<std::map<std::string, std::string>>();
     const auto expected = step_case.at("learning_rate_history").get<std::vector<double>>();
     const auto config = CompileValid(BuildGraph({Scheduler(gui::NodeType::StepLR, 11, params)}), "resume");
-    cyxwiz::TrainingResumeIdentity identity;
+    cyxwiz::RunIdentity identity;
     identity.run_id = "scheduler-node-resume";
+    identity.graph_json = "{}";
+    identity.dataset_manifest_json = "{}";
 
     std::map<int, std::filesystem::path> checkpoints;
     {
-        cyxwiz::TrainingExecutor first(config, dataset, "label");
-        first.EnableResumeCheckpoints(work_dir / "resume", identity, 10);
+        cyxwiz::TrainingExecutor first(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+        first.SetRunFolder(work_dir / "resume");
+        first.EnableResumeCheckpoints(identity, 10);
         first.SetResumeCheckpointCallback([&](const std::filesystem::path& path, int epoch, int) {
             checkpoints[epoch] = path;
         });
@@ -347,7 +400,21 @@ void CheckResume(const json& step_case, const std::shared_ptr<cyxwiz::ArrowDatas
     }
     Check(checkpoints.count(3) == 1, "a resume checkpoint after epoch 3");
 
-    cyxwiz::TrainingExecutor resumed(config, dataset, "label");
+    // A scheduled run's checkpoint declares everything an exact resume needs
+    // (TOFIX242 2.6b): the scheduler's state is its own payload. It was
+    // inside runtime.json, so the manifest read "not exact".
+    {
+        std::string error;
+        const auto manifest = cyxwiz::LoadCheckpointManifestV2(checkpoints.at(3), error);
+        Check(manifest.has_value(), "the checkpoint's manifest reads: " + error);
+        const auto validation = cyxwiz::ValidateCheckpointManifestV2(*manifest);
+        std::string missing;
+        for (const auto& item : validation.missing_exact_resume_state) missing += " [" + item + "]";
+        Check(validation.declares_exact_resume_state,
+              "a scheduled run's checkpoint declares an exact resume (missing:" + missing + ")");
+    }
+
+    cyxwiz::TrainingExecutor resumed(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     resumed.SetResumeFrom(checkpoints.at(3));
     const auto metrics = Train(resumed, 6);
     CheckCompleted(metrics, "the resumed run");
@@ -360,18 +427,33 @@ void CheckResume(const json& step_case, const std::shared_ptr<cyxwiz::ArrowDatas
                   "resumed rate after epoch " + std::to_string(i + 1) + " matches torch");
     }
 
+    // A checkpoint an older Engine wrote (runtime schema 1) is refused for
+    // resume, with the reason (TOFIX242 2.6b); it opens for testing only.
+    {
+        const auto older = work_dir / "older" / checkpoints.at(3).filename();
+        CopyAsSchemaOne(checkpoints.at(3), older);
+        cyxwiz::TrainingExecutor from_older(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+        from_older.SetResumeFrom(older);
+        const auto refused_older = Train(from_older, 6);
+        Check(refused_older.terminal_status == "failed" &&
+                  refused_older.terminal_reason.find("older Engine") != std::string::npos,
+              "a schema-1 resume checkpoint is refused, naming why: " + refused_older.terminal_status + ": " +
+                  refused_older.terminal_reason);
+    }
+
     // A checkpoint without scheduler state cannot continue a run that has one.
     std::map<int, std::filesystem::path> plain_checkpoints;
     {
         auto plain = CompileValid(BuildGraph({}), "no scheduler");
-        cyxwiz::TrainingExecutor first(plain, dataset, "label");
-        first.EnableResumeCheckpoints(work_dir / "plain", identity, 10);
+        cyxwiz::TrainingExecutor first(plain, cyxwiz::RunBatchers::Table(dataset, "label"));
+        first.SetRunFolder(work_dir / "plain");
+        first.EnableResumeCheckpoints(identity, 10);
         first.SetResumeCheckpointCallback([&](const std::filesystem::path& path, int epoch, int) {
             plain_checkpoints[epoch] = path;
         });
         CheckCompleted(Train(first, 1), "a run without a scheduler");
     }
-    cyxwiz::TrainingExecutor mismatched(config, dataset, "label");
+    cyxwiz::TrainingExecutor mismatched(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     mismatched.SetResumeFrom(plain_checkpoints.at(1));
     const auto refused = Train(mismatched, 3);
     Check(refused.terminal_status != "completed" &&

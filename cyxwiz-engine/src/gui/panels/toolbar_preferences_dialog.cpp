@@ -94,7 +94,7 @@ constexpr PreferencePage kPreferencePages[] = {
     {"Script Editor", ICON_FA_PEN, "STUDIO", "editor tab size whitespace syntax colours minimap word wrap indent line endings trim newline utf-8 files"},
     {"Python", ICON_FA_CODE, "STUDIO", "interpreter venv virtual environment packages pip startup script numpy pycyxwiz console commands"},
     {"Nodes panel", ICON_FA_CUBES, "STUDIO", "nodes grid list recent"},
-    {"Training", ICON_FA_GRADUATION_CAP, "TRAINING", "batchnorm frozen fine-tuning dashboard charts auto scale smooth log loss follow epochs"},
+    {"Training", ICON_FA_GRADUATION_CAP, "TRAINING", "batchnorm frozen fine-tuning resume checkpoints data loader dashboard charts auto scale smooth log loss follow epochs"},
     {"Search", ICON_FA_SLIDERS, "TRAINING", "hyperparameter search nas neural architecture trials grid random bayesian"},
     {"Studio Debugger", ICON_FA_BUG, "TRAINING", "debugger layer capture views"},
     {"Simulation", ICON_FA_WAVE_SQUARE, "TRAINING", "mujoco simulation viewport watch ppo policy stress test"},

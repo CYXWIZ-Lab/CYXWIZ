@@ -58,6 +58,16 @@ The result lists the file, its size, the parameters and layers, and the
 time, with **Show in folder**, **Export another** and **Close**. If the
 export fails, the reason is shown with **Try again**.
 
+A model trained on padded token rows (a Tokenizer's table, token tagging)
+whose layers read each row's length ([padded token
+rows](../../concepts/padded-token-rows.md)) keeps its pad id and those layers
+in the package. The inference server then reads each request row up to its
+length, as training did: from the request's `attention_mask` (its 1s first,
+then its 0s) or, without one, from the token ids up to the first pad id. A
+row with a token after its padding is refused with the row. A package
+written before this has no such entry and is served as it trained, without
+lengths.
+
 ## Open a model file's graph
 
 1. Choose **File > Open Model File...** (Ctrl+I).

@@ -17,7 +17,7 @@ related:
 
 Trainable self-attention over a sequence tensor.
 
-Connect one sequence tensor to Query. Studio uses it as query, key, and value. For attention over another sequence use the Cross Attention node; attention masks remain fail-closed. On a GPU its attention runs on the device's provider where one takes it. Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.
+Connect one sequence tensor to Query. Studio uses it as query, key, and value. For attention over another sequence use the Cross Attention node. On padded token rows the padded keys get no attention, as PyTorch's key_padding_mask (causal: as is_causal with it, so a padded position reads the row's real tokens only; not with a sliding window). On a GPU its attention runs on the device's provider where one takes it. Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.
 
 | | |
 | --- | --- |
@@ -49,7 +49,7 @@ Connect one sequence tensor to Query. Studio uses it as query, key, and value. F
 | Attention | Attention Heads | `num_heads` | Integer | `8` | `1-4096` | The run | Number of attention heads; embed_dim must divide evenly. Required. |
 | Regularization | Dropout | `dropout` | Number | `0.0` | `0.0-0.999` | The run | Attention dropout probability. |
 | Advanced | Use Bias | `use_bias` | On / off | `true` |   | The run | Enable bias in the attention projections. Advanced. |
-| Attention | Causal | `causal` | On / off | `false` |   | The run | Hide future positions (decoder / language-model attention). Off = bidirectional (encoder). |
+| Attention | Causal | `causal` | On / off | `false` |   | The run | Hide future positions (decoder / language-model attention). Off = bidirectional (encoder). On padded token rows the padded keys are hidden either way (causal with a sliding window: not hidden). |
 | Attention | Position Encoding | `position_encoding` | Choice | `none` | `none`, `rope`, `alibi` | The run | none (positions come from elsewhere), rope (rotary embedding on queries and keys) or alibi (linear distance penalty; needs causal). |
 | Attention | QK Norm | `qk_norm` | On / off | `false` |   | The run | Per-head RMSNorm of queries and keys before the scores (OLMo 2, Gemma 3, Qwen3). |
 | Attention | Key/Value Heads | `num_kv_heads` | Integer | `0` | `0-4096` | The run | Key/value heads for grouped-query attention; 0 = num_heads. Must divide num_heads. |

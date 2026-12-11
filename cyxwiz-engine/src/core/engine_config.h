@@ -152,6 +152,11 @@ struct TrainingDefaultsConfig {
     // What a new BatchNorm node does with its running statistics when it is
     // frozen: keep them (true) or keep updating them.
     bool frozen_batchnorm_keeps_statistics = true;
+    // The resume checkpoints a new Data Loader node keeps (its
+    // keep_resume_checkpoints; TOFIX242 2.6h, D6-14): 0 = none.
+    static constexpr int kMinKeepResumeCheckpoints = 0;
+    static constexpr int kMaxKeepResumeCheckpoints = 100;
+    int keep_resume_checkpoints = 1;
     bool operator==(const TrainingDefaultsConfig&) const = default;
 };
 

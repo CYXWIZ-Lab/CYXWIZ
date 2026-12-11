@@ -415,12 +415,14 @@ void NodeEditor::ShowToolbar() {
     const float arrow_w = ImGui::CalcTextSize(ICON_FA_CHEVRON_RIGHT).x + 2.0f * sp;
 
     // The run group at its widest, so the bar does not refold as a run's line grows.
-    const auto metrics = training_active ? training_mgr.GetCurrentMetrics() : cyxwiz::TrainingMetrics{};
+    const auto metrics = training_active ? training_mgr.GetLiveMetrics() : cyxwiz::TrainingRunLive{};
     const bool waiting_gpu = training_active && !metrics.waiting_for_gpu.empty();
     const char* pause_label = ICON_FA_PAUSE " Pause##run_pause";
     const char* resume_label = ICON_FA_PLAY " Resume##run_resume";
     const float pause_w = std::max(W(pause_label), W(resume_label)) + sp;
     const float stop_w = W(ICON_FA_STOP " Stop##run_stop") + sp;
+    // A training run's Stop has its options beside it (Stop and keep a checkpoint)
+    const float stop_options_w = training_active ? W(ICON_FA_CHEVRON_DOWN "##run_stop_options") + sp : 0.0f;
     const float spinner_w = ImGui::CalcTextSize(ICON_FA_SPINNER " ").x;
     const std::string rl_widest = std::max(rl_status_, std::string("PPO update 0000 \xC2\xB7 0,000,000 steps \xC2\xB7 OpenCL"),
                                            [](const std::string& a, const std::string& b) { return a.size() < b.size(); });
@@ -428,8 +430,9 @@ void NodeEditor::ShowToolbar() {
     w.graph = W(chip);
     w.graph_icon = W(chip_icon);
     if (training_active) {
-        w.run = spinner_w + ImGui::CalcTextSize("Paused at epoch 0000 / 0000").x + sp + pause_w + stop_w;
-        w.run_compact = spinner_w + ImGui::CalcTextSize("Paused 0000 / 0000").x + sp + pause_w + stop_w;
+        w.run = spinner_w + ImGui::CalcTextSize("Paused at epoch 0000 / 0000").x + sp + pause_w + stop_w + stop_options_w;
+        w.run_compact =
+            spinner_w + ImGui::CalcTextSize("Paused 0000 / 0000").x + sp + pause_w + stop_w + stop_options_w;
     } else if (rl_active) {
         w.run = spinner_w + ImGui::CalcTextSize((rl_widest + " \xC2\xB7 Paused").c_str()).x + sp + pause_w + stop_w;
         w.run_compact = spinner_w + ImGui::CalcTextSize("Update 0000 \xC2\xB7 Paused").x + sp + pause_w + stop_w;
@@ -803,7 +806,27 @@ void NodeEditor::ShowToolbar() {
             if (training_active) training_mgr.StopTraining();
             else StopRLTraining();
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip(training_active ? "Stop training" : "Stop RL training");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(training_active ? "Stop training (the last epoch-end checkpoint stays)" : "Stop RL training");
+        if (training_active) {
+            // Stop's options (Unreal's Play options): keep a checkpoint where it stops.
+            ImGui::SameLine(0.0f, 2.0f);
+            if (ui::GhostButton(ICON_FA_CHEVRON_DOWN "##run_stop_options")) ImGui::OpenPopup("##run_stop_menu");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stop options");
+            if (ImGui::BeginPopup("##run_stop_menu")) {
+                if (ImGui::MenuItem(ICON_FA_STOP " Stop")) training_mgr.StopTraining();
+                ui::Tooltip("Stops at the next batch. The run's last epoch-end resume checkpoint stays.");
+                const bool keeps = training_mgr.RunKeepsCheckpoints();
+                if (ImGui::MenuItem(ICON_FA_FLOPPY_DISK " Stop and keep a checkpoint", nullptr, false, keeps))
+                    training_mgr.StopTrainingWithCheckpoint();
+                ui::Tooltip(keeps ? "Saves a resume checkpoint where the run stops (the batch it is on), then stops. "
+                                    "Train > Resume a run... continues it from there. Between two steps of a "
+                                    "gradient accumulation nothing is saved: it continues from the newest one."
+                                  : "This run keeps no resume checkpoints: its Data Loader's Keep resume checkpoints "
+                                    "is 0.");
+                ImGui::EndPopup();
+            }
+        }
     } else {
         if (ui::PrimaryButton(ICON_FA_PLAY " Train", train.enabled, train.disabled_reason.c_str(), ui::ButtonSize::Small)) {
             spdlog::info("NodeEditor: Starting training from graph");

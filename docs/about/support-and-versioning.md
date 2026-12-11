@@ -31,7 +31,7 @@ and the plugin API can still change between releases.
 - **GPU packs** have their own revisions inside a release. The installer
   shows **Update available** when a newer signed pack exists; see
   [Update or uninstall](../install/update-and-uninstall.md).
-- **The plugin API** has its own version (for example plugin API 1.5). A
+- **The plugin API** has its own version (for example plugin API 1.6). A
   plugin must be built for the Engine that loads it: the Engine refuses a
   plugin built differently.
 

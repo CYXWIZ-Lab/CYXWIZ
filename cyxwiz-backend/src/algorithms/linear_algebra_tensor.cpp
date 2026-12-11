@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <arrayfire.h>
+#include "arrayfire_matmul.h"
 
 // Undefine Windows macros that conflict with std::min/max
 #ifdef min
@@ -60,7 +61,7 @@ TensorResult LinearAlgebra::Multiply(const Tensor& A, const Tensor& B) {
         aA = Floating(aA);
         aB = Floating(aB);
 
-        af::array aC = af::matmul(aA, aB);
+        af::array aC = cyxwiz::DeviceMatMul(aA, aB);
         aC.eval();
         result.tensor = Tensor::FromArrayRowMajor2D(aC);
         result.success = true;

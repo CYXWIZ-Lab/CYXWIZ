@@ -4,6 +4,8 @@
 #include "../src/core/code_export.h"
 #include "../src/core/graph_node_factory.h"
 
+#include <algorithm>
+#include <cctype>
 #include <iostream>
 #include <map>
 #include <regex>
@@ -171,6 +173,37 @@ void CheckRecurrentAndLoss() {
               name + " without return_sequences: the last time step goes on");
         Check(!Contains(PyTorchOf(Recurrent(type, "true", gui::NodeType::MSELoss)), last_step),
               name + " with return_sequences: the whole sequence goes on");
+        // Bidirectional: forward after the last step, reverse after the first
+        // (PyTorch's h_n[-2], h_n[-1]), as the Engine's module gives.
+        Graph bi = Recurrent(type, "false", gui::NodeType::MSELoss);
+        bi.nodes[1].parameters["bidirectional"] = "true";
+        const std::string bi_code = PyTorchOf(bi);
+        Check(Contains(bi_code, "x = torch.cat([h_n[-2], h_n[-1]], dim=1)  # return_sequences=false: forward after "
+                                "the last step, reverse after the first") &&
+                  !Contains(bi_code, last_step),
+              name + " bidirectional without return_sequences: the forward last step and the reverse first step");
+
+        // PyCyxWiz: cx.LSTM / GRU / RNN return every step; the layer runs in
+        // forward() and the Engine's final step follows, and the head after
+        // it is the next layer (the recurrent layer was skipped in forward(),
+        // so the head called the recurrent layer's object).
+        const auto pycyxwiz = [](const Graph& g) {
+            return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyCyxWiz).code;
+        };
+        const std::string cx_last = pycyxwiz(Recurrent(type, "false", gui::NodeType::MSELoss));
+        Check(Contains(cx_last, "= self.layer0.forward(") && Contains(cx_last, "= self.layer1.forward(") &&
+                  Contains(cx_last, ".shape()[1] - 1, ") &&
+                  Contains(cx_last, ".squeeze(1)  # return_sequences=false: the last time step"),
+              name + " PyCyxWiz without return_sequences: the layer runs, then its last step, then the head");
+        const std::string cx_all = pycyxwiz(Recurrent(type, "true", gui::NodeType::MSELoss));
+        Check(Contains(cx_all, "= self.layer0.forward(") && Contains(cx_all, "= self.layer1.forward(") &&
+                  !Contains(cx_all, "# return_sequences=false"),
+              name + " PyCyxWiz with return_sequences: every step goes on");
+        const std::string cx_bi = pycyxwiz(bi);
+        Check(Contains(cx_bi, ".slice(2, 0, 5).slice(1, ") &&
+                  Contains(cx_bi, ".slice(2, 5, 2 * 5).slice(1, 0, 1).squeeze(1)], 1)  # return_sequences=false: "
+                                  "forward after the last step, reverse after the first"),
+              name + " PyCyxWiz bidirectional: the forward half's last step joined with the reverse half's first");
     }
 
     const std::string mse = PyTorchOf(Recurrent(gui::NodeType::GRU, "false", gui::NodeType::MSELoss));
@@ -269,7 +302,7 @@ void CheckWidthsAndNoModel() {
     Check(Contains(rnn_code, "nn.RNN(input_size=3, hidden_size=4,"),
           "recurrent input_size from the data's shape: [steps, features]");
     Check(Contains(rnn_code, "nonlinearity='tanh'"), "an RNN's activation in the case torch takes");
-    Check(Contains(rnn_code, "bidirectional=True)"), "a bidirectional RNN stays bidirectional");
+    Check(Contains(rnn_code, "bidirectional=True, dropout=0.0)"), "a bidirectional RNN stays bidirectional, its dropout written");
 
     Graph analysis;
     const int table = analysis.Add(gui::NodeType::DataInput, "Table", {{"shape", "[4]"}});
@@ -617,6 +650,118 @@ void CheckSplitAndChainOnlyExports() {
     }
 }
 
+// The activation the loss applies itself (TOFIX242 2.7b, G1): the Engine
+// leaves the last Softmax before Cross Entropy (and the last Sigmoid before
+// BCE with Logits) out of the trained model, and every export leaves it out
+// too, so the script trains the Engine's model (it trained a double softmax).
+Graph WithLastActivation(gui::NodeType activation, gui::NodeType loss_type, const std::string& units, bool branched,
+                         bool output_node = false) {
+    Graph g;
+    const int data = g.Add(gui::NodeType::DataInput, "Data", {{"shape", "[8]"}});
+    int last = g.Add(gui::NodeType::Dense, "Hidden", {{"units", "16"}});
+    g.Connect(data, last);
+    if (branched) {
+        const int side = g.Add(gui::NodeType::Dense, "Side", {{"units", "16"}});
+        const int add = g.Add(gui::NodeType::Add, "Sum");
+        g.Connect(data, side);
+        g.Connect(last, add, 0, 0);
+        g.Connect(side, add, 0, 1);
+        last = add;
+    }
+    const int head = g.Add(gui::NodeType::Dense, "Head", {{"units", units}});
+    const int act = g.Add(activation, "Last activation");
+    const int loss = g.Add(loss_type, "Loss");
+    const int opt = g.Add(gui::NodeType::Adam, "Adam");
+    g.Connect(last, head);
+    g.Connect(head, act);
+    g.Connect(act, loss);
+    g.Connect(loss, opt);
+    if (output_node) {
+        // As the committed graphs place it: after the optimizer, a marker.
+        const int out = g.Add(gui::NodeType::Output, "Output");
+        g.Connect(opt, out);
+    }
+    return g;
+}
+
+void CheckLeftOutActivation() {
+    // The model's forward: the last one (helper modules come before the model).
+    const auto forward = [](const std::string& code) {
+        const size_t at = code.rfind("def forward");
+        return at == std::string::npos ? std::string() : code.substr(at, code.find("\n\n", at) - at);
+    };
+    const Graph ce = WithLastActivation(gui::NodeType::Softmax, gui::NodeType::CrossEntropyLoss, "3", false);
+    const std::string torch = cyxwiz::ExportGraphCode(ce.nodes, ce.links, cyxwiz::CodeFramework::PyTorch).code;
+    Check(Contains(torch, "nn.CrossEntropyLoss(") && !Contains(forward(torch), "softmax"),
+          "PyTorch: no softmax before nn.CrossEntropyLoss (the Engine leaves it out)");
+    const std::string tf = cyxwiz::ExportGraphCode(ce.nodes, ce.links, cyxwiz::CodeFramework::TensorFlow).code;
+    // TensorFlow and Keras: the cross-entropy then takes raw scores
+    // (from_logits=True); before, it took the Softmax's probabilities.
+    Check(!Contains(tf, "softmax") && Contains(tf, "SparseCategoricalCrossentropy(from_logits=True)"),
+          "TensorFlow: no softmax before the cross-entropy, which takes the raw scores");
+    std::string keras = cyxwiz::ExportGraphCode(ce.nodes, ce.links, cyxwiz::CodeFramework::Keras).code;
+    std::transform(keras.begin(), keras.end(), keras.begin(), [](unsigned char c) { return std::tolower(c); });
+    Check(Contains(keras, "dense(") && !Contains(keras, "softmax") &&
+              Contains(keras, "sparsecategoricalcrossentropy(from_logits=true)"),
+          "Keras: no softmax before the cross-entropy, which takes the raw scores");
+    const std::string cx = cyxwiz::ExportGraphCode(ce.nodes, ce.links, cyxwiz::CodeFramework::PyCyxWiz).code;
+    Check(!Contains(cx, "softmax"), "PyCyxWiz: no softmax before the cross-entropy");
+
+    const Graph bce = WithLastActivation(gui::NodeType::Sigmoid, gui::NodeType::BCEWithLogits, "1", false);
+    const std::string bce_torch = cyxwiz::ExportGraphCode(bce.nodes, bce.links, cyxwiz::CodeFramework::PyTorch).code;
+    Check(Contains(bce_torch, "nn.BCEWithLogitsLoss(") && !Contains(forward(bce_torch), "sigmoid"),
+          "PyTorch: no sigmoid before nn.BCEWithLogitsLoss");
+
+    // A Sigmoid before BCE Loss is the model's: it stays.
+    const Graph probs = WithLastActivation(gui::NodeType::Sigmoid, gui::NodeType::BCELoss, "1", false);
+    const std::string probs_torch = cyxwiz::ExportGraphCode(probs.nodes, probs.links, cyxwiz::CodeFramework::PyTorch).code;
+    Check(Contains(forward(probs_torch), "sigmoid"), "PyTorch: a Sigmoid before BCE Loss stays");
+
+    // Branches: the loss reads the head the Softmax read.
+    const Graph branched = WithLastActivation(gui::NodeType::Softmax, gui::NodeType::CrossEntropyLoss, "3", true);
+    const std::string branched_torch =
+        cyxwiz::ExportGraphCode(branched.nodes, branched.links, cyxwiz::CodeFramework::PyTorch).code;
+    Check(!Contains(forward(branched_torch), "softmax") && !Contains(branched_torch, "straight chain"),
+          "PyTorch with branches: no softmax, the head's scores go to the loss");
+
+    // An Output node is a marker in every export: no layer of its own, so no
+    // second softmax and no extra Dense before the cross-entropy that takes
+    // raw scores (Keras wrote Dense(10, activation='softmax') for it).
+    const Graph with_output =
+        WithLastActivation(gui::NodeType::Softmax, gui::NodeType::CrossEntropyLoss, "3", false, true);
+    const auto lower = [](std::string text) {
+        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+        return text;
+    };
+    const std::string out_keras =
+        lower(cyxwiz::ExportGraphCode(with_output.nodes, with_output.links, cyxwiz::CodeFramework::Keras).code);
+    Check(!Contains(out_keras, "softmax") && !Contains(out_keras, "dense(10") && Contains(out_keras, "dense(3)") &&
+              Contains(out_keras, "sparsecategoricalcrossentropy(from_logits=true)"),
+          "Keras with an Output node: no layer for the Output, no softmax, the head's 3 scores to the loss");
+    const std::string out_tf =
+        lower(cyxwiz::ExportGraphCode(with_output.nodes, with_output.links, cyxwiz::CodeFramework::TensorFlow).code);
+    Check(!Contains(out_tf, "softmax") && !Contains(out_tf, "dense(10"),
+          "TensorFlow with an Output node: no layer for the Output, no softmax");
+    const std::string out_torch =
+        cyxwiz::ExportGraphCode(with_output.nodes, with_output.links, cyxwiz::CodeFramework::PyTorch).code;
+    Check(Contains(out_torch, "nn.CrossEntropyLoss(") && !Contains(forward(out_torch), "softmax") &&
+              !Contains(out_torch, "Linear(10)") && !Contains(out_torch, ", 10, bias"),
+          "PyTorch with an Output node: no layer for the Output, no softmax");
+    const std::string out_cx =
+        lower(cyxwiz::ExportGraphCode(with_output.nodes, with_output.links, cyxwiz::CodeFramework::PyCyxWiz).code);
+    Check(!Contains(out_cx, "softmax") && !Contains(out_cx, "out_features=10"),
+          "PyCyxWiz with an Output node: no layer for the Output, no softmax");
+
+    // A caller that compiled the graph passes the left-out node; the export
+    // then takes it as given and does not compile again (here: none left out,
+    // so the Softmax stays).
+    cyxwiz::CodeExportOptions compiled;
+    compiled.output_activation_left_out_node_id = -1;
+    Check(Contains(forward(cyxwiz::ExportGraphCode(ce.nodes, ce.links, cyxwiz::CodeFramework::PyTorch, compiled).code),
+                   "softmax"),
+          "the export takes the caller's compiled left-out node (-1: the Softmax stays)");
+}
+
 // Cyx Transformer Decoder (TOFIX124): with repeat > 1 the PyTorch export
 // defines RepeatedDecoderBlock and wraps the block in it; norms_biases_embeddings
 // keeps its step embedding out of decay (E7); pycyxwiz gets repeat and
@@ -671,6 +816,7 @@ int main() {
         CheckWidthsAndNoModel();
         CheckPoolsAndUnwrittenLayers();
         CheckSplitAndChainOnlyExports();
+        CheckLeftOutActivation();
         CheckCyxTransformerDecoder();
     } catch (const std::exception& e) {
         std::cout << "  FAIL exception: " << e.what() << "\n";

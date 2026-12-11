@@ -28,7 +28,7 @@ Focal loss for imbalanced multiclass classification logits.
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Logits** | Tensor | Yes | 1 | Class logits [N,C] |
+| **Logits** | Tensor | Yes | 1 | Raw class scores (logits) [N,C]. Focal Loss applies softmax itself: a Softmax right before it is left out of the trained model (the compile report says so on the Softmax), and a Sigmoid before it is warned. At least two outputs |
 | **Labels** | Labels | Yes | 1 | Class labels [N] |
 
 ## Outputs

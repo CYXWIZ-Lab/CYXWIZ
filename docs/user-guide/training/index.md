@@ -60,6 +60,8 @@ Set up how the model learns:
 
 - [Losses and optimizers](losses-and-optimizers.md): which loss for which
   task, the optimizers and their schedules.
+- [How training reads the label](labels-and-targets.md): the label column,
+  classes and targets for each loss.
 - [Train on unbalanced classes](class-imbalance.md): class weights and
   balanced batches.
 - [Learning-rate schedulers](../../reference/nodes/categories/training.md#learning-rate-schedulers),

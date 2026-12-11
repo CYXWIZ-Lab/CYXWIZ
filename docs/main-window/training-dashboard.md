@@ -36,18 +36,25 @@ The first card says what the run is doing, in plain words.
   *Early stopped*, *Stopped*, *Failed*, *Preparation failed*, *Model loaded*
   (a checkpoint loaded for testing) or *Idle*. Next to it: "Epoch 6 of 10 ·
   batch 10 of 12" while it trains, "All 10 epochs in 2.2s" when it is done,
-  or "7 of 10 epochs in 1.5s, stopped during epoch 8".
+  or "7 of 10 epochs in 1.5s, stopped during epoch 8". A run continued with
+  **Train > Resume a run...** timed only the part after its checkpoint, and
+  says which epochs that covers: "All 10 epochs (resumed after epoch 6;
+  epochs 7-10 in 1.4s)".
 - **Pause** / **Resume** and **Stop** while a run trains; no **Pause**
   while it waits for the GPU (it has not started; a run paused before its
-  wait keeps **Resume**). Stop ends the run
-  at the next batch and keeps the model as it is. **More** holds **Export
-  metrics (CSV)...**, **Export runs (CSV)...** and **Clear all...** (see
+  wait keeps **Resume**). Stop ends the run at the next batch and keeps the
+  model as it is. **More** holds **Stop and keep a checkpoint** while a run
+  trains (a resume checkpoint at the batch it is on, then the stop; greyed
+  when the Data Loader keeps no resume checkpoints), **Export metrics
+  (CSV)...**, **Export runs (CSV)...** and **Clear all...** (see
   [Exports and clearing](#exports-and-clearing)).
 - The bar shows the share of all epochs done (hover for the percentage).
 - **Where it runs**: "Runs on the CPU (ArrayFire CPU) · compatibility policy",
   or a GPU with its name ("CUDA (GeForce GTX 1050 Ti) · strict policy"). When
   the chosen GPU failed its check and the run moved to the CPU, the line says
-  so. Hover it for the backend and device codes. Once the run has ended, the
+  so. A resumed run adds "resumed after epoch 6, exact" (or "not exact";
+  hover for why, also under **Run details > Resumed**). Hover it for the
+  backend and device codes. Once the run has ended, the
   **Expected path** row under **Run details > Where it ran** says whether each part of the run took
   the path expected on the device, and why when one did not: see
   [The expected compute path and Strict + path](../concepts/expected-compute-path.md).
@@ -61,7 +68,10 @@ The first card says what the run is doing, in plain words.
 - **When it ends**:
   - how it ended: "Finished: every epoch ran.", "Stopped early: the
     validation loss did not improve for 3 epochs.", "Stopped: you stopped
-    the run before its last epoch." or "Failed:" with the reason;
+    the run before its last epoch." or "Failed:" with the reason; a run
+    continued with **Train > Resume a run...** that this graph cannot
+    continue says "Not resumed:" with the reason ("Not resumed: the batch
+    size is 32; the checkpoint's run trained with 64.");
   - a run refused for missing values (empty cells or NaN it met while it
     read the data) says so, and the card under it offers the same fix as the
     Cannot-start-training report (Fill these columns, Drop these rows, Drop
@@ -70,7 +80,12 @@ The first card says what the run is doing, in plain words.
     [Fix missing values before training](../user-guide/graph-editor/fix-missing-values.md));
   - the active model, the one the Engine keeps for testing and export: "the
     best validation checkpoint, epoch 10 (validation loss 0.2554, accuracy
-    92.61%)", or "the final state of the run" when no checkpoint was kept;
+    92.61%)", or "the final state of the run" when no checkpoint was kept.
+    The best is put back whole: its weights with the optimizer and the
+    learning rate schedule as they were at that epoch, so training on from it
+    continues from the best epoch, not from the last one. A run continued
+    from a resume checkpoint ends on the best of the whole run, the epochs
+    before the stop included;
   - the held-out test, when the split has test rows: "Held-out test:
     accuracy 94.15%, loss 0.2220 (188 rows the model never saw)". A
     regression run shows the loss and the mean absolute error.
@@ -106,13 +121,19 @@ validation loss and accuracy, each with its change since the epoch before and
 its best epoch. While the next epoch runs, the training cards add the latest
 batches as a second figure. The validation loss card says how far it is from
 the training loss at the same epoch. The last card is the time left while the
-run trains (with the samples per second) and the total time once it is done.
+run trains (with the samples per second, timed over the training pass without
+its validation) and the total time once it is done.
 
 ## The charts
 
 **Loss** and **Accuracy** (and **Metrics** for a run that reports others)
 show every recorded point: inside each epoch and at its end. The epoch axis
-covers the planned epochs from the start of the run.
+covers the planned epochs from the start of the run. A run continued with
+**Train > Resume a run...** first draws the epochs it had finished before it
+stopped (each epoch's training and validation figures from its checkpoint),
+then goes on from the epoch it stopped in; the points inside the epochs
+before the stop are not kept. See
+[Continue a stopped run](../user-guide/training/checkpoints-and-early-stopping.md#continue-a-stopped-run).
 
 - Over the dashboard the mouse wheel scrolls it, charts included; hold
   **Ctrl** and turn the wheel to zoom a chart (over an axis: that axis only).

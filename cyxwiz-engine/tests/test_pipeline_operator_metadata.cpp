@@ -585,7 +585,7 @@ void CheckPropertyTruthInventory(cyxwiz::NodeMetadataRegistry& metadata) {
     const auto& specialized =
         gui::properties_truth::SpecializedTruthCoverageNodeTypes();
     Check(!specialized.empty(),
-          "tofix48 specialized truth coverage inventory should not be empty");
+          "the specialized truth coverage inventory should not be empty");
 
     for (const auto type : specialized) {
         const auto* meta = metadata.GetMetadata(type);
@@ -808,7 +808,7 @@ void CheckPropertyTruthInventory(cyxwiz::NodeMetadataRegistry& metadata) {
     };
     for (const auto type : expected_specialized) {
         Check(ContainsNodeType(specialized, type),
-              "tofix48 baseline specialized coverage missing node: " +
+              "the baseline specialized coverage misses node: " +
                   TypeId(type));
     }
 
@@ -1883,13 +1883,16 @@ void CheckImplementedRecurrentConfigurationContract(
 
     auto recurrent_dropout = supported;
     recurrent_dropout["dropout"] = "0.2";
+    auto bad_dropout = supported;
+    bad_dropout["dropout"] = "1";
     for (const auto type : {gui::NodeType::LSTM, gui::NodeType::GRU,
                             gui::NodeType::RNN}) {
+        Check(!cyxwiz::ResolvePipelineUnsupportedSequentialModelConfigurationReason(type, recurrent_dropout),
+              "recurrent dropout 0.2 is supported (between stacked layers): " + TypeId(type));
         const auto reason =
-            cyxwiz::ResolvePipelineUnsupportedSequentialModelConfigurationReason(
-                type, recurrent_dropout);
-        Check(reason && reason->find("not wired") != std::string::npos,
-              "nonzero recurrent dropout must fail closed: " + TypeId(type));
+            cyxwiz::ResolvePipelineUnsupportedSequentialModelConfigurationReason(type, bad_dropout);
+        Check(reason && reason->find("from 0 up to (not including) 1") != std::string::npos,
+              "recurrent dropout 1 must fail closed: " + TypeId(type));
     }
 }
 

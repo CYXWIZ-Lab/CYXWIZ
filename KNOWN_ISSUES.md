@@ -37,13 +37,6 @@ Last updated: 2026-12-10.
 - **GPUs without float64 compute analysis in float32** (for example Intel Iris Xe). Results agree
   with the references to float32 precision. For float64, use NVIDIA CUDA or OpenCL, or the CPU.
 
-## Training
-
-- **A graph with a BatchNorm stops after some epochs on NVIDIA OpenCL** ("BatchNormModule::Forward
-  failed on the ArrayFire device", a `ptxas` "Kernel parameter size" message; seen on a GeForce
-  GTX 1050 Ti). This version fixes the cause found, not yet confirmed on that GPU; until it is,
-  train such a graph on the CPU route (File > Preferences... > Devices).
-
 ## Text
 
 - **Right-to-left text is joined only in the dashboard and plots.** Read Arabic values in a
@@ -53,8 +46,11 @@ Last updated: 2026-12-10.
 
 - **TensorFlow, Keras and PyCyxWiz code can describe a different network than the graph** (the Code
   button): some layers are left out or written with fixed settings, and the training uses Adam and
-  cross-entropy. Export PyTorch where you can and compare the exported layers with the graph. The
-  full list is in the documentation's known issues.
+  a cross-entropy on raw scores whatever the graph's loss node is (TensorFlow and Keras also an
+  input shape of 784), so a regression (MSE, L1, Huber) or binary (BCE) graph gets the wrong loss.
+  Set the loss, optimizer and input shape in the exported script, or export PyTorch, which writes
+  the graph's own loss, optimizer and scheduler. The full list is in the documentation's known
+  issues.
 - **PyCyxWiz code's training loop does not run** (it calls names pycyxwiz does not have). Keep the
   exported model and write the loop as the Python library's training-loop guide shows.
 

@@ -982,7 +982,7 @@ Learned absolute position embeddings (GPT-2): output = input + P[0:seq_len].
 
 ## LSTMModule
 
-`class cyxwiz::LSTMModule : public cyxwiz::Module`
+`class cyxwiz::LSTMModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
 
 Wrapper for LSTMLayer — recurrent sequence processor.
 
@@ -995,7 +995,7 @@ The underlying `cyxwizLSTMLayer` always returns the full sequence output; this w
 
 For `Backward` with `return_sequences=false`, the incoming `[batch, hidden]` gradient is re-expanded to `[batch, seq_len, hidden]` with zeros everywhere except the last timestep — which is the correct dL/d(full_output) because only the last timestep affected the downstream loss.
 
-- `LSTMModule(size_t input_size, size_t hidden_size, size_t num_layers = 1, bool bidirectional = false, bool return_sequences = false)`
+- `LSTMModule(size_t input_size, size_t hidden_size, size_t num_layers = 1, bool bidirectional = false, bool return_sequences = false, float dropout = 0.0f)`: dropout: on every stacked level's output but the last, while training (PyTorch's nn.LSTM dropout); 0 &lt;= dropout &lt; 1.
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
@@ -1012,6 +1012,10 @@ For `Backward` with `return_sequences=false`, the incoming `[batch, hidden]` gra
   - `grad_output`: Gradient from next layer
 
   Returns: Gradient w.r.t input
+
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`: A padded batch's lengths for the next Forward: its layer gives each row PyTorch's packed result, and return_sequences=false reads each row's last real step. Null: every step is real.
+
+- `void SetTraining(bool training) override`: Set training mode (affects Dropout, BatchNorm)
 
 - `std::map<std::string, Tensor> GetParameters() override`: Get trainable parameters.
 
@@ -1037,13 +1041,13 @@ For `Backward` with `return_sequences=false`, the incoming `[batch, hidden]` gra
 
 ## GRUModule
 
-`class cyxwiz::GRUModule : public cyxwiz::Module`
+`class cyxwiz::GRUModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
 
 Module wrapper around GRULayer.
 
 Mirrors LSTMModule: the underlying GRULayer always returns the full sequence output [batch, seq_len, hidden_size \* num_directions]. When `return_sequences == false`, this wrapper slices out the final timestep so the Module yields [batch, hidden_size \* num_directions] — the shape a downstream Dense classifier expects without an intervening Flatten. Backward re-expands the [batch, hidden] gradient back to the full [batch, seq_len, hidden] shape with zeros at every non-terminal step before delegating to GRULayer::Backward.
 
-- `GRUModule(size_t input_size, size_t hidden_size, size_t num_layers = 1, bool bidirectional = false, bool return_sequences = false)`
+- `GRUModule(size_t input_size, size_t hidden_size, size_t num_layers = 1, bool bidirectional = false, bool return_sequences = false, float dropout = 0.0f)`: dropout: as LSTMModule's (PyTorch's nn.GRU dropout).
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
@@ -1060,6 +1064,8 @@ Mirrors LSTMModule: the underlying GRULayer always returns the full sequence out
   - `grad_output`: Gradient from next layer
 
   Returns: Gradient w.r.t input
+
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`: A padded batch's lengths for the next Forward: its layer gives each row PyTorch's packed result, and return_sequences=false reads each row's last real step. Null: every step is real.
 
 - `void SetTraining(bool training) override`: Set training mode (affects Dropout, BatchNorm)
 
@@ -1087,13 +1093,13 @@ Mirrors LSTMModule: the underlying GRULayer always returns the full sequence out
 
 ## RNNModule
 
-`class cyxwiz::RNNModule : public cyxwiz::Module`
+`class cyxwiz::RNNModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
 
 Wrapper around RNNLayer (vanilla Elman RNN, tanh|relu).
 
 Mirrors LSTMModule: Keras-style `return_sequences=false` reduction to the last timestep with symmetric gradient re-expansion in Backward. Batch-first only; bidirectional runs inside the layer, on the device.
 
-- `RNNModule(size_t input_size, size_t hidden_size, size_t num_layers = 1, bool return_sequences = false, const std::string& nonlinearity = "tanh", bool bidirectional = false)`
+- `RNNModule(size_t input_size, size_t hidden_size, size_t num_layers = 1, bool return_sequences = false, const std::string& nonlinearity = "tanh", bool bidirectional = false, float dropout = 0.0f)`: dropout: as LSTMModule's (PyTorch's nn.RNN dropout).
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
@@ -1110,6 +1116,10 @@ Mirrors LSTMModule: Keras-style `return_sequences=false` reduction to the last t
   - `grad_output`: Gradient from next layer
 
   Returns: Gradient w.r.t input
+
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`: A padded batch's lengths for the next Forward: its layer gives each row PyTorch's packed result, and return_sequences=false reads each row's last real step. Null: every step is real.
+
+- `void SetTraining(bool training) override`: Set training mode (affects Dropout, BatchNorm)
 
 - `std::map<std::string, Tensor> GetParameters() override`: Get trainable parameters.
 
@@ -1135,7 +1145,7 @@ Mirrors LSTMModule: Keras-style `return_sequences=false` reduction to the last t
 
 ## TransformerEncoderModule
 
-`class cyxwiz::TransformerEncoderModule : public cyxwiz::Module`
+`class cyxwiz::TransformerEncoderModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
 
 Wrapper around TransformerEncoderLayer.
 
@@ -1160,6 +1170,8 @@ Consumes and returns `[batch, seq_len, d_model]` tensors. Use a Flatten or pooli
   - `grad_output`: Gradient from next layer
 
   Returns: Gradient w.r.t input
+
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`: A padded batch's lengths for the next Forward: its self-attention gives padded keys no attention (PyTorch's src_key_padding_mask). Null: every key is real.
 
 - `void SetTraining(bool training) override`: Set training mode (affects Dropout, BatchNorm)
 
@@ -1266,7 +1278,7 @@ Consumes and returns `[batch, seq_len, embed_dim]` tensors. Cross attention (sep
 
 ## MultiHeadAttentionModule
 
-`class cyxwiz::MultiHeadAttentionModule : public cyxwiz::Module`
+`class cyxwiz::MultiHeadAttentionModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
 
 - `MultiHeadAttentionModule(size_t embed_dim, size_t num_heads, float dropout = 0.0f, bool use_bias = true)`
 
@@ -1287,6 +1299,8 @@ Consumes and returns `[batch, seq_len, embed_dim]` tensors. Cross attention (sep
   - `grad_output`: Gradient from next layer
 
   Returns: Gradient w.r.t input
+
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`: A padded batch's lengths for the next Forward: padded keys get no attention (PyTorch's key_padding_mask). A causal attention's real queries see no later pad anyway, so they are unchanged; its padded queries attend to the real keys only (is_causal with key_padding_mask); with a sliding window it ignores them (a padded query past the window would see no key). Null: every key is real.
 
 - `void SetTraining(bool training) override`: Set training mode (affects Dropout, BatchNorm)
 
@@ -1374,7 +1388,7 @@ Three inputs, in pin order: query [batch, tq, embed_dim], key and value [batch, 
 
 ## LinearAttentionModule
 
-`class cyxwiz::LinearAttentionModule : public cyxwiz::Module`
+`class cyxwiz::LinearAttentionModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
 
 Linear (kernel) self-attention (Katharopoulos et al. 2020).
 
@@ -1402,6 +1416,8 @@ Input and output [batch, seq_len, embed_dim]. Per head, with learned projections
   - `grad_output`: Gradient from next layer
 
   Returns: Gradient w.r.t input
+
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`: A padded batch's lengths for the next Forward: padded keys are left out of the sums (their phi(K) rows count 0). A causal one's real queries see no later pad anyway; its padded queries read the real keys only.
 
 - `std::map<std::string, Tensor> GetParameters() override`: Get trainable parameters.
 

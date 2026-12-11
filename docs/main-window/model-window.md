@@ -111,12 +111,12 @@ Train can start meanwhile: it builds a new model.
 
 ## Health
 
-Recorded during every training, once an epoch, at no extra pass:
+Recorded during every training, once an epoch:
 
 | Chart | What it shows |
 | --- | --- |
 | Weight size by epoch | \|\|W\|\| of each layer's weights |
-| Mean gradient by epoch | The mean size of its gradients over the epoch's steps |
+| Mean gradient by epoch | The mean size of its gradients over the epoch's report steps (summed on the device). A report step is the first optimizer step on or after each report batch: the epoch's first and last batch, and every **Report every** batches on the **Data Loader** |
 | Weights, last epoch | A histogram of the weights |
 | Dead after its ReLU | Units that gave 0 for every validation row |
 

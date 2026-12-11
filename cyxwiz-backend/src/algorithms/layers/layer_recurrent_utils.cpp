@@ -63,46 +63,151 @@ Tensor SliceFeatures(const Tensor& sequence, size_t offset, size_t width) {
     }
 }
 
-Tensor LastTimeStep(const Tensor& sequence) {
-    RequireRank3(sequence, "LastTimeStep");
+namespace {
+
+// The rows [batch * seq, features] of a batch-first [batch, seq, features]
+// array (row b + batch * t, ArrayFire's order).
+af::array AsRows(const af::array& values, const std::vector<size_t>& shape) {
+    return af::moddims(values, af::dim4(static_cast<dim_t>(shape[0] * shape[1]), static_cast<dim_t>(shape[2])));
+}
+
+// Each row's last real step as a row of AsRows: b + batch * (length[b] - 1).
+af::array LastStepRows(const SequenceLengths& lengths) {
+    return (af::range(af::dim4(static_cast<dim_t>(lengths.Batch())), 0, s32) +
+            static_cast<int>(lengths.Batch()) * lengths.LastIndex().GetSemanticArray())
+        .as(s32);
+}
+
+}  // namespace
+
+Tensor FinalStep(const Tensor& sequence, size_t reverse_width, const SequenceLengths* lengths) {
+    RequireRank3(sequence, "FinalStep");
     const auto& shape = sequence.Shape();
     if (shape[1] == 0) {
-        throw std::invalid_argument("LastTimeStep: the sequence has no time steps");
+        throw std::invalid_argument("FinalStep: the sequence has no time steps");
     }
+    if (reverse_width >= shape[2] && reverse_width > 0) {
+        throw std::invalid_argument("FinalStep: the reverse half is not narrower than the features");
+    }
+    if (lengths) RequireLengthsFit(*lengths, true, shape[0], shape[1], "FinalStep");
     try {
-        const af::array last =
-            sequence.GetSemanticArray()(af::span, static_cast<int>(shape[1] - 1), af::span);
-        return Tensor::FromSemanticArray(
-            af::moddims(last, af::dim4(static_cast<dim_t>(shape[0]), static_cast<dim_t>(shape[2]))),
-            {shape[0], shape[2]});
+        const af::array values = sequence.GetSemanticArray();
+        const dim_t batch = static_cast<dim_t>(shape[0]);
+        const dim_t features = static_cast<dim_t>(shape[2]);
+        const int last_step = static_cast<int>(shape[1] - 1);
+        // [batch, 1, features] at each row's last (real) step
+        const af::array last = lengths ? af::moddims(af::lookup(AsRows(values, shape), LastStepRows(*lengths), 0),
+                                                     af::dim4(batch, 1, features))
+                                       : values(af::span, last_step, af::span);
+        af::array final_step = last;
+        if (reverse_width > 0) {
+            const double forward_width = static_cast<double>(shape[2] - reverse_width);
+            final_step = af::join(2, last(af::span, af::span, af::seq(0.0, forward_width - 1.0)),
+                                  values(af::span, 0, af::seq(forward_width, static_cast<double>(shape[2] - 1))));
+        }
+        return Tensor::FromSemanticArray(af::moddims(final_step, af::dim4(batch, features)), {shape[0], shape[2]});
     } catch (const af::exception& e) {
-        throw std::runtime_error(std::string("Recurrent last-step slice failed on the ArrayFire device: ") +
+        throw std::runtime_error(std::string("Recurrent final-step slice failed on the ArrayFire device: ") +
                                  e.what());
     }
 }
 
-Tensor ExpandLastTimeStep(const Tensor& last_step_gradient, size_t seq_len) {
-    const auto& shape = last_step_gradient.Shape();
-    if (shape.size() != 2 || seq_len == 0) {
-        throw std::invalid_argument("ExpandLastTimeStep expects a [batch, features] gradient");
+Tensor ExpandFinalStep(const Tensor& final_step_gradient, size_t seq_len, size_t reverse_width,
+                       const SequenceLengths* lengths) {
+    const auto& shape = final_step_gradient.Shape();
+    if (shape.size() != 2 || seq_len == 0 || (reverse_width > 0 && reverse_width >= shape[1])) {
+        throw std::invalid_argument("ExpandFinalStep expects a [batch, features] gradient");
     }
+    if (lengths) RequireLengthsFit(*lengths, true, shape[0], seq_len, "ExpandFinalStep");
     try {
         const dim_t batch = static_cast<dim_t>(shape[0]);
         const dim_t features = static_cast<dim_t>(shape[1]);
-        const af::array last = af::moddims(last_step_gradient.GetSemanticArray(),
-                                           af::dim4(batch, 1, features));
-        af::array expanded = last;
-        if (seq_len > 1) {
-            expanded = af::join(1, af::constant(0.0f, af::dim4(batch, static_cast<dim_t>(seq_len - 1),
-                                                               features)),
-                                last);
+        const af::array gradient = af::moddims(final_step_gradient.GetSemanticArray(), af::dim4(batch, 1, features));
+        const int last_step = static_cast<int>(seq_len - 1);
+        const double forward_width = static_cast<double>(shape[1] - reverse_width);
+        const af::seq forward_half(0.0, forward_width - 1.0);
+        af::array expanded = af::constant(0.0f, af::dim4(batch, static_cast<dim_t>(seq_len), features));
+        if (lengths) {
+            // Scattered to each row's last real step (distinct rows of AsRows)
+            af::array rows = AsRows(expanded, {shape[0], seq_len, shape[1]});
+            rows(LastStepRows(*lengths), forward_half) =
+                af::moddims(gradient(af::span, af::span, forward_half), af::dim4(batch, static_cast<dim_t>(forward_width)));
+            expanded = af::moddims(rows, af::dim4(batch, static_cast<dim_t>(seq_len), features));
+        } else {
+            expanded(af::span, last_step, forward_half) = gradient(af::span, af::span, forward_half);
         }
+        if (reverse_width > 0) {
+            const af::seq reverse_half(forward_width, static_cast<double>(shape[1] - 1));
+            expanded(af::span, 0, reverse_half) = gradient(af::span, af::span, reverse_half);
+        }
+        expanded.eval();
         return Tensor::FromSemanticArray(expanded, {shape[0], seq_len, shape[1]});
     } catch (const af::exception& e) {
         throw std::runtime_error(
-            std::string("Recurrent last-step gradient expansion failed on the ArrayFire device: ") +
-            e.what());
+            std::string("Recurrent final-step gradient expansion failed on the ArrayFire device: ") + e.what());
     }
+}
+
+void RequireLengthsFit(const SequenceLengths& lengths, bool batch_first, size_t batch, size_t seq,
+                       const char* layer) {
+    if (!batch_first) {
+        throw std::invalid_argument(std::string(layer) + ": sequence lengths need a batch-first input");
+    }
+    if (lengths.Batch() != batch || lengths.MaxLength() != seq) {
+        throw std::invalid_argument(std::string(layer) + ": the sequence lengths are for " +
+                                    std::to_string(lengths.Batch()) + " rows of " +
+                                    std::to_string(lengths.MaxLength()) + " steps, the input has " +
+                                    std::to_string(batch) + " rows of " + std::to_string(seq));
+    }
+}
+
+Tensor MaskPastLength(const Tensor& sequence, const SequenceLengths& lengths) {
+    RequireRank3(sequence, "MaskPastLength");
+    const auto& shape = sequence.Shape();
+    RequireLengthsFit(lengths, true, shape[0], shape[1], "MaskPastLength");
+    try {
+        const af::array valid = af::moddims(lengths.Valid().GetSemanticArray(),
+                                            af::dim4(static_cast<dim_t>(shape[0]), static_cast<dim_t>(shape[1]), 1)) >
+                                0.5f;
+        af::array masked =
+            af::select(af::tile(valid, 1, 1, static_cast<unsigned>(shape[2])), sequence.GetSemanticArray(), 0.0);
+        masked.eval();
+        return Tensor::FromSemanticArray(masked, shape);
+    } catch (const af::exception& e) {
+        throw std::runtime_error(std::string("Recurrent padding mask failed on the ArrayFire device: ") + e.what());
+    }
+}
+
+Tensor ReverseWithinLength(const Tensor& sequence, const SequenceLengths& lengths) {
+    RequireRank3(sequence, "ReverseWithinLength");
+    const auto& shape = sequence.Shape();
+    RequireLengthsFit(lengths, true, shape[0], shape[1], "ReverseWithinLength");
+    try {
+        af::array reversed =
+            af::moddims(af::lookup(AsRows(sequence.GetSemanticArray(), shape), lengths.ReverseIndex().GetSemanticArray(), 0),
+                        af::dim4(static_cast<dim_t>(shape[0]), static_cast<dim_t>(shape[1]),
+                                 static_cast<dim_t>(shape[2])));
+        reversed.eval();
+        return Tensor::FromSemanticArray(reversed, shape);
+    } catch (const af::exception& e) {
+        throw std::runtime_error(std::string("Recurrent reversal within length failed on the ArrayFire device: ") +
+                                 e.what());
+    }
+}
+
+af::array ValidSteps(const SequenceLengths& lengths) {
+    try {
+        af::array valid = af::transpose(lengths.Valid().GetSemanticArray()) > 0.5f;  // [seq, batch]
+        valid.eval();
+        return valid;
+    } catch (const af::exception& e) {
+        throw std::runtime_error(std::string("Recurrent step mask failed on the ArrayFire device: ") + e.what());
+    }
+}
+
+af::array StepRows(const af::array& valid_steps, int t, dim_t width) {
+    return af::tile(af::moddims(valid_steps(t, af::span), af::dim4(valid_steps.dims(1), 1)), 1,
+                    static_cast<unsigned>(width));
 }
 
 Tensor MakeDropoutMask(const std::vector<size_t>& shape, float dropout) {

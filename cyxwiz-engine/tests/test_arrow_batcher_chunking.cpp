@@ -11,6 +11,7 @@
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl|cpu picks the device.
 
 #include "core/arrow_dataset.h"
+#include "role_transform_test_util.h"
 #include "core/dataset_batcher.h"
 #include "oracle/oracle_test.h"
 
@@ -79,6 +80,7 @@ void CheckType(const std::string& type_name, const std::shared_ptr<arrow::DataTy
                                          (resident ? ", resident" : ", host") +
                                          ", workers " + std::to_string(workers);
                 cyxwiz::ArrowDatasetBatcher batcher(dataset, "label", 37, false, 1.0f, true, "", 0, workers);
+                batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
                 batcher.SetDeviceResidentFeatures(resident);
                 batcher.Reset();
                 int64_t seen = 0;

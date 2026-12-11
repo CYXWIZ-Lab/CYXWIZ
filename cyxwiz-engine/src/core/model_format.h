@@ -110,7 +110,12 @@ struct ExportOptions {
     bool include_sequence_assets = true;
     size_t sequence_max_sequence_length = 0;
     bool sequence_batch_first = true;
-    bool sequence_create_attention_mask = true;
+    // The input contract of a model that reads padded token rows' lengths
+    // (TOFIX242 2.5i): the pad id of its token ids, and per module that can
+    // take lengths (in module order) whether it reads them. Absent in older
+    // files: such a model is served without lengths, as it trained.
+    std::optional<int64_t> token_pad_id;
+    std::vector<bool> sequence_length_readers;
     bool sequence_create_causal_lm_targets = false;
     int64_t sequence_word_pad_id = 0;
     int64_t sequence_pos_pad_id = 0;
@@ -253,7 +258,12 @@ struct ProbeResult {
     std::string tree_model_artifact_path;
     bool has_rl_policy = false;  // rl/policy.json: a trained RL policy
     bool sequence_batch_first = true;
-    bool sequence_create_attention_mask = true;
+    // The input contract of a model that reads padded token rows' lengths
+    // (TOFIX242 2.5i): the pad id of its token ids, and per module that can
+    // take lengths (in module order) whether it reads them. Absent in older
+    // files: such a model is served without lengths, as it trained.
+    std::optional<int64_t> token_pad_id;
+    std::vector<bool> sequence_length_readers;
     bool sequence_create_causal_lm_targets = false;
     size_t sequence_max_sequence_length = 0;
     int64_t sequence_word_pad_id = 0;
@@ -369,7 +379,12 @@ struct ModelManifest {
     std::string tree_model_artifact_path;
     bool has_rl_policy = false;  // rl/policy.json
     bool sequence_batch_first = true;
-    bool sequence_create_attention_mask = true;
+    // The input contract of a model that reads padded token rows' lengths
+    // (TOFIX242 2.5i): the pad id of its token ids, and per module that can
+    // take lengths (in module order) whether it reads them. Absent in older
+    // files: such a model is served without lengths, as it trained.
+    std::optional<int64_t> token_pad_id;
+    std::vector<bool> sequence_length_readers;
     bool sequence_create_causal_lm_targets = false;
     size_t sequence_max_sequence_length = 0;
     int64_t sequence_word_pad_id = 0;

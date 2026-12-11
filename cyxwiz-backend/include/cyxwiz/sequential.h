@@ -5,6 +5,7 @@
 #include "api_export.h"
 #include "tensor.h"
 #include "layer.h"
+#include "sequence_lengths.h"
 #include "model_cost.h"
 #include "activation.h"
 #include "optimizer.h"
@@ -824,15 +825,23 @@ private:
  * timestep — which is the correct dL/d(full_output) because only the
  * last timestep affected the downstream loss.
  */
-class CYXWIZ_API LSTMModule : public Module {
+class CYXWIZ_API LSTMModule : public Module, public SequenceLengthReader {
 public:
+    // dropout: on every stacked level's output but the last, while training
+    // (PyTorch's nn.LSTM dropout); 0 <= dropout < 1.
     LSTMModule(size_t input_size, size_t hidden_size,
                size_t num_layers = 1,
                bool bidirectional = false,
-               bool return_sequences = false);
+               bool return_sequences = false,
+               float dropout = 0.0f);
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // A padded batch's lengths for the next Forward (TOFIX242 2.5f): its
+    // layer gives each row PyTorch's packed result, and return_sequences=false
+    // reads each row's last real step. Null: every step is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
+    void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
@@ -857,6 +866,10 @@ private:
     // Backward can re-expand the last-step gradient when
     // return_sequences_ is false.
     std::vector<size_t> last_full_output_shape_;
+    // The batch's lengths for the next Forward, and the ones it used (its
+    // Backward reads them): one-shot, so no other forward inherits them.
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::shared_ptr<const SequenceLengths> forward_lengths_;
 };
 
 /**
@@ -871,15 +884,21 @@ private:
  * back to the full [batch, seq_len, hidden] shape with zeros at every
  * non-terminal step before delegating to GRULayer::Backward.
  */
-class CYXWIZ_API GRUModule : public Module {
+class CYXWIZ_API GRUModule : public Module, public SequenceLengthReader {
 public:
+    // dropout: as LSTMModule's (PyTorch's nn.GRU dropout).
     GRUModule(size_t input_size, size_t hidden_size,
               size_t num_layers = 1,
               bool bidirectional = false,
-              bool return_sequences = false);
+              bool return_sequences = false,
+              float dropout = 0.0f);
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // A padded batch's lengths for the next Forward (TOFIX242 2.5f): its
+    // layer gives each row PyTorch's packed result, and return_sequences=false
+    // reads each row's last real step. Null: every step is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
@@ -899,6 +918,10 @@ private:
     bool bidirectional_;
     bool return_sequences_;
     std::vector<size_t> last_full_output_shape_;
+    // The batch's lengths for the next Forward, and the ones it used (its
+    // Backward reads them): one-shot, so no other forward inherits them.
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::shared_ptr<const SequenceLengths> forward_lengths_;
 };
 
 /**
@@ -908,16 +931,23 @@ private:
  * the last timestep with symmetric gradient re-expansion in Backward.
  * Batch-first only; bidirectional runs inside the layer, on the device.
  */
-class CYXWIZ_API RNNModule : public Module {
+class CYXWIZ_API RNNModule : public Module, public SequenceLengthReader {
 public:
+    // dropout: as LSTMModule's (PyTorch's nn.RNN dropout).
     RNNModule(size_t input_size, size_t hidden_size,
               size_t num_layers = 1,
               bool return_sequences = false,
               const std::string& nonlinearity = "tanh",
-              bool bidirectional = false);
+              bool bidirectional = false,
+              float dropout = 0.0f);
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // A padded batch's lengths for the next Forward (TOFIX242 2.5f): its
+    // layer gives each row PyTorch's packed result, and return_sequences=false
+    // reads each row's last real step. Null: every step is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
+    void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
@@ -937,6 +967,10 @@ private:
     std::string nonlinearity_;
     bool bidirectional_;
     std::vector<size_t> last_full_output_shape_;
+    // The batch's lengths for the next Forward, and the ones it used (its
+    // Backward reads them): one-shot, so no other forward inherits them.
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::shared_ptr<const SequenceLengths> forward_lengths_;
 };
 
 /**
@@ -948,7 +982,7 @@ private:
  */
 // Attention/transformer module dimensions must fit a positive int. Invalid
 // widths, head counts and dropout throw; construction never repairs architecture.
-class CYXWIZ_API TransformerEncoderModule : public Module {
+class CYXWIZ_API TransformerEncoderModule : public Module, public SequenceLengthReader {
 public:
     TransformerEncoderModule(size_t d_model, size_t num_heads,
                              size_t dim_feedforward = 2048,
@@ -960,6 +994,10 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // A padded batch's lengths for the next Forward (TOFIX242 2.5g): its
+    // self-attention gives padded keys no attention (PyTorch's
+    // src_key_padding_mask). Null: every key is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
@@ -972,6 +1010,7 @@ public:
     LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
 
 private:
+    std::shared_ptr<const SequenceLengths> lengths_;  // for the next Forward only
     std::unique_ptr<TransformerEncoderLayer> layer_;
     size_t d_model_;
     size_t num_heads_;
@@ -1048,7 +1087,7 @@ struct CYXWIZ_API MultiHeadAttentionOptions {
     float logit_softcap = 0.0f;
 };
 
-class CYXWIZ_API MultiHeadAttentionModule : public Module {
+class CYXWIZ_API MultiHeadAttentionModule : public Module, public SequenceLengthReader {
 public:
     MultiHeadAttentionModule(size_t embed_dim, size_t num_heads,
                              float dropout = 0.0f,
@@ -1058,6 +1097,13 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // A padded batch's lengths for the next Forward: padded keys get no
+    // attention (PyTorch's key_padding_mask). A causal attention's real
+    // queries see no later pad anyway, so they are unchanged; its padded
+    // queries attend to the real keys only (is_causal with key_padding_mask);
+    // with a sliding window it ignores them (a padded query past the window
+    // would see no key). Null: every key is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
@@ -1076,6 +1122,7 @@ public:
     void ResetIncrementalState() override;
 
 private:
+    std::shared_ptr<const SequenceLengths> lengths_;  // for the next Forward only
     std::unique_ptr<MultiHeadAttentionLayer> layer_;
     size_t embed_dim_;
     size_t num_heads_;
@@ -1126,7 +1173,7 @@ private:
  * masked T x T form, O(T^2 d), the same result. Parameters W_q, b_q, ..., W_o,
  * b_o with weights [out, in] as torch.nn.Linear.
  */
-class CYXWIZ_API LinearAttentionModule : public Module {
+class CYXWIZ_API LinearAttentionModule : public Module, public SequenceLengthReader {
 public:
     enum class FeatureMap { EluPlusOne, Relu };
 
@@ -1135,6 +1182,10 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // A padded batch's lengths for the next Forward: padded keys are left out
+    // of the sums (their phi(K) rows count 0). A causal one's real queries
+    // see no later pad anyway; its padded queries read the real keys only.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
@@ -1146,6 +1197,8 @@ public:
     LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
 
 private:
+    std::shared_ptr<const SequenceLengths> lengths_;  // for the next Forward only
+    Tensor key_mask_;  // [B * H, T, head_dim]: 1 at a real key, 0 at a pad (empty: none)
     Tensor Project(const Tensor& rows, const std::string& name) const;
     Tensor SplitHeads(const Tensor& rows) const;
     Tensor JoinHeads(const Tensor& heads) const;

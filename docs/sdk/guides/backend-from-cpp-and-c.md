@@ -21,7 +21,7 @@ CPU, with no Engine and no plugin around them. C++ programs use the full
 API; C programs, and other languages through a C foreign-function interface,
 use the smaller C API in `cyxwiz/cyxwiz_c.h`.
 
-> Checked against plugin API 1.5.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.6.0 and pycyxwiz 0.2.0.
 
 ## Before you start
 

@@ -79,7 +79,7 @@ and SciPy.
 
 What carries the decision:
 
-- the checkpoint's `metadata.json` and an exported model (`decision`);
+- the checkpoint (its `decision.json`) and an exported model (`decision`);
 - the local inference server: `/v1/predict` returns each row's calibrated
   `probabilities` and its `predicted` class by the kept threshold, and
   `/v1/model` shows the decision.

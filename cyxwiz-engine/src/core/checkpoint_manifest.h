@@ -15,6 +15,8 @@ enum class CheckpointPayloadKind {
     RuntimeState,
     GraphSnapshot,
     DatasetManifest,
+    PreparationManifest,  // preparation.json: label policy, role transform, data split
+    Tokenizer,            // tokenizer/ files of a text run
 };
 
 struct CheckpointPayloadDescriptor {
@@ -31,6 +33,8 @@ struct CheckpointPayloadDescriptor {
  */
 struct CheckpointManifestV2 {
     int schema_version = 2;
+    // "best" or "resume" (training_checkpoint.h CheckpointKind).
+    std::string kind = "resume";
     std::string checkpoint_id;
     std::string run_id;
     std::string parent_checkpoint_id;

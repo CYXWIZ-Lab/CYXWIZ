@@ -267,7 +267,7 @@ void TrainBriefly(const Pattern& pattern, cyxwiz::TrainingConfiguration config, 
     config.log_interval = 0;
     const auto dataset = SyntheticRows(config.dataset_name, config.input_size, classes, vocabulary);
     SelectArrayFireCpu();
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     cyxwiz::TrainingMetrics last;
     executor.Train(config.epochs, config.batch_size, nullptr, nullptr,
                    [&](const cyxwiz::TrainingMetrics& metrics) { last = metrics; });

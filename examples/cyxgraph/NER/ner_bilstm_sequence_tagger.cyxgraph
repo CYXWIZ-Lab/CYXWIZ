@@ -149,7 +149,6 @@
                 "chunk_size": "10000",
                 "columns": "*",
                 "configured": "false",
-                "create_attention_mask": "true",
                 "delimiter": ",",
                 "enable_streaming": "false",
                 "feature_columns": "*",

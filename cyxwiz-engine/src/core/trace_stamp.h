@@ -15,31 +15,43 @@
 
 namespace cyxwiz {
 
+// A given time's UTC second; the crash run record formats a stage mark this
+// way when it writes, not when the mark is made.
+inline std::string TraceUtcSecondStamp(std::time_t second) {
+    std::tm tm{};
+#ifdef _WIN32
+    gmtime_s(&tm, &second);
+#else
+    gmtime_r(&second, &tm);
+#endif
+    char text[32] = {};
+    std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%SZ", &tm);
+    return text;
+}
+
+inline std::string TraceUtcSecondStamp(std::chrono::system_clock::time_point time) {
+    return TraceUtcSecondStamp(std::chrono::system_clock::to_time_t(time));
+}
+
 inline std::string TraceUtcSecondStamp() {
     const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     thread_local std::time_t formatted_second = static_cast<std::time_t>(-1);
     thread_local std::string formatted;
     if (now != formatted_second) {
-        std::tm tm{};
-#ifdef _WIN32
-        gmtime_s(&tm, &now);
-#else
-        gmtime_r(&now, &tm);
-#endif
-        char text[32] = {};
-        std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%SZ", &tm);
-        formatted = text;
+        formatted = TraceUtcSecondStamp(now);
         formatted_second = now;
     }
     return formatted;
 }
 
+inline std::string TraceThreadIdText(std::thread::id id) {
+    std::ostringstream out;
+    out << id;
+    return out.str();
+}
+
 inline std::string TraceThreadIdText() {
-    thread_local const std::string id = [] {
-        std::ostringstream out;
-        out << std::this_thread::get_id();
-        return out.str();
-    }();
+    thread_local const std::string id = TraceThreadIdText(std::this_thread::get_id());
     return id;
 }
 

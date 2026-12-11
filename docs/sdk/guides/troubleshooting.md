@@ -16,7 +16,7 @@ redirect_from:
   - ../../extending/troubleshooting.md
 ---
 
-> Checked against plugin API 1.5.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.6.0 and pycyxwiz 0.2.0.
 
 Problems are grouped by where you see them. Messages in *italics* are the
 Engine's own words.
@@ -37,9 +37,11 @@ Engine's own words.
   `platforms` entry must exist at that path (for example
   `bin/my_nodes.dll`).
 - `api_version` must have the Engine's major number and a minor number no
-  higher than the Engine's (1.5 today).
-- A plugin library built against plugin API 1.4 or older is refused: the
-  plugin manifest changed shape in 1.5. Rebuild it against this SDK.
+  higher than the Engine's (1.6 today).
+- A plugin library built against plugin API 1.5 or older is refused: the
+  plugin manifest changed shape in 1.5, and the recurrent and attention
+  layers (sequence lengths, RNN dropout) and `NeuralOpRequest` (key lengths)
+  in 1.6. Rebuild it against this SDK.
 - **Install...** shows why a plugin did not load: *Failed to load plugin
   from &lt;folder&gt;: &lt;reason&gt;*. **Refresh** and startup write the
   reason to the **Console**. A plugin that loaded but failed to start shows
@@ -98,10 +100,10 @@ names the missing symbol. Rebuild the plugin against the SDK of this Engine,
 or update CyxWiz.
 
 Building with `cyxwiz_plugin_folder` stops with *plugin.json: api_version is
-1.4.0, but this SDK has plugin API 1.5* when `plugin.json` declares an older
-plugin API than the SDK: set `"api_version"` to the SDK's (`1.5.0`). An
+1.5.0, but this SDK has plugin API 1.6* when `plugin.json` declares an older
+plugin API than the SDK: set `"api_version"` to the SDK's (`1.6.0`). An
 older Engine then refuses the plugin before loading it (*API version
-mismatch: plugin requires 1.5.0, engine provides 1.4.0*).
+mismatch: plugin requires 1.6.0, engine provides 1.5.0*).
 
 CyxWiz 1.0.7 shows a Windows *Entry Point Not Found* box instead, and waits
 until it is closed: close it, and the Engine goes on without that plugin.

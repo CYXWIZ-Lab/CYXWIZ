@@ -1,7 +1,9 @@
 // The tokenizer kept in every checkpoint (TOFIX159): written with the
 // weights, read back as it was, applied to a graph's configuration the way
 // the training data would, and absent for runs without a tokenizer.
-#include "core/checkpoint_manager.h"
+#include "core/executable_model.h"
+#include "core/training_checkpoint.h"
+#include <cyxwiz/optimizers/sgd.h>
 #include "core/checkpoint_tokenizer.h"
 #include "core/model_builder.h"
 #include "core/sequence_arrow_batcher.h"
@@ -75,15 +77,19 @@ int main() {
                 "a language model's tokenizer and sequence facts");
         Require(CheckpointTokenizerFromConfig(TabularConfig()).empty(), "a run without a tokenizer keeps none");
 
-        // Saved with every checkpoint by the manager.
+        // Saved with every checkpoint of the run, best and resume alike.
         auto built = BuildSequentialFromConfig(TabularConfig());
         Require(built.ok(), "model build");
+        SequentialExecutableModel model(std::shared_ptr<SequentialModel>(std::move(built.model)));
+        SGDOptimizer optimizer(0.1);
         const fs::path run = root / "train-1";
+        const fs::path best = run / TrainingBestCheckpointName(1);
+        std::string error;
         {
-            CheckpointManager manager(run.string());
-            manager.SetProvenance(kept.Sha256(), 8, "");
-            manager.SetTokenizer(kept);
-            CheckpointDataSplit split;
+            TrainingCheckpointState state;
+            state.identity.run_id = "train-1";
+            state.tokenizer = kept;
+            CheckpointDataSplit& split = state.preparation.data_split;
             split.known = true;
             split.train = 0.7f;
             split.val = 0.1f;
@@ -91,31 +97,35 @@ int main() {
             split.stratified = true;
             split.seed = 7;
             split.excluded_files = {"D:/pets/cat/blurry.jpg"};
-            manager.SetDataSplit(split);
-            Require(!manager.SaveCheckpoint(*built.model, nullptr, TrainingMetrics{}, "best").empty(), "save best");
-            TrainingMetrics later;
-            later.current_epoch = 2;
-            Require(!manager.SaveCheckpoint(*built.model, nullptr, later, "epoch_0002").empty(), "save epoch 2");
+            state.runtime.completed_epoch = 1;
+            Require(SaveTrainingCheckpoint(best, CheckpointKind::Best, model, optimizer, state, error),
+                    "save best: " + error);
+            state.runtime.completed_epoch = 2;
+            Require(SaveTrainingCheckpoint(run / TrainingResumeCheckpointName(3, 0), CheckpointKind::Resume, model,
+                                           optimizer, state, error),
+                    "save the resume checkpoint after epoch 2: " + error);
         }
-        for (const char* name : {"best", "epoch_0002"}) {
+        for (const fs::path& checkpoint : {best, run / TrainingResumeCheckpointName(3, 0)}) {
             for (const char* file : {"config.json", "vocab.txt", "sequence.json"})
-                Require(fs::exists(run / name / "tokenizer" / file), std::string(name) + " keeps tokenizer/" + file);
+                Require(fs::exists(checkpoint / "tokenizer" / file),
+                        checkpoint.filename().string() + " keeps tokenizer/" + file);
         }
 
-        // The Data Split it trained with (Run Test reads its test part from it).
+        // The Data Split it trained with (Run Test reads its test part from
+        // it), and the tokenizer's identity.
         {
-            CheckpointManager reader(run.string());
-            const auto metadata = reader.LoadCheckpoint(*built.model, nullptr, "best");
-            Require(metadata && metadata->split.known && metadata->split.train == 0.7f &&
-                        metadata->split.val == 0.1f && metadata->split.test == 0.2f && metadata->split.stratified &&
-                        metadata->split.seed == 7 &&
-                        metadata->split.excluded_files == std::vector<std::string>{"D:/pets/cat/blurry.jpg"},
+            const auto view = OpenCheckpoint(best, error);
+            Require(view.has_value(), "the best opens: " + error);
+            const auto& record = view->Record();
+            Require(record.split.known && record.split.train == 0.7f && record.split.val == 0.1f &&
+                        record.split.test == 0.2f && record.split.stratified && record.split.seed == 7 &&
+                        record.split.excluded_files == std::vector<std::string>{"D:/pets/cat/blurry.jpg"},
                     "the Data Split read back");
+            Require(record.tokenizer_sha256 == kept.Sha256() && record.context == 8, "the tokenizer's identity");
         }
 
         // Read back as it was.
-        std::string error;
-        const auto read = ReadCheckpointTokenizer(run / "best", error);
+        const auto read = ReadCheckpointTokenizer(best, error);
         Require(read && error.empty(), "read back: " + error);
         Require(read->config_json == kept.config_json && read->vocabulary == kept.vocabulary &&
                     read->labels == kept.labels && read->sequence_length == 8 && read->token_vocabulary_size == 4 &&
@@ -142,22 +152,22 @@ int main() {
                     compiled.generation_preview.context == 8,
                 "generation previews decode with the same tokenizer");
 
-        // A checkpoint without one (older, or a tabular run) says so quietly.
+        // A checkpoint without one (a tabular run) says so quietly.
+        const fs::path tabular = root / "tabular" / TrainingBestCheckpointName(1);
+        Require(SaveTrainingCheckpoint(tabular, CheckpointKind::Best, model, optimizer, TrainingCheckpointState{RunIdentity{"tabular"}}, error),
+                "save tabular: " + error);
+        Require(!ReadCheckpointTokenizer(tabular, error) && error.empty(), "none stored: no error");
         {
-            CheckpointManager manager((root / "tabular").string());
-            Require(!manager.SaveCheckpoint(*built.model, nullptr, TrainingMetrics{}, "best").empty(), "save tabular");
+            const auto view = OpenCheckpoint(tabular, error);
+            Require(view && !view->Record().split.known && view->Tokenizer().empty(),
+                    "a checkpoint without a Data Split or a tokenizer says so: " + error);
         }
-        Require(!ReadCheckpointTokenizer(root / "tabular" / "best", error) && error.empty(), "none stored: no error");
-        {
-            CheckpointManager reader((root / "tabular").string());
-            const auto metadata = reader.LoadCheckpoint(*built.model, nullptr, "best");
-            Require(metadata && !metadata->split.known, "a checkpoint without a Data Split says so");
-        }
-        Require(!fs::exists(root / "tabular" / "best" / "tokenizer"), "no tokenizer folder");
+        Require(!fs::exists(tabular / "tokenizer"), "no tokenizer folder");
 
         // A damaged one is reported, not ignored.
-        { std::ofstream(run / "best" / "tokenizer" / "sequence.json") << "{not json"; }
-        Require(!ReadCheckpointTokenizer(run / "best", error) && !error.empty(), "a damaged tokenizer is an error");
+        { std::ofstream(best / "tokenizer" / "sequence.json") << "{not json"; }
+        Require(!ReadCheckpointTokenizer(best, error) && !error.empty(), "a damaged tokenizer is an error");
+        Require(!OpenCheckpoint(best, error), "and the checkpoint holding it no longer opens (its SHA-256)");
 
         fs::remove_all(root);
         std::cout << "checkpoint tokenizer: kept with every checkpoint, read back, applied. " << checks

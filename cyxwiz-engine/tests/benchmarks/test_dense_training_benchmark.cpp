@@ -359,7 +359,7 @@ int RunBenchmark(const BenchmarkOptions& options) {
 
     auto dataset = MakeDataset(row_count);
     auto config = MakeConfiguration(options);
-    cyxwiz::TrainingExecutor executor(config, std::move(dataset), "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(std::move(dataset), "label"));
     Measurement measurement;
     bool completed = false;
     executor.Train(

@@ -76,8 +76,10 @@ nlohmann::json CyxModelFormat::ManifestToJson(const ModelManifest& manifest) {
         manifest.tree_model_artifact_path;
     j["content"]["has_rl_policy"] = manifest.has_rl_policy;
     j["content"]["sequence_batch_first"] = manifest.sequence_batch_first;
-    j["content"]["sequence_create_attention_mask"] =
-        manifest.sequence_create_attention_mask;
+    if (manifest.token_pad_id) {
+        j["content"]["token_pad_id"] = *manifest.token_pad_id;
+        j["content"]["sequence_length_readers"] = manifest.sequence_length_readers;
+    }
     j["content"]["sequence_create_causal_lm_targets"] =
         manifest.sequence_create_causal_lm_targets;
     j["content"]["sequence_max_sequence_length"] =
@@ -174,8 +176,11 @@ ModelManifest CyxModelFormat::JsonToManifest(const nlohmann::json& j) {
         manifest.has_rl_policy = j["content"].value("has_rl_policy", false);
         manifest.sequence_batch_first =
             j["content"].value("sequence_batch_first", true);
-        manifest.sequence_create_attention_mask =
-            j["content"].value("sequence_create_attention_mask", true);
+        if (j["content"].contains("token_pad_id") && j["content"]["token_pad_id"].is_number_integer()) {
+            manifest.token_pad_id = j["content"]["token_pad_id"].get<int64_t>();
+            manifest.sequence_length_readers =
+                j["content"].value("sequence_length_readers", std::vector<bool>{});
+        }
         manifest.sequence_create_causal_lm_targets =
             j["content"].value("sequence_create_causal_lm_targets", false);
         manifest.sequence_max_sequence_length =
@@ -882,8 +887,8 @@ ProbeResult CyxModelFormat::Probe(const std::string& input_path) {
             }
         }
         result.sequence_batch_first = manifest.sequence_batch_first;
-        result.sequence_create_attention_mask =
-            manifest.sequence_create_attention_mask;
+        result.token_pad_id = manifest.token_pad_id;
+        result.sequence_length_readers = manifest.sequence_length_readers;
         result.sequence_create_causal_lm_targets =
             manifest.sequence_create_causal_lm_targets;
         result.sequence_max_sequence_length =

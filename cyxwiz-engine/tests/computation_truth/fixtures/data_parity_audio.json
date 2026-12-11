@@ -12550,7 +12550,7 @@
   "5": 1.0
  },
  "training": {
-  "export_sha256": "b80facf3e765832c00d227b563ad8eadc30ca94dc5be27f47ae0efe9bb80747b",
+  "export_sha256": "1ab342b22997b6224704ee961c32e5f2ad50ea73a439bd43dd29cc22156051a7",
   "init_weights": "audio_model_init.pth",
   "tolerance": {
    "atol": 2e-05,

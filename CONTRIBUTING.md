@@ -43,7 +43,9 @@ cmake --preset windows-debug -DCYXWIZ_BUILD_TESTS=ON
 cmake --build --preset windows-debug
 ```
 
-Use the matching Linux or macOS preset on those platforms.
+Use the matching Linux or macOS preset on those platforms. For the fastest full
+builds and rebuilds on Windows (Ninja presets, the compiler cap), see
+[docs/internals/build-from-source.md](docs/internals/build-from-source.md#build-with-the-ninja-presets).
 
 ## Engineering standards
 

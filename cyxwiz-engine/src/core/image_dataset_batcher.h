@@ -37,8 +37,9 @@ public:
     // The next Train Reset orders the epoch from `seed` alone (the epoch's
     // seed from the executor), so a resumed run replays its order (TOFIX228
     // 1.6, ORA-28: the order followed how many Resets had run).
-    bool SetEpochShuffleSeed(uint64_t seed) override {
+    bool BeginEpoch(uint64_t seed) override {
         pending_epoch_seed_ = seed;
+        Reset();
         return true;
     }
     bool IsEpochComplete() const override;
@@ -46,11 +47,11 @@ public:
     // The images of the current phase's part.
     size_t GetNumSamples() const override;
 
-    void SetNormalization(float mean, float std_dev) override;
-    // One mean and std per channel of the batches (TOFIX178 1.4), instead of SetNormalization's pair.
-    void SetChannelNormalization(const std::vector<float>& mean, const std::vector<float>& std_dev);
-    void SetOneHotEncoding(size_t num_classes) override;
-    void SetScalarLabelMode(bool enable) override { scalar_label_mode_ = enable; }
+    // The role transform: the target form (images' classes as int class
+    // indices, one-hot rows, or their numbers for a continuous loss) and
+    // Normalize (a mean and std, or one pair per channel, TOFIX178 1.4).
+    void SetRoleTransform(const RoleTransform& transform) override;
+    const RoleTransform* GetRoleTransform() const override { return targets_ ? &*targets_ : nullptr; }
     void SetFlatten(bool flatten) override;
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     void SetPhase(BatcherPhase phase) override;
@@ -66,10 +67,14 @@ public:
     size_t SourceSampleCount() const override;
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::string SourceSampleName(size_t index) const override;
-    std::optional<std::vector<size_t>> TrainClassCounts() const override;
+    // The prepared set's class names, in class order.
+    std::vector<std::string> ClassNames() const override;
 
     // The images in a part (Train, Val or Test), whatever the current phase.
     size_t SamplesIn(BatcherPhase phase) const { return Part(phase).size(); }
+    // The class of each image of a part, in set order (the run's label
+    // policy counts the Train part's: ItemLabelPolicy).
+    std::vector<int> ClassesOf(BatcherPhase phase) const;
     // The image numbers of a part, in set order (row ids of the prepared set).
     const std::vector<size_t>& Part(BatcherPhase phase) const;
     // Each image's file, by image number (a batch's row ids).
@@ -96,9 +101,8 @@ private:
     image::ImageAugmentation augmentation_;
     std::mt19937 augmentation_rng_;
 
-    size_t num_classes_ = 0;
-    bool do_onehot_ = false;
-    bool scalar_label_mode_ = false;
+    // The role transform's targets (unset: no transform yet).
+    std::optional<RoleTransform> targets_;
 
     std::vector<size_t> train_indices_;
     std::vector<size_t> val_indices_;
@@ -120,7 +124,7 @@ private:
     bool resident_tried_ = false;
 
     std::mt19937 rng_;
-    std::optional<uint64_t> pending_epoch_seed_;  // see SetEpochShuffleSeed
+    std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset
 };
 
 } // namespace cyxwiz

@@ -58,6 +58,7 @@ TrainingConfiguration Configuration(gui::NodeType type, int mode, int prefetch,
   config.learning_rate = .01f;
   config.model_seed = 100;
   config.shuffle = false;
+  config.dataset_roles.policy.shuffle = false;  // the split in file order (it once followed config.shuffle)
   config.stratified = false;
   config.has_data_split = true;
   config.train_ratio = .7f;
@@ -97,8 +98,8 @@ std::vector<float> Run(const TrainingConfiguration &config,
       const ScopedDebugRunRootOverrideForTesting root(
           std::filesystem::path(config.checkpoint_dir) / "trace");
       auto executor =
-          arrow ? std::make_unique<TrainingExecutor>(config, arrow, "label")
-                : std::make_unique<TrainingExecutor>(config, parquet, "label");
+          arrow ? std::make_unique<TrainingExecutor>(config, cyxwiz::RunBatchers::Table(arrow, "label"))
+                : std::make_unique<TrainingExecutor>(config, cyxwiz::RunBatchers::Table(parquet, "label"));
       int batches = 0, epochs = 0, completed = 0;
       TrainingMetrics final;
       executor->Train(

@@ -37,7 +37,12 @@ part.
    They should add up to 1; the compile warns when they do not.
 3. Leave **Stratified** on (the default) to split each class on its own, so
    every part keeps the classes in the same shares as the whole set. Off,
-   the whole set is shuffled once and cut.
+   the whole set is shuffled once and cut. With a regression loss on the
+   numbers of a labels CSV, each number is split on its own the same way.
+   Optional: turn **Shuffle** off (on by default, the images are drawn into
+   the parts by the seed). Off, they fill Train, then Validation, then Test
+   in the dataset's order (each class on its own when stratified). It is the
+   split's own setting, not the Data Loader's Shuffle.
 4. Optional: change **Seed**. The same seed gives the same parts in every
    run, on every machine.
 5. Compile (F7) and read the split in **Properties > As compiled** or in

@@ -142,6 +142,7 @@ Compact typed descriptor. Never carries ArrayFire expression trees, raw user-con
 - `float softmax_scale = 0.0f`
 - `float attention_dropout = 0.0f`: Attention dropout (applied when training): probabilities are kept with 1 - p and scaled by 1/(1-p); keep/drop is a hash of (dropout_seed, ((b \* heads + h) \* seq + i) \* kv_seq + j), so forward and backward with the same seed use the same mask. Softmax statistics (LSE) are pre-dropout.
 - `uint64_t dropout_seed = 0`
+- `bool key_lengths = false`: Padded keys (PyTorch's key_padding_mask): the inputs end with the keys' lengths, Float32 [batch] holding whole numbers in 1..kv_seq (after the slopes, forward and backward); batch row b sees only its keys before min(kv_seq, length[b]), so a padded key gets no attention and no dK / dV. Padded queries are computed as usual. A provider that does not take the lengths declines the request.
 - `size_t conv_height = 0`: 2D convolution (device-resident). batch = N, input = Cin, hidden = Cout; square kernel, symmetric padding (PyTorch Conv2d). Layouts are the semantic arrays (first dimension fastest): Conv2dForward inputs X [H, W, Cin, N], Wt [k, k, Cin, Cout][, B [Cout]] outputs Y [OH, OW, Cout, N] Conv2dBackward inputs X, Wt, dY [OH, OW, Cout, N] outputs dX [H, W, Cin, N], dWt [k, k, Cin, Cout][, dB [Cout]] OH = (H + 2\*padding - k) / stride + 1 (likewise OW).
 - `size_t conv_width = 0`
 - `size_t conv_kernel = 0`

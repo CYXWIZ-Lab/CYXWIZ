@@ -1,13 +1,14 @@
 #include "test_executor.h"
 #include "execution_device_context.h"
 #include "run_execution_device.h"
+#include "sequence_length_readers.h"
 #include "metric_learning_evaluation.h"
 #include "metric_learning_sampling.h"
-#include "spatial_batch_layout.h"
 #include "spatial_sequential_head.h"
 #include "classification_decision.h"
+#include "label_policy.h"
 #include "model_builder.h"
-#include "training_batcher_setup.h"
+#include "training_pass.h"
 #include "training_trace_collector.h"
 #include <cyxwiz/neural_provider_dispatch.h>
 
@@ -18,6 +19,7 @@
 #include <cstdint>
 #include <spdlog/spdlog.h>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace cyxwiz {
@@ -26,12 +28,25 @@ namespace cyxwiz {
 // TestExecutor Implementation
 // ============================================================================
 
-TestExecutor::TestExecutor(TrainingConfiguration config, ExternalTestSource source)
+namespace {
+
+// A row pass has no tag labels (PassMetrics reads them for token tagging).
+const std::vector<std::string> kNoTagLabels;
+
+// Read the pass's sums on the first batch, every log interval and the last,
+// as training reports (the progress shown while the test runs).
+bool ReportsTestBatch(const TrainingConfiguration& config, int batch, int total, bool last) {
+    if (batch <= 1 || last || (total > 0 && batch >= total)) return true;
+    return config.log_interval > 0 && batch % config.log_interval == 0;
+}
+
+}  // namespace
+
+TestExecutor::TestExecutor(TrainingConfiguration config, TestRoleBuilder test_role)
     : config_(std::move(config))
-    , external_source_(std::move(source))
+    , test_role_(std::move(test_role))
 {
-    spdlog::info("TestExecutor: Created with a host-built test batcher, {} layers, "
-                 "input_size={}, output_size={}",
+    spdlog::info("TestExecutor: Created with {} layers, input_size={}, output_size={}",
                  config_.layers.size(), config_.input_size, config_.output_size);
 }
 
@@ -40,32 +55,67 @@ TestExecutor::TestExecutor(
     std::shared_ptr<ArrowDataset> arrow_dataset,
     std::string label_column,
     TestDatasetScope dataset_scope)
-    : config_(std::move(config))
-    , arrow_dataset_(std::move(arrow_dataset))
-    , use_arrow_dataset_(true)
-    , dataset_scope_(dataset_scope)
-    , arrow_label_column_(std::move(label_column))
+    : TestExecutor(std::move(config), ArrowTestRole(std::move(arrow_dataset), std::move(label_column), dataset_scope))
 {
-    spdlog::info("TestExecutor: Created for Arrow dataset with {} layers, input_size={}, output_size={}",
-                 config_.layers.size(), config_.input_size, config_.output_size);
 }
+
 TestExecutor::TestExecutor(
     TrainingConfiguration config,
     std::shared_ptr<ParquetBackedDataset> parquet_dataset,
     std::string label_column,
     TestDatasetScope dataset_scope)
-    : config_(std::move(config))
-    , parquet_dataset_(std::move(parquet_dataset))
-    , use_parquet_dataset_(true)
-    , dataset_scope_(dataset_scope)
-    , parquet_label_column_(std::move(label_column))
+    : TestExecutor(std::move(config),
+                   ParquetTestRole(std::move(parquet_dataset), std::move(label_column), dataset_scope))
 {
-    spdlog::info("TestExecutor: Created for Parquet-backed dataset with {} layers, input_size={}, output_size={}",
-                 config_.layers.size(), config_.input_size, config_.output_size);
 }
 
 TestExecutor::~TestExecutor() {
     Stop();
+}
+
+namespace {
+
+// The classes as a policy numbers them, in words, for the refusal.
+std::string ClassesOf(const LabelPolicy* policy) {
+    if (!policy) return "no class label";
+    if (policy->classes.empty())
+        return policy->num_classes > 0 ? "class numbers 0 to " + std::to_string(policy->num_classes - 1)
+                                       : std::string("class numbers");
+    std::string shown;
+    for (size_t c = 0; c < policy->classes.size() && c < 6; ++c) shown += (c ? ", '" : "'") + policy->classes[c] + "'";
+    return shown + (policy->classes.size() > 6 ? ", ..." : "");
+}
+
+bool SameClasses(const LabelPolicy* a, const LabelPolicy* b) {
+    if (!a || !b) return a == b;
+    return a->mode == b->mode && a->num_classes == b->num_classes && a->classes == b->classes;
+}
+
+}  // namespace
+
+std::shared_ptr<const LabelPolicy> TestExecutor::TestLabels(const TestRoleBatcher& role) const {
+    if (trained_ && role.sequences) {
+        // Token windows: TestCausalSequence checks the vocabulary; the trained
+        // run's ignore_index is the windows' (TrainedGraphChange compares it).
+        return trained_->labels ? trained_->labels : role.labels;
+    }
+    if (trained_) {
+        // The role numbered its classes from the Train rows as training did;
+        // the same classes mean the same numbering, and the trained run's
+        // policy (its weights) is the one used.
+        if (!SameClasses(trained_->labels.get(), role.labels.get()))
+            throw std::runtime_error("the training data changed since training: its Train rows give " +
+                                     ClassesOf(role.labels.get()) + ", the model trained on " +
+                                     ClassesOf(trained_->labels.get()) +
+                                     "; train again, or test with the data the model trained on");
+        return trained_->labels;
+    }
+    if (role.labels && !role.sequences)
+        spdlog::info("TestExecutor: the model has no label policy kept with it (a model loaded from a file): its "
+                     "classes and class weights are rebuilt from the training data's Train rows, as training made "
+                     "them ({})",
+                     ClassesOf(role.labels.get()));
+    return role.labels;
 }
 
 void TestExecutor::SetModel(std::shared_ptr<SequentialModel> model,
@@ -76,6 +126,8 @@ void TestExecutor::SetModel(std::shared_ptr<SequentialModel> model,
 void TestExecutor::SetModel(std::shared_ptr<IExecutableModel> model,
                             std::optional<ProcessDeviceSelection> model_device) {
     model_ = std::move(model);
+    // A padded batch's lengths reach the layers that read them, as in training
+    if (model_) RouteSequenceLengths(*model_, config_);
     model_device_ = model_device;
     if (model_ && !model_device_) {
         if (const auto* current = Device::GetCurrentDevice()) {
@@ -104,27 +156,19 @@ bool TestExecutor::BuildModelFromConfig() {
     }
 
     model_ = std::make_shared<SequentialExecutableModel>(std::move(built.model));
+    RouteSequenceLengths(*model_, config_);
     return true;
 }
 
 bool TestExecutor::Initialize(int /*batch_size*/) {
     std::string target_transform_error;
-    if (!ResolveRegressionTargetTransform(
-            config_.regression_target_transform,
-            target_transform_error) ||
-        !config_.regression_target_transform.IsResolvedForWidth(
-            config_.output_size)) {
-        if (target_transform_error.empty()) {
-            target_transform_error =
-                "resolved target transform width does not match model output";
-        }
+    if (!ResolveRunTargetTransform(config_.regression_target_transform, config_.output_size,
+                                   target_transform_error)) {
         spdlog::error(
             "TestExecutor: regression target transform is invalid: {}",
             target_transform_error);
         return false;
     }
-    regression_metrics_.SetTargetTransform(
-        &config_.regression_target_transform);
     if (config_.regression_target_transform.enabled) {
         spdlog::info(
             "TestExecutor: resolved StandardScaler regression target state "
@@ -140,8 +184,11 @@ bool TestExecutor::Initialize(int /*batch_size*/) {
         return false;
     }
 
+    // The loss the run trained with: the trained run's settings (manual
+    // class weights are the loss node's own, owner Q-c1) and its policy's
+    // balanced weights, so Run Test's loss is the run's test loss (L2).
     try {
-        loss_ = BuildLossFromConfig(config_);
+        loss_ = BuildLossFromConfig(trained_ ? trained_->config : config_, labels_.get());
     } catch (const std::exception& e) {
         spdlog::error(
             "TestExecutor: failed to build configured loss: {}", e.what());
@@ -172,12 +219,13 @@ bool TestExecutor::Initialize(int /*batch_size*/) {
         }
     });
 
-    if (!external_source_.class_names.empty()) {
+    // The label's classes (a text label column's, a dataset's folders) name
+    // the results (TOFIX145).
+    if (!class_names_.empty()) {
         UpdateMetrics([this](TestingMetrics& m) {
-            m.confusion_matrix.class_names = external_source_.class_names;
-            for (size_t i = 0; i < m.per_class_metrics.size() &&
-                               i < external_source_.class_names.size(); ++i) {
-                m.per_class_metrics[i].class_name = external_source_.class_names[i];
+            m.confusion_matrix.class_names = class_names_;
+            for (size_t i = 0; i < m.per_class_metrics.size() && i < class_names_.size(); ++i) {
+                m.per_class_metrics[i].class_name = class_names_[i];
             }
         });
     }
@@ -262,9 +310,30 @@ void TestExecutor::Test(
 
 void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                             TestCompleteCallback complete_cb) {
-    if (config_.sequence_batch.enabled) {
-        TestCausalSequence(batch_size, batch_cb, complete_cb);
+    if (!test_role_) throw std::runtime_error("TestExecutor has no test dataset");
+    // The graph the model trained with (owner Q16): another loss, output
+    // width or target form would score other targets than it learnt.
+    if (trained_) {
+        const std::string changed = TrainedGraphChange(trained_->config, config_);
+        if (!changed.empty())
+            throw std::runtime_error("the graph changed since training (" + changed +
+                                     "); train again or load the matching checkpoint");
+    }
+    // The run's test role, built here on the testing thread as a training
+    // run builds its batchers (TOFIX242 2.3e); it may finish the
+    // configuration (input size, audio features) before the model is read.
+    TestRoleBatcher role = test_role_(config_, batch_size, trained_ ? &*trained_ : nullptr);
+    row_file_ = role.row_file;
+    labels_ = TestLabels(role);
+    class_names_ = !role.class_names.empty() ? role.class_names
+                   : labels_                 ? labels_->classes
+                                             : std::vector<std::string>{};
+    if (role.sequences) {
+        TestCausalSequence(std::move(role), batch_size, batch_cb, complete_cb);
         return;
+    }
+    if (config_.sequence_batch.enabled) {
+        throw std::runtime_error("Sequence Run Test needs the graph's token windows; this dataset has none.");
     }
 
     // Initialize
@@ -283,11 +352,8 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     }
 
     // Setup metrics
-    regression_metrics_.Reset();
     const bool regression_mode = UsesContinuousTargetMetrics(config_);
-    const std::string source_dataset = use_arrow_dataset_ && arrow_dataset_       ? arrow_dataset_->GetName()
-                                       : use_parquet_dataset_ && parquet_dataset_ ? parquet_dataset_->GetName()
-                                                                                  : external_source_.source_dataset;
+    const std::string& source_dataset = role.source_dataset;
     const std::vector<size_t> kept_shape = UsesSpatialSequentialInput(config_) ? config_.input_shape : std::vector<size_t>{};
     const bool classifier_decision = !config_.decision.Empty() && !regression_mode && config_.metric_sampling == MetricSampling::None;
     const std::string applied = classifier_decision ? DescribeModelDecision(config_.decision, {}) : std::string();
@@ -332,61 +398,14 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     dropped_feature_layers_.clear();
     feature_layer_of_module_.clear();
 
-    // Create the test batcher using the dataset type that was trained.
-    std::unique_ptr<IBatcher> external_test_batcher;
-    std::unique_ptr<ArrowDatasetBatcher> arrow_test_batcher;
-    std::unique_ptr<ParquetArrowBatcher> parquet_test_batcher;
-
-    if (use_arrow_dataset_) {
-        TrainingConfiguration test_config =
-            ConfigureTestDatasetScope(config_, dataset_scope_);
-        auto batchers = BuildArrowTrainingBatchers(
-            test_config, arrow_dataset_, arrow_label_column_, batch_size);
-        ApplyLabelClassNames(batchers.label_classes);
-        arrow_test_batcher =
-            dataset_scope_ == TestDatasetScope::EntireProvidedDataset
-                ? std::move(batchers.arrow_train)
-                : std::move(batchers.arrow_test);
-    } else if (use_parquet_dataset_) {
-        TrainingConfiguration test_config =
-            ConfigureTestDatasetScope(config_, dataset_scope_);
-        auto batchers = BuildParquetTrainingBatchers(
-            test_config, parquet_dataset_, parquet_label_column_, batch_size);
-        ApplyLabelClassNames(batchers.label_classes);
-        parquet_test_batcher =
-            dataset_scope_ == TestDatasetScope::EntireProvidedDataset
-                ? std::move(batchers.parquet_train)
-                : std::move(batchers.parquet_test);
-    } else if (external_source_.make_batcher) {
-        external_test_batcher = external_source_.make_batcher(config_, batch_size);
-        if (!external_test_batcher) {
-            throw std::runtime_error("The test dataset could not be prepared");
-        }
-    } else {
-        throw std::runtime_error("TestExecutor has no test dataset");
-    }
-
-    size_t total_batches = 0;
-    if (use_arrow_dataset_) {
-        total_batches = arrow_test_batcher ? arrow_test_batcher->GetNumBatches() : 0;
-    } else if (use_parquet_dataset_) {
-        total_batches = parquet_test_batcher ? parquet_test_batcher->GetNumBatches() : 0;
-    } else {
-        total_batches = external_test_batcher ? external_test_batcher->GetNumBatches() : 0;
-    }
+    IBatcher* rows = role.rows.get();
+    const size_t total_batches = rows ? rows->GetNumBatches() : 0;
     UpdateMetrics([total_batches, this](TestingMetrics& m) {
         m.total_batches = static_cast<int>(total_batches);
         m.batch_limit = batch_limit_;
     });
 
-    spdlog::info(
-        "TestExecutor: Starting testing with batch_size={}, {} batches, "
-        "dataset_scope={}",
-        batch_size,
-        total_batches,
-        dataset_scope_ == TestDatasetScope::EntireProvidedDataset
-            ? "entire_provided_dataset"
-            : "configured_test_split");
+    spdlog::info("TestExecutor: Starting testing with batch_size={}, {} batches", batch_size, total_batches);
 
     if (total_batches == 0) {
         const std::string message =
@@ -405,83 +424,107 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
 
     // Set model to evaluation mode (disables dropout, etc.)
     model_->SetTraining(false);
+    // Sparse rows reach a model with a sparse first projection as CSR, as in training.
+    rows->SetSparseFeatureOutput(model_->SupportsSparseCsrInput());
 
     auto start_time = std::chrono::steady_clock::now();
 
-    // Testing loop
-    float total_loss = 0.0f;
-    int batch_num = 0;
-
     if (config_.metric_sampling != MetricSampling::None) {
-        IBatcher* rows = use_arrow_dataset_ ? static_cast<IBatcher*>(arrow_test_batcher.get())
-                         : use_parquet_dataset_ ? static_cast<IBatcher*>(parquet_test_batcher.get())
-                                                : external_test_batcher.get();
         TestMetricLearning(*rows, batch_size);
-    }
-    while (config_.metric_sampling == MetricSampling::None) {
-        if (ShouldStop()) break;
+    } else {
+        // The run's evaluation (training_pass.h): forward, the loss with its
+        // weight and the metrics summed on the device; the sums read on the
+        // report cadence for the progress shown, and at the end.
+        PassMetrics metrics(config_, kNoTagLabels, false);
+        TrainingPassBatches batches(*rows);
+        batches.Reset();
+        TrainingStepInput step;
+        const int total = static_cast<int>(total_batches);
+        int batch_num = 0;
+        bool read_last = false;
+        float running_accuracy = 0.0f;
+        const auto read_sums = [&]() {
+            metrics.Read("TestExecutor::ReadTestLoss", "TestExecutor::ReadTestAccuracy");
+        };
+        while (!batches.Complete()) {
+            if (ShouldStop()) break;
+            if (batch_limit_ > 0 && batch_num >= batch_limit_) {
+                UpdateMetrics([](TestingMetrics& m) { m.partial = true; });
+                spdlog::info("TestExecutor: quick test stopped after {} batches", batch_num);
+                break;
+            }
+            if (!batches.Next(step)) break;
+            ++batch_num;
 
-        Batch batch;
-        if (use_arrow_dataset_) {
-            batch = arrow_test_batcher->GetNextBatch();
-        } else if (use_parquet_dataset_) {
-            batch = parquet_test_batcher->GetNextBatch();
-        } else {
-            batch = external_test_batcher->GetNextBatch();
+            // The observer comes off the shared model even when the forward
+            // pass throws.
+            WatchLayerFeatures(true);
+            struct StopWatching {
+                TestExecutor* executor;
+                ~StopWatching() { executor->WatchLayerFeatures(false); }
+            } stop_watching{this};
+            const Tensor predictions = EvaluateStep(*model_, *loss_, config_, step, metrics);
+            KeepRowResults(*step.batch, predictions);
+
+            const bool report = ReportsTestBatch(config_, batch_num, total, step.last);
+            read_last = report;
+            std::optional<float> running_loss;
+            if (report) {
+                read_sums();
+                if (!regression_mode) running_accuracy = metrics.Accuracy();
+                running_loss = metrics.Loss(loss_->GetReduction());
+            }
+            UpdateMetrics([&](TestingMetrics& m) {
+                m.current_batch = batch_num;
+                if (running_loss) m.test_loss = *running_loss;
+                if (!regression_mode) m.test_accuracy = running_accuracy;
+                m.status_message = "Testing batch " + std::to_string(batch_num) + "...";
+            });
+            if (batch_cb) batch_cb(batch_num, total, running_accuracy);
         }
-
-        if (!batch.IsValid()) break;
-
-        if (batch_limit_ > 0 && batch_num >= batch_limit_) {
-            UpdateMetrics([](TestingMetrics& m) { m.partial = true; });
-            spdlog::info("TestExecutor: quick test stopped after {} batches", batch_num);
-            break;
-        }
-
-        batch_num++;
-
-        // Process batch; the observer comes off the shared model even when
-        // the forward pass throws.
-        WatchLayerFeatures(true);
-        struct StopWatching {
-            TestExecutor* executor;
-            ~StopWatching() { executor->WatchLayerFeatures(false); }
-        } stop_watching{this};
-        const Tensor predictions = ProcessBatch(batch);
-
-        // Compute current loss for this batch
-        float batch_loss = ComputeLoss(predictions, batch.labels);
-        total_loss += batch_loss;
-
-        // Update running metrics
-        TestingMetrics current = GetMetrics();
-        float running_accuracy = current.total_samples > 0 ?
-            static_cast<float>(current.correct_predictions) / current.total_samples : 0.0f;
-
-        UpdateMetrics([batch_num, total_loss, running_accuracy](TestingMetrics& m) {
-            m.current_batch = batch_num;
-            m.test_loss = total_loss / batch_num;
-            m.test_accuracy = running_accuracy;
-            m.status_message = "Testing batch " + std::to_string(batch_num) + "...";
-        });
-
-        // Batch callback
-        if (batch_cb) {
-            batch_cb(batch_num, static_cast<int>(total_batches), running_accuracy);
+        if (batch_num > 0) {
+            if (!read_last) read_sums();
+            if (!metrics.totals.finite) {
+                spdlog::warn("TestExecutor: the test loss is {} (NaN / infinite values in the test data, or a "
+                             "diverged model)",
+                             std::isnan(metrics.totals.loss_sum) ? "NaN" : "infinite");
+            }
+            const float loss = metrics.Loss(loss_->GetReduction());
+            const float accuracy = metrics.Accuracy();
+            const float mae = metrics.Mae();
+            const float rmse = metrics.Rmse();
+            const uint64_t values = metrics.totals.regression_values;
+            UpdateMetrics([&](TestingMetrics& m) {
+                m.test_loss = loss;
+                if (regression_mode) {
+                    m.test_mae = mae;
+                    m.test_rmse = rmse;
+                    m.total_target_values = static_cast<size_t>(values);
+                } else {
+                    m.test_accuracy = accuracy;
+                }
+            });
         }
     }
 
     auto end_time = std::chrono::steady_clock::now();
     float total_time = std::chrono::duration<float>(end_time - start_time).count();
 
-    // Compute final metrics
+    // Compute final metrics: per class from the per-row confusion matrix.
+    // Its accuracy is the decided classes' (the model's kept threshold or
+    // calibration); without a kept decision the pass's own accuracy stands.
     if (!regression_mode) {
-        UpdateMetrics(FinishClassifierMetrics);
+        const float pass_accuracy = GetMetrics().test_accuracy;
+        const bool keep_pass_accuracy = config_.decision.Empty() && config_.metric_sampling == MetricSampling::None;
+        UpdateMetrics([pass_accuracy, keep_pass_accuracy](TestingMetrics& m) {
+            FinishClassifierMetrics(m);
+            if (keep_pass_accuracy) m.test_accuracy = pass_accuracy;
+        });
     }
 
     TestingMetrics final_metrics = GetMetrics();
     float samples_per_sec = final_metrics.total_samples > 0 ?
-        final_metrics.total_samples / total_time : 0.0f;
+        static_cast<float>(static_cast<double>(final_metrics.total_samples) / total_time) : 0.0f;
 
     // Update final state
     UpdateMetrics([total_time, samples_per_sec](TestingMetrics& m) {
@@ -585,21 +628,15 @@ void TestExecutor::WatchLayerFeatures(bool on) {
     });
 }
 
-Tensor TestExecutor::ProcessBatch(const Batch& batch) {
-    // Forward pass
-    Tensor predictions = Forward(batch.data);
-
-    const float* pred_data = predictions.Data<float>();
-    const float* target_data = batch.labels.Data<float>();
-
+void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions) {
     const size_t output_width = config_.output_size;
     // The samples' dataset rows; a batch without them leaves row_ids shorter
     // than the samples, which readers take as "rows not known".
     if (batch.row_ids.size() == batch.size) {
         std::vector<std::string> files;
-        if (external_source_.row_file) {
+        if (row_file_) {
             files.reserve(batch.size);
-            for (const int64_t row : batch.row_ids) files.push_back(external_source_.row_file(row));
+            for (const int64_t row : batch.row_ids) files.push_back(row_file_(row));
         }
         UpdateMetrics([&batch, &files](TestingMetrics& m) {
             m.row_ids.insert(m.row_ids.end(), batch.row_ids.begin(), batch.row_ids.end());
@@ -608,17 +645,15 @@ Tensor TestExecutor::ProcessBatch(const Batch& batch) {
         });
     }
     if (UsesContinuousTargetMetrics(config_)) {
+        // MAE / RMSE are the pass's device sums; the rows are read only
+        // while the per-row table keeps them.
         const size_t value_count = batch.size * output_width;
-        regression_metrics_.Add(
-            pred_data, target_data, value_count, output_width);
-        UpdateMetrics([this, &batch, value_count, pred_data, target_data, output_width](TestingMetrics& m) {
-            m.total_samples += static_cast<int>(batch.size);
-            m.total_target_values += value_count;
-            m.test_mae = regression_metrics_.Mae();
-            m.test_rmse = regression_metrics_.Rmse();
-            // Kept up to kMaxRegressionValues per side (about 80 MB each);
-            // past that the per-row table is skipped.
-            constexpr size_t kMaxRegressionValues = 20'000'000;
+        // Kept up to kMaxRegressionValues per side (about 80 MB each); past
+        // that the per-row table is skipped.
+        constexpr size_t kMaxRegressionValues = 20'000'000;
+        bool keep = false;
+        UpdateMetrics([&](TestingMetrics& m) {
+            m.total_samples += static_cast<int64_t>(batch.size);
             if (!m.regression_note.empty()) return;
             if (m.regression_truth.size() + value_count > kMaxRegressionValues) {
                 m.regression_truth.clear();
@@ -626,6 +661,12 @@ Tensor TestExecutor::ProcessBatch(const Batch& batch) {
                 m.regression_note = "Per-row results skipped: the test set has too many values to keep";
                 return;
             }
+            keep = true;
+        });
+        if (!keep) return;
+        const float* pred_data = predictions.Data<float>();
+        const float* target_data = batch.labels.Data<float>();
+        UpdateMetrics([&](TestingMetrics& m) {
             // In the target's own units, like MAE / RMSE: a scaled target
             // (StandardScaler) is scaled back.
             const RegressionTargetTransform& transform = config_.regression_target_transform;
@@ -636,8 +677,17 @@ Tensor TestExecutor::ProcessBatch(const Batch& batch) {
                     static_cast<float>(transform.InverseValue(pred_data[i], i % output_width)));
             }
         });
-        return predictions;
+        return;
     }
+
+    // The per-row table, confusion matrix and curves read the batch's output
+    // and labels (the pass's loss and accuracy do not).
+    const float* pred_data = predictions.Data<float>();
+    // Class-index targets (int32 [N]: Cross Entropy, NLL, Focal, role_transform.h)
+    // or a row per sample (one-hot [N, K], a binary 0 / 1).
+    const bool class_indices = batch.labels.GetDataType() == DataType::Int32;
+    const int32_t* target_classes = class_indices ? batch.labels.ReadData<int32_t>() : nullptr;
+    const float* target_data = class_indices ? nullptr : batch.labels.Data<float>();
 
     const auto decision_mode =
         ClassificationDecisionModeForLoss(config_.loss_type);
@@ -645,7 +695,8 @@ Tensor TestExecutor::ProcessBatch(const Batch& batch) {
     // Inputs Explain can use: not token ids (an Embedding's input).
     const bool token_ids = !config_.layers.empty() && (config_.layers.front().type == gui::NodeType::Embedding ||
                                                        config_.layers.front().type == gui::NodeType::Concatenate);
-    const bool keep_inputs = !token_ids && batch.size > 0 && batch.data.NumElements() % batch.size == 0;
+    const bool keep_inputs = !token_ids && batch.size > 0 && batch.data.NumElements() > 0 &&
+                             batch.data.NumElements() % batch.size == 0;
     const size_t sample_width = batch.size > 0 ? batch.data.NumElements() / batch.size : 0;
     const float* input_data = nullptr;  // read from the device once, when a sample is kept
 
@@ -654,10 +705,10 @@ Tensor TestExecutor::ProcessBatch(const Batch& batch) {
         int pred_class = ClassificationPredictedClass(
             sample_pred, output_width, decision_mode);
 
-        // Get ground truth (argmax of one-hot or direct class index)
-        const float* sample_target = target_data + b * output_width;
-        int true_class = ClassificationTargetClass(
-            sample_target, output_width, decision_mode);
+        // Get ground truth (the class index, or argmax of a one-hot row)
+        int true_class = class_indices
+            ? static_cast<int>(target_classes[b])
+            : ClassificationTargetClass(target_data + b * output_width, output_width, decision_mode);
 
         // Get confidence
         float confidence = ClassificationConfidence(
@@ -688,13 +739,16 @@ Tensor TestExecutor::ProcessBatch(const Batch& batch) {
                                                  probabilities.end());
                 }
             }
-            const int sample = m.total_samples;
-            if (keep_inputs && (pred_class != true_class || sample < TestingMetrics::kKeptFirstSamples) &&
+            // An index into the kept per-sample lists: int (a sample past
+            // INT_MAX is counted but not kept)
+            const int64_t sample = m.total_samples;
+            if (keep_inputs && sample <= std::numeric_limits<int>::max() &&
+                (pred_class != true_class || sample < TestingMetrics::kKeptFirstSamples) &&
                 m.kept_input_bytes + sample_width * sizeof(float) <= TestingMetrics::kKeptInputBytes) {
                 if (!input_data) input_data = batch.data.ReadData<float>();
                 if (input_data) {
                     const float* row = input_data + b * sample_width;
-                    m.kept_inputs.push_back({sample, std::vector<float>(row, row + sample_width)});
+                    m.kept_inputs.push_back({static_cast<int>(sample), std::vector<float>(row, row + sample_width)});
                     m.kept_input_bytes += sample_width * sizeof(float);
                 }
             }
@@ -708,23 +762,29 @@ Tensor TestExecutor::ProcessBatch(const Batch& batch) {
             m.confusion_matrix.Add(true_class, pred_class);
         });
     }
-    return predictions;
 }
 
 void TestExecutor::TestMetricLearning(IBatcher& rows, int batch_size) {
-    // The loss over the builder's pairs / triplets, as in training.
+    // The loss over the builder's pairs / triplets, as training evaluates it
+    // (training_pass.h): weighted by each batch's pairs / triplets, summed on
+    // the device and read once.
     MetricBatchSampler sampler(rows, config_.metric_sampling, config_.metric_mining,
                                static_cast<uint64_t>(std::max(config_.dataloader_seed, 0)));
-    double loss_sum = 0.0;
+    PassMetrics sums(config_, kNoTagLabels, false);
+    TrainingPassBatches batches(sampler);
+    batches.Reset();
+    TrainingStepInput step;
     int loss_batches = 0;
-    sampler.Reset();
-    while (!ShouldStop() && !sampler.IsEpochComplete()) {
+    while (!ShouldStop() && !batches.Complete()) {
         if (batch_limit_ > 0 && loss_batches >= batch_limit_) break;
-        Batch batch = sampler.GetNextBatch();
-        if (!batch.IsValid()) break;
-        const Tensor embeddings = Forward(batch.data);
-        loss_sum += ComputeLoss(embeddings, batch.labels);
+        if (!batches.Next(step)) break;
+        EvaluateStep(*model_, *loss_, config_, step, sums);
         ++loss_batches;
+    }
+    float test_loss = 0.0f;
+    if (loss_batches > 0) {
+        sums.Read("TestExecutor::ReadMetricLearningLoss", "TestExecutor::ReadMetricLearningCounts");
+        test_loss = sums.Loss(loss_->GetReduction());
     }
 
     // 1-NN classification + the Pair / Retrieval Metrics over the plain rows.
@@ -734,7 +794,7 @@ void TestExecutor::TestMetricLearning(IBatcher& rows, int batch_size) {
         spec.max_rows = std::min(spec.max_rows, static_cast<size_t>(batch_limit_) * static_cast<size_t>(batch_size));
     }
     const MetricEvaluation evaluation =
-        EvaluateMetricLearning(rows, [this](const Batch& batch) { return Forward(batch.data); }, spec);
+        EvaluateMetricLearning(rows, [this](const Batch& batch) { return ForwardRows(*model_, config_, batch); }, spec);
     int64_t max_class = 0;
     for (int64_t id : evaluation.class_ids) max_class = std::max(max_class, id);
     const int num_classes = static_cast<int>(max_class) + 1;
@@ -744,15 +804,15 @@ void TestExecutor::TestMetricLearning(IBatcher& rows, int batch_size) {
         m.pair_metrics = evaluation.pair;
         m.retrieval_metrics = evaluation.retrieval;
         m.partial = evaluation.truncated;
-        m.test_loss = loss_batches > 0 ? static_cast<float>(loss_sum / loss_batches) : 0.0f;
+        m.test_loss = test_loss;
         m.current_batch = loss_batches;
         m.confusion_matrix.Resize(num_classes);
         m.per_class_metrics.assign(static_cast<size_t>(num_classes), ClassMetrics{});
         for (int i = 0; i < num_classes; ++i) {
             m.per_class_metrics[static_cast<size_t>(i)].class_id = i;
             m.per_class_metrics[static_cast<size_t>(i)].class_name =
-                static_cast<size_t>(i) < external_source_.class_names.size()
-                    ? external_source_.class_names[static_cast<size_t>(i)]
+                static_cast<size_t>(i) < class_names_.size()
+                    ? class_names_[static_cast<size_t>(i)]
                     : "Class " + std::to_string(i);
         }
         for (size_t i = 0; i < evaluation.nearest_classes.size(); ++i) {
@@ -770,35 +830,6 @@ void TestExecutor::TestMetricLearning(IBatcher& rows, int batch_size) {
                  evaluation.nearest_classes.size(), DescribeMetricEvaluation(evaluation));
 }
 
-void TestExecutor::ApplyLabelClassNames(const std::vector<std::string>& names) {
-    // A text label column's classes name the results (TOFIX145); an external
-    // test source's own names win.
-    if (names.empty() || !external_source_.class_names.empty()) return;
-    UpdateMetrics([&names](TestingMetrics& m) {
-        m.confusion_matrix.class_names = names;
-        for (size_t i = 0; i < m.per_class_metrics.size() && i < names.size(); ++i)
-            m.per_class_metrics[i].class_name = names[i];
-    });
-}
-
-Tensor TestExecutor::Forward(const Tensor& input) {
-    if (!model_) {
-        spdlog::error("TestExecutor::Forward: Model not initialized");
-        return Tensor();
-    }
-    return UsesSpatialSequentialInput(config_)
-        ? model_->Forward(SpatialBatchFromRows(input, config_.input_shape))
-        : model_->Forward(input);
-}
-
-float TestExecutor::ComputeLoss(const Tensor& predictions, const Tensor& targets) {
-    if (!loss_) return 0.0f;
-
-    Tensor loss_tensor = loss_->Forward(predictions, targets);
-    const float* loss_data = loss_tensor.Data<float>();
-    return loss_data[0];
-}
-
 void TestExecutor::Stop() {
     stop_requested_.store(true);
 }
@@ -811,10 +842,6 @@ TestingMetrics TestExecutor::GetMetrics() const {
 void TestExecutor::UpdateMetrics(const std::function<void(TestingMetrics&)>& updater) {
     std::lock_guard<std::mutex> lock(metrics_mutex_);
     updater(metrics_);
-}
-
-void TestExecutor::PreprocessBatch(Batch& /*batch*/) {
-    // Preprocessing is handled by DatasetBatcher
 }
 
 } // namespace cyxwiz

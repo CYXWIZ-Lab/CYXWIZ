@@ -410,7 +410,7 @@ void CheckTraining(const std::filesystem::path& work_dir) {
     config.checkpoint_dir = (work_dir / "checkpoints").string();
 
     cyxwiz::test::PinTrainingDevice();
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     cyxwiz::TrainingMetrics metrics;
     bool completed = false;
     executor.Train(12, 4, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) {

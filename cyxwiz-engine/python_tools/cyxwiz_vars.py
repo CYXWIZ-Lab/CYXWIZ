@@ -1,4 +1,4 @@
-"""Variable Explorer and Data Viewer reader (TOFIX133 P5, boards 9-10).
+"""Variable Explorer and Data Viewer reader.
 
 The Engine calls these on its variables worker with a namespace dict: the
 Python session's __main__.__dict__ or one notebook's own namespace. Every

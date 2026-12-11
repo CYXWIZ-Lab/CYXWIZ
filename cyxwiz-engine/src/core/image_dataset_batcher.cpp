@@ -1,7 +1,6 @@
 #include "image_dataset_batcher.h"
 #include "batch_uploads.h"
 #include "device_data_budget.h"
-#include "class_label_range.h"
 #include "cyxwiz/portable_random.h"
 #include <arrayfire.h>
 #include <spdlog/spdlog.h>
@@ -59,7 +58,6 @@ ImageDatasetBatcher::ImageDatasetBatcher(
     }
     decoded_shape_ = {images_->Height(), images_->Width(), images_->Channels()};
     sample_shape_ = decoded_shape_;
-    num_classes_ = images_->ClassNames().size();
     if (!images_->Unreadable().empty())
         spdlog::warn("ImageDatasetBatcher: {} of {} images cannot be read and are left out (first: {})",
                      images_->Unreadable().size(), images_->Count(), images_->Unreadable().front());
@@ -69,7 +67,7 @@ ImageDatasetBatcher::ImageDatasetBatcher(
     Reset();
     spdlog::info("ImageDatasetBatcher: {} train / {} validation / {} test images at {}x{}, {} classes, "
                  "batch_size={}", train_indices_.size(), val_indices_.size(), test_indices_.size(), images_->Width(),
-                 images_->Height(), num_classes_, batch_size_);
+                 images_->Height(), images_->ClassNames().size(), batch_size_);
 }
 
 void ImageDatasetBatcher::Split(const std::vector<size_t>& usable) {
@@ -167,6 +165,7 @@ Batch ImageDatasetBatcher::GetNextBatch() {
     Batch batch = AssembleBatch(epoch_order_.data() + current_idx_, actual_size,
                                 current_phase_ == BatcherPhase::Train);
     current_idx_ += actual_size;
+    batch.last = IsEpochComplete();
     return batch;
 }
 
@@ -184,13 +183,13 @@ std::optional<Batch> ImageDatasetBatcher::GetSourceSamples(const std::vector<siz
     return AssembleBatch(indices.data(), indices.size(), /*train=*/false);
 }
 
-std::optional<std::vector<size_t>> ImageDatasetBatcher::TrainClassCounts() const {
-    if (!images_) return std::nullopt;
+std::vector<int> ImageDatasetBatcher::ClassesOf(BatcherPhase phase) const {
+    std::vector<int> classes;
+    if (!images_) return classes;
     const auto& labels = images_->Labels();
-    std::vector<size_t> counts;
-    for (const size_t index : Part(BatcherPhase::Train))
-        if (index < labels.size()) CountClass(counts, labels[index]);
-    return counts;
+    for (const size_t index : Part(phase))
+        if (index < labels.size()) classes.push_back(labels[index]);
+    return classes;
 }
 
 std::optional<BatcherPhase> ImageDatasetBatcher::SourceSamplePart(size_t index) const {
@@ -210,24 +209,13 @@ std::string ImageDatasetBatcher::SourceSampleName(size_t index) const {
 // ones on train batches only), the batch mix and Normalize on the device.
 Batch ImageDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_size, bool train) {
     Batch batch;
-    const bool onehot = !scalar_label_mode_ && do_onehot_ && num_classes_ > 0;
-    std::vector<float> batch_labels(onehot ? actual_size * num_classes_ : actual_size, 0.0f);
-    for (size_t i = 0; i < actual_size; ++i) {
-        const int label = images_->Labels()[indices[i]];
-        if (onehot) {
-            CheckClassLabelInWidth("ImageDatasetBatcher", label, num_classes_);
-            batch_labels[i * num_classes_ + static_cast<size_t>(label)] = 1.0f;
-        } else {
-            batch_labels[i] = static_cast<float>(label);
-        }
-    }
-    if (onehot) {
-        batch.labels = HostBatchTensor(kUploader, "labels", {actual_size, num_classes_}, batch_labels.data());
-    } else if (scalar_label_mode_) {
-        batch.labels = HostBatchTensor(kUploader, "labels", {actual_size, 1}, batch_labels.data());
-    } else {
-        batch.labels = HostBatchTensor(kUploader, "labels", {actual_size}, batch_labels.data());
-    }
+    if (!targets_)
+        throw std::runtime_error("ImageDatasetBatcher: the images' labels have no target form: the run's role "
+                                 "transform was not set before the first batch");
+    std::vector<int> classes(actual_size);
+    for (size_t i = 0; i < actual_size; ++i) classes[i] = images_->Labels()[indices[i]];
+    batch.labels = ItemTargets(*targets_, classes, kUploader);
+    const bool onehot = targets_->form == TargetForm::OneHot;
 
     // The transforms, the batch mix (one-hot labels mixed alongside) and
     // Normalize on the device; the batch stays there for the model.
@@ -260,8 +248,8 @@ void ImageDatasetBatcher::Reset() {
 
 void ImageDatasetBatcher::SetPhase(BatcherPhase phase) {
     current_phase_ = phase;
-    // Caller should Reset() afterwards; training_executor's
-    // RunValidationArrow does that via batcher.Reset().
+    // Caller should Reset() afterwards; the training executor's Evaluate
+    // does that.
 }
 
 bool ImageDatasetBatcher::IsEpochComplete() const {
@@ -283,17 +271,19 @@ size_t ImageDatasetBatcher::GetNumSamples() const {
     return Part(current_phase_).size();
 }
 
-void ImageDatasetBatcher::SetNormalization(float mean, float std_dev) {
+void ImageDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
+    targets_ = transform;
+    if (!transform.normalize) return;
     augmentation_.normalize = true;
-    augmentation_.mean = mean;
-    augmentation_.std_dev = (std_dev > 0.0f) ? std_dev : 1.0f;
+    augmentation_.mean = transform.norm_mean;
+    augmentation_.std_dev = (transform.norm_std > 0.0f) ? transform.norm_std : 1.0f;
+    if (!transform.channel_mean.empty()) {
+        augmentation_.channel_mean = transform.channel_mean;
+        augmentation_.channel_std = transform.channel_std;
+    }
 }
 
-void ImageDatasetBatcher::SetChannelNormalization(const std::vector<float>& mean, const std::vector<float>& std_dev) {
-    augmentation_.normalize = true;
-    augmentation_.channel_mean = mean;
-    augmentation_.channel_std = std_dev;
-}
+std::vector<std::string> ImageDatasetBatcher::ClassNames() const { return images_->ClassNames(); }
 
 void ImageDatasetBatcher::SetImageTransforms(const image::ImageAugmentation& compiled) {
     augmentation_.ops = compiled.ops;
@@ -301,11 +291,6 @@ void ImageDatasetBatcher::SetImageTransforms(const image::ImageAugmentation& com
     augmentation_.mix_alpha = compiled.mix_alpha;
     augmentation_.mix_probability = compiled.mix_probability;
     sample_shape_ = augmentation_.ShapeAfter(decoded_shape_);
-}
-
-void ImageDatasetBatcher::SetOneHotEncoding(size_t num_classes) {
-    num_classes_ = num_classes;
-    do_onehot_ = true;
 }
 
 void ImageDatasetBatcher::SetFlatten(bool flatten) {

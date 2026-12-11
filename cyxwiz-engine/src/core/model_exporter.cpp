@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <nlohmann/json.hpp>
 
 #ifdef CYXWIZ_HAS_ONNX_EXPORT
@@ -23,7 +24,6 @@ namespace {
 struct InferredSequenceConfig {
     bool enabled = false;
     bool batch_first = true;
-    bool create_attention_mask = true;
     bool create_causal_lm_targets = false;
     size_t max_sequence_length = 0;
     int64_t word_pad_id = 0;
@@ -293,7 +293,6 @@ bool InferSequenceAssetsFromGraph(
                 "shifted_targets",
                 "batch_layout",
                 "attention_mask",
-                "create_attention_mask",
                 "return_sequences",
                 "sequence_payload",
                 "tag_vocab_file",
@@ -308,12 +307,20 @@ bool InferSequenceAssetsFromGraph(
             return false;
         };
 
+        // The loss's ignore_index is the run's one value (RunIgnoreIndex,
+        // TOFIX242 2.4f): it wins over a builder's or Data Loader's.
+        std::optional<int64_t> loss_ignore_index;
         for (const auto& node : graph["nodes"]) {
             if (!node.contains("parameters") || !node["parameters"].is_object()) {
                 continue;
             }
 
             const auto& params = node["parameters"];
+            const auto type = static_cast<gui::NodeType>(node.value("type", -1));
+            if (type == gui::NodeType::CrossEntropyLoss || type == gui::NodeType::NLLLoss) {
+                int64_t loss_ignore = 0;
+                if (ReadInt64Param(params, "ignore_index", loss_ignore)) loss_ignore_index = loss_ignore;
+            }
             const std::string node_name =
                 node.contains("name") && node["name"].is_string()
                     ? node["name"].get<std::string>()
@@ -355,12 +362,6 @@ bool InferSequenceAssetsFromGraph(
                         ToLowerInvariant(params["batch_layout"].get<std::string>());
                     out_config.batch_first = layout != "time_first";
                 }
-            }
-
-            bool attention_mask = out_config.create_attention_mask;
-            if (ReadBoolParam(params, "create_attention_mask", attention_mask) ||
-                ReadBoolParam(params, "attention_mask", attention_mask)) {
-                out_config.create_attention_mask = attention_mask;
             }
 
             bool causal_lm_targets = out_config.create_causal_lm_targets;
@@ -441,6 +442,10 @@ bool InferSequenceAssetsFromGraph(
             };
             infer_vocab_for_node();
         }
+        if (loss_ignore_index) {
+            out_config.tag_ignore_index = *loss_ignore_index;
+            out_config.target_ignore_index = *loss_ignore_index;
+        }
 
         return out_config.enabled;
     } catch (const std::exception&) {
@@ -510,7 +515,6 @@ bool DeclaresBertEncoderFamily(const nlohmann::json& node,
 
 bool DeclaresBertAttentionMask(const nlohmann::json& params) {
     return ReadTruthyParam(params, "attention_mask") ||
-           ReadTruthyParam(params, "create_attention_mask") ||
            HasNonEmptyParam(params, "attention_mask_column");
 }
 
@@ -881,8 +885,6 @@ ExportResult ModelExporter::WriteCyxModel(
                     : resolved_options.sequence_max_sequence_length;
             resolved_options.sequence_batch_first =
                 inferred_sequence_config.batch_first;
-            resolved_options.sequence_create_attention_mask =
-                inferred_sequence_config.create_attention_mask;
             resolved_options.sequence_create_causal_lm_targets =
                 inferred_sequence_config.create_causal_lm_targets;
             resolved_options.sequence_word_pad_id =
@@ -957,8 +959,6 @@ ExportResult ModelExporter::WriteCyxModel(
                 !resolved_options.sequence_tag_vocabulary_path.empty();
             manifest.sequence_batch_first =
                 resolved_options.sequence_batch_first;
-            manifest.sequence_create_attention_mask =
-                resolved_options.sequence_create_attention_mask;
             manifest.sequence_create_causal_lm_targets =
                 resolved_options.sequence_create_causal_lm_targets;
             manifest.sequence_max_sequence_length =

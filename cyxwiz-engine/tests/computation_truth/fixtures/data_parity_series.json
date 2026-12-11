@@ -388,7 +388,7 @@
   "25": 2.3849
  },
  "training": {
-  "export_sha256": "59ce057db95afde3bb290c8c7e9c8878e147e2c054188e531f48bcc25d5d7518",
+  "export_sha256": "525226bf6b0e84f1b3eb8baf72e3a16ae4e7d5543403d78426bf4c282afc467d",
   "init_weights": "series_model_init.pth",
   "tolerance": {
    "atol": 2e-05,

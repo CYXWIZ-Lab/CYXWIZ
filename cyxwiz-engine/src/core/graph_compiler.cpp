@@ -6,7 +6,11 @@
 #include "normalize_statistics.h"
 #include "sample_split.h"
 #include "count_text.h"
+#include "class_label_range.h"
 #include "classification_decision.h"
+#include "loss_prediction_form.h"
+#include "training_batcher_setup.h"
+#include "text_token_metadata.h"
 #include "sequence_fusion_presentation.h"
 #include "quiet_build_log.h"
 #include "training_randomness.h"
@@ -57,6 +61,9 @@
 namespace cyxwiz {
 
 void CompileImageSplit(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes);
+void CheckImageClassesAgainstOutputs(TrainingConfiguration& config, const gui::MLNode& dataset_node);
+void WarnEmbeddingBelowTokenizerCap(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
+                                    const std::unordered_set<int>& training_path_ids);
 
 namespace {
 // "28, 28, 1"
@@ -198,6 +205,45 @@ void CollectDatasetSourceOrigins(
     }
     if (!found_dataset_input) invalid_path = true;
     active_path.erase(node->id);
+}
+
+// A step that turns the Data Input's rows into the rows that train: a table
+// operator (the Text Tokenizer, scalers, encoders) or a pipeline-run step (SQL,
+// Row Filter). The Quality Analyzer only leaves files out.
+bool IsTableDataStep(gui::NodeType type) {
+    if (type == gui::NodeType::QualityAnalyzer) return false;
+    const auto support = ResolvePipelineRuntimeSupport(type);
+    const bool table_operator = support.mode == PipelineRuntimeSupportMode::OperatorBacked &&
+                                support.implementation_owner ==
+                                    PipelineRuntimeImplementationOwner::PipelineOperatorFactory &&
+                                support.materializer_arrow_table_supported;
+    return table_operator || IsPipelineRunTrainingStep(type);
+}
+
+// True when a data step reads the Data Input's dataset (through Dataset links)
+// before training: what trains is its result, not the registered table
+// (TOFIX242 2.7c: the compile reads the label of the registered table only when
+// it is what trains, so it is never stricter than the run start).
+bool DataStepReadsTheSource(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                            int data_node_id) {
+    std::vector<int> frontier{data_node_id};
+    std::unordered_set<int> seen{data_node_id};
+    while (!frontier.empty()) {
+        const int from = frontier.back();
+        frontier.pop_back();
+        const gui::MLNode* from_node = FindNodeById(nodes, from);
+        if (!from_node) continue;
+        for (const auto& link : links) {
+            if (link.from_node != from || !seen.insert(link.to_node).second) continue;
+            const auto* pin = FindPinById(from_node->outputs, link.from_pin);
+            if (!pin || pin->type != gui::PinType::Dataset) continue;
+            const gui::MLNode* to = FindNodeById(nodes, link.to_node);
+            if (!to) continue;
+            if (IsTableDataStep(to->type)) return true;
+            frontier.push_back(to->id);
+        }
+    }
+    return false;
 }
 
 const gui::MLNode* FindDatasetSourceConnectedToSplitInput(
@@ -387,29 +433,25 @@ void FinalizeResolvedPartitionContract(TrainingConfiguration& config) {
         policy.stratified &&
         partitions.train.storage_kind ==
             DatasetStorageKind::DiskBackedParquet;
+    // policy.shuffle is the Data Split's own Shuffle as compiled (on without a
+    // Data Split), and the one place the split builders read it from. It is
+    // off where no row is drawn: every role supplied, or a time series (cut
+    // in time order).
     if (all_roles_external) {
         policy.method = PartitionSplitMethod::None;
         policy.shuffle = false;
     } else if (parquet_stratified_fallback) {
-        // ParquetArrowBatcher currently derives roles through deterministic
-        // row-group slicing. Keep the requested config intact for its runtime
-        // diagnostic, but record the policy that will actually execute.
+        // Recorded as a random split for a training set kept on disk; the
+        // split's Shuffle stays as set.
         policy.method = PartitionSplitMethod::Random;
-        policy.shuffle = false;
         policy.stratified = false;
     } else if (config.is_time_series) {
         policy.method = PartitionSplitMethod::TimeOrdered;
         policy.shuffle = false;
     } else if (policy.stratified) {
         policy.method = PartitionSplitMethod::Stratified;
-        // The existing stratified partitioner currently shares Data Loader's
-        // shuffle flag. Phase 2 will move this setting fully into SplitPolicy.
-        policy.shuffle = config.shuffle;
     } else {
         policy.method = PartitionSplitMethod::Random;
-        // Ratio slicing is deterministic and contiguous when no stratified
-        // partition column is generated.
-        policy.shuffle = false;
     }
 
     auto& manifest = partitions.manifest;
@@ -1382,13 +1424,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
                 sequence.max_sequence_length = 0;
             }
         }
-        auto mask_it = params.find("create_attention_mask");
-        if (mask_it != params.end()) {
-            const std::string value = LowerParamValue(mask_it->second);
-            sequence.create_attention_mask =
-                value != "false" && value != "0" && value != "off";
-        }
-
         std::string generative_key;
         if (LooksLikeGenerativeTrainingSketch(node, generative_key)) {
             sequence.enabled = true;
@@ -1418,13 +1453,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
         copy_param("decoder_target_column", sequence.target_column);
         copy_param("sentence_id_column", sequence.sentence_id_column);
         copy_param("sequence_id_column", sequence.sentence_id_column);
-
-        auto mask_it = params.find("create_attention_mask");
-        if (mask_it != params.end()) {
-            const std::string value = LowerParamValue(mask_it->second);
-            sequence.create_attention_mask =
-                value != "false" && value != "0" && value != "off";
-        }
 
         auto ignore_it = params.find("ignore_index");
         if (ignore_it != params.end()) {
@@ -1464,13 +1492,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
         auto layout_it = params.find("batch_layout");
         if (layout_it != params.end()) {
             sequence.batch_first = LowerParamValue(layout_it->second) != "time_first";
-        }
-
-        auto mask_it = params.find("attention_mask");
-        if (mask_it != params.end()) {
-            const std::string value = LowerParamValue(mask_it->second);
-            sequence.create_attention_mask =
-                value != "false" && value != "0" && value != "off";
         }
 
         auto causal_it = params.find("create_causal_lm_targets");
@@ -1519,13 +1540,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
     }
 
     if (node.type == gui::NodeType::TextPadding) {
-        auto mask_it = params.find("create_attention_mask");
-        if (mask_it != params.end()) {
-            const std::string value = LowerParamValue(mask_it->second);
-            sequence.create_attention_mask =
-                value != "false" && value != "0" && value != "off";
-        }
-
         auto max_sequence_it = params.find("max_length");
         if (max_sequence_it == params.end()) {
             max_sequence_it = params.find("max_sequence_length");
@@ -1540,25 +1554,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
         }
     }
 
-    if (node.type == gui::NodeType::CrossEntropyLoss) {
-        auto ignore_it = params.find("ignore_index");
-        if (ignore_it != params.end()) {
-            try {
-                sequence.ignore_index = std::stoi(ignore_it->second);
-            } catch (...) {
-                sequence.ignore_index = -100;
-            }
-        }
-
-        auto target_ignore_it = params.find("target_ignore_index");
-        if (target_ignore_it != params.end()) {
-            try {
-                sequence.target_ignore_index = std::stoi(target_ignore_it->second);
-            } catch (...) {
-                sequence.target_ignore_index = -100;
-            }
-        }
-    }
 }
 
 void ExtractSequenceBatchContract(
@@ -4727,6 +4722,16 @@ TrainingConfiguration GraphCompiler::Compile(
         std::string requested_label_col = dataset_node->parameters.count("label_column")
             ? dataset_node->parameters.at("label_column")
             : std::string();
+        // A text Data Input names its label in text_label_column (its dialog's
+        // text Label column) and leaves label_column empty: that is the label
+        // the graph asks for. Without it a text graph trained with no label:
+        // the Text Tokenizer's class column y was read as a feature (the
+        // review starter stopped on its input width), and no label policy
+        // checked the classes (found in TOFIX242 2.7c).
+        if (TrimAscii(requested_label_col).empty() && cat_str == "text") {
+            const auto text_label = dataset_node->parameters.find("text_label_column");
+            if (text_label != dataset_node->parameters.end()) requested_label_col = TrimAscii(text_label->second);
+        }
         // The Data Split's Label column wins (TOFIX178 S0-e): steps before the
         // Split can make or rename the label.
         if (const gui::MLNode* label_split =
@@ -4743,8 +4748,13 @@ TrainingConfiguration GraphCompiler::Compile(
             tabular_schema = parquet_dataset->GetSchema();
         }
 
-        const int resolved_label_index = ResolveLabelColumnIndex(
-            tabular_schema, requested_label_col);
+        // The label is the column the user chose. No choice ("(none)" in the
+        // Data Input, saved as an empty label_column) is no label: a column is
+        // never picked by its name (it once was, so an unlabelled table with a
+        // measurement `y` trained to predict `y` and lost it as an input).
+        const int resolved_label_index = tabular_schema && !requested_label_col.empty()
+            ? tabular_schema->GetFieldIndex(requested_label_col)
+            : -1;
         const std::string resolved_label_col = resolved_label_index >= 0
             ? tabular_schema->field(resolved_label_index)->name()
             : std::string{};
@@ -4767,6 +4777,14 @@ TrainingConfiguration GraphCompiler::Compile(
                     if (id != "id" && id != "group" && id != "weight" && id != "ignore") continue;
                     config.excluded_feature_columns.push_back(column);
                     kept_out.push_back(column + " (" + id + ")");
+                    // Training weighs no rows by it yet (TOFIX242 2.1g; the
+                    // weighting itself is its follow-up F1): say so, not only
+                    // that it is kept out of the features.
+                    if (id == "weight")
+                        AddIssue(config, IssueLevel::Warning,
+                                 "The Weight column '" + column + "' is not used in training yet: it is kept out of "
+                                 "the features and every row counts the same in the loss and the metrics",
+                                 dataset_node->id, dataset_node->name, errors::Compiler::WeightColumnUnused);
                 }
                 if (!kept_out.empty()) {
                     std::string list;
@@ -4837,24 +4855,20 @@ TrainingConfiguration GraphCompiler::Compile(
                              ? errors::Data::RequiredLabelColumnMissing
                              : "");
             }
-        } else if (requested_label_col.empty() &&
-                   !resolved_label_col.empty()) {
-            AddIssue(config, IssueLevel::Info,
-                     "Auto-resolved label column '" + resolved_label_col +
-                         "' from the registered dataset schema",
-                     dataset_node->id, dataset_node->name);
         } else if (requested_label_col.empty() && !labels_from_structure &&
                    config.target.required_by_objective &&
                    !config.target.IsResolved()) {
+            // A loss needs a target and the graph names none: the fix is the
+            // user's choice, never a column picked by its name. Without a
+            // table to read here (not loaded, or data that is not a table)
+            // it only warns.
             const IssueLevel level = tabular_schema
                 ? IssueLevel::Error
                 : IssueLevel::Warning;
             AddIssue(config, level,
-                     tabular_schema
-                         ? "No label column selected and no common label name "
-                           "was found in the registered dataset schema"
-                         : "No label column selected - apply the Data Input "
-                           "node so the compiler can inspect its schema",
+                     "The loss needs a label and '" + dataset_node->name +
+                         "' has none: pick a Label column on the Data Input, or on the Data Split "
+                         "(its Label column wins)",
                      dataset_node->id, dataset_node->name,
                      tabular_schema
                          ? errors::Data::RequiredLabelColumnMissing
@@ -4930,8 +4944,11 @@ TrainingConfiguration GraphCompiler::Compile(
         const bool windowed_series = std::any_of(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
             return node.type == gui::NodeType::TimeSeriesWindow && ContainsWhenFiltered(training_path_ids, node.id);
         });
+        // Text gets its features from the Text Tokenizer or a vectorizer, not
+        // from the raw table's number columns (its label resolved since the
+        // text label fix, TOFIX242 2.7c).
         if (tabular_schema && config.input_shape.empty() &&
-            resolved_label_index >= 0 && !windowed_series) {
+            resolved_label_index >= 0 && !windowed_series && cat_str != "text") {
             const size_t feature_count = CountNumericBatchFeatureColumns(
                 tabular_schema, resolved_label_index, {}, config.excluded_feature_columns);
             if (feature_count == 0) {
@@ -4947,8 +4964,10 @@ TrainingConfiguration GraphCompiler::Compile(
                 config.input_size = feature_count;
                 CYXWIZ_BUILDER_INFO(
                     "GraphCompiler: derived tabular input width {} from "
-                    "dataset '{}' (label='{}')",
-                    feature_count, config.dataset_name, resolved_label_col);
+                    "dataset '{}' ({})",
+                    feature_count, config.dataset_name,
+                    resolved_label_col.empty() ? std::string("no label column")
+                                               : "label column '" + resolved_label_col + "'");
             }
         }
     }
@@ -4976,6 +4995,11 @@ TrainingConfiguration GraphCompiler::Compile(
             if (split_node->parameters.count("stratified"))
                 config.stratified =
                     IsTruthyParameterValue(split_node->parameters.at("stratified"));
+            // The split's own Shuffle (SplitPolicy::shuffle): the Data
+            // Loader's shuffle orders the batches and no longer decides this.
+            if (split_node->parameters.count("shuffle"))
+                config.dataset_roles.policy.shuffle =
+                    IsTruthyParameterValue(split_node->parameters.at("shuffle"));
         } catch (const std::exception& e) {
             spdlog::warn("GraphCompiler: DataSplit param parse error ({}) - using defaults", e.what());
         }
@@ -5000,11 +5024,16 @@ TrainingConfiguration GraphCompiler::Compile(
             config.dataset_roles.test.IsSupplied());
     }
     if (config.has_data_split) {
-        CYXWIZ_BUILDER_INFO("GraphCompiler: DataSplit node found - train={:.2f}, val={:.2f}, test={:.2f}, seed={}, stratified={}",
+        CYXWIZ_BUILDER_INFO("GraphCompiler: DataSplit node found - train={:.2f}, val={:.2f}, test={:.2f}, seed={}, stratified={}, shuffle={}",
                      config.train_ratio, config.val_ratio, config.test_ratio,
-                     config.split_seed, config.stratified);
+                     config.split_seed, config.stratified, config.dataset_roles.policy.shuffle);
     } else {
-        CYXWIZ_BUILDER_INFO("GraphCompiler: No DataSplit node - using defaults (train=0.80, val=0.10, test=0.10)");
+        // No Data Split: the same seeded rule at the default shares, shuffled
+        // (the rows once kept their file order, so a file sorted by class
+        // validated on one class).
+        CYXWIZ_BUILDER_INFO("GraphCompiler: No DataSplit node - using defaults (train={:.2f}, val={:.2f}, test={:.2f}, "
+                            "seed={}, shuffled)",
+                     config.train_ratio, config.val_ratio, config.test_ratio, config.split_seed);
     }
 
     // Extract training-loop config from DataLoader node if present.
@@ -5107,6 +5136,9 @@ TrainingConfiguration GraphCompiler::Compile(
                 config.early_stopping_patience = std::stoi(loader_node->parameters.at("early_stopping_patience"));
             if (loader_node->parameters.count("checkpoint_dir"))
                 config.checkpoint_dir = loader_node->parameters.at("checkpoint_dir");
+            if (loader_node->parameters.count("keep_resume_checkpoints"))
+                config.keep_resume_checkpoints =
+                    std::clamp(std::stoi(loader_node->parameters.at("keep_resume_checkpoints")), 0, 100);
             if (loader_node->parameters.count("initialize_from_checkpoint"))
                 config.initialize_from_checkpoint = loader_node->parameters.at("initialize_from_checkpoint");
             if (loader_node->parameters.count("initialize_from_weights_file"))
@@ -5139,26 +5171,29 @@ TrainingConfiguration GraphCompiler::Compile(
         }
     }
     ExtractSequenceBatchContract(nodes, training_path_ids, config);
-    if (loss_node && config.sequence_batch.enabled) {
-        ExtractSequenceBatchContractFromNode(*loss_node, config.sequence_batch);
-    }
-    // One ignore index for language-model targets (TOFIX223 0.19, audit
-    // TXT-02): the loss skips its ignore_index (Cross Entropy, NLL), so the batcher
-    // fills the positions that are no target with that id and the metrics skip
-    // it too. A separate target_ignore_index left the two apart: with
-    // ignore_index 0 every padded position became a target of class -100.
+    // One ignore index (TOFIX223 0.19, audit TXT-02; token tagging too since
+    // TOFIX242 2.4f): the loss skips its ignore_index (Cross Entropy, NLL), so
+    // the batcher fills the padded tags and the positions without a next token
+    // with that id, and the metrics leave it out. The NER Sequence Builder's
+    // or the Data Loader's own value gives way to the loss's: two values left
+    // the padding a target of the loss (-1 against -100 was refused at the
+    // first batch; with ignore_index 0, padded LM positions were class -100).
     if (loss_node &&
-        (loss_node->type == gui::NodeType::CrossEntropyLoss || loss_node->type == gui::NodeType::NLLLoss) &&
-        config.sequence_batch.create_causal_lm_targets) {
+        (loss_node->type == gui::NodeType::CrossEntropyLoss || loss_node->type == gui::NodeType::NLLLoss)) {
         const auto it = loss_node->parameters.find("ignore_index");
         if (it != loss_node->parameters.end() && !it->second.empty()) {
             try {
                 const int loss_ignore = std::stoi(it->second);
-                if (loss_ignore != config.sequence_batch.target_ignore_index) {
-                    spdlog::info("GraphCompiler: language-model targets use the loss's ignore_index {} (not {})",
-                                 loss_ignore, config.sequence_batch.target_ignore_index);
+                auto& sequence = config.sequence_batch;
+                const int contract =
+                    sequence.create_causal_lm_targets ? sequence.target_ignore_index : sequence.ignore_index;
+                if (sequence.enabled && loss_ignore != contract) {
+                    spdlog::info("GraphCompiler: padded {} use the loss's ignore_index {} (not {})",
+                                 sequence.create_causal_lm_targets ? "language-model targets" : "tags", loss_ignore,
+                                 contract);
                 }
-                config.sequence_batch.target_ignore_index = loss_ignore;
+                sequence.ignore_index = loss_ignore;
+                sequence.target_ignore_index = loss_ignore;
             } catch (...) {
                 // An invalid ignore_index: the loss reports it and uses its default.
             }
@@ -5199,7 +5234,7 @@ TrainingConfiguration GraphCompiler::Compile(
     // one-hot) and drives index selection from the __partition__ column
     // emitted by TimeSeriesSplitOperator. The downstream batcher is the
     // same ArrowDatasetBatcher used by tabular classification — only
-    // the constructor args and SetRegressionMode switch differ.
+    // the constructor args and the role transform's Float target form differ.
     //
     // Also override config.input_size to match the operator's
     // input_width. The raw CSV column count is meaningless once
@@ -5321,14 +5356,17 @@ TrainingConfiguration GraphCompiler::Compile(
                  errors::Compiler::UnsupportedTrainingNode);
     }
 
-    // CrossEntropy/Focal consume logits and apply softmax internally.
-    bool using_cross_entropy =
-        loss_node &&
-        (loss_node->type == gui::NodeType::CrossEntropyLoss ||
-         loss_node->type == gui::NodeType::FocalLoss);
+    // The loss against the last op on the prediction path (TOFIX242 2.7a,
+    // TRN-18): an activation the loss applies itself (a Softmax before Cross
+    // Entropy / Focal, a Sigmoid before BCE with Logits) is left out of the
+    // trained model; only that node, so a Softmax inside the model stays.
+    const LastPredictionOp last_prediction_op = FindLastPredictionOp(config.graph_plan);
+    if (loss_node && LossAppliesLastOp(loss_node->type, last_prediction_op)) {
+        config.output_activation_left_out_node_id = last_prediction_op.node_id;
+    }
 
     // Log all nodes in the graph for debugging
-    CYXWIZ_BUILDER_INFO("GraphCompiler: Processing {} nodes (using_cross_entropy={})", sorted_ids.size(), using_cross_entropy);
+    CYXWIZ_BUILDER_INFO("GraphCompiler: Processing {} nodes", sorted_ids.size());
     for (int node_id : sorted_ids) {
         const gui::MLNode* n = FindNodeById(node_id, nodes);
         if (n) {
@@ -5480,12 +5518,8 @@ TrainingConfiguration GraphCompiler::Compile(
             continue;
         }
 
-        // Skip Softmax when using a logits-based class loss.
-        // This prevents double-softmax which kills gradients
-        if (node->type == gui::NodeType::Softmax && using_cross_entropy) {
-            spdlog::warn(
-                "GraphCompiler: Softmax layer skipped - {} loss applies softmax internally",
-                config.GetLossName());
+        // The last activation the loss applies itself (an Info issue says so).
+        if (node->id == config.output_activation_left_out_node_id) {
             continue;
         }
 
@@ -5692,6 +5726,8 @@ TrainingConfiguration GraphCompiler::Compile(
                 AddIssue(config, IssueLevel::Error, *reason, node->id,
                          node->name,
                          errors::Compiler::UnsupportedTrainingNode);
+            } else if (const auto warning = RecurrentDropoutWarning(node->type, layer.parameters)) {
+                AddIssue(config, IssueLevel::Warning, *warning, node->id, node->name);
             }
             if ((node->type == gui::NodeType::LSTM ||
                  node->type == gui::NodeType::GRU ||
@@ -6012,9 +6048,9 @@ TrainingConfiguration GraphCompiler::Compile(
     ExtractMetricSamplingConfiguration(nodes, training_path_ids, loss_node, config);
     ExtractMetricEvaluationConfiguration(nodes, links, loss_node, config);
 
-    // Set one-hot encoding if we have classification (CrossEntropy loss)
-    if (config.loss_type == gui::NodeType::CrossEntropyLoss ||
-        config.loss_type == gui::NodeType::FocalLoss) {
+    // The class-index losses (Cross Entropy, Focal, NLL): at least two
+    // outputs, and the Output node's class count is the output width.
+    if (UsesClassIndexTargets(config.loss_type)) {
         if (config.loss_type == gui::NodeType::CrossEntropyLoss) {
             config.preprocessing.has_onehot = true;
         }
@@ -6105,6 +6141,83 @@ TrainingConfiguration GraphCompiler::Compile(
             ValidateBCEWithLogitsPosWeight(config, *loss_node);
             ValidateLabelSmoothing(config, *loss_node);
         }
+    }
+
+    // What the loss takes against what the last op gives (loss_prediction_form.h).
+    if (loss_node) {
+        const LossFormCheck form =
+            CheckLossPredictionForm(loss_node->type, last_prediction_op, config.output_size);
+        if (form.verdict == LossFormVerdict::LeftOut || form.verdict == LossFormVerdict::Warning ||
+            form.verdict == LossFormVerdict::Error) {
+            const IssueLevel level = form.verdict == LossFormVerdict::Error     ? IssueLevel::Error
+                                     : form.verdict == LossFormVerdict::Warning ? IssueLevel::Warning
+                                                                                : IssueLevel::Info;
+            AddIssue(config, level, form.message,
+                     form.on_last_op ? last_prediction_op.node_id : loss_node->id,
+                     form.on_last_op ? last_prediction_op.node_name : loss_node->name,
+                     errors::Compiler::LossPredictionForm);
+        }
+    }
+
+    // The labels against the model's outputs (TOFIX242 2.7c, TAB-03's compile
+    // side), where the compile sees what trains: an in-memory table's label
+    // column with no step before the training, read by the run's own label
+    // pass. Its refusals are the run start's (a fraction; more different
+    // values than outputs). A Parquet table and data a step changes first (a
+    // Text Tokenizer, a Row Filter, a binning step): the run start.
+    if (dataset_node && loss_node && !config.training_data_needs_pipeline_run &&
+        !DataStepReadsTheSource(nodes, links, dataset_node->id) &&
+        config.target.origin == TargetOrigin::DatasetColumn && !config.target.primary_column.empty() &&
+        !GraphParquetDataset(config.dataset_name)) {
+        if (const auto arrow_dataset = GraphArrowDataset(config.dataset_name)) {
+            const std::string refusal =
+                CompileLabelRefusal(config, arrow_dataset->GetArrowTable(), config.target.primary_column);
+            if (!refusal.empty()) {
+                AddIssue(config, IssueLevel::Error, refusal, dataset_node->id, dataset_node->name,
+                         errors::Data::ClassLabelMismatch);
+            }
+        }
+    }
+    // The Embedding against the token vocabulary (TOFIX242 2.7e, TXT-19): the
+    // registered table's own (a tokenized table) as at run start, else the
+    // Text Tokenizer's cap on the path, which the real vocabulary may stay below.
+    if (!config.sequence_batch.enabled) {
+        const bool source_trains = dataset_node && !config.training_data_needs_pipeline_run &&
+                                   !DataStepReadsTheSource(nodes, links, dataset_node->id);
+        const auto arrow_dataset = source_trains ? GraphArrowDataset(config.dataset_name) : nullptr;
+        const auto table = arrow_dataset ? arrow_dataset->GetArrowTable() : nullptr;
+        const TokenVocabularyCheck vocabulary = CheckTokenVocabulary(config, table ? table->schema() : nullptr);
+        if (!vocabulary.refusal.empty()) {
+            AddIssue(config, IssueLevel::Error, vocabulary.refusal, vocabulary.embedding_node_id,
+                     vocabulary.embedding_name, errors::Compiler::InvalidParameter);
+        }
+        if (!vocabulary.warning.empty()) {
+            AddIssue(config, IssueLevel::Warning, vocabulary.warning, vocabulary.embedding_node_id,
+                     vocabulary.embedding_name, errors::Compiler::InvalidParameter);
+        }
+        if (!table || !ReadTextTokenVocabulary(*table->schema())) {
+            WarnEmbeddingBelowTokenizerCap(config, nodes, training_path_ids);
+        }
+    }
+
+    // A continuous loss on one label column compares one value per row: the
+    // first batch would refuse a wider output.
+    if (loss_node && config.target.origin == TargetOrigin::DatasetColumn && UsesContinuousTargetMetrics(config) &&
+        !config.is_time_series && !config.sequence_batch.enabled && config.target.width > 0 &&
+        config.output_size > 0 && config.output_size != config.target.width && !config.layers.empty()) {
+        const CompiledLayer* last = &config.layers.back();
+        for (auto it = config.layers.rbegin(); it != config.layers.rend(); ++it) {
+            if (it->type == gui::NodeType::Dense || it->type == gui::NodeType::TimeDistributed) {
+                last = &*it;
+                break;
+            }
+        }
+        const std::string width = std::to_string(config.target.width);
+        AddIssue(config, IssueLevel::Error,
+                 LossDisplayName(loss_node->type) + " compares the model's " + std::to_string(config.output_size) +
+                     " outputs with the label's " + width + (config.target.width == 1 ? " value" : " values") +
+                     " per row: set the last layer's units to " + width,
+                 last->node_id, last->name, errors::Compiler::LabelOutputShapeMismatch);
     }
 
     // === Post-compile sanity checks ===
@@ -6254,26 +6367,16 @@ TrainingConfiguration GraphCompiler::Compile(
                          dataset_node->id, dataset_node->name, errors::Compiler::ImageNotResized);
             }
 
-            // Check 2: Flatten required before Dense layers for images.
-            // Images are 3D (H×W×C); Dense expects a 1D flat vector.
-            if (!config.layers.empty()) {
-                auto first_layer = config.layers[0];
-                if (first_layer.type == gui::NodeType::Dense) {
-                    bool has_flatten_before_dense = false;
-                    for (const auto& node : nodes) {
-                        if (node.type == gui::NodeType::Flatten) {
-                            has_flatten_before_dense = true;
-                            break;
-                        }
-                    }
-                    if (!has_flatten_before_dense) {
-                        AddIssue(config, IssueLevel::Error,
-                                 "First model layer is Dense but no Flatten node "
-                                 "found. Image data is 3D (H x W x C) and needs "
-                                 "Flatten before Dense layers.",
-                                 first_layer.node_id, first_layer.name);
-                    }
-                }
+            // Check 2: images are [H, W, C]; a Dense as the first layer of the
+            // training path has no Flatten before it (config.layers holds the
+            // path's layers only). Any Flatten in the graph, on the path or
+            // not, passed this check before (TOFIX242 2.7b, TRN-18).
+            if (!config.layers.empty() && config.layers.front().type == gui::NodeType::Dense) {
+                const auto& first_layer = config.layers.front();
+                AddIssue(config, IssueLevel::Error,
+                         "'" + first_layer.name + "' is the first layer and the images reach it as height x width x "
+                         "channels: put a Flatten before it (or start with a convolution)",
+                         first_layer.node_id, first_layer.name, errors::Compiler::TensorShapeMismatch);
             }
 
             // mixup / cutmix mix the one-hot labels, which only Cross Entropy takes.
@@ -6319,6 +6422,7 @@ TrainingConfiguration GraphCompiler::Compile(
             // parts that would come out empty. Known once the images are indexed.
             if (GraphDatasetIsKind(config.dataset_name, GraphDatasetKind::Image)) {
                 CompileImageSplit(config, nodes);
+                CheckImageClassesAgainstOutputs(config, *dataset_node);
             }
 
             // Check 4: Pipeline ordering — Normalize before Resize is
@@ -6992,14 +7096,74 @@ std::string JoinedNames(const std::vector<std::string>& names) {
 
 }  // namespace
 
+// A Text Tokenizer on the path with a Max vocabulary size and no vocabulary
+// file can give ids up to that size - 1: an Embedding with fewer rows is
+// warned (the real vocabulary, checked when the run starts, may be smaller).
+void WarnEmbeddingBelowTokenizerCap(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
+                                    const std::unordered_set<int>& training_path_ids) {
+    const CompiledLayer* embedding = nullptr;
+    for (const auto& layer : config.layers) {
+        if (layer.type == gui::NodeType::Embedding) {
+            embedding = &layer;
+            break;
+        }
+    }
+    if (!embedding) return;
+    for (const auto& node : nodes) {
+        if (node.type != gui::NodeType::TextTokenizer || !ContainsWhenFiltered(training_path_ids, node.id)) continue;
+        const auto file = node.parameters.find("vocab_file");
+        if (file != node.parameters.end() && !file->second.empty()) return;
+        const long long cap = spatial::ParseIntParam(node.parameters, "max_vocab_size", 10000);
+        const long long rows = spatial::ParseIntParam(embedding->parameters, "num_embeddings", 10000);
+        if (cap > 0 && rows < cap) {
+            AddIssue(config, IssueLevel::Warning,
+                     "Embedding '" + embedding->name + "' has " + std::to_string(rows) + " rows (num_embeddings), "
+                     "and '" + node.name + "' can give ids up to " + std::to_string(cap - 1) +
+                     " (Max vocabulary size " + std::to_string(cap) + "): the run checks the real vocabulary "
+                     "when it starts. Set num_embeddings to " + std::to_string(cap) + " to be sure.",
+                     embedding->node_id, embedding->name, errors::Compiler::InvalidParameter);
+        }
+        return;
+    }
+}
+
+// An image folder's classes against the model's class outputs (TOFIX242
+// 2.7c): more classes than outputs, or other than two for a binary loss, is
+// refused when the run starts (the one-hot width check; for a binary loss
+// ItemRoleTransform, with the same message); said here, on the Data Input.
+void CheckImageClassesAgainstOutputs(TrainingConfiguration& config, const gui::MLNode& dataset_node) {
+    const auto& names = config.image_split.class_names;
+    if (!config.image_split.known || names.empty()) return;
+    if (UsesScalarBinaryTargets(config.loss_type)) {
+        const std::string refusal = BinaryLossClassCountRefusal("'" + dataset_node.name + "'", names);
+        if (!refusal.empty())
+            AddIssue(config, IssueLevel::Error, refusal, dataset_node.id, dataset_node.name,
+                     errors::Data::ClassLabelMismatch);
+        return;
+    }
+    std::string listed;
+    for (size_t c = 0; c < names.size() && c < 6; ++c) listed += (c ? ", " : "") + names[c];
+    if (names.size() > 6) listed += " ...";
+    const std::string classes = std::to_string(names.size()) + " classes (" + listed + ")";
+    const size_t outputs = RunClassOutputs(config);
+    if (UsesClassIndexTargets(config.loss_type) && outputs > 0 && names.size() > outputs) {
+        AddIssue(config, IssueLevel::Error,
+                 "'" + dataset_node.name + "' holds " + classes + ", and the model has " + std::to_string(outputs) +
+                     " class outputs: set the last layer's units (and the Output's classes) to " +
+                     std::to_string(names.size()),
+                 dataset_node.id, dataset_node.name, errors::Data::ClassLabelMismatch);
+    }
+}
+
 // The image split's counts and messages (TOFIX178 1.5), on the Data Split
 // node when the graph has one.
 void CompileImageSplit(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes) {
     const gui::MLNode* split_node = FindNodeById(nodes, config.data_split_node_id);
     const int node_id = split_node ? split_node->id : -1;
     const std::string node_name = split_node ? split_node->name : std::string();
+    const bool shuffled = config.dataset_roles.policy.shuffle;
     const SampleSplitSettings split{config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
-                                    static_cast<uint32_t>(config.split_seed)};
+                                    static_cast<uint32_t>(config.split_seed), shuffled};
     const auto counts = GraphImageSplit(config.dataset_name, split, config.image_excluded_files);
     if (!counts || !counts->known) return;
     config.image_split = *counts;
@@ -7034,7 +7198,8 @@ void CompileImageSplit(TrainingConfiguration& config, const std::vector<gui::MLN
     AddIssue(config, IssueLevel::Info,
              "Images: " + CountText(counts->parts[0]) + " train · " + CountText(val) +
                  " validation · " + CountText(test) + " test, " +
-                 (config.stratified ? "by class" : "one shuffle") + " (seed " + seed + ").",
+                 (shuffled ? std::string(config.stratified ? "by class" : "one shuffle") + " (seed " + seed + ")."
+                           : std::string(config.stratified ? "by class, in file order." : "in file order.")),
              node_id, node_name);
 
     // A class too small for a part's share: that part has none of it. The
@@ -7849,9 +8014,12 @@ static void ExtractTextTokenizerShape(
         config.text_preprocessing.max_length =
             static_cast<int>(ParseSizeParam(node.parameters, "max_length", 512));
     }
-    if (node.parameters.count("pad_value")) {
-        config.text_preprocessing.pad_value =
-            static_cast<int>(ParseSizeParam(node.parameters, "pad_value", 0));
+    // The token table (output_mode wide) is padded at the end with pad_value:
+    // its rows' real tokens are counted from it.
+    const auto mode = node.parameters.find("output_mode");
+    if (mode == node.parameters.end() || mode->second.empty() || mode->second == "wide") {
+        config.token_padding = TokenPadding{
+            static_cast<int64_t>(ParseSizeParam(node.parameters, "pad_value", 0))};
     }
     CYXWIZ_BUILDER_INFO("GraphCompiler: TextTokenizer max_length={} drives text input shape",
                  config.text_preprocessing.max_length);

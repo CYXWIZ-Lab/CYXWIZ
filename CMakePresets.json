@@ -45,6 +45,39 @@
       }
     },
     {
+      "name": "windows-ninja",
+      "hidden": true,
+      "inherits": "default",
+      "generator": "Ninja Multi-Config",
+      "description": "Ninja schedules the whole build within the job caps (CYXWIZ_COMPILE_JOBS, CYXWIZ_LINK_JOBS). Run from a Developer PowerShell for Visual Studio (cl.exe and ninja on PATH).",
+      "cacheVariables": {
+        "CMAKE_CONFIGURATION_TYPES": "Release;Debug",
+        "CMAKE_DEFAULT_BUILD_TYPE": "Release"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    },
+    {
+      "name": "windows-release-ninja",
+      "inherits": "windows-ninja",
+      "displayName": "Windows Release (Ninja)",
+      "description": "Every product (Engine, server node, tests), built with Ninja",
+      "binaryDir": "${sourceDir}/build-ninja"
+    },
+    {
+      "name": "windows-dev-ninja",
+      "inherits": "windows-ninja",
+      "displayName": "Windows Engine development (Ninja)",
+      "description": "The Engine, its plugins and tests, without the server node; built with Ninja",
+      "binaryDir": "${sourceDir}/build-dev",
+      "cacheVariables": {
+        "CYXWIZ_BUILD_SERVER_NODE": "OFF"
+      }
+    },
+    {
       "name": "linux-debug",
       "inherits": "default",
       "generator": "Ninja",
@@ -163,6 +196,16 @@
     {
       "name": "windows-release",
       "configurePreset": "windows-release"
+    },
+    {
+      "name": "windows-release-ninja",
+      "configurePreset": "windows-release-ninja",
+      "configuration": "Release"
+    },
+    {
+      "name": "windows-dev-ninja",
+      "configurePreset": "windows-dev-ninja",
+      "configuration": "Release"
     },
     {
       "name": "linux-debug",

@@ -250,35 +250,6 @@ public:
                    const std::string& image_dir = "") const;
 
     // =========================================================================
-    // Training integration
-    // =========================================================================
-
-    /**
-     * Generate segmentation mask from annotations
-     * @param dataset_id Dataset identifier
-     * @param image_idx Image index
-     * @param width Output mask width
-     * @param height Output mask height
-     * @return Mask with class IDs per pixel (0 = background)
-     */
-    std::vector<float> GetSegmentationMask(const std::string& dataset_id,
-                                            size_t image_idx,
-                                            int width, int height) const;
-
-    /**
-     * Generate binary mask for a single class
-     * @param dataset_id Dataset identifier
-     * @param image_idx Image index
-     * @param class_id Class to extract (all others = 0)
-     * @param width Output mask width
-     * @param height Output mask height
-     * @return Binary mask (0 or 1)
-     */
-    std::vector<float> GetClassMask(const std::string& dataset_id,
-                                     size_t image_idx, int class_id,
-                                     int width, int height) const;
-
-    // =========================================================================
     // Persistence (called by ProjectManager)
     // =========================================================================
 

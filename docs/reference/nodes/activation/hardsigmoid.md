@@ -17,7 +17,7 @@ related:
 
 Hardsigmoid activation: relu6(x + 3) / 6.
 
-A sigmoid made of straight pieces: 0 below -3, 1 above 3, (x + 3) / 6 between. Cheap to compute; MobileNetV3 uses it as the gate of its Squeeze-Excitation blocks. Same as torch.nn.Hardsigmoid.
+A sigmoid made of straight pieces: 0 below -3, 1 above 3, (x + 3) / 6 between. Cheap to compute; MobileNetV3 uses it as the gate of its Squeeze-Excitation blocks. Same as torch.nn.Hardsigmoid. As the last operation before BCE with Logits it is left out of the trained model, as a Sigmoid is.
 
 | | |
 | --- | --- |

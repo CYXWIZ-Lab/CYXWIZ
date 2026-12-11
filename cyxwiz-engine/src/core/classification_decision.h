@@ -46,8 +46,12 @@ inline bool UsesScalarBinaryTargets(gui::NodeType loss_type) {
            loss_type == gui::NodeType::BCEWithLogits;
 }
 
+// The losses that read one class number per row (PyTorch's class-index
+// targets): Cross Entropy, NLL and Focal. Their runs train on int class
+// indices whatever the graph holds (role_transform.h, owner Q15).
 inline bool UsesClassIndexTargets(gui::NodeType loss_type) {
-    return loss_type == gui::NodeType::CrossEntropyLoss;
+    return loss_type == gui::NodeType::CrossEntropyLoss || loss_type == gui::NodeType::NLLLoss ||
+           loss_type == gui::NodeType::FocalLoss;
 }
 
 // mining: the Pair / Triplet Dataset Builder's (config.metric_mining).

@@ -4,6 +4,7 @@
 // next preparation loads it instead of running the step again.
 
 #include "../src/core/arrow_dataset.h"
+#include "role_transform_test_util.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/dataset_batcher.h"
 #include "../src/core/model_builder.h"
@@ -257,7 +258,7 @@ int main() {
     auto batcher_dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "tokenized_text_train");
     cyxwiz::ArrowDatasetBatcher batcher(batcher_dataset, "y", /*batch_size=*/2, /*shuffle=*/false,
                                         /*train_split=*/1.0f, /*is_training=*/true);
-    batcher.SetOneHotEncoding(2);
+    batcher.SetRoleTransform(cyxwiz::test::OneHotTargets(2));
 
     auto batch = batcher.GetNextBatch();
     Check(batch.IsValid(), "training batch should be valid");

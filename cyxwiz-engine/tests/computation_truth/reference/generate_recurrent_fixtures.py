@@ -1,7 +1,8 @@
 """PyTorch fixtures for LSTMModule / GRUModule / RNNModule (TOFIX140, recurrent layers on the device).
 
 torch.nn.LSTM / nn.GRU / nn.RNN (tanh and relu) with batch_first=True, 1-2 layers, uni- and bidirectional, full
-sequence or last step. Each case stores the input, the weights under CyxWiz's parameter keys,
+sequence or the final step, unpadded or padded rows (pack_padded_sequence) (bidirectional: forward after the last step, reverse after the first, as torch's
+h_n). Each case stores the input, the weights under CyxWiz's parameter keys,
 the output, a fixed upstream gradient, dL/dx and every weight / bias gradient.
 
 Key names (cyxwiz-backend/src/algorithms/sequential/recurrent_modules.cpp):
@@ -31,7 +32,7 @@ def key(layer, name, bidirectional, reverse):
 
 
 def make_case(name, kind, input_size, hidden, layers, bidirectional, return_sequences, batch, seq, seed,
-              nonlinearity="tanh"):
+              nonlinearity="tanh", lengths=None):
     torch.manual_seed(seed)
     if kind == "RNN":
         net = torch.nn.RNN(input_size, hidden, num_layers=layers, nonlinearity=nonlinearity, batch_first=True,
@@ -43,8 +44,21 @@ def make_case(name, kind, input_size, hidden, layers, bidirectional, return_sequ
         for p in net.parameters():
             p.uniform_(-0.4, 0.4)
     x = torch.randn(batch, seq, input_size, requires_grad=True)
-    out, _ = net(x)
-    y = out if return_sequences else out[:, -1, :]
+    if lengths is None:
+        out, state = net(x)
+    else:
+        # Rows padded at the end, each with its own length: PyTorch's packed sequence (each row runs only its own
+        # steps, the reverse direction starts at its last real step, 0 past its length; TOFIX242 2.5f)
+        packed = torch.nn.utils.rnn.pack_padded_sequence(x, torch.tensor(lengths), batch_first=True,
+                                                         enforce_sorted=False)
+        out, state = net(packed)
+        out, _ = torch.nn.utils.rnn.pad_packed_sequence(out, batch_first=True, total_length=seq)
+    h_n = state[0] if kind == "LSTM" else state
+    # return_sequences=false: the last step; bidirectional, the forward direction after the last step joined with
+    # the reverse direction after the first (torch.cat([h_n[-2], h_n[-1]], 1), TOFIX242 2.5e); a packed row's last
+    # step is its last real one (h_n[-1])
+    last = out[:, -1, :] if lengths is None else h_n[-1]
+    y = out if return_sequences else (torch.cat([h_n[-2], h_n[-1]], 1) if bidirectional else last)
     grad = torch.randn_like(y)
     y.backward(grad)
 
@@ -56,12 +70,15 @@ def make_case(name, kind, input_size, hidden, layers, bidirectional, return_sequ
                 p = getattr(net, torch_name + suffix)
                 params[key(layer, ours, bidirectional, reverse)] = tensor_json(p)
                 grads[key(layer, ours, bidirectional, reverse)] = tensor_json(p.grad)
-    return {
+    case = {
         "name": name, "kind": kind, "nonlinearity": nonlinearity, "input_size": input_size, "hidden_size": hidden, "num_layers": layers,
         "bidirectional": bidirectional, "return_sequences": return_sequences,
         "input": tensor_json(x), "parameters": params, "output": tensor_json(y),
         "grad_output": tensor_json(grad), "grad_input": tensor_json(x.grad), "parameter_gradients": grads,
     }
+    if lengths is not None:
+        case["lengths"] = lengths
+    return case
 
 
 def main():
@@ -87,6 +104,19 @@ def main():
     ]:
         seed += 1
         cases.append(make_case(name, "RNN", in_size, hidden, layers, bi, rs, batch, seq, seed, act))
+    # Padded rows (TOFIX242 2.5f): 4 rows of 6 steps holding 6, 2, 1 and 4 real steps; the values past each
+    # length are random, as a real padded row's embeddings are not zero.
+    padded = [6, 2, 1, 4]
+    for kind in ["LSTM", "GRU", "RNN"]:
+        k = kind.lower()
+        for name, layers, bi, rs in [
+            (f"{k}_padded_l1_seq", 1, False, True),
+            (f"{k}_padded_l2_last", 2, False, False),
+            (f"{k}_padded_bi_l1_seq", 1, True, True),
+            (f"{k}_padded_bi_l2_last", 2, True, False),
+        ]:
+            seed += 1
+            cases.append(make_case(name, kind, 5, 8, layers, bi, rs, 4, 6, seed, "tanh", padded))
     OUT.write_text(json.dumps({"schema_version": 1, "torch_version": torch.__version__, "cases": cases}))
     print(f"wrote {OUT} ({len(cases)} cases, {OUT.stat().st_size // 1024} KB)")
 

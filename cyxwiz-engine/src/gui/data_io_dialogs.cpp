@@ -5,6 +5,7 @@
 #include "node_editor.h"
 #include "ui_buttons.h"
 #include "ui_tokens.h"
+#include "ui_widgets.h"
 #include "../core/async_task_manager.h"
 #include "../core/data_convert_formats.h"
 #include "../core/file_dialogs.h"
@@ -24,6 +25,7 @@
 #include <thread>
 #include "../core/worker_defaults.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cctype>
 #include <cstdio>
@@ -1055,6 +1057,8 @@ DataLoaderDialog::DataLoaderDialog(MLNode* node)
         ReadBoolParam(node_->parameters, "pin_memory", pin_memory_requested_);
         ReadBoolParam(node_->parameters, "save_best_checkpoint", save_best_checkpoint_);
         ReadIntParam(node_->parameters, "early_stopping_patience", early_stopping_patience_);
+        ReadIntParam(node_->parameters, "keep_resume_checkpoints", keep_resume_checkpoints_);
+        keep_resume_checkpoints_ = std::clamp(keep_resume_checkpoints_, 0, 100);
         CopyToBuffer(checkpoint_dir_, sizeof(checkpoint_dir_),
                      ReadStringParamValue(node_->parameters, "checkpoint_dir"));
         LoadStartFrom(node_->parameters);
@@ -1085,6 +1089,7 @@ void DataLoaderDialog::Apply() {
     node_->parameters["balance_seed"] = std::to_string(balance_seed_);
     node_->parameters["save_best_checkpoint"] = save_best_checkpoint_ ? "true" : "false";
     node_->parameters["early_stopping_patience"] = std::to_string(early_stopping_patience_);
+    node_->parameters["keep_resume_checkpoints"] = std::to_string(keep_resume_checkpoints_);
     node_->parameters["checkpoint_dir"] = checkpoint_dir_;
     // One starting point: the choice keeps its own setting and clears the other.
     if (start_from_ == 1 && initialize_from_checkpoint_[0] != '\0')
@@ -1128,6 +1133,7 @@ void DataLoaderDialog::Reset() {
     pin_memory_requested_ = false;
     save_best_checkpoint_ = true;
     early_stopping_patience_ = 5;
+    keep_resume_checkpoints_ = 1;
     checkpoint_dir_[0] = '\0';
     initialize_from_checkpoint_[0] = '\0';
     initialize_from_weights_file_[0] = '\0';
@@ -1168,6 +1174,8 @@ void DataLoaderDialog::Reset() {
     ReadBoolParam(original_params_, "pin_memory", pin_memory_requested_);
     ReadBoolParam(original_params_, "save_best_checkpoint", save_best_checkpoint_);
     ReadIntParam(original_params_, "early_stopping_patience", early_stopping_patience_);
+    ReadIntParam(original_params_, "keep_resume_checkpoints", keep_resume_checkpoints_);
+    keep_resume_checkpoints_ = std::clamp(keep_resume_checkpoints_, 0, 100);
     CopyToBuffer(checkpoint_dir_, sizeof(checkpoint_dir_),
                  ReadStringParamValue(original_params_, "checkpoint_dir"));
     LoadStartFrom(original_params_);
@@ -1219,13 +1227,13 @@ void DataLoaderDialog::RenderStartFrom() {
                 const std::string& root = cyxwiz::ProjectManager::Instance().GetProjectRoot();
                 if (!root.empty()) start = (std::filesystem::path(root) / "checkpoints").string();
             }
-            if (auto picked = cyxwiz::FileDialogs::SelectFolder("Choose a checkpoint folder (.../train-<id>/best)",
+            if (auto picked = cyxwiz::FileDialogs::SelectFolder("Choose a checkpoint or run folder (.../train-<id>)",
                                                                 start.empty() ? nullptr : start.c_str())) {
                 CopyToBuffer(initialize_from_checkpoint_, sizeof(initialize_from_checkpoint_), *picked);
                 has_changes_ = true;
             }
         }
-        hint = "A checkpoint folder from an earlier run (e.g. .../train-<id>/best). Its weights are this model's "
+        hint = "A checkpoint folder from an earlier run (e.g. .../train-<id>/best-0007), or the run's folder (its best). Its weights are this model's "
                "starting point and every layer keeps training on this data. Optimizer, schedule, epochs and seed "
                "start fresh. Layer names, shapes and the tokenizer must match.";
     } else if (start_from_ == 2) {
@@ -1449,12 +1457,12 @@ void DataLoaderDialog::RenderContent() {
             has_changes_ = true;
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("split and shuffle order");
+        ImGui::TextDisabled("batch order, balancing, augmentation");
         Field("Model seed");
         ImGui::SetNextItemWidth(120);
         if (ImGui::InputInt("##model_rng_seed", &model_seed_)) has_changes_ = true;
         ImGui::SameLine();
-        ImGui::TextDisabled("weights and dropout of a fresh run; -1 unset");
+        ImGui::TextDisabled("weights and dropout; -1 draws one and records it");
         if (model_seed_ < -1) ImGui::TextColored(t.error, "The model seed must be -1 or nonnegative.");
         if (ImGui::Checkbox("Shuffle every epoch", &shuffle_)) has_changes_ = true;
         if (ImGui::Checkbox("Drop the last short batch", &drop_last_)) has_changes_ = true;
@@ -1471,7 +1479,7 @@ void DataLoaderDialog::RenderContent() {
             has_changes_ = true;
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("batches per optimizer step");
+        ImGui::TextDisabled("batches per optimizer step (one more at each epoch's end)");
         Field("Prefetch");
         ImGui::SetNextItemWidth(120);
         if (ImGui::InputInt("##prefetch_factor", &prefetch_factor_)) {
@@ -1546,6 +1554,12 @@ void DataLoaderDialog::RenderContent() {
         }
         ImGui::SameLine();
         ImGui::TextDisabled("epochs without improvement; 0 = off");
+        Field("Keep resume checkpoints");
+        if (cyxwiz::ui::NumberField("##keep_resume_checkpoints", &keep_resume_checkpoints_, 0, 100, 1, 60.0f,
+                            "Resume checkpoints the run keeps in its folder"))
+            has_changes_ = true;
+        ImGui::SameLine();
+        ImGui::TextDisabled("saved at each epoch end; Train > Resume a run... continues one; 0 = none");
         Field("Checkpoint folder");
         ImGui::SetNextItemWidth(-1);
         if (ImGui::InputText("##checkpoint_dir", checkpoint_dir_, sizeof(checkpoint_dir_))) has_changes_ = true;
@@ -1585,7 +1599,7 @@ void DataLoaderDialog::RenderContent() {
             has_changes_ = true;
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("batches; 0 = only the first and the last");
+        ImGui::TextDisabled("batches between loss and metric reads (a NaN loss stops at the next); 0 = first and last");
         ImGui::EndTabItem();
     }
     ImGui::EndTabBar();
@@ -1608,6 +1622,7 @@ DataSplitDialog::DataSplitDialog(MLNode* node)
         ReadFloatParam(node_->parameters, "test_ratio", test_ratio_);
         ReadIntParam(node_->parameters, "seed", seed_);
         ReadBoolParam(node_->parameters, "stratified", stratified_);
+        ReadBoolParam(node_->parameters, "shuffle", shuffle_);
     }
 }
 
@@ -1629,6 +1644,7 @@ void DataSplitDialog::Apply() {
     node_->parameters["test_ratio"] = std::to_string(test_ratio_);
     node_->parameters["seed"] = std::to_string(seed_);
     node_->parameters["stratified"] = stratified_ ? "true" : "false";
+    node_->parameters["shuffle"] = shuffle_ ? "true" : "false";
     char buf[128];
     snprintf(buf, sizeof(buf), "%.0f/%.0f/%.0f",
              train_ratio_ * 100.0f, val_ratio_ * 100.0f, test_ratio_ * 100.0f);
@@ -1646,11 +1662,13 @@ void DataSplitDialog::Reset() {
     test_ratio_ = 0.1f;
     seed_ = 42;
     stratified_ = true;
+    shuffle_ = true;
     ReadFloatParam(original_params_, "train_ratio", train_ratio_);
     ReadFloatParam(original_params_, "val_ratio", val_ratio_);
     ReadFloatParam(original_params_, "test_ratio", test_ratio_);
     ReadIntParam(original_params_, "seed", seed_);
     ReadBoolParam(original_params_, "stratified", stratified_);
+    ReadBoolParam(original_params_, "shuffle", shuffle_);
     resolution_attempted_ = false;
     has_changes_ = false;
 }
@@ -1757,7 +1775,12 @@ void DataSplitDialog::RenderContent() {
     if (ImGui::InputInt("##seed", &seed_)) has_changes_ = true;
     ImGui::SameLine();
     ImGui::TextDisabled("the shuffled order the parts are cut from");
-    if (ImGui::Checkbox("Stratified: keep each class's share in every part", &stratified_)) has_changes_ = true;
+    if (ImGui::Checkbox("Shuffle the rows before splitting them (seeded)", &shuffle_)) has_changes_ = true;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Shuffle the rows before splitting them into training, validation and test (seeded).\n"
+                          "Off: the rows are cut in file order. Time series are always cut in time order.\n"
+                          "The Data Loader's Shuffle orders the batches; it does not change the split.");
+    if (ImGui::Checkbox("Stratified: keep each class's share in every part (not for text sequences)", &stratified_)) has_changes_ = true;
 
     ImGui::Spacing();
     if (!resolution_attempted_) RefreshResolvedManifest();
@@ -1798,9 +1821,10 @@ void DataSplitDialog::RenderContent() {
                     cyxwiz::PartitionCompatibilityName(manifest.test_compatibility));
         ImGui::TextDisabled("Validation: %s", manifest.dev_resolution_reason.c_str());
         ImGui::TextDisabled("Test: %s", manifest.test_resolution_reason.c_str());
-        ImGui::Text("Policy: %s, seed %d, stratified %s, manifest %s",
+        ImGui::Text("Policy: %s, seed %d, shuffled %s, stratified %s, manifest %s",
                     cyxwiz::PartitionSplitMethodName(manifest.split_method), manifest.seed,
-                    manifest.stratified ? "yes" : "no", short_id(manifest.manifest_fingerprint).c_str());
+                    manifest.shuffle ? "yes" : "no", manifest.stratified ? "yes" : "no",
+                    short_id(manifest.manifest_fingerprint).c_str());
         ImGui::Text("Source ids: train %s, validation %s, test %s, feature schema %s",
                     short_id(manifest.training_source_fingerprint).c_str(),
                     short_id(manifest.validation_source_fingerprint).c_str(),

@@ -11,7 +11,9 @@
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda|opencl|cpu picks the device.
 
 #include "core/arrow_dataset.h"
+#include "role_transform_test_util.h"
 #include "core/dataset_batcher.h"
+#include "core/label_policy.h"
 #include "core/missing_values.h"
 #include "core/parquet_arrow_batcher.h"
 #include "core/parquet_backed_dataset.h"
@@ -92,6 +94,7 @@ int main() {
         auto table = arrow::Table::Make(schema, {Strings({"a", "b", "c"}), Ints({0, 1, 0})});
         auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "refusals_no_features");
         cyxwiz::ArrowDatasetBatcher batcher(dataset, "label", 2, false, 1.0f, true);
+        batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         size_t size = 99;
         const std::string error = FirstBatchError(batcher, size);
         Check(!error.empty() && error.find("no numeric feature columns") != std::string::npos,
@@ -105,7 +108,7 @@ int main() {
         auto table = arrow::Table::Make(schema, {Ints({1, 2, 3, 4}), Ints(labels)});
         auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "refusals_labels");
         cyxwiz::ArrowDatasetBatcher batcher(dataset, "label", 4, false, 1.0f, true);
-        batcher.SetOneHotEncoding(2);
+        batcher.SetRoleTransform(cyxwiz::test::OneHotTargets(2));
         return FirstBatchError(batcher, size);
     };
     {
@@ -136,7 +139,7 @@ int main() {
         auto table = arrow::Table::Make(schema, {x, Doubles({nan, 1, 2, 3}, true), label});
         auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "refusals_missing");
         cyxwiz::ArrowDatasetBatcher batcher(dataset, "label", 4, false, 1.0f, true);
-        batcher.ExcludeFeatureColumns(excluded);
+        batcher.SetRoleTransform(cyxwiz::test::Excluding(cyxwiz::test::ClassIndexTargets(), excluded));
         size_t size = 0;
         return FirstBatchError(batcher, size);
     };
@@ -181,6 +184,7 @@ int main() {
         bool typed = false;
         try {
             cyxwiz::ArrowDatasetBatcher batcher(dataset, "label", 4, false, 1.0f, true);
+            batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
             batcher.Reset();
             (void)batcher.GetNextBatch();
         } catch (const cyxwiz::MissingValuesError& e) {
@@ -251,6 +255,7 @@ int main() {
             Check(dataset->NullCount("x") == 1 && dataset->NullCount("label") == 0,
                   "the file's statistics count the empty cell");
             cyxwiz::ParquetArrowBatcher batcher(dataset, "label", 4, false, 1.0f, true);
+            batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
             std::string error;
             try {
                 batcher.Reset();
@@ -267,20 +272,24 @@ int main() {
     }
 
     // From a Parquet file, the rest of TOFIX223 0.3b (TAB-18): a uint64 feature
-    // column is read (it was all zeros), and a text label the vocabulary does
-    // not hold is refused, naming it (it was trained as class 0).
+    // column is read (it was all zeros), and a text label the run's label
+    // policy does not hold is refused, naming it (it was trained as class 0).
     const auto parquet_batcher_of = [](const std::shared_ptr<arrow::Table>& table, const std::string& file,
-                                       std::shared_ptr<const cyxwiz::LabelVocabulary> vocabulary,
+                                       std::shared_ptr<const cyxwiz::LabelPolicy> policy,
                                        std::shared_ptr<cyxwiz::ParquetBackedDataset>& dataset) {
         const auto path = std::filesystem::temp_directory_path() / file;
         cyxwiz::ArrowDataset source(table, file + "_source");
         Check(source.ExportParquet(path.string()), file + ": the Parquet fixture is written");
         dataset = cyxwiz::ParquetBackedDataset::Open(path.string(), file);
         Check(dataset != nullptr, file + ": the Parquet fixture opens");
-        return dataset ? std::make_unique<cyxwiz::ParquetArrowBatcher>(dataset, "label", 4, false, 1.0f, true, "", 0,
-                                                                       0, cyxwiz::BatcherPhase::Train, 0.0f, 42,
-                                                                       std::move(vocabulary))
-                       : nullptr;
+        if (!dataset) return std::unique_ptr<cyxwiz::ParquetArrowBatcher>();
+        auto transform = cyxwiz::test::ClassIndexTargets();
+        transform.labels = policy;
+        auto batcher = std::make_unique<cyxwiz::ParquetArrowBatcher>(dataset, "label", 4, false, 1.0f, true, "", 0,
+                                                                     0, cyxwiz::BatcherPhase::Train, 0.0f, 42,
+                                                                     std::move(policy));
+        batcher->SetRoleTransform(transform);
+        return batcher;
     };
     {
         arrow::UInt64Builder wide;
@@ -305,10 +314,12 @@ int main() {
     {
         auto schema = arrow::schema({arrow::field("x", arrow::float64()), arrow::field("label", arrow::utf8())});
         auto table = arrow::Table::Make(schema, {Doubles({1, 2, 3, 4}, true), Strings({"cat", "dog", "bird", "cat"})});
-        auto vocabulary = std::make_shared<cyxwiz::LabelVocabulary>(
-            cyxwiz::BuildLabelVocabulary(std::vector<std::string>{"cat", "dog"}));
+        // The classes of Train rows cat / dog.
+        cyxwiz::LabelPass pass(cyxwiz::LabelMode::ClassIndex, "label", 2);
+        pass.Add(*Strings({"cat", "dog"}));
+        auto policy = pass.Finish();
         std::shared_ptr<cyxwiz::ParquetBackedDataset> dataset;
-        auto batcher = parquet_batcher_of(table, "cyxwiz_refusals_unknown_label.parquet", vocabulary, dataset);
+        auto batcher = parquet_batcher_of(table, "cyxwiz_refusals_unknown_label.parquet", policy, dataset);
         if (batcher) {
             std::string error;
             try {
@@ -319,7 +330,7 @@ int main() {
             }
             Check(error.find("label 'bird'") != std::string::npos && error.find("not one of the training classes") !=
                                                                          std::string::npos,
-                  "a text label outside the vocabulary is refused, naming it (got: '" + error + "')");
+                  "a text label outside the run's classes is refused, naming it (got: '" + error + "')");
         }
     }
 
@@ -336,7 +347,7 @@ int main() {
                                                  std::make_shared<arrow::ChunkedArray>(wide_array)});
         auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "refusals_uint64_label");
         cyxwiz::ArrowDatasetBatcher batcher(dataset, "label", 4, false, 1.0f, true);
-        batcher.SetOneHotEncoding(2);
+        batcher.SetRoleTransform(cyxwiz::test::OneHotTargets(2));
         batcher.Reset();
         const cyxwiz::Batch batch = batcher.GetNextBatch();
         std::string got;
@@ -356,7 +367,7 @@ int main() {
                                                  std::make_shared<arrow::ChunkedArray>(flag_array)});
         auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "refusals_bool_label");
         cyxwiz::ArrowDatasetBatcher batcher(dataset, "label", 4, false, 1.0f, true);
-        batcher.SetScalarLabelMode(true);
+        batcher.SetRoleTransform(cyxwiz::test::FloatTargets());
         batcher.Reset();
         const cyxwiz::Batch batch = batcher.GetNextBatch();
         std::string got;
@@ -365,31 +376,6 @@ int main() {
             for (size_t b = 0; b < 4; ++b) got += (b ? "," : "") + std::to_string(static_cast<int>(labels[b]));
         }
         Check(got == "1,0,1,1", "a bool label read as a scalar target in memory is 0 / 1 (got '" + got + "')");
-    }
-
-    // class_weight=balanced counts the Train classes before the first batch:
-    // an empty label is refused there with the missing-values message, not as
-    // classes that "cannot be counted".
-    {
-        arrow::Int64Builder labels;
-        (void)labels.AppendValues({0, 1});
-        (void)labels.AppendNull();
-        (void)labels.Append(1);
-        std::shared_ptr<arrow::Array> label_array;
-        (void)labels.Finish(&label_array);
-        auto schema = arrow::schema({arrow::field("x", arrow::float64()), arrow::field("label", arrow::int64())});
-        auto table = arrow::Table::Make(schema, {Doubles({1, 2, 3, 4}, true),
-                                                 std::make_shared<arrow::ChunkedArray>(label_array)});
-        auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "refusals_count_missing");
-        cyxwiz::ArrowDatasetBatcher batcher(dataset, "label", 4, false, 1.0f, true);
-        std::string error;
-        try {
-            (void)batcher.TrainClassCounts();
-        } catch (const std::exception& e) {
-            error = e.what();
-        }
-        Check(error.find("label 'label' 1 row") != std::string::npos,
-              "counting the Train classes refuses an empty label with its message (got: '" + error + "')");
     }
 
     // From a Parquet file a NaN is a missing value too: the file's statistics
@@ -411,37 +397,6 @@ int main() {
             Check(error.find("missing values") != std::string::npos && error.find("'x' at least 1 row") != std::string::npos,
                   "a NaN feature value from Parquet is refused, naming the column (got: '" + error + "')");
         }
-    }
-
-    // Counting the Train classes (balanced weights): a negative class is a
-    // value without an output, refused as at the first batch, never a missing
-    // label (whose fix, a Row Filter IS NOT EMPTY, would keep it), from a
-    // Parquet file and in memory alike.
-    {
-        auto schema = arrow::schema({arrow::field("x", arrow::float64()), arrow::field("label", arrow::int64())});
-        auto table = arrow::Table::Make(schema, {Doubles({1, 2, 3, 4}, true), Ints({-1, 1, -1, 1})});
-        std::shared_ptr<cyxwiz::ParquetBackedDataset> dataset;
-        auto batcher = parquet_batcher_of(table, "cyxwiz_refusals_negative_class.parquet", nullptr, dataset);
-        if (batcher) {
-            std::string error;
-            try {
-                (void)batcher->TrainClassCounts();
-            } catch (const std::exception& e) {
-                error = e.what();
-            }
-            Check(error.find("class label -1") != std::string::npos && error.find("missing values") == std::string::npos,
-                  "a negative class from Parquet is a class-range refusal (got: '" + error + "')");
-        }
-        auto memory = std::make_shared<cyxwiz::ArrowDataset>(table, "refusals_negative_class");
-        cyxwiz::ArrowDatasetBatcher in_memory(memory, "label", 4, false, 1.0f, true);
-        std::string error;
-        try {
-            (void)in_memory.TrainClassCounts();
-        } catch (const std::exception& e) {
-            error = e.what();
-        }
-        Check(error.find("class label -1") != std::string::npos,
-              "a negative class in memory is refused when the classes are counted (got: '" + error + "')");
     }
 
     if (failures == 0) std::cout << "test_batcher_refusals: all checks passed\n";

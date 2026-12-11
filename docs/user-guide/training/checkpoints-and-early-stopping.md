@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-10
 related:
   - train-and-watch.md
   - start-from-pretrained-weights.md
@@ -26,11 +26,12 @@ training a model you trained before. All three are set on the graph's
 During a run the Engine measures the validation loss every **Validate
 every** epochs (Data Loader, **Training** tab; the last epoch always
 validates). Each time the validation loss is lower than every value before
-it, the Engine saves the model's weights as the run's **best** checkpoint,
-replacing the previous one.
+it, the Engine saves the run's **best** checkpoint (the weights, the
+optimizer's state and the learning rate schedule of that epoch), replacing
+the previous one.
 
 When the run finishes or stops early, the Engine loads the best checkpoint
-back into the model. That model is the **active model**: Run Test (F8),
+back: the weights, the optimizer and the schedule. That model is the **active model**: Run Test (F8),
 export and the Model window use it, and the Training Dashboard names it
 ("the best validation checkpoint, epoch 3 (validation loss 0.5120, ...)").
 So a run that overfits after epoch 3 still leaves you the epoch-3 model.
@@ -42,7 +43,9 @@ Limits:
   state of the run.
 - When you **Stop** a run, the best checkpoint is kept on disk but not
   loaded back: the active model is the model as it was when you stopped.
-- A run keeps one checkpoint, `best`. It does not keep one per epoch.
+- A run keeps one best checkpoint, `best-<epoch>` (for example `best-0003`).
+  Its resume checkpoints are kept beside it (see [Continue a stopped
+  run](#continue-a-stopped-run)).
 
 ## Keep the best model of a run
 
@@ -84,9 +87,9 @@ stopping, use the **Reduce LR** scheduler node; see
 
 | Setting | Checkpoints go to |
 | --- | --- |
-| **Checkpoint folder** empty, a project open | `<project>/checkpoints/<run>/best/` |
-| **Checkpoint folder** empty, no project | `.cyxwiz/checkpoints/<run>/best/` in the folder the Engine was started from |
-| **Checkpoint folder** set | `<folder>/<run>/best/` |
+| **Checkpoint folder** empty, a project open | `<project>/checkpoints/<run>/` |
+| **Checkpoint folder** empty, no project | `.cyxwiz/checkpoints/<run>/` in the folder the Engine was started from |
+| **Checkpoint folder** set | `<folder>/<run>/` |
 
 Give **Checkpoint folder** as a full path: training reads a relative
 folder from the folder the Engine was started from, not from the project.
@@ -95,27 +98,84 @@ folder from the folder the Engine was started from, not from the project.
 `train-1791984271862`. Run details in the Training Dashboard shows the
 checkpoint's epoch, step and path.
 
-A checkpoint folder holds:
+The run folder holds the best checkpoint (`best-0003`) and the resume
+checkpoints (`resume-0004-0000000`: continue at epoch 4, batch 0). Each
+holds the weights, the optimizer's state, the schedule, the seeds, where the
+run is, and how it read its data; the files are listed in
+[Checkpoints](../../reference/user-files.md#checkpoints).
 
-| File | Holds |
-| --- | --- |
-| `metadata.json` | The epoch and step, the training and validation loss and accuracy (MAE and RMSE for a regression), the learning rate, the history of every metric, the time it was saved, the seeds, the Data Split it was trained on, and the checkpoint it started from, if any |
-| `model/` | One `.bin` file per weight tensor and `manifest.json`, which maps each file to its layer's parameter name |
-| The tokenizer | For a language model, the tokenizer the run used |
+## Continue a stopped run
 
-The best checkpoint stores the model's weights, not the optimizer's state.
+Each run writes a resume checkpoint in its folder at every epoch end
+(`checkpoints/<run>/resume-<next epoch>-0000000`, beside its
+`best-<epoch>`): the weights, the optimizer, the learning rate schedule, the
+seeds and where the run is. The Data Loader's **Keep resume checkpoints**
+(Properties, or the **Checkpoints** tab of its dialog; 0 to 100, default 1)
+says how many the run keeps; 0 keeps none. A new Data Loader starts with
+**Preferences > Training > Resume checkpoints**. **Stop and keep a
+checkpoint** (beside **Stop**) also keeps one at the batch the run is on.
+With **Gradient accumulation** above 1, a stop between two optimizer steps
+keeps nothing at that batch (its gradients are not in the weights yet): the
+log and the run's trace say so, and the run continues from its newest resume
+checkpoint. A stop while a generation preview runs after an epoch keeps that
+whole epoch.
+
+1. In the Studio, open the graph the run trained.
+2. Choose **Train > Resume a run...**. The window lists the resume
+   checkpoints the runs in the graph's checkpoint folder kept, newest first
+   (a run that keeps more than one, **Keep resume checkpoints** above 1, has
+   a row for each): **Run**, **Continues at** ("start of epoch 4", or
+   "epoch 3, after batch 412" for a run stopped with a checkpoint),
+   **Saved (UTC)** and **Exact**. The menu item and **Resume** are greyed
+   out, with the reason on hover, while a training or a PPO run is running.
+3. Select a row, then select **Resume**. The run continues in its own folder
+   up to the Data Loader's **Epochs**, and the Training Dashboard's curves
+   go on from the epoch it stopped in. The Dashboard's header says the run
+   was resumed and whether exactly, and its time is the resumed part's
+   ("All 4 epochs (resumed after epoch 2; epochs 3-4 in 14s)"). If the run
+   does not start (the compile report refuses it, its data does not load, or
+   you cancel the memory question), nothing is kept: the next **Train**
+   starts a new run, and you pick the checkpoint again to continue it.
+
+A run continued from a checkpoint that is not its folder's newest (a run that
+keeps several, resumed from an older one) takes another course from there.
+Before it trains, the folder's later resume checkpoints, and its bests after
+that point that the checkpoint does not name, are renamed `older-<name>`
+(`older-best-0006`, `older-resume-0007-0000000`; `older-2-...` when that name
+is taken): they are kept for you, and no longer listed or used. The
+continued run then writes its own checkpoints and ends on its own best.
+
+- **Exact**: the run continues as if it had never stopped, on the device type
+  it trained on (hover for it). **Not exact** says why: the run recorded no
+  model seed, or its data order does not replay. On another device type a
+  run continues, but not exactly.
+- **Can't resume** (a dim row; hover or select it for the reason) means this
+  graph cannot continue it: "the checkpoint belongs to a different graph" (a
+  layer, a link or a data step changed), another batch size or gradient
+  accumulation, a learning rate schedule laid over the epochs with other
+  Epochs, or Epochs that do not go past the checkpoint ("raise Epochs to
+  continue it"). Moving nodes, and Epochs raised under a constant rate or a
+  scheduler node, do not stop a resume; more epochs are noted in the line
+  under the table.
+- The data files, the Data Split's parts, the optimizer and the loss are
+  checked when the run starts. A difference ends the run before it trains,
+  and the Training Dashboard says "Not resumed:" with the reason (see
+  [what a resumed run needs](../../concepts/seeds-and-reproducibility.md#what-a-resumed-run-needs)).
+- A resumed run does not use the Data Loader's **Start from**: the checkpoint
+  holds the weights.
+- **Details** shows the checkpoint, its folder, the device it trained on,
+  the planned epochs and the run's best so far.
 
 ## Continue training from a checkpoint
 
-A local run cannot be resumed after it ends or after the Engine closes:
-**Pause** and **Resume** work only while the run is still in the Engine's
-memory. To keep training a model you trained before, start a new run from
-its checkpoint (a warm start):
+To train a model you trained before on new settings or data, start a new run
+from its checkpoint (a warm start):
 
 1. On the Data Loader's **Checkpoints** tab, set **Start from** to **A
    checkpoint of an earlier run**.
 2. Click **Browse...** and pick the checkpoint folder, for example
-   `checkpoints/train-1791984271862/best` in the project.
+   `checkpoints/train-1791984271862/best-0007` in the project (or the
+   run's folder, which uses its best).
 3. Click **Apply** and train.
 
 Every layer starts from the checkpoint's weights and keeps training on this
@@ -135,7 +195,9 @@ of the two, not both.
 
 With the graph the checkpoint was trained with open and its Data Inputs
 applied, choose **Train > Test > Load Checkpoint for Testing...** and pick
-the checkpoint folder (or the run's folder). It loads the weights into the
+the checkpoint folder (a best or a resume checkpoint) or the run's folder
+(its best). A checkpoint from an older Engine (a `best` folder with a
+`metadata.json`) opens read only. It loads the weights into the
 graph's model for testing; it refuses while a training or testing task
 runs. The Training Dashboard then
 reads *Model loaded*; a loaded checkpoint is not a run and gets no row in
@@ -144,6 +206,9 @@ Runs. Then run **Train > Test > Run Test** (F8).
 ## Changes
 
 - Changed in 1.0.8: **Start from** offers **A weights file**.
+- Changed in 1.0.8: a run keeps resume checkpoints and continues with
+  **Train > Resume a run...**; the best checkpoint keeps the optimizer and
+  the schedule too.
 
 ## Related
 

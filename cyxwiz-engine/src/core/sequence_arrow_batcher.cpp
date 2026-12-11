@@ -1,13 +1,19 @@
 #include "sequence_arrow_batcher.h"
 
 #include "arrow_dataset.h"
+#include "label_policy.h"
+#include "model_builder.h"
+#include "training_batcher_setup.h"
 #include "ner_sequence_builder.h"
 #include "sequence_model_input.h"
 #include "sequence_token_window_input.h"
+#include "split_partitioning.h"
 
 #include <arrow/api.h>
+#include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <numeric>
 #include <cmath>
 #include <cctype>
 #include <sstream>
@@ -129,38 +135,23 @@ std::string DefaultColumn(const std::string& value,
     return value.empty() ? std::string(fallback) : value;
 }
 
-void SplitByRatios(size_t total_units,
-                   float train_ratio,
-                   float val_ratio,
-                   std::vector<size_t>& train_units,
-                   std::vector<size_t>& val_units,
-                   std::vector<size_t>& test_units) {
-    size_t train_count = static_cast<size_t>(std::floor(total_units * train_ratio));
-    size_t val_count = static_cast<size_t>(std::floor(total_units * val_ratio));
-    if (train_count > total_units) {
-        train_count = total_units;
-    }
-    if (train_count + val_count > total_units) {
-        val_count = (train_count >= total_units) ? 0 : (total_units - train_count);
-    }
-    const size_t test_count = total_units - train_count - val_count;
-
+// The Train, Validation and Test units (rows, or sentence groups) by the rule
+// the other training paths use (TOFIX242 2.1e, TXT-16; 2.3c): the shared rule
+// (split_partitioning.h) over the run's three shares, with or without a Data
+// Split: a seeded draw when the split shuffles (`shuffle`, the Data Split's
+// own setting), else contiguous shares in file order with its
+// largest-remainder counts. Before, a Data Split took floor slices in file
+// order whatever its shuffle and seed, and a run without one cut two parts in
+// file order.
+void SplitUnits(size_t total_units, float train_ratio, float val_ratio, float test_ratio, bool shuffle,
+                uint32_t seed, std::vector<size_t>& train_units, std::vector<size_t>& val_units,
+                std::vector<size_t>& test_units) {
     train_units.clear();
     val_units.clear();
     test_units.clear();
-    train_units.reserve(train_count);
-    val_units.reserve(val_count);
-    test_units.reserve(test_count);
-
-    for (size_t i = 0; i < train_count; ++i) {
-        train_units.push_back(i);
-    }
-    for (size_t i = train_count; i < train_count + val_count; ++i) {
-        val_units.push_back(i);
-    }
-    for (size_t i = train_count + val_count; i < total_units; ++i) {
-        test_units.push_back(i);
-    }
+    const auto partitions = AssignSplitPartitions(total_units, {}, train_ratio, val_ratio, test_ratio, shuffle, seed);
+    for (size_t unit = 0; unit < total_units; ++unit)
+        (partitions[unit] == 0 ? train_units : partitions[unit] == 1 ? val_units : test_units).push_back(unit);
 }
 
 void AppendGroupsToFlat(const std::vector<std::vector<size_t>>& groups,
@@ -294,10 +285,12 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromWindowSources(
     batcher.max_sequence_length = static_cast<size_t>(context);
     batcher.shuffle = config.shuffle;
     batcher.drop_last = config.drop_last;
-    batcher.create_attention_mask = config.sequence_batch.create_attention_mask;
     batcher.create_causal_lm_targets = true;
-    batcher.tag_ignore_index = config.sequence_batch.ignore_index;
-    batcher.target_ignore_index = config.sequence_batch.target_ignore_index;
+    batcher.pack_pos_ids = UsesSequenceFeatureFusion(config);  // windows have no POS: the first batch refuses
+    // The run's one ignore_index (TOFIX242 2.4f): the loss's when it sets one.
+    result.labels = SequenceLabelPolicy(config, vocabulary.Size());
+    batcher.tag_ignore_index = result.labels->ignore_index;
+    batcher.target_ignore_index = result.labels->ignore_index;
     batcher.seed = static_cast<uint32_t>(std::max(0, config.dataloader_seed));
     batcher.word_pad_id = vocabulary.PadIndex();
 
@@ -369,8 +362,8 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
         return result;
     }
 
-    if (config.has_data_split &&
-        !config.sequence_batch.sentence_id_column.empty()) {
+    // Every run splits (2.1e), so the groups count with or without a Data Split
+    if (!config.sequence_batch.sentence_id_column.empty()) {
         sentence_index = table->schema()->GetFieldIndex(
             config.sequence_batch.sentence_id_column);
         if (sentence_index < 0) {
@@ -519,31 +512,38 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
                 std::max(0, config.sequence_batch.max_sequence_length));
         builder_config.batcher.shuffle = config.shuffle;
         builder_config.batcher.drop_last = config.drop_last;
-        builder_config.batcher.create_attention_mask =
-            config.sequence_batch.create_attention_mask;
         builder_config.batcher.create_causal_lm_targets =
             config.sequence_batch.create_causal_lm_targets;
-        builder_config.batcher.tag_ignore_index =
-            config.sequence_batch.ignore_index;
-        builder_config.batcher.target_ignore_index =
-            config.sequence_batch.target_ignore_index;
+        // Word + POS fusion reads both ids side by side (the batcher packs them)
+        builder_config.batcher.pack_pos_ids = UsesSequenceFeatureFusion(config);
+        // The run's one ignore_index (TOFIX242 2.4f): the loss's when it sets
+        // one, so a builder's -1 beside the loss's -100 pads with -100.
+        const int ignore_index = RunIgnoreIndex(config);
+        builder_config.batcher.tag_ignore_index = ignore_index;
+        builder_config.batcher.target_ignore_index = ignore_index;
         builder_config.batcher.seed =
             static_cast<uint32_t>(std::max(0, config.dataloader_seed));
         const float dev_ratio = validation ? 0.0f : config.val_ratio;
         const float test_ratio = test ? 0.0f : config.test_ratio;
         const float train_ratio = (validation || test) ? 1.0f - dev_ratio - test_ratio : config.train_ratio;
-        if (config.has_data_split || validation || test) {
+        {
+            // Every run splits: validation never reads the Train rows. A
+            // sequence has no one class, so a stratified Data Split splits
+            // the sequences without it.
+            if (config.stratified)
+                spdlog::warn("Sequence training: the Data Split's Stratified does not apply to sequences (a "
+                             "sequence has no one class); the sequences are split without it");
+            // The split's own Shuffle, not the Data Loader's (that one orders
+            // the batches).
+            const bool shuffle = config.dataset_roles.policy.shuffle;
+            const auto seed = static_cast<uint32_t>(std::max(0, config.split_seed));
             std::vector<size_t> train_units;
             std::vector<size_t> val_units;
             std::vector<size_t> test_units;
 
             if (sentence_index >= 0 && !sentence_groups.empty()) {
-                SplitByRatios(sentence_groups.size(),
-                              train_ratio,
-                              dev_ratio,
-                              train_units,
-                              val_units,
-                              test_units);
+                SplitUnits(sentence_groups.size(), train_ratio, dev_ratio, test_ratio, shuffle, seed, train_units,
+                           val_units, test_units);
 
                 AppendGroupsToFlat(sentence_groups, train_units,
                                    builder_config.batcher.train_indices);
@@ -551,13 +551,17 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
                                    builder_config.batcher.val_indices);
                 AppendGroupsToFlat(sentence_groups, test_units,
                                    builder_config.batcher.test_indices);
+            } else if (encoded_windows && !config.has_data_split && !validation && !test) {
+                // Token windows without a document column: a cut would put one
+                // document's windows in two parts, so without a Data Split
+                // every window trains and there is no validation part (as on
+                // disk); a Data Split needs the column (refused above).
+                train_units.resize(static_cast<size_t>(table->num_rows()));
+                std::iota(train_units.begin(), train_units.end(), size_t{0});
+                builder_config.batcher.train_indices = std::move(train_units);
             } else {
-                SplitByRatios(static_cast<size_t>(table->num_rows()),
-                              train_ratio,
-                              dev_ratio,
-                              train_units,
-                              val_units,
-                              test_units);
+                SplitUnits(static_cast<size_t>(table->num_rows()), train_ratio, dev_ratio, test_ratio, shuffle, seed,
+                           train_units, val_units, test_units);
 
                 builder_config.batcher.train_indices = std::move(train_units);
                 builder_config.batcher.val_indices = std::move(val_units);
@@ -587,6 +591,7 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
             result.sequence_length=static_cast<size_t>(encoded_context);
             result.token_vocabulary_size=encoded_vocabulary.Size();
             result.word_pad_id=encoded_vocabulary.PadIndex();
+            result.labels=SequenceLabelPolicy(config,result.id_to_label.size());
             result.batcher=std::make_unique<SequenceBatcher>(std::move(encoded_samples),builder_config.batcher);
             return result;
         }
@@ -601,6 +606,7 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
         result.tag_vocabulary_size = build.tag_vocabulary.Size();
         result.word_pad_id = build.batcher_config.word_pad_id;
         result.pos_pad_id = build.batcher_config.pos_pad_id;
+        result.labels = SequenceLabelPolicy(config, result.id_to_label.size());
         result.batcher = std::make_unique<SequenceBatcher>(
             std::move(build.samples), build.batcher_config);
     } catch (const std::exception& ex) {
@@ -654,6 +660,10 @@ void ApplySequenceBatcherBuildResultToTrainingConfig(
         config.sequence_batch.expected_token_vocabulary = build.id_to_label;
     config.sequence_batch.word_pad_id = build.word_pad_id;
     config.sequence_batch.pos_pad_id = build.pos_pad_id;
+    if (build.labels) {
+        config.sequence_batch.ignore_index = build.labels->ignore_index;
+        config.sequence_batch.target_ignore_index = build.labels->ignore_index;
+    }
 
     bool embedding_vocab_applied = false;
     int last_time_distributed = -1;
@@ -672,8 +682,15 @@ void ApplySequenceBatcherBuildResultToTrainingConfig(
         if (!embedding_vocab_applied &&
             layer.type == gui::NodeType::Embedding &&
             build.token_vocabulary_size > 0) {
-            layer.parameters["num_embeddings"] =
-                std::to_string(build.token_vocabulary_size);
+            // The token vocabulary is built from the data, so the run sets the
+            // rows (TOFIX242 2.7e) and says so when they differ from the typed ones.
+            const auto typed = layer.parameters.find("num_embeddings");
+            const std::string set = std::to_string(build.token_vocabulary_size);
+            if (typed == layer.parameters.end() || typed->second != set)
+                spdlog::info("TrainingExecutor: Embedding '{}' gets {} rows (num_embeddings, typed {}): the token "
+                             "vocabulary built from the data", layer.name, set,
+                             typed == layer.parameters.end() ? std::string("none") : typed->second);
+            layer.parameters["num_embeddings"] = set;
             embedding_vocab_applied = true;
         }
         if (layer.type == gui::NodeType::TimeDistributed) {
@@ -683,6 +700,10 @@ void ApplySequenceBatcherBuildResultToTrainingConfig(
 
     if (last_time_distributed >= 0 && output_vocabulary_size > 0) {
         auto& head = config.layers[static_cast<size_t>(last_time_distributed)];
+        if (head.units != static_cast<int>(output_vocabulary_size))
+            spdlog::info("TrainingExecutor: '{}' gets {} units (typed {}): one per {} built from the data", head.name,
+                         output_vocabulary_size, head.units,
+                         config.sequence_batch.create_causal_lm_targets ? "token" : "tag");
         head.units = static_cast<int>(output_vocabulary_size);
         head.parameters["units"] = std::to_string(output_vocabulary_size);
         if (!head.output_shape.empty()) {

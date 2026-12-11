@@ -8,7 +8,9 @@
 
 #include "graph_model.h"
 
+#include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,6 +30,18 @@ struct CodeExportOptions {
     // RL graphs: the folder of the loaded plugin that provides an environment
     // ("mujoco" -> its plugin folder); empty or unset when none is loaded.
     std::function<std::string(const std::string& provider)> plugin_dir;
+    // Token rows padded at the end with this id, whose recurrent layers in
+    // `packed_layer_nodes` read each row's length (TOFIX242 2.5f;
+    // sequence_length_readers.h fills both from a compiled run): the PyTorch
+    // forward counts the lengths from the ids and packs the rows for those
+    // layers (pack_padded_sequence), as the Engine trains them. Unset: none.
+    std::optional<int64_t> token_pad_id;
+    std::vector<int> packed_layer_nodes;
+    // The activation the compiler leaves out of the trained model
+    // (TrainingConfiguration::output_activation_left_out_node_id, -1 for
+    // none), from a compile the caller already ran. Unset: the export
+    // compiles the graph once to find it.
+    std::optional<int> output_activation_left_out_node_id;
 };
 
 // A PyTorch module of the exported GeneratedModel and the node it comes

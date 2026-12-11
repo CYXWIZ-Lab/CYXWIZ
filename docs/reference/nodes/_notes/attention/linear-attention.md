@@ -27,7 +27,10 @@ There is no softmax and no `1/sqrt(d)` scale.
   features are all zero returns zeros. Any other value is refused at
   compile.
 - **Causal** lets each position attend to itself and earlier positions only,
-  for next-token models.
+  for next-token models. Off on padded token rows, the padded keys are left
+  out of the sums (their `phi(k)` and values count 0), so a row gives what it
+  gives alone; on, the padding needs no mask (no real position sees a later
+  one). See [padded token rows](../../../concepts/padded-token-rows.md).
 
 ## Wire it
 

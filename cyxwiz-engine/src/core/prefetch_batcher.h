@@ -63,17 +63,17 @@ public:
         return batch;
     }
 
-    bool SetEpochShuffleSeed(uint64_t seed) override { return source_->SetEpochShuffleSeed(seed); }
+    bool BeginEpoch(uint64_t seed) override {
+        StopWorker();
+        const bool exact = source_->BeginEpoch(seed);
+        ClearState();
+        return exact;
+    }
 
     void Reset() override {
         StopWorker();
         source_->Reset();
-
-        std::lock_guard<std::mutex> lock(mutex_);
-        source_complete_ = false;
-        started_ = false;
-        worker_error_ = nullptr;
-        ClearQueue();
+        ClearState();
     }
 
     bool IsEpochComplete() const override {
@@ -92,7 +92,38 @@ public:
 
     size_t GetNumBatches() const override { return source_->GetNumBatches(); }
     size_t GetNumSamples() const override { return source_->GetNumSamples(); }
-    std::optional<std::vector<size_t>> TrainClassCounts() const override { return source_->TrainClassCounts(); }
+
+    // Before the worker starts (an epoch just begun) the source skips, as
+    // reading would have; once batches are queued they are read and dropped.
+    void SkipBatches(size_t batches) override {
+        bool started = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            started = started_;
+        }
+        if (!started) {
+            std::lock_guard<std::mutex> source_lock(source_mutex_);
+            source_->SkipBatches(batches);
+            return;
+        }
+        IBatcher::SkipBatches(batches);
+    }
+
+    // Items by number, their part, name and the classes come from the source
+    // (TOFIX242 2.3d, TRN-15): without these, layer snapshots and sample
+    // lookups switched off whenever prefetch was on. The queue is left alone
+    // (these do not move the source's cursor); a source read is serialised
+    // with the worker's, since a batcher is not safe for two threads at once.
+    std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override {
+        std::lock_guard<std::mutex> lock(source_mutex_);
+        return source_->GetSourceSamples(indices);
+    }
+    size_t SourceSampleCount() const override { return source_->SourceSampleCount(); }
+    std::optional<BatcherPhase> SourceSamplePart(size_t index) const override {
+        return source_->SourceSamplePart(index);
+    }
+    std::string SourceSampleName(size_t index) const override { return source_->SourceSampleName(index); }
+    std::vector<std::string> ClassNames() const override { return source_->ClassNames(); }
 
     void AdoptSourceOwnership(std::shared_ptr<IBatcher> source) {
         StopWorker();
@@ -104,25 +135,11 @@ public:
         source_ = owned_source_.get();
     }
 
-    void SetNormalization(float mean, float std_dev) override {
+    void SetRoleTransform(const RoleTransform& transform) override {
         StopWorker();
-        source_->SetNormalization(mean, std_dev);
+        source_->SetRoleTransform(transform);
     }
-
-    void SetOneHotEncoding(size_t num_classes) override {
-        StopWorker();
-        source_->SetOneHotEncoding(num_classes);
-    }
-
-    void SetScalarLabelMode(bool enable) override {
-        StopWorker();
-        source_->SetScalarLabelMode(enable);
-    }
-
-    void SetClassIndexLabelMode(bool enable) override {
-        StopWorker();
-        source_->SetClassIndexLabelMode(enable);
-    }
+    const RoleTransform* GetRoleTransform() const override { return source_->GetRoleTransform(); }
 
     void SetFlatten(bool flatten) override {
         StopWorker();
@@ -150,6 +167,15 @@ public:
     }
 
 private:
+    // After the source started a pass: nothing queued, the worker not started
+    void ClearState() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        source_complete_ = false;
+        started_ = false;
+        worker_error_ = nullptr;
+        ClearQueue();
+    }
+
     void StartWorker() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (started_) {
@@ -210,6 +236,7 @@ private:
 
             Batch batch;
             try {
+                std::lock_guard<std::mutex> source_lock(source_mutex_);
                 batch = source_->GetNextBatch();
             } catch (...) {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -247,6 +274,8 @@ private:
     std::string name_;
 
     mutable std::mutex mutex_;
+    // Held while the source makes a batch or looks items up by number.
+    std::mutex source_mutex_;
     std::condition_variable not_empty_cv_;
     std::condition_variable not_full_cv_;
     std::queue<Batch> queue_;

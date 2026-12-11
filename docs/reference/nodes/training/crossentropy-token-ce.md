@@ -28,7 +28,7 @@ Class or token-level cross-entropy loss.
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Logits** | Tensor | Yes | 1 | Class logits [N,C] or token logits [N,T,C] |
+| **Logits** | Tensor | Yes | 1 | Raw class scores (logits) [N,C] or token scores [N,T,C]. Cross Entropy applies softmax itself: a Softmax right before it is left out of the trained model (the compile report says so on the Softmax), a Sigmoid before it is warned, and Softmax then Tensor Log trains the same. At least two outputs |
 | **Labels** | Labels | Yes | 1 | Class labels [N] or token labels [N,T] |
 
 ## Outputs
@@ -42,10 +42,10 @@ Class or token-level cross-entropy loss.
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
 | reduction | `reduction` | Choice | `mean` | `mean`, `sum`, `none` | The run | Reduction. |
-| ignore_index | `ignore_index` | Integer | `-100` |   | The run | Padding label ignore index. |
+| ignore_index | `ignore_index` | Integer | `-100` |   | The run | Target id the loss skips (-100, as PyTorch). Token tagging and language models: the padded tags, and the positions without a next token, hold this id, and the token accuracy and entity scores leave it out. One value for the padding, the loss and the metrics: it replaces the NER Sequence Builder's or the Data Loader's own ignore_index. |
 | label_smoothing | `label_smoothing` | Number | `0.0` |   | The run | Label smoothing. |
-| class_weight | `class_weight` | Choice | `none` | `none`, `manual`, `balanced` | The run | Class weight mode. |
-| class_weights | `class_weights` | Text | (empty) |   | The run | Manual per-class weights. |
+| class_weight | `class_weight` | Choice | `none` | `none`, `manual`, `balanced` | The run | Class weight mode. none: every class counts the same. manual: the Manual per-class weights, one per class output. balanced: n / (K x n_c) from the Train part's class counts (n Train rows, K class outputs, n_c rows of class c), worked out once when the run starts, for every kind of data (tables in memory or on disk, sparse sets, images, audio). The Local Debug step and the Smoke Run use the run's weights, from the Train part of their data; Run Test uses the weights of the run that trained the model (a loaded checkpoint's are worked out again from the training data's Train part). The weighted loss divides by the weight sum (PyTorch's class-index mean), with a One-Hot node too. A class with no Train rows, or data with no class labels to count, stops the run with the reason. |
+| class_weights | `class_weights` | Text | (empty) |   | The run | Manual per-class weights, one per class output in class order, e.g. [1, 4] (class_weight manual) |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 
@@ -83,7 +83,8 @@ Numerically stable implementation.
 
 ## Tips
 
-- Don't apply Softmax before this loss.
+- A Softmax right before it is left out of the trained model (the compile report says so)
+- A Sigmoid before it trains worse and is warned.
 - Use class weights for imbalanced datasets.
 
 ## Examples

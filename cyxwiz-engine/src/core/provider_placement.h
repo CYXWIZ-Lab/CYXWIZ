@@ -10,6 +10,7 @@
 #include "execution_device_context.h"
 #include "graph_compiler.h"
 #include "recurrent_configuration_policy.h"
+#include "sequence_length_readers.h"
 #include "spatial_layer_shapes.h"
 #include "spatial_sequential_head.h"
 #include "transformer_configuration_policy.h"
@@ -57,9 +58,11 @@ inline void AddPair(std::vector<NeuralOpRequest>& requests, NeuralOp forward, Ne
 }
 
 // LSTM / GRU / RNN as ModelBuilder builds them: batch-first, a zero starting
-// state and no dropout between stacked layers. A bidirectional layer runs
-// each direction and level as a single-layer child (deeper levels read 2 *
-// hidden features).
+// state. A bidirectional layer runs each direction and level as a
+// single-layer child (deeper levels read 2 * hidden features; its dropout
+// sits between the children). A stacked unidirectional layer with dropout
+// trains on ArrayFire, which drops between its levels: the layer asks no
+// provider then (RecurrentLayerAsksProvider), so neither does the placement.
 inline std::vector<NeuralOpRequest> RecurrentRequests(const TrainingConfiguration& config,
                                                       const CompiledLayer& layer,
                                                       const NeuralDeviceTarget& target) {
@@ -83,6 +86,7 @@ inline std::vector<NeuralOpRequest> RecurrentRequests(const TrainingConfiguratio
     const size_t levels = SizeParam(layer, "num_layers", 1);
     std::vector<NeuralOpRequest> requests;
     if (!BoolParam(layer, "bidirectional")) {
+        if (levels > 1 && RecurrentDropout(layer.parameters) > 0.0f) return {};
         shape.layers = levels;
         AddPair(requests, forward, backward, target, shape);
         return requests;
@@ -134,10 +138,11 @@ inline std::vector<NeuralOpRequest> Conv2dRequests(const TrainingConfiguration& 
 }
 
 // MultiHeadAttention (its module declares a causal or no mask) and a
-// decoder-only TransformerDecoder's self-attention (causal).
+// decoder-only TransformerDecoder's self-attention (causal). `key_lengths`: a
+// non-causal attention over a padded batch passes the keys' lengths.
 inline std::vector<NeuralOpRequest> AttentionRequests(const TrainingConfiguration& config,
                                                       const CompiledLayer& layer,
-                                                      const NeuralDeviceTarget& target) {
+                                                      const NeuralDeviceTarget& target, bool key_lengths) {
     if (layer.input_shape.size() != 2) return {};
     TransformerConfiguration c;
     if (ResolveTransformerConfiguration(layer.type, layer.parameters, c)) return {};
@@ -159,6 +164,7 @@ inline std::vector<NeuralOpRequest> AttentionRequests(const TrainingConfiguratio
     shape.training = true;
     shape.attention_dropout = c.dropout;
     shape.dropout_seed = 1;
+    shape.key_lengths = key_lengths;
     return {AttentionProviderRequest(NeuralOp::AttentionForward, target, shape),
             AttentionProviderRequest(NeuralOp::AttentionBackward, target, shape)};
 }
@@ -176,13 +182,20 @@ inline std::vector<NeuralOpRequest> ProviderRequestsForLayer(const TrainingConfi
         case gui::NodeType::LSTM:
         case gui::NodeType::GRU:
         case gui::NodeType::RNN:
+            // A layer that reads a padded batch's lengths runs on ArrayFire:
+            // the providers run whole sequences (TOFIX242 2.5f, Q24).
+            if (LayersReadingSequenceLengths(config)[index]) return {};
             return provider_placement_detail::RecurrentRequests(config, layer, target);
         case gui::NodeType::Conv2D:
             return provider_placement_detail::Conv2dRequests(config, index, target);
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::CyxTransformerDecoder:
         case gui::NodeType::TransformerDecoder:
-            return provider_placement_detail::AttentionRequests(config, layer, target);
+            // Padded keys: the fused kernels take the keys' lengths (TOFIX242
+            // 2.5h); a provider that does not declines, and the placement
+            // says why.
+            return provider_placement_detail::AttentionRequests(config, layer, target,
+                                                                LayersReadingSequenceLengths(config)[index]);
         default:
             return {};
     }

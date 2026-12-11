@@ -8,6 +8,7 @@
 #include "../src/core/graph_job_memory_probe.h"
 #include "../src/core/graph_training_job.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/training_trace_collector.h"
 #include "causal_lm_token_window_fixture.h"
 #include "route_qualification_test_fixture.h"
 
@@ -168,6 +169,14 @@ int main() {
     std::cout << "trains the causal-LM example from Parquet\n";
     {
         nlohmann::json graph = LoadTokenWindowGraph(root);
+        // No validation share: the run has no validation window (the shared
+        // split gives 80/10/10 of these documents one, TOFIX242 2.1e)
+        for (auto& node : graph["nodes"])
+            if (node.value("type", 0) == static_cast<int>(gui::NodeType::DataSplit)) {
+                node["parameters"]["train_ratio"] = "0.8";
+                node["parameters"]["val_ratio"] = "0";
+                node["parameters"]["test_ratio"] = "0.2";
+            }
         cyxwiz::GraphTrainingJobRequest request;
         request.graph_json = graph.dump();
         request.dataset_files["tiny_causal_lm_tokens"] = parquet.string();
@@ -180,7 +189,7 @@ int main() {
         bool fake_validation = false;
         callbacks.on_epoch = [&epochs, &fake_validation](int, float, float, float val_loss, float, float) {
             ++epochs;
-            // 80/10/10 of 8 windows leaves no validation window: no metric, not 0.
+            // No validation window: no metric, not 0.
             fake_validation = fake_validation || val_loss >= 0.0f;
         };
         const auto result = cyxwiz::RunGraphTrainingJob(request, callbacks);
@@ -192,6 +201,51 @@ int main() {
         Check(batches > 0, "batches reported");
         Check(!fake_validation, "an empty validation partition reports no validation loss");
         Check(result.metrics.terminal_status != "failed", "metrics not failed");
+    }
+
+    // The loss and metrics are summed on the device and read on the report
+    // cadence and at each pass's end (TOFIX242 2.2a, TRN-08): with a report
+    // every 1000 batches, a run of one-window batches reads a few values per
+    // epoch, not one or more per batch (the epoch health's reads aside).
+    std::cout << "reads the loss and metrics per report, not per batch\n";
+    {
+        nlohmann::json graph = LoadTokenWindowGraph(root);
+        for (auto& node : graph["nodes"]) {
+            const int type = node.value("type", 0);
+            if (type == static_cast<int>(gui::NodeType::DataSplit)) {
+                node["parameters"]["train_ratio"] = "0.75";
+                node["parameters"]["val_ratio"] = "0.25";
+                node["parameters"]["test_ratio"] = "0";
+            } else if (type == static_cast<int>(gui::NodeType::DataLoader)) {
+                node["parameters"]["batch_size"] = "1";
+                node["parameters"]["log_interval"] = "1000";
+            }
+        }
+        cyxwiz::GraphTrainingJobRequest request;
+        request.graph_json = graph.dump();
+        request.dataset_files["tiny_causal_lm_tokens"] = parquet.string();
+        request.epochs_override = 2;
+        request.checkpoint_dir_override = (work / "checkpoints_reads").string();
+        int batches = 0;
+        cyxwiz::GraphTrainingJobCallbacks callbacks;
+        callbacks.on_batch = [&batches](int, int, int, float, float) { ++batches; };
+        const auto result = cyxwiz::RunGraphTrainingJob(request, callbacks);
+        Check(result.ok, "the read-budget job succeeded" + (result.error.empty() ? "" : " (" + result.error + ")"));
+        uint64_t reads = 0;
+        for (const auto& group : cyxwiz::TrainingTraceCollector::Instance().Snapshot().arrayfire_host_sync_groups) {
+            const bool loss_or_metric =
+                group.category == "loss_scalar_readback" || group.category == "metric_scalar_readback";
+            if (loss_or_metric && group.operation.rfind("TrainingHealth::", 0) != 0) {
+                reads += group.event_count;
+                std::cout << "  " << group.event_count << "  " << group.category << " / " << group.operation << "\n";
+            }
+        }
+        // Per epoch: 2 report reads of 2 values (batch 1, the last) and the
+        // validation pass's 2, with room for 2 more; then the held-out pass.
+        const uint64_t budget = 2 * 8 + 4;
+        Check(batches >= 10 && reads <= budget, "loss and metric reads stay within the report budget (" +
+                                                    std::to_string(reads) + " over " + std::to_string(batches) +
+                                                    " batches, budget " + std::to_string(budget) + ")");
     }
 
     const auto host_now = cyxwiz::GetGraphDatasetCatalog();
@@ -268,6 +322,13 @@ int main() {
         const auto result = cyxwiz::RunGraphTrainingJob(request);
         Check(result.ok, "job with a validation role succeeded" +
                              (result.error.empty() ? "" : " (" + result.error + ")"));
+        // Samples trained are the batches' sizes summed (TOFIX242 2.2e,
+        // TRN-23): one epoch trains each training sample once. Batches x the
+        // batch size counted a short last batch as full.
+        Check(result.timing.samples_trained == static_cast<long long>(result.metrics.train_sample_count),
+              "one epoch trains its " + std::to_string(result.metrics.train_sample_count) + " samples (" +
+                  std::to_string(result.timing.samples_trained) + " counted, " +
+                  std::to_string(result.timing.batches_trained) + " batches)");
     }
 
     std::cout << "keeps inputs over the data budget on disk\n";
@@ -463,6 +524,40 @@ int main() {
         Check(identical, "epochs 2-3 after resuming match the uninterrupted run bit for bit (" +
                              std::to_string(resumed_steps.size()) + " batches)");
         Check(resumed.metrics.loss_history.size() == 3, "the loss history spans all three epochs");
+
+        // An unseeded run draws its seeds at its start and records them; its
+        // resume adopts them, so it is exact too (TOFIX242 2.1b: unseeded runs
+        // recorded -1 and could not resume exactly).
+        {
+            const nlohmann::json seeded_graph = graph;
+            for (auto& node : graph["nodes"]) {
+                auto& params = node["parameters"];
+                if (params.contains("batch_size")) {
+                    params.erase("model_seed");
+                    params.erase("seed");
+                }
+            }
+            std::vector<Step> unseeded_first;
+            const auto unseeded = run("resume_unseeded", "", 2, unseeded_first);
+            Check(unseeded.cancelled, "the unseeded run stops during epoch 2");
+            // A graph's DataLoader always has a data seed (the compiler's 42
+            // without one); the model seed is the one left unset
+            Check(unseeded.metrics.randomness.model_seed >= 0 && unseeded.metrics.randomness.model_seed_drawn &&
+                      unseeded.metrics.randomness.dataloader_seed == 42 &&
+                      !unseeded.metrics.randomness.dataloader_seed_drawn,
+                  "a run without a model seed draws and records one (model " +
+                      std::to_string(unseeded.metrics.randomness.model_seed) + ", DataLoader " +
+                      std::to_string(unseeded.metrics.randomness.dataloader_seed) + ")");
+            std::vector<Step> unseeded_resumed_steps;
+            const auto unseeded_resumed = run("resume_unseeded", "latest", 0, unseeded_resumed_steps);
+            Check(unseeded_resumed.ok && unseeded_resumed.metrics.resume_exact,
+                  "an unseeded run's resume is exact" +
+                      (unseeded_resumed.error.empty() ? "" : " (" + unseeded_resumed.error + ")"));
+            Check(unseeded_resumed.metrics.randomness.model_seed == unseeded.metrics.randomness.model_seed &&
+                      unseeded_resumed.metrics.randomness.dataloader_seed == unseeded.metrics.randomness.dataloader_seed,
+                  "the resumed run continues with the seeds the first run drew");
+            graph = seeded_graph;
+        }
 
         std::cout << "resumes exactly from inside an epoch\n";
         {

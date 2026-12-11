@@ -56,8 +56,9 @@ public:
     // The next Train Reset orders the epoch from `seed` alone (the epoch's
     // seed from the executor), so a resumed run replays its order (TOFIX228
     // 1.6, ORA-28: the order followed how many Resets had run).
-    bool SetEpochShuffleSeed(uint64_t seed) override {
+    bool BeginEpoch(uint64_t seed) override {
         pending_epoch_seed_ = seed;
+        Reset();
         return true;
     }
     bool IsEpochComplete() const override;
@@ -71,11 +72,12 @@ public:
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::string SourceSampleName(size_t index) const override;
     std::vector<std::string> ClassNames() const override;
-    std::optional<std::vector<size_t>> TrainClassCounts() const override;
 
-    void SetNormalization(float mean, float std_dev) override;
-    void SetOneHotEncoding(size_t num_classes) override;
-    void SetScalarLabelMode(bool enable) override { scalar_label_mode_ = enable; }
+    // The role transform: the target form (the clips' classes as int class
+    // indices, one-hot rows, or their numbers for a continuous loss) and the
+    // Normalize node's mean and std (after each clip's own z-score).
+    void SetRoleTransform(const RoleTransform& transform) override;
+    const RoleTransform* GetRoleTransform() const override { return targets_ ? &*targets_ : nullptr; }
     void SetFlatten(bool flatten) override;
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     void SetPhase(BatcherPhase phase) override;
@@ -89,6 +91,9 @@ public:
     // The clips in a part (Train, Val or Test), whatever the current phase.
     size_t SamplesIn(BatcherPhase phase) const { return Part(phase).size(); }
     const std::vector<size_t>& Part(BatcherPhase phase) const;
+    // The class of each clip of a part, in set order (the run's label policy
+    // counts the Train part's: ItemLabelPolicy).
+    std::vector<int> ClassesOf(BatcherPhase phase) const;
 
 private:
     // These clips as one batch: the features, per-clip z-score, Normalize and
@@ -112,8 +117,8 @@ private:
     bool do_normalize_ = false;
 
     size_t num_classes_ = 0;
-    bool do_onehot_ = false;
-    bool scalar_label_mode_ = false;
+    // The role transform's targets (unset: no transform yet).
+    std::optional<RoleTransform> targets_;
 
     // The three parts; SetPhase picks one, Reset() copies it into
     // epoch_order_ for iteration.
@@ -126,18 +131,24 @@ private:
     size_t current_idx_ = 0;
 
     std::mt19937 rng_;
-    std::optional<uint64_t> pending_epoch_seed_;  // see SetEpochShuffleSeed
+    std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset
     uint32_t augmentation_round_ = 0;  // training epochs begun (augmentation draws)
 };
 
 // The Data Split's settings for the training dataset's audio batcher.
 SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config);
 // The audio batcher training reads for `entry` (TrainingManager, Local
-// Debug): the graph's feature node, `split`'s parts, drop-last, Normalize and
-// the label form.
-std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(const DataRegistry::AudioDatasetEntry& entry,
-                                                              const TrainingConfiguration& config, int batch_size,
-                                                              const SampleSplitSettings& split);
+// Debug, Run Test): the graph's feature node, `split`'s parts, drop-last and
+// the run's role transform (ItemRoleTransform: the target form, Normalize).
+// `run_labels`: null: no label policy (Run Test, until it reads the trained
+// run's); pointing at null: the run's policy is made from this batcher's
+// Train part (ItemLabelPolicy) and stored there; pointing at a policy: that
+// policy (a wired Validation / Test set reads the Train part's). Throws when
+// the run's loss cannot read the clips' labels (a continuous loss on class
+// names, owner Q18) or the policy cannot be made.
+std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(
+    const DataRegistry::AudioDatasetEntry& entry, const TrainingConfiguration& config, int batch_size,
+    const SampleSplitSettings& split, std::shared_ptr<const LabelPolicy>* run_labels = nullptr);
 // The model input the batcher's features give: rows x cols flattened, the
 // [bins, frames] shape and, for a Conv1D, [frames, bins].
 void ApplyAudioInputShape(const AudioDatasetBatcher& batcher, TrainingConfiguration& config);

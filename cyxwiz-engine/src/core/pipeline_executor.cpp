@@ -40,6 +40,7 @@
 #include "preprocessing_state.h"
 #include "pipeline_runtime_capabilities.h"
 #include "sequence_vocabulary.h"
+#include "token_lengths.h"
 #include <arrow/api.h>
 #include <arrow/compute/api.h>
 #include <arrow/csv/api.h>
@@ -1326,8 +1327,7 @@ bool ExtractNERSequenceRowsFromTable(
 }
 
 std::shared_ptr<arrow::Table> MakeNERSequenceTable(
-    const NERSequenceBuildResult& result,
-    bool create_attention_mask) {
+    const NERSequenceBuildResult& result) {
     arrow::StringBuilder word_builder;
     arrow::StringBuilder pos_builder;
     arrow::StringBuilder tag_builder;
@@ -1351,11 +1351,10 @@ std::shared_ptr<arrow::Table> MakeNERSequenceTable(
             JoinInt64Sequence(sample.tag_ids, output_length,
                               result.batcher_config.tag_ignore_index));
         auto mask_status = mask_builder.Append(
-            create_attention_mask
-                ? BuildAttentionMaskString(sample.word_ids.size(), output_length)
-                : "");
+            BuildAttentionMaskString(sample.word_ids.size(), output_length));
+        // The sentence's real tokens, as the batcher counts them (Batch::lengths)
         auto length_status = length_builder.Append(
-            static_cast<int64_t>(output_length));
+            static_cast<int64_t>(ClampedTokenLength(sample.word_ids.size(), output_length)));
 
         if (!word_status.ok() || !pos_status.ok() ||
             !tag_status.ok() || !mask_status.ok() ||
@@ -5714,7 +5713,7 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
     auto partitioned = AddSplitPartitionColumn(
         dataset->GetArrowTable(),
         SplitPartitionOptions{policy.label_column, policy.train, policy.val, policy.test, policy.shuffle, policy.seed,
-                              stratify, "[Pipeline] Train rows of '" + name + "'"});
+                              stratify, "[Pipeline] Train rows of '" + name + "'", policy.continuous_target});
     if (!partitioned.ok()) {
         spdlog::warn("[Pipeline] '{}' could not be partitioned ({}): its steps learn from every row", name,
                      partitioned.status().ToString());
@@ -6835,16 +6834,13 @@ bool PipelineExecutor::ExecuteNERSequenceBuilder(const Node& node,
                                      node.parameters, "max_sequence_length", 0)));
         config.batcher.tag_ignore_index = OptionalIntegerParameterOrDefault(
             node.parameters, "ignore_index", -100);
-        config.batcher.create_attention_mask =
-            OptionalBooleanParameterOrDefault(node.parameters,
-                                              "create_attention_mask", true);
         config.use_pos_tags =
             !ParameterOrDefault(node.parameters, "pos_column", "").empty();
         config.require_tags = true;
 
         const auto result = BuildNERSequenceData(rows, config);
         auto output_table =
-            MakeNERSequenceTable(result, config.batcher.create_attention_mask);
+            MakeNERSequenceTable(result);
         const std::string output_dataset_name =
             "ds_ner_sequence_" + std::to_string(node.id);
         registry.RegisterArrowTable(output_table, output_dataset_name);

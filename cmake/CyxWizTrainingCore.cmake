@@ -4,82 +4,13 @@
 # registry, shared by the plugin SDK and the core (linked once per exe).
 # cyxwiz-training-core: graph loader and compiler, launch preparation, model
 # builder, training/test executors, Arrow/Parquet/sequence/sparse batchers,
-# checkpoints, trace, route qualification and the headless graph training job.
+# checkpoints, trace, route qualification, the training recipes with the run
+# resolver that picks one, and the headless graph training job.
 #
 # Included by the Engine and the Server Node (whichever is configured first
-# defines the targets). Also sets CYXWIZ_TRAINING_EXECUTOR_HARNESS_SOURCES
-# (absolute paths) for the Engine's harness tests.
+# defines the targets).
 
 set(_cyxwiz_engine_src "${CMAKE_SOURCE_DIR}/cyxwiz-engine/src")
-
-set(CYXWIZ_TRAINING_EXECUTOR_HARNESS_SOURCES
-    ${_cyxwiz_engine_src}/core/training_executor.cpp
-    ${_cyxwiz_engine_src}/core/run_execution_device.cpp
-    ${_cyxwiz_engine_src}/core/optimizer_step.cpp
-    ${_cyxwiz_engine_src}/core/compute_path_part.cpp
-    ${_cyxwiz_engine_src}/core/rl/ppo_trainer.cpp
-    ${_cyxwiz_engine_src}/core/rl/vec_normalize.cpp
-    ${_cyxwiz_engine_src}/core/rl/replay_buffer.cpp
-    ${_cyxwiz_engine_src}/core/rl/rl_common.cpp
-    ${_cyxwiz_engine_src}/core/rl/learner_networks.cpp
-    ${_cyxwiz_engine_src}/core/rl/off_policy_trainer.cpp
-    ${_cyxwiz_engine_src}/core/rl/sac_trainer.cpp
-    ${_cyxwiz_engine_src}/core/rl/td3_trainer.cpp
-    ${_cyxwiz_engine_src}/core/rl/dqn_trainer.cpp
-    ${_cyxwiz_engine_src}/core/rl/rl_reference.cpp
-    ${_cyxwiz_engine_src}/core/rl_graph_presentation.cpp
-    ${_cyxwiz_engine_src}/core/rl_graph_compile.cpp
-    ${_cyxwiz_engine_src}/core/metric_learning_sampling.cpp
-    ${_cyxwiz_engine_src}/core/metric_learning_evaluation.cpp
-    ${_cyxwiz_engine_src}/core/metric_learning_metrics.cpp
-    ${_cyxwiz_engine_src}/core/training_generation_preview.cpp
-    ${_cyxwiz_engine_src}/core/training_generation_preview_settings.cpp
-    ${_cyxwiz_engine_src}/core/generation_preview_presentation.cpp
-    ${_cyxwiz_engine_src}/core/language_model_generation.cpp
-    ${_cyxwiz_engine_src}/core/training_scheduler_controller.cpp
-    ${_cyxwiz_engine_src}/core/learning_rate_range_test.cpp
-    ${_cyxwiz_engine_src}/core/training_health.cpp
-    ${_cyxwiz_engine_src}/core/model_decision.cpp
-    ${_cyxwiz_engine_src}/core/regression_target_transform.cpp
-    ${_cyxwiz_engine_src}/core/preprocessing_state.cpp
-    ${_cyxwiz_engine_src}/core/training_batcher_setup.cpp
-    ${_cyxwiz_engine_src}/core/sparse_training_batcher_setup.cpp
-    ${_cyxwiz_engine_src}/core/sparse_feature_dataset.cpp
-    ${_cyxwiz_engine_src}/core/sparse_feature_dataset_batcher.cpp
-    ${_cyxwiz_engine_src}/core/sparse_feature_dataset_batcher_balancing.cpp
-    ${_cyxwiz_engine_src}/core/classification_decision.cpp
-    ${_cyxwiz_engine_src}/core/arrow_dataset.cpp
-    ${_cyxwiz_engine_src}/core/arrow_dataset_batcher.cpp
-    ${_cyxwiz_engine_src}/core/batch_uploads.cpp
-    ${_cyxwiz_engine_src}/core/label_vocabulary.cpp
-    ${_cyxwiz_engine_src}/core/model_builder.cpp
-    ${_cyxwiz_engine_src}/core/model_memory_estimate.cpp
-    ${_cyxwiz_engine_src}/core/layer_capture.cpp
-    ${_cyxwiz_engine_src}/core/layer_capture_store.cpp
-    ${_cyxwiz_engine_src}/core/guarded_extension_module.cpp
-    ${_cyxwiz_engine_src}/core/stacked_metric_loss.cpp
-    ${_cyxwiz_engine_src}/core/metric_learning_mining.cpp
-    ${_cyxwiz_engine_src}/core/spatial_batch_layout.cpp
-    ${_cyxwiz_engine_src}/core/executable_model.cpp
-    ${_cyxwiz_engine_src}/core/dense_chain_runner.cpp
-    ${_cyxwiz_engine_src}/core/graph_executable_model.cpp
-    ${_cyxwiz_engine_src}/core/parquet_backed_dataset.cpp
-    ${_cyxwiz_engine_src}/core/cache_prune.cpp
-    ${_cyxwiz_engine_src}/core/parquet_arrow_batcher.cpp
-    ${_cyxwiz_engine_src}/core/dataset_base.cpp
-    ${_cyxwiz_engine_src}/core/checkpoint_manager.cpp
-    ${_cyxwiz_engine_src}/core/weight_file.cpp
-    ${_cyxwiz_engine_src}/core/weight_match.cpp
-    ${_cyxwiz_engine_src}/core/weight_start.cpp
-    ${_cyxwiz_engine_src}/core/tensor_file.cpp
-    ${_cyxwiz_engine_src}/core/checkpoint_tokenizer.cpp
-    ${_cyxwiz_engine_src}/core/crash_run_recorder.cpp
-    ${_cyxwiz_engine_src}/core/training_trace_collector.cpp
-    ${_cyxwiz_engine_src}/core/compute_path_evidence.cpp
-    ${_cyxwiz_engine_src}/core/route_qualification_snapshot.cpp
-    ${_cyxwiz_engine_src}/core/runtime_log_store.cpp
-    ${_cyxwiz_engine_src}/core/runtime_log_category.cpp
-)
 
 # Precompiled header (build speed): standard and third-party headers that
 # most engine sources include and that rarely change. C sources in a target
@@ -164,7 +95,76 @@ endif()
 # Hosts adapt their own datasets to IBatchers and install a dataset catalog
 # (graph_compiler_dataset_hooks.h); RunGraphTrainingJob installs its own.
 add_library(cyxwiz-training-core STATIC
-    ${CYXWIZ_TRAINING_EXECUTOR_HARNESS_SOURCES}
+    ${_cyxwiz_engine_src}/core/training_executor.cpp
+    ${_cyxwiz_engine_src}/core/training_pass.cpp
+    ${_cyxwiz_engine_src}/core/metric_accumulator.cpp
+    ${_cyxwiz_engine_src}/core/run_execution_device.cpp
+    ${_cyxwiz_engine_src}/core/optimizer_step.cpp
+    ${_cyxwiz_engine_src}/core/compute_path_part.cpp
+    ${_cyxwiz_engine_src}/core/rl/ppo_trainer.cpp
+    ${_cyxwiz_engine_src}/core/rl/vec_normalize.cpp
+    ${_cyxwiz_engine_src}/core/rl/replay_buffer.cpp
+    ${_cyxwiz_engine_src}/core/rl/rl_common.cpp
+    ${_cyxwiz_engine_src}/core/rl/learner_networks.cpp
+    ${_cyxwiz_engine_src}/core/rl/off_policy_trainer.cpp
+    ${_cyxwiz_engine_src}/core/rl/sac_trainer.cpp
+    ${_cyxwiz_engine_src}/core/rl/td3_trainer.cpp
+    ${_cyxwiz_engine_src}/core/rl/dqn_trainer.cpp
+    ${_cyxwiz_engine_src}/core/rl/rl_reference.cpp
+    ${_cyxwiz_engine_src}/core/rl_graph_presentation.cpp
+    ${_cyxwiz_engine_src}/core/rl_graph_compile.cpp
+    ${_cyxwiz_engine_src}/core/metric_learning_sampling.cpp
+    ${_cyxwiz_engine_src}/core/metric_learning_evaluation.cpp
+    ${_cyxwiz_engine_src}/core/metric_learning_metrics.cpp
+    ${_cyxwiz_engine_src}/core/training_generation_preview.cpp
+    ${_cyxwiz_engine_src}/core/training_generation_preview_settings.cpp
+    ${_cyxwiz_engine_src}/core/generation_preview_presentation.cpp
+    ${_cyxwiz_engine_src}/core/language_model_generation.cpp
+    ${_cyxwiz_engine_src}/core/training_scheduler_controller.cpp
+    ${_cyxwiz_engine_src}/core/learning_rate_range_test.cpp
+    ${_cyxwiz_engine_src}/core/training_health.cpp
+    ${_cyxwiz_engine_src}/core/model_decision.cpp
+    ${_cyxwiz_engine_src}/core/regression_target_transform.cpp
+    ${_cyxwiz_engine_src}/core/preprocessing_state.cpp
+    ${_cyxwiz_engine_src}/core/training_batcher_setup.cpp
+    ${_cyxwiz_engine_src}/core/sparse_training_batcher_setup.cpp
+    ${_cyxwiz_engine_src}/core/sparse_feature_dataset.cpp
+    ${_cyxwiz_engine_src}/core/sparse_feature_dataset_batcher.cpp
+    ${_cyxwiz_engine_src}/core/sparse_feature_dataset_batcher_balancing.cpp
+    ${_cyxwiz_engine_src}/core/classification_decision.cpp
+    ${_cyxwiz_engine_src}/core/arrow_dataset.cpp
+    ${_cyxwiz_engine_src}/core/arrow_dataset_batcher.cpp
+    ${_cyxwiz_engine_src}/core/batch_uploads.cpp
+    ${_cyxwiz_engine_src}/core/token_lengths.cpp
+    ${_cyxwiz_engine_src}/core/label_vocabulary.cpp
+    ${_cyxwiz_engine_src}/core/label_policy.cpp
+    ${_cyxwiz_engine_src}/core/role_transform.cpp
+    ${_cyxwiz_engine_src}/core/model_builder.cpp
+    ${_cyxwiz_engine_src}/core/model_memory_estimate.cpp
+    ${_cyxwiz_engine_src}/core/layer_capture.cpp
+    ${_cyxwiz_engine_src}/core/layer_capture_store.cpp
+    ${_cyxwiz_engine_src}/core/guarded_extension_module.cpp
+    ${_cyxwiz_engine_src}/core/stacked_metric_loss.cpp
+    ${_cyxwiz_engine_src}/core/metric_learning_mining.cpp
+    ${_cyxwiz_engine_src}/core/spatial_batch_layout.cpp
+    ${_cyxwiz_engine_src}/core/executable_model.cpp
+    ${_cyxwiz_engine_src}/core/dense_chain_runner.cpp
+    ${_cyxwiz_engine_src}/core/graph_executable_model.cpp
+    ${_cyxwiz_engine_src}/core/parquet_backed_dataset.cpp
+    ${_cyxwiz_engine_src}/core/cache_prune.cpp
+    ${_cyxwiz_engine_src}/core/parquet_arrow_batcher.cpp
+    ${_cyxwiz_engine_src}/core/dataset_base.cpp
+    ${_cyxwiz_engine_src}/core/weight_file.cpp
+    ${_cyxwiz_engine_src}/core/weight_match.cpp
+    ${_cyxwiz_engine_src}/core/weight_start.cpp
+    ${_cyxwiz_engine_src}/core/tensor_file.cpp
+    ${_cyxwiz_engine_src}/core/checkpoint_tokenizer.cpp
+    ${_cyxwiz_engine_src}/core/crash_run_recorder.cpp
+    ${_cyxwiz_engine_src}/core/training_trace_collector.cpp
+    ${_cyxwiz_engine_src}/core/compute_path_evidence.cpp
+    ${_cyxwiz_engine_src}/core/route_qualification_snapshot.cpp
+    ${_cyxwiz_engine_src}/core/runtime_log_store.cpp
+    ${_cyxwiz_engine_src}/core/runtime_log_category.cpp
     ${_cyxwiz_engine_src}/core/graph_compiler.cpp
     ${_cyxwiz_engine_src}/core/image_cv_steps.cpp
     ${_cyxwiz_engine_src}/core/sequence_fusion_presentation.cpp
@@ -174,7 +174,11 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/extension_node_document.cpp
     ${_cyxwiz_engine_src}/core/graph_training_prep.cpp
     ${_cyxwiz_engine_src}/core/graph_training_job.cpp
+    # How a run reads its data, for the job above and the Engine's Train alike.
+    ${_cyxwiz_engine_src}/core/run_resolver.cpp
+    ${_cyxwiz_engine_src}/core/training_recipe.cpp
     ${_cyxwiz_engine_src}/core/compiled_graph_plan.cpp
+    ${_cyxwiz_engine_src}/core/loss_prediction_form.cpp
     ${_cyxwiz_engine_src}/core/code_export.cpp
     ${_cyxwiz_engine_src}/core/graph_topology_utils.cpp
     ${_cyxwiz_engine_src}/core/node_metadata_registry.cpp
@@ -185,7 +189,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/training_benchmark.cpp
     ${_cyxwiz_engine_src}/core/machine_capability.cpp
     ${_cyxwiz_engine_src}/core/graph_job_memory_probe.cpp
-    ${_cyxwiz_engine_src}/core/training_resume_checkpoint.cpp
+    ${_cyxwiz_engine_src}/core/training_checkpoint.cpp
     ${_cyxwiz_engine_src}/core/checkpoint_manifest.cpp
     ${_cyxwiz_engine_src}/core/checkpoint_payload_io.cpp
 )

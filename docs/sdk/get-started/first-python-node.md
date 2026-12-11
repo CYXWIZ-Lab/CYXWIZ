@@ -21,7 +21,7 @@ Engine's Nodes panel, and train a graph that uses it. You need an
 installed Engine and a project; nothing else (the Engine carries Python
 3.12 and `pycyxwiz`).
 
-> Checked against plugin API 1.5.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.6.0 and pycyxwiz 0.2.0.
 > The Python samples on this page run, in order, as one script
 > (`scripts/docs/check_extension_docs.py` runs them).
 

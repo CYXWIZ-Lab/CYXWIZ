@@ -838,14 +838,14 @@ PYBIND11_MODULE(pycyxwiz, m) {
              "Reset hidden and cell states to zeros")
         .def("set_hidden_state", &cyxwiz::LSTMLayer::SetHiddenState,
              py::arg("h0"),
-             "Set initial hidden state")
+             "Set the initial hidden state h0 for the next forward: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse)")
         .def("set_cell_state", &cyxwiz::LSTMLayer::SetCellState,
              py::arg("c0"),
-             "Set initial cell state")
+             "Set the initial cell state c0 for the next forward, in h0's order")
         .def("get_hidden_state", &cyxwiz::LSTMLayer::GetHiddenState,
-             "Get current hidden state")
+             "The last forward's final hidden state h_n: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse)")
         .def("get_cell_state", &cyxwiz::LSTMLayer::GetCellState,
-             "Get current cell state")
+             "The last forward's final cell state c_n, in h_n's order")
         .def_property_readonly("input_size", &cyxwiz::LSTMLayer::GetInputSize)
         .def_property_readonly("hidden_size", &cyxwiz::LSTMLayer::GetHiddenSize)
         .def_property_readonly("num_layers", &cyxwiz::LSTMLayer::GetNumLayers)
@@ -878,9 +878,9 @@ PYBIND11_MODULE(pycyxwiz, m) {
              "Reset hidden state to zeros")
         .def("set_hidden_state", &cyxwiz::GRULayer::SetHiddenState,
              py::arg("h0"),
-             "Set initial hidden state")
+             "Set the initial hidden state h0 for the next forward: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse)")
         .def("get_hidden_state", &cyxwiz::GRULayer::GetHiddenState,
-             "Get current hidden state")
+             "The last forward's final hidden state h_n: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse)")
         .def_property_readonly("input_size", &cyxwiz::GRULayer::GetInputSize)
         .def_property_readonly("hidden_size", &cyxwiz::GRULayer::GetHiddenSize)
         .def_property_readonly("num_layers", &cyxwiz::GRULayer::GetNumLayers)
@@ -889,15 +889,16 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     // Simple RNN Layer (tofix68 phase 3 reference; Studio RNN wiring)
     py::class_<cyxwiz::RNNLayer, cyxwiz::Layer>(m, "RNN")
-        .def(py::init<int, int, int, bool, bool, const std::string&>(),
+        .def(py::init<int, int, int, bool, bool, const std::string&, float>(),
              py::arg("input_size"),
              py::arg("hidden_size"),
              py::arg("num_layers") = 1,
              py::arg("batch_first") = true,
              py::arg("bidirectional") = false,
              py::arg("nonlinearity") = "tanh",
+             py::arg("dropout") = 0.0f,
              "Create a simple (Elman) RNN layer; tanh or relu nonlinearity, "
-             "batch_first=True and bidirectional=False only")
+             "batch_first=True only; dropout between stacked layers while training")
         .def("forward", &cyxwiz::RNNLayer::Forward,
              py::arg("input"),
              "Forward pass: process sequence through the RNN")
@@ -912,7 +913,7 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def("reset_state", &cyxwiz::RNNLayer::ResetState,
              "Reset hidden state")
         .def("get_hidden_state", &cyxwiz::RNNLayer::GetHiddenState,
-             "Get current hidden state")
+             "The last forward's final hidden state h_n: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse)")
         .def_property_readonly("input_size", &cyxwiz::RNNLayer::GetInputSize)
         .def_property_readonly("hidden_size", &cyxwiz::RNNLayer::GetHiddenSize)
         .def_property_readonly("num_layers", &cyxwiz::RNNLayer::GetNumLayers);
@@ -1041,12 +1042,12 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("residual_init_scale") = 1.0f, py::arg("attn_logit_softcap") = 0.0f,
              py::arg("sliding_window") = 0, py::arg("num_kv_heads") = 0,
              py::arg("repeat") = 1, py::arg("step_signal") = "none",
-             "Create a configurable decoder block (tofix112): norm_type layer_norm|rms_norm, "
+             "Create a configurable decoder block: norm_type layer_norm|rms_norm, "
              "ffn_type mlp|gated, ffn_activation (gelu = tanh approximation, gelu_exact = erf), "
              "ffn_bias, position_encoding external|rope|alibi, rope_fraction, attention_bias, qk_norm, "
              "block_layout sequential|parallel, sandwich_norm, residual_init_scale, attn_logit_softcap, "
              "sliding_window, num_kv_heads. repeat (1-64) applies the block that many times with one set "
-             "of weights (the Cyx Transformer Decoder, TOFIX124); step_signal none|step_embedding|"
+             "of weights (the Cyx Transformer Decoder); step_signal none|step_embedding|"
              "input_injection tells the passes apart and needs repeat > 1. forward_with_memory needs repeat 1")
         .def("forward", static_cast<cyxwiz::Tensor (cyxwiz::TransformerDecoderLayer::*)(const cyxwiz::Tensor&)>(&cyxwiz::TransformerDecoderLayer::Forward),
              py::arg("input"),

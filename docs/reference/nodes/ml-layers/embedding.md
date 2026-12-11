@@ -42,9 +42,9 @@ Accepts rank-1 or rank-2 token IDs and produces one Float32 vector per token. Th
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Shape | Vocabulary Size | `num_embeddings` | Integer | `10000` | `2-2147483647` | The run | Number of token rows in the lookup table. Required. |
+| Shape | Vocabulary Size | `num_embeddings` | Integer | `10000` | `2-2147483647` | The run | Number of token rows in the lookup table: at least the Text Tokenizer's vocabulary size (its Max vocabulary size, 4 special tokens included, or its vocabulary file's tokens). Fewer is refused when the run starts (and when the graph compiles, if the tokenized table is loaded); compiling warns when it is below the tokenizer's Max vocabulary size. Token tagging and language models set it from the vocabulary built from the data, and the run log says so. Required. |
 | Shape | Embedding Dimension | `embedding_dim` | Integer | `256` | `1-2147483647` | The run | Features in each learned token vector. Required. |
-| Lookup | Padding Index | `padding_idx` | Integer | `-1` |   | The run | Token row forced to zero and excluded from gradients; -1 disables padding. |
+| Lookup | Padding Index | `padding_idx` | Integer | `-1` |   | The run | Token row forced to zero and excluded from gradients; -1 disables padding. Use the Text Tokenizer's pad value (0 by default): another row is warned when the run starts, since the padding is then learned as a token. |
 | Lookup | Maximum Norm | `max_norm` | Number | `0` | `0-3.402823e38` | The run | Maximum L2 norm applied before lookup; 0 disables clipping. Advanced. |
 | Weights | Freeze Loaded Weights | `freeze` | On / off | `false` |   | The run | Do not update a loaded pretrained table. |
 | Weights | Pretrained Weights | `weights_file` | File | (empty) |   | The run | Optional whitespace-delimited Float32 matrix with num_embeddings rows and embedding_dim columns. |

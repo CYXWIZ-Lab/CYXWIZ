@@ -2,7 +2,7 @@
     "id": "com.cyxwiz.examples.panel",
     "name": "Example Panel",
     "version": "1.0.0",
-    "api_version": "1.5.0",
+    "api_version": "1.6.0",
     "description": "A panel drawn by a plugin built from the installed SDK: a damped spring with typed fields and a plot",
     "author": "CyxWiz Lab",
     "license": "MIT",

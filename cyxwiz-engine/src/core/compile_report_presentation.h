@@ -40,6 +40,11 @@ struct ConfigFacts {
     bool has_split = false;
     std::string split_node;
     double train_ratio = 0.0, val_ratio = 0.0, test_ratio = 0.0;
+    // How the rows are drawn into the parts: the split's own Shuffle (seeded;
+    // on without a Data Split), or file order; a time series in time order.
+    bool split_shuffled{true};
+    bool split_in_time_order{false};
+    int split_seed{42};
 
     bool has_loader = false;
     std::string loader_node;

@@ -495,7 +495,6 @@ private:
     std::string sequence_tag_column_;
     std::string sequence_sentence_column_;
     int sequence_max_length_ = 0;
-    bool sequence_attention_mask_ = true;
 
     // STATE: Row filter
     int skip_rows_ = 0;
@@ -732,6 +731,7 @@ private:
     int balance_seed_ = 42;
     bool pin_memory_requested_ = false;  // Read-only legacy compatibility state.
     bool save_best_checkpoint_ = true;
+    int keep_resume_checkpoints_ = 1;
     int early_stopping_patience_ = 5;
     char checkpoint_dir_[512] = "";
     char initialize_from_checkpoint_[512] = "";
@@ -780,6 +780,7 @@ private:
     float test_ratio_ = 0.1f;
     int seed_ = 42;
     bool stratified_ = true;
+    bool shuffle_ = true;  // the split's own Shuffle (not the Data Loader's batch shuffle)
     bool resolution_attempted_ = false;
     cyxwiz::ResolvedDatasetPartitions resolved_partitions_;
     std::string resolution_status_;

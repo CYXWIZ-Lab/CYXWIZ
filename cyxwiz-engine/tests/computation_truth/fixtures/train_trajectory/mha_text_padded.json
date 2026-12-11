@@ -1,0 +1,28 @@
+{
+  "batch_size": 8,
+  "classes": 3,
+  "image_rows": false,
+  "input_shape": [
+    8
+  ],
+  "model": "mha_text_padded",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Tokens"
+    },
+    {
+      "module": "layer1",
+      "node": "Attention"
+    },
+    {
+      "module": "layer2",
+      "node": "Head"
+    }
+  ],
+  "rows": 40,
+  "summary": "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 8, multi-head attention (8, 2 heads; padded keys hidden), Flatten, Dense 3; cross-entropy; SGD momentum clip",
+  "task": "classification",
+  "token_ids": 20,
+  "token_padding": true
+}
