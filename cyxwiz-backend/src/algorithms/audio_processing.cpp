@@ -4,6 +4,7 @@
 
 #include "cyxwiz/audio_processing.h"
 #include "cyxwiz/audio_dsp.h"
+#include "arrayfire_host_materialization.h"
 #include "cyxwiz/portable_random.h"
 #include <arrayfire.h>
 #include <cmath>
@@ -284,7 +285,10 @@ AudioFeatures ToHost(const af::array& map) {
     out.rows = static_cast<int>(map.dims(0));
     out.cols = static_cast<int>(map.dims(1));
     out.data.resize(static_cast<size_t>(map.elements()));
-    af::transpose(map).host(out.data.data());
+    af::array row_major = af::transpose(map);
+    row_major.eval();
+    MaterializeArrayFireToHost(row_major, out.data.data(), ArrayFireHostSyncCategory::OutputMaterialization,
+                               "AudioProcessing features", "row_major_rows_by_frames");
     out.valid = true;
     return out;
 }
