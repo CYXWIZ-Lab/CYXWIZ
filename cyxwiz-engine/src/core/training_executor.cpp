@@ -548,8 +548,10 @@ void TrainingExecutor::Train(
         batch_size,
         0);
     const auto started_run = CrashRunRecorder::LoadLastRun();
+    // Without the recorder's file (an unwritable debug folder) the run still
+    // gets an id of its own: its run folder must not be another run's.
     const std::string training_run_id =
-        started_run ? started_run->run_id : "training-run";
+        started_run ? started_run->run_id : CrashRunRecorder::NewTrainingRunId();
     auto& training_trace = TrainingTraceCollector::Instance();
     if (!training_trace.ContinueRun(training_run_id)) {
         training_trace.StartRun(training_run_id);
@@ -1120,11 +1122,9 @@ void TrainingExecutor::Train(
             TrainingTraceCollector::Instance().RecordRuntimeWarning(source, message);
         }
     });
-    const auto last_run = CrashRunRecorder::LoadLastRun();
     const auto trace_snapshot = TrainingTraceCollector::Instance().Snapshot();
     if (!trace_snapshot.available || trace_snapshot.status != "running") {
-        TrainingTraceCollector::Instance().StartRun(
-            last_run ? last_run->run_id : "training-run");
+        TrainingTraceCollector::Instance().StartRun(training_run_id);
     } else {
         TrainingTraceCollector::Instance().RecordRuntimeEvent(
             "TrainingLoop",
@@ -1171,8 +1171,7 @@ void TrainingExecutor::Train(
     // its folder; else checkpoint_dir/<run id>. No folder given (no project
     // open): the user's no-project folder, never the working folder (an
     // installed Engine's base is read-only).
-    std::string checkpoint_run_id =
-        !resume_identity_.run_id.empty() ? resume_identity_.run_id : (last_run ? last_run->run_id : "training-run");
+    std::string checkpoint_run_id = !resume_identity_.run_id.empty() ? resume_identity_.run_id : training_run_id;
     best_record_.reset();
     if (!resume_from_.empty()) {
         const std::filesystem::path from = resume_from_.lexically_normal();
@@ -1306,6 +1305,28 @@ void TrainingExecutor::Train(
                 return;
             }
             best_record_ = restored.best;
+        }
+        // A checkpoint that is not the folder's newest starts another timeline
+        // in the same run folder (design D6-6): the first timeline's later
+        // resume checkpoints and its bests after this point go aside first, so
+        // this run's checkpoints neither meet theirs nor lose to their names.
+        {
+            const int resume_epoch = restored.in_epoch ? restored.in_epoch->epoch : restored.completed_epoch + 1;
+            const int resume_batch = restored.in_epoch ? restored.in_epoch->next_batch : 0;
+            std::vector<std::filesystem::path> set_aside;
+            std::string aside_error;
+            if (!SetAsideLaterCheckpoints(run_folder_, resume_epoch, resume_batch, restored.completed_epoch,
+                                          restored.best ? restored.best->folder : std::string(), set_aside,
+                                          aside_error)) {
+                fail_run("resume_failed: the checkpoints after the resumed one could not be set aside: " +
+                         aside_error);
+                return;
+            }
+            for (const auto& folder : set_aside) {
+                spdlog::info("TrainingExecutor: a checkpoint after the resumed one is kept aside as {}",
+                             folder.string());
+                TrainingTraceCollector::Instance().RecordRuntimeEvent("Resume.SetAside", folder.string());
+            }
         }
         if (scheduler_controller_) {
             // Attached at build (a scheduler node or one set on the executor):
@@ -1667,8 +1688,17 @@ void TrainingExecutor::Train(
         }
 
         bool stop_after_epoch = false;
+        // The epoch-end resume checkpoint. A failed save is reported, not
+        // fatal: training continues. The epoch is whole here, so a stop with
+        // a checkpoint that came after its validation keeps it too.
+        const auto keep_epoch_end_checkpoint = [&]() {
+            resume_best_val_loss_ = best_val_loss;
+            resume_epochs_without_improvement_ = epochs_without_improvement;
+            if (resume_enabled_ && (!ShouldStop() || checkpoint_on_stop_.load())) SaveResumeCheckpoint(epoch, std::nullopt);
+        };
         if (validation_ran_this_epoch && std::isfinite(current.val_loss)) {
             if (current.val_loss < best_val_loss) {
+                const float recorded_best_val_loss = best_val_loss;
                 best_val_loss = current.val_loss;
                 epochs_without_improvement = 0;
                 if (save_best_checkpoint) {
@@ -1677,7 +1707,13 @@ void TrainingExecutor::Train(
                     // restore puts back all three.
                     resume_best_val_loss_ = best_val_loss;
                     resume_epochs_without_improvement_ = 0;
-                    if (SaveBestCheckpoint(epoch, current.val_loss)) {
+                    if (!SaveBestCheckpoint(epoch, current.val_loss)) {
+                        // Not recorded: the best stays the one on disk, and a
+                        // later epoch is compared with it, so the end of the
+                        // run restores the best that was really kept.
+                        best_val_loss = recorded_best_val_loss;
+                        resume_best_val_loss_ = recorded_best_val_loss;
+                    } else {
                         TrainingTraceCollector::Instance()
                             .RecordCheckpointSaved(
                                 epoch,
@@ -1722,7 +1758,12 @@ void TrainingExecutor::Train(
             point.total_epochs = epochs;
             point.step = OptimizerSteps();
             if (validation_ran_this_epoch) point.validation_loss = current.val_loss;
-            if (!RunGenerationPreview(point)) break;
+            if (!RunGenerationPreview(point)) {
+                // A stop during the preview: the epoch is whole, so a stop
+                // with a checkpoint keeps it as the epoch's end would.
+                keep_epoch_end_checkpoint();
+                break;
+            }
         }
 
         if (layer_snapshot_schedule_) {
@@ -1768,15 +1809,8 @@ void TrainingExecutor::Train(
             break;
         }
 
-        // Resume checkpoint at the epoch boundary (TOFIX118 P4e). A failed
-        // save is reported, not fatal: training continues. The epoch is whole
-        // here, so a stop with a checkpoint that came after its validation
-        // keeps it too.
-        resume_best_val_loss_ = best_val_loss;
-        resume_epochs_without_improvement_ = epochs_without_improvement;
-        if (resume_enabled_ && (!ShouldStop() || checkpoint_on_stop_.load())) {
-            SaveResumeCheckpoint(epoch, std::nullopt);
-        }
+        // Resume checkpoint at the epoch boundary (TOFIX118 P4e).
+        keep_epoch_end_checkpoint();
 
         // Reset batchers for next epoch
         {
@@ -2582,13 +2616,25 @@ bool TrainingExecutor::SaveBestCheckpoint(int epoch, float val_loss) {
     const std::string name = TrainingBestCheckpointName(epoch);
     const auto directory = run_folder_ / name;
     std::string save_error;
-    TrainingCheckpointState state = CheckpointStateNow(epoch, std::nullopt);
+    TrainingCheckpointState state;
+    try {
+        state = CheckpointStateNow(epoch, std::nullopt);
+    } catch (const std::exception& e) {
+        save_error = e.what();
+    }
     state.runtime.best.reset();  // it is the best
     std::string digest;
-    if (!SaveTrainingCheckpoint(directory, CheckpointKind::Best, *model_, *optimizer_, state, save_error) ||
+    if (!save_error.empty() ||
+        !SaveTrainingCheckpoint(directory, CheckpointKind::Best, *model_, *optimizer_, state, save_error) ||
         !Sha256File(directory / "manifest.json", digest, save_error)) {
-        spdlog::warn("TrainingExecutor: best checkpoint {} not saved: {}", directory.string(), save_error);
-        TrainingTraceCollector::Instance().RecordRuntimeEvent("BestCheckpoint.Failed", save_error);
+        // Loud: the run trains on, but the end restores the best kept before
+        // this one (or the last weights), not this epoch's.
+        const std::string kept = best_record_ ? "the best stays epoch " + std::to_string(best_record_->epoch)
+                                              : std::string("no best is kept yet");
+        spdlog::error("TrainingExecutor: the best checkpoint of epoch {} was not saved ({}): {}; {}", epoch,
+                      directory.string(), save_error, kept);
+        TrainingTraceCollector::Instance().RecordRuntimeWarning(
+            "BestCheckpoint.Failed", "epoch " + std::to_string(epoch) + ": " + save_error + "; " + kept);
         return false;
     }
     best_record_ = TrainingBestRecord{name, state.identity.run_id + "-" + name, digest, epoch, val_loss};
@@ -2949,9 +2995,24 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         if (ShouldStop() || !WaitWhilePaused()) {
             // Keep the work done so far in this epoch (TOFIX118 gap 6): only
             // on a completed optimizer step, like the periodic checkpoint.
-            if (checkpoint_on_stop_.load() && resume_enabled_ && batch_num > 0 &&
-                gradient_accumulated_batches_ == 0) {
-                SaveResumeCheckpoint(epoch - 1, progress_now());
+            if (checkpoint_on_stop_.load() && resume_enabled_ && batch_num > 0) {
+                if (gradient_accumulated_batches_ == 0) {
+                    SaveResumeCheckpoint(epoch - 1, progress_now());
+                } else {
+                    // Inside a gradient-accumulation window the batches since
+                    // the last step are not in the weights yet: no checkpoint
+                    // can hold this batch, and the run says so.
+                    const std::string newest = GetMetrics().last_resume_checkpoint;
+                    const std::string message =
+                        "stopped inside a gradient-accumulation window (" +
+                        std::to_string(gradient_accumulated_batches_) + " batch(es) since the last optimizer " +
+                        "step): no checkpoint at epoch " + std::to_string(epoch) + " batch " +
+                        std::to_string(batch_num) + "; a resumed run continues from the newest resume checkpoint" +
+                        (newest.empty() ? std::string(" (none yet)")
+                                        : ", " + std::filesystem::path(newest).filename().string());
+                    spdlog::warn("TrainingExecutor: {}", message);
+                    TrainingTraceCollector::Instance().RecordRuntimeWarning("ResumeCheckpoint.Skipped", message);
+                }
             }
             stopped = true;
             break;

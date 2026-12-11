@@ -18,6 +18,15 @@
 // resumed after its best ends on the first part's best; one step from the
 // restored best is PyTorch's after load_state_dict
 // (fixtures/best_restore_pytorch.json, reference/generate_best_restore_fixtures.py).
+//
+// The run folder keeps one timeline: a run resumed from a checkpoint that is
+// not the newest sets the later checkpoints aside (older-<name>), writes its
+// own and ends on its own best; a best that cannot be saved is said loudly and
+// the run keeps comparing with the best it kept. A stop with a checkpoint
+// during a generation preview keeps the epoch; a stop inside a
+// gradient-accumulation window says no checkpoint holds that batch. A save
+// cut short does not block its position; names order by their numbers; a run
+// without the crash recorder's id still gets a folder of its own.
 
 #include "../src/core/arrow_dataset.h"
 #include "oracle/training_oracle_test.h"
@@ -25,15 +34,18 @@
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/model_builder.h"
+#include "../src/core/sequence_batcher.h"
 #include "../src/core/sha256_digest.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
+#include "../src/core/training_trace_collector.h"
 #include "format_one_checkpoint_fixture.h"
 #include "route_qualification_test_fixture.h"
 
 #include <cyxwiz/optimizers/adam.h>
 #include <cyxwiz/optimizers/sgd.h>
 #include <cyxwiz/scheduler.h>
+#include <cyxwiz/tokenizer.h>
 
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
@@ -896,6 +908,239 @@ void TestResumePlan(const fs::path& work) {
     std::cout << "PASS: the resume checks the plan\n";
 }
 
+bool HasWarning(const std::string& text) {
+    for (const auto& warning : cyxwiz::TrainingTraceCollector::Instance().Snapshot().warnings)
+        if (warning.find(text) != std::string::npos) return true;
+    return false;
+}
+
+// A resume from a kept checkpoint that is not the run folder's newest: the
+// straight run's best epoch B is improved on again by the resumed run, whose
+// checkpoints would meet the first timeline's names. Before, best-B was not
+// saved (the folder existed), the run ended on an older best and its resume
+// checkpoints were silently not written.
+void TestResumeFromOlderCheckpoint(const fs::path& work) {
+    const auto config = MakeNoiseConfig();
+    const auto dataset = MakeNoiseDataset();
+    const fs::path folder = work / "timeline";
+    cyxwiz::TrainingExecutor straight(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+    straight.SetRunFolder(folder);
+    straight.EnableResumeCheckpoints({"timeline"}, 100);
+    cyxwiz::TrainingMetrics c;
+    straight.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { c = m; });
+    const int best_epoch = c.restored_checkpoint_epoch;
+    Check(best_epoch >= 2, "the straight run's best is after epoch 1 (best " + std::to_string(best_epoch) + ")");
+    if (best_epoch < 2) return;
+    const auto straight_weights = Values(straight.GetModel()->GetParameters());
+    const std::string best_name = cyxwiz::TrainingBestCheckpointName(best_epoch);
+    const std::string later_resume = cyxwiz::TrainingResumeCheckpointName(best_epoch + 1, 0);
+
+    cyxwiz::TrainingExecutor resumed(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+    resumed.EnableResumeCheckpoints({"timeline"}, 100);
+    resumed.SetResumeFrom(folder / cyxwiz::TrainingResumeCheckpointName(best_epoch, 0));
+    cyxwiz::TrainingMetrics b;
+    resumed.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { b = m; });
+    Check(b.terminal_status == "early_stopped" && b.restored_checkpoint_epoch == best_epoch,
+          "a run resumed before its best ends on its own best, epoch " + std::to_string(best_epoch) + " (restored " +
+              std::to_string(b.restored_checkpoint_epoch) + ", " + b.terminal_status + ": " + b.terminal_reason + ")");
+    Check(resumed.GetModel() && Values(resumed.GetModel()->GetParameters()) == straight_weights,
+          "a run resumed before its best ends with the straight run's weights, bit for bit");
+    Check(fs::exists(folder / ("older-" + best_name) / "manifest.json") &&
+              fs::exists(folder / ("older-" + later_resume) / "manifest.json"),
+          "the first timeline's later best and resume checkpoints are kept aside as older-" + best_name + " and older-" +
+              later_resume);
+    std::string error;
+    const auto newest = cyxwiz::FindRunCheckpoint(folder, cyxwiz::RunCheckpoint::LatestResume);
+    const auto newest_view = newest ? cyxwiz::OpenCheckpoint(*newest, error) : std::nullopt;
+    Check(newest_view && fs::path(b.last_resume_checkpoint) == *newest && newest_view->Runtime().best &&
+              newest_view->Runtime().best->folder == best_name,
+          "the resumed run wrote its own resume checkpoints, naming its own best (newest '" +
+              (newest ? newest->filename().string() : std::string("none")) + "', the run's last '" +
+              fs::path(b.last_resume_checkpoint).filename().string() + "') " + error);
+    if (newest) {
+        cyxwiz::TrainingExecutor again(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+        again.SetResumeFrom(*newest);
+        again.Train(config.epochs + 1, config.batch_size, nullptr, nullptr, nullptr);
+        const auto a = again.GetMetrics();
+        Check(a.terminal_reason.find("resume_failed") == std::string::npos,
+              "the resumed run's newest checkpoint resumes again: " + a.terminal_status + " " + a.terminal_reason);
+    }
+    std::cout << "PASS: a resume from an older checkpoint keeps one timeline in the run folder\n";
+}
+
+// A best that cannot be saved (a file holds its name) is an error the trace
+// keeps, and the run ends on a best it really saved.
+void TestBestSaveFailureIsLoud(const fs::path& work) {
+    const auto config = MakeNoiseConfig();
+    const fs::path folder = work / "best_blocked";
+    fs::create_directories(folder);
+    std::ofstream(folder / cyxwiz::TrainingBestCheckpointName(1)) << "not a checkpoint";
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(MakeNoiseDataset(), "label"));
+    executor.SetRunFolder(folder);
+    cyxwiz::TrainingMetrics m;
+    executor.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& x) { m = x; });
+    Check(HasWarning("BestCheckpoint.Failed: epoch 1"), "a best that cannot be saved is a warning in the run's trace");
+    Check(m.restored_checkpoint_epoch != 1 &&
+              (m.checkpoint_used.empty() || fs::exists(fs::path(m.checkpoint_used) / "manifest.json")),
+          "the run ends on a best it saved, not on epoch 1 (restored " + std::to_string(m.restored_checkpoint_epoch) +
+              ", '" + m.checkpoint_used + "')");
+    std::cout << "PASS: a best that cannot be saved is said, and not restored\n";
+}
+
+// A stop with a checkpoint that lands during the epoch's generation preview
+// keeps the whole epoch, as a stop after its validation does. Before, the
+// preview's stop left the loop with nothing saved.
+void TestStopDuringGenerationPreview(const fs::path& work) {
+    const std::vector<std::string> vocabulary = {"[PAD]", "[UNK]", "[BOS]", "[EOS]", "one", "two"};
+    const std::vector<cyxwiz::SequenceSample> samples = {
+        {{2, 3, 4, 5}, {}, {}}, {{5, 4, 3, 2}, {}, {}}, {{3, 3, 4, 2}, {}, {}}, {{4, 2, 5, 3}, {}, {}}};
+    cyxwiz::SequenceBatcherConfig builder;
+    builder.batch_size = 2;
+    builder.max_sequence_length = 4;
+    builder.create_causal_lm_targets = true;
+    cyxwiz::TrainingConfiguration config;
+    config.model_seed = 3;
+    config.dataloader_seed = 5;
+    config.input_size = 4;
+    config.input_shape = {4};
+    config.output_size = static_cast<int>(vocabulary.size());
+    config.loss_type = gui::NodeType::CrossEntropyLoss;
+    config.loss_params["ignore_index"] = "-100";
+    config.optimizer_type = gui::NodeType::Adam;
+    config.learning_rate = 0.003f;
+    config.sequence_batch.enabled = true;
+    config.sequence_batch.ignore_index = -100;
+    config.sequence_batch.create_causal_lm_targets = true;
+    config.sequence_batch.target_ignore_index = -100;
+    config.save_best_checkpoint = false;
+    config.early_stopping_patience = 0;
+    config.log_interval = 0;
+    cyxwiz::Vocabulary vocabulary_asset;
+    vocabulary_asset.SetVocabulary(vocabulary);
+    std::ostringstream artifact;
+    Check(vocabulary_asset.SaveToStream(artifact), "the preview's vocabulary serializes");
+    config.generation_preview.enabled = true;
+    config.generation_preview.every = 1;
+    config.generation_preview.max_new_tokens = 1;
+    config.generation_preview.prompts = {{"one", {}}};
+    config.generation_preview.tokenizer_type = 0;
+    config.generation_preview.context = 4;
+    config.generation_preview.vocabulary_artifact = artifact.str();
+    cyxwiz::CompiledLayer embedding;
+    embedding.type = gui::NodeType::Embedding;
+    embedding.parameters = {{"num_embeddings", std::to_string(vocabulary.size())}, {"embedding_dim", "8"}};
+    config.layers.push_back(embedding);
+    cyxwiz::CompiledLayer head;
+    head.type = gui::NodeType::TimeDistributed;
+    head.units = static_cast<int>(vocabulary.size());
+    config.layers.push_back(head);
+
+    const fs::path folder = work / "preview_stop";
+    cyxwiz::TrainingExecutor executor(
+        config, cyxwiz::RunBatchers::Sequence(std::make_unique<cyxwiz::SequenceBatcher>(samples, builder), vocabulary));
+    executor.SetRunFolder(folder);
+    executor.EnableResumeCheckpoints({"preview_stop"}, 100);
+    // The epoch's report comes after its validation and before its preview.
+    executor.Train(3, 2, nullptr, [&](int epoch, float, float, float, float, float) {
+        if (epoch == 1) executor.StopWithCheckpoint();
+    });
+    const auto m = executor.GetMetrics();
+    const fs::path checkpoint = folder / cyxwiz::TrainingResumeCheckpointName(2, 0);
+    Check(m.terminal_status == "cancelled" && fs::exists(checkpoint / "manifest.json"),
+          "a stop with a checkpoint during epoch 1's generation preview keeps " + checkpoint.filename().string() +
+              " (" + m.terminal_status + " " + m.terminal_reason + ", last checkpoint '" +
+              fs::path(m.last_resume_checkpoint).filename().string() + "')");
+    std::cout << "PASS: a stop during a generation preview keeps the epoch\n";
+}
+
+// A stop with a checkpoint inside a gradient-accumulation window keeps no
+// checkpoint at that batch (its gradients are not in the weights) and says so.
+void TestStopInsideAccumulationWindow(const fs::path& work) {
+    auto config = MakeNoiseConfig();
+    config.save_best_checkpoint = false;
+    config.early_stopping_patience = 0;
+    config.grad_accum_steps = 2;
+    const fs::path folder = work / "accumulation_stop";
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(MakeNoiseDataset(), "label"));
+    executor.SetRunFolder(folder);
+    executor.EnableResumeCheckpoints({"accumulation_stop"}, 100);
+    executor.Train(3, config.batch_size, [&](int epoch, int batch, int, float, float) {
+        if (epoch == 2 && batch == 1) executor.StopWithCheckpoint();
+    });
+    const auto m = executor.GetMetrics();
+    Check(m.terminal_status == "cancelled" &&
+              !fs::exists(folder / cyxwiz::TrainingResumeCheckpointName(2, 1)),
+          "a stop inside an accumulation window keeps no checkpoint at that batch (" + m.terminal_status + ")");
+    Check(HasWarning("ResumeCheckpoint.Skipped: stopped inside a gradient-accumulation window"),
+          "a stop inside an accumulation window says no checkpoint holds that batch");
+    std::cout << "PASS: a stop inside an accumulation window says what is kept\n";
+}
+
+// A save cut short (a folder without its manifest) does not refuse that
+// position for ever; a failed save leaves no folder behind; checkpoint names
+// order by their numbers (epoch 10000 after 9999).
+void TestCheckpointFolderNames(const fs::path& work) {
+    const auto config = MakeConfig(work / "names_unused");
+    const fs::path folder = work / "names";
+    fs::create_directories(folder / cyxwiz::TrainingResumeCheckpointName(2, 0) / "model");
+    std::ofstream(folder / cyxwiz::TrainingResumeCheckpointName(2, 0) / "model" / "parameters.bin") << "cut short";
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(MakeDataset(), "label"));
+    executor.SetRunFolder(folder);
+    executor.EnableResumeCheckpoints({"names"}, 100);
+    executor.Train(2, config.batch_size, nullptr, nullptr, nullptr);
+    Check(fs::exists(folder / cyxwiz::TrainingResumeCheckpointName(2, 0) / "manifest.json"),
+          "a save cut short before (no manifest) is written again at its position");
+
+    const fs::path saved = folder / cyxwiz::TrainingResumeCheckpointName(3, 0);
+    for (const auto& [epoch, batch] : std::vector<std::pair<int, int>>{{9999, 0}, {10000, 0}, {9999, 9999999}}) {
+        fs::copy(saved, folder / cyxwiz::TrainingResumeCheckpointName(epoch, batch), fs::copy_options::recursive);
+    }
+    fs::copy(saved, folder / "best-9999", fs::copy_options::recursive);
+    fs::copy(saved, folder / "best-10000", fs::copy_options::recursive);
+    const auto latest = cyxwiz::FindRunCheckpoint(folder, cyxwiz::RunCheckpoint::LatestResume);
+    const auto best = cyxwiz::FindRunCheckpoint(folder, cyxwiz::RunCheckpoint::Best);
+    Check(latest && latest->filename() == "resume-10000-0000000" && best && best->filename() == "best-10000",
+          "names order by their numbers: the newest is epoch 10000 (" +
+              (latest ? latest->filename().string() : std::string("none")) + ", " +
+              (best ? best->filename().string() : std::string("none")) + ")");
+
+    // Set aside: older-<name>, then older-2-<name>; a later list skips both.
+    fs::path aside, aside_again;
+    std::string error;
+    Check(cyxwiz::SetCheckpointAside(folder / "resume-10000-0000000", aside, error) &&
+              aside.filename() == "older-resume-10000-0000000",
+          "a checkpoint is set aside as older-<name>: " + error);
+    fs::copy(saved, folder / "resume-10000-0000000", fs::copy_options::recursive);
+    Check(cyxwiz::SetCheckpointAside(folder / "resume-10000-0000000", aside_again, error) &&
+              aside_again.filename() == "older-2-resume-10000-0000000",
+          "a second one of that name is older-2-<name>: " + error);
+    const auto after = cyxwiz::FindRunCheckpoint(folder, cyxwiz::RunCheckpoint::LatestResume);
+    Check(after && after->filename() == "resume-9999-9999999", "the lists skip what is set aside");
+    std::cout << "PASS: checkpoint folders: a save cut short, number order, set aside\n";
+}
+
+// Without the crash recorder's run id (its folder cannot be written) each
+// run still gets a run folder of its own: two such runs both keep a best.
+void TestRunIdFallback(const fs::path& work) {
+    std::ofstream(work / "not_a_folder") << "the debug folder cannot be made here";
+    const cyxwiz::ScopedDebugRunRootOverrideForTesting unwritable(work / "not_a_folder" / "debug_runs");
+    auto config = MakeNoiseConfig();
+    config.checkpoint_dir = (work / "fallback").string();
+    std::vector<std::string> used;
+    for (int run = 0; run < 2; ++run) {
+        cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(MakeNoiseDataset(), "label"));
+        cyxwiz::TrainingMetrics m;
+        executor.Train(3, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& x) { m = x; });
+        used.push_back(m.checkpoint_used);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    Check(used.size() == 2 && !used[0].empty() && !used[1].empty() &&
+              fs::path(used[0]).parent_path() != fs::path(used[1]).parent_path(),
+          "two runs without the recorder's id keep their bests in their own run folders ('" + used[0] + "', '" +
+              used[1] + "')");
+    std::cout << "PASS: a run without the recorder's id has its own run folder\n";
+}
+
 std::filesystem::path FixturePath(const char* argv0) {
     const auto beside = std::filesystem::path(argv0).parent_path() / "computation_truth_fixtures" /
                         "best_restore_pytorch.json";
@@ -918,6 +1163,12 @@ int main(int, char** argv) {
     TestBestAcrossResume(work);
     TestResumePlan(work);
     TestStopWhilePaused(work);
+    TestResumeFromOlderCheckpoint(work);
+    TestBestSaveFailureIsLoud(work);
+    TestStopDuringGenerationPreview(work);
+    TestStopInsideAccumulationWindow(work);
+    TestCheckpointFolderNames(work);
+    TestRunIdFallback(work);
     TestBestRestoreAgainstPyTorch(work, FixturePath(argv[0]));
 
     fs::remove_all(work);

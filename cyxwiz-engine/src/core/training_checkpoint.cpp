@@ -67,6 +67,11 @@ std::string BackendVersion() {
     return "none";
 }
 
+bool IsCheckpointFolder(const fs::path& path) {
+    std::error_code ec;
+    return fs::exists(path / "manifest.json", ec) || fs::exists(path / "metadata.json", ec);
+}
+
 // A text payload written in place (the directory is new and the manifest is
 // published last), described with its size and SHA-256.
 bool WriteTextPayload(const fs::path& root, const std::string& relative, CheckpointPayloadKind kind,
@@ -75,9 +80,16 @@ bool WriteTextPayload(const fs::path& root, const std::string& relative, Checkpo
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
     {
+        // Flushed and closed before it is hashed: a full disk shows at the
+        // flush or the close, not at the write into the stream's buffer.
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
-        if (!out || !(out << text)) {
+        if (!out || !(out << text) || !out.flush()) {
             error = "cannot write " + path.string();
+            return false;
+        }
+        out.close();
+        if (out.fail()) {
+            error = "cannot close " + path.string();
             return false;
         }
     }
@@ -765,14 +777,33 @@ bool SaveTrainingCheckpoint(const fs::path& directory, CheckpointKind kind, IExe
                             const Optimizer& optimizer, const TrainingCheckpointState& state, std::string& error) {
     std::error_code ec;
     if (fs::exists(directory, ec)) {
-        error = "the checkpoint already exists: " + directory.string();
-        return false;
+        // A folder without a manifest is a save that was cut short (the
+        // manifest is published last): it never opens, so it is cleared and
+        // written again rather than refusing this position for ever.
+        if (!fs::is_directory(directory, ec) || IsCheckpointFolder(directory)) {
+            error = "the checkpoint already exists: " + directory.string();
+            return false;
+        }
+        fs::remove_all(directory, ec);
+        if (ec) {
+            error = "cannot clear the unfinished checkpoint " + directory.string() + ": " + ec.message();
+            return false;
+        }
     }
     fs::create_directories(directory, ec);
     if (ec) {
         error = "cannot create " + directory.string() + ": " + ec.message();
         return false;
     }
+    // A save that fails partway removes what it wrote.
+    struct UnfinishedFolder {
+        const fs::path& folder;
+        bool published = false;
+        ~UnfinishedFolder() {
+            std::error_code ignored;
+            if (!published) fs::remove_all(folder, ignored);
+        }
+    } unfinished{directory};
     const RunIdentity& identity = state.identity;
     const TrainingResumeRuntime& runtime = state.runtime;
 
@@ -844,7 +875,8 @@ bool SaveTrainingCheckpoint(const fs::path& directory, CheckpointKind kind, IExe
         !add_text(kDatasetsPath, CheckpointPayloadKind::DatasetManifest, identity.dataset_manifest_json)) {
         return false;
     }
-    return SaveCheckpointManifestV2Atomic(directory, manifest, error);
+    unfinished.published = SaveCheckpointManifestV2Atomic(directory, manifest, error);
+    return unfinished.published;
 }
 
 std::optional<CheckpointView> OpenCheckpoint(const fs::path& path, std::string& error) {
@@ -1144,42 +1176,73 @@ std::string TrainingResumeCheckpointName(int epoch, int next_batch) {
 
 namespace {
 
-// The run folder's complete checkpoints whose names start with `prefix`
-// ("resume-", "best-"), oldest first (the names order by position).
-std::vector<fs::path> RunCheckpoints(const fs::path& run_folder, const char* prefix) {
-    std::error_code ec;
-    std::vector<fs::path> found;
-    for (const auto& entry : fs::directory_iterator(run_folder, ec)) {
-        if (entry.is_directory() && entry.path().filename().string().rfind(prefix, 0) == 0 &&
-            fs::exists(entry.path() / "manifest.json", ec)) {
-            found.push_back(entry.path());
-        }
+constexpr const char* kResumePrefix = "resume-";
+constexpr const char* kBestPrefix = "best-";
+
+// A non-negative number of decimal digits, read whole (any width: the names
+// pad to 4 and 7 digits, a longer run writes more).
+bool ReadCount(const std::string& text, size_t& at, std::int64_t& value) {
+    const size_t begin = at;
+    value = 0;
+    while (at < text.size() && text[at] >= '0' && text[at] <= '9' && at - begin < 18) {
+        value = value * 10 + (text[at] - '0');
+        ++at;
     }
-    std::sort(found.begin(), found.end());
-    return found;
+    return at > begin;
 }
 
-bool IsCheckpointFolder(const fs::path& path) {
+// The position a checkpoint's name records: resume-E-B is (E, B), best-E is
+// (E, 0). Nothing for any other name (older-..., a user's copy, ...).
+std::optional<std::pair<std::int64_t, std::int64_t>> CheckpointNamePosition(const std::string& name,
+                                                                            const char* prefix) {
+    const std::string start(prefix);
+    if (name.rfind(start, 0) != 0) return std::nullopt;
+    size_t at = start.size();
+    std::int64_t epoch = 0, batch = 0;
+    if (!ReadCount(name, at, epoch)) return std::nullopt;
+    if (start == kResumePrefix) {
+        if (at >= name.size() || name[at] != '-') return std::nullopt;
+        ++at;
+        if (!ReadCount(name, at, batch)) return std::nullopt;
+    }
+    if (at != name.size()) return std::nullopt;
+    return std::make_pair(epoch, batch);
+}
+
+// The run folder's complete checkpoints named `prefix` ("resume-", "best-")
+// and a position, oldest first by the numbers in their names (not the text:
+// epoch 10000 comes after 9999).
+std::vector<fs::path> RunCheckpoints(const fs::path& run_folder, const char* prefix) {
     std::error_code ec;
-    return fs::exists(path / "manifest.json", ec) || fs::exists(path / "metadata.json", ec);
+    std::vector<std::pair<std::pair<std::int64_t, std::int64_t>, fs::path>> found;
+    for (const auto& entry : fs::directory_iterator(run_folder, ec)) {
+        if (!entry.is_directory()) continue;
+        const auto position = CheckpointNamePosition(entry.path().filename().string(), prefix);
+        if (position && fs::exists(entry.path() / "manifest.json", ec)) found.emplace_back(*position, entry.path());
+    }
+    std::sort(found.begin(), found.end());
+    std::vector<fs::path> paths;
+    paths.reserve(found.size());
+    for (auto& [position, path] : found) paths.push_back(std::move(path));
+    return paths;
 }
 
 }  // namespace
 
 std::optional<fs::path> FindRunCheckpoint(const fs::path& run_folder, RunCheckpoint which) {
     if (which == RunCheckpoint::Best) {
-        const auto bests = RunCheckpoints(run_folder, "best-");
+        const auto bests = RunCheckpoints(run_folder, kBestPrefix);
         if (!bests.empty()) return bests.back();
         std::error_code ec;
         if (fs::exists(run_folder / "best" / "metadata.json", ec)) return run_folder / "best";
         return std::nullopt;
     }
-    const auto found = RunCheckpoints(run_folder, "resume-");
+    const auto found = RunCheckpoints(run_folder, kResumePrefix);
     if (found.empty()) return std::nullopt;
     return found.back();
 }
 
-std::vector<fs::path> RunResumeCheckpoints(const fs::path& run_folder) { return RunCheckpoints(run_folder, "resume-"); }
+std::vector<fs::path> RunResumeCheckpoints(const fs::path& run_folder) { return RunCheckpoints(run_folder, kResumePrefix); }
 
 fs::path ResolveCheckpointFolder(const fs::path& path) {
     const fs::path folder = path.lexically_normal();
@@ -1295,7 +1358,7 @@ std::optional<CheckpointMetadata> LoadWarmStartCheckpoint(const fs::path& checkp
 
 void PruneRunCheckpoints(const fs::path& run_folder, int keep_resume) {
     std::error_code ec;
-    const auto found = RunCheckpoints(run_folder, "resume-");
+    const auto found = RunCheckpoints(run_folder, kResumePrefix);
     const size_t keep = std::min(found.size(), static_cast<size_t>(std::max(0, keep_resume)));
     for (size_t i = 0; i + keep < found.size(); ++i) fs::remove_all(found[i], ec);
     // The bests the kept resume checkpoints name stay, and the newest.
@@ -1306,10 +1369,45 @@ void PruneRunCheckpoints(const fs::path& run_folder, int keep_resume) {
         if (runtime.is_object() && runtime.contains("best") && runtime["best"].is_object())
             named.insert(runtime["best"].value("folder", std::string()));
     }
-    const auto bests = RunCheckpoints(run_folder, "best-");
+    const auto bests = RunCheckpoints(run_folder, kBestPrefix);
     for (size_t i = 0; i + 1 < bests.size(); ++i) {
         if (!named.count(bests[i].filename().string())) fs::remove_all(bests[i], ec);
     }
+}
+
+bool SetCheckpointAside(const fs::path& checkpoint, fs::path& aside, std::string& error) {
+    const std::string name = checkpoint.filename().string();
+    std::error_code ec;
+    aside = checkpoint.parent_path() / ("older-" + name);
+    for (int n = 2; fs::exists(aside, ec); ++n) aside = checkpoint.parent_path() / ("older-" + std::to_string(n) + "-" + name);
+    fs::rename(checkpoint, aside, ec);
+    if (ec) {
+        error = "cannot set " + checkpoint.string() + " aside as " + aside.filename().string() + ": " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+bool SetAsideLaterCheckpoints(const fs::path& run_folder, int resume_epoch, int resume_next_batch,
+                              int completed_epoch, const std::string& named_best, std::vector<fs::path>& set_aside,
+                              std::string& error) {
+    set_aside.clear();
+    std::vector<fs::path> later;
+    const std::pair<std::int64_t, std::int64_t> resume_position{resume_epoch, resume_next_batch};
+    for (const auto& path : RunCheckpoints(run_folder, kResumePrefix)) {
+        if (*CheckpointNamePosition(path.filename().string(), kResumePrefix) > resume_position) later.push_back(path);
+    }
+    for (const auto& path : RunCheckpoints(run_folder, kBestPrefix)) {
+        const std::string name = path.filename().string();
+        if (name != named_best && CheckpointNamePosition(name, kBestPrefix)->first > completed_epoch)
+            later.push_back(path);
+    }
+    for (const auto& path : later) {
+        fs::path aside;
+        if (!SetCheckpointAside(path, aside, error)) return false;
+        set_aside.push_back(aside);
+    }
+    return true;
 }
 
 }  // namespace cyxwiz

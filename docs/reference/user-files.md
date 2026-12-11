@@ -89,6 +89,12 @@ and audio are loaded again, so their random augmentation draws what it drew)
 and goes on with the epoch's running loss and metrics where they were. A stop
 after an epoch's last batch, while the epoch is being validated, keeps the
 whole epoch; the resumed run validates it and continues.
+A run continued from a checkpoint that is not the folder's newest renames the
+later resume checkpoints, and the bests after it that it does not name, to
+`older-<name>` before it trains (they stay on disk and are no longer listed);
+the Server Node does the same with a checkpoint that cannot continue its
+job. A folder without `manifest.json` (a save cut short) is never read, and
+the next save at that position replaces it.
 Both have the same layout, and a resume checkpoint names the run's best, so a
 continued run ends on the best of the whole run. A checkpoint holds
 everything the run needs to continue exactly:

@@ -94,6 +94,8 @@ public:
     void MarkFailed(const std::string& reason);
 
     static std::optional<CrashRunSummary> LoadLastRun();
+    // A new training run's id: "train-<milliseconds since the epoch>".
+    static std::string NewTrainingRunId();
     static const char* StageName(TrainingTraceStage stage);
 
 private:

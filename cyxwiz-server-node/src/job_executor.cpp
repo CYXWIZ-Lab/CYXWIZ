@@ -674,14 +674,20 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
             spdlog::info("Job {}: resuming from {}", job_id, latest->string());
             break;
         }
-        const auto aside = latest->parent_path() / ("older-" + latest->filename().string());
-        std::error_code moved;
-        std::filesystem::rename(*latest, aside, moved);
-        spdlog::warn("Job {}: the checkpoint {} cannot continue the job: {}; the job starts fresh{}", job_id,
-                     latest->string(), view ? view->Summary().resume_refusal : open_error,
-                     moved ? "" : " (the folder is kept as " + aside.filename().string() + ")");
-        if (moved) break;
+        const std::string why = view ? view->Summary().resume_refusal : open_error;
+        // Left in place it would stay the newest, and the fresh run would
+        // train beside it: a folder that cannot be moved fails the job.
+        std::filesystem::path aside;
+        std::string aside_error;
+        if (!cyxwiz::SetCheckpointAside(*latest, aside, aside_error)) {
+            refuse(cyxwiz::TrainingFailureKind::Refused,
+                   "the checkpoint " + latest->string() + " cannot continue the job (" + why +
+                       ") and cannot be set aside: " + aside_error);
+        }
+        spdlog::warn("Job {}: the checkpoint {} cannot continue the job: {}; it is kept as {}", job_id,
+                     latest->string(), why, aside.filename().string());
     }
+    if (request.resume_from.empty()) spdlog::info("Job {}: no checkpoint to continue; the job starts fresh", job_id);
 
     cyxwiz::GraphTrainingJobCallbacks callbacks;
     int run_batch_size = 0;

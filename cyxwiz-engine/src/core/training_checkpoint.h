@@ -323,6 +323,21 @@ std::optional<CheckpointMetadata> LoadWarmStartCheckpoint(const std::filesystem:
 // newest best, and every best a kept resume checkpoint names.
 void PruneRunCheckpoints(const std::filesystem::path& run_folder, int keep_resume);
 
+// Sets a checkpoint folder aside as older-<name> (older-2-<name>, ... when
+// that name is taken): the run folder's lists no longer find it, and its
+// files stay for the user. False with the reason when the rename fails.
+bool SetCheckpointAside(const std::filesystem::path& checkpoint, std::filesystem::path& aside, std::string& error);
+
+// A run resumed from a checkpoint that is not its folder's newest continues
+// on another timeline: the resume checkpoints after its position (epoch,
+// next batch) and the bests after its completed epoch that it does not name
+// (`named_best`, its run's best) are set aside before the run trains, so the
+// resumed run's own checkpoints never meet the first timeline's. `set_aside`
+// lists the new folders; false with the reason when one cannot be moved.
+bool SetAsideLaterCheckpoints(const std::filesystem::path& run_folder, int resume_epoch, int resume_next_batch,
+                              int completed_epoch, const std::string& named_best,
+                              std::vector<std::filesystem::path>& set_aside, std::string& error);
+
 // Writes (an empty `decision_json`: removes) the kept decision of a
 // checkpoint folder: decision.json beside the manifest. "" when written,
 // else why not (a checkpoint of format 1.0 is read only).

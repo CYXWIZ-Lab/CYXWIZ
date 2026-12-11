@@ -114,6 +114,11 @@ seeds and where the run is. The Data Loader's **Keep resume checkpoints**
 says how many the run keeps; 0 keeps none. A new Data Loader starts with
 **Preferences > Training > Resume checkpoints**. **Stop and keep a
 checkpoint** (beside **Stop**) also keeps one at the batch the run is on.
+With **Gradient accumulation** above 1, a stop between two optimizer steps
+keeps nothing at that batch (its gradients are not in the weights yet): the
+log and the run's trace say so, and the run continues from its newest resume
+checkpoint. A stop while a generation preview runs after an epoch keeps that
+whole epoch.
 
 1. In the Studio, open the graph the run trained.
 2. Choose **Train > Resume a run...**. The window lists the resume
@@ -127,6 +132,14 @@ checkpoint** (beside **Stop**) also keeps one at the batch the run is on.
    go on from the epoch it stopped in. The Dashboard's header says the run
    was resumed and whether exactly, and its time is the resumed part's
    ("All 4 epochs (resumed after epoch 2; epochs 3-4 in 14s)").
+
+A run continued from a checkpoint that is not its folder's newest (a run that
+keeps several, resumed from an older one) takes another course from there.
+Before it trains, the folder's later resume checkpoints, and its bests after
+that point that the checkpoint does not name, are renamed `older-<name>`
+(`older-best-0006`, `older-resume-0007-0000000`; `older-2-...` when that name
+is taken): they are kept for you, and no longer listed or used. The
+continued run then writes its own checkpoints and ends on its own best.
 
 - **Exact**: the run continues as if it had never stopped, on the device type
   it trained on (hover for it). **Not exact** says why: the run recorded no

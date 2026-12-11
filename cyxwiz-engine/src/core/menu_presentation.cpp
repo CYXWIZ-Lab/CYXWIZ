@@ -612,7 +612,8 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
         i.push_back(Action(f, "train.stop", "Stop Training", "Stops the run.",
                            Opts{idle ? "No training is running." : ""}));
         i.push_back(Action(f, "train.stop_keep_checkpoint", "Stop and keep a checkpoint",
-                           "Saves a resume checkpoint where the run stops, then stops it; Resume a run continues it.",
+                           "Saves a resume checkpoint where the run stops, then stops it; Resume a run continues it. Between "
+                           "two steps of a gradient accumulation nothing is saved: it continues from the newest one.",
                            Opts{idle ? "No training is running."
                                      : in.run_keeps_checkpoints ? ""
                                      : "This run keeps no resume checkpoints: its Data Loader's Keep resume "

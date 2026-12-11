@@ -180,15 +180,18 @@ const char* CrashRunRecorder::StageName(TrainingTraceStage stage) {
     return "Unknown";
 }
 
+std::string CrashRunRecorder::NewTrainingRunId() {
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    return "train-" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
+}
+
 void CrashRunRecorder::StartTrainingRun(const TrainingConfiguration& config,
                                         int epochs,
                                         int batch_size,
                                         size_t sample_count) {
     std::lock_guard<std::mutex> lock(mutex_);
 
-    const auto now = std::chrono::system_clock::now().time_since_epoch();
-    const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
-    run_id_ = "train-" + std::to_string(millis);
+    run_id_ = NewTrainingRunId();
     status_ = "running";
     dataset_name_ = config.dataset_name;
     backend_ = BackendName();
