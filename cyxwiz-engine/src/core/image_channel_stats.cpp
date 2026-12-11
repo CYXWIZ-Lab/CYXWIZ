@@ -78,8 +78,9 @@ ImageChannelStats MeasureImageChannelStats(const PreparedImageSet& set, const st
 }
 
 ImageChannelStats CombineImageChannelStats(const ImageChannelStats& a, const ImageChannelStats& b) {
-    if (a.mean.empty() || b.images == 0) return a;
-    if (b.mean.empty() || a.images == 0) return b;
+    // One side measured nothing: the other's figures.
+    if (a.mean.empty() || a.images == 0) return b;
+    if (b.mean.empty() || b.images == 0) return a;
     ImageChannelStats out;
     out.images = a.images + b.images;
     const double wa = static_cast<double>(a.images) / static_cast<double>(out.images), wb = 1.0 - wa;

@@ -228,6 +228,14 @@ void CheckTrainPartStats(const DataRegistry::ImageDatasetEntry& entry) {
         Check(std::abs(both.mean[c] - all.mean[c]) < 1e-5 && std::abs(both.std_dev[c] - all.std_dev[c]) < 1e-5,
               "both parts together give every image's figures");
     Check(std::abs(on_train.mean[0] - all.mean[0]) > 1e-6, "the held-out images change the figures here");
+    // One side empty: the other's figures, whichever side it is.
+    const ImageChannelStats none;
+    const ImageChannelStats left = CombineImageChannelStats(none, on_train);
+    const ImageChannelStats right = CombineImageChannelStats(on_train, none);
+    Check(left.images == on_train.images && left.mean == on_train.mean && right.images == on_train.images &&
+              right.mean == on_train.mean,
+          "an empty side gives the other's figures");
+    Check(CombineImageChannelStats(none, none).mean.empty(), "two empty sides give none");
 
 
     // The batcher measures the same (Normalize from the training rows), and
