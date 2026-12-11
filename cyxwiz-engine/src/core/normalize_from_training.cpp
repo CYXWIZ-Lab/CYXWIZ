@@ -85,6 +85,8 @@ struct Moments {
 
     // False when a value is missing (NaN or infinite).
     bool Add(const float* data, size_t n, size_t channels) {
+        // Nothing to add (an empty read): the running values stay as they are.
+        if (channels == 0 || n < channels) return true;
         if (mean.empty()) {
             mean.assign(channels, 0.0);
             m2.assign(channels, 0.0);
