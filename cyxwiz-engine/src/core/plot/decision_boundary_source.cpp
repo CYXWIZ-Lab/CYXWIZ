@@ -313,7 +313,7 @@ Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& sou
         return total > table.num_rows() ? static_cast<size_t>(total) : size_t{0};
     };
     BoundaryRows fit = ReadBoundaryRows(*fit_table, model, source.target_column, numeric_labels, problem);
-    fit.sampled_from = sampled_from(*fit_table, source.fit_rows_total);
+    fit.sampled_from = sampled_from(*fit_table, real ? source.fit_raw_rows_total : source.fit_rows_total);
     if (!problem.empty()) {
         p.problem = "The rows " + source.model_node + " was fitted on: " + problem;
         return p;
@@ -321,7 +321,7 @@ Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& sou
     BoundaryRows test;
     if (test_table) {
         test = ReadBoundaryRows(*test_table, model, source.target_column, numeric_labels, problem);
-        test.sampled_from = sampled_from(*test_table, source.test_rows_total);
+        test.sampled_from = sampled_from(*test_table, real ? source.test_raw_rows_total : source.test_rows_total);
         if (!problem.empty()) {
             p.problem = "The test rows of " + source.test_node + ": " + problem;
             return p;

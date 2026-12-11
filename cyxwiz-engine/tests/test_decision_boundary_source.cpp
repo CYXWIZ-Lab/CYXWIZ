@@ -278,6 +278,14 @@ int main() {
         Check(m.before_note == "The grid is in real units: each grid point goes through the scaler, then the model. The "
                                "axes read real x1 and x2.",
               "real units note: " + m.before_note);
+        // In real units a sample is counted on the rows before the steps.
+        src.fit_rows_total = 3200;
+        src.test_rows_total = 900;
+        src.test_raw_rows_total = 800;
+        const Prepared counted = PrepareDecisionBoundary(spec, src, settings);
+        Check(counted.boundary && counted.boundary->fit_rows_of == 0 && counted.boundary->test_rows_of == 800,
+              "real units: the raw tables' counts");
+        src.fit_rows_total = src.test_rows_total = src.test_raw_rows_total = 0;
 
         // The test rows' real units unknown (the predictor does not read
         // them through a copy of the scaler): the predictor's own rows, on

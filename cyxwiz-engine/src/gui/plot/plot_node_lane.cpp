@@ -56,7 +56,7 @@ void AddStepsBeforeModel(
         boundary.scaled_reason = reason;
         return;
     }
-    boundary.fit_raw_rows = result_of(plan.model_raw_id, plan.model_raw_pin, nullptr, nullptr);
+    boundary.fit_raw_rows = result_of(plan.model_raw_id, plan.model_raw_pin, nullptr, &boundary.fit_raw_rows_total);
     if (!boundary.fit_raw_rows) {
         boundary.scaled_reason = "The rows before " + steps.front().name + " were not kept";
         return;
@@ -65,7 +65,9 @@ void AddStepsBeforeModel(
     // Transform Only copies of the same steps (else they may be other rows,
     // or rows already scaled).
     if (plan.test_id >= 0) {
-        if (plan.test_raw_id >= 0) boundary.test_raw_rows = result_of(plan.test_raw_id, plan.test_raw_pin, nullptr, nullptr);
+        if (plan.test_raw_id >= 0)
+            boundary.test_raw_rows =
+                result_of(plan.test_raw_id, plan.test_raw_pin, nullptr, &boundary.test_raw_rows_total);
         if (!boundary.test_raw_rows) {
             boundary.fit_raw_rows.reset();
             boundary.scaled_reason = plan.test_raw_id < 0

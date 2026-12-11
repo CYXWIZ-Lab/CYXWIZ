@@ -50,6 +50,7 @@ struct BoundarySource {
     bool real_units = false;
     std::string scaled_reason;
     std::shared_ptr<arrow::Table> fit_raw_rows, test_raw_rows;
+    int64_t fit_raw_rows_total = 0, test_raw_rows_total = 0;  // as fit_rows_total, for these
     using ToModel = std::function<bool(const BoundaryMatrix& rows, BoundaryMatrix& out, std::string& error)>;
     std::function<ToModel(const std::vector<std::string>& features, const arrow::Table& raw_rows, std::string& error)>
         to_model;
