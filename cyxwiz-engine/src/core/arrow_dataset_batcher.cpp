@@ -364,31 +364,23 @@ void ArrowDatasetBatcher::InitializeColumns() {
         }
     }
 
-    // Second pass: collect feature columns (all numeric except labels)
-    for (int i = 0; i < schema->num_fields(); ++i) {
-        if (std::find(label_col_indices_.begin(), label_col_indices_.end(), i) !=
-            label_col_indices_.end()) continue;
-
-        auto field = schema->field(i);
-        // Skip internal metadata columns (double-underscore prefix) and
-        // the partition column specifically. Phase 4's TimeSeriesSplit
-        // emits a `__partition__` int8 column which the constructor
-        // already uses to build indices_; it must not leak into the
-        // feature tensor or Dense layers crash on the dimension mismatch.
-        const std::string& fname = field->name();
-        if (fname.rfind("__", 0) == 0 ||
-            (!partition_column_.empty() && fname == partition_column_)) {
-            continue;
-        }
-
-        if (IsNumericBatchFeatureType(field->type())) {
-            feature_cols_.push_back(i);
-        }
-    }
+    // Second pass: the feature columns (label_column_resolver.h's one
+    // selection: numeric, not a label, not a "__" or partition column).
+    // Phase 4's TimeSeriesSplit emits a `__partition__` int8 column which
+    // must not leak into the feature tensor.
+    feature_cols_ = NumericBatchFeatureColumns(schema, label_col_indices_, partition_column_);
 
     num_features_ = feature_cols_.size();
     spdlog::info("ArrowDatasetBatcher: {} feature columns, label_col={}",
                  num_features_, label_col_idx_);
+}
+
+std::vector<std::string> ArrowDatasetBatcher::FeatureColumnNames() const {
+    std::vector<std::string> names;
+    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
+    if (!schema) return names;
+    for (const int i : feature_cols_) names.push_back(schema->field(i)->name());
+    return names;
 }
 
 void ArrowDatasetBatcher::ExcludeFeatureColumns(const std::vector<std::string>& names) {

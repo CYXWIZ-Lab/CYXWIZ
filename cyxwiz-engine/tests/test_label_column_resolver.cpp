@@ -65,14 +65,19 @@ int main() {
     });
     const int tabular_label =
         cyxwiz::ResolveLabelColumnIndex(tabular_schema, "class");
-    Check(cyxwiz::CountNumericBatchFeatureColumns(
-              tabular_schema, tabular_label) == 2,
+    Check(cyxwiz::NumericBatchFeatureColumnNames(
+              tabular_schema, tabular_label).size() == 2,
           "feature width should match numeric batch columns while excluding label and internal columns");
     // Column roles keep columns out (TOFIX129 D7a G1): a numeric ID is not a
     // feature; a name not in the schema, the label or a text column changes nothing.
-    Check(cyxwiz::CountNumericBatchFeatureColumns(tabular_schema, tabular_label, {}, {"sensor_b"}) == 1,
+    Check(cyxwiz::NumericBatchFeatureColumnNames(tabular_schema, tabular_label, {}, {"sensor_b"}).size() == 1,
           "an excluded numeric column leaves the feature width");
-    Check(cyxwiz::CountNumericBatchFeatureColumns(tabular_schema, tabular_label, {}, {"class", "comment", "nope"}) == 2,
+    Check(cyxwiz::NumericBatchFeatureColumnNames(tabular_schema, tabular_label) ==
+              std::vector<std::string>({"sensor_a", "sensor_b"}),
+          "the model's inputs by name, in schema order");
+    Check(cyxwiz::NumericBatchFeatureColumns(tabular_schema, {tabular_label}) == std::vector<int>({1, 2}),
+          "the batchers read the same columns by position");
+    Check(cyxwiz::NumericBatchFeatureColumnNames(tabular_schema, tabular_label, {}, {"class", "comment", "nope"}).size() == 2,
           "excluding the label, a text column or an unknown name changes nothing");
 
     auto no_label_schema = arrow::schema({

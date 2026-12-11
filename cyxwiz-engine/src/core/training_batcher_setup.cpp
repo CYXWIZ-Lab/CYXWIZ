@@ -171,9 +171,9 @@ TrainingInputSizeResolution ResolveTabularTrainingInputSize(
     }
     const int label_index = ResolveLabelColumnIndex(schema, label_column);
     if (label_index >= 0) {
-        return {CountNumericBatchFeatureColumns(schema, label_index, {}, config.excluded_feature_columns), false, true};
+        return {NumericBatchFeatureColumnNames(schema, label_index, {}, config.excluded_feature_columns).size(), false, true};
     }
-    return {CountNumericBatchFeatureColumns(schema, -1, {}, config.excluded_feature_columns), false, false};
+    return {NumericBatchFeatureColumnNames(schema, -1, {}, config.excluded_feature_columns).size(), false, false};
 }
 
 bool IsBalancedClassWeightRequest(const TrainingConfiguration& config) {

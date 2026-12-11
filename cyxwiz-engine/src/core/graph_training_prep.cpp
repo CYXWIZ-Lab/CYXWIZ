@@ -192,8 +192,8 @@ void ReconcileRuntimeTabularFeatureWidth(
         schema, label_column);
     if (label_index < 0) return;
 
-    const size_t feature_count = cyxwiz::CountNumericBatchFeatureColumns(
-        schema, label_index, {}, config.excluded_feature_columns);
+    const size_t feature_count = cyxwiz::NumericBatchFeatureColumnNames(
+        schema, label_index, {}, config.excluded_feature_columns).size();
     if (feature_count == 0 || config.input_size == feature_count) return;
 
     spdlog::warn(

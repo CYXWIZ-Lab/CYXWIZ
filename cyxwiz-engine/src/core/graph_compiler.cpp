@@ -4944,8 +4944,8 @@ TrainingConfiguration GraphCompiler::Compile(
         });
         if (tabular_schema && config.input_shape.empty() &&
             resolved_label_index >= 0 && !windowed_series) {
-            const size_t feature_count = CountNumericBatchFeatureColumns(
-                tabular_schema, resolved_label_index, {}, config.excluded_feature_columns);
+            const size_t feature_count = NumericBatchFeatureColumnNames(
+                tabular_schema, resolved_label_index, {}, config.excluded_feature_columns).size();
             if (feature_count == 0) {
                 AddIssue(config, IssueLevel::Error,
                          "Registered dataset '" + config.dataset_name +

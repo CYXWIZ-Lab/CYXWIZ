@@ -3,19 +3,25 @@
 // table batchers give the model, for typed values and for values measured on
 // the training rows; measured values survive being kept with the model
 // (NormalizationJson -> RestoreNormalization); a model that kept none is
-// refused; per-channel values on image-shaped inputs.
+// refused; per-channel values on image-shaped inputs. The table batchers
+// name the columns they read, in order: the model's inputs.
 
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/dataset_batcher.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/model_input_normalization.h"
+#include "../src/core/label_column_resolver.h"
 #include "../src/core/normalize_from_training.h"
+#include "../src/core/parquet_backed_dataset.h"
 #include "../src/core/training_batcher_setup.h"
 
 #include <arrow/api.h>
+#include <arrow/io/file.h>
+#include <parquet/arrow/writer.h>
 
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -163,6 +169,55 @@ void CheckRules() {
           "a flat input takes the one pair");
 }
 
+// The model's inputs by name, in training order: the columns the Arrow and
+// Parquet batchers read (label, text, "__" and role-excluded columns out).
+void CheckFeatureNames() {
+    arrow::Int64Builder id, label;
+    arrow::DoubleBuilder x1, x2;
+    arrow::StringBuilder comment;
+    for (int i = 0; i < 12; ++i) {
+        (void)id.Append(1000 + i);
+        (void)x1.Append(i);
+        (void)label.Append(i % 2);
+        (void)comment.Append("row");
+        (void)x2.Append(2.0 * i);
+    }
+    std::vector<std::shared_ptr<arrow::Array>> arrays(5);
+    (void)id.Finish(&arrays[0]);
+    (void)x1.Finish(&arrays[1]);
+    (void)label.Finish(&arrays[2]);
+    (void)comment.Finish(&arrays[3]);
+    (void)x2.Finish(&arrays[4]);
+    auto schema = arrow::schema({arrow::field("id", arrow::int64()), arrow::field("x1", arrow::float64()),
+                                 arrow::field("label", arrow::int64()), arrow::field("comment", arrow::utf8()),
+                                 arrow::field("x2", arrow::float64())});
+    auto table = arrow::Table::Make(schema, arrays);
+    TrainingConfiguration config = Config();
+    config.preprocessing.has_normalization = false;
+    config.excluded_feature_columns = {"id"};
+    const std::vector<std::string> want = {"x1", "x2"};
+    const auto names = NumericBatchFeatureColumnNames(schema, ResolveLabelColumnIndex(schema, "label"), {},
+                                                      config.excluded_feature_columns);
+    Check(names == want, "the selection names x1, x2 (the id's role keeps it out)");
+    auto memory = BuildArrowTrainingBatchers(config, std::make_shared<ArrowDataset>(table, "names"), "label", 4);
+    Check(memory.arrow_train->FeatureColumnNames() == want && memory.arrow_test->FeatureColumnNames() == want,
+          "the Arrow batcher reads x1, x2");
+
+    const auto path = std::filesystem::temp_directory_path() / "cyxwiz_model_input_names.parquet";
+    {
+        auto output = arrow::io::FileOutputStream::Open(path.string());
+        Check(output.ok() && parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *output, 4).ok(),
+              "the Parquet file is written");
+        (void)(*output)->Close();
+    }
+    {
+        auto disk = BuildParquetTrainingBatchers(config, ParquetBackedDataset::Open(path.string(), "names_disk"), "label", 4);
+        Check(disk.parquet_train && disk.parquet_train->FeatureColumnNames() == want, "the Parquet batcher reads x1, x2");
+    }
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -170,6 +225,7 @@ int main() {
         CheckTyped();
         CheckMeasuredAndKept();
         CheckRules();
+        CheckFeatureNames();
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << "\n";
         return 1;

@@ -568,6 +568,9 @@ public:
     // Data Input's ID, Group, Weight, Ignore ... roles). Call before the first
     // batch; names not in the schema are ignored; the label is never removed.
     void ExcludeFeatureColumns(const std::vector<std::string>& names);
+    // The feature columns read, in order: the trained model's inputs by name
+    // (their count is the input width).
+    std::vector<std::string> FeatureColumnNames() const;
 
     // IBatcher interface
     Batch GetNextBatch() override;

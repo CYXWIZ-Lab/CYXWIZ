@@ -97,6 +97,8 @@ public:
     // Keeps these columns out of the feature tensor (TOFIX129 D7a G1: the
     // Data Input's ID, Group, Weight, Ignore ... roles), as ArrowDatasetBatcher does.
     void ExcludeFeatureColumns(const std::vector<std::string>& names);
+    // The feature columns read, in order (as ArrowDatasetBatcher's).
+    std::vector<std::string> FeatureColumnNames() const;
 
     // IBatcher interface
     Batch GetNextBatch() override;

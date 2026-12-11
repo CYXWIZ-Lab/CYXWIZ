@@ -102,7 +102,6 @@ void ParquetArrowBatcher::InitializeColumns() {
 
     const int num_cols = schema->num_fields();
     feature_cols_.clear();
-    feature_cols_.reserve(num_cols);
     label_col_idx_ = -1;
     label_col_indices_.clear();
 
@@ -138,20 +137,17 @@ void ParquetArrowBatcher::InitializeColumns() {
         }
     }
 
-    for (int i = 0; i < num_cols; ++i) {
-        if (std::find(label_col_indices_.begin(), label_col_indices_.end(), i) !=
-            label_col_indices_.end()) continue;
-        const auto& field = schema->field(i);
-        const auto& field_name = field->name();
-        if (field_name.rfind("__", 0) == 0 ||
-            (!partition_column_.empty() && field_name == partition_column_)) {
-            continue;
-        }
-        if (IsNumericBatchFeatureType(field->type())) {
-            feature_cols_.push_back(i);
-        }
-    }
+    // The feature columns (label_column_resolver.h's one selection).
+    feature_cols_ = NumericBatchFeatureColumns(schema, label_col_indices_, partition_column_);
     num_features_ = feature_cols_.size();
+}
+
+std::vector<std::string> ParquetArrowBatcher::FeatureColumnNames() const {
+    std::vector<std::string> names;
+    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
+    if (!schema) return names;
+    for (const int i : feature_cols_) names.push_back(schema->field(i)->name());
+    return names;
 }
 
 void ParquetArrowBatcher::ExcludeFeatureColumns(const std::vector<std::string>& names) {
