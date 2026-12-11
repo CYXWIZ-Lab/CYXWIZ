@@ -85,8 +85,8 @@ typed mean and std.
   when a checkpoint keeps them; Run Test from the checkpoint still uses
   them.
 - **Each channel** needs images; on other data, choose **One value**.
-- Some data cannot be measured from its training rows: sparse features,
-  batches a loader plugin makes, and sequence batches of tokens. **Compile**
+- Some data cannot be measured from its training rows: sparse features
+  and sequence batches of tokens. **Compile**
   refuses such a graph on the Normalize node: *Normalize cannot measure
   this data's training rows (sparse features): choose Statistics: Same for
   every channel and type the mean and std*. Data whose batches cannot be

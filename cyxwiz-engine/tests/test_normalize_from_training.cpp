@@ -202,9 +202,8 @@ void CheckWhatCanBeMeasured() {
               NormalizeMeasureRefusal(DatasetStorageKind::InMemoryArrow, false, true) ==
                   NormalizeCannotMeasureWords("sparse features"),
           "sparse features cannot");
-    Check(NormalizeMeasureRefusal(DatasetStorageKind::AdapterDefined, false, false) ==
-              NormalizeCannotMeasureWords("a loader plugin makes its batches"),
-          "a loader plugin's batches cannot");
+    Check(NormalizeMeasureRefusal(DatasetStorageKind::AdapterDefined, false, false).empty(),
+          "other batches: the run start reads them back or says it cannot");
 }
 
 void CheckKeptWithTheModel() {

@@ -41,7 +41,7 @@ Each value becomes (x - mean) / std. Statistics: from the training rows (measure
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| Statistics | `statistics` | Choice | `training` | `same` (Same for every channel), `per_channel` (Per channel), `imagenet` (ImageNet), `training` (From the training rows) | The run | training: measured at the start of every run on the training part of the split only, then used unchanged for validation, test and the trained model (not for sparse features, a loader plugin's batches or sequence batches: Compile refuses them); same: one typed mean and std for every value (tables, audio, images); per_channel: one typed pair per image channel; imagenet: torchvision's ImageNet values. |
+| Statistics | `statistics` | Choice | `training` | `same` (Same for every channel), `per_channel` (Per channel), `imagenet` (ImageNet), `training` (From the training rows) | The run | training: measured at the start of every run on the training part of the split only, then used unchanged for validation, test and the trained model (not for sparse features or sequence batches: Compile refuses them; batches that cannot be read back row by row stop the run before the first epoch); same: one typed mean and std for every value (tables, audio, images); per_channel: one typed pair per image channel; imagenet: torchvision's ImageNet values. |
 | Per | `per` | Choice | `one` | `one` (One value), `channel` (Each channel) | The run | From the training rows: one mean and std over every value, or one pair for each image channel. |
 | Mean | `mean` | Number | `0.0` |   | The run | Mean subtracted from each feature. |
 | Std | `std` | Number | `1.0` | `>0` | The run | Positive standard deviation used to scale each feature. |
@@ -149,8 +149,7 @@ Split only, so the validation and test rows never shape them.
 - Properties shows the values the last run used, per channel, with what
   they were measured on (*from 20,000 training images of 25,000 · run of
   2026-12-10 14:02*), or *Not measured yet* before the first run.
-- Sparse features, batches a loader plugin makes and sequence batches of
-  tokens cannot be measured: Compile refuses the graph on this node and
+- Sparse features and sequence batches of tokens cannot be measured: Compile refuses the graph on this node and
   says to choose Same for every channel and type the mean and std. Data
   whose batches cannot be read back row by row stops the run before the
   first epoch with the same words; it never trains on 0 and 1.

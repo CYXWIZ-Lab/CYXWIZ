@@ -29,9 +29,9 @@ extern const char* const kNormalizeFromTrainingNote;
 
 // Whether the data can be measured from its training rows: the one check
 // Compile and the run start share. Images, tables (in memory or on disk) and
-// audio can; sparse features, a loader plugin's own batches and sequence
-// (token) batches cannot. "" when nothing says it cannot (data not loaded
-// yet: the run start finds out from its batcher); else the refusal in words.
+// audio can; sparse features and sequence (token) batches cannot. "" when
+// nothing says it cannot (data not loaded yet, batches that cannot be read
+// back: the run start finds out from its batcher); else the refusal in words.
 std::string NormalizeMeasureRefusal(DatasetStorageKind train_storage, bool sequence_batches, bool sparse_features);
 // The refusal when the data cannot be measured, `why` in brackets.
 std::string NormalizeCannotMeasureWords(const std::string& why);

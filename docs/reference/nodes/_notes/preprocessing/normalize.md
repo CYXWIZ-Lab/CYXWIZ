@@ -43,8 +43,7 @@ Split only, so the validation and test rows never shape them.
 - Properties shows the values the last run used, per channel, with what
   they were measured on (*from 20,000 training images of 25,000 · run of
   2026-12-10 14:02*), or *Not measured yet* before the first run.
-- Sparse features, batches a loader plugin makes and sequence batches of
-  tokens cannot be measured: Compile refuses the graph on this node and
+- Sparse features and sequence batches of tokens cannot be measured: Compile refuses the graph on this node and
   says to choose Same for every channel and type the mean and std. Data
   whose batches cannot be read back row by row stops the run before the
   first epoch with the same words; it never trains on 0 and 1.

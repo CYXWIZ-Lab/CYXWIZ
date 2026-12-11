@@ -1682,8 +1682,9 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
         ParameterDefinition statistics{"statistics", "enum", "training",
                                        "training: measured at the start of every run on the training part of the "
                                        "split only, then used unchanged for validation, test and the trained model "
-                                       "(not for sparse features, a loader plugin's batches or sequence batches: "
-                                       "Compile refuses them); "
+                                       "(not for sparse features or sequence batches: Compile refuses them; "
+                                       "batches that cannot be read back row by row stop the run before the "
+                                       "first epoch); "
                                        "same: one typed mean and std for every value (tables, audio, images); "
                                        "per_channel: one typed pair per image channel; imagenet: torchvision's "
                                        "ImageNet values",

@@ -27,8 +27,6 @@ std::string NormalizeMeasureRefusal(DatasetStorageKind train_storage, bool seque
     if (sequence_batches) return NormalizeCannotMeasureWords("sequence batches of tokens");
     if (sparse_features || train_storage == DatasetStorageKind::SparseFeatureCSR)
         return NormalizeCannotMeasureWords("sparse features");
-    if (train_storage == DatasetStorageKind::AdapterDefined)
-        return NormalizeCannotMeasureWords("a loader plugin makes its batches");
     return {};
 }
 

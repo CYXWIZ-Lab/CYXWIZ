@@ -554,18 +554,18 @@ void CheckCompiler() {
               each.preprocessing.norm_channel_mean.empty(),
           "from the training rows, each channel: the channels after Grayscale, nothing typed; errors:\n" +
               Errors(each));
-    // Data it cannot measure (a loader plugin's own batches): Compile says
-    // so with the run start's words, before any run.
+    // Data it cannot measure (sparse features): Compile says so with the run
+    // start's words, before any run.
     {
         const auto catalog = cyxwiz::GetGraphDatasetCatalog();
-        auto plugin = catalog;
-        plugin.storage_kind = [](const std::string&) { return cyxwiz::DatasetStorageKind::AdapterDefined; };
-        cyxwiz::SetGraphDatasetCatalog(plugin);
+        auto sparse = catalog;
+        sparse.storage_kind = [](const std::string&) { return cyxwiz::DatasetStorageKind::SparseFeatureCSR; };
+        cyxwiz::SetGraphDatasetCatalog(sparse);
         const auto refused = Compile({kResize, {gui::NodeType::Normalize, "Normalize", {{"statistics", "training"}}}});
         cyxwiz::SetGraphDatasetCatalog(catalog);
-        const std::string words = cyxwiz::NormalizeCannotMeasureWords("a loader plugin makes its batches");
+        const std::string words = cyxwiz::NormalizeCannotMeasureWords("sparse features");
         Check(!refused.is_valid && Errors(refused).find("Normalize: " + words) != std::string::npos,
-              "a plugin's batches cannot be measured: refused at Compile; errors:\n" + Errors(refused));
+              "sparse features cannot be measured: refused at Compile; errors:\n" + Errors(refused));
     }
 }
 
