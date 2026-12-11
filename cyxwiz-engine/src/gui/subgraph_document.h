@@ -16,4 +16,22 @@ std::vector<SubgraphData> RestoreSubgraphContents(const nlohmann::json& document
 // Expanded nodes are the editable version; refresh the stored copy before collapse.
 void CaptureExpandedSubgraph(SubgraphData& data,
     const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
+
+// The graph as the Data Pipeline runs it (BuildDataPipelineJson's lowering):
+// each Preparation Recipe replaced by its steps, the recipe's links moved to
+// their pins (link ids renumbered). The graph as drawn when there are no
+// subgraphs, or when a recipe cannot be read (`error` says why).
+struct RunGraph {
+    std::vector<MLNode> nodes;
+    std::vector<NodeLink> links;
+};
+RunGraph LowerEditorGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+    const std::vector<SubgraphData>& subgraphs, std::string* error = nullptr);
+// The model fingerprint (graph_fingerprint.h) of that graph: what training
+// keeps with a model, and what a checkpoint load, Run Test, the Plot node and
+// the Model window compare it with. One graph for all of them: the Plot node
+// reads the lowered graph, so a fingerprint of the graph as drawn never
+// matched a graph with a recipe (TOFIX134 S3 item ii).
+std::string EditorModelFingerprint(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+    const std::vector<SubgraphData>& subgraphs);
 }

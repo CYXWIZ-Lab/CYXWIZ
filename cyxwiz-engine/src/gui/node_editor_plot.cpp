@@ -11,7 +11,6 @@
 #include "dashboard/dashboard_links.h"
 #include "dashboard/dashboard_window.h"
 #include "../core/dashboard/dashboard_model.h"
-#include "../core/preparation_recipe.h"
 #include "subgraph_document.h"
 #include "ui_buttons.h"
 #include "ui_tokens.h"
@@ -141,48 +140,18 @@ const NodeEditor::PlotLaneGraph& NodeEditor::PlotGraph(bool fresh) {
     PlotLaneGraph& g = plot_lane_graph_;
     if (!fresh && g.built_at >= 0.0 && now - g.built_at < 0.5) return g;
     g.built_at = now;
-    g.nodes = nodes_;
-    g.links = links_;
-    if (subgraphs_.empty()) return g;
     // Lowered as the Data Pipeline lowers them (BuildDataPipelineJson): the
     // recipe's steps take its place and its links move to their pins.
-    nlohmann::json lowered;
-    try {
-        nlohmann::json document;
-        gui::detail::WriteEditorGraphContent(document, nodes_, links_, subgraphs_, {});
-        lowered = cyxwiz::LowerPreparationRecipes(document);
-    } catch (const std::exception& e) {
-        spdlog::debug("Plot lane: the graph is read as drawn ({})", e.what());
-        return g;  // the plot says the recipe cannot be read
-    }
-    std::vector<MLNode> nodes;
-    for (const auto& n : lowered.at("nodes")) {
-        const int id = n.at("id").get<int>();
-        if (const MLNode* found = FindStep(id)) nodes.push_back(*found);
-    }
-    const auto pin_of = [&](int node_id, int index, bool input) {
-        for (const auto& n : nodes)
-            if (n.id == node_id) {
-                const auto& pins = input ? n.inputs : n.outputs;
-                return index >= 0 && index < static_cast<int>(pins.size()) ? pins[static_cast<size_t>(index)].id : -1;
-            }
-        return -1;
-    };
-    std::vector<NodeLink> links;
-    int next_id = 1;
-    for (const auto& l : lowered.at("links")) {
-        NodeLink link;
-        link.id = next_id++;
-        link.from_node = l.at("from_node").get<int>();
-        link.to_node = l.at("to_node").get<int>();
-        link.from_pin = pin_of(link.from_node, l.value("from_pin_index", 0), false);
-        link.to_pin = pin_of(link.to_node, l.value("to_pin_index", 0), true);
-        if (link.from_pin < 0 || link.to_pin < 0) continue;
-        links.push_back(link);
-    }
-    g.nodes = std::move(nodes);
-    g.links = std::move(links);
+    std::string error;
+    detail::RunGraph run = detail::LowerEditorGraph(nodes_, links_, subgraphs_, &error);
+    if (!error.empty()) spdlog::debug("Plot lane: the graph is read as drawn ({})", error);  // the plot says the recipe cannot be read
+    g.nodes = std::move(run.nodes);
+    g.links = std::move(run.links);
     return g;
+}
+
+std::string NodeEditor::ModelFingerprint(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) const {
+    return detail::EditorModelFingerprint(nodes, links, subgraphs_);
 }
 
 NodeEditor::PlotImageInfo NodeEditor::PlotImageInfoOf(int node_id) const {

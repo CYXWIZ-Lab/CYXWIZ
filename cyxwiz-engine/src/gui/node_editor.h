@@ -756,6 +756,12 @@ public:
     // Select a node in the canvas and frame it into view; `raise` brings
     // CyxWiz Studio forward (false: framed when it next shows).
     void FocusNode(int node_id, bool raise = true);
+    // The model fingerprint of `nodes` / `links` (this editor's graph or a
+    // copy of it) with its Preparation Recipes lowered to their steps
+    // (subgraph_document.h EditorModelFingerprint): what training keeps with
+    // a model and what a checkpoint load, Run Test, the Plot node and the
+    // Model window compare it with.
+    std::string ModelFingerprint(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) const;
     // Select these nodes and frame them all into view (Data Studio's Show on
     // canvas); applied in the canvas's next frame, like FocusNode.
     void ShowNodes(std::vector<int> node_ids);

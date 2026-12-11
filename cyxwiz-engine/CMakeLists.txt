@@ -9263,12 +9263,14 @@ add_test(NAME test_backend_host_logger COMMAND test_backend_host_logger)
 add_executable(test_subgraph_document tests/test_subgraph_document.cpp
     src/gui/subgraph_document.cpp src/gui/node_editor_nodes.cpp src/core/graph_node_factory.cpp
     src/core/node_metadata_registry.cpp src/core/pipeline_runtime_capabilities.cpp src/core/executable_directory.cpp
-    src/core/extension_node_registry.cpp src/core/extension_node_document.cpp)
+    src/core/extension_node_registry.cpp src/core/extension_node_document.cpp
+    src/core/preparation_recipe.cpp src/core/graph_fingerprint.cpp)
 target_include_directories(test_subgraph_document PRIVATE src external/imnodes)
 target_compile_definitions(test_subgraph_document PRIVATE CYXWIZ_NODE_FACTORY_ONLY NOMINMAX)
 target_link_libraries(test_subgraph_document PRIVATE imgui::imgui nlohmann_json::nlohmann_json
     spdlog::spdlog cyxwiz-backend)
 set_target_properties(test_subgraph_document PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME subgraph_document COMMAND test_subgraph_document)
 
 # Expanded subgraph presentation and boundary projection, with headless ImGui input.
 add_executable(test_subgraph_presentation tests/test_subgraph_presentation.cpp

@@ -1,5 +1,7 @@
 #include "subgraph_document.h"
 #include "../core/extension_node_document.h"
+#include "../core/graph_fingerprint.h"
+#include "../core/preparation_recipe.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -253,5 +255,58 @@ std::vector<SubgraphData> RestoreSubgraphContents(const json& document,
     std::erase_if(nodes, [&](const MLNode& node) { return hidden_nodes.count(node.id); });
     std::erase_if(links, [&](const NodeLink& link) { return hidden_links.count(link.id); });
     return result;
+}
+
+RunGraph LowerEditorGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+    const std::vector<SubgraphData>& subgraphs, std::string* error) {
+    RunGraph drawn{nodes, links};
+    if (subgraphs.empty()) return drawn;
+    json lowered;
+    try {
+        json document;
+        WriteEditorGraphContent(document, nodes, links, subgraphs, {});
+        lowered = cyxwiz::LowerPreparationRecipes(document);
+    } catch (const std::exception& e) {
+        if (error) *error = e.what();
+        return drawn;
+    }
+    // A step is a node of the graph, else one inside a subgraph.
+    const auto find = [&](int id) -> const MLNode* {
+        for (const auto& n : nodes)
+            if (n.id == id) return &n;
+        for (const auto& data : subgraphs)
+            for (const auto& internal : data.internal_nodes)
+                if (internal.id == id) return &internal;
+        return nullptr;
+    };
+    RunGraph run;
+    for (const auto& n : lowered.at("nodes"))
+        if (const MLNode* found = find(n.at("id").get<int>())) run.nodes.push_back(*found);
+    const auto pin_of = [&](int node_id, int index, bool input) {
+        for (const auto& n : run.nodes)
+            if (n.id == node_id) {
+                const auto& pins = input ? n.inputs : n.outputs;
+                return index >= 0 && index < static_cast<int>(pins.size()) ? pins[static_cast<size_t>(index)].id : -1;
+            }
+        return -1;
+    };
+    int next_id = 1;
+    for (const auto& l : lowered.at("links")) {
+        NodeLink link;
+        link.id = next_id++;
+        link.from_node = l.at("from_node").get<int>();
+        link.to_node = l.at("to_node").get<int>();
+        link.from_pin = pin_of(link.from_node, l.value("from_pin_index", 0), false);
+        link.to_pin = pin_of(link.to_node, l.value("to_pin_index", 0), true);
+        if (link.from_pin < 0 || link.to_pin < 0) continue;
+        run.links.push_back(link);
+    }
+    return run;
+}
+
+std::string EditorModelFingerprint(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+    const std::vector<SubgraphData>& subgraphs) {
+    const RunGraph run = LowerEditorGraph(nodes, links, subgraphs);
+    return cyxwiz::ModelGraphFingerprint(run.nodes, run.links);
 }
 }
