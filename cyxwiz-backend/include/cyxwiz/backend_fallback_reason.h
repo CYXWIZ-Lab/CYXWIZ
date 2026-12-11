@@ -89,6 +89,14 @@ enum class BackendFallbackReason {
     // are above its ceiling, where it measured slower than ArrayFire. Not a
     // contract failure: they stay on ArrayFire by design.
     OpenclProviderAboveRetentionCeiling,
+    // Appended: a supervised model's chain of Dense layers whose fused call
+    // (rows times weights) is above the ceiling under which the fused
+    // small-network kernels measured faster than ArrayFire stays on
+    // ArrayFire; so do reinforcement learning networks on CUDA whose largest
+    // call (rows times one network's weights) is above their size limit. The
+    // Engine's planners decide it, not a provider: by design, within the
+    // expected path, not a contract failure.
+    DenseChainAboveCeiling,
 };
 
 constexpr const char* BackendFallbackReasonName(BackendFallbackReason reason) {
@@ -159,6 +167,8 @@ constexpr const char* BackendFallbackReasonName(BackendFallbackReason reason) {
         return "oneapi_provider_below_retention_floor";
     case BackendFallbackReason::OpenclProviderAboveRetentionCeiling:
         return "opencl_provider_above_retention_ceiling";
+    case BackendFallbackReason::DenseChainAboveCeiling:
+        return "dense_chain_above_ceiling";
     }
     return "backend_internal_error";
 }

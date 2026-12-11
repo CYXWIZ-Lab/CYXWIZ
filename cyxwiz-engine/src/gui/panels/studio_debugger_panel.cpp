@@ -3,6 +3,7 @@
 #include "studio_debugger_colors.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
+#include "../ui_widgets.h"
 #include "../../core/debug_training_graph_diff.h"
 #include "../../core/training_manager.h"
 #include "../../core/node_metadata_registry.h"
@@ -1234,10 +1235,14 @@ void StudioDebuggerPanel::RenderTraceSettings() {
     ImGui::TextDisabled("TRACE CAPTURE");
     bool changed = false;
     changed |= ImGui::Checkbox("Persist training trace to disk", &trace_persist_enabled_);
-    ImGui::SetNextItemWidth(110.0f);
-    changed |= ImGui::InputInt("Write every N events", &trace_persist_every_n_events_);
-    ImGui::SetNextItemWidth(110.0f);
-    changed |= ImGui::InputInt("Keep recent events", &trace_max_recent_events_);
+    changed |= ui::NumberField("##trace_write_every", &trace_persist_every_n_events_, 1, 1000000, 0, 110.0f,
+                               "Trace events between routine writes of the trace file, made beside training");
+    ImGui::SameLine();
+    ImGui::TextUnformatted("Write every N events");
+    changed |= ui::NumberField("##trace_keep_recent", &trace_max_recent_events_, 20, 5000, 0, 110.0f,
+                               "Recent trace events kept in memory and in the trace file");
+    ImGui::SameLine();
+    ImGui::TextUnformatted("Keep recent events");
 
     if (trace_persist_every_n_events_ < 1) {
         trace_persist_every_n_events_ = 1;

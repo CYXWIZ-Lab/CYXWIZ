@@ -74,13 +74,18 @@ void EmitModelLayerTrace(const char* stage,
 // const reference and keep what their backward needs, so a copy here would
 // only copy a host batch again (a Tensor copy copies the host buffer).
 Tensor SequentialModel::Forward(const Tensor& input) {
-    if (modules_.empty()) return input;
+    return ForwardModules(input, 0, modules_.size());
+}
+
+Tensor SequentialModel::ForwardModules(const Tensor& input, size_t first, size_t end) {
+    end = (std::min)(end, modules_.size());
+    if (first >= end) return input;
 
     const bool trace_layers = BackendDebugHooks::HasDebugEventCallback();
     Tensor current;
-    for (size_t i = 0; i < modules_.size(); ++i) {
+    for (size_t i = first; i < end; ++i) {
         auto& module = modules_[i];
-        const Tensor& layer_input = i == 0 ? input : current;
+        const Tensor& layer_input = i == first ? input : current;
         const auto input_shape = trace_layers ? layer_input.Shape() : std::vector<size_t>{};
         const auto layer_start = std::chrono::steady_clock::now();
         current = module->Forward(layer_input);
@@ -95,6 +100,21 @@ Tensor SequentialModel::Forward(const Tensor& input) {
     }
 
     return current;
+}
+
+Tensor SequentialModel::TraceModules(bool backward, size_t first, size_t end, const Tensor& input,
+                                     const std::function<Tensor()>& work) {
+    if (!BackendDebugHooks::HasDebugEventCallback()) return work();
+    const auto input_shape = input.Shape();
+    const auto start = std::chrono::steady_clock::now();
+    Tensor output = work();
+    ProfileLayerFence();
+    const auto duration_ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+    // One name for the span, without spaces (a trace listener reads a field to the next space)
+    const std::string name = "FusedModules(" + std::to_string(first) + "-" + std::to_string(end - 1) + ")";
+    EmitModelLayerTrace(backward ? "ModelBackward" : "ModelForward", first, name, input_shape, output.Shape(),
+                        duration_ms);
+    return output;
 }
 
 bool SequentialModel::SupportsIncrementalDecoding() const {
@@ -177,15 +197,19 @@ Tensor SequentialModel::ForwardSparseCsr(
 }
 
 Tensor SequentialModel::Backward(const Tensor& grad_output) {
-    if (modules_.empty()) return grad_output;
+    return BackwardModules(grad_output, 0, modules_.size());
+}
+
+Tensor SequentialModel::BackwardModules(const Tensor& grad_output, size_t first, size_t end) {
+    end = (std::min)(end, modules_.size());
+    if (first >= end) return grad_output;
 
     // Backward through modules in reverse order; the last module reads
     // grad_output as it is (no copy, as in Forward)
     const bool trace_layers = BackendDebugHooks::HasDebugEventCallback();
-    const int last = static_cast<int>(modules_.size()) - 1;
     Tensor grad;
-    for (int i = last; i >= 0; --i) {
-        const Tensor& layer_grad = i == last ? grad_output : grad;
+    for (size_t i = end; i-- > first;) {
+        const Tensor& layer_grad = i + 1 == end ? grad_output : grad;
         const auto input_shape = trace_layers ? layer_grad.Shape() : std::vector<size_t>{};
         const auto layer_start = std::chrono::steady_clock::now();
         grad = modules_[i]->Backward(layer_grad);
@@ -193,9 +217,7 @@ Tensor SequentialModel::Backward(const Tensor& grad_output) {
             ProfileLayerFence();
             const auto duration_ms = std::chrono::duration<float, std::milli>(
                 std::chrono::steady_clock::now() - layer_start).count();
-            EmitModelLayerTrace("ModelBackward", static_cast<size_t>(i),
-                                modules_[i]->GetName(), input_shape, grad.Shape(),
-                                duration_ms);
+            EmitModelLayerTrace("ModelBackward", i, modules_[i]->GetName(), input_shape, grad.Shape(), duration_ms);
         }
     }
 

@@ -3,11 +3,13 @@
 #pragma once
 
 // A SequentialModel that is a small chain of Dense layers and activations,
-// run as whole-network kernels on the active device's neural provider
-// (NeuralOp::MlpForward / MlpBackward): one launch forward, two backward,
-// instead of several per layer. The model keeps its
-// parameters; each call reads them, so optimizer steps on the model apply.
-// Gradients are named as the model names them ("layer<i>.weight").
+// or such a run of modules inside a larger model, run as whole-network
+// kernels on the active device's neural provider (NeuralOp::MlpForward /
+// MlpBackward): one launch forward, and one backward for the parameters'
+// gradients and dX together (BackwardIntoLayers) or one for each, instead of
+// several per layer. The model keeps its parameters; each call reads them from the
+// chain's Dense layers, so optimizer steps on the model apply. Gradients are
+// named as the model names them ("layer<i>.weight").
 
 #include "api_export.h"
 #include "neural_provider.h"
@@ -103,6 +105,19 @@ public:
     // The same, with the reason in words only.
     static std::unique_ptr<FusedMlp> For(SequentialModel& model, std::string& why);
 
+    // Modules [first, end) of `model` as one network: a chain inside a larger
+    // model (a supervised model's Dense layers between other layers), planned
+    // as PlanFor plans a whole model, for `calls` (each call's networks are
+    // {0}). Its gradients are named as the model names them
+    // ("layer<i>.weight", i the module's index in `model`).
+    static Planned PlanModules(SequentialModel& model, size_t first, size_t end,
+                               const std::vector<FusedMlpCall>& calls);
+    // The chain of modules [first, end) as a request's mlp_layers,
+    // mlp_widths, mlp_activations, mlp_negative_slope and mlp_elu_alpha; false
+    // with what is in the way when they are not a chain PlanModules takes.
+    static bool DescribeChain(SequentialModel& model, size_t first, size_t end, NeuralOpRequest& chain,
+                              std::string& why);
+
     // Y [rows, outputs] for X [rows, inputs]. `keep` keeps what Backward
     // needs. Each call goes through DispatchNeuralProviderOp (the run's
     // dispatch observer sees it, layer "fused MLP"). Throws
@@ -118,6 +133,17 @@ public:
     // without the parameters' (SAC's actor loss reaches the action through
     // the critics' input). Throws as Forward does.
     Tensor InputGradient(const Tensor& dy);
+    // The backward of a kept Forward as the network's own layers run it, in
+    // one launch: each Dense layer's gradients go into the layer
+    // (LinearModule::SetGradients; the model's GetGradients reports them),
+    // and the input's gradient dX [rows, inputs] comes back when
+    // `input_gradient`, else a default Tensor, with no shape (a chain at a model's input,
+    // whose dX nothing reads). Throws as Forward does; the layers keep the
+    // gradients they had when it throws.
+    Tensor BackwardIntoLayers(const Tensor& dy, bool input_gradient);
+    // The input the last kept Forward read (empty before one): a caller whose
+    // backward failed runs the layers again on it.
+    const Tensor& KeptInput() const;
 
     // Two networks over the same X in one launch forward and two backward
     // for both (PPO's policy and value networks): the same results as each
@@ -140,10 +166,14 @@ public:
 private:
     struct Impl;
     explicit FusedMlp(std::unique_ptr<Impl> impl);
-    // `model`'s chain and the names of its parameters, or null with why
-    static std::unique_ptr<Impl> ChainOf(SequentialModel& model, std::string& why);
-    // The backward's outputs: the parameters' gradients or the input's
-    std::vector<Tensor> RunBackward(const Tensor& dy, bool parameters);
+    // The chain of modules [first, end) of `model` and the names of its
+    // parameters, or null with why
+    static std::unique_ptr<Impl> ChainOf(SequentialModel& model, size_t first, size_t end, std::string& why);
+    // The plan of PlanFor for chains already read
+    static Planned PlanImpls(std::vector<std::unique_ptr<Impl>> impls, const std::vector<FusedMlpCall>& calls,
+                             bool one_by_one);
+    // The backward's outputs: the parameters' gradients, then the input's
+    std::vector<Tensor> RunBackward(const Tensor& dy, bool parameters, bool input);
     static std::vector<Tensor> RunBackwardPair(FusedMlp& first, const Tensor& dy_first, FusedMlp& second,
                                                const Tensor& dy_second, bool parameters);
     std::unique_ptr<Impl> impl_;

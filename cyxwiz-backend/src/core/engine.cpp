@@ -61,6 +61,23 @@ void LogActivationFailure(const char* backend_name, af::exception& error) {
         ArrayFireErrorName(error.err()));
 }
 
+// ArrayFire loads each backend's library when it starts. A backend whose
+// library it could not load (not installed, as CUDA or OpenCL on a CPU-only
+// PC, or its devices hidden) is skipped before af::setBackend: the error that
+// call raises carries a stack trace, and building one on Windows fetched
+// system .pdb files into a sym/ folder under the working folder (the install
+// folder on a fresh CI runner).
+bool BackendLoaded(af::Backend backend, const char* backend_name) {
+    try {
+        if ((af::getAvailableBackends() & backend) != 0) return true;
+    } catch (af::exception& error) {
+        LogActivationFailure(backend_name, error);
+        return false;
+    }
+    spdlog::info("{} backend not activated: ArrayFire could not load its library", backend_name);
+    return false;
+}
+
 #ifdef CYXWIZ_ENABLE_OPENCL
 bool IsLikelyDiscreteGpu(const std::string& device_name) {
     return device_name.find("NVIDIA") != std::string::npos ||
@@ -70,6 +87,7 @@ bool IsLikelyDiscreteGpu(const std::string& device_name) {
 }
 
 bool TryActivateOpenCLBackend() {
+    if (!BackendLoaded(AF_BACKEND_OPENCL, "OpenCL")) return false;
     try {
         af::setBackend(AF_BACKEND_OPENCL);
         int num_devices = af::getDeviceCount();
@@ -107,6 +125,7 @@ bool TryActivateOpenCLBackend() {
 
 #ifdef CYXWIZ_ENABLE_CUDA
 bool TryActivateCUDABackend() {
+    if (!BackendLoaded(AF_BACKEND_CUDA, "CUDA")) return false;
     try {
         af::setBackend(AF_BACKEND_CUDA);
         int cuda_count = af::getDeviceCount();
@@ -126,6 +145,7 @@ bool TryActivateCUDABackend() {
 #endif
 
 bool TryActivateOneAPIBackend() {
+    if (!BackendLoaded(AF_BACKEND_ONEAPI, "oneAPI")) return false;
     try {
         af::setBackend(AF_BACKEND_ONEAPI);
         int oneapi_count = af::getDeviceCount();

@@ -1,10 +1,34 @@
 #include "learner_networks.h"
 
+#include "../rl_device_presentation.h"
+
+#include <cyxwiz/backend_fallback_reason.h>
+
 #include <algorithm>
+#include <atomic>
 
 namespace cyxwiz::rl {
 
 namespace {
+
+// A test's limit, on every device family, while one is set
+std::atomic<bool> g_test_limit_set{false};
+std::atomic<uint64_t> g_test_limit{0};
+
+// The sum over a network's layers of inputs x units
+uint64_t Weights(const NeuralOpRequest& chain) {
+    uint64_t weights = 0;
+    for (size_t l = 0; l < chain.mlp_layers && l < NeuralOpRequest::kMaxMlpLayers; ++l)
+        weights += static_cast<uint64_t>(chain.mlp_widths[l]) * chain.mlp_widths[l + 1];
+    return weights;
+}
+
+// 20000000 as "20,000,000"
+std::string Grouped(uint64_t value) {
+    std::string digits = std::to_string(value);
+    for (size_t at = digits.size(); at > 3; at -= 3) digits.insert(at - 3, ",");
+    return digits;
+}
 
 FusedMlpCall Forward(std::vector<size_t> networks, size_t rows, bool keep = false) {
     FusedMlpCall call;
@@ -76,6 +100,51 @@ std::string NetworksNamed(const LearnerNetworks& learner, const std::vector<size
         words += learner.names[which[k]];
     }
     return words;
+}
+
+uint64_t FusedNetworkLimitWork(DeviceType platform) {
+    if (g_test_limit_set.load()) return g_test_limit.load();
+    return platform == DeviceType::CUDA ? kFusedNetworkLimitWork : 0;
+}
+
+void SetFusedNetworkLimitForTesting(uint64_t work) {
+    g_test_limit.store(work);
+    g_test_limit_set.store(true);
+}
+
+void ResetFusedNetworkLimitForTesting() {
+    g_test_limit_set.store(false);
+    g_test_limit.store(0);
+}
+
+bool AboveFusedNetworkLimit(const LearnerNetworks& learner, const std::vector<NeuralOpRequest>& chains, uint64_t limit,
+                            FusedMlp::Plan& plan) {
+    if (limit == 0) return false;
+    // The largest work one network gets in one call, and every network that gets it
+    uint64_t largest = 0;
+    std::vector<size_t> which;
+    for (const FusedMlpCall& call : learner.calls) {
+        for (const size_t network : call.networks) {
+            if (network >= chains.size()) continue;
+            const uint64_t work = static_cast<uint64_t>(call.rows) * Weights(chains[network]);
+            if (work > largest) {
+                largest = work;
+                which = {network};
+            } else if (work == largest && std::find(which.begin(), which.end(), network) == which.end()) {
+                which.push_back(network);
+            }
+        }
+    }
+    if (largest <= limit) return false;
+    std::sort(which.begin(), which.end());
+    plan = FusedMlp::Plan{};
+    plan.launch = FusedMlp::Plan::Launch::ArrayFire;
+    plan.refused = which;
+    plan.refusal.reason = BackendFallbackReasonName(BackendFallbackReason::DenseChainAboveCeiling);
+    plan.refusal.text = Grouped(largest) + " rows x weights per call" + (which.size() > 1 ? " each" : "") +
+                        ", above the limit of " + Grouped(limit) + rl_device::kFusedNetworkLimitWords;
+    plan.detail = plan.refusal.text;
+    return true;
 }
 
 }  // namespace cyxwiz::rl

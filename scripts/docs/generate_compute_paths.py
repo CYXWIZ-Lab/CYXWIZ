@@ -58,7 +58,7 @@ FAMILIES = [
     ("PpoSample", "PPO sampling", "PPO sampling"),
     ("PpoLoss", "PPO loss", "the PPO loss"),
     ("PpoGae", "PPO advantages (GAE)", "PPO advantages (GAE)"),
-    ("DenseMatmul", "Dense layers of a model graph", "the Dense layers of a model graph"),
+    ("DenseMatmul", "Dense layers of a model (chains of them with their activations, in training)", "the Dense layers of a model"),
     ("EmbeddingIndexing", "Embedding", "embeddings"),
     ("AttentionNormalization", "Normalisation and the other attention forms", "normalisation and the other attention forms"),
     ("ConvolutionPooling", "Conv1D, Conv3D and pooling", "Conv1D, Conv3D and pooling"),
@@ -147,6 +147,10 @@ def reference_words(row: dict) -> str:
     if family == "FusedMlp":
         return (f"{r['input']} inputs, {r['layers']} hidden layers of {r['hidden']} (tanh), {r['output']} outputs, "
                 f"minibatch {r['batch']}")
+    if family == "DenseMatmul" and r["hidden"]:
+        hidden = "1 hidden layer" if r["layers"] == 1 else f"{r['layers']} hidden layers"
+        return (f"{r['input']} inputs, {hidden} of {r['hidden']} (ReLU), {r['output']} outputs, "
+                f"batch {r['batch']}, forward and backward")
     if family == "JointAdam":
         return f"{r['tensors']} tensors in one step"
     if family in ("PpoSample", "PpoLoss"):

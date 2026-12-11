@@ -831,6 +831,36 @@ void CheckTd3() {
             !cyxwiz::NeuralProviderRegistry::Instance().ListServing({cyxwiz::DeviceType::CUDA, 0}).empty();
         Check(cyxwiz::ForecastRLNetworks(rl, cyxwiz::DeviceType::CUDA, 0).fused == cuda_provider,
               "TD3's 256-unit actor and Q networks are expected fused on CUDA exactly when a provider serves CUDA");
+        {
+            // HalfCheetah's TD3 (17 observations, 6 actions, 400-300, batch
+            // 256): each critic 33,152,000 rows x weights per call, above the
+            // fused networks' size limit on CUDA, whether or not a provider
+            // serves it: ArrayFire by design, said without a refusal
+            auto cheetah = rl;
+            cheetah.observation_size = 17;
+            cheetah.policy_outputs = 6;
+            for (auto* layers : {&cheetah.policy_layers, &cheetah.q_layers}) {
+                int dense = 0;
+                for (auto& layer : *layers)
+                    if (layer.type == NodeType::Dense) layer.units = dense++ == 0 ? 400 : 300;
+            }
+            const auto forecast = cyxwiz::ForecastRLNetworks(cheetah, cyxwiz::DeviceType::CUDA, 0);
+            const auto [policy_units, q_units] = cyxwiz::RLNetworkUnits(cheetah);
+            const std::string advice =
+                cyxwiz::rl_device::CompileAdvice("CUDA", policy_units, q_units, forecast, true);
+            std::printf("Compile, TD3 17-400-300-6 at 256 on CUDA: %s\n", advice.c_str());
+            Check(forecast.above_limit && !forecast.fused && forecast.reason == "dense_chain_above_ceiling" &&
+                      forecast.why ==
+                          "critic, twin critic, target critic and twin target critic: 33,152,000 rows x weights per "
+                          "call each, above the limit of 20,000,000 under which the fused small-network kernels are "
+                          "faster than ArrayFire" &&
+                      advice.rfind("The networks run as ArrayFire operations on CUDA by design: " + forecast.why + ".",
+                                   0) == 0 &&
+                      advice.find("refuse") == std::string::npos && advice.find("Small networks") == std::string::npos,
+                  "a HalfCheetah-sized TD3 is above the size limit on CUDA, by design: " + advice);
+            Check(!cyxwiz::ForecastRLNetworks(cheetah, cyxwiz::DeviceType::CPU, 0).above_limit,
+                  "the CPU has no fused kernels, so no limit");
+        }
 
         g.At(id.ppo).parameters["action_noise"] = "none";
         g.At(id.ppo).parameters["action_noise_std"] = "0";  // moot without noise
@@ -925,10 +955,12 @@ void CheckTd3() {
         Check(config.rl && config.rl->td3.learning_starts == 10000 && config.rl->td3.action_noise,
               "the HalfCheetah preset's values compile:" + Issues(config));
         if (config.rl) {
-            const bool cuda_provider =
-                !cyxwiz::NeuralProviderRegistry::Instance().ListServing({cyxwiz::DeviceType::CUDA, 0}).empty();
-            Check(cyxwiz::ForecastRLNetworks(*config.rl, cyxwiz::DeviceType::CUDA, 0).fused == cuda_provider,
-                  "RL Zoo's 400-unit TD3 networks are expected fused on CUDA exactly when a provider serves CUDA");
+            // Each 400-400 critic is 41,472,000 rows x weights per call at
+            // 256 rows: above the fused networks' size limit, so ArrayFire
+            // on CUDA by design, whether or not a provider serves CUDA
+            const auto forecast = cyxwiz::ForecastRLNetworks(*config.rl, cyxwiz::DeviceType::CUDA, 0);
+            Check(forecast.above_limit && !forecast.fused && forecast.reason == "dense_chain_above_ceiling",
+                  "RL Zoo's 400-unit TD3 networks are above the size limit on CUDA: " + forecast.why);
         }
     }
     Check(gui::ResolveNodeTypeImportName("TD3") == NodeType::TD3, "a saved graph names the node TD3");

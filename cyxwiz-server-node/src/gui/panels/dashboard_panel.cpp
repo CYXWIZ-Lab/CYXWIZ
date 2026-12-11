@@ -34,7 +34,6 @@ namespace Colors {
     const ImVec4 SidebarBg = ImVec4(0.08f, 0.10f, 0.12f, 1.0f);
     const ImVec4 GraphBg = ImVec4(0.02f, 0.12f, 0.15f, 1.0f);
     const ImVec4 GraphLine = ImVec4(0.30f, 0.75f, 0.85f, 1.0f);
-    const ImVec4 GraphFill = ImVec4(0.15f, 0.45f, 0.55f, 0.5f);
     const ImVec4 Selected = ImVec4(0.15f, 0.35f, 0.45f, 1.0f);
     const ImVec4 Hover = ImVec4(0.12f, 0.25f, 0.35f, 1.0f);
     const ImVec4 TextPrimary = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);

@@ -2112,6 +2112,9 @@ void AddBackendPlacementReports(TrainingConfiguration& config) {
     // thread's ArrayFire state; the executable plan asks again for the device
     // the run binds.
     const NeuralDeviceTarget compile_target = RequestedRouteNeuralTarget();
+    // A sequential model's chains of Dense layers, fused where the registry
+    // names a provider for them (the run plans them the same way)
+    const DenseChainPlan dense_chains = PlanDenseChains(config, compile_target);
     for (size_t layer_index = 0; layer_index < config.layers.size(); ++layer_index) {
         const auto& layer = config.layers[layer_index];
         if (layer.type == gui::NodeType::PluginCustom) {
@@ -2129,6 +2132,13 @@ void AddBackendPlacementReports(TrainingConfiguration& config) {
                 ApplyProviderPlacement(placement, layer.type, compile_target,
                                        ProviderRequestsForLayer(config, layer_index, compile_target),
                                        LayerProviderShapesKnown(config, layer_index));
+                if (const DenseChain* chain = StampDenseChainPath(placement, config, dense_chains, layer_index,
+                                                                  compile_target.platform)) {
+                    placement.expected_backend = "native provider " + chain->provider_id;
+                    placement.fallback_backend = "ArrayFire";
+                    placement.status = BackendPlacementStatus::Gpu;
+                    placement.reason_code = BackendPlacementReason::NativeProviderSelected;
+                }
                 config.backend_placements.push_back(placement);
                 if (placement.status == BackendPlacementStatus::Cpu) {
                     AddIssue(config, IssueLevel::Warning,

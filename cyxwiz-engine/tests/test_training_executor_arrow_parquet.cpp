@@ -5028,6 +5028,8 @@ void TestTrainingTracePersistenceCoalescing() {
           "routine runtime events should be coalesced until the configured cadence");
 
     collector.RecordRuntimeEvent("Routine.Three", "third routine event");
+    // A routine write is made by the collector's writer thread.
+    collector.FlushPersistedTrace();
     Check(ReadPersistedTrainingTrace(trace_path).at("events").size() == 3,
           "the configured routine-event cadence should flush the latest snapshot");
 

@@ -29,6 +29,7 @@
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/sequential.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -372,6 +373,61 @@ void CheckCeilingPlans() {
 #endif
 }
 
+// The fused networks' size limit (rl/learner_networks.h), set by the test
+// between CartPole's two networks' minibatch calls (the policy's 1,146,880
+// rows x weights at 256 rows, the value network's 1,130,496): the run plans
+// its networks on ArrayFire from the start, by design, in the limit's words,
+// never "failed" and with no latch. Under Strict + path its plan is not
+// refused for them and its record keeps them on the expected path; on a GPU
+// Compile's forecast says the same words. A test's limit applies on every
+// device family, so this runs everywhere.
+void CheckSizeLimitPlans() {
+    auto config = CartPoleConfig(3);
+    config.total_timesteps = 2 * 8 * 32;
+    const RLTrainingConfiguration graph = CartPolePlanConfig(config, 8);
+    const NeuralDeviceTarget target = CaptureCurrentNeuralDeviceTarget();
+    const ExecutionDeviceContext context = CaptureCurrentExecutionDeviceContext(ExecutionPolicy::StrictPath);
+    rl::SetFusedNetworkLimitForTesting(1140000);
+    const auto outcome = Train("cyxwiz.builtin:CartPole-v1", 8, config, 1e9f, 3);
+    const rl_device::NetworkForecast forecast = ForecastRLNetworks(graph, target.platform, target.device_id);
+    const ExecutionPlacementPlan plan = BuildRLExecutionPlacementPlan(graph, context);
+    rl::ResetFusedNetworkLimitForTesting();
+    Check(outcome.ok && outcome.updates.size() == 2, "a run above the size limit trains: " + outcome.error);
+    if (outcome.updates.empty()) return;
+    const auto& last = outcome.updates.back();
+    std::printf("size limit 1,140,000: %s\n", last.compute_path.c_str());
+    const std::string words = "policy network: 1,146,880 rows x weights per call, above the limit of 1,140,000 under "
+                              "which the fused small-network kernels are faster than ArrayFire";
+    Check(outcome.updates.front().compute_path.rfind("ArrayFire operations (" + words + ")", 0) == 0 &&
+              last.compute_path.rfind("ArrayFire operations (" + words + ")", 0) == 0,
+          "from the first update on, the networks are on ArrayFire in the limit's words: " + last.compute_path);
+    Check(last.compute_path.find("failed") == std::string::npos &&
+              last.compute_path.find("turned off for this run") == std::string::npos,
+          "the limit is not a failure and latches nothing: " + last.compute_path);
+    Check(!last.compute_parts.empty() && last.compute_parts.front().reason == "dense_chain_above_ceiling" &&
+              last.compute_parts.front().provider_id.empty() && last.compute_parts.front().declined == 0,
+          "the networks' part carries the limit's reason, and no provider was asked: " +
+              (last.compute_parts.empty() ? std::string() : last.compute_parts.front().reason));
+    // The run's record, judged as a Strict + path run's at its end
+    const ComputePathRecord record = JoinComputePathRecord(plan, last.compute_parts, context, true);
+    const auto row = std::find_if(record.rows.begin(), record.rows.end(),
+                                  [](const ComputePathRecordRow& r) { return r.what == "networks"; });
+    std::printf("record: %s\n", ComputePathRecordLine(record).c_str());
+    Check(row != record.rows.end() && !row->deviation, "the networks' row is no deviation");
+    for (const auto& violation : ComputePathRecordViolations(record))
+        Check(violation.rfind("networks", 0) != 0, "the networks are no Strict + path violation: " + violation);
+    if (target.platform == DeviceType::CPU) return;  // ArrayFire is the CPU's path anyway
+    const auto entry = std::find_if(plan.entries.begin(), plan.entries.end(),
+                                    [](const BackendPlacementEntry& e) { return e.node_name == "networks"; });
+    Check(entry != plan.entries.end() && entry->path_reason == "dense_chain_above_ceiling" && !IsStrictPathBlocker(*entry),
+          "Strict + path does not refuse the run for its networks above the limit");
+    Check(row != record.rows.end() && row->size_limited && row->detail == words,
+          "the record keeps them within the path's design, with why: " +
+              (row == record.rows.end() ? std::string() : ComputePathRecordRowText(*row)));
+    Check(forecast.above_limit && forecast.why == words,
+          "Compile's forecast names the same network and size as the run: " + forecast.why);
+}
+
 // The values of a set of tensors, by name, read to the host
 std::map<std::string, std::vector<float>> Values(const std::map<std::string, Tensor>& tensors) {
     std::map<std::string, std::vector<float>> out;
@@ -561,6 +617,7 @@ int main(int argc, char** argv) {
     CheckCartPole();
     CheckFallbackMidRun();
     CheckCeilingPlans();
+    CheckSizeLimitPlans();
     if (argc > 1) CheckPendulum(std::filesystem::absolute(argv[1]));
     // Every joint Adam step the learner made had the tensor count the placement plan asks with
     if (cyxwiz::rl::JointAdamStepMismatchesForTesting() != 0) {

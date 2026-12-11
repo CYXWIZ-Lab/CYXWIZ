@@ -3,7 +3,9 @@
 // SequentialModel's Forward / Backward / GetGradients for every fused
 // activation and a spread of widths and row counts. Also: what FusedMlp
 // refuses (a layer it does not fuse, too wide, two activations in a row),
-// and the time of one forward + backward both ways.
+// and the time of one forward + backward both ways. A chain inside a larger
+// model (FusedMlp::PlanModules, a supervised model's Dense layers) gives the
+// model's forward, its layers' gradients and dX in one backward.
 //
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND names, wherever a provider
 // takes the networks (the NVIDIA provider on CUDA, the OpenCL provider on an
@@ -302,6 +304,146 @@ void CheckRefusals() {
     Check(!cyxwiz::FusedMlp::For(mish, why), "Mish is not fused: " + why);
 }
 
+// A chain inside a larger model (a supervised model's Dense layers between
+// other layers): modules [first, end) as one network. The model's own
+// ForwardModules / BackwardModules run the rest; the fused backward writes the
+// gradients into the chain's layers and returns dX in the same launch. The
+// result equals the model's Forward, Backward and GetGradients.
+cyxwiz::SequentialModel Surrounded() {
+    cyxwiz::SequentialModel m;
+    m.Add<cyxwiz::LinearModule>(12, 24, true);
+    m.Add<cyxwiz::MishModule>();                  // not fused: the chain starts after it
+    m.Add<cyxwiz::LinearModule>(24, 32, true);    // module 2: the chain
+    m.Add<cyxwiz::GELUModule>();
+    m.Add<cyxwiz::LinearModule>(32, 16, true);
+    m.Add<cyxwiz::LeakyReLUModule>(0.1f);
+    m.Add<cyxwiz::LinearModule>(16, 5, true);     // module 6: its end
+    m.Add<cyxwiz::SigmoidModule>();               // fusable, left outside the range
+    return m;
+}
+
+void CheckModuleRanges(bool provider) {
+    // The whole model in modules ranges is the model's own pass, exactly
+    {
+        auto a = Surrounded(), b = Surrounded();
+        b.SetParameters(a.GetParameters());
+        a.SetTraining(true);
+        b.SetTraining(true);
+        const auto x = Random({7, 12}, 61), dy = Random({7, 5}, 62);
+        const auto ya = a.Forward(x);
+        const auto yb = b.ForwardModules(b.ForwardModules(x, 0, 3), 3, b.Size());
+        Check(Difference(yb, ya) == 0.0, "ForwardModules in two ranges is Forward");
+        const auto da = a.Backward(dy);
+        const auto db = b.BackwardModules(b.BackwardModules(dy, 3, b.Size()), 0, 3);
+        Check(Difference(db, da) == 0.0, "BackwardModules in two ranges is Backward");
+        double gd = 0.0;
+        const auto gb = b.GetGradients();
+        for (const auto& [name, g] : a.GetGradients())
+            gd = gb.count(name) ? std::max(gd, Difference(gb.at(name), g)) : 1.0;
+        Check(gd == 0.0, "and leaves the same gradients");
+    }
+    auto model = Surrounded();
+    cyxwiz::NeuralOpRequest chain;
+    std::string why;
+    Check(cyxwiz::FusedMlp::DescribeChain(model, 2, 7, chain, why) && chain.mlp_layers == 3 &&
+              chain.mlp_widths[0] == 24 && chain.mlp_widths[3] == 5 &&
+              chain.mlp_activations[0] == cyxwiz::NeuralActivation::Gelu &&
+              chain.mlp_activations[1] == cyxwiz::NeuralActivation::LeakyRelu &&
+              chain.mlp_activations[2] == cyxwiz::NeuralActivation::None && chain.mlp_negative_slope == 0.1f,
+          "modules 2-6 are the chain 24-32-16-5 (GELU, Leaky ReLU 0.1): " + why);
+    Check(!cyxwiz::FusedMlp::DescribeChain(model, 1, 7, chain, why) && why.find("not a Dense layer") != std::string::npos,
+          "a range that starts on Mish is not a chain: " + why);
+    Check(!cyxwiz::FusedMlp::DescribeChain(model, 3, 7, chain, why) &&
+              why.find("activation without a Dense") != std::string::npos,
+          "a range that starts on an activation is not a chain: " + why);
+    Check(!cyxwiz::FusedMlp::DescribeChain(model, 6, 9, chain, why), "a range past the model is refused: " + why);
+
+    cyxwiz::FusedMlpCall forward;
+    forward.networks = {0};
+    forward.rows = 19;
+    forward.keep = true;
+    cyxwiz::FusedMlpCall backward = forward;
+    backward.op = cyxwiz::NeuralOp::MlpBackward;
+    backward.input_gradient = true;
+    cyxwiz::FusedMlp::Planned planned = cyxwiz::FusedMlp::PlanModules(model, 2, 7, {forward, backward});
+    Check(planned.networks.empty() != provider,
+          "a provider takes the chain inside the model where it takes networks: " + planned.plan.refusal.text);
+    if (planned.networks.empty()) return;
+
+    // The model's own pass, on a copy with the same parameters
+    auto reference = Surrounded();
+    reference.SetParameters(model.GetParameters());
+    model.SetTraining(true);
+    reference.SetTraining(true);
+    const auto x = Random({19, 12}, 63), dy = Random({19, 5}, 64);
+    const auto want = reference.Forward(x);
+    const auto want_dx = reference.Backward(dy);
+    const auto want_grads = reference.GetGradients();
+
+    cyxwiz::FusedMlp& fused = *planned.networks.front();
+    const auto h = model.ForwardModules(x, 0, 2);
+    const auto got = model.ForwardModules(fused.Forward(h, true), 7, model.Size());
+    Check(Difference(got, want) < 1e-5, "a chain inside the model: forward differs by " +
+                                            std::to_string(Difference(got, want)));
+    Check(Difference(fused.KeptInput(), h) == 0.0, "the fused forward keeps the input it read");
+    const auto g = model.BackwardModules(dy, 7, model.Size());
+    const auto chain_dx = fused.BackwardIntoLayers(g, true);
+    const auto got_dx = model.BackwardModules(chain_dx, 0, 2);
+    const double xd = Difference(got_dx, want_dx);
+    Check(xd < 1e-4, "a chain inside the model: dX differs by " + std::to_string(xd));
+    const auto got_grads = model.GetGradients();
+    double gd = 0.0;
+    for (const auto& [name, grad] : want_grads)
+        gd = got_grads.count(name) ? std::max(gd, Difference(got_grads.at(name), grad)) : 1.0;
+    Check(gd < 1e-4 && got_grads.size() == want_grads.size(),
+          "a chain inside the model: every layer's gradients (the chain's set by the fused backward) differ by " +
+              std::to_string(gd));
+    std::printf("chain inside a model 12-24 | 24-32-16-5 | x19: forward %.2g, dX %.2g, gradients %.2g\n",
+                Difference(got, want), xd, gd);
+
+    // A chain at the model's input: the backward's gradients without dX
+    auto front = Chain(6, {20, 9}, 3, Activations()[1].add);
+    auto front_reference = Chain(6, {20, 9}, 3, Activations()[1].add);
+    front_reference.SetParameters(front.GetParameters());
+    front.SetTraining(true);
+    front_reference.SetTraining(true);
+    backward.input_gradient = false;
+    forward.rows = 11;
+    backward.rows = 11;
+    planned = cyxwiz::FusedMlp::PlanModules(front, 0, front.Size(), {forward, backward});
+    Check(!planned.networks.empty(), "a whole model planned as a range: " + planned.plan.refusal.text);
+    if (planned.networks.empty()) return;
+    const auto fx = Random({11, 6}, 65), fdy = Random({11, 3}, 66);
+    front_reference.Forward(fx);
+    front_reference.Backward(fdy);
+    planned.networks.front()->Forward(fx, true);
+    const auto none = planned.networks.front()->BackwardIntoLayers(fdy, false);
+    Check(none.Shape().empty(), "no dX when it is not asked for");
+    gd = 0.0;
+    const auto fg = front.GetGradients();
+    for (const auto& [name, grad] : front_reference.GetGradients())
+        gd = fg.count(name) ? std::max(gd, Difference(fg.at(name), grad)) : 1.0;
+    Check(gd < 1e-4, "the gradients without dX differ by " + std::to_string(gd));
+}
+
+// The gradient setter keeps the layer's shapes
+void CheckGradientSetter() {
+    cyxwiz::LinearModule linear(3, 2, true);
+    bool refused = false;
+    try {
+        linear.SetGradients(Random({3, 2}, 71), Random({2}, 72));
+    } catch (const std::invalid_argument&) {
+        refused = true;
+    }
+    Check(refused, "SetGradients refuses a weight gradient of the wrong shape");
+    const auto w = Random({2, 3}, 73), b = Random({2}, 74);
+    linear.SetGradients(w, b);
+    const auto grads = linear.GetGradients();
+    Check(grads.count("weight") && Difference(grads.at("weight"), w) == 0.0 && grads.count("bias") &&
+              Difference(grads.at("bias"), b) == 0.0,
+          "GetGradients reports what SetGradients set");
+}
+
 // One forward + backward, both ways (the time includes reading one value back)
 void Time(const char* what, size_t inputs, const std::vector<size_t>& hidden, size_t outputs, size_t rows) {
     auto model = Chain(inputs, hidden, outputs, Activations()[0].add);
@@ -447,6 +589,7 @@ int main(int argc, char** argv) {
     // The refusals first: their declined probes (a 600-unit layer) are the
     // point of the check, not calls off the required path
     CheckRefusals();
+    CheckGradientSetter();
     // Every provider call below, for CYXWIZ_EXPECT_PATH
     const cyxwiz::NeuralDispatchTally tally;
     // Each op on its own: FusedMlp takes a network only when one provider
@@ -470,6 +613,7 @@ int main(int argc, char** argv) {
         const OpenclMlpCeilingOverride no_ceiling(0);
 #endif
         CheckParity();
+        CheckModuleRanges(true);
         CheckViews();
         CheckPairs();
         Time("CartPole policy 4-64-64-2 x8", 4, {64, 64}, 2, 8);
@@ -480,6 +624,7 @@ int main(int argc, char** argv) {
         TimePair("HalfCheetah pair x1", 17, 256, 6, 1);
         TimePair("HalfCheetah pair x64", 17, 256, 6, 64);
     } else {
+        CheckModuleRanges(false);  // the ranges themselves, and the refusal
         std::printf("fused comparison not run: %s\n", why.c_str());
     }
     const std::string required = cyxwiz::test::RequiredProvider(expected, cyxwiz::GpuOperationFamily::FusedMlp, platform);

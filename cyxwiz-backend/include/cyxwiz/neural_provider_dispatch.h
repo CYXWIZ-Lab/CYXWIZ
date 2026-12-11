@@ -99,13 +99,17 @@ CYXWIZ_API NeuralOpRequest AttentionProviderRequest(NeuralOp op, const NeuralDev
 // never classed as another family's.
 CYXWIZ_API std::optional<GpuOperationFamily> NeuralOpFamily(NeuralOp op);
 // The provider ops of a family, forward before backward; empty for a family
-// no provider op exists for (a graph's Dense layers, the losses, ...).
+// no provider op of its own exists for (the losses, ...). A model's Dense
+// layers (DenseMatmul) have none of their own: where a provider runs a chain
+// of them, it runs the fused MLP's ops (NeuralOpFamily: FusedMlp).
 CYXWIZ_API std::vector<NeuralOp> NeuralOpsOfFamily(GpuOperationFamily family);
 // The provider requests of an entry's reference request on `target`, one per
 // op of its family, built as the layers and the learners build theirs:
 // device-resident Float32 for attention, Conv2D, the fused MLP (two hidden
-// tanh layers and a plain output layer), the joint Adam step and PPO's ops
-// (a continuous policy); host-staged for the recurrent ops (RNN with tanh).
+// tanh layers and a plain output layer), a model's Dense chain (ReLU, the
+// forward kept and the backward with both gradients), the joint Adam step and
+// PPO's ops (a continuous policy); host-staged for the recurrent ops (RNN
+// with tanh).
 // Empty when the entry has no reference request or its family no provider op.
 CYXWIZ_API std::vector<NeuralOpRequest> ReferenceProviderRequests(const DeclaredComputePath& entry,
                                                                   const NeuralDeviceTarget& target);

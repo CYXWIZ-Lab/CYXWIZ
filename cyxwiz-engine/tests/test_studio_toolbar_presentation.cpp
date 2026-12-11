@@ -131,6 +131,11 @@ int main() {
     Check(TrainingRunText(0, 10, false, true, false) == "Waiting for the GPU" &&
               TrainingRunText(0, 10, false, true, true) == "Waiting",
           "a run waiting for the GPU");
+    // The button beside Stop
+    Check(RunControlFor(false, false) == RunControl::Pause, "a running run offers Pause");
+    Check(RunControlFor(true, false) == RunControl::Resume, "a paused run offers Resume");
+    Check(RunControlFor(false, true) == RunControl::None, "a run waiting for the GPU offers only Stop");
+    Check(RunControlFor(true, true) == RunControl::Resume, "a run paused before its wait keeps Resume");
     Check(CompactRunText("PPO update 196" + dot + "50,176 steps" + dot + "CUDA") == "Update 196" &&
               CompactRunText("PPO waiting for the GPU") == "Waiting" && CompactRunText("Epoch 3 / 5") == "Epoch 3 / 5",
           "a PPO line shortened to its state");

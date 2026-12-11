@@ -613,7 +613,6 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     std::weak_ptr<cyxwiz::TrainingPlotPanel> plot_panel,
     std::function<void(bool)> node_editor_callback,
     GraphTrainingDispatch dispatch,
-    cyxwiz::MaterializationMemoryPolicy materialization_memory_policy,
     std::optional<cyxwiz::PipelineOperatorProgress>
         materialization_preflight_evidence,
     std::filesystem::path project_root,
@@ -784,7 +783,6 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
          batch_size,
          cache_config = materialization_cache_config,
          rebuild_requested,
-         materialization_memory_policy,
          materialization_preflight_evidence =
              std::move(materialization_preflight_evidence),
          plot_panel,

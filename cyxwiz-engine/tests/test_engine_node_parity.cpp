@@ -156,7 +156,7 @@ int main() {
             [&finished](bool training) {
                 if (!training) finished = true;
             },
-            gui::MakeEngineGraphTrainingDispatch(registry, tm), {},
+            gui::MakeEngineGraphTrainingDispatch(registry, tm),
             preflight.estimate_available ? std::make_optional(preflight.evidence) : std::nullopt, work);
         Check(launch.started, "Engine launch started " + launch.error_message);
         Check(WaitFor([&] { return finished.load() && !tm.IsTrainingActive(); }, std::chrono::minutes(3)),

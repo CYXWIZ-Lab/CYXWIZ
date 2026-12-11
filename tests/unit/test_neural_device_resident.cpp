@@ -1793,6 +1793,276 @@ TEST_CASE("A supervised model's Dense layers on a provider beside ArrayFire", "[
     });
 }
 
+namespace {
+
+// An off-policy learner's network: Dense + ReLU, in -> h1 -> h2 -> out
+cyxwiz::SequentialModel ReluNetwork(size_t in, size_t h1, size_t h2, size_t out) {
+    cyxwiz::SequentialModel m;
+    m.Add<cyxwiz::LinearModule>(in, h1, true);
+    m.Add<cyxwiz::ReLUModule>();
+    m.Add<cyxwiz::LinearModule>(h1, h2, true);
+    m.Add<cyxwiz::ReLUModule>();
+    m.Add<cyxwiz::LinearModule>(h2, out, true);
+    m.SetTraining(true);
+    return m;
+}
+
+// `host` as a tensor that lives on the device only (a replay buffer's batch)
+cyxwiz::Tensor OnDevice(const cyxwiz::Tensor& host) {
+    return cyxwiz::Tensor::FromArrayRowMajor2D(host.GetArrayRowMajor2D());
+}
+
+}  // namespace
+
+// The reinforcement learning learners' network calls on a provider beside
+// ArrayFire, hidden from ordinary runs: cyxwiz-tests "[rl_cost]". SAC's and
+// TD3's networks at HalfCheetah's sizes (17 observations, 6 actions): an actor
+// 17-h1-h2-12 (SAC: a mean and a log std per action) and two critics
+// 23-h1-h2-1 ([observation | action]), with ReLU. Each call as the learner
+// sends it on the fused kernels (learner_networks.h: a pair's two networks in
+// one launch, a critic's input gradient alone) against the same networks'
+// layers as the learner runs them on ArrayFire. The inputs live on the device,
+// as the replay buffer's batches do. Each line gives the work of one critic
+// (rows times the sum over its layers of inputs times units) and of the call.
+// Each size ends with a whole update's network calls as SAC sends them, and
+// as TD3 sends them over two updates (its actor every second one).
+TEST_CASE("The reinforcement learning networks on a provider beside ArrayFire", "[.][rl_cost]") {
+    ForEachMeasuredRoute([](const std::string& route) {
+        struct Shape {
+            size_t h1, h2;
+            std::vector<size_t> rows;
+        };
+        const std::vector<Shape> shapes{{64, 64, {100, 256}},    {128, 128, {100, 256}}, {200, 200, {100, 256}},
+                                        {256, 256, {100, 256, 512}}, {300, 300, {100, 256}}, {350, 300, {100, 256}},
+                                        {400, 300, {100, 256}},   {512, 512, {100, 256}}};
+        constexpr size_t kObservations = 17, kActions = 6;
+        constexpr size_t kCriticIn = kObservations + kActions;
+        constexpr double kBudgetMs = 400.0;
+        for (const Shape& shape : shapes) {
+            cyxwiz::SequentialModel actor = ReluNetwork(kObservations, shape.h1, shape.h2, 2 * kActions);
+            cyxwiz::SequentialModel q1 = ReluNetwork(kCriticIn, shape.h1, shape.h2, 1);
+            cyxwiz::SequentialModel q2 = ReluNetwork(kCriticIn, shape.h1, shape.h2, 1);
+            cyxwiz::SequentialModel q1_target = ReluNetwork(kCriticIn, shape.h1, shape.h2, 1);
+            cyxwiz::SequentialModel q2_target = ReluNetwork(kCriticIn, shape.h1, shape.h2, 1);
+            q1_target.SetTraining(false);
+            q2_target.SetTraining(false);
+            std::string why;
+            auto fa = cyxwiz::FusedMlp::For(actor, why);
+            auto f1 = fa ? cyxwiz::FusedMlp::For(q1, why) : nullptr;
+            auto f2 = f1 ? cyxwiz::FusedMlp::For(q2, why) : nullptr;
+            auto f1t = f2 ? cyxwiz::FusedMlp::For(q1_target, why) : nullptr;
+            auto f2t = f1t ? cyxwiz::FusedMlp::For(q2_target, why) : nullptr;
+            if (!f2t) {
+                WARN(route << ": no provider runs " << shape.h1 << "-" << shape.h2 << " (" << why << "); not measured");
+                continue;
+            }
+            const size_t critic_weights = kCriticIn * shape.h1 + shape.h1 * shape.h2 + shape.h2;
+            const std::string layers = std::to_string(shape.h1) + "-" + std::to_string(shape.h2);
+            char compared[64];
+            for (const size_t rows : shape.rows) {
+                const std::string sized = layers + ", " + std::to_string(rows) + " rows (critic work " +
+                                          std::to_string(rows * critic_weights) + ", pair " +
+                                          std::to_string(2 * rows * critic_weights) + ")";
+                const cyxwiz::Tensor obs = OnDevice(HostNormal({rows, kObservations}, 91, 1.0f));
+                const cyxwiz::Tensor critic_x = OnDevice(HostNormal({rows, kCriticIn}, 92, 1.0f));
+                const cyxwiz::Tensor dq1 = OnDevice(HostNormal({rows, 1}, 93, 0.1f));
+                const cyxwiz::Tensor dq2 = OnDevice(HostNormal({rows, 1}, 94, 0.1f));
+                const cyxwiz::Tensor da = OnDevice(HostNormal({rows, 2 * kActions}, 95, 0.1f));
+
+                // The critics' pair kept and both backwards: the results first
+                const auto pair_update_fused = [&]() {
+                    cyxwiz::FusedMlp::ForwardPair(*f1, *f2, critic_x, true);
+                    return cyxwiz::FusedMlp::BackwardPair(*f1, dq1, *f2, dq2);
+                };
+                const auto pair_update_layers = [&]() {
+                    q1.Forward(critic_x);
+                    q2.Forward(critic_x);
+                    q1.Backward(dq1);
+                    auto g1 = q1.GetGradients();
+                    q2.Backward(dq2);
+                    return std::make_pair(std::move(g1), q2.GetGradients());
+                };
+                {
+                    const auto got = pair_update_fused();
+                    std::pair<std::map<std::string, cyxwiz::Tensor>, std::map<std::string, cyxwiz::Tensor>> want;
+                    OnArrayFire([&]() { want = pair_update_layers(); });
+                    const double difference = std::max(GradientsDifference(got.first, want.first),
+                                                       GradientsDifference(got.second, want.second));
+                    INFO(route << " " << sized << " critics' gradients differ by " << difference);
+                    CHECK(difference < 1e-4);
+                    std::snprintf(compared, sizeof(compared), "gradients differ by %.2g", difference);
+                }
+                ReportCost(route, sized + ", critics' pair kept + backward",
+                           MillisecondsEach([&]() { pair_update_fused(); }, true, kBudgetMs),
+                           MillisecondsEach([&]() { pair_update_layers(); }, false, kBudgetMs), compared);
+
+                // The target critics' pair, nothing kept
+                ReportCost(route, sized + ", target critics' pair forward",
+                           MillisecondsEach([&]() { cyxwiz::FusedMlp::ForwardPair(*f1t, *f2t, critic_x, false); },
+                                            true, kBudgetMs),
+                           MillisecondsEach(
+                               [&]() {
+                                   q1_target.Forward(critic_x);
+                                   q2_target.Forward(critic_x);
+                               },
+                               false, kBudgetMs),
+                           "-");
+
+                // SAC's actor loss: the critics' pair kept, their input's gradients
+                const auto pair_input_fused = [&]() {
+                    cyxwiz::FusedMlp::ForwardPair(*f1, *f2, critic_x, true);
+                    return cyxwiz::FusedMlp::InputGradientPair(*f1, dq1, *f2, dq2);
+                };
+                const auto pair_input_layers = [&]() {
+                    q1.Forward(critic_x);
+                    q2.Forward(critic_x);
+                    cyxwiz::Tensor g1 = q1.Backward(dq1);
+                    return std::make_pair(std::move(g1), q2.Backward(dq2));
+                };
+                {
+                    const auto got = pair_input_fused();
+                    std::pair<cyxwiz::Tensor, cyxwiz::Tensor> want;
+                    OnArrayFire([&]() { want = pair_input_layers(); });
+                    const double difference =
+                        std::max(RelativeDifference(HostValues(got.first), HostValues(want.first)),
+                                 RelativeDifference(HostValues(got.second), HostValues(want.second)));
+                    INFO(route << " " << sized << " critics' input gradients differ by " << difference);
+                    CHECK(difference < 1e-4);
+                    std::snprintf(compared, sizeof(compared), "input gradients differ by %.2g", difference);
+                }
+                ReportCost(route, sized + ", critics' pair kept + input gradient",
+                           MillisecondsEach([&]() { pair_input_fused(); }, true, kBudgetMs),
+                           MillisecondsEach([&]() { pair_input_layers(); }, false, kBudgetMs), compared);
+
+                // TD3's actor loss: one critic kept, its input's gradient
+                ReportCost(route, sized + ", one critic kept + input gradient",
+                           MillisecondsEach(
+                               [&]() {
+                                   f1->Forward(critic_x, true);
+                                   f1->InputGradient(dq1);
+                               },
+                               true, kBudgetMs),
+                           MillisecondsEach(
+                               [&]() {
+                                   q1.Forward(critic_x);
+                                   q1.Backward(dq1);
+                               },
+                               false, kBudgetMs),
+                           "-");
+
+                // One critic kept and its backward: a pair's half, to see how a pair's cost adds up
+                ReportCost(route, sized + ", one critic kept + backward",
+                           MillisecondsEach(
+                               [&]() {
+                                   f1->Forward(critic_x, true);
+                                   f1->Backward(dq1);
+                               },
+                               true, kBudgetMs),
+                           MillisecondsEach(
+                               [&]() {
+                                   q1.Forward(critic_x);
+                                   q1.Backward(dq1);
+                                   q1.GetGradients();
+                               },
+                               false, kBudgetMs),
+                           "-");
+
+                // The actor kept and its backward
+                ReportCost(route, sized + ", actor kept + backward",
+                           MillisecondsEach(
+                               [&]() {
+                                   fa->Forward(obs, true);
+                                   fa->Backward(da);
+                               },
+                               true, kBudgetMs),
+                           MillisecondsEach(
+                               [&]() {
+                                   actor.Forward(obs);
+                                   actor.Backward(da);
+                                   actor.GetGradients();
+                               },
+                               false, kBudgetMs),
+                           "-");
+
+                // A whole SAC update's network calls (SacNetworkCalls): the
+                // actor on the next observations, the target critics, the
+                // critics kept and backward, the actor kept, the critics kept
+                // with their input's gradient, the actor's backward
+                const auto sac_fused = [&]() {
+                    fa->Forward(obs, false);
+                    cyxwiz::FusedMlp::ForwardPair(*f1t, *f2t, critic_x, false);
+                    cyxwiz::FusedMlp::ForwardPair(*f1, *f2, critic_x, true);
+                    cyxwiz::FusedMlp::BackwardPair(*f1, dq1, *f2, dq2);
+                    fa->Forward(obs, true);
+                    cyxwiz::FusedMlp::ForwardPair(*f1, *f2, critic_x, true);
+                    cyxwiz::FusedMlp::InputGradientPair(*f1, dq1, *f2, dq2);
+                    fa->Backward(da);
+                };
+                const auto sac_layers = [&]() {
+                    actor.Forward(obs);
+                    q1_target.Forward(critic_x);
+                    q2_target.Forward(critic_x);
+                    q1.Forward(critic_x);
+                    q2.Forward(critic_x);
+                    q1.Backward(dq1);
+                    q1.GetGradients();
+                    q2.Backward(dq2);
+                    q2.GetGradients();
+                    actor.Forward(obs);
+                    q1.Forward(critic_x);
+                    q2.Forward(critic_x);
+                    q1.Backward(dq1);
+                    q2.Backward(dq2);
+                    actor.Backward(da);
+                    actor.GetGradients();
+                };
+                ReportCost(route, sized + ", SAC update", MillisecondsEach(sac_fused, true, kBudgetMs),
+                           MillisecondsEach(sac_layers, false, kBudgetMs), "-");
+
+                // Two TD3 updates' network calls (Td3NetworkCalls): each the
+                // target actor, the target critics, the critics kept and
+                // backward; the second also the actor kept, the first critic
+                // kept with its input's gradient, the actor's backward. Per update.
+                const auto td3_fused = [&]() {
+                    for (int update = 0; update < 2; ++update) {
+                        fa->Forward(obs, false);
+                        cyxwiz::FusedMlp::ForwardPair(*f1t, *f2t, critic_x, false);
+                        cyxwiz::FusedMlp::ForwardPair(*f1, *f2, critic_x, true);
+                        cyxwiz::FusedMlp::BackwardPair(*f1, dq1, *f2, dq2);
+                    }
+                    fa->Forward(obs, true);
+                    f1->Forward(critic_x, true);
+                    f1->InputGradient(dq1);
+                    fa->Backward(da);
+                };
+                const auto td3_layers = [&]() {
+                    for (int update = 0; update < 2; ++update) {
+                        actor.Forward(obs);
+                        q1_target.Forward(critic_x);
+                        q2_target.Forward(critic_x);
+                        q1.Forward(critic_x);
+                        q2.Forward(critic_x);
+                        q1.Backward(dq1);
+                        q1.GetGradients();
+                        q2.Backward(dq2);
+                        q2.GetGradients();
+                    }
+                    actor.Forward(obs);
+                    q1.Forward(critic_x);
+                    q1.Backward(dq1);
+                    actor.Backward(da);
+                    actor.GetGradients();
+                };
+                auto td3_on_provider = MillisecondsEach(td3_fused, true, kBudgetMs);
+                auto td3_on_arrayfire = MillisecondsEach(td3_layers, false, kBudgetMs);
+                td3_on_provider.first /= 2.0;
+                td3_on_arrayfire.first /= 2.0;
+                ReportCost(route, sized + ", TD3 update", td3_on_provider, td3_on_arrayfire, "-");
+            }
+        }
+    });
+}
+
 // Where ArrayFire's Conv2D spends its time, hidden from ordinary runs:
 //   cyxwiz-tests "[conv_stages]"
 // The whole layer (forward + backward) on each GPU route, and on OpenCL, with

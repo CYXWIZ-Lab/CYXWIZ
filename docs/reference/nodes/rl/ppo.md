@@ -17,7 +17,7 @@ related:
 
 Proximal Policy Optimization: trains the policy and value layers on the environment.
 
-Stable-Baselines3's PPO: collects steps per copy from every copy, estimates advantages with GAE, then updates both networks for several epochs of minibatches with the clipped objective (Adam, eps 1e-5). Optionally normalises observations and rewards as VecNormalize does. The defaults are SB3's; Tuned for loads RL Zoo's values for the environment. Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks, its Adam step or one of PPO's steps (sampling, loss, advantages) would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations run on ArrayFire by design and are not refused.
+Stable-Baselines3's PPO: collects steps per copy from every copy, estimates advantages with GAE, then updates both networks for several epochs of minibatches with the clipped objective (Adam, eps 1e-5). Optionally normalises observations and rewards as VecNormalize does. The defaults are SB3's; Tuned for loads RL Zoo's values for the environment. Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks, its Adam step or one of PPO's steps (sampling, loss, advantages) would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations, and networks whose calls are above the fused kernels' size limit (where ArrayFire is faster), run on ArrayFire by design and are not refused.
 
 | | |
 | --- | --- |

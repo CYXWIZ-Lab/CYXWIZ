@@ -2798,13 +2798,17 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"dense", "linear", "fc"}, 0, false,
         "Linear projection over the final input dimension",
         "Maps input features to a configurable output width. Add a separate "
-        "activation node when nonlinear behavior is required.",
+        "activation node when nonlinear behavior is required. In training on a "
+        "CUDA GPU with the NVIDIA provider, Dense layers that follow each other "
+        "(with the activation after each) run as one fused call; Compile says "
+        "which do and why the others do not.",
         "",
         {{"Input", PinType::Tensor, true,
           "Input features [batch, in_features]. Flatten higher-rank inputs first."}},
         {{"Output", PinType::Tensor, true,
           "Linear projection [batch, units]."}},
-        {{"units", "int", "64", "Number of output features", {}, "1-1048576",
+        {{"units", "int", "64", "Number of output features. Up to 512 (and an input up to 1,024 wide) "
+          "for the fused Dense chains on CUDA; a wider layer runs on ArrayFire", {}, "1-1048576",
           "Output Units", "Layer", true, false}},
         NodeImplementationStatus::Implemented});
 
@@ -4847,7 +4851,7 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         "updates both networks for several epochs of minibatches with the clipped objective (Adam, eps 1e-5). "
         "Optionally normalises observations and rewards as VecNormalize does. The defaults are SB3's; "
         "Tuned for loads RL Zoo's values for the environment. "
-        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks, its Adam step or one of PPO's steps (sampling, loss, advantages) would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations run on ArrayFire by design and are not refused.",
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks, its Adam step or one of PPO's steps (sampling, loss, advantages) would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations, and networks whose calls are above the fused kernels' size limit (where ArrayFire is faster), run on ArrayFire by design and are not refused.",
         "Environment -> ... -> Policy Head / Value Head -> PPO",
         {{"Policy", PinType::Tensor, true, "From the Policy Head."},
          {"Environment", PinType::Environment, true, "From the Environment's Environment pin."},
@@ -4920,7 +4924,7 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         "device, and after the random steps first updates the twin Q networks, the policy (a tanh-squashed "
         "Gaussian) and the entropy weight from minibatches drawn from it, with Polyak-averaged target Q networks. "
         "The defaults are SB3's; Tuned for loads RL Zoo's values for the environment. "
-        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations run on ArrayFire by design and are not refused.",
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations, and networks whose calls are above the fused kernels' size limit (where ArrayFire is faster), run on ArrayFire by design and are not refused.",
         "Environment -> ... -> Policy Head / Q Head -> SAC",
         {{"Policy", PinType::Tensor, true, "From the Policy Head."},
          {"Environment", PinType::Environment, true, "From the Environment's Environment pin."},
@@ -4962,7 +4966,7 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         "action) every Policy every steps from minibatches drawn from it, with Polyak-averaged target networks "
         "and smoothed target actions. It explores with Gaussian noise on its actions. The defaults are SB3's "
         "except the noise (RL Zoo's 0.1); Tuned for loads RL Zoo's values for the environment. "
-        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations run on ArrayFire by design and are not refused.",
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations, and networks whose calls are above the fused kernels' size limit (where ArrayFire is faster), run on ArrayFire by design and are not refused.",
         "Environment -> ... -> Policy Head / Q Head -> TD3",
         {{"Policy", PinType::Tensor, true, "From the Policy Head."},
          {"Environment", PinType::Environment, true, "From the Environment's Environment pin."},
@@ -5002,7 +5006,7 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         "highest Q value; while training it picks at random a share of the time (epsilon), falling from Start to "
         "End over the first part of the run. The defaults are SB3's; Tuned for loads RL Zoo's values for the "
         "environment. "
-        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations run on ArrayFire by design and are not refused.",
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations, and networks whose calls are above the fused kernels' size limit (where ArrayFire is faster), run on ArrayFire by design and are not refused.",
         "Environment -> ... -> Q Head -> DQN",
         {{"Q", PinType::Tensor, true, "From the Q Head."},
          {"Environment", PinType::Environment, true, "From the Environment's Environment pin."}},

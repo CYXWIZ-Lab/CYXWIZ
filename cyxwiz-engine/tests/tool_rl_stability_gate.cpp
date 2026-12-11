@@ -51,6 +51,13 @@
 // providers off (the networks run as ArrayFire operations) for comparisons:
 // that run is Strict, not Strict + path, and its record shows the deviation;
 // CYXWIZ_GATE_STEPS=<n> caps the run at n steps for measurements.
+// For measurements of the fused networks against ArrayFire (the Adam step and
+// everything else on their usual path, Strict + path kept):
+// CYXWIZ_GATE_NETWORK_LIMIT=<n> sets the fused networks' size limit
+// (rl/learner_networks.h) to n rows x weights on every device family (0: none,
+// every network fused; 1: every network on ArrayFire);
+// CYXWIZ_GATE_LAYERS=<h1>,<h2> and CYXWIZ_GATE_BATCH=<n> change both
+// networks' two hidden layers and the batch.
 // CYXWIZ_EXPECT_PATH=nvidia|opencl|oneapi|<provider id> requires the path the
 // gate measures (computation_truth/expected_compute_path.h): the run FAILS,
 // naming the op and the reason, when its networks, its Adam step or one of
@@ -68,6 +75,7 @@
 #include "../src/core/execution_device_preferences.h"
 #include "../src/core/graph_compiler.h"
 #include <cyxwiz/neural_provider.h>
+#include "../src/core/rl/learner_networks.h"
 #include "../src/core/rl/rl_reference.h"
 #include "../src/core/rl/rl_training_run.h"
 #include "../src/core/rl_graph_compile.h"
@@ -85,6 +93,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -241,6 +250,9 @@ int main(int argc, char** argv) {
     // CYXWIZ_GATE_NO_PROVIDERS=1: no neural provider (the networks as ArrayFire operations), to compare
     if (const char* off = std::getenv("CYXWIZ_GATE_NO_PROVIDERS"); off && off[0] == '1')
         cyxwiz::SetNeuralProvidersDisabledForTesting(true);
+    // CYXWIZ_GATE_NETWORK_LIMIT=<n>: the fused networks' size limit, for measurements (not the gate)
+    if (const char* limit = std::getenv("CYXWIZ_GATE_NETWORK_LIMIT"); limit && limit[0] != '\0')
+        cyxwiz::rl::SetFusedNetworkLimitForTesting(std::strtoull(limit, nullptr, 10));
     // The learner's gate tasks, targets and budgets are its reference file's
     const std::string learner_name = sac ? "SAC" : td3 ? "TD3" : dqn ? "DQN" : "PPO";
     const std::string reference_file =
@@ -339,6 +351,15 @@ int main(int argc, char** argv) {
     const char* step_cap = std::getenv("CYXWIZ_GATE_STEPS");
     const bool capped = step_cap && std::atoll(step_cap) > 0;
     if (capped) g.At(id.ppo).parameters["total_timesteps"] = step_cap;
+    // CYXWIZ_GATE_LAYERS=<h1>,<h2> and CYXWIZ_GATE_BATCH=<n>: other sizes, for measurements (not the gate)
+    if (const char* sizes = std::getenv("CYXWIZ_GATE_LAYERS"); sizes && std::strchr(sizes, ',')) {
+        const std::string text = sizes;
+        const std::string h1 = text.substr(0, text.find(',')), h2 = text.substr(text.find(',') + 1);
+        for (const int dense : {id.p1, id.v1}) g.At(dense).parameters["units"] = h1;
+        for (const int dense : {id.p2, id.v2}) g.At(dense).parameters["units"] = h2;
+    }
+    if (const char* batch = std::getenv("CYXWIZ_GATE_BATCH"); batch && std::atoi(batch) > 0)
+        g.At(id.ppo).parameters["batch_size"] = batch;
     cyxwiz::GraphCompiler compiler;
     const auto compiled = compiler.Compile(g.nodes, g.links, true);
     if (!compiled.rl) return Fail("the graph does not compile: " + compiled.error_message);

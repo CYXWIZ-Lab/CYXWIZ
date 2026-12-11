@@ -13,6 +13,7 @@
 #include "checkpoint_manager.h"
 #include "weight_start.h"
 #include "layer_capture_store.h"
+#include "dense_chain_runner.h"
 #include "sequence_arrow_batcher.h"
 #include "crash_run_recorder.h"
 #include "error_codes.h"
@@ -942,8 +943,19 @@ void TrainingExecutor::Train(
     // what was planned and what ran, per operation family.
     const NeuralDispatchTally compute_tally;
     const DeviceType bound_platform = NeuralTargetOfExecutionContext(execution_context).platform;
+    // The model's fused chains of Dense layers, once it is built
+    std::shared_ptr<DenseChainRunner> dense_chains;
     const auto compute_record = [&](bool ended) {
         std::vector<ComputePathPart> parts = ComputePathPartsFromTally(compute_tally.Entries(), bound_platform);
+        // The chains' fused calls are the Dense layers' (DenseMatmul), with
+        // what ran on ArrayFire and why
+        if (dense_chains) {
+            const std::string fused_mlp = GpuOperationFamilyName(GpuOperationFamily::FusedMlp);
+            parts.erase(std::remove_if(parts.begin(), parts.end(),
+                                       [&fused_mlp](const ComputePathPart& p) { return p.family == fused_mlp; }),
+                        parts.end());
+            parts.push_back(dense_chains->Part(compute_tally, bound_platform));
+        }
         // The joint Adam step as the run's route tells it: a refusal before
         // any provider call is not in the tally, and a step that went per
         // tensor after provider calls is not a provider step
@@ -1016,6 +1028,16 @@ void TrainingExecutor::Train(
             return;
         }
         LogTrainingBackendPlacementPlan(config_);
+        // A sequential model's chains of Dense layers, fused as the placement
+        // plan placed them (the same plan, from the same configuration)
+        if (auto* sequential = dynamic_cast<SequentialExecutableModel*>(model_.get())) {
+            const DenseChainPlan chain_plan = PlanDenseChains(config_, NeuralTargetOfExecutionContext(execution_context));
+            if (chain_plan.FusedChains() > 0) {
+                dense_chains = std::make_shared<DenseChainRunner>(*sequential->AsSequentialModel(), config_,
+                                                                  chain_plan, module_provenance_);
+                sequential->SetDenseChains(dense_chains);
+            }
+        }
 
     // Setup metrics
     const double initial_learning_rate = optimizer_

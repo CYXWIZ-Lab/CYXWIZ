@@ -27,47 +27,6 @@
 #include <IOKit/graphics/IOGraphicsLib.h>
 #include <CoreFoundation/CoreFoundation.h>
 
-// SMC (System Management Controller) access for temperature/power readings
-#define KERNEL_INDEX_SMC 2
-#define SMC_CMD_READ_KEYINFO 9
-#define SMC_CMD_READ_BYTES 5
-
-typedef struct {
-    char major;
-    char minor;
-    char build;
-    char reserved[1];
-    uint16_t release;
-} SMCKeyData_vers_t;
-
-typedef struct {
-    uint16_t version;
-    uint16_t length;
-    uint32_t cpuPLimit;
-    uint32_t gpuPLimit;
-    uint32_t memPLimit;
-} SMCKeyData_pLimitData_t;
-
-typedef struct {
-    uint32_t dataSize;
-    uint32_t dataType;
-    char dataAttributes;
-} SMCKeyData_keyInfo_t;
-
-typedef char SMCBytes_t[32];
-
-typedef struct {
-    uint32_t key;
-    SMCKeyData_vers_t vers;
-    SMCKeyData_pLimitData_t pLimitData;
-    SMCKeyData_keyInfo_t keyInfo;
-    char result;
-    char status;
-    char data8;
-    uint32_t data32;
-    SMCBytes_t bytes;
-} SMCKeyData_t;
-
 #else
 // Linux
 #include <sys/sysinfo.h>
@@ -728,97 +687,6 @@ static float GetD3DKMTGpuUsage(const LUID& adapter_luid, const std::string& adap
 }
 
 #endif // _WIN32
-
-// ========== macOS SMC Helper Functions ==========
-#ifdef __APPLE__
-
-// Helper function to convert SMC key to uint32_t
-static uint32_t SMCKeyToUInt32(const char* key) {
-    return (key[0] << 24) | (key[1] << 16) | (key[2] << 8) | key[3];
-}
-
-// Helper function to read SMC temperature value
-static float ReadSMCTemperature(io_connect_t conn, const char* key) {
-    kern_return_t result;
-    SMCKeyData_t inputStruct;
-    SMCKeyData_t outputStruct;
-    size_t outputStructCnt = sizeof(SMCKeyData_t);
-
-    memset(&inputStruct, 0, sizeof(SMCKeyData_t));
-    memset(&outputStruct, 0, sizeof(SMCKeyData_t));
-
-    inputStruct.key = SMCKeyToUInt32(key);
-    inputStruct.data8 = SMC_CMD_READ_KEYINFO;
-
-    result = IOConnectCallStructMethod(conn, KERNEL_INDEX_SMC, &inputStruct, sizeof(SMCKeyData_t),
-                                       &outputStruct, &outputStructCnt);
-    if (result != kIOReturnSuccess) {
-        return 0.0f;
-    }
-
-    // Read the actual value
-    memset(&inputStruct, 0, sizeof(SMCKeyData_t));
-    memset(&outputStruct, 0, sizeof(SMCKeyData_t));
-    inputStruct.key = SMCKeyToUInt32(key);
-    inputStruct.data8 = SMC_CMD_READ_BYTES;
-    inputStruct.keyInfo.dataSize = outputStruct.keyInfo.dataSize;
-
-    result = IOConnectCallStructMethod(conn, KERNEL_INDEX_SMC, &inputStruct, sizeof(SMCKeyData_t),
-                                       &outputStruct, &outputStructCnt);
-    if (result != kIOReturnSuccess) {
-        return 0.0f;
-    }
-
-    // Convert sp78 (signed fixed-point) to float
-    // Format: 1 sign bit + 7 integer bits + 8 fractional bits
-    if (outputStruct.keyInfo.dataSize == 2 && outputStruct.keyInfo.dataType == 0x73703738) { // 'sp78'
-        int16_t val = (outputStruct.bytes[0] << 8) | outputStruct.bytes[1];
-        return static_cast<float>(val) / 256.0f;
-    }
-
-    return 0.0f;
-}
-
-// Open SMC connection
-static io_connect_t OpenSMC() {
-    kern_return_t result;
-    io_iterator_t iterator;
-    io_object_t device;
-
-    CFMutableDictionaryRef matchingDictionary = IOServiceMatching("AppleSMC");
-    result = IOServiceGetMatchingServices(kIOMasterPortDefault, matchingDictionary, &iterator);
-    if (result != kIOReturnSuccess) {
-        spdlog::debug("SMC: IOServiceGetMatchingServices failed: {}", result);
-        return 0;
-    }
-
-    device = IOIteratorNext(iterator);
-    IOObjectRelease(iterator);
-    if (device == 0) {
-        spdlog::debug("SMC: No SMC device found");
-        return 0;
-    }
-
-    io_connect_t conn;
-    result = IOServiceOpen(device, mach_task_self(), 0, &conn);
-    IOObjectRelease(device);
-    if (result != kIOReturnSuccess) {
-        spdlog::debug("SMC: IOServiceOpen failed: {}", result);
-        return 0;
-    }
-
-    spdlog::debug("SMC: Successfully opened connection");
-    return conn;
-}
-
-// Close SMC connection
-static void CloseSMC(io_connect_t conn) {
-    if (conn) {
-        IOServiceClose(conn);
-    }
-}
-
-#endif // __APPLE__
 
 // ========== MetricsCollector Implementation ==========
 
@@ -1484,14 +1352,14 @@ float MetricsCollector::GetMacOSGPUUtilization(int device_id) {
     // Use IOKit to get GPU statistics
     io_iterator_t iterator = 0;
     kern_return_t result = IOServiceGetMatchingServices(
-        kIOMasterPortDefault,
+        kIOMainPortDefault,
         IOServiceMatching("IOAccelerator"),
         &iterator);
 
     if (result != kIOReturnSuccess) {
         // Try alternate service names for older macOS or different GPUs
         result = IOServiceGetMatchingServices(
-            kIOMasterPortDefault,
+            kIOMainPortDefault,
             IOServiceMatching("AppleIntelFramebuffer"),
             &iterator);
 

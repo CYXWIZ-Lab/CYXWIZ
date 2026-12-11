@@ -270,6 +270,18 @@ inline LayerProviderSelection SelectLayerProvider(const std::vector<NeuralOpRequ
     return selection;
 }
 
+// Whether `reason` is a size the Engine's own planners leave to ArrayFire on
+// the expected provider's device, because ArrayFire measured faster there
+// than the provider's fused small-network kernels: a supervised model's chain
+// of Dense layers above its ceiling (dense_chain_plan.h) and a learner's
+// networks above their limit (rl/learner_networks.h), both
+// dense_chain_above_ceiling. Within the expected path's design: a placement
+// for it is no Strict + path blocker, and a run's record shows it as such,
+// with its reason, and not as a deviation.
+inline bool IsSizeLimitPathReason(const std::string& reason) {
+    return reason == BackendFallbackReasonName(BackendFallbackReason::DenseChainAboveCeiling);
+}
+
 // Stamps the compute path standard's fields on a placement entry: the
 // family, the path the registry of record expects for it on `requested` (the
 // device family the run was asked for), the path it is placed on, and, when

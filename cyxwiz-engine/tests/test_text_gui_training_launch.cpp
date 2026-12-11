@@ -1421,7 +1421,6 @@ int main(int argc, char** argv) {
         std::weak_ptr<cyxwiz::TrainingPlotPanel>{},
         [](bool) {},
         dispatch,
-        {},
         safe_memory_preflight.evidence,
         {},
         prepared_dataset,
@@ -1559,7 +1558,7 @@ int main(int argc, char** argv) {
     auto sparse_result = gui::StartGraphTrainingFromCompiledConfig(
         sparse_nodes, sparse_links, std::move(sparse_config), registry,
         std::weak_ptr<cyxwiz::TrainingPlotPanel>{}, [](bool) {},
-        sparse_dispatch, {}, sparse_preflight.evidence, work_dir, sparse_dataset,
+        sparse_dispatch, sparse_preflight.evidence, work_dir, sparse_dataset,
         cyxwiz::ComputePreparedDataKey(sparse_nodes, sparse_links, 5, registry, work_dir.string()));
     Check(sparse_result.started, sparse_result.error_message);
     Check(WaitFor([&] { return sparse_dispatch_finished.load(); },

@@ -13,11 +13,13 @@
 #include <algorithm>
 #include <cstdlib>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 #ifdef _WIN32
@@ -1332,10 +1334,7 @@ void TrainingTraceCollector::RecordCheckpointRestored(
         events_.pop_front();
     }
 
-    if (settings_.persist_enabled) {
-        WriteLocked();
-        events_since_write_ = 0;
-    }
+    MaybePersistLocked(true);
 }
 
 void TrainingTraceCollector::RecordHeldOutTestMetrics(
@@ -1369,10 +1368,7 @@ void TrainingTraceCollector::RecordHeldOutTestMetrics(
         events_.pop_front();
     }
 
-    if (settings_.persist_enabled) {
-        WriteLocked();
-        events_since_write_ = 0;
-    }
+    MaybePersistLocked(true);
 }
 
 void TrainingTraceCollector::RecordTerminalEvent(
@@ -1437,7 +1433,16 @@ TrainingTraceSettings TrainingTraceCollector::GetSettings() const {
 }
 
 TrainingTraceSummary TrainingTraceCollector::Snapshot() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    TrainingTraceSummary summary;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        summary = SnapshotLocked();
+    }
+    PopulateRunLevelTraceSummary(summary);
+    return summary;
+}
+
+TrainingTraceSummary TrainingTraceCollector::SnapshotLocked() const {
     TrainingTraceSummary summary;
     summary.available = !run_id_.empty();
     summary.run_id = run_id_;
@@ -1535,7 +1540,6 @@ TrainingTraceSummary TrainingTraceCollector::Snapshot() const {
         summary.latest_loss = latest.loss;
         summary.latest_accuracy = latest.accuracy;
     }
-    PopulateRunLevelTraceSummary(summary);
     return summary;
 }
 
@@ -1563,6 +1567,89 @@ void InvalidatePersistedTraceCache() {
     std::lock_guard<std::mutex> lock(cache.mutex);
     cache.initialized = false;
     cache.next_validation = {};
+}
+
+// The trace file's document, from a SnapshotLocked() summary (the run-level
+// fields are derived here, off the collector's lock). LoadLastTrace() reads
+// it back.
+nlohmann::json TraceFileDocument(TrainingTraceSummary summary) {
+    // The recorded groups, before any derived from the events.
+    nlohmann::json host_sync_groups = nlohmann::json::array();
+    for (const auto& group : summary.arrayfire_host_sync_groups) {
+        host_sync_groups.push_back(HostSyncGroupToJson(group));
+    }
+    PopulateRunLevelTraceSummary(summary);
+    nlohmann::json events = nlohmann::json::array();
+    for (const auto& event : summary.recent_events) {
+        events.push_back(EventToJson(event));
+    }
+    nlohmann::json materialization_events = nlohmann::json::array();
+    for (const auto& event : summary.materialization_events) {
+        materialization_events.push_back(EventToJson(event));
+    }
+    nlohmann::json upload_groups = nlohmann::json::array();
+    for (const auto& group : summary.host_upload_groups) {
+        upload_groups.push_back(HostSyncGroupToJson(group));
+    }
+    nlohmann::json provider_groups = nlohmann::json::array();
+    for (const auto& group : summary.provider_groups) {
+        provider_groups.push_back(HostSyncGroupToJson(group));
+    }
+    return {
+        {"run_id", summary.run_id},
+        {"randomness", summary.randomness},
+        {"status", summary.status},
+        {"events", std::move(events)},
+        {"materialization_events", std::move(materialization_events)},
+        {"warnings", summary.warnings},
+        {"transfer_event_count", summary.transfer_event_count},
+        {"transfer_known_bytes", summary.transfer_known_bytes},
+        {"transfer_summary", summary.transfer_summary},
+        {"synchronization_event_count", summary.synchronization_event_count},
+        {"synchronization_known_bytes", summary.synchronization_known_bytes},
+        {"synchronization_summary", summary.synchronization_summary},
+        {"arrayfire_host_sync_count", summary.arrayfire_host_sync_count},
+        {"arrayfire_host_sync_bytes", summary.arrayfire_host_sync_bytes},
+        {"arrayfire_host_sync_groups", std::move(host_sync_groups)},
+        {"arrayfire_host_sync_summary", summary.arrayfire_host_sync_summary},
+        {"host_upload_count", summary.host_upload_count},
+        {"host_upload_bytes", summary.host_upload_bytes},
+        {"host_upload_groups", std::move(upload_groups)},
+        {"host_upload_summary", summary.host_upload_summary},
+        {"provider_dispatch_count", summary.provider_dispatch_count},
+        {"provider_groups", std::move(provider_groups)},
+        {"provider_summary", summary.provider_summary},
+        {"execution_platform", summary.execution_platform},
+        {"requested_backend", summary.requested_backend},
+        {"requested_device_id", summary.requested_device_id},
+        {"effective_backend", summary.effective_backend},
+        {"effective_device_id", summary.effective_device_id},
+        {"effective_device_name", summary.effective_device_name},
+        {"execution_context_id", summary.execution_context_id},
+        {"physical_fingerprint", summary.physical_fingerprint},
+        {"identity_confidence", summary.identity_confidence},
+        {"requested_qualification_evidence_available", summary.requested_qualification_evidence_available},
+        {"requested_route_qualified", summary.requested_route_qualified},
+        {"requested_qualification_matrix_id", summary.requested_qualification_matrix_id},
+        {"requested_qualification_message", summary.requested_qualification_message},
+        {"effective_qualification_evidence_available", summary.effective_qualification_evidence_available},
+        {"effective_route_qualified", summary.effective_route_qualified},
+        {"effective_qualification_matrix_id", summary.effective_qualification_matrix_id},
+        {"effective_qualification_message", summary.effective_qualification_message},
+        {"activation_succeeded", summary.activation_succeeded},
+        {"execution_validated", summary.execution_validated},
+        {"selection_fallback_applied", summary.selection_fallback_applied},
+        {"preflight_stage", summary.preflight_stage},
+        {"preflight_error_code", summary.preflight_error_code},
+        {"execution_policy", summary.execution_policy},
+        {"declared_output_boundary_count", summary.declared_output_boundary_count},
+        {"placement_fingerprint", summary.placement_fingerprint},
+        {"placement_entry_count", summary.placement_entry_count},
+        {"placement_summary", summary.placement_summary},
+        {"compute_path_summary", summary.compute_path_summary},
+        {"compute_path_off_expected", summary.compute_path_off_expected},
+        {"residency_verdict", summary.residency_verdict},
+        {"residency_reason", summary.residency_reason}};
 }
 
 std::optional<TrainingTraceSummary> LoadCachedLastTrace() {
@@ -1762,6 +1849,138 @@ std::optional<TrainingTraceSummary> TrainingTraceCollector::LoadLastTrace() {
     }
 }
 
+// Writes the trace file. A routine write hands the writer thread a snapshot
+// and returns: the thread builds the document and replaces the file. A newer
+// snapshot replaces one still waiting, so at most one waits. A forced write
+// is made on the caller's thread and is on disk when WriteNow returns.
+// Snapshots are numbered in recording order and the file never goes back to
+// an older one: a waiting snapshot older than a forced write is dropped, one
+// being written finishes first, and one taken before a forced write but
+// written after it is skipped.
+//
+// Locks: queue_mutex_ guards pending_, writing_, stopping_ and thread_;
+// file_mutex_ guards written_sequence_ and the file (and its fixed temporary
+// sibling). Neither is held while taking the other. The collector calls
+// Post and WriteNow under its own mutex_; the writer thread never takes it.
+class TrainingTraceCollector::FileWriter {
+public:
+    struct Capture {
+        uint64_t sequence = 0;
+        std::filesystem::path path;
+        TrainingTraceSummary summary;  // SnapshotLocked()
+    };
+
+    FileWriter() = default;
+    FileWriter(const FileWriter&) = delete;
+    FileWriter& operator=(const FileWriter&) = delete;
+
+    // Writes what is waiting, then stops the thread.
+    ~FileWriter() {
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            stopping_ = true;
+        }
+        queue_cv_.notify_all();
+        if (thread_.joinable()) thread_.join();
+    }
+
+    void Post(Capture snapshot) {
+        bool handed_over = false;
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            // Started at the first routine write: a process that only
+            // forces writes, or persists none, runs no thread.
+            if (!thread_.joinable()) {
+                try {
+                    thread_ = std::thread([this] { Run(); });
+                } catch (...) {
+                    // No thread to be had: written below, as a forced one.
+                }
+            }
+            if (thread_.joinable()) {
+                pending_ = std::move(snapshot);
+                handed_over = true;
+            }
+        }
+        if (handed_over) {
+            queue_cv_.notify_all();
+        } else {
+            WriteNow(std::move(snapshot));
+        }
+    }
+
+    void WriteNow(Capture snapshot) {
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            if (pending_ && pending_->sequence < snapshot.sequence) pending_.reset();
+        }
+        queue_cv_.notify_all();  // a Flush waiting on the dropped snapshot
+        std::lock_guard<std::mutex> file_lock(file_mutex_);
+        WriteFileLocked(std::move(snapshot));
+    }
+
+    void Flush() {
+        std::unique_lock<std::mutex> lock(queue_mutex_);
+        queue_cv_.wait(lock, [this] { return !pending_ && !writing_; });
+    }
+
+private:
+    void Run() {
+        std::unique_lock<std::mutex> lock(queue_mutex_);
+        for (;;) {
+            queue_cv_.wait(lock, [this] { return stopping_ || pending_.has_value(); });
+            if (!pending_) return;  // stopping, nothing left to write
+            Capture snapshot = std::move(*pending_);
+            pending_.reset();
+            writing_ = true;
+            lock.unlock();
+            {
+                std::lock_guard<std::mutex> file_lock(file_mutex_);
+                WriteFileLocked(std::move(snapshot));
+            }
+            lock.lock();
+            writing_ = false;
+            queue_cv_.notify_all();
+        }
+    }
+
+    // Under file_mutex_.
+    void WriteFileLocked(Capture snapshot) {
+        if (snapshot.sequence <= written_sequence_) return;
+        // Counted when tried: a failed write is not retried with an older one.
+        written_sequence_ = snapshot.sequence;
+        try {
+            std::filesystem::create_directories(snapshot.path.parent_path());
+            if (WriteJsonFileAtomically(snapshot.path, TraceFileDocument(std::move(snapshot.summary)))) {
+                InvalidatePersistedTraceCache();
+            }
+        } catch (...) {
+            // Debug tracing must never break training.
+        }
+    }
+
+    std::mutex queue_mutex_;
+    std::condition_variable queue_cv_;
+    std::optional<Capture> pending_;
+    bool writing_ = false;
+    bool stopping_ = false;
+    std::thread thread_;
+    std::mutex file_mutex_;
+    uint64_t written_sequence_ = 0;
+};
+
+TrainingTraceCollector::TrainingTraceCollector() : writer_(std::make_unique<FileWriter>()) {
+    // The writer invalidates this cache until the collector is destroyed:
+    // made first, it is destroyed after the collector.
+    GetPersistedTraceCache();
+}
+
+TrainingTraceCollector::~TrainingTraceCollector() = default;
+
+void TrainingTraceCollector::FlushPersistedTrace() {
+    writer_->Flush();
+}
+
 void TrainingTraceCollector::MaybePersistLocked(bool force) {
     if (!settings_.persist_enabled) {
         return;
@@ -1775,219 +1994,15 @@ void TrainingTraceCollector::MaybePersistLocked(bool force) {
             return;
         }
     }
-
-    WriteLocked();
     events_since_write_ = 0;
-}
 
-void TrainingTraceCollector::WriteLocked() const {
-    try {
-        std::filesystem::create_directories(TraceDir());
-        nlohmann::json events = nlohmann::json::array();
-        for (const auto& event : events_) {
-            events.push_back(EventToJson(event));
-        }
-        nlohmann::json materialization_events = nlohmann::json::array();
-        for (const auto& event : materialization_events_) {
-            materialization_events.push_back(EventToJson(event));
-        }
-        nlohmann::json host_sync_groups = nlohmann::json::array();
-        for (const auto& group :
-             HostSyncGroupValues(arrayfire_host_sync_groups_)) {
-            host_sync_groups.push_back(HostSyncGroupToJson(group));
-        }
-        nlohmann::json upload_groups = nlohmann::json::array();
-        for (const auto& group : HostSyncGroupValues(host_upload_groups_)) {
-            upload_groups.push_back(HostSyncGroupToJson(group));
-        }
-        nlohmann::json provider_groups = nlohmann::json::array();
-        for (const auto& group : HostSyncGroupValues(provider_groups_)) {
-            provider_groups.push_back(HostSyncGroupToJson(group));
-        }
-        nlohmann::json j = {
-            {"run_id", run_id_},
-            {"randomness", randomness_},
-            {"status", status_},
-            {"events", events},
-            {"materialization_events", materialization_events},
-            {"warnings", warnings_},
-            {"transfer_event_count", transfer_event_count_},
-            {"transfer_known_bytes", transfer_known_bytes_},
-            {"transfer_summary",
-             FormatReasonCounts(transfer_reason_counts_)},
-            {"synchronization_event_count", synchronization_event_count_},
-            {"synchronization_known_bytes", synchronization_known_bytes_},
-            {"synchronization_summary",
-             FormatReasonCounts(synchronization_reason_counts_)},
-            {"arrayfire_host_sync_count", arrayfire_host_sync_count_},
-            {"arrayfire_host_sync_bytes", arrayfire_host_sync_bytes_},
-            {"arrayfire_host_sync_groups", host_sync_groups},
-            {"arrayfire_host_sync_summary",
-             FormatHostSyncGroups(
-                 HostSyncGroupValues(arrayfire_host_sync_groups_))},
-            {"host_upload_count", host_upload_count_},
-            {"host_upload_bytes", host_upload_bytes_},
-            {"host_upload_groups", upload_groups},
-            {"host_upload_summary",
-             FormatHostSyncGroups(HostSyncGroupValues(host_upload_groups_))},
-            {"provider_dispatch_count", provider_dispatch_count_},
-            {"provider_groups", provider_groups},
-            {"provider_summary",
-             FormatHostSyncGroups(HostSyncGroupValues(provider_groups_))}
-        };
-        TrainingTraceSummary summary;
-        summary.available = !run_id_.empty();
-        summary.run_id = run_id_;
-        summary.randomness = randomness_;
-        summary.status = status_;
-        summary.recent_events.assign(events_.begin(), events_.end());
-        summary.transfer_event_count = transfer_event_count_;
-        summary.transfer_known_bytes = transfer_known_bytes_;
-        summary.transfer_summary =
-            FormatReasonCounts(transfer_reason_counts_);
-        summary.synchronization_event_count =
-            synchronization_event_count_;
-        summary.synchronization_known_bytes =
-            synchronization_known_bytes_;
-        summary.synchronization_summary =
-            FormatReasonCounts(synchronization_reason_counts_);
-        summary.arrayfire_host_sync_count = arrayfire_host_sync_count_;
-        summary.arrayfire_host_sync_bytes = arrayfire_host_sync_bytes_;
-        summary.arrayfire_host_sync_groups =
-            HostSyncGroupValues(arrayfire_host_sync_groups_);
-        summary.arrayfire_host_sync_summary =
-            FormatHostSyncGroups(summary.arrayfire_host_sync_groups);
-        summary.host_upload_count = host_upload_count_;
-        summary.host_upload_bytes = host_upload_bytes_;
-        summary.host_upload_groups = HostSyncGroupValues(host_upload_groups_);
-        summary.host_upload_summary =
-            FormatHostSyncGroups(summary.host_upload_groups);
-        summary.provider_dispatch_count = provider_dispatch_count_;
-        summary.provider_groups = HostSyncGroupValues(provider_groups_);
-        summary.provider_summary = FormatHostSyncGroups(summary.provider_groups);
-        if (has_placement_plan_event_) {
-            summary.placement_fingerprint =
-                placement_plan_event_.placement_fingerprint;
-            summary.placement_entry_count =
-                placement_plan_event_.placement_entry_count;
-            summary.placement_summary =
-                placement_plan_event_.placement_summary;
-        }
-        summary.compute_path_summary = compute_path_summary_;
-        summary.compute_path_off_expected = compute_path_off_expected_;
-        summary.declared_output_boundary_count =
-            declared_output_boundary_count_;
-        if (has_execution_context_event_) {
-            summary.execution_platform =
-                execution_context_event_.execution_platform;
-            summary.requested_backend =
-                execution_context_event_.requested_backend;
-            summary.requested_device_id =
-                execution_context_event_.requested_device_id;
-            summary.effective_backend =
-                execution_context_event_.effective_backend;
-            summary.effective_device_id =
-                execution_context_event_.effective_device_id;
-            summary.effective_device_name =
-                execution_context_event_.effective_device_name;
-            summary.execution_context_id =
-                execution_context_event_.execution_context_id;
-            summary.physical_fingerprint =
-                execution_context_event_.physical_fingerprint;
-            summary.identity_confidence =
-                execution_context_event_.identity_confidence;
-            summary.requested_qualification_evidence_available =
-                execution_context_event_.requested_qualification_evidence_available;
-            summary.requested_route_qualified =
-                execution_context_event_.requested_route_qualified;
-            summary.requested_qualification_matrix_id =
-                execution_context_event_.requested_qualification_matrix_id;
-            summary.requested_qualification_message =
-                execution_context_event_.requested_qualification_message;
-            summary.effective_qualification_evidence_available =
-                execution_context_event_.effective_qualification_evidence_available;
-            summary.effective_route_qualified =
-                execution_context_event_.effective_route_qualified;
-            summary.effective_qualification_matrix_id =
-                execution_context_event_.effective_qualification_matrix_id;
-            summary.effective_qualification_message =
-                execution_context_event_.effective_qualification_message;
-            summary.activation_succeeded =
-                execution_context_event_.activation_succeeded;
-            summary.execution_validated =
-                execution_context_event_.execution_validated;
-            summary.selection_fallback_applied =
-                execution_context_event_.selection_fallback_applied;
-            summary.preflight_stage =
-                execution_context_event_.preflight_stage;
-            summary.preflight_error_code =
-                execution_context_event_.preflight_error_code;
-            summary.execution_policy =
-                execution_context_event_.execution_policy;
-        }
-        PopulateRunLevelTraceSummary(summary);
-        j["execution_platform"] = summary.execution_platform;
-        j["requested_backend"] = summary.requested_backend;
-        j["requested_device_id"] = summary.requested_device_id;
-        j["effective_backend"] = summary.effective_backend;
-        j["effective_device_id"] = summary.effective_device_id;
-        j["effective_device_name"] = summary.effective_device_name;
-        j["execution_context_id"] = summary.execution_context_id;
-        j["physical_fingerprint"] = summary.physical_fingerprint;
-        j["identity_confidence"] = summary.identity_confidence;
-        j["requested_qualification_evidence_available"] =
-            summary.requested_qualification_evidence_available;
-        j["requested_route_qualified"] =
-            summary.requested_route_qualified;
-        j["requested_qualification_matrix_id"] =
-            summary.requested_qualification_matrix_id;
-        j["requested_qualification_message"] =
-            summary.requested_qualification_message;
-        j["effective_qualification_evidence_available"] =
-            summary.effective_qualification_evidence_available;
-        j["effective_route_qualified"] =
-            summary.effective_route_qualified;
-        j["effective_qualification_matrix_id"] =
-            summary.effective_qualification_matrix_id;
-        j["effective_qualification_message"] =
-            summary.effective_qualification_message;
-        j["activation_succeeded"] = summary.activation_succeeded;
-        j["execution_validated"] = summary.execution_validated;
-        j["selection_fallback_applied"] =
-            summary.selection_fallback_applied;
-        j["preflight_stage"] = summary.preflight_stage;
-        j["preflight_error_code"] = summary.preflight_error_code;
-        j["execution_policy"] = summary.execution_policy;
-        j["declared_output_boundary_count"] =
-            summary.declared_output_boundary_count;
-        j["transfer_event_count"] = summary.transfer_event_count;
-        j["transfer_known_bytes"] = summary.transfer_known_bytes;
-        j["transfer_summary"] = summary.transfer_summary;
-        j["synchronization_event_count"] =
-            summary.synchronization_event_count;
-        j["synchronization_known_bytes"] =
-            summary.synchronization_known_bytes;
-        j["synchronization_summary"] =
-            summary.synchronization_summary;
-        j["arrayfire_host_sync_count"] =
-            summary.arrayfire_host_sync_count;
-        j["arrayfire_host_sync_bytes"] =
-            summary.arrayfire_host_sync_bytes;
-        j["arrayfire_host_sync_groups"] = host_sync_groups;
-        j["arrayfire_host_sync_summary"] =
-            summary.arrayfire_host_sync_summary;
-        j["placement_fingerprint"] = summary.placement_fingerprint;
-        j["placement_entry_count"] = summary.placement_entry_count;
-        j["placement_summary"] = summary.placement_summary;
-        j["compute_path_summary"] = summary.compute_path_summary;
-        j["compute_path_off_expected"] = summary.compute_path_off_expected;
-        j["residency_verdict"] = summary.residency_verdict;
-        j["residency_reason"] = summary.residency_reason;
-        if (WriteJsonFileAtomically(CurrentTracePath(), j)) {
-            InvalidatePersistedTraceCache();
-        }
-    } catch (...) {
-        // Debug tracing must never break training.
+    // Only the copy is made here, on the recording thread; the document is
+    // built and written by whoever writes the file.
+    FileWriter::Capture snapshot{++write_sequence_, CurrentTracePath(), SnapshotLocked()};
+    if (force) {
+        writer_->WriteNow(std::move(snapshot));
+    } else {
+        writer_->Post(std::move(snapshot));
     }
 }
 

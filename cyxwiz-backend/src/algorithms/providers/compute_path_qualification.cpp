@@ -189,6 +189,49 @@ HostTensors MlpSample(const GpuReferenceRequest& ref, Sample& sample, bool devic
     return out;
 }
 
+// A supervised model's chain of Dense layers (ReLU between them) in training:
+// the forward kept and the backward with both gradients into the layers, run
+// fused where a provider takes it, else layer by layer (what a sequential
+// model's training does)
+HostTensors DenseChainSample(const GpuReferenceRequest& ref, Sample& sample, bool device) {
+    if (device) {
+        sample.inputs["x"] = Random({ref.batch, ref.input}, 45, 1.0f);
+        sample.inputs["dy"] = Random({ref.batch, ref.output}, 46, 1.0f);
+    }
+    const std::map<std::string, Tensor> in = OnActiveBackend(sample.inputs);
+    SequentialModel model;
+    size_t width = ref.input;
+    for (unsigned l = 0; l < ref.layers; ++l) {
+        model.Add<LinearModule>(width, static_cast<size_t>(ref.hidden), true);
+        model.Add<ReLUModule>();
+        width = ref.hidden;
+    }
+    model.Add<LinearModule>(width, static_cast<size_t>(ref.output), true);
+    model.SetTraining(true);
+    ShareParameters(model, "model", sample, device);
+    FusedMlpCall forward;
+    forward.networks = {0};
+    forward.rows = ref.batch;
+    forward.keep = true;
+    FusedMlpCall backward = forward;
+    backward.op = NeuralOp::MlpBackward;
+    backward.input_gradient = true;
+    FusedMlp::Planned planned = FusedMlp::PlanModules(model, 0, model.Size(), {forward, backward});
+    if (device && planned.networks.empty())
+        throw std::runtime_error("the chain was not fused: " + planned.plan.refusal.text);
+    HostTensors out;
+    if (!planned.networks.empty()) {
+        FusedMlp& fused = *planned.networks.front();
+        out["output"] = ToHost(fused.Forward(Input(in, "x"), true));
+        out["input_gradient"] = ToHost(fused.BackwardIntoLayers(Input(in, "dy"), true));
+    } else {
+        out["output"] = ToHost(model.Forward(Input(in, "x")));
+        out["input_gradient"] = ToHost(model.Backward(Input(in, "dy")));
+    }
+    for (const auto& [name, gradient] : model.GetGradients()) out["d" + name] = ToHost(gradient);
+    return out;
+}
+
 // One Adam step over `tensors` tensors, together where a provider runs it,
 // else each optimizer's own Step (what the learners do)
 HostTensors AdamSample(const GpuReferenceRequest& ref, Sample& sample, bool device) {
@@ -309,6 +352,7 @@ FamilySample SampleOf(GpuOperationFamily family) {
         case GpuOperationFamily::FusedAttention: return {&AttentionSample, {NeuralOp::AttentionForward}};
         case GpuOperationFamily::Convolution2d: return {&ConvolutionSample, {NeuralOp::Conv2dForward}};
         case GpuOperationFamily::FusedMlp: return {&MlpSample, {NeuralOp::MlpForward}};
+        case GpuOperationFamily::DenseMatmul: return {&DenseChainSample, {NeuralOp::MlpForward, NeuralOp::MlpBackward}};
         case GpuOperationFamily::JointAdam: return {&AdamSample, {NeuralOp::AdamStep}};
         case GpuOperationFamily::PpoSample: return {&PpoSampleSample, {NeuralOp::PpoSample}};
         case GpuOperationFamily::PpoLoss: return {&PpoLossSample, {NeuralOp::PpoLoss}};
