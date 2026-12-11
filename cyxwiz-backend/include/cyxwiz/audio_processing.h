@@ -70,9 +70,9 @@ struct CYXWIZ_API AudioFeatures {
 
 // ============================================================================
 // Audio Processing Class
-// Uses libsndfile for I/O and FFTW3 for the STFT; the mel filterbank and the
-// DCT are the audio DSP core's (cyxwiz/audio_dsp.h: torchaudio's, on the
-// ArrayFire device the calling thread is on)
+// Uses libsndfile for I/O and FFTW3 for the STFT; the mel filterbank, the DCT
+// and resampling are the audio DSP core's (cyxwiz/audio_dsp.h: torchaudio's,
+// on the ArrayFire device the calling thread is on)
 // ============================================================================
 
 class CYXWIZ_API AudioProcessing {
@@ -140,7 +140,10 @@ public:
     // ==================== Utility ====================
 
     /**
-     * Resample audio to target sample rate (linear interpolation)
+     * Resample audio to target sample rate: band-limited, torchaudio's
+     * resample (Hann-windowed sinc, 6 zero crossings, rolloff 0.99) through
+     * the DSP core (cyxwiz/audio_dsp.h). Invalid, with the reason, for rates
+     * the core refuses
      */
     static AudioData Resample(const AudioData& audio, int target_sr);
 

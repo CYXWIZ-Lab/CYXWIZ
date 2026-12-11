@@ -9,7 +9,12 @@
   "audio_dsp_torchaudio.json": {
    "fixture_sha256": "a5f3322f14235c50c84c3198b770787edc7f7d2d713925330efc1f22a23075c9",
    "generator": "reference/generate_audio_dsp_fixtures.py",
-   "generator_sha256": "d468e508dcf6066df47fa7b255bd815dcdba50717dbffbc0fcd44a47ace4449a"
+   "generator_sha256": "e1edbcf5bf8e84d00454f822da0fafe5dfdcbc5e35cfae06f1cc0dfcfae7a751"
+  },
+  "audio_resample_torchaudio.json": {
+   "fixture_sha256": "ee49c03dbbbd2f0f06808c126fa358845cbefac0064bbb05b298ce0ea2aaa0fe",
+   "generator": "reference/generate_audio_dsp_fixtures.py",
+   "generator_sha256": "e1edbcf5bf8e84d00454f822da0fafe5dfdcbc5e35cfae06f1cc0dfcfae7a751"
   },
   "batchnorm1d_pytorch.json": {
    "fixture_sha256": "44068eb704bbab597e49ac0b31e8d7b72490bd45e86aafe1619586df3371f5f7",

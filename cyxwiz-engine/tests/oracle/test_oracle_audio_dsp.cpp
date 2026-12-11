@@ -7,11 +7,15 @@
 // with a floor and MFCC, on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND selects.
 // Then the old SDK wrapper (AudioProcessing): its mel filterbank and DCT are
 // the core's, so its mel path has torchaudio's empty filters, not more. Then
-// the settings the core refuses.
+// band-limited resampling against torchaudio.functional.resample
+// (fixtures/audio_resample_torchaudio.json, same generator): 44.1 -> 16,
+// 8 -> 16, 22.05 -> 16 and 48 -> 22.05 kHz on a tone, a sweep and noise, and a
+// 10 kHz tone taken from 44.1 to 16 kHz removed (> 40 dB) by the core and by
+// AudioProcessing::Resample. Then the settings the core refuses.
 //
 // Error = the largest |actual - expected| over a case divided by the largest
 // |expected| of that case; every case prints its worst. Tolerances (TOFIX251
-// D18): STFT 1e-5, filterbank / mel / dB / log 1e-4, MFCC 1e-3.
+// D18): STFT 1e-5, filterbank / mel / dB / log / resample 1e-4, MFCC 1e-3.
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -21,6 +25,7 @@
 
 #include <cyxwiz/audio_dsp.h>
 #include <cyxwiz/audio_processing.h>
+#include <cyxwiz/signal_processing.h>
 
 #include <nlohmann/json.hpp>
 
@@ -305,6 +310,69 @@ int Run() {
         }
     }
 
+    std::cout << "torchaudio.functional.resample\n";
+    {
+        std::ifstream resample_in(CYXWIZ_AUDIO_RESAMPLE_FIXTURE);
+        if (!resample_in.good()) throw std::runtime_error(std::string("cannot open ") + CYXWIZ_AUDIO_RESAMPLE_FIXTURE);
+        const json resample = json::parse(resample_in);
+        for (const auto& c : resample.at("cases")) {
+            const std::string name = c.at("name").get<std::string>();
+            const std::vector<float> input = Floats(c.at("input"));
+            const dim_t length = c.at("samples").get<dim_t>();
+            const af::array signals(length, static_cast<dim_t>(input.size()) / length, input.data());
+            const int orig = c.at("orig_rate"), next = c.at("new_rate");
+            const af::array out = audio::Resample(signals, orig, next);
+            Expect(out.dims(0) == c.at("out_samples").get<dim_t>() &&
+                       audio::ResampledLength(length, orig, next) == out.dims(0),
+                   name + ": " + std::to_string(out.dims(0)) + " samples, torchaudio " +
+                       std::to_string(c.at("out_samples").get<dim_t>()));
+            Compare(name, out, c.at("out"), 1e-4);
+        }
+
+        // 10 kHz at 44.1 kHz lies above 16 kHz's Nyquist frequency: taken to
+        // 16 kHz it must be removed, not folded to 6 kHz (linear
+        // interpolation left RMS 0.598 of 0.707).
+        const auto rms = [](const std::vector<float>& x) {
+            double sum = 0.0;
+            for (const float v : x) sum += double(v) * v;
+            return x.empty() ? 0.0 : std::sqrt(sum / static_cast<double>(x.size()));
+        };
+        std::vector<float> tone(44100);
+        for (size_t i = 0; i < tone.size(); ++i)
+            tone[i] = static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * 10000.0 * static_cast<double>(i) / 44100.0));
+        const double in_rms = rms(tone);
+        const double torch_rms = resample.at("alias_10k_44100_to_16000").at("output_rms").get<double>();
+        const double core_rms = rms(Host(audio::Resample(af::array(static_cast<dim_t>(tone.size()), tone.data()), 44100, 16000)));
+        cyxwiz::AudioData clip;
+        clip.samples = tone;
+        clip.num_samples = tone.size();
+        clip.sample_rate = 44100;
+        clip.original_sample_rate = 44100;
+        clip.valid = true;
+        const cyxwiz::AudioData wrapped = cyxwiz::AudioProcessing::Resample(clip, 16000);
+        const double wrapper_rms = wrapped.valid ? rms(wrapped.samples) : in_rms;
+        for (const auto& [what, value] : {std::pair<std::string, double>{"core", core_rms}, {"AudioProcessing::Resample", wrapper_rms}}) {
+            const double db = 20.0 * std::log10(std::max(value, 1e-30) / in_rms);
+            std::printf("  10 kHz 44.1 -> 16 kHz, %-26s RMS %.4f of %.4f: %.1f dB (torchaudio %.4f)\n", what.c_str(), value,
+                        in_rms, db, torch_rms);
+            Expect(db < -40.0, what + ": a 10 kHz tone taken from 44.1 to 16 kHz keeps RMS " + std::to_string(value) +
+                                   " (" + std::to_string(db) + " dB; it must be removed, below -40 dB)");
+            Expect(std::fabs(value - torch_rms) < 1e-4, what + ": RMS " + std::to_string(value) + ", torchaudio " +
+                                                            std::to_string(torch_rms));
+        }
+        Expect(wrapped.valid && wrapped.sample_rate == 16000 && wrapped.num_samples == 16000 &&
+                   wrapped.samples.size() == 16000,
+               "AudioProcessing::Resample: 16000 samples at 16 kHz (" + wrapped.error_message + ")");
+
+        // SignalProcessing::Resample (to a sample count, linear through the
+        // end points) needs two points out.
+        Expect(cyxwiz::SignalProcessing::Resample({1.0, 2.0, 3.0}, 1).empty() &&
+                   cyxwiz::SignalProcessing::Resample({1.0, 2.0, 3.0}, 0).empty(),
+               "SignalProcessing::Resample to fewer than 2 samples is refused (empty)");
+        const std::vector<double> two = cyxwiz::SignalProcessing::Resample({1.0, 2.0, 3.0}, 2);
+        Expect(two.size() == 2 && two[0] == 1.0 && two[1] == 3.0, "SignalProcessing::Resample to 2 samples keeps the end points");
+    }
+
     std::cout << "refusals\n";
     {
         const auto refused = [&](const std::string& what, const std::function<void()>& call) {
@@ -337,6 +405,11 @@ int Run() {
         refused("f_min at f_max", [&] { audio::MelFilterbank(with([](auto& s) { s.f_min = 8000.0f; })); });
         refused("another DSP version", [&] { audio::MelFilterbank(with([](auto& s) { s.dsp_version = 0; })); });
         refused("integer samples", [&] { audio::Stft(batch.as(s32), base); });
+        refused("resampling from 0 Hz", [&] { audio::Resample(batch, 0, 16000); });
+        refused("resampling 44100 to 16001 Hz (filter too large)", [&] { audio::Resample(batch, 44100, 16001); });
+        Expect(audio::ResampledLength(1600, 16000, 16000) == 1600 && audio::ResampledLength(441, 44100, 16000) == 160 &&
+                   audio::ResampledLength(442, 44100, 16000) == 161,
+               "ResampledLength: equal rates keep the count; ceil(160 x samples / 441) for 44.1 -> 16 kHz");
         Expect(audio::FrameCount(base, 1600) == 9 && audio::FrameCount(base, 200) == 0,
                "FrameCount: 1 + 1600 / 200 with center, 0 for a clip reflect padding cannot take");
     }

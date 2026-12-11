@@ -396,27 +396,29 @@ AudioData AudioProcessing::PitchShift(const AudioData& audio, float semitones) {
 AudioData AudioProcessing::Resample(const AudioData& audio, int target_sr) {
     if (!audio.valid || target_sr == audio.sample_rate) return audio;
 
+    // The DSP core's band-limited resampler (torchaudio's), on the device the
+    // calling thread is on.
     AudioData result;
-    float ratio = static_cast<float>(target_sr) / audio.sample_rate;
-    size_t new_length = static_cast<size_t>(audio.num_samples * ratio);
-
-    result.samples.resize(new_length);
-
-    for (size_t i = 0; i < new_length; i++) {
-        float src_idx = static_cast<float>(i) / ratio;
-        int idx0 = static_cast<int>(src_idx);
-        float frac = src_idx - idx0;
-        int idx1 = std::min(idx0 + 1, static_cast<int>(audio.num_samples) - 1);
-        idx0 = std::min(idx0, static_cast<int>(audio.num_samples) - 1);
-        result.samples[i] = audio.samples[idx0] * (1.0f - frac) + audio.samples[idx1] * frac;
+    result.filepath = audio.filepath;
+    try {
+        const af::array samples(static_cast<dim_t>(audio.samples.size()), audio.samples.data());
+        af::array resampled = dsp::Resample(samples, audio.sample_rate, target_sr);
+        resampled.eval();
+        result.samples.resize(static_cast<size_t>(resampled.elements()));
+        MaterializeArrayFireToHost(resampled, result.samples.data(), ArrayFireHostSyncCategory::OutputMaterialization,
+                                   "AudioProcessing::Resample", "samples");
+    } catch (const std::invalid_argument& e) {
+        result.error_message = e.what();
+        return result;
+    } catch (const af::exception& e) {
+        result.error_message = std::string("Resampling failed on the ArrayFire device: ") + e.what();
+        return result;
     }
-
     result.sample_rate = target_sr;
     result.original_sample_rate = audio.original_sample_rate;
     result.channels = 1;
-    result.num_samples = new_length;
-    result.duration_seconds = static_cast<float>(new_length) / target_sr;
-    result.filepath = audio.filepath;
+    result.num_samples = result.samples.size();
+    result.duration_seconds = static_cast<float>(result.num_samples) / static_cast<float>(target_sr);
     result.valid = true;
     return result;
 }

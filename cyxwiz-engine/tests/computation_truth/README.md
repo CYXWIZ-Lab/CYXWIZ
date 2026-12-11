@@ -248,13 +248,21 @@ then `check_oracle_fixtures.py . --update resume_pytorch.json`.
   `ln(max(mel, 1e-10))`, `MFCC` (defaults, 13 of 40 mels, and the DCT of ln mel).
 - The SDK wrapper `AudioProcessing`: its mel path uses the core's filterbank
   and DCT, so it has torchaudio's empty filters and no more.
+- `torchaudio.functional.resample` (`fixtures/audio_resample_torchaudio.json`,
+  same generator): 44.1 -> 16, 8 -> 16, 22.05 -> 16 and 48 -> 22.05 kHz on a
+  tone, a sweep to 95 % of the Nyquist frequency and noise, with torchaudio's
+  output length; a 10 kHz tone taken from 44.1 to 16 kHz is removed (below
+  -40 dB, torchaudio's RMS) by `audio::Resample` and by
+  `AudioProcessing::Resample` (linear interpolation used to fold it to 6 kHz at
+  RMS 0.598); `SignalProcessing::Resample` to fewer than 2 samples is empty.
 - The settings the core refuses (win_length above n_fft, hop 0, a clip too
   short for reflect padding, n_mfcc above n_mels, dB at power 3, another DSP
-  version, integer samples).
+  version, integer samples, a rate of 0, rates whose filter passes 2^24
+  values).
 
 Error is the largest |actual - expected| of a case over its largest
 |expected|; each case prints it. Tolerances: STFT 1e-5, filterbank / mel / dB
-/ ln 1e-4, MFCC 1e-3. `top_db` is per clip: torchaudio's rule for one clip or
+/ ln / resample 1e-4, MFCC 1e-3. `top_db` is per clip: torchaudio's rule for one clip or
 a 4-D batch; on a 3-D batch torchaudio takes one largest value over all clips
 (the fixture's `joint_3d` keeps that result, and the test shows it differs).
 
@@ -269,7 +277,7 @@ py -3.12 -m venv <venv>
 <venv>/Scripts/python -m pip install torch==2.10.0+cpu torchaudio==2.10.0 --index-url https://download.pytorch.org/whl/cpu
 <venv>/Scripts/python -m pip install numpy scipy
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_dsp_fixtures.py
-py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json
+py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json
 ```
 
 Initial target cases:

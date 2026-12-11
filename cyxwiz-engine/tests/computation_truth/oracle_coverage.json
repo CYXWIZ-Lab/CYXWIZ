@@ -2336,6 +2336,22 @@
     }
    ]
   },
+  "audio::Resample": {
+   "checks": "torchaudio.functional.resample (sinc_interp_hann, width 6, rolloff 0.99) 44.1 -> 16, 8 -> 16, 22.05 -> 16, 48 -> 22.05 kHz on a tone, a sweep and noise (3-clip batch), 1e-4, lengths ceil(new x samples / orig); a 10 kHz tone 44.1 -> 16 kHz removed (-43.5 dB, torchaudio's RMS within 1e-4) by the core and by AudioProcessing::Resample; refusals (rate 0, a filter above 2^24 values); ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_resample_torchaudio.json",
+     "cases": [
+      "cases/44100_to_16000",
+      "cases/8000_to_16000",
+      "cases/22050_to_16000",
+      "cases/48000_to_22050",
+      "alias_10k_44100_to_16000"
+     ]
+    }
+   ]
+  },
   "audio::ScaleFeatures": {
    "checks": "AmplitudeToDB (power, top_db 80 per clip; magnitude, no top_db) and ln(max(x, 1e-10)) vs torchaudio / torch, 1e-4; torchaudio's 3-D batch rule shown to differ; dB at power 3 refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
    "evidence": [

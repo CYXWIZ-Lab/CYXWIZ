@@ -2,7 +2,7 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 62,
+  "covered": 63,
   "gap": 27,
   "partial": 63
  },
@@ -3045,6 +3045,27 @@
       "cases/mfcc/defaults",
       "cases/mfcc/small_13_40",
       "cases/mfcc/log_floor_13_40"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::Resample",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "torchaudio.functional.resample (sinc_interp_hann, width 6, rolloff 0.99) 44.1 -> 16, 8 -> 16, 22.05 -> 16, 48 -> 22.05 kHz on a tone, a sweep and noise (3-clip batch), 1e-4, lengths ceil(new x samples / orig); a 10 kHz tone 44.1 -> 16 kHz removed (-43.5 dB, torchaudio's RMS within 1e-4) by the core and by AudioProcessing::Resample; refusals (rate 0, a filter above 2^24 values); ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_resample_torchaudio.json",
+     "cases": [
+      "cases/44100_to_16000",
+      "cases/8000_to_16000",
+      "cases/22050_to_16000",
+      "cases/48000_to_22050",
+      "alias_10k_44100_to_16000"
      ]
     }
    ],

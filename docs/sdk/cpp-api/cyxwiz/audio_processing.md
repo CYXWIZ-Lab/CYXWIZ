@@ -130,6 +130,6 @@ MFCC configuration
 
 **Utility**
 
-- `static AudioData Resample(const AudioData& audio, int target_sr)`: Resample audio to target sample rate (linear interpolation)
+- `static AudioData Resample(const AudioData& audio, int target_sr)`: Resample audio to target sample rate: band-limited, torchaudio's resample (Hann-windowed sinc, 6 zero crossings, rolloff 0.99) through the DSP core (cyxwiz/audio_dsp.h). Invalid, with the reason, for rates the core refuses
 - `static AudioData Normalize(const AudioData& audio)`: Normalize audio to peak amplitude
 - `static AudioData TrimSilence(const AudioData& audio, float threshold_db = -40.0f)`: Trim silence from beginning and end

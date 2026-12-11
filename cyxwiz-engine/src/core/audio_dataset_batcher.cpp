@@ -212,9 +212,10 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
     // (TOFIX223 0.12).
     std::mutex error_mutex;
     std::exception_ptr worker_error;
-    // ArrayFire's backend and device are per thread, and a clip's features
-    // compute on the device (the mel filterbank and the DCT of the audio DSP
-    // core): a worker takes this thread's, not ArrayFire's default.
+    // ArrayFire's backend and device are per thread, and a clip's resampling
+    // and features compute on the device (the audio DSP core's resampler, mel
+    // filterbank and DCT): a worker takes this thread's, not ArrayFire's
+    // default.
     const af::Backend backend = af::getActiveBackend();
     const int device = af::getDevice();
     const std::thread::id batch_thread = std::this_thread::get_id();

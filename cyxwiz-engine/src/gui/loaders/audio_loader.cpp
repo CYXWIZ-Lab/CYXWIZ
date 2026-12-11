@@ -7,6 +7,7 @@
 #include "../../core/formats/audio_dataset.h"
 #include "../../core/graph_compiler.h"  // PreprocessingDomain
 
+#include <cyxwiz/device.h>
 #include <spdlog/spdlog.h>
 
 #include <filesystem>
@@ -68,6 +69,9 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
         [folder, name, entry, state]
         (cyxwiz::LambdaTask& task) {
             try {
+                // The audit's resampling runs on the ArrayFire device, whose
+                // backend is per thread: this worker takes the process's.
+                cyxwiz::Device::ActivateProcessDeviceOnThisThread();
                 task.ReportProgress(0.1f, "Scanning folder");
 
                 auto& reg = cyxwiz::DataRegistry::Instance();

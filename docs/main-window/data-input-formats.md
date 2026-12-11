@@ -159,7 +159,10 @@ their link) and opens its settings.
 Data Input's Image options set only the layout, the folder and (flat
 layout) the labels CSV; its Audio options the layout, folder, labels CSV,
 sample rate and length ("seconds, padded or cut"). Audio is always mixed to
-mono. Under **Preprocessing (done by nodes)** the dialog names the Resize
+mono. A clip recorded at another rate is resampled to the sample rate
+band-limited, as torchaudio's `resample` does: sound above the new rate's
+Nyquist frequency (half the rate) is removed, not folded back into the lower
+frequencies. Under **Preprocessing (done by nodes)** the dialog names the Resize
 (*Resized by Resize 64x64, 64 x 64*) and Normalize nodes, or the audio
 feature node, with **Show on canvas** (and **Open it** for nodes with a
 dialog). When one is missing it offers **Add a Resize**, **Add Normalize**

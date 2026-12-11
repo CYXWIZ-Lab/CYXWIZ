@@ -26,12 +26,18 @@ Cases (fixtures/audio_dsp_torchaudio.json):
   mfcc             torchaudio.transforms.MFCC, one clip at a time, and the DCT
                    of ln(max(mel, 1e-10)) for the Engine's Log scale
 
+Cases (fixtures/audio_resample_torchaudio.json):
+  resample         torchaudio.functional.resample (sinc_interp_hann, width 6,
+                   rolloff 0.99) 44.1 -> 16, 8 -> 16, 22.05 -> 16 and
+                   48 -> 22.05 kHz on a tone, a sweep and noise; the RMS
+                   torchaudio leaves of a 10 kHz tone taken from 44.1 to 16 kHz
+
 Run it with the oracle venv (D:/dev/tools/oracle-venv: Python 3.12, torch
 2.10.0+cpu, torchaudio 2.10.0+cpu, numpy, scipy; see the computation_truth
-README), then record the fixture:
+README), then record the fixtures:
 
     D:/dev/tools/oracle-venv/Scripts/python.exe generate_audio_dsp_fixtures.py
-    py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json
+    py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json
 """
 
 from __future__ import annotations
@@ -51,6 +57,7 @@ import torchaudio.transforms as AT
 SCHEMA_VERSION = 1
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 DSP_OUTPUT = FIXTURES / "audio_dsp_torchaudio.json"
+RESAMPLE_OUTPUT = FIXTURES / "audio_resample_torchaudio.json"
 RATE = 16000
 
 
@@ -233,6 +240,41 @@ def dsp_payload() -> dict[str, Any]:
     }
 
 
+RESAMPLE_PAIRS = [(44100, 16000), (8000, 16000), (22050, 16000), (48000, 22050)]
+
+
+def resample_signals(rate: int) -> torch.Tensor:
+    """0.05 s at `rate`, float32 [3, samples]: a 1 kHz tone, a linear sweep from
+    50 Hz to 95 % of the Nyquist frequency (the top of it must be filtered
+    away when going down) and white noise."""
+    n = int(round(rate * 0.05))
+    t = torch.arange(n, dtype=torch.float64) / rate
+    g = torch.Generator().manual_seed(rate)
+    tone = 0.7 * torch.sin(2 * math.pi * 1000 * t)
+    top = 0.95 * rate / 2
+    sweep = 0.6 * torch.sin(2 * math.pi * (50 * t + 0.5 * ((top - 50) / t[-1].item()) * t * t))
+    noise = 0.3 * torch.randn(n, generator=g, dtype=torch.float64)
+    return torch.stack([tone, sweep, noise]).float()
+
+
+def resample_payload() -> dict[str, Any]:
+    cases = []
+    for orig, new in RESAMPLE_PAIRS:
+        signals = resample_signals(orig)
+        out = AF.resample(signals, orig, new)  # sinc_interp_hann, lowpass_filter_width 6, rolloff 0.99
+        cases.append({"name": f"{orig}_to_{new}", "orig_rate": orig, "new_rate": new,
+                      "signals": ["tone_1k", "sweep", "noise"], "samples": signals.shape[1],
+                      "out_samples": out.shape[1], "input": values(signals), "out": values(out)})
+    # 10 kHz at 44.1 kHz is above 16 kHz's Nyquist frequency: resampling must
+    # remove it, not fold it to 6 kHz.
+    t = torch.arange(44100, dtype=torch.float64) / 44100
+    alias = torch.sin(2 * math.pi * 10000 * t).float()
+    rms = float(AF.resample(alias, 44100, 16000).pow(2).mean().sqrt())
+    return {"schema_version": SCHEMA_VERSION, "generator": "generate_audio_dsp_fixtures.py", "versions": versions(),
+            "cases": cases, "alias_10k_44100_to_16000": {"input_rms": float(alias.pow(2).mean().sqrt()),
+                                                        "output_rms": rms}}
+
+
 def write(path: Path, payload: dict[str, Any]) -> None:
     # One line: it is nearly all numbers (half the size of an indented file).
     path.write_text(json.dumps(payload, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
@@ -242,9 +284,11 @@ def write(path: Path, payload: dict[str, Any]) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dsp-output", type=Path, default=DSP_OUTPUT)
+    parser.add_argument("--resample-output", type=Path, default=RESAMPLE_OUTPUT)
     args = parser.parse_args()
     torch.use_deterministic_algorithms(True)
     write(args.dsp_output, dsp_payload())
+    write(args.resample_output, resample_payload())
 
 
 if __name__ == "__main__":

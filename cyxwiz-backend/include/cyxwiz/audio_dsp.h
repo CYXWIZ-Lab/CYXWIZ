@@ -4,7 +4,7 @@
 
 // Audio features on the ArrayFire device, batched over clips: the short-time
 // Fourier transform, power or magnitude spectrograms, the mel filterbank, log
-// and decibel scaling, and MFCCs. torchaudio is the oracle: every default and
+// and decibel scaling, MFCCs, and band-limited resampling. torchaudio is the oracle: every default and
 // option follows torchaudio.functional / torchaudio.transforms 2.10, and
 // test_oracle_audio_dsp checks them against its fixtures on CPU, CUDA and
 // OpenCL. Everything computes in float32 on the device the calling thread is
@@ -156,6 +156,20 @@ CYXWIZ_API af::array MfccFromMel(const af::array& scaled_mel, int n_mfcc);
 // log_mels adds 1e-6 instead), then the DCT: (n_mfcc, frames, clips). The
 // scale must be Log or Decibel, and n_mfcc at most n_mels.
 CYXWIZ_API af::array Mfcc(const af::array& waveforms, const AudioFeatureSpec& spec);
+
+// Samples after Resample: ceil(new * samples / orig) with the rates divided by
+// their greatest common divisor (torchaudio's target length); samples itself
+// for equal rates; 0 for a rate below 1.
+CYXWIZ_API int64_t ResampledLength(int64_t samples, int orig_rate, int new_rate);
+
+// torchaudio.functional.resample with its defaults: band-limited, a
+// Hann-windowed sinc (sinc_interp_hann) with 6 zero crossings and the cut-off at
+// 0.99 of the lower Nyquist frequency, evaluated at integer positions (the rates
+// divided by their greatest common divisor): (samples, clips) ->
+// (ResampledLength(samples, orig_rate, new_rate), clips). Equal rates return
+// the waveforms. Rates whose filter would pass 2^24 values (they share only a
+// small divisor, as 44100 and 16001) are refused.
+CYXWIZ_API af::array Resample(const af::array& waveforms, int orig_rate, int new_rate);
 
 }  // namespace audio
 }  // namespace cyxwiz
