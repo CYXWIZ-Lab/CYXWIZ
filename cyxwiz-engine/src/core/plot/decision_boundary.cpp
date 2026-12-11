@@ -177,6 +177,7 @@ BoundaryMap BuildBoundary(const BoundaryModel& model, const BoundaryRows& fit, c
     m.fit_rows = fit.x.size();
     m.fit_rows_of = fit.sampled_from;
     m.test_rows_of = test.sampled_from;
+    m.test_rows_left_out = test.left_out;
     if (!model.predict) {
         problem = "No model to run.";
         return m;
@@ -430,14 +431,21 @@ BoundaryMap BuildBoundary(const BoundaryModel& model, const BoundaryRows& fit, c
         if (m.rows_counted > 0) m.summary += " \xC2\xB7 " + CountText(m.wrong) + " wrong \xC2\xB7 accuracy " + Percent(m.accuracy);
         if (m.rows_counted < m.rows_in_set) m.summary += " \xC2\xB7 " + CountText(m.rows_in_set - m.rows_counted) + " without a known class";
         if (m.rows_drawn < m.rows_in_set) m.summary += " \xC2\xB7 " + CountText(m.rows_drawn) + " drawn";
+        if (m.test_rows_left_out > 0)
+            m.summary += " \xC2\xB7 " + CountText(m.test_rows_left_out) + " left out (row not found)";
     } else {
         const size_t of = m.fit_rows_of ? m.fit_rows_of : fit.x.size();
         m.summary = CountText(m.rows_in_set) + " training rows" +
                     (m.rows_in_set < of ? " (sample of " + CountText(of) + ")" : std::string());
         if (m.rows_counted > 0) m.summary += " \xC2\xB7 " + CountText(m.wrong) + " wrong";
-        if (m.no_test_rows) m.summary += " \xC2\xB7 no test rows yet";
+        if (m.no_test_rows)
+            m.summary += m.test_rows_left_out > 0 ? " \xC2\xB7 test rows not found" : " \xC2\xB7 no test rows yet";
     }
-    if (m.no_test_rows)
+    if (m.no_test_rows && m.test_rows_left_out > 0)
+        m.notice = "No test rows drawn: none of the last test's " + CountText(m.test_rows_left_out) +
+                   " rows could be found (each row number is missing or past the table it was tested on). The dots "
+                   "are a sample of the rows the model was fitted on; run the test again to draw its rows.";
+    else if (m.no_test_rows)
         m.notice = "No test rows yet: the dots are a sample of the rows the model was fitted on. To draw test rows and mark "
                    "the wrong ones, " +
                    (model.how_to_test.empty()

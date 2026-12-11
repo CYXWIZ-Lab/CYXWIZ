@@ -8,6 +8,7 @@
 // batcher batch; each refusal says why; a held claim gives the busy words.
 
 #include "../src/core/active_model_use.h"
+#include "../src/core/arrow_number.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/plot/node_result_plan.h"
@@ -24,6 +25,7 @@
 
 #include <arrow/csv/api.h>
 #include <arrow/io/file.h>
+#include <cmath>
 
 #include <cstdlib>
 #include <filesystem>
@@ -65,6 +67,23 @@ TrainedBoundaryRequest Request(const test::TrainedMoons& moons, const std::strin
     r.model_node = "Dense 3";
     r.test_predictions = std::move(predictions);
     return r;
+}
+
+// The test's table with its row_id column replaced by `ids` (NaN: missing).
+std::shared_ptr<arrow::Table> WithRowIds(const std::shared_ptr<arrow::Table>& table, const std::vector<double>& ids) {
+    arrow::DoubleBuilder builder;
+    for (const double id : ids) {
+        if (std::isnan(id)) (void)builder.AppendNull();
+        else (void)builder.Append(id);
+    }
+    std::shared_ptr<arrow::Array> array;
+    Check(builder.Finish(&array).ok(), "the row numbers are built");
+    const int at = table->schema()->GetFieldIndex("row_id");
+    Check(at >= 0, "the test's table has row_id");
+    auto replaced = table->SetColumn(at, arrow::field("row_id", arrow::float64()),
+                                     std::make_shared<arrow::ChunkedArray>(array));
+    Check(replaced.ok(), "the row numbers are replaced");
+    return (*replaced)->ReplaceSchemaMetadata(table->schema()->metadata());
 }
 
 BoundaryMap Draw(const TrainedBoundary& t, BoundaryRowsOnTop rows) {
@@ -238,6 +257,37 @@ int main() {
             // The claim is held while a drawn result lives: this one ends here.
             const TrainedBoundary other_model = LoadTrainedBoundary(Request(moons, dataset->GetName(), 8, predictions));
             Check(other_model.problem.empty() && other_model.test.x.empty(), "another model's test is not drawn");
+        }
+
+
+        // Row numbers that cannot be found (missing, negative, not whole,
+        // past the table) are left out and counted, the others drawn.
+        {
+            const std::vector<double> kept = ArrowNumbers(predictions->GetColumnByName("row_id"));
+            std::vector<double> ids = kept;
+            ids[0] = std::nan("");
+            ids[1] = -1.0;
+            ids[2] = 2.5;
+            ids[3] = 1.0e9;
+            const TrainedBoundary broken = LoadTrainedBoundary(Request(moons, dataset->GetName(), 7, WithRowIds(predictions, ids)));
+            Check(broken.problem.empty() && broken.test.left_out == 4 && broken.test.x.size() == kept.size() - 4,
+                  "four test rows left out, the others read: " + std::to_string(broken.test.left_out) + " / " +
+                      std::to_string(broken.test.x.size()));
+            const BoundaryMap some = Draw(broken, BoundaryRowsOnTop::Test);
+            Check(some.test_rows && Has(some.summary, "4 left out (row not found)"),
+                  "the summary counts them: " + some.summary);
+        }
+        {
+            const std::vector<double> kept = ArrowNumbers(predictions->GetColumnByName("row_id"));
+            const TrainedBoundary none =
+                LoadTrainedBoundary(Request(moons, dataset->GetName(), 7,
+                                            WithRowIds(predictions, std::vector<double>(kept.size(), std::nan("")))));
+            Check(none.problem.empty() && none.test.x.empty() && none.test.left_out == kept.size(),
+                  "no test row can be found");
+            const BoundaryMap nothing = Draw(none, BoundaryRowsOnTop::Test);
+            Check(nothing.no_test_rows && Has(nothing.notice, "could be found") &&
+                      Has(nothing.summary, "test rows not found"),
+                  "the notice says the test's rows were not found: " + nothing.notice);
         }
 
         const TrainedBoundary after = LoadTrainedBoundary(Request(moons, dataset->GetName(), 7, predictions));

@@ -205,23 +205,23 @@ BoundaryModel NeuralBoundaryModel(std::shared_ptr<IExecutableModel> model, const
     const size_t d = m.features.size();
     m.predict = [model = std::move(model), trained, d](const BoundaryMatrix& rows, std::vector<int>& labels,
                                                        BoundaryMatrix& probabilities, std::string& error) {
+        // One forward pass for the rows given: the boundary hands them over a
+        // chunk at a time (PredictRows, decision_boundary.cpp).
         labels.clear();
         probabilities.clear();
-        labels.reserve(rows.size());
-        probabilities.reserve(rows.size());
-        constexpr size_t kChunk = 8192;  // grid points per forward pass
+        const size_t n = rows.size();
+        if (n == 0) return true;
+        labels.reserve(n);
+        probabilities.reserve(n);
         try {
-            for (size_t start = 0; start < rows.size(); start += kChunk) {
-                const size_t n = std::min(kChunk, rows.size() - start);
-                std::vector<float> flat(n * d);
-                for (size_t r = 0; r < n; ++r)
-                    for (size_t f = 0; f < d; ++f) flat[r * d + f] = static_cast<float>(rows[start + r][f]);
-                const Tensor outputs = ModelOutputsForRows(*model, trained, Tensor({n, d}, flat.data()));
-                RowPredictions p = ClassesFromOutputs(trained, outputs);
-                for (size_t r = 0; r < n; ++r) {
-                    labels.push_back(p.classes[r]);
-                    probabilities.emplace_back(p.probabilities[r].begin(), p.probabilities[r].end());
-                }
+            std::vector<float> flat(n * d);
+            for (size_t r = 0; r < n; ++r)
+                for (size_t f = 0; f < d; ++f) flat[r * d + f] = static_cast<float>(rows[r][f]);
+            const Tensor outputs = ModelOutputsForRows(*model, trained, Tensor({n, d}, flat.data()));
+            RowPredictions p = ClassesFromOutputs(trained, outputs);
+            for (size_t r = 0; r < n; ++r) {
+                labels.push_back(p.classes[r]);
+                probabilities.emplace_back(p.probabilities[r].begin(), p.probabilities[r].end());
             }
         } catch (const std::exception& e) {
             error = e.what();
@@ -299,9 +299,19 @@ TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& r) {
                 reader = &test_reader;
             }
             if (ok) {
-                std::vector<size_t> order(ids.size());
-                for (size_t i = 0; i < order.size(); ++i) order[i] = i;
-                const std::vector<size_t> picked = EvenSample(order, kNeuralBoundaryRows);
+                // Each test row's place in the tested table (row_id, from 0).
+                // One that is missing, not a whole number, negative or past
+                // the table cannot be found: it is left out and counted.
+                const size_t rows_in_table = reader->train->SourceSampleCount();
+                std::vector<size_t> readable;  // positions in `ids`
+                readable.reserve(ids.size());
+                for (size_t i = 0; i < ids.size(); ++i) {
+                    const double id = ids[i];
+                    if (std::isfinite(id) && id >= 0.0 && id == std::floor(id) && id < 9007199254740992.0 &&
+                        (rows_in_table == 0 || static_cast<size_t>(id) < rows_in_table))
+                        readable.push_back(i);
+                }
+                const std::vector<size_t> picked = EvenSample(readable, kNeuralBoundaryRows);
                 std::vector<size_t> items;
                 items.reserve(picked.size());
                 for (const size_t i : picked) items.push_back(static_cast<size_t>(ids[i]));
@@ -309,12 +319,16 @@ TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& r) {
                 if (ReadItems(*reader->train, items, d, test, why)) {
                     // The class the test read for each row (as Run Test counted it).
                     std::vector<int> truth_of(items.size());
-                    for (size_t i = 0; i < picked.size(); ++i) truth_of[i] = static_cast<int>(truth[picked[i]]);
+                    for (size_t i = 0; i < picked.size(); ++i) {
+                        const double t = truth[picked[i]];
+                        truth_of[i] = std::isfinite(t) && t >= 0.0 && t < 2147483647.0 ? static_cast<int>(t) : -1;
+                    }
                     size_t k = 0;
                     for (size_t i = 0; i < items.size() && k < test.row.size(); ++i)
                         if (test.row[k] == items[i] + 1) test.truth[k++] = truth_of[i];
                     test.total = ids.size();
-                    test.sampled_from = ids.size() > picked.size() ? ids.size() : 0;
+                    test.sampled_from = readable.size() > picked.size() ? readable.size() : 0;
+                    test.left_out = ids.size() - readable.size();
                     out.test = std::move(test);
                 }
             }
