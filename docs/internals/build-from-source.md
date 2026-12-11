@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-11
 related:
   - code-layout.md
   - testing.md
@@ -125,6 +125,8 @@ cmake --build --preset windows-debug --config Debug --target cyxwiz-engine --par
 | `CYXWIZ_BUILD_MUJOCO_PLUGIN` | OFF | The MuJoCo plugin (downloads a pinned MuJoCo, or set `MUJOCO_DIR`) |
 | `CYXWIZ_BUILD_ASSISTANT_PLUGIN` | OFF | The experimental assistant plugin |
 | `CYXWIZ_ORACLE_DEVICES` | `cpu` | Devices the oracle tests register for (`cpu;cuda;opencl;oneapi`) |
+| `CYXWIZ_COMPILE_JOBS` | logical processors - 4 above 8, else all | Compiler processes one build runs at once. Visual Studio builds share one pool of that size across every project MSBuild builds (`-m`); Ninja builds use it as the compile job pool |
+| `CYXWIZ_LINK_JOBS` | 2 | Ninja builds: links run at once (links are memory heavy) |
 
 An `ON` request does not prove a dependency or device is used at run time.
 Read CMake's configure summary, and check **Preferences > Devices** in the
