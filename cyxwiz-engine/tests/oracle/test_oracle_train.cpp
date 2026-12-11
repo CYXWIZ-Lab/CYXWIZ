@@ -640,6 +640,9 @@ Trajectory Train(const cyxwiz::TrainingConfiguration& config, const json& c, int
 //  - Strict, providers turned off: the run completes and its record names the
 //    deviation (with no call counts: a training recurrent layer asks no
 //    provider when none serves its backward, so nothing is dispatched).
+// The model's plain Adam and its Dense head are provider parts on CUDA too
+// (the joint Adam step, shipped; the Dense chain, experimental): the refusal
+// names the Adam step with the layer, and the record names all three.
 // On a device whose expected path is ArrayFire (the CPU) all three complete
 // on it. Where the expected provider is not in this build or on this machine
 // the provider cases are not checked, and say so; CYXWIZ_EXPECT_PATH=registry
@@ -648,8 +651,11 @@ void CheckComputePathEndToEnd(const cyxwiz::TrainingConfiguration& config, const
     using cyxwiz::ExecutionPolicy;
     // The GRU layer as the compiled graph names it
     std::string layer = "GRU";
-    for (const auto& compiled : config.layers)
+    std::string head = "Dense";
+    for (const auto& compiled : config.layers) {
         if (compiled.type == NodeType::GRU) layer = compiled.name;
+        if (compiled.type == NodeType::Dense) head = compiled.name;
+    }
     const cyxwiz::test::RequestedTestDevice device = cyxwiz::test::TrainingTestDevice();
     const cyxwiz::DeclaredComputePath* expected =
         cyxwiz::FindDeclaredComputePath(cyxwiz::GpuOperationFamily::Recurrent, device.type);
@@ -723,7 +729,8 @@ void CheckComputePathEndToEnd(const cyxwiz::TrainingConfiguration& config, const
         Check(refused.terminal_status == "failed" &&
                   refused.terminal_reason ==
                       "The run was refused before it started (policy Strict + path): The recurrent layer " + layer +
-                          " should run on the NVIDIA provider on CUDA, but would run on ArrayFire: " + off,
+                          " and the Adam step should run on the NVIDIA provider on CUDA, but would run on ArrayFire: " +
+                          off,
               "Strict + path with providers off is refused before it starts, in plain words: " + refused.terminal_reason);
         Check(refused.current_epoch == 0 && refused.loss_history.empty(), "and trains nothing");
     } else {
@@ -737,8 +744,11 @@ void CheckComputePathEndToEnd(const cyxwiz::TrainingConfiguration& config, const
     if (provider_required) {
         Check(strict.compute_path_off_expected &&
                   strict.compute_path ==
-                      "Compute path off the expected path on CUDA (1 of 1 provider parts): " + layer +
-                          ": expected the NVIDIA provider, planned ArrayFire, ran ArrayFire: " + off,
+                      "Compute path off the expected path on CUDA (3 of 3 provider parts): " + layer +
+                          ": expected the NVIDIA provider, planned ArrayFire, ran ArrayFire: " + off + "; " + head +
+                          ": expected the NVIDIA provider (experimental), planned ArrayFire, ran ArrayFire: " + off +
+                          "; Adam: expected the NVIDIA provider, planned ArrayFire, ran ArrayFire (0 provider calls, "
+                          "not served): " + off,
               "and its record names the deviation: " + strict.compute_path);
     } else if (!provider_expected) {
         Check(!strict.compute_path_off_expected, "on its expected ArrayFire path: " + strict.compute_path);
