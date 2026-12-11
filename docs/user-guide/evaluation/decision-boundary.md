@@ -109,9 +109,11 @@ on top as CSV.
   between, such as a **Select Columns** after the copy, the axes are scaled
   too.
 
-The defaults for a new plot (grid points a side, shading, rows on top) are
-in **Preferences > Studio > Plot node decision boundary**; each node's
-window keeps its own in `plot_spec`.
+The defaults for a new plot (grid points a side, shading, rows on top and
+only the wrong rows, the view, what the others are held at) are in
+**Preferences > Studio > Plot node decision boundary**; each node's window
+keeps its own in `plot_spec`, and Properties marks a value left to the
+default with *(default)*.
 
 ## If something goes wrong
 

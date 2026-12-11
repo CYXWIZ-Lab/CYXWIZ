@@ -141,6 +141,9 @@ struct StudioConfig {
     int plot_boundary_grid = 200;            // grid points a side (50 to 300)
     bool plot_boundary_probability = true;   // shading: how sure the model is, else the class
     bool plot_boundary_test_rows = true;     // rows on top: the test rows, else a training sample
+    bool plot_boundary_pca_map = false;      // view with three or more features: the PCA map, else a slice
+    bool plot_boundary_held_row = false;     // the others held at a training row, else their median
+    bool plot_boundary_only_wrong = false;   // only the wrong rows on top
     bool operator==(const StudioConfig&) const = default;
 };
 

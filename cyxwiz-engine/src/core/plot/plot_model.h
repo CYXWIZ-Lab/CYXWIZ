@@ -258,14 +258,14 @@ struct PlotSpec {
     // Decision boundary (TOFIX134 decision boundary S1): X and Y are
     // x_column and y_columns[0] (two of the model's features; empty: its
     // first two). 0 takes the user's default (Preferences > Studio).
-    BoundaryView boundary_view = BoundaryView::Slice;
+    int boundary_view = 0;                 // 0 default, 1 slice, 2 PCA map (three or more features)
     int boundary_shading = 0;              // 0 default, 1 class, 2 probability
     int boundary_grid = 0;                 // points a side; 0 default
     int boundary_rows = 0;                 // rows on top: 0 default, 1 test rows, 2 training sample
-    BoundaryHeld boundary_held = BoundaryHeld::Median;
-    size_t boundary_held_row = 1;          // BoundaryHeld::Row: the training row (1-based)
+    int boundary_held = 0;                 // the others held at: 0 default, 1 their median, 2 a training row
+    size_t boundary_held_row = 1;          // held at a row: the training row (1-based)
     std::vector<std::pair<std::string, double>> boundary_held_values;  // typed values of held features
-    bool boundary_only_wrong = false;
+    int boundary_only_wrong = 0;           // 0 default, 1 every row on top, 2 only the wrong ones
 };
 
 // The user's defaults for a decision boundary (Preferences > Studio).
@@ -273,6 +273,9 @@ struct BoundaryDefaults {
     int grid = kBoundaryGridDefault;
     bool probability = true;   // shading by how sure the model is (else by class)
     bool test_rows = true;     // test rows on top (else a training sample)
+    bool pca_map = false;      // three or more features: the PCA map (else a slice)
+    bool held_row = false;     // the others held at a training row (else their median)
+    bool only_wrong = false;   // only the wrong rows on top
 };
 // The decision boundary settings in use: the spec's own, else the defaults, in range.
 BoundarySettings ResolveBoundarySettings(const PlotSpec& spec, const BoundaryDefaults& defaults);

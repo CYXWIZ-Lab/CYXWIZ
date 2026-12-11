@@ -86,6 +86,26 @@ void ToolbarPanel::RenderStudioPreferences() {
     static const char* const kRowsOnTop[] = {"Test rows", "Training sample"};
     int rows_on_top = studio.plot_boundary_test_rows ? 0 : 1;
     if (ui::SegmentedControl("##plot_boundary_rows", kRowsOnTop, 2, &rows_on_top)) studio.plot_boundary_test_rows = rows_on_top == 0;
+    ImGui::NewLine();
+    ImGui::SameLine(200.0f);
+    ImGui::Checkbox("Only the wrong rows##plot_boundary_only_wrong", &studio.plot_boundary_only_wrong);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("View");
+    ImGui::SameLine(200.0f);
+    static const char* const kBoundaryView[] = {"Slice", "PCA map"};
+    int boundary_view = studio.plot_boundary_pca_map ? 1 : 0;
+    if (ui::SegmentedControl("##plot_boundary_view", kBoundaryView, 2, &boundary_view))
+        studio.plot_boundary_pca_map = boundary_view == 1;
+    if (ImGui::IsItemHovered()) ui::Tooltip("With three or more features (two features always draw the slice)");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Others held at");
+    ImGui::SameLine(200.0f);
+    static const char* const kHeldAt[] = {"Median", "A row"};
+    int held_at = studio.plot_boundary_held_row ? 1 : 0;
+    if (ui::SegmentedControl("##plot_boundary_held", kHeldAt, 2, &held_at)) studio.plot_boundary_held_row = held_at == 1;
+    if (ImGui::IsItemHovered())
+        ui::Tooltip("A slice of three or more features: the features not on X or Y at their training median, or at "
+                    "the values of the first training row (each window can pick another row)");
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("What a Plot node's Decision boundary draws when opened. Each node's Plot window can change its own.");
     ImGui::PopTextWrapPos();

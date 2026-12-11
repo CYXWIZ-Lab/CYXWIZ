@@ -321,23 +321,35 @@ int main() {
         defaults.grid = 120;
         defaults.probability = false;
         defaults.test_rows = false;
+        defaults.pca_map = true;
+        defaults.held_row = true;
+        defaults.only_wrong = true;
         BoundarySettings bs = ResolveBoundarySettings(b, defaults);
-        Check(bs.grid == 120 && bs.shading == BoundaryShading::Class && bs.rows == BoundaryRowsOnTop::Training, "the user's defaults");
+        Check(bs.grid == 120 && bs.shading == BoundaryShading::Class && bs.rows == BoundaryRowsOnTop::Training &&
+                  bs.view == BoundaryView::PcaMap && bs.held == BoundaryHeld::Row && bs.only_wrong,
+              "the user's defaults");
+        b.boundary_view = 1;
+        b.boundary_held = 1;
+        b.boundary_only_wrong = 1;
+        bs = ResolveBoundarySettings(b, defaults);
+        Check(bs.view == BoundaryView::Slice && bs.held == BoundaryHeld::Median && !bs.only_wrong,
+              "the node's own view, held values and rows over the defaults");
         b.x_column = "age";
         b.y_columns = {"spend"};
-        b.boundary_view = BoundaryView::PcaMap;
+        b.boundary_view = 2;
         b.boundary_shading = 2;
         b.boundary_grid = 250;
         b.boundary_rows = 1;
-        b.boundary_held = BoundaryHeld::Row;
+        b.boundary_held = 2;
         b.boundary_held_row = 12;
         b.boundary_held_values = {{"visits", 3.5}};
-        b.boundary_only_wrong = true;
+        b.boundary_only_wrong = 2;
         PlotSpec read_back;
         Check(SpecFromJson(SpecToJson(b), read_back) && SpecToJson(read_back) == SpecToJson(b), "decision boundary JSON round trip");
-        Check(read_back.boundary_view == BoundaryView::PcaMap && read_back.boundary_shading == 2 && read_back.boundary_grid == 250 &&
-                  read_back.boundary_rows == 1 && read_back.boundary_held == BoundaryHeld::Row && read_back.boundary_held_row == 12 &&
-                  read_back.boundary_held_values.size() == 1 && read_back.boundary_held_values[0].second == 3.5 && read_back.boundary_only_wrong,
+        Check(read_back.boundary_view == 2 && read_back.boundary_shading == 2 && read_back.boundary_grid == 250 &&
+                  read_back.boundary_rows == 1 && read_back.boundary_held == 2 && read_back.boundary_held_row == 12 &&
+                  read_back.boundary_held_values.size() == 1 && read_back.boundary_held_values[0].second == 3.5 &&
+                  read_back.boundary_only_wrong == 2,
               "decision boundary settings read back");
         bs = ResolveBoundarySettings(read_back, defaults);
         Check(bs.grid == 250 && bs.shading == BoundaryShading::Probability && bs.rows == BoundaryRowsOnTop::Test && bs.x_feature == "age" &&
@@ -347,7 +359,7 @@ int main() {
         Check(!SpecFromJson(R"({"version":1,"kind":"decision_boundary","boundary":{"view":"sideways"}})", odd), "an unknown view is refused");
         Check(SpecFromJson(R"({"version":1,"kind":"decision_boundary","boundary":{"grid":9999}})", odd) && odd.boundary_grid == kBoundaryGridMax,
               "grid kept in range");
-        b.boundary_view = BoundaryView::Slice;
+        b.boundary_view = 1;
         const auto rows = SpecSummary(b);
         const auto find = [&rows](const std::string& key) {
             for (const auto& [k, v] : rows)
@@ -368,11 +380,14 @@ int main() {
             return std::string();
         };
         Check(value_of(fresh_rows, "Shading") == "Probability (default)" && value_of(fresh_rows, "Grid") == "200 a side (default)" &&
-                  value_of(fresh_rows, "Rows on top") == "Test rows (default)",
+                  value_of(fresh_rows, "Rows on top") == "Test rows (default)" && value_of(fresh_rows, "View") == "Slice (default)" &&
+                  value_of(fresh_rows, "Others held at") == "their training median (default)",
               "decision boundary defaults in words: " + value_of(fresh_rows, "Shading") + " / " + value_of(fresh_rows, "Grid"));
+        defaults.pca_map = false;
         fresh_rows = SpecSummary(fresh, defaults);
         Check(value_of(fresh_rows, "Shading") == "Class (default)" && value_of(fresh_rows, "Grid") == "120 a side (default)" &&
-                  value_of(fresh_rows, "Rows on top") == "Training sample (default)",
+                  value_of(fresh_rows, "Rows on top") == "Training sample (default), only the wrong ones (default)" &&
+                  value_of(fresh_rows, "Others held at") == "training row 1 (default)",
               "the user's defaults in words");
     }
     std::cout << "plot model: 42 kinds, colour scales, settings in words, spec JSON round trip and refusals, rows and colour mode, missing columns, labels, "

@@ -69,7 +69,7 @@
       "pos_x": 620,
       "pos_y": -80,
       "parameters": {
-        "plot_spec": "{\"version\":1,\"kind\":\"decision_boundary\",\"x\":\"x1\",\"y\":[\"x2\"],\"title\":\"Decision boundary\",\"boundary\":{\"view\":\"slice\",\"shading\":\"default\",\"grid\":0,\"rows\":\"default\",\"held\":\"median\",\"held_row\":1,\"held_values\":{},\"only_wrong\":false}}"
+        "plot_spec": "{\"version\":1,\"kind\":\"decision_boundary\",\"x\":\"x1\",\"y\":[\"x2\"],\"title\":\"Decision boundary\",\"boundary\":{\"view\":\"default\",\"shading\":\"default\",\"grid\":0,\"rows\":\"default\",\"held\":\"default\",\"held_row\":1,\"held_values\":{},\"only_wrong\":\"default\"}}"
       }
     },
     {
@@ -131,7 +131,7 @@
       "pos_x": 900,
       "pos_y": 440,
       "parameters": {
-        "plot_spec": "{\"version\":1,\"kind\":\"decision_boundary\",\"x\":\"visits\",\"y\":[\"basket_size\"],\"title\":\"Decision boundary\",\"boundary\":{\"view\":\"slice\",\"shading\":\"default\",\"grid\":0,\"rows\":\"default\",\"held\":\"median\",\"held_row\":1,\"held_values\":{},\"only_wrong\":false}}"
+        "plot_spec": "{\"version\":1,\"kind\":\"decision_boundary\",\"x\":\"visits\",\"y\":[\"basket_size\"],\"title\":\"Decision boundary\",\"boundary\":{\"view\":\"default\",\"shading\":\"default\",\"grid\":0,\"rows\":\"default\",\"held\":\"default\",\"held_row\":1,\"held_values\":{},\"only_wrong\":\"default\"}}"
       }
     },
     {

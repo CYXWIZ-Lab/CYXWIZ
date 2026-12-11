@@ -310,6 +310,9 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             studio_.plot_boundary_grid = s.value("plot_boundary_grid", defaults.plot_boundary_grid);
             studio_.plot_boundary_probability = s.value("plot_boundary_probability", defaults.plot_boundary_probability);
             studio_.plot_boundary_test_rows = s.value("plot_boundary_test_rows", defaults.plot_boundary_test_rows);
+            studio_.plot_boundary_pca_map = s.value("plot_boundary_pca_map", defaults.plot_boundary_pca_map);
+            studio_.plot_boundary_held_row = s.value("plot_boundary_held_row", defaults.plot_boundary_held_row);
+            studio_.plot_boundary_only_wrong = s.value("plot_boundary_only_wrong", defaults.plot_boundary_only_wrong);
         }
         training_dashboard_ = TrainingDashboardConfig{};
         if (config.contains("training_dashboard") && config["training_dashboard"].is_object()) {
@@ -701,7 +704,10 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
                             {"plot_image_random", studio_.plot_image_random},
                             {"plot_boundary_grid", studio_.plot_boundary_grid},
                             {"plot_boundary_probability", studio_.plot_boundary_probability},
-                            {"plot_boundary_test_rows", studio_.plot_boundary_test_rows}};
+                            {"plot_boundary_test_rows", studio_.plot_boundary_test_rows},
+                            {"plot_boundary_pca_map", studio_.plot_boundary_pca_map},
+                            {"plot_boundary_held_row", studio_.plot_boundary_held_row},
+                            {"plot_boundary_only_wrong", studio_.plot_boundary_only_wrong}};
         config["training_dashboard"] = {{"auto_scale", training_dashboard_.auto_scale},
                                         {"follow_current_epoch", training_dashboard_.follow_current_epoch},
                                         {"epoch_window", training_dashboard_.epoch_window},

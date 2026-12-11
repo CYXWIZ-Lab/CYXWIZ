@@ -122,7 +122,10 @@ ImageSettings ResolveImageSettings(const PlotSpec& spec, const ImageDefaults& de
 
 BoundarySettings ResolveBoundarySettings(const PlotSpec& spec, const BoundaryDefaults& defaults) {
     BoundarySettings s;
-    s.view = spec.boundary_view;
+    s.view = spec.boundary_view == 2   ? BoundaryView::PcaMap
+             : spec.boundary_view == 1 ? BoundaryView::Slice
+             : defaults.pca_map        ? BoundaryView::PcaMap
+                                       : BoundaryView::Slice;
     s.shading = spec.boundary_shading == 1   ? BoundaryShading::Class
                 : spec.boundary_shading == 2 ? BoundaryShading::Probability
                 : defaults.probability       ? BoundaryShading::Probability
@@ -134,10 +137,13 @@ BoundarySettings ResolveBoundarySettings(const PlotSpec& spec, const BoundaryDef
                                        : BoundaryRowsOnTop::Training;
     s.x_feature = spec.x_column;
     s.y_feature = spec.y_columns.empty() ? std::string() : spec.y_columns.front();
-    s.held = spec.boundary_held;
+    s.held = spec.boundary_held == 2   ? BoundaryHeld::Row
+             : spec.boundary_held == 1 ? BoundaryHeld::Median
+             : defaults.held_row       ? BoundaryHeld::Row
+                                       : BoundaryHeld::Median;
     s.held_row = std::max<size_t>(1, spec.boundary_held_row);
     s.held_values = spec.boundary_held_values;
-    s.only_wrong = spec.boundary_only_wrong;
+    s.only_wrong = spec.boundary_only_wrong == 2 || (spec.boundary_only_wrong == 0 && defaults.only_wrong);
     return s;
 }
 
@@ -179,8 +185,8 @@ std::vector<std::pair<std::string, std::string>> SpecSummary(const PlotSpec& s, 
         // is the user's default rather than the node's own.
         const BoundarySettings r = ResolveBoundarySettings(s, boundary_defaults);
         const auto note = [](bool own) { return own ? std::string() : std::string(" (default)"); };
-        const bool pca = s.boundary_view == BoundaryView::PcaMap;
-        rows.push_back({"View", pca ? "PCA map of the rows" : "Slice"});
+        const bool pca = r.view == BoundaryView::PcaMap;
+        rows.push_back({"View", (pca ? "PCA map of the rows" : "Slice") + note(s.boundary_view != 0)});
         if (!pca) {
             const std::string y = s.y_columns.empty() ? std::string() : s.y_columns.front();
             rows.push_back({"Features", s.x_column.empty() && y.empty() ? std::string("the model's first two")
@@ -188,14 +194,16 @@ std::vector<std::pair<std::string, std::string>> SpecSummary(const PlotSpec& s, 
                                                                               (y.empty() ? "second" : y)});
             rows.push_back({"Shading", std::string(r.shading == BoundaryShading::Probability ? "Probability" : "Class") +
                                            note(s.boundary_shading != 0)});
-            rows.push_back({"Others held at", s.boundary_held == BoundaryHeld::Median
-                                                  ? std::string("their training median")
-                                                  : "training row " + Thousands(static_cast<long long>(s.boundary_held_row)) +
-                                                        (s.boundary_held_values.empty() ? "" : ", with typed values")});
+            rows.push_back({"Others held at", (r.held == BoundaryHeld::Median
+                                                   ? std::string("their training median")
+                                                   : "training row " + Thousands(static_cast<long long>(s.boundary_held_row)) +
+                                                         (s.boundary_held_values.empty() ? "" : ", with typed values")) +
+                                                  note(s.boundary_held != 0)});
             rows.push_back({"Grid", std::to_string(r.grid) + " a side" + note(s.boundary_grid > 0)});
         }
         rows.push_back({"Rows on top", std::string(r.rows == BoundaryRowsOnTop::Training ? "Training sample" : "Test rows") +
-                                           note(s.boundary_rows != 0) + (s.boundary_only_wrong ? ", only the wrong ones" : "")});
+                                           note(s.boundary_rows != 0) +
+                                           (r.only_wrong ? ", only the wrong ones" + note(s.boundary_only_wrong != 0) : "")});
         if (!s.title.empty()) rows.push_back({"Title", s.title});
         return rows;
     }
@@ -383,14 +391,14 @@ std::string SpecToJson(const PlotSpec& s) {
     if (s.kind == Kind::DecisionBoundary) {
         nlohmann::json held = nlohmann::json::object();
         for (const auto& [name, value] : s.boundary_held_values) held[name] = value;
-        j["boundary"] = {{"view", s.boundary_view == BoundaryView::PcaMap ? "pca" : "slice"},
+        j["boundary"] = {{"view", s.boundary_view == 1 ? "slice" : s.boundary_view == 2 ? "pca" : "default"},
                          {"shading", s.boundary_shading == 1 ? "class" : s.boundary_shading == 2 ? "probability" : "default"},
                          {"grid", s.boundary_grid},
                          {"rows", s.boundary_rows == 1 ? "test" : s.boundary_rows == 2 ? "training" : "default"},
-                         {"held", s.boundary_held == BoundaryHeld::Row ? "row" : "median"},
+                         {"held", s.boundary_held == 1 ? "median" : s.boundary_held == 2 ? "row" : "default"},
                          {"held_row", s.boundary_held_row},
                          {"held_values", held},
-                         {"only_wrong", s.boundary_only_wrong}};
+                         {"only_wrong", s.boundary_only_wrong == 1 ? "all" : s.boundary_only_wrong == 2 ? "wrong" : "default"}};
     }
     j["images"] = {{"file_list", s.image_file_list},
                    {"samples", s.image_samples},
@@ -627,21 +635,22 @@ bool SpecFromJson(const std::string& text, PlotSpec& s, std::string* problem) {
             return false;
         };
         int at = 0;
-        if (!one_of("view", {"slice", "pca"}, at)) return fail("unknown decision boundary view");
-        out.boundary_view = at == 1 ? BoundaryView::PcaMap : BoundaryView::Slice;
+        if (!one_of("view", {"default", "slice", "pca"}, at)) return fail("unknown decision boundary view");
+        out.boundary_view = at;
         if (!one_of("shading", {"default", "class", "probability"}, at)) return fail("unknown decision boundary shading");
         out.boundary_shading = at;
         if (!one_of("rows", {"default", "test", "training"}, at)) return fail("unknown decision boundary rows");
         out.boundary_rows = at;
-        if (!one_of("held", {"median", "row"}, at)) return fail("unknown decision boundary held values");
-        out.boundary_held = at == 1 ? BoundaryHeld::Row : BoundaryHeld::Median;
+        if (!one_of("held", {"default", "median", "row"}, at)) return fail("unknown decision boundary held values");
+        out.boundary_held = at;
         const int grid = b.value("grid", 0);
         out.boundary_grid = grid <= 0 ? 0 : std::clamp(grid, kBoundaryGridMin, kBoundaryGridMax);
         out.boundary_held_row = std::max<size_t>(1, b.value("held_row", size_t{1}));
         if (b.contains("held_values") && b["held_values"].is_object())
             for (const auto& [name, value] : b["held_values"].items())
                 if (value.is_number()) out.boundary_held_values.push_back({name, value.get<double>()});
-        out.boundary_only_wrong = b.value("only_wrong", false);
+        if (!one_of("only_wrong", {"default", "all", "wrong"}, at)) return fail("unknown decision boundary rows on top");
+        out.boundary_only_wrong = at;
     }
     s = std::move(out);
     return true;

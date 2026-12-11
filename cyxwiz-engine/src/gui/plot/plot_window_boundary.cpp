@@ -29,6 +29,9 @@ BoundaryDefaults UserBoundaryDefaults() {
     d.grid = studio.plot_boundary_grid;
     d.probability = studio.plot_boundary_probability;
     d.test_rows = studio.plot_boundary_test_rows;
+    d.pca_map = studio.plot_boundary_pca_map;
+    d.held_row = studio.plot_boundary_held_row;
+    d.only_wrong = studio.plot_boundary_only_wrong;
     return d;
 }
 
@@ -112,10 +115,10 @@ void PlotWindow::DrawBoundaryViews() {
     ImGui::TextColored(t.text_dim, "View");
     ImGui::SameLine();
     static const char* const kViews[] = {"Slice", "PCA map"};
-    int view = spec_.boundary_view == BoundaryView::PcaMap && many ? 1 : 0;
+    int view = ResolveBoundarySettings(spec_, UserBoundaryDefaults()).view == BoundaryView::PcaMap && many ? 1 : 0;
     ImGui::BeginDisabled(!many);
     if (ui::SegmentedControl("##boundary_view", kViews, 2, &view)) {
-        spec_.boundary_view = view == 1 ? BoundaryView::PcaMap : BoundaryView::Slice;
+        spec_.boundary_view = view == 1 ? 2 : 1;
         view_.RequestFit();
         changed = true;
     }
@@ -231,9 +234,9 @@ bool PlotWindow::DrawBoundarySettings(float w) {
         if (m->features > 2) {
             heading("THE OTHERS HELD AT");
             static const char* const kHeld[] = {"Median", "A row"};
-            int held = spec_.boundary_held == BoundaryHeld::Row ? 1 : 0;
+            int held = resolved.held == BoundaryHeld::Row ? 1 : 0;
             if (ui::SegmentedControl("##boundary_held", kHeld, 2, &held)) {
-                spec_.boundary_held = held == 1 ? BoundaryHeld::Row : BoundaryHeld::Median;
+                spec_.boundary_held = held == 1 ? 2 : 1;
                 spec_.boundary_held_values.clear();
                 changed = true;
             }
@@ -254,7 +257,8 @@ bool PlotWindow::DrawBoundarySettings(float w) {
                 if (ImGui::CalcTextSize(text.c_str()).x + gap <= label_col) ImGui::SameLine(x0 + label_col);
                 return std::max(50.0f, w - (ImGui::GetCursorPosX() - x0) - buttons);  // the field's width
             };
-            if (spec_.boundary_held == BoundaryHeld::Row) {
+            const bool at_row = ResolveBoundarySettings(spec_, UserBoundaryDefaults()).held == BoundaryHeld::Row;
+            if (at_row) {
                 const float field_w = label("Training row");
                 int row = static_cast<int>(std::max<size_t>(1, spec_.boundary_held_row));
                 const size_t table_rows = boundary_ && boundary_->fit_rows ? static_cast<size_t>(boundary_->fit_rows->num_rows()) : m->fit_rows;
@@ -266,7 +270,7 @@ bool PlotWindow::DrawBoundarySettings(float w) {
                     changed = true;
                 }
             }
-            ImGui::BeginDisabled(spec_.boundary_held != BoundaryHeld::Row);
+            ImGui::BeginDisabled(!at_row);
             for (const auto& [name, value] : m->held) {
                 double v = value;
                 ui::NumberFieldOptions o;
@@ -314,7 +318,11 @@ bool PlotWindow::DrawBoundarySettings(float w) {
         if (boundary_ && !boundary_->test_rows)
             ImGui::TextColored(t.text_dim, "No test rows: link the Model output into a Classic Model Predictor that reads "
                                            "other rows, then Refresh.");
-        if (ImGui::Checkbox("Only the wrong rows", &spec_.boundary_only_wrong)) changed = true;
+        bool only_wrong = resolved.only_wrong;
+        if (ImGui::Checkbox("Only the wrong rows", &only_wrong)) {
+            spec_.boundary_only_wrong = only_wrong ? 2 : 1;
+            changed = true;
+        }
     }
 
     if (boundary_ && !boundary_->test_dataset.empty() && on_open_dataset) {

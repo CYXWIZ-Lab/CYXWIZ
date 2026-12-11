@@ -70,8 +70,11 @@ every start uses.
   Minimap (M) still shows or hides it for the session.
 - **Plot node decision boundary**: what a new Decision boundary plot draws.
   **Grid points a side** (200 by default, 50 to 300), **Shading** (**Class**
-  or **Probability**, the default) and **Rows on top** (**Test rows**, the
-  default, or **Training sample**). Each node's Plot window can change its
+  or **Probability**, the default), **Rows on top** (**Test rows**, the
+  default, or **Training sample**) with **Only the wrong rows** (off by
+  default), **View** with three or more features (**Slice**, the default,
+  or **PCA map**) and **Others held at** (**Median**, the default, or **A
+  row**: the first training row). Each node's Plot window can change its
   own; see [Draw a classifier's decision boundary](../user-guide/evaluation/decision-boundary.md).
 - **Require a passing Local Debug run before Train** (off by default): off,
   Train warns when the graph has no passing Local Debug (F6) run or changed
