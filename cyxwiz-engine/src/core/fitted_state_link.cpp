@@ -236,6 +236,8 @@ namespace fs = std::filesystem;
 struct SavedStates {
     std::mutex mutex;
     std::multiset<std::string> busy_runs;      // run folders of runs in progress
+    std::multiset<std::string> busy_files;     // earlier runs' files a run in progress uses
+    std::multimap<std::string, std::string> run_files;  // run folder -> the files it uses
     std::map<std::string, std::string> latest; // "<artifacts>/preprocessing|<file name>" -> its latest file
     std::map<std::string, int> holds;
     std::set<std::string> named;               // named by a node as its State file: never deleted
@@ -257,7 +259,7 @@ void DeleteReplaced(SavedStates& s, const std::string& path) {
         s.waiting.erase(path);
         return;
     }
-    if (s.busy_runs.count(folder) || s.holds.count(path)) {
+    if (s.busy_runs.count(folder) || s.busy_files.count(path) || s.holds.count(path)) {
         s.waiting.insert(path);
         return;
     }
@@ -269,17 +271,28 @@ void DeleteReplaced(SavedStates& s, const std::string& path) {
 
 }  // namespace
 
-void BeginFittedStateRun(const std::string& run_folder) {
+void BeginFittedStateRun(const std::string& run_folder, const std::vector<std::string>& in_use) {
     auto& s = Saved();
     std::lock_guard<std::mutex> lock(s.mutex);
-    s.busy_runs.insert(PathKey(run_folder));
+    const std::string folder = PathKey(run_folder);
+    s.busy_runs.insert(folder);
+    for (const auto& file : in_use) {
+        if (file.empty()) continue;
+        s.busy_files.insert(PathKey(file));
+        s.run_files.emplace(folder, PathKey(file));
+    }
 }
 
 void EndFittedStateRun(const std::string& run_folder, const std::vector<std::string>& saved,
                        const std::vector<std::string>& named) {
     auto& s = Saved();
     std::lock_guard<std::mutex> lock(s.mutex);
-    if (const auto it = s.busy_runs.find(PathKey(run_folder)); it != s.busy_runs.end()) s.busy_runs.erase(it);
+    const std::string folder = PathKey(run_folder);
+    if (const auto it = s.busy_runs.find(folder); it != s.busy_runs.end()) s.busy_runs.erase(it);
+    const auto [first, last] = s.run_files.equal_range(folder);
+    for (auto it = first; it != last; ++it)
+        if (const auto busy = s.busy_files.find(it->second); busy != s.busy_files.end()) s.busy_files.erase(busy);
+    s.run_files.erase(first, last);
     for (const auto& path : named)
         if (!path.empty()) s.named.insert(PathKey(path));
     for (const auto& file : saved) {

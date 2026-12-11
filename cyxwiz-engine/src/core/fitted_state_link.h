@@ -91,7 +91,10 @@ void ForgetLatestFittedStates();
 // something holds it (HoldFittedStateFile), or once it is named as a
 // Transform Only State file (a path typed or picked) by a run's node or by
 // KeepNamedFittedStateFiles; files of earlier sessions are left alone.
-void BeginFittedStateRun(const std::string& run_folder);
+// `in_use`: files the run takes from earlier runs (a fitting node's kept
+// result, whose Transform Only copies read its file); they count as busy
+// until the run ends too.
+void BeginFittedStateRun(const std::string& run_folder, const std::vector<std::string>& in_use);
 void EndFittedStateRun(const std::string& run_folder, const std::vector<std::string>& saved,
                        const std::vector<std::string>& named);
 // Keeps a saved file while the handle lives (a plot that reads it again

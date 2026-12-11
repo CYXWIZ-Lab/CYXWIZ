@@ -3159,7 +3159,13 @@ bool PipelineExecutor::ExecutePipeline(const std::string& pipeline_json) {
     // Each fitting node keeps only its latest values file (fitted_state_link.h):
     // when the run ends, the files it saved replace the ones saved before.
     const std::string fitted_state_run = fitted_state_run_;
-    BeginFittedStateRun(fitted_state_run);
+    // A node's kept result hands on its values file (its Transform Only
+    // copies read it): busy until this run ends, though an earlier run saved it.
+    std::vector<std::string> kept_files;
+    for (const auto& node : nodes)
+        if (const auto cache = run_cache_.find(node.id); cache != run_cache_.end() && !cache->second.model_artifact.empty())
+            kept_files.push_back(cache->second.model_artifact);
+    BeginFittedStateRun(fitted_state_run, kept_files);
     const auto end_fitted_state_run = [this, &fitted_state_run, &nodes](void*) {
         // Held before the run ends, so nothing ending in between replaces them.
         if (hold_fitted_states_) {

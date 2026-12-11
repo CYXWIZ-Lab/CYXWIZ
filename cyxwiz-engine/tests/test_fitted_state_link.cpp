@@ -565,6 +565,28 @@ void CheckNamedFileKept() {
     fs::remove_all(dir, ec);
 }
 
+// A file a run takes from its kept results stays while that run goes on,
+// even when another run replaces it meanwhile.
+void CheckFileInUseKept() {
+    const fs::path dir = fs::temp_directory_path() / "cyxwiz_fitted_state_in_use";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    const fs::path pre = dir / "artifacts" / "preprocessing";
+    for (const char* run : {"run1", "run3"}) fs::create_directories(pre / run);
+    const std::string first = WriteFile(pre / "run1" / "3_standard_scaler.cyxstate.json", "{}");
+    const std::string second = WriteFile(pre / "run3" / "3_standard_scaler.cyxstate.json", "{}");
+    BeginFittedStateRun((pre / "run1").string(), {});
+    EndFittedStateRun((pre / "run1").string(), {first}, {});
+    // Run 2 restores node 3 from its kept result: it reads run 1's file.
+    BeginFittedStateRun((pre / "run2").string(), {first});
+    BeginFittedStateRun((pre / "run3").string(), {});
+    EndFittedStateRun((pre / "run3").string(), {second}, {});
+    Check(fs::exists(first), "a file a run in progress uses is kept when another run replaces it");
+    EndFittedStateRun((pre / "run2").string(), {}, {});
+    Check(!fs::exists(first) && fs::exists(second), "...and deleted when that run ends");
+    fs::remove_all(dir, ec);
+}
+
 // Every table of numbers in `table`, column by column (text columns left out).
 std::map<std::string, std::vector<double>> NumberColumns(const std::shared_ptr<arrow::Table>& table) {
     std::map<std::string, std::vector<double>> out;
@@ -695,6 +717,7 @@ int main() {
     CheckView();
     CheckRun();
     CheckNamedFileKept();
+    CheckFileInUseKept();
     CheckEveryFittingNode();
     CheckExample();
     std::cout << "fitted state link: all checks passed\n";
