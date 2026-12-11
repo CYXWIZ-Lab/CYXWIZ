@@ -28,11 +28,31 @@ void PlotView::DrawBoundary(ImVec2 size) {
         return c >= 0 && static_cast<size_t>(c) < m.classes.size() ? m.classes[static_cast<size_t>(c)] : std::string("unknown");
     };
 
-    // Below the plot: the legend (one line, more when narrow) and the caption.
+    // Below the plot: the legend (its items wrap as ui::FlowRow puts them)
+    // and the caption, measured so neither is cut.
+    const ImGuiStyle& style = ImGui::GetStyle();
     const float line = ImGui::GetTextLineHeightWithSpacing();
+    const float box = ImGui::GetTextLineHeight() * 0.7f;
+    char wrong[96];
+    std::snprintf(wrong, sizeof(wrong), "wrong prediction (%zu of %zu)", m.wrong, m.rows_counted);
+    std::vector<float> legend_items;  // each item's width, in drawing order
+    const auto swatch_w = [&](const std::string& text) { return box + style.ItemInnerSpacing.x + ImGui::CalcTextSize(text.c_str()).x; };
+    for (const auto& name : m.classes) legend_items.push_back(swatch_w(name));
+    legend_items.push_back(ImGui::CalcTextSize(pca ? "colour = predicted class" : "dot colour = true class").x);
+    legend_items.push_back(swatch_w(wrong));
+    if (!pca) legend_items.push_back(swatch_w("where the decision changes"));
+    int legend_lines = 1;
+    for (float x = -1.0f; const float w : legend_items) {
+        if (x >= 0.0f && x + style.ItemSpacing.x + w > size.x) {
+            ++legend_lines;
+            x = w;
+        } else {
+            x = x < 0.0f ? w : x + style.ItemSpacing.x + w;
+        }
+    }
+    const float legend_h = legend_ ? line * static_cast<float>(legend_lines) : 0.0f;
     const float caption_h = ImGui::CalcTextSize(m.caption.c_str(), nullptr, false, std::max(50.0f, size.x)).y;
-    const float legend_h = line * (size.x < 520.0f ? 3.0f : 1.6f);
-    ImVec2 plot_size(size.x, std::max(140.0f, size.y - legend_h - caption_h - ImGui::GetStyle().ItemSpacing.y * 3.0f));
+    ImVec2 plot_size(size.x, std::max(140.0f, size.y - legend_h - caption_h - style.ItemSpacing.y * 3.0f));
 
     const ImPlotFlags flags = ImPlotFlags_NoTitle | ImPlotFlags_NoMenus | ImPlotFlags_NoMouseText | ImPlotFlags_NoLegend;
     if (ImPlot::BeginPlot("##boundary", plot_size, flags)) {
@@ -147,12 +167,10 @@ void PlotView::DrawBoundary(ImVec2 size) {
     // colour is, the ring, the line.
     if (legend_) {
         ImDrawList* wl = ImGui::GetWindowDrawList();
-        const float box = ImGui::GetTextLineHeight() * 0.7f;
         ui::FlowRow row(ImGui::GetCursorPosX() + size.x);
         const auto swatch = [&](const std::string& text, int kind, const ImVec4& colour) {
             // kind 0: a filled square, 1: a ring, 2: a line.
-            const float w = box + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(text.c_str()).x;
-            row.Next(w);
+            row.Next(swatch_w(text));
             const ImVec2 p = ImGui::GetCursorScreenPos();
             const float cy = p.y + ImGui::GetTextLineHeight() * 0.5f;
             if (kind == 0) wl->AddRectFilled(ImVec2(p.x, cy - box * 0.5f), ImVec2(p.x + box, cy + box * 0.5f), ui::ToU32(colour), 2.0f);
@@ -168,8 +186,6 @@ void PlotView::DrawBoundary(ImVec2 size) {
         };
         for (size_t i = 0; i < m.classes.size(); ++i) swatch(m.classes[i], 0, ColourOf(i));
         note(pca ? "colour = predicted class" : "dot colour = true class");
-        char wrong[96];
-        std::snprintf(wrong, sizeof(wrong), "wrong prediction (%zu of %zu)", m.wrong, m.rows_counted);
         swatch(wrong, 1, t.error);
         if (!pca) swatch("where the decision changes", 2, t.text);
     }
