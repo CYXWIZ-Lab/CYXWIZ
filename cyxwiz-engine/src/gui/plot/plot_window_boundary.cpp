@@ -35,6 +35,64 @@ BoundaryDefaults UserBoundaryDefaults() {
     return d;
 }
 
+void DrawPlotBanner(const ImVec4& tint, const std::function<void()>& body) {
+    const ui::Tokens& t = ui::CurrentTokens();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::WithAlpha(tint, 0.12f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, t.rounding_card);
+    ImGui::BeginChild("##plot_banner", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+    body();
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+}
+
+void DrawNetworkBanner(NetworkBanner banner, const std::string& not_trained, const std::function<void()>& train,
+                       const std::function<void()>& run_test) {
+    const ui::Tokens& t = ui::CurrentTokens();
+    const auto words = [](const char* text) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(text);
+        ImGui::PopTextWrapPos();
+    };
+    switch (banner) {
+        case NetworkBanner::None:
+            return;
+        case NetworkBanner::NotTrained:
+            DrawPlotBanner(t.warning, [&]() {
+                words(not_trained.c_str());
+                if (train) {
+                    if (ui::PrimaryButton("Train##plot_train")) train();
+                    if (ImGui::IsItemHovered()) ui::Tooltip("Trains the graph; its decision boundary is then drawn here.");
+                }
+            });
+            return;
+        case NetworkBanner::Changed:
+            // D3: the model drawn is the one trained; the graph changed since.
+            DrawPlotBanner(t.warning, [&]() {
+                words("The graph changed after this model was trained: the plot shows the model as it was trained.");
+                if (train) {
+                    if (ui::SecondaryButton("Train again##plot_train_again")) train();
+                    if (ImGui::IsItemHovered())
+                        ui::Tooltip("Trains the graph as it is now; the plot then draws the new model.");
+                }
+            });
+            return;
+        case NetworkBanner::NotTested:
+            // D3: before a test the dots are a training sample.
+            DrawPlotBanner(t.info, [&]() {
+                words("No test rows yet: the dots are a sample of the training rows. Run Test draws the test rows and "
+                      "rings the wrong ones.");
+                if (run_test) {
+                    if (ui::SecondaryButton("Run Test##plot_run_test")) run_test();
+                    if (ImGui::IsItemHovered())
+                        ui::Tooltip("Tests this model on the graph's test rows (Train > Test > Run Test); the plot then "
+                                    "draws them.");
+                }
+            });
+            return;
+    }
+}
+
 void PlotWindow::SetBoundarySource(std::shared_ptr<const BoundarySource> source) {
     boundary_ = std::move(source);
     // An open confusion matrix follows the new test rows.

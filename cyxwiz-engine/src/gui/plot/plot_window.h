@@ -35,6 +35,27 @@ class PlotImagesView;
 // The user's decision boundary defaults (Preferences > Studio).
 BoundaryDefaults UserBoundaryDefaults();
 
+// A tinted card the width of the area, as tall as `body` draws: the banners
+// over a plot (out of date, unavailable, failed, a network's state).
+void DrawPlotBanner(const ImVec4& tint, const std::function<void()>& body);
+
+// A network's decision boundary banner (TOFIX134 S2 D3, one for the Plot
+// node's header and the Model window's Decision boundary tab): not trained
+// yet (Train), the graph changed after training (Train again), no test of
+// this model yet (Run Test).
+enum class NetworkBanner { None, NotTrained, Changed, NotTested };
+inline NetworkBanner NetworkBannerFor(bool trained, bool changed, bool tested) {
+    return !trained ? NetworkBanner::NotTrained
+           : changed ? NetworkBanner::Changed
+           : !tested ? NetworkBanner::NotTested
+                     : NetworkBanner::None;
+}
+// Its words and its one action (not drawn when the callback is empty).
+// `not_trained` is the Not trained line (it names the layer); nothing is
+// drawn for None.
+void DrawNetworkBanner(NetworkBanner banner, const std::string& not_trained, const std::function<void()>& train,
+                       const std::function<void()>& run_test);
+
 class PlotWindow {
 public:
     explicit PlotWindow(std::string id);

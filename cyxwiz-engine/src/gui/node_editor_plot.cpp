@@ -269,25 +269,24 @@ void NodeEditor::DrawPlotNodeHeader(int node_id) {
     if (ImGui::IsItemHovered() && !running && can_refresh && st.needs_run)
         ImGui::SetTooltip("Runs the %d node(s) above the plot (progress in Background Tasks).", st.run_node_count);
 
-    // Banners: running, out of date, unavailable, failed.
-    const auto banner = [&](const ImVec4& tint, const std::function<void()>& body) {
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, cyxwiz::ui::WithAlpha(tint, 0.12f));
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, t.rounding_card);
-        ImGui::BeginChild("##plot_banner", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
-        body();
-        ImGui::EndChild();
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor();
-    };
+    // Banners: running, out of date, unavailable, a network's state, failed.
+    using cyxwiz::plot::DrawPlotBanner;
+    using cyxwiz::plot::NetworkBanner;
+    const std::function<void()> train = train_callback_ ? std::function<void()>([this]() { train_callback_(nodes_, links_); })
+                                                        : std::function<void()>();
+    const std::function<void()> run_test =
+        run_test_callback_ ? std::function<void()>([this]() { run_test_callback_(nodes_, links_); }) : std::function<void()>();
     if (running) {
         ImGui::ProgressBar(st.progress, ImVec2(-1, 0), st.progress_text.c_str());
     } else if (st.state == State::OutOfDate) {
-        banner(t.warning, [&]() {
+        DrawPlotBanner(t.warning, [&]() {
             ImGui::Text("Out of date: %s changed after %s.", st.feeder_name.c_str(), st.read_at.c_str());
             ImGui::TextColored(t.text_dim, "The plot shows the data of %s until you refresh.", st.read_at.c_str());
         });
+    } else if (st.state == State::Unavailable && st.network == Lane::Status::Network::NotTrained) {
+        cyxwiz::plot::DrawNetworkBanner(NetworkBanner::NotTrained, st.reason, train, run_test);
     } else if (st.state == State::Unavailable) {
-        banner(t.warning, [&]() {
+        DrawPlotBanner(t.warning, [&]() {
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextUnformatted(st.reason.c_str());
             ImGui::PopTextWrapPos();
@@ -296,40 +295,12 @@ void NodeEditor::DrawPlotNodeHeader(int node_id) {
                                           st.alternative_name + ")";
                 if (cyxwiz::ui::SecondaryButton(label.c_str())) PlotNodeInput(node_id, st.alternative_id);
             }
-            if (st.network == Lane::Status::Network::NotTrained && train_callback_) {
-                if (cyxwiz::ui::PrimaryButton("Train##plot_train")) train_callback_(nodes_, links_);
-                if (ImGui::IsItemHovered()) cyxwiz::ui::Tooltip("Trains the graph; its decision boundary is then drawn here.");
-            }
         });
-    } else if (st.network == Lane::Status::Network::Ready && st.network_changed) {
-        // D3: the model drawn is the one trained; the graph changed since.
-        banner(t.warning, [&]() {
-            ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextUnformatted("The graph changed after this model was trained: the plot shows the model as it was "
-                                   "trained.");
-            ImGui::PopTextWrapPos();
-            if (train_callback_) {
-                if (cyxwiz::ui::SecondaryButton("Train again##plot_train_again")) train_callback_(nodes_, links_);
-                if (ImGui::IsItemHovered())
-                    cyxwiz::ui::Tooltip("Trains the graph as it is now; the plot then draws the new model.");
-            }
-        });
-    } else if (st.network == Lane::Status::Network::Ready && !st.network_tested) {
-        // D3: before a test the dots are a training sample.
-        banner(t.info, [&]() {
-            ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextUnformatted("No test rows yet: the dots are a sample of the training rows. Run Test draws the test "
-                                   "rows and rings the wrong ones.");
-            ImGui::PopTextWrapPos();
-            if (run_test_callback_) {
-                if (cyxwiz::ui::SecondaryButton("Run Test##plot_run_test")) run_test_callback_(nodes_, links_);
-                if (ImGui::IsItemHovered())
-                    cyxwiz::ui::Tooltip("Tests this model on the graph's test rows (Train > Test > Run Test); the plot "
-                                        "then draws them.");
-            }
-        });
+    } else if (st.network == Lane::Status::Network::Ready && (st.network_changed || !st.network_tested)) {
+        cyxwiz::plot::DrawNetworkBanner(cyxwiz::plot::NetworkBannerFor(true, st.network_changed, st.network_tested), {},
+                                        train, run_test);
     } else if (st.state == State::Failed) {
-        banner(t.error, [&]() {
+        DrawPlotBanner(t.error, [&]() {
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextUnformatted(st.error.c_str());
             ImGui::PopTextWrapPos();
