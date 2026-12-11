@@ -14,6 +14,7 @@
 #include "../../core/pipeline_executor.h"
 #include "../../core/training_input_preparation.h"
 #include "../graph_training_launcher.h"
+#include "../variables_view.h"
 #include "../../core/node_executors/tree_model_artifact.h"
 #include "../../core/plot/boundary_fitted_steps.h"
 #include "../../core/plot/plot_tree_model.h"
@@ -24,9 +25,7 @@
 #include <imgui.h>
 #include <spdlog/spdlog.h>
 
-#include <chrono>
 #include <cmath>
-#include <ctime>
 #include <fstream>
 #include <sstream>
 
@@ -147,19 +146,6 @@ NetworkBoundaryInputs ActiveNetworkInputs(const NetworkOutput& output, const std
 }
 
 namespace {
-
-std::string ClockNow() {
-    const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-    std::tm tm{};
-#ifdef _WIN32
-    localtime_s(&tm, &now);
-#else
-    localtime_r(&now, &tm);
-#endif
-    char buf[8];
-    std::strftime(buf, sizeof(buf), "%H:%M", &tm);
-    return buf;
-}
 
 // A loaded Data Input's table, as PlotTable reads it: in memory or kept on
 // disk (a large file loads disk-backed; it read as "not read yet" and the

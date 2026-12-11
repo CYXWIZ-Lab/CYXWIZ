@@ -70,7 +70,7 @@ public:
         int64_t source_rows = 0;       // the dataset's rows: more than `table`'s when it is a sample of a table on disk
         std::string dataset_name;      // the registry name of `table` (a loaded Data Input or the run's result)
         bool sparse = false;           // dataset_name is sparse features (no `table`; a Dashboard reads them)
-        std::string read_at;           // "16:42" when the table was read
+        std::string read_at;           // "16:42:05" when the table was read (cyxwiz::ClockNow)
         uint64_t data_version = 0;     // bumps when `table` changes
         // Pictures (TOFIX137): the plot shows images, not `table` (which is
         // then the images' file list). Not loaded: Unavailable with `reason`.
