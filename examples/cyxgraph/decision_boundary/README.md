@@ -1,6 +1,6 @@
 # Decision boundary (Plot node on a classifier's Model output)
 
-**Graph:** `decision_boundary.cyxgraph`. **Walk-through:** [Decision boundary: a walk-through of the example](../../../docs/usage/decision_boundary.md). **Reference:** [Draw a classifier's decision boundary](../../../docs/user-guide/evaluation/decision-boundary.md).
+**Graphs:** `decision_boundary.cyxgraph` (classic classifiers) and `decision_boundary_mlp.cyxgraph` (a network trained in the Engine, [below](#a-network-trained-in-the-engine)). **Walk-through:** [Decision boundary: a walk-through of the example](../../../docs/usage/decision_boundary.md). **Reference:** [Draw a classifier's decision boundary](../../../docs/user-guide/evaluation/decision-boundary.md).
 
 Two classifiers, each fitted on training rows and run on separate test rows
 by a Classic Model Predictor. A Plot node on each classifier's **Model**
@@ -75,3 +75,36 @@ The SVMs are fitted with **Probability columns** on; without them they give
 classes only and the plot shades by class. Both classifiers fit on every
 row they get, so the test rows reach them only through the Classic Model
 Predictor.
+
+## A network trained in the Engine
+
+**Graph:** `decision_boundary_mlp.cyxgraph`. A network on the same moons
+files: Normalize *From the training rows*, Dense 16 - ReLU - Dense 16 - ReLU
+- Dense 2, Cross Entropy, Adam (learning rate 0.01), 60 epochs, batch 32,
+seeds 7. The Data Split keeps 280 of the 320 training rows for training and
+40 for validation; the 80 test rows come in on its **Test Dataset** input. A
+Plot node on the output layer (**Output layer**, the Dense 2 linked into the
+loss) draws the trained network's boundary.
+
+1. Open the graph and click **Train**. Before that the plot's banner says
+   *Not trained yet* and has a **Train** button.
+2. Double-click **Network boundary**: the dots are a sample of the training
+   rows, and the banner offers **Run Test**.
+3. Click **Run Test**: the plot draws the 80 test rows with the test's own
+   figures.
+
+Expected result (the seeds are fixed; a test pins the Engine's figure):
+
+| Plot | Heading | Under it |
+| --- | --- | --- |
+| Network boundary | Decision boundary · network 2-16-16-2 · 2 features · grid 200 × 200 | 80 test rows · 4 wrong · accuracy 95.0% |
+
+`make_data.py` prints scikit-learn's `MLPClassifier` of the same shape,
+scaling and optimiser as a reference: 80 test rows, 2 wrong (97.5%). It has
+other weights and fits on all 320 training rows, so its count can differ
+from the Engine's by a row or two.
+
+Things to try: move the Plot or add another one (the model still matches the
+graph); change a Dense layer's units (the banner says the graph changed and
+offers **Train again**); link the Plot to **Dense 16** (refused: a middle
+layer, with **Plot the output layer**).

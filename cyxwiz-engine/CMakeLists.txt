@@ -6359,6 +6359,9 @@ add_executable(test_neural_boundary_source
     tests/test_neural_boundary_source.cpp
     ${CYXWIZ_DECISION_BOUNDARY_TEST_SOURCES}
     src/core/plot/neural_boundary_source.cpp
+    src/core/plot/node_result_plan.cpp
+    src/core/data_studio_presentation.cpp
+    src/core/pipeline_type_names.cpp
     src/core/active_model_use.cpp
     src/core/test_predictions_metrics.cpp
     src/core/test_predictions_table.cpp
@@ -6367,6 +6370,7 @@ add_executable(test_neural_boundary_source
     src/core/one_vs_rest_curves.cpp
     src/core/test_executor_sequence.cpp)
 configure_training_executor_harness(test_neural_boundary_source)
+target_compile_definitions(test_neural_boundary_source PRIVATE CYXWIZ_EXAMPLES_DIR="${CMAKE_SOURCE_DIR}/examples")
 add_test(NAME neural_boundary_source COMMAND test_neural_boundary_source)
 
 # ===== Test: Sparse first-projection TrainingExecutor lifecycle =====

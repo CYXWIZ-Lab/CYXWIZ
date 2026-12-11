@@ -1,11 +1,16 @@
 // The decision boundary of a network trained in the Engine (TOFIX134,
-// decision boundary slice S2): a Dense 2-16-16-2 trained on two moons with
+// decision boundary slice S2), and the example graph
+// examples/cyxgraph/decision_boundary/decision_boundary_mlp.cyxgraph (its
+// seeded figures pinned, D6): a Dense 2-16-16-2 trained on two moons with
 // Normalize "From the training rows". Before Run Test the dots are a
 // training sample; after it the plot's test rows and wrong count are the
 // test's; the grid's class is the model's class on the same row from a
 // batcher batch; each refusal says why; a held claim gives the busy words.
 
 #include "../src/core/active_model_use.h"
+#include "../src/core/graph_compiler.h"
+#include "../src/core/graph_document.h"
+#include "../src/core/plot/node_result_plan.h"
 #include "../src/core/classification_decision.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/normalize_from_training.h"
@@ -15,8 +20,16 @@
 #include "../src/core/test_predictions_table.h"
 #include "../src/core/training_batcher_setup.h"
 #include "support/moons_mlp_fixture.h"
+#include "support/test_device_switch.h"
+
+#include <arrow/csv/api.h>
+#include <arrow/io/file.h>
 
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <sstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -25,6 +38,12 @@ using namespace cyxwiz;
 using namespace cyxwiz::plot;
 
 namespace {
+
+// The example's wrong test rows with its seeds on the CPU test device (D6):
+// 4 of 80, accuracy 95.0%. scikit-learn's MLP of the same shape on the same
+// files gets 2 (make_data.py prints it). A GPU device computes in float32
+// and may differ by a row.
+constexpr size_t kExampleWrong = 4;
 
 void Check(bool condition, const std::string& message) {
     if (!condition) {
@@ -87,11 +106,96 @@ void CheckRefusals() {
     Check(Has(NeuralBoundaryRefusal(t, 1), "one feature"), "one feature is refused");
 }
 
+
+std::shared_ptr<ArrowDataset> ReadCsv(const std::filesystem::path& path, const std::string& name) {
+    auto file = arrow::io::ReadableFile::Open(path.string());
+    Check(file.ok(), "open " + path.string());
+    auto reader = arrow::csv::TableReader::Make(arrow::io::default_io_context(), *file, arrow::csv::ReadOptions::Defaults(),
+                                                arrow::csv::ParseOptions::Defaults(),
+                                                arrow::csv::ConvertOptions::Defaults());
+    Check(reader.ok(), "read " + path.string());
+    auto table = (*reader)->Read();
+    Check(table.ok(), "read " + path.string());
+    return std::make_shared<ArrowDataset>(*table, name);
+}
+
+// The example: compiled as Train compiles it, trained, tested on its
+// supplied test rows; the plot on the output layer draws those rows.
+void CheckExample() {
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::path(CYXWIZ_EXAMPLES_DIR) / "cyxgraph" / "decision_boundary";
+    std::ifstream in(folder / "decision_boundary_mlp.cyxgraph");
+    Check(in.good(), "the example graph opens");
+    std::stringstream text;
+    text << in.rdbuf();
+    GraphDocument document;
+    std::string error;
+    Check(ParseGraphDocument(text.str(), document, error), "the example parses: " + error);
+
+    const auto train = ReadCsv(folder / "moons_train.csv", "moons_train");
+    const auto test = ReadCsv(folder / "moons_test.csv", "moons_test");
+    for (auto& n : document.nodes)
+        if (n.type == gui::NodeType::DataInput)
+            n.parameters["dataset_name"] = n.parameters["file_path"] == "moons_test.csv" ? "moons_test" : "moons_train";
+    GraphCompilerDatasetHooks hooks;
+    hooks.is_dataset_registered = [](const std::string& name) { return name == "moons_train" || name == "moons_test"; };
+    SetGraphCompilerDatasetHooks(hooks);
+    GraphDatasetCatalog catalog;
+    catalog.arrow_dataset = [train, test](const std::string& name) {
+        return name == "moons_train" ? train : name == "moons_test" ? test : nullptr;
+    };
+    SetGraphDatasetCatalog(catalog);
+
+    // The Plot is on the output layer: the active model is drawn (D1).
+    int plot_id = -1;
+    for (const auto& n : document.nodes)
+        if (n.type == gui::NodeType::Plot) plot_id = n.id;
+    const NodeResultPlan plan = PlanNodeResult(plot_id, document.nodes, document.links, [](const std::string&) { return true; });
+    Check(plan.state == NodeResultPlan::State::TrainedModel && plan.feeder_name == "Output layer",
+          "the example's plot draws the trained network: " + plan.reason);
+
+    GraphCompiler compiler;
+    TrainingConfiguration config = compiler.Compile(document.nodes, document.links);
+    Check(config.is_valid, "the example compiles: " + config.error_message);
+    Check(config.preprocessing.norm_statistics == "training" && config.model_seed == 7 && config.epochs == 60,
+          "Normalize from the training rows, seed 7, 60 epochs");
+    test::PinTrainingDevice();
+    TrainingExecutor executor(config, train, "label");
+    TrainingMetrics done;
+    executor.Train(config.epochs, config.batch_size, nullptr, nullptr, [&done](const TrainingMetrics& m) { done = m; });
+    Check(done.is_complete, "the example trains: " + done.status_message);
+    const TrainingConfiguration trained = executor.GetConfig();
+    const std::shared_ptr<IExecutableModel> model(executor.ReleaseModel());
+
+    TestExecutor run(trained, test, "label", TestDatasetScope::EntireProvidedDataset);
+    run.SetModel(model);
+    run.Test(32);
+    const TestingMetrics metrics = run.GetMetrics();
+    size_t wrong = 0;
+    for (size_t i = 0; i < metrics.predictions.size(); ++i) wrong += metrics.predictions[i] != metrics.ground_truth[i];
+    std::cout << "  example: " << metrics.ground_truth.size() << " test rows, " << wrong << " wrong, accuracy "
+              << metrics.test_accuracy << "\n";
+    Check(metrics.ground_truth.size() == 80, "the 80 supplied test rows");
+    const bool cpu = test::ProcessTestDevice().type == DeviceType::CPU && !test::ProcessTestDevice().is_default;
+    const size_t off = wrong > kExampleWrong ? wrong - kExampleWrong : kExampleWrong - wrong;
+    Check(cpu ? off == 0 : off <= 1, "the example's seeded figure: " + std::to_string(wrong) + " wrong (pinned " +
+                                         std::to_string(kExampleWrong) + ")");
+
+    test::TrainedMoons moons{model, trained};
+    TrainedBoundaryRequest request = Request(moons, "moons_train", 3, PredictionsTableFromMetrics(metrics, 3));
+    request.model_node = plan.feeder_name;
+    const TrainedBoundary loaded = LoadTrainedBoundary(request);
+    Check(loaded.problem.empty(), "the example's boundary loads: " + loaded.problem);
+    const BoundaryMap map = Draw(loaded, BoundaryRowsOnTop::Test);
+    Check(map.rows_in_set == 80 && map.wrong == wrong, "the plot counts the test's wrong rows: " + map.summary);
+    std::cout << "  example plot: " << map.header << " | " << map.summary << "\n";
+}
 }  // namespace
 
 int main() {
     try {
         CheckRefusals();
+        CheckExample();
 
         const auto dataset = test::MoonsDataset(400, 21, 50.0, 0.2, "moons_boundary");
         GraphDatasetCatalog catalog;
