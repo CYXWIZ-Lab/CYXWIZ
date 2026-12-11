@@ -8711,6 +8711,11 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
     # An installed runtime's add-ons load checked against their signed inventory.
     target_link_libraries(_cyxwiz_envs PRIVATE cyxwiz-training-core cyxwiz-plugin-host imgui::imgui
         cyxwiz-backend-pack-service cyxwiz-runtime-bootstrap)
+    # The static libraries go into a Python module (a shared object): on
+    # Linux their code must be position independent (GCC's default -fPIE is
+    # not enough for a .so).
+    set_target_properties(cyxwiz-training-core cyxwiz-backend-pack-service cyxwiz-runtime-bootstrap PROPERTIES
+        POSITION_INDEPENDENT_CODE ON)
     # Beside pycyxwiz and the backend DLLs it loads
     set_target_properties(_cyxwiz_envs PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     if(WIN32)
