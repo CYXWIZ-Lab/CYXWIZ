@@ -1,5 +1,6 @@
 #include "normalize_from_training.h"
 
+#include "count_text.h"
 #include "dataset_batcher.h"
 #include "normalize_statistics.h"
 
@@ -50,12 +51,6 @@ std::string Now() {
     return text;
 }
 
-std::string Thousands(size_t value) {
-    std::string digits = std::to_string(value);
-    for (int i = static_cast<int>(digits.size()) - 3; i > 0; i -= 3) digits.insert(static_cast<size_t>(i), ",");
-    return digits;
-}
-
 std::string Fixed4(double value) {
     char text[32];
     std::snprintf(text, sizeof(text), "%.4f", value);
@@ -70,17 +65,58 @@ std::vector<float> ToFloats(const std::vector<double>& values) {
 }
 
 // One pair over every value from per-channel moments (each channel has the
-// same number of values).
+// same number of values): the mean of the variances plus the variance of
+// the means, with no E[x^2] - m^2 to cancel.
 void Pool(const std::vector<double>& mean, const std::vector<double>& std_dev, double& pooled_mean, double& pooled_std) {
-    double m = 0.0, squares = 0.0;
-    for (size_t c = 0; c < mean.size(); ++c) {
-        m += mean[c];
-        squares += std_dev[c] * std_dev[c] + mean[c] * mean[c];
-    }
-    m /= static_cast<double>(mean.size());
-    squares /= static_cast<double>(mean.size());
+    const double channels = static_cast<double>(mean.size());
+    double m = 0.0;
+    for (const double v : mean) m += v;
+    m /= channels;
+    double variance = 0.0;
+    for (size_t c = 0; c < mean.size(); ++c) variance += std_dev[c] * std_dev[c] + (mean[c] - m) * (mean[c] - m);
     pooled_mean = m;
-    pooled_std = std::sqrt(std::max(0.0, squares - m * m));
+    pooled_std = std::sqrt(variance / channels);
+}
+
+// Mean and spread per channel, a chunk at a time: each chunk's own mean and
+// sum of squared deviations (two passes over it), merged into the running
+// ones (Chan et al.), so a large mean with a small spread loses nothing.
+struct Moments {
+    std::vector<double> mean, m2;
+    double count = 0.0;  // values per channel so far
+
+    // False when a value is missing (NaN or infinite).
+    bool Add(const float* data, size_t n, size_t channels) {
+        if (mean.empty()) {
+            mean.assign(channels, 0.0);
+            m2.assign(channels, 0.0);
+        }
+        const double k = static_cast<double>(n / channels);
+        std::vector<double> chunk_mean(channels, 0.0), chunk_m2(channels, 0.0);
+        for (size_t i = 0; i < n; ++i) {
+            if (!std::isfinite(data[i])) return false;
+            chunk_mean[i % channels] += data[i];
+        }
+        for (double& v : chunk_mean) v /= k;
+        for (size_t i = 0; i < n; ++i) {
+            const double d = data[i] - chunk_mean[i % channels];
+            chunk_m2[i % channels] += d * d;
+        }
+        const double total = count + k;
+        for (size_t c = 0; c < channels; ++c) {
+            const double delta = chunk_mean[c] - mean[c];
+            mean[c] += delta * k / total;
+            m2[c] += chunk_m2[c] + delta * delta * count * k / total;
+        }
+        count = total;
+        return true;
+    }
+};
+
+std::string MissingValuesWords(const std::string& unit) {
+    return "The training " + (unit.empty() ? std::string("rows") : unit) +
+           " Normalize sees have missing values (empty or not a number): fill them before Normalize, for example "
+           "with a Missing Value step";
 }
 
 }  // namespace
@@ -104,8 +140,7 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
         }
         // Per value of the last axis (an image's channel; a table row's
         // features pool to one value below), read a chunk of items at a time.
-        std::vector<double> sum, squares;
-        size_t per_channel_values = 0;
+        Moments running;
         size_t chunk_items = kFirstItems;
         std::vector<size_t> chunk;
         for (size_t begin = 0; begin < items->size(); begin += chunk.size()) {
@@ -118,30 +153,22 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
             }
             const auto& shape = batch->data.Shape();
             const size_t channels = shape.size() > 2 ? shape.back() : 1;
-            if (sum.empty()) {
-                sum.assign(channels, 0.0);
-                squares.assign(channels, 0.0);
-            } else if (sum.size() != channels) {
+            if (!running.mean.empty() && running.mean.size() != channels) {
                 error = "Normalize found training items of different shapes";
                 return false;
             }
             const float* data = batch->data.ReadData<float>();
             const size_t n = batch->data.NumElements();
-            for (size_t i = 0; i < n; ++i) {
-                const double v = data[i];
-                sum[i % channels] += v;
-                squares[i % channels] += v * v;
+            if (!running.Add(data, n, channels)) {
+                error = MissingValuesWords(train.SourceItemWord());
+                return false;
             }
-            per_channel_values += n / channels;
             // Later chunks hold about kValuesPerRead values.
             const size_t per_item = std::max<size_t>(1, n / chunk.size());
             chunk_items = std::clamp<size_t>(kValuesPerRead / per_item, 1, kMaxItemsPerRead);
         }
-        for (size_t c = 0; c < sum.size(); ++c) {
-            const double m = sum[c] / static_cast<double>(per_channel_values);
-            mean.push_back(m);
-            std_dev.push_back(std::sqrt(std::max(0.0, squares[c] / static_cast<double>(per_channel_values) - m * m)));
-        }
+        mean = running.mean;
+        for (const double m2 : running.m2) std_dev.push_back(std::sqrt(std::max(0.0, m2 / running.count)));
         samples = items->size();
         total = train.SourceSampleCount();
         unit = train.SourceItemWord();
@@ -160,6 +187,12 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
         if (mean.size() > 1) Pool(mean, std_dev, m, s);
         mean = {m};
         std_dev = {s};
+    }
+    for (size_t c = 0; c < mean.size(); ++c) {
+        if (!std::isfinite(mean[c]) || !std::isfinite(std_dev[c])) {
+            error = MissingValuesWords(unit);
+            return false;
+        }
     }
     for (const double s : std_dev) {
         if (!(s > 0.0)) {
@@ -193,7 +226,6 @@ std::string NormalizationJson(const GraphPreprocessingConfig& pre) {
     if (!pre.has_normalization || pre.norm_statistics != "training" || !pre.norm_measured) return {};
     nlohmann::json j;
     j["statistics"] = "training";
-    j["node_id"] = pre.norm_node_id;
     j["per_channel"] = pre.norm_per_channel;
     if (pre.norm_per_channel) {
         j["mean"] = pre.norm_channel_mean;
@@ -295,8 +327,8 @@ NormalizeRunView BuildNormalizeRunView(const GraphPreprocessingConfig* last_run,
         view.rows.push_back({"All values", Fixed4(last_run->norm_mean), Fixed4(last_run->norm_std)});
     }
     const std::string unit = last_run->norm_measured_unit.empty() ? "rows" : last_run->norm_measured_unit;
-    view.footer = "from " + Thousands(last_run->norm_measured_samples) + " training " + unit + " of " +
-                  Thousands(last_run->norm_measured_total);
+    view.footer = "from " + CountText(last_run->norm_measured_samples) + " training " + unit + " of " +
+                  CountText(last_run->norm_measured_total);
     if (!last_run->norm_measured_at.empty()) view.footer += " \xC2\xB7 run of " + last_run->norm_measured_at;
     return view;
 }

@@ -14,6 +14,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <set>
 #include <string>
@@ -32,12 +33,12 @@ void Check(bool condition, const std::string& message) {
 
 bool Near(double a, double b, double tolerance = 1e-5) { return std::fabs(a - b) <= tolerance * std::max(1.0, std::fabs(b)); }
 
-// 40 rows: x1 = i, x2 = 100 + 3 i, label alternating.
-std::shared_ptr<ArrowDataset> Rows() {
+// 40 rows: x1 = i (or `first(i)`), x2 = 100 + 3 i, label alternating.
+std::shared_ptr<ArrowDataset> Rows(const std::function<double(int)>& first = {}) {
     arrow::DoubleBuilder x1, x2;
     arrow::Int64Builder label;
     for (int i = 0; i < 40; ++i) {
-        (void)x1.Append(i);
+        (void)x1.Append(first ? first(i) : i);
         (void)x2.Append(100.0 + 3.0 * i);
         (void)label.Append(i % 2);
     }
@@ -48,6 +49,81 @@ std::shared_ptr<ArrowDataset> Rows() {
     auto schema = arrow::schema({arrow::field("x1", arrow::float64()), arrow::field("x2", arrow::float64()),
                                  arrow::field("label", arrow::int64())});
     return std::make_shared<ArrowDataset>(arrow::Table::Make(schema, {a, b, c}), "normalize_rows");
+}
+
+TrainingConfiguration TableConfig() {
+    TrainingConfiguration config;
+    config.train_ratio = 0.6f;
+    config.val_ratio = 0.2f;
+    config.test_ratio = 0.2f;
+    config.has_data_split = true;
+    config.shuffle = false;
+    config.output_size = 2;
+    config.preprocessing.has_normalization = true;
+    config.preprocessing.norm_statistics = "training";
+    return config;
+}
+
+// Items read back as they are (a table batcher refuses missing values
+// itself; another batcher may hand them on).
+class ItemsBatcher : public IBatcher {
+public:
+    explicit ItemsBatcher(std::vector<float> values) : values_(std::move(values)) {}
+    Batch GetNextBatch() override { return {}; }
+    void Reset() override {}
+    bool IsEpochComplete() const override { return true; }
+    size_t GetNumBatches() const override { return 0; }
+    size_t GetNumSamples() const override { return values_.size(); }
+    void SetNormalization(float, float) override {}
+    void SetOneHotEncoding(size_t) override {}
+    void SetFlatten(bool) override {}
+    std::optional<std::vector<size_t>> TrainSourceItems() const override {
+        std::vector<size_t> items(values_.size());
+        for (size_t i = 0; i < items.size(); ++i) items[i] = i;
+        return items;
+    }
+    size_t SourceSampleCount() const override { return values_.size(); }
+    std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override {
+        std::vector<float> picked;
+        for (const size_t i : indices) picked.push_back(values_[i]);
+        Batch batch;
+        batch.data = Tensor({picked.size(), 1}, picked.data());
+        batch.size = picked.size();
+        return batch;
+    }
+
+private:
+    std::vector<float> values_;
+};
+
+// Missing values are named as such, and the spread is exact far from 0.
+void CheckMissingAndFarValues() {
+    TrainingConfiguration config = TableConfig();
+    ItemsBatcher with_nan({1.0f, 2.0f, std::nanf(""), 4.0f});
+    GraphPreprocessingConfig pre = config.preprocessing;
+    std::string error;
+    const bool measured = MeasureNormalizationOnTrain(with_nan, pre, error);
+    Check(!measured && error.find("have missing values") != std::string::npos && error.find("std 0") == std::string::npos,
+          "a NaN is named a missing value: " + error);
+
+    // x1 = 50,000 + i / 8: as float32, every value exact.
+    auto far = BuildArrowTrainingBatchers(config, Rows([](int i) { return 50000.0 + i / 8.0; }), "label", 8);
+    pre = config.preprocessing;
+    pre.norm_per_channel = false;
+    Check(MeasureNormalizationOnTrain(*far.train, pre, error), "far values measured: " + error);
+    const auto items = far.train->TrainSourceItems();
+    std::vector<double> values;
+    for (const size_t i : *items) {
+        values.push_back(50000.0 + static_cast<double>(i) / 8.0);
+        values.push_back(100.0 + 3.0 * static_cast<double>(i));
+    }
+    double mean = 0.0, m2 = 0.0;
+    for (const double v : values) mean += v;
+    mean /= static_cast<double>(values.size());
+    for (const double v : values) m2 += (v - mean) * (v - mean);
+    const double sd = std::sqrt(m2 / static_cast<double>(values.size()));
+    Check(Near(pre.norm_mean, mean, 1e-6) && Near(pre.norm_std, sd, 1e-6),
+          "far from 0, the two-pass mean and std: " + std::to_string(pre.norm_std) + " vs " + std::to_string(sd));
 }
 
 void CheckTables() {
@@ -243,6 +319,7 @@ void CheckWords() {
 int main() {
     try {
         CheckTables();
+        CheckMissingAndFarValues();
         CheckWhatCanBeMeasured();
         CheckKeptWithTheModel();
         CheckWords();

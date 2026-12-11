@@ -1,9 +1,11 @@
 #include "fitted_state_presentation.h"
 
+#include "count_text.h"
 #include "fitted_state_link.h"
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <fstream>
 
 namespace cyxwiz::fitted_state_view {
@@ -20,13 +22,6 @@ bool IsStatePin(const std::vector<gui::NodePin>& pins, int id) {
     for (const auto& pin : pins)
         if (pin.id == id) return pin.type == gui::PinType::State;
     return false;
-}
-
-// 2000 -> "2,000".
-std::string Grouped(int64_t value) {
-    std::string digits = std::to_string(value < 0 ? -value : value);
-    for (int at = static_cast<int>(digits.size()) - 3; at > 0; at -= 3) digits.insert(static_cast<size_t>(at), ",");
-    return value < 0 ? "-" + digits : digits;
 }
 
 std::string Joined(const std::vector<std::string>& names) {
@@ -58,8 +53,8 @@ std::optional<StateSummary> ReadStateSummary(const std::string& path) {
 std::string FittedOnText(const StateSummary& summary) {
     const size_t count = summary.columns.size();
     const char* unit = summary.vocabulary ? (count == 1 ? "term" : "terms") : (count == 1 ? "column" : "columns");
-    return Grouped(summary.fit_rows) + (summary.fit_rows == 1 ? " row" : " rows") + " \xC2\xB7 " +
-           Grouped(static_cast<int64_t>(count)) + " " + unit;
+    return CountText(static_cast<uint64_t>(std::max<int64_t>(0, summary.fit_rows))) +
+           (summary.fit_rows == 1 ? " row" : " rows") + " \xC2\xB7 " + CountText(count) + " " + unit;
 }
 
 View Build(const Inputs& in) {
