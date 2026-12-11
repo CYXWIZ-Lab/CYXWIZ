@@ -340,6 +340,13 @@ int main() {
               "the output layer (linked into the loss): the trained model");
         Check(p.trained_prepared_by.empty(), "the Data Input's columns as they are: no step before training");
         {
+            // The graph's own output layer (the Model window, slice S3): the
+            // layer the loss reads, without a Plot.
+            const NetworkOutput out = PlanNetworkOutput(g, l);
+            Check(out.layer_id == 104 && out.layer_name == "Dense 2" && out.prepared_by.empty() && !out.image_data,
+                  "the network's output layer is the loss's first input");
+        }
+        {
             // A scaler between the Data Input and the Data Loader: the rows
             // are its output, in its units.
             auto scaled_g = g;
@@ -352,6 +359,8 @@ int main() {
             Check(scaled.state == NodeResultPlan::State::TrainedModel &&
                       scaled.trained_prepared_by == std::vector<std::string>({"Standard Scaler"}),
                   "the scaler before training is named");
+            Check(PlanNetworkOutput(scaled_g, scaled_l).prepared_by == std::vector<std::string>({"Standard Scaler"}),
+                  "the output layer's steps before training name the scaler");
         }
 
         l.back() = Link(207, hidden, 0, plot_node, 0);
@@ -371,6 +380,16 @@ int main() {
         l.erase(l.begin() + 4);  // no loss on the output layer: the Output relay names it
         p = PlanNodeResult(106, g, l, none_loaded);
         Check(p.state == NodeResultPlan::State::TrainedModel && p.feeder_id == 104, "a layer linked into Output");
+        {
+            // No loss: the layer linked into the Output node is the output.
+            const NetworkOutput relay = PlanNetworkOutput(g, l);
+            Check(relay.layer_id == 104 && relay.layer_name == "Dense 2", "the Output relay names the output layer");
+            Check(PlanNetworkOutput(g, l, 107).layer_id == 104, "a Plot on the Output node draws the layer linked into it");
+            // Neither a loss nor an Output node: no network output.
+            auto bare = l;
+            bare.pop_back();  // the link into Output
+            Check(PlanNetworkOutput(g, bare).layer_id == -1, "no loss and no Output node: no output layer");
+        }
 
         // A Dashboard reads tables only: never the trained model.
         g[6].type = NodeType::Dashboard;

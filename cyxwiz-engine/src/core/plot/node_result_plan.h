@@ -101,6 +101,25 @@ struct NodeResultPlan {
     std::string fingerprint;
 };
 
+// A trained network's output as its decision boundary reads it (TOFIX134
+// slice S3): the layer whose output a loss reads as its predictions (the
+// loss's first input), else the layer linked into the Output node; the data
+// steps above it that ran before training and can change the rows' values,
+// by name, rows first (a split, the Data Loader and Normalize keep them);
+// whether images are read above it. `layer_id` -1: the graph has no network
+// output. The Plot node's TrainedModel state and the Model window's Decision
+// boundary tab both read it.
+struct NetworkOutput {
+    int layer_id = -1;
+    std::string layer_name;
+    std::vector<std::string> prepared_by;
+    bool image_data = false;
+};
+// `from`: the node a Plot reads (the output layer or the Output node), whose
+// steps above are listed; -1: the graph's own output layer.
+NetworkOutput PlanNetworkOutput(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                                int from = -1);
+
 // `dataset_loaded(name)` says whether a dataset is in memory (Arrow). A
 // Dashboard node reads tables only: it never gets the Images state.
 NodeResultPlan PlanNodeResult(int plot_node_id, const std::vector<gui::MLNode>& nodes,

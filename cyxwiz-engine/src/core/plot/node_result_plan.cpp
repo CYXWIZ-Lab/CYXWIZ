@@ -83,11 +83,16 @@ bool IsLoss(const gui::MLNode& n) {
 }
 
 // The network's output layer: the node whose output is a loss's first input
-// (the predictions); -1 when no loss is linked.
+// (the predictions), else the node linked into the Output node; -1 when
+// neither is linked.
 int OutputLayer(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
     for (const auto& l : links) {
         const gui::MLNode* to = Find(nodes, l.to_node);
         if (to && IsLoss(*to) && !to->inputs.empty() && l.to_pin == to->inputs.front().id) return l.from_node;
+    }
+    for (const auto& l : links) {
+        const gui::MLNode* to = Find(nodes, l.to_node);
+        if (to && to->type == gui::NodeType::Output) return l.from_node;
     }
     return -1;
 }
@@ -161,7 +166,46 @@ std::string Hex(size_t h) {
     return buf;
 }
 
+// Everything above `from` (and `from`), nearest first (breadth-first upstream).
+std::vector<int> Upstream(int from, const std::vector<gui::NodeLink>& links) {
+    std::vector<int> order;
+    std::set<int> seen;
+    std::deque<int> queue{from};
+    while (!queue.empty()) {
+        const int id = queue.front();
+        queue.pop_front();
+        if (!seen.insert(id).second) continue;
+        order.push_back(id);
+        for (const auto& l : links)
+            if (l.to_node == id && !seen.count(l.from_node)) queue.push_back(l.from_node);
+    }
+    return order;
+}
+
 }  // namespace
+
+NetworkOutput PlanNetworkOutput(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int from) {
+    NetworkOutput out;
+    out.layer_id = OutputLayer(nodes, links);
+    if (const gui::MLNode* from_node = Find(nodes, from); from_node && from_node->type != gui::NodeType::Output)
+        out.layer_id = from;  // a Plot on a layer linked into the Output node names that layer
+    const gui::MLNode* layer = Find(nodes, out.layer_id);
+    if (!layer) {
+        out.layer_id = -1;
+        return out;
+    }
+    out.layer_name = layer->name;
+    const std::vector<int> order = Upstream(from >= 0 ? from : out.layer_id, links);
+    for (int id : order)
+        if (const gui::MLNode* n = Find(nodes, id); n && IsImageInput(*n)) out.image_data = true;
+    // The data steps that ran before training, rows first (`order` is nearest first).
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        const gui::MLNode* n = Find(nodes, *it);
+        std::string unused;
+        if (n && !KeepsColumnValues(n->type) && Runnable(*n, &unused)) out.prepared_by.push_back(n->name);
+    }
+    return out;
+}
 
 NodeResultPlan PlanNodeResult(int plot_node_id, const std::vector<gui::MLNode>& nodes,
                               const std::vector<gui::NodeLink>& links,
@@ -183,17 +227,8 @@ NodeResultPlan PlanNodeResult(int plot_node_id, const std::vector<gui::MLNode>& 
     plan.model = plan.feeder_pin >= 0 && feeder->outputs[static_cast<size_t>(plan.feeder_pin)].type == gui::PinType::Parameters;
 
     // Everything above the plot, nearest first (breadth-first upstream).
-    std::vector<int> order;
-    std::set<int> seen;
-    std::deque<int> queue{feeder->id};
-    while (!queue.empty()) {
-        const int id = queue.front();
-        queue.pop_front();
-        if (!seen.insert(id).second) continue;
-        order.push_back(id);
-        for (const auto& l : links)
-            if (l.to_node == id && !seen.count(l.from_node)) queue.push_back(l.from_node);
-    }
+    std::vector<int> order = Upstream(feeder->id, links);
+    std::set<int> seen(order.begin(), order.end());
 
     // A model's test: a Classic Model Predictor running it on other rows
     // (decision boundary, TOFIX134 slice S1). Its closure runs too, after
@@ -330,15 +365,9 @@ NodeResultPlan PlanNodeResult(int plot_node_id, const std::vector<gui::MLNode>& 
         }
         if (linked_to_end) {
             plan.state = NodeResultPlan::State::TrainedModel;
-            for (int id : order)
-                if (const gui::MLNode* n = Find(nodes, id); n && IsImageInput(*n)) plan.image_data = true;
-            // The data steps that ran before training, rows first (`order` is nearest first).
-            for (auto it = order.rbegin(); it != order.rend(); ++it) {
-                const gui::MLNode* n = Find(nodes, *it);
-                std::string unused;
-                if (n && !KeepsColumnValues(n->type) && Runnable(*n, &unused))
-                    plan.trained_prepared_by.push_back(n->name);
-            }
+            const NetworkOutput output = PlanNetworkOutput(nodes, links, feeder->id);
+            plan.image_data = output.image_data;
+            plan.trained_prepared_by = output.prepared_by;
             return plan;
         }
         if (layer && ReachesLoss(feeder->id, nodes, links)) {
