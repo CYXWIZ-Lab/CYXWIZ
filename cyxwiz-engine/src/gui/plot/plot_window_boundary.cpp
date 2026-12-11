@@ -239,7 +239,12 @@ bool PlotWindow::DrawBoundarySettings(float w) {
         ImGui::TextColored(t.text_dim, "%s",
                            boundary_reading_ ? "Reading the model and its rows..." : "Not drawn yet.");
     } else if (!boundary_) {
-        ImGui::TextColored(t.text_dim, "Link this Plot to a classifier's Model output to draw its decision boundary.");
+        ImGui::PushStyleColor(ImGuiCol_Text, t.text_dim);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted("Link this Plot to a classifier's Model output or to a network's output layer to draw "
+                               "its decision boundary.");
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
     } else {
         ImGui::TextColored(t.text_dim, "%s", boundary_->model_node.c_str());
     }

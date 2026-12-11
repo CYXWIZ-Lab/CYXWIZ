@@ -2647,7 +2647,8 @@ Prepared Prepare(const PlotSpec& spec, const Source& all_rows) {
     p.spec = spec;
     if (spec.kind == Kind::DecisionBoundary) {
         // It runs a model (decision_boundary_source.h), not a table's columns.
-        p.problem = "A decision boundary needs a fitted classifier: link a Plot node to a classifier's Model output.";
+        p.problem = "A decision boundary needs a fitted classifier: link a Plot node to a classifier's Model output or to "
+                    "a network's output layer.";
         return p;
     }
     const KindInfo& kind = Info(spec.kind);

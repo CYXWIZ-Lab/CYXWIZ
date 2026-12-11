@@ -5683,6 +5683,8 @@ void NodeMetadataRegistry::InitializeVisualizationNodes() {
         "grid point goes through the model's own Normalize, the rows of its last Run Test go on top; "
         "before a test, a sample of the training rows. A middle layer, an image model, a regressor or "
         "a sequence model is refused with the reason (a Projector shows how a layer places the rows). "
+        "The Model window's Decision boundary tab (Tools > Evaluation > Decision Boundary) draws the "
+        "same boundary without a node, and its Put it on the canvas adds this node on the output layer. "
         "The plot type, columns and labels are saved in the node; the data is read again, never "
         "saved in the graph.",
         "",
@@ -5690,7 +5692,8 @@ void NodeMetadataRegistry::InitializeVisualizationNodes() {
           "The table to plot, a classifier's Model output, or a network's output layer (their decision boundary)"}},
         {},
         {{"plot_spec", "string", "",
-          "Plot settings (set in the Plot window): the type, columns and labels; for a decision boundary "
+          "Plot settings (set in the Plot window, or taken from the Model window's Decision boundary "
+          "when it put the node on the canvas): the type, columns and labels; for a decision boundary "
           "(a classifier's Model output or a network's output layer) the view, shading, X and Y features, "
           "what the other features are held at, the grid and the rows on top (Run Test's rows for a "
           "network)",
