@@ -195,7 +195,8 @@ void CheckRules() {
           "per channel: (0 - 0.5) / 0.25, (0 - 0.4) / 0.2, (1 - 0.3) / 0.1");
     // A channel whose std is 0: divided by 1, its mean still subtracted.
     image.norm_channel_std = {0.25f, 0.0f, 0.1f};
-    const float* g = NormalizeModelInput(Tensor({2, 6}, pixels.data()), image, {1, 2, 3}).ReadData<float>();
+    const Tensor channel_zero = NormalizeModelInput(Tensor({2, 6}, pixels.data()), image, {1, 2, 3});
+    const float* g = channel_zero.ReadData<float>();
     Check(std::fabs(g[1] + 0.4f) < 1e-6f && std::fabs(g[4] + 0.4f) < 1e-6f && std::fabs(g[0] + 2.0f) < 1e-6f,
           "per channel, a std of 0: (0 - 0.4) / 1");
     image.norm_channel_std = {0.25f, 0.2f, 0.1f};
