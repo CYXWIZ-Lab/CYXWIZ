@@ -260,6 +260,16 @@ void PlotImagesView::Update(const PlotSpec& spec) {
     std::string wanted = std::to_string(source_.node_id) + "|" + std::to_string(rows_generation_);
     for (size_t i : picked.shown) wanted += "|" + std::to_string(i);
     wanted_key_ = wanted;
+    // Nothing picked from the rows now (a new index, other filters): the
+    // pictures shown are of rows that may no longer be there.
+    if (picked.shown.empty() && wanted_key_ != read_key_ && (!shown_.empty() || task_ || job_)) {
+        if (task_) AsyncTaskManager::Instance().Cancel(task_);
+        task_ = 0;
+        job_.reset();
+        ReleasePictures();
+        open_sample_ = -1;
+        read_key_.clear();
+    }
     if (!steps_.ready || picked.shown.empty()) return;
     // Other samples (or a new count, class or order): read them now. A graph
     // edit reads them again by itself (tweak a threshold, see the edges),
@@ -585,6 +595,7 @@ void PlotImagesView::DrawPairs(const PlotSpec& spec) {
     float last_right = -1.0f;
     for (size_t k = 0; k < shown_.size(); ++k) {
         const Shown& s = shown_[k];
+        if (s.row >= rows_.rows.size()) continue;  // read from rows replaced since
         const ig::Row& row = rows_.rows[s.row];
         const std::vector<Shot> after = AfterShots(s);
         const size_t pictures = 1 + std::max<size_t>(1, after.size());
@@ -678,6 +689,10 @@ void PlotImagesView::DrawPairDetail(const PlotSpec& spec) {
     ImGui::TextColored(t.text_dim, "%zu of %zu", k + 1, shown_.size());
 
     const Shown& s = shown_[std::min(static_cast<size_t>(open_sample_), shown_.size() - 1)];
+    if (s.row >= rows_.rows.size()) {  // read from rows replaced since
+        open_sample_ = -1;
+        return;
+    }
     const ig::Row& row = rows_.rows[s.row];
     std::vector<Shot> pictures;
     if (s.before_tiles.size() > 1) {  // each of its channels, as the after pictures show theirs
