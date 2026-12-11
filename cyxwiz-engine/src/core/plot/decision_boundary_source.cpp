@@ -251,10 +251,45 @@ std::function<void()> CaptureComputeDevice() {
     }
 }
 
+namespace {
+
+// The drawn map into the prepared plot: its label, ranges and the map.
+Prepared Drawn(Prepared p, BoundaryMap map) {
+    p.label.state = DataLabel::State::Exact;
+    p.label.shown = map.points.size();
+    p.label.total = map.points.size();
+    if (map.view == BoundaryView::Slice)
+        p.label.selection = "exact \xC2\xB7 the model on all " + Thousands(static_cast<long long>(map.grid) * map.grid) + " grid points";
+    p.x_min = map.x_min;
+    p.x_max = map.x_max;
+    p.y_min = map.y_min;
+    p.y_max = map.y_max;
+    p.boundary = std::make_shared<const BoundaryMap>(std::move(map));
+    return p;
+}
+
+}  // namespace
+
 Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& source, const BoundarySettings& settings,
                                  const std::function<bool()>& stop) {
     Prepared p;
     p.spec = spec;
+    // A network trained in the Engine: its rows are read raw and every point
+    // goes through its own Normalize, so the axes are real units.
+    if (source.trained) {
+        TrainedBoundary trained = source.trained();
+        if (!trained.problem.empty()) {
+            p.problem = trained.problem;
+            return p;
+        }
+        std::string problem;
+        BoundaryMap map = BuildBoundary(trained.model, trained.fit, trained.test, settings, BackendPca(), problem, stop);
+        if (!problem.empty() || (stop && stop())) {
+            p.problem = problem;
+            return p;
+        }
+        return Drawn(std::move(p), std::move(map));
+    }
     if (source.model_path.empty()) {
         p.problem = "A decision boundary needs a fitted classifier: link this Plot to a classifier's Model output "
                     "(SVM, KNN, Logistic Regression, Naive Bayes, Decision Tree, Random Forest or Gradient Boosting).";
@@ -351,17 +386,7 @@ Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& sou
             map.caption += " The axes are scaled: the values the model sees, after " + source.before_model + ".";
         }
     }
-    p.label.state = DataLabel::State::Exact;
-    p.label.shown = map.points.size();
-    p.label.total = map.points.size();
-    if (map.view == BoundaryView::Slice)
-        p.label.selection = "exact \xC2\xB7 the model on all " + Thousands(static_cast<long long>(map.grid) * map.grid) + " grid points";
-    p.x_min = map.x_min;
-    p.x_max = map.x_max;
-    p.y_min = map.y_min;
-    p.y_max = map.y_max;
-    p.boundary = std::make_shared<const BoundaryMap>(std::move(map));
-    return p;
+    return Drawn(std::move(p), std::move(map));
 }
 
 }  // namespace cyxwiz::plot

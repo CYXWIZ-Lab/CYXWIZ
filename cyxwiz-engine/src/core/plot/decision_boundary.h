@@ -39,6 +39,9 @@ struct BoundaryModel {
         predict;
     bool has_probabilities = false;
     std::string no_probabilities;        // why not, in words (shown on the Probability choice)
+    // How test rows are made for this model, ending the "No test rows yet"
+    // notice ("" = a Classic Model Predictor reading other rows).
+    std::string how_to_test;
 };
 
 // Rows of a table in the model's feature order, with their true class.

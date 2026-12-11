@@ -21,7 +21,20 @@ class Table;
 
 namespace cyxwiz::plot {
 
-// What the Plot node's lane hands the window for a trainer's Model pin.
+// A network trained in the Engine, ready to draw (neural_boundary_source.h):
+// the model, its training rows (a sample) and the rows of its last Run Test,
+// or why not (`problem`; `busy`: another job has the model). `hold` keeps the
+// model's claim while the plot is built.
+struct TrainedBoundary {
+    BoundaryModel model;
+    BoundaryRows fit, test;
+    std::shared_ptr<void> hold;
+    std::string problem;
+    bool busy = false;
+};
+
+// What the Plot node's lane hands the window for a trainer's Model pin, or
+// for a network's output layer (`trained`).
 struct BoundarySource {
     std::string model_path;                   // the fitted model's file (the run's artifact)
     std::string model_node;                   // the trainer's name
@@ -54,6 +67,11 @@ struct BoundarySource {
     using ToModel = std::function<bool(const BoundaryMatrix& rows, BoundaryMatrix& out, std::string& error)>;
     std::function<ToModel(const std::vector<std::string>& features, const arrow::Table& raw_rows, std::string& error)>
         to_model;
+    // A network trained in the Engine (TOFIX134 slice S2): loads the model and
+    // its rows on the worker that draws (claim, device); set instead of
+    // model_path. test_rows is then the last Run Test's table (for the
+    // confusion matrix and Open the test results only).
+    std::function<TrainedBoundary()> trained;
 };
 
 // Loads a classic or tree model file. False with `problem` in words when it

@@ -439,7 +439,10 @@ BoundaryMap BuildBoundary(const BoundaryModel& model, const BoundaryRows& fit, c
     }
     if (m.no_test_rows)
         m.notice = "No test rows yet: the dots are a sample of the rows the model was fitted on. To draw test rows and mark "
-                   "the wrong ones, link the model's output into a Classic Model Predictor that reads other rows.";
+                   "the wrong ones, " +
+                   (model.how_to_test.empty()
+                        ? std::string("link the model's output into a Classic Model Predictor that reads other rows.")
+                        : model.how_to_test);
     return m;
 }
 

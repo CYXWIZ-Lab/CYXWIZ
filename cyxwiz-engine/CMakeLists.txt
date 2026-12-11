@@ -695,6 +695,7 @@ set(ENGINE_SOURCES
     src/gui/plot/plot_window_boundary.cpp
     src/core/plot/decision_boundary.cpp
     src/core/plot/decision_boundary_source.cpp
+    src/core/plot/neural_boundary_source.cpp
     src/core/plot/boundary_fitted_steps.cpp
     src/gui/plot/plot_images_view.cpp
     src/gui/plot/column_picker.cpp
@@ -2852,8 +2853,9 @@ set_target_properties(test_gradient_boosting_operator PROPERTIES
 )
 
 # ===== Test: Decision boundary of the classic models (TOFIX134 decision boundary S1) =====
-add_executable(test_decision_boundary_source
-    tests/test_decision_boundary_source.cpp
+# The boundary's model loaders and the plot code they use (also the network
+# boundary tests below).
+set(CYXWIZ_DECISION_BOUNDARY_TEST_SOURCES
     src/core/plot/decision_boundary.cpp
     src/core/plot/decision_boundary_source.cpp
     src/core/plot/plot_arrow_source.cpp
@@ -2880,6 +2882,10 @@ add_executable(test_decision_boundary_source
     src/core/node_executors/decision_tree_model.cpp
     src/core/node_executors/random_forest_model.cpp
     src/core/node_executors/gradient_boosting_model.cpp
+)
+add_executable(test_decision_boundary_source
+    tests/test_decision_boundary_source.cpp
+    ${CYXWIZ_DECISION_BOUNDARY_TEST_SOURCES}
 )
 target_include_directories(test_decision_boundary_source PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(test_decision_boundary_source PRIVATE
@@ -6347,6 +6353,21 @@ target_sources(test_feature_importance_inputs PRIVATE
     src/core/one_vs_rest_curves.cpp
     src/core/test_executor_sequence.cpp)
 add_test(NAME feature_importance_inputs COMMAND test_feature_importance_inputs)
+
+# The decision boundary of a network trained in the Engine (TOFIX134 S2).
+add_executable(test_neural_boundary_source
+    tests/test_neural_boundary_source.cpp
+    ${CYXWIZ_DECISION_BOUNDARY_TEST_SOURCES}
+    src/core/plot/neural_boundary_source.cpp
+    src/core/active_model_use.cpp
+    src/core/test_predictions_metrics.cpp
+    src/core/test_predictions_table.cpp
+    src/core/test_executor.cpp
+    src/core/test_metrics.cpp
+    src/core/one_vs_rest_curves.cpp
+    src/core/test_executor_sequence.cpp)
+configure_training_executor_harness(test_neural_boundary_source)
+add_test(NAME neural_boundary_source COMMAND test_neural_boundary_source)
 
 # ===== Test: Sparse first-projection TrainingExecutor lifecycle =====
 add_executable(test_sparse_training_executor
