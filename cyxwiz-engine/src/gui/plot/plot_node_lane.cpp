@@ -4,6 +4,11 @@
 #include "../../core/async_task_manager.h"
 #include "../../core/data_registry.h"
 #include "../../core/fitted_state_link.h"
+#include "../../core/graph_fingerprint.h"
+#include "../../core/test_manager.h"
+#include "../../core/test_predictions_table.h"
+#include "../../core/training_manager.h"
+#include "../../core/plot/neural_boundary_source.h"
 #include "../../core/parquet_backed_dataset.h"
 #include "../../core/pipeline_execution_task.h"
 #include "../../core/pipeline_executor.h"
@@ -230,7 +235,14 @@ void PlotNodeLane::Plan(int plot_id, Entry& e, const std::vector<gui::MLNode>& n
     s.image_input_name = s.images ? e.plan.image_input_name : std::string();
     s.needs_run = e.plan.state == NodeResultPlan::State::Run;
     s.run_node_count = e.plan.run_node_count;
-    s.model = e.plan.model;
+    s.model = e.plan.model || e.plan.state == NodeResultPlan::State::TrainedModel;
+    s.alternative_is_output = e.plan.alternative_is_output;
+    if (e.plan.state != NodeResultPlan::State::TrainedModel) {
+        s.network = Status::Network::None;
+        s.network_changed = s.network_tested = false;
+        e.drawn_serial = 0;
+        e.drawn_test = nullptr;
+    }
     if (s.state == Status::State::Running) return;  // finishes first
     // Nothing to show: the rows it read go (a deleted or unwired input's
     // table stayed held here).
@@ -272,6 +284,10 @@ void PlotNodeLane::Plan(int plot_id, Entry& e, const std::vector<gui::MLNode>& n
                 ReadLoaded(e);
             }
             break;
+        case NodeResultPlan::State::TrainedModel:
+            PlanNetwork(e, nodes, links);
+            if (s.state == Status::State::Unavailable) drop_table();
+            break;
         case NodeResultPlan::State::Run:
             if (!s.table && !s.sparse) {
                 if (s.state != Status::State::Failed) s.state = Status::State::Idle;
@@ -280,6 +296,90 @@ void PlotNodeLane::Plan(int plot_id, Entry& e, const std::vector<gui::MLNode>& n
             }
             break;
     }
+}
+
+void PlotNodeLane::PlanNetwork(Entry& e, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    Status& s = e.status;
+    auto& training = TrainingManager::Instance();
+    const std::shared_ptr<IExecutableModel> model = training.GetActiveModel();
+    const ActiveModelInfo info = training.GetActiveModelInfo();
+    s.alternative_id = -1;
+    s.alternative_name.clear();
+    if (!model || !info.evaluation_config) {
+        s.network = Status::Network::NotTrained;
+        s.network_changed = s.network_tested = false;
+        s.state = Status::State::Unavailable;
+        s.reason = "Not trained yet: train the graph, and the decision boundary of " + e.plan.feeder_name +
+                   " is drawn here.";
+        s.boundary.reset();
+        e.drawn_serial = 0;
+        e.drawn_test = nullptr;
+        return;
+    }
+    // A model made from another graph, or this one before an edit (D3).
+    s.network_changed =
+        info.graph_fingerprint.empty() || info.graph_fingerprint != ModelGraphFingerprint(nodes, links);
+    // The last Run Test, when it was of this model.
+    const auto predictions = DataRegistry::Instance().GetArrowDataset(kTestPredictionsDataset);
+    std::shared_ptr<arrow::Table> tested = predictions ? predictions->GetArrowTable() : nullptr;
+    if (tested && TestPredictionsModelSerial(*tested) != info.serial) tested.reset();
+    s.network_tested = tested != nullptr;
+    if (s.table && s.boundary && e.drawn_serial == info.serial && e.drawn_test == tested.get()) {
+        s.network = Status::Network::Ready;
+        s.state = Status::State::Ready;
+        return;
+    }
+    // The rows it was trained on: the table the plot also shows.
+    int64_t rows = 0;
+    auto table = PlotTable(info.effective_dataset_name, rows);
+    if (!table) {
+        s.network = Status::Network::Ready;
+        s.state = Status::State::Unavailable;
+        s.reason = "The rows the model was trained on (" + info.effective_dataset_name +
+                   ") are not loaded: open its Data Input and Apply, then Refresh.";
+        s.boundary.reset();
+        e.drawn_serial = 0;
+        return;
+    }
+    TrainedBoundaryRequest request;
+    request.model = model;
+    request.trained = *info.evaluation_config;
+    request.model_device = info.model_device;
+    request.model_serial = info.serial;
+    request.dataset = info.effective_dataset_name;
+    request.label = info.effective_label_column;
+    request.model_node = e.plan.feeder_name;
+    request.test_predictions = tested;
+    auto boundary = std::make_shared<BoundarySource>();
+    boundary->model_node = e.plan.feeder_name;
+    boundary->image_data = e.plan.image_data;
+    // Train and Test are asked when the plot is drawn (the claim waits for them).
+    boundary->trained = [request]() mutable {
+        request.training_active = TrainingManager::Instance().IsTrainingActive();
+        request.testing_active = TestManager::Instance().IsTestingActive();
+        return LoadTrainedBoundary(request);
+    };
+    if (tested) {
+        // The confusion matrix and Open the test results read the test's table.
+        boundary->test_rows = tested;
+        boundary->test_rows_total = tested->num_rows();
+        boundary->test_node = "Run Test";
+        boundary->target_column = "true_class";
+        boundary->test_prediction_column = "predicted_class";
+        boundary->test_dataset = kTestPredictionsDataset;
+    }
+    s.boundary = std::move(boundary);
+    s.table = table;
+    s.source_rows = rows;
+    s.dataset_name = info.effective_dataset_name;
+    s.read_at = ClockNow();
+    ++s.data_version;
+    s.network = Status::Network::Ready;
+    s.state = Status::State::Ready;
+    s.error.clear();
+    e.drawn_serial = info.serial;
+    e.drawn_test = tested.get();
+    e.result_fingerprint = e.plan.fingerprint;
 }
 
 void PlotNodeLane::ReadLoaded(Entry& e) {
@@ -551,6 +651,7 @@ void PlotNodeLane::Refresh(int plot_id, const std::vector<gui::MLNode>& nodes, c
                            const std::shared_ptr<const void>& owner) {
     Entry& e = entries_[plot_id];
     if (e.task_id != 0) return;  // running already
+    if (e.plan.state == NodeResultPlan::State::TrainedModel) e.drawn_serial = 0;  // draw again
     Plan(plot_id, e, nodes, links);
     if (e.plan.state == NodeResultPlan::State::Loaded ||
         (e.plan.state == NodeResultPlan::State::Images && e.plan.images_loaded))

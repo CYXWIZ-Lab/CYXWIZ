@@ -68,6 +68,17 @@ public:
         // `model`: the plot is linked to one (`feeder_name`), read or not.
         std::shared_ptr<const BoundarySource> boundary;
         bool model = false;
+        // A network's output layer (decision boundary slice S2, D1 and D3):
+        // the active model over the rows it was trained on. NotTrained: no
+        // model yet (Unavailable; the banner offers Train). `network_changed`:
+        // the graph changed after it was trained (Train again).
+        // `network_tested`: the last Run Test was of this model (else the
+        // banner offers Run Test).
+        enum class Network { None, NotTrained, Ready };
+        Network network = Network::None;
+        bool network_changed = false;
+        bool network_tested = false;
+        bool alternative_is_output = false;  // Unavailable: the alternative is the network's output layer
     };
 
     // Each frame: finishes runs, re-plans twice a second (out of date,
@@ -99,12 +110,18 @@ private:
         std::shared_ptr<PipelineExecutor> executor;
         std::shared_ptr<std::string> sparse_result;  // the sparse dataset's name, when its task finishes
         std::string model_table;  // the ds_plot_model_<feeder> it registered (a trainer's model as a table)
+        // A network: the active model (ActiveModelInfo::serial) and the
+        // test table drawn; another one draws again.
+        uint64_t drawn_serial = 0;
+        const void* drawn_test = nullptr;
     };
     // Unregisters `name` unless another entry than `plot_id` still shows it
     // (TOFIX160: the model table outlived its plot until project close).
     void ReleaseModelTable(const std::string& name, int plot_id);
     void Plan(int plot_id, Entry& e, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
     void ReadLoaded(Entry& e);
+    // A network's output layer: the active model and its rows.
+    void PlanNetwork(Entry& e, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
     void Finish(Entry& e);
     void Start(int plot_id, Entry& e, const std::shared_ptr<const void>& owner);
     // A sparse vectorizer: load its Data Input, then the materializer (TOFIX134 P3).

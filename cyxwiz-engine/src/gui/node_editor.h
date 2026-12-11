@@ -430,6 +430,8 @@ public:
     // Training callback - set by MainWindow to trigger training from node graph
     using TrainCallback = std::function<void(const std::vector<MLNode>&, const std::vector<NodeLink>&)>;
     void SetTrainCallback(TrainCallback callback) { train_callback_ = callback; }
+    // Run Test on the active model (a Plot of a network offers it).
+    void SetRunTestCallback(TrainCallback callback) { run_test_callback_ = std::move(callback); }
 
     // Compile callback - set by MainWindow to dry-run the graph compilation (no training)
     using CompileCallback = std::function<void()>;
@@ -1258,6 +1260,7 @@ private:
 
     // Training callback
     TrainCallback train_callback_;
+    TrainCallback run_test_callback_;
 
     // Compile callback (dry-run GraphCompiler::Compile and show result popup)
     CompileCallback compile_callback_;

@@ -74,6 +74,40 @@ int StateSource(const gui::MLNode& node, const std::vector<gui::NodeLink>& links
     return -1;
 }
 
+// A loss node: it gives a Loss output (a built-in or an extension loss).
+bool IsLoss(const gui::MLNode& n) {
+    if (n.type >= gui::NodeType::MSELoss && n.type <= gui::NodeType::NLLLoss) return true;
+    for (const auto& pin : n.outputs)
+        if (pin.type == gui::PinType::Loss) return true;
+    return false;
+}
+
+// The network's output layer: the node whose output is a loss's first input
+// (the predictions); -1 when no loss is linked.
+int OutputLayer(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    for (const auto& l : links) {
+        const gui::MLNode* to = Find(nodes, l.to_node);
+        if (to && IsLoss(*to) && !to->inputs.empty() && l.to_pin == to->inputs.front().id) return l.from_node;
+    }
+    return -1;
+}
+
+// Whether `from` reaches a loss going down the links.
+bool ReachesLoss(int from, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    std::set<int> seen;
+    std::deque<int> queue{from};
+    while (!queue.empty()) {
+        const int id = queue.front();
+        queue.pop_front();
+        if (!seen.insert(id).second) continue;
+        const gui::MLNode* n = Find(nodes, id);
+        if (n && id != from && IsLoss(*n)) return true;
+        for (const auto& l : links)
+            if (l.from_node == id) queue.push_back(l.to_node);
+    }
+    return false;
+}
+
 // A Data Input of images (a folder, or a file listing them).
 bool IsImageInput(const gui::MLNode& n) {
     return n.type == gui::NodeType::DataInput && Param(n, "file_category") == "image";
@@ -261,6 +295,50 @@ NodeResultPlan PlanNodeResult(int plot_node_id, const std::vector<gui::MLNode>& 
     for (const auto& lk : link_keys) key += lk + "\n";
     key += "out " + std::to_string(plan.feeder_pin) + "\n";  // the trainer's table or its model
     plan.fingerprint = Hex(std::hash<std::string>{}(key));
+
+    // A network (decision boundary slice S2, D1): its output layer or Output
+    // node draws the active model; a middle layer is refused, naming the
+    // output layer.
+    // A layer: a node that reads tensors and runs only inside training (a
+    // Data Loader reads a dataset; a Data Input, an image step or a split are
+    // not layers). A Dashboard reads tables only.
+    if (const gui::MLNode* target = Find(nodes, plot_node_id); target && target->type == gui::NodeType::Plot) {
+        std::string why;
+        bool tensor_input = false;
+        for (const auto& pin : feeder->inputs) tensor_input = tensor_input || pin.type == gui::PinType::Tensor;
+        const bool layer = !plan.model && tensor_input && feeder->type != gui::NodeType::DataInput &&
+                           !studio::IsImageStepType(feeder->type) && !Runnable(*feeder, &why);
+        bool linked_to_end = feeder->type == gui::NodeType::Output;
+        if (layer && !linked_to_end) {
+            for (const auto& l : links) {
+                if (l.from_node != feeder->id) continue;
+                const gui::MLNode* to = Find(nodes, l.to_node);
+                if (!to) continue;
+                if (to->type == gui::NodeType::Output ||
+                    (IsLoss(*to) && !to->inputs.empty() && l.to_pin == to->inputs.front().id))
+                    linked_to_end = true;
+            }
+        }
+        if (linked_to_end) {
+            plan.state = NodeResultPlan::State::TrainedModel;
+            for (int id : order)
+                if (const gui::MLNode* n = Find(nodes, id); n && IsImageInput(*n)) plan.image_data = true;
+            return plan;
+        }
+        if (layer && ReachesLoss(feeder->id, nodes, links)) {
+            plan.state = NodeResultPlan::State::Unavailable;
+            const gui::MLNode* last = Find(nodes, OutputLayer(nodes, links));
+            plan.reason = feeder->name + " is a middle layer: a decision boundary is drawn for the network's output" +
+                          (last ? ", " + last->name : std::string()) + ". To see how " + feeder->name +
+                          " places the rows, link it into a Projector.";
+            if (last) {
+                plan.alternative_id = last->id;
+                plan.alternative_name = last->name;
+                plan.alternative_is_output = true;
+            }
+            return plan;
+        }
+    }
 
     // Images (TOFIX137): the image Data Input itself shows its images; an
     // image step of its graph shows what it does to them. A Dashboard reads

@@ -318,6 +318,58 @@ int main() {
               "a step between the scaler and the model: not adjacent");
     }
 
+    // A network (decision boundary slice S2, D1): a Plot on the output layer
+    // (linked into the loss) or on the Output node draws the trained model; a
+    // middle layer is refused and names the output layer.
+    {
+        MLNode data = Node(100, NodeType::DataInput, "Moons", 0, 1);
+        data.parameters["dataset_name"] = "moons";
+        MLNode loader = Node(101, NodeType::DataLoader, "Data Loader", 1, 2);
+        MLNode hidden = Node(102, NodeType::Dense, "Dense 16", 1, 1);
+        MLNode relu = Node(103, NodeType::ReLU, "ReLU", 1, 1);
+        MLNode last = Node(104, NodeType::Dense, "Dense 2", 1, 1);
+        MLNode loss = Node(105, NodeType::CrossEntropyLoss, "Cross Entropy", 2, 1);
+        MLNode plot_node = Node(106, NodeType::Plot, "Network boundary", 1, 0);
+        std::vector<MLNode> g = {data, loader, hidden, relu, last, loss, plot_node};
+        std::vector<NodeLink> l = {Link(201, data, 0, loader, 0),   Link(202, loader, 0, hidden, 0),
+                                   Link(203, hidden, 0, relu, 0),   Link(204, relu, 0, last, 0),
+                                   Link(205, last, 0, loss, 0),     Link(206, loader, 1, loss, 1),
+                                   Link(207, last, 0, plot_node, 0)};
+        p = PlanNodeResult(106, g, l, none_loaded);
+        Check(p.state == NodeResultPlan::State::TrainedModel && p.feeder_id == 104 && !p.image_data,
+              "the output layer (linked into the loss): the trained model");
+
+        l.back() = Link(207, hidden, 0, plot_node, 0);
+        p = PlanNodeResult(106, g, l, none_loaded);
+        Check(p.state == NodeResultPlan::State::Unavailable &&
+                  p.reason == "Dense 16 is a middle layer: a decision boundary is drawn for the network's output, "
+                              "Dense 2. To see how Dense 16 places the rows, link it into a Projector.",
+              "a middle layer is refused: " + p.reason);
+        Check(p.alternative_id == 104 && p.alternative_name == "Dense 2" && p.alternative_is_output,
+              "it offers the output layer");
+
+        // The Output node, and a layer linked into it, draw the model too.
+        MLNode output = Node(107, NodeType::Output, "Output", 1, 0);
+        g.push_back(output);
+        l.push_back(Link(208, last, 0, output, 0));
+        l[6] = Link(207, last, 0, plot_node, 0);
+        l.erase(l.begin() + 4);  // no loss on the output layer: the Output relay names it
+        p = PlanNodeResult(106, g, l, none_loaded);
+        Check(p.state == NodeResultPlan::State::TrainedModel && p.feeder_id == 104, "a layer linked into Output");
+
+        // A Dashboard reads tables only: never the trained model.
+        g[6].type = NodeType::Dashboard;
+        p = PlanNodeResult(106, g, l, none_loaded);
+        Check(p.state != NodeResultPlan::State::TrainedModel, "a Dashboard on the output layer is not the model");
+        g[6].type = NodeType::Plot;
+
+        // Images above the network: the plan says so (the lane refuses).
+        g[0].parameters["folder_path"] = "examples/datasets/cats_dogs_sample";
+        g[0].parameters["file_category"] = "image";
+        p = PlanNodeResult(106, g, l, none_loaded);
+        Check(p.state == NodeResultPlan::State::TrainedModel && p.image_data, "an image network is marked");
+    }
+
     // Nothing wired in.
     p = PlanNodeResult(9, nodes, {}, none_loaded);
     Check(p.state == NodeResultPlan::State::NotConnected && p.feeder_id == -1, "not connected");

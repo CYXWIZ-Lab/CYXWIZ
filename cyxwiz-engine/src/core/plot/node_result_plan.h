@@ -21,6 +21,10 @@ struct NodeResultPlan {
         Run,           // run pipeline_json (only the nodes above the plot)
         Unavailable,   // a node above cannot run outside training (yet)
         Images,        // pictures (TOFIX137): an image-folder Data Input, or an image step below one
+        // A network's output layer or its Output node (decision boundary
+        // slice S2, owner decision D1): the active model is drawn, with the
+        // rows it was trained and tested on (the lane reads them).
+        TrainedModel,
     };
     State state = State::NotConnected;
     int feeder_id = -1;          // the node wired into the plot
@@ -74,6 +78,9 @@ struct NodeResultPlan {
     std::string reason;          // Unavailable: why, in words
     int alternative_id = -1;     // Unavailable: the blocking node's input
     std::string alternative_name;
+    // The alternative is the network's output layer (a middle layer was
+    // linked): "Plot the output layer", not "Plot its input".
+    bool alternative_is_output = false;
     // Images: the feeder is the image-folder Data Input itself (a gallery)
     // or an image step of its graph (before and after); `image_input_id` is
     // that Data Input. Loaded: `dataset_name` names its images (the lane

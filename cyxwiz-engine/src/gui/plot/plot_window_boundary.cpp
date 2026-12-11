@@ -312,12 +312,17 @@ bool PlotWindow::DrawBoundarySettings(float w) {
             spec_.boundary_rows = rows == 1 ? 2 : 1;
             changed = true;
         }
+        const bool network = boundary_ && boundary_->trained;
         if (ImGui::IsItemHovered())
-            ui::Tooltip("Test rows: the rows a Classic Model Predictor ran this model on, the wrong ones ringed. Training "
-                        "sample: up to 400 of the rows it was fitted on.");
+            ui::Tooltip(network ? "Test rows: the rows Run Test ran this model on, the wrong ones ringed. Training sample: "
+                                  "up to 400 of the rows it was trained on."
+                                : "Test rows: the rows a Classic Model Predictor ran this model on, the wrong ones ringed. "
+                                  "Training sample: up to 400 of the rows it was fitted on.");
         if (boundary_ && !boundary_->test_rows)
-            ImGui::TextColored(t.text_dim, "No test rows: link the Model output into a Classic Model Predictor that reads "
-                                           "other rows, then Refresh.");
+            ImGui::TextColored(t.text_dim, "%s",
+                               network ? "No test rows: Run Test on this model, and its test rows are drawn."
+                                       : "No test rows: link the Model output into a Classic Model Predictor that reads "
+                                         "other rows, then Refresh.");
         bool only_wrong = resolved.only_wrong;
         if (ImGui::Checkbox("Only the wrong rows", &only_wrong)) {
             spec_.boundary_only_wrong = only_wrong ? 2 : 1;
