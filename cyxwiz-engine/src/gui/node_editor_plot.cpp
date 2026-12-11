@@ -224,6 +224,7 @@ void NodeEditor::PlotNodeInput(int plot_id, int source_id) {
     MLNode* plot = FindNodeById(plot_id);
     MLNode* source = FindNodeById(source_id);
     if (!plot || !source || plot->inputs.empty() || source->outputs.empty()) return;
+    SaveUndoState();  // relinking the Plot is undoable, as every canvas edit is
     std::erase_if(links_, [plot_id](const NodeLink& l) { return l.to_node == plot_id; });
     CreateLink(source->outputs.front().id, plot->inputs.front().id, source_id, plot_id);
     if (plot_lane_) {
