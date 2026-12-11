@@ -167,12 +167,37 @@ std::string MetadataValue(const arrow::Table& table, const char* key) {
     return at >= 0 ? metadata->value(at) : std::string();
 }
 
+// The table registered under `name` now, in memory or kept on disk (null:
+// none, or no name): what the kept rows were read from.
+std::shared_ptr<const void> RegisteredTable(const std::string& name) {
+    if (name.empty()) return nullptr;
+    if (auto arrow = GraphArrowDataset(name)) return arrow;
+    return GraphParquetDataset(name);
+}
+
+// The table the last Run Test of this same model read ("" when the test is of
+// another model, has no source, or there is none).
+std::string TestedTable(const TrainedBoundaryRequest& r) {
+    if (!r.test_predictions || r.model_serial == 0 || TestPredictionsModelSerial(*r.test_predictions) != r.model_serial)
+        return {};
+    return MetadataValue(*r.test_predictions, kTestPredictionsSourceKey);
+}
+
+// A supplied Test file: the tested table when it is not the training table ("" otherwise).
+std::string TestFile(const TrainedBoundaryRequest& r) {
+    const std::string source = TestedTable(r);
+    return source == r.dataset ? std::string() : source;
+}
+
 // The rows a drawing reads: the Train part (an even sample of a big one),
 // the rows of the last Run Test of this same model, the model's input names
 // and its classes. False with `problem` (set: why; "" with `stop`: stopped).
+// `test_failed`: the test's rows could not be read (the drawing goes on
+// without them, and they are not kept).
 struct ReadRows {
     BoundaryRows fit, test;
     std::vector<std::string> features, classes;
+    bool test_failed = false;
 };
 bool ReadBoundaryRows(const TrainedBoundaryRequest& r, ReadRows& out, std::string& problem,
                       const std::function<bool()>& stop) {
@@ -208,12 +233,11 @@ bool ReadBoundaryRows(const TrainedBoundaryRequest& r, ReadRows& out, std::strin
     out.fit.sampled_from = train_items->size() > fit_items.size() ? train_items->size() : 0;
 
     // The test rows: the last Run Test of this model (the same serial).
-    if (r.test_predictions && r.model_serial != 0 && TestPredictionsModelSerial(*r.test_predictions) == r.model_serial) {
+    if (const std::string source = TestedTable(r); !source.empty()) {
         const arrow::Table& table = *r.test_predictions;
         const std::vector<double> ids = ArrowNumbers(table.GetColumnByName("row_id"));
         const std::vector<double> truth = ArrowNumbers(table.GetColumnByName("true_class"));
-        const std::string source = MetadataValue(table, kTestPredictionsSourceKey);
-        if (!ids.empty() && ids.size() == truth.size() && !source.empty()) {
+        if (!ids.empty() && ids.size() == truth.size()) {
             RowReader test_reader;
             RowReader* reader = &fit_reader;
             bool ok = true;
@@ -223,6 +247,7 @@ bool ReadBoundaryRows(const TrainedBoundaryRequest& r, ReadRows& out, std::strin
                      test_reader.features == fit_reader.features;
                 reader = &test_reader;
             }
+            out.test_failed = !ok;
             if (ok) {
                 // Each test row's place in the tested table (row_id, from 0).
                 // One that is missing, not a whole number, negative or past
@@ -255,6 +280,8 @@ bool ReadBoundaryRows(const TrainedBoundaryRequest& r, ReadRows& out, std::strin
                     test.sampled_from = readable.size() > picked.size() ? readable.size() : 0;
                     test.left_out = ids.size() - readable.size();
                     out.test = std::move(test);
+                } else {
+                    out.test_failed = true;
                 }
             }
         }
@@ -389,12 +416,15 @@ TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& r, const std::
     }
 
     if (stopped()) return out;
-    // The rows: read once for this model and test, then kept (r.rows).
+    // The rows: read once for this request, then kept (r.rows) while the
+    // tables they came from are the ones registered under their names.
+    const std::shared_ptr<const void> fit_table = RegisteredTable(r.dataset);
+    const std::shared_ptr<const void> test_table = RegisteredTable(TestFile(r));
     ReadRows rows;
     bool cached = false;
     if (r.rows) {
         std::lock_guard<std::mutex> lock(r.rows->mutex);
-        cached = r.rows->filled && r.rows->serial == r.model_serial && r.rows->test_table == r.test_predictions.get();
+        cached = r.rows->filled && r.rows->fit_table.lock() == fit_table && r.rows->test_table.lock() == test_table;
         if (cached) {
             rows.fit = r.rows->fit;
             rows.test = r.rows->test;
@@ -409,14 +439,15 @@ TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& r, const std::
             out.problem = problem;
             return out;
         }
-        if (r.rows) {
+        // Test rows that could not be read are not kept: the next drawing tries again.
+        if (r.rows && !rows.test_failed) {
             std::lock_guard<std::mutex> lock(r.rows->mutex);
             r.rows->fit = rows.fit;
             r.rows->test = rows.test;
             r.rows->features = rows.features;
             r.rows->classes = rows.classes;
-            r.rows->serial = r.model_serial;
-            r.rows->test_table = r.test_predictions.get();
+            r.rows->fit_table = fit_table;
+            r.rows->test_table = test_table;
             r.rows->filled = true;
         }
     }

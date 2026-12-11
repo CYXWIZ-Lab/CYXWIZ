@@ -59,14 +59,20 @@ std::string NeuralBoundaryRefusal(const TrainingConfiguration& trained, size_t f
 TrainingConfiguration NeuralBoundaryReadConfig(const TrainingConfiguration& trained, bool whole);
 
 // The rows a drawing read (the training sample, the test rows, the model's
-// input names and classes), kept for the model and the test they were read
-// for: a later drawing of the same (another grid, shading, X or Y) only takes
-// the claim, the device and the model.
+// input names and classes), kept for the next drawing of the same request
+// (another grid, shading, X or Y), which then only takes the claim, the
+// device and the model. A cache belongs to one request, so to one model and
+// one test (MakeNetworkBoundary makes one per source): never share it. The
+// rows are read again when a table they came from is no longer the one
+// registered under its name (a Data Input applied again, even under the same
+// name); a read whose test rows could not be read is not kept.
 struct NeuralBoundaryRowsCache {
     std::mutex mutex;
     bool filled = false;
-    uint64_t serial = 0;                       // the model's (ActiveModelInfo::serial)
-    const arrow::Table* test_table = nullptr;  // the test's table they were read for
+    // The tables read (the training table; the supplied Test file, null when
+    // the test was of the training table or there is none), as registered
+    // then; not held, so an unloaded table still goes.
+    std::weak_ptr<const void> fit_table, test_table;
     BoundaryRows fit, test;
     std::vector<std::string> features, classes;
 };
@@ -91,7 +97,7 @@ struct TrainedBoundaryRequest {
     std::shared_ptr<arrow::Table> test_predictions;       // the last Run Test's table (null: none)
     bool training_active = false, testing_active = false; // for the claim
     BoundaryPlace place = BoundaryPlace::PlotNode;        // the refusal's words
-    std::shared_ptr<NeuralBoundaryRowsCache> rows;        // rows kept between drawings (null: read every time)
+    std::shared_ptr<NeuralBoundaryRowsCache> rows;        // rows kept between this request's drawings (null: read every time)
 };
 
 // Takes the model's claim, switches to its device, reads the rows and gives

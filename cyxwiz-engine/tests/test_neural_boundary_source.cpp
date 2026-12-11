@@ -8,8 +8,9 @@
 // batcher batch; each refusal says why; a held claim gives the busy words.
 // MakeNetworkBoundary (slice S3), what the Plot node and the Model window
 // both draw: not trained, the graph changed, tested or not by the model's
-// serial, the Model window's refusal words, rows read once for two drawings,
-// and a supplied Test file read whole.
+// serial, the Model window's refusal words, rows read once for two drawings
+// (and again for a table applied again under the same name, never kept when
+// the test's rows could not be read), and a supplied Test file read whole.
 
 #include "../src/core/active_model_use.h"
 #include "../src/core/arrow_number.h"
@@ -251,6 +252,26 @@ void CheckExample() {
 
     loaded = TrainedBoundary{};  // lets go of the model
 
+    {
+        // Test rows that could not be read are not kept: with the Test file
+        // not loaded the drawing has no test rows; once it is loaded the next
+        // drawing of the same request reads them.
+        TrainedBoundaryRequest kept = Request(moons, "moons_train", 3, PredictionsTableFromMetrics(metrics, 3));
+        kept.rows = std::make_shared<NeuralBoundaryRowsCache>();
+        GraphDatasetCatalog no_test;
+        no_test.arrow_dataset = [train](const std::string& name) { return name == "moons_train" ? train : nullptr; };
+        SetGraphDatasetCatalog(no_test);
+        {
+            const TrainedBoundary partial = LoadTrainedBoundary(kept);
+            Check(partial.problem.empty() && partial.test.x.empty() && !kept.rows->filled,
+                  "a test that could not be read draws without test rows and is not kept: " + partial.problem);
+        }
+        SetGraphDatasetCatalog(catalog);
+        const TrainedBoundary with_test = LoadTrainedBoundary(kept);
+        Check(with_test.problem.empty() && with_test.test.x.size() == 80 && kept.rows->filled,
+              "the Test file loaded: the next drawing reads its rows and keeps them");
+    }
+
     // The supplied Test file is read whole, as Run Test read it: never split
     // with the training ratios (0.875 / 0.125 here), all 80 rows found.
     const TrainingConfiguration whole = NeuralBoundaryReadConfig(trained, true);
@@ -373,21 +394,44 @@ int main() {
             const NetworkBoundary image = MakeNetworkBoundary(in);
             Check(image.to_projector && Has(image.refusal, "Projector tab"), "an image model's refusal in the Model window");
 
-            // Two drawings of one source read the rows once: with the table
-            // gone the second draws the same map from the kept rows.
+            // Two drawings of one source read the rows once: the second only
+            // asks which table is registered under the name.
             const NetworkBoundary network = MakeNetworkBoundary(Inputs(moons, dataset->GetName(), 1, nullptr));
+            size_t lookups = 0;
+            GraphDatasetCatalog counting;
+            counting.arrow_dataset = [dataset, &lookups](const std::string& name) {
+                ++lookups;
+                return name == dataset->GetName() ? dataset : nullptr;
+            };
+            SetGraphDatasetCatalog(counting);
             BoundaryMap first;
+            size_t first_lookups = 0;
             {
                 const TrainedBoundary one = network.boundary->trained({});
                 Check(one.problem.empty(), "the first drawing reads the rows: " + one.problem);
                 first = Draw(one, BoundaryRowsOnTop::Training);
+                first_lookups = lookups;
             }
-            SetGraphDatasetCatalog(GraphDatasetCatalog{});
+            lookups = 0;
             {
                 const TrainedBoundary two = network.boundary->trained({});
-                Check(two.problem.empty() && two.fit.x.size() == 280, "the second drawing reads no rows: " + two.problem);
+                Check(two.problem.empty() && two.fit.x.size() == 280 && lookups < first_lookups,
+                      "the second drawing reads no rows: " + two.problem);
                 Check(SameMap(first, Draw(two, BoundaryRowsOnTop::Training)), "two drawings, the same map");
             }
+            {
+                // A Data Input applied again: another table under the same
+                // name. The next drawing of the same source reads it.
+                const auto again = test::MoonsDataset(200, 21, 50.0, 0.2, dataset->GetName());
+                GraphDatasetCatalog applied;
+                applied.arrow_dataset = [again](const std::string& name) { return name == again->GetName() ? again : nullptr; };
+                SetGraphDatasetCatalog(applied);
+                const TrainedBoundary three = network.boundary->trained({});
+                Check(three.problem.empty() && three.fit.x.size() == 140,
+                      "a table registered again under the same name is read again: " + std::to_string(three.fit.x.size()) +
+                          " " + three.problem);
+            }
+            SetGraphDatasetCatalog(GraphDatasetCatalog{});
             {
                 const NetworkBoundary fresh = MakeNetworkBoundary(Inputs(moons, dataset->GetName(), 1, nullptr));
                 const TrainedBoundary unread = fresh.boundary->trained({});
