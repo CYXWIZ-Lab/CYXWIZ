@@ -732,24 +732,29 @@ void Properties::RenderMetadataRows(MLNode& node, const View& view) {
 void Properties::RenderFittedState(MLNode& node, const cyxwiz::properties_view::SettingGroup* group) {
     namespace fv = cyxwiz::fitted_state_view;
     if (!node_editor_) return;
-    // What a state file holds, read once per file (it does not change: a
-    // run writes a new file).
-    static std::map<std::string, std::optional<fv::StateSummary>> summaries;
+    constexpr size_t kStateSummariesKept = 64;
+    const auto summary_of = [this](const std::string& path) -> std::optional<fv::StateSummary> {
+        if (const auto cached = state_summaries_.find(path); cached != state_summaries_.end()) return cached->second;
+        auto summary = fv::ReadStateSummary(path);
+        if (!summary) return std::nullopt;  // not there (yet): read again next time
+        if (state_summaries_.size() >= kStateSummariesKept) state_summaries_.clear();
+        state_summaries_.emplace(path, *summary);
+        return summary;
+    };
     fv::Inputs in;
     in.node = &node;
     in.nodes = &node_editor_->GetNodes();
     in.links = &node_editor_->GetLinks();
     // The values the latest run saved or applied, whichever run it was (Execute
     // Pipeline, a Plot's run, the steps training runs).
-    in.last_state = [nodes = in.nodes](int id) -> std::optional<fv::StateSummary> {
+    in.last_state = [nodes = in.nodes, &summary_of](int id) -> std::optional<fv::StateSummary> {
         const auto n = std::find_if(nodes->begin(), nodes->end(), [id](const MLNode& m) { return m.id == id; });
         if (n == nodes->end()) return std::nullopt;
         const std::string path = cyxwiz::LatestFittedState(id, n->type);
         if (path.empty()) return std::nullopt;
-        auto cached = summaries.find(path);
-        if (cached == summaries.end()) cached = summaries.emplace(path, fv::ReadStateSummary(path)).first;
-        return cached->second;
+        return summary_of(path);
     };
+    in.state_file = summary_of;
     const fv::View view = fv::Build(in);
     if (!view.applies) return;
     const auto& t = cyxwiz::ui::CurrentTokens();

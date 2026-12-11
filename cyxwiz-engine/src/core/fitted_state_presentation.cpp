@@ -117,7 +117,8 @@ View Build(const Inputs& in) {
         view.not_ready = "Not ready: Transform Only needs fitted values. Link a State, or pick a state file.";
         return view;
     }
-    if (const auto summary = last(node.id)) {
+    // The file named here, whichever file the last run read.
+    if (const auto summary = in.state_file ? in.state_file(path->second) : std::nullopt) {
         fitted_on(summary);
         if (!summary->vocabulary && !summary->columns.empty()) view.rows.push_back({"Columns", Joined(summary->columns)});
     }

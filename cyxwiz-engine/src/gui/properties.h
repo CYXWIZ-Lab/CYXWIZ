@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "../core/node_metadata.h"
+#include "../core/fitted_state_presentation.h"
 #include "../core/node_presets.h"
 #include "../core/properties_presentation.h"
 #include "node_config_dialog.h"
@@ -138,6 +139,9 @@ private:
     uint64_t edit_serial_ = 0;
     // Kernel settings shown as text, not as a grid: "<node id>:<setting>".
     std::set<std::string> kernel_as_text_;
+    // What each state file holds, read once per file (a run writes a new
+    // file, never changes one); started afresh past kStateSummariesKept.
+    std::map<std::string, cyxwiz::fitted_state_view::StateSummary> state_summaries_;
     // Dataset facts of the Data Input nodes (registry probes), refreshed
     // at most once a second.
     std::vector<properties_truth::DatasetTruthFact> dataset_facts_;

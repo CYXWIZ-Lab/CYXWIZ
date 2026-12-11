@@ -275,6 +275,15 @@ void CheckView() {
     g.nodes[4].parameters["state_path"] = "train.cyxstate.json";
     view = fv::Build(in);
     Check(view.not_ready.empty(), "a state file makes it ready");
+    // Fitted on: what the file named here holds, not the file the last run read.
+    in.last_state = [&](int) -> std::optional<fv::StateSummary> { return fitted; };
+    in.state_file = [](const std::string& path) -> std::optional<fv::StateSummary> {
+        if (path == "train.cyxstate.json") return fv::StateSummary{50, {"visits", "spend"}, false};
+        return std::nullopt;
+    };
+    view = fv::Build(in);
+    Check(!view.rows.empty() && view.rows[0].text == "50 rows \xC2\xB7 2 columns",
+          "the typed file's values: " + (view.rows.empty() ? std::string() : view.rows[0].text));
 
     in.node = node(train);
     Check(!fv::Build(in).applies, "nodes that do not fit have no Fitted state section");

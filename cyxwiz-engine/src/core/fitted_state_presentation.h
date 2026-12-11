@@ -53,6 +53,8 @@ struct Inputs {
     const std::vector<gui::NodeLink>* links = nullptr;
     // The fitted state a node's last run wrote or read, if any.
     std::function<std::optional<StateSummary>(int node_id)> last_state;
+    // What a state file holds (Transform Only with a typed or picked file).
+    std::function<std::optional<StateSummary>(const std::string& path)> state_file;
 };
 
 View Build(const Inputs& in);
