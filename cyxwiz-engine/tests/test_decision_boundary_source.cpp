@@ -225,13 +225,17 @@ int main() {
         src.fit_raw_rows = moons_train;
         src.test_raw_rows = moons_test;
         int calls = 0;
-        src.to_model = [ms, &calls](const std::vector<std::string>& features, const BoundaryMatrix& rows, BoundaryMatrix& out,
-                                    std::string&) {
-            ++calls;
-            out = rows;
-            for (auto& row : out)
-                for (size_t f = 0; f < features.size(); ++f) row[f] = (row[f] - ms[2 * f]) / ms[2 * f + 1];
-            return true;
+        int setups = 0;
+        src.to_model = [ms, &calls, &setups](const std::vector<std::string>& features, const arrow::Table&,
+                                             std::string&) -> BoundarySource::ToModel {
+            ++setups;
+            return [ms, &calls, features](const BoundaryMatrix& rows, BoundaryMatrix& out, std::string&) {
+                ++calls;
+                out = rows;
+                for (auto& row : out)
+                    for (size_t f = 0; f < features.size(); ++f) row[f] = (row[f] - ms[2 * f]) / ms[2 * f + 1];
+                return true;
+            };
         };
         PlotSpec spec;
         spec.kind = Kind::DecisionBoundary;
@@ -239,6 +243,7 @@ int main() {
         Check(p.problem.empty() && p.boundary, "real units: " + p.problem);
         const BoundaryMap& m = *p.boundary;
         Check(calls > 0 && m.wrong == PredictorWrong(tested, "label"), "real units: the predictor's wrong rows");
+        Check(setups == 1 && calls > 1, "the steps are set up once for the drawing, then take every chunk");
         const auto x1 = [](const std::shared_ptr<arrow::Table>& t, size_t row) {
             return std::static_pointer_cast<arrow::DoubleArray>(t->GetColumnByName("x1")->chunk(0))->Value(static_cast<int64_t>(row - 1));
         };
@@ -261,6 +266,20 @@ int main() {
                                              "values the model sees, labelled scaled.",
               "no raw test rows: the predictor's rows on scaled axes: " + (u.boundary ? u.boundary->before_note : u.problem));
         src.test_raw_rows = moons_test;
+
+        // Steps that cannot be set up (a saved column the rows do not have):
+        // scaled axes, with the reason.
+        auto working = src.to_model;
+        src.to_model = [](const std::vector<std::string>&, const arrow::Table&, std::string& error) -> BoundarySource::ToModel {
+            error = "Standard Scaler also scales 'label', which the rows before it give no numbers for";
+            return {};
+        };
+        const Prepared v = PrepareDecisionBoundary(spec, src, settings);
+        Check(v.boundary && v.boundary->scaled_axes &&
+                  v.boundary->before_note == "Standard Scaler also scales 'label', which the rows before it give no numbers "
+                                             "for, so the axes show the values the model sees, labelled scaled.",
+              "steps that cannot be set up: scaled axes: " + (v.boundary ? v.boundary->before_note : v.problem));
+        src.to_model = working;
 
         src.real_units = false;
         src.to_model = nullptr;

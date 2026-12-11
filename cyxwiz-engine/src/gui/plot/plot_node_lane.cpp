@@ -75,8 +75,14 @@ void AddStepsBeforeModel(
         }
     }
     boundary.real_units = true;
-    boundary.to_model = [steps](const std::vector<std::string>& features, const BoundaryMatrix& rows, BoundaryMatrix& out,
-                                std::string& error) { return ApplyBoundarySteps(steps, features, rows, out, error); };
+    boundary.to_model = [steps](const std::vector<std::string>& features, const arrow::Table& raw_rows,
+                                std::string& error) -> BoundarySource::ToModel {
+        auto runner = std::make_shared<BoundaryStepRunner>();
+        if (!runner->Prepare(steps, features, raw_rows, error)) return {};
+        return [runner](const BoundaryMatrix& rows, BoundaryMatrix& out, std::string& apply_error) {
+            return runner->Apply(rows, out, apply_error);
+        };
+    };
 }
 
 // The table a plot reads (TOFIX154): a table in memory, or about this many

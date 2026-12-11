@@ -279,6 +279,16 @@ Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& sou
         real = false;
         if (scaled_reason.empty()) scaled_reason = "The test rows before " + source.steps_word + " could not be read";
     }
+    // The steps set up once for the whole drawing (their saved values read once).
+    BoundarySource::ToModel to_model;
+    if (real) {
+        std::string why;
+        to_model = source.to_model(model.features, *source.fit_raw_rows, why);
+        if (!to_model) {
+            real = false;
+            scaled_reason = why.empty() ? "The steps before the model cannot take grid points" : why;
+        }
+    }
     const auto& fit_table = real ? source.fit_raw_rows : source.fit_rows;
     const auto& test_table = real ? source.test_raw_rows : source.test_rows;
     if (!fit_table) {
@@ -287,12 +297,10 @@ Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& sou
     }
     if (real) {
         auto model_predict = model.predict;
-        auto to_model = source.to_model;
-        const std::vector<std::string> features = model.features;
-        model.predict = [model_predict, to_model, features](const BoundaryMatrix& rows, std::vector<int>& labels,
-                                                            BoundaryMatrix& probabilities, std::string& error) {
+        model.predict = [model_predict, to_model](const BoundaryMatrix& rows, std::vector<int>& labels,
+                                                  BoundaryMatrix& probabilities, std::string& error) {
             BoundaryMatrix seen;
-            if (!to_model(features, rows, seen, error)) {
+            if (!to_model(rows, seen, error)) {
                 error = "The steps before the model: " + error;
                 return false;
             }

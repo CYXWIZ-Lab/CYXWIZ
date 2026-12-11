@@ -34,17 +34,21 @@ struct BoundarySource {
     bool image_data = false;                  // the rows come from images
     // Steps that fit on the training rows before the model (TOFIX253 1.6).
     // With `real_units` the rows are read before them (fit_raw_rows,
-    // test_raw_rows) and every grid point goes through `to_model` (the steps
-    // with their saved values) before the model: the axes read real units.
-    // Without, the axes show the values the model sees, labelled scaled, and
-    // `scaled_reason` says why ("PCA cannot be undone exactly").
+    // test_raw_rows) and every grid point goes through the steps with their
+    // saved values before the model: the axes read real units. `to_model`
+    // sets the steps up once for a drawing (given the model's features and
+    // the rows before the steps) and gives the function that takes rows
+    // through them; empty with `error` (a clause) when they cannot be set up,
+    // and the axes are then scaled. Without, the axes show the values the
+    // model sees, labelled scaled, and `scaled_reason` says why ("PCA cannot
+    // be undone exactly").
     std::string before_model;                 // "Standard Scaler, fitted on the training rows" ("": none)
     std::string steps_word;                   // "the scaler", "the steps"
     bool real_units = false;
     std::string scaled_reason;
     std::shared_ptr<arrow::Table> fit_raw_rows, test_raw_rows;
-    std::function<bool(const std::vector<std::string>& features, const BoundaryMatrix& rows, BoundaryMatrix& out,
-                       std::string& error)>
+    using ToModel = std::function<bool(const BoundaryMatrix& rows, BoundaryMatrix& out, std::string& error)>;
+    std::function<ToModel(const std::vector<std::string>& features, const arrow::Table& raw_rows, std::string& error)>
         to_model;
 };
 

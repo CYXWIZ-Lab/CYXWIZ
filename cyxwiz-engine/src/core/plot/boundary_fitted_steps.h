@@ -12,8 +12,17 @@
 #include "../graph_model.h"
 
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
+
+namespace arrow {
+class Table;
+}
+
+namespace cyxwiz {
+class ColumnTransformOperator;
+}
 
 namespace cyxwiz::plot {
 
@@ -29,10 +38,32 @@ struct BoundaryStep {
 // scaled), and Missing Value (a complete row stays as it is).
 bool StepKeepsRealUnits(gui::NodeType type);
 
-// Rows [n][features] through the steps in order, each in Transform Only with
-// its saved values: what the model sees. False with `error` in words.
-bool ApplyBoundarySteps(const std::vector<BoundaryStep>& steps, const std::vector<std::string>& features,
-                        const BoundaryMatrix& rows, BoundaryMatrix& out, std::string& error);
+// The steps ready to take grid points: each step is set up once, in
+// Transform Only with its saved values (read once), and then takes the rows
+// a chunk at a time. A step's saved values can cover columns the model does
+// not read (a scaler with empty Columns scales every numeric column, the
+// label too): those columns go with each chunk, held at their median over
+// the rows before the steps. They change nothing the model reads.
+class BoundaryStepRunner {
+public:
+    BoundaryStepRunner();
+    ~BoundaryStepRunner();
+    BoundaryStepRunner(const BoundaryStepRunner&) = delete;
+    BoundaryStepRunner& operator=(const BoundaryStepRunner&) = delete;
+
+    // `raw_rows`: the rows before the steps (the held columns' medians).
+    // False with `error` in words (a clause: "Standard Scaler: ...").
+    bool Prepare(const std::vector<BoundaryStep>& steps, const std::vector<std::string>& features,
+                 const arrow::Table& raw_rows, std::string& error);
+    // Rows [n][features] through the steps: what the model sees.
+    bool Apply(const BoundaryMatrix& rows, BoundaryMatrix& out, std::string& error);
+
+private:
+    std::vector<std::string> features_;
+    std::vector<std::pair<std::string, double>> held_;  // columns only the steps read, and their value
+    std::vector<std::unique_ptr<ColumnTransformOperator>> ops_;
+    std::vector<std::string> names_;
+};
 
 // "Standard Scaler, fitted on the training rows"; several: "Missing Value,
 // then Standard Scaler, fitted on the training rows".

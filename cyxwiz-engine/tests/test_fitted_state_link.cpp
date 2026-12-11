@@ -385,20 +385,67 @@ void CheckRun() {
           "the State output carries the saved file");
 
     // The decision boundary's grid goes through the same step with the same
-    // values (real units): visits scaled, spend left as it is.
+    // values (real units): visits scaled, spend left as it is. Missing Value
+    // leaves a complete grid point as it is.
     {
         const std::vector<plot::BoundaryStep> steps{
+            {NodeType::FillMissingValues, "Missing Value", {{"columns", "spend"}, {"strategy", "mean"}}, fill_saved},
             {NodeType::StandardScaler, "Standard Scaler", {{"columns", "visits"}}, saved}};
         plot::BoundaryMatrix seen;
         std::string error;
-        Check(plot::ApplyBoundarySteps(steps, {"visits", "spend"}, {{10, 5}, {0, 7}}, seen, error),
-              "grid points through the scaler: " + error);
+        plot::BoundaryStepRunner runner;
+        const bool prepared = runner.Prepare(steps, {"visits", "spend"}, *Result(executor, 1), error);
+        Check(prepared, "the steps set up: " + error);
+        const bool applied = runner.Apply({{10, 5}, {0, 7}}, seen, error);
+        Check(applied, "grid points through the scaler: " + error);
         Expect({seen[0][0], seen[1][0]}, Standardized({1, 2, 3, 6}, {10, 0}), "grid points get the training rows' scale");
         Expect({seen[0][1], seen[1][1]}, {5, 7}, "a column the scaler does not touch");
+        const bool next = runner.Apply({{3, 1}}, seen, error);
+        Check(next && seen.size() == 1, "the next chunk, on the same setup: " + error);
         Check(plot::StepKeepsRealUnits(NodeType::StandardScaler) && plot::StepKeepsRealUnits(NodeType::FillMissingValues) &&
                   !plot::StepKeepsRealUnits(NodeType::PCANode) && !plot::StepKeepsRealUnits(NodeType::QuantileTransform),
               "real units through shift-and-scale steps only");
-        Check(plot::BoundaryStepsWords(steps) == "Standard Scaler, fitted on the training rows", "the words");
+        Check(plot::BoundaryStepsWords(steps) == "Missing Value, then Standard Scaler, fitted on the training rows", "the words");
+    }
+
+    // A scaler with empty Columns scales every numeric column, the label too:
+    // its saved values cover a column the model does not read. The grid
+    // holds that column at its median over the rows before the scaler, and
+    // the model's two columns read as before.
+    {
+        const std::string labelled_csv =
+            WriteFile(dir / "labelled.csv", "visits,spend,label\n1,10,0\n2,20,1\n3,30,0\n6,40,1\n");
+        nlohmann::json all_numeric;
+        all_numeric["nodes"] = nlohmann::json::array(
+            {InputNode(1, "Training rows", labelled_csv), StepNode(3, "StandardScaler", "Standard Scaler", false, {})});
+        all_numeric["links"] = nlohmann::json::array({LinkJson(1, 0, 3, 0)});
+        PipelineExecutor labelled;
+        labelled.SetArtifactRoot((dir / "artifacts").string());
+        Check(labelled.ExecutePipeline(all_numeric.dump()), "a scaler over every numeric column: " + labelled.GetLastError());
+        const std::string every = labelled.GetNodeRunFacts()[3].fitted_state;
+        const std::vector<plot::BoundaryStep> steps{{NodeType::StandardScaler, "Standard Scaler", {}, every}};
+        plot::BoundaryStepRunner runner;
+        plot::BoundaryMatrix seen;
+        std::string error;
+        const bool prepared = runner.Prepare(steps, {"visits", "spend"}, *Result(labelled, 1), error);
+        Check(prepared, "the label column held at its median: " + error);
+        const bool applied = runner.Apply({{10, 25}}, seen, error);
+        Check(applied, "grid points through a scaler that also scales the label: " + error);
+        Expect({seen[0][0]}, Standardized({1, 2, 3, 6}, {10}), "visits in the training rows' scale");
+        Expect({seen[0][1]}, Standardized({10, 20, 30, 40}, {25}), "spend in the training rows' scale");
+        // The rows before it lack the label: no value to hold it at, said in words.
+        arrow::DoubleBuilder visits, spend;
+        std::shared_ptr<arrow::Array> visits_array, spend_array;
+        Check(visits.AppendValues({1.0, 2.0}).ok() && visits.Finish(&visits_array).ok() &&
+                  spend.AppendValues({10.0, 20.0}).ok() && spend.Finish(&spend_array).ok(),
+              "rows without the label");
+        const auto no_label = arrow::Table::Make(
+            arrow::schema({arrow::field("visits", arrow::float64()), arrow::field("spend", arrow::float64())}),
+            {visits_array, spend_array});
+        plot::BoundaryStepRunner without;
+        const bool refused = !without.Prepare(steps, {"visits", "spend"}, *no_label, error);
+        Check(refused && error == "Standard Scaler also scales 'label', which the rows before it give no numbers for",
+              "a saved column the rows do not have: " + error);
     }
 
     // Nothing changed: nothing fits again, the State keeps its file.

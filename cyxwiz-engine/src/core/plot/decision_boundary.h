@@ -13,6 +13,7 @@
 // (core/plot/decision_boundary_source.h gives them for the Engine's classic
 // models); everything here is inference on rows already read.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -157,7 +158,17 @@ inline float BoundaryShadeAlpha(BoundaryShading shading, uint8_t shade) {
     return 0.10f + 0.55f * t;
 }
 
-// The median of each feature (numpy's: the middle two averaged for an even count).
+// The median of the values (numpy's: the middle two averaged for an even
+// count); sorts them. 0 when there are none. Inline: the fitted steps before
+// a model (boundary_fitted_steps.cpp) use it without this file's code.
+inline double MedianOf(std::vector<double>& values) {
+    if (values.empty()) return 0.0;
+    std::sort(values.begin(), values.end());
+    const size_t n = values.size();
+    return n % 2 ? values[n / 2] : (values[n / 2 - 1] + values[n / 2]) * 0.5;
+}
+
+// The median of each feature, missing values left out.
 std::vector<double> FeatureMedians(const BoundaryMatrix& rows, size_t features);
 
 // A number as the plot writes it beside a feature ("2", "41.5", "312.5", "0.0035").

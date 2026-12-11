@@ -164,10 +164,7 @@ std::vector<double> FeatureMedians(const BoundaryMatrix& rows, size_t features) 
         values.clear();
         for (const auto& r : rows)
             if (f < r.size() && std::isfinite(r[f])) values.push_back(r[f]);
-        if (values.empty()) continue;
-        std::sort(values.begin(), values.end());
-        const size_t n = values.size();
-        out[f] = n % 2 ? values[n / 2] : (values[n / 2 - 1] + values[n / 2]) * 0.5;
+        out[f] = MedianOf(values);
     }
     return out;
 }
