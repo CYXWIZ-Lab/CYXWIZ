@@ -39,6 +39,7 @@ set(CYXWIZ_TRAINING_EXECUTOR_HARNESS_SOURCES
     ${_cyxwiz_engine_src}/core/training_health.cpp
     ${_cyxwiz_engine_src}/core/model_decision.cpp
     ${_cyxwiz_engine_src}/core/normalize_from_training.cpp
+    ${_cyxwiz_engine_src}/core/model_input_normalization.cpp
     ${_cyxwiz_engine_src}/core/regression_target_transform.cpp
     ${_cyxwiz_engine_src}/core/preprocessing_state.cpp
     ${_cyxwiz_engine_src}/core/training_batcher_setup.cpp

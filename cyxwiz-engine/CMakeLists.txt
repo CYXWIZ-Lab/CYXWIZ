@@ -3753,6 +3753,18 @@ endif()
 set_target_properties(test_normalize_from_training PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME normalize_from_training COMMAND test_normalize_from_training)
 
+# The graph's Normalize on raw rows outside training (TOFIX134 S2, TOFIX145
+# G48): the same values the table batchers give the model.
+add_executable(test_model_input_normalization tests/test_model_input_normalization.cpp)
+target_include_directories(test_model_input_normalization PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_model_input_normalization PRIVATE cyxwiz-training-core cyxwiz-backend Arrow::arrow_shared
+    Parquet::parquet_shared nlohmann_json::nlohmann_json spdlog::spdlog fmt::fmt)
+if(WIN32)
+    target_compile_definitions(test_model_input_normalization PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_model_input_normalization PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME model_input_normalization COMMAND test_model_input_normalization)
+
 # The Portfolio Weights step (TOFIX129 D10) against exact KKT solutions.
 add_executable(test_portfolio_weights
     tests/test_portfolio_weights.cpp

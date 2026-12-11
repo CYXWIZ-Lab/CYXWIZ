@@ -1,0 +1,37 @@
+#pragma once
+
+// The graph's Normalize applied to raw rows outside training (TOFIX134
+// decision boundary slice S2, TOFIX145 G48): the one place rows the model
+// never saw in a batch (a decision boundary's grid, Feature Importance's
+// table, Explain's baseline) are scaled as the batchers scale a batch.
+// Always the trained model's own preprocessing (its evaluation config): the
+// values typed into Normalize, or the ones it measured on the training rows
+// and keeps with the model (normalize_from_training.h). The batchers keep
+// their own per-batch loop; test_model_input_normalization ties the two.
+//
+// The batchers' rules: no Normalize leaves the rows as they are; a std of 0
+// leaves them as they are; one value per channel only with channel values
+// and an image-shaped input ([H, W, C], the channel last), else one pair for
+// every value.
+
+#include "graph_compiler.h"
+
+#include <cyxwiz/tensor.h>
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+namespace cyxwiz {
+
+// Why the rows cannot be scaled as the model's were: Normalize measures from
+// the training rows and the model kept no measured values. "" when ready.
+std::string ModelInputNormalizationRefusal(const GraphPreprocessingConfig& trained);
+
+// `raw` rows [N, features] (row-major, the model's feature order) scaled by
+// the model's Normalize, on the device. Throws std::invalid_argument with the
+// refusal when ModelInputNormalizationRefusal is not empty.
+Tensor NormalizeModelInput(const Tensor& raw, const GraphPreprocessingConfig& trained,
+                           const std::vector<size_t>& input_shape);
+
+}  // namespace cyxwiz

@@ -4,6 +4,7 @@
 #include "spatial_sequential_head.h"
 #include "class_words.h"
 #include "model_decision.h"
+#include "model_input_normalization.h"
 
 #include <cyxwiz/model_interpretability.h>
 #include <cyxwiz/sequential.h>
@@ -44,18 +45,13 @@ std::vector<float> PerPixel(const std::vector<float>& values, size_t channels, b
 }  // namespace
 
 std::vector<float> ExplainBaseline(const TrainingConfiguration& config, size_t features) {
-    std::vector<float> baseline(features, 0.0f);
-    const auto& pre = config.preprocessing;
-    if (!pre.has_normalization) return baseline;
-    const size_t channels = config.input_shape.size() == 3 ? config.input_shape[2] : 1;
-    for (size_t i = 0; i < features; ++i) {
-        const size_t c = i % channels;
-        const bool per_channel = c < pre.norm_channel_mean.size() && c < pre.norm_channel_std.size();
-        const float mean = per_channel ? pre.norm_channel_mean[c] : pre.norm_mean;
-        const float sd = per_channel ? pre.norm_channel_std[c] : pre.norm_std;
-        baseline[i] = sd != 0.0f ? (0.0f - mean) / sd : 0.0f;
-    }
-    return baseline;
+    // A row of zeros through the model's Normalize (model_input_normalization.h).
+    std::vector<float> zeros(features, 0.0f);
+    if (!config.preprocessing.has_normalization || features == 0) return zeros;
+    const Tensor scaled =
+        NormalizeModelInput(Tensor({1, features}, zeros.data()), config.preprocessing, config.input_shape);
+    const float* values = scaled.ReadData<float>();
+    return std::vector<float>(values, values + features);
 }
 
 ExplainOutcome ExplainSample(IExecutableModel& model, const TrainingConfiguration& config,
