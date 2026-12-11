@@ -67,7 +67,9 @@ memory.
 **Apply** is refused. See [Data loading problems](troubleshooting/data-loading.md).
 
 **Augmentation**: random changes to training images or audio (flips, crops,
-noise) drawn per batch, so the model sees varied samples.
+noise) drawn per batch, so the model sees varied samples. It changes a copy
+in memory and keeps the label; the dataset does not grow. See
+[The data pipeline](concepts/data-pipeline.md#what-augmentation-does-to-your-data).
 
 ## B
 

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-11
 related:
   - how-graphs-run.md
   - steps-learn-from-train-rows.md
@@ -76,6 +76,33 @@ A band-3 or band-4 node can therefore never move into band 1: before the
 Data Loader there is no phase to read. Random augmentation of a training
 image is band 3 for the same reason, while resizing every image to one size
 is band 1.
+
+## What augmentation does to your data
+
+Augmentation varies the training images; it does not add images to the
+dataset or change your files.
+
+- **Per batch, in memory.** When a training batch picks an image, the random
+  steps (Horizontal Flip, Random Crop, Rotation, colour jitter and the like)
+  change a copy of it on the device. The model trains on that copy and the
+  copy is dropped. Your files and the prepared images in `cache/images` stay
+  as they were.
+- **Same label.** A flipped or cropped cat is still labelled cat. MixUp and
+  CutMix are the exception: they blend two images of a batch and blend their
+  labels in the same proportion.
+- **Same number of samples.** With 20,000 training images an epoch is still
+  20,000 samples. The gain comes over the epochs: every epoch draws again,
+  so the model sees many versions of each image instead of one.
+- **Training rows only.** Validation and test batches skip the random
+  steps (Random Crop takes the centre instead), so their scores are measured
+  on the images as they are.
+- **Repeatable.** The draws follow the run's seed, so the same seed gives
+  the same versions. See [Seeds and reproducibility](seeds-and-reproducibility.md).
+
+Data Studio > Prepare shows both kinds of image step: **Once, before
+training** (fixed steps such as Resize or Image Edges, applied to every image
+of every part and kept in `cache/images`) and **Per batch, training images
+only** (the random steps above).
 
 ## Leakage between the bands
 
