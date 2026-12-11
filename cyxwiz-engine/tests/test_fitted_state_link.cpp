@@ -533,6 +533,38 @@ void CheckRun() {
     fs::remove_all(dir, ec);
 }
 
+// A file the graph names as a State file is kept when a run of part of the
+// graph (Run step, a Plot's own run) refits the node that saved it.
+void CheckNamedFileKept() {
+    const fs::path dir = fs::temp_directory_path() / "cyxwiz_fitted_state_named";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "artifacts");
+    const std::string train_csv = WriteFile(dir / "train.csv", "visits\n1\n2\n3\n6\n");
+    // What Run step on the scaler runs: its input and itself.
+    nlohmann::json part;
+    part["nodes"] = nlohmann::json::array(
+        {InputNode(1, "Training rows", train_csv), StepNode(3, "StandardScaler", "Standard Scaler", false, {{"columns", "visits"}})});
+    part["links"] = nlohmann::json::array({LinkJson(1, 0, 3, 0)});
+    PipelineExecutor executor;
+    executor.SetArtifactRoot((dir / "artifacts").string());
+    Check(executor.ExecutePipeline(part.dump()), "the step's run: " + executor.GetLastError());
+    const std::string first = executor.GetNodeRunFacts()[3].fitted_state;
+    Check(fs::is_regular_file(first), "the step saved its values: '" + first + "'");
+    // Elsewhere in the graph a Transform Only copy names that file.
+    gui::MLNode named;
+    named.id = 7;
+    named.type = NodeType::StandardScaler;
+    named.parameters = {{"state_path", first}};
+    KeepNamedFittedStateFiles({named});
+    WriteFile(dir / "train.csv", "visits\n10\n20\n30\n60\n");
+    Check(executor.ExecutePipeline(part.dump()), "the step's run after its rows changed: " + executor.GetLastError());
+    const std::string second = executor.GetNodeRunFacts()[3].fitted_state;
+    Check(second != first && fs::is_regular_file(second), "the refit saved new values");
+    Check(fs::is_regular_file(first), "a file the graph names is kept when a run of part of the graph replaces it");
+    fs::remove_all(dir, ec);
+}
+
 // Every table of numbers in `table`, column by column (text columns left out).
 std::map<std::string, std::vector<double>> NumberColumns(const std::shared_ptr<arrow::Table>& table) {
     std::map<std::string, std::vector<double>> out;
@@ -662,6 +694,7 @@ int main() {
     CheckSavedGraph();
     CheckView();
     CheckRun();
+    CheckNamedFileKept();
     CheckEveryFittingNode();
     CheckExample();
     std::cout << "fitted state link: all checks passed\n";

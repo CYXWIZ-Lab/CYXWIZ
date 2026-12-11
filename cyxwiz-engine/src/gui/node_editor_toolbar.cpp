@@ -111,6 +111,7 @@ void NodeEditor::UpdateUnsavedState() {
     // the last save or load. A load settles for a few frames first.
     if (fingerprint_baseline_frames_ > 0) {
         if (--fingerprint_baseline_frames_ == 0) {
+            KeepNamedStateFiles();
             const auto fingerprint = GraphFingerprint();
             saved_fingerprint_ = fingerprint.value_or(0);
             unsaved_ = !fingerprint.has_value();
@@ -137,6 +138,8 @@ void NodeEditor::UpdateUnsavedState() {
     if (now - fingerprint_checked_at_ < 0.5) return;
     fingerprint_checked_at_ = now;
     unsaved_check_due_ = false;
+    // An edit may have typed or picked a State file.
+    KeepNamedStateFiles();
     // A graph that cannot be captured counts as unsaved; Save reports why.
     const auto fingerprint = GraphFingerprint();
     unsaved_ = !fingerprint.has_value() || *fingerprint != saved_fingerprint_;

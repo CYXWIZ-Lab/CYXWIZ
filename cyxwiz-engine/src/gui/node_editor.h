@@ -897,6 +897,10 @@ private:
     void DrawGraphMenu();
     void DrawClearConfirm();
     void UpdateUnsavedState();
+    // Every State file the graph names, recipes' steps included, is kept
+    // from deletion (KeepNamedFittedStateFiles): a run of part of the graph
+    // does not see the node that names it.
+    void KeepNamedStateFiles() const;
     nlohmann::json GraphDocumentJson();
     // Fingerprint of a saved-graph document (same text settings for save and check).
     static size_t FingerprintOf(const nlohmann::json& document);

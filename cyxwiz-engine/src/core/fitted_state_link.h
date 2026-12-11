@@ -88,14 +88,20 @@ void ForgetLatestFittedStates();
 // saved before in this session for the same node (the same artifacts folder
 // and file name), which is deleted, with its run folder when that is left
 // empty. A file is never deleted while a run in progress wrote it, while
-// something holds it (HoldFittedStateFile), or once any run has named it as
-// a Transform Only State file (a path typed or picked); files of earlier
-// sessions are left alone.
+// something holds it (HoldFittedStateFile), or once it is named as a
+// Transform Only State file (a path typed or picked) by a run's node or by
+// KeepNamedFittedStateFiles; files of earlier sessions are left alone.
 void BeginFittedStateRun(const std::string& run_folder);
 void EndFittedStateRun(const std::string& run_folder, const std::vector<std::string>& saved,
                        const std::vector<std::string>& named);
 // Keeps a saved file while the handle lives (a plot that reads it again
 // later); a file replaced meanwhile goes with the last handle.
 std::shared_ptr<void> HoldFittedStateFile(const std::string& path);
+// Keeps every values file `nodes` name as their State file (a Transform Only
+// path typed or picked) for the rest of the session. A run of part of the
+// graph (Run step, a Plot's own run) does not see the node that names a
+// file, so the editor names the whole graph's files here: as it changes, as
+// it loads and before each run.
+void KeepNamedFittedStateFiles(const std::vector<gui::MLNode>& nodes);
 
 }  // namespace cyxwiz

@@ -96,8 +96,9 @@ flowchart LR
   *Fit + Transform* by an older graph is no longer used.
 - Each step keeps only its latest values file. When a refit saves new
   values, the file they replace is deleted (with its run folder once it is
-  empty), unless a *Transform Only* step has used it as its **State file**
-  or an open Plot still reads it. Files from earlier sessions stay. To keep
+  empty), unless a *Transform Only* step in the open graph names it as its
+  **State file** (even when the run covers only part of the graph, as
+  **Run step** does) or an open Plot still reads it. Files from earlier sessions stay. To keep
   values for another project, copy the file out of the artifacts folder.
 - In *Transform Only* the step has a **State** input instead. A linked State
   wins and the **State file** field hides; unlinked, the step reads a

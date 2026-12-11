@@ -296,6 +296,21 @@ void EndFittedStateRun(const std::string& run_folder, const std::vector<std::str
     for (const auto& path : waiting) DeleteReplaced(s, path);
 }
 
+void KeepNamedFittedStateFiles(const std::vector<gui::MLNode>& nodes) {
+    std::vector<std::string> paths;
+    for (const auto& node : nodes) {
+        const auto path = node.parameters.find("state_path");
+        if (path != node.parameters.end() && !path->second.empty()) paths.push_back(PathKey(path->second));
+    }
+    if (paths.empty()) return;
+    auto& s = Saved();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    for (const auto& path : paths) {
+        s.named.insert(path);
+        s.waiting.erase(path);
+    }
+}
+
 std::shared_ptr<void> HoldFittedStateFile(const std::string& file) {
     if (file.empty()) return nullptr;
     const std::string path = PathKey(file);

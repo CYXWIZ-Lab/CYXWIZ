@@ -5043,6 +5043,8 @@ bool NodeEditor::SubmitDataPipelineJson(nlohmann::json pipeline_json, const std:
     // unchanged node's result, and drops the earlier result of each node it
     // runs again, so a node the run fails at leaves nothing stale.
     ApplyPendingRunRelease();
+    // A run of part of the graph replaces files only the rest may name.
+    KeepNamedStateFiles();
     // A training graph's data steps run; its Data Split, Data Loader, model,
     // loss and optimizer belong to training (the executor refused the whole
     // graph: "Node 'Split' has unsupported node type 'Unknown'").
