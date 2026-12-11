@@ -151,6 +151,31 @@ void CheckFailedCompile() {
           "copy text");
 }
 
+// Normalize's row in the Learning group: measured when the run starts, else the typed values.
+void CheckNormalizeRow() {
+    const auto normalize_row = [](const Input& in) {
+        for (const auto& group : BuildReport(in).config)
+            for (const auto& row : group.rows)
+                if (row.first == "Normalize") return row.second;
+        return std::string();
+    };
+    Input in = SentimentNotLoaded();
+    in.config.normalize = true;
+    in.config.norm_at_run = true;
+    in.config.norm_per_channel = true;
+    Check(normalize_row(in) == "from the training rows, each channel, measured when the run starts",
+          "each channel, from the training rows: " + normalize_row(in));
+    in.config.norm_per_channel = false;
+    Check(normalize_row(in) == "from the training rows, measured when the run starts",
+          "one value, from the training rows: " + normalize_row(in));
+    in.config.norm_at_run = false;
+    in.config.norm_mean = 0.5;
+    in.config.norm_std = 0.25;
+    Check(normalize_row(in) == "mean 0.5, std 0.25", "typed values: " + normalize_row(in));
+    in.config.normalize = false;
+    Check(normalize_row(in).empty(), "no Normalize, no row");
+}
+
 void CheckReady() {
     Input in = SentimentNotLoaded();
     in.compiled_ok = true;
@@ -384,6 +409,7 @@ int main() {
     CheckTextNotTokenized();
     CheckMissingProvider();
     CheckMissingValues();
+    CheckNormalizeRow();
     std::cout << "compile report presentation: failed, ready, training memory, blocked, placement, memory risk, text not "
                  "tokenized, missing provider, missing values. OK\n";
     return 0;
