@@ -48,15 +48,23 @@ public:
     // Set the dataset for evaluation
     void SetDataset(std::shared_ptr<DataTable> table);
 
+    // The rows a model reads are its inputs by name, in training order, scaled
+    // by its own Normalize: the same rows give the same score as Run Test
+    // (core/feature_importance_inputs.h).
+
 private:
     void RenderToolbar();
     void RenderModel(bool has_model, const ActiveModelInfo& info, size_t layers);
     // Once per picked dataset: the model's label column becomes the target.
     void SuggestTarget(const std::string& label_column);
-    void RenderDataSelector();
+    void RenderDataSelector(const std::string& refusal);
+    // The active model's inputs by name, read when the model changes.
+    void RefreshModelInputs(const IExecutableModel* model, const ActiveModelInfo& info);
+    // The feature list is the model's inputs, all picked.
+    void ResetFeatures();
     // layer_stack: the active model is a layer stack (Weight-Based reads its
     // first layer; a graph with branches has more than one first layer).
-    void RenderConfiguration(bool has_model, bool layer_stack);
+    void RenderConfiguration(bool has_model, bool layer_stack, const std::string& refusal);
     void RenderLoadingIndicator();
     void RenderResults();
     void RenderImportanceChart();
@@ -72,11 +80,16 @@ private:
     std::function<void()> load_checkpoint_;
     const IExecutableModel* result_model_ = nullptr;  // the model the current result is for
 
+    // The model's inputs, by name in training order; empty when not known.
+    std::vector<std::string> model_inputs_;
+    const IExecutableModel* inputs_model_ = nullptr;  // the model they are for
+    std::string inputs_dataset_;                      // and its training data
+
     // Dataset
     ui::DatasetSource source_;  // the picked dataset (Data Input or a node result)
     std::shared_ptr<DataTable> current_table_;
-    std::vector<std::string> feature_columns_;
-    std::vector<int> selected_features_;
+    std::vector<std::string> feature_columns_;  // the model's inputs
+    std::vector<int> selected_features_;        // the ones scored
     int target_column_ = -1;
     bool target_suggested_ = false;  // the model's label column was offered for this dataset
 
@@ -85,10 +98,13 @@ private:
     int n_repeats_ = 10;
     int scoring_method_ = 0;  // 0=Accuracy, 1=MSE
 
-    // Prepared data
-    std::vector<std::vector<double>> X_data_;
+    // Prepared data: every model input per row (raw), the scored inputs'
+    // positions among them, the targets.
+    std::vector<std::vector<double>> inputs_data_;
+    std::vector<size_t> scored_;
     std::vector<double> y_data_;
     std::vector<std::string> feature_names_;
+    size_t skipped_rows_ = 0;  // rows with a missing input or target
 
     // Results
     FeatureImportanceResult result_;

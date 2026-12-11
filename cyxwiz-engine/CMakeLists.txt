@@ -6328,6 +6328,17 @@ target_sources(test_training_executor_arrow_parquet PRIVATE
     src/core/test_executor_sequence.cpp
     src/core/sequence_arrow_batcher.cpp)
 
+# Feature Importance feeds the model as Run Test does (TOFIX145 G48): the
+# permutation baseline equals the test's accuracy on the same rows.
+add_executable(test_feature_importance_inputs tests/test_feature_importance_inputs.cpp)
+configure_training_executor_harness(test_feature_importance_inputs)
+target_sources(test_feature_importance_inputs PRIVATE
+    src/core/test_executor.cpp
+    src/core/test_metrics.cpp
+    src/core/one_vs_rest_curves.cpp
+    src/core/test_executor_sequence.cpp)
+add_test(NAME feature_importance_inputs COMMAND test_feature_importance_inputs)
+
 # ===== Test: Sparse first-projection TrainingExecutor lifecycle =====
 add_executable(test_sparse_training_executor
     tests/test_sparse_training_executor.cpp

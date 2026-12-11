@@ -181,19 +181,8 @@ void ReconcileRuntimeTabularFeatureWidth(
         return;
     }
 
-    std::shared_ptr<arrow::Schema> schema;
-    if (auto arrow_ds = GraphArrowDataset(dataset_name)) {
-        schema = arrow_ds->GetSchema();
-    } else if (auto parquet_ds =
-                   GraphParquetDataset(dataset_name)) {
-        schema = parquet_ds->GetSchema();
-    }
-    const int label_index = cyxwiz::ResolveLabelColumnIndex(
-        schema, label_column);
-    if (label_index < 0) return;
-
-    const size_t feature_count = cyxwiz::NumericBatchFeatureColumnNames(
-        schema, label_index, {}, config.excluded_feature_columns).size();
+    const size_t feature_count =
+        TabularModelInputNames(dataset_name, label_column, config.excluded_feature_columns).size();
     if (feature_count == 0 || config.input_size == feature_count) return;
 
     spdlog::warn(
@@ -202,6 +191,19 @@ void ReconcileRuntimeTabularFeatureWidth(
         config.input_size, feature_count, dataset_name);
     config.input_shape = {feature_count};
     config.input_size = feature_count;
+}
+
+std::vector<std::string> TabularModelInputNames(const std::string& dataset_name, const std::string& label_column,
+                                                const std::vector<std::string>& excluded) {
+    std::shared_ptr<arrow::Schema> schema;
+    if (auto arrow_ds = GraphArrowDataset(dataset_name)) {
+        schema = arrow_ds->GetSchema();
+    } else if (auto parquet_ds = GraphParquetDataset(dataset_name)) {
+        schema = parquet_ds->GetSchema();
+    }
+    const int label_index = cyxwiz::ResolveLabelColumnIndex(schema, label_column);
+    if (label_index < 0) return {};
+    return cyxwiz::NumericBatchFeatureColumnNames(schema, label_index, {}, excluded);
 }
 
 std::string DefaultSequenceColumn(const std::string& value,
