@@ -89,6 +89,14 @@ public:
     }
 
     /**
+     * Holds the fitted values files the last run saved or applied from the
+     * moment it ends until the next run or this executor goes
+     * (HoldFittedStateFile): a caller that reads them after the run (a
+     * Plot) never finds them replaced by a run that ended in between.
+     */
+    void HoldFittedStatesAfterRun(bool hold) { hold_fitted_states_ = hold; }
+
+    /**
      * Set the project-owned root used when an export node has no explicit
      * output path. Empty uses a process-independent temporary export root.
      */
@@ -371,6 +379,9 @@ private:
     bool ResolveAutomaticPreprocessingStatePaths(std::vector<Node>& nodes);
     // The folder the run saves its fitted values in (<artifacts>/preprocessing/<run>).
     std::string fitted_state_run_;
+    // HoldFittedStatesAfterRun: the last run's values files, held.
+    bool hold_fitted_states_ = false;
+    std::vector<std::shared_ptr<void>> held_fitted_states_;
     bool ValidatePipeline(const std::vector<Node>& nodes);
     std::vector<int> TopologicalSort(const std::vector<Node>& nodes);
     // A node that fits values hands them on by its State link (TOFIX253);

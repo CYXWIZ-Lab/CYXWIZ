@@ -77,7 +77,8 @@ void AddStepsBeforeModel(
     }
     boundary.real_units = true;
     // The steps' values files stay while the plot can read them again (a
-    // later run of the graph replaces them, fitted_state_link.h).
+    // later run of the graph replaces them, fitted_state_link.h); the run's
+    // executor held them from its end until here.
     std::vector<std::shared_ptr<void>> held;
     for (const auto& step : steps) held.push_back(HoldFittedStateFile(step.state_path));
     boundary.to_model = [steps, held](const std::vector<std::string>& features, const arrow::Table& raw_rows,
@@ -305,6 +306,8 @@ void PlotNodeLane::Start(int plot_id, Entry& e, const std::shared_ptr<const void
     executor->SetExportRoot(pm.GetExportsPath());
     executor->SetIngestionCacheRoot(pm.GetIngestionCachePath());
     executor->SetProjectRoot(pm.GetProjectRoot());
+    // Finish takes the plot's own holds on the UI thread, after the run.
+    executor->HoldFittedStatesAfterRun(true);
     const std::string name = "Plot data: " + (e.plan.feeder_name.empty() ? std::string("node") : e.plan.feeder_name);
     auto submission = SubmitPipelineExecutionTask(name, e.plan.pipeline_json, executor, owner);
     e.task_id = submission.task_id;

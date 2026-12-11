@@ -3160,7 +3160,14 @@ bool PipelineExecutor::ExecutePipeline(const std::string& pipeline_json) {
     // when the run ends, the files it saved replace the ones saved before.
     const std::string fitted_state_run = fitted_state_run_;
     BeginFittedStateRun(fitted_state_run);
-    const auto end_fitted_state_run = [&fitted_state_run, &nodes](void*) {
+    const auto end_fitted_state_run = [this, &fitted_state_run, &nodes](void*) {
+        // Held before the run ends, so nothing ending in between replaces them.
+        if (hold_fitted_states_) {
+            std::vector<std::shared_ptr<void>> held;
+            for (const auto& [id, facts] : GetNodeRunFacts())
+                if (!facts.fitted_state.empty()) held.push_back(HoldFittedStateFile(facts.fitted_state));
+            held_fitted_states_ = std::move(held);
+        }
         std::vector<std::string> saved, named;
         for (const auto& node : nodes) {
             const auto path = node.parameters.find("state_path");
