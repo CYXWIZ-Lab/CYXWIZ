@@ -20,6 +20,7 @@
 #include "arrayfire_indexed.h"
 #include "classic_ml_svm_probability.h"
 #include "classic_ml_detail.h"
+#include "cyxwiz/device.h"
 
 #include <algorithm>
 #include <climits>
@@ -79,6 +80,19 @@ af::array KernelDiagonal(const af::array& data, const Kernel& k) {
 // rows per iteration.
 constexpr dim_t kHeldKernelRows = 4096;
 
+// Whether the [l, l] kernel matrix is held: up to kHeldKernelRows, and only
+// when it fits in a quarter of the device's memory (the rest keeps the data,
+// the model and the solver's arrays). Unknown memory: the row cap alone.
+bool HoldKernelMatrix(dim_t l, af::dtype type) {
+    if (l > kHeldKernelRows) return false;
+    const Device* device = Device::GetCurrentDevice();
+    if (!device) return true;
+    const DeviceInfo info = device->GetInfo();
+    if (!info.memory_total_known || info.memory_total == 0) return true;
+    const double bytes = static_cast<double>(l) * static_cast<double>(l) * (type == f64 ? 8.0 : 4.0);
+    return bytes <= static_cast<double>(info.memory_total) / 4.0;
+}
+
 // Variable t of the dual is data row t % rows (SVR has two variables per row).
 struct DualProblem {
     const af::array& data;   // [l, d]
@@ -106,7 +120,7 @@ public:
         std::vector<unsigned> row_of(static_cast<size_t>(m));
         for (dim_t t = 0; t < m; ++t) row_of[static_cast<size_t>(t)] = static_cast<unsigned>(t % l);
         row_of_ = af::array(m, row_of.data());
-        if (l <= kHeldKernelRows) {
+        if (HoldKernelMatrix(l, prob.data.type())) {
             held_ = KernelBlock(prob.data, prob.data, prob.kernel);
             held_.eval();
         }
@@ -114,7 +128,8 @@ public:
     af::array operator()(const af::array& t) const {
         const dim_t l = prob_.data.dims(0), m = prob_.y.dims(0);
         const af::array row = af::lookup(row_of_, t);
-        af::array k = !held_.isempty() ? af::lookup(held_, row, 1)  // K is symmetric: column = row
+        // Row t of K either way ([l]), so the held and the computed rows agree.
+        af::array k = !held_.isempty() ? af::lookup(held_, row, 0).T()
                                        : KernelBlock(af::lookup(prob_.data, row, 0), prob_.data, prob_.kernel).T();
         if (m != l) k = af::tile(k, static_cast<unsigned>(m / l));
         return af::tile(af::lookup(prob_.y, t), static_cast<unsigned>(m)) * prob_.y * k;
