@@ -199,6 +199,7 @@ private:
     void StartTestingWithConfig(const std::vector<MLNode>& nodes,
         const std::vector<NodeLink>& links, cyxwiz::TrainingConfiguration config);
     std::shared_ptr<cyxwiz::AsyncTask> test_preparation_task_;
+    uint64_t test_model_serial_ = 0;  // the tested model (ActiveModelInfo::serial), kept with its rows
     std::shared_ptr<int> test_callback_lifetime_ = std::make_shared<int>(0);
     // A launch marked for another runner: Results > Cross-validation / Learning
     // curve (TOFIX129 D4), Hyperparameter Search and Neural Architecture
@@ -410,7 +411,7 @@ private:
     void PollDataInputLoads();
 
     // The last Local Debug run (TOFIX178 UI-1): passed or failed, when, why,
-    // and the HashGraphStructure of the graph it ran on. The canvas bar shows
+    // and the ModelGraphHash of the graph it ran on. The canvas bar shows
     // it; StartTrainingFromGraph warns when it is not a pass on the graph as
     // it is now, or, under EngineConfig::RequireDebugBeforeTrain(), refuses.
     cyxwiz::studio_toolbar::DebugInputs local_debug_;

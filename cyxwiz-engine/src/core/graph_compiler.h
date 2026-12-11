@@ -505,6 +505,10 @@ struct TrainingConfiguration {
 
     // Dataset configuration
     std::string dataset_name;           // Name of dataset in DataRegistry
+    // The graph it was compiled from (ModelGraphFingerprint, graph_fingerprint.h;
+    // "" when not known): kept with the trained model, so a later edit of the
+    // model or its data shows the model as out of date.
+    std::string graph_fingerprint;
     int data_source_node_id = -1;       // Selected DataInput node
     ResolvedDatasetPartitions dataset_roles;  // Typed partition resolution
     // Columns the Data Input's column roles keep out of the features (TOFIX129

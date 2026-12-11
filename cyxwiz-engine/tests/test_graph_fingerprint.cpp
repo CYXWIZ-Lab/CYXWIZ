@@ -1,0 +1,143 @@
+// The model fingerprint of a graph (TOFIX134 decision boundary slice S2,
+// owner decision D2): adding, moving or editing a Plot or Dashboard node and
+// its links leaves it as it was; any model, data or link change moves it; a
+// graph without plots keeps the hash kept with older checkpoints.
+
+#include "../src/core/graph_fingerprint.h"
+
+#include <cstdlib>
+#include <map>
+#include <iostream>
+#include <string>
+#include <vector>
+
+using namespace cyxwiz;
+using gui::MLNode;
+using gui::NodeLink;
+using gui::NodeType;
+
+namespace {
+
+void Check(bool condition, const std::string& message) {
+    if (!condition) {
+        std::cerr << "FAIL: " << message << "\n";
+        std::exit(1);
+    }
+}
+
+MLNode Node(int id, NodeType type, const std::string& name, std::map<std::string, std::string> parameters = {}) {
+    MLNode n{};
+    n.id = id;
+    n.type = type;
+    n.name = name;
+    n.parameters = std::move(parameters);
+    return n;
+}
+
+NodeLink Link(int id, int from, int from_pin, int to, int to_pin) {
+    NodeLink l{};
+    l.id = id;
+    l.from_node = from;
+    l.from_pin = from_pin;
+    l.to_node = to;
+    l.to_pin = to_pin;
+    return l;
+}
+
+// The hash the Engine kept with checkpoints before plots were left out
+// (main_window.cpp's graph hash, FNV-1a over the same parts): a graph with
+// no plot must hash the same, so their fingerprints still match.
+uint64_t OldHash(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    const auto mix = [&h](const std::string& s) {
+        for (unsigned char c : s) {
+            h ^= c;
+            h *= 0x100000001b3ULL;
+        }
+    };
+    const auto mix_int = [&](int v) {
+        mix(std::to_string(v));
+        mix("|");
+    };
+    // The test graphs are given sorted by id, links by their ends.
+    for (const auto& n : nodes) {
+        mix_int(n.id);
+        mix_int(static_cast<int>(n.type));
+        mix(n.name);
+        for (const auto& [k, v] : n.parameters) {
+            mix(k);
+            mix(v);
+            mix(";");
+        }
+        mix("#");
+    }
+    for (const auto& l : links) {
+        mix_int(l.from_node);
+        mix_int(l.from_pin);
+        mix_int(l.to_node);
+        mix_int(l.to_pin);
+        mix_int(static_cast<int>(l.type));
+        mix(">");
+    }
+    return h;
+}
+
+}  // namespace
+
+int main() {
+    std::vector<MLNode> nodes = {Node(1, NodeType::DataInput, "Data Input", {{"dataset_name", "moons"}}),
+                                 Node(2, NodeType::Dense, "Dense", {{"units", "16"}}),
+                                 Node(3, NodeType::Dense, "Dense 2", {{"units", "2"}}),
+                                 Node(4, NodeType::CrossEntropyLoss, "Cross Entropy")};
+    std::vector<NodeLink> links = {Link(10, 1, 100, 2, 200), Link(11, 2, 201, 3, 300), Link(12, 3, 301, 4, 400)};
+    const std::string model = ModelGraphFingerprint(nodes, links);
+    Check(ModelGraphHash(nodes, links) == OldHash(nodes, links), "a graph without plots hashes as before");
+    Check(!model.empty(), "a fingerprint is given");
+
+    // A Plot and a Dashboard on the last layer: the model is the same.
+    auto with_plots = nodes;
+    with_plots.push_back(Node(5, NodeType::Plot, "Plot", {{"plot_spec", "{\"kind\":\"decision_boundary\"}"}}));
+    with_plots.push_back(Node(6, NodeType::Dashboard, "Dashboard"));
+    auto plot_links = links;
+    plot_links.push_back(Link(13, 3, 301, 5, 500));
+    plot_links.push_back(Link(14, 1, 101, 6, 600));
+    Check(ModelGraphFingerprint(with_plots, plot_links) == model, "adding plots and their links keeps it");
+
+    // Moving a plot, changing its settings: the same.
+    with_plots[4].initial_pos_x = 400.0f;
+    with_plots[4].has_initial_position = true;
+    with_plots[4].parameters["plot_spec"] = "{\"kind\":\"scatter\"}";
+    Check(ModelGraphFingerprint(with_plots, plot_links) == model, "editing a plot keeps it");
+
+    // Moving a model node: the same (positions are not part of it).
+    auto moved = nodes;
+    moved[1].initial_pos_x = 900.0f;
+    moved[1].initial_pos_y = 900.0f;
+    moved[1].has_initial_position = true;
+    Check(ModelGraphFingerprint(moved, links) == model, "moving a node keeps it");
+
+    // A model change: a layer's units, a node renamed, a link removed, the data.
+    auto units = nodes;
+    units[1].parameters["units"] = "32";
+    Check(ModelGraphFingerprint(units, links) != model, "a layer's units change it");
+    auto renamed = nodes;
+    renamed[2].name = "Output layer";
+    Check(ModelGraphFingerprint(renamed, links) != model, "a renamed node changes it");
+    auto fewer = links;
+    fewer.pop_back();
+    Check(ModelGraphFingerprint(nodes, fewer) != model, "a removed link changes it");
+    auto data = nodes;
+    data[0].parameters["dataset_name"] = "circles";
+    Check(ModelGraphFingerprint(data, links) != model, "another dataset changes it");
+
+    // Order does not matter.
+    std::vector<MLNode> reversed(nodes.rbegin(), nodes.rend());
+    std::vector<NodeLink> reversed_links(links.rbegin(), links.rend());
+    Check(ModelGraphFingerprint(reversed, reversed_links) == model, "node and link order do not change it");
+
+    Check(IsVisualizationNode(NodeType::Plot) && IsVisualizationNode(NodeType::Dashboard) &&
+              !IsVisualizationNode(NodeType::Dense),
+          "Plot and Dashboard are the visualization nodes");
+    std::cout << "test_graph_fingerprint: all checks passed\n";
+    return 0;
+}

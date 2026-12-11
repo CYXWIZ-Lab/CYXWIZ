@@ -174,6 +174,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/fitted_state_link.cpp
     ${_cyxwiz_engine_src}/core/fitted_state_presentation.cpp
     ${_cyxwiz_engine_src}/core/graph_document.cpp
+    ${_cyxwiz_engine_src}/core/graph_fingerprint.cpp
     ${_cyxwiz_engine_src}/core/extension_node_document.cpp
     ${_cyxwiz_engine_src}/core/graph_training_prep.cpp
     ${_cyxwiz_engine_src}/core/graph_training_job.cpp

@@ -27,6 +27,9 @@ inline constexpr const char* kTestPredictionsClassNamesKey = "class_names";
 inline constexpr const char* kTestPredictionsLossKey = "test_loss";
 inline constexpr const char* kTestPredictionsSecondsKey = "seconds";
 inline constexpr const char* kTestPredictionsPartialKey = "partial";
+// The active model's serial (ActiveModelInfo::serial, as text) when the test
+// ran: a decision boundary draws these rows only for that same model.
+inline constexpr const char* kTestPredictionsModelSerialKey = "model_serial";
 
 // Where the test rows come from: a row_id column is written when `row_ids`
 // has one entry per row, and `dataset` goes in the schema metadata; the
@@ -39,7 +42,11 @@ struct TestPredictionsSource {
     bool partial = false;
     // Each row's file (images); a "file" column after row_id when one per row.
     std::vector<std::string> files{};
+    uint64_t model_serial = 0;  // written when not 0
 };
+
+// The model serial a table was made by; 0 when it does not say.
+uint64_t TestPredictionsModelSerial(const arrow::Table& table);
 
 // One row per test sample: row_id (when known), file (images), true_class, predicted_class,
 // confidence, then the scores (the class names also go in the metadata) - binary (two classes): "score", the positive

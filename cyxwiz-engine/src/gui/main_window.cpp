@@ -188,81 +188,11 @@
 #include <thread>
 
 #include "../core/file_dialogs.h"
+#include "../core/graph_fingerprint.h"
 
 namespace gui {
 
 namespace {
-
-// FNV-1a 64-bit. Deterministic, dependency-free, and fine for detecting
-// "did the graph change" - this is not a cryptographic use.
-inline void HashFnvMix(uint64_t& h, const std::string& s) {
-    for (unsigned char c : s) {
-        h ^= c;
-        h *= 0x100000001b3ULL;
-    }
-}
-inline void HashFnvMix(uint64_t& h, int v) {
-    HashFnvMix(h, std::to_string(v));
-    HashFnvMix(h, std::string(1, '|'));
-}
-
-// Stable fingerprint of the graph's *trainable* structure: node ids, node
-// types, node parameter maps, link endpoints + types. Positions and
-// cosmetic fields are intentionally excluded so dragging a node around
-// the canvas doesn't invalidate the staleness cache. Hash is stable
-// across runs as long as the underlying identity of nodes / links is
-// preserved.
-uint64_t HashGraphStructure(const std::vector<MLNode>& nodes,
-                            const std::vector<NodeLink>& links) {
-    uint64_t h = 0xcbf29ce484222325ULL;  // FNV offset basis
-
-    // Sort-stable copies by id so reordering doesn't change the hash.
-    std::vector<const MLNode*> sorted_nodes;
-    sorted_nodes.reserve(nodes.size());
-    for (const auto& n : nodes) sorted_nodes.push_back(&n);
-    std::sort(sorted_nodes.begin(), sorted_nodes.end(),
-              [](const MLNode* a, const MLNode* b) { return a->id < b->id; });
-
-    for (const MLNode* np : sorted_nodes) {
-        HashFnvMix(h, np->id);
-        HashFnvMix(h, static_cast<int>(np->type));
-        HashFnvMix(h, np->name);
-        // Parameters: iterate in sorted key order (std::map already does).
-        for (const auto& [k, v] : np->parameters) {
-            HashFnvMix(h, k);
-            HashFnvMix(h, v);
-            HashFnvMix(h, std::string(1, ';'));
-        }
-        // Which extension, version and code: swapping one changes the model
-        // (TOFIX125 P6). Built-in nodes hash as before.
-        if (!np->extension_type_id.empty()) {
-            HashFnvMix(h, np->extension_type_id);
-            HashFnvMix(h, np->extension_version);
-            HashFnvMix(h, np->extension_content_hash);
-        }
-        HashFnvMix(h, std::string(1, '#'));
-    }
-
-    std::vector<const NodeLink*> sorted_links;
-    sorted_links.reserve(links.size());
-    for (const auto& l : links) sorted_links.push_back(&l);
-    std::sort(sorted_links.begin(), sorted_links.end(),
-              [](const NodeLink* a, const NodeLink* b) {
-                  if (a->from_node != b->from_node) return a->from_node < b->from_node;
-                  if (a->from_pin  != b->from_pin)  return a->from_pin  < b->from_pin;
-                  if (a->to_node   != b->to_node)   return a->to_node   < b->to_node;
-                  return a->to_pin < b->to_pin;
-              });
-    for (const NodeLink* lp : sorted_links) {
-        HashFnvMix(h, lp->from_node);
-        HashFnvMix(h, lp->from_pin);
-        HashFnvMix(h, lp->to_node);
-        HashFnvMix(h, lp->to_pin);
-        HashFnvMix(h, static_cast<int>(lp->type));
-        HashFnvMix(h, std::string(1, '>'));
-    }
-    return h;
-}
 
 std::string JsonEscape(const std::string& value) {
     std::string escaped;
@@ -297,7 +227,7 @@ std::string BuildAssistantGraphContextJson(NodeEditor& editor) {
     out << "{";
     out << "\"node_count\":" << nodes.size() << ",";
     out << "\"link_count\":" << links.size() << ",";
-    out << "\"graph_hash\":\"" << HashGraphStructure(nodes, links) << "\",";
+    out << "\"graph_hash\":\"" << cyxwiz::ModelGraphHash(nodes, links) << "\",";
     out << "\"selected_node\":";
 
     const auto selected = std::find_if(nodes.begin(), nodes.end(),
@@ -1537,7 +1467,7 @@ MainWindow::MainWindow()
             // The run's per-sample results as the "test_predictions" table, so
             // Results and the ROC / PR nodes can read them like any dataset;
             // row_id joins them back to the tested table's columns.
-            const std::shared_ptr<arrow::Table> table = cyxwiz::PredictionsTableFromMetrics(metrics);
+            const std::shared_ptr<arrow::Table> table = cyxwiz::PredictionsTableFromMetrics(metrics, test_model_serial_);
             if (table) {
                 cyxwiz::DataRegistry::Instance().RegisterArrowTable(table, cyxwiz::kTestPredictionsDataset);
                 spdlog::info("Published {} test predictions as '{}'{}", table->num_rows(),
@@ -1687,7 +1617,7 @@ MainWindow::MainWindow()
 
             uint64_t graph_hash = 0;
             if (graph_loaded) {
-                graph_hash = HashGraphStructure(
+                graph_hash = cyxwiz::ModelGraphHash(
                     node_editor_->GetNodes(), node_editor_->GetLinks());
             }
             cyxwiz::DebugArtifactConsistencyInput input;
@@ -3151,7 +3081,7 @@ void MainWindow::UpdateLocalDebugStatus() {
         now - local_debug_checked_at_ >= 0.5) {
         local_debug_checked_at_ = now;
         local_debug_.graph_changed =
-            HashGraphStructure(node_editor_->GetNodes(), node_editor_->GetLinks()) != local_debug_graph_hash_;
+            cyxwiz::ModelGraphHash(node_editor_->GetNodes(), node_editor_->GetLinks()) != local_debug_graph_hash_;
     }
     local_debug_.running = studio_debugger_panel_ && studio_debugger_panel_->IsRunning();
     node_editor_->SetLocalDebugStatus(local_debug_, cyxwiz::core::EngineConfig::Instance().RequireDebugBeforeTrain());
@@ -4003,7 +3933,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         // Under EngineConfig::RequireDebugBeforeTrain() the warning becomes
         // an Error-level issue and training refuses to start.
         using cyxwiz::studio_toolbar::DebugOutcome;
-        const uint64_t current_graph_hash = HashGraphStructure(nodes, links);
+        const uint64_t current_graph_hash = cyxwiz::ModelGraphHash(nodes, links);
         const bool same_as_last_debug =
             local_debug_.outcome == DebugOutcome::Passed &&
             current_graph_hash == local_debug_graph_hash_;
@@ -4037,6 +3967,8 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         // identically and produce the same TrainingConfiguration.
         cyxwiz::GraphCompiler compiler;
         cyxwiz::TrainingConfiguration config = compiler.Compile(nodes, links);
+        // Kept with the trained model: a later edit shows it out of date.
+        config.graph_fingerprint = cyxwiz::ModelGraphFingerprint(nodes, links);
 
         if (!config.is_valid) {
             // Defensive - should be unreachable because BuildCompileResult
@@ -4536,7 +4468,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
     session.node_count = nodes.size();
     session.link_count = links.size();
     if (inputs) session.node_groups = inputs->node_groups;
-    session.graph_hash = HashGraphStructure(nodes, links);
+    session.graph_hash = cyxwiz::ModelGraphHash(nodes, links);
     session.run_id = MakeDebuggerRunId(session.graph_hash);
     const bool run_full = mode == cyxwiz::StudioDebuggerRunMode::FullWorkflow;
     const bool run_local_debug = run_full || mode == cyxwiz::StudioDebuggerRunMode::LocalDebug;
@@ -5899,7 +5831,7 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
             "for Testing with the graph the checkpoint was trained with open.");
         return;
     }
-    const auto fingerprint = HashGraphStructure(nodes, links);
+    const auto fingerprint = cyxwiz::ModelGraphHash(nodes, links);
     const std::weak_ptr<int> lifetime = test_callback_lifetime_;
     test_preparation_task_ = cyxwiz::SubmitGraphCompileTask(nodes, links,
         [this, lifetime, nodes, links, model, fingerprint](bool success,
@@ -5911,7 +5843,7 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
             if (!node_editor_ || training.IsTrainingActive() ||
                 cyxwiz::TestManager::Instance().IsTestingActive() ||
                 training.GetActiveModel() != model ||
-                HashGraphStructure(node_editor_->GetNodes(), node_editor_->GetLinks()) != fingerprint) {
+                cyxwiz::ModelGraphHash(node_editor_->GetNodes(), node_editor_->GetLinks()) != fingerprint) {
                 ShowOperationError("Cannot run test",
                     "The graph or model changed while the test was being prepared. Run Test again.");
                 return;
@@ -5948,12 +5880,11 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     }
 
     const auto active_model_info = tm.GetActiveModelInfo();
+    test_model_serial_ = active_model_info.serial;  // kept with the test's rows
     if (active_model_info.origin ==
             cyxwiz::ActiveModelOrigin::LoadedCheckpoint &&
         !active_model_info.graph_fingerprint.empty()) {
-        std::ostringstream fingerprint;
-        fingerprint << std::hex << HashGraphStructure(nodes, links);
-        if (fingerprint.str() != active_model_info.graph_fingerprint) {
+        if (cyxwiz::ModelGraphFingerprint(nodes, links) != active_model_info.graph_fingerprint) {
             ShowOperationError("Cannot run test",
                 "The graph changed after the checkpoint was loaded (any edit, including "
                 "a Data Input file, counts). Load the checkpoint again with this graph open, "
@@ -6550,9 +6481,7 @@ void MainWindow::LoadCheckpointForTesting() {
         return;
     }
 
-    std::ostringstream fingerprint;
-    fingerprint << std::hex << HashGraphStructure(nodes, links);
-    const std::string graph_fingerprint = fingerprint.str();
+    const std::string graph_fingerprint = cyxwiz::ModelGraphFingerprint(nodes, links);
     const std::string selected_path = *selected;
     const cyxwiz::StepRunRoots step_roots{project.GetProjectRoot(), project.GetArtifactsPath(),
                                           project.GetExportsPath(), project.GetIngestionCachePath()};
@@ -6681,7 +6610,7 @@ void MainWindow::OpenModelExport(cyxwiz::ModelFormat requested_format) {
                 &metrics,
                 graph_json,
                 node_editor_
-                    ? HashGraphStructure(nodes, links)
+                    ? cyxwiz::ModelGraphHash(nodes, links)
                     : 0,
                 trained_info.evaluation_config
                     ? cyxwiz::TrainingExportMetadata(*trained_info.evaluation_config)

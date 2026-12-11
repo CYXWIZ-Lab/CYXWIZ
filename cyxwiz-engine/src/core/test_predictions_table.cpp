@@ -4,6 +4,8 @@
 #include <arrow/util/key_value_metadata.h>
 
 #include <set>
+#include <stdexcept>
+#include <string>
 
 namespace cyxwiz {
 
@@ -53,6 +55,7 @@ std::shared_ptr<arrow::Table> MakeTable(const TestPredictionsSource& source, con
     if (source.loss) put(kTestPredictionsLossKey, std::to_string(*source.loss));
     if (source.seconds > 0.0) put(kTestPredictionsSecondsKey, std::to_string(source.seconds));
     if (source.partial) put(kTestPredictionsPartialKey, "true");
+    if (source.model_serial != 0) put(kTestPredictionsModelSerialKey, std::to_string(source.model_serial));
     std::shared_ptr<arrow::KeyValueMetadata> metadata;
     if (!keys.empty()) metadata = arrow::key_value_metadata(keys, values);
     return arrow::Table::Make(arrow::schema(std::move(fields), metadata), columns);
@@ -144,6 +147,19 @@ std::shared_ptr<arrow::Table> BuildRegressionPredictionsTable(const std::vector<
         columns.push_back(Finish(errors));
     }
     return MakeTable(source, {}, std::move(fields), columns);
+}
+
+
+uint64_t TestPredictionsModelSerial(const arrow::Table& table) {
+    const auto metadata = table.schema()->metadata();
+    if (!metadata) return 0;
+    const int at = metadata->FindKey(kTestPredictionsModelSerialKey);
+    if (at < 0) return 0;
+    try {
+        return std::stoull(metadata->value(at));
+    } catch (const std::exception&) {
+        return 0;
+    }
 }
 
 }  // namespace cyxwiz

@@ -122,6 +122,12 @@ int main() {
         Check(value(cyxwiz::kTestPredictionsSourceKey) == "iris", "the source stays");
         const auto bare = BuildTestPredictionsTable({0}, {0}, {1.0f}, {}, 0, {});
         Check(bare && !bare->schema()->metadata(), "nothing set: no metadata");
+        // The tested model's serial (a decision boundary draws the rows of its own model's test).
+        Check(cyxwiz::TestPredictionsModelSerial(*kept) == 0 && cyxwiz::TestPredictionsModelSerial(*bare) == 0,
+              "no serial kept: 0");
+        run.model_serial = 42;
+        const auto serial = BuildTestPredictionsTable({0, 1}, {0, 1}, {1.0f, 1.0f}, {}, 0, {}, run);
+        Check(serial && cyxwiz::TestPredictionsModelSerial(*serial) == 42, "the model serial reads back");
     }
 
     // Regression: one target, then two.

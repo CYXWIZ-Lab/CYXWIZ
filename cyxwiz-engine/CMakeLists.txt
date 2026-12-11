@@ -3765,6 +3765,15 @@ endif()
 set_target_properties(test_model_input_normalization PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME model_input_normalization COMMAND test_model_input_normalization)
 
+# The graph's model fingerprint (TOFIX134 S2, D2): plots and positions left out.
+add_executable(test_graph_fingerprint tests/test_graph_fingerprint.cpp src/core/graph_fingerprint.cpp)
+target_include_directories(test_graph_fingerprint PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_graph_fingerprint PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_graph_fingerprint PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME graph_fingerprint COMMAND test_graph_fingerprint)
+
 # The Portfolio Weights step (TOFIX129 D10) against exact KKT solutions.
 add_executable(test_portfolio_weights
     tests/test_portfolio_weights.cpp

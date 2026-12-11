@@ -16,10 +16,10 @@
 
 namespace cyxwiz {
 
-std::shared_ptr<arrow::Table> PredictionsTableFromMetrics(const TestingMetrics& m) {
+std::shared_ptr<arrow::Table> PredictionsTableFromMetrics(const TestingMetrics& m, uint64_t model_serial) {
     if (m.causal_lm_mode) return nullptr;
     TestPredictionsSource source{m.row_ids, m.source_dataset, m.test_loss, m.total_time_seconds, m.partial,
-                                 m.row_files};
+                                 m.row_files, model_serial};
     if (m.regression_mode)
         return BuildRegressionPredictionsTable(m.regression_truth, m.regression_predictions, m.regression_width, source);
     if (m.ground_truth.empty()) return nullptr;

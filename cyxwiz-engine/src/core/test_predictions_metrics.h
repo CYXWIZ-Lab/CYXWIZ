@@ -23,7 +23,8 @@ namespace cyxwiz {
 // The run's per-row table (test_predictions_table.h): a classifier's or a
 // regression's (a metric-learning test's 1-NN classes too); nullptr when the
 // run kept no rows (a language model, or too many values to keep).
-std::shared_ptr<arrow::Table> PredictionsTableFromMetrics(const TestingMetrics& m);
+// `model_serial`: the tested model's ActiveModelInfo::serial (0: not kept).
+std::shared_ptr<arrow::Table> PredictionsTableFromMetrics(const TestingMetrics& m, uint64_t model_serial = 0);
 
 // The run back from its table: rows, row ids, source dataset, class names,
 // loss, time and quick-test flag from the metadata, then the classifier's

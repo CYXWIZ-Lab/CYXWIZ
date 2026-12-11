@@ -488,6 +488,7 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
 
         active_model_info_ = ActiveModelInfo{};
         active_model_info_.origin = ActiveModelOrigin::LoadedCheckpoint;
+        active_model_info_.serial = ++model_serial_;
         // The model was built on this thread's active backend.
         active_model_info_.model_device = CurrentThreadModelDevice();
         active_model_info_.checkpoint_path = resolved.string();
@@ -1037,11 +1038,13 @@ void TrainingManager::TrainingThreadFunc(
             last_metrics_ = final_metrics;
             active_model_info_ = ActiveModelInfo{};
             active_model_info_.origin = ActiveModelOrigin::TrainedInSession;
+            active_model_info_.serial = ++model_serial_;
             // Training worker thread: its active backend holds the weights.
             active_model_info_.model_device = CurrentThreadModelDevice();
             active_model_info_.checkpoint_path = final_metrics.checkpoint_used;
             const auto& completed_config = current_executor_->GetConfig();
             active_model_info_.evaluation_config = completed_config;
+            active_model_info_.graph_fingerprint = completed_config.graph_fingerprint;
             active_model_info_.effective_dataset_name =
                 completed_config.dataset_name;
             active_model_info_.effective_label_column =
