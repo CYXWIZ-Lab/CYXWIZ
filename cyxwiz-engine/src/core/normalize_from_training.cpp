@@ -228,6 +228,9 @@ bool RestoreNormalization(const std::string& text, GraphPreprocessingConfig& pre
     const bool per_channel = j.value("per_channel", false);
     if (mean.empty() || mean.size() != std_dev.size() || (!per_channel && mean.size() != 1))
         return fail("Normalize statistics have the wrong number of values");
+    for (size_t c = 0; c < mean.size(); ++c)
+        if (!std::isfinite(mean[c]) || !std::isfinite(std_dev[c]) || !(std_dev[c] > 0.0f))
+            return fail("Normalize statistics hold a mean or std that cannot scale (a std must be a number above 0)");
     pre.has_normalization = true;
     pre.norm_statistics = "training";
     pre.norm_per_channel = per_channel;
@@ -250,7 +253,13 @@ bool RestoreNormalization(const std::string& text, GraphPreprocessingConfig& pre
 
 std::string TakeTrainedNormalization(const GraphPreprocessingConfig& trained, GraphPreprocessingConfig& config) {
     if (trained.norm_statistics == "training" && trained.norm_measured) {
-        // The model's values, whatever Normalize says today.
+        // The model's values, whatever Normalize says today: one per channel
+        // only for images with that many channels.
+        const size_t kept = trained.norm_per_channel ? trained.norm_channel_mean.size() : 0;
+        if (kept && config.norm_channels && kept != config.norm_channels)
+            return "This model was trained on images with " + std::to_string(kept) + " channels at Normalize, but "
+                   "these have " + std::to_string(config.norm_channels) + ": test it on images like the ones it "
+                   "trained on";
         const int node_id = config.norm_node_id >= 0 ? config.norm_node_id : trained.norm_node_id;
         const size_t channels = config.norm_channels ? config.norm_channels : trained.norm_channels;
         const auto names = config.norm_channel_names.empty() ? trained.norm_channel_names : config.norm_channel_names;

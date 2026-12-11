@@ -7,6 +7,7 @@
 #include <arrayfire.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <numeric>
@@ -197,7 +198,7 @@ std::optional<std::vector<size_t>> ImageDatasetBatcher::TrainClassCounts() const
 std::optional<TrainChannelMoments> ImageDatasetBatcher::MeasureTrainChannels() const {
     // The prepared pixels are what Normalize receives only when no image
     // step runs on each batch; otherwise it measures the batches themselves.
-    if (!augmentation_.ops.empty()) return std::nullopt;
+    if (!images_ || !augmentation_.ops.empty()) return std::nullopt;
     const ImageChannelStats stats = MeasureImageChannelStats(*images_, train_indices_);
     TrainChannelMoments moments;
     moments.mean = stats.mean;
@@ -307,6 +308,9 @@ void ImageDatasetBatcher::SetChannelNormalization(const std::vector<float>& mean
     augmentation_.normalize = true;
     augmentation_.channel_mean = mean;
     augmentation_.channel_std = std_dev;
+    // As SetNormalization: a std that cannot divide leaves the channel unscaled.
+    for (float& s : augmentation_.channel_std)
+        if (!std::isfinite(s) || !(s > 0.0f)) s = 1.0f;
 }
 
 void ImageDatasetBatcher::SetImageTransforms(const image::ImageAugmentation& compiled) {

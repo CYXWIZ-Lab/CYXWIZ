@@ -158,6 +158,13 @@ void CheckKeptWithTheModel() {
           "the same values and what they were measured on");
     Check(!RestoreNormalization("{\"statistics\":\"training\",\"mean\":[1],\"std\":[1,2]}", back, &error),
           "a damaged record is refused");
+    for (const char* bad : {"{\"statistics\":\"training\",\"mean\":[1],\"std\":[0]}",
+                            "{\"statistics\":\"training\",\"mean\":[1],\"std\":[-2]}",
+                            "{\"statistics\":\"training\",\"per_channel\":true,\"mean\":[1,2],\"std\":[1,null]}"}) {
+        GraphPreprocessingConfig refused;
+        const bool restored = RestoreNormalization(bad, refused, &error);
+        Check(!restored && !refused.norm_measured, std::string("a std that cannot scale is refused: ") + bad);
+    }
 
     GraphPreprocessingConfig typed;
     typed.has_normalization = true;
@@ -176,6 +183,14 @@ void CheckKeptWithTheModel() {
     Check(TakeTrainedNormalization(pre, test).empty() && test.norm_channel_mean == pre.norm_channel_mean &&
               test.norm_channel_std == pre.norm_channel_std && test.norm_measured,
           "the test uses the values the model trained with");
+    GraphPreprocessingConfig grey = test;
+    grey.norm_channels = 1;
+    grey.norm_measured = false;
+    grey.norm_channel_mean.clear();
+    const std::string grey_refusal = TakeTrainedNormalization(pre, grey);
+    Check(grey_refusal.find("trained on images with 3 channels at Normalize, but these have 1") != std::string::npos &&
+              !grey.norm_measured,
+          "values of another channel count are refused: " + grey_refusal);
     GraphPreprocessingConfig old_model;  // trained with typed values
     old_model.has_normalization = true;
     GraphPreprocessingConfig again = test;
