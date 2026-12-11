@@ -24,6 +24,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -117,7 +118,8 @@ void ModelPanel::DrawBoundaryHeader() {
     ImGui::PopTextWrapPos();
     ui::FlowRow row;
     row.Next(ui::ButtonWidth("Refresh", ui::ButtonSize::Small));
-    if (ui::SecondaryButton("Refresh##boundary_refresh", true, nullptr, ui::ButtonSize::Small)) PlanDecisionBoundary(true);
+    // Asked only: planning here could drop the plot that is drawing this header.
+    if (ui::SecondaryButton("Refresh##boundary_refresh", true, nullptr, ui::ButtonSize::Small)) boundary_refresh_ = true;
     if (ImGui::IsItemHovered()) ui::Tooltip("Reads the model and its rows again and draws the boundary.");
     if (node_editor_) {
         const char* put = "Put it on the canvas as a Plot node";
@@ -147,12 +149,16 @@ void ModelPanel::RenderDecisionBoundary() {
     if (TrainingManager::Instance().IsTrainingActive()) {
         boundary_plot_.reset();  // a new model is coming: stop drawing the old one
         boundary_ = {};
+        boundary_refresh_ = false;
         ui::EmptyState(ICON_FA_DRAW_POLYGON, "Training...",
                        "The decision boundary is drawn when training ends: the trained network over two of its input "
                        "columns, with its test rows on top.");
         return;
     }
-    if (boundary_planned_at_ < 0.0 || ImGui::GetTime() - boundary_planned_at_ >= 0.5) PlanDecisionBoundary(false);
+    // Planned here only, before the plot draws: a Refresh asked from inside
+    // the plot's drawing (its header) is acted on now, on the next frame.
+    const bool fresh = std::exchange(boundary_refresh_, false);
+    if (fresh || boundary_planned_at_ < 0.0 || ImGui::GetTime() - boundary_planned_at_ >= 0.5) PlanDecisionBoundary(fresh);
     if (!boundary_.trained) {
         plot::DrawNetworkBanner(plot::NetworkBanner::NotTrained, boundary_.reason, boundary_train_, {});
         return;
@@ -164,9 +170,11 @@ void ModelPanel::RenderDecisionBoundary() {
     }
     if (!boundary_problem_.empty() || !boundary_plot_) {
         ui::EmptyState(ICON_FA_DRAW_POLYGON, "The training rows are not loaded", boundary_problem_.c_str());
-        if (CentredButton("Refresh")) PlanDecisionBoundary(true);
+        if (CentredButton("Refresh")) boundary_refresh_ = true;
         return;
     }
+    // Nothing the plot calls while it draws (its header, Put it on the canvas,
+    // the banner's Train / Run Test, Open the test results) plans or drops it.
     boundary_plot_->RenderEmbedded();
 }
 

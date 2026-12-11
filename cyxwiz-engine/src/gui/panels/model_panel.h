@@ -90,8 +90,11 @@ private:
     void RenderDecisionBoundary();
     // The canvas graph's output layer and the active model, planned as the
     // Plot node plans them; the drawn source stays while the model and its
-    // test do (`fresh`: read again, Refresh).
+    // test do (`fresh`: read again, Refresh). It can drop boundary_plot_:
+    // called only from RenderDecisionBoundary, never while the plot draws.
     void PlanDecisionBoundary(bool fresh);
+    // The plot's header (drawn inside boundary_plot_'s DrawBody): it only
+    // asks (boundary_refresh_), it never plans or drops the plot.
     void DrawBoundaryHeader();
 
     bool visible_ = false;
@@ -177,6 +180,10 @@ private:
     std::string boundary_note_;     // Put it on the canvas: what was done or why not
     bool boundary_note_failed_ = false;
     double boundary_planned_at_ = -1.0;
+    // Refresh was asked: read again at the top of the next RenderDecisionBoundary.
+    // Never planned from inside the plot's drawing (its header runs there, and
+    // planning can drop the plot while it draws).
+    bool boundary_refresh_ = false;
     std::function<void()> boundary_train_, boundary_run_test_;
     std::function<void(const std::string&)> boundary_open_dataset_;
 };
