@@ -6,6 +6,10 @@
 // training sample; after it the plot's test rows and wrong count are the
 // test's; the grid's class is the model's class on the same row from a
 // batcher batch; each refusal says why; a held claim gives the busy words.
+// MakeNetworkBoundary (slice S3), what the Plot node and the Model window
+// both draw: not trained, the graph changed, tested or not by the model's
+// serial, the Model window's refusal words, rows read once for two drawings,
+// and a supplied Test file read whole.
 
 #include "../src/core/active_model_use.h"
 #include "../src/core/arrow_number.h"
@@ -123,6 +127,42 @@ void CheckRefusals() {
           "metric learning points to the Projector");
     Check(Has(NeuralBoundaryRefusal(t, 2, true), "sparse"), "sparse rows are refused");
     Check(Has(NeuralBoundaryRefusal(t, 1), "one feature"), "one feature is refused");
+
+    // In the Model window the way out is its Projector tab, not a node.
+    bool to_projector = false;
+    const std::string window = NeuralBoundaryRefusal(images, 784, false, BoundaryPlace::ModelWindow, &to_projector);
+    Check(to_projector && Has(window, "use the Projector tab") && !Has(window, "link the layer"),
+          "the Model window's image refusal points to its Projector tab: " + window);
+    Check(Has(NeuralBoundaryRefusal(metric, 2, false, BoundaryPlace::ModelWindow), "use the Projector tab"),
+          "the Model window's metric learning refusal points to its Projector tab");
+    NeuralBoundaryRefusal(regressor, 2, false, BoundaryPlace::ModelWindow, &to_projector);
+    Check(!to_projector, "a regressor's refusal has no Projector to point to");
+    to_projector = true;
+    Check(NeuralBoundaryRefusal(t, 2, false, BoundaryPlace::ModelWindow, &to_projector).empty() && !to_projector,
+          "a classifier on two features is not refused");
+}
+
+// The inputs the Plot node and the Model window hand MakeNetworkBoundary.
+NetworkBoundaryInputs Inputs(const test::TrainedMoons& moons, const std::string& dataset, uint64_t serial,
+                             std::shared_ptr<arrow::Table> predictions) {
+    NetworkBoundaryInputs in;
+    in.model = moons.model;
+    in.trained = moons.trained;
+    in.serial = serial;
+    in.model_fingerprint = "graph-a";
+    in.graph_fingerprint = "graph-a";
+    in.dataset = dataset;
+    in.label = "label";
+    in.test_predictions = std::move(predictions);
+    in.output.layer_id = 104;
+    in.output.layer_name = "Dense 3";
+    in.model_node = "Dense 3";
+    return in;
+}
+
+bool SameMap(const BoundaryMap& a, const BoundaryMap& b) {
+    return a.cell_class == b.cell_class && a.wrong == b.wrong && a.rows_in_set == b.rows_in_set &&
+           a.fit_rows == b.fit_rows && a.summary == b.summary;
 }
 
 
@@ -203,11 +243,31 @@ void CheckExample() {
     test::TrainedMoons moons{model, trained};
     TrainedBoundaryRequest request = Request(moons, "moons_train", 3, PredictionsTableFromMetrics(metrics, 3));
     request.model_node = plan.feeder_name;
-    const TrainedBoundary loaded = LoadTrainedBoundary(request);
+    TrainedBoundary loaded = LoadTrainedBoundary(request);
     Check(loaded.problem.empty(), "the example's boundary loads: " + loaded.problem);
     const BoundaryMap map = Draw(loaded, BoundaryRowsOnTop::Test);
     Check(map.rows_in_set == 80 && map.wrong == wrong, "the plot counts the test's wrong rows: " + map.summary);
     std::cout << "  example plot: " << map.header << " | " << map.summary << "\n";
+
+    loaded = TrainedBoundary{};  // lets go of the model
+
+    // The supplied Test file is read whole, as Run Test read it: never split
+    // with the training ratios (0.875 / 0.125 here), all 80 rows found.
+    const TrainingConfiguration whole = NeuralBoundaryReadConfig(trained, true);
+    Check(whole.train_ratio == 1.0f && whole.val_ratio == 0.0f && whole.test_ratio == 0.0f && !whole.stratified &&
+              !whole.shuffle && !whole.preprocessing.has_normalization,
+          "the test file is read whole, raw");
+    const TrainingConfiguration fit = NeuralBoundaryReadConfig(trained, false);
+    Check(fit.train_ratio == trained.train_ratio && !fit.preprocessing.has_normalization,
+          "the training rows keep the training ratios, raw");
+    NetworkBoundaryInputs inputs = Inputs(moons, "moons_train", 3, PredictionsTableFromMetrics(metrics, 3));
+    inputs.model_node = plan.feeder_name;
+    const NetworkBoundary network = MakeNetworkBoundary(inputs);
+    Check(network.trained && network.tested && network.boundary, "the example's network is tested");
+    const TrainedBoundary drawn = network.boundary->trained({});
+    Check(drawn.problem.empty() && drawn.test.x.size() == 80 && drawn.test.left_out == 0,
+          "all 80 rows of the test file are read: " + std::to_string(drawn.test.x.size()) + " " + drawn.problem);
+    Check(Draw(drawn, BoundaryRowsOnTop::Test).wrong == wrong, "the same wrong rows as the test");
 }
 }  // namespace
 
@@ -277,6 +337,53 @@ int main() {
             Check(ActiveModelUse::TryClaim("Explain", false, false, &held) != nullptr, "the stopped load let go of the model");
         }
 
+        // What both places draw (slice S3): not trained, changed, tested.
+        {
+            NetworkBoundaryInputs none = Inputs(moons, dataset->GetName(), 1, nullptr);
+            none.model.reset();
+            none.trained.reset();
+            const NetworkBoundary untrained = MakeNetworkBoundary(none);
+            Check(!untrained.trained && !untrained.boundary && Has(untrained.reason, "Not trained yet") &&
+                      Has(untrained.reason, "Dense 3"),
+                  "no model: Not trained yet, naming the layer: " + untrained.reason);
+            NetworkBoundaryInputs in = Inputs(moons, dataset->GetName(), 1, nullptr);
+            NetworkBoundary same = MakeNetworkBoundary(in);
+            Check(same.trained && !same.changed && !same.tested && same.refusal.empty() && same.boundary &&
+                      !same.boundary->test_rows,
+                  "the graph it was trained on, no test yet");
+            in.graph_fingerprint = "graph-b";
+            Check(MakeNetworkBoundary(in).changed, "another graph: changed");
+            in.graph_fingerprint = in.model_fingerprint = "";
+            Check(MakeNetworkBoundary(in).changed, "a model without a fingerprint counts as changed");
+            in = Inputs(moons, dataset->GetName(), 1, nullptr);
+            in.place = BoundaryPlace::ModelWindow;
+            in.trained->input_shape = {28, 28, 1};
+            const NetworkBoundary image = MakeNetworkBoundary(in);
+            Check(image.to_projector && Has(image.refusal, "Projector tab"), "an image model's refusal in the Model window");
+
+            // Two drawings of one source read the rows once: with the table
+            // gone the second draws the same map from the kept rows.
+            const NetworkBoundary network = MakeNetworkBoundary(Inputs(moons, dataset->GetName(), 1, nullptr));
+            BoundaryMap first;
+            {
+                const TrainedBoundary one = network.boundary->trained({});
+                Check(one.problem.empty(), "the first drawing reads the rows: " + one.problem);
+                first = Draw(one, BoundaryRowsOnTop::Training);
+            }
+            SetGraphDatasetCatalog(GraphDatasetCatalog{});
+            {
+                const TrainedBoundary two = network.boundary->trained({});
+                Check(two.problem.empty() && two.fit.x.size() == 280, "the second drawing reads no rows: " + two.problem);
+                Check(SameMap(first, Draw(two, BoundaryRowsOnTop::Training)), "two drawings, the same map");
+            }
+            {
+                const NetworkBoundary fresh = MakeNetworkBoundary(Inputs(moons, dataset->GetName(), 1, nullptr));
+                const TrainedBoundary unread = fresh.boundary->trained({});
+                Check(Has(unread.problem, "not loaded"), "a new source reads the rows (the table is gone): " + unread.problem);
+            }
+            SetGraphDatasetCatalog(catalog);
+        }
+
         // Run Test, then the plot's test rows are the test's.
         TestExecutor run(moons.trained, dataset, "label", TestDatasetScope::ConfiguredTestSplit);
         run.SetModel(moons.model);
@@ -291,6 +398,15 @@ int main() {
             // The claim is held while a drawn result lives: this one ends here.
             const TrainedBoundary other_model = LoadTrainedBoundary(Request(moons, dataset->GetName(), 8, predictions));
             Check(other_model.problem.empty() && other_model.test.x.empty(), "another model's test is not drawn");
+        }
+        {
+            // Tested by the model's serial: the test drawn, or not (another model's).
+            const NetworkBoundary tested = MakeNetworkBoundary(Inputs(moons, dataset->GetName(), 7, predictions));
+            Check(tested.tested && tested.test == predictions.get() && tested.boundary->test_rows == predictions &&
+                      tested.boundary->test_node == "Run Test" && tested.boundary->test_dataset == kTestPredictionsDataset,
+                  "the test of this model is drawn");
+            const NetworkBoundary other = MakeNetworkBoundary(Inputs(moons, dataset->GetName(), 8, predictions));
+            Check(!other.tested && other.test == nullptr && !other.boundary->test_rows, "another model's test is not");
         }
 
 

@@ -98,12 +98,11 @@ void AddStepsBeforeModel(
     };
 }
 
-// The table a plot reads (TOFIX154): a table in memory, or about this many
-// rows from row groups spread over a table kept on disk, or an image
-// folder's list of images (its index: file, class, size; built in the
-// background after it loads, null until then); `rows` is the dataset's own
-// count.
+// About this many rows of a table kept on disk are read (PlotTable).
 constexpr int64_t kPlotRowsFromDisk = 500000;
+
+}  // namespace
+
 std::shared_ptr<arrow::Table> PlotTable(const std::string& name, int64_t& rows) {
     auto& registry = DataRegistry::Instance();
     if (registry.IsImageDataset(name)) {
@@ -124,6 +123,30 @@ std::shared_ptr<arrow::Table> PlotTable(const std::string& name, int64_t& rows) 
     rows = 0;
     return nullptr;
 }
+
+NetworkBoundaryInputs ActiveNetworkInputs(const NetworkOutput& output, const std::string& model_node,
+                                          const std::string& graph_fingerprint, BoundaryPlace place) {
+    const auto active = TrainingManager::Instance().GetActiveModelSnapshot();
+    NetworkBoundaryInputs in;
+    in.model = active.model;
+    in.trained = active.info.evaluation_config;
+    in.model_device = active.info.model_device;
+    in.serial = active.info.serial;
+    in.model_fingerprint = active.info.graph_fingerprint;
+    in.graph_fingerprint = graph_fingerprint;
+    in.dataset = active.info.effective_dataset_name;
+    in.label = active.info.effective_label_column;
+    if (const auto predictions = DataRegistry::Instance().GetArrowDataset(kTestPredictionsDataset))
+        in.test_predictions = predictions->GetArrowTable();
+    in.output = output;
+    in.model_node = model_node;
+    in.place = place;
+    in.training_active = []() { return TrainingManager::Instance().IsTrainingActive(); };
+    in.testing_active = []() { return TestManager::Instance().IsTestingActive(); };
+    return in;
+}
+
+namespace {
 
 std::string ClockNow() {
     const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
@@ -300,88 +323,55 @@ void PlotNodeLane::Plan(int plot_id, Entry& e, const std::vector<gui::MLNode>& n
 
 void PlotNodeLane::PlanNetwork(Entry& e, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
     Status& s = e.status;
-    auto& training = TrainingManager::Instance();
-    const auto active = training.GetActiveModelSnapshot();
-    const std::shared_ptr<IExecutableModel>& model = active.model;
-    const ActiveModelInfo& info = active.info;
     s.alternative_id = -1;
     s.alternative_name.clear();
-    if (!model || !info.evaluation_config) {
+    NetworkOutput output;
+    output.image_data = e.plan.image_data;
+    output.prepared_by = e.plan.trained_prepared_by;
+    const NetworkBoundaryInputs inputs =
+        ActiveNetworkInputs(output, e.plan.feeder_name, ModelGraphFingerprint(nodes, links), BoundaryPlace::PlotNode);
+    NetworkBoundary network = MakeNetworkBoundary(inputs);
+    if (!network.trained) {
         s.network = Status::Network::NotTrained;
         s.network_changed = s.network_tested = false;
         s.state = Status::State::Unavailable;
-        s.reason = "Not trained yet: train the graph, and the decision boundary of " + e.plan.feeder_name +
-                   " is drawn here.";
+        s.reason = network.reason;
         s.boundary.reset();
         e.drawn_serial = 0;
         e.drawn_test = nullptr;
         return;
     }
-    // A model made from another graph, or this one before an edit (D3).
-    s.network_changed =
-        info.graph_fingerprint.empty() || info.graph_fingerprint != ModelGraphFingerprint(nodes, links);
-    // The last Run Test, when it was of this model.
-    const auto predictions = DataRegistry::Instance().GetArrowDataset(kTestPredictionsDataset);
-    std::shared_ptr<arrow::Table> tested = predictions ? predictions->GetArrowTable() : nullptr;
-    if (tested && TestPredictionsModelSerial(*tested) != info.serial) tested.reset();
-    s.network_tested = tested != nullptr;
-    if (s.table && s.boundary && e.drawn_serial == info.serial && e.drawn_test == tested.get()) {
+    s.network_changed = network.changed;
+    s.network_tested = network.tested;
+    // The same model and test: the drawn source stays (its rows are kept).
+    if (s.table && s.boundary && e.drawn_serial == network.serial && e.drawn_test == network.test) {
         s.network = Status::Network::Ready;
         s.state = Status::State::Ready;
         return;
     }
     // The rows it was trained on: the table the plot also shows.
     int64_t rows = 0;
-    auto table = PlotTable(info.effective_dataset_name, rows);
+    auto table = PlotTable(inputs.dataset, rows);
     if (!table) {
         s.network = Status::Network::Ready;
         s.state = Status::State::Unavailable;
-        s.reason = "The rows the model was trained on (" + info.effective_dataset_name +
+        s.reason = "The rows the model was trained on (" + inputs.dataset +
                    ") are not loaded: open its Data Input and Apply, then Refresh.";
         s.boundary.reset();
         e.drawn_serial = 0;
         return;
     }
-    TrainedBoundaryRequest request;
-    request.model = model;
-    request.trained = *info.evaluation_config;
-    request.model_device = info.model_device;
-    request.model_serial = info.serial;
-    request.dataset = info.effective_dataset_name;
-    request.label = info.effective_label_column;
-    request.model_node = e.plan.feeder_name;
-    request.test_predictions = tested;
-    auto boundary = std::make_shared<BoundarySource>();
-    boundary->model_node = e.plan.feeder_name;
-    boundary->image_data = e.plan.image_data;
-    for (const std::string& step : e.plan.trained_prepared_by)
-        boundary->before_model += (boundary->before_model.empty() ? "" : ", then ") + step;
-    // Train and Test are asked when the plot is drawn (the claim waits for them).
-    boundary->trained = [request](const std::function<bool()>& stop) mutable {
-        request.training_active = TrainingManager::Instance().IsTrainingActive();
-        request.testing_active = TestManager::Instance().IsTestingActive();
-        return LoadTrainedBoundary(request, stop);
-    };
-    if (tested) {
-        // The confusion matrix and Open the test results read the test's table.
-        boundary->test_rows = tested;
-        boundary->test_rows_total = tested->num_rows();
-        boundary->test_node = "Run Test";
-        boundary->target_column = "true_class";
-        boundary->test_prediction_column = "predicted_class";
-        boundary->test_dataset = kTestPredictionsDataset;
-    }
-    s.boundary = std::move(boundary);
+    s.boundary = std::move(network.boundary);
     s.table = table;
     s.source_rows = rows;
-    s.dataset_name = info.effective_dataset_name;
+    s.dataset_name = inputs.dataset;
     s.read_at = ClockNow();
     ++s.data_version;
     s.network = Status::Network::Ready;
     s.state = Status::State::Ready;
     s.error.clear();
-    e.drawn_serial = info.serial;
-    e.drawn_test = tested.get();
+    e.drawn_serial = network.serial;
+    e.drawn_test = network.test;
     e.result_fingerprint = e.plan.fingerprint;
 }
 

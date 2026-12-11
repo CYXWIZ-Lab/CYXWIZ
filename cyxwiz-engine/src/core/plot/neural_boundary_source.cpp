@@ -6,6 +6,7 @@
 #include "../model_input_normalization.h"
 #include "../model_row_prediction.h"
 #include "../parquet_arrow_batcher.h"
+#include "../test_dataset_selection.h"
 #include "../test_predictions_table.h"
 #include "../training_batcher_setup.h"
 
@@ -128,12 +129,8 @@ struct RowReader {
 };
 
 bool OpenRows(const TrainingConfiguration& trained, const std::string& dataset, const std::string& label,
-              RowReader& reader, std::string& problem) {
-    TrainingConfiguration raw = trained;
-    raw.preprocessing.has_normalization = false;
-    raw.preprocessing.norm_measured = false;
-    raw.balance_classes = false;
-    raw.num_workers = 0;
+              RowReader& reader, std::string& problem, bool whole = false) {
+    const TrainingConfiguration raw = NeuralBoundaryReadConfig(trained, whole);
     try {
         if (auto arrow = GraphArrowDataset(dataset)) {
             reader.set = BuildArrowTrainingBatchers(raw, arrow, label, 256);
@@ -170,16 +167,136 @@ std::string MetadataValue(const arrow::Table& table, const char* key) {
     return at >= 0 ? metadata->value(at) : std::string();
 }
 
+// The rows a drawing reads: the Train part (an even sample of a big one),
+// the rows of the last Run Test of this same model, the model's input names
+// and its classes. False with `problem` (set: why; "" with `stop`: stopped).
+struct ReadRows {
+    BoundaryRows fit, test;
+    std::vector<std::string> features, classes;
+};
+bool ReadBoundaryRows(const TrainedBoundaryRequest& r, ReadRows& out, std::string& problem,
+                      const std::function<bool()>& stop) {
+    const auto stopped = [&]() {
+        if (!stop || !stop()) return false;
+        problem.clear();
+        return true;
+    };
+    RowReader fit_reader;
+    if (!OpenRows(r.trained, r.dataset, r.label, fit_reader, problem)) return false;
+    if (stopped()) return false;
+    if (fit_reader.features.size() != r.trained.input_size) {
+        problem = "The table " + r.dataset + " no longer has the " + std::to_string(r.trained.input_size) +
+                  " columns the model was trained on: train it again.";
+        return false;
+    }
+    const size_t d = fit_reader.features.size();
+
+    // The training rows: the Train part, an even sample of a big one.
+    const auto train_items = fit_reader.train->TrainSourceItems();
+    if (!train_items || train_items->empty()) {
+        problem = "The training rows of " + r.dataset + " could not be found.";
+        return false;
+    }
+    const std::vector<size_t> fit_items = EvenSample(*train_items, kNeuralBoundaryRows);
+    std::string why;
+    if (!ReadItems(*fit_reader.train, fit_items, d, out.fit, why, stop)) {
+        if (stopped()) return false;
+        problem = "The training rows of " + r.dataset + ": " + why;
+        return false;
+    }
+    out.fit.total = train_items->size();
+    out.fit.sampled_from = train_items->size() > fit_items.size() ? train_items->size() : 0;
+
+    // The test rows: the last Run Test of this model (the same serial).
+    if (r.test_predictions && r.model_serial != 0 && TestPredictionsModelSerial(*r.test_predictions) == r.model_serial) {
+        const arrow::Table& table = *r.test_predictions;
+        const std::vector<double> ids = ArrowNumbers(table.GetColumnByName("row_id"));
+        const std::vector<double> truth = ArrowNumbers(table.GetColumnByName("true_class"));
+        const std::string source = MetadataValue(table, kTestPredictionsSourceKey);
+        if (!ids.empty() && ids.size() == truth.size() && !source.empty()) {
+            RowReader test_reader;
+            RowReader* reader = &fit_reader;
+            bool ok = true;
+            if (source != r.dataset) {
+                // A supplied Test file: read whole, as Run Test read it.
+                ok = !stopped() && OpenRows(r.trained, source, r.label, test_reader, why, true) &&
+                     test_reader.features == fit_reader.features;
+                reader = &test_reader;
+            }
+            if (ok) {
+                // Each test row's place in the tested table (row_id, from 0).
+                // One that is missing, not a whole number, negative or past
+                // the table cannot be found: it is left out and counted.
+                const size_t rows_in_table = reader->train->SourceSampleCount();
+                std::vector<size_t> readable;  // positions in `ids`
+                readable.reserve(ids.size());
+                for (size_t i = 0; i < ids.size(); ++i) {
+                    const double id = ids[i];
+                    if (std::isfinite(id) && id >= 0.0 && id == std::floor(id) && id < 9007199254740992.0 &&
+                        (rows_in_table == 0 || static_cast<size_t>(id) < rows_in_table))
+                        readable.push_back(i);
+                }
+                const std::vector<size_t> picked = EvenSample(readable, kNeuralBoundaryRows);
+                std::vector<size_t> items;
+                items.reserve(picked.size());
+                for (const size_t i : picked) items.push_back(static_cast<size_t>(ids[i]));
+                BoundaryRows test;
+                if (ReadItems(*reader->train, items, d, test, why, stop)) {
+                    // The class the test read for each row (as Run Test counted it).
+                    std::vector<int> truth_of(items.size());
+                    for (size_t i = 0; i < picked.size(); ++i) {
+                        const double t = truth[picked[i]];
+                        truth_of[i] = std::isfinite(t) && t >= 0.0 && t < 2147483647.0 ? static_cast<int>(t) : -1;
+                    }
+                    size_t k = 0;
+                    for (size_t i = 0; i < items.size() && k < test.row.size(); ++i)
+                        if (test.row[k] == items[i] + 1) test.truth[k++] = truth_of[i];
+                    test.total = ids.size();
+                    test.sampled_from = readable.size() > picked.size() ? readable.size() : 0;
+                    test.left_out = ids.size() - readable.size();
+                    out.test = std::move(test);
+                }
+            }
+        }
+    }
+    if (stopped()) return false;
+    // The classes: the label's names, else the class numbers.
+    out.classes = fit_reader.set.label_classes;
+    if (out.classes.empty()) {
+        const size_t k = IsBinaryLoss(r.trained.loss_type) && r.trained.output_size <= 1 ? 2 : r.trained.output_size;
+        for (size_t c = 0; c < k; ++c) out.classes.push_back(std::to_string(c));
+    }
+    out.features = fit_reader.features;
+    return true;
+}
+
 }  // namespace
 
-std::string NeuralBoundaryRefusal(const TrainingConfiguration& t, size_t features, bool sparse_rows) {
+TrainingConfiguration NeuralBoundaryReadConfig(const TrainingConfiguration& trained, bool whole) {
+    TrainingConfiguration raw = whole ? ConfigureTestDatasetScope(trained, TestDatasetScope::EntireProvidedDataset) : trained;
+    raw.preprocessing.has_normalization = false;
+    raw.preprocessing.norm_measured = false;
+    raw.balance_classes = false;
+    raw.num_workers = 0;
+    return raw;
+}
+
+std::string NeuralBoundaryRefusal(const TrainingConfiguration& t, size_t features, bool sparse_rows, BoundaryPlace place,
+                                  bool* to_projector) {
     const std::string no = kNotAvailable;
-    if (t.preprocessing_domain == PreprocessingDomain::Image || t.input_shape.size() == 3)
+    // The way out: a Projector node on the canvas, or the Model window's Projector tab.
+    const std::string projector = place == BoundaryPlace::ModelWindow ? "use the Projector tab" : "link the layer into a Projector";
+    if (to_projector) *to_projector = false;
+    if (t.preprocessing_domain == PreprocessingDomain::Image || t.input_shape.size() == 3) {
+        if (to_projector) *to_projector = true;
         return no + "it reads images, and an image model has no two features to draw a boundary over. To see how it "
-                    "places the images, link the layer into a Projector.";
-    if (t.metric_learning_graph.detected)
+                    "places the images, " + projector + ".";
+    }
+    if (t.metric_learning_graph.detected) {
+        if (to_projector) *to_projector = true;
         return no + "it learns distances between rows (metric learning), not classes. To see how it places the "
-                    "rows, link the layer into a Projector.";
+                    "rows, " + projector + ".";
+    }
     if (UsesContinuousTargetMetrics(t))
         return no + "it predicts numbers (a regressor), not classes, so there is no line between classes to draw.";
     const bool tokens = !t.layers.empty() && t.layers.front().type == gui::NodeType::Embedding;
@@ -250,7 +367,7 @@ TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& r, const std::
         return out;
     }
     const bool sparse = !r.dataset.empty() && GraphSparseDataset(r.dataset) != nullptr;
-    out.problem = NeuralBoundaryRefusal(r.trained, r.trained.input_size, sparse);
+    out.problem = NeuralBoundaryRefusal(r.trained, r.trained.input_size, sparse, r.place);
     if (!out.problem.empty()) return out;
     out.problem = ModelInputNormalizationRefusal(r.trained.preprocessing);
     if (!out.problem.empty()) return out;
@@ -272,96 +389,100 @@ TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& r, const std::
     }
 
     if (stopped()) return out;
-    RowReader fit_reader;
-    if (!OpenRows(r.trained, r.dataset, r.label, fit_reader, out.problem)) return out;
-    if (stopped()) return out;
-    if (fit_reader.features.size() != r.trained.input_size) {
-        out.problem = "The table " + r.dataset + " no longer has the " + std::to_string(r.trained.input_size) +
-                      " columns the model was trained on: train it again.";
-        return out;
+    // The rows: read once for this model and test, then kept (r.rows).
+    ReadRows rows;
+    bool cached = false;
+    if (r.rows) {
+        std::lock_guard<std::mutex> lock(r.rows->mutex);
+        cached = r.rows->filled && r.rows->serial == r.model_serial && r.rows->test_table == r.test_predictions.get();
+        if (cached) {
+            rows.fit = r.rows->fit;
+            rows.test = r.rows->test;
+            rows.features = r.rows->features;
+            rows.classes = r.rows->classes;
+        }
     }
-    const size_t d = fit_reader.features.size();
-
-    // The training rows: the Train part, an even sample of a big one.
-    const auto train_items = fit_reader.train->TrainSourceItems();
-    if (!train_items || train_items->empty()) {
-        out.problem = "The training rows of " + r.dataset + " could not be found.";
-        return out;
-    }
-    const std::vector<size_t> fit_items = EvenSample(*train_items, kNeuralBoundaryRows);
-    std::string why;
-    if (!ReadItems(*fit_reader.train, fit_items, d, out.fit, why, stop)) {
-        if (stopped()) return out;
-        out.problem = "The training rows of " + r.dataset + ": " + why;
-        return out;
-    }
-    out.fit.total = train_items->size();
-    out.fit.sampled_from = train_items->size() > fit_items.size() ? train_items->size() : 0;
-
-    // The test rows: the last Run Test of this model (the same serial).
-    if (r.test_predictions && r.model_serial != 0 && TestPredictionsModelSerial(*r.test_predictions) == r.model_serial) {
-        const arrow::Table& table = *r.test_predictions;
-        const std::vector<double> ids = ArrowNumbers(table.GetColumnByName("row_id"));
-        const std::vector<double> truth = ArrowNumbers(table.GetColumnByName("true_class"));
-        const std::string source = MetadataValue(table, kTestPredictionsSourceKey);
-        if (!ids.empty() && ids.size() == truth.size() && !source.empty()) {
-            RowReader test_reader;
-            RowReader* reader = &fit_reader;
-            bool ok = true;
-            if (source != r.dataset) {
-                ok = !stopped() && OpenRows(r.trained, source, r.label, test_reader, why) &&
-                     test_reader.features == fit_reader.features;
-                reader = &test_reader;
-            }
-            if (ok) {
-                // Each test row's place in the tested table (row_id, from 0).
-                // One that is missing, not a whole number, negative or past
-                // the table cannot be found: it is left out and counted.
-                const size_t rows_in_table = reader->train->SourceSampleCount();
-                std::vector<size_t> readable;  // positions in `ids`
-                readable.reserve(ids.size());
-                for (size_t i = 0; i < ids.size(); ++i) {
-                    const double id = ids[i];
-                    if (std::isfinite(id) && id >= 0.0 && id == std::floor(id) && id < 9007199254740992.0 &&
-                        (rows_in_table == 0 || static_cast<size_t>(id) < rows_in_table))
-                        readable.push_back(i);
-                }
-                const std::vector<size_t> picked = EvenSample(readable, kNeuralBoundaryRows);
-                std::vector<size_t> items;
-                items.reserve(picked.size());
-                for (const size_t i : picked) items.push_back(static_cast<size_t>(ids[i]));
-                BoundaryRows test;
-                if (ReadItems(*reader->train, items, d, test, why, stop)) {
-                    // The class the test read for each row (as Run Test counted it).
-                    std::vector<int> truth_of(items.size());
-                    for (size_t i = 0; i < picked.size(); ++i) {
-                        const double t = truth[picked[i]];
-                        truth_of[i] = std::isfinite(t) && t >= 0.0 && t < 2147483647.0 ? static_cast<int>(t) : -1;
-                    }
-                    size_t k = 0;
-                    for (size_t i = 0; i < items.size() && k < test.row.size(); ++i)
-                        if (test.row[k] == items[i] + 1) test.truth[k++] = truth_of[i];
-                    test.total = ids.size();
-                    test.sampled_from = readable.size() > picked.size() ? readable.size() : 0;
-                    test.left_out = ids.size() - readable.size();
-                    out.test = std::move(test);
-                }
-            }
+    if (!cached) {
+        std::string problem;
+        if (!ReadBoundaryRows(r, rows, problem, stop)) {
+            if (stopped()) return out;
+            out.problem = problem;
+            return out;
+        }
+        if (r.rows) {
+            std::lock_guard<std::mutex> lock(r.rows->mutex);
+            r.rows->fit = rows.fit;
+            r.rows->test = rows.test;
+            r.rows->features = rows.features;
+            r.rows->classes = rows.classes;
+            r.rows->serial = r.model_serial;
+            r.rows->test_table = r.test_predictions.get();
+            r.rows->filled = true;
         }
     }
 
     // Nothing is predicted for a closed window.
     if (stopped()) return out;
-    // The classes: the label's names, else the class numbers.
-    std::vector<std::string> classes = fit_reader.set.label_classes;
-    if (classes.empty()) {
-        const size_t k = IsBinaryLoss(r.trained.loss_type) && r.trained.output_size <= 1 ? 2 : r.trained.output_size;
-        for (size_t c = 0; c < k; ++c) classes.push_back(std::to_string(c));
-    }
-    out.model = NeuralBoundaryModel(r.model, r.trained, fit_reader.features, std::move(classes), r.model_node);
+    out.fit = std::move(rows.fit);
+    out.test = std::move(rows.test);
+    out.model = NeuralBoundaryModel(r.model, r.trained, std::move(rows.features), std::move(rows.classes), r.model_node);
     out.hold = std::move(claim);
     out.problem.clear();
     return out;
+}
+
+NetworkBoundary MakeNetworkBoundary(const NetworkBoundaryInputs& in) {
+    NetworkBoundary nb;
+    if (!in.model || !in.trained) {
+        nb.reason = "Not trained yet: train the graph, and the decision boundary of " + in.model_node + " is drawn here.";
+        return nb;
+    }
+    nb.trained = true;
+    nb.serial = in.serial;
+    // A model made from another graph, or this one before an edit (D3).
+    nb.changed = in.model_fingerprint.empty() || in.model_fingerprint != in.graph_fingerprint;
+    // The last Run Test, when it was of this model.
+    std::shared_ptr<arrow::Table> tested = in.test_predictions;
+    if (tested && TestPredictionsModelSerial(*tested) != in.serial) tested.reset();
+    nb.tested = tested != nullptr;
+    nb.test = tested.get();
+    const bool sparse = !in.dataset.empty() && GraphSparseDataset(in.dataset) != nullptr;
+    nb.refusal = NeuralBoundaryRefusal(*in.trained, in.trained->input_size, sparse, in.place, &nb.to_projector);
+
+    TrainedBoundaryRequest request;
+    request.model = in.model;
+    request.trained = *in.trained;
+    request.model_device = in.model_device;
+    request.model_serial = in.serial;
+    request.dataset = in.dataset;
+    request.label = in.label;
+    request.model_node = in.model_node;
+    request.test_predictions = tested;
+    request.place = in.place;
+    request.rows = std::make_shared<NeuralBoundaryRowsCache>();
+    auto boundary = std::make_shared<BoundarySource>();
+    boundary->model_node = in.model_node;
+    boundary->image_data = in.output.image_data;
+    for (const std::string& step : in.output.prepared_by)
+        boundary->before_model += (boundary->before_model.empty() ? "" : ", then ") + step;
+    // Train and Test are asked when the plot is drawn (the claim waits for them).
+    boundary->trained = [request, training = in.training_active,
+                         testing = in.testing_active](const std::function<bool()>& stop) mutable {
+        request.training_active = training && training();
+        request.testing_active = testing && testing();
+        return LoadTrainedBoundary(request, stop);
+    };
+    if (tested) {
+        // The confusion matrix and Open the test results read the test's table.
+        boundary->test_rows = tested;
+        boundary->test_rows_total = tested->num_rows();
+        boundary->test_node = "Run Test";
+        boundary->target_column = "true_class";
+        boundary->test_prediction_column = "predicted_class";
+        boundary->test_dataset = kTestPredictionsDataset;
+    }
+    nb.boundary = std::move(boundary);
+    return nb;
 }
 
 }  // namespace cyxwiz::plot

@@ -9,6 +9,7 @@
 
 #include "../../core/graph_model.h"
 #include "../../core/plot/decision_boundary_source.h"
+#include "../../core/plot/neural_boundary_source.h"
 #include "../../core/plot/node_result_plan.h"
 
 #include <cstdint>
@@ -27,6 +28,21 @@ class PipelineExecutor;
 }
 
 namespace cyxwiz::plot {
+
+// The table a plot reads (TOFIX154): a table in memory, or about 500,000 rows
+// from row groups spread over a table kept on disk, or an image folder's list
+// of images (its index: file, class, size; built in the background after it
+// loads, null until then); `rows` is the dataset's own count. Null when the
+// dataset is not loaded.
+std::shared_ptr<arrow::Table> PlotTable(const std::string& name, int64_t& rows);
+
+// The active model as a network's boundary needs it (the Plot node's lane and
+// the Model window's Decision boundary tab, TOFIX134 S3): TrainingManager's
+// snapshot (model and info under one lock), the last Run Test's table, and
+// Train and Test asked when the plot is drawn. `graph_fingerprint`: the graph
+// it is drawn for (NodeEditor::ModelFingerprint, recipes lowered).
+NetworkBoundaryInputs ActiveNetworkInputs(const NetworkOutput& output, const std::string& model_node,
+                                          const std::string& graph_fingerprint, BoundaryPlace place);
 
 class PlotNodeLane {
 public:

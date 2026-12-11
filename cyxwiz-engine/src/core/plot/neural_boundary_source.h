@@ -8,9 +8,12 @@
 // trained on as an even sample, and the rows of the last Run Test of this
 // same model (the "test_predictions" table, its row_id into the tested
 // table). Backend-linked; runs on a worker thread that holds the model's
-// claim (active_model_use.h) and its device.
+// claim (active_model_use.h) and its device. MakeNetworkBoundary (slice S3)
+// is what the Plot node and the Model window's Decision boundary tab both
+// draw: the model's state against the graph, and the source of its plot.
 
 #include "decision_boundary_source.h"
+#include "node_result_plan.h"
 
 #include "../executable_model.h"
 #include "../graph_compiler.h"
@@ -20,6 +23,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -35,11 +39,37 @@ namespace cyxwiz::plot {
 // it are read as an even sample too (the plot says "sample of N").
 constexpr size_t kNeuralBoundaryRows = 20000;
 
+// Where a boundary is shown, for the words of a refusal's way out: a Plot
+// node points to a Projector node, the Model window to its Projector tab.
+enum class BoundaryPlace { PlotNode, ModelWindow };
+
 // Why a trained network gets no boundary, in words ("" when it can have
 // one): images (use a Projector), a regressor, sequences or token ids, several
 // inputs, metric learning, sparse rows, fewer than two features. `features`
-// is the count of its input columns.
-std::string NeuralBoundaryRefusal(const TrainingConfiguration& trained, size_t features, bool sparse_rows = false);
+// is the count of its input columns. `to_projector` (optional) is set when
+// the words point to a Projector (images, metric learning).
+std::string NeuralBoundaryRefusal(const TrainingConfiguration& trained, size_t features, bool sparse_rows = false,
+                                  BoundaryPlace place = BoundaryPlace::PlotNode, bool* to_projector = nullptr);
+
+// The configuration a boundary reads rows with: the trained one, its
+// Normalize off (the rows are read raw; the model's own Normalize goes with
+// the model). `whole`: a supplied Test file, read whole as Run Test reads it
+// (TestDatasetScope::EntireProvidedDataset), never split with the training
+// ratios.
+TrainingConfiguration NeuralBoundaryReadConfig(const TrainingConfiguration& trained, bool whole);
+
+// The rows a drawing read (the training sample, the test rows, the model's
+// input names and classes), kept for the model and the test they were read
+// for: a later drawing of the same (another grid, shading, X or Y) only takes
+// the claim, the device and the model.
+struct NeuralBoundaryRowsCache {
+    std::mutex mutex;
+    bool filled = false;
+    uint64_t serial = 0;                       // the model's (ActiveModelInfo::serial)
+    const arrow::Table* test_table = nullptr;  // the test's table they were read for
+    BoundaryRows fit, test;
+    std::vector<std::string> features, classes;
+};
 
 // The network as the plot runs it: rows [n][features] in the model's input
 // order, raw (as the table holds them); each row's class and every class's
@@ -60,6 +90,8 @@ struct TrainedBoundaryRequest {
     std::string model_node;                               // the node the Plot is linked to ("Dense 3")
     std::shared_ptr<arrow::Table> test_predictions;       // the last Run Test's table (null: none)
     bool training_active = false, testing_active = false; // for the claim
+    BoundaryPlace place = BoundaryPlace::PlotNode;        // the refusal's words
+    std::shared_ptr<NeuralBoundaryRowsCache> rows;        // rows kept between drawings (null: read every time)
 };
 
 // Takes the model's claim, switches to its device, reads the rows and gives
@@ -68,5 +100,44 @@ struct TrainedBoundaryRequest {
 // the steps and every chunk of rows read: when it says to end, the result has
 // no model and the claim is released.
 TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& request, const std::function<bool()>& stop = {});
+
+// What the Plot node and the Model window know of the active model when they
+// plan its boundary (TrainingManager's snapshot, the last Run Test, the graph).
+struct NetworkBoundaryInputs {
+    std::shared_ptr<IExecutableModel> model;               // null: nothing trained
+    std::optional<TrainingConfiguration> trained;           // as the model keeps it (none: not trained)
+    std::optional<ProcessDeviceSelection> model_device;
+    uint64_t serial = 0;
+    std::string model_fingerprint;  // the graph it was trained on ("" counts as changed)
+    std::string graph_fingerprint;  // the graph it is drawn for (graph_fingerprint.h, recipes lowered)
+    std::string dataset, label;     // the prepared table it was trained on, and its label
+    std::shared_ptr<arrow::Table> test_predictions;  // the last Run Test's table, of any model (null: none)
+    NetworkOutput output;           // the layer drawn and the steps before it (PlanNetworkOutput)
+    std::string model_node;         // the node named ("Output layer")
+    BoundaryPlace place = BoundaryPlace::PlotNode;
+    // Asked when the plot is drawn: the claim waits for them.
+    std::function<bool()> training_active, testing_active;
+};
+
+// The network's boundary as both places show it. Not `trained`: no model yet
+// (`reason` says to train). Else `changed` (the graph changed after it was
+// trained: Train again), `tested` (the last Run Test was of this model; else
+// the dots are a training sample: Run Test), `refusal` (no boundary for this
+// model, in `place`'s words; `to_projector`: the words point to a Projector)
+// and the plot's source, whose rows are read on the first drawing and kept.
+// `serial` and `test` say what it is of: a caller keeps the source it has
+// while they are the same (a new one reads the rows again).
+struct NetworkBoundary {
+    bool trained = false;
+    std::string reason;
+    bool changed = false;
+    bool tested = false;
+    std::string refusal;
+    bool to_projector = false;
+    std::shared_ptr<BoundarySource> boundary;
+    uint64_t serial = 0;
+    const arrow::Table* test = nullptr;
+};
+NetworkBoundary MakeNetworkBoundary(const NetworkBoundaryInputs& inputs);
 
 }  // namespace cyxwiz::plot
