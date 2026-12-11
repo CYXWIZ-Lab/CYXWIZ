@@ -1,7 +1,9 @@
 # Decision boundary: a walk-through of the example
 
 A hands-on tour of the **Decision boundary** plot with the example graph
-`examples/cyxgraph/decision_boundary/decision_boundary.cyxgraph`. For every
+`examples/cyxgraph/decision_boundary/decision_boundary.cyxgraph`, and of a
+network trained in the Engine with `decision_boundary_mlp.cyxgraph`
+([section 7](#7-the-network-graph)). For every
 setting and message, see
 [Draw a classifier's decision boundary](../user-guide/evaluation/decision-boundary.md).
 
@@ -113,3 +115,37 @@ predicted.
 - **Preferences > Studio > Plot node decision boundary:** the grid points a
   side (50 to 300, 200 by default), the shading and the rows on top a new
   plot starts with. Each Plot node keeps its own in its `plot_spec`.
+
+## 7. The network graph
+
+`decision_boundary_mlp.cyxgraph` in the same folder trains a network in the
+Engine on the same moons files:
+
+```
+Moons, training rows -> Data Split (Training) -> Data Loader -> Normalize -> Dense 16 -> ReLU
+Moons, test rows ----> Data Split (Test)          | labels     -> Dense 16 (second) -> ReLU (second)
+                                                  |            -> Output layer (Dense 2) -+-> Cross Entropy -> Adam
+                                                  +-----------------------------------------^ |
+                                                                                             +-> Network boundary (Plot)
+```
+
+- **Normalize** measures its mean and scale on the 280 training rows (the
+  Data Split keeps 40 for validation; the 80 test rows come in on its **Test
+  Dataset** input). The seeds are fixed (7), so every run trains the same
+  network.
+- **Before Train**, double-click **Network boundary**: the banner says *Not
+  trained yet* and has a **Train** button.
+- **After Train**: the heading reads *Decision boundary · network 2-16-16-2
+  · 2 features · grid 200 × 200*, the dots are a sample of the training rows, and the banner
+  offers **Run Test**. Each grid point goes through the model's own
+  Normalize, so the axes read real `x1` and `x2`.
+- **After Run Test**: *80 test rows · 4 wrong · accuracy 95.0%*, the
+  test's own figures. scikit-learn's `MLPClassifier` of the same shape
+  (`make_data.py` prints it) gets 2 wrong (97.5%); the weights differ, so the
+  counts can differ by a row or two.
+- **Move the Plot or add another one**: the model still matches the graph.
+  **Change a Dense layer's units**: the banner says the graph changed and
+  offers **Train again**.
+- **Link the Plot to Dense 16 instead**: it is refused, *Dense 16 is a middle
+  layer*, with **Plot the output layer**; a **Projector** shows how a middle
+  layer places the rows.

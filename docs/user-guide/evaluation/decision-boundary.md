@@ -1,6 +1,6 @@
 ---
 title: Draw a classifier's decision boundary
-description: Link a Plot node to a classic classifier's Model pin to see where its decision changes, with the test rows on top and the wrong ones ringed.
+description: Link a Plot node to a classic classifier's Model pin, or to a trained network's output layer, to see where its decision changes, with the test rows on top and the wrong ones ringed.
 type: how-to
 area: evaluation
 audience: user
@@ -28,7 +28,8 @@ class, and every wrong prediction is ringed.
 
 - A classifier node fitted in the graph: **SVM Classifier**, **KNN
   Classifier**, **Logistic Regression**, **Naive Bayes**, **Decision Tree**,
-  **Random Forest** or **Gradient Boosting**.
+  **Random Forest** or **Gradient Boosting**. For a network you train in the
+  Engine, see [A network trained in the Engine](#a-network-trained-in-the-engine).
 - Optional: a **Classic Model Predictor** whose **Model** input is linked
   from the classifier's **Model** output and whose **Data** input reads other
   rows. Those are the test rows the plot draws and counts.
@@ -74,6 +75,47 @@ follows the test rows when they are read again; nothing is added to the
 canvas. **Plot with Python (copy script)** copies a matplotlib script with
 the cells and the rows. **Export** saves the picture (PNG, SVG) or the rows
 on top as CSV.
+
+## A network trained in the Engine
+
+Link the Plot node to the network's **output layer** (the layer whose output
+goes into the loss) or to its **Output** node. The plot draws the trained
+model: the last one trained in this session, or a checkpoint loaded with
+**Train > Test > Load Checkpoint for Testing**.
+
+1. Click **Train**. Before a model exists the plot's banner says *Not trained
+   yet* and has a **Train** button.
+2. Double-click the Plot node. The grid runs the model on two of its input
+   columns, each point scaled by the model's own **Normalize** (the values
+   measured on its training rows), so the axes read real units. Before a test
+   the dots are a sample of the training rows, and the banner has a **Run
+   Test** button.
+3. Click **Run Test** (or **Train > Test > Run Test**). The plot draws the
+   test's rows, rings the wrong ones, and its counts are the test's: the
+   same rows, the same wrong rows, the same accuracy.
+
+The heading names the network (*network 2-16-16-2* for a stack of Dense
+layers). **Open the test results** opens the test's rows in Data Studio and
+**Open the confusion matrix** draws them as a confusion matrix. When the
+active model changes (you train again or load another checkpoint) the plot
+draws the new one. After you edit the model or its data, the banner says
+*The graph changed after this model was trained* and offers **Train again**;
+moving, adding or editing a Plot or Dashboard node does not count.
+
+The plot is refused, with the reason, for:
+
+- a **middle layer**: the boundary is drawn for the network's output; the
+  banner offers **Plot the output layer**. To see how a middle layer places
+  the rows, link it into a **Projector**;
+- an **image model** (link the layer into a Projector instead), a
+  **regressor**, a model that reads **sequences** (text, tokens, audio, time
+  windows), a model with **several inputs**, **metric learning**, **sparse
+  rows**, or fewer than two input columns.
+
+The example `examples/cyxgraph/decision_boundary/decision_boundary_mlp.cyxgraph`
+trains a Dense 16 - ReLU - Dense 16 - ReLU - Dense 2 network on the two
+moons with Normalize *From the training rows*: see
+[the walk-through](../../usage/decision_boundary.md#7-the-network-graph).
 
 ## Read it correctly
 
@@ -121,8 +163,14 @@ default with *(default)*.
 | --- | --- |
 | A decision boundary needs a fitted classifier | Link the Plot to a classifier's **Model** output, not its **Predictions**. |
 | ... predicts numbers, not classes | An **SVM Regressor** has no classes to draw. |
-| Decision boundary not available for this model | The model reads images. Two pixels say nothing about how it tells images apart. |
+| Decision boundary not available for this model | The reason follows. Images: two pixels say nothing about how a model tells images apart; link a layer into a **Projector**. A network that is a regressor, reads sequences, has several inputs, learns a metric or reads sparse rows has no grid of two columns to draw. |
 | No test rows: link the Model output into a Classic Model Predictor | Add one with its **Data** input on other rows, then **Refresh**. |
+| Not trained yet | A network: click **Train** in the banner (or the canvas toolbar). |
+| ... is a middle layer | A network: click **Plot the output layer**, or link the layer into a Projector. |
+| No test rows yet ... Run Test | A network: click **Run Test** in the banner. |
+| The graph changed after this model was trained | Click **Train again**, or undo the edit. |
+| ... is running on the model: the boundary is drawn when it has finished | Train, a test or another job (Explain, Feature Importance) has the model; click **Refresh** when it ends. |
+| The rows the model was trained on ... are not loaded | Open its Data Input and **Apply**, then **Refresh**. |
 | **Shading** shows **Class** after you chose **Probability** | The model gives classes only: an SVM fitted without **Probability columns**, or a tree model. The caption and the **Shading** tooltip say which; refit the SVM with **Probability columns** on to shade by how sure it is. |
 
 The classic classifiers fit on every row they get. To keep the test rows out

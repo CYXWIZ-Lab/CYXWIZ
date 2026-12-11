@@ -17,19 +17,19 @@ related:
 
 A chart of the data at this point; double-click to open it and pick the plot type.
 
-Connect any table: a Data Input, a transform or an evaluation node. Only the nodes above the plot run, in the background; nodes that run only inside training cannot be plotted yet and the node says so. On images it shows pictures: on an image-folder Data Input a gallery (a page at a time, by class), on an image step a few samples before and after it; File list gives the images' list as a table. On a classic classifier's Model output (SVM, KNN, Logistic Regression, Naive Bayes, the tree models) it draws the decision boundary: the model run on a grid over two features, with the test rows of a Classic Model Predictor linked from the same Model output on top and the wrong ones ringed. The plot type, columns and labels are saved in the node; the data is read again, never saved in the graph.
+Connect any table: a Data Input, a transform or an evaluation node. Only the nodes above the plot run, in the background; nodes that run only inside training cannot be plotted yet and the node says so. On images it shows pictures: on an image-folder Data Input a gallery (a page at a time, by class), on an image step a few samples before and after it; File list gives the images' list as a table. On a classic classifier's Model output (SVM, KNN, Logistic Regression, Naive Bayes, the tree models) it draws the decision boundary: the model run on a grid over two features, with the test rows of a Classic Model Predictor linked from the same Model output on top and the wrong ones ringed. On a network's output layer (the layer linked into the loss) or its Output node it draws the decision boundary of the trained model (the last one trained, or a loaded checkpoint): each grid point goes through the model's own Normalize, the rows of its last Run Test go on top; before a test, a sample of the training rows. A middle layer, an image model, a regressor or a sequence model is refused with the reason (a Projector shows how a layer places the rows). The plot type, columns and labels are saved in the node; the data is read again, never saved in the graph.
 
 | | |
 | --- | --- |
 | Category | [Visualization](../categories/visualization.md) |
 | Status | Runs |
-| Search words | plot, chart, graph, visualize, histogram, scatter, line, bar, pie, box, violin, heatmap, area, step, stem, error, distribution, image, gallery, before, after, decision, boundary, classifier |
+| Search words | plot, chart, graph, visualize, histogram, scatter, line, bar, pie, box, violin, heatmap, area, step, stem, error, distribution, image, gallery, before, after, decision, boundary, classifier, network, trained model |
 
 ## Inputs
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Data** | Tensor | No | 1 | The table to plot, or a classifier's Model output (its decision boundary) |
+| **Data** | Tensor | No | 1 | The table to plot, a classifier's Model output, or a network's output layer (their decision boundary) |
 
 ## Outputs
 
@@ -39,7 +39,7 @@ None: the node ends a branch of the graph.
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| plot_spec | `plot_spec` | Text | (empty) |   | The run | Plot settings (set in the Plot window): the type, columns and labels; for a decision boundary the view, shading, X and Y features, what the other features are held at, the grid and the rows on top. |
+| plot_spec | `plot_spec` | Text | (empty) |   | The run | Plot settings (set in the Plot window): the type, columns and labels; for a decision boundary (a classifier's Model output or a network's output layer) the view, shading, X and Y features, what the other features are held at, the grid and the rows on top (Run Test's rows for a network) |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 
