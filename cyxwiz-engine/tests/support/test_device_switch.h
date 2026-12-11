@@ -60,6 +60,12 @@ bool TestDeviceAllows(DeviceType type);
 // Skips the test unless the switch allows `type` (see TestDeviceAllows).
 void SkipUnlessTestDeviceAllows(DeviceType type, const std::string& why);
 
+// Whether the device the calling thread computes on has float64. GPUs such as
+// Intel Iris Xe do not: a check that needs float64 (a Float64 tensor, an
+// integer matmul computed in float64) checks the refusal there or leaves that
+// part out. ArrayFire's answer for the thread's active device.
+bool ActiveDeviceHasFloat64();
+
 // Puts the switch's device back on the calling thread: ArrayFire's backend
 // and device as they were when the switch activated them before main(), and
 // the process device record. Returns what was there instead ("opencl device

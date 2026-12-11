@@ -304,6 +304,12 @@ void SkipUnlessTestDeviceAllows(DeviceType type, const std::string& why) {
     if (!TestDeviceAllows(type)) SkipTest(why + " (CYXWIZ_TEST_ARRAYFIRE_BACKEND=" + ProcessTestDevice().name + ")");
 }
 
+bool ActiveDeviceHasFloat64() {
+    // ArrayFire's own answer for this thread's device: the one the backend's
+    // float64 refusals ask (arrayfire_host_values.h DeviceHasDouble).
+    return af::isDoubleAvailable(af::getDevice());
+}
+
 std::string RestoreTestDevice() {
     const std::optional<ActiveDevice>& wanted = SwitchDevice();
     if (!wanted) return {};

@@ -58,9 +58,11 @@ TEST_CASE("DenseLayer rejects invalid state before compute",
     cyxwiz::DenseLayer layer(3, 2, true);
     REQUIRE_THROWS_AS(
         layer.Backward(cyxwiz::Tensor::Ones({2, 2})), std::logic_error);
+    // A non-Float32 dtype: Int32 can be made on every device (Float64
+    // cannot on a GPU without float64).
     REQUIRE_THROWS_AS(
         layer.Forward(cyxwiz::Tensor::Ones(
-            {2, 3}, cyxwiz::DataType::Float64)),
+            {2, 3}, cyxwiz::DataType::Int32)),
         std::invalid_argument);
     REQUIRE_THROWS_AS(
         layer.Forward(cyxwiz::Tensor::Ones({2, 4})),
@@ -70,10 +72,12 @@ TEST_CASE("DenseLayer rejects invalid state before compute",
             {"weights", cyxwiz::Tensor::Ones({3, 2})},
         }),
         std::invalid_argument);
+    const auto bad_bias = [] {
+        return cyxwiz::Tensor::Ones({2}, cyxwiz::DataType::Int32);
+    };
     REQUIRE_THROWS_AS(
         layer.SetParameters({
-            {"bias", cyxwiz::Tensor::Ones(
-                         {2}, cyxwiz::DataType::Float64)},
+            {"bias", bad_bias()},
         }),
         std::invalid_argument);
     const float weight_before_rejected_update =
@@ -81,8 +85,7 @@ TEST_CASE("DenseLayer rejects invalid state before compute",
     REQUIRE_THROWS_AS(
         layer.SetParameters({
             {"weights", cyxwiz::Tensor::Ones({2, 3})},
-            {"bias", cyxwiz::Tensor::Ones(
-                         {2}, cyxwiz::DataType::Float64)},
+            {"bias", bad_bias()},
         }),
         std::invalid_argument);
     REQUIRE(layer.GetParameters().at("weights").Data<float>()[0] ==

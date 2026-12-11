@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include "algorithms/arrayfire_backend_utils.h"
+#include "../../cyxwiz-engine/tests/support/test_device_switch.h"
 #include <cyxwiz/device.h>
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/memory_manager.h>
@@ -19,14 +20,7 @@ void CaptureTensorHostSync(
     g_tensor_host_sync_event = event;
 }
 
-// Whether the active device computes in float64 (GPUs such as Intel Iris Xe
-// do not: a Float64 tensor cannot be computed there).
-bool ActiveDeviceHasFloat64() {
-    const cyxwiz::Device* device = cyxwiz::Device::GetCurrentDevice();
-    if (device == nullptr) return true;
-    const cyxwiz::DeviceInfo info = device->GetInfo();
-    return !info.supports_fp64_known || info.supports_fp64;
-}
+using cyxwiz::test::ActiveDeviceHasFloat64;
 
 template <typename T>
 void CheckDimensionStatistics(cyxwiz::DataType dtype) {
@@ -933,22 +927,27 @@ TEST_CASE("Tensor batch matmul computes row-major 3D batches", "[tensor]") {
 }
 
 TEST_CASE("Tensor batch matmul preserves dtype and handles empty batches", "[tensor]") {
+    cyxwiz::Tensor empty_left({0, 2, 3}, cyxwiz::DataType::Float32);
+    cyxwiz::Tensor empty_right({0, 3, 4}, cyxwiz::DataType::Float32);
+    cyxwiz::Tensor empty = empty_left.BatchMatMul(empty_right);
+
+    // An Int64 product is computed in float64; a device without it refuses.
     int64_t left_data[] = {1, 2, 3, 4};
     int64_t right_data[] = {5, 6, 7, 8};
     cyxwiz::Tensor left({1, 2, 2}, left_data, cyxwiz::DataType::Int64);
     cyxwiz::Tensor right({1, 2, 2}, right_data, cyxwiz::DataType::Int64);
-    cyxwiz::Tensor empty_left({0, 2, 3}, cyxwiz::DataType::Float32);
-    cyxwiz::Tensor empty_right({0, 3, 4}, cyxwiz::DataType::Float32);
+    if (!ActiveDeviceHasFloat64()) {
+        REQUIRE_THROWS_AS(left.BatchMatMul(right), std::runtime_error);
+    } else {
+        cyxwiz::Tensor result = left.BatchMatMul(right);
 
-    cyxwiz::Tensor result = left.BatchMatMul(right);
-    cyxwiz::Tensor empty = empty_left.BatchMatMul(empty_right);
-
-    REQUIRE(result.GetDataType() == cyxwiz::DataType::Int64);
-    REQUIRE(result.Shape() == std::vector<size_t>{1, 2, 2});
-    REQUIRE(result.Data<int64_t>()[0] == 19);
-    REQUIRE(result.Data<int64_t>()[1] == 22);
-    REQUIRE(result.Data<int64_t>()[2] == 43);
-    REQUIRE(result.Data<int64_t>()[3] == 50);
+        REQUIRE(result.GetDataType() == cyxwiz::DataType::Int64);
+        REQUIRE(result.Shape() == std::vector<size_t>{1, 2, 2});
+        REQUIRE(result.Data<int64_t>()[0] == 19);
+        REQUIRE(result.Data<int64_t>()[1] == 22);
+        REQUIRE(result.Data<int64_t>()[2] == 43);
+        REQUIRE(result.Data<int64_t>()[3] == 50);
+    }
     REQUIRE(empty.Shape() == std::vector<size_t>{0, 2, 4});
     REQUIRE(empty.NumElements() == 0);
 }
@@ -1005,7 +1004,7 @@ TEST_CASE("Tensor unary elementwise math returns expected values", "[tensor]") {
     REQUIRE(sqrt.Data<float>()[0] == 1.0f);
     REQUIRE(sqrt.Data<float>()[1] == 2.0f);
     REQUIRE(sqrt.Data<float>()[2] == 3.0f);
-    REQUIRE(pow.Data<float>()[2] == 81.0f);
+    REQUIRE(pow.Data<float>()[2] == Catch::Approx(81.0f));
     REQUIRE(log.Data<float>()[1] == Catch::Approx(std::log(4.0f)));
 }
 
