@@ -781,16 +781,16 @@ void NodeEditor::ShowToolbar() {
             }
         }
         const bool paused = training_active ? training_paused : rl_paused;
-        // A run waiting for the GPU has not started: it shows only Stop.
         const bool waiting = training_active ? waiting_gpu : rl_run_ && !rl_run_->Waiting().empty();
-        if (paused) {
+        const st::RunControl control = st::RunControlFor(paused, waiting);
+        if (control == st::RunControl::Resume) {
             ImGui::SameLine();
             if (ui::GhostButton(resume_label)) {
                 if (training_active) training_mgr.ResumeTraining();
                 else rl_run_->Resume();
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Resume the run");
-        } else if (!waiting) {
+        } else if (control == st::RunControl::Pause) {
             ImGui::SameLine();
             if (ui::GhostButton(pause_label)) {
                 if (training_active) training_mgr.PauseTraining();

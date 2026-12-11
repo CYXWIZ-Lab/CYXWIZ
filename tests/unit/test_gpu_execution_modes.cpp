@@ -273,9 +273,15 @@ TEST_CASE("The registry of record says which path each family takes per device",
         CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(family, DeviceType::OPENCL))) ==
               "cyxwiz.opencl-cell");
     }
-    // A graph's Dense layers on CUDA: a provider is planned, ArrayFire runs them
-    CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::DenseMatmul, DeviceType::CUDA) == GpuExecutionMode::DirectArrayFire);
-    CHECK(FindDeclaredComputePath(GpuOperationFamily::DenseMatmul, DeviceType::CUDA)->status == ComputePathStatus::Planned);
+    // A model's Dense layers on CUDA: the NVIDIA provider's fused chains, experimental;
+    // ArrayFire on the other device families
+    CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::DenseMatmul, DeviceType::CUDA) == GpuExecutionMode::NativeProvider);
+    CHECK(FindDeclaredComputePath(GpuOperationFamily::DenseMatmul, DeviceType::CUDA)->status ==
+          ComputePathStatus::Experimental);
+    CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::DenseMatmul, DeviceType::CUDA))) ==
+          "cyxwiz.nvidia-cublas-cell");
+    for (const auto device : {DeviceType::CPU, DeviceType::OPENCL, DeviceType::ONEAPI})
+        CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::DenseMatmul, device) == GpuExecutionMode::DirectArrayFire);
     CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::Evaluation, DeviceType::CUDA) == GpuExecutionMode::Cpu);
     // A device family without rows: the family's ArrayFire mode
     CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::Recurrent, DeviceType::METAL) == GpuExecutionMode::StagedArrayFire);

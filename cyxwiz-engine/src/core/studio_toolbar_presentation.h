@@ -86,6 +86,12 @@ TrainButton TrainState(const TrainInputs& in);
 // A supervised run's line on the bar: "Epoch 3 / 10", "Paused at epoch 3 / 10",
 // "Waiting for the GPU" (compact: "Waiting").
 std::string TrainingRunText(int epoch, int total_epochs, bool paused, bool waiting_for_gpu, bool compact);
+// The button beside Stop while a run is active: Resume when it is paused (paused
+// wins over waiting, so a run paused before its wait for the GPU keeps Resume),
+// Pause while it runs, and none while it waits for the GPU (it has not started,
+// so only Stop applies).
+enum class RunControl { Pause, Resume, None };
+RunControl RunControlFor(bool paused, bool waiting_for_gpu);
 // An RL run's line shortened to its state: its first part without "PPO " or
 // "SAC ", a wait as "Waiting", first letter capitalised ("PPO update 196 -
 // 50,176 steps - CUDA" -> "Update 196"; "SAC 212,000 steps - CUDA" ->

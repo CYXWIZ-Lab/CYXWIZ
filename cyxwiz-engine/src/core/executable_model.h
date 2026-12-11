@@ -86,10 +86,20 @@ protected:
     LayerBackwardObserver layer_backward_observer_;
 };
 
+class DenseChainRunner;
+
 class SequentialExecutableModel final : public IExecutableModel {
 public:
     // Owns the model, or shares it (a test of a model someone else holds).
     explicit SequentialExecutableModel(std::shared_ptr<SequentialModel> model);
+
+    // A supervised run's fused chains of Dense layers (dense_chain_runner.h):
+    // Forward and Backward go through them while no layer observer is set.
+    // Off by default (a model built for reinforcement learning, a test, the
+    // debugger). With chains, a chain at the model's input returns no dX: the
+    // Backward of a training step returns an empty tensor then.
+    void SetDenseChains(std::shared_ptr<DenseChainRunner> chains) { dense_chains_ = std::move(chains); }
+    DenseChainRunner* DenseChains() const { return dense_chains_.get(); }
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
@@ -116,6 +126,7 @@ public:
 
 private:
     std::shared_ptr<SequentialModel> model_;
+    std::shared_ptr<DenseChainRunner> dense_chains_;
 };
 
 } // namespace cyxwiz

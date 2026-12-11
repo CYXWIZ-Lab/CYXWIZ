@@ -17,7 +17,7 @@ related:
 
 Twin Delayed DDPG: trains a deterministic policy and twin Q networks from a replay buffer.
 
-Stable-Baselines3's TD3 for continuous actions: keeps the last steps in a replay buffer on the training device, and after the random steps updates the twin Q networks every step and the policy (a tanh action) every Policy every steps from minibatches drawn from it, with Polyak-averaged target networks and smoothed target actions. It explores with Gaussian noise on its actions. The defaults are SB3's except the noise (RL Zoo's 0.1); Tuned for loads RL Zoo's values for the environment. Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations run on ArrayFire by design and are not refused.
+Stable-Baselines3's TD3 for continuous actions: keeps the last steps in a replay buffer on the training device, and after the random steps updates the twin Q networks every step and the policy (a tanh action) every Policy every steps from minibatches drawn from it, with Polyak-averaged target networks and smoothed target actions. It explores with Gaussian noise on its actions. The defaults are SB3's except the noise (RL Zoo's 0.1); Tuned for loads RL Zoo's values for the environment. Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations, and networks whose calls are above the fused kernels' size limit (where ArrayFire is faster), run on ArrayFire by design and are not refused.
 
 | | |
 | --- | --- |

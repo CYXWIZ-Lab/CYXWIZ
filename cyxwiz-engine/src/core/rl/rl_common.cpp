@@ -71,6 +71,22 @@ PlannedNetworks PlanNetworks(const LearnerNetworks& learner, const std::vector<I
         }
         sequential.push_back(s);
     }
+    // Above the fused networks' size limit on the device: ArrayFire, by
+    // design, before any provider is asked (Compile's forecast asks the same)
+    if (const uint64_t limit = FusedNetworkLimitWork(CaptureCurrentNeuralDeviceTarget().platform); limit > 0) {
+        std::vector<NeuralOpRequest> chains;
+        for (SequentialModel* s : sequential) {
+            std::string why;
+            NeuralOpRequest chain;
+            if (!FusedMlp::DescribeChain(*s, 0, s->Size(), chain, why)) break;  // PlanFor says why
+            chains.push_back(chain);
+        }
+        FusedMlp::Plan above;
+        if (chains.size() == sequential.size() && AboveFusedNetworkLimit(learner, chains, limit, above)) {
+            planned.route = ArrayFireNetworkRoute(above.refusal, NetworksNamed(learner, above.refused));
+            return planned;
+        }
+    }
     FusedMlp::Planned plan = FusedMlp::PlanFor(sequential, learner.calls, learner.one_by_one);
     if (plan.networks.empty()) {
         planned.route = ArrayFireNetworkRoute(plan.plan.refusal, NetworksNamed(learner, plan.plan.refused));

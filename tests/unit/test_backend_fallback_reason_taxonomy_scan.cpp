@@ -96,6 +96,7 @@ const std::vector<cyxwiz::BackendFallbackReason>& AllReasons() {
         cyxwiz::BackendFallbackReason::ProviderLoadFailed,
         cyxwiz::BackendFallbackReason::OneapiProviderBelowRetentionFloor,
         cyxwiz::BackendFallbackReason::OpenclProviderAboveRetentionCeiling,
+        cyxwiz::BackendFallbackReason::DenseChainAboveCeiling,
     };
     return reasons;
 }
@@ -215,6 +216,10 @@ TEST_CASE("Backend fallback reason names pin the persisted taxonomy contract",
           "opencl_provider_above_retention_ceiling");
     CHECK(static_cast<int>(BackendFallbackReason::OpenclProviderAboveRetentionCeiling) ==
           static_cast<int>(BackendFallbackReason::OneapiProviderBelowRetentionFloor) + 1);
+    CHECK(std::string(BackendFallbackReasonName(BackendFallbackReason::DenseChainAboveCeiling)) ==
+          "dense_chain_above_ceiling");
+    CHECK(static_cast<int>(BackendFallbackReason::DenseChainAboveCeiling) ==
+          static_cast<int>(BackendFallbackReason::OpenclProviderAboveRetentionCeiling) + 1);
 }
 
 TEST_CASE("Device-only ArrayFire exception handlers report the device error",

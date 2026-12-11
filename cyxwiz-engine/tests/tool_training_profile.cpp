@@ -174,6 +174,8 @@ int main(int argc, char** argv) {
                                                        static_cast<double>(steady.size())},
                 {"batch_ms_p10", Percentile(steady, 0.1)},
                 {"batch_ms_p90", Percentile(steady, 0.9)},
+                {"batch_ms_p99", Percentile(steady, 0.99)},
+                {"batch_ms_max", steady.empty() ? 0.0 : *std::max_element(steady.begin(), steady.end())},
                 {"tokens_per_second", median > 0 ? tokens * 1000.0 / median : 0.0},
                 {"wall_seconds_including_setup", wall_s},
                 {"host_syncs_per_batch", seen ? double(trace.arrayfire_host_sync_count) / seen.load() : 0.0},
