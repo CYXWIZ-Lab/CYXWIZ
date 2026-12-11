@@ -556,6 +556,8 @@ void PlotNodeLane::Refresh(int plot_id, const std::vector<gui::MLNode>& nodes, c
         (e.plan.state == NodeResultPlan::State::Images && e.plan.images_loaded))
         ReadLoaded(e);
     else if (e.plan.state == NodeResultPlan::State::Run) {
+        // Its run covers part of the graph: the rest's State files stay.
+        KeepNamedFittedStateFiles(nodes);
         if (e.plan.sparse) StartSparse(plot_id, e, nodes, links, owner);
         else Start(plot_id, e, owner);
     }

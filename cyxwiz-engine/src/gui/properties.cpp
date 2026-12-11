@@ -1054,10 +1054,19 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
         const char* browse_label = ICON_FA_FOLDER_OPEN "##browse";
         const float browse = cyxwiz::ui::ButtonWidth(browse_label, cyxwiz::ui::ButtonSize::Small);
         ImGui::SetNextItemWidth(std::max(40.0f, editor_width - browse - t.space_sm));
+        // A State file typed or picked is kept from now on (fitted_state_link.h),
+        // whichever run comes next.
+        const auto keep_named = [&param](const std::string& path) {
+            if (param.name != "state_path") return;
+            gui::MLNode named;
+            named.parameters["state_path"] = path;
+            cyxwiz::KeepNamedFittedStateFiles({named});
+        };
         if (ImGui::InputTextWithHint("##value", param.name == "state_path" ? "No state file" : "", buf, sizeof(buf))) {
             value = buf;
             changed = true;
         }
+        if (ImGui::IsItemDeactivatedAfterEdit()) keep_named(value);
         if (!value.empty()) cyxwiz::ui::Tooltip(value.c_str());
         ImGui::SameLine(0.0f, t.space_sm);
         const bool browse_clicked = cyxwiz::ui::SecondaryButton(browse_label);
@@ -1077,6 +1086,7 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
             if (picked) {
                 value = *picked;
                 changed = true;
+                keep_named(value);
             }
         }
     } else {
