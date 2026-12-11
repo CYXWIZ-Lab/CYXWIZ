@@ -559,6 +559,15 @@ MainWindow::MainWindow()
     model_panel_->SetStartRangeTest([this](const cyxwiz::LearningRateRangeSettings& settings) {
         return StartLearningRateRangeTest(settings);
     });
+    // Decision boundary's banner (Train, Run Test) and Open the test results.
+    model_panel_->SetBoundaryActions(
+        [this]() { TrainCanvasGraph(); },
+        [this]() {
+            if (node_editor_) StartTestingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
+        },
+        [this](const std::string& dataset) {
+            if (data_studio_panel_) data_studio_panel_->ShowProfile(dataset);
+        });
     model_panel_->SetSendToProjection([this](std::shared_ptr<arrow::Table> table, const std::string& name) {
         cyxwiz::DataRegistry::Instance().RegisterArrowTable(std::move(table), name);
         if (data_studio_panel_) data_studio_panel_->ShowExplore(name, cyxwiz::DataStudioPanel::ExploreTab::Projection);
@@ -1231,12 +1240,7 @@ MainWindow::MainWindow()
     // Start Training - compiles and runs training from node editor graph
     toolbar_->SetStartTrainingCallback([this]() {
         if (node_editor_) {
-            auto nodes = node_editor_->GetNodes();
-            auto links = node_editor_->GetLinks();
-            StartTrainingFromGraph(nodes, links);
-            if (training_plot_panel_ && !compile_result_rl_) {  // an RL graph has its own dashboard, started or refused
-                training_plot_panel_->SetVisible(true);
-            }
+            TrainCanvasGraph();
             spdlog::info("Started training from Train menu");
         }
     });
@@ -3839,6 +3843,14 @@ std::optional<cyxwiz::LayerCaptureOptions> LayerCaptureFor(const cyxwiz::core::S
 }
 
 }  // namespace
+
+void MainWindow::TrainCanvasGraph() {
+    if (!node_editor_) return;
+    StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
+    if (training_plot_panel_ && !compile_result_rl_) {  // an RL graph has its own dashboard, started or refused
+        training_plot_panel_->SetVisible(true);
+    }
+}
 
 void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
     // A launch Results > Cross-validation / Learning curve marked: Train's own

@@ -14,6 +14,7 @@
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
 #include "../model_images.h"
+#include "../plot/plot_window.h"
 
 #include <cyxwiz/device.h>
 #include <stb_image_write.h>
@@ -132,7 +133,10 @@ void ModelPanel::Refresh() {
 }
 
 void ModelPanel::Render() {
-    if (!visible_) return;
+    if (!visible_) {
+        boundary_plot_.reset();  // a drawing in flight stops; the destructor waits for it
+        return;
+    }
     // 1180 x 760, or 90 % of a smaller screen, centred (it covered the menu
     // bar on a 1280 x 720 window).
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -179,6 +183,10 @@ void ModelPanel::Render() {
         }
         if (ImGui::BeginTabItem("Projector", nullptr, flags("projector"))) {
             RenderProjector();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Decision boundary", nullptr, flags("decision_boundary"))) {
+            RenderDecisionBoundary();
             ImGui::EndTabItem();
         }
         open_tab_.clear();

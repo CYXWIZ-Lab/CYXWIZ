@@ -700,7 +700,10 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
                                 "Opens Results > Test: Curves and Threshold, the positive class picked by name."),
                          Action(f, "tools.learning_curves", "Learning Curves",
                                 "Opens Results > Learning curve: the graph trained on shares of its rows, training against validation."),
-                         Tool(f, "tools.feature_importance", "Feature Importance")}));
+                         Tool(f, "tools.feature_importance", "Feature Importance"),
+                         Action(f, "tools.decision_boundary", "Decision Boundary",
+                                "Opens the Model window on Decision boundary: the trained network's classes over two of its "
+                                "input columns, with its test rows on top.")}));
         i.push_back(Sub("tools.clustering", "Clustering and Projection", "Group rows and reduce dimensions.",
                         {Action(f, "tools.kmeans", "K-Means Clustering", "Opens Data Studio's Groups tab on K-Means: groups, scores, what each group is, how many groups."),
                          Action(f, "tools.dbscan", "DBSCAN", "Opens the Groups tab on DBSCAN: dense groups and noise; the k-distance knee suggests eps."),

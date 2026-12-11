@@ -193,6 +193,8 @@ private:
 
     // Training from node graph
     void StartTrainingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
+    // Trains the canvas graph and shows the Training Dashboard (an RL graph has its own).
+    void TrainCanvasGraph();
 
     // Testing from node graph
     void StartTestingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);

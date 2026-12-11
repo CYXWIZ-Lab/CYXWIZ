@@ -768,6 +768,7 @@ set(ENGINE_SOURCES
     # DNN inference (Phase 3)
     src/inference/dnn_preprocessor.cpp
     src/gui/panels/model_panel.cpp
+    src/gui/panels/model_panel_boundary.cpp
     src/gui/model_images.cpp
     src/gui/panels/studio_debugger_panel.cpp
     src/gui/panels/studio_debugger_panel_layout.cpp

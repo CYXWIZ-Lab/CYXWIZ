@@ -11,12 +11,15 @@
 // which sets it on the optimizer node. Explain: Grad-CAM, saliency and
 // Integrated Gradients of the trained model for a row the last test kept
 // (core/model_explain), worked out in the background on the model's device.
+// Decision boundary (TOFIX134 S3, model_panel_boundary.cpp): the trained
+// network's decision boundary, the Plot node's view and side panel.
 
 #include "../../core/learning_rate_range_test.h"
 #include "../../core/active_model_use.h"
 #include "../../core/model_explain.h"
 #include "../../core/model_projector.h"
 #include "../../core/model_summary_presentation.h"
+#include "../../core/plot/neural_boundary_source.h"
 #include "../../core/training_health_presentation.h"
 
 #include <cstdint>
@@ -30,6 +33,10 @@ namespace gui {
 class NodeEditor;
 }
 
+namespace cyxwiz::plot {
+class PlotWindow;
+}
+
 namespace cyxwiz {
 
 class ModelPanel {
@@ -39,7 +46,8 @@ public:
 
     bool IsVisible() const { return visible_; }
     void SetVisible(bool v) { visible_ = v; }
-    // Opens the window on a tab ("summary", "learning_rate", "explain", "health", "projector").
+    // Opens the window on a tab ("summary", "learning_rate", "explain", "health", "projector",
+    // "decision_boundary").
     void Open(const std::string& tab);
     void SetNodeEditor(gui::NodeEditor* editor) { node_editor_ = editor; }
     // Starts a range test through Train's launcher: "" when it starts (or
@@ -56,6 +64,10 @@ public:
     // Projector's Send to Projection tab: a table of the layer's features, by name.
     using SendTable = std::function<void(std::shared_ptr<arrow::Table>, const std::string&)>;
     void SetSendToProjection(SendTable send) { send_to_projection_ = std::move(send); }
+    // Decision boundary's Train and Run Test (the canvas graph, as the Plot
+    // node's banner does) and Open the test results (Data Studio).
+    void SetBoundaryActions(std::function<void()> train, std::function<void()> run_test,
+                            std::function<void(const std::string&)> open_dataset);
 
 private:
     void RenderSummary();
@@ -75,6 +87,12 @@ private:
     void RenderHealth();
     void RenderProjector();
     void RenderProjectorPlot(const std::vector<std::string>& class_names);
+    void RenderDecisionBoundary();
+    // The canvas graph's output layer and the active model, planned as the
+    // Plot node plans them; the drawn source stays while the model and its
+    // test do (`fresh`: read again, Refresh).
+    void PlanDecisionBoundary(bool fresh);
+    void DrawBoundaryHeader();
 
     bool visible_ = false;
     std::string open_tab_;      // the tab to select on the next frame
@@ -145,6 +163,20 @@ private:
     ProjectorOutcome projector_;
     std::string projector_message_;
     SendTable send_to_projection_;
+
+    // Decision boundary: the plan, and the Plot window drawn in the tab (its
+    // settings are this session's, following the Preferences defaults).
+    // Reset when the window closes: a drawing in flight stops and is waited for.
+    std::unique_ptr<plot::PlotWindow> boundary_plot_;
+    plot::NetworkBoundary boundary_;
+    std::string boundary_model_;    // the output layer's name
+    std::string boundary_dataset_;  // the table it was trained on
+    int64_t boundary_rows_ = 0;
+    std::string boundary_read_at_;
+    std::string boundary_problem_;  // that table is not loaded
+    double boundary_planned_at_ = -1.0;
+    std::function<void()> boundary_train_, boundary_run_test_;
+    std::function<void(const std::string&)> boundary_open_dataset_;
 };
 
 }  // namespace cyxwiz
