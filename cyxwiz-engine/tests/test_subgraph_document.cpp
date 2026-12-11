@@ -104,6 +104,14 @@ void CheckRecipeFingerprint() {
     auto edited = f.group;
     edited.internal_nodes[0].parameters["text"] = "changed";
     Check(EditorModelFingerprint(f.nodes, f.links, {edited}) != kept, "a recipe step's edit counts");
+    // The lowered links keep their type, so a link-type change counts.
+    auto typed = f.links;
+    typed[1].type = LinkType::ResidualSkip;  // the recipe's output into the sink
+    const RunGraph typed_run = LowerEditorGraph(f.nodes, typed, {f.group});
+    bool kept_type = false;
+    for (const auto& link : typed_run.links) kept_type = kept_type || (link.to_node == 4 && link.type == LinkType::ResidualSkip);
+    Check(kept_type, "the lowered graph keeps a link's type");
+    Check(EditorModelFingerprint(f.nodes, typed, {f.group}) != kept, "a link-type change counts with a subgraph");
     // Without subgraphs it is the graph's own fingerprint (checkpoints kept before still match).
     Check(EditorModelFingerprint({f.source, f.sink}, {}, {}) == cyxwiz::ModelGraphFingerprint({f.source, f.sink}, {}),
           "a graph without subgraphs keeps its fingerprint");

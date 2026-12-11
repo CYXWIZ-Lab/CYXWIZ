@@ -298,6 +298,8 @@ RunGraph LowerEditorGraph(const std::vector<MLNode>& nodes, const std::vector<No
         link.to_node = l.at("to_node").get<int>();
         link.from_pin = pin_of(link.from_node, l.value("from_pin_index", 0), false);
         link.to_pin = pin_of(link.to_node, l.value("to_pin_index", 0), true);
+        // Kept: the model fingerprint reads it (Links() writes it).
+        link.type = static_cast<LinkType>(l.value("link_type", static_cast<int>(LinkType::TensorFlow)));
         if (link.from_pin < 0 || link.to_pin < 0) continue;
         run.links.push_back(link);
     }
