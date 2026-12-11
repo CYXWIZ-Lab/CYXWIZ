@@ -23,7 +23,8 @@ namespace cyxwiz::plot {
 
 // A network trained in the Engine, ready to draw (neural_boundary_source.h):
 // the model, its training rows (a sample) and the rows of its last Run Test,
-// or why not (`problem`; `busy`: another job has the model). `hold` keeps the
+// or why not (`problem`; `busy`: another job has the model, the Plot window
+// asks again shortly). `hold` keeps the
 // model's claim while the plot is built.
 struct TrainedBoundary {
     BoundaryModel model;

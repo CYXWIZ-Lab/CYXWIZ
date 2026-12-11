@@ -193,7 +193,7 @@ default with *(default)*.
 | No test rows yet ... Run Test | A network: click **Run Test** in the banner. |
 | The graph changed after this model was trained | Click **Train again**, or undo the edit. |
 | The graph on the canvas changed after this model was trained: train it again, then put the plot on the canvas | The Model window's **Put it on the canvas**: train the graph as it is now, then click it again. |
-| ... is running on the model: the boundary is drawn when it has finished | Train, a test or another job (Explain, Feature Importance) has the model; click **Refresh** when it ends. |
+| ... is running on the model: the boundary is drawn when it has finished | Train, a test or another job (Explain, Feature Importance, the same boundary in another window) has the model; the plot asks again every second and draws by itself when it ends. |
 | The rows the model was trained on ... are not loaded | Open its Data Input and **Apply**, then **Refresh**. |
 | **Shading** shows **Class** after you chose **Probability** | The model gives classes only: an SVM fitted without **Probability columns**, or a tree model. The caption and the **Shading** tooltip say which; refit the SVM with **Probability columns** on to shade by how sure it is. |
 

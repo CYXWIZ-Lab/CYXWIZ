@@ -301,6 +301,18 @@ int main() {
         Check(explain != nullptr, "released with the result");
         const TrainedBoundary waiting = LoadTrainedBoundary(Request(moons, dataset->GetName(), 1, nullptr));
         Check(waiting.busy && Has(waiting.problem, "Explain"), "a held claim gives the busy words: " + waiting.problem);
+        {
+            // The plot is told it was busy (the Plot window asks again by itself).
+            BoundarySource src;
+            src.trained = [&](const std::function<bool()>& stop) {
+                return LoadTrainedBoundary(Request(moons, dataset->GetName(), 1, nullptr), stop);
+            };
+            BoundarySettings settings;
+            settings.grid = kBoundaryGridMin;
+            const Prepared busy_plot = PrepareDecisionBoundary(PlotSpec{}, src, settings);
+            Check(busy_plot.busy && !busy_plot.boundary && Has(busy_plot.problem, "drawn when it has finished"),
+                  "a busy model: no plot, marked busy: " + busy_plot.problem);
+        }
         explain.reset();
 
         // The axes say which units they are in: the Data Input's as they are,
@@ -315,7 +327,7 @@ int main() {
             BoundarySettings settings;
             settings.grid = kBoundaryGridMin;
             const Prepared raw = PrepareDecisionBoundary(spec, src, settings);
-            Check(raw.problem.empty() && raw.boundary && Has(raw.boundary->caption, "Real units") &&
+            Check(raw.problem.empty() && !raw.busy && raw.boundary && Has(raw.boundary->caption, "Real units") &&
                       raw.boundary->before_model.empty(),
                   "no step before training: real units");
             src.before_model = "Standard Scaler";

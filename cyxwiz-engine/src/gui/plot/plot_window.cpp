@@ -324,7 +324,12 @@ void PlotWindow::Poll() {
     }
     if (!busy_ || !job_.valid()) return;
     if (job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-    view_.SetData(job_.get());
+    Prepared done = job_.get();
+    // The model was busy (another job had it, e.g. the Plot node's window and
+    // the Model window's tab drawing at once): asked again in a second.
+    constexpr double kBusyRetrySeconds = 1.0;
+    boundary_retry_at_ = done.busy ? ImGui::GetTime() + kBusyRetrySeconds : -1.0;
+    view_.SetData(std::move(done));
     busy_ = false;
     if (dirty_) Rebuild();
 }
@@ -376,6 +381,11 @@ void PlotWindow::RenderEmbedded() {
 
 void PlotWindow::DrawBody(const PlotView::Options& vo, bool kinds_list) {
     const ui::Tokens& t = ui::CurrentTokens();
+    // A boundary that found the model busy draws by itself once it is free.
+    if (boundary_retry_at_ >= 0.0 && !busy_ && ImGui::GetTime() >= boundary_retry_at_) {
+        boundary_retry_at_ = -1.0;
+        if (spec_.kind == Kind::DecisionBoundary && boundary_ && (table_ || arrow_table_)) RebuildBoundary();
+    }
     const bool images = ShowsImages();
     bool images_changed = false;
     // Source line (a Plot node draws its own status instead).

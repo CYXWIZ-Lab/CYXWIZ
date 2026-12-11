@@ -139,6 +139,7 @@ void PlotWindow::RebuildBoundary() {
     }
     busy_ = true;
     dirty_ = false;
+    boundary_retry_at_ = -1.0;
     // The model runs on the device chosen for this thread (ArrayFire's is per thread).
     job_ = std::async(std::launch::async, [spec = spec_, source = boundary_, settings = ResolveBoundarySettings(spec_, UserBoundaryDefaults()),
                                            stop = stop_, device = CaptureComputeDevice()]() {

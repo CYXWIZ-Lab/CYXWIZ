@@ -156,6 +156,10 @@ private:
     std::string boundary_link_;  // SetBoundaryLink
     bool boundary_reading_ = false;
     std::unique_ptr<PlotWindow> confusion_;
+    // A drawing found the model busy (Prepared::busy): ImGui time to prepare
+    // it again (-1: none). Asked while the window draws, so a hidden window
+    // never takes the model.
+    double boundary_retry_at_ = -1.0;
 
     std::string id_;
     std::string source_name_;

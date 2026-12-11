@@ -285,6 +285,7 @@ Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& sou
         if (stop && stop()) return p;
         if (!trained.problem.empty()) {
             p.problem = trained.problem;
+            p.busy = trained.busy;
             return p;
         }
         std::string problem;

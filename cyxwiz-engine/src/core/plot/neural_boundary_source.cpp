@@ -375,7 +375,7 @@ TrainedBoundary LoadTrainedBoundary(const TrainedBoundaryRequest& r, const std::
     std::string busy;
     auto claim = ActiveModelUse::TryClaim("The decision boundary", r.training_active, r.testing_active, &busy);
     if (!claim) {
-        out.problem = busy + ": the boundary is drawn when it has finished (Refresh).";
+        out.problem = busy + ": the boundary is drawn when it has finished.";
         out.busy = true;
         return out;
     }

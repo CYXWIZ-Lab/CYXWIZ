@@ -540,6 +540,9 @@ struct Prepared {
     std::shared_ptr<const BoundaryMap> boundary;
     DataLabel label;
     std::string problem;   // why nothing can be drawn ("" when fine)
+    // With `problem`: another job (Train, a test, Explain) had the model, so
+    // nothing was drawn; the Plot window prepares it again shortly by itself.
+    bool busy = false;
 };
 
 }  // namespace cyxwiz::plot
