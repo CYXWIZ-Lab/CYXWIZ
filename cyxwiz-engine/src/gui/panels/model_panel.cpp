@@ -30,6 +30,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -162,8 +163,12 @@ void ModelPanel::Render() {
     }
 
     if (ImGui::BeginTabBar("##model_tabs")) {
-        const auto flags = [this](const char* id) {
-            return open_tab_ == id ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+        // The tab asked for, taken now: one asked while a tab draws below
+        // (Open the Projector tab, a Projector point opened in Explain) stays
+        // in open_tab_ and is selected on the next frame.
+        const std::string open = std::exchange(open_tab_, std::string());
+        const auto flags = [&open](const char* id) {
+            return open == id ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
         };
         if (ImGui::BeginTabItem("Summary", nullptr, flags("summary"))) {
             RenderSummary();
@@ -189,7 +194,6 @@ void ModelPanel::Render() {
             RenderDecisionBoundary();
             ImGui::EndTabItem();
         }
-        open_tab_.clear();
         ImGui::EndTabBar();
     }
     ImGui::End();
