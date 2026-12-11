@@ -57,6 +57,11 @@ struct ResumeRunList {
 // than one, Keep resume checkpoints above 1, has a row for each).
 ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const ResumeRunRequest& now);
 
+// Why Resume (the button, or a double-click on a row) cannot continue
+// `chosen` now; empty when it can. `busy`: why no run may start now (a
+// training or a PPO run is running), empty when none is.
+std::string ResumeRunBlockedReason(const ResumeRunList& list, const ResumeRunRow* chosen, const std::string& busy);
+
 // One epoch a resumed run had trained before it stopped, as the Dashboard
 // draws it (-1: not measured that epoch).
 struct ResumedEpoch {

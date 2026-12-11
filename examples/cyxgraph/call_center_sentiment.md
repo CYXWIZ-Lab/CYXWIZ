@@ -75,7 +75,7 @@ skips it and takes the next one.
 ## What one run gave
 
 A GeForce GTX 1050 Ti over OpenCL, 2026-12-10, the balanced default (3,261
-clips: 2,609 train / 326 validation / 326 test, batches of 32, 82 a epoch).
+clips: 2,609 train / 326 validation / 326 test, batches of 32, 82 an epoch).
 Early stopping ended the run after 32 of 40 epochs (9 min 10 s, 13-20 s an
 epoch with its validation pass) and kept epoch 22 (validation loss 0.958,
 accuracy 54.9 %). **Held-out test accuracy 52.5 %** (326 clips). The CPU route

@@ -126,12 +126,16 @@ whole epoch.
    (a run that keeps more than one, **Keep resume checkpoints** above 1, has
    a row for each): **Run**, **Continues at** ("start of epoch 4", or
    "epoch 3, after batch 412" for a run stopped with a checkpoint),
-   **Saved (UTC)** and **Exact**.
+   **Saved (UTC)** and **Exact**. The menu item and **Resume** are greyed
+   out, with the reason on hover, while a training or a PPO run is running.
 3. Select a row, then select **Resume**. The run continues in its own folder
    up to the Data Loader's **Epochs**, and the Training Dashboard's curves
    go on from the epoch it stopped in. The Dashboard's header says the run
    was resumed and whether exactly, and its time is the resumed part's
-   ("All 4 epochs (resumed after epoch 2; epochs 3-4 in 14s)").
+   ("All 4 epochs (resumed after epoch 2; epochs 3-4 in 14s)"). If the run
+   does not start (the compile report refuses it, its data does not load, or
+   you cancel the memory question), nothing is kept: the next **Train**
+   starts a new run, and you pick the checkpoint again to continue it.
 
 A run continued from a checkpoint that is not its folder's newest (a run that
 keeps several, resumed from an older one) takes another course from there.

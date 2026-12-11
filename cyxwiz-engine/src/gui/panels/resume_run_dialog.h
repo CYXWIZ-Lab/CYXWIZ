@@ -24,12 +24,15 @@ class ResumeRunDialog {
 public:
     // `on_resume` gets the chosen resume checkpoint.
     void SetOnResume(std::function<void(const std::filesystem::path&)> on_resume) { on_resume_ = std::move(on_resume); }
+    // Why no run may start now (empty when one may): Resume waits for it.
+    void SetBusyReason(std::function<std::string()> busy_reason) { busy_reason_ = std::move(busy_reason); }
     // Lists the runs of `folder` against the graph on the canvas now.
     void Open(const std::filesystem::path& folder, const ResumeRunRequest& now);
     void Render();
 
 private:
     std::function<void(const std::filesystem::path&)> on_resume_;
+    std::function<std::string()> busy_reason_;
     std::filesystem::path folder_;
     ResumeRunRequest now_;
     ResumeRunList list_;

@@ -150,6 +150,14 @@ ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const Resu
     return list;
 }
 
+std::string ResumeRunBlockedReason(const ResumeRunList& list, const ResumeRunRow* chosen, const std::string& busy) {
+    if (!busy.empty()) return busy;
+    if (list.rows.empty()) return "No run to resume.";
+    if (!chosen) return "Pick a run first.";
+    if (!chosen->can_resume) return chosen->status_tooltip;
+    return {};
+}
+
 std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
     std::vector<ResumedEpoch> out;
     const int completed = std::max(0, restored.completed_epoch);

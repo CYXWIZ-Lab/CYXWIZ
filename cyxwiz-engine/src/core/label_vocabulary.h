@@ -50,7 +50,9 @@ std::optional<size_t> LabelClassCount(const std::shared_ptr<arrow::Table>& table
 // feature importance panel, Q-b2): through `policy` (the trained run's, when
 // the column is its label) for texts and renumbered numbers alike; without
 // one, texts in the policy's order and numbers as they are. `text`: the
-// column holds texts. A missing cell or one the policy does not know: -1.
+// column holds texts. A missing cell or one the policy does not know: NaN (no
+// class: the analysis leaves the row out; -1 can be a class, as in -1 / +1
+// labels read as they are).
 std::vector<double> AnalysisClassTargets(const std::vector<std::string>& cells, bool text, const LabelPolicy* policy);
 
 }  // namespace cyxwiz

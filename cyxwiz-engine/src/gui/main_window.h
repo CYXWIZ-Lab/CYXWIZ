@@ -214,7 +214,10 @@ private:
         std::function<void(const std::string&)> not_started;  // it stopped before its dispatch: why
     };
     std::optional<MarkedLaunch> marked_launch_;
-    void EndMarkedLaunch(const std::string& why);
+    // Train's launch ends here and does not come back: the picked resume
+    // checkpoint is dropped (pending_resume_from_), and a marked launch
+    // still waiting hears why it did not start.
+    void EndTrainLaunch(const std::string& why);
     // The searches that train through a marked launch.
     enum class SearchRunner { None, Parameters, Architecture };
     // Why another run cannot start now ("" when it can); `starting` is not
@@ -470,11 +473,14 @@ private:
     std::unique_ptr<cyxwiz::QueryConsolePanel> query_console_;
     std::unique_ptr<cyxwiz::PythonNodeMakerPanel> python_node_maker_;
     // Train > Resume a run... (TOFIX242 2.6h), and the resume checkpoint the
-    // next StartTrainingFromGraph continues (taken by it; a Train click
-    // clears it).
+    // launch StartTrainingFromGraph runs continues. It lives only while that
+    // launch waits for its data loads, data steps or memory question (they
+    // come back to StartTrainingFromGraph); every end of the launch
+    // (EndTrainLaunch) and every Train click clears it.
     std::unique_ptr<cyxwiz::ResumeRunDialog> resume_run_dialog_;
     std::filesystem::path pending_resume_from_;
     void OpenResumeRunDialog();
+    std::string TrainingBusyReason() const;
     std::unique_ptr<gui::ThemeEditorPanel> theme_editor_;
     std::unique_ptr<cyxwiz::MonitorPanel> monitor_panel_;
     std::unique_ptr<cyxwiz::VariableExplorerPanel> variable_explorer_;

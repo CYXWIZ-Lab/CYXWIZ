@@ -596,6 +596,7 @@ MainWindow::MainWindow()
     pattern_browser_ = std::make_unique<cyxwiz::PatternBrowserPanel>();
     query_console_ = std::make_unique<cyxwiz::QueryConsolePanel>();
     resume_run_dialog_ = std::make_unique<cyxwiz::ResumeRunDialog>();
+    resume_run_dialog_->SetBusyReason([this]() { return TrainingBusyReason(); });
     resume_run_dialog_->SetOnResume([this](const std::filesystem::path& checkpoint) {
         if (!node_editor_) return;
         spdlog::info("Resume a run: continuing {}", checkpoint.string());
@@ -1191,6 +1192,7 @@ MainWindow::MainWindow()
         links.show_compile_report = [this]() { CompileGraphAndReport(); };
         links.train = [this]() {
             if (!node_editor_) return;
+            pending_resume_from_.clear();  // Train starts a new run
             StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
             if (training_plot_panel_) training_plot_panel_->SetVisible(true);
         };
@@ -2214,6 +2216,7 @@ MainWindow::MainWindow()
                      : !tm.WaitingForGpu().empty() ? cyxwiz::menu::TrainingState::WaitingForGpu
                                                     : cyxwiz::menu::TrainingState::Running;
         s.run_keeps_checkpoints = tm.RunKeepsCheckpoints();
+        s.rl_training = node_editor_ && node_editor_->IsRLTrainingActive();
         if (script_editor_) {
             s.script_open = script_editor_->HasEditableScript();
             s.script_running = script_editor_->IsScriptRunning();
@@ -3573,7 +3576,7 @@ void MainWindow::PollTrainingPipelineRun() {
     training_pipeline_run_.reset();
     if (cyxwiz::ProjectManager::Instance().GetProjectRoot() != run.project) {
         spdlog::info("Train: the project changed while the data steps ran; not training");
-        EndMarkedLaunch("Not started: the project changed while the data steps ran.");
+        EndTrainLaunch("Not started: the project changed while the data steps ran.");
         return;
     }
     std::optional<std::string> result;
@@ -3590,7 +3593,7 @@ void MainWindow::PollTrainingPipelineRun() {
                                           cyxwiz::errors::Training::InvalidTrainingSetup});
         ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked, "the data steps failed");
         if (training_plot_panel_) training_plot_panel_->SetPreparationFailed("The data steps failed: " + why);
-        EndMarkedLaunch("Not started: the data steps before the Data Split failed.");
+        EndTrainLaunch("Not started: the data steps before the Data Split failed.");
         return;
     }
     spdlog::info("Train: the data steps ended; training reads '{}'", *result);
@@ -3631,7 +3634,7 @@ void MainWindow::PollDataInputLoads() {
     };
     if (!node_editor_ || cyxwiz::ProjectManager::Instance().GetProjectRoot() != data_input_loads_project_) {
         spdlog::info("The project changed while its data loaded; not starting");
-        if (train) EndMarkedLaunch("Not started: the project changed while its data loaded.");
+        if (train) EndTrainLaunch("Not started: the project changed while its data loaded.");
         debugger_not_started("the project changed while its data loaded.");
         return;
     }
@@ -3653,7 +3656,7 @@ void MainWindow::PollDataInputLoads() {
                           "the data could not be loaded");
         if (train) {
             if (training_plot_panel_) training_plot_panel_->SetPreparationFailed("Could not load " + failed_names);
-            EndMarkedLaunch("Not started: could not load " + failed_names + " (the compile report says why).");
+            EndTrainLaunch("Not started: could not load " + failed_names + " (the compile report says why).");
         }
         debugger_not_started("could not load " + failed_names + " (the compile report says why).");
         return;
@@ -3719,7 +3722,8 @@ std::string MainWindow::AddFoldsNode(bool learning_curve, const cyxwiz::CrossVal
            "\": the graph keeps these settings, and Run uses them from now on.";
 }
 
-void MainWindow::EndMarkedLaunch(const std::string& why) {
+void MainWindow::EndTrainLaunch(const std::string& why) {
+    pending_resume_from_.clear();
     if (!marked_launch_) return;
     const auto not_started = std::move(marked_launch_->not_started);
     marked_launch_.reset();
@@ -3924,17 +3928,19 @@ std::optional<cyxwiz::LayerCaptureOptions> LayerCaptureFor(const cyxwiz::core::S
 void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
     // A launch Results > Cross-validation / Learning curve marked: Train's own
     // checks and preparation, then its own dispatch. A stop on the way ends it
-    // with a word in the view, except while the data loads or the memory
-    // question is open (both come back here).
+    // with a word in the view, except while the data loads, the data steps run
+    // or the memory question is open (all come back here). The same ends a
+    // picked resume checkpoint: a refusal here never leaves it for the next
+    // Train.
     const std::optional<MarkedLaunch> marked = marked_launch_;
-    bool marked_waiting = false;
-    struct MarkedLaunchEnd {
+    bool launch_waiting = false;
+    struct LaunchEnd {
         MainWindow* window;
         const bool& waiting;
-        ~MarkedLaunchEnd() {
-            if (!waiting) window->EndMarkedLaunch("Not started: Train's checks stopped it (the compile report says why).");
+        ~LaunchEnd() {
+            if (!waiting) window->EndTrainLaunch("Not started: Train's checks stopped it (the compile report says why).");
         }
-    } marked_end{this, marked_waiting};
+    } launch_end{this, launch_waiting};
     if (!marked && (folds_task_ || marked_launch_ ||
                     (hyperparam_search_panel_ && hyperparam_search_panel_->IsSearching()) ||
                     (nas_panel_ && nas_panel_->IsTraining()))) {
@@ -3959,7 +3965,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
             training_plot_panel_->SetPreparationState(true, "Loading " + loading + " before training...", 0.01f);
             training_plot_panel_->SetVisible(true);
         }
-        marked_waiting = true;
+        launch_waiting = true;
         return;
     }
 
@@ -4108,9 +4114,11 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         }
         // Resume checkpoints and the run's identity (TOFIX242 2.6h): Train
         // keeps the Data Loader's number at epoch ends; Resume a run
-        // continues the checkpoint picked (not for a cross-validation).
+        // continues the checkpoint picked (not for a cross-validation). Read,
+        // not taken: a wait below comes back here with it; the launch's end
+        // clears it.
         {
-            const std::filesystem::path resume_from = std::exchange(pending_resume_from_, {});
+            const std::filesystem::path resume_from = pending_resume_from_;
             if (marked) {
                 tm.SetNextRunCheckpoints(std::nullopt);
             } else {
@@ -4211,7 +4219,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
             materialization_memory_confirmation_node_ =
                 memory_preflight.evidence.node_name;
             show_materialization_memory_confirmation_popup_ = true;
-            marked_waiting = true;
+            launch_waiting = true;
             spdlog::warn(
                 "StartTrainingFromGraph: awaiting main-thread confirmation "
                 "for {} materialization estimate at node '{}'",
@@ -4235,7 +4243,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                                (prepared_key.table_path && prepared_key.steps > 0);
         if (canvas_dataset.empty() && !prepared_on_disk && run_steps) {
             if (StartTrainingPipelineRun(nodes, links)) {
-                marked_waiting = true;
+                launch_waiting = true;
                 return;
             }
             compile_result_success_ = false;
@@ -6528,12 +6536,18 @@ void MainWindow::RenderStatusBar() {
     ImGui::PopStyleVar(2);
 }
 
-// Train > Load Checkpoint for Testing, also offered by Feature Importance:
-// compiles the graph, prepares its data and makes the checkpoint the active model.
+// Why no training may start now: one runs, or a PPO run trains on the canvas.
+std::string MainWindow::TrainingBusyReason() const {
+    if (cyxwiz::TrainingManager::Instance().IsTrainingActive()) return "Training is running. Stop it first.";
+    if (node_editor_ && node_editor_->IsRLTrainingActive()) return "A PPO run is training. Stop it first.";
+    return {};
+}
+
+// Train > Resume a run...: the graph's runs that kept a resume checkpoint.
 void MainWindow::OpenResumeRunDialog() {
     if (!node_editor_ || !resume_run_dialog_) return;
-    if (cyxwiz::TrainingManager::Instance().IsTrainingActive()) {
-        ShowOperationError("Cannot resume a run", "Training is running. Stop it first.");
+    if (const std::string busy = TrainingBusyReason(); !busy.empty()) {
+        ShowOperationError("Cannot resume a run", busy);
         return;
     }
     const auto& nodes = node_editor_->GetNodes();
@@ -6545,6 +6559,8 @@ void MainWindow::OpenResumeRunDialog() {
                              cyxwiz::ResumeRequestFromGraph(nodes, links));
 }
 
+// Train > Load Checkpoint for Testing, also offered by Feature Importance:
+// compiles the graph, prepares its data and makes the checkpoint the active model.
 void MainWindow::LoadCheckpointForTesting() {
     auto& training = cyxwiz::TrainingManager::Instance();
     auto& testing = cyxwiz::TestManager::Instance();

@@ -134,8 +134,8 @@ Every command is also in the **Command Palette** (**Ctrl+P**), with its key and 
 - **Resume Training**: Continues the paused run. Shown while training is paused.
 - **Pause Training**: Pauses the run. Shown unless training is paused and unless the run waits for the GPU. When greyed out, the status bar says "No training is running."
 - **Stop Training**: Stops the run. When greyed out, the status bar says "No training is running."
-- **Stop and keep a checkpoint**: Saves a resume checkpoint where the run stops, then stops it; Resume a run continues it. When greyed out, the status bar says "No training is running." or "This run keeps no resume checkpoints: its Data Loader's Keep resume checkpoints is 0."
-- **Resume a run...**: Lists this graph's runs that kept a resume checkpoint and continues the one you pick. When greyed out, the status bar says "Training is running. Stop it first."
+- **Stop and keep a checkpoint**: Saves a resume checkpoint where the run stops, then stops it; Resume a run continues it. Between two steps of a gradient accumulation nothing is saved: it continues from the newest one. When greyed out, the status bar says "No training is running." or "This run keeps no resume checkpoints: its Data Loader's Keep resume checkpoints is 0."
+- **Resume a run...**: Lists this graph's runs that kept a resume checkpoint and continues the one you pick. When greyed out, the status bar says "Training is running. Stop it first." or "A PPO run is training. Stop it first."
 - **Test**: Test a trained model.
   - **Run Test** (**F8**): Tests the trained model on the test split.
   - **Run Quick Test**: Tests the first 10 batches of the test split and marks the result as partial.

@@ -2096,7 +2096,8 @@ void TestAnalysisClassTargets() {
     Check(texts == std::vector<double>({0, 1, 2, 1}),
           "texts 1, 2, 10 read 0, 1, 2 (the policy's order), 2 again 1");
     const auto names = cyxwiz::AnalysisClassTargets({"cat", "", "ant"}, /*text=*/true, nullptr);
-    Check(names == std::vector<double>({1, -1, 0}), "texts in sorted order; an empty cell is missing (-1)");
+    Check(names.size() == 3 && names[0] == 1 && std::isnan(names[1]) && names[2] == 0,
+          "texts in sorted order; an empty cell has no class (NaN, left out of the analysis)");
 
     arrow::Int32Builder grades;
     Check(grades.AppendValues({1, 2, 3}).ok(), "grades append");
@@ -2109,6 +2110,14 @@ void TestAnalysisClassTargets() {
     Check(trained == std::vector<double>({0, 1, 2}), "1..3 after a run that renumbered them read 0, 1, 2");
     const auto raw = cyxwiz::AnalysisClassTargets({"1", "2", "3"}, /*text=*/false, nullptr);
     Check(raw == std::vector<double>({1, 2, 3}), "numbers without a trained policy are as they are");
+    // -1 is a class (-1 / +1 labels as they are), not "missing"; a value the
+    // trained run does not know has no class.
+    const auto signs = cyxwiz::AnalysisClassTargets({"-1", "1", ""}, /*text=*/false, nullptr);
+    Check(signs.size() == 3 && signs[0] == -1 && signs[1] == 1 && std::isnan(signs[2]),
+          "-1 read as it is is a class; an empty number cell has no class");
+    const auto unknown = cyxwiz::AnalysisClassTargets({"1", "7"}, /*text=*/false, renumbered.get());
+    Check(unknown.size() == 2 && unknown[0] == 0 && std::isnan(unknown[1]),
+          "a number the trained run does not know has no class (NaN)");
 }
 
 int main(int argc, char** argv) {

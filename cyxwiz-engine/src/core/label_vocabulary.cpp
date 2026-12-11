@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <set>
@@ -81,14 +82,15 @@ std::optional<size_t> LabelClassCount(const std::shared_ptr<arrow::Table>& table
 }
 
 std::vector<double> AnalysisClassTargets(const std::vector<std::string>& cells, bool text, const LabelPolicy* policy) {
-    std::vector<double> targets(cells.size(), -1.0);
+    std::vector<double> targets(cells.size(), std::numeric_limits<double>::quiet_NaN());
     const LabelVocabulary vocabulary = text && !policy ? BuildLabelVocabulary(cells) : LabelVocabulary{};
     for (size_t row = 0; row < cells.size(); ++row) {
         const std::string& cell = cells[row];
         if (cell.empty()) continue;
         try {
             if (text) {
-                targets[row] = policy ? policy->ClassOf(std::string_view(cell)) : vocabulary.IndexOf(cell);
+                const int32_t index = policy ? policy->ClassOf(std::string_view(cell)) : vocabulary.IndexOf(cell);
+                if (index >= 0) targets[row] = index;
                 continue;
             }
             char* end = nullptr;
@@ -96,7 +98,7 @@ std::vector<double> AnalysisClassTargets(const std::vector<std::string>& cells, 
             if (end == cell.c_str()) continue;
             targets[row] = policy && !policy->number_classes.empty() ? policy->ClassOf(value) : value;
         } catch (const std::exception&) {
-            targets[row] = -1.0;  // not one of the trained classes
+            // not one of the trained classes: stays NaN
         }
     }
     return targets;

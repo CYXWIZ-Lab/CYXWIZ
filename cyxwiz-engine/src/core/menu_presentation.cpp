@@ -620,7 +620,9 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
                                        "checkpoints is 0."}));
         i.push_back(Action(f, "train.resume_run", "Resume a run...",
                            "Lists this graph's runs that kept a resume checkpoint and continues the one you pick.",
-                           Opts{idle ? "" : "Training is running. Stop it first."}));
+                           Opts{!idle            ? "Training is running. Stop it first."
+                                : in.rl_training ? "A PPO run is training. Stop it first."
+                                                 : ""}));
         i.push_back(Sep());
         i.push_back(Sub("train.test", "Test", "Test a trained model.",
                         {Action(f, "train.run_test", "Run Test", "Tests the trained model on the test split."),

@@ -4,7 +4,6 @@
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
-#include "../../core/training_manager.h"
 #include "../../core/user_folders.h"
 
 #include <imgui.h>
@@ -64,6 +63,9 @@ void ResumeRunDialog::Render() {
     ImGui::PopTextWrapPos();
     ImGui::Spacing();
 
+    // Why nothing may start now (a training or a PPO run), the same for the
+    // button and a double-click.
+    const std::string busy = busy_reason_ ? busy_reason_() : std::string();
     const ResumeRunRow* chosen = nullptr;
     const float footer = ImGui::GetFrameHeightWithSpacing() * 2.0f + ImGui::GetTextLineHeightWithSpacing() * 3.0f +
                          (details_open_ ? ImGui::GetTextLineHeightWithSpacing() * 6.0f : 0.0f);
@@ -91,8 +93,8 @@ void ResumeRunDialog::Render() {
             if (ImGui::Selectable(row.run.c_str(), selected, ImGuiSelectableFlags_SpanAllColumns))
                 selected_ = row.path.string();
             ImGui::PopStyleColor();
-            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && row.can_resume &&
-                on_resume_) {
+            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
+                ResumeRunBlockedReason(list_, &row, busy).empty() && on_resume_) {
                 on_resume_(row.path);
                 ImGui::CloseCurrentPopup();
             }
@@ -131,11 +133,7 @@ void ResumeRunDialog::Render() {
     }
 
     // Cancel, Resume: the one main action on the right.
-    const bool training = TrainingManager::Instance().IsTrainingActive();
-    const std::string why = training ? "Training is running. Stop it first."
-                            : !chosen ? "Pick a run first."
-                            : !chosen->can_resume ? chosen->status_tooltip
-                                                  : std::string();
+    const std::string why = ResumeRunBlockedReason(list_, chosen, busy);
     ImGui::Spacing();
     const float buttons = ui::ButtonWidth("Cancel", ui::ButtonSize::Regular) +
                           ui::ButtonWidth(ICON_FA_ROTATE_RIGHT " Resume", ui::ButtonSize::Regular) +

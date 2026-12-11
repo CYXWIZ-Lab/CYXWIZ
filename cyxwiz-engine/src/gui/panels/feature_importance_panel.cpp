@@ -476,6 +476,25 @@ void FeatureImportancePanel::PrepareData() {
     const bool trained_label = info.label_policy && static_cast<size_t>(target_column_) < headers.size() &&
                                headers[static_cast<size_t>(target_column_)] == info.effective_label_column;
     y_data_ = AnalysisClassTargets(cells, text_target, trained_label ? info.label_policy.get() : nullptr);
+    // A row with no class (an empty cell, or a value the trained run does not
+    // know) has nothing to score against: it is left out, not counted wrong.
+    size_t kept = 0;
+    for (size_t row = 0; row < y_data_.size(); ++row) {
+        if (std::isnan(y_data_[row])) continue;
+        if (kept != row) {
+            X_data_[kept] = std::move(X_data_[row]);
+            y_data_[kept] = y_data_[row];
+        }
+        ++kept;
+    }
+    if (kept < y_data_.size())
+        spdlog::info("Feature importance: {} of {} rows have no class in '{}' (empty, or not one the model trained "
+                     "on) and are left out", y_data_.size() - kept, y_data_.size(),
+                     static_cast<size_t>(target_column_) < headers.size()
+                         ? headers[static_cast<size_t>(target_column_)]
+                         : std::string());
+    X_data_.resize(kept);
+    y_data_.resize(kept);
 }
 
 void FeatureImportancePanel::RunImportanceAnalysis() {

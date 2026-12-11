@@ -227,6 +227,29 @@ int main() {
         const auto list = cyxwiz::BuildResumeRunList(work / "none", now);
         Check(list.rows.empty() && Contains(list.empty_text, "Keep resume checkpoints"),
               "an empty folder lists no row and says how a run keeps one");
+        // Resume's reason: no run, not "Pick a run first."
+        Check(cyxwiz::ResumeRunBlockedReason(list, nullptr, "") == "No run to resume.",
+              "with no run, Resume says there is none to resume");
+    }
+    // Resume (button and double-click) is refused while anything trains, and
+    // for a row this graph cannot continue.
+    {
+        const auto list = cyxwiz::BuildResumeRunList(folder, now);
+        const cyxwiz::ResumeRunRow* resumable = nullptr;
+        for (const auto& row : list.rows)
+            if (row.can_resume && !resumable) resumable = &row;
+        Check(resumable && cyxwiz::ResumeRunBlockedReason(list, resumable, "").empty(),
+              "a resumable row resumes when nothing trains");
+        Check(resumable && cyxwiz::ResumeRunBlockedReason(list, resumable, "A PPO run is training. Stop it first.") ==
+                               "A PPO run is training. Stop it first.",
+              "a busy Engine refuses Resume with its reason");
+        Check(cyxwiz::ResumeRunBlockedReason(list, nullptr, "") == "Pick a run first.",
+              "rows but none picked: pick one first");
+        cyxwiz::ResumeRunRow refused;
+        refused.can_resume = false;
+        refused.status_tooltip = "the batch size is 16";
+        Check(cyxwiz::ResumeRunBlockedReason(list, &refused, "") == "the batch size is 16",
+              "a row this graph cannot continue gives its own reason");
     }
     // The Dashboard's restored epochs: validation every 2nd epoch.
     {
