@@ -87,9 +87,13 @@ model: the last one trained in this session, or a checkpoint loaded with
    yet* and has a **Train** button.
 2. Double-click the Plot node. The grid runs the model on two of its input
    columns, each point scaled by the model's own **Normalize** (the values
-   measured on its training rows), so the axes read real units. Before a test
-   the dots are a sample of the training rows, and the banner has a **Run
-   Test** button.
+   measured on its training rows). The axes are the columns of the table the
+   model was trained on: the Data Input's real units when no data step runs
+   before training (the caption says *Real units*). When a step before
+   training changes them (a scaler, an encoder, SQL), the axes are in that
+   step's units: **BEFORE THE MODEL** names the steps and the caption says
+   so. Before a test the dots are a sample of the training rows, and the
+   banner has a **Run Test** button.
 3. Click **Run Test** (or **Train > Test > Run Test**). The plot draws the
    test's rows, rings the wrong ones, and its counts are the test's: the
    same rows, the same wrong rows, the same accuracy.

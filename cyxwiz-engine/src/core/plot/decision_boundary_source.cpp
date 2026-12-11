@@ -274,8 +274,12 @@ Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& sou
                                  const std::function<bool()>& stop) {
     Prepared p;
     p.spec = spec;
-    // A network trained in the Engine: its rows are read raw and every point
-    // goes through its own Normalize, so the axes are real units.
+    // A network trained in the Engine: its rows are read from the table it was
+    // trained on (ActiveModelInfo::effective_dataset_name) before its own
+    // Normalize, and every grid point goes through that Normalize. The axes
+    // are that table's units: the Data Input's real units when no step ran
+    // before training (source.before_model empty), else the units the steps
+    // left (a scaler or an encoder changes them), and the plot says so.
     if (source.trained) {
         TrainedBoundary trained = source.trained(stop);
         if (stop && stop()) return p;
@@ -288,6 +292,20 @@ Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& sou
         if (!problem.empty() || (stop && stop())) {
             p.problem = problem;
             return p;
+        }
+        const bool slice = map.view == BoundaryView::Slice;
+        if (source.before_model.empty()) {
+            if (slice)
+                map.caption += " Real units: the Data Input's columns as they are; each grid point goes through the "
+                               "model's own Normalize.";
+        } else {
+            map.before_model = source.before_model;
+            map.before_note = "The rows are the table the model was trained on, made by " + source.before_model +
+                              " before training: the axes are in its units, not the Data Input's. Each grid point "
+                              "goes through the model's own Normalize.";
+            if (slice)
+                map.caption += " The axes are the columns the model was trained on, after " + source.before_model +
+                               " (their units, not the Data Input's).";
         }
         return Drawn(std::move(p), std::move(map));
     }

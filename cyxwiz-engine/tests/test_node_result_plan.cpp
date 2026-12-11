@@ -338,6 +338,21 @@ int main() {
         p = PlanNodeResult(106, g, l, none_loaded);
         Check(p.state == NodeResultPlan::State::TrainedModel && p.feeder_id == 104 && !p.image_data,
               "the output layer (linked into the loss): the trained model");
+        Check(p.trained_prepared_by.empty(), "the Data Input's columns as they are: no step before training");
+        {
+            // A scaler between the Data Input and the Data Loader: the rows
+            // are its output, in its units.
+            auto scaled_g = g;
+            auto scaled_l = l;
+            MLNode scaler = Node(110, NodeType::StandardScaler, "Standard Scaler", 1, 2);
+            scaled_g.push_back(scaler);
+            scaled_l[0] = Link(201, data, 0, scaler, 0);
+            scaled_l.push_back(Link(209, scaler, 0, loader, 0));
+            const auto scaled = PlanNodeResult(106, scaled_g, scaled_l, none_loaded);
+            Check(scaled.state == NodeResultPlan::State::TrainedModel &&
+                      scaled.trained_prepared_by == std::vector<std::string>({"Standard Scaler"}),
+                  "the scaler before training is named");
+        }
 
         l.back() = Link(207, hidden, 0, plot_node, 0);
         p = PlanNodeResult(106, g, l, none_loaded);

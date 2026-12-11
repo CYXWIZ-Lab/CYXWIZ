@@ -137,8 +137,11 @@ Moons, test rows ----> Data Split (Test)          | labels     -> Dense 16 (seco
   trained yet* and has a **Train** button.
 - **After Train**: the heading reads *Decision boundary · network 2-16-16-2
   · 2 features · grid 200 × 200*, the dots are a sample of the training rows, and the banner
-  offers **Run Test**. Each grid point goes through the model's own
-  Normalize, so the axes read real `x1` and `x2`.
+  offers **Run Test**. No data step runs before training (the Data Split
+  only marks the rows' parts), so the axes read the Data Input's real `x1`
+  and `x2` and the caption says *Real units*; each grid point goes through
+  the model's own Normalize. A scaler between the Data Input and the Data
+  Loader would put the axes in its units: **BEFORE THE MODEL** would name it.
 - **After Run Test**: *80 test rows · 4 wrong · accuracy 95.0%*, the
   test's own figures. scikit-learn's `MLPClassifier` of the same shape
   (`make_data.py` prints it) gets 2 wrong (97.5%); the weights differ, so the

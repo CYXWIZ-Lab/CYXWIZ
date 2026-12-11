@@ -108,6 +108,15 @@ bool ReachesLoss(int from, const std::vector<gui::MLNode>& nodes, const std::vec
     return false;
 }
 
+// Steps a network's rows pass through without their values changing: the
+// Data Input, a split (it marks each row's part), the Data Loader (batches)
+// and Normalize (the model's own, applied to every grid point).
+bool KeepsColumnValues(gui::NodeType type) {
+    return type == gui::NodeType::DataInput || type == gui::NodeType::DataSplit ||
+           type == gui::NodeType::TimeSeriesSplit || type == gui::NodeType::DataLoader ||
+           type == gui::NodeType::Normalize;
+}
+
 // A Data Input of images (a folder, or a file listing them).
 bool IsImageInput(const gui::MLNode& n) {
     return n.type == gui::NodeType::DataInput && Param(n, "file_category") == "image";
@@ -323,6 +332,13 @@ NodeResultPlan PlanNodeResult(int plot_node_id, const std::vector<gui::MLNode>& 
             plan.state = NodeResultPlan::State::TrainedModel;
             for (int id : order)
                 if (const gui::MLNode* n = Find(nodes, id); n && IsImageInput(*n)) plan.image_data = true;
+            // The data steps that ran before training, rows first (`order` is nearest first).
+            for (auto it = order.rbegin(); it != order.rend(); ++it) {
+                const gui::MLNode* n = Find(nodes, *it);
+                std::string unused;
+                if (n && !KeepsColumnValues(n->type) && Runnable(*n, &unused))
+                    plan.trained_prepared_by.push_back(n->name);
+            }
             return plan;
         }
         if (layer && ReachesLoss(feeder->id, nodes, links)) {

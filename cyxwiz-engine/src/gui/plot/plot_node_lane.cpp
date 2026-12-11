@@ -354,6 +354,8 @@ void PlotNodeLane::PlanNetwork(Entry& e, const std::vector<gui::MLNode>& nodes, 
     auto boundary = std::make_shared<BoundarySource>();
     boundary->model_node = e.plan.feeder_name;
     boundary->image_data = e.plan.image_data;
+    for (const std::string& step : e.plan.trained_prepared_by)
+        boundary->before_model += (boundary->before_model.empty() ? "" : ", then ") + step;
     // Train and Test are asked when the plot is drawn (the claim waits for them).
     boundary->trained = [request](const std::function<bool()>& stop) mutable {
         request.training_active = TrainingManager::Instance().IsTrainingActive();

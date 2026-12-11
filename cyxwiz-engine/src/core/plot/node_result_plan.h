@@ -60,6 +60,13 @@ struct NodeResultPlan {
     };
     std::vector<FittedStep> model_steps;
     bool model_steps_adjacent = false;
+    // TrainedModel: the data steps above the network that run before
+    // training and can change its columns' values (a scaler, an encoder,
+    // SQL ...), by name, rows first. The rows the boundary reads come out of
+    // them, so its axes are in their units. Empty when the network reads the
+    // Data Input's columns as they are (a split, the Data Loader and the
+    // model's own Normalize keep them).
+    std::vector<std::string> trained_prepared_by;
     int model_raw_id = -1;
     int model_raw_pin = -1;
     int test_raw_id = -1;

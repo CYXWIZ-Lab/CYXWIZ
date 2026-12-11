@@ -243,6 +243,30 @@ int main() {
         Check(waiting.busy && Has(waiting.problem, "Explain"), "a held claim gives the busy words: " + waiting.problem);
         explain.reset();
 
+        // The axes say which units they are in: the Data Input's as they are,
+        // or the table steps before training made (a scaler).
+        {
+            BoundarySource src;
+            src.model_node = "Dense 3";
+            src.trained = [&](const std::function<bool()>& stop) {
+                return LoadTrainedBoundary(Request(moons, dataset->GetName(), 1, nullptr), stop);
+            };
+            PlotSpec spec;
+            BoundarySettings settings;
+            settings.grid = kBoundaryGridMin;
+            const Prepared raw = PrepareDecisionBoundary(spec, src, settings);
+            Check(raw.problem.empty() && raw.boundary && Has(raw.boundary->caption, "Real units") &&
+                      raw.boundary->before_model.empty(),
+                  "no step before training: real units");
+            src.before_model = "Standard Scaler";
+            const Prepared prepared = PrepareDecisionBoundary(spec, src, settings);
+            Check(prepared.problem.empty() && prepared.boundary &&
+                      prepared.boundary->before_model == "Standard Scaler" &&
+                      Has(prepared.boundary->before_note, "not the Data Input's") &&
+                      Has(prepared.boundary->caption, "after Standard Scaler"),
+                  "a scaler before training: its units, said so: " + (prepared.boundary ? prepared.boundary->caption : prepared.problem));
+        }
+
         // A window closed while the rows load: nothing is drawn, the claim is let go.
         {
             const TrainedBoundary stopped =

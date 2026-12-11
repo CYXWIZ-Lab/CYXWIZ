@@ -58,6 +58,8 @@ struct BoundarySource {
     // and the axes are then scaled. Without, the axes show the values the
     // model sees, labelled scaled, and `scaled_reason` says why ("PCA cannot
     // be undone exactly").
+    // A network (`trained`): the data steps that ran before training, whose
+    // output table its rows are read from ("Standard Scaler, then SQL").
     std::string before_model;                 // "Standard Scaler, fitted on the training rows" ("": none)
     std::string steps_word;                   // "the scaler", "the steps"
     bool real_units = false;
