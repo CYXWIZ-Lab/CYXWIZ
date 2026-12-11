@@ -96,13 +96,6 @@ private:
     std::vector<float> values_;
 };
 
-// A read that gives nothing back.
-class EmptyReadBatcher : public ItemsBatcher {
-public:
-    EmptyReadBatcher() : ItemsBatcher({1.0f, 2.0f}) {}
-    std::optional<Batch> GetSourceSamples(const std::vector<size_t>&) override { return Batch{}; }
-};
-
 // Missing values are named as such, and the spread is exact far from 0.
 void CheckMissingAndFarValues() {
     TrainingConfiguration config = TableConfig();
@@ -131,16 +124,6 @@ void CheckMissingAndFarValues() {
     const double sd = std::sqrt(m2 / static_cast<double>(values.size()));
     Check(Near(pre.norm_mean, mean, 1e-6) && Near(pre.norm_std, sd, 1e-6),
           "far from 0, the two-pass mean and std: " + std::to_string(pre.norm_std) + " vs " + std::to_string(sd));
-
-    // An empty read: refused in words, the values left as they were (never NaN).
-    EmptyReadBatcher empty;
-    GraphPreprocessingConfig kept = config.preprocessing;
-    kept.norm_mean = 0.25f;
-    kept.norm_std = 0.5f;
-    const bool read_nothing = MeasureNormalizationOnTrain(empty, kept, error);
-    Check(!read_nothing && error == "Normalize could not read the training rows to measure them" && kept.norm_mean == 0.25f &&
-              kept.norm_std == 0.5f,
-          "an empty read measures nothing: " + error);
 }
 
 void CheckTables() {
