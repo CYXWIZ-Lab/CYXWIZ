@@ -579,8 +579,7 @@ void CheckNamedSpellings() {
         old_files.push_back(WriteFile(pre / "run1" / name, "{}"));
         new_files.push_back(WriteFile(pre / "run2" / name, "{}"));
     }
-    BeginFittedStateRun((pre / "run1").string(), {});
-    EndFittedStateRun((pre / "run1").string(), old_files, {});
+    EndFittedStateRun(BeginFittedStateRun((pre / "run1").string(), {}), old_files, {});
     gui::MLNode other_case, trailing_space, relative;
     std::string spelled = old_files[0];
 #ifdef _WIN32
@@ -594,8 +593,7 @@ void CheckNamedSpellings() {
     fs::current_path(dir);
     KeepNamedFittedStateFiles({other_case, trailing_space, relative});
     fs::current_path(working);
-    BeginFittedStateRun((pre / "run2").string(), {});
-    EndFittedStateRun((pre / "run2").string(), new_files, {});
+    EndFittedStateRun(BeginFittedStateRun((pre / "run2").string(), {}), new_files, {});
     Check(fs::exists(old_files[0]), "a file named in another case is kept");
     Check(fs::exists(old_files[1]), "a file named with a trailing space is kept");
     Check(fs::exists(old_files[2]), "a file named relative to the working folder is kept");
@@ -613,15 +611,17 @@ void CheckFileInUseKept() {
     for (const char* run : {"run1", "run3"}) fs::create_directories(pre / run);
     const std::string first = WriteFile(pre / "run1" / "3_standard_scaler.cyxstate.json", "{}");
     const std::string second = WriteFile(pre / "run3" / "3_standard_scaler.cyxstate.json", "{}");
-    BeginFittedStateRun((pre / "run1").string(), {});
-    EndFittedStateRun((pre / "run1").string(), {first}, {});
-    // Run 2 restores node 3 from its kept result: it reads run 1's file.
-    BeginFittedStateRun((pre / "run2").string(), {first});
-    BeginFittedStateRun((pre / "run3").string(), {});
-    EndFittedStateRun((pre / "run3").string(), {second}, {});
+    EndFittedStateRun(BeginFittedStateRun((pre / "run1").string(), {}), {first}, {});
+    // Runs 2 and 2b restore node 3 from their kept results: both read run
+    // 1's file. They started in the same millisecond: one run folder name.
+    const uint64_t run2 = BeginFittedStateRun((pre / "run2").string(), {first});
+    const uint64_t run2b = BeginFittedStateRun((pre / "run2").string(), {first});
+    EndFittedStateRun(BeginFittedStateRun((pre / "run3").string(), {}), {second}, {});
     Check(fs::exists(first), "a file a run in progress uses is kept when another run replaces it");
-    EndFittedStateRun((pre / "run2").string(), {}, {});
-    Check(!fs::exists(first) && fs::exists(second), "...and deleted when that run ends");
+    EndFittedStateRun(run2, {}, {});
+    Check(fs::exists(first), "...while another run of the same folder name still uses it");
+    EndFittedStateRun(run2b, {}, {});
+    Check(!fs::exists(first) && fs::exists(second), "...and deleted when the last run using it ends");
     fs::remove_all(dir, ec);
 }
 

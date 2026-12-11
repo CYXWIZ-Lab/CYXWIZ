@@ -3165,8 +3165,8 @@ bool PipelineExecutor::ExecutePipeline(const std::string& pipeline_json) {
     for (const auto& node : nodes)
         if (const auto cache = run_cache_.find(node.id); cache != run_cache_.end() && !cache->second.model_artifact.empty())
             kept_files.push_back(cache->second.model_artifact);
-    BeginFittedStateRun(fitted_state_run, kept_files);
-    const auto end_fitted_state_run = [this, &fitted_state_run, &nodes](void*) {
+    const uint64_t fitted_state_handle = BeginFittedStateRun(fitted_state_run, kept_files);
+    const auto end_fitted_state_run = [this, fitted_state_handle, &nodes](void*) {
         // Held before the run ends, so nothing ending in between replaces them.
         if (hold_fitted_states_) {
             std::vector<std::shared_ptr<void>> held;
@@ -3182,7 +3182,7 @@ bool PipelineExecutor::ExecutePipeline(const std::string& pipeline_json) {
             if (!node.automatic_parameters.count("state_path")) named.push_back(path->second);
             else if (std::filesystem::is_regular_file(path->second, error)) saved.push_back(path->second);
         }
-        EndFittedStateRun(fitted_state_run, saved, named);
+        EndFittedStateRun(fitted_state_handle, saved, named);
     };
     std::unique_ptr<void, decltype(end_fitted_state_run)> end_run(this, end_fitted_state_run);
 

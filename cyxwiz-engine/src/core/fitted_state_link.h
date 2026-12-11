@@ -18,6 +18,7 @@
 
 #include "graph_model.h"
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
@@ -93,10 +94,10 @@ void ForgetLatestFittedStates();
 // KeepNamedFittedStateFiles; files of earlier sessions are left alone.
 // `in_use`: files the run takes from earlier runs (a fitting node's kept
 // result, whose Transform Only copies read its file); they count as busy
-// until the run ends too.
-void BeginFittedStateRun(const std::string& run_folder, const std::vector<std::string>& in_use);
-void EndFittedStateRun(const std::string& run_folder, const std::vector<std::string>& saved,
-                       const std::vector<std::string>& named);
+// until the run ends too. Returns the run for EndFittedStateRun: two runs
+// started in the same millisecond share a folder name, never their files.
+uint64_t BeginFittedStateRun(const std::string& run_folder, const std::vector<std::string>& in_use);
+void EndFittedStateRun(uint64_t run, const std::vector<std::string>& saved, const std::vector<std::string>& named);
 // Keeps a saved file while the handle lives (a plot that reads it again
 // later); a file replaced meanwhile goes with the last handle.
 std::shared_ptr<void> HoldFittedStateFile(const std::string& path);

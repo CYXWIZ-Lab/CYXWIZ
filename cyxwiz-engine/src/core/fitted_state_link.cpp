@@ -237,7 +237,12 @@ struct SavedStates {
     std::mutex mutex;
     std::multiset<std::string> busy_runs;      // run folders of runs in progress
     std::multiset<std::string> busy_files;     // earlier runs' files a run in progress uses
-    std::multimap<std::string, std::string> run_files;  // run folder -> the files it uses
+    struct Run {
+        std::string folder;
+        std::vector<std::string> files;  // the earlier runs' files it uses
+    };
+    std::map<uint64_t, Run> runs;              // runs in progress, by BeginFittedStateRun's number
+    uint64_t next_run = 1;
     std::map<std::string, std::string> latest; // "<artifacts>/preprocessing|<file name>" -> its latest file
     std::map<std::string, int> holds;
     std::set<std::string> named;               // named by a node as its State file: never deleted
@@ -287,28 +292,31 @@ void DeleteReplaced(SavedStates& s, const std::string& path) {
 
 }  // namespace
 
-void BeginFittedStateRun(const std::string& run_folder, const std::vector<std::string>& in_use) {
+uint64_t BeginFittedStateRun(const std::string& run_folder, const std::vector<std::string>& in_use) {
     auto& s = Saved();
     std::lock_guard<std::mutex> lock(s.mutex);
-    const std::string folder = PathKey(run_folder);
-    s.busy_runs.insert(folder);
+    SavedStates::Run run{PathKey(run_folder), {}};
+    s.busy_runs.insert(run.folder);
     for (const auto& file : in_use) {
-        if (file.empty()) continue;
-        s.busy_files.insert(PathKey(file));
-        s.run_files.emplace(folder, PathKey(file));
+        std::string path = PathKey(file);
+        if (path.empty()) continue;
+        s.busy_files.insert(path);
+        run.files.push_back(std::move(path));
     }
+    const uint64_t number = s.next_run++;
+    s.runs.emplace(number, std::move(run));
+    return number;
 }
 
-void EndFittedStateRun(const std::string& run_folder, const std::vector<std::string>& saved,
-                       const std::vector<std::string>& named) {
+void EndFittedStateRun(uint64_t number, const std::vector<std::string>& saved, const std::vector<std::string>& named) {
     auto& s = Saved();
     std::lock_guard<std::mutex> lock(s.mutex);
-    const std::string folder = PathKey(run_folder);
-    if (const auto it = s.busy_runs.find(folder); it != s.busy_runs.end()) s.busy_runs.erase(it);
-    const auto [first, last] = s.run_files.equal_range(folder);
-    for (auto it = first; it != last; ++it)
-        if (const auto busy = s.busy_files.find(it->second); busy != s.busy_files.end()) s.busy_files.erase(busy);
-    s.run_files.erase(first, last);
+    if (const auto run = s.runs.find(number); run != s.runs.end()) {
+        if (const auto it = s.busy_runs.find(run->second.folder); it != s.busy_runs.end()) s.busy_runs.erase(it);
+        for (const auto& file : run->second.files)
+            if (const auto busy = s.busy_files.find(file); busy != s.busy_files.end()) s.busy_files.erase(busy);
+        s.runs.erase(run);
+    }
     for (const auto& path : named)
         if (!path.empty()) s.named.insert(PathKey(path));
     for (const auto& file : saved) {
