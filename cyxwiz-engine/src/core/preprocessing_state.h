@@ -72,7 +72,6 @@ bool SaveFittedTextVectorizerState(
     const std::string& input_schema_fingerprint,
     const std::map<std::string, std::string>& configuration,
     const std::vector<FittedTextVectorizerFeature>& features,
-    bool overwrite,
     std::string& error);
 
 bool LoadFittedTextVectorizerState(
@@ -86,10 +85,11 @@ bool LoadFittedTextVectorizerState(
 std::string FingerprintPreprocessingSchema(
     const std::shared_ptr<arrow::Schema>& schema);
 
+// Writes the file; refuses to replace one that exists (a run saves its
+// values at a new path).
 bool SaveFittedPreprocessingState(
     const std::string& path,
     const FittedPreprocessingState& state,
-    bool overwrite,
     std::string& error);
 
 bool LoadFittedPreprocessingState(

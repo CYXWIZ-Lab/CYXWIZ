@@ -5295,7 +5295,7 @@ bool PipelineExecutor::ExecuteFillMissing(const Node& node, ExecutionContext& ct
         if (save_state) {
             std::string state_error;
             if (!SaveFittedPreprocessingState(
-                    state_path, state, /*overwrite=*/false, state_error)) {
+                    state_path, state, state_error)) {
                 ReportError(
                     "FillMissing: failed to save fitted state: " +
                     state_error);

@@ -638,8 +638,7 @@ CountVectorizerOperator::ApplyConfigured(
         if (!SaveFittedTextVectorizerState(
                 state_options_.state_path, GetName(),
                 static_cast<int64_t>(fit_n), schema_fingerprint,
-                fitted_configuration, state_features,
-                /*overwrite=*/false, state_error)) {
+                fitted_configuration, state_features, state_error)) {
             return arrow::Status::IOError(
                 GetName() + ": failed to save fitted state: " + state_error);
         }

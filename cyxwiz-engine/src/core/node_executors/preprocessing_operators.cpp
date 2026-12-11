@@ -558,7 +558,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> ColumnTransformOperator::ApplyBatch
 arrow::Status ColumnTransformOperator::EndStream() {
     if (options_.SavesState()) {
         std::string state_error;
-        if (!SaveFittedPreprocessingState(options_.state_path, state_, /*overwrite=*/false, state_error)) {
+        if (!SaveFittedPreprocessingState(options_.state_path, state_, state_error)) {
             return arrow::Status::IOError(GetName() + ": failed to save the fitted values: " + state_error);
         }
         spdlog::info("[Preprocessing] {} saved its fitted values '{}' (fit_rows={}, columns={})", GetName(),

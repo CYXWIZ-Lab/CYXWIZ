@@ -241,7 +241,7 @@ PCAOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
     if (options_.SavesState()) {
         std::string state_error;
         if (!SaveFittedPreprocessingState(options_.state_path, LinearMapState(map, GetName(), fit_rows, input->schema(), settings),
-                                          /*overwrite=*/false, state_error))
+                                          state_error))
             return arrow::Status::IOError("PCA: failed to save the fitted values: " + state_error);
     }
     report_progress("Building Arrow columns", "Writing the PCA columns", 0.85, 0, static_cast<uint64_t>(n_samples),

@@ -215,7 +215,6 @@ bool SaveFittedTextVectorizerState(
     const std::string& input_schema_fingerprint,
     const std::map<std::string, std::string>& configuration,
     const std::vector<FittedTextVectorizerFeature>& features,
-    bool overwrite,
     std::string& error) {
     FittedPreprocessingState persisted;
     persisted.operator_name = operator_name;
@@ -232,7 +231,7 @@ bool SaveFittedTextVectorizerState(
         persisted.features.push_back(std::move(persisted_feature));
     }
     return SaveFittedPreprocessingState(
-        path, persisted, overwrite, error);
+        path, persisted, error);
 }
 
 bool LoadFittedTextVectorizerState(
@@ -313,7 +312,6 @@ std::string FingerprintPreprocessingSchema(
 bool SaveFittedPreprocessingState(
     const std::string& path_text,
     const FittedPreprocessingState& state,
-    bool overwrite,
     std::string& error) {
     if (path_text.empty()) {
         error = "state artifact path is empty";
@@ -322,7 +320,7 @@ bool SaveFittedPreprocessingState(
 
     const std::filesystem::path path(path_text);
     std::error_code ec;
-    if (std::filesystem::exists(path, ec) && !overwrite) {
+    if (std::filesystem::exists(path, ec)) {
         error = "a fitted state already exists at '" +
                 AbsolutePathForMessage(path) + "'; it is not replaced.";
         return false;
@@ -355,15 +353,6 @@ bool SaveFittedPreprocessingState(
         }
     }
 
-    if (overwrite && std::filesystem::exists(path, ec)) {
-        std::filesystem::remove(path, ec);
-        if (ec) {
-            std::filesystem::remove(temporary);
-            error = "could not replace state artifact '" +
-                    AbsolutePathForMessage(path) + "': " + ec.message();
-            return false;
-        }
-    }
     std::filesystem::rename(temporary, path, ec);
     if (ec) {
         std::filesystem::remove(temporary);

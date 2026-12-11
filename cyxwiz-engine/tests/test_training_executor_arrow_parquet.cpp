@@ -4851,7 +4851,7 @@ void TestRegressionTargetTransform(
     const auto path = work_dir / "target_scaler.cyxstate.json";
     std::string error;
     Check(cyxwiz::SaveFittedPreprocessingState(
-              path.string(), state, false, error),
+              path.string(), state, error),
           "target scaler fixture should save: " + error);
 
     cyxwiz::RegressionTargetTransform transform;
