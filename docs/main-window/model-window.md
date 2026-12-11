@@ -168,7 +168,9 @@ Plot node decision boundary**. **Decision boundary** in Data Studio's
 - **Put it on the canvas as a Plot node** adds a Plot node reading the
   output layer with the tab's settings, selects it and brings CyxWiz Studio
   forward (Ctrl+Z on the canvas undoes it). When a Plot already reads that
-  layer, it is selected instead. After an edit of the graph it is refused
+  layer, or the Output node it is linked into, it is selected instead; a
+  second click before the canvas shows the first Plot adds nothing more.
+  After an edit of the graph it is refused
   until you train again: a Plot added then would draw a model the graph no
   longer makes.
 - Closing the window stops a drawing that is running.

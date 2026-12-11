@@ -135,8 +135,9 @@ To keep it in the graph, click **Put it on the canvas as a Plot node**. A
 Plot node named *Plot: Decision boundary* is added reading the output
 layer, with the tab's settings; it is selected and CyxWiz Studio comes
 forward. **Ctrl+Z** on the canvas undoes it, and training does not read it.
-If a Plot already reads the output layer, that one is selected and nothing
-is added. If you edited the graph after training, it is refused: *The graph
+If a Plot already reads the output layer (or the Output node it is linked
+into), that one is selected and nothing is added; clicking again before the
+new Plot shows on the canvas does not add a second one. If you edited the graph after training, it is refused: *The graph
 on the canvas changed after this model was trained: train it again, then
 put the plot on the canvas.*
 

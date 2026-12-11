@@ -131,8 +131,8 @@ void ModelPanel::DrawBoundaryHeader() {
         }
         if (ImGui::IsItemHovered())
             ui::Tooltip("Adds a Plot node reading the network's output layer, with this view's settings: it draws this "
-                        "boundary on the canvas and is saved with the graph. A Plot already reading that layer is "
-                        "selected instead.");
+                        "boundary on the canvas and is saved with the graph. A Plot already reading that layer (or "
+                        "the Output node it is linked into) is selected instead.");
     }
     if (!boundary_note_.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, boundary_note_failed_ ? t.warning : t.success);

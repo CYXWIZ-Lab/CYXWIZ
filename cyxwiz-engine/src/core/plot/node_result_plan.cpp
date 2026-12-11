@@ -211,7 +211,8 @@ const char* const kCanvasBoundaryChangedRefusal =
     "The graph on the canvas changed after this model was trained: train it again, then put the plot on the canvas.";
 
 CanvasBoundaryPlot DecideCanvasBoundaryPlot(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
-                                            const std::string& model_fingerprint, const std::string& graph_fingerprint) {
+                                            const std::string& model_fingerprint, const std::string& graph_fingerprint,
+                                            const std::vector<int>& plot_pending_after) {
     CanvasBoundaryPlot d;
     if (model_fingerprint.empty() || model_fingerprint != graph_fingerprint) {
         d.message = kCanvasBoundaryChangedRefusal;
@@ -226,7 +227,9 @@ CanvasBoundaryPlot DecideCanvasBoundaryPlot(const std::vector<gui::MLNode>& node
     d.layer_id = output.layer_id;
     d.layer_name = output.layer_name;
     for (const auto& link : links) {
-        if (link.from_node != output.layer_id) continue;
+        // The layer itself, or an Output node: a Plot on either draws the layer.
+        const gui::MLNode* from = Find(nodes, link.from_node);
+        if (link.from_node != output.layer_id && !(from && from->type == gui::NodeType::Output)) continue;
         const auto plot = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& n) {
             return n.id == link.to_node && n.type == gui::NodeType::Plot;
         });
@@ -236,6 +239,12 @@ CanvasBoundaryPlot DecideCanvasBoundaryPlot(const std::vector<gui::MLNode>& node
         d.plot_name = plot->name;
         d.message = "The Plot node \"" + plot->name + "\" already reads \"" + output.layer_name +
                     "\": it is selected on the canvas.";
+        return d;
+    }
+    // Asked a moment ago (a second click before the canvas drew): not twice.
+    if (std::find(plot_pending_after.begin(), plot_pending_after.end(), output.layer_id) != plot_pending_after.end()) {
+        d.action = CanvasBoundaryPlot::Action::Pending;
+        d.message = "A Plot node reading \"" + output.layer_name + "\" is being added: it is selected on the canvas in a moment.";
         return d;
     }
     d.action = CanvasBoundaryPlot::Action::Add;

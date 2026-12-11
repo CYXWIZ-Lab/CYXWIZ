@@ -124,20 +124,24 @@ NetworkOutput PlanNetworkOutput(const std::vector<gui::MLNode>& nodes, const std
 // D-a and D-b): refused when the canvas graph is not the one the model was
 // trained on (`model_fingerprint` against `graph_fingerprint`; a Plot added
 // then would draw a model that is not the graph's) or has no network
-// output; a Plot already reading the output layer is reused (selected, not
-// added twice); else a Plot is added reading the output layer.
+// output; a Plot already reading the output layer, or an Output node (it
+// draws the same layer, as PlanNetworkOutput reads it), is reused (selected,
+// not added twice); a Plot already waiting to be added after the output
+// layer (`plot_pending_after`: the steps a Plot branch is queued after, not
+// on the canvas yet) is Pending; else a Plot is added reading the output layer.
 struct CanvasBoundaryPlot {
-    enum class Action { Refuse, Reuse, Add };
+    enum class Action { Refuse, Reuse, Pending, Add };
     Action action = Action::Refuse;
     int layer_id = -1;
     std::string layer_name;
     int plot_id = -1;  // Reuse: the Plot reading the layer
     std::string plot_name;
-    std::string message;  // Refuse and Reuse: what the user is told
+    std::string message;  // Refuse, Reuse and Pending: what the user is told
 };
 extern const char* const kCanvasBoundaryChangedRefusal;
 CanvasBoundaryPlot DecideCanvasBoundaryPlot(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
-                                            const std::string& model_fingerprint, const std::string& graph_fingerprint);
+                                            const std::string& model_fingerprint, const std::string& graph_fingerprint,
+                                            const std::vector<int>& plot_pending_after);
 
 // `dataset_loaded(name)` says whether a dataset is in memory (Arrow). A
 // Dashboard node reads tables only: it never gets the Images state.

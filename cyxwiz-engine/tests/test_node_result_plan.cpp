@@ -349,30 +349,47 @@ int main() {
         {
             // Put it on the canvas (slice S3, D-a and D-b).
             using Action = CanvasBoundaryPlot::Action;
-            CanvasBoundaryPlot d = DecideCanvasBoundaryPlot(g, l, "trained", "trained");
+            CanvasBoundaryPlot d = DecideCanvasBoundaryPlot(g, l, "trained", "trained", {});
             Check(d.action == Action::Reuse && d.plot_id == 106 && d.layer_id == 104 &&
                       d.message == "The Plot node \"Network boundary\" already reads \"Dense 2\": it is selected on the canvas.",
                   "a Plot already on the output layer is reused: " + d.message);
             auto no_plot = l;
             no_plot.pop_back();  // the Plot's link
-            d = DecideCanvasBoundaryPlot(g, no_plot, "trained", "trained");
+            d = DecideCanvasBoundaryPlot(g, no_plot, "trained", "trained", {});
             Check(d.action == Action::Add && d.layer_id == 104 && d.layer_name == "Dense 2" && d.plot_id == -1,
                   "no Plot on the output layer: one is added reading it");
             auto other_reader = no_plot;
             other_reader.push_back(Link(210, relu, 0, plot_node, 0));  // a Plot on a middle layer is another plot
-            Check(DecideCanvasBoundaryPlot(g, other_reader, "trained", "trained").action == Action::Add,
+            Check(DecideCanvasBoundaryPlot(g, other_reader, "trained", "trained", {}).action == Action::Add,
                   "a Plot on another layer is not reused");
-            d = DecideCanvasBoundaryPlot(g, no_plot, "trained", "edited");
+            d = DecideCanvasBoundaryPlot(g, no_plot, "trained", "edited", {});
             Check(d.action == Action::Refuse &&
                       d.message == "The graph on the canvas changed after this model was trained: train it again, then "
                                    "put the plot on the canvas.",
                   "the canvas changed after training: refused (D-a)");
-            Check(DecideCanvasBoundaryPlot(g, no_plot, "", "").action == Action::Refuse,
+            Check(DecideCanvasBoundaryPlot(g, no_plot, "", "", {}).action == Action::Refuse,
                   "a model without a fingerprint is refused");
             auto no_output = no_plot;
             no_output.erase(no_output.begin() + 4);  // the loss's link: no network output
-            d = DecideCanvasBoundaryPlot(g, no_output, "trained", "trained");
+            d = DecideCanvasBoundaryPlot(g, no_output, "trained", "trained", {});
             Check(d.action == Action::Refuse && d.layer_id == -1 && !d.message.empty(), "no network output: refused");
+            // A second click before the canvas drew the first Plot: not added twice.
+            d = DecideCanvasBoundaryPlot(g, no_plot, "trained", "trained", {104});
+            Check(d.action == Action::Pending && d.plot_id == -1 &&
+                      d.message == "A Plot node reading \"Dense 2\" is being added: it is selected on the canvas in a moment.",
+                  "a Plot waiting to be added after the output layer is not added again: " + d.message);
+            Check(DecideCanvasBoundaryPlot(g, no_plot, "trained", "trained", {103}).action == Action::Add,
+                  "a Plot waiting after another step does not count");
+            // A Plot on an Output node (a relay of the output layer) draws the same boundary.
+            auto relayed_g = g;
+            MLNode relay = Node(108, NodeType::Output, "Output", 1, 1);
+            relayed_g.push_back(relay);
+            auto relayed_l = no_plot;
+            relayed_l.push_back(Link(211, last, 0, relay, 0));
+            relayed_l.push_back(Link(212, relay, 0, plot_node, 0));
+            d = DecideCanvasBoundaryPlot(relayed_g, relayed_l, "trained", "trained", {});
+            Check(d.action == Action::Reuse && d.plot_id == 106 && d.layer_id == 104,
+                  "a Plot on the Output relay is reused: " + d.message);
         }
         {
             // A scaler between the Data Input and the Data Loader: the rows

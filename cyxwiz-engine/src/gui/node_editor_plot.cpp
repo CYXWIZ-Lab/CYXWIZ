@@ -236,11 +236,20 @@ void NodeEditor::PlotNodeInput(int plot_id, int source_id) {
 bool NodeEditor::AddDecisionBoundaryPlot(const std::string& spec_json, const std::string& model_fingerprint,
                                          std::string& message) {
     using Action = cyxwiz::plot::CanvasBoundaryPlot::Action;
-    const auto d = cyxwiz::plot::DecideCanvasBoundaryPlot(nodes_, links_, model_fingerprint, ModelFingerprint(nodes_, links_));
+    // Plots asked for and not on the canvas yet (it adds them when it next draws).
+    std::vector<int> plot_pending_after;
+    for (const auto& request : pending_steps_after_)
+        if (request.branch && request.type == NodeType::Plot) plot_pending_after.push_back(request.after);
+    const auto d = cyxwiz::plot::DecideCanvasBoundaryPlot(nodes_, links_, model_fingerprint, ModelFingerprint(nodes_, links_),
+                                                          plot_pending_after);
     message = d.message;
     if (d.action == Action::Refuse) return false;
     if (d.action == Action::Reuse) {
         FocusNode(d.plot_id, true);  // D-b: selected, framed, Studio forward
+        return true;
+    }
+    if (d.action == Action::Pending) {
+        Raise();  // selected once it is added, as the first click asked
         return true;
     }
     // D-c: added as Data Studio's Keep as Plot node adds one; the new node is
