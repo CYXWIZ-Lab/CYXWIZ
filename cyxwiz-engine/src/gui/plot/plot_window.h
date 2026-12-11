@@ -81,6 +81,10 @@ public:
     PlotImagesView& Images() { return *images_; }
 
     void Render();
+    // The same plot drawn into the current window or child, without its own
+    // window and without the plot-type list (the Model window's Decision
+    // boundary tab, TOFIX134 S3): the header, the plot and the side settings.
+    void RenderEmbedded();
     bool visible = false;
     // Where the window first opens (screen pixels; unset: ImGui's default),
     // so several windows opened together do not cover each other.
@@ -91,6 +95,11 @@ public:
 private:
     void Rebuild();
     void Poll();
+    // What the plot view is drawn with (export name, Python, a boundary's toolbar).
+    PlotView::Options ViewOptions();
+    // The window's contents: the header, the plot-type list (`kinds_list`),
+    // the plot and the settings.
+    void DrawBody(const PlotView::Options& vo, bool kinds_list);
     void DrawKinds();
     // The plot, or the reason there is none (no table).
     void DrawTableArea(const PlotView::Options& vo);

@@ -329,17 +329,21 @@ void PlotWindow::Poll() {
     if (dirty_) Rebuild();
 }
 
-void PlotWindow::Render() {
-    Poll();
-    if (confusion_) confusion_->Render();
+PlotView::Options PlotWindow::ViewOptions() {
     PlotView::Options vo;
     vo.export_name = spec_.title.empty() ? std::string("plot") : spec_.title;
     vo.python_script = [this]() { return PythonScript(); };
-    const bool boundary = spec_.kind == Kind::DecisionBoundary;
-    if (boundary) {
+    if (spec_.kind == Kind::DecisionBoundary) {
         vo.toolbar_left = [this]() { DrawBoundaryViews(); };
         vo.tool_log = false;  // the axes are the model's features: no log scale
     }
+    return vo;
+}
+
+void PlotWindow::Render() {
+    Poll();
+    if (confusion_) confusion_->Render();
+    const PlotView::Options vo = ViewOptions();
     view_.DrawOwnWindow(vo);
     // Pictures are held only while they show.
     if (!visible || !ShowsImages()) images_->Release();
@@ -357,6 +361,20 @@ void PlotWindow::Render() {
         ImGui::End();
         return;
     }
+    DrawBody(vo, true);
+    ImGui::End();
+}
+
+void PlotWindow::RenderEmbedded() {
+    Poll();
+    if (confusion_) confusion_->Render();
+    const PlotView::Options vo = ViewOptions();
+    view_.DrawOwnWindow(vo);
+    if (!ShowsImages()) images_->Release();
+    DrawBody(vo, false);
+}
+
+void PlotWindow::DrawBody(const PlotView::Options& vo, bool kinds_list) {
     const ui::Tokens& t = ui::CurrentTokens();
     const bool images = ShowsImages();
     bool images_changed = false;
@@ -395,17 +413,19 @@ void PlotWindow::Render() {
     const float kinds_w = 190.0f, settings_w = 290.0f;
     const float h = ImGui::GetContentRegionAvail().y;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, t.plot_bg);
-    ImGui::BeginChild("##kinds", ImVec2(kinds_w, h), ImGuiChildFlags_AlwaysUseWindowPadding);
-    DrawKinds();
-    ImGui::EndChild();
-    ImGui::SameLine();
+    if (kinds_list) {
+        ImGui::BeginChild("##kinds", ImVec2(kinds_w, h), ImGuiChildFlags_AlwaysUseWindowPadding);
+        DrawKinds();
+        ImGui::EndChild();
+        ImGui::SameLine();
+    }
     ImGui::BeginChild("##plot", ImVec2(ImGui::GetContentRegionAvail().x - settings_w - ImGui::GetStyle().ItemSpacing.x, h),
                       ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleColor();
     if (images) {
         images_changed |= images_->DrawCentre(spec_);
     } else {
-        if (boundary) {
+        if (spec_.kind == Kind::DecisionBoundary) {
             DrawBoundaryHeading();
         } else {
             ui::FontScope heading(ui::Font::Medium);
@@ -421,7 +441,6 @@ void PlotWindow::Render() {
     if (images) images_changed |= images_->DrawSettings(spec_);
     else DrawSettings();
     ImGui::EndChild();
-    ImGui::End();
     if (images_changed && on_spec_changed) on_spec_changed(spec_);
 }
 
