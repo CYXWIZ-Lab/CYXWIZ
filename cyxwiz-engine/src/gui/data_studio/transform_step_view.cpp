@@ -433,15 +433,15 @@ void TransformStepView::RenderFit(const std::map<std::string, std::string>& para
         return;
     }
     // A linked State wins over a state file (TOFIX253).
-    const ::gui::MLNode* step = nullptr;
-    for (const auto& n : editor_->GetNodes())
-        if (n.id == step_) step = &n;
+    const ::gui::MLNode* step = editor_ ? editor_->FindStep(step_) : nullptr;
     if (step && cyxwiz::StateInputLinked(*step, editor_->GetLinks())) {
         std::string source;
-        for (const auto& link : editor_->GetLinks())
-            if (link.to_node == step_ && link.to_pin == step->inputs.at(cyxwiz::kStatePinIndex).id)
-                for (const auto& n : editor_->GetNodes())
-                    if (n.id == link.from_node) source = n.name;
+        for (const auto& pin : step->inputs) {
+            if (pin.type != ::gui::PinType::State) continue;
+            for (const auto& link : editor_->GetLinks())
+                if (link.to_node == step_ && link.to_pin == pin.id)
+                    if (const ::gui::MLNode* from = editor_->FindStep(link.from_node)) source = from->name;
+        }
         Faint("Uses the fitted values of " + source + " (State link).");
         return;
     }
