@@ -249,6 +249,19 @@ int main() {
                                "axes read real x1 and x2.",
               "real units note: " + m.before_note);
 
+        // The test rows' real units unknown (the predictor does not read
+        // them through a copy of the scaler): the predictor's own rows, on
+        // scaled axes, never the training rows' units mixed with the test's.
+        src.test_raw_rows = nullptr;
+        const Prepared u = PrepareDecisionBoundary(spec, src, settings);
+        Check(u.boundary && u.boundary->scaled_axes && u.boundary->x_label == "x1 (scaled)" &&
+                  u.boundary->rows_in_set == 80 && !u.boundary->points.empty() &&
+                  u.boundary->points[0].x == x1(test, u.boundary->points[0].row) &&
+                  u.boundary->before_note == "The test rows before the scaler could not be read, so the axes show the "
+                                             "values the model sees, labelled scaled.",
+              "no raw test rows: the predictor's rows on scaled axes: " + (u.boundary ? u.boundary->before_note : u.problem));
+        src.test_raw_rows = moons_test;
+
         src.real_units = false;
         src.to_model = nullptr;
         src.before_model = "PCA, fitted on the training rows";

@@ -41,19 +41,37 @@ std::string Param(const gui::MLNode& n, const char* key) {
     return it == n.parameters.end() ? std::string() : it->second;
 }
 
-// The node whose rows reach `node_id` (its first input).
-int RowsInput(int node_id, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+// The node whose rows reach `node_id` (its first input), and which of its
+// outputs they leave (a split's Test rows are its third output, not its first).
+struct RowsFrom {
+    int node = -1;
+    int pin = -1;
+};
+RowsFrom RowsInput(int node_id, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
     const gui::MLNode* n = Find(nodes, node_id);
-    if (!n || n->inputs.empty()) return -1;
+    if (!n || n->inputs.empty()) return {};
     for (const auto& l : links)
-        if (l.to_node == node_id && l.to_pin == n->inputs.front().id) return l.from_node;
-    return -1;
+        if (l.to_node == node_id && l.to_pin == n->inputs.front().id) {
+            const gui::MLNode* from = Find(nodes, l.from_node);
+            return {l.from_node, from ? PinIndex(from->outputs, l.from_pin) : -1};
+        }
+    return {};
 }
 
 bool HasStatePin(const std::vector<gui::NodePin>& pins) {
     for (const auto& pin : pins)
         if (pin.type == gui::PinType::State) return true;
     return false;
+}
+
+// The node whose State output reaches `node`'s State input (-1: none linked).
+int StateSource(const gui::MLNode& node, const std::vector<gui::NodeLink>& links) {
+    for (const auto& pin : node.inputs) {
+        if (pin.type != gui::PinType::State) continue;
+        for (const auto& l : links)
+            if (l.to_node == node.id && l.to_pin == pin.id) return l.from_node;
+    }
+    return -1;
 }
 
 // A Data Input of images (a folder, or a file listing them).
@@ -176,28 +194,49 @@ NodeResultPlan PlanNodeResult(int plot_node_id, const std::vector<gui::MLNode>& 
         // The steps that fit on the trainer's rows (a State output), rows first.
         std::set<int> walked;
         bool adjacent = true;
-        for (int id = RowsInput(feeder->id, nodes, links); id >= 0 && walked.insert(id).second;
-             id = RowsInput(id, nodes, links)) {
-            const gui::MLNode* n = Find(nodes, id);
+        for (RowsFrom at = RowsInput(feeder->id, nodes, links); at.node >= 0 && walked.insert(at.node).second;
+             at = RowsInput(at.node, nodes, links)) {
+            const gui::MLNode* n = Find(nodes, at.node);
             if (!n) break;
             if (!HasStatePin(n->outputs)) {
-                if (plan.model_raw_id < 0) plan.model_raw_id = id;
+                if (plan.model_raw_id < 0) {
+                    plan.model_raw_id = at.node;
+                    plan.model_raw_pin = at.pin;
+                }
                 continue;
             }
             if (plan.model_raw_id >= 0) adjacent = false;
             plan.model_steps.insert(plan.model_steps.begin(), {n->id, n->type, n->name, n->parameters});
         }
         plan.model_steps_adjacent = adjacent;
-        if (!adjacent) plan.model_raw_id = -1;
-        if (plan.test_id >= 0) {
+        if (!adjacent) {
+            plan.model_raw_id = -1;
+            plan.model_raw_pin = -1;
+        }
+        // The test's raw rows: the predictor must read its rows through
+        // Transform Only copies of exactly those steps (each copy's State from
+        // its step, in the same order), right above it, and the rows reaching
+        // the first copy must be raw (no fitted step). Anything else (a Select
+        // Columns between the copy and the predictor, a missing copy) leaves
+        // them unknown: the plot then shows the values the model sees.
+        if (plan.test_id >= 0 && !plan.model_steps.empty() && adjacent) {
             walked.clear();
-            int id = RowsInput(plan.test_id, nodes, links);
-            while (id >= 0 && walked.insert(id).second) {
-                const gui::MLNode* n = Find(nodes, id);
+            std::vector<int> fitted_by;  // the step each copy reads its State from, nearest the predictor first
+            RowsFrom at = RowsInput(plan.test_id, nodes, links);
+            while (at.node >= 0 && walked.insert(at.node).second) {
+                const gui::MLNode* n = Find(nodes, at.node);
                 if (!n || !HasStatePin(n->inputs)) break;
-                id = RowsInput(id, nodes, links);
+                fitted_by.push_back(StateSource(*n, links));
+                at = RowsInput(at.node, nodes, links);
             }
-            plan.test_raw_id = id;
+            bool copies = fitted_by.size() == plan.model_steps.size();
+            for (size_t i = 0; copies && i < fitted_by.size(); ++i)
+                copies = fitted_by[i] == plan.model_steps[plan.model_steps.size() - 1 - i].id;
+            const gui::MLNode* raw = Find(nodes, at.node);
+            if (copies && raw && !HasStatePin(raw->inputs) && !HasStatePin(raw->outputs)) {
+                plan.test_raw_id = at.node;
+                plan.test_raw_pin = at.pin;
+            }
         }
     }
 

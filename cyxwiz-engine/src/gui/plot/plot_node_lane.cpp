@@ -32,7 +32,7 @@ namespace {
 // values, and whether the grid can read real units through them.
 void AddStepsBeforeModel(
     BoundarySource& boundary, const NodeResultPlan& plan, const PipelineExecutor& executor,
-    const std::function<std::shared_ptr<arrow::Table>(int, std::string*, int64_t*)>& result_of) {
+    const std::function<std::shared_ptr<arrow::Table>(int, int, std::string*, int64_t*)>& result_of) {
     if (plan.model_steps.empty()) return;
     const auto facts = executor.GetNodeRunFacts();
     std::vector<BoundaryStep> steps;
@@ -55,12 +55,25 @@ void AddStepsBeforeModel(
         boundary.scaled_reason = reason;
         return;
     }
-    boundary.fit_raw_rows = result_of(plan.model_raw_id, nullptr, nullptr);
+    boundary.fit_raw_rows = result_of(plan.model_raw_id, plan.model_raw_pin, nullptr, nullptr);
     if (!boundary.fit_raw_rows) {
         boundary.scaled_reason = "The rows before " + steps.front().name + " were not kept";
         return;
     }
-    if (plan.test_id >= 0 && plan.test_raw_id >= 0) boundary.test_raw_rows = result_of(plan.test_raw_id, nullptr, nullptr);
+    // The test rows in real units: only when the predictor reads them through
+    // Transform Only copies of the same steps (else they may be other rows,
+    // or rows already scaled).
+    if (plan.test_id >= 0) {
+        if (plan.test_raw_id >= 0) boundary.test_raw_rows = result_of(plan.test_raw_id, plan.test_raw_pin, nullptr, nullptr);
+        if (!boundary.test_raw_rows) {
+            boundary.fit_raw_rows.reset();
+            boundary.scaled_reason = plan.test_raw_id < 0
+                                         ? plan.test_name + " does not read its rows through Transform Only copies of " +
+                                               boundary.steps_word
+                                         : "The test rows before " + boundary.steps_word + " were not kept";
+            return;
+        }
+    }
     boundary.real_units = true;
     boundary.to_model = [steps](const std::vector<std::string>& features, const BoundaryMatrix& rows, BoundaryMatrix& out,
                                 std::string& error) { return ApplyBoundarySteps(steps, features, rows, out, error); };
@@ -382,13 +395,25 @@ void PlotNodeLane::Finish(Entry& e) {
             const auto& models = e.executor->ModelArtifacts();
             auto it = models.find(e.plan.feeder_id);
             const std::string path = it != models.end() ? it->second : std::string();
+            // A node's table: its first output's (NodeResults), or a later
+            // output's (NodePinResults: a split's Test rows).
             const auto& results = e.executor->NodeResults();
-            const auto result_of = [&results](int node_id, std::string* name, int64_t* rows) -> std::shared_ptr<arrow::Table> {
-                const auto r = results.find(node_id);
-                if (r == results.end()) return nullptr;
+            const auto& pin_results = e.executor->NodePinResults();
+            const auto result_of = [&results, &pin_results](int node_id, int pin, std::string* name,
+                                                            int64_t* rows) -> std::shared_ptr<arrow::Table> {
+                std::string result;
+                if (pin >= 1) {
+                    const auto r = pin_results.find({node_id, pin});
+                    if (r == pin_results.end()) return nullptr;
+                    result = r->second;
+                } else {
+                    const auto r = results.find(node_id);
+                    if (r == results.end()) return nullptr;
+                    result = r->second;
+                }
                 int64_t count = 0;
-                auto table = PlotTable(r->second, count);
-                if (name) *name = r->second;
+                auto table = PlotTable(result, count);
+                if (name) *name = result;
                 if (rows) *rows = count;
                 return table;
             };
@@ -410,7 +435,7 @@ void PlotNodeLane::Finish(Entry& e) {
                     table.reset();
                 }
             } else if (!path.empty()) {
-                table = result_of(e.plan.feeder_id, &name, &rows);
+                table = result_of(e.plan.feeder_id, 0, &name, &rows);
                 if (!table) error = e.plan.feeder_name + " gave no rows to plot.";
             }
             if (table) {
@@ -418,9 +443,9 @@ void PlotNodeLane::Finish(Entry& e) {
                 boundary->model_path = path;
                 boundary->model_node = e.plan.feeder_name;
                 boundary->target_column = e.plan.model_target;
-                boundary->fit_rows = result_of(e.plan.feeder_id, nullptr, nullptr);
+                boundary->fit_rows = result_of(e.plan.feeder_id, 0, nullptr, nullptr);
                 if (e.plan.test_id >= 0) {
-                    boundary->test_rows = result_of(e.plan.test_id, &boundary->test_dataset, nullptr);
+                    boundary->test_rows = result_of(e.plan.test_id, 0, &boundary->test_dataset, nullptr);
                     boundary->test_node = e.plan.test_name;
                     boundary->test_prediction_column = e.plan.test_prediction;
                 }

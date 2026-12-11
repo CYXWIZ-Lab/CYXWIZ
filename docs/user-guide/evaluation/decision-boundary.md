@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: evaluation
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 related:
   - plot-node.md
   - model-result-plots.md
@@ -97,6 +97,11 @@ on top as CSV.
   After a step that cannot be undone exactly (such as **PCA** or **Quantile
   Transform**), or another step between them and the model, the axes show
   the values the model sees, labelled *scaled*, and the caption says so.
+  The test rows are drawn in real units only when the Classic Model
+  Predictor reads them straight from *Transform Only* copies of the same
+  steps (each copy's **State** linked from its step); with anything else in
+  between, such as a **Select Columns** after the copy, the axes are scaled
+  too.
 
 The defaults for a new plot (grid points a side, shading, rows on top) are
 in **Preferences > Studio > Plot node decision boundary**; each node's

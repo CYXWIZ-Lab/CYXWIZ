@@ -270,8 +270,15 @@ Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& sou
     bool numeric_labels = false;
     if (!LoadBoundaryModel(source.model_path, source.model_node, model, numeric_labels, p.problem)) return p;
     // Real units: the rows before the fitted steps, and every point the
-    // model is run on goes through the steps first.
-    const bool real = source.real_units && source.to_model && source.fit_raw_rows;
+    // model is run on goes through the steps first. Test rows whose real
+    // units are unknown: the predictor's own rows, on scaled axes (the two
+    // sets must be read in the same units).
+    bool real = source.real_units && source.to_model && source.fit_raw_rows;
+    std::string scaled_reason = source.scaled_reason;
+    if (real && source.test_rows && !source.test_raw_rows) {
+        real = false;
+        if (scaled_reason.empty()) scaled_reason = "The test rows before " + source.steps_word + " could not be read";
+    }
     const auto& fit_table = real ? source.fit_raw_rows : source.fit_rows;
     const auto& test_table = real ? source.test_raw_rows : source.test_rows;
     if (!fit_table) {
@@ -322,7 +329,7 @@ Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& sou
             if (slice) map.caption += " Real units: each grid point goes through " + source.steps_word + " before the model.";
         } else {
             map.scaled_axes = true;
-            map.before_note = source.scaled_reason + ", so the axes show the values the model sees, labelled scaled.";
+            map.before_note = scaled_reason + ", so the axes show the values the model sees, labelled scaled.";
             if (slice) {
                 map.x_label += " (scaled)";
                 map.y_label += " (scaled)";

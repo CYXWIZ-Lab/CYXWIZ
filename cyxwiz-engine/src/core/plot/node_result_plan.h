@@ -44,7 +44,10 @@ struct NodeResultPlan {
     // `model_steps_adjacent`: they sit directly above the trainer, one after
     // the other, so the rows reaching the first (`model_raw_id`'s) are the
     // rows before all of them. `test_raw_id`: the node whose rows reach the
-    // predictor's Transform Only copies (the predictor's input without any).
+    // predictor's Transform Only copies of those steps; -1 when the predictor
+    // does not read its rows through such copies (its rows' real units are
+    // then unknown). The `_pin`s say which output of that node (a split's
+    // Test rows are not its first output).
     struct FittedStep {
         int id = -1;
         gui::NodeType type = gui::NodeType::StandardScaler;
@@ -54,7 +57,9 @@ struct NodeResultPlan {
     std::vector<FittedStep> model_steps;
     bool model_steps_adjacent = false;
     int model_raw_id = -1;
+    int model_raw_pin = -1;
     int test_raw_id = -1;
+    int test_raw_pin = -1;
     // The feeder is a Count / TF-IDF Vectorizer with sparse output (TOFIX134
     // P3, board 19): the Data Studio run cannot make it, so the lane loads the
     // Data Input above (`input_pipeline_json`, or `dataset_name` when loaded)

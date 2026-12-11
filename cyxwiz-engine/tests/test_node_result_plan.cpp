@@ -271,7 +271,43 @@ int main() {
                   p.model_steps[0].parameters.at("columns") == "visits,basket_size",
               "the scaler is the step before the model");
         Check(p.model_steps_adjacent && p.model_raw_id == 60, "the training rows reach the scaler");
-        Check(p.test_id == 65 && p.test_raw_id == 63, "the test rows reach the scaler's copy");
+        Check(p.test_id == 65 && p.test_raw_id == 63 && p.test_raw_pin == 0 && p.model_raw_pin == 0,
+              "the test rows reach the scaler's copy");
+        // A step between the copy and the predictor (Select Columns): the
+        // predictor's rows are already scaled, so their real units are unknown.
+        {
+            auto g2 = g;
+            auto l2 = l;
+            MLNode select = Node(68, NodeType::SelectColumns, "Select Columns", 1, 1);
+            g2.push_back(select);
+            l2[4] = Link(74, apply, 0, select, 0);
+            l2.push_back(Link(78, select, 0, predictor, 0));
+            p = PlanNodeResult(66, g2, l2, none_loaded);
+            Check(p.test_id == 65 && p.test_raw_id == -1, "a step between the copy and the predictor: no raw test rows");
+            // A copy without the scaler's State: not the model's step.
+            l2 = l;
+            l2.erase(l2.begin() + 3);
+            p = PlanNodeResult(66, g, l2, none_loaded);
+            Check(p.test_id == 65 && p.test_raw_id == -1, "a copy that reads no State from the scaler: no raw test rows");
+        }
+        // One split that runs outside training (Time Series Split): Train (its
+        // first output) to the scaler, Test (its third) to the copy. The raw
+        // test rows are the split's Test rows, not its first output's (the
+        // training rows).
+        {
+            MLNode data = Node(80, NodeType::DataInput, "Rows", 0, 1);
+            data.parameters["file_path"] = "segments.csv";
+            MLNode ts_split = Node(81, NodeType::TimeSeriesSplit, "Time Series Split", 1, 3);
+            auto g2 = g;
+            g2.push_back(data);
+            g2.push_back(ts_split);
+            std::vector<NodeLink> l2 = {Link(90, data, 0, ts_split, 0), Link(91, ts_split, 0, scaler, 0), Link(71, scaler, 0, svm, 0),
+                                        Link(92, ts_split, 2, apply, 0), Link(73, scaler, 1, apply, 1), Link(74, apply, 0, predictor, 0),
+                                        Link(75, svm, 1, predictor, 1), Link(76, svm, 1, model_plot, 0)};
+            p = PlanNodeResult(66, g2, l2, none_loaded);
+            Check(p.test_id == 65 && p.model_raw_id == 81 && p.model_raw_pin == 0, "the training rows: the split's first output");
+            Check(p.test_raw_id == 81 && p.test_raw_pin == 2, "the test rows: the split's Test output, not its Train output");
+        }
         // Another step between the scaler and the model: not adjacent.
         MLNode between = Node(67, NodeType::FilterRows, "Filter Rows", 1, 1);
         g.push_back(between);
