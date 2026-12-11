@@ -2,6 +2,7 @@
 #include "batch_uploads.h"
 #include "classification_decision.h"
 #include "class_label_range.h"
+#include "normalize_divisor.h"
 #include "cyxwiz/portable_random.h"
 #include <cyxwiz/error_codes.h>
 #include <spdlog/spdlog.h>
@@ -379,7 +380,7 @@ const std::vector<size_t>& AudioDatasetBatcher::Part(BatcherPhase phase) const {
 
 void AudioDatasetBatcher::SetNormalization(float mean, float std_dev) {
     norm_mean_ = mean;
-    norm_std_ = (std_dev > 0.0f) ? std_dev : 1.0f;
+    norm_std_ = NormalizeDivisor(std_dev);
     do_normalize_ = true;
 }
 

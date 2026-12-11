@@ -1,4 +1,5 @@
 #include "oracle/oracle_test.h"
+#include "core/model_input_normalization.h"
 #include "core/prefetch_batcher.h"
 #include "core/sparse_feature_dataset.h"
 #include "core/sparse_feature_dataset_batcher.h"
@@ -118,6 +119,26 @@ void TestDenseBatchAndLabelModes() {
     data = batch.data.ReadData<float>();
     CheckNear(data[0], 0.0f, "nonzero normalization mismatch");
     CheckNear(data[1], -0.5f, "implicit zero normalization mismatch");
+
+    // A std of 0: divided by 1, the mean still subtracted, as the helper
+    // that scales raw rows outside training does (normalize_divisor.h).
+    cyxwiz::SparseFeatureDatasetBatcher raw_rows(dataset, 2, false, 1.0f, true);
+    const auto raw_batch = raw_rows.GetNextBatch();
+    cyxwiz::GraphPreprocessingConfig std_zero;
+    std_zero.has_normalization = true;
+    std_zero.norm_mean = 1.0f;
+    std_zero.norm_std = 0.0f;
+    const cyxwiz::Tensor want = cyxwiz::NormalizeModelInput(raw_batch.data, std_zero, {4});
+    batcher.SetNormalization(1.0f, 0.0f);
+    batcher.Reset();
+    batch = batcher.GetNextBatch();
+    data = batch.data.ReadData<float>();
+    const float* want_data = want.ReadData<float>();
+    Check(batch.data.NumElements() == want.NumElements(), "std 0: the same rows");
+    for (size_t i = 0; i < want.NumElements(); ++i)
+        CheckNear(data[i], want_data[i], "std 0: the sparse batcher and the helper scale alike");
+    CheckNear(data[0], 0.0f, "std 0: (1 - 1) / 1");
+    CheckNear(data[1], -1.0f, "std 0: (0 - 1) / 1");
 
     cyxwiz::SparseFeatureDatasetBatcher sparse_output(
         dataset, 2, false, 1.0f, true);

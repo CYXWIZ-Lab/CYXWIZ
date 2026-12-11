@@ -108,6 +108,33 @@ void CheckTyped() {
     CheckParity(*set.test, config.preprocessing, "typed values, the test part");
 }
 
+// A typed std of 0 reaching the batchers (a model saved before Compile refused
+// it): the Arrow and Parquet batchers and the helper scale alike.
+void CheckStdZero() {
+    TrainingConfiguration config = Config();
+    config.preprocessing.norm_statistics = "same";
+    config.preprocessing.norm_mean = 40.0f;
+    config.preprocessing.norm_std = 0.0f;
+    auto set = BuildArrowTrainingBatchers(config, Rows(), "label", 8);
+    CheckParity(*set.train, config.preprocessing, "std 0, the Arrow batcher");
+    const auto path = std::filesystem::temp_directory_path() / "cyxwiz_model_input_std_zero.parquet";
+    {
+        auto output = arrow::io::FileOutputStream::Open(path.string());
+        Check(output.ok() && parquet::arrow::WriteTable(*Rows()->GetArrowTable(), arrow::default_memory_pool(),
+                                                        *output, 8).ok(),
+              "the std 0 Parquet file is written");
+        (void)(*output)->Close();
+    }
+    {
+        auto disk = BuildParquetTrainingBatchers(config, ParquetBackedDataset::Open(path.string(), "std_zero_disk"),
+                                                 "label", 8);
+        Check(disk.parquet_train != nullptr, "the Parquet batchers are built");
+        CheckParity(*disk.parquet_train, config.preprocessing, "std 0, the Parquet batcher");
+    }
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
 void CheckMeasuredAndKept() {
     TrainingConfiguration config = Config();
     config.preprocessing.norm_statistics = "training";
@@ -143,12 +170,16 @@ void CheckRules() {
     const Tensor same = NormalizeModelInput(rows, none, {2});
     Check(same.ReadData<float>()[1] == static_cast<float>(X2(1)), "no Normalize: the rows as they are");
 
+    // A std it cannot divide by divides by 1, the mean still subtracted
+    // (normalize_divisor.h): a constant feature becomes 0.
     GraphPreprocessingConfig flat;
     flat.has_normalization = true;
     flat.norm_mean = 5.0f;
-    flat.norm_std = 0.0f;
-    Check(NormalizeModelInput(rows, flat, {2}).ReadData<float>()[0] == static_cast<float>(X1(1)),
-          "a std of 0 leaves the rows as they are");
+    for (const float sd : {0.0f, -2.0f}) {
+        flat.norm_std = sd;
+        Check(NormalizeModelInput(rows, flat, {2}).ReadData<float>()[0] == static_cast<float>(X1(1)) - 5.0f,
+              "a std of " + std::to_string(sd) + " divides by 1, the mean still subtracted");
+    }
 
     // One value per channel on [H, W, C] inputs, the channel last.
     GraphPreprocessingConfig image;
@@ -162,6 +193,12 @@ void CheckRules() {
     Check(std::fabs(v[0] + 2.0f) < 1e-6f && std::fabs(v[1] + 2.0f) < 1e-6f && std::fabs(v[2] + 3.0f) < 1e-6f &&
               std::fabs(v[3] + 2.0f) < 1e-6f && std::fabs(v[11] - 7.0f) < 1e-5f,
           "per channel: (0 - 0.5) / 0.25, (0 - 0.4) / 0.2, (1 - 0.3) / 0.1");
+    // A channel whose std is 0: divided by 1, its mean still subtracted.
+    image.norm_channel_std = {0.25f, 0.0f, 0.1f};
+    const float* g = NormalizeModelInput(Tensor({2, 6}, pixels.data()), image, {1, 2, 3}).ReadData<float>();
+    Check(std::fabs(g[1] + 0.4f) < 1e-6f && std::fabs(g[4] + 0.4f) < 1e-6f && std::fabs(g[0] + 2.0f) < 1e-6f,
+          "per channel, a std of 0: (0 - 0.4) / 1");
+    image.norm_channel_std = {0.25f, 0.2f, 0.1f};
     // Without an image-shaped input, channel values do not apply: the one pair.
     image.norm_mean = 1.0f;
     image.norm_std = 2.0f;
@@ -225,6 +262,7 @@ int main() {
         CheckTyped();
         CheckMeasuredAndKept();
         CheckRules();
+        CheckStdZero();
         CheckFeatureNames();
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << "\n";

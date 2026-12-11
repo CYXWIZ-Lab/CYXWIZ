@@ -9,6 +9,7 @@
 #include "class_balance.h"
 #include "data_budget.h"
 #include "device_data_budget.h"
+#include "normalize_divisor.h"
 #include "cyxwiz/portable_random.h"
 
 #include <arrayfire.h>
@@ -725,7 +726,7 @@ size_t ArrowDatasetBatcher::GetNumBatches() const {
 void ArrowDatasetBatcher::SetNormalization(float mean, float std) {
     normalize_ = true;
     norm_mean_ = mean;
-    norm_std_ = std;
+    norm_std_ = NormalizeDivisor(std);
     DropResidentFeatures();
 }
 
@@ -775,7 +776,7 @@ void ArrowDatasetBatcher::GatherFeatures(const std::shared_ptr<arrow::Table>& ta
 }
 
 void ArrowDatasetBatcher::NormalizeInPlace(std::vector<float>& values) const {
-    if (!normalize_ || norm_std_ == 0.0f) return;
+    if (!normalize_) return;
     for (float& val : values) val = (val - norm_mean_) / norm_std_;
 }
 

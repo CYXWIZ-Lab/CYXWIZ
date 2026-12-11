@@ -3,6 +3,7 @@
 #include "device_data_budget.h"
 #include "class_label_range.h"
 #include "image_channel_stats.h"
+#include "normalize_divisor.h"
 #include "cyxwiz/portable_random.h"
 #include <arrayfire.h>
 #include <spdlog/spdlog.h>
@@ -301,16 +302,14 @@ size_t ImageDatasetBatcher::GetNumSamples() const {
 void ImageDatasetBatcher::SetNormalization(float mean, float std_dev) {
     augmentation_.normalize = true;
     augmentation_.mean = mean;
-    augmentation_.std_dev = (std_dev > 0.0f) ? std_dev : 1.0f;
+    augmentation_.std_dev = NormalizeDivisor(std_dev);
 }
 
 void ImageDatasetBatcher::SetChannelNormalization(const std::vector<float>& mean, const std::vector<float>& std_dev) {
     augmentation_.normalize = true;
     augmentation_.channel_mean = mean;
     augmentation_.channel_std = std_dev;
-    // As SetNormalization: a std that cannot divide leaves the channel unscaled.
-    for (float& s : augmentation_.channel_std)
-        if (!std::isfinite(s) || !(s > 0.0f)) s = 1.0f;
+    for (float& s : augmentation_.channel_std) s = NormalizeDivisor(s);
 }
 
 void ImageDatasetBatcher::SetImageTransforms(const image::ImageAugmentation& compiled) {

@@ -7147,7 +7147,16 @@ static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration
     if (!error.empty()) return issue(IssueLevel::Error, error);
     const auto it = node.parameters.find("statistics");
     pre.norm_statistics = it == node.parameters.end() || it->second.empty() ? "same" : it->second;
-    if (pre.norm_statistics == "same") return;
+    if (pre.norm_statistics == "same") {
+        // Every value is divided by the std (PyTorch's Normalize refuses a 0 too).
+        if (!(pre.norm_std > 0.0f)) {
+            char value[32];
+            std::snprintf(value, sizeof(value), "%g", pre.norm_std);
+            issue(IssueLevel::Error, std::string("Std is ") + value +
+                                         ": Normalize divides every value by the std, so it must be greater than 0.");
+        }
+        return;
+    }
     if (pre.norm_statistics != "per_channel" && pre.norm_statistics != "imagenet" && pre.norm_statistics != "training")
         return issue(IssueLevel::Error, "statistics must be same, per_channel, imagenet or training");
     if (pre.norm_statistics == "training") {

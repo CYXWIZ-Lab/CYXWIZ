@@ -9,10 +9,11 @@
 // and keeps with the model (normalize_from_training.h). The batchers keep
 // their own per-batch loop; test_model_input_normalization ties the two.
 //
-// The batchers' rules: no Normalize leaves the rows as they are; a std of 0
-// leaves them as they are; one value per channel only with channel values
-// and an image-shaped input ([H, W, C], the channel last), else one pair for
-// every value.
+// The batchers' rules: no Normalize leaves the rows as they are; a std it
+// cannot divide by (0 or below) divides by 1, the mean still subtracted
+// (NormalizeDivisor, normalize_divisor.h); one value per channel only with
+// channel values and an image-shaped input ([H, W, C], the channel last),
+// else one pair for every value.
 
 #include "graph_compiler.h"
 

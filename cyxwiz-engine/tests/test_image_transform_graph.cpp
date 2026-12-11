@@ -535,6 +535,11 @@ void CheckCompiler() {
     CheckRefused({kResize, {gui::NodeType::Normalize, "Normalize", {{"statistics", "per_channel"},
                                                                     {"channel_mean", "0.5,0.5,0.5"}, {"channel_std", "0.2,0,0.2"}}}},
                  "Normalize", "Std G is 0", "a std of 0");
+    // A typed std of 0 or below: every value is divided by it.
+    CheckRefused({kResize, {gui::NodeType::Normalize, "Normalize", {{"mean", "0.5"}, {"std", "0"}}}},
+                 "Normalize", "Std is 0: Normalize divides every value by the std", "a typed std of 0");
+    CheckRefused({kResize, {gui::NodeType::Normalize, "Normalize", {{"statistics", "same"}, {"std", "-0.5"}}}},
+                 "Normalize", "Std is -0.5", "a typed std below 0");
     CheckRefused({kResize, {gui::NodeType::Normalize, "Normalize", {{"statistics", "per_channel"}}}},
                  "Normalize", "a mean and a std for each channel", "per channel without values");
     CheckRefused({kResize, {gui::NodeType::Grayscale, "Gray", {}},

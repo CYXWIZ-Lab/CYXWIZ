@@ -2,6 +2,7 @@
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/image_dataset_batcher.h"
 #include "../src/core/image_utils.h"
+#include "../src/core/model_input_normalization.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -581,6 +583,86 @@ void TestAudioBatcher(const fs::path& root) {
 
 } // namespace
 
+// Normalize's one rule for a std of 0 (normalize_divisor.h): the image and
+// audio batchers divide by 1 and still subtract the mean, as the helper that
+// scales raw rows outside training (model_input_normalization.h) does.
+void CheckScaledAlike(const std::optional<cyxwiz::Batch>& got, const cyxwiz::Tensor& want, const std::string& what) {
+    Check(got && got->data.NumElements() == want.NumElements() && want.NumElements() > 0, what + ": the same rows");
+    const float* g = got->data.ReadData<float>();
+    const float* w = want.ReadData<float>();
+    for (size_t i = 0; i < want.NumElements(); ++i)
+        Check(std::fabs(g[i] - w[i]) <= 1e-5f * std::max(1.0f, std::fabs(w[i])),
+              what + ": value " + std::to_string(i) + " is " + std::to_string(g[i]) + ", the helper gives " +
+                  std::to_string(w[i]));
+}
+
+void TestNormalizeStdZero(const fs::path& root) {
+    const auto image_root = root / "std_zero_images";
+    for (int i = 0; i < 2; ++i) {
+        WriteBmp24(image_root / "class_a" / ("a" + std::to_string(i) + ".bmp"), 200, static_cast<uint8_t>(i * 40), 10);
+        WriteBmp24(image_root / "class_b" / ("b" + std::to_string(i) + ".bmp"), 10, static_cast<uint8_t>(i * 40), 200);
+    }
+    cyxwiz::DataRegistry::ImageDatasetEntry entry;
+    entry.folder_path = image_root.string();
+    entry.layout = 0;
+    entry.num_images = 4;
+    entry.num_classes = 2;
+    cyxwiz::ImagePreprocessingConfig preprocessing;
+    preprocessing.resize_mode = cyxwiz::ResizeMode::Exact;
+    preprocessing.target_width = 2;
+    preprocessing.target_height = 2;
+    const auto images = cyxwiz::PrepareImageSet(entry, cyxwiz::PreparedImageSpecFrom(preprocessing)).set;
+    Check(images != nullptr, "the std 0 images are prepared");
+    const cyxwiz::SampleSplitSettings all_train{1.0f, 0.0f, 0.0f, false, 7};
+    const std::vector<size_t> items = {0, 1, 2, 3};
+    cyxwiz::ImageDatasetBatcher raw(images, 4, all_train, false, 7);
+    const auto raw_batch = raw.GetSourceSamples(items);
+    Check(raw_batch.has_value(), "the images are read raw");
+
+    cyxwiz::GraphPreprocessingConfig flat;
+    flat.has_normalization = true;
+    flat.norm_mean = 0.5f;
+    flat.norm_std = 0.0f;
+    cyxwiz::ImageDatasetBatcher one_pair(images, 4, all_train, false, 7);
+    one_pair.SetNormalization(flat.norm_mean, flat.norm_std);
+    CheckScaledAlike(one_pair.GetSourceSamples(items), cyxwiz::NormalizeModelInput(raw_batch->data, flat, {2, 2, 3}),
+                     "images, std 0");
+
+    cyxwiz::GraphPreprocessingConfig channels;
+    channels.has_normalization = true;
+    channels.norm_channel_mean = {0.1f, 0.2f, 0.3f};
+    channels.norm_channel_std = {0.5f, 0.0f, 2.0f};
+    cyxwiz::ImageDatasetBatcher per_channel(images, 4, all_train, false, 7);
+    per_channel.SetChannelNormalization(channels.norm_channel_mean, channels.norm_channel_std);
+    CheckScaledAlike(per_channel.GetSourceSamples(items),
+                     cyxwiz::NormalizeModelInput(raw_batch->data, channels, {2, 2, 3}), "images, a channel's std 0");
+
+    const auto audio_root = root / "std_zero_audio";
+    WriteMonoWav16(audio_root / "class_a" / "a0.wav", MakeWave(0), 8000);
+    WriteMonoWav16(audio_root / "class_b" / "b0.wav", MakeWave(2), 8000);
+    cyxwiz::DataRegistry::AudioDatasetEntry clips;
+    clips.folder_path = audio_root.string();
+    clips.labeled_subdirs = true;
+    clips.target_sr = 8000;
+    clips.max_duration = 0.016f;
+    clips.num_samples = 2;
+    clips.num_classes = 2;
+    cyxwiz::AudioPreprocessingConfig features;
+    features.has_feature_node = true;
+    features.feature_type = cyxwiz::AudioFeatureType::Spectrogram;
+    features.n_fft = 16;
+    features.hop_length = 8;
+    const cyxwiz::SampleSplitSettings all_clips{1.0f, 0.0f, 0.0f, false, 19};
+    cyxwiz::AudioDatasetBatcher raw_audio(clips, features, 2, all_clips, false, 0, 19);
+    const auto raw_clips = raw_audio.GetSourceSamples({0, 1});
+    Check(raw_clips.has_value(), "the clips are read raw");
+    flat.norm_mean = 0.25f;
+    cyxwiz::AudioDatasetBatcher audio(clips, features, 2, all_clips, false, 0, 19);
+    audio.SetNormalization(flat.norm_mean, flat.norm_std);
+    CheckScaledAlike(audio.GetSourceSamples({0, 1}), cyxwiz::NormalizeModelInput(raw_clips->data, flat, {}),
+                     "audio, std 0");
+}
+
 int main() {
     if (!cyxwiz::test::BeginOracleTest("test_modality_batcher_drop_last")) return 1;
     const auto root = fs::temp_directory_path() /
@@ -593,6 +675,7 @@ int main() {
     TestGrayscaleImages(root);
     TestAudioBatcher(root);
     TestAudioUnreadableClips(root);
+    TestNormalizeStdZero(root);
 
     fs::remove_all(root);
     std::cout << "Image/audio batch-boundary and seed contracts passed\n";

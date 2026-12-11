@@ -1,5 +1,6 @@
 #include "dataset_batcher.h"
 #include "batch_uploads.h"
+#include "normalize_divisor.h"
 #include "annotation_manager.h"
 #include "../preprocessing/preprocessing_config.h"
 #include "../preprocessing/statistics_calculator.h"
@@ -229,7 +230,7 @@ void DatasetBatcher::SetOneHotEncoding(size_t num_classes) {
 void DatasetBatcher::SetLegacyNormalization(float mean, float std) {
     normalize_ = true;
     norm_mean_ = mean;
-    norm_std_ = std;
+    norm_std_ = NormalizeDivisor(std);
 }
 
 void DatasetBatcher::SetLegacyOneHotEncoding(size_t num_classes) {
@@ -278,10 +279,6 @@ Tensor DatasetBatcher::LabelsToTensor(const std::vector<int>& labels) {
 }
 
 void DatasetBatcher::NormalizeData(std::vector<float>& data) {
-    if (norm_std_ == 0.0f) {
-        norm_std_ = 1.0f; // Avoid division by zero
-    }
-
     for (float& val : data) {
         val = (val - norm_mean_) / norm_std_;
     }

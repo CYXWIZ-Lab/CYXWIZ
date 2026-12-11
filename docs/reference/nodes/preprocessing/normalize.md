@@ -44,7 +44,7 @@ Each value becomes (x - mean) / std. Statistics: from the training rows (measure
 | Statistics | `statistics` | Choice | `training` | `same` (Same for every channel), `per_channel` (Per channel), `imagenet` (ImageNet), `training` (From the training rows) | The run | training: measured at the start of every run on the training part of the split only, then used unchanged for validation, test and the trained model (not for sparse features or sequence batches: Compile refuses them; batches that cannot be read back row by row stop the run before the first epoch); same: one typed mean and std for every value (tables, audio, images); per_channel: one typed pair per image channel; imagenet: torchvision's ImageNet values. |
 | Per | `per` | Choice | `one` | `one` (One value), `channel` (Each channel) | The run | From the training rows: one mean and std over every value, or one pair for each image channel. |
 | Mean | `mean` | Number | `0.0` |   | The run | Mean subtracted from each feature. |
-| Std | `std` | Number | `1.0` | `>0` | The run | Positive standard deviation used to scale each feature. |
+| Std | `std` | Number | `1.0` | `>0` | The run | Standard deviation each value is divided by, above 0; Compile refuses 0 or below. |
 | Channel means | `channel_mean` | One number per channel | (empty) |   | The run | Per channel: the mean of each image channel. |
 | Channel stds | `channel_std` | One number per channel | (empty) | `>0` | The run | Per channel: the std of each image channel, each above 0. |
 | Statistics source | `statistics_source` | Text | (empty) |   | The run | Per channel: where the values came from (Data Studio's Use in Normalize writes it) |
@@ -125,9 +125,16 @@ numbers:
   split ([Profile](../../../user-guide/data-studio/profile.md)).
 - The compiler refuses Per channel, ImageNet and *Each channel* on data
   that is not images, a count of rows that does not match the channels,
-  ImageNet on images that are not RGB, and a std that is not above 0.
-  ImageNet adds an Info note: for training from scratch, the data's own
-  statistics centre it better.
+  ImageNet on images that are not RGB, and a std that is not above 0
+  (the typed **Std** of Same for every channel, or a channel's). ImageNet
+  adds an Info note: for training from scratch, the data's own statistics
+  centre it better.
+- A std of 0 cannot be measured either: when every training value is the
+  same the run stops before the first epoch and says so. A std that still
+  reaches the data (a model saved before these checks) divides by 1: the
+  mean is still subtracted, so a constant feature becomes 0, as
+  scikit-learn's StandardScaler treats it. Training, Run Test, Feature
+  Importance and the decision boundary all follow this one rule.
 - The Compile popup's setup list and the **As compiled** card show the
   values used.
 

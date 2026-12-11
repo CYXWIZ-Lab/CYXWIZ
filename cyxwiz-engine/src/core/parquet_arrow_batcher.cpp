@@ -4,6 +4,7 @@
 #include "label_column_resolver.h"
 #include "class_label_range.h"
 #include "missing_values.h"
+#include "normalize_divisor.h"
 #include "feature_column_gather.h"
 #include "class_balance.h"
 #include "split_partitioning.h"
@@ -748,7 +749,7 @@ size_t ParquetArrowBatcher::GetNumBatches() const {
 void ParquetArrowBatcher::SetNormalization(float mean, float std_dev) {
     normalize_ = true;
     norm_mean_ = mean;
-    norm_std_ = (std_dev != 0.0f) ? std_dev : 1.0f;
+    norm_std_ = NormalizeDivisor(std_dev);
 }
 
 void ParquetArrowBatcher::SetOneHotEncoding(size_t num_classes) {
@@ -997,7 +998,7 @@ void ParquetArrowBatcher::FinishBatch(Batch& batch, size_t rows_filled, std::vec
                                       const std::vector<float>& batch_labels_float) const {
     const size_t regression_target_width = std::max<size_t>(1, label_col_indices_.size());
     // Apply normalization in place if enabled
-    if (normalize_ && norm_std_ != 0.0f) {
+    if (normalize_) {
         const size_t n = rows_filled * num_features_;
         for (size_t i = 0; i < n; ++i) {
             batch_data[i] = (batch_data[i] - norm_mean_) / norm_std_;

@@ -2,6 +2,7 @@
 #include "batch_uploads.h"
 #include "split_partitioning.h"
 #include "class_label_range.h"
+#include "normalize_divisor.h"
 
 #include "materialization_memory_guard.h"
 #include "cyxwiz/portable_random.h"
@@ -568,14 +569,13 @@ size_t SparseFeatureDatasetBatcher::GetNumBatches() const {
 void SparseFeatureDatasetBatcher::SetNormalization(
     float mean,
     float std_dev) {
-    if (!std::isfinite(mean) || !std::isfinite(std_dev) || std_dev == 0.0f) {
+    if (!std::isfinite(mean)) {
         throw std::invalid_argument(
-            "SparseFeatureDatasetBatcher normalization requires finite mean "
-            "and nonzero finite standard deviation");
+            "SparseFeatureDatasetBatcher normalization requires a finite mean");
     }
     normalize_ = true;
     norm_mean_ = mean;
-    norm_std_ = std_dev;
+    norm_std_ = NormalizeDivisor(std_dev);
     if (sparse_feature_output_ && norm_mean_ != 0.0f) {
         sparse_feature_output_ = false;
         ValidateDenseBatchMemory(std::min(batch_size_, indices_.size()));
