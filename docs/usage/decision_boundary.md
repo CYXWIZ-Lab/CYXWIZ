@@ -3,7 +3,8 @@
 A hands-on tour of the **Decision boundary** plot with the example graph
 `examples/cyxgraph/decision_boundary/decision_boundary.cyxgraph`, and of a
 network trained in the Engine with `decision_boundary_mlp.cyxgraph`
-([section 7](#7-the-network-graph)). For every
+([section 7](#7-the-network-graph)) and in the Model window
+([section 8](#8-the-model-window)). For every
 setting and message, see
 [Draw a classifier's decision boundary](../user-guide/evaluation/decision-boundary.md).
 
@@ -152,3 +153,22 @@ Moons, test rows ----> Data Split (Test)          | labels     -> Dense 16 (seco
 - **Link the Plot to Dense 16 instead**: it is refused, *Dense 16 is a middle
   layer*, with **Plot the output layer**; a **Projector** shows how a middle
   layer places the rows.
+
+## 8. The Model window
+
+With `decision_boundary_mlp.cyxgraph` trained and tested:
+
+- **Tools > Evaluation > Decision Boundary** opens the Model window on
+  **Decision boundary**: the same map as **Network boundary**, *80 test
+  rows · 4 wrong · accuracy 95.0%*, with its own view, shading and grid on
+  the right. **Decision boundary** under Data Studio's **Results > Test**
+  opens the same tab.
+- Delete the **Network boundary** Plot node, then click **Put it on the
+  canvas as a Plot node**: *Plot: Decision boundary* is added below
+  **Output layer** (the Dense 2 the loss reads), selected, with the tab's
+  settings.
+  **Ctrl+Z** on the canvas takes it away again.
+- Click it again while a Plot reads the output layer: that Plot is selected
+  and nothing is added.
+- Change a Dense layer's units: the banner says the graph changed, and
+  **Put it on the canvas** is refused until you train again.

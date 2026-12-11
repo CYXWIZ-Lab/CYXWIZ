@@ -1,23 +1,25 @@
 ---
 title: The Model window
-description: The Tools > Model window and its five tabs, Summary, Learning rate, Explain, Health and Projector, with what each figure means.
+description: The Tools > Model window and its six tabs, Summary, Learning rate, Explain, Health, Projector and Decision boundary, with what each figure means.
 type: reference
 area: evaluation
 audience: user
 status: experimental
 since: 1.0.8
 owner: evaluation
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-11
 related:
   - ../user-guide/evaluation/test-results.md
   - ../user-guide/evaluation/feature-importance.md
+  - ../user-guide/evaluation/decision-boundary.md
   - training-dashboard.md
 redirect_from:
   - ../usage/model_tools.md
 ---
 
-**Tools > Model** opens one window about the graph's model, with five tabs.
-Each item of the **Tools > Model** menu opens the window on its tab.
+**Tools > Model** opens one window about the graph's model, with six tabs.
+Each item of the **Tools > Model** menu opens the window on its tab;
+**Tools > Evaluation > Decision Boundary** opens it on Decision boundary.
 
 | Tab | What it answers | Menu items |
 | --- | --- | --- |
@@ -26,6 +28,7 @@ Each item of the **Tools > Model** menu opens the window on its tab.
 | Explain | Which pixels made the model say what it said, for one test row | Grad-CAM Visualization, Saliency Maps |
 | Health | Whether each layer is still learning: weight size, gradient size, dead units | Training Health |
 | Projector | How a layer's features group the test rows (PCA, t-SNE, UMAP) | Embedding Projector |
+| Decision boundary | Which class the trained network predicts where, over two of its input columns, with the test rows on top | Decision Boundary (Tools > Evaluation) |
 
 How good the trained model is lives in Data Studio's **Results > Test**
 (see [Read test results](../user-guide/evaluation/test-results.md)).
@@ -138,6 +141,41 @@ the example, Dense 128 under PCA: the first two components explain 19.6 %
 and 17.7 %. **Send to Projection tab** opens the features in Data Studio's
 Explore > Projection (see
 [Dimensionality reduction](../user-guide/data-studio/dimensionality-reduction.md)).
+
+## Decision boundary
+
+The trained network's decision boundary: the class it predicts over a grid
+of two of its input columns, with the rows of its last test on top and the
+wrong ones ringed. It is what a Plot node on the network's output layer
+draws, with the same view, shading, X and Y, grid and rows on top on the
+right (see
+[Draw a classifier's decision boundary](../user-guide/evaluation/decision-boundary.md#from-the-model-window)).
+Its settings belong to the window and start from **Preferences > Studio >
+Plot node decision boundary**. **Decision boundary** in Data Studio's
+**Results > Test** opens it too.
+
+- It reads the graph on the canvas: its output layer (the layer linked into
+  the loss, or into **Output**) and the model trained from it. It looks
+  again twice a second while it shows; **Refresh** reads the model and its
+  rows again.
+- The banners are the Plot node's: *Not trained yet* with **Train**, *The
+  graph changed after this model was trained* with **Train again**, *No
+  test rows yet* with **Run Test**.
+- While Train runs, the tab waits; the new model is drawn when it ends.
+- An image model or metric learning is refused with **Open the Projector
+  tab**. A regressor, a sequence model, a model with several inputs, sparse
+  rows or fewer than two input columns are refused with the reason.
+- **Put it on the canvas as a Plot node** adds a Plot node reading the
+  output layer with the tab's settings, selects it and brings CyxWiz Studio
+  forward (Ctrl+Z on the canvas undoes it). When a Plot already reads that
+  layer, it is selected instead. After an edit of the graph it is refused
+  until you train again: a Plot added then would draw a model the graph no
+  longer makes.
+- Closing the window stops a drawing that is running.
+
+With `examples/cyxgraph/decision_boundary/decision_boundary_mlp.cyxgraph`
+trained and tested, the tab reads *80 test rows · 4 wrong · accuracy
+95.0%*, the test's own figures.
 
 ## From Python
 

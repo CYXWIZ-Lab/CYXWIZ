@@ -121,6 +121,25 @@ trains a Dense 16 - ReLU - Dense 16 - ReLU - Dense 2 network on the two
 moons with Normalize *From the training rows*: see
 [the walk-through](../../usage/decision_boundary.md#7-the-network-graph).
 
+## From the Model window
+
+**Tools > Evaluation > Decision Boundary** (or **Decision boundary** in
+Data Studio's **Results > Test**) opens the Model window on its **Decision
+boundary** tab: the boundary of the graph's trained network without a Plot
+node. It reads the canvas graph's output layer and the active model, and
+draws what a Plot node on that layer draws, with the same banners, settings
+and refusals; an image model or metric learning offers **Open the Projector
+tab** instead. See [The Model window](../../main-window/model-window.md#decision-boundary).
+
+To keep it in the graph, click **Put it on the canvas as a Plot node**. A
+Plot node named *Plot: Decision boundary* is added reading the output
+layer, with the tab's settings; it is selected and CyxWiz Studio comes
+forward. **Ctrl+Z** on the canvas undoes it, and training does not read it.
+If a Plot already reads the output layer, that one is selected and nothing
+is added. If you edited the graph after training, it is refused: *The graph
+on the canvas changed after this model was trained: train it again, then
+put the plot on the canvas.*
+
 ## Read it correctly
 
 - **Two features:** the slice is the model's exact boundary.
@@ -173,6 +192,7 @@ default with *(default)*.
 | ... is a middle layer | A network: click **Plot the output layer**, or link the layer into a Projector. |
 | No test rows yet ... Run Test | A network: click **Run Test** in the banner. |
 | The graph changed after this model was trained | Click **Train again**, or undo the edit. |
+| The graph on the canvas changed after this model was trained: train it again, then put the plot on the canvas | The Model window's **Put it on the canvas**: train the graph as it is now, then click it again. |
 | ... is running on the model: the boundary is drawn when it has finished | Train, a test or another job (Explain, Feature Importance) has the model; click **Refresh** when it ends. |
 | The rows the model was trained on ... are not loaded | Open its Data Input and **Apply**, then **Refresh**. |
 | **Shading** shows **Class** after you chose **Probability** | The model gives classes only: an SVM fitted without **Probability columns**, or a tree model. The caption and the **Shading** tooltip say which; refit the SVM with **Probability columns** on to shade by how sure it is. |
@@ -184,5 +204,6 @@ inputs, as the example does.
 ## Related
 
 - [Plot data on the canvas](plot-node.md)
+- [The Model window](../../main-window/model-window.md#decision-boundary)
 - [Plots of model results](model-result-plots.md)
 - [The splits of a trained tree model](plot-3d-and-networks.md)
