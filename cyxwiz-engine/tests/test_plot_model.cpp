@@ -367,6 +367,14 @@ int main() {
             refusal = std::string("threw: ") + e.what();
         }
         Check(!parsed && refusal == "unknown decision boundary rows on top", "a value that is not a choice is refused: " + refusal);
+        refusal.clear();
+        try {
+            parsed = SpecFromJson(R"({"version":1,"kind":"decision_boundary","boundary":{"grid":"x"}})", odd, &refusal);
+        } catch (const std::exception& e) {
+            refusal = std::string("threw: ") + e.what();
+        }
+        Check(!parsed && refusal == "a setting in the plot spec has a value of the wrong type",
+              "a number of the wrong type is refused: " + refusal);
         Check(SpecFromJson(R"({"version":1,"kind":"decision_boundary","boundary":{"grid":9999}})", odd) && odd.boundary_grid == kBoundaryGridMax,
               "grid kept in range");
         b.boundary_view = 1;

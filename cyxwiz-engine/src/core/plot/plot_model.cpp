@@ -413,7 +413,10 @@ std::string SpecToJson(const PlotSpec& s) {
     return j.dump();
 }
 
-bool SpecFromJson(const std::string& text, PlotSpec& s, std::string* problem) {
+namespace {
+
+// SpecFromJson without its guard: a value of the wrong type throws.
+bool ReadSpec(const std::string& text, PlotSpec& s, std::string* problem) {
     const auto j = nlohmann::json::parse(text, nullptr, false);
     const auto fail = [&](const std::string& why) {
         if (problem) *problem = why;
@@ -660,6 +663,19 @@ bool SpecFromJson(const std::string& text, PlotSpec& s, std::string* problem) {
     }
     s = std::move(out);
     return true;
+}
+
+}  // namespace
+
+bool SpecFromJson(const std::string& text, PlotSpec& s, std::string* problem) {
+    // A spec from a script or an older build may hold a value of another
+    // type: refused in words, never thrown.
+    try {
+        return ReadSpec(text, s, problem);
+    } catch (const nlohmann::json::exception&) {
+        if (problem) *problem = "a setting in the plot spec has a value of the wrong type";
+        return false;
+    }
 }
 
 std::string MissingEncoding(const PlotSpec& s) {
