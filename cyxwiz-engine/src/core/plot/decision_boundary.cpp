@@ -175,6 +175,8 @@ BoundaryMap BuildBoundary(const BoundaryModel& model, const BoundaryRows& fit, c
     m.features = d;
     m.feature_names = model.features;
     m.fit_rows = fit.x.size();
+    m.fit_rows_of = fit.sampled_from;
+    m.test_rows_of = test.sampled_from;
     if (!model.predict) {
         problem = "No model to run.";
         return m;
@@ -420,13 +422,15 @@ BoundaryMap BuildBoundary(const BoundaryModel& model, const BoundaryRows& fit, c
         }
     }
     if (use_test) {
-        m.summary = CountText(m.rows_in_set) + " test rows";
+        m.summary = CountText(m.rows_in_set) + " test rows" +
+                    (m.test_rows_of ? " (sample of " + CountText(m.test_rows_of) + ")" : std::string());
         if (m.rows_counted > 0) m.summary += " \xC2\xB7 " + CountText(m.wrong) + " wrong \xC2\xB7 accuracy " + Percent(m.accuracy);
         if (m.rows_counted < m.rows_in_set) m.summary += " \xC2\xB7 " + CountText(m.rows_in_set - m.rows_counted) + " without a known class";
         if (m.rows_drawn < m.rows_in_set) m.summary += " \xC2\xB7 " + CountText(m.rows_drawn) + " drawn";
     } else {
+        const size_t of = m.fit_rows_of ? m.fit_rows_of : fit.x.size();
         m.summary = CountText(m.rows_in_set) + " training rows" +
-                    (m.rows_in_set < fit.x.size() ? " (sample of " + CountText(fit.x.size()) + ")" : std::string());
+                    (m.rows_in_set < of ? " (sample of " + CountText(of) + ")" : std::string());
         if (m.rows_counted > 0) m.summary += " \xC2\xB7 " + CountText(m.wrong) + " wrong";
         if (m.no_test_rows) m.summary += " \xC2\xB7 no test rows yet";
     }

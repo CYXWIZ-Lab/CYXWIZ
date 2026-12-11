@@ -308,7 +308,12 @@ Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& sou
         };
     }
     std::string problem;
-    const BoundaryRows fit = ReadBoundaryRows(*fit_table, model, source.target_column, numeric_labels, problem);
+    // A result read as a sample: the plot says of how many rows.
+    const auto sampled_from = [](const arrow::Table& table, int64_t total) {
+        return total > table.num_rows() ? static_cast<size_t>(total) : size_t{0};
+    };
+    BoundaryRows fit = ReadBoundaryRows(*fit_table, model, source.target_column, numeric_labels, problem);
+    fit.sampled_from = sampled_from(*fit_table, source.fit_rows_total);
     if (!problem.empty()) {
         p.problem = "The rows " + source.model_node + " was fitted on: " + problem;
         return p;
@@ -316,6 +321,7 @@ Prepared PrepareDecisionBoundary(const PlotSpec& spec, const BoundarySource& sou
     BoundaryRows test;
     if (test_table) {
         test = ReadBoundaryRows(*test_table, model, source.target_column, numeric_labels, problem);
+        test.sampled_from = sampled_from(*test_table, source.test_rows_total);
         if (!problem.empty()) {
             p.problem = "The test rows of " + source.test_node + ": " + problem;
             return p;

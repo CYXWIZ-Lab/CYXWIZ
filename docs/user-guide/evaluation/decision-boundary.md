@@ -89,6 +89,10 @@ on top as CSV.
   rows, not a boundary: the space between rows is not predicted.
 - **No test rows yet:** the dots are a sample of the training rows, and a
   line above the plot says so.
+- **Large results kept on disk** are read as an even sample of up to
+  500,000 rows. The line under the heading then says "sample of" and the
+  full count, the accuracy is over the sample, and **MODEL** says how many
+  rows the model was fitted on and how many were read.
 - **Steps that fit before the model** (a scaler on the training rows, its
   *Transform Only* copy on the test rows): the side panel names them under
   **BEFORE THE MODEL**. When every one only shifts and scales its columns

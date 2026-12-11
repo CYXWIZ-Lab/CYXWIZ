@@ -181,6 +181,29 @@ int main() {
         Check(m.wrong == PredictorWrong(tested, "label"), "the plot's wrong rows are the predictor's");
         Check(m.wrong == 3, "SVM: 3 wrong (scikit-learn: 3), got " + std::to_string(m.wrong));
         Check(m.summary == "80 test rows \xC2\xB7 3 wrong \xC2\xB7 accuracy 96.2%", "summary: " + m.summary);
+        Check(m.fit_rows_of == 0 && m.test_rows_of == 0, "every row read: no sample");
+        // Results kept on disk are read as a sample: the plot says of how many.
+        {
+            BoundarySource sampled;
+            sampled.model_path = model.string();
+            sampled.model_node = "SVM Classifier";
+            sampled.target_column = "label";
+            sampled.fit_rows = moons_train;
+            sampled.test_rows = tested;
+            sampled.fit_rows_total = 3200;
+            sampled.test_rows_total = 800;
+            PlotSpec sampled_spec;
+            sampled_spec.kind = Kind::DecisionBoundary;
+            const Prepared s = PrepareDecisionBoundary(sampled_spec, sampled, settings);
+            Check(s.boundary && s.boundary->fit_rows_of == 3200 && s.boundary->test_rows_of == 800 &&
+                      s.boundary->summary.rfind("80 test rows (sample of 800) \xC2\xB7 3 wrong", 0) == 0,
+                  "a sample says of how many rows: " + (s.boundary ? s.boundary->summary : s.problem));
+            BoundarySettings training = settings;
+            training.rows = BoundaryRowsOnTop::Training;
+            const Prepared tr = PrepareDecisionBoundary(sampled_spec, sampled, training);
+            Check(tr.boundary && tr.boundary->summary.rfind("320 training rows (sample of 3,200)", 0) == 0,
+                  "a training sample of a sample: " + (tr.boundary ? tr.boundary->summary : tr.problem));
+        }
         Check(m.shading == BoundaryShading::Probability && m.grid == 200 && m.cell_class.size() == 40000, "probability shading on 200 x 200");
         Check(m.header == "Decision boundary \xC2\xB7 SVM (rbf kernel) \xC2\xB7 2 features \xC2\xB7 grid 200 \xC3\x97 200", "header: " + m.header);
         Check(m.classes.size() == 2 && m.classes[0] == "0" && m.classes[1] == "1", "classes 0 and 1");

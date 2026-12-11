@@ -454,9 +454,10 @@ void PlotNodeLane::Finish(Entry& e) {
                 boundary->model_path = path;
                 boundary->model_node = e.plan.feeder_name;
                 boundary->target_column = e.plan.model_target;
-                boundary->fit_rows = result_of(e.plan.feeder_id, 0, nullptr, nullptr);
+                boundary->fit_rows = result_of(e.plan.feeder_id, 0, nullptr, &boundary->fit_rows_total);
                 if (e.plan.test_id >= 0) {
-                    boundary->test_rows = result_of(e.plan.test_id, 0, &boundary->test_dataset, nullptr);
+                    boundary->test_rows =
+                        result_of(e.plan.test_id, 0, &boundary->test_dataset, &boundary->test_rows_total);
                     boundary->test_node = e.plan.test_name;
                     boundary->test_prediction_column = e.plan.test_prediction;
                 }

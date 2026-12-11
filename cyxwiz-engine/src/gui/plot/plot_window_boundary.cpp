@@ -156,8 +156,12 @@ bool PlotWindow::DrawBoundarySettings(float w) {
     heading("MODEL");
     if (m) {
         ImGui::TextUnformatted(m->model_kind.c_str());
-        ImGui::TextColored(t.text_dim, "from node %s \xC2\xB7 fitted on %s rows", m->model_name.c_str(),
-                           Thousands(static_cast<long long>(m->fit_rows)).c_str());
+        // A result on disk is read as a sample: the rows it holds, then how many were read.
+        const std::string fitted_on =
+            m->fit_rows_of ? Thousands(static_cast<long long>(m->fit_rows_of)) + " rows (a sample of " +
+                                 Thousands(static_cast<long long>(m->fit_rows)) + " read)"
+                           : Thousands(static_cast<long long>(m->fit_rows)) + " rows";
+        ImGui::TextColored(t.text_dim, "from node %s \xC2\xB7 fitted on %s", m->model_name.c_str(), fitted_on.c_str());
         if (boundary_ && !boundary_->test_node.empty())
             ImGui::TextColored(t.text_dim, "tested by %s", boundary_->test_node.c_str());
     } else if (!boundary_ && !boundary_link_.empty()) {

@@ -47,6 +47,7 @@ struct BoundaryRows {
     std::vector<int> truth;        // class index per row; -1 when the label is not one of the classes
     std::vector<size_t> row;       // each row's place in its table, 1-based
     size_t total = 0;              // rows in the table (left-out ones included)
+    size_t sampled_from = 0;       // the table is a sample of this many rows (a result on disk); 0: all of them
 };
 
 enum class BoundaryView { Slice, PcaMap };
@@ -123,7 +124,8 @@ struct BoundaryMap {
     size_t rows_drawn = 0;               // before Only the wrong rows
     size_t wrong = 0;                    // wrong among rows_counted
     double accuracy = -1;                // 0..1; -1 when no row has a class
-    size_t fit_rows = 0;                 // rows the model was fitted on
+    size_t fit_rows = 0;                 // rows the model was fitted on (as read)
+    size_t fit_rows_of = 0, test_rows_of = 0;  // the rows read are a sample of this many; 0: all of them
     // Slice with more than two features: the others and the value each is held at.
     std::vector<std::pair<std::string, double>> held;
     BoundaryHeld held_at = BoundaryHeld::Median;
