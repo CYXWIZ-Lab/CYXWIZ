@@ -458,7 +458,7 @@ void PlotWindow::DrawKinds() {
         const bool clicked = ImGui::Selectable(k.label, selected);
         ImGui::EndDisabled();
         if (!enabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("Needs a table: this node gives images. Use File list for the table.");
+            ui::Tooltip("Needs a table: this node gives images. Use File list for the table.");
         if (clicked && !selected) ChooseKind(k);
     }
     ImGui::Spacing();
