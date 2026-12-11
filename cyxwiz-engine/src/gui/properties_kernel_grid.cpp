@@ -54,6 +54,8 @@ void Properties::RenderKernelRows(MLNode& node, const cyxwiz::properties_view::S
         for (const auto& preset : cyxwiz::EdgeKernelPresets()) {
             if (ImGui::Selectable(preset.name)) {
                 grid = cyxwiz::SplitKernelGrid(preset.text);
+                // A kernel that is its own transpose runs on its own (see EdgeKernelPresets).
+                if (node.type == NodeType::ImageEdges) node.parameters["custom_use"] = preset.pair ? "pair" : "single";
                 changed = true;
             }
         }

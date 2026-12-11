@@ -34,6 +34,8 @@ Pick **Custom kernel** as the method and type the kernel in the grid:
   top-left numbers; a larger one adds zeros.
 - **Start from**: copies a classic kernel into the grid (Sobel, Prewitt,
   Scharr, Sobel 5 x 5, Laplacian, Roberts, zeros), to change from there.
+  Laplacian and Roberts also set `custom_use` to **On its own**: each is
+  its own transpose, so as a pair the y pass would only repeat x.
 - **The grid**: one number per cell. The marked cell is the centre, the one
   that sits on the pixel. A cell that is not a number is marked and the
   graph does not compile until it is fixed. **Edit as text** shows the same
@@ -43,7 +45,7 @@ Pick **Custom kernel** as the method and type the kernel in the grid:
 
 `custom_use` says how the kernel is used:
 
-- `pair` (**As x, turned for y**, the default): the kernel finds the x
+- `pair` (**As x, transposed for y**, the default): the kernel finds the x
   changes and the same kernel transposed finds the y changes; `direction`
   joins them as for Sobel. Sobel's 3 x 3 numbers give exactly the Sobel
   method's map.

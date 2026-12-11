@@ -151,10 +151,14 @@ void ResizeKernelGrid(KernelGrid& grid, int rows, int cols);
 bool KernelCellNumber(const std::string& cell, float& value);
 // What the kernel's sum means for an edge map, in words.
 std::string KernelSumText(const KernelGrid& grid);
-// Classic kernels to start a custom one from: name and text.
+// Classic kernels to start a custom one from: name, text, and whether it
+// is used as a pair (x, its transpose y). A kernel that is its own
+// transpose (Laplacian, Roberts' diagonal) is used on its own: as a pair
+// the y pass would only repeat x.
 struct KernelPreset {
     const char* name;
     const char* text;
+    bool pair;
 };
 const std::vector<KernelPreset>& EdgeKernelPresets();
 

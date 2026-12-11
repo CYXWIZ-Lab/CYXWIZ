@@ -43,8 +43,8 @@ Canny gives white edges on black; Sobel, Laplacian and Scharr give the edge stre
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
 | Method | `method` | Choice | `canny` | `canny` (Canny), `sobel` (Sobel), `laplacian` (Laplacian), `scharr` (Scharr), `log` (LoG), `dog` (DoG), `custom` (Custom kernel) | The run | Edge detector, or your own kernel. |
-| Kernel | `custom_kernel` | kernel | `-1 0 1; -2 0 2; -1 0 1` |   | The run | Custom: the kernel's numbers, its centre on the pixel; up to 31 each way. Edge kernels sum to 0. |
-| Use the kernel | `custom_use` | Choice | `pair` | `pair` (As x, turned for y), `single` (On its own) | The run | Custom: as x with the same kernel turned for y, joined by Direction (as Sobel), or on its own (as Laplacian: the size of its answer) |
+| Kernel | `custom_kernel` | Kernel (a grid of numbers) | `-1 0 1; -2 0 2; -1 0 1` |   | The run | Custom: the kernel's numbers, its centre on the pixel; up to 31 each way. Edge kernels sum to 0. |
+| Use the kernel | `custom_use` | Choice | `pair` | `pair` (As x, transposed for y), `single` (On its own) | The run | Custom: as x with the same kernel transposed for y, joined by Direction (as Sobel), or on its own (as Laplacian: the size of its answer). Start from Laplacian or Roberts sets On its own: each is its own transpose. |
 | Direction | `direction` | Choice | `magnitude` | `magnitude`, `x`, `y`, `angle` | The run | Sobel, Scharr and a custom kernel used as x and y: both directions' size, one direction, or the angle. |
 | Low threshold | `threshold1` | Number | `50` | `>=0` | The run | Canny: weak edge threshold (0 to 255 scale) |
 | High threshold | `threshold2` | Number | `150` | `>=0` | The run | Canny: strong edge threshold, at least the low one. |
@@ -131,6 +131,8 @@ Pick **Custom kernel** as the method and type the kernel in the grid:
   top-left numbers; a larger one adds zeros.
 - **Start from**: copies a classic kernel into the grid (Sobel, Prewitt,
   Scharr, Sobel 5 x 5, Laplacian, Roberts, zeros), to change from there.
+  Laplacian and Roberts also set `custom_use` to **On its own**: each is
+  its own transpose, so as a pair the y pass would only repeat x.
 - **The grid**: one number per cell. The marked cell is the centre, the one
   that sits on the pixel. A cell that is not a number is marked and the
   graph does not compile until it is fixed. **Edit as text** shows the same
@@ -140,7 +142,7 @@ Pick **Custom kernel** as the method and type the kernel in the grid:
 
 `custom_use` says how the kernel is used:
 
-- `pair` (**As x, turned for y**, the default): the kernel finds the x
+- `pair` (**As x, transposed for y**, the default): the kernel finds the x
   changes and the same kernel transposed finds the y changes; `direction`
   joins them as for Sobel. Sobel's 3 x 3 numbers give exactly the Sobel
   method's map.

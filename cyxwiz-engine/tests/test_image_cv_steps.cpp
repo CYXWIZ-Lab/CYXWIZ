@@ -284,6 +284,29 @@ int main() {
         Check(CvImageShapeAfter(roberts, kRgb) == image::ImageShape{kH, kW, 4} && Run(roberts, rgb).size() == kRgb.Size() / 3 * 4,
               "Keep image with a custom kernel: the image and the map");
     }
+    // The classic kernels to start from: a pair only when the transpose
+    // differs, so the y pass is not x again (Roberts, Laplacian: on their own).
+    {
+        for (const auto& preset : EdgeKernelPresets()) {
+            FilterKernel k;
+            std::string why;
+            Check(ReadKernel(preset.text, k, why), std::string("a preset reads: ") + preset.name);
+            bool own_transpose = k.rows == k.cols;
+            for (int r = 0; own_transpose && r < k.rows; ++r)
+                for (int c = 0; c < k.cols; ++c)
+                    if (k.values[static_cast<size_t>(r * k.cols + c)] != k.values[static_cast<size_t>(c * k.cols + r)])
+                        own_transpose = false;
+            const bool zeros = std::all_of(k.values.begin(), k.values.end(), [](float v) { return v == 0.0f; });
+            Check(zeros || preset.pair != own_transpose,
+                  std::string("a pair only when y differs from x: ") + preset.name);
+        }
+        const auto find = [](const std::string& start) {
+            for (const auto& preset : EdgeKernelPresets())
+                if (std::string(preset.name).rfind(start, 0) == 0) return preset.pair;
+            return true;
+        };
+        Check(!find("Roberts") && !find("Laplacian") && find("Sobel"), "Roberts and Laplacian on their own, Sobel a pair");
+    }
     // The kernel grid of the Properties editor.
     {
         KernelGrid g = SplitKernelGrid("1 2 3; 4 5\n6,7,8;");

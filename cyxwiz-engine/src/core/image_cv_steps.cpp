@@ -413,14 +413,14 @@ std::string KernelSumText(const KernelGrid& grid) {
 
 const std::vector<KernelPreset>& EdgeKernelPresets() {
     static const std::vector<KernelPreset> presets = {
-        {"Sobel x (3 \xC3\x97 3)", "-1 0 1; -2 0 2; -1 0 1"},
-        {"Prewitt x (3 \xC3\x97 3)", "-1 0 1; -1 0 1; -1 0 1"},
-        {"Scharr x (3 \xC3\x97 3)", "-3 0 3; -10 0 10; -3 0 3"},
+        {"Sobel x (3 \xC3\x97 3)", "-1 0 1; -2 0 2; -1 0 1", true},
+        {"Prewitt x (3 \xC3\x97 3)", "-1 0 1; -1 0 1; -1 0 1", true},
+        {"Scharr x (3 \xC3\x97 3)", "-3 0 3; -10 0 10; -3 0 3", true},
         {"Sobel x (5 \xC3\x97 5)",
-         "-1 -2 0 2 1; -4 -8 0 8 4; -6 -12 0 12 6; -4 -8 0 8 4; -1 -2 0 2 1"},
-        {"Laplacian (3 \xC3\x97 3)", "0 1 0; 1 -4 1; 0 1 0"},
-        {"Roberts (2 \xC3\x97 2)", "1 0; 0 -1"},
-        {"All zeros (3 \xC3\x97 3)", "0 0 0; 0 0 0; 0 0 0"},
+         "-1 -2 0 2 1; -4 -8 0 8 4; -6 -12 0 12 6; -4 -8 0 8 4; -1 -2 0 2 1", true},
+        {"Laplacian (3 \xC3\x97 3)", "0 1 0; 1 -4 1; 0 1 0", false},
+        {"Roberts (2 \xC3\x97 2)", "1 0; 0 -1", false},
+        {"All zeros (3 \xC3\x97 3)", "0 0 0; 0 0 0; 0 0 0", true},
     };
     return presets;
 }

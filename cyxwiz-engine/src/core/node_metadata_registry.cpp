@@ -1998,10 +1998,11 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
                                    {"canny", "sobel", "laplacian", "scharr", "log", "dog", "custom"}, "", "Method"};
         method.enum_labels = {"Canny", "Sobel", "Laplacian", "Scharr", "LoG", "DoG", "Custom kernel"};
         ParameterDefinition custom_use{"custom_use", "enum", "pair",
-                                       "Custom: as x with the same kernel turned for y, joined by Direction (as "
-                                       "Sobel), or on its own (as Laplacian: the size of its answer)",
+                                       "Custom: as x with the same kernel transposed for y, joined by Direction (as "
+                                       "Sobel), or on its own (as Laplacian: the size of its answer). Start from "
+                                       "Laplacian or Roberts sets On its own: each is its own transpose",
                                        {"pair", "single"}, "", "Use the kernel"};
-        custom_use.enum_labels = {"As x, turned for y", "On its own"};
+        custom_use.enum_labels = {"As x, transposed for y", "On its own"};
         RegisterNode({NodeType::ImageEdges, NodeCategory::Preprocessing, "Image Edges", ICON_FA_DRAW_POLYGON,
             {"image", "edges", "canny", "sobel", "laplacian", "scharr", "log", "dog", "gradient", "kernel", "custom",
              "opencv", "once"}, 0,
