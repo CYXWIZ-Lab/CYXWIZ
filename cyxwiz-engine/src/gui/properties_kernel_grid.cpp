@@ -12,6 +12,7 @@
 #include "ui_widgets.h"
 
 #include <imgui.h>
+#include <imgui_stdlib.h>
 
 #include <algorithm>
 #include <cstring>
@@ -84,7 +85,7 @@ void Properties::RenderKernelRows(MLNode& node, const cyxwiz::properties_view::S
                 float number = 0.0f;
                 const bool ok = cyxwiz::KernelCellNumber(value, number);
                 ImVec4 fill = r == centre_row && c == centre_col ? t.bg_raised : t.bg_input;
-                if (!ok) fill = ImVec4(t.error.x, t.error.y, t.error.z, 0.35f);
+                if (!ok) fill = cyxwiz::ui::WithAlpha(t.error, 0.35f);
                 ImGui::PushID(r * grid.cols + c);
                 ImGui::PushStyleColor(ImGuiCol_FrameBg, fill);
                 if (c > 0) ImGui::SameLine(0.0f, gap);
@@ -107,14 +108,11 @@ void Properties::RenderKernelRows(MLNode& node, const cyxwiz::properties_view::S
     } else {
         // The stored text as typed, not the grid: a short row or a word stays visible and
         // validation names it, instead of a 0 quietly filling it.
-        const std::string text = cyxwiz::KernelTextAsLines(row.value);
-        char buf[4096];
-        std::strncpy(buf, text.c_str(), sizeof(buf) - 1);
-        buf[sizeof(buf) - 1] = '\0';
+        // Grows with the text: a 31 x 31 kernel is never cut.
+        std::string text = cyxwiz::KernelTextAsLines(row.value);
         const float lines = static_cast<float>(std::clamp(grid.rows, 3, 8));
-        if (ImGui::InputTextMultiline("##text", buf, sizeof(buf),
-                                      ImVec2(avail, ImGui::GetTextLineHeight() * lines + 8.0f))) {
-            node.parameters[param.name] = cyxwiz::KernelLinesAsText(buf);
+        if (ImGui::InputTextMultiline("##text", &text, ImVec2(avail, ImGui::GetTextLineHeight() * lines + 8.0f))) {
+            node.parameters[param.name] = cyxwiz::KernelLinesAsText(text);
             NotifyEdited();
         }
     }

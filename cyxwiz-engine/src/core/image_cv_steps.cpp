@@ -393,7 +393,10 @@ void ResizeKernelGrid(KernelGrid& grid, int rows, int cols) {
 }
 
 bool KernelCellNumber(const std::string& cell, float& value) {
-    if (cell.empty()) return false;
+    if (cell.empty()) {
+        value = 0.0f;
+        return true;
+    }
     char* end = nullptr;
     value = std::strtof(cell.c_str(), &end);
     return end == cell.c_str() + cell.size() && std::isfinite(value);

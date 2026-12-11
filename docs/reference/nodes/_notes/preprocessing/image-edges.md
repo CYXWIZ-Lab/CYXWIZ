@@ -37,8 +37,8 @@ Pick **Custom kernel** as the method and type the kernel in the grid:
   Laplacian and Roberts also set `custom_use` to **On its own**: each is
   its own transpose, so as a pair the y pass would only repeat x.
 - **The grid**: one number per cell. The marked cell is the centre, the one
-  that sits on the pixel. A cell that is not a number is marked and the
-  graph does not compile until it is fixed. **Edit as text** shows the same
+  that sits on the pixel. An empty cell counts as 0. A cell that is not a
+  number is marked and the graph does not compile until it is fixed. **Edit as text** shows the same
   numbers one row per line, for big kernels.
 - **The sum** under the grid: an edge kernel sums to 0, so flat areas give
   0 and only changes in brightness answer.

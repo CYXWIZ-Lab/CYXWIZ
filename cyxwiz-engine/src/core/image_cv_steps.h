@@ -147,7 +147,8 @@ std::string KernelTextAsLines(const std::string& text);
 std::string KernelLinesAsText(const std::string& lines);
 // Keeps the top-left cells that still fit; new cells are "0". Sides 1 to kFilterKernelMaxSide.
 void ResizeKernelGrid(KernelGrid& grid, int rows, int cols);
-// The cell as a number; false when it is not one.
+// The cell as a number; false when it is not one. An empty cell is 0, as
+// the grid saves it.
 bool KernelCellNumber(const std::string& cell, float& value);
 // What the kernel's sum means for an edge map, in words.
 std::string KernelSumText(const KernelGrid& grid);

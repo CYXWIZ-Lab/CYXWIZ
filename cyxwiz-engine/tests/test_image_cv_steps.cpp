@@ -328,7 +328,13 @@ int main() {
         Check(g.rows == 1 && g.cols == kFilterKernelMaxSide, "sizes stay 1 to 31");
         float v = 0.0f;
         Check(KernelCellNumber("-2.5", v) && v == -2.5f, "a cell is a number");
-        Check(!KernelCellNumber("2x", v) && !KernelCellNumber("", v), "a cell that is not a number");
+        Check(!KernelCellNumber("2x", v), "a cell that is not a number");
+        // An empty cell: 0, as the grid saves it, and the sum agrees.
+        Check(KernelCellNumber("", v) && v == 0.0f, "an empty cell is 0");
+        KernelGrid emptied = SplitKernelGrid("-1 0 1");
+        emptied.cells[1].clear();
+        Check(JoinKernelGrid(emptied) == "-1 0 1" && KernelSumText(emptied).rfind("Sum 0:", 0) == 0,
+              "an emptied cell saves and sums as 0: " + KernelSumText(emptied));
         Check(KernelSumText(SplitKernelGrid("-1 0 1")).rfind("Sum 0:", 0) == 0, "an edge kernel sums to 0");
         Check(KernelSumText(SplitKernelGrid("1 1; 1 1")).rfind("Sum 4:", 0) == 0, "a blur sums to 4");
         Check(KernelSumText(SplitKernelGrid("1 q")).rfind("A cell is not a number", 0) == 0, "a bad cell is named");
