@@ -137,8 +137,12 @@ void ParquetArrowBatcher::InitializeColumns() {
         }
     }
 
-    // The feature columns (label_column_resolver.h's one selection).
-    feature_cols_ = NumericBatchFeatureColumns(schema, label_col_indices_, partition_column_);
+    SelectFeatureColumns();
+}
+
+void ParquetArrowBatcher::SelectFeatureColumns() {
+    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
+    feature_cols_ = NumericBatchFeatureColumns(schema, label_col_indices_, partition_column_, excluded_columns_);
     num_features_ = feature_cols_.size();
 }
 
@@ -157,13 +161,12 @@ void ParquetArrowBatcher::ExcludeFeatureColumns(const std::vector<std::string>& 
     for (const std::string& name : names) {
         const int index = schema->GetFieldIndex(name);
         if (index < 0) continue;
-        const auto at = std::find(feature_cols_.begin(), feature_cols_.end(), index);
-        if (at == feature_cols_.end()) continue;
-        feature_cols_.erase(at);
+        if (std::find(feature_cols_.begin(), feature_cols_.end(), index) == feature_cols_.end()) continue;
+        excluded_columns_.push_back(name);
         removed.push_back(name);
     }
     if (removed.empty()) return;
-    num_features_ = feature_cols_.size();
+    SelectFeatureColumns();
     std::string list;
     for (const auto& name : removed) list += (list.empty() ? "" : ", ") + name;
     spdlog::info("ParquetArrowBatcher: {} column(s) kept out of the features by their roles ({}); {} feature columns",
@@ -197,15 +200,7 @@ void ParquetArrowBatcher::SetRegressionTargetWidth(
         label_col_indices_.push_back(index);
     }
 
-    feature_cols_.erase(
-        std::remove_if(feature_cols_.begin(), feature_cols_.end(),
-            [&](int index) {
-                return std::find(label_col_indices_.begin(),
-                                 label_col_indices_.end(), index) !=
-                       label_col_indices_.end();
-            }),
-        feature_cols_.end());
-    num_features_ = feature_cols_.size();
+    SelectFeatureColumns();
     spdlog::info(
         "ParquetArrowBatcher: configured {} ordered regression targets and {} features",
         label_col_indices_.size(), num_features_);

@@ -2,6 +2,7 @@
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/split_partitioning.h"
 #include "../src/core/classification_decision.h"
+#include "../src/core/label_column_resolver.h"
 #include "../src/core/label_vocabulary.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/parquet_backed_dataset.h"
@@ -1013,6 +1014,57 @@ void TestLabelClassCount() {
     Check(!cyxwiz::LabelClassCount(table, "delta"), "negative values are not class indices");
     Check(!cyxwiz::LabelClassCount(table, "empty"), "an all-null column has no classes");
     Check(!cyxwiz::LabelClassCount(table, "missing"), "a missing column has no classes");
+}
+
+// The model's inputs by name are what the batchers feed: every label of a
+// continuous target (y, y_1), the partition column and the role-excluded
+// columns stay out, by the one selection (label_column_resolver.h).
+void TestFeatureNamesMatchBatchers(const std::filesystem::path& work_dir) {
+    const std::vector<float> x1 = {0, 1, 2, 3, 4, 5, 6, 7}, x2 = {7, 6, 5, 4, 3, 2, 1, 0};
+    const std::vector<float> y = {0.5f, 1, 1.5f, 2, 2.5f, 3, 3.5f, 4}, y1 = {1, 2, 3, 4, 5, 6, 7, 8};
+    auto schema = arrow::schema({arrow::field("x1", arrow::float32()), arrow::field("y", arrow::float32()),
+                                 arrow::field("fold", arrow::int8()), arrow::field("x2", arrow::float32()),
+                                 arrow::field("y_1", arrow::float32()), arrow::field("id", arrow::int32())});
+    auto table = arrow::Table::Make(schema, {FinishFloatArray(x1), FinishFloatArray(y),
+                                             FinishInt8Array({0, 0, 0, 0, 0, 0, 0, 0}), FinishFloatArray(x2),
+                                             FinishFloatArray(y1), FinishIntArray({10, 11, 12, 13, 14, 15, 16, 17})});
+    auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "feature_names_targets");
+    const std::vector<std::string> features = {"x1", "x2"};
+
+    // A batcher with a named partition column, two targets and a role.
+    cyxwiz::ArrowDatasetBatcher direct(dataset, "y", 4, false, 1.0f, true, "fold", 0);
+    direct.SetRegressionTargetWidth(2, "y");
+    direct.ExcludeFeatureColumns({"id"});
+    Check(direct.FeatureColumnNames() == features &&
+              cyxwiz::NumericBatchFeatureColumnNames(schema, {1, 4}, "fold", {"id"}) == features,
+          "a named partition column, y, y_1 and the id stay out of the Arrow batcher and of the selection");
+    const auto parquet_path = work_dir / "cyxwiz_feature_names_targets.parquet";
+    WriteParquetWithRowGroupSize(*dataset, parquet_path.string(), 4);
+    {
+        auto disk = cyxwiz::ParquetBackedDataset::Open(parquet_path.string(), "feature_names_targets_disk");
+        cyxwiz::ParquetArrowBatcher on_disk(disk, "y", 4, false, 1.0f, true, "fold", 0);
+        on_disk.SetRegressionTargetWidth(2, "y");
+        on_disk.ExcludeFeatureColumns({"id"});
+        Check(on_disk.FeatureColumnNames() == features, "the Parquet batcher reads x1, x2 too");
+
+        // The training batchers of a two-target regressor, and the names the
+        // model's inputs are given (Feature Importance, the decision boundary).
+        auto config = MakeConfig();
+        config.loss_type = gui::NodeType::MSELoss;
+        config.output_size = 2;
+        config.excluded_feature_columns = {"id"};
+        const auto names = cyxwiz::TrainingFeatureColumnNames(config, schema, "y");
+        Check(names == std::vector<std::string>({"x1", "fold", "x2"}),
+              "the model's inputs: y and y_1 are its targets, the id is kept out");
+        auto memory = cyxwiz::BuildArrowTrainingBatchers(config, dataset, "y", 4);
+        Check(memory.arrow_train->FeatureColumnNames() == names && memory.arrow_test->FeatureColumnNames() == names,
+              "the Arrow training batchers read the same columns");
+        auto parquet = cyxwiz::BuildParquetTrainingBatchers(config, disk, "y", 4);
+        Check(parquet.parquet_train->FeatureColumnNames() == names, "the Parquet training batchers read the same columns");
+        Check(cyxwiz::ResolveTabularTrainingInputSize(config, schema, "y").input_size == names.size(),
+              "the input width is their count");
+    }
+    std::filesystem::remove(parquet_path);
 }
 
 int main(int argc, char** argv) {
@@ -2103,6 +2155,7 @@ int main(int argc, char** argv) {
     TestSplitCountsAcrossClasses();
     TestParquetRowSplit(fs::temp_directory_path());
     TestParquetClassBalancing(fs::temp_directory_path());
+    TestFeatureNamesMatchBatchers(fs::temp_directory_path());
     fs::remove_all(work_dir);
 
     std::cout << "Training batcher setup passed\n";

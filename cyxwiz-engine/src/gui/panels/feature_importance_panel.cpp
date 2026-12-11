@@ -443,8 +443,7 @@ void FeatureImportancePanel::RefreshModelInputs(const IExecutableModel* model, c
     std::vector<std::string> names;
     if (model && info.evaluation_config) {
         const TrainingConfiguration& trained = *info.evaluation_config;
-        names = TabularModelInputNames(info.effective_dataset_name, info.effective_label_column,
-                                       trained.excluded_feature_columns);
+        names = TabularModelInputNames(info.effective_dataset_name, info.effective_label_column, trained);
         // Not this model's inputs when the width differs (a reshaped input).
         if (names.size() != trained.input_size) names.clear();
     }

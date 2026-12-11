@@ -68,11 +68,13 @@ inline bool IsNumericBatchFeatureType(
 }
 
 // The feature columns a table batcher reads, by position in `schema` and in
-// order: every numeric column but the label(s) (`label_indices`), the run's own
-// "__" columns, the partition column and the columns the Data Input's roles
-// keep out (`excluded`: ID, Group, Weight, Ignore ...;
+// order: every numeric column but the labels (`label_indices`: the label and
+// a continuous target's ordered <label>_1 ... columns), the run's own "__"
+// columns, the partition column and the columns the Data Input's roles keep
+// out (`excluded`: ID, Group, Weight, Ignore ...;
 // TrainingConfiguration::excluded_feature_columns). The one selection: the
-// Arrow and Parquet batchers read these, and their names are the trained
+// Arrow and Parquet batchers set their features with it (at construction,
+// after their targets and after their roles), and its names are the trained
 // model's inputs in training order (NumericBatchFeatureColumnNames).
 inline std::vector<int> NumericBatchFeatureColumns(
     const std::shared_ptr<arrow::Schema>& schema,
@@ -99,12 +101,11 @@ inline std::vector<int> NumericBatchFeatureColumns(
 // Their names, in order: the model's inputs (the input width is their count).
 inline std::vector<std::string> NumericBatchFeatureColumnNames(
     const std::shared_ptr<arrow::Schema>& schema,
-    int label_column_index = -1,
+    const std::vector<int>& label_indices = {},
     std::string_view partition_column = {},
     const std::vector<std::string>& excluded = {}) {
     std::vector<std::string> names;
-    const std::vector<int> labels = label_column_index >= 0 ? std::vector<int>{label_column_index} : std::vector<int>{};
-    for (const int i : NumericBatchFeatureColumns(schema, labels, partition_column, excluded))
+    for (const int i : NumericBatchFeatureColumns(schema, label_indices, partition_column, excluded))
         names.push_back(schema->field(i)->name());
     return names;
 }

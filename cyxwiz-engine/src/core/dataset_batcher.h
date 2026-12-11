@@ -661,6 +661,7 @@ private:
     std::vector<int> feature_cols_;
     int label_col_idx_ = -1;
     std::vector<int> label_col_indices_;
+    std::vector<std::string> excluded_columns_;  // kept out by their roles (ExcludeFeatureColumns)
     size_t num_features_ = 0;
 
     // Preprocessing
@@ -685,6 +686,9 @@ private:
 
     void ShuffleIndices();
     void InitializeColumns();
+    // feature_cols_ from the one selection (NumericBatchFeatureColumns): the
+    // labels, the partition column and the excluded columns out.
+    void SelectFeatureColumns();
     void RebuildBalancedIndices();
     void GatherFeatures(const std::shared_ptr<arrow::Table>& table, const int64_t* rows, size_t count,
                         float* out) const;

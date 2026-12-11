@@ -12,6 +12,7 @@
 #include "parquet_backed_dataset.h"
 #include "sparse_feature_dataset.h"
 #include "split_partitioning.h"
+#include "training_batcher_setup.h"
 
 #include <spdlog/spdlog.h>
 
@@ -181,8 +182,7 @@ void ReconcileRuntimeTabularFeatureWidth(
         return;
     }
 
-    const size_t feature_count =
-        TabularModelInputNames(dataset_name, label_column, config.excluded_feature_columns).size();
+    const size_t feature_count = TabularModelInputNames(dataset_name, label_column, config).size();
     if (feature_count == 0 || config.input_size == feature_count) return;
 
     spdlog::warn(
@@ -200,11 +200,10 @@ std::shared_ptr<arrow::Schema> TabularDatasetSchema(const std::string& dataset_n
 }
 
 std::vector<std::string> TabularModelInputNames(const std::string& dataset_name, const std::string& label_column,
-                                                const std::vector<std::string>& excluded) {
+                                                const TrainingConfiguration& config) {
     const std::shared_ptr<arrow::Schema> schema = TabularDatasetSchema(dataset_name);
-    const int label_index = cyxwiz::ResolveLabelColumnIndex(schema, label_column);
-    if (label_index < 0) return {};
-    return cyxwiz::NumericBatchFeatureColumnNames(schema, label_index, {}, excluded);
+    if (!schema) return {};
+    return TrainingFeatureColumnNames(config, schema, label_column);
 }
 
 std::string DefaultSequenceColumn(const std::string& value,

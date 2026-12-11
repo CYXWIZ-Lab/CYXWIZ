@@ -822,6 +822,14 @@ inline size_t RegressionTargetWidth(const TrainingConfiguration& config) {
                                                             : std::max<size_t>(1, config.output_size));
 }
 
+// The label column the training batchers read: the target's own column, "y"
+// for a time series (TimeSeriesWindow's target), else `label_column` (the
+// Data Input's).
+inline std::string TrainingLabelColumn(const TrainingConfiguration& config, const std::string& label_column) {
+    if (!config.target.primary_column.empty()) return config.target.primary_column;
+    return config.is_time_series ? "y" : label_column;
+}
+
 // The target columns a batcher reads for `label_column`: the label itself,
 // and for a continuous target of width > 1 the ordered <label>_1 ... columns.
 inline std::vector<std::string> TrainingTargetColumns(const TrainingConfiguration& config,

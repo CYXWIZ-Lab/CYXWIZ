@@ -161,6 +161,21 @@ void AttachTrainingBatcherPrefetchWrappers(
     ApplyPrefetchWrappers(batchers, config, dataset_kind);
 }
 
+std::vector<std::string> TrainingFeatureColumnNames(const TrainingConfiguration& config,
+                                                    const std::shared_ptr<arrow::Schema>& schema,
+                                                    const std::string& label_column) {
+    const int label_index = ResolveLabelColumnIndex(schema, TrainingLabelColumn(config, label_column));
+    if (label_index < 0) return {};
+    // The label, then a continuous target's ordered columns (SetRegressionTargetWidth).
+    std::vector<int> labels;
+    for (const std::string& name : TrainingTargetColumns(config, schema->field(label_index)->name())) {
+        const int index = schema->GetFieldIndex(name);
+        if (index >= 0) labels.push_back(index);
+    }
+    // The builders' partition column is the run's own (kSplitPartitionColumn) or none.
+    return NumericBatchFeatureColumnNames(schema, labels, kSplitPartitionColumn, config.excluded_feature_columns);
+}
+
 TrainingInputSizeResolution ResolveTabularTrainingInputSize(
     const TrainingConfiguration& config,
     const std::shared_ptr<arrow::Schema>& schema,
@@ -169,11 +184,10 @@ TrainingInputSizeResolution ResolveTabularTrainingInputSize(
     if (config.is_time_series) {
         return {config.input_size, true, true};
     }
-    const int label_index = ResolveLabelColumnIndex(schema, label_column);
-    if (label_index >= 0) {
-        return {NumericBatchFeatureColumnNames(schema, label_index, {}, config.excluded_feature_columns).size(), false, true};
+    if (ResolveLabelColumnIndex(schema, TrainingLabelColumn(config, label_column)) >= 0) {
+        return {TrainingFeatureColumnNames(config, schema, label_column).size(), false, true};
     }
-    return {NumericBatchFeatureColumnNames(schema, -1, {}, config.excluded_feature_columns).size(), false, false};
+    return {NumericBatchFeatureColumnNames(schema, {}, {}, config.excluded_feature_columns).size(), false, false};
 }
 
 bool IsBalancedClassWeightRequest(const TrainingConfiguration& config) {
@@ -305,10 +319,7 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
         }
     }
     const bool continuous_target = UsesContinuousTargetMetrics(config);
-    const std::string effective_label =
-        !config.target.primary_column.empty()
-            ? config.target.primary_column
-            : (config.is_time_series ? "y" : label_column);
+    const std::string effective_label = TrainingLabelColumn(config, label_column);
     const float effective_val_ratio =
         !partition_col.empty() ? 0.0f :
         (config.has_data_split ? config.val_ratio : 0.0f);
@@ -407,10 +418,7 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
     const std::string partition_col = config.is_time_series
         ? kSplitPartitionColumn : "";
     const bool continuous_target = UsesContinuousTargetMetrics(config);
-    const std::string effective_label =
-        !config.target.primary_column.empty()
-            ? config.target.primary_column
-            : (config.is_time_series ? "y" : label_column);
+    const std::string effective_label = TrainingLabelColumn(config, label_column);
     const float effective_val_ratio =
         config.has_data_split ? config.val_ratio : 0.0f;
 

@@ -364,15 +364,18 @@ void ArrowDatasetBatcher::InitializeColumns() {
         }
     }
 
-    // Second pass: the feature columns (label_column_resolver.h's one
-    // selection: numeric, not a label, not a "__" or partition column).
-    // Phase 4's TimeSeriesSplit emits a `__partition__` int8 column which
-    // must not leak into the feature tensor.
-    feature_cols_ = NumericBatchFeatureColumns(schema, label_col_indices_, partition_column_);
-
-    num_features_ = feature_cols_.size();
+    // Second pass: the feature columns. Phase 4's TimeSeriesSplit emits a
+    // `__partition__` int8 column which must not leak into the feature tensor.
+    SelectFeatureColumns();
     spdlog::info("ArrowDatasetBatcher: {} feature columns, label_col={}",
                  num_features_, label_col_idx_);
+}
+
+void ArrowDatasetBatcher::SelectFeatureColumns() {
+    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
+    feature_cols_ = NumericBatchFeatureColumns(schema, label_col_indices_, partition_column_, excluded_columns_);
+    num_features_ = feature_cols_.size();
+    DropResidentFeatures();  // the feature columns changed
 }
 
 std::vector<std::string> ArrowDatasetBatcher::FeatureColumnNames() const {
@@ -390,14 +393,13 @@ void ArrowDatasetBatcher::ExcludeFeatureColumns(const std::vector<std::string>& 
     for (const std::string& name : names) {
         const int index = schema->GetFieldIndex(name);
         if (index < 0) continue;
-        const auto at = std::find(feature_cols_.begin(), feature_cols_.end(), index);
-        if (at == feature_cols_.end()) continue;  // not a feature (the label, text, already out)
-        feature_cols_.erase(at);
+        if (std::find(feature_cols_.begin(), feature_cols_.end(), index) == feature_cols_.end())
+            continue;  // not a feature (the label, text, already out)
+        excluded_columns_.push_back(name);
         removed.push_back(name);
     }
     if (removed.empty()) return;
-    num_features_ = feature_cols_.size();
-    DropResidentFeatures();  // the feature columns changed
+    SelectFeatureColumns();
     std::string list;
     for (const auto& name : removed) list += (list.empty() ? "" : ", ") + name;
     spdlog::info("ArrowDatasetBatcher: {} column(s) kept out of the features by their roles ({}); {} feature columns",
@@ -431,16 +433,7 @@ void ArrowDatasetBatcher::SetRegressionTargetWidth(
         label_col_indices_.push_back(index);
     }
 
-    feature_cols_.erase(
-        std::remove_if(feature_cols_.begin(), feature_cols_.end(),
-            [&](int index) {
-                return std::find(label_col_indices_.begin(),
-                                 label_col_indices_.end(), index) !=
-                       label_col_indices_.end();
-            }),
-        feature_cols_.end());
-    num_features_ = feature_cols_.size();
-    DropResidentFeatures();  // the feature columns changed
+    SelectFeatureColumns();
     spdlog::info(
         "ArrowDatasetBatcher: configured {} ordered regression targets and {} features",
         label_col_indices_.size(), num_features_);

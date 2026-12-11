@@ -169,7 +169,11 @@ private:
     mutable bool missing_values_checked_ = false;
     int label_col_idx_ = -1;          // column index of the label column, -1 = none
     std::vector<int> label_col_indices_;  // ordered regression target columns
+    std::vector<std::string> excluded_columns_;  // kept out by their roles (ExcludeFeatureColumns)
     size_t num_features_ = 0;
+    // feature_cols_ from the one selection (NumericBatchFeatureColumns): the
+    // labels, the partition column and the excluded columns out.
+    void SelectFeatureColumns();
 
     // Row group assignment: which row groups this batcher is allowed to read
     std::vector<int> assigned_row_groups_;

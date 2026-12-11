@@ -42,11 +42,12 @@ void ReconcileRuntimeDatasetTarget(TrainingConfiguration& config, const std::str
                                    const std::string& dataset_name);
 void ReconcileRuntimeTabularFeatureWidth(const std::string& dataset_name, const std::string& label_column,
                                          TrainingConfiguration& config);
-// A table model's inputs by name, in training order: the numeric columns its
-// Arrow or Parquet batcher reads from the loaded dataset (label_column_resolver.h);
-// empty when the dataset is not loaded or has no such label.
+// A table model's inputs by name, in training order: the numeric columns the
+// Arrow or Parquet training batchers of `config` read from the loaded dataset
+// (TrainingFeatureColumnNames); empty when the dataset is not loaded or has no
+// such label.
 std::vector<std::string> TabularModelInputNames(const std::string& dataset_name, const std::string& label_column,
-                                                const std::vector<std::string>& excluded);
+                                                const TrainingConfiguration& config);
 
 // Supplied Dev/Test roles: schema compatibility and bounded leakage checks
 // (tabular), or required sequence columns (sequence graphs). False = refuse.
