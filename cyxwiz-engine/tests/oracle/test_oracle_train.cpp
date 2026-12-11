@@ -663,12 +663,15 @@ void CheckComputePathEndToEnd(const cyxwiz::TrainingConfiguration& config, const
     // under the OpenCL provider's retention floor (hidden 16), where the
     // provider leaves the layer to ArrayFire by design and the record says
     // so with the floor's reason; the floor is lifted for the case, as the
-    // provider parity tests do.
+    // provider parity tests do (a build without the OpenCL provider has no
+    // floor).
+#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
     struct RetentionFloorLift {
         size_t previous = cyxwiz::OpenclProviderRetentionFloorHidden();
         RetentionFloorLift() { cyxwiz::SetOpenclProviderRetentionFloorForTesting(0); }
         ~RetentionFloorLift() { cyxwiz::SetOpenclProviderRetentionFloorForTesting(previous); }
     } floor_lift;
+#endif
 
     // One epoch over the fixture's rows under `policy`; the run's last metrics
     const auto run = [&](ExecutionPolicy policy, bool providers_off) {
