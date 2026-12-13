@@ -372,18 +372,22 @@ void PlotView::DrawToolbar(const Options& o) {
     // The row's own bounds (window-local): a chart may sit in a table cell.
     const float row_left = ImGui::GetCursorPosX();
     const float row_right = row_left + ImGui::GetContentRegionAvail().x;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
     bool any_left = false;  // something drawn before the actions
-    const auto next_left = [&any_left]() {
-        if (any_left) ImGui::SameLine();
+    // Beside what is drawn when `width` fits in the row, else on a new line
+    // (a narrow plot cut the label off at its edge).
+    const auto next_left = [&](float width) {
+        const float last_end = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + ImGui::GetScrollX();
+        if (any_left && last_end + gap + width <= row_right) ImGui::SameLine();
         any_left = true;
     };
     if (o.toolbar_left) {
-        next_left();
+        next_left(0.0f);
         o.toolbar_left();
     }
     if (has_data_ && data_.problem.empty()) {
-        next_left();
         const std::string label = data_.label.Text();
+        next_left(ui::StatusPillWidth(label.c_str()));
         ui::StatusPill(("##label" + id_).c_str(), label.c_str(), LabelColour(data_.label.state));
         if (ImGui::IsItemHovered()) {
             switch (data_.label.state) {
@@ -402,13 +406,12 @@ void PlotView::DrawToolbar(const Options& o) {
         }
     }
     if (ImGui::GetTime() < note_until_) {
-        next_left();
+        next_left(ImGui::CalcTextSize(note_.c_str()).x);
         ImGui::TextColored(t.text_dim, "%s", note_.c_str());
     }
     // The actions at the right of the row; under the label when they do not
     // fit beside it, wrapping when the place is narrower than all of them.
     const char* own = ICON_FA_WINDOW_RESTORE;
-    const float gap = ImGui::GetStyle().ItemSpacing.x;
     const bool three_d = has_data_ && Info(data_.spec.kind).group == Group::ThreeD;
     const bool graph = has_data_ && (data_.spec.kind == Kind::Network || data_.spec.kind == Kind::Tree);
     const char* views[] = {"Turn", "Top", "Front", "Side"};
