@@ -97,8 +97,8 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/mnist_classifier.cyxgraph`: MNIST Digit Classifier
 - `examples/cyxgraph/Sentiment analysis/sentiment_analysis_tfidf_mlp_classifier.cyxgraph`: text_sentiment_tfidf_mlp
 - `examples/cyxgraph/audio/test_05_audio_augmentation.cyxgraph`: Audio Test 5 — MelSpectrogram + AudioAugmentation
-- `examples/cyxgraph/audio/test_03_mfcc.cyxgraph`: Audio Test 3 — MFCC node override
-- `examples/cyxgraph/audio/test_04_spectrogram.cyxgraph`: Audio Test 4 — Raw Spectrogram node override
+- `examples/cyxgraph/audio/test_03_mfcc.cyxgraph`: Audio features: MFCC
+- `examples/cyxgraph/audio/test_04_spectrogram.cyxgraph`: Audio features: Spectrogram
 - `examples/cyxgraph/speech_command_classifier.cyxgraph`: Speech Command Classifier
 - `examples/cyxgraph/NER/ner_bilstm_sequence_tagger.cyxgraph`: text_ner_sequence_tagger
 - `examples/cyxgraph/task50_gpt_generation_controls/causal_lm_decoder_generation_experiment.cyxgraph`: causal_language_generation

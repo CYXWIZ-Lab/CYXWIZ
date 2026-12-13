@@ -99,8 +99,8 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/cats_dogs_classifier_v2.cyxgraph`: Cats vs Dogs Image Classifier v2
 - `examples/cyxgraph/mnist_classifier.cyxgraph`: MNIST Digit Classifier
 - `examples/cyxgraph/audio/test_05_audio_augmentation.cyxgraph`: Audio Test 5 — MelSpectrogram + AudioAugmentation
-- `examples/cyxgraph/audio/test_03_mfcc.cyxgraph`: Audio Test 3 — MFCC node override
-- `examples/cyxgraph/audio/test_04_spectrogram.cyxgraph`: Audio Test 4 — Raw Spectrogram node override
+- `examples/cyxgraph/audio/test_03_mfcc.cyxgraph`: Audio features: MFCC
+- `examples/cyxgraph/audio/test_04_spectrogram.cyxgraph`: Audio features: Spectrogram
 - `examples/cyxgraph/speech_command_classifier.cyxgraph`: Speech Command Classifier
 
 ## Per-channel statistics
