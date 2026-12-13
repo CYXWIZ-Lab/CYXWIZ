@@ -7,6 +7,10 @@
 // passed for the module loaded now lifts that again. Evidence for another
 // module, for a route whose evidence is not current, or that judged nothing
 // (absent, not checked) changes nothing. A provider with no evidence is used.
+// A Verified fused MLP entry's speed measure, by the same rules, becomes the
+// device's measured figure for the fused kernels' size limits
+// (fused_work_limit.h, SetMeasuredFusedSpeeds); every other device keeps the
+// reference figures.
 // Training core only: the installer never compiles or calls it.
 
 #include "core/route_qualification_snapshot.h"
@@ -71,8 +75,10 @@ struct ComputePathEvidenceSummary {
 
 // Applies the provider evidence of every GPU route of `snapshot` that is
 // current for this machine (EvaluateRouteQualification against the route in
-// `devices`, the discovered routes) to the provider registry. Call it between
-// runs: a mark takes effect at once for every reader of the registry.
+// `devices`, the discovered routes) to the provider registry, and its fused
+// kernels' speed measures to the size-limit lookup (replacing the last
+// apply's). Call it between runs: a mark takes effect at once for every
+// reader of the registry.
 ComputePathEvidenceSummary ApplyComputePathEvidence(const RouteQualificationSnapshot& snapshot,
                                                     const std::vector<DeviceInfo>& devices,
                                                     const LoadedProviderModuleLookup& loaded = LoadedProviderModuleNow);

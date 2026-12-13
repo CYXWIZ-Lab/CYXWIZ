@@ -103,6 +103,32 @@ enum class ComputePathEvidenceResult {
     NotChecked,  // the check could not be made, or the probe ended before it
 };
 
+// One size of Verify's speed measure of the fused small-network kernels
+struct FusedSpeedEvidencePoint {
+    std::uint64_t work = 0;     // rows x weights of the network in one call
+    double fused_ms = 0.0;      // a training step's calls on the provider; 0: it did not take the size
+    double arrayfire_ms = 0.0;  // the same as the layers on ArrayFire; 0: not timed
+};
+
+// Where the fused small-network kernels stop being faster than ArrayFire on
+// the route's device, measured by Verify after the fused MLP check passed
+// (cyxwiz::FusedSpeedMeasure in the backend). Only on that entry; an
+// optional key of the evidence file ("fused_speed"): older files have none.
+struct FusedSpeedEvidence {
+    // FusedSpeedBoundName: "crossed" (between two sizes, interpolated),
+    // "faster_at_every_size" (the largest timed: a lower bound),
+    // "slower_at_every_size" (the smallest: an upper bound); empty or "none"
+    // when not measured
+    std::string bound;
+    std::uint64_t faster_up_to = 0;  // rows x weights; 0 when not measured
+    double measure_ms = 0.0;
+    std::vector<FusedSpeedEvidencePoint> points;
+    std::string note;  // why not measured, or what limited it
+
+    bool Measured() const { return faster_up_to > 0 && !bound.empty() && bound != "none"; }
+    bool Empty() const { return bound.empty() && faster_up_to == 0 && points.empty() && note.empty(); }
+};
+
 struct ComputePathEvidence {
     std::string family;       // GpuOperationFamilyName ("recurrent")
     std::string provider_id;  // the entry's provider
@@ -118,6 +144,8 @@ struct ComputePathEvidence {
     std::string module_version;
     int module_abi = 0;
     std::string module_sha256;
+    // The fused MLP entry, Verified: its kernels' speed beside ArrayFire here
+    FusedSpeedEvidence fused_speed;
 };
 
 const char* ComputePathEvidenceResultName(ComputePathEvidenceResult result);

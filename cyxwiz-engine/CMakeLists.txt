@@ -8706,6 +8706,7 @@ add_test(NAME fused_ppo_parity COMMAND test_fused_ppo)
 add_executable(test_rl_provider_dispatch
     tests/test_rl_provider_dispatch.cpp
     src/core/rl/learner_networks.cpp
+    src/core/fused_work_limit.cpp
 )
 target_include_directories(test_rl_provider_dispatch PRIVATE
     ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include

@@ -73,7 +73,9 @@ PlannedNetworks PlanNetworks(const LearnerNetworks& learner, const std::vector<I
     }
     // Above the fused networks' size limit on the device: ArrayFire, by
     // design, before any provider is asked (Compile's forecast asks the same)
-    if (const uint64_t limit = FusedNetworkLimitWork(CaptureCurrentNeuralDeviceTarget().platform); limit > 0) {
+    if (const FusedWorkLimit limit =
+            FusedWorkLimitFor(CaptureCurrentNeuralDeviceTarget(), FusedWorkConsumer::RlNetworks);
+        limit.work > 0) {
         std::vector<NeuralOpRequest> chains;
         for (SequentialModel* s : sequential) {
             std::string why;

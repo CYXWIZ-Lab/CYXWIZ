@@ -1,7 +1,9 @@
 #include "core/compute_path_evidence.h"
 
+#include "core/fused_work_limit.h"
 #include "algorithms/providers/neural_provider_modules.h"
 
+#include <cyxwiz/gpu_execution_modes.h>
 #include <cyxwiz/neural_provider.h>
 
 #include <algorithm>
@@ -56,6 +58,12 @@ std::string CheckWords(const ComputePathEvidence& entry) {
     if (!entry.stage.empty()) words += " at " + entry.stage;
     if (!entry.detail.empty()) words += ": " + entry.detail;
     return words;
+}
+
+// "2026-12-11" of "2026-12-11T01:22:03Z"; empty when it is not a date
+std::string DayOf(const std::string& captured_at) {
+    if (captured_at.size() < 10 || captured_at[4] != '-' || captured_at[7] != '-') return {};
+    return captured_at.substr(0, 10);
 }
 
 }  // namespace
@@ -134,6 +142,7 @@ ComputePathEvidenceSummary ApplyComputePathEvidence(const RouteQualificationSnap
         return found->second;
     };
 
+    std::vector<MeasuredFusedSpeed> measured;
     for (const auto& record : snapshot.routes) {
         if (!IsGpuRoute(record.type) || record.compute_paths.empty()) continue;
         const NeuralDeviceTarget target{record.type, record.device_id};
@@ -173,10 +182,17 @@ ComputePathEvidenceSummary ApplyComputePathEvidence(const RouteQualificationSnap
             } else {
                 applied.use = ComputePathEvidenceUse::Verified;
                 verdict_of(entry.provider_id, target).verified = true;
+                // The fused kernels' speed here, for the planners' size limits
+                if (entry.family == GpuOperationFamilyName(GpuOperationFamily::FusedMlp) &&
+                    entry.fused_speed.Measured())
+                    measured.push_back({target, entry.fused_speed.faster_up_to, record.display_name,
+                                        DayOf(snapshot.captured_at)});
             }
             summary.entries.push_back(std::move(applied));
         }
     }
+
+    SetMeasuredFusedSpeeds(std::move(measured));
 
     auto& registry = NeuralProviderRegistry::Instance();
     for (const auto& verdict : verdicts) {

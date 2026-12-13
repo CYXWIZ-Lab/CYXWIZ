@@ -46,7 +46,7 @@ flowchart LR
 | PPO's networks (Dense + activations, up to 256 units), its sampling, loss and GAE on an NVIDIA GPU (CUDA) | `cyxwiz.nvidia-cublas-cell` |
 | Reinforcement learning networks (Dense + activations, up to 512 units), PPO's sampling, loss and advantages (GAE), on an OpenCL GPU | `cyxwiz.opencl-cell` |
 | The Adam step (plain Adam, in graph training and in reinforcement learning): every weight tensor of a step in one launch, with the gradient clip | `cyxwiz.nvidia-cublas-cell` on CUDA; `cyxwiz.opencl-cell` on an OpenCL GPU |
-| A model's chains of Dense layers and their activations, in training on an NVIDIA GPU (CUDA), up to 8,000,000 rows x weights per call (experimental; see [Dense layers on CUDA](#dense-layers-on-cuda)) | `cyxwiz.nvidia-cublas-cell` |
+| A model's chains of Dense layers and their activations, in training on an NVIDIA GPU (CUDA), up to the size the fused kernels are faster for on your GPU, which Verify measures (8,000,000 rows x weights per call until it has; experimental; see [Dense layers on CUDA](#dense-layers-on-cuda)) | `cyxwiz.nvidia-cublas-cell` |
 
 The full table, per device family, with the request each path is promised
 for and its limits, is [What runs on my hardware](../reference/compute-paths-by-device.md).
@@ -199,15 +199,19 @@ reinforcement learning networks and one for Conv2D's backward: above them
 ArrayFire was measured faster. The Engine keeps two more ceilings of its
 own on CUDA, where the provider itself takes larger calls: one for a model's
 chains of Dense layers and one for the reinforcement learning networks.
-Nothing is wrong and there is nothing to do.
+These two follow your GPU: Verify times the fused kernels beside ArrayFire
+on it (see
+[How large a network the fused kernels speed up](provider-checks.md#how-large-a-network-the-fused-kernels-speed-up)),
+and until it has, the reference figures in the table, measured on a GTX
+1050 Ti, are used. Nothing is wrong and there is nothing to do.
 
 | Provider | Leaves to ArrayFire | Measured | Reason code |
 | --- | --- | --- | --- |
 | `cyxwiz.opencl-cell` | RNN, LSTM and GRU with a hidden size under 16 | 0.82x of the CPU path at hidden size 8, 2.4x at 16 | `opencl_provider_below_retention_floor` |
 | `cyxwiz.opencl-cell` | Reinforcement learning network calls above 5,000,000 rows x weights (the call's rows times the sum, over its networks and layers, of inputs x units), forward and backward alike | 0.3x to 0.9x of ArrayFire above it on an Intel Iris Xe | `opencl_provider_above_retention_ceiling` |
 | `cyxwiz.opencl-cell` | Conv2D's backward above 8,192 weights (kernel side x kernel side x input channels x output channels); the forward stays on the provider | 0.7x to 0.9x of ArrayFire above it on a GTX 1050 Ti, forward and backward together | `opencl_provider_above_retention_ceiling` |
-| `cyxwiz.nvidia-cublas-cell` | A model's chain of Dense layers in training whose call is above 8,000,000 rows x weights (the batch's rows times the sum of inputs x units over its Dense layers); the chain is cut there, and a single Dense layer above it runs alone on ArrayFire | 1.2x of ArrayFire at 8,700,000, 1.0x at 13,000,000 and 0.5x at 17,000,000 on a GTX 1050 Ti, forward and backward | `dense_chain_above_ceiling` |
-| `cyxwiz.nvidia-cublas-cell` | Reinforcement learning networks whose largest call is above 20,000,000 rows x weights per network (the call's rows times the sum of inputs x units over one network's layers; the two networks of a pair are counted one by one); all of the learner's networks then run on ArrayFire | Over whole SAC and TD3 updates on a GTX 1050 Ti, ArrayFire took 1.3x to 1.7x the fused kernels' time up to 12,000,000, the same at 18,400,000 and 18,700,000, and 0.69x to 0.75x at 25,000,000 and 0.55x at 33,000,000 | `dense_chain_above_ceiling` |
+| `cyxwiz.nvidia-cublas-cell` | A model's chain of Dense layers in training whose call is above the size the fused kernels are faster for on your GPU, as Verify measured it (its figure times 1.3); before Verify has measured, 8,000,000 rows x weights (the batch's rows times the sum of inputs x units over its Dense layers); the chain is cut there, and a single Dense layer above it runs alone on ArrayFire | Over whole training runs on a GTX 1050 Ti: 1.1x to 1.4x of ArrayFire up to 19,900,000 in one session; in another, where the CPU ran faster, 1.0x at 14,100,000, 0.9x at 24,700,000 and 0.7x at 42,800,000 (ArrayFire's time follows the CPU, the fused kernels' the GPU) | `dense_chain_above_ceiling` |
+| `cyxwiz.nvidia-cublas-cell` | Reinforcement learning networks whose largest call is above the size the fused kernels are faster for on your GPU, as Verify measured it (its figure times 1.3); before Verify has measured, 20,000,000 rows x weights per network (the call's rows times the sum of inputs x units over one network's layers; the two networks of a pair are counted one by one); all of the learner's networks then run on ArrayFire | Over whole SAC and TD3 updates on a GTX 1050 Ti, ArrayFire took 1.3x to 1.7x the fused kernels' time up to 12,000,000, the same at 18,400,000 and 18,700,000, and 0.69x to 0.75x at 25,000,000 and 0.55x at 33,000,000 | `dense_chain_above_ceiling` |
 | `cyxwiz.oneapi-sycl-attention` | Attention under 1,024 x 1,024 tokens (query tokens times key tokens under 1,048,576) | 0.45x of ArrayFire at 256 tokens, 0.57x at 512, 1.3x at 1,024 and 3.1x at 2,048 on an integrated GPU (one decoder layer, batch 4, 8 heads of 32, forward and backward) | `oneapi_provider_below_retention_floor` |
 
 The oneAPI provider is host-staged: each call copies its inputs to the host
@@ -228,7 +232,7 @@ asked: when a network's call is above it, every network runs on ArrayFire
 by design, and the run's record says the path is as expected:
 
 ```text
-Compute path as expected on CUDA: networks on ArrayFire; Adam on the NVIDIA provider. ArrayFire by design for networks: critic, twin critic, target critic and twin target critic: 33,152,000 rows x weights per call each, above the limit of 20,000,000 under which the fused small-network kernels are faster than ArrayFire.
+Compute path as expected on CUDA: networks on ArrayFire; Adam on the NVIDIA provider. ArrayFire by design for networks: critic, twin critic, target critic and twin target critic: 33,152,000 rows x weights per call each. The fused small-network kernels are faster up to 20,000,000 rows x weights (a reference figure from a GTX 1050 Ti; Verify measures your GPU).
 ```
 
 Strict + path does not refuse such a run. Compile asks the same questions,
@@ -255,10 +259,13 @@ show it, and Strict + path never requires it.
   layers up to 512 wide. It takes ReLU, Leaky ReLU, ELU, SELU, GELU, Swish,
   Tanh and Sigmoid after a Dense layer; any other layer (Dropout, a
   normalisation, Softmax, Mish, ...) ends the chain.
-- A chain is cut where one call would pass 8,000,000 rows x weights (see
+- A chain is cut where one call would pass the size the fused kernels are
+  faster for on your GPU: Verify measures it, and until it has, the chain
+  is cut at 8,000,000 rows x weights, a reference figure from a GTX 1050 Ti
+  (see
   [Sizes a provider leaves to ArrayFire](#sizes-a-provider-leaves-to-arrayfire)).
   This is the Engine's planning, not the provider's. Reinforcement learning
-  networks have a limit of their own, measured on their whole update.
+  networks have a figure of their own, measured on their whole update.
 - Only training steps run fused. Validation, testing, inference and Explain
   run the layers one by one on ArrayFire, and so does a training step while
   the Studio Debugger or a layer capture watches the layers, a sparse batch,

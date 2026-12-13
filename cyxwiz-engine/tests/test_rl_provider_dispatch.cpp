@@ -407,11 +407,21 @@ void CheckPlans() {
 }
 
 // The fused networks' size limit (AboveFusedNetworkLimit): the run's planner
-// and Compile's forecast both ask it before any provider. Pure: no provider,
-// no device.
+// and Compile's forecast both ask it before any provider, with the limit the
+// lookup gives (FusedWorkLimitFor, fused_work_limit.h). Pure: no provider, no
+// device.
 void CheckSizeLimit() {
     using cyxwiz::rl::AboveFusedNetworkLimit;
-    const std::string tail = " under which the fused small-network kernels are faster than ArrayFire";
+    // A limit as the lookup gives it with no Verify measure: a reference figure
+    const auto limit = [](std::uint64_t work) {
+        cyxwiz::FusedWorkLimit l;
+        l.work = work;
+        return l;
+    };
+    const auto words = [](const std::string& size, const std::string& up_to) {
+        return size + ". The fused small-network kernels are faster up to " + up_to +
+               " rows x weights (a reference figure from a GTX 1050 Ti; Verify measures your GPU)";
+    };
     // SAC at HalfCheetah's sizes, batch 256: the actor 17-256-256-12 is
     // 72,960 weights (18,677,760 at 256 rows), each critic 23-256-256-1 71,680
     // (18,350,080)
@@ -419,17 +429,18 @@ void CheckSizeLimit() {
     std::vector<cyxwiz::NeuralOpRequest> sac_chains{ChainRequest({17, 256, 256, 12})};
     for (int i = 0; i < 4; ++i) sac_chains.push_back(ChainRequest({23, 256, 256, 1}));
     cyxwiz::FusedMlp::Plan plan;
-    Check(!AboveFusedNetworkLimit(sac, sac_chains, 0, plan), "no limit (0): never above");
-    Check(!AboveFusedNetworkLimit(sac, sac_chains, 18677760, plan) && plan.refused.empty(),
+    Check(!AboveFusedNetworkLimit(sac, sac_chains, limit(0), plan), "no limit (0): never above");
+    Check(!AboveFusedNetworkLimit(sac, sac_chains, limit(18677760), plan) && plan.refused.empty(),
           "at the limit: under it, the plan untouched");
-    Check(AboveFusedNetworkLimit(sac, sac_chains, 18677759, plan) && plan.launch == cyxwiz::FusedMlp::Plan::Launch::ArrayFire &&
-              plan.refused == std::vector<size_t>{0} && plan.refusal.reason == "dense_chain_above_ceiling" &&
-              !plan.refusal.no_provider && plan.provider_id.empty() &&
-              plan.refusal.text == "18,677,760 rows x weights per call, above the limit of 18,677,759" + tail,
+    Check(AboveFusedNetworkLimit(sac, sac_chains, limit(18677759), plan) &&
+              plan.launch == cyxwiz::FusedMlp::Plan::Launch::ArrayFire && plan.refused == std::vector<size_t>{0} &&
+              plan.refusal.reason == "dense_chain_above_ceiling" && !plan.refusal.no_provider &&
+              plan.provider_id.empty() &&
+              plan.refusal.text == words("18,677,760 rows x weights per call", "18,677,759"),
           "one row x weight above: the actor, the largest, is named with its size: " + plan.refusal.text);
     // Between the critics' and the actor's size: the actor alone
     plan = {};
-    Check(AboveFusedNetworkLimit(sac, sac_chains, 18400000, plan) && plan.refused == std::vector<size_t>{0} &&
+    Check(AboveFusedNetworkLimit(sac, sac_chains, limit(18400000), plan) && plan.refused == std::vector<size_t>{0} &&
               cyxwiz::rl::NetworksNamed(sac, plan.refused) == "actor",
           "only the actor is above 18,400,000: " + cyxwiz::rl::NetworksNamed(sac, plan.refused));
     // TD3 400-300: each critic 33,152,000, the actor 17-400-300-6 32,921,600:
@@ -438,42 +449,61 @@ void CheckSizeLimit() {
     std::vector<cyxwiz::NeuralOpRequest> td3_chains{ChainRequest({17, 400, 300, 6}), ChainRequest({17, 400, 300, 6})};
     for (int i = 0; i < 4; ++i) td3_chains.push_back(ChainRequest({23, 400, 300, 1}));
     plan = {};
-    Check(AboveFusedNetworkLimit(td3, td3_chains, 20000000, plan) &&
+    Check(AboveFusedNetworkLimit(td3, td3_chains, limit(20000000), plan) &&
               cyxwiz::rl::NetworksNamed(td3, plan.refused) == "critic, twin critic, target critic and twin target critic" &&
-              plan.refusal.text == "33,152,000 rows x weights per call each, above the limit of 20,000,000" + tail,
+              plan.refusal.text == words("33,152,000 rows x weights per call each", "20,000,000"),
           "TD3 400-300 at 256: the critics, each above: " + cyxwiz::rl::NetworksNamed(td3, plan.refused) + ": " +
               plan.refusal.text);
-    Check(!AboveFusedNetworkLimit(td3, td3_chains, 33152000, plan), "TD3 400-300 at a limit of its critics' size: under");
+    Check(!AboveFusedNetworkLimit(td3, td3_chains, limit(33152000), plan),
+          "TD3 400-300 at a limit of its critics' size: under");
+    // A measured limit is said with the GPU and the day
+    cyxwiz::FusedWorkLimit measured = limit(20000000);
+    measured.measured = true;
+    measured.device_name = "NVIDIA GeForce Test GPU";
+    measured.measured_on = "2026-12-11";
+    plan = {};
+    Check(AboveFusedNetworkLimit(td3, td3_chains, measured, plan) &&
+              plan.refusal.text == "33,152,000 rows x weights per call each. On NVIDIA GeForce Test GPU, the fused "
+                                   "small-network kernels are faster up to 20,000,000 rows x weights (measured by "
+                                   "Verify on 2026-12-11)",
+          "a measured limit's words: " + plan.refusal.text);
     // A pair is counted network by network: PPO's minibatch pair is 5,632
     // rows x weights together, the policy's 3,072 and the value network's
     // 2,560 alone
     const auto ppo = cyxwiz::rl::PpoNetworkCalls(8, 32, 64);
     const std::vector<cyxwiz::NeuralOpRequest> ppo_chains{ChainRequest({4, 8, 2}), ChainRequest({4, 8, 1})};
     plan = {};
-    Check(!AboveFusedNetworkLimit(ppo, ppo_chains, 3072, plan),
+    Check(!AboveFusedNetworkLimit(ppo, ppo_chains, limit(3072), plan),
           "a pair whose networks are each at or under the limit is under it, whatever their sum");
-    Check(AboveFusedNetworkLimit(ppo, ppo_chains, 3071, plan) && plan.refused == std::vector<size_t>{0} &&
-              plan.refusal.text == "3,072 rows x weights per call, above the limit of 3,071" + tail,
+    Check(AboveFusedNetworkLimit(ppo, ppo_chains, limit(3071), plan) && plan.refused == std::vector<size_t>{0} &&
+              plan.refusal.text == words("3,072 rows x weights per call", "3,071"),
           "one network of the pair above: that network, at its own size: " + plan.refusal.text);
     // A pair of the same size: both named, "each"
     const std::vector<cyxwiz::NeuralOpRequest> twins{ChainRequest({4, 8, 2}), ChainRequest({4, 8, 2})};
     plan = {};
-    Check(AboveFusedNetworkLimit(ppo, twins, 3071, plan) && plan.refused == std::vector<size_t>({0, 1}) &&
+    Check(AboveFusedNetworkLimit(ppo, twins, limit(3071), plan) && plan.refused == std::vector<size_t>({0, 1}) &&
               plan.refusal.text.find("per call each") != std::string::npos,
           "both networks of an even pair: " + plan.refusal.text);
 
-    // Where the limit applies: CUDA's kernels; the OpenCL provider keeps its
-    // own ceiling, the CPU has no fused kernels. A test's limit applies everywhere.
-    Check(cyxwiz::rl::FusedNetworkLimitWork(cyxwiz::DeviceType::CUDA) == cyxwiz::rl::kFusedNetworkLimitWork &&
-              cyxwiz::rl::FusedNetworkLimitWork(cyxwiz::DeviceType::OPENCL) == 0 &&
-              cyxwiz::rl::FusedNetworkLimitWork(cyxwiz::DeviceType::CPU) == 0,
+    // Where the lookup has a limit for the RL networks: CUDA's kernels (the
+    // reference figure until Verify measured the GPU); the OpenCL provider
+    // keeps its own ceiling, the CPU has no fused kernels. A test's limit
+    // applies everywhere.
+    using cyxwiz::FusedWorkConsumer;
+    using cyxwiz::FusedWorkLimitFor;
+    const auto rl_limit = [](cyxwiz::DeviceType platform) {
+        return FusedWorkLimitFor({platform, 0}, FusedWorkConsumer::RlNetworks).work;
+    };
+    Check(rl_limit(cyxwiz::DeviceType::CUDA) == cyxwiz::kRlNetworkReferenceWork &&
+              rl_limit(cyxwiz::DeviceType::OPENCL) == 0 && rl_limit(cyxwiz::DeviceType::CPU) == 0,
           "the limit is CUDA's");
-    cyxwiz::rl::SetFusedNetworkLimitForTesting(1234);
-    Check(cyxwiz::rl::FusedNetworkLimitWork(cyxwiz::DeviceType::CPU) == 1234 &&
-              cyxwiz::rl::FusedNetworkLimitWork(cyxwiz::DeviceType::CUDA) == 1234,
-          "a test's limit applies on every device family");
-    cyxwiz::rl::ResetFusedNetworkLimitForTesting();
-    Check(cyxwiz::rl::FusedNetworkLimitWork(cyxwiz::DeviceType::CPU) == 0, "and is reset");
+    cyxwiz::SetFusedWorkLimitForTesting(FusedWorkConsumer::RlNetworks, 1234);
+    Check(rl_limit(cyxwiz::DeviceType::CPU) == 1234 && rl_limit(cyxwiz::DeviceType::CUDA) == 1234 &&
+              FusedWorkLimitFor({cyxwiz::DeviceType::CUDA, 0}, FusedWorkConsumer::SupervisedChains).work ==
+                  cyxwiz::kSupervisedChainReferenceWork,
+          "a test's limit applies on every device family, to its consumer only");
+    cyxwiz::ResetFusedWorkLimitsForTesting();
+    Check(rl_limit(cyxwiz::DeviceType::CPU) == 0, "and is reset");
 }
 
 // On a GPU route with a provider that runs the fused MLP: Ran

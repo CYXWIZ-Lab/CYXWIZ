@@ -290,9 +290,11 @@ calls must also be at most 5,000,000 rows x weights, where the provider was
 measured faster than ArrayFire: CartPole-sized PPO runs fused, standard SAC
 and TD3 sizes (256-wide networks at a batch of 256) run on ArrayFire (see
 [Sizes a provider leaves to ArrayFire](../concepts/gpu-providers.md#sizes-a-provider-leaves-to-arrayfire)).
-On CUDA each network's calls must be at most 20,000,000 rows x weights
-(the rows times the inputs x units of its layers); up to there the fused
-kernels were measured at least as fast as ArrayFire over a whole update.
+On CUDA each network's calls must be at most the size the fused kernels
+are faster for on your GPU (the rows times the inputs x units of its
+layers). Verify measures it; until it has, the figure is 20,000,000, where
+on a GTX 1050 Ti the fused kernels were measured at least as fast as
+ArrayFire over a whole update.
 Standard SAC and TD3 sizes (256-wide networks at a batch of 256, about
 18,700,000) stay fused; TD3's 400-300 networks at a batch of 256 (33,152,000
 for each critic) run on ArrayFire by design, where an update took 3.8-4.0 ms in
