@@ -1,0 +1,176 @@
+// What the audio screens say (mockup M1): the Data Input's format table, set
+// summary, clip mode text and frames; Normalize's statistics and their state;
+// the "What it does" rows of the feature nodes and Normalize. Pure strings, no
+// device.
+
+#include "../src/core/audio_input_presentation.h"
+#include "../src/gui/node_editor.h"
+
+#include <cstdio>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace view = cyxwiz::audio_input_view;
+
+namespace {
+
+int failures = 0;
+
+void Check(bool condition, const std::string& message) {
+    std::printf("  %s %s\n", condition ? "ok  " : "FAIL", message.c_str());
+    if (!condition) ++failures;
+}
+
+bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+const view::FormatChip* Chip(const std::vector<view::FormatChip>& chips, const std::string& name) {
+    for (const auto& chip : chips)
+        if (chip.name == name) return &chip;
+    return nullptr;
+}
+
+cyxwiz::AudioPreprocessingConfig Mel() {
+    cyxwiz::AudioPreprocessingConfig mel;
+    mel.has_feature_node = true;
+    mel.feature_type = cyxwiz::AudioFeatureType::MelSpectrogram;
+    mel.spec.n_fft = 512;
+    mel.spec.hop_length = 256;
+    mel.spec.n_mels = 40;
+    mel.spec.scale = cyxwiz::audio::FeatureScale::Decibel;
+    return mel;
+}
+
+void TestFormats() {
+    std::cout << "the format table\n";
+    const auto chips = view::FormatChips({"0/a.wav", "0/b.WAV", "1/c.mp3", "1/d.m4a", "notes.txt"});
+    const auto* wav = Chip(chips, "WAV");
+    const auto* mp3 = Chip(chips, "MP3");
+    const auto* flac = Chip(chips, "FLAC");
+    const auto* m4a = Chip(chips, "M4A");
+    Check(wav && wav->read && wav->files == 2 && Has(wav->text, "2 files"), "WAV counts its files, any case: " + (wav ? wav->text : ""));
+    Check(mp3 && mp3->read && mp3->text.find("not read") == std::string::npos, "MP3 is read (the decoder reads it)");
+    Check(flac && flac->read && flac->files == 0 && flac->text == "FLAC", "a type read but absent shows its name alone");
+    Check(m4a && !m4a->read && Has(m4a->text, "M4A: not read") && Has(m4a->text, "1 file"),
+          "a type not read shows when the folder has it: " + (m4a ? m4a->text : ""));
+    Check(!Chip(view::FormatChips({}), "M4A"), "and only then");
+}
+
+void TestClipViews() {
+    std::cout << "the clip options\n";
+    view::SetFacts facts;
+    facts.seconds = {0.19, 0.5, 0.8, 1.31, 1.2, 0.4};
+    facts.classes = 10;
+    facts.sample_rate = 8000;
+    const std::string summary = view::SummaryText(facts);
+    Check(Has(summary, "6 clips") && Has(summary, "10 classes") && Has(summary, "8000 Hz mono") &&
+              Has(summary, "0.19 to 1.31 s") && Has(summary, "4.4 s in all"),
+          "the summary: " + summary);
+    const auto mel = Mel();
+    const auto head = view::MakeClipView(cyxwiz::AudioClipMode::Head, 1.0, 8000, &facts, &mel);
+    Check(head.shows_length && Has(head.length_note, "2 of 6 clips are longer") &&
+              Has(head.mode_text, "cut at 1.0 s") && Has(head.mode_text, "2 of 6 clips are longer than 1.0 s"),
+          "Head: the cap, and the clips that lose their end: " + head.mode_text);
+    // 8000 samples, centred, hop 256: 1 + 8000 / 256 = 32 frames.
+    Check(head.frame_text == "Mel Spectrogram (n_fft 512, hop 256): 32 frames x 40 mel bins for every clip.",
+          "the frames at the cap: " + head.frame_text);
+    const auto centre = view::MakeClipView(cyxwiz::AudioClipMode::Centre, 1.0, 8000, &facts, &mel);
+    Check(Has(centre.mode_text, "around its middle") && Has(centre.mode_text, "padded with silence after its end"),
+          "Centre pads a shorter clip after its end, as the batcher does: " + centre.mode_text);
+    const auto random = view::MakeClipView(cyxwiz::AudioClipMode::Random, 1.0, 8000, &facts, &mel);
+    Check(Has(random.mode_text, "drawn again each epoch") && Has(random.mode_text, "Validation and Test: the middle"),
+          "Random: Train only, replayed on resume");
+    const auto whole = view::MakeClipView(cyxwiz::AudioClipMode::Whole, 1.0, 8000, &facts, &mel);
+    // 0.19 s = 1520 samples: 1 + 1520 / 256 = 6; 1.31 s = 10480: 1 + 40 = 41.
+    Check(!whole.shows_length && Has(whole.mode_text, "(0.19 to 1.31 s)") && Has(whole.mode_text, "LSTM, GRU and RNN") &&
+              whole.frame_text == "Mel Spectrogram (n_fft 512, hop 256): 6 to 41 frames x 40 mel bins, each clip's own.",
+          "Whole clip: no cap, which layers read the lengths, each clip's frames: " + whole.frame_text);
+    const auto unloaded = view::MakeClipView(cyxwiz::AudioClipMode::Head, 1.0, 8000, nullptr, nullptr);
+    Check(unloaded.length_note == "seconds" && unloaded.frame_text.empty() &&
+              unloaded.mode_text.find("longer than") == std::string::npos,
+          "before the set is loaded, and without a feature node: no counts, no frames");
+    const auto tiny = view::MakeClipView(cyxwiz::AudioClipMode::Head, 0.01, 8000, &facts, &mel);
+    Check(Has(tiny.frame_text, "too short for n_fft 512"), "a cap too short for the node says so: " + tiny.frame_text);
+}
+
+void TestNormalize() {
+    std::cout << "Normalize's statistics\n";
+    const auto& choices = view::StatisticsChoices();
+    Check(choices.size() == 5 && choices[0].word == "per_bin" && choices[1].word == "per_clip" && choices[2].word == "same",
+          "the audio choices first, as M1 lists them");
+    Check(Has(view::StatisticsState("per_bin", nullptr, 40), "Not fitted yet") &&
+              Has(view::StatisticsState("per_bin", nullptr, 40), "40 means and 40 standard deviations"),
+          "per bin before training: " + view::StatisticsState("per_bin", nullptr, 40));
+    cyxwiz::AudioBinStatistics statistics;
+    statistics.mean.assign(40, 0.0);
+    statistics.std.assign(40, 1.0);
+    statistics.frames = 5120;
+    const auto step = cyxwiz::AudioBinStatisticsStep(statistics, "Normalize", 320);
+    const std::string fitted = view::StatisticsState("per_bin", &step, 40);
+    Check(Has(fitted, "Fitted on 320 Train clips over 5120 real frames: 40 means"), "per bin after: " + fitted);
+    Check(Has(view::StatisticsState("per_clip", nullptr, 0), "Nothing is fitted or kept"), "per clip keeps nothing");
+    Check(Has(view::StatisticsState("imagenet", nullptr, 0), "Not for audio features"), "image statistics say so");
+    Check(view::ScalingFacts("per_bin") == "per bin, fitted on the Train clips", "the Data Input's Scaling row");
+}
+
+void TestWhatItDoes() {
+    std::cout << "what it does\n";
+    gui::MLNode mel;
+    mel.id = 4;
+    mel.type = gui::NodeType::MelSpectrogram;
+    mel.parameters = {{"n_fft", "512"}, {"hop_length", "256"}, {"n_mels", "40"}, {"scale", "db"}};
+    const auto rows = view::WhatItDoes(mel, nullptr);
+    const auto value = [&](const std::vector<view::Row>& r, const std::string& label) {
+        for (const auto& row : r)
+            if (row.label == label) return row.value;
+        return std::string();
+    };
+    Check(rows.size() == 5 && Has(value(rows, "Computes"), "40 HTK mel bands") &&
+              Has(value(rows, "Computes"), "80 dB below the clip's peak") && Has(value(rows, "Gives"), "[frames x 40]"),
+          "a Mel Spectrogram: " + value(rows, "Computes"));
+    Check(Has(value(rows, "Runs in"), "Not in a pipeline run or a code export"),
+          "it says where it does not run: " + value(rows, "Runs in"));
+    cyxwiz::TrainingConfiguration compiled;
+    compiled.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
+    compiled.audio_preprocessing = Mel();
+    compiled.audio_preprocessing.feature_node_id = 4;
+    compiled.audio_preprocessing.clip_samples = 8000;
+    compiled.audio_preprocessing.spec.sample_rate = 8000;
+    const auto with = view::WhatItDoes(mel, &compiled);
+    Check(Has(value(with, "Gives"), "1.0 s clips: 32 frames") && Has(value(with, "Computes"), "to 4000 Hz"),
+          "with the compiled graph, the frames and the band edge: " + value(with, "Gives"));
+    compiled.audio_preprocessing.clip_mode = cyxwiz::AudioClipMode::Whole;
+    Check(Has(value(view::WhatItDoes(mel, &compiled), "Gives"), "Whole clips: up to 32 frames"), "whole clips");
+
+    gui::MLNode mfcc;
+    mfcc.type = gui::NodeType::MFCC;
+    mfcc.parameters = {{"n_mfcc", "13"}, {"n_mels", "128"}};
+    Check(Has(value(view::WhatItDoes(mfcc, nullptr), "Computes"), "keeping 13 coefficients"), "an MFCC");
+
+    gui::MLNode normalize;
+    normalize.type = gui::NodeType::Normalize;
+    normalize.parameters = {{"statistics", "per_bin"}};
+    const auto norm = view::WhatItDoes(normalize, nullptr);
+    Check(Has(value(norm, "Computes"), "fitted on the Train clips' real frames") &&
+              Has(value(norm, "Computes"), "padding after each clip's own frames is 0") &&
+              Has(value(norm, "Checked against"), "masked"),
+          "Normalize per bin: " + value(norm, "Computes"));
+    gui::MLNode dense;
+    dense.type = gui::NodeType::Dense;
+    Check(view::WhatItDoes(dense, nullptr).empty(), "another node has no rows");
+}
+
+}  // namespace
+
+int main() {
+    TestFormats();
+    TestClipViews();
+    TestNormalize();
+    TestWhatItDoes();
+    if (failures > 0) {
+        std::cerr << failures << " check(s) failed\n";
+        return 1;
+    }
+    std::cout << "Audio input presentation passed\n";
+    return 0;
+}

@@ -29,6 +29,7 @@
 #include "../core/async_task_manager.h"
 #include "../core/project_data_path.h"
 #include "../core/project_manager.h"
+#include "../core/engine_config.h"
 #include <spdlog/spdlog.h>
 #include <cmath>
 #include <cctype>
@@ -176,6 +177,14 @@ DataInputDialog::DataInputDialog(MLNode* node)
         if (node_->parameters.count("sample_rate")) {
             try { sample_rate_ = (std::max)(1, std::stoi(node_->parameters["sample_rate"])); }
             catch (...) {}
+        }
+        // A Data Input that never cut audio starts from Preferences >
+        // Training > Audio clips; one that did keeps what it trains with
+        // (no audio_clip_mode: Head).
+        if (!node_->parameters.count("max_duration") && !node_->parameters.count("audio_clip_mode")) {
+            const auto defaults = cyxwiz::core::EngineConfig::Instance().GetTrainingDefaults();
+            duration_sec_ = static_cast<float>(defaults.audio_length_seconds);
+            cyxwiz::ReadAudioClipMode(defaults.audio_clip_mode, clip_mode_);
         }
         if (node_->parameters.count("max_duration")) {
             try { duration_sec_ = (std::max)(0.1f, std::stof(node_->parameters["max_duration"])); }

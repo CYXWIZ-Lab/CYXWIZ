@@ -542,6 +542,7 @@ set(ENGINE_SOURCES
     src/core/model_open_presentation.cpp
     src/core/properties_presentation.cpp
     src/core/layer_inside_presentation.cpp
+    src/core/audio_input_presentation.cpp  # the audio Data Input, feature nodes and Normalize in words (TOFIX251 251.7)
     src/core/weight_report_presentation.cpp
     src/core/freeze_actions.cpp
     src/core/node_presets.cpp
@@ -4543,6 +4544,33 @@ endif()
 set_target_properties(cyxwiz-bench-training-data PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 # ===== Test: Properties AS COMPILED card (TOFIX123) =====
+# ===== Test: the audio screens' words: formats, clip modes, Normalize, What it does (TOFIX251 251.7) =====
+add_executable(test_audio_input_presentation
+    tests/test_audio_input_presentation.cpp
+)
+target_link_libraries(test_audio_input_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_audio_input_presentation PRIVATE cyxwiz-training-core)
+target_include_directories(test_audio_input_presentation PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(test_audio_input_presentation PRIVATE
+    OpenSSL::Crypto
+    Arrow::arrow_shared
+    Parquet::parquet_shared
+    imgui::imgui
+    spdlog::spdlog
+    fmt::fmt
+    nlohmann_json::nlohmann_json
+    cyxwiz-backend
+)
+if(WIN32)
+    target_compile_definitions(test_audio_input_presentation PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_audio_input_presentation PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME audio_input_presentation COMMAND test_audio_input_presentation)
+
 add_executable(test_compiled_node_presentation
     tests/test_compiled_node_presentation.cpp
 )

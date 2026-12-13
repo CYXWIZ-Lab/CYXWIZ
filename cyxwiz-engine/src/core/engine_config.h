@@ -157,6 +157,13 @@ struct TrainingDefaultsConfig {
     static constexpr int kMinKeepResumeCheckpoints = 0;
     static constexpr int kMaxKeepResumeCheckpoints = 100;
     int keep_resume_checkpoints = 1;
+    // How a Data Input reading audio cuts its clips until set on it (its
+    // audio_clip_mode and max_duration; TOFIX251 251.7): "head", "centre",
+    // "random" or "whole", and the length cap in seconds.
+    static constexpr double kMinAudioLengthSeconds = 0.1;
+    static constexpr double kMaxAudioLengthSeconds = 600.0;
+    std::string audio_clip_mode = "head";
+    double audio_length_seconds = 5.0;
     bool operator==(const TrainingDefaultsConfig&) const = default;
 };
 

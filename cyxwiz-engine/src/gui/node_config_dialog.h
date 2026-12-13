@@ -14,6 +14,7 @@
 #include "../core/weight_report_presentation.h"
 #include "../core/cloud_source_presentation.h"
 #include "../core/plain_text_source.h"
+#include "../core/audio_input_presentation.h"
 #include <string>
 #include <map>
 #include <functional>
@@ -23,6 +24,7 @@
 #include <cstdint>
 #include <chrono>
 #include <vector>
+#include <optional>
 #include <imgui.h>
 #include "node_editor.h"
 #include "data_loader_generation_tab.h"
@@ -294,6 +296,7 @@ private:
     void RenderImageLabels();
     void RenderImageClassNames();
     void RenderAudioLoading();
+    bool AudioFeatureAfterInput(cyxwiz::AudioPreprocessingConfig& feature) const;
     void RenderDatasetRoleNote();
     // A Text file (TOFIX248, data_input_dialog_text_cut.cpp): one UTF-8 text,
     // or the one file in a ZIP, cut into document_id, split, text rows. The
@@ -459,6 +462,11 @@ private:
     int sample_rate_ = 16000;
     float duration_sec_ = 5.0f;     // the length cap of Head, Centre and Random
     cyxwiz::AudioClipMode clip_mode_ = cyxwiz::AudioClipMode::Head;
+    // The loaded set as the audio options show it (audio_input_presentation.h),
+    // for the dataset named audio_facts_for_ (empty: not loaded).
+    std::string audio_facts_for_ = "\x01";  // never a dataset name: worked out on the first frame
+    std::optional<cyxwiz::audio_input_view::SetFacts> audio_facts_;
+    std::vector<cyxwiz::audio_input_view::FormatChip> audio_format_chips_;
 
     // STATE: Text options (Phase 3). Populated by RenderTextColumns
     // and consumed by the text branch of Apply(). The dialog's text
