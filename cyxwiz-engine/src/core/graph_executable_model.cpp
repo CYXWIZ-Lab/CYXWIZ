@@ -588,13 +588,15 @@ void GraphExecutableModel::ObserveLayer(size_t module_index, const Tensor& input
 
 Tensor GraphExecutableModel::Forward(const Tensor& input) {
     tensor_cache_.clear();
-    CacheTensor(plan_.data_node_id, plan_.data_pin_id, input);
+    // The forward's one copy of the batch, shared by every pin it leaves by
+    const CachedTensor batch = std::make_shared<const Tensor>(input.Clone());
+    ShareTensor(plan_.data_node_id, plan_.data_pin_id, batch);
     // A Data Input built in the Engine has one Dataset pin (no Tensor "Data"
     // pin): the batch leaves it on every pin that is not its labels, and the
     // data steps after it hand it on.
     for (const auto& edge : plan_.edges) {
         if (edge.from_node_id == plan_.data_node_id && !IsLabelEdge(plan_, edge) && !FeedsLossTargets(plan_, edge)) {
-            CacheTensor(plan_.data_node_id, edge.from_pin_id, input);
+            ShareTensor(plan_.data_node_id, edge.from_pin_id, batch);
         }
     }
 
@@ -686,13 +688,13 @@ Tensor GraphExecutableModel::Forward(const Tensor& input) {
             // step's output pins. Without this a graph whose loader fed more
             // than one layer stopped with "missing cached input tensor".
             const auto incoming = TensorIncomingEdges(plan_, node.node_id);
-            const Tensor* passed = incoming.size() == 1
-                                       ? FindCachedTensor(incoming.front().from_node_id, incoming.front().from_pin_id)
-                                       : nullptr;
+            const CachedTensor passed = incoming.size() == 1
+                                            ? FindSharedTensor(incoming.front().from_node_id, incoming.front().from_pin_id)
+                                            : nullptr;
             if (passed) {
                 for (const auto& edge : plan_.edges) {
                     if (edge.from_node_id == node.node_id && !FeedsLossTargets(plan_, edge)) {
-                        CacheTensor(node.node_id, edge.from_pin_id, *passed);
+                        ShareTensor(node.node_id, edge.from_pin_id, passed);
                     }
                 }
             }
@@ -713,13 +715,13 @@ Tensor GraphExecutableModel::Forward(const Tensor& input) {
     if (!prediction_edge) {
         throw std::runtime_error("GraphExecutableModel missing prediction edge");
     }
-    const Tensor* prediction =
-        FindCachedTensor(prediction_edge->from_node_id, prediction_edge->from_pin_id);
+    const CachedTensor prediction =
+        FindSharedTensor(prediction_edge->from_node_id, prediction_edge->from_pin_id);
     if (!prediction) {
         throw std::runtime_error("GraphExecutableModel missing prediction tensor");
     }
 
-    CacheTensor(plan_.loss_node_id, plan_.prediction_pin_id, *prediction);
+    ShareTensor(plan_.loss_node_id, plan_.prediction_pin_id, prediction);
     return prediction->Clone();
 }
 
@@ -904,15 +906,23 @@ bool GraphExecutableModel::IsGraphOpNode(int node_id) const {
 }
 
 const Tensor* GraphExecutableModel::FindCachedTensor(int node_id, int pin_id) const {
+    return FindSharedTensor(node_id, pin_id).get();
+}
+
+GraphExecutableModel::CachedTensor GraphExecutableModel::FindSharedTensor(int node_id, int pin_id) const {
     const auto it = tensor_cache_.find({node_id, pin_id});
-    return it != tensor_cache_.end() ? &it->second : nullptr;
+    return it != tensor_cache_.end() ? it->second : nullptr;
 }
 
 void GraphExecutableModel::CacheTensor(int node_id, int pin_id, const Tensor& tensor) {
+    ShareTensor(node_id, pin_id, std::make_shared<const Tensor>(tensor.Clone()));
+}
+
+void GraphExecutableModel::ShareTensor(int node_id, int pin_id, CachedTensor tensor) {
     if (node_id < 0 || pin_id < 0) {
         return;
     }
-    tensor_cache_.insert_or_assign({node_id, pin_id}, tensor.Clone());
+    tensor_cache_.insert_or_assign({node_id, pin_id}, std::move(tensor));
 }
 
 } // namespace cyxwiz

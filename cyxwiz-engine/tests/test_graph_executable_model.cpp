@@ -771,6 +771,43 @@ void CheckTensorNear(const cyxwiz::Tensor& actual,
     }
 }
 
+// A batch whose values are in host memory is copied once per forward, however
+// many pins it leaves by: the data node's pins and a data step that hands it
+// on share that one copy (each pin held its own before, so each reader also
+// sent its own copy to the device).
+void CheckBatchIsCachedOnce() {
+    cyxwiz::TrainingConfiguration config = MergeConfig(gui::NodeType::Add);
+    config.graph_plan.nodes.push_back(PlanNode(gui::NodeType::DataLoader, 7, "Loader"));
+    config.graph_plan.edges = {
+        PlanEdge(1, 101, 7, 701),  // the batch into a data step
+        PlanEdge(7, 702, 2, 201),  // which hands it on to the merge
+        PlanEdge(1, 103, 2, 202),  // and straight from another pin of the data node
+        PlanEdge(2, 203, 4, 401),
+        PlanEdge(1, 102, 4, 402),
+        PlanEdge(4, 403, 5, 501),
+    };
+    cyxwiz::BuiltExecutableModel built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), "a graph whose batch leaves by three pins should build");
+    auto* graph = dynamic_cast<cyxwiz::GraphExecutableModel*>(built.model.get());
+    Check(graph != nullptr, "the three-pin graph should be a GraphExecutableModel");
+
+    const cyxwiz::Tensor input = MakeTensor({2.0f, 3.0f, 4.0f});
+    const size_t before_host_bytes = cyxwiz::MemoryManager::GetAllocatedBytes();
+    const cyxwiz::Tensor output = graph->Forward(input);
+    const size_t copied = cyxwiz::MemoryManager::GetAllocatedBytes() - before_host_bytes;
+    Check(copied == input.NumBytes(),
+          "a host batch is copied once per forward, not once per pin (copied " + std::to_string(copied) +
+              " bytes of a " + std::to_string(input.NumBytes()) + " byte batch)");
+
+    const cyxwiz::Tensor* at_data_pin = graph->FindCachedTensor(1, 101);
+    Check(at_data_pin != nullptr && graph->FindCachedTensor(1, 103) == at_data_pin,
+          "the data node's pins share one batch");
+    Check(graph->FindCachedTensor(7, 702) == at_data_pin, "a data step hands the same batch on");
+    for (size_t col = 0; col < 3; ++col) {
+        CheckNear(output.At(0, col), 2.0f * input.At(0, col), 1e-4f, "the shared batch adds to itself");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -864,6 +901,7 @@ int main() {
     CheckGraphMaskArrayFireResidency();
     CheckDotOp();
     CheckDotOpArrayFireResidency();
+    CheckBatchIsCachedOnce();
 
     std::cout << "Graph executable model parity passed\n";
     return 0;
