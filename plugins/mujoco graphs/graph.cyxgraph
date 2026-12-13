@@ -1,0 +1,142 @@
+{
+    "annotations": [],
+    "classical_tree_table_contract_version": 2,
+    "data_boundary_version": 2,
+    "data_validator_contract_version": 2,
+    "evaluation_table_contract_version": 2,
+    "execution_mode": 0,
+    "framework": 0,
+    "groups": [],
+    "links": [
+        {
+            "from_node": 4,
+            "from_pin": 8,
+            "from_pin_index": 0,
+            "id": 1,
+            "link_type": 0,
+            "to_node": 5,
+            "to_pin": 13,
+            "to_pin_index": 0
+        },
+        {
+            "from_node": 4,
+            "from_pin": 9,
+            "from_pin_index": 1,
+            "id": 2,
+            "link_type": 0,
+            "to_node": 5,
+            "to_pin": 14,
+            "to_pin_index": 1
+        },
+        {
+            "from_node": 4,
+            "from_pin": 10,
+            "from_pin_index": 2,
+            "id": 3,
+            "link_type": 0,
+            "to_node": 5,
+            "to_pin": 15,
+            "to_pin_index": 2
+        }
+    ],
+    "nodes": [
+        {
+            "category": 34,
+            "description": "",
+            "extension": {
+                "content_hash": "",
+                "contract": 1,
+                "inputs": [
+                    {
+                        "name": "u",
+                        "type": "Tensor"
+                    }
+                ],
+                "outputs": [
+                    {
+                        "name": "sensor",
+                        "type": "Tensor"
+                    },
+                    {
+                        "name": "qpos",
+                        "type": "Tensor"
+                    },
+                    {
+                        "name": "qvel",
+                        "type": "Tensor"
+                    },
+                    {
+                        "name": "rgb",
+                        "type": "Tensor"
+                    },
+                    {
+                        "name": "depth",
+                        "type": "Tensor"
+                    }
+                ],
+                "type_id": "com.cyxwiz.simulation.mujoco:MuJoCoPlant",
+                "version": ""
+            },
+            "id": 4,
+            "name": "MuJoCo Plant",
+            "parameters": {
+                "camera": "0",
+                "frame_skip": "1",
+                "interface": "bus",
+                "mjcf_path": "",
+                "timestep": "0.002"
+            },
+            "pos_x": 273.0,
+            "pos_y": 249.0,
+            "type": 321
+        },
+        {
+            "category": 34,
+            "description": "",
+            "extension": {
+                "content_hash": "",
+                "contract": 1,
+                "inputs": [
+                    {
+                        "name": "qpos",
+                        "type": "Tensor"
+                    },
+                    {
+                        "name": "qvel",
+                        "type": "Tensor"
+                    },
+                    {
+                        "name": "ctrl",
+                        "type": "Tensor"
+                    },
+                    {
+                        "name": "sensor",
+                        "type": "Tensor"
+                    }
+                ],
+                "outputs": [
+                    {
+                        "name": "reward",
+                        "type": "Tensor"
+                    }
+                ],
+                "type_id": "com.cyxwiz.simulation.mujoco:RewardFunction",
+                "version": ""
+            },
+            "id": 5,
+            "name": "Reward Function",
+            "parameters": {
+                "alive_bonus": "1.0",
+                "ctrl_cost_weight": "0.1",
+                "height_penalty_threshold": "0.0",
+                "height_penalty_value": "10.0",
+                "velocity_reward": "true"
+            },
+            "pos_x": 431.0,
+            "pos_y": 252.0,
+            "type": 321
+        }
+    ],
+    "version": "2.1",
+    "workflow_description": ""
+}
