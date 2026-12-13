@@ -179,6 +179,7 @@ private:
     std::string boundary_problem_;  // that table is not loaded
     std::string boundary_note_;     // Put it on the canvas: what was done or why not
     bool boundary_note_failed_ = false;
+    double boundary_note_until_ = 0.0;  // ImGui time the note of what was done goes
     double boundary_planned_at_ = -1.0;
     // Refresh was asked: read again at the top of the next RenderDecisionBoundary.
     // Never planned from inside the plot's drawing (its header runs there, and

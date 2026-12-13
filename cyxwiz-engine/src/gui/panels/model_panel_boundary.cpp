@@ -128,12 +128,16 @@ void ModelPanel::DrawBoundaryHeader() {
             const plot::PlotSpec spec = boundary_plot_ ? boundary_plot_->Spec() : plot::PlotSpec{};
             const std::string trained = TrainingManager::Instance().GetActiveModelInfo().graph_fingerprint;
             boundary_note_failed_ = !node_editor_->AddDecisionBoundaryPlot(plot::SpecToJson(spec), trained, boundary_note_);
+            boundary_note_until_ = ImGui::GetTime() + 8.0;
         }
         if (ImGui::IsItemHovered())
             ui::Tooltip("Adds a Plot node reading the network's output layer, with this view's settings: it draws this "
                         "boundary on the canvas and is saved with the graph. A Plot already reading that layer (or "
                         "the Output node it is linked into) is selected instead.");
     }
+    // What was done is said for a moment only (the Plot may be deleted or the
+    // click undone later); why it was refused stays until the next plan or click.
+    if (!boundary_note_failed_ && ImGui::GetTime() >= boundary_note_until_) boundary_note_.clear();
     if (!boundary_note_.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, boundary_note_failed_ ? t.warning : t.success);
         ImGui::PushTextWrapPos(0.0f);
