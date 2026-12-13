@@ -95,7 +95,7 @@ void TestEveryLayoutTrains(const Entry& entry, const fs::path& work) {
     Graph g = AudioGraph("audio_training", {{T::Flatten, {}}, {T::Dense, {{"units", "8"}}}, {T::Add, {}}, {T::Dense, kScores}});
     int features = 0, add = 0;
     for (const auto& node : g.nodes) {
-        if (node.type == T::MelSpectrogram) features = node.id;
+        if (node.type == T::Normalize) features = node.id;
         if (node.type == T::Add) add = node.id;
     }
     const int recurrent = g.Add(T::LSTM, "Branch", {{"hidden_size", "8"}});
@@ -401,7 +401,10 @@ void TestUnusualClips(const fs::path& root) {
         settings.feature_type = type;
         const auto read = [&](const std::vector<size_t>& rows) {
             cyxwiz::AudioDatasetBatcher batcher(entry, settings, 4, {1.0f, 0.0f, 0.0f, false, 1}, false, 0, 1);
-            batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+            cyxwiz::RoleTransform transform = cyxwiz::test::ClassIndexTargets();
+            transform.normalize = true;
+            transform.statistics = "per_clip";  // Normalize, each clip by its own frames
+            batcher.SetRoleTransform(transform);
             const auto batch = batcher.GetSourceSamples(rows);
             const float* v = batch->data.ReadData<float>();
             return std::vector<float>(v, v + batch->data.NumElements());

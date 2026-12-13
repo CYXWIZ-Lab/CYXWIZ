@@ -2210,6 +2210,10 @@ void NodeEditor::RenderNodes() {
                     ImGui::TextColored(t.accent_text, "ImageNet");
                 } else if (stat_it != node.parameters.end() && stat_it->second == "per_channel") {
                     ImGui::TextColored(t.accent_text, "Per channel");
+                } else if (stat_it != node.parameters.end() && stat_it->second == "per_bin") {
+                    ImGui::TextColored(t.accent_text, "Per bin, fitted on Train");
+                } else if (stat_it != node.parameters.end() && stat_it->second == "per_clip") {
+                    ImGui::TextColored(t.accent_text, "Per clip");
                 } else if (mean_it != node.parameters.end() && std_it != node.parameters.end()) {
                     ImGui::TextColored(t.accent_text, "Mean: %s", mean_it->second.c_str());
                     ImGui::TextColored(t.accent_text, "Std: %s", std_it->second.c_str());

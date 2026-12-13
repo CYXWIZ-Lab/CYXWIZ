@@ -1586,6 +1586,45 @@ void RunAudio() {
                   << feature.at("tolerance").get<double>() << ")\n";
         Check(worst <= feature.at("tolerance").get<double>(), "audio: " + name + " values are torchaudio's");
     }
+    // Normalize on the spectrogram: per bin, fitted on the Train clips' real
+    // frames; per clip, each clip's own; the padding 0 after both.
+    const json& normalize = f.at("normalize");
+    for (const std::string statistics : {"per_bin", "per_clip"}) {
+        cyxwiz::AudioDatasetBatcher reader(entry, preprocessing, f.at("batch_size").get<int>(), SplitOf(f), true, 0,
+                                           kLoaderSeed);
+        cyxwiz::RoleTransform transform = cyxwiz::test::ClassIndexTargets();
+        transform.normalize = true;
+        transform.statistics = statistics;
+        reader.SetRoleTransform(transform);
+        const auto steps = reader.PrepareFittedSteps({}, true);
+        const json& expected = normalize.at(statistics);
+        if (statistics == "per_bin") {
+            const auto& fitted = reader.BinStatistics();
+            const auto mean = expected.at("mean").get<std::vector<double>>();
+            const auto deviation = expected.at("std").get<std::vector<double>>();
+            double worst = 0.0;
+            bool same_size = fitted && fitted->mean.size() == mean.size() && fitted->std.size() == deviation.size();
+            for (size_t b = 0; same_size && b < mean.size(); ++b) {
+                worst = std::max(worst, std::fabs(fitted->mean[b] - mean[b]) / std::max(1.0, std::fabs(mean[b])));
+                worst = std::max(worst, std::fabs(fitted->std[b] - deviation[b]) / std::max(1.0, std::fabs(deviation[b])));
+            }
+            std::cout << "    per bin statistics: worst relative difference from torch " << worst << "\n";
+            Check(same_size && steps.size() == 1 && worst <= 1e-6 &&
+                      fitted->frames == expected.at("frames").get<size_t>(),
+                  "audio: the per-bin statistics are torch's masked mean and std over the Train clips' real frames");
+        } else {
+            Check(steps.empty(), "audio: per clip fits nothing");
+        }
+        const auto batch = reader.GetSourceSamples(every_clip);
+        if (!batch) continue;
+        const std::vector<double> served = Values(batch->data);
+        double worst = 0.0;
+        for (size_t clip = 0, at = 0; clip < every_clip.size(); ++clip)
+            for (const auto& value : expected.at("values").at(std::to_string(clip)))
+                worst = std::max(worst, std::fabs(served.at(at++) - value.get<double>()));
+        std::cout << "    normalized " << statistics << ": worst difference from torch " << worst << "\n";
+        Check(worst <= normalize.at("tolerance").get<double>(), "audio: Normalize " + statistics + " values are torch's");
+    }
     CheckReplay<cyxwiz::IBatcher>("audio, additive noise", [&]() {
         auto noisy = preprocessing;
         noisy.has_augmentation = true;

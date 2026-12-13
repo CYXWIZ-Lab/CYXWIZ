@@ -1,0 +1,383 @@
+// Audio features are scaled only by the graph's Normalize: nothing hidden.
+// Per bin, its statistics are fitted on the Train clips' real frames (a
+// Validation clip does not move them, a Train clip does) and kept with the
+// run's checkpoints, where Run Test, a warm start and a resume take them;
+// per clip, each clip by its own real frames; the padding after a clip's own
+// frames is 0, so a clip's normalised frames are the same in a 1 s and a 5 s
+// window. A Normalize statistic that does not fit the data is refused, and a
+// model an older Engine trained with its hidden per-clip scaling is refused by
+// name.
+// Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for, Strict.
+
+#include "audio_graph_test_util.h"
+#include "role_transform_test_util.h"
+
+#include "../src/core/audio_dataset_batcher.h"
+#include "../src/core/audio_preparation.h"
+#include "../src/core/fitted_step.h"
+#include "../src/core/graph_run_identity.h"
+#include "../src/core/sha256_digest.h"
+#include "../src/core/test_executor.h"
+#include "../src/core/training_checkpoint.h"
+#include "../src/gui/loaders/data_loader.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+using namespace cyxwiz::test::audio_graph;
+using nlohmann::json;
+
+namespace {
+
+int failures = 0;
+
+void Check(bool condition, const std::string& message) {
+    std::printf("  %s %s\n", condition ? "ok  " : "FAIL", message.c_str());
+    std::fflush(stdout);
+    if (!condition) ++failures;
+}
+
+// Eight recordings at 8 kHz in two classes, 0.3 s to 1.0 s; "one.wav" is the
+// 1 s one. `changed` (a file name): written with another tone.
+Entry WriteSet(const fs::path& folder, float cap, const std::string& changed = {}) {
+    for (size_t i = 0; i < 8; ++i) {
+        const std::string name = i == 7 ? "one.wav" : "r" + std::to_string(i) + ".wav";
+        const size_t samples = i == 7 ? kRate : 2400 + 600 * i;
+        const double hz = (i % 2 ? 1700.0 : 450.0) + 20.0 * static_cast<double>(i) + (name == changed ? 900.0 : 0.0);
+        cyxwiz::test::WriteAudio(folder / (i % 2 ? "high" : "low") / name, cyxwiz::test::kWav, kRate,
+                                 cyxwiz::test::Tone(samples, hz, kRate, 0.1 + 0.04 * static_cast<double>(i)));
+    }
+    Entry entry;
+    entry.folder_path = folder;
+    entry.target_sr = kRate;
+    entry.max_duration = cap;
+    cyxwiz::LoadAudioManifest(entry);
+    return entry;
+}
+
+cyxwiz::AudioPreprocessingConfig MelSettings() {
+    cyxwiz::AudioPreprocessingConfig settings;
+    settings.has_feature_node = true;
+    settings.feature_type = cyxwiz::AudioFeatureType::MelSpectrogram;
+    settings.spec.n_fft = 256;
+    settings.spec.hop_length = 128;
+    settings.spec.n_mels = static_cast<int>(kMels);
+    settings.spec.scale = cyxwiz::audio::FeatureScale::Decibel;
+    return settings;
+}
+
+const cyxwiz::SampleSplitSettings kSplit{0.5f, 0.25f, 0.25f, true, 3};
+
+std::unique_ptr<cyxwiz::AudioDatasetBatcher> Batcher(const Entry& entry, const std::string& statistics) {
+    auto batcher = std::make_unique<cyxwiz::AudioDatasetBatcher>(entry, MelSettings(), 4, kSplit, true, 0, 5);
+    cyxwiz::RoleTransform transform = cyxwiz::test::ClassIndexTargets();
+    transform.normalize = !statistics.empty();
+    transform.statistics = statistics.empty() ? "same" : statistics;
+    batcher->SetRoleTransform(transform);
+    batcher->PrepareFittedSteps({}, true);
+    return batcher;
+}
+
+size_t RowOf(const Entry& entry, const std::string& name) {
+    for (size_t i = 0; i < entry.manifest->rows.size(); ++i)
+        if (entry.manifest->rows[i].path.find(name) != std::string::npos) return i;
+    throw std::runtime_error("no recording " + name);
+}
+
+double Largest(const std::vector<double>& a, const std::vector<double>& b) {
+    double worst = 0.0;
+    for (size_t i = 0; i < a.size() && i < b.size(); ++i) worst = std::max(worst, std::fabs(a[i] - b[i]));
+    return a.size() == b.size() ? worst : 1e30;
+}
+
+// A 1 s clip in a 1 s and a 5 s window: its real frames normalise to the same
+// values, and the frames after them are 0.
+void TestWindowsAgree(const fs::path& root) {
+    std::cout << "a clip's normalised frames do not depend on its window\n";
+    const Entry one = WriteSet(root / "window", 1.0f);
+    Entry five = one;
+    five.max_duration = 5.0f;
+    const size_t row = RowOf(one, "one.wav");
+    for (const std::string statistics : {"", "same", "per_clip", "per_bin"}) {
+        auto short_window = Batcher(one, statistics), long_window = Batcher(five, statistics);
+        const auto a = short_window->GetSourceSamples({row}), b = long_window->GetSourceSamples({row});
+        const size_t bins = kMels, own = a->data.Shape()[1], frames = b->data.Shape()[1];
+        const float* x = a->data.ReadData<float>();
+        const float* y = b->data.ReadData<float>();
+        double worst = 0.0, after = 0.0, largest = 0.0;
+        for (size_t i = 0; i < frames * bins; ++i) {
+            if (i < own * bins) {
+                worst = std::max(worst, std::fabs(static_cast<double>(x[i]) - y[i]));
+                largest = std::max(largest, std::fabs(static_cast<double>(x[i])));
+            } else {
+                after = std::max(after, std::fabs(static_cast<double>(y[i])));
+            }
+        }
+        const std::string name = statistics.empty() ? "no Normalize" : statistics;
+        std::printf("    %-12s %zu frames of %zu, difference %.2e (largest %.2f), after them %.2e\n", name.c_str(), own,
+                    frames, worst, largest, after);
+        bool same_statistics = true;
+        if (statistics == "per_bin") {
+            const auto& s = *short_window->BinStatistics();
+            const auto& l = *long_window->BinStatistics();
+            same_statistics = Largest(s.mean, l.mean) <= 1e-6 * std::max(1.0, largest) && Largest(s.std, l.std) <= 1e-6 * std::max(1.0, largest) &&
+                              s.frames == l.frames;
+        }
+        Check(own < frames && worst <= 1e-5 * std::max(1.0, largest) && after == 0.0 && same_statistics,
+              name + ": the 1 s clip's frames are the same in a 1 s and a 5 s window, 0 after them" +
+                  (statistics == "per_bin" ? ", the statistics too" : ""));
+    }
+}
+
+// Per-bin statistics come from the Train clips alone.
+void TestTrainNotValidation(const fs::path& root) {
+    std::cout << "per-bin statistics come from the Train clips\n";
+    const Entry base = WriteSet(root / "base", 1.0f);
+    auto reference = Batcher(base, "per_bin");
+    std::string train_name, val_name;
+    for (size_t i = 0; i < base.manifest->rows.size(); ++i) {
+        const std::string name = fs::path(base.manifest->rows[i].path).filename().string();
+        const auto part = reference->SourceSamplePart(i);
+        if (part == cyxwiz::BatcherPhase::Train && train_name.empty()) train_name = name;
+        if (part == cyxwiz::BatcherPhase::Val && val_name.empty()) val_name = name;
+    }
+    if (train_name.empty() || val_name.empty()) {
+        Check(false, "the split has a Train and a Validation clip");
+        return;
+    }
+    const Entry val_changed = WriteSet(root / "val_changed", 1.0f, val_name);
+    const Entry train_changed = WriteSet(root / "train_changed", 1.0f, train_name);
+    const auto& s = *reference->BinStatistics();
+    const auto& v = *Batcher(val_changed, "per_bin")->BinStatistics();
+    const auto& t = *Batcher(train_changed, "per_bin")->BinStatistics();
+    Check(s.mean == v.mean && s.std == v.std, "another Validation clip (" + val_name + ") leaves them as they were");
+    Check(Largest(s.mean, t.mean) > 1e-3, "another Train clip (" + train_name + ") moves them");
+    size_t real = 0;
+    for (const size_t i : reference->Part(cyxwiz::BatcherPhase::Train))
+        real += static_cast<size_t>(cyxwiz::audio::FrameCount(cyxwiz::AudioFeatureSpecOf(MelSettings(), kRate),
+                                                              base.manifest->rows[i].frames));
+    Check(s.frames == real, "they are over the Train clips' real frames (" + std::to_string(s.frames) + " of " +
+                                std::to_string(real) + "), the padding left out");
+}
+
+json ReadJson(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return json::parse(in);
+}
+
+// The checkpoint with its per-bin statistics moved (bin 0's mean + 1000), the
+// manifest naming the changed file: a run that takes the checkpoint's
+// statistics shows it, one that fitted its own would not.
+fs::path WithMovedStatistics(const fs::path& checkpoint, const fs::path& to) {
+    fs::create_directories(to.parent_path());
+    fs::copy(checkpoint, to, fs::copy_options::recursive);
+    json preparation = ReadJson(to / "preparation.json");
+    for (auto& step : preparation.at("fitted_steps"))
+        step["state"]["mean"][0] = step["state"]["mean"][0].get<double>() + 1000.0;
+    std::ofstream(to / "preparation.json", std::ios::binary | std::ios::trunc) << preparation.dump(2);
+    json manifest = ReadJson(to / "manifest.json");
+    for (auto& payload : manifest.at("payloads")) {
+        if (payload.at("relative_path") != "preparation.json") continue;
+        std::string digest, error;
+        if (!cyxwiz::Sha256File(to / "preparation.json", digest, error)) throw std::runtime_error(error);
+        payload["sha256"] = digest;
+        payload["byte_size"] = fs::file_size(to / "preparation.json");
+    }
+    std::ofstream(to / "manifest.json", std::ios::binary | std::ios::trunc) << manifest.dump(2);
+    return to;
+}
+
+cyxwiz::TrainingConfiguration Config(const std::string& statistics) {
+    auto config = Compile(AudioGraph("audio_normalize", {{T::Flatten, {}}, {T::Dense, kScores}}, {}, T::MelSpectrogram,
+                                     statistics));
+    if (!config.is_valid) throw std::runtime_error("the graph does not compile: " + ErrorsOf(config));
+    config.epochs = 2;
+    config.save_best_checkpoint = false;
+    return config;
+}
+
+cyxwiz::RunIdentity Identity(const Entry& entry, const std::string& statistics) {
+    Graph graph = AudioGraph("audio_normalize", {{T::Flatten, {}}, {T::Dense, kScores}}, {}, T::MelSpectrogram, statistics);
+    for (auto& node : graph.nodes)
+        if (node.type == T::DataInput) node.parameters["folder_path"] = entry.folder_path.string();
+    auto identity = cyxwiz::GraphRunIdentity("{}", graph.nodes, graph.links, "");
+    identity.run_id = "audio-normalize-run";
+    return identity;
+}
+
+// The run's statistics go with its checkpoints, and its readers take them.
+void TestRunKeepsStatistics(const Entry& entry, const fs::path& root) {
+    std::cout << "the run keeps its per-bin statistics, and its readers take them\n";
+    const fs::path run_folder = root / "run";
+    const Trained trained = Train(entry, Config("per_bin"), root, [&](cyxwiz::TrainingExecutor& run) {
+        run.SetRunFolder(run_folder);
+        run.EnableResumeCheckpoints(Identity(entry, "per_bin"), 100);
+    });
+    const auto checkpoint = cyxwiz::FindRunCheckpoint(run_folder, cyxwiz::RunCheckpoint::LatestResume);
+    const auto& steps = trained.run ? trained.run->config.fitted_steps : std::vector<cyxwiz::FittedStep>{};
+    Check(trained.metrics.terminal_status == "completed" && checkpoint && steps.size() == 1 &&
+              steps[0].kind == cyxwiz::kAudioBinStatistics && steps[0].node == "Scaling" &&
+              cyxwiz::AudioBinStatisticsOf(steps[0]).mean.size() == kMels,
+          "a per-bin run fits one mean and std per mel bin, named after its Normalize " + trained.error +
+              trained.metrics.terminal_reason);
+    if (!checkpoint || steps.empty()) return;
+    std::string error;
+    const auto view = cyxwiz::OpenCheckpoint(*checkpoint, error);
+    const auto& kept = view->Preparation().fitted_steps;
+    Check(kept.size() == 1 && kept[0].state == steps[0].state && kept[0].fitted_on == steps[0].fitted_on &&
+              view->Preparation().audio && view->Preparation().audio->normalization == "per_bin",
+          "its checkpoint keeps them, value for value, and names the scaling");
+
+    // Run Test after training scales by the run's; a batcher given none
+    // refuses rather than fit the tested clips.
+    cyxwiz::TestExecutor tester(Config("per_bin"), cyxwiz::AudioTrainingRecipe(entry).make_test);
+    tester.SetModel(trained.model);
+    tester.SetTrainedRun(*trained.run);
+    std::string tested;
+    try {
+        tester.Test(4);
+    } catch (const std::exception& e) {
+        tested = e.what();
+    }
+    Check(tested.empty() && tester.GetMetrics().is_complete, "Run Test reads the run's statistics " + tested);
+    auto config = Config("per_bin");
+    auto batcher = cyxwiz::MakeAudioTrainingBatcher(entry, config, 4, cyxwiz::AudioTrainingSplit(config));
+    std::string refused;
+    try {
+        batcher->PrepareFittedSteps({}, false);
+    } catch (const std::exception& e) {
+        refused = e.what();
+    }
+    Check(Has(refused, "train again"), "without the model's statistics it refuses: " + refused);
+
+    // A resume and a warm start take the checkpoint's statistics, not their own.
+    const fs::path moved = WithMovedStatistics(*checkpoint, root / "moved" / checkpoint->filename());
+    auto resume_config = Config("per_bin");
+    resume_config.epochs = 3;
+    const Trained resumed = Train(entry, resume_config, root, [&](cyxwiz::TrainingExecutor& run) {
+        run.SetResumeFrom(moved);
+        run.EnableResumeCheckpoints(Identity(entry, "per_bin"), 100);
+    });
+    const auto resumed_steps = resumed.run ? resumed.run->config.fitted_steps : std::vector<cyxwiz::FittedStep>{};
+    Check(resumed.metrics.terminal_status == "completed" && resumed_steps.size() == 1 &&
+              cyxwiz::AudioBinStatisticsOf(resumed_steps[0]).mean[0] ==
+                  cyxwiz::AudioBinStatisticsOf(steps[0]).mean[0] + 1000.0,
+          "a resume scales by its checkpoint's statistics " + resumed.metrics.terminal_reason);
+    auto warm_config = Config("per_bin");
+    warm_config.initialize_from_checkpoint = moved.string();
+    const Trained warm = Train(entry, warm_config, root);
+    const auto warm_steps = warm.run ? warm.run->config.fitted_steps : std::vector<cyxwiz::FittedStep>{};
+    Check(warm.metrics.terminal_status == "completed" && warm_steps.size() == 1 &&
+              cyxwiz::AudioBinStatisticsOf(warm_steps[0]).mean[0] == cyxwiz::AudioBinStatisticsOf(steps[0]).mean[0] + 1000.0,
+          "a warm start too " + warm.metrics.terminal_reason);
+    const auto other = Train(entry, Config("per_clip"), root, [&](cyxwiz::TrainingExecutor& run) {
+        run.SetResumeFrom(*checkpoint);
+        run.EnableResumeCheckpoints(cyxwiz::RunIdentity{}, 100);
+    });
+    Check(other.metrics.terminal_status == "failed" && Has(other.metrics.terminal_reason, "(per clip)") &&
+              Has(other.metrics.terminal_reason, "(per bin)"),
+          "a resume with other statistics is refused by name: " + other.metrics.terminal_reason);
+}
+
+void TestRecordAndRefusals() {
+    std::cout << "the record and the refusals\n";
+    cyxwiz::PreparationManifest preparation;
+    cyxwiz::AudioBinStatistics statistics;
+    statistics.mean = {0.1, -2.5, 1.0 / 3.0};
+    statistics.std = {1.5, 0.25, 2.0 / 3.0};
+    statistics.frames = 177;
+    preparation.fitted_steps.push_back(cyxwiz::AudioBinStatisticsStep(statistics, "Scaling", 12));
+    cyxwiz::RoleTransform transform = cyxwiz::test::ClassIndexTargets();
+    transform.normalize = true;
+    transform.statistics = "per_bin";
+    preparation.role_transform = transform;
+    std::string error;
+    const auto read = cyxwiz::PreparationManifestFromJson(cyxwiz::PreparationManifestJson(preparation), error);
+    const auto back = read && !read->fitted_steps.empty() ? cyxwiz::AudioBinStatisticsOf(read->fitted_steps[0])
+                                                          : cyxwiz::AudioBinStatistics{};
+    Check(read && back.mean == statistics.mean && back.std == statistics.std && back.frames == 177 &&
+              read->fitted_steps[0].node == "Scaling" && read->fitted_steps[0].fitted_on == 12 &&
+              read->role_transform && read->role_transform->statistics == "per_bin",
+          "the fitted steps and the statistics' name read back, every digit " + error);
+    json older = json::parse(cyxwiz::PreparationManifestJson(preparation));
+    older.erase("fitted_steps");
+    older["role_transform"]["normalize"].erase("statistics");
+    const auto old_read = cyxwiz::PreparationManifestFromJson(older.dump(), error);
+    Check(old_read && old_read->fitted_steps.empty() && old_read->role_transform->statistics == "same",
+          "a checkpoint written before reads as none fitted and Same " + error);
+
+    cyxwiz::AudioPreparation trained;
+    trained.feature = cyxwiz::AudioFeatureType::MelSpectrogram;
+    trained.normalization = "clip";  // an older Engine's hidden per-clip scaling
+    cyxwiz::AudioPreparation now = trained;
+    now.normalization = "per_clip";
+    const std::string hidden = cyxwiz::AudioPreparationChange(trained, now);
+    Check(Has(hidden, "an older Engine") && Has(hidden, "(per clip)"),
+          "a model trained with the hidden scaling is refused by name: " + hidden);
+    now.normalization = "none";
+    Check(Has(cyxwiz::AudioPreparationChange(trained, now), "none, the features as the node gives them"),
+          "and without a Normalize: " + cyxwiz::AudioPreparationChange(trained, now));
+
+    // Per bin and per clip are for audio features; per channel is not.
+    const auto issues = [](const cyxwiz::TrainingConfiguration& config) { return ErrorsOf(config); };
+    const auto audio_channel = Compile(AudioGraph("audio_normalize", {{T::Flatten, {}}, {T::Dense, kScores}}, {},
+                                                  T::MelSpectrogram, "per_channel"));
+    Check(!audio_channel.is_valid && Has(issues(audio_channel), "Use Per bin, Per clip or Same"),
+          "Per channel on audio is refused, naming what fits: " + issues(audio_channel));
+    Graph before = AudioGraph("audio_normalize", {{T::Flatten, {}}, {T::Dense, kScores}}, {}, T::MelSpectrogram, "");
+    int loader = 0, features = 0;
+    for (const auto& node : before.nodes) {
+        if (node.type == T::DataLoader) loader = node.id;
+        if (node.type == T::MelSpectrogram) features = node.id;
+    }
+    // Normalize per bin before the feature node: there are no features yet.
+    before.links.erase(std::remove_if(before.links.begin(), before.links.end(),
+                                      [&](const ::gui::NodeLink& l) { return l.from_node == loader && l.to_node == features; }),
+                       before.links.end());
+    const int scaling = before.Add(T::Normalize, "Early", {{"statistics", "per_bin"}});
+    before.Link(loader, scaling);
+    before.Link(scaling, features);
+    const auto early = Compile(before);
+    Check(!early.is_valid && Has(issues(early), "is for audio features after a Spectrogram"),
+          "per bin before the feature node is refused: " + issues(early));
+}
+
+}  // namespace
+
+int main() {
+    if (!cyxwiz::test::BeginTrainingOracleTest("test_audio_normalize")) return 1;
+    const fs::path root = fs::temp_directory_path() /
+                          ("cyxwiz_audio_normalize_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
+    try {
+        TestWindowsAgree(root);
+        TestTrainNotValidation(root);
+        const Entry entry = WriteClips(root / "tones");
+        cyxwiz::DataRegistry::Instance().RegisterAudioDataset("audio_normalize", entry);
+        TestRecordAndRefusals();
+        TestRunKeepsStatistics(entry, root);
+        cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("audio_normalize");
+    } catch (const std::exception& e) {
+        Check(false, std::string("threw: ") + e.what());
+    }
+    const std::string device = cyxwiz::test::TrainingDeviceProblem();
+    Check(device.empty(), "every run stayed on the test device " + device);
+    std::error_code ignored;
+    fs::remove_all(root, ignored);
+    if (failures > 0) {
+        std::cerr << failures << " check(s) failed\n";
+        return 1;
+    }
+    std::cout << "Audio normalize passed\n";
+    return 0;
+}

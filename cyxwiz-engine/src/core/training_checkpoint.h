@@ -227,6 +227,7 @@ struct PreparationManifest {
     std::optional<RoleTransform> role_transform;      // null: the run's data has none (token windows)
     CheckpointDataSplit data_split;
     std::optional<AudioPreparation> audio;  // unset: the run read no audio features, or did not record them
+    std::vector<FittedStep> fitted_steps;   // what the run fitted on its Train rows (fitted_step.h)
 };
 
 struct TrainingCheckpointState {

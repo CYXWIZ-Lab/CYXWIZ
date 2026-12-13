@@ -29,15 +29,17 @@ inline constexpr const char* kAudioFeaturesMissingMessage =
  * recording its clip mode takes (audio_clip_policy.h) on a pool of threads
  * kept for the run, uploads them once as one WaveformBatch, and the DSP core
  * computes the graph's feature node on them on the calling thread's ArrayFire
- * device (audio_features.h), each clip as if it were alone, then each clip's
- * z-score and the Normalize node. The batch is one Float32 tensor,
+ * device (audio_features.h), each clip as if it were alone, then the graph's
+ * Normalize, if it has one: nothing else scales the features. The batch is
+ * one Float32 tensor,
  *
  *   [batch_size, frames, bins]
  *
  * where bins are n_fft / 2 + 1 (Spectrogram), n_mels (MelSpectrogram) or
  * n_mfcc (MFCC), and frames follow from the clip length and the hop: the
  * length cap's, or in Whole clip mode the batch's longest clip's. The batch's
- * lengths are each clip's own frames.
+ * lengths are each clip's own frames; the frames after them are 0, after
+ * Normalize too.
  *
  * The clips split once into train, validation and test (SplitSamples, the
  * rule every training path uses; TOFIX178 1.5); the phase picks the part a
@@ -84,9 +86,18 @@ public:
 
     // The role transform: the target form (the clips' classes as int class
     // indices, one-hot rows, or their numbers for a continuous loss) and the
-    // Normalize node's mean and std (after each clip's own z-score).
+    // Normalize node: its mean and std (same), each clip's own real frames
+    // (per_clip), or the per-bin statistics of the Train clips (per_bin, from
+    // PrepareFittedSteps).
     void SetRoleTransform(const RoleTransform& transform) override;
     const RoleTransform* GetRoleTransform() const override { return targets_ ? &*targets_ : nullptr; }
+    // Per bin: the statistics given (a checkpoint's, or the Train batcher's),
+    // else fitted on the Train part's clips when `may_fit`: their real frames,
+    // each recording as Validation reads it (Random's centre, no
+    // augmentation), accumulated in float64 where the device has it.
+    std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit) override;
+    // The per-bin statistics it scales by (unset: none, or not prepared).
+    const std::optional<AudioBinStatistics>& BinStatistics() const { return bin_statistics_; }
     void SetFlatten(bool /*flatten*/) override {}  // always [batch, frames, bins]; the graph's Flatten makes rows
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     void SetPhase(BatcherPhase phase) override;
@@ -103,9 +114,15 @@ public:
     std::vector<int> ClassesOf(BatcherPhase phase) const;
 
 private:
-    // These clips as one batch: the features, per-clip z-score, Normalize and
-    // the label form; augmented when `augment`.
+    // These clips as one batch: the features, Normalize and the label form;
+    // augmented when `augment` (a training pass's Train clips).
     Batch AssembleBatch(const size_t* indices, size_t n, bool augment);
+    // The clips' features (bins, frames, clips) and each clip's own frames.
+    af::array ClipFeatures(const size_t* indices, size_t n, bool augment, std::vector<int32_t>& own_frames);
+    // The Normalize node on them; the frames after each clip's own stay 0.
+    af::array Scale(const af::array& features, const std::vector<int32_t>& own_frames);
+    AudioBinStatistics FitBinStatistics();
+    void UploadBinStatistics();
     void RecordFeatureDevice(size_t clips);
     // The part of the recording its clip mode takes; `train`: a Train row of
     // a training pass (Random draws its window only for those).
@@ -132,7 +149,12 @@ private:
 
     float norm_mean_ = 0.0f;
     float norm_std_ = 1.0f;
-    bool do_normalize_ = false;
+    std::string statistics_ = "none";  // none, same, per_clip or per_bin (the Normalize node's)
+    std::optional<AudioBinStatistics> bin_statistics_;
+    // bin_statistics_ as float on the device that assembles the batches
+    // (bin_device_; -1: not uploaded yet).
+    std::shared_ptr<const af::array> bin_mean_, bin_std_;
+    int bin_device_ = -1;
 
     // The role transform's targets (unset: no transform yet).
     std::optional<RoleTransform> targets_;

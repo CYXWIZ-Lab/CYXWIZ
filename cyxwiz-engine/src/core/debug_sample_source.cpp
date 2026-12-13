@@ -176,6 +176,8 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
                 return sample;
             }
             ApplyAudioInputShape(batcher->FeatureShape(), config);
+            // Per-bin statistics as a run fits them on the Train clips.
+            batcher->PrepareFittedSteps(config.fitted_steps, config.fitted_steps.empty());
             DebugSample taken = Take(*batcher, {batcher.get()}, request, "clip", config.dataset_name);
             taken.label_policy = labels;
             return taken;

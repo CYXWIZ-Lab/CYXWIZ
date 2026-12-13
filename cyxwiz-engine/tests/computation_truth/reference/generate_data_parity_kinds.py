@@ -247,9 +247,11 @@ def audio_kind() -> None:
     spectrogram; the mel spectrogram, ln(max(mel, 1e-10)); the MFCCs, the
     ortho DCT of that. The frames a clip of rate x seconds would have after a
     shorter clip's own are 0 (the batch carries each clip's own frames). Each
-    is laid out [frames, bins], torchaudio's [bins, frames] transposed, then
-    each clip is z-scored (population variance). The training run reads the
-    spectrogram."""
+    is laid out [frames, bins], torchaudio's [bins, frames] transposed; nothing
+    scales them. Normalize on the spectrogram: per bin, the population mean
+    and std of each bin over the real frames of the Train clips (float64);
+    per clip, each clip's over its own real values; the padding 0 after both.
+    The training run reads the spectrogram."""
     import torch
     import torchaudio.functional as AF
     from scipy.io import wavfile
@@ -279,17 +281,15 @@ def audio_kind() -> None:
 
     def served(feature: torch.Tensor) -> list[float]:
         """torchaudio's [bins, own frames] as the batcher serves it: 0 in the
-        frames after the clip's own, each clip z-scored, [frames, bins]
-        row-major."""
+        frames after the clip's own, [frames, bins] row-major."""
         x = torch.cat([feature.double(), torch.zeros(feature.shape[0], frames - feature.shape[1],
                                                      dtype=torch.float64)], dim=1)
-        std, mean = torch.std_mean(x, correction=0)
-        return ((x - mean) / std).T.reshape(-1).float().tolist()
+        return x.T.reshape(-1).float().tolist()
 
     window = torch.hann_window(n_fft)
     filters = AF.melscale_fbanks(n_fft // 2 + 1, 0.0, float(rate // 2), n_mels, rate)
     dct = AF.create_dct(n_mfcc, n_mels, norm="ortho")
-    values, mel_values, mfcc_values, labels, own_frames = {}, {}, {}, {}, []
+    values, mel_values, mfcc_values, labels, own_frames, spectrograms = {}, {}, {}, {}, [], []
     for i, (cls, _, pcm) in enumerate(clips):
         x = torch.from_numpy(pcm.astype(np.float32) / 32768.0)
         spectrogram = AF.spectrogram(x, pad=0, window=window, n_fft=n_fft, hop_length=hop, win_length=n_fft,
@@ -300,9 +300,20 @@ def audio_kind() -> None:
         mfcc_values[str(i)] = served(dct.T @ mel)
         labels[str(i)] = float(classes.index(cls))
         own_frames.append(spectrogram.shape[1])
+        spectrograms.append(spectrogram.double())
     labels_of = [classes.index(c[0]) for c in clips]
     split = {"train": 0.5, "val": 0.25, "test": 0.25, "stratified": True, "seed": 7}
     partition = assign_split(labels_of, (split["train"], split["val"], split["test"]), True, split["seed"])
+    # Normalize: per bin over the Train clips' real frames, per clip over its own.
+    train_frames = torch.cat([spectrograms[i] for i, p in enumerate(partition) if p == 0], dim=1)
+    bin_std, bin_mean = torch.std_mean(train_frames, dim=1, correction=0)
+    bin_std = torch.where(bin_std > 1e-12, bin_std, torch.ones_like(bin_std))
+    per_bin, per_clip = {}, {}
+    for i, s in enumerate(spectrograms):
+        per_bin[str(i)] = served((s - bin_mean[:, None]) / bin_std[:, None])
+        clip_var, clip_mean = torch.var_mean(s, correction=0)
+        clip_std = torch.sqrt(clip_var) if clip_var > 1e-8 else torch.tensor(1.0, dtype=torch.float64)
+        per_clip[str(i)] = served((s - clip_mean) / clip_std)
     train = [i for i, p in enumerate(partition) if p == 0]
     bins = n_fft // 2 + 1
     training = kind_training("audio_model", values, labels_of, partition, epoch_orders(train), 2,
@@ -322,6 +333,12 @@ def audio_kind() -> None:
         "test_rows": [i for i, p in enumerate(partition) if p == 2],
         "own_frames": own_frames,
         "values": values,
+        "normalize": {
+            "tolerance": 1e-5,
+            "per_bin": {"mean": bin_mean.tolist(), "std": bin_std.tolist(), "frames": train_frames.shape[1],
+                        "values": per_bin},
+            "per_clip": {"values": per_clip},
+        },
         "features": [
             {"name": "mel", "bins": n_mels, "n_mels": n_mels, "tolerance": 1e-4, "values": mel_values},
             {"name": "mfcc", "bins": n_mfcc, "n_mels": n_mels, "n_mfcc": n_mfcc, "tolerance": 1e-3,

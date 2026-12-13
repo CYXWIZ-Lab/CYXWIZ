@@ -71,6 +71,9 @@ inline bool ReadsFrameSequences(const TrainingConfiguration& config) {
     return config.preprocessing_domain == PreprocessingDomain::Audio && config.input_shape.size() == 2;
 }
 
+// (rows, frames, clips): 1 in each clip's own `own[c]` frames, 0 after them.
+af::array AudioFrameMask(const std::vector<int32_t>& own, int64_t rows, int64_t frames);
+
 // The features of `waveforms` (Float32 [clips, samples] at `sample_rate`, zeros
 // after each clip's end), clip i being `lengths[i]` samples long, evaluated on
 // the calling thread's ArrayFire device: (bins, frames, clips), the row-major

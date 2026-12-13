@@ -1664,19 +1664,31 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
         NodeImplementationStatus::Implemented});
 
     {
-        // Statistics (TOFIX178 1.4): one pair for every value, or one per image channel.
+        // Statistics (TOFIX178 1.4): one pair for every value, or one per image
+        // channel; audio features (TOFIX251 251.7) per bin or per clip.
         ParameterDefinition statistics{"statistics", "enum", "same",
-                                       "same: one mean and std for every value (tables, audio, images); per_channel: "
-                                       "one per image channel; imagenet: torchvision's ImageNet values",
-                                       {"same", "per_channel", "imagenet"}, "", "Statistics"};
-        statistics.enum_labels = {"Same for every channel", "Per channel", "ImageNet"};
+                                       "same: one mean and std typed here for every value (tables, audio, images); "
+                                       "per_bin: audio features, one mean and std per feature row (mel bin, frequency "
+                                       "bin or coefficient), fitted on the Train clips' real frames when training "
+                                       "starts and kept with the model and its checkpoints; per_clip: audio features, "
+                                       "each clip by the mean and std of its own real frames, nothing kept; "
+                                       "per_channel: one per image channel; imagenet: torchvision's ImageNet values",
+                                       {"same", "per_bin", "per_clip", "per_channel", "imagenet"}, "", "Statistics"};
+        statistics.enum_labels = {"Same for every channel", "Per bin, fitted on Train", "Per clip", "Per channel",
+                                  "ImageNet"};
         RegisterNode({NodeType::Normalize, NodeCategory::Preprocessing, "Normalize", ICON_FA_SCALE_BALANCED,
-            {"normalize", "scale", "mean", "standard deviation", "per channel", "imagenet"}, 0, false,
-            "Centre and scale the inputs with a fixed mean and standard deviation",
-            "Each value becomes (x - mean) / std. Statistics: same for every channel (one mean and std: tables, "
-            "audio, images), per channel (one for each image channel, often measured in Data Studio), or ImageNet "
-            "(0.485, 0.456, 0.406 / 0.229, 0.224, 0.225, for models pretrained on ImageNet). Same result in "
-            "training, validation and test.",
+            {"normalize", "scale", "mean", "standard deviation", "per channel", "imagenet", "per bin", "per clip",
+             "audio"}, 0, false,
+            "Centre and scale the inputs by a mean and standard deviation",
+            "Each value becomes (x - mean) / std. Statistics: same for every channel (one mean and std typed here: "
+            "tables, audio, images), per bin (audio features: one mean and std per mel bin, frequency bin or "
+            "coefficient, fitted on the Train clips' real frames when training starts and kept with the model and "
+            "its checkpoints, so Run Test, a warm start and a resume use the same), per clip (audio features: each "
+            "clip by the mean and std of its own real frames, nothing kept), per channel (one for each image "
+            "channel, often measured in Data Studio), or ImageNet (0.485, 0.456, 0.406 / 0.229, 0.224, 0.225, for "
+            "models pretrained on ImageNet). On audio features the padding after each clip's own frames is 0 "
+            "afterwards and carried by the clip lengths; nothing else scales audio features, so without Normalize "
+            "the model reads them as the feature node gives them. Same result in training, validation and test.",
             "Resize -> image steps -> Normalize -> Conv2D. Data Studio > Explore > Profile > Channel statistics > "
             "Use in Normalize fills it from the set this graph trains from.",
             {{"Input", PinType::Tensor, true, "Batched feature tensor to normalize"}},
@@ -4809,8 +4821,9 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         {"spectrogram", "stft", "audio", "frequency"}, 0, false,
         "The frequencies of every clip over time: a short-time Fourier transform, its power or magnitude, in dB by "
         "default. Computed on the training device as torchaudio computes it, in Train, Run Test and Local Debug; a "
-        "pipeline run does not compute it. The model reads [frames, n_fft / 2 + 1] per clip; each clip is brought to "
-        "mean 0 and standard deviation 1", "", "",
+        "pipeline run does not compute it. The model reads [frames, n_fft / 2 + 1] per clip"
+        "; each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
+        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
         {{"Spectrogram", PinType::Tensor, true, "[batch, frames, n_fft / 2 + 1]"}},
         AudioFeatureParameters(NodeType::Spectrogram),
@@ -4820,8 +4833,9 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         {"mel", "spectrogram", "audio", "speech"}, 0, false,
         "Every clip's spectrogram summed into mel bands, which are narrow at low frequencies and wide at high ones as "
         "hearing is, in dB by default. Computed on the training device as torchaudio computes it, in Train, Run Test "
-        "and Local Debug; a pipeline run does not compute it. The model reads [frames, n_mels] per clip; each clip is "
-        "brought to mean 0 and standard deviation 1", "", "",
+        "and Local Debug; a pipeline run does not compute it. The model reads [frames, n_mels] per clip"
+        "; each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
+        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
         {{"MelSpec", PinType::Tensor, true, "[batch, frames, n_mels]"}},
         AudioFeatureParameters(NodeType::MelSpectrogram),
@@ -4832,7 +4846,8 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "Every clip's mel-frequency cepstral coefficients: the discrete cosine transform of each frame's mel bands in "
         "dB, a short description of the sound's shape. Computed on the training device as torchaudio computes them, in "
         "Train, Run Test and Local Debug; a pipeline run does not compute them. The model reads [frames, n_mfcc] per "
-        "clip; each clip is brought to mean 0 and standard deviation 1", "", "",
+        "clip; each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
+        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
         {{"MFCC", PinType::Tensor, true, "[batch, frames, n_mfcc]"}},
         AudioFeatureParameters(NodeType::MFCC),

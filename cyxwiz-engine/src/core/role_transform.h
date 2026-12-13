@@ -61,7 +61,10 @@ struct RoleTransform {
     std::vector<double> target_offsets;
     std::vector<double> target_scales;
     // The Normalize node: (x - mean) / std, or one pair per image channel.
+    // Audio features also "per_bin" (the run's fitted statistics, a
+    // FittedStep) and "per_clip" (each clip's own real frames).
     bool normalize = false;
+    std::string statistics = "same";
     float norm_mean = 0.0f;
     float norm_std = 1.0f;
     std::vector<float> channel_mean;

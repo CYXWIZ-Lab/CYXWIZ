@@ -7398,16 +7398,30 @@ static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration
     if (!error.empty()) return issue(IssueLevel::Error, error);
     const auto it = node.parameters.find("statistics");
     pre.norm_statistics = it == node.parameters.end() || it->second.empty() ? "same" : it->second;
+    pre.norm_node_name = node.name;
     if (pre.norm_statistics == "same") return;
+    const char* data = config.preprocessing_domain == PreprocessingDomain::Tabular ? "a table"
+                       : config.preprocessing_domain == PreprocessingDomain::Audio ? "audio"
+                       : config.preprocessing_domain == PreprocessingDomain::Image ? "images"
+                       : config.preprocessing_domain == PreprocessingDomain::Text  ? "text"
+                                                                                    : "not audio or images";
+    // Audio features (TOFIX251 251.7): fitted on the Train clips, or each
+    // clip's own; over each clip's real frames, the padding after them 0.
+    if (pre.norm_statistics == "per_bin" || pre.norm_statistics == "per_clip") {
+        if (config.preprocessing_domain != PreprocessingDomain::Audio || !config.audio_preprocessing.has_feature_node)
+            return issue(IssueLevel::Error,
+                         std::string(pre.norm_statistics == "per_bin" ? "Per bin" : "Per clip") +
+                             " is for audio features after a Spectrogram, Mel Spectrogram or MFCC: this graph's data "
+                             "is " + data + ". Use Same for every channel.");
+        return;
+    }
     if (pre.norm_statistics != "per_channel" && pre.norm_statistics != "imagenet")
-        return issue(IssueLevel::Error, "statistics must be same, per_channel or imagenet");
+        return issue(IssueLevel::Error, "statistics must be same, per_bin, per_clip, per_channel or imagenet");
     if (config.preprocessing_domain != PreprocessingDomain::Image) {
-        const char* data = config.preprocessing_domain == PreprocessingDomain::Tabular ? "a table"
-                           : config.preprocessing_domain == PreprocessingDomain::Audio ? "audio"
-                           : config.preprocessing_domain == PreprocessingDomain::Text  ? "text"
-                                                                                        : "not images";
         return issue(IssueLevel::Error, std::string("Per channel needs images: this graph's data is ") + data +
-                                            ". Use Same for every channel.");
+                                            (config.preprocessing_domain == PreprocessingDomain::Audio
+                                                 ? ". Use Per bin, Per clip or Same for every channel."
+                                                 : ". Use Same for every channel."));
     }
     const size_t channels = CurrentImageShape(config).channels;
     pre.norm_channels = channels;

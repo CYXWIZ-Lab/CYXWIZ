@@ -928,6 +928,34 @@ void TrainingExecutor::Train(
         test_batcher_phase = roles.test_phase;
     }
 
+    // The steps fitted on the Train rows (fitted_step.h; Normalize's per-bin
+    // statistics of audio features, TOFIX251 251.7), before any batch: a
+    // resumed or warm-started run takes its checkpoint's (the model's input),
+    // a new one has its Train batcher fit them; a wired Validation or Test
+    // set reads Train's. The configuration keeps them, so the run's
+    // checkpoints and a Run Test after it read the same.
+    if (active_train_ibatcher) {
+        try {
+            std::vector<FittedStep> given;
+            const std::filesystem::path source =
+                !resume_from_.empty() ? resume_from_ : std::filesystem::path(config_.initialize_from_checkpoint);
+            if (!source.empty()) {
+                std::string open_error;  // reported where the checkpoint is loaded
+                if (const auto checkpoint = OpenCheckpoint(source, open_error))
+                    given = checkpoint->Preparation().fitted_steps;
+            }
+            config_.fitted_steps = active_train_ibatcher->PrepareFittedSteps(given, given.empty());
+            for (FittedStep& step : config_.fitted_steps)
+                if (step.node.empty() && step.kind == kAudioBinStatistics) step.node = config_.preprocessing.norm_node_name;
+            for (IBatcher* other : {active_val_ibatcher, active_test_ibatcher})
+                if (other && other != active_train_ibatcher) other->PrepareFittedSteps(config_.fitted_steps, false);
+        } catch (const std::exception& e) {
+            spdlog::error("TrainingExecutor: fitting the steps on the Train rows failed: {}", e.what());
+            fail_run(std::string("fitted_steps_failed: ") + e.what());
+            return;
+        }
+    }
+
     // The run's loss, built once now that its data is known: Cross Entropy's
     // class_weight=balanced takes the weights its label policy worked out
     // from the Train part's class counts, for every kind of data (TOFIX242
@@ -2626,6 +2654,7 @@ PreparationManifest TrainingExecutor::CheckpointPreparation() const {
     preparation.label_policy = label_policy_;
     preparation.role_transform = train_role_transform_;
     preparation.audio = RunAudioPreparation(config_);
+    preparation.fitted_steps = config_.fitted_steps;
     auto& split = preparation.data_split;
     split.known = true;
     split.train = config_.train_ratio;

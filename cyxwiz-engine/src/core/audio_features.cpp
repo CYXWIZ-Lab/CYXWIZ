@@ -189,13 +189,21 @@ af::array PadClipEnds(const af::array& waves, const std::vector<int32_t>& own, d
     const af::array at = af::range(shape, 0, s32);
     const af::array column = af::range(shape, 1, s32);
     af::array from = af::select(at < ends, at, mode == audio::PadMode::Reflect ? 2 * (ends - 1) - at : ends - 1);
-    from = af::max(af::min(from, static_cast<double>(samples - 1)), 0.0);
+    from = af::max(af::min(from, af::constant(static_cast<int>(samples - 1), shape, s32)), af::constant(0, shape, s32));
     const af::array taken = af::moddims(af::lookup(af::flat(waves), af::flat(from + column * static_cast<int>(samples))),
                                         length, clips);
     return af::select(at < ends + static_cast<int>(pad), taken, 0.0);
 }
 
 }  // namespace
+
+af::array AudioFrameMask(const std::vector<int32_t>& own, int64_t rows, int64_t frames) {
+    const auto count = static_cast<dim_t>(own.size());
+    const af::array ends = af::moddims(af::array(count, own.data()), 1, 1, count);
+    return (af::range(af::dim4(rows, frames, count), 1, s32) <
+            af::tile(ends, static_cast<unsigned>(rows), static_cast<unsigned>(frames)))
+        .as(f32);
+}
 
 af::array ComputeAudioFeatures(const Tensor& waveforms, const std::vector<int32_t>& lengths, int sample_rate,
                                const AudioPreprocessingConfig& config, std::vector<int32_t>& own_frames) {
@@ -239,11 +247,7 @@ af::array ComputeAudioFeatures(const Tensor& waveforms, const std::vector<int32_
         af::array linear = config.feature_type == AudioFeatureType::Spectrogram ? audio::Spectrogram(part, power)
                                                                                 : audio::MelSpectrogram(part, power);
         linear = linear(af::span, af::seq(0, static_cast<double>(frames - 1)), af::span);
-        const dim_t rows = linear.dims(0), count = linear.dims(2);
-        const af::array ends = af::moddims(af::array(count, part_frames.data()), 1, 1, count);
-        const af::array mask =
-            (af::range(af::dim4(rows, frames, count), 1, s32) <
-             af::tile(ends, static_cast<unsigned>(rows), static_cast<unsigned>(frames))).as(f32);
+        const af::array mask = AudioFrameMask(part_frames, linear.dims(0), frames);
         linear *= mask;
         af::array scaled = mfcc ? audio::MfccFromMel(audio::ScaleFeatures(linear, spec.scale == audio::FeatureScale::Decibel
                                                                                           ? mfcc_scale

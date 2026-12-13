@@ -4,6 +4,7 @@
 #include "bert_encoder_contract.h"
 #include "compiled_graph_plan.h"
 #include "dataset_partitions.h"
+#include "fitted_step.h"
 #include "metric_learning_graph_contract.h"
 #include "metric_learning_batch.h"
 #include "training_parameter_contract.h"
@@ -109,7 +110,11 @@ struct GraphPreprocessingConfig {
     float norm_std = 1.0f;
     // Normalize's statistics (TOFIX178 1.4): "same" uses norm_mean / norm_std;
     // "per_channel" and "imagenet" one value per image channel (norm_channels).
+    // Audio features (TOFIX251 251.7): "per_bin" one mean and std per feature
+    // bin, fitted on the Train clips' real frames (a FittedStep); "per_clip"
+    // each clip by the mean and std of its own real frames.
     std::string norm_statistics = "same";
+    std::string norm_node_name;
     std::vector<float> norm_channel_mean, norm_channel_std;
     size_t norm_channels = 0;  // the images' channels where Normalize sits (image graphs)
     std::vector<std::string> norm_channel_names;  // what they are: R, G, B, edges, ...
@@ -595,6 +600,10 @@ struct TrainingConfiguration {
     // domain extractors in the preprocessing table when
     // preprocessing_domain == Audio.
     AudioPreprocessingConfig audio_preprocessing;
+    // The steps fitted on the Train rows (fitted_step.h): a run fills them
+    // when its batchers fit them, or takes its checkpoint's; Run Test of a
+    // trained model reads the model's from here.
+    std::vector<FittedStep> fitted_steps;
 
     // Preprocessing - text-specific legacy override bundle. Graph text
     // nodes now run in the pipeline run instead of this config.

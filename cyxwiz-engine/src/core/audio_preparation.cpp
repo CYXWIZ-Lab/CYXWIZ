@@ -89,6 +89,16 @@ std::string ClipPart(const std::string& word) {
     return word;
 }
 
+// A normalization word as a sentence part.
+std::string Scaling(const std::string& word) {
+    if (word == "none") return "none, the features as the node gives them";
+    if (word == "same") return "one mean and std typed on Normalize (same)";
+    if (word == "per_bin") return "one mean and std per bin fitted on the Train clips (per bin)";
+    if (word == "per_clip") return "each clip by the mean and std of its own frames (per clip)";
+    if (word == "clip") return "each clip to mean 0 and std 1 over its frames and padding, without a node (an older Engine)";
+    return word;
+}
+
 }  // namespace
 
 std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration& config) {
@@ -102,6 +112,7 @@ std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration&
     preparation.spec = audio.spec;
     preparation.clip_samples = audio.clip_samples;
     preparation.clip = AudioClipModeWord(audio.clip_mode);
+    preparation.normalization = config.preprocessing.has_normalization ? config.preprocessing.norm_statistics : "none";
     return preparation;
 }
 
@@ -129,7 +140,7 @@ std::string AudioPreparationChange(const AudioPreparation& trained, const AudioP
         if (was[i] != is[i]) return Changed(FeatureLabel(now.feature) + "'s " + is[i].first, is[i].second, was[i].second);
     if (trained.channels != now.channels) return Changed("way channels are mixed", now.channels, trained.channels);
     if (trained.normalization != now.normalization)
-        return Changed("normalization of the features", now.normalization, trained.normalization);
+        return Changed("scaling of the features", Scaling(now.normalization), Scaling(trained.normalization));
     return {};
 }
 

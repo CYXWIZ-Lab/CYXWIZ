@@ -476,7 +476,8 @@ json RoleTransformToJson(const RoleTransform& t) {
            {"excluded_columns", t.excluded_columns},
            {"token_pad_id", t.token_padding ? json(t.token_padding->pad_id) : json(nullptr)}};
     if (t.normalize) {
-        j["normalize"] = {{"mean", t.norm_mean},
+        j["normalize"] = {{"statistics", t.statistics},
+                          {"mean", t.norm_mean},
                           {"std", t.norm_std},
                           {"channel_mean", t.channel_mean},
                           {"channel_std", t.channel_std}};
@@ -500,6 +501,8 @@ RoleTransform RoleTransformFromJson(const json& j, std::shared_ptr<const LabelPo
     if (!j.at("normalize").is_null()) {
         const auto& n = j.at("normalize");
         t.normalize = true;
+        // Absent before audio features had their own (TOFIX251 251.7).
+        t.statistics = n.value("statistics", std::string("same"));
         t.norm_mean = n.at("mean").get<float>();
         t.norm_std = n.at("std").get<float>();
         t.channel_mean = n.at("channel_mean").get<std::vector<float>>();
@@ -766,7 +769,8 @@ std::string PreparationManifestJson(const PreparationManifest& preparation) {
            {"role_transform",
             preparation.role_transform ? RoleTransformToJson(*preparation.role_transform) : json(nullptr)},
            {"data_split", DataSplitToJson(preparation.data_split)},
-           {"audio", preparation.audio ? AudioPreparationToJson(*preparation.audio) : json(nullptr)}};
+           {"audio", preparation.audio ? AudioPreparationToJson(*preparation.audio) : json(nullptr)},
+           {"fitted_steps", FittedStepsToJson(preparation.fitted_steps)}};
     return j.dump(2);
 }
 
@@ -783,6 +787,8 @@ std::optional<PreparationManifest> PreparationManifestFromJson(const std::string
         // readers refuse an audio run without it (CheckpointAudioRefusal).
         if (j.contains("audio") && !j.at("audio").is_null())
             preparation.audio = AudioPreparationFromJson(j.at("audio"));
+        // Absent before runs fitted steps on their Train rows: none.
+        if (j.contains("fitted_steps")) preparation.fitted_steps = FittedStepsFromJson(j.at("fitted_steps"));
         return preparation;
     } catch (const std::exception& e) {
         error = std::string("the checkpoint's preparation manifest is incomplete: ") + e.what();

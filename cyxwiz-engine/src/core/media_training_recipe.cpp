@@ -273,6 +273,9 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                 throw std::runtime_error(error);
             }
             ApplyAudioInputShape(batcher->FeatureShape(), config);
+            // The statistics the model trained with (its run's, or its
+            // checkpoint's), never fitted on the clips tested.
+            batcher->PrepareFittedSteps(trained ? trained->config.fitted_steps : config.fitted_steps, false);
             // The clips as they are loaded now, against the trained run's: the
             // graph's own settings were compared before (TrainedGraphChange).
             if (trained) {

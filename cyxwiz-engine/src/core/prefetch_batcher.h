@@ -140,6 +140,10 @@ public:
         source_->SetRoleTransform(transform);
     }
     const RoleTransform* GetRoleTransform() const override { return source_->GetRoleTransform(); }
+    std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit) override {
+        StopWorker();
+        return source_->PrepareFittedSteps(given, may_fit);
+    }
 
     void SetFlatten(bool flatten) override {
         StopWorker();

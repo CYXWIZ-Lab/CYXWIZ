@@ -178,7 +178,9 @@ row's values and label are compared with Python reading the same files:
   magnitude spectrogram, the log mel spectrogram and the MFCCs as torchaudio
   computes them on each clip alone (periodic Hann, centred, reflect padding),
   `[frames, bins]`, the frames after a shorter clip's own 0 and its own
-  frames carried with the batch, z-scored per clip; on the
+  frames carried with the batch, nothing scaling them; Normalize on the
+  spectrogram per bin (fitted on the Train clips' real frames, the statistics
+  too) and per clip against torch's masked mean and std; on the
   spectrogram a Flatten -> Dense and a GRU trained 2 epochs against PyTorch.
   This kind alone needs torchaudio: run the generator with `audio` from the
   venv of "Audio DSP against torchaudio" below;

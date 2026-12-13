@@ -17,24 +17,6 @@
 
 namespace cyxwiz {
 
-namespace {
-
-// Each clip's features (bins, frames, clips) less their mean, over their
-// standard deviation (the population's; a clip whose values are all the same
-// becomes zeros). Raw magnitudes and log mel energies are far from the range a
-// Dense layer starts in.
-af::array StandardizeClips(const af::array& features) {
-    const dim_t values = features.dims(0) * features.dims(1), clips = features.dims(2);
-    const af::array flat = af::moddims(features, values, clips);
-    const auto per_value = [&](const af::array& row) { return af::tile(row, static_cast<unsigned>(values)); };
-    const af::array centred = flat - per_value(af::mean(flat, 0));
-    const af::array variance = af::mean(centred * centred, 0);
-    const af::array deviation = af::select(variance > 1e-8f, af::sqrt(variance), 1.0);
-    return af::moddims(centred / per_value(deviation), features.dims());
-}
-
-}  // namespace
-
 AudioDatasetBatcher::AudioDatasetBatcher(
     const DataRegistry::AudioDatasetEntry& entry,
     const AudioPreprocessingConfig& preprocess_config,
@@ -161,12 +143,32 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
     if (!targets_)
         throw std::runtime_error("AudioDatasetBatcher: the clips' labels have no target form: the run's role "
                                  "transform was not set before the first batch");
+    if (statistics_ == "per_bin" && !bin_statistics_)
+        throw std::runtime_error("AudioDatasetBatcher: Normalize scales by the per-bin statistics of the Train clips, "
+                                 "and they were not prepared before the first batch");
+    std::vector<int32_t> own_frames;
+    af::array features = Scale(ClipFeatures(indices, actual_size, augment, own_frames), own_frames);
+    features.eval();
+    std::vector<int> classes;
+    for (size_t i = 0; i < actual_size; ++i) classes.push_back(manifest_->rows[indices[i]].label);
+
+    Batch batch;
+    const auto frames = static_cast<size_t>(features.dims(1));
+    batch.data = Tensor::FromRowMajorFlatArray(af::flat(features), {actual_size, frames, feature_shape_.bins});
+    batch.lengths = Tensor({actual_size}, own_frames.data(), DataType::Int32);
+    batch.labels = ItemTargets(*targets_, classes, "AudioDatasetBatcher");
+    // Clip numbers in the dataset: test results name the clips with them.
+    batch.row_ids.assign(indices, indices + actual_size);
+    batch.size = actual_size;
+    return batch;
+}
+
+af::array AudioDatasetBatcher::ClipFeatures(const size_t* indices, size_t actual_size, bool augment,
+                                            std::vector<int32_t>& own_frames) {
     std::vector<AudioData> clips(actual_size);
     decoders_.Run(actual_size, [&](size_t i) { clips[i] = ReadClip(indices[i], augment); });
     if (augment && preprocessing_.has_augmentation)
         for (size_t i = 0; i < actual_size; ++i) clips[i] = Augment(std::move(clips[i]), static_cast<int64_t>(indices[i]));
-    std::vector<int> classes;
-    for (size_t i = 0; i < actual_size; ++i) classes.push_back(manifest_->rows[indices[i]].label);
 
     // Each clip's own samples at the set's rate; a batch is the length cap
     // long, or in Whole mode its longest clip's (at least the feature node's
@@ -186,21 +188,117 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
     // ArrayFire device, the run's.
     WaveformBatch waves = MakeWaveformBatch("AudioDatasetBatcher", clips,
                                             std::vector<int64_t>(indices, indices + actual_size), sample_rate_, samples);
-    std::vector<int32_t> own_frames;
-    af::array features = StandardizeClips(ComputeAudioFeatures(waves.waveform, own, sample_rate_, preprocessing_, own_frames));
-    if (do_normalize_) features = (features - norm_mean_) / norm_std_;  // the Normalize node
-    features.eval();
+    af::array features = ComputeAudioFeatures(waves.waveform, own, sample_rate_, preprocessing_, own_frames);
     RecordFeatureDevice(actual_size);
+    return features;
+}
 
-    Batch batch;
-    const auto frames = static_cast<size_t>(features.dims(1));
-    batch.data = Tensor::FromRowMajorFlatArray(af::flat(features), {actual_size, frames, feature_shape_.bins});
-    batch.lengths = Tensor({actual_size}, own_frames.data(), DataType::Int32);
-    batch.labels = ItemTargets(*targets_, classes, "AudioDatasetBatcher");
-    // Clip numbers in the dataset: test results name the clips with them.
-    batch.row_ids = std::move(waves.row_ids);
-    batch.size = actual_size;
-    return batch;
+af::array AudioDatasetBatcher::Scale(const af::array& features, const std::vector<int32_t>& own_frames) {
+    if (statistics_ == "none") return features;  // 0 after each clip's own frames already
+    const dim_t bins = features.dims(0), frames = features.dims(1), clips = features.dims(2);
+    const auto across = [&](const af::array& per_clip) {  // (1, 1, clips) -> (bins, frames, clips)
+        return af::tile(per_clip, static_cast<unsigned>(bins), static_cast<unsigned>(frames));
+    };
+    const af::array mask = AudioFrameMask(own_frames, bins, frames);
+    af::array scaled;
+    if (statistics_ == "per_clip") {
+        // The population mean and std of each clip's own frames; a clip whose
+        // values are all the same is only centred.
+        const af::array count = af::sum(af::sum(mask, 0), 1);  // (1, 1, clips): the clip's real values
+        const af::array mean = af::sum(af::sum(features * mask, 0), 1) / count;
+        const af::array centred = (features - across(mean)) * mask;
+        const af::array variance = af::sum(af::sum(centred * centred, 0), 1) / count;
+        scaled = centred / across(af::select(variance > 1e-8f, af::sqrt(variance), 1.0));
+    } else if (statistics_ == "per_bin") {
+        const auto per_bin = [&](const af::array& v) {
+            return af::tile(v, 1, static_cast<unsigned>(frames), static_cast<unsigned>(clips));
+        };
+        if (bin_device_ != af::getDevice()) UploadBinStatistics();
+        scaled = (features - per_bin(*bin_mean_)) / per_bin(*bin_std_);
+    } else {
+        scaled = (features - norm_mean_) / norm_std_;  // same
+    }
+    return scaled * mask;
+}
+
+std::vector<FittedStep> AudioDatasetBatcher::PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit) {
+    if (statistics_ != "per_bin") {
+        bin_statistics_.reset();
+        return {};
+    }
+    if (const FittedStep* step = FindFittedStep(given, kAudioBinStatistics)) {
+        AudioBinStatistics statistics = AudioBinStatisticsOf(*step);
+        if (statistics.mean.size() != feature_shape_.bins)
+            throw std::runtime_error("the per-bin statistics the model was trained with are for " +
+                                     std::to_string(statistics.mean.size()) + " bins, and the features have " +
+                                     std::to_string(feature_shape_.bins) + " here: train again");
+        bin_statistics_ = std::move(statistics);
+        bin_device_ = -1;
+        return {*step};
+    }
+    if (!may_fit)
+        throw std::runtime_error("Normalize scales by the per-bin statistics of the Train clips, and the model's were "
+                                 "not kept with it: train again");
+    bin_statistics_ = FitBinStatistics();
+    bin_device_ = -1;
+    return {AudioBinStatisticsStep(*bin_statistics_, {}, train_indices_.size())};
+}
+
+// Up once per device, as float: every batch scales by them there (a prefetch
+// worker assembles the batches on the run's device, maybe not the one they
+// were fitted or read on).
+void AudioDatasetBatcher::UploadBinStatistics() {
+    std::vector<float> mean, deviation;
+    for (const double m : bin_statistics_->mean) mean.push_back(static_cast<float>(m));
+    for (const double s : bin_statistics_->std) deviation.push_back(static_cast<float>(s));
+    const auto bins = static_cast<dim_t>(mean.size());
+    bin_mean_ = std::make_shared<const af::array>(bins, mean.data());
+    bin_std_ = std::make_shared<const af::array>(bins, deviation.data());
+    bin_device_ = af::getDevice();
+}
+
+AudioBinStatistics AudioDatasetBatcher::FitBinStatistics() {
+    if (train_indices_.empty())
+        throw std::runtime_error("Normalize's per-bin statistics are fitted on the Train clips, and the Train part has none");
+    const size_t bins = feature_shape_.bins;
+    const af::dtype type = af::isDoubleAvailable(af::getDevice()) ? f64 : f32;
+    // Chan's pairwise combination of each chunk's count, mean and sum of
+    // squared deviations, in double on the host.
+    double count = 0.0;
+    std::vector<double> mean(bins, 0.0), squares(bins, 0.0);
+    const size_t chunk = std::max<size_t>(64, static_cast<size_t>(batch_size_));
+    for (size_t first = 0; first < train_indices_.size(); first += chunk) {
+        const size_t n = std::min(chunk, train_indices_.size() - first);
+        std::vector<int32_t> own_frames;
+        const af::array x = ClipFeatures(train_indices_.data() + first, n, false, own_frames).as(type);
+        const af::array mask = AudioFrameMask(own_frames, x.dims(0), x.dims(1)).as(type);
+        double part = 0.0;
+        for (const int32_t f : own_frames) part += f;
+        const af::array part_mean = af::sum(af::sum(x * mask, 2), 1) / part;  // (bins)
+        const af::array centred =
+            (x - af::tile(part_mean, 1, static_cast<unsigned>(x.dims(1)), static_cast<unsigned>(x.dims(2)))) * mask;
+        const af::array part_squares = af::sum(af::sum(centred * centred, 2), 1);
+        std::vector<double> m(bins), s(bins);
+        part_mean.as(f64).host(m.data());
+        part_squares.as(f64).host(s.data());
+        const double total = count + part;
+        for (size_t b = 0; b < bins; ++b) {
+            const double delta = m[b] - mean[b];
+            mean[b] += delta * part / total;
+            squares[b] += s[b] + delta * delta * count * part / total;
+        }
+        count = total;
+    }
+    AudioBinStatistics statistics;
+    statistics.frames = static_cast<size_t>(count);
+    statistics.mean = mean;
+    for (size_t b = 0; b < bins; ++b) {
+        const double deviation = std::sqrt(squares[b] / count);
+        statistics.std.push_back(deviation > 1e-12 ? deviation : 1.0);
+    }
+    spdlog::info("AudioDatasetBatcher: Normalize's per-bin statistics fitted on {} Train clips ({} real frames, {} bins, "
+                 "{})", train_indices_.size(), statistics.frames, bins, type == f64 ? "float64" : "float32");
+    return statistics;
 }
 
 // One line in the run's trace and in the log, from its first batch: what
@@ -282,10 +380,10 @@ const std::vector<size_t>& AudioDatasetBatcher::Part(BatcherPhase phase) const {
 
 void AudioDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
     targets_ = transform;
-    if (!transform.normalize) return;
+    statistics_ = transform.normalize ? transform.statistics : "none";
+    if (statistics_ != "per_bin") bin_statistics_.reset();
     norm_mean_ = transform.norm_mean;
     norm_std_ = (transform.norm_std > 0.0f) ? transform.norm_std : 1.0f;
-    do_normalize_ = true;
 }
 
 SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config) {

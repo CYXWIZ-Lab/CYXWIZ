@@ -74,9 +74,11 @@ struct Graph {
 
 using Layers = std::vector<std::pair<T, Params>>;
 
-// Data Input -> Data Split -> Data Loader -> the feature node -> `layers` ->
-// Cross Entropy -> Adam. The last layer is the class scores.
-inline Graph AudioGraph(const std::string& dataset, const Layers& layers, const Params& feature = {}, T feature_type = T::MelSpectrogram) {
+// Data Input -> Data Split -> Data Loader -> the feature node -> Normalize
+// (its `statistics`; none when empty) -> `layers` -> Cross Entropy -> Adam.
+// The last layer is the class scores.
+inline Graph AudioGraph(const std::string& dataset, const Layers& layers, const Params& feature = {},
+                        T feature_type = T::MelSpectrogram, const std::string& statistics = "per_clip") {
     Graph g;
     const int data = g.Add(T::DataInput, "Data Input", {{"file_category", "audio"}, {"dataset_name", dataset},
                                                         {"data_loaded", "true"}, {"configured", "true"}});
@@ -89,6 +91,10 @@ inline Graph AudioGraph(const std::string& dataset, const Layers& layers, const 
     g.Link(split, loader);
     g.Link(loader, features);
     int last = features, n = 0;
+    if (!statistics.empty()) {
+        last = g.Add(T::Normalize, "Scaling", {{"statistics", statistics}});
+        g.Link(features, last);
+    }
     for (const auto& [type, layer_params] : layers) {
         const int layer = g.Add(type, "Layer " + std::to_string(++n), layer_params);
         g.Link(last, layer);

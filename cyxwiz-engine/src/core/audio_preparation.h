@@ -33,7 +33,11 @@ struct AudioPreparation {
     // the first clip_samples, the zeros after a shorter recording read as
     // part of it.
     std::string clip = "head";
-    std::string normalization = "clip";    // each clip's features to mean 0 and standard deviation 1
+    // The graph's Normalize after the features, by its statistics: none, same,
+    // per_bin or per_clip (TOFIX251 251.7: nothing is scaled unless a node
+    // says so). An older Engine wrote "clip": each clip to mean 0 and
+    // standard deviation 1 over its frames and padding, whatever the graph.
+    std::string normalization = "none";
 };
 
 // The run's; unset when it reads no audio features.

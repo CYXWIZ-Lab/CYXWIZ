@@ -1799,15 +1799,19 @@ void NodeDocumentationManager::InitializeDocumentation() {
     docs_[NodeType::Normalize] = {
         "Normalize",
         "Centres and scales the inputs: output = (input - mean) / std.",
-        "Statistics: same for every channel (one mean and std: tables, audio, images), per channel (one for each "
-        "image channel, applied each batch on the GPU after the image steps) or ImageNet (torchvision's values). "
-        "Same result in training, validation and test.",
+        "Statistics: same for every channel (one mean and std: tables, audio, images), per bin (audio features: one "
+        "mean and std per feature row, fitted on the Train clips' real frames and kept with the model), per clip "
+        "(audio features: each clip by its own real frames), per channel (one for each image channel, applied each "
+        "batch on the GPU after the image steps) or ImageNet (torchvision's values). On audio features the padding "
+        "after a clip's own frames is 0 afterwards. Same result in training, validation and test.",
         {
-            {"statistics", "same, per_channel or imagenet"},
+            {"statistics", "same, per_bin, per_clip, per_channel or imagenet"},
             {"mean, std", "Same for every channel: the one mean and std"},
             {"channel_mean, channel_std", "Per channel: one value for each image channel (R, G, B, or grey)"}
         },
         {
+            "Audio: Per bin after a Mel Spectrogram, Spectrogram or MFCC; Per clip keeps the scaling the loader once "
+            "did without a node",
             "ImageNet statistics for models pretrained on ImageNet",
             "Your data's own: Data Studio > Explore > Profile > Channel statistics > Use in Normalize"
         },

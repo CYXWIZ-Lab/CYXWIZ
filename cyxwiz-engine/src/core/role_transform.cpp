@@ -53,6 +53,7 @@ RoleTransform BuildRoleTransform(const TrainingConfiguration& config, std::share
     transform.target_width = RegressionTargetWidth(config);
     if (config.preprocessing.has_normalization) {
         transform.normalize = true;
+        transform.statistics = config.preprocessing.norm_statistics;
         transform.norm_mean = config.preprocessing.norm_mean;
         transform.norm_std = config.preprocessing.norm_std;
         transform.channel_mean = config.preprocessing.norm_channel_mean;
@@ -75,6 +76,9 @@ std::string RoleTransformChange(const RoleTransform& trained, const RoleTransfor
     if (trained.normalize != now.normalize || trained.norm_mean != now.norm_mean || trained.norm_std != now.norm_std ||
         trained.channel_mean != now.channel_mean || trained.channel_std != now.channel_std)
         return "the Normalize node's settings changed";
+    if (trained.normalize && trained.statistics != now.statistics)
+        return "the Normalize node's statistics are now " + now.statistics + "; the model trained with " +
+               trained.statistics;
     if (trained.excluded_columns != now.excluded_columns)
         return "the columns kept out of the features (the Data Input's roles) changed";
     const bool trained_pad = trained.token_padding.has_value(), now_pad = now.token_padding.has_value();

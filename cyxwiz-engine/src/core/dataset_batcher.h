@@ -2,6 +2,7 @@
 
 #include "data_registry.h"
 #include "arrow_dataset.h"
+#include "fitted_step.h"
 #include "role_transform.h"
 #include "token_lengths.h"
 #include <cyxwiz/layers/linear_sparse_csr.h>
@@ -173,6 +174,17 @@ public:
     // null: none set, or a batcher that takes none (token windows). A run's
     // checkpoint keeps its Train role's (TOFIX242 2.6b).
     virtual const RoleTransform* GetRoleTransform() const { return nullptr; }
+    // The steps its role transform fits on the Train rows (fitted_step.h:
+    // Normalize's per-bin statistics of audio features), after
+    // SetRoleTransform and before the first batch: `given`'s where it holds
+    // them (a checkpoint's, or the Train batcher's for a wired Validation or
+    // Test set), else fitted on this batcher's Train part when `may_fit`;
+    // returns the steps it reads with. Throws when a step it needs is neither
+    // given nor may be fitted (Run Test of a model whose statistics were not
+    // kept). The default fits nothing.
+    virtual std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& /*given*/, bool /*may_fit*/) {
+        return {};
+    }
     virtual void SetFlatten(bool flatten) = 0;
     virtual void SetBatchInspectionEnabled(bool /*enable*/) {}
     virtual void SetDropLast(bool /*drop_last*/) {}

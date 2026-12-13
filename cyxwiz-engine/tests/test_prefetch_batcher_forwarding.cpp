@@ -61,6 +61,16 @@ public:
     }
     std::string SourceSampleName(size_t index) const override { return "item" + std::to_string(index) + ".png"; }
     std::vector<std::string> ClassNames() const override { return {"cat", "dog"}; }
+    // One step fitted on the four Train items, or the one given.
+    std::vector<cyxwiz::FittedStep> PrepareFittedSteps(const std::vector<cyxwiz::FittedStep>& given,
+                                                       bool may_fit) override {
+        if (!given.empty()) return given;
+        if (!may_fit) throw std::runtime_error("no step given");
+        cyxwiz::FittedStep step;
+        step.kind = "test";
+        step.fitted_on = 4;
+        return {step};
+    }
 
 private:
     static constexpr size_t kCount = 6;
@@ -112,6 +122,20 @@ int main() {
         rows.insert(rows.end(), batch.row_ids.begin(), batch.row_ids.end());
     }
     Check(rows == std::vector<int64_t>({0, 1, 2, 3}), "a lookup mid-epoch leaves the epoch's batches as they were");
+
+    // The steps fitted on the Train items are the source's.
+    const auto fitted = prefetch.PrepareFittedSteps({}, true);
+    cyxwiz::FittedStep given;
+    given.kind = "given";
+    const auto taken = prefetch.PrepareFittedSteps({given}, false);
+    bool refused = false;
+    try {
+        prefetch.PrepareFittedSteps({}, false);
+    } catch (const std::runtime_error&) {
+        refused = true;
+    }
+    Check(fitted.size() == 1 && fitted[0].fitted_on == 4 && taken.size() == 1 && taken[0].kind == "given" && refused,
+          "the steps fitted on the Train items, a given step and a refusal are the source's");
 
     // The same answers when the wrapper borrows its source.
     KnownSource borrowed;

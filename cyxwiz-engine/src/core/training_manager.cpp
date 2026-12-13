@@ -420,6 +420,8 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
         if (preparation.audio->clip != "whole")
             result.prepared.audio_preprocessing.clip_samples = preparation.audio->clip_samples;
     }
+    // What the run fitted on its Train rows: Run Test scales by the model's.
+    result.prepared.fitted_steps = preparation.fitted_steps;
 
     // The graph's own model: a layer stack, or a graph with branches
     // (TOFIX157; its layers alone were tested as a stack before).
