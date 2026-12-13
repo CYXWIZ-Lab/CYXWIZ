@@ -31,6 +31,7 @@ struct StripInput {
     int64_t rows = 0;
     int64_t cols = 0;
     int64_t classes = -1;      // -1 = not known
+    int64_t left_out = 0;      // recordings that cannot be used (the Audit tab names them)
     Backend backend = Backend::None;
     std::string time_column;   // a time series loaded in the order of this column
     uint64_t bytes = 0;

@@ -102,6 +102,21 @@ void CheckLoaded() {
               s.note == "decoded once at the Resize size into cache/images when training starts",
           "images: " + s.note);
 
+    // Recordings that cannot be used are counted beside the ones that are.
+    StripInput audio;
+    audio.source = "D:/data/spoken_digits";
+    audio.loaded = true;
+    audio.rows = 400;
+    audio.classes = 10;
+    audio.backend = Backend::AudioFolder;
+    Check(BuildStrip(audio).facts.size() == 2 && BuildStrip(audio).note == "decoded for every batch; nothing is held",
+          "audio: clips and classes, " + BuildStrip(audio).note);
+    audio.left_out = 2;
+    s = BuildStrip(audio);
+    Check(s.facts.size() == 3 && s.facts[0].value == "400" && s.facts[1].value == "2" &&
+              s.facts[1].label == "left out (see Audit)",
+          "audio: what is left out");
+
     StripInput disk = SentimentCsv();
     disk.loaded = true;
     disk.rows = 5111808;

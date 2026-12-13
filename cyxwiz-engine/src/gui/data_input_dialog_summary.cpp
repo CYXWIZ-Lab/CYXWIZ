@@ -1,7 +1,9 @@
 // DataInputDialog data strip: what the node loads and how far it got, above
 // the tabs (TOFIX129 B-2; words from core/data_input_presentation).
 
+#include "../core/audio_manifest.h"
 #include "../core/cloud_dataset_file_format.h"
+#include "../core/data_registry.h"
 #include "node_config_dialog.h"
 #include "ui_tokens.h"
 #include "ui_widgets.h"
@@ -34,6 +36,11 @@ void DataInputDialog::RenderDataStrip() {
     in.cols = loaded_cols_;
     in.classes = loaded_classes_;
     in.backend = static_cast<view::Backend>(loaded_backend_);
+    if (in.loaded && in.backend == view::Backend::AudioFolder) {
+        const auto* entry = cyxwiz::DataRegistry::Instance().GetAudioDatasetEntry(loaded_dataset_name_);
+        if (entry && entry->manifest)
+            in.left_out = static_cast<int64_t>(entry->manifest->rows.size() - entry->num_samples);
+    }
     if (file_category_ == FileCategory::TimeSeries && node_) {
         const auto time = node_->parameters.find("time_column");
         if (time != node_->parameters.end()) in.time_column = time->second;
