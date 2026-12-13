@@ -72,7 +72,8 @@ them first and refuses a difference by name, before anything is loaded:
   fetched for the job is compared by its content's SHA-256, since the node
   fetches it again when the job is sent again; a folder of recordings or
   images is compared by its files, so one added, removed or written again in
-  its place is a difference);
+  its place is a difference; a checkpoint saved before the Engine recorded
+  those files cannot continue a run on a folder);
 - for recordings, their sample rate and length and the feature node's settings;
 - the Data Split's parts (which rows are Train, Validation and Test);
 - the batch size and gradient accumulation;

@@ -161,13 +161,29 @@ std::string Shown(double value) {
     return out.str();
 }
 
+// A folder of images or recordings this run reads that the checkpoint's run
+// did not record by its files: an Engine before folder fingerprints saved it,
+// and its record holds no entry for the folder (none at all when the folder
+// was its only data, or only the other inputs' files), or the Data Input's
+// file path in its place. Empty when the checkpoint records the folder.
+std::string UnrecordedFolder(const json& saved, const std::string& name, const json& file) {
+    if (!file.contains("folder_fingerprint")) return {};
+    if (saved.contains(name) && saved.at(name).contains("folder_fingerprint")) return {};
+    return "an older Engine saved the checkpoint and did not record which files its run read from the folder " +
+           file.at("path").get<std::string>() +
+           ", so the run cannot continue exactly from it: start the run again (with images, a warm start from the "
+           "checkpoint keeps its weights)";
+}
+
 // The first difference between the data files the checkpoint's run read and
 // this run's (DataFilesManifestJson), named; empty when they are the same.
 std::string DataFilesDifference(const std::string& saved_text, const std::string& now_text) {
-    if (saved_text.empty()) return "the checkpoint does not record the data files its run read";
     try {
-        const json saved = json::parse(saved_text);
         const json now = json::parse(now_text);
+        const json saved = saved_text.empty() ? json::object() : json::parse(saved_text);
+        for (const auto& [name, file] : now.items())
+            if (auto older = UnrecordedFolder(saved, name, file); !older.empty()) return older;
+        if (saved_text.empty()) return "the checkpoint does not record the data files its run read";
         for (const auto& [name, file] : now.items()) {
             if (!saved.contains(name))
                 return "this run reads the data '" + name + "', which the checkpoint's run did not";
@@ -178,9 +194,6 @@ std::string DataFilesDifference(const std::string& saved_text, const std::string
                 return "the data '" + name + "' is read from " + path + "; the checkpoint's run read " + was_path;
             if (file.contains("folder_fingerprint") || was.contains("folder_fingerprint")) {
                 // A folder of recordings or images, by the files read from it.
-                if (!was.contains("folder_fingerprint"))
-                    return "the checkpoint does not record which files its run read from " + path +
-                           " (an older Engine saved it); train again";
                 if (file.value("folder_fingerprint", std::string()) != was.at("folder_fingerprint").get<std::string>())
                     return "the files of the data '" + name + "' (" + path +
                            ") are not those the checkpoint's run read: some were added, removed or rewritten";

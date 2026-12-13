@@ -904,11 +904,25 @@ void TestResumePlan(const fs::path& work) {
         const auto same = cyxwiz::CheckResumePlan(saved, plan, now, plan);
         now.dataset_manifest_json = cyxwiz::WithFolderFingerprints(bare, {{"clips", "cd34"}});
         const auto other = cyxwiz::CheckResumePlan(saved, plan, now, plan);
-        saved.dataset_manifest_json = bare;  // an older checkpoint
-        const auto unrecorded = cyxwiz::CheckResumePlan(saved, plan, now, plan);
-        Check(same.refusal.empty() && other.refusal.find("are not those the checkpoint's run read") != std::string::npos &&
-                  unrecorded.refusal.find("does not record which files its run read") != std::string::npos,
-              "a folder is compared by its files (" + same.refusal + " | " + other.refusal + " | " + unrecorded.refusal + ")");
+        Check(same.refusal.empty() && other.refusal.find("are not those the checkpoint's run read") != std::string::npos,
+              "a folder is compared by its files (" + same.refusal + " | " + other.refusal + ")");
+        // What an Engine before folder fingerprints saved: no record at all
+        // (the folder was the run's only data), the other inputs' files
+        // without the folder, or the Data Input's file path in its place.
+        const std::string rows = data_file.string();
+        now.dataset_manifest_json = cyxwiz::WithFolderFingerprints(
+            cyxwiz::DataFilesManifestJson({{"clips", folder}, {"labels", rows}}), {{"clips", "cd34"}});
+        for (const auto& [shape, older] : std::vector<std::pair<std::string, std::string>>{
+                 {"no record", ""},
+                 {"the other files only", cyxwiz::DataFilesManifestJson({{"labels", rows}})},
+                 {"a file path for the folder", cyxwiz::DataFilesManifestJson({{"clips", rows}, {"labels", rows}})}}) {
+            saved.dataset_manifest_json = older;
+            const auto older_refusal = cyxwiz::CheckResumePlan(saved, plan, now, plan);
+            Check(older_refusal.refusal.find("an older Engine saved the checkpoint and did not record which files its run "
+                                             "read from the folder " + folder) != std::string::npos &&
+                      older_refusal.refusal.find("start the run again") != std::string::npos,
+                  "a checkpoint from before folder fingerprints (" + shape + ") says so: " + older_refusal.refusal);
+        }
     }
     // Another device type continues, not exactly; another device of the same
     // type is the same arithmetic.

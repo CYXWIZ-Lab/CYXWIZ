@@ -161,6 +161,10 @@ continued run then writes its own checkpoints and ends on its own best.
   checked when the run starts. A difference ends the run before it trains,
   and the Training Dashboard says "Not resumed:" with the reason (see
   [what a resumed run needs](../../concepts/seeds-and-reproducibility.md#what-a-resumed-run-needs)).
+- A folder of images or recordings is checked by the files the run read
+  from it. A checkpoint saved before the Engine recorded them cannot
+  continue a run that reads a folder: start the run again, or, for images,
+  warm start from the checkpoint to keep its weights.
 - A resumed run does not use the Data Loader's **Start from**: the checkpoint
   holds the weights.
 - **Details** shows the checkpoint, its folder, the device it trained on,
