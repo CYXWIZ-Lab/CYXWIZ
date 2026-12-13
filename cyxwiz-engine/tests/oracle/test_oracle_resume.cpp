@@ -740,8 +740,8 @@ void RunAudioClips() {
     preprocessing.feature_type = cyxwiz::AudioFeatureType::Spectrogram;
     preprocessing.spec.n_fft = f.at("n_fft").get<int>();
     preprocessing.spec.hop_length = f.at("hop").get<int>();
-    const auto split = SplitOf(f);
-    const auto runs = [split](cyxwiz::DataRegistry::AudioDatasetEntry clips, cyxwiz::AudioPreprocessingConfig features) {
+    const auto runs = [](cyxwiz::DataRegistry::AudioDatasetEntry clips, cyxwiz::AudioPreprocessingConfig features,
+                         cyxwiz::SampleSplitSettings split) {
         return [clips, features, split](const cyxwiz::TrainingConfiguration& c) {
             auto shared = std::make_shared<cyxwiz::AudioDatasetBatcher>(clips, features, c.batch_size, split, true, 0,
                                                                         kLoaderSeed);
@@ -755,7 +755,7 @@ void RunAudioClips() {
                           "audio, a random window");
     if (random.is_valid) {
         random.batch_size = 1;
-        CheckKindResumes("audio, a random window", random, runs(entry, preprocessing));
+        CheckKindResumes("audio, a random window", random, runs(entry, preprocessing, SplitOf(f)));
     }
 
     entry.clip_mode = cyxwiz::AudioClipMode::Whole;
@@ -768,10 +768,12 @@ void RunAudioClips() {
     whole.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
     whole.audio_preprocessing = preprocessing;
     whole.audio_preprocessing.clip_mode = cyxwiz::AudioClipMode::Whole;
+    // Five Train clips in batches of 2 (2, 2, 1): each batch padded to its
+    // longest, and a checkpoint inside every epoch (after its second step).
     whole.batch_size = 2;
     const auto reads = cyxwiz::LayersReadingSequenceLengths(whole);
     Check(!reads.empty() && reads.front(), "audio, whole clips: the GRU reads each clip's own frames");
-    CheckKindResumes("audio, whole clips", whole, runs(entry, preprocessing));
+    CheckKindResumes("audio, whole clips", whole, runs(entry, preprocessing, {0.84f, 0.16f, 0.0f, false, 7}));
 }
 
 // Sparse: TF-IDF rows (CSR) into a Dense head, class-balanced.
