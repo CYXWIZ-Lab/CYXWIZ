@@ -1220,6 +1220,18 @@ void TrainingExecutor::Train(
                       checkpoint_run_id;
     }
     resume_identity_.run_id = checkpoint_run_id;
+    if (roles.folder_fingerprints && !resume_identity_.dataset_manifest_json.empty() &&
+        (resume_enabled_ || !resume_from_.empty())) {
+        try {
+            resume_identity_.dataset_manifest_json =
+                WithFolderFingerprints(resume_identity_.dataset_manifest_json, roles.folder_fingerprints());
+        } catch (const std::exception& e) {
+            fail_run(std::string("checkpoint_identity_failed: ") + e.what());
+            return;
+        }
+        resume_identity_.dataset_fingerprint =
+            Utilities::HashText(resume_identity_.dataset_manifest_json, "sha256").sha256_hash;
+    }
 
     // Warm start (TOFIX143): a new run that begins from another run's weights.
     // Unlike resume, the optimizer, schedule, data order and epochs start fresh.
@@ -1235,7 +1247,7 @@ void TrainingExecutor::Train(
         // Any executable model: a layer stack or a graph with branches.
         const std::filesystem::path source = std::filesystem::absolute(config_.initialize_from_checkpoint);
         std::string warm_error;
-        const auto loaded = LoadWarmStartCheckpoint(source, *model_, tokenizer_sha256, warm_error);
+        const auto loaded = LoadWarmStartCheckpoint(source, *model_, tokenizer_sha256, config_, warm_error);
         if (!loaded) {
             fail_run("warm_start_failed: " + warm_error);
             return;
@@ -1310,6 +1322,8 @@ void TrainingExecutor::Train(
             if (run_identity.partition_fingerprint.empty())
                 run_identity.partition_fingerprint = config_.dataset_roles.manifest.manifest_fingerprint;
             plan_check = CheckResumePlan(checkpoint->Identity(), checkpoint->Runtime().plan, run_identity, run_plan_);
+            if (plan_check.refusal.empty())
+                plan_check.refusal = CheckpointAudioRefusal(checkpoint->Preparation().audio, config_);
             if (!plan_check.refusal.empty()) {
                 fail_run("resume_failed: " + plan_check.refusal);
                 return;
@@ -2611,6 +2625,7 @@ PreparationManifest TrainingExecutor::CheckpointPreparation() const {
     PreparationManifest preparation;
     preparation.label_policy = label_policy_;
     preparation.role_transform = train_role_transform_;
+    preparation.audio = RunAudioPreparation(config_);
     auto& split = preparation.data_split;
     split.known = true;
     split.train = config_.train_ratio;

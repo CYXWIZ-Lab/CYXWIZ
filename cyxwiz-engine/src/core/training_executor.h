@@ -219,6 +219,11 @@ struct RoleBatchers {
     // classes and the loss's class weights; null when the run reads no class
     // label (TOFIX242 2.4c: the executor builds its loss from it).
     std::shared_ptr<const LabelPolicy> labels{};
+    // For data read from folders of files (recordings, images): each data
+    // name's fingerprint of the files it reads, which the run's checkpoints
+    // record and a resume compares. Asked for only by a run that keeps
+    // checkpoints or resumes one; unset: the data has none.
+    std::function<std::map<std::string, std::string>()> folder_fingerprints{};
 };
 
 // Builds a run's role batchers on the training thread once Train knows the

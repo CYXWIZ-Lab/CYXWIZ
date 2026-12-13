@@ -137,6 +137,28 @@ int main() {
           "Run Test reads a Test set of the training classes whole");
     Check(role.class_names == training.class_names, "Run Test names the training classes");
 
+    // A set loaded at another rate, whatever its frame count: the model would
+    // read other frequencies in the same columns. Both refuse it, saying how to
+    // load it.
+    auto slower = WriteSet(root / "slower", {"bird", "cat", "dog"});
+    slower.target_sr = 4000;
+    slower.max_duration = 0.032f;
+    cyxwiz::LoadAudioManifest(slower);
+    registry.RegisterAudioDataset("audio_slower", slower);
+    std::string rate_training, rate_test;
+    (void)recipe.make(wired_test("audio_slower"), 2, rate_training);
+    try {
+        auto wired = wired_test("audio_slower");
+        (void)recipe.make_test(wired, 2, nullptr);
+    } catch (const std::runtime_error& error) {
+        rate_test = error.what();
+    }
+    Check(rate_training.find("'audio_slower' (wired as test) gives clips of 128 samples at 4000 Hz") != std::string::npos &&
+              rate_training.find("load it with the same sample rate and length") != std::string::npos,
+          "training refuses a Test set at another rate (got '" + rate_training + "')");
+    Check(rate_test == rate_training, "and Run Test alike (got '" + rate_test + "')");
+    registry.UnregisterAudioDataset("audio_slower");
+
     // A Test set that is not a loaded audio dataset: one reason for both.
     std::string missing_training, missing_test;
     (void)recipe.make(wired_test("audio_missing"), 2, missing_training);

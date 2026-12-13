@@ -6112,8 +6112,10 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
             return;
         }
     }
+    // A checkpoint v2 holds both, or for a run that reads no class label the
+    // role transform alone.
     const bool loaded_with_run = active_model_info.origin == cyxwiz::ActiveModelOrigin::LoadedCheckpoint &&
-                                 active_model_info.label_policy != nullptr;
+                                 (active_model_info.label_policy || active_model_info.trained_role_transform);
     if ((active_model_info.origin == cyxwiz::ActiveModelOrigin::TrainedInSession || loaded_with_run) &&
         active_model_info.evaluation_config) {
         trained_run = cyxwiz::TrainedRun{*active_model_info.evaluation_config, active_model_info.label_policy};

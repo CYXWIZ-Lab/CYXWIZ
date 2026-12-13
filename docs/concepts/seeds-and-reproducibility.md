@@ -70,7 +70,10 @@ them first and refuses a difference by name, before anything is loaded:
 - the graph, and the data files (each one's path, size and modification time:
   a file that grew or was rewritten is another file; a file a server node
   fetched for the job is compared by its content's SHA-256, since the node
-  fetches it again when the job is sent again);
+  fetches it again when the job is sent again; a folder of recordings or
+  images is compared by its files, so one added, removed or written again in
+  its place is a difference);
+- for recordings, their sample rate and length and the feature node's settings;
 - the Data Split's parts (which rows are Train, Validation and Test);
 - the batch size and gradient accumulation;
 - the optimizer and its settings, the learning rate among them (the schedule's

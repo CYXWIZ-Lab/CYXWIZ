@@ -88,6 +88,8 @@ public:
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     void SetPhase(BatcherPhase phase) override;
 
+    // The recordings it reads (AudioManifest::fingerprint).
+    const std::string& FilesFingerprint() const { return manifest_->fingerprint; }
     // One clip's [frames, bins].
     const AudioFeatureShape& FeatureShape() const { return feature_shape_; }
     // The clips in a part (Train, Val or Test), whatever the current phase.

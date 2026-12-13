@@ -45,9 +45,10 @@ std::shared_ptr<SequentialModel> Model(int hidden) {
 
 // Warm start into a layer stack (through the executable model it trains as).
 std::optional<CheckpointMetadata> WarmStart(const fs::path& checkpoint, const std::shared_ptr<SequentialModel>& model,
-                                            const std::string& tokenizer_sha256, std::string& error) {
+                                            const std::string& tokenizer_sha256, std::string& error,
+                                            const TrainingConfiguration& run = {}) {
     SequentialExecutableModel executable(model);
-    return LoadWarmStartCheckpoint(checkpoint, static_cast<IExecutableModel&>(executable), tokenizer_sha256, error);
+    return LoadWarmStartCheckpoint(checkpoint, static_cast<IExecutableModel&>(executable), tokenizer_sha256, run, error);
 }
 
 std::map<std::string, std::vector<float>> Weights(SequentialModel& model) {

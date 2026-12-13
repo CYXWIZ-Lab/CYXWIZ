@@ -79,9 +79,16 @@ RunIdentity GraphRunIdentity(const std::string& graph_json, const std::vector<gu
     std::map<std::string, std::string> files;
     for (const auto& node : nodes) {
         if (node.type != gui::NodeType::DataInput) continue;
-        const auto path = node.parameters.find("file_path");
-        if (path == node.parameters.end() || path->second.empty()) continue;
-        std::filesystem::path file(path->second);
+        const auto parameter = [&node](const char* key) {
+            const auto it = node.parameters.find(key);
+            return it == node.parameters.end() ? std::string() : it->second;
+        };
+        // Images and recordings are read from a folder; the run adds which
+        // files it read there (RoleBatchers::folder_fingerprints).
+        const std::string category = parameter("file_category");
+        const std::string path = parameter(category == "image" || category == "audio" ? "folder_path" : "file_path");
+        if (path.empty()) continue;
+        std::filesystem::path file(path);
         if (file.is_relative() && !project_root.empty()) file = std::filesystem::path(project_root) / file;
         const auto name = node.parameters.find("dataset_name");
         files[name != node.parameters.end() && !name->second.empty() ? name->second : node.name] =

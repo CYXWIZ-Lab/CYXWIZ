@@ -1,6 +1,6 @@
 ---
 title: Train on audio
-description: Load a folder of recordings, say where their labels are, and set the sample rate and length every clip gets before its features are made.
+description: Load a folder of recordings, say where their labels are, and choose the features the model reads from every clip.
 type: how-to
 area: training
 audience: user
@@ -72,14 +72,13 @@ The feature node cuts each clip into frames of **n_fft** samples,
 
 | Node | Values in a frame (its bins) |
 | --- | --- |
-| **Spectrogram** | `n_fft / 2 + 1` magnitudes, one per frequency |
-| **Mel Spectrogram** | `n_mels` mel band energies, as natural logarithms |
-| **MFCC** | `n_mfcc` cepstral coefficients, the cosine transform of the log mel energies |
+| **Spectrogram** | `n_fft / 2 + 1` frequencies |
+| **Mel Spectrogram** | `n_mels` mel bands, spaced as the ear hears them |
+| **MFCC** | `n_mfcc` cepstral coefficients, the cosine transform of the mel bands |
 
-The results are torchaudio's for the same settings: a periodic Hann window,
-each end of the clip mirrored by `n_fft / 2` samples so that a frame is
-centred on every hop, magnitudes (torchaudio's `power=1`) and the HTK mel
-scale. Each clip is then brought to mean 0 and standard deviation 1.
+Each clip's features are then brought to mean 0 and standard deviation 1. A
+graph has one feature node; a second one, in a row or on another branch, is
+refused.
 
 The clips of a batch go to the training device once, as sound; resampling and
 the features are computed there, on the GPU when you train on one.
@@ -96,6 +95,37 @@ A clip reaches the model as `[frames, bins]`, one frame after another, with
 
 **Compile** shows the size under **input per sample** once the recordings are
 loaded.
+
+## Set the feature node
+
+Select the node: its settings are in **Properties**. They are torchaudio's
+(`Spectrogram`, `MelSpectrogram`, `MFCC` and `AmplitudeToDB`), with
+torchaudio's defaults and the same results. A new node gives dB, as
+torchaudio's `MFCC` does; its `Spectrogram` and `MelSpectrogram` give plain
+values and leave dB to `AmplitudeToDB`.
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| **N FFT** | Samples an FFT covers. Larger tells closer frequencies apart, and blurs when they happen. | 400 |
+| **Window length** | Samples of a frame that are used, up to N FFT. `0` uses them all. | 0 |
+| **Hop length** | Samples between two frames. `0` is half the window. | 0 |
+| **Window** | How a frame fades in and out: Hann, Hamming or Rectangular. | Hann |
+| **Centre frames** | Frames are centred on every hop, the clip extended by half of N FFT at each end. Off, only whole frames inside the clip. | On |
+| **Padding** | What the clip is extended with: its reflection, zeros or its edge sample. | Reflection |
+| **Power** | The magnitude of a frequency, or its square, the power. | Power |
+| **N Mels**, **F min**, **F max** | The number of mel bands and the frequencies they span. An F max of `0` is half the sample rate. | 128, 0, 0 |
+| **Mel scale**, **Mel norm** | HTK or Slaney (librosa's) spacing; Slaney norm gives every band the same area. | HTK, none |
+| **N MFCC** | The coefficients kept, at most N Mels. | 40 |
+| **Scale** | dB, the natural logarithm, or the plain (linear) values. On an **MFCC** it is **Mel input**, what the transform reads: dB or the natural logarithm. | dB |
+| **Top dB** | The quietest value kept, below the clip's own loudest. `0` keeps all. | 80 |
+| **Floor** | The smallest value a logarithm is taken of. | 1e-10 |
+
+To repeat a torchaudio or librosa pipeline, give the node the same numbers.
+Speech at 16 kHz is often read with N FFT 400, Hop length 160 and 80 mels.
+
+**Compile** warns when some mel bands hold no frequency: with few FFT bins and
+many mels, the narrow low bands fall between two frequencies and stay at the
+floor. Use fewer mels or a larger N FFT.
 
 ## Name files in a labels CSV
 
@@ -139,6 +169,23 @@ When a file or a class folder was added, removed or changed since, or a label
 in the CSV, **Train** and **Run Test** stop and name the change: open the
 **Data Input** and select **Apply**.
 
+## The features belong to the model
+
+A model only understands the features it learned from, so a run's checkpoints
+record them: the sample rate, the clips' length and every setting of the
+feature node. **Run Test**, a warm start and a resumed run compare them with
+the graph and the recordings as they are now, and stop when one differs, with
+its name: "the Mel Spectrogram's scale is now log; the model trained with db".
+Set it back, or train again.
+
+A resumed run also needs the files it started with: a recording added, removed
+or written again in the folder refuses the resume. A Validation or Test
+Dataset wired to the Data Split must be loaded with the training recordings'
+sample rate and length.
+
+A checkpoint of an audio run from an Engine that did not record this cannot be
+used: train again.
+
 ## Decode faster
 
 Recordings are decoded for every batch, on the CPU. Set **num_workers** on the Data
@@ -168,6 +215,17 @@ holds its recordings directly while **Labels from** is **Class folders**.
 clips are no longer than half of **n_fft**, so there is nothing to mirror past
 their ends. Set a longer **Length** on the Data Input, or a smaller **n_fft**
 on the feature node.
+
+**"both turn the clips into features"**: the graph has two feature nodes.
+Keep one: an **MFCC** makes its own mel bands, so it needs no **Mel
+Spectrogram** before it.
+
+**"does not record how recordings became its features"**: see [The features
+belong to the model](#the-features-belong-to-the-model).
+
+**"... is an Audio Input node, which Data Input replaced"**: the graph file is
+from an older Engine. Open it in a text editor and delete that node and its
+links, or build the graph again with a **Data Input**.
 
 **"needs a filter of ... values"**: the clip's rate and the sample rate
 share only a small common divisor (44,100 and 16,001 Hz). Set a usual sample

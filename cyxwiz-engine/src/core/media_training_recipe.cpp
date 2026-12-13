@@ -1,14 +1,18 @@
 #include "media_training_recipe.h"
 
 #include "audio_dataset_batcher.h"
+#include "audio_features.h"
 #include "image_batchers.h"
 #include "image_dataset_batcher.h"
+#include "prepared_image_set.h"
 #include "training_batcher_setup.h"
 
 #include <cyxwiz/error_codes.h>
 #include <spdlog/spdlog.h>
 
+#include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -22,7 +26,9 @@ namespace {
 // The audio dataset wired to the Data Split as `part` (validation / test), as
 // training and Run Test read it: a loaded audio dataset whose classes are the
 // training dataset's, in the same order, or the model's outputs would not
-// line up. Empty with the reason in `error` otherwise.
+// line up, and whose clips have its sample rate and length, or the same
+// feature node would make other features of them. Empty with the reason in
+// `error` otherwise.
 std::optional<DataRegistry::AudioDatasetEntry> WiredAudioEntry(const DatasetSourceRef& role, const std::string& part,
                                                                const DataRegistry::AudioDatasetEntry& training,
                                                                std::string& error) {
@@ -36,7 +42,16 @@ std::optional<DataRegistry::AudioDatasetEntry> WiredAudioEntry(const DatasetSour
                 ") has other classes than the training dataset; they must be the same, in the same order";
         return std::nullopt;
     }
-    return *entry;
+    const int64_t samples = AudioClipSamples(entry->target_sr, entry->max_duration),
+                  training_samples = AudioClipSamples(training.target_sr, training.max_duration);
+    if (entry->target_sr != training.target_sr || samples != training_samples) {
+        error = "'" + role.dataset_name + "' (wired as " + part + ") gives clips of " + std::to_string(samples) +
+                " samples at " + std::to_string(entry->target_sr) + " Hz, the training dataset " +
+                std::to_string(training_samples) + " samples at " + std::to_string(training.target_sr) +
+                " Hz; load it with the same sample rate and length";
+        return std::nullopt;
+    }
+    return entry;
 }
 
 }  // namespace
@@ -99,6 +114,13 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) 
                 // One batcher, three parts by phase; a wired role reads its own set.
                 RoleBatchers batchers;
                 batchers.labels = labels;
+                batchers.folder_fingerprints = [names = run.dataset_roles, train_name = run.dataset_name, image_entry,
+                                                dev_entry, test_entry] {
+                    std::map<std::string, std::string> files{{train_name, ImageSetFingerprint(image_entry)}};
+                    if (dev_entry) files[names.dev.dataset_name] = ImageSetFingerprint(*dev_entry);
+                    if (test_entry) files[names.test.dataset_name] = ImageSetFingerprint(*test_entry);
+                    return files;
+                };
                 batchers.train = batcher;
                 if (dev_entry) {
                     batchers.dev = make_batcher(*dev_entry, SampleSplitSettings{0.0f, 1.0f, 0.0f, false, split.seed});
@@ -160,9 +182,8 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
 
             // A Validation or Test audio dataset wired to the Data Split (the
             // compiler gave its share to train): read whole as that part, with
-            // the same features. Its classes must be the training set's
-            // (WiredAudioEntry) and its features the same shape, or the model's
-            // inputs and outputs would not line up.
+            // the same features. Its classes and its clips' rate and length must
+            // be the training set's (WiredAudioEntry).
             std::shared_ptr<AudioDatasetBatcher> wired_dev, wired_test;
             for (auto [role, wired] : {std::pair{&config.dataset_roles.dev, &wired_dev},
                                        std::pair{&config.dataset_roles.test, &wired_test}}) {
@@ -185,15 +206,6 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                     error = "'" + role->dataset_name + "' (wired as " + part + ") has no clips";
                     return nullptr;
                 }
-                if (!(set->FeatureShape() == batcher->FeatureShape())) {
-                    const auto text = [](const AudioFeatureShape& shape) {
-                        return std::to_string(shape.frames) + " x " + std::to_string(shape.bins);
-                    };
-                    error = "'" + role->dataset_name + "' (wired as " + part + ") gives " + text(set->FeatureShape()) +
-                            " features (frames x bins), the training dataset " + text(batcher->FeatureShape()) +
-                            "; load it with the same sample rate and length";
-                    return nullptr;
-                }
                 spdlog::info("TrainingManager: '{}' is the {} part: {} clips", role->dataset_name, part,
                              set->SamplesIn(dev ? BatcherPhase::Val : BatcherPhase::Test));
                 *wired = std::move(set);
@@ -203,6 +215,13 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             // end); a wired role reads its own set.
             RoleBatchers batchers;
             batchers.labels = labels;
+            batchers.folder_fingerprints = [names = config.dataset_roles, train_name = config.dataset_name, batcher,
+                                            wired_dev, wired_test] {
+                std::map<std::string, std::string> files{{train_name, batcher->FilesFingerprint()}};
+                if (wired_dev) files[names.dev.dataset_name] = wired_dev->FilesFingerprint();
+                if (wired_test) files[names.test.dataset_name] = wired_test->FilesFingerprint();
+                return files;
+            };
             batchers.train = batcher;
             if (wired_dev) batchers.dev = wired_dev;
             else if (batcher->SamplesIn(BatcherPhase::Val) > 0) batchers.dev = batcher;
@@ -223,7 +242,7 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             const bool whole = wired.IsSupplied() && !wired.joined_to_training;
             DataRegistry::AudioDatasetEntry entry = audio_entry;
             if (whole) {
-                // Checked as training checks it: other classes are refused.
+                // Checked as training checks it: other classes or clips are refused.
                 std::string error;
                 const auto found = WiredAudioEntry(wired, "test", audio_entry, error);
                 if (!found) throw std::runtime_error(error);
@@ -247,6 +266,14 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                 throw std::runtime_error(error);
             }
             ApplyAudioInputShape(batcher->FeatureShape(), config);
+            // The clips as they are loaded now, against the trained run's: the
+            // graph's own settings were compared before (TrainedGraphChange).
+            if (trained) {
+                const std::string changed = TrainedGraphChange(trained->config, config);
+                if (!changed.empty())
+                    throw std::runtime_error("the recordings are not read as the model's were (" + changed +
+                                             "); load them as they were, or train again");
+            }
             batcher->SetPhase(BatcherPhase::Test);
             batcher->Reset();
             TestRoleBatcher role;

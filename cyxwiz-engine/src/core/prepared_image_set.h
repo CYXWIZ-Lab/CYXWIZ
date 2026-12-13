@@ -35,6 +35,10 @@ ImageSetListing ListImageSet(const DataRegistry::ImageDatasetEntry& entry);
 
 // "path|bytes|time" of every file, sorted: changes when any file does.
 std::vector<std::string> ImageFileIdentityRows(const ImageSetListing& listing);
+// SHA-256 over the images a set reads: each file's path, size, modification
+// time and class, and the class names. A resume compares it, since a folder's
+// own time does not tell that a file in it changed.
+std::string ImageSetFingerprint(const DataRegistry::ImageDatasetEntry& entry);
 
 // Cheap: the folder's and its subfolders' times (and the labels CSV's), which
 // change when files are added, removed or renamed.

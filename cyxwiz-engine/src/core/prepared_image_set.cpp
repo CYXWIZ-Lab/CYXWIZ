@@ -4,6 +4,7 @@
 #include "datasets/image_csv_dataset.h"
 #include "datasets/image_folder_dataset.h"
 #include "project_cache_dir.h"
+#include "sha256_digest.h"
 
 #include <nlohmann/json.hpp>
 #include <opencv2/opencv.hpp>
@@ -182,6 +183,20 @@ std::vector<std::string> ImageFileIdentityRows(const ImageSetListing& listing) {
     }
     std::sort(rows.begin(), rows.end());
     return rows;
+}
+
+std::string ImageSetFingerprint(const DataRegistry::ImageDatasetEntry& entry) {
+    const ImageSetListing listing = ListImageSet(entry);
+    Sha256Hasher hasher;
+    std::string digest, error;
+    bool ok = true;
+    for (const auto& name : listing.class_names) ok = ok && hasher.Update("class|" + name + '\n', error);
+    for (size_t i = 0; i < listing.files.size(); ++i)
+        ok = ok && hasher.Update(listing.files[i] + '|' + std::to_string(listing.labels[i]) + '\n', error);
+    for (const auto& row : ImageFileIdentityRows(listing)) ok = ok && hasher.Update(row + '\n', error);
+    if (!ok || !hasher.Finish(digest, error))
+        throw std::runtime_error("the images in '" + entry.folder_path + "' could not be fingerprinted: " + error);
+    return digest;
 }
 
 std::string ImageSetSignature(const DataRegistry::ImageDatasetEntry& entry) {

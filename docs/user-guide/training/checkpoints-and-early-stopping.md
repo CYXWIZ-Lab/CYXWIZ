@@ -181,9 +181,10 @@ from its checkpoint (a warm start):
 Every layer starts from the checkpoint's weights and keeps training on this
 run's data. The optimizer, the learning-rate schedule, the epochs and the
 random seed start fresh, so the run is a new run, not the old one
-continued. Layer names and shapes, and for a language model the tokenizer,
-must match the checkpoint, or the run stops with the reason and the model
-is left untouched. The new run's checkpoints record the folder they started
+continued. Layer names and shapes, for a language model the tokenizer, and
+for recordings the features (their sample rate and length and the feature
+node's settings) must match the checkpoint, or the run stops with the reason
+and the model is left untouched. The new run's checkpoints record the folder they started
 from.
 
 **Start from** can also be **A weights file** (a PyTorch `.pth` / `.pt`

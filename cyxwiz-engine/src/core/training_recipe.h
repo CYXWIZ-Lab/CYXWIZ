@@ -44,10 +44,10 @@ struct TrainedRun {
 
 // What changed in `now` (the graph as compiled for Run Test) since the
 // trained run: the loss or its settings, the output width, the One-Hot
-// node's class count, the targets the loss reads, Normalize or the columns
-// kept out of the features; empty when nothing did. Every one of them makes
-// the test read other targets, or score with another loss, than the model
-// trained on. A sequence graph's width is its vocabulary, built when it
+// node's class count, the targets the loss reads, Normalize, the columns
+// kept out of the features or a setting of the audio feature node; empty when
+// nothing did. Every one of them makes the test read other values or targets,
+// or score with another loss, than the model trained on. A sequence graph's width is its vocabulary, built when it
 // trains: not compared (its Run Test checks the vocabulary); its
 // ignore_index (RunIgnoreIndex) is.
 std::string TrainedGraphChange(const TrainingConfiguration& trained, const TrainingConfiguration& now);

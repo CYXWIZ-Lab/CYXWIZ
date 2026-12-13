@@ -892,6 +892,24 @@ void TestResumePlan(const fs::path& work) {
               "a fetched file is compared by its SHA-256, any other by its modification time (" +
                   fetched_again.refusal + " | " + other_content.refusal + " | " + touched.refusal + ")");
     }
+    // A folder of recordings or images is known by the files read from it: its
+    // own size and time do not tell that one was written again.
+    {
+        const std::string folder = data_file.parent_path().string();
+        cyxwiz::RunIdentity saved, now;
+        const std::string bare = cyxwiz::DataFilesManifestJson({{"clips", folder}});
+        saved.dataset_manifest_json = cyxwiz::WithFolderFingerprints(bare, {{"clips", "ab12"}});
+        const cyxwiz::TrainingRunPlan plan;
+        now.dataset_manifest_json = saved.dataset_manifest_json;
+        const auto same = cyxwiz::CheckResumePlan(saved, plan, now, plan);
+        now.dataset_manifest_json = cyxwiz::WithFolderFingerprints(bare, {{"clips", "cd34"}});
+        const auto other = cyxwiz::CheckResumePlan(saved, plan, now, plan);
+        saved.dataset_manifest_json = bare;  // an older checkpoint
+        const auto unrecorded = cyxwiz::CheckResumePlan(saved, plan, now, plan);
+        Check(same.refusal.empty() && other.refusal.find("are not those the checkpoint's run read") != std::string::npos &&
+                  unrecorded.refusal.find("does not record which files its run read") != std::string::npos,
+              "a folder is compared by its files (" + same.refusal + " | " + other.refusal + " | " + unrecorded.refusal + ")");
+    }
     // Another device type continues, not exactly; another device of the same
     // type is the same arithmetic.
     cyxwiz::RunIdentity none;

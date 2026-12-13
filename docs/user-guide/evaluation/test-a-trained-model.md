@@ -91,8 +91,9 @@ from 0.
 Run Test refuses a graph that changed since the model trained in a way that
 changes what the test scores: the loss or its settings (the class weight
 mode, for example), the output width (the last layer's units, the One-Hot
-node's count), a batch mix (mixup, cutmix), the Normalize node's settings or
-the Data Input's column roles. The message names the change, for example
+node's count), a batch mix (mixup, cutmix), the Normalize node's settings, the
+Data Input's column roles or, for recordings, the feature node's settings and
+the recordings' sample rate or length. The message names the change, for example
 *The graph changed since training (the loss is now NLL; the model trained
 with CrossEntropy). Train again, or load the matching checkpoint.* It also
 refuses when the training data's Train rows now give other classes than the
@@ -107,7 +108,9 @@ since the checkpoint was trained (the Normalize node's settings changed).
 Load a checkpoint of this graph, or train again.*). A checkpoint from an
 older Engine (a `metadata.json` folder) keeps none: Run Test works them out
 again from the training data's Train rows, as training did, and the log says
-so. With the same data they are the run's own.
+so. With the same data they are the run's own. A model of recordings is the
+exception: a checkpoint that does not record the features it read is refused
+(see [Train on audio](../training/audio.md#the-features-belong-to-the-model)).
 
 ## Test a saved checkpoint
 

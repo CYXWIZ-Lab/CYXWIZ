@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 440 | 301 |
+| Engine tests | 441 | 302 |
 | Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 9 modules | see below |
@@ -369,6 +369,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_asset_preview` | Asset Browser light preview: file kinds, the bounded CSV / TSV / Parquet / text peek, the large-file row estimate and the summary line. | yes |
 | `test_audio_ingress` | Audio from files to the batch's waveforms. | yes |
 | `test_audio_manifest` | The audio manifest (audio_manifest.h): what an audio Data Input holds, decided once when it is applied. | yes |
+| `test_audio_preparation` | What an audio run's checkpoint records about its recordings and their features, and who reads it. | yes |
 | `test_audio_wired_roles` | An audio Validation / Test dataset wired to the Data Split, as training and Run Test read it. | yes |
 | `test_cache_prune` | The prepared-data caches' rule. | yes |
 | `test_cloud_job_datasets` | The Engine's side of a CyxCloud dataset in a remote job. | yes |

@@ -106,9 +106,9 @@ everything the run needs to continue exactly:
 | `optimizer/state.bin` | The optimizer's whole state (Adam's moments, the step counts) |
 | `scheduler.json` | The learning rate schedule's state (a run with a schedule) |
 | `runtime.json` | The plan (epochs, batch size, gradient accumulation, device, the optimizer and the loss with their settings, a schedule laid over the epochs), where the run is (epoch, batch, optimizer step), the seeds, early stopping, the run's best checkpoint so far and the metric histories; `compute_path` (when recorded): the run's compute path record when the checkpoint was saved, its policy, requested device and, per operation family, the expected, planned and ran paths |
-| `preparation.json` | How the run read its data: the classes and their numbering, the class weights, the target transform and Normalize, the Data Split |
+| `preparation.json` | How the run read its data: the classes and their numbering, the class weights, the target transform and Normalize, the Data Split; for recordings, their sample rate and length and the feature node's settings |
 | `tokenizer/` | Text runs: the tokenizer the model was trained with |
-| `graph.cyxgraph`, `datasets.json` | The graph and the data files the run trained on (each file's path, size and modification time) |
+| `graph.cyxgraph`, `datasets.json` | The graph and the data files the run trained on (each file's path, size and modification time; for a folder of recordings or images, a fingerprint of its files) |
 | `decision.json` | The threshold or calibration kept with the model (Results > Test); the one file that changes after training |
 
 The random draws are not stored: every epoch and batch draws from the run's

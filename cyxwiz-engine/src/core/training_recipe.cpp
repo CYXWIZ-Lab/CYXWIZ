@@ -207,6 +207,11 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
         return "the Normalize node's settings changed";
     if (trained.excluded_feature_columns != now.excluded_feature_columns)
         return "the columns kept out of the features (the Data Input's roles) changed";
+    const auto was_audio = RunAudioPreparation(trained), is_audio = RunAudioPreparation(now);
+    if (was_audio && is_audio) return AudioPreparationChange(*was_audio, *is_audio);
+    if (was_audio || is_audio)
+        return was_audio ? "the model trained on audio features, and this graph makes none"
+                         : "this graph makes audio features, and the model trained without them";
     return {};
 }
 

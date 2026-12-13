@@ -1,0 +1,193 @@
+#include "audio_preparation.h"
+
+#include <nlohmann/json.hpp>
+
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+namespace cyxwiz {
+namespace {
+
+// The fewest digits that read back as the same float.
+std::string Shown(float value) {
+    char text[32];
+    for (int digits = 6; digits <= 9; ++digits) {
+        std::snprintf(text, sizeof(text), "%.*g", digits, static_cast<double>(value));
+        if (std::strtof(text, nullptr) == value) break;
+    }
+    return text;
+}
+
+// The node's name as the canvas shows it.
+std::string FeatureLabel(AudioFeatureType type) {
+    return type == AudioFeatureType::MelSpectrogram ? "Mel Spectrogram" : AudioFeatureName(type);
+}
+
+std::string FeatureNode(AudioFeatureType type) {
+    return (type == AudioFeatureType::MFCC ? "an " : "a ") + FeatureLabel(type);
+}
+
+template <typename Enum, size_t Count>
+std::string Word(const std::array<const char*, Count>& words, Enum value) {
+    return words.at(static_cast<size_t>(value));
+}
+
+template <typename Enum, size_t Count>
+Enum FromWord(const std::array<const char*, Count>& words, const nlohmann::json& j, const char* name) {
+    const std::string word = j.at(name).get<std::string>();
+    for (size_t i = 0; i < Count; ++i)
+        if (word == words[i]) return static_cast<Enum>(i);
+    throw std::runtime_error(std::string("unknown audio ") + name + " '" + word + "'");
+}
+
+// What the feature is made with, in words: only the settings it uses, and a 0
+// that means "follow another setting" as the value it gives.
+using Settings = std::vector<std::pair<std::string, std::string>>;
+
+Settings SettingsOf(const AudioPreparation& p) {
+    const auto& s = p.spec;
+    const bool mel = p.feature != AudioFeatureType::Spectrogram;
+    const auto whole = [](int64_t value) { return std::to_string(value); };
+    Settings out = {{"n_fft", whole(s.n_fft)},
+                    {"window length", whole(s.WinLength())},
+                    {"hop length", whole(s.HopLength())},
+                    {"window", Word(kAudioWindowWords, s.window)},
+                    {"centre frames", s.center ? "on" : "off"}};
+    if (s.center) out.push_back({"padding", Word(kAudioPadWords, s.pad_mode)});
+    if (mel) {
+        out.push_back({"n_mels", whole(s.n_mels)});
+        out.push_back({"fmin", Shown(s.f_min)});
+        out.push_back({"fmax", Shown(s.FMax())});
+        out.push_back({"mel scale", Word(kAudioMelScaleWords, s.mel_scale)});
+        out.push_back({"mel norm", Word(kAudioMelNormWords, s.mel_norm)});
+    }
+    out.push_back({"power", Shown(s.power)});
+    out.push_back({"scale", Word(kAudioScaleWords, s.scale)});
+    if (s.scale == audio::FeatureScale::Decibel) out.push_back({"top dB", Shown(s.top_db > 0.0f ? s.top_db : 0.0f)});
+    if (s.scale != audio::FeatureScale::Linear) out.push_back({"floor", Shown(s.floor)});
+    if (p.feature == AudioFeatureType::MFCC) out.push_back({"n_mfcc", whole(s.n_mfcc)});
+    return out;
+}
+
+std::string Changed(const std::string& what, const std::string& now, const std::string& was) {
+    return "the " + what + " is now " + now + "; the model trained with " + was;
+}
+
+}  // namespace
+
+std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration& config) {
+    const auto& audio = config.audio_preprocessing;
+    // A feature node in a graph whose data is not audio computes nothing.
+    if (!audio.has_feature_node || audio.feature_type == AudioFeatureType::None ||
+        (config.preprocessing_domain != PreprocessingDomain::Audio && audio.clip_samples == 0))
+        return std::nullopt;
+    AudioPreparation preparation;
+    preparation.feature = audio.feature_type;
+    preparation.spec = audio.spec;
+    preparation.clip_samples = audio.clip_samples;
+    return preparation;
+}
+
+std::string AudioPreparationChange(const AudioPreparation& trained, const AudioPreparation& now) {
+    if (trained.feature != now.feature)
+        return Changed("feature node", FeatureNode(now.feature), FeatureNode(trained.feature));
+    if (trained.spec.dsp_version != now.spec.dsp_version)
+        return "this Engine computes audio features by version " + std::to_string(now.spec.dsp_version) +
+               "; the model trained with version " + std::to_string(trained.spec.dsp_version);
+    AudioPreparation current = now;
+    if (trained.clip_samples == 0 || now.clip_samples == 0) {
+        current.spec.sample_rate = trained.spec.sample_rate;  // fmax 0 follows it
+    } else {
+        if (trained.spec.sample_rate != now.spec.sample_rate)
+            return Changed("recordings' sample rate", std::to_string(now.spec.sample_rate) + " Hz",
+                           std::to_string(trained.spec.sample_rate) + " Hz");
+        if (trained.clip_samples != now.clip_samples)
+            return Changed("clip length", std::to_string(now.clip_samples) + " samples",
+                           std::to_string(trained.clip_samples));
+    }
+    const Settings was = SettingsOf(trained), is = SettingsOf(current);
+    for (size_t i = 0; i < was.size() && i < is.size(); ++i)
+        if (was[i] != is[i]) return Changed(FeatureLabel(now.feature) + "'s " + is[i].first, is[i].second, was[i].second);
+    if (trained.channels != now.channels) return Changed("way channels are mixed", now.channels, trained.channels);
+    if (trained.clip != now.clip) return Changed("part of a recording the clip takes", now.clip, trained.clip);
+    if (trained.normalization != now.normalization)
+        return Changed("normalization of the features", now.normalization, trained.normalization);
+    return {};
+}
+
+std::string CheckpointAudioRefusal(const std::optional<AudioPreparation>& recorded, const TrainingConfiguration& now) {
+    const auto run = RunAudioPreparation(now);
+    if (!run && !recorded) return {};
+    if (!run)
+        return "the checkpoint's model reads the " + FeatureLabel(recorded->feature) +
+               " of recordings, and this graph gives it none";
+    if (!recorded)
+        return "the checkpoint does not record how recordings became its features (an older Engine saved it, or its run "
+               "read no recordings): train again";
+    return AudioPreparationChange(*recorded, *run);
+}
+
+nlohmann::json AudioPreparationToJson(const AudioPreparation& p) {
+    const auto& s = p.spec;
+    return {{"dsp_version", s.dsp_version},
+            {"decode", {{"sample_rate", s.sample_rate}, {"channels", p.channels}}},
+            {"clip", {{"samples", p.clip_samples}, {"part", p.clip}}},
+            {"feature",
+             {{"type", AudioFeatureName(p.feature)},
+              {"n_fft", s.n_fft},
+              {"win_length", s.win_length},
+              {"hop_length", s.hop_length},
+              {"window", Word(kAudioWindowWords, s.window)},
+              {"center", s.center},
+              {"pad_mode", Word(kAudioPadWords, s.pad_mode)},
+              {"power", s.power},
+              {"n_mels", s.n_mels},
+              {"fmin", s.f_min},
+              {"fmax", s.f_max},
+              {"mel_scale", Word(kAudioMelScaleWords, s.mel_scale)},
+              {"mel_norm", Word(kAudioMelNormWords, s.mel_norm)},
+              {"scale", Word(kAudioScaleWords, s.scale)},
+              {"floor", s.floor},
+              {"top_db", s.top_db},
+              {"n_mfcc", s.n_mfcc}}},
+            {"normalization", p.normalization}};
+}
+
+AudioPreparation AudioPreparationFromJson(const nlohmann::json& j) {
+    AudioPreparation p;
+    auto& s = p.spec;
+    s.dsp_version = j.at("dsp_version").get<int>();
+    s.sample_rate = j.at("decode").at("sample_rate").get<int>();
+    p.channels = j.at("decode").at("channels").get<std::string>();
+    p.clip_samples = j.at("clip").at("samples").get<int64_t>();
+    p.clip = j.at("clip").at("part").get<std::string>();
+    const auto& f = j.at("feature");
+    const std::string type = f.at("type").get<std::string>();
+    for (const auto known : {AudioFeatureType::Spectrogram, AudioFeatureType::MelSpectrogram, AudioFeatureType::MFCC})
+        if (type == AudioFeatureName(known)) p.feature = known;
+    if (p.feature == AudioFeatureType::None) throw std::runtime_error("unknown audio feature '" + type + "'");
+    s.n_fft = f.at("n_fft").get<int>();
+    s.win_length = f.at("win_length").get<int>();
+    s.hop_length = f.at("hop_length").get<int>();
+    s.window = FromWord<audio::WindowType>(kAudioWindowWords, f, "window");
+    s.center = f.at("center").get<bool>();
+    s.pad_mode = FromWord<audio::PadMode>(kAudioPadWords, f, "pad_mode");
+    s.power = f.at("power").get<float>();
+    s.n_mels = f.at("n_mels").get<int>();
+    s.f_min = f.at("fmin").get<float>();
+    s.f_max = f.at("fmax").get<float>();
+    s.mel_scale = FromWord<audio::MelScale>(kAudioMelScaleWords, f, "mel_scale");
+    s.mel_norm = FromWord<audio::MelNorm>(kAudioMelNormWords, f, "mel_norm");
+    s.scale = FromWord<audio::FeatureScale>(kAudioScaleWords, f, "scale");
+    s.floor = f.at("floor").get<float>();
+    s.top_db = f.at("top_db").get<float>();
+    s.n_mfcc = f.at("n_mfcc").get<int>();
+    p.normalization = j.at("normalization").get<std::string>();
+    return p;
+}
+
+}  // namespace cyxwiz

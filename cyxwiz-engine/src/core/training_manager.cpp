@@ -407,9 +407,20 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
         return result;
     }
 
+    // The recordings must become the features the weights were trained on; the
+    // checkpoint's own record is what a later Run Test compares with.
+    const auto& preparation = checkpoint->Preparation();
+    if (const std::string refusal = CheckpointAudioRefusal(preparation.audio, config); !refusal.empty()) {
+        result.error_message = "This checkpoint cannot be used with this graph: " + refusal + ".";
+        return result;
+    }
+    if (preparation.audio) {
+        result.prepared.audio_preprocessing.spec = preparation.audio->spec;
+        result.prepared.audio_preprocessing.clip_samples = preparation.audio->clip_samples;
+    }
+
     // The graph's own model: a layer stack, or a graph with branches
     // (TOFIX157; its layers alone were tested as a stack before).
-    const auto& preparation = checkpoint->Preparation();
     auto built = BuildExecutableFromConfig(result.prepared, preparation.label_policy.get());
     if (!built.ok() || !built.model) {
         result.error_message = built.error_message.empty()

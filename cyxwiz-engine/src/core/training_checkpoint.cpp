@@ -176,6 +176,16 @@ std::string DataFilesDifference(const std::string& saved_text, const std::string
             const std::string was_path = was.at("path").get<std::string>();
             if (path != was_path)
                 return "the data '" + name + "' is read from " + path + "; the checkpoint's run read " + was_path;
+            if (file.contains("folder_fingerprint") || was.contains("folder_fingerprint")) {
+                // A folder of recordings or images, by the files read from it.
+                if (!was.contains("folder_fingerprint"))
+                    return "the checkpoint does not record which files its run read from " + path +
+                           " (an older Engine saved it); train again";
+                if (file.value("folder_fingerprint", std::string()) != was.at("folder_fingerprint").get<std::string>())
+                    return "the files of the data '" + name + "' (" + path +
+                           ") are not those the checkpoint's run read: some were added, removed or rewritten";
+                continue;
+            }
             const auto bytes = file.at("bytes").get<std::uint64_t>();
             const auto was_bytes = was.at("bytes").get<std::uint64_t>();
             if (bytes != was_bytes)
@@ -742,7 +752,8 @@ std::string PreparationManifestJson(const PreparationManifest& preparation) {
     json j{{"label_policy", preparation.label_policy ? LabelPolicyToJson(*preparation.label_policy) : json(nullptr)},
            {"role_transform",
             preparation.role_transform ? RoleTransformToJson(*preparation.role_transform) : json(nullptr)},
-           {"data_split", DataSplitToJson(preparation.data_split)}};
+           {"data_split", DataSplitToJson(preparation.data_split)},
+           {"audio", preparation.audio ? AudioPreparationToJson(*preparation.audio) : json(nullptr)}};
     return j.dump(2);
 }
 
@@ -755,6 +766,10 @@ std::optional<PreparationManifest> PreparationManifestFromJson(const std::string
         if (!j.at("role_transform").is_null())
             preparation.role_transform = RoleTransformFromJson(j.at("role_transform"), preparation.label_policy);
         preparation.data_split = DataSplitFromJson(j.at("data_split"));
+        // Absent in a checkpoint written before audio runs recorded it: its
+        // readers refuse an audio run without it (CheckpointAudioRefusal).
+        if (j.contains("audio") && !j.at("audio").is_null())
+            preparation.audio = AudioPreparationFromJson(j.at("audio"));
         return preparation;
     } catch (const std::exception& e) {
         error = std::string("the checkpoint's preparation manifest is incomplete: ") + e.what();
@@ -1083,6 +1098,15 @@ std::string DataFilesManifestJson(const std::map<std::string, std::string>& file
     return out.dump(2);
 }
 
+std::string WithFolderFingerprints(const std::string& manifest_json,
+                                   const std::map<std::string, std::string>& fingerprints) {
+    if (manifest_json.empty() || fingerprints.empty()) return manifest_json;
+    json manifest = json::parse(manifest_json);
+    for (const auto& [name, fingerprint] : fingerprints)
+        if (manifest.contains(name)) manifest[name]["folder_fingerprint"] = fingerprint;
+    return manifest.dump(2);
+}
+
 ResumePlanCheck CheckResumePlan(const RunIdentity& saved_identity, const TrainingRunPlan& saved_plan,
                                 const RunIdentity& run, const TrainingRunPlan& plan) {
     ResumePlanCheck out;
@@ -1322,7 +1346,7 @@ std::optional<CheckpointSummary> ReadCheckpointSummary(const fs::path& path, std
 
 std::optional<CheckpointMetadata> LoadWarmStartCheckpoint(const fs::path& checkpoint, IExecutableModel& model,
                                                           const std::string& expected_tokenizer_sha256,
-                                                          std::string& error) {
+                                                          const TrainingConfiguration& run, std::string& error) {
     error.clear();
     const fs::path folder = ResolveCheckpointFolder(checkpoint);
     if (folder.empty()) {
@@ -1331,6 +1355,8 @@ std::optional<CheckpointMetadata> LoadWarmStartCheckpoint(const fs::path& checkp
     }
     const auto view = OpenCheckpoint(folder, error);
     if (!view) return std::nullopt;
+    error = CheckpointAudioRefusal(view->Preparation().audio, run);
+    if (!error.empty()) return std::nullopt;
     if (!expected_tokenizer_sha256.empty()) {
         // Before the model is touched: a tokenizer mismatch leaves it as it is.
         std::string recorded = view->Record().tokenizer_sha256;

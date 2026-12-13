@@ -5761,6 +5761,14 @@ target_link_libraries(test_audio_training PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_training)
 
+# ===== Test: what an audio run's checkpoint records of its features, and Run Test, warm start and resume reading it (TOFIX251 251.6) =====
+add_executable(test_audio_preparation
+    tests/test_audio_preparation.cpp
+)
+target_link_libraries(test_audio_preparation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_audio_preparation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_audio_preparation)
+
 # ===== Test: class weights in the run's label policy for every kind of data, against PyTorch (TOFIX242 2.4c) =====
 add_executable(test_class_weights
     tests/test_class_weights.cpp
@@ -9096,6 +9104,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_audio_ingress
     test_audio_manifest
     test_audio_training
+    test_audio_preparation
     test_audio_wired_roles
     test_class_weights
     test_role_transform

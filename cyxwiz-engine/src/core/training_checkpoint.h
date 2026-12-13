@@ -13,8 +13,8 @@
 //   scheduler.json             the scheduler and its controller's cursors
 //   runtime.json               runtime schema 2: the plan, the position, the
 //                              seeds, early stopping, the histories
-//   preparation.json           the run's label policy, role transform and
-//                              data split
+//   preparation.json           the run's label policy, role transform, data
+//                              split and audio features
 //   tokenizer/...              text runs: what turns text into token ids
 //   graph.cyxgraph, datasets.json   who the checkpoint belongs to
 //   decision.json      the kept decision: a sidecar outside the manifest,
@@ -23,6 +23,7 @@
 // Randomness is not stored as generator state: every epoch and batch draws
 // from (seed, epoch[, batch]), so the seeds and the scheme are enough.
 
+#include "audio_preparation.h"
 #include "checkpoint_manifest.h"
 #include "checkpoint_tokenizer.h"
 #include "label_policy.h"
@@ -146,6 +147,11 @@ struct RunIdentity {
 // file that moved, grew or was rewritten.
 std::string DataFilesManifestJson(const std::map<std::string, std::string>& files,
                                   const std::map<std::string, std::string>& sha256 = {});
+// The same manifest with, for each data name it holds, the fingerprint of the
+// recordings or images read from there (RoleBatchers::folder_fingerprints): a
+// folder's own size and time do not tell that a file in it changed.
+std::string WithFolderFingerprints(const std::string& manifest_json,
+                                   const std::map<std::string, std::string>& fingerprints);
 
 // What a resume makes of the run that continues a checkpoint (TOFIX242 2.6f,
 // D6-11): refused when the graph, a data file (path, size, modification
@@ -214,11 +220,13 @@ struct CheckpointMetadata {
 
 // preparation.json: how the run read its data (the run-level part of the
 // preparation manifest). The role transform is the Train role's; its labels
-// are `label_policy`.
+// are `label_policy`. A part the run does not have is null in the file; the
+// audio part is also absent from files written before it was recorded.
 struct PreparationManifest {
     std::shared_ptr<const LabelPolicy> label_policy;  // null: the run read no class label
     std::optional<RoleTransform> role_transform;      // null: the run's data has none (token windows)
     CheckpointDataSplit data_split;
+    std::optional<AudioPreparation> audio;  // unset: the run read no audio features, or did not record them
 };
 
 struct TrainingCheckpointState {
@@ -314,11 +322,13 @@ std::optional<CheckpointSummary> ReadCheckpointSummary(const std::filesystem::pa
 // epochs start fresh. Names, shapes and types must match exactly. With
 // expected_tokenizer_sha256 set (language-model runs) the checkpoint's
 // tokenizer must be that one: the checkpoint's own, or for a format 1.0
-// folder that recorded none, the same run's generation previews'.
+// folder that recorded none, the same run's generation previews'. `run`: the
+// new run's configuration; audio features made otherwise than the
+// checkpoint's run made them are refused by name (CheckpointAudioRefusal).
 std::optional<CheckpointMetadata> LoadWarmStartCheckpoint(const std::filesystem::path& checkpoint,
                                                           IExecutableModel& model,
                                                           const std::string& expected_tokenizer_sha256,
-                                                          std::string& error);
+                                                          const TrainingConfiguration& run, std::string& error);
 // Keeps the newest `keep_resume` resume checkpoints of a run folder, its
 // newest best, and every best a kept resume checkpoint names.
 void PruneRunCheckpoints(const std::filesystem::path& run_folder, int keep_resume);

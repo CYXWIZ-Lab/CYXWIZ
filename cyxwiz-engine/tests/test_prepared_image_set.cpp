@@ -415,6 +415,9 @@ void CheckOpenCvSteps(const DataRegistry::ImageDatasetEntry& entry) {
 void CheckChangesAndStops(const fs::path& folder, const DataRegistry::ImageDatasetEntry& entry) {
     const PreparedImageSpec spec{8, 8, ResizeMode::Exact};
     const std::string before = PreparedImageSetKey(entry, spec);
+    const std::string fingerprint = ImageSetFingerprint(entry);
+    Check(fingerprint.size() == 64 && ImageSetFingerprint(entry) == fingerprint,
+          "a folder listed twice has one fingerprint");
     Check(PrepareImageSet(entry, spec).set != nullptr, "prepared before the edit");
     // An image edited in place (same name, folder time unchanged) is a new set.
     const fs::path edited = folder / "a" / "a0.png";
@@ -422,6 +425,7 @@ void CheckChangesAndStops(const fs::path& folder, const DataRegistry::ImageDatas
     fs::last_write_time(edited, fs::last_write_time(edited) + std::chrono::seconds(5));
     const std::string after = PreparedImageSetKey(entry, spec);
     Check(after != before, "an image edited in place changes the key");
+    Check(ImageSetFingerprint(entry) != fingerprint, "and the fingerprint a resumed run compares");
     auto rebuilt = PrepareImageSet(entry, spec);
     Check(rebuilt.set && !rebuilt.from_cache, "the edited set is decoded again");
 
