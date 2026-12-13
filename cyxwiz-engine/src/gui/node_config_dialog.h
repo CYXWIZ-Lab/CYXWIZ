@@ -457,7 +457,8 @@ private:
 
     // STATE: Audio options
     int sample_rate_ = 16000;
-    float duration_sec_ = 5.0f;     // pad/truncate to this length
+    float duration_sec_ = 5.0f;     // the length cap of Head, Centre and Random
+    cyxwiz::AudioClipMode clip_mode_ = cyxwiz::AudioClipMode::Head;
 
     // STATE: Text options (Phase 3). Populated by RenderTextColumns
     // and consumed by the text branch of Apply(). The dialog's text

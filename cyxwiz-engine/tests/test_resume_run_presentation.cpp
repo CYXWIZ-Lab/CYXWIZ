@@ -125,6 +125,12 @@ int main() {
         loaded[2].description = "units=3";
         Check(cyxwiz::TrainingGraphFingerprint(loaded, links) == graph_a,
               "the data a node loaded, a description and the checkpoint settings are not the graph");
+        auto head = Graph("3", "4", "8"), whole = head;
+        head[0].parameters["audio_clip_mode"] = "head";
+        whole[0].parameters["audio_clip_mode"] = "whole";
+        Check(cyxwiz::TrainingGraphFingerprint(head, links) == graph_a &&
+                  cyxwiz::TrainingGraphFingerprint(whole, links) != graph_a,
+              "an audio clip mode at its default is the graph without it; another clip mode is another graph");
         auto reordered = Graph("3", "4", "8");
         std::swap(reordered[0], reordered[2]);
         auto reversed_links = links;

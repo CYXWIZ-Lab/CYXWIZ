@@ -1,5 +1,7 @@
 #include "audio_preparation.h"
 
+#include "audio_clip_mode.h"
+
 #include <nlohmann/json.hpp>
 
 #include <array>
@@ -77,6 +79,16 @@ std::string Changed(const std::string& what, const std::string& now, const std::
     return "the " + what + " is now " + now + "; the model trained with " + was;
 }
 
+// A clip word as a sentence part.
+std::string ClipPart(const std::string& word) {
+    if (word == "head") return "its start, cut at the length (head)";
+    if (word == "centre") return "its middle, cut at the length (centre)";
+    if (word == "random") return "a window drawn each epoch, the middle for Validation and Test (random)";
+    if (word == "whole") return "the whole recording (whole clip)";
+    if (word == "start_zero_pad") return "its start with the padding after it read as sound (an older Engine)";
+    return word;
+}
+
 }  // namespace
 
 std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration& config) {
@@ -89,6 +101,7 @@ std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration&
     preparation.feature = audio.feature_type;
     preparation.spec = audio.spec;
     preparation.clip_samples = audio.clip_samples;
+    preparation.clip = AudioClipModeWord(audio.clip_mode);
     return preparation;
 }
 
@@ -98,6 +111,8 @@ std::string AudioPreparationChange(const AudioPreparation& trained, const AudioP
     if (trained.spec.dsp_version != now.spec.dsp_version)
         return "this Engine computes audio features by version " + std::to_string(now.spec.dsp_version) +
                "; the model trained with version " + std::to_string(trained.spec.dsp_version);
+    if (trained.clip != now.clip)
+        return Changed("part of each recording a clip takes", ClipPart(now.clip), ClipPart(trained.clip));
     AudioPreparation current = now;
     if (trained.clip_samples == 0 || now.clip_samples == 0) {
         current.spec.sample_rate = trained.spec.sample_rate;  // fmax 0 follows it
@@ -105,7 +120,7 @@ std::string AudioPreparationChange(const AudioPreparation& trained, const AudioP
         if (trained.spec.sample_rate != now.spec.sample_rate)
             return Changed("recordings' sample rate", std::to_string(now.spec.sample_rate) + " Hz",
                            std::to_string(trained.spec.sample_rate) + " Hz");
-        if (trained.clip_samples != now.clip_samples)
+        if (now.clip != "whole" && trained.clip_samples != now.clip_samples)
             return Changed("clip length", std::to_string(now.clip_samples) + " samples",
                            std::to_string(trained.clip_samples));
     }
@@ -113,7 +128,6 @@ std::string AudioPreparationChange(const AudioPreparation& trained, const AudioP
     for (size_t i = 0; i < was.size() && i < is.size(); ++i)
         if (was[i] != is[i]) return Changed(FeatureLabel(now.feature) + "'s " + is[i].first, is[i].second, was[i].second);
     if (trained.channels != now.channels) return Changed("way channels are mixed", now.channels, trained.channels);
-    if (trained.clip != now.clip) return Changed("part of a recording the clip takes", now.clip, trained.clip);
     if (trained.normalization != now.normalization)
         return Changed("normalization of the features", now.normalization, trained.normalization);
     return {};

@@ -416,7 +416,9 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
     }
     if (preparation.audio) {
         result.prepared.audio_preprocessing.spec = preparation.audio->spec;
-        result.prepared.audio_preprocessing.clip_samples = preparation.audio->clip_samples;
+        // A whole-clip set's length is its longest recording, this set's.
+        if (preparation.audio->clip != "whole")
+            result.prepared.audio_preprocessing.clip_samples = preparation.audio->clip_samples;
     }
 
     // The graph's own model: a layer stack, or a graph with branches

@@ -1,0 +1,397 @@
+// The clip policy of an audio Data Input: which samples of each recording a
+// batch reads (head, centre, random for Train with the centre for Validation
+// and Test, or the whole recording), each clip's features computed as if it
+// were alone, each clip's own frames carried with the batch to the layers that
+// read lengths, a Random window drawn from the epoch's seed and the row alone
+// (so a resumed run and SkipBatches replay it), what a whole-clip graph may put
+// after the features, and the clip mode recorded by name with the checkpoint.
+// Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for, Strict.
+
+#include "audio_graph_test_util.h"
+
+#include "../src/core/audio_clip_policy.h"
+#include "../src/core/audio_dataset_batcher.h"
+#include "../src/core/audio_features.h"
+#include "../src/core/audio_preparation.h"
+#include "../src/core/sequence_length_readers.h"
+#include "../src/gui/loaders/data_loader.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <arrayfire.h>
+#include <nlohmann/json.hpp>
+
+using namespace cyxwiz::test::audio_graph;
+using cyxwiz::AudioClipMode;
+
+namespace {
+
+int failures = 0;
+
+void Check(bool condition, const std::string& message) {
+    std::printf("  %s %s\n", condition ? "ok  " : "FAIL", message.c_str());
+    std::fflush(stdout);
+    if (!condition) ++failures;
+}
+
+bool Same(const cyxwiz::AudioClipWindow& a, int64_t first, int64_t samples) {
+    return a.first == first && a.samples == samples;
+}
+
+void TestWindows() {
+    std::cout << "the window of each mode\n";
+    using cyxwiz::AudioClipWindowOf;
+    Check(Same(AudioClipWindowOf(AudioClipMode::Head, 1000, 400, true, 1, 3), 0, 400), "head: from the start");
+    Check(Same(AudioClipWindowOf(AudioClipMode::Centre, 1000, 400, true, 1, 3), 300, 400), "centre: around the middle");
+    Check(Same(AudioClipWindowOf(AudioClipMode::Random, 1000, 400, false, 1, 3), 300, 400),
+          "random: Validation and Test take the centre");
+    Check(Same(AudioClipWindowOf(AudioClipMode::Whole, 1000, 400, true, 1, 3), 0, 1000), "whole: the whole recording");
+    for (const auto mode : {AudioClipMode::Head, AudioClipMode::Centre, AudioClipMode::Random, AudioClipMode::Whole})
+        Check(Same(AudioClipWindowOf(mode, 300, 400, true, 9, 3), 0, 300),
+              std::string(cyxwiz::AudioClipModeWord(mode)) + ": a recording shorter than the cap is read whole");
+
+    std::set<int64_t> by_seed, by_row;
+    bool inside = true, again = true;
+    for (uint64_t seed = 0; seed < 32; ++seed) {
+        const auto w = AudioClipWindowOf(AudioClipMode::Random, 1000, 400, true, seed, 5);
+        inside = inside && w.first >= 0 && w.first <= 600 && w.samples == 400;
+        again = again && Same(AudioClipWindowOf(AudioClipMode::Random, 1000, 400, true, seed, 5), w.first, w.samples);
+        by_seed.insert(w.first);
+        by_row.insert(AudioClipWindowOf(AudioClipMode::Random, 1000, 400, true, 77, static_cast<int64_t>(seed)).first);
+    }
+    Check(inside, "random: every window lies inside the recording");
+    Check(again, "random: the same seed and row draw the same window");
+    Check(by_seed.size() > 16 && by_row.size() > 16, "random: another epoch or another row draws another place (" +
+                                                         std::to_string(by_seed.size()) + " and " +
+                                                         std::to_string(by_row.size()) + " places of 32)");
+    std::string words;
+    AudioClipMode read = AudioClipMode::Head;
+    for (const char* word : cyxwiz::kAudioClipModeWords)
+        words += cyxwiz::ReadAudioClipMode(word, read) && std::string(cyxwiz::AudioClipModeWord(read)) == word ? "" : word;
+    Check(words.empty() && !cyxwiz::ReadAudioClipMode("middle", read), "the words read back, another word is refused");
+}
+
+// Clips at 8 kHz in two classes: a 1 s tone of each, and recordings of 0.15 s to
+// 0.6 s. The length cap is 0.25 s.
+Entry WriteVaried(const fs::path& folder, AudioClipMode mode) {
+    for (size_t i = 0; i < 12; ++i) {
+        const size_t samples = 1200 + 300 * i;
+        cyxwiz::test::WriteAudio(folder / (i % 2 ? "high" : "low") / ("v" + std::to_string(i) + ".wav"),
+                                 cyxwiz::test::kWav, kRate,
+                                 cyxwiz::test::Tone(samples, (i % 2 ? 1800.0 : 400.0) + 15.0 * i, kRate,
+                                                    0.1 + 0.05 * static_cast<double>(i)));
+    }
+    Entry entry;
+    entry.folder_path = folder;
+    entry.target_sr = kRate;
+    entry.max_duration = kSeconds;
+    entry.clip_mode = mode;
+    cyxwiz::LoadAudioManifest(entry);
+    return entry;
+}
+
+std::vector<float> Values(const cyxwiz::Tensor& t) {
+    const float* data = t.ReadData<float>();
+    return std::vector<float>(data, data + t.NumElements());
+}
+
+std::vector<int32_t> Lengths(const cyxwiz::Batch& b) {
+    if (!b.HasLengths()) return {};
+    const int32_t* data = b.lengths.ReadData<int32_t>();
+    return std::vector<int32_t>(data, data + b.lengths.NumElements());
+}
+
+struct Pass {
+    std::vector<std::vector<float>> data;
+    std::vector<std::vector<int64_t>> rows;
+    std::vector<std::vector<int32_t>> lengths;
+    std::map<int64_t, std::vector<float>> clips;  // row id -> its features
+    bool operator==(const Pass& o) const { return data == o.data && rows == o.rows && lengths == o.lengths; }
+};
+
+Pass Drain(cyxwiz::IBatcher& batcher) {
+    Pass pass;
+    while (!batcher.IsEpochComplete()) {
+        const cyxwiz::Batch b = batcher.GetNextBatch();
+        if (b.size == 0) break;
+        pass.data.push_back(Values(b.data));
+        const size_t per_clip = pass.data.back().size() / b.size;
+        for (size_t i = 0; i < b.size; ++i)
+            pass.clips[b.row_ids[i]].assign(pass.data.back().begin() + static_cast<std::ptrdiff_t>(i * per_clip),
+                                            pass.data.back().begin() + static_cast<std::ptrdiff_t>((i + 1) * per_clip));
+        pass.rows.push_back(b.row_ids);
+        pass.lengths.push_back(Lengths(b));
+    }
+    return pass;
+}
+
+std::shared_ptr<cyxwiz::AudioDatasetBatcher> Batcher(const Entry& entry, const std::string& name) {
+    cyxwiz::DataRegistry::Instance().RegisterAudioDataset(name, entry);
+    const auto config = Compile(AudioGraph(name, {{T::LSTM, {{"hidden_size", "8"}}}, {T::Dense, {{"units", "2"}}}}));
+    if (!config.is_valid) throw std::runtime_error("the graph on '" + name + "' does not compile: " + ErrorsOf(config));
+    return cyxwiz::MakeAudioTrainingBatcher(entry, config, 4, cyxwiz::AudioTrainingSplit(config));
+}
+
+void TestRandomReplays(const fs::path& root) {
+    std::cout << "a random window: drawn again each epoch, replayed on resume\n";
+    const Entry entry = WriteVaried(root / "random", AudioClipMode::Random);
+    auto batcher = Batcher(entry, "clip_random");
+    batcher->SetPhase(cyxwiz::BatcherPhase::Train);
+    batcher->BeginEpoch(11);
+    const Pass first = Drain(*batcher);
+    batcher->BeginEpoch(12);
+    const Pass second = Drain(*batcher);
+    batcher->BeginEpoch(11);
+    const Pass replay = Drain(*batcher);
+    Check(!first.data.empty() && first == replay, "the same epoch seed gives the same batches, value for value");
+    // Each row in the two epochs: a recording longer than the cap is read
+    // at another place, a shorter one whole both times.
+    size_t moved = 0, longer = 0, kept = 0, shorter = 0;
+    for (const auto& [row, values] : first.clips) {
+        const bool is_longer = cyxwiz::RecordingSamples(entry.manifest->rows[static_cast<size_t>(row)], kRate) >
+                               cyxwiz::AudioClipSamples(kRate, kSeconds);
+        const auto other = second.clips.find(row);
+        const bool same = other != second.clips.end() && other->second == values;
+        (is_longer ? longer : shorter) += 1;
+        if (is_longer && !same) ++moved;
+        if (!is_longer && same) ++kept;
+    }
+    Check(longer > 0 && moved == longer && kept == shorter && first.clips.size() == second.clips.size(),
+          "another epoch reads each longer recording at another place (" + std::to_string(moved) + " of " +
+              std::to_string(longer) + "), a shorter one whole (" + std::to_string(kept) + " of " +
+              std::to_string(shorter) + ")");
+    batcher->BeginEpoch(11);
+    batcher->SkipBatches(1);
+    const Pass resumed = Drain(*batcher);
+    Check(resumed.data.size() + 1 == first.data.size() &&
+              std::equal(resumed.data.begin(), resumed.data.end(), first.data.begin() + 1) &&
+              std::equal(resumed.rows.begin(), resumed.rows.end(), first.rows.begin() + 1),
+          "a run resumed after one batch reads the rest of the epoch as the straight run did");
+
+    // Validation reads the centre, the same each pass, as a Centre set does.
+    const Entry centre_entry = WriteVaried(root / "centre", AudioClipMode::Centre);
+    auto centre = Batcher(centre_entry, "clip_centre");
+    for (auto* b : {static_cast<cyxwiz::IBatcher*>(batcher.get()), static_cast<cyxwiz::IBatcher*>(centre.get())}) {
+        b->SetPhase(cyxwiz::BatcherPhase::Val);
+        b->Reset();
+    }
+    const Pass val = Drain(*batcher);
+    batcher->Reset();
+    const Pass val_again = Drain(*batcher);
+    const Pass val_centre = Drain(*centre);
+    Check(!val.data.empty() && val == val_again && val == val_centre,
+          "Validation takes each recording's centre, the same every pass");
+    const auto frames = static_cast<int32_t>(batcher->FeatureShape().frames);
+    bool capped = true;
+    for (const auto& lengths : first.lengths)
+        for (const int32_t n : lengths) capped = capped && n >= 1 && n <= frames;
+    Check(capped && !first.lengths.empty() && first.lengths.front().size() == 4,
+          "every batch carries each clip's own frames, at most the cap's " + std::to_string(frames));
+    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_random");
+    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_centre");
+}
+
+void TestWholeBatches(const fs::path& root) {
+    std::cout << "whole clips: each batch as long as its longest clip\n";
+    const Entry entry = WriteVaried(root / "whole", AudioClipMode::Whole);
+    auto batcher = Batcher(entry, "clip_whole");
+    Check(cyxwiz::AudioSetClipSamples(entry) == 1200 + 300 * 11, "the set's clip length is its longest recording");
+    const auto spec = cyxwiz::AudioFeatureSpecOf(Compile(AudioGraph("clip_whole", {{T::LSTM, {{"hidden_size", "8"}}},
+                                                                                   {T::Dense, {{"units", "2"}}}}))
+                                                     .audio_preprocessing,
+                                                 kRate);
+    bool right = true;
+    std::string seen;
+    for (const auto phase : {cyxwiz::BatcherPhase::Train, cyxwiz::BatcherPhase::Val, cyxwiz::BatcherPhase::Test}) {
+        batcher->SetPhase(phase);
+        batcher->Reset();
+        while (!batcher->IsEpochComplete()) {
+            const cyxwiz::Batch b = batcher->GetNextBatch();
+            const auto lengths = Lengths(b);
+            int32_t longest = 0;
+            for (size_t i = 0; i < lengths.size(); ++i) {
+                const auto& row = entry.manifest->rows[static_cast<size_t>(b.row_ids[i])];
+                right = right && lengths[i] == static_cast<int32_t>(cyxwiz::audio::FrameCount(spec, row.frames));
+                longest = std::max(longest, lengths[i]);
+            }
+            right = right && !lengths.empty() && b.data.Shape()[1] == static_cast<size_t>(longest);
+            seen += std::to_string(b.data.Shape()[1]) + " ";
+        }
+    }
+    Check(right, "a batch's frames are its longest clip's, and each clip's frames are its whole recording's (" + seen + ")");
+    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_whole");
+}
+
+// A clip's features are its own: the same alone, padded into a 1 s or a 5 s
+// window, and beside a louder batchmate; the frames after its own are 0.
+void TestFeaturesAreTheClips() {
+    std::cout << "a clip's features do not depend on its window or its batch\n";
+    const std::vector<float> clip = cyxwiz::test::Tone(kRate, 700.0, kRate, 0.2);  // 1 s
+    const std::vector<float> loud = cyxwiz::test::Tone(5 * kRate, 1300.0, kRate, 0.9);
+    for (const auto type : {T::Spectrogram, T::MelSpectrogram, T::MFCC}) {
+        const auto config = Compile(AudioGraph("clip_features", {{T::LSTM, {{"hidden_size", "8"}}}, {T::Dense, kScores}},
+                                               type == T::MFCC ? Params{{"n_mfcc", "8"}} : Params{}, type));
+        if (!config.is_valid) {
+            Check(false, "compiles: " + ErrorsOf(config));
+            continue;
+        }
+        const auto& audio = config.audio_preprocessing;
+        std::vector<int32_t> alone_frames, padded_frames;
+        const af::array alone = cyxwiz::ComputeAudioFeatures(cyxwiz::Tensor({1, clip.size()}, clip.data()),
+                                                             {static_cast<int32_t>(clip.size())}, kRate, audio, alone_frames);
+        std::vector<float> wide(2 * loud.size(), 0.0f);
+        std::copy(clip.begin(), clip.end(), wide.begin());
+        std::copy(loud.begin(), loud.end(), wide.begin() + static_cast<std::ptrdiff_t>(loud.size()));
+        const af::array padded = cyxwiz::ComputeAudioFeatures(
+            cyxwiz::Tensor({2, loud.size()}, wide.data()),
+            {static_cast<int32_t>(clip.size()), static_cast<int32_t>(loud.size())}, kRate, audio, padded_frames);
+        const dim_t bins = alone.dims(0), own = alone.dims(1), frames = padded.dims(1);
+        std::vector<float> a(static_cast<size_t>(alone.elements())), p(static_cast<size_t>(padded.elements()));
+        alone.host(a.data());
+        padded.host(p.data());
+        double worst = 0.0, largest = 0.0, after = 0.0;
+        for (dim_t f = 0; f < frames; ++f)
+            for (dim_t b = 0; b < bins; ++b) {
+                const float v = p[static_cast<size_t>(f * bins + b)];
+                if (f < own) {
+                    worst = std::max(worst, std::fabs(static_cast<double>(v) - a[static_cast<size_t>(f * bins + b)]));
+                    largest = std::max(largest, std::fabs(static_cast<double>(a[static_cast<size_t>(f * bins + b)])));
+                } else {
+                    after = std::max(after, std::fabs(static_cast<double>(v)));
+                }
+            }
+        const std::string name = type == T::Spectrogram ? "Spectrogram" : type == T::MFCC ? "MFCC" : "Mel Spectrogram";
+        std::printf("    %-16s %lld own frames of %lld, error %.2e, after them %.2e\n", name.c_str(),
+                    static_cast<long long>(own), static_cast<long long>(frames), largest > 0 ? worst / largest : worst, after);
+        Check(padded_frames == std::vector<int32_t>({static_cast<int32_t>(own), static_cast<int32_t>(frames)}) &&
+                  worst <= 1e-5 * std::max(1.0, largest) && after == 0.0,
+              name + ": a 1 s clip's frames are the same alone and in a 5 s window beside a louder clip, and 0 after");
+    }
+}
+
+void TestWholeCompile(const fs::path& root) {
+    std::cout << "what a whole-clip graph may put after the features\n";
+    const Entry entry = WriteVaried(root / "whole_graphs", AudioClipMode::Whole);
+    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("clip_whole_graphs", entry);
+    const auto issues = [](const cyxwiz::TrainingConfiguration& config, cyxwiz::IssueLevel level) {
+        std::string text;
+        for (const auto& issue : config.issues)
+            if (issue.level == level && Has(issue.message, "Whole clip")) text += "[" + issue.node_name + "] " + issue.message + " ";
+        return text;
+    };
+    const Params two = {{"units", "2"}};
+    const auto lstm = Compile(AudioGraph("clip_whole_graphs", {{T::LSTM, {{"hidden_size", "8"}}}, {T::Dense, two}}));
+    Check(lstm.is_valid && issues(lstm, cyxwiz::IssueLevel::Warning).empty() &&
+              lstm.audio_preprocessing.clip_mode == AudioClipMode::Whole &&
+              lstm.audio_preprocessing.clip_samples == cyxwiz::AudioSetClipSamples(entry),
+          "LSTM -> Dense compiles, its samples as long as the longest recording (" + ErrorsOf(lstm) + ")");
+    const auto reads = cyxwiz::LayersReadingSequenceLengths(lstm);
+    Check(!reads.empty() && reads.front(), "the LSTM reads each clip's frames");
+    const auto stacked = Compile(AudioGraph("clip_whole_graphs", {{T::LayerNorm, {}},
+                                                                  {T::GRU, {{"hidden_size", "8"}, {"return_sequences", "true"}}},
+                                                                  {T::LSTM, {{"hidden_size", "8"}}},
+                                                                  {T::Dense, two}}));
+    Check(stacked.is_valid, "Layer Norm -> GRU (every step) -> LSTM -> Dense compiles (" + ErrorsOf(stacked) + ")");
+    const auto flat = Compile(AudioGraph("clip_whole_graphs", {{T::Flatten, {}}, {T::Dense, two}}));
+    Check(!flat.is_valid && Has(issues(flat, cyxwiz::IssueLevel::Error), "[Layer 1]"),
+          "Flatten after whole clips is refused, naming it: " + issues(flat, cyxwiz::IssueLevel::Error));
+    const auto pooled = Compile(AudioGraph("clip_whole_graphs", {{T::Conv1D, {{"filters", "4"}, {"kernel_size", "3"}}},
+                                                                 {T::GlobalAvgPool, {}}, {T::Dense, two}}));
+    Check(pooled.is_valid && Has(issues(pooled, cyxwiz::IssueLevel::Warning), "[Layer 1]"),
+          "a Conv1D after whole clips is warned of: " + issues(pooled, cyxwiz::IssueLevel::Warning));
+    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_whole_graphs");
+
+    Check(!cyxwiz::SequenceLengthsPadId(lstm), "no pad id stands for the clips' lengths: they come with the batch");
+    // With a length cap every clip has the cap's frames: a shorter recording
+    // is padded with silence, and the layers read it as the export does.
+    const auto head = Compile(AudioGraph("audio_clip_policy", {{T::LSTM, {{"hidden_size", "8"}}}, {T::Dense, kScores}}));
+    const auto head_reads = cyxwiz::LayersReadingSequenceLengths(head);
+    Check(head.is_valid && !head_reads.empty() && !head_reads.front(),
+          "with a length cap the LSTM reads every frame of the cap");
+}
+
+void TestWholeTrains(const fs::path& root) {
+    std::cout << "a whole-clip run trains\n";
+    const Entry entry = WriteVaried(root / "whole_train", AudioClipMode::Whole);
+    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("clip_whole_train", entry);
+    auto config = Compile(AudioGraph("clip_whole_train", {{T::LSTM, {{"hidden_size", "8"}}}, {T::Dense, {{"units", "2"}}}}));
+    config.epochs = 4;
+    const Trained trained = config.is_valid ? Train(entry, config, root / "whole_train_run") : Trained{};
+    Check(config.is_valid && trained.error.empty() && trained.metrics.terminal_status == "completed",
+          "LSTM -> Dense on whole clips completes (" + ErrorsOf(config) + trained.error + " " +
+              trained.metrics.terminal_reason + ")");
+    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_whole_train");
+}
+
+void TestRecordedByName() {
+    std::cout << "the checkpoint records the clip mode by name\n";
+    cyxwiz::AudioPreparation trained;
+    trained.feature = cyxwiz::AudioFeatureType::MelSpectrogram;
+    trained.spec.sample_rate = kRate;
+    trained.clip_samples = 2000;
+    trained.clip = "random";
+    const cyxwiz::AudioPreparation read = cyxwiz::AudioPreparationFromJson(cyxwiz::AudioPreparationToJson(trained));
+    Check(read.clip == "random" && cyxwiz::AudioPreparationChange(trained, read).empty(), "the word reads back");
+
+    cyxwiz::AudioPreparation older = trained;
+    older.clip = "start_zero_pad";
+    cyxwiz::AudioPreparation head = trained;
+    head.clip = "head";
+    const std::string refused = cyxwiz::AudioPreparationChange(older, head);
+    Check(Has(refused, "older Engine") && Has(refused, "(head)"),
+          "a model an older Engine trained with the padding read as sound is refused by name: " + refused);
+
+    cyxwiz::AudioPreparation whole = trained, other = trained;
+    whole.clip = other.clip = "whole";
+    other.clip_samples = 9000;
+    Check(cyxwiz::AudioPreparationChange(whole, other).empty(),
+          "whole clips: another set's longest recording is no other preparation");
+    const std::string mode = cyxwiz::AudioPreparationChange(whole, head);
+    Check(Has(mode, "(head)") && Has(mode, "(whole clip)"), "another clip mode is refused by name: " + mode);
+}
+
+}  // namespace
+
+int main() {
+    if (!cyxwiz::test::BeginTrainingOracleTest("test_audio_clip_policy")) return 1;
+    const fs::path root = fs::temp_directory_path() /
+                          ("cyxwiz_audio_clip_policy_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
+    try {
+        const Entry tones = WriteClips(root / "tones");
+        cyxwiz::DataRegistry::Instance().RegisterAudioDataset("audio_clip_policy", tones);
+        Entry long_clips = tones;
+        long_clips.max_duration = 6.0f;  // room for the 5 s window's frames
+        cyxwiz::DataRegistry::Instance().RegisterAudioDataset("clip_features", long_clips);
+        TestWindows();
+        TestFeaturesAreTheClips();
+        TestRandomReplays(root);
+        TestWholeBatches(root);
+        TestWholeCompile(root);
+        TestWholeTrains(root);
+        TestRecordedByName();
+        cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_features");
+        cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("audio_clip_policy");
+    } catch (const std::exception& e) {
+        Check(false, std::string("threw: ") + e.what());
+    }
+    const std::string device = cyxwiz::test::TrainingDeviceProblem();
+    Check(device.empty(), "every run stayed on the test device " + device);
+    std::error_code ignored;
+    fs::remove_all(root, ignored);
+    if (failures > 0) {
+        std::cerr << failures << " check(s) failed\n";
+        return 1;
+    }
+    std::cout << "Audio clip policy passed\n";
+    return 0;
+}

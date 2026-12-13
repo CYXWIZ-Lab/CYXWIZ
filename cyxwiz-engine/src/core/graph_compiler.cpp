@@ -27,6 +27,7 @@
 #include "spatial_layer_shapes.h"
 #include "spatial_sequential_head.h"
 #include "audio_features.h"
+#include "sequence_length_readers.h"
 #include "sequence_conv_section.h"
 #include "arrow_dataset.h"
 #include "parquet_backed_dataset.h"
@@ -2072,6 +2073,7 @@ void ApplyAudioFeatureShape(const gui::MLNode& node, TrainingConfiguration& conf
         return;
     const auto clips = GraphAudioClipsOf(config.dataset_name);
     if (!clips) return;
+    config.audio_preprocessing.clip_mode = clips->clip_mode;
     const AudioFeatureShape shape = AudioFeatureShapeOf(config.audio_preprocessing, clips->sample_rate, clips->samples);
     if (shape.error.empty()) {
         ApplyAudioInputShape(shape, config);
@@ -2085,6 +2087,45 @@ void ApplyAudioFeatureShape(const gui::MLNode& node, TrainingConfiguration& conf
 
 bool IsAudioFeatureNode(gui::NodeType type) {
     return type == gui::NodeType::Spectrogram || type == gui::NodeType::MelSpectrogram || type == gui::NodeType::MFCC;
+}
+
+// Whole clip mode: each batch has the frames of its longest clip, and each
+// clip's own frames end at its length. Along the layers that keep the frames
+// (sequence_length_readers.h) the recurrent and attention layers read the
+// lengths; the first layer that ends or changes the frames decides: LSTM, GRU
+// and RNN end them at each clip's last real frame; a convolution or a pool
+// over time reads the padding as silence (a warning); a layer whose size
+// follows the number of frames (Flatten, Reshape, Conv2D ...) cannot take
+// batches of different lengths (an error).
+void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_t>& features, bool branched) {
+    // A branched graph: the layers that read the features themselves.
+    for (const auto& layer : config.layers) {
+        if (branched && layer.input_shape != features) continue;
+        if (KeepsSequenceAxis(layer.type, layer.parameters)) continue;
+        switch (layer.type) {
+            case gui::NodeType::LSTM:
+            case gui::NodeType::GRU:
+            case gui::NodeType::RNN:
+                break;
+            case gui::NodeType::Conv1D:
+            case gui::NodeType::GlobalAvgPool:
+            case gui::NodeType::GlobalMaxPool:
+            case gui::NodeType::AdaptiveAvgPool:
+                AddIssue(config, IssueLevel::Warning,
+                         "'" + layer.name + "' reads the padding after each shorter clip as frames of silence (zeros): "
+                         "with Whole clip on the Data Input, only LSTM, GRU, RNN and the attention layers skip it",
+                         layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
+                break;
+            default:
+                AddIssue(config, IssueLevel::Error,
+                         "'" + layer.name + "' needs every clip to have the same number of frames, and Whole clip on "
+                         "the Data Input gives each batch the length of its longest clip: choose Head, Centre or "
+                         "Random there, or end the frames first with an LSTM, GRU or RNN (return sequences off)",
+                         layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
+                break;
+        }
+        if (!branched) return;
+    }
 }
 
 // Audio features are [frames, bins] samples. A Dense or a Batch Norm reads a
@@ -2113,6 +2154,8 @@ void CheckAudioInputLayers(TrainingConfiguration& config) {
                      layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
         }
     }
+    if (config.audio_preprocessing.clip_mode == AudioClipMode::Whole && !features.empty())
+        CheckWholeClipLayers(config, features, branched);
 }
 
 void ApplyTextInputShape(TrainingConfiguration& config) {

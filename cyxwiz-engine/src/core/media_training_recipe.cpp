@@ -44,7 +44,14 @@ std::optional<DataRegistry::AudioDatasetEntry> WiredAudioEntry(const DatasetSour
     }
     const int64_t samples = AudioClipSamples(entry->target_sr, entry->max_duration),
                   training_samples = AudioClipSamples(training.target_sr, training.max_duration);
-    if (entry->target_sr != training.target_sr || samples != training_samples) {
+    if (entry->clip_mode != training.clip_mode) {
+        error = "'" + role.dataset_name + "' (wired as " + part + ") cuts its clips by '" + AudioClipModeWord(entry->clip_mode) +
+                "', the training dataset by '" + AudioClipModeWord(training.clip_mode) +
+                "'; load it with the same clip length choice";
+        return std::nullopt;
+    }
+    const bool whole = training.clip_mode == AudioClipMode::Whole;
+    if (entry->target_sr != training.target_sr || (!whole && samples != training_samples)) {
         error = "'" + role.dataset_name + "' (wired as " + part + ") gives clips of " + std::to_string(samples) +
                 " samples at " + std::to_string(entry->target_sr) + " Hz, the training dataset " +
                 std::to_string(training_samples) + " samples at " + std::to_string(training.target_sr) +

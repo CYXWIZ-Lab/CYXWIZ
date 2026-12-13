@@ -1,0 +1,35 @@
+#pragma once
+
+// Which part of each recording an audio Data Input gives the model (TOFIX251
+// 251.7, D13): the words are its parameter values (audio_clip_mode), the
+// checkpoint's record and the messages.
+
+#include <array>
+#include <cstddef>
+#include <string>
+
+namespace cyxwiz {
+
+enum class AudioClipMode {
+    Head,    // from the start, cut at the length cap or padded after the end
+    Centre,  // around the middle, cut at the length cap or padded after the end
+    Random,  // Train: a window at a place drawn per epoch and row; Validation and Test: Centre
+    Whole,   // every recording whole; a batch is padded to its longest clip
+};
+
+inline constexpr std::array<const char*, 4> kAudioClipModeWords{"head", "centre", "random", "whole"};
+
+inline const char* AudioClipModeWord(AudioClipMode mode) { return kAudioClipModeWords.at(static_cast<size_t>(mode)); }
+
+// False for a word that names no mode (`mode` is left as it was).
+inline bool ReadAudioClipMode(const std::string& word, AudioClipMode& mode) {
+    for (size_t i = 0; i < kAudioClipModeWords.size(); ++i) {
+        if (word == kAudioClipModeWords[i]) {
+            mode = static_cast<AudioClipMode>(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace cyxwiz

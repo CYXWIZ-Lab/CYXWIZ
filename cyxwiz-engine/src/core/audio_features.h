@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace cyxwiz {
 
@@ -48,13 +49,15 @@ struct AudioFeatureShape {
     size_t bins = 0;
     int sample_rate = 0;  // the clips it is for
     int64_t samples = 0;
+    AudioClipMode clip_mode = AudioClipMode::Head;  // Whole: frames and samples are the longest clip's
     std::string error;
 };
 AudioFeatureShape AudioFeatureShapeOf(const AudioPreprocessingConfig& config, int sample_rate, int64_t samples);
 
 // The model input the features give: samples of [frames, bins], torch's
 // [N, T, F]. Where the compiler read a first Reshape as the image's shape, that
-// shape is kept. The clips' rate and length go into the configuration with it.
+// shape is kept. The clips' rate, length and clip mode go into the
+// configuration with it.
 void ApplyAudioInputShape(const AudioFeatureShape& shape, TrainingConfiguration& config);
 
 // Mel bands that hold no frequency of the FFT, and so never change (more mels
@@ -68,12 +71,20 @@ inline bool ReadsFrameSequences(const TrainingConfiguration& config) {
     return config.preprocessing_domain == PreprocessingDomain::Audio && config.input_shape.size() == 2;
 }
 
-// The features of `waveforms` (Float32 [clips, samples] at `sample_rate`):
-// (bins, frames, clips), which is the row-major [clips, frames, bins],
-// evaluated on the calling thread's ArrayFire device. A clip's features do not
-// depend on the other clips; a batch whose frames pass 2^25 values is computed
-// some clips at a time, so the memory beside its input and output is bounded.
-af::array ComputeAudioFeatures(const Tensor& waveforms, int sample_rate, const AudioPreprocessingConfig& config);
+// The features of `waveforms` (Float32 [clips, samples] at `sample_rate`, zeros
+// after each clip's end), clip i being `lengths[i]` samples long, evaluated on
+// the calling thread's ArrayFire device: (bins, frames, clips), the row-major
+// [clips, frames, bins]; `frames` gets each clip's own frames (1 .. frames,
+// the frames after them are 0). Each clip is computed as if it were
+// alone, so its frames are the same in any window and beside any batchmates: a
+// clip shorter than MinimumClipSamples is padded with zeros to it, its centred
+// frames past its own end are padded as the spec pads (by reflection at its
+// own end), the scale's top dB is taken over its own frames, and the frames
+// after its own are 0. A batch whose frames pass 2^25 values is computed some
+// clips at a time, so the memory beside its input and output is bounded.
+// Throws when the batch is shorter than MinimumClipSamples.
+af::array ComputeAudioFeatures(const Tensor& waveforms, const std::vector<int32_t>& lengths, int sample_rate,
+                               const AudioPreprocessingConfig& config, std::vector<int32_t>& frames);
 
 // "MelSpectrogram": the feature node's kind, for the trace and the placement.
 const char* AudioFeatureName(AudioFeatureType type);

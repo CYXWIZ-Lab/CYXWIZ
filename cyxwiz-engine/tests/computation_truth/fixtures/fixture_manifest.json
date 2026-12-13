@@ -88,9 +88,9 @@
    "live_skip": "needs the Palmer penguins CSV (not committed): py -3.12 generate_cross_validation_fixtures.py path/to/penguins.csv"
   },
   "data_parity_audio.json": {
-   "fixture_sha256": "0f8ed2a35bdc2e04ca02087e28c0ab16dabed097635cfbbda6cc3c9d33543d87",
+   "fixture_sha256": "bb41fb2289e7d33219ea9cae4d84e388d1dfc487d37c9d4a05ed00b7976a2f0e",
    "generator": "reference/generate_data_parity_kinds.py",
-   "generator_sha256": "c3ecdeab3a27259f30ec14e3a7eaae353ce1ede3437aa62380bc07b61675fc07",
+   "generator_sha256": "8b53cfbea10147d4c9734635b790236881cef33a5a3438d9e5d2350571aaf4e7",
    "note": "also writes the audio input files under data_parity/ (run with torchaudio: generate_data_parity_kinds.py audio); made from the committed exports audio_model.py and audio_sequence_model.py; test_oracle_data"
   },
   "data_parity_image.json": {

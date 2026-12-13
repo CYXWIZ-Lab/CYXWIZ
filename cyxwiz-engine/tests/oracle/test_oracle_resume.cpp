@@ -44,6 +44,7 @@
 #include "../../src/core/prepared_image_set.h"
 #include "../../src/core/sample_split.h"
 #include "../../src/core/sequence_arrow_batcher.h"
+#include "../../src/core/sequence_length_readers.h"
 #include "../../src/core/training_batcher_setup.h"
 #include "../../src/core/training_checkpoint.h"
 #include "../../src/core/training_executor.h"
@@ -721,6 +722,58 @@ void RunAudio() {
     });
 }
 
+// Audio clips cut by the Data Input's clip mode: a random window of each
+// recording, drawn again each epoch from the epoch's seed and the row (a
+// Flatten -> Dense on the window's frames), and whole clips, each batch as
+// long as its longest, a GRU reading each clip's own frames.
+void RunAudioClips() {
+    const json f = LoadJson(FixtureRoot() / "data_parity_audio.json");
+    cyxwiz::DataRegistry::AudioDatasetEntry entry;
+    entry.folder_path = (ModelDir() / "audio").string();
+    entry.labeled_subdirs = true;
+    entry.target_sr = f.at("sample_rate").get<int>();
+    entry.max_duration = 0.15f;  // 1200 samples: shorter than four of the six recordings
+    entry.clip_mode = cyxwiz::AudioClipMode::Random;
+    cyxwiz::LoadAudioManifest(entry);
+    cyxwiz::AudioPreprocessingConfig preprocessing;
+    preprocessing.has_feature_node = true;
+    preprocessing.feature_type = cyxwiz::AudioFeatureType::Spectrogram;
+    preprocessing.spec.n_fft = f.at("n_fft").get<int>();
+    preprocessing.spec.hop_length = f.at("hop").get<int>();
+    const auto split = SplitOf(f);
+    const auto runs = [split](cyxwiz::DataRegistry::AudioDatasetEntry clips, cyxwiz::AudioPreprocessingConfig features) {
+        return [clips, features, split](const cyxwiz::TrainingConfiguration& c) {
+            auto shared = std::make_shared<cyxwiz::AudioDatasetBatcher>(clips, features, c.batch_size, split, true, 0,
+                                                                        kLoaderSeed);
+            shared->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+            return cyxwiz::RunBatchers::Roles(cyxwiz::RoleBatchers{shared, shared, shared});
+        };
+    };
+    auto random = Compile(Model({38, 33}, "oracle_resume_audio_random",
+                                {{gui::NodeType::Flatten, {}}, {gui::NodeType::Dense, {{"units", "2"}}}},
+                                gui::NodeType::CrossEntropyLoss, gui::NodeType::Adam, {{"learning_rate", "0.005"}}),
+                          "audio, a random window");
+    if (random.is_valid) {
+        random.batch_size = 1;
+        CheckKindResumes("audio, a random window", random, runs(entry, preprocessing));
+    }
+
+    entry.clip_mode = cyxwiz::AudioClipMode::Whole;
+    auto whole = Compile(Model({63, 33}, "oracle_resume_audio_whole",
+                               {{gui::NodeType::GRU, {{"hidden_size", "4"}}}, {gui::NodeType::Dense, {{"units", "2"}}}},
+                               gui::NodeType::CrossEntropyLoss, gui::NodeType::Adam, {{"learning_rate", "0.005"}}),
+                         "audio, whole clips");
+    if (!whole.is_valid) return;
+    // As the compiler makes an audio graph's run: the clips' frames.
+    whole.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
+    whole.audio_preprocessing = preprocessing;
+    whole.audio_preprocessing.clip_mode = cyxwiz::AudioClipMode::Whole;
+    whole.batch_size = 2;
+    const auto reads = cyxwiz::LayersReadingSequenceLengths(whole);
+    Check(!reads.empty() && reads.front(), "audio, whole clips: the GRU reads each clip's own frames");
+    CheckKindResumes("audio, whole clips", whole, runs(entry, preprocessing));
+}
+
 // Sparse: TF-IDF rows (CSR) into a Dense head, class-balanced.
 void RunSparse() {
     const json f = LoadJson(FixtureRoot() / "data_parity_sparse.json");
@@ -842,6 +895,7 @@ int main() {
              {"text", RunText},
              {"image", RunImage},
              {"audio", RunAudio},
+             {"audio clips", RunAudioClips},
              {"sparse", RunSparse},
              {"causal LM", [] { RunSequences(true); }},
              {"tagger", [] { RunSequences(false); }}}) {

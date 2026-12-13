@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio_clip_mode.h"
 #include "bert_encoder_contract.h"
 #include "compiled_graph_plan.h"
 #include "dataset_partitions.h"
@@ -156,9 +157,12 @@ struct AudioPreprocessingConfig {
 
     // The node's parameters, as the DSP core computes them (TOFIX251 251.6).
     // Its sample rate and the clips' length are the Data Input's: they are
-    // known once its recordings are loaded (clip_samples 0 until then).
+    // known once its recordings are loaded (clip_samples 0 until then). In
+    // Whole clip mode clip_samples is the set's longest recording, and each
+    // batch is as long as its own longest clip (audio_clip_policy.h).
     audio::AudioFeatureSpec spec;
     int64_t clip_samples = 0;
+    AudioClipMode clip_mode = AudioClipMode::Head;
 
     // AudioAugmentation — applied to the raw waveform before feature
     // extraction. noise_level > 0 enables additive Gaussian noise.

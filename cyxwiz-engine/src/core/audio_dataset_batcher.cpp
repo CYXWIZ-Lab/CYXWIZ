@@ -1,4 +1,5 @@
 #include "audio_dataset_batcher.h"
+#include "audio_clip_policy.h"
 #include "path_text.h"
 #include "training_batcher_setup.h"
 #include "training_trace_collector.h"
@@ -43,8 +44,8 @@ AudioDatasetBatcher::AudioDatasetBatcher(
     int num_workers,
     uint32_t shuffle_seed)
     : folder_(entry.folder_path), manifest_(entry.manifest), batch_size_(batch_size), shuffle_(shuffle),
-      decoders_(num_workers), sample_rate_(entry.target_sr),
-      clip_samples_(AudioClipSamples(entry.target_sr, entry.max_duration)),
+      decoders_(num_workers), sample_rate_(entry.target_sr), clip_mode_(entry.clip_mode),
+      clip_samples_(AudioSetClipSamples(entry)),
       preprocessing_(preprocess_config), augmentation_seed_(shuffle_seed ^ 0x9E3779B9u),  // as image augmentation
       rng_(shuffle_seed)
 {
@@ -60,9 +61,11 @@ AudioDatasetBatcher::AudioDatasetBatcher(
         throw std::runtime_error("the recordings in '" + PathText(entry.folder_path) + "' are not those that were loaded: " +
                                  change + ". Open the Data Input and select Apply to load them again");
 
+    preprocessing_.clip_mode = clip_mode_;
     feature_shape_ = AudioFeatureShapeOf(preprocessing_, sample_rate_, clip_samples_);
     if (!feature_shape_.error.empty())
         throw std::invalid_argument("the recordings give no features: " + feature_shape_.error);
+    minimum_samples_ = MinimumClipSamples(AudioFeatureSpecOf(preprocessing_, sample_rate_));
 
     // Train / validation / test by the shared rule (by class when
     // stratified); the split has its own seed, apart from the batch order.
@@ -72,16 +75,30 @@ AudioDatasetBatcher::AudioDatasetBatcher(
     test_indices_ = std::move(parts.test);
 
     Reset();
-    spdlog::info("AudioDatasetBatcher: {} train / {} validation / {} test clips, {} classes, features [{} frames x {} bins] "
-                 "(n_fft {}, hop {}), batch_size={}, num_workers={}{}",
+    spdlog::info("AudioDatasetBatcher: {} train / {} validation / {} test clips, {} classes, features [{}{} frames x {} bins] "
+                 "(n_fft {}, hop {}), clip mode {}, batch_size={}, num_workers={}{}",
                  train_indices_.size(), val_indices_.size(), test_indices_.size(), manifest_->class_names.size(),
-                 feature_shape_.frames, feature_shape_.bins, preprocessing_.spec.n_fft, preprocessing_.spec.HopLength(), batch_size_, num_workers,
-                 preprocessing_.has_augmentation ? ", training clips augmented" : "");
+                 clip_mode_ == AudioClipMode::Whole ? "up to " : "", feature_shape_.frames, feature_shape_.bins,
+                 preprocessing_.spec.n_fft, preprocessing_.spec.HopLength(), AudioClipModeWord(clip_mode_), batch_size_,
+                 num_workers, preprocessing_.has_augmentation ? ", training clips augmented" : "");
 }
 
-AudioData AudioDatasetBatcher::ReadClip(size_t row) const {
-    const std::string& name = manifest_->rows[row].path;
-    AudioData clip = AudioProcessing::ReadAudio(folder_ / PathFromText(name), 0, clip_samples_, sample_rate_);
+AudioData AudioDatasetBatcher::ReadClip(size_t row, bool train) const {
+    const AudioManifestRow& recording = manifest_->rows[row];
+    const std::string& name = recording.path;
+    // The window at the set's rate, read from the file sample at its start:
+    // at another rate the window is resampled on its own, so its first and
+    // last few samples (the resampling filter's reach) can differ from those
+    // of the whole recording resampled.
+    const uint64_t round = (static_cast<uint64_t>(augmentation_seed_) << 32) | augmentation_round_;
+    const AudioClipWindow window = AudioClipWindowOf(clip_mode_, RecordingSamples(recording, sample_rate_),
+                                                     clip_samples_, train, round, static_cast<int64_t>(row));
+    const int64_t first_frame =
+        recording.sample_rate == sample_rate_
+            ? window.first
+            : static_cast<int64_t>(static_cast<double>(window.first) * recording.sample_rate / sample_rate_);
+    AudioData clip = AudioProcessing::ReadAudio(folder_ / PathFromText(name), first_frame,
+                                                clip_mode_ == AudioClipMode::Whole ? 0 : window.samples, sample_rate_);
     // The manifest decoded it whole, so the file changed or went since.
     if (!clip.valid) throw std::runtime_error("the recording '" + name + "' can no longer be read: " + clip.error_message);
     return clip;
@@ -145,23 +162,40 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
         throw std::runtime_error("AudioDatasetBatcher: the clips' labels have no target form: the run's role "
                                  "transform was not set before the first batch");
     std::vector<AudioData> clips(actual_size);
-    decoders_.Run(actual_size, [&](size_t i) { clips[i] = ReadClip(indices[i]); });
+    decoders_.Run(actual_size, [&](size_t i) { clips[i] = ReadClip(indices[i], augment); });
     if (augment && preprocessing_.has_augmentation)
         for (size_t i = 0; i < actual_size; ++i) clips[i] = Augment(std::move(clips[i]), static_cast<int64_t>(indices[i]));
     std::vector<int> classes;
     for (size_t i = 0; i < actual_size; ++i) classes.push_back(manifest_->rows[indices[i]].label);
 
+    // Each clip's own samples at the set's rate; a batch is the length cap
+    // long, or in Whole mode its longest clip's (at least the feature node's
+    // fewest).
+    std::vector<int32_t> own(actual_size);
+    int64_t samples = clip_samples_;
+    if (clip_mode_ == AudioClipMode::Whole) samples = minimum_samples_;
+    for (size_t i = 0; i < actual_size; ++i) {
+        const int64_t length =
+            audio::ResampledLength(static_cast<int64_t>(clips[i].samples.size()), clips[i].sample_rate, sample_rate_);
+        if (clip_mode_ == AudioClipMode::Whole) samples = std::max(samples, length);
+        own[i] = static_cast<int32_t>(length);
+    }
+    for (auto& length : own) length = static_cast<int32_t>(std::min<int64_t>(length, samples));
+
     // Up once as waveforms; from there everything is on this thread's
     // ArrayFire device, the run's.
     WaveformBatch waves = MakeWaveformBatch("AudioDatasetBatcher", clips,
-                                            std::vector<int64_t>(indices, indices + actual_size), sample_rate_, clip_samples_);
-    af::array features = StandardizeClips(ComputeAudioFeatures(waves.waveform, sample_rate_, preprocessing_));
+                                            std::vector<int64_t>(indices, indices + actual_size), sample_rate_, samples);
+    std::vector<int32_t> own_frames;
+    af::array features = StandardizeClips(ComputeAudioFeatures(waves.waveform, own, sample_rate_, preprocessing_, own_frames));
     if (do_normalize_) features = (features - norm_mean_) / norm_std_;  // the Normalize node
     features.eval();
     RecordFeatureDevice(actual_size);
 
     Batch batch;
-    batch.data = Tensor::FromRowMajorFlatArray(af::flat(features), {actual_size, feature_shape_.frames, feature_shape_.bins});
+    const auto frames = static_cast<size_t>(features.dims(1));
+    batch.data = Tensor::FromRowMajorFlatArray(af::flat(features), {actual_size, frames, feature_shape_.bins});
+    batch.lengths = Tensor({actual_size}, own_frames.data(), DataType::Int32);
     batch.labels = ItemTargets(*targets_, classes, "AudioDatasetBatcher");
     // Clip numbers in the dataset: test results name the clips with them.
     batch.row_ids = std::move(waves.row_ids);
@@ -177,7 +211,8 @@ void AudioDatasetBatcher::RecordFeatureDevice(size_t clips) {
     const NeuralDeviceTarget device = CaptureCurrentNeuralDeviceTarget();
     const std::string line =
         std::string(AudioFeatureName(preprocessing_.feature_type)) + " of " + std::to_string(clips) + " clips x " +
-        std::to_string(clip_samples_) + " samples (FFT size " + std::to_string(preprocessing_.spec.n_fft) + ", " +
+        (clip_mode_ == AudioClipMode::Whole ? "up to " : "") + std::to_string(clip_samples_) + " samples (FFT size " +
+        std::to_string(preprocessing_.spec.n_fft) + ", " + (clip_mode_ == AudioClipMode::Whole ? "up to " : "") +
         std::to_string(feature_shape_.frames) + " frames a clip) on " + NeuralDevicePlatformName(device.platform) + ":" +
         std::to_string(device.device_id);
     spdlog::info("AudioDatasetBatcher: {}", line);

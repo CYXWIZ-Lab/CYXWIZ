@@ -2,6 +2,7 @@
 
 #include <string>
 #include <vector>
+#include "audio_clip_mode.h"
 #include "csv_ingestion_options.h"
 #include <map>
 #include <memory>
@@ -410,7 +411,8 @@ public:
         std::string label_col;
 
         int target_sr = 16000;           // resample to this rate (mono)
-        float max_duration = 5.0f;       // seconds; pad/truncate to this length
+        float max_duration = 5.0f;       // seconds: the length cap of Head, Centre and Random
+        AudioClipMode clip_mode = AudioClipMode::Head;  // audio_clip_policy.h
 
         // Filled by LoadAudioManifest (audio_manifest.h): one row per
         // recording, the usable ones and the classes. Training reads only

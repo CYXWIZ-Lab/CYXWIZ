@@ -240,13 +240,15 @@ def image_kind() -> None:
 # ------------------------------------------------------------------ audio --
 
 def audio_kind() -> None:
-    """Class folders of 16-bit mono WAVs at the target rate, each clip read as
-    int16 / 32768 and padded with zeros to rate x seconds. The three feature
-    nodes, by torchaudio with the nodes' settings (magnitude, power 1; a
-    periodic Hann window, centred, reflect padding): the spectrogram; the mel
-    spectrogram, ln(max(mel, 1e-10)); the MFCCs, the ortho DCT of that. Each is
-    laid out [frames, bins], torchaudio's [bins, frames] transposed, then each
-    clip is z-scored (population variance). The training run reads the
+    """Class folders of 16-bit mono WAVs at the target rate, some shorter than
+    rate x seconds, each clip read as int16 / 32768. The three feature nodes,
+    by torchaudio with the nodes' settings (magnitude, power 1; a periodic Hann
+    window, centred, reflect padding) on each clip alone, its own samples: the
+    spectrogram; the mel spectrogram, ln(max(mel, 1e-10)); the MFCCs, the
+    ortho DCT of that. The frames a clip of rate x seconds would have after a
+    shorter clip's own are 0 (the batch carries each clip's own frames). Each
+    is laid out [frames, bins], torchaudio's [bins, frames] transposed, then
+    each clip is z-scored (population variance). The training run reads the
     spectrogram."""
     import torch
     import torchaudio.functional as AF
@@ -273,20 +275,23 @@ def audio_kind() -> None:
     clips.sort(key=lambda c: (c[0], c[1]))
     classes = sorted({c[0] for c in clips})
 
+    frames = 1 + length // hop
+
     def served(feature: torch.Tensor) -> list[float]:
-        """torchaudio's [bins, frames] as the batcher serves it: each clip
-        z-scored, [frames, bins] row-major."""
-        x = feature.double()
+        """torchaudio's [bins, own frames] as the batcher serves it: 0 in the
+        frames after the clip's own, each clip z-scored, [frames, bins]
+        row-major."""
+        x = torch.cat([feature.double(), torch.zeros(feature.shape[0], frames - feature.shape[1],
+                                                     dtype=torch.float64)], dim=1)
         std, mean = torch.std_mean(x, correction=0)
         return ((x - mean) / std).T.reshape(-1).float().tolist()
 
     window = torch.hann_window(n_fft)
     filters = AF.melscale_fbanks(n_fft // 2 + 1, 0.0, float(rate // 2), n_mels, rate)
     dct = AF.create_dct(n_mfcc, n_mels, norm="ortho")
-    values, mel_values, mfcc_values, labels = {}, {}, {}, {}
+    values, mel_values, mfcc_values, labels, own_frames = {}, {}, {}, {}, []
     for i, (cls, _, pcm) in enumerate(clips):
-        x = torch.zeros(length)
-        x[: len(pcm)] = torch.from_numpy(pcm.astype(np.float32) / 32768.0)
+        x = torch.from_numpy(pcm.astype(np.float32) / 32768.0)
         spectrogram = AF.spectrogram(x, pad=0, window=window, n_fft=n_fft, hop_length=hop, win_length=n_fft,
                                      power=1.0, normalized=False, center=True, pad_mode="reflect")
         mel = torch.log(torch.clamp(filters.T @ spectrogram, min=1e-10))
@@ -294,12 +299,12 @@ def audio_kind() -> None:
         mel_values[str(i)] = served(mel)
         mfcc_values[str(i)] = served(dct.T @ mel)
         labels[str(i)] = float(classes.index(cls))
+        own_frames.append(spectrogram.shape[1])
     labels_of = [classes.index(c[0]) for c in clips]
     split = {"train": 0.5, "val": 0.25, "test": 0.25, "stratified": True, "seed": 7}
     partition = assign_split(labels_of, (split["train"], split["val"], split["test"]), True, split["seed"])
     train = [i for i, p in enumerate(partition) if p == 0]
     bins = n_fft // 2 + 1
-    frames = len(values["0"]) // bins
     training = kind_training("audio_model", values, labels_of, partition, epoch_orders(train), 2,
                              row_shape=(frames, bins))
     training_sequence = kind_training("audio_sequence_model", values, labels_of, partition, epoch_orders(train), 2,
@@ -315,6 +320,7 @@ def audio_kind() -> None:
         "epochs": epoch_orders(train),
         "val_rows": [i for i, p in enumerate(partition) if p == 1],
         "test_rows": [i for i, p in enumerate(partition) if p == 2],
+        "own_frames": own_frames,
         "values": values,
         "features": [
             {"name": "mel", "bins": n_mels, "n_mels": n_mels, "tolerance": 1e-4, "values": mel_values},

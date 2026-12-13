@@ -17,6 +17,8 @@
 // keeps the struct small and ownership obvious (shared_ptr owns, worker
 // writes, PollAsyncLoadResult reads).
 
+#include "../../core/audio_clip_mode.h"
+
 #include <atomic>
 #include <cyxwiz/tensor.h>
 #include <cstdint>
@@ -152,7 +154,8 @@ struct ApplyContext {
     std::string audio_label_col;
     bool audio_labeled_subdirs = true;
     int audio_target_sr = 16000;
-    float audio_max_duration = 5.0f;
+    float audio_max_duration = 5.0f;  // the length cap of Head, Centre and Random
+    cyxwiz::AudioClipMode audio_clip_mode = cyxwiz::AudioClipMode::Head;
 };
 
 // One entry in a loader's per-category param schema. `name` is the

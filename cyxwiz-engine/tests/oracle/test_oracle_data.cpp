@@ -1558,6 +1558,12 @@ void RunAudio() {
     ReadPhases("audio", f, batcher);
     std::vector<size_t> every_clip(f.at("rows").get<size_t>());
     std::iota(every_clip.begin(), every_clip.end(), size_t{0});
+    // Each clip's own frames go with the batch: a shorter clip's are fewer.
+    const auto every = batcher.GetSourceSamples(every_clip);
+    std::vector<int32_t> lengths;
+    if (every && every->HasLengths())
+        lengths.assign(every->lengths.ReadData<int32_t>(), every->lengths.ReadData<int32_t>() + every->lengths.NumElements());
+    Check(lengths == f.at("own_frames").get<std::vector<int32_t>>(), "audio: a batch carries each clip's own frames");
     for (const json& feature : f.at("features")) {
         const std::string name = feature.at("name").get<std::string>();
         auto settings = preprocessing;

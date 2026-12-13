@@ -181,6 +181,8 @@ DataInputDialog::DataInputDialog(MLNode* node)
             try { duration_sec_ = (std::max)(0.1f, std::stof(node_->parameters["max_duration"])); }
             catch (...) {}
         }
+        if (const auto mode = node_->parameters.find("audio_clip_mode"); mode != node_->parameters.end())
+            cyxwiz::ReadAudioClipMode(mode->second, clip_mode_);
 
         // Restore the image layout strategy from node params.
         if (node_->parameters.count("image_layout")) {

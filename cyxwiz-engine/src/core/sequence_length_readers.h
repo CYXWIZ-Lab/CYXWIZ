@@ -19,6 +19,7 @@
 // routes the lengths to these layers' modules, the placement declares their
 // route, the PyTorch export packs them.
 
+#include "audio_features.h"
 #include "code_export.h"
 #include "executable_model.h"
 #include "graph_compiler.h"
@@ -95,8 +96,14 @@ inline bool KeepsSequenceAxis(gui::NodeType type, const std::map<std::string, st
     }
 }
 
+// Padded token rows, or whole audio clips (TOFIX251 251.7): a batch of whole
+// clips is as long as its longest, and each clip's own frames come with it.
+// With a length cap every clip has the cap's frames, a shorter recording
+// padded with silence as the Data Input says, and the layers read them all
+// (the batch still carries the clips' own frames, for the statistics).
 inline bool RunHasSequenceLengths(const TrainingConfiguration& config) {
-    return config.token_padding.has_value() || config.sequence_batch.enabled;
+    return config.token_padding.has_value() || config.sequence_batch.enabled ||
+           (ReadsFrameSequences(config) && config.audio_preprocessing.clip_mode == AudioClipMode::Whole);
 }
 
 namespace sequence_length_detail {
@@ -182,8 +189,11 @@ inline std::vector<bool> SequenceLengthReaderFlags(const TrainingConfiguration& 
 }
 
 // The pad id the run's lengths are read from when a layer reads them: the
-// Text Tokenizer's pad value, or the token sequences' word pad id.
+// Text Tokenizer's pad value, or the token sequences' word pad id. Audio
+// frames have none: their lengths come only with the batch, and a forward
+// without them reads every frame.
 inline std::optional<int64_t> SequenceLengthsPadId(const TrainingConfiguration& config) {
+    if (!config.token_padding && !config.sequence_batch.enabled) return std::nullopt;
     const auto reads = LayersReadingSequenceLengths(config);
     if (std::find(reads.begin(), reads.end(), true) == reads.end()) return std::nullopt;
     return config.token_padding ? config.token_padding->pad_id : config.sequence_batch.word_pad_id;

@@ -1,5 +1,7 @@
 #include "audio_features.h"
 
+#include "audio_clip_policy.h"
+
 #include <arrayfire.h>
 
 #include <algorithm>
@@ -126,6 +128,7 @@ AudioFeatureShape AudioFeatureShapeOf(const AudioPreprocessingConfig& config, in
     AudioFeatureShape shape;
     shape.sample_rate = sample_rate;
     shape.samples = samples;
+    shape.clip_mode = config.clip_mode;
     const audio::AudioFeatureSpec spec = AudioFeatureSpecOf(config, sample_rate);
     shape.error = audio::ValidateSpec(spec);
     if (shape.error.empty() && config.feature_type == AudioFeatureType::MFCC && spec.n_mfcc > spec.n_mels)
@@ -134,12 +137,14 @@ AudioFeatureShape AudioFeatureShapeOf(const AudioPreprocessingConfig& config, in
     if (!shape.error.empty()) return shape;
     const int64_t frames = audio::FrameCount(spec, samples);
     if (frames < 1) {
-        shape.error = "a clip is " + std::to_string(samples) + " samples long at " + std::to_string(sample_rate) +
-                      " Hz, and n_fft " + std::to_string(spec.n_fft) + " needs " +
+        const bool whole = config.clip_mode == AudioClipMode::Whole;
+        shape.error = std::string(whole ? "the longest clip is " : "a clip is ") + std::to_string(samples) +
+                      " samples long at " + std::to_string(sample_rate) + " Hz, and n_fft " +
+                      std::to_string(spec.n_fft) + " needs " +
                       (spec.center ? "more than " + std::to_string(spec.n_fft / 2) +
                                          " (half of it is mirrored past each end of the clip)"
                                    : "as many (the frames are not centred)") +
-                      ": set a longer Length on the Data Input, or a smaller n_fft here";
+                      (whole ? ": use a smaller n_fft here" : ": set a longer Length on the Data Input, or a smaller n_fft here");
         return shape;
     }
     shape.frames = static_cast<size_t>(frames);
@@ -154,6 +159,7 @@ void ApplyAudioInputShape(const AudioFeatureShape& shape, TrainingConfiguration&
     for (const size_t d : config.input_shape) known *= d;
     config.audio_preprocessing.spec.sample_rate = shape.sample_rate;
     config.audio_preprocessing.clip_samples = shape.samples;
+    config.audio_preprocessing.clip_mode = shape.clip_mode;
     config.input_size = shape.frames * shape.bins;
     if (config.input_shape.size() != 3 || known != config.input_size) config.input_shape = {shape.frames, shape.bins};
 }
@@ -171,30 +177,86 @@ std::string EmptyMelBandsWarning(const AudioPreprocessingConfig& config, int sam
            "mels or a larger n_fft";
 }
 
-af::array ComputeAudioFeatures(const Tensor& waveforms, int sample_rate, const AudioPreprocessingConfig& config) {
+namespace {
+
+// (samples, clips) -> (samples + pad, clips): each clip's `own[c]` samples, then
+// `pad` samples as `mode` pads past an end (torch.nn.functional.pad: Reflect
+// mirrors without repeating the last sample, Replicate repeats it), then zeros.
+af::array PadClipEnds(const af::array& waves, const std::vector<int32_t>& own, dim_t pad, audio::PadMode mode) {
+    const dim_t samples = waves.dims(0), clips = waves.dims(1), length = samples + pad;
+    const af::dim4 shape(length, clips);
+    const af::array ends = af::tile(af::array(1, clips, own.data()), static_cast<unsigned>(length));
+    const af::array at = af::range(shape, 0, s32);
+    const af::array column = af::range(shape, 1, s32);
+    af::array from = af::select(at < ends, at, mode == audio::PadMode::Reflect ? 2 * (ends - 1) - at : ends - 1);
+    from = af::max(af::min(from, static_cast<double>(samples - 1)), 0.0);
+    const af::array taken = af::moddims(af::lookup(af::flat(waves), af::flat(from + column * static_cast<int>(samples))),
+                                        length, clips);
+    return af::select(at < ends + static_cast<int>(pad), taken, 0.0);
+}
+
+}  // namespace
+
+af::array ComputeAudioFeatures(const Tensor& waveforms, const std::vector<int32_t>& lengths, int sample_rate,
+                               const AudioPreprocessingConfig& config, std::vector<int32_t>& own_frames) {
     const auto& shape = waveforms.Shape();
     if (shape.size() != 2 || waveforms.GetDataType() != DataType::Float32)
         throw std::invalid_argument("audio features: waveforms must be Float32 [clips, samples]");
     const auto clips = static_cast<dim_t>(shape[0]), samples = static_cast<dim_t>(shape[1]);
+    if (lengths.size() != static_cast<size_t>(clips))
+        throw std::invalid_argument("audio features: one length is needed for each clip");
     const audio::AudioFeatureSpec spec = AudioFeatureSpecOf(config, sample_rate);
-    const auto compute = config.feature_type == AudioFeatureType::Spectrogram ? audio::Spectrogram
-                         : config.feature_type == AudioFeatureType::MFCC      ? audio::Mfcc
-                                                                              : audio::MelSpectrogram;
+    const int64_t minimum = MinimumClipSamples(spec);
+    if (samples < minimum)
+        throw std::invalid_argument("audio features: a batch of " + std::to_string(samples) + " samples is shorter than the " +
+                                    std::to_string(minimum) + " n_fft " + std::to_string(spec.n_fft) + " needs");
+    own_frames.assign(lengths.size(), 0);
+    af::array out;
+    std::vector<int32_t> own(lengths.size());
+    for (size_t c = 0; c < lengths.size(); ++c) {
+        own[c] = static_cast<int32_t>(std::clamp<int64_t>(lengths[c], minimum, samples));
+        own_frames[c] = static_cast<int32_t>(audio::FrameCount(spec, own[c]));
+    }
+    const auto frames = static_cast<dim_t>(audio::FrameCount(spec, samples));
+    const dim_t pad = spec.center && spec.pad_mode != audio::PadMode::Constant ? spec.n_fft / 2 : 0;
+    // The power spectrum first: frames after a clip's own are zeroed before
+    // the scale, so its top dB is over its own frames.
+    audio::AudioFeatureSpec power = spec;
+    power.scale = audio::FeatureScale::Linear;
+    audio::AudioFeatureSpec mfcc_scale = spec;  // torchaudio's MFCC: dB of power, whatever the power
+    mfcc_scale.power = 2.0f;
+    const bool mfcc = config.feature_type == AudioFeatureType::MFCC;
     // One clip per column is the row-major order of [clips, samples].
     const af::array waves = af::moddims(waveforms.GetRowMajorFlatArray(), samples, clips);
-    const dim_t framed = std::max<dim_t>(1, static_cast<dim_t>(audio::FrameCount(spec, samples)) * spec.n_fft);
+    const dim_t framed = std::max<dim_t>(1, static_cast<dim_t>(audio::FrameCount(spec, samples + pad)) * spec.n_fft);
     const dim_t at_once = std::max<dim_t>(1, (dim_t{1} << 25) / framed);
-    af::array features;
     for (dim_t first = 0; first < clips; first += at_once) {
         const dim_t last = std::min(clips, first + at_once) - 1;
-        af::array part = compute(
-            at_once >= clips ? waves : waves(af::span, af::seq(static_cast<double>(first), static_cast<double>(last))),
-            spec);
-        part.eval();
-        features = first == 0 ? part : af::join(2, features, part);
+        const std::vector<int32_t> part_own(own.begin() + first, own.begin() + last + 1);
+        const std::vector<int32_t> part_frames(own_frames.begin() + first, own_frames.begin() + last + 1);
+        af::array part = at_once >= clips ? waves : waves(af::span, af::seq(static_cast<double>(first), static_cast<double>(last)));
+        if (pad > 0) part = PadClipEnds(part, part_own, pad, spec.pad_mode);
+        af::array linear = config.feature_type == AudioFeatureType::Spectrogram ? audio::Spectrogram(part, power)
+                                                                                : audio::MelSpectrogram(part, power);
+        linear = linear(af::span, af::seq(0, static_cast<double>(frames - 1)), af::span);
+        const dim_t rows = linear.dims(0), count = linear.dims(2);
+        const af::array ends = af::moddims(af::array(count, part_frames.data()), 1, 1, count);
+        const af::array mask =
+            (af::range(af::dim4(rows, frames, count), 1, s32) <
+             af::tile(ends, static_cast<unsigned>(rows), static_cast<unsigned>(frames))).as(f32);
+        linear *= mask;
+        af::array scaled = mfcc ? audio::MfccFromMel(audio::ScaleFeatures(linear, spec.scale == audio::FeatureScale::Decibel
+                                                                                          ? mfcc_scale
+                                                                                          : spec),
+                                                     spec.n_mfcc)
+                                : audio::ScaleFeatures(linear, spec);
+        if (mfcc) scaled *= mask(af::seq(0, static_cast<double>(spec.n_mfcc - 1)), af::span, af::span);
+        else scaled *= mask;
+        scaled.eval();
+        out = first == 0 ? scaled : af::join(2, out, scaled);
     }
-    features.eval();
-    return features;
+    out.eval();
+    return out;
 }
 
 const char* AudioFeatureName(AudioFeatureType type) {

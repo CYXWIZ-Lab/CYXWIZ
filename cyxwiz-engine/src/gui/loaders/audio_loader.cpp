@@ -63,6 +63,7 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
     }
     entry.target_sr    = ctx.audio_target_sr;
     entry.max_duration = ctx.audio_max_duration > 0.0f ? ctx.audio_max_duration : 5.0f;
+    entry.clip_mode    = ctx.audio_clip_mode;
 
     const std::string name   = ctx.dataset_name;
 
@@ -173,6 +174,8 @@ std::vector<ParamSchema> AudioLoader::NodeParams() const {
         {"audio_filename_col",  "",      "Filename column (auto-detect if empty)"},
         {"audio_label_col",     "",      "Label column (auto-detect if empty)"},
         {"sample_rate",         "16000", "Target sample rate (Hz)"},
+        {"max_duration",        "5",     "Length cap (seconds) of Head, Centre and Random"},
+        {"audio_clip_mode",     "head",  "head, centre, random or whole"},
     };
 }
 

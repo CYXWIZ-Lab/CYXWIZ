@@ -20,11 +20,19 @@ namespace cyxwiz {
 struct AudioPreparation {
     AudioFeatureType feature = AudioFeatureType::None;
     audio::AudioFeatureSpec spec;  // with the clips' sample rate and the DSP version
-    int64_t clip_samples = 0;      // 0: the recordings are not loaded, so their rate and length are not known
+    // 0: the recordings are not loaded, so their rate and length are not
+    // known. Whole clip mode: the set's longest recording, not compared (each
+    // batch has its own length).
+    int64_t clip_samples = 0;
     // What this Engine does with every recording, by name: a build that does
     // otherwise writes other names, and the two do not pass for each other.
     std::string channels = "average";      // several channels become their average
-    std::string clip = "start_zero_pad";   // the first clip_samples, zeros after a shorter recording
+    // The clip mode (AudioClipModeWord: head, centre, random or whole). Each
+    // clip's frames are computed as if it were alone and the frames after
+    // them are 0 (TOFIX251 251.7). An older Engine wrote "start_zero_pad":
+    // the first clip_samples, the zeros after a shorter recording read as
+    // part of it.
+    std::string clip = "head";
     std::string normalization = "clip";    // each clip's features to mean 0 and standard deviation 1
 };
 

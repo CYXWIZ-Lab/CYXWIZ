@@ -178,6 +178,7 @@ void DataInputDialog::Apply() {
         } else if (file_category_ == FileCategory::Audio) {
             node_->parameters["sample_rate"] = std::to_string(sample_rate_);
             node_->parameters["max_duration"] = std::to_string(duration_sec_);
+            node_->parameters["audio_clip_mode"] = cyxwiz::AudioClipModeWord(clip_mode_);
         } else if (file_category_ == FileCategory::Text) {
             // Persist text dialog state so reopening the dialog restores
             // the layout choice and column mapping. Tokenizing is the Text
@@ -566,6 +567,7 @@ void DataInputDialog::Apply() {
         ctx.audio_labeled_subdirs  = (audio_layout_ == AudioLayout::ClassSubdirs);
         ctx.audio_target_sr        = sample_rate_;
         ctx.audio_max_duration     = duration_sec_;
+        ctx.audio_clip_mode        = clip_mode_;
 
         std::string err;
         if (!loader->ValidateApplyContext(ctx, err)) {

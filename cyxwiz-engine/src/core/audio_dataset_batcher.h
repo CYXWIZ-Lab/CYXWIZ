@@ -25,16 +25,19 @@ inline constexpr const char* kAudioFeaturesMissingMessage =
  * AudioDatasetBatcher — IBatcher implementation for audio datasets.
  *
  * Reads the usable rows of the entry's manifest (audio_manifest.h): a row id
- * is the manifest's row number. Per batch it decodes the part of each clip the
- * set's length needs on a pool of threads kept for the run, uploads them once
- * as one WaveformBatch, and the DSP core computes the graph's feature node on
- * them on the calling thread's ArrayFire device (audio_features.h), then each
- * clip's z-score and the Normalize node. The batch is one Float32 tensor,
+ * is the manifest's row number. Per batch it decodes the part of each
+ * recording its clip mode takes (audio_clip_policy.h) on a pool of threads
+ * kept for the run, uploads them once as one WaveformBatch, and the DSP core
+ * computes the graph's feature node on them on the calling thread's ArrayFire
+ * device (audio_features.h), each clip as if it were alone, then each clip's
+ * z-score and the Normalize node. The batch is one Float32 tensor,
  *
  *   [batch_size, frames, bins]
  *
  * where bins are n_fft / 2 + 1 (Spectrogram), n_mels (MelSpectrogram) or
- * n_mfcc (MFCC), and frames follow from the clip length and the hop.
+ * n_mfcc (MFCC), and frames follow from the clip length and the hop: the
+ * length cap's, or in Whole clip mode the batch's longest clip's. The batch's
+ * lengths are each clip's own frames.
  *
  * The clips split once into train, validation and test (SplitSamples, the
  * rule every training path uses; TOFIX178 1.5); the phase picks the part a
@@ -104,8 +107,9 @@ private:
     // the label form; augmented when `augment`.
     Batch AssembleBatch(const size_t* indices, size_t n, bool augment);
     void RecordFeatureDevice(size_t clips);
-    // The part of the recording the set's clip length reads.
-    AudioData ReadClip(size_t row) const;
+    // The part of the recording its clip mode takes; `train`: a Train row of
+    // a training pass (Random draws its window only for those).
+    AudioData ReadClip(size_t row, bool train) const;
     AudioData Augment(AudioData clip, int64_t row) const;
 
     std::filesystem::path folder_;
@@ -117,7 +121,9 @@ private:
 
     WorkerPool decoders_;                     // the Data Loader's num_workers threads
     int sample_rate_ = 0;                     // Hz
-    int64_t clip_samples_ = 0;                // every clip cut or padded to this many samples
+    AudioClipMode clip_mode_ = AudioClipMode::Head;
+    int64_t clip_samples_ = 0;                // the length cap, or in Whole mode the longest recording
+    int64_t minimum_samples_ = 1;             // MinimumClipSamples of the feature node
     AudioPreprocessingConfig preprocessing_;  // the graph's feature and augmentation nodes
     uint32_t augmentation_seed_ = 0;
 
@@ -143,7 +149,7 @@ private:
 
     std::mt19937 rng_;
     std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset
-    uint32_t augmentation_round_ = 0;  // training epochs begun (augmentation draws)
+    uint32_t augmentation_round_ = 0;  // training epochs begun (augmentation and Random window draws)
 };
 
 // The Data Split's settings for the training dataset's audio batcher.

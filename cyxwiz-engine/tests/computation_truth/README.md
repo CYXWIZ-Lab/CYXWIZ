@@ -174,9 +174,11 @@ row's values and label are compared with Python reading the same files:
   value window then each feature's, chronological parts);
 - image: PNG class folders (RGB, grey, RGBA, an 8 x 8 shrunk by its block
   means) at 4 x 4, u8 / 255 in height, width, channel order;
-- audio: WAV class folders; the magnitude spectrogram, the log mel
-  spectrogram and the MFCCs as torchaudio computes them (periodic Hann,
-  centred, reflect padding), `[frames, bins]`, z-scored per clip; on the
+- audio: WAV class folders, some clips shorter than the length; the
+  magnitude spectrogram, the log mel spectrogram and the MFCCs as torchaudio
+  computes them on each clip alone (periodic Hann, centred, reflect padding),
+  `[frames, bins]`, the frames after a shorter clip's own 0 and its own
+  frames carried with the batch, z-scored per clip; on the
   spectrogram a Flatten -> Dense and a GRU trained 2 epochs against PyTorch.
   This kind alone needs torchaudio: run the generator with `audio` from the
   venv of "Audio DSP against torchaudio" below;

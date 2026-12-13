@@ -194,7 +194,10 @@ void TestNodeOptions() {
             Check(false, name + ": compiles (" + ErrorsOf(config) + ")");
             continue;
         }
-        const af::array features = cyxwiz::ComputeAudioFeatures(batch, fixture.at("sample_rate").get<int>(), config.audio_preprocessing);
+        std::vector<int32_t> frames;
+        const af::array features =
+            cyxwiz::ComputeAudioFeatures(batch, std::vector<int32_t>(clips, static_cast<int32_t>(samples)),
+                                         fixture.at("sample_rate").get<int>(), config.audio_preprocessing, frames);
         const auto expected = c.at("out").get<std::vector<double>>();
         const bool shaped = features.dims(0) == c.at("bins").get<dim_t>() && features.dims(1) == c.at("frames").get<dim_t>() &&
                             features.dims(2) == static_cast<dim_t>(clips);

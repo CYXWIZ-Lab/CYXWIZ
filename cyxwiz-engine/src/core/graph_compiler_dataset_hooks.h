@@ -6,6 +6,7 @@
 // registry (gui/loaders/data_loader.cpp); hosts without loaders keep the
 // defaults: no dataset is registered, categories carry no loader facts.
 
+#include "audio_clip_mode.h"
 #include "dataset_partitions.h"
 #include "image_split_counts.h"
 
@@ -67,7 +68,8 @@ struct GraphImageQualityResult {
 // samples at `sample_rate`.
 struct GraphAudioClips {
     int sample_rate = 0;
-    int64_t samples = 0;
+    int64_t samples = 0;  // the length cap, or in Whole clip mode the longest recording
+    AudioClipMode clip_mode = AudioClipMode::Head;
 };
 
 struct GraphDatasetCatalog {

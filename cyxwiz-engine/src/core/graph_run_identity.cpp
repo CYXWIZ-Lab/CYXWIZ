@@ -34,6 +34,14 @@ bool IsLoadState(const std::string& key) {
            key.rfind("audit_", 0) == 0;
 }
 
+// A Data Input setting at the value its absence means: a graph saved before
+// the setting existed, or before its Data Input was applied, is the same graph
+// (the audio clip mode, TOFIX251 251.7; the rest of the settings Apply writes
+// are TOFIX251 F24).
+bool IsAbsentDefault(const std::string& key, const std::string& value) {
+    return key == "audio_clip_mode" && value == "head";
+}
+
 std::string Sha256Text(const std::string& text) {
     Sha256Hasher hasher;
     std::string digest, error;
@@ -52,6 +60,7 @@ std::string TrainingGraphFingerprint(const std::vector<gui::MLNode>& nodes, cons
         std::map<std::string, std::string> parameters;
         for (const auto& [key, value] : node->parameters) {
             if (IsLoadState(key) || (node->type == gui::NodeType::DataLoader && IsRunControl(key))) continue;
+            if (node->type == gui::NodeType::DataInput && IsAbsentDefault(key, value)) continue;
             parameters[key] = value;
         }
         nlohmann::json entry = {{"id", node->id},
