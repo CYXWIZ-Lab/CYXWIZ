@@ -1548,8 +1548,9 @@ void RunAudio() {
     cyxwiz::AudioPreprocessingConfig preprocessing;
     preprocessing.has_feature_node = true;
     preprocessing.feature_type = cyxwiz::AudioFeatureType::Spectrogram;
-    preprocessing.n_fft = f.at("n_fft").get<int>();
-    preprocessing.hop_length = f.at("hop").get<int>();
+    preprocessing.spec.n_fft = f.at("n_fft").get<int>();
+    preprocessing.spec.hop_length = f.at("hop").get<int>();
+    preprocessing.spec.power = 1.0f;  // the fixture's magnitude, and below ln(max(mel, 1e-10))
     cyxwiz::AudioDatasetBatcher batcher(entry, preprocessing, f.at("batch_size").get<int>(), SplitOf(f), true, 0,
                                         kLoaderSeed);
     batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
@@ -1561,8 +1562,9 @@ void RunAudio() {
         const std::string name = feature.at("name").get<std::string>();
         auto settings = preprocessing;
         settings.feature_type = name == "mel" ? cyxwiz::AudioFeatureType::MelSpectrogram : cyxwiz::AudioFeatureType::MFCC;
-        settings.n_mels = feature.at("n_mels").get<int>();
-        settings.n_mfcc = feature.value("n_mfcc", settings.n_mfcc);
+        settings.spec.scale = cyxwiz::audio::FeatureScale::Log;
+        settings.spec.n_mels = feature.at("n_mels").get<int>();
+        settings.spec.n_mfcc = feature.value("n_mfcc", settings.spec.n_mfcc);
         cyxwiz::AudioDatasetBatcher reader(entry, settings, f.at("batch_size").get<int>(), SplitOf(f), true, 0, kLoaderSeed);
         reader.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         const auto batch = reader.GetSourceSamples(every_clip);

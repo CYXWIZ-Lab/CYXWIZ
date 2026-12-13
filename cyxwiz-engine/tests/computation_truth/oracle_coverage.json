@@ -2295,7 +2295,7 @@
    ]
   },
   "audio::MelSpectrogram": {
-   "checks": "torchaudio.transforms.MelSpectrogram: defaults, the Engine node's 512 / 256 / 128, slaney scale and norm at power 1, 1e-4; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "checks": "torchaudio.transforms.MelSpectrogram: defaults, the Engine node's 512 / 256 / 128, slaney scale and norm at power 1, 1e-4; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND); every option of its node through a compiled graph (test_audio_training)",
    "evidence": [
     {
      "test": "test_oracle_audio_dsp",
@@ -2305,11 +2305,30 @@
       "cases/mel_spectrogram/engine_node_512_128",
       "cases/mel_spectrogram/slaney_magnitude"
      ]
+    },
+    {
+     "test": "test_audio_training",
+     "fixture": "audio_nodes_torchaudio.json",
+     "cases": [
+      "cases/mel, as dropped",
+      "cases/mel, dB",
+      "cases/mel, natural log",
+      "cases/mel, linear",
+      "cases/mel, dB without a limit",
+      "cases/mel, dB, top dB 30",
+      "cases/mel, natural log, floor 0.001",
+      "cases/mel, window 200 of 256, Hamming",
+      "cases/mel, rectangular window",
+      "cases/mel, frames not centred",
+      "cases/mel, ends padded with zeros",
+      "cases/mel, ends padded with the edge sample",
+      "cases/mel, Slaney scale and norm, 100 to 3000 Hz, magnitude"
+     ]
     }
    ]
   },
   "audio::Mfcc": {
-   "checks": "torchaudio.transforms.MFCC (defaults; 13 of 40 mels, f_min 20, f_max 7600) one clip at a time, and the DCT of ln mel, 1e-3; refusals (n_mfcc above n_mels, linear mel energies); ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "checks": "torchaudio.transforms.MFCC (defaults; 13 of 40 mels, f_min 20, f_max 7600) one clip at a time, and the DCT of ln mel, 1e-3; refusals (n_mfcc above n_mels, linear mel energies); ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND); every option of its node through a compiled graph (test_audio_training)",
    "evidence": [
     {
      "test": "test_oracle_audio_dsp",
@@ -2318,6 +2337,15 @@
       "cases/mfcc/defaults",
       "cases/mfcc/small_13_40",
       "cases/mfcc/log_floor_13_40"
+     ]
+    },
+    {
+     "test": "test_audio_training",
+     "fixture": "audio_nodes_torchaudio.json",
+     "cases": [
+      "cases/MFCC, as dropped",
+      "cases/MFCC, 13 of 20 bands",
+      "cases/MFCC, of the natural log"
      ]
     }
    ]
@@ -2354,7 +2382,7 @@
    ]
   },
   "audio::ScaleFeatures": {
-   "checks": "AmplitudeToDB (power, top_db 80 per clip; magnitude, no top_db) and ln(max(x, 1e-10)) vs torchaudio / torch, 1e-4; torchaudio's 3-D batch rule shown to differ; dB at power 3 refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "checks": "AmplitudeToDB (power, top_db 80 per clip; magnitude, no top_db) and ln(max(x, 1e-10)) vs torchaudio / torch, 1e-4; torchaudio's 3-D batch rule shown to differ; dB at power 3 refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND); the nodes' scales through a compiled graph (test_audio_training)",
    "evidence": [
     {
      "test": "test_oracle_audio_dsp",
@@ -2364,11 +2392,28 @@
       "cases/amplitude_to_db/magnitude_no_top",
       "cases/log/ln_floor_1e-10"
      ]
+    },
+    {
+     "test": "test_audio_training",
+     "fixture": "audio_nodes_torchaudio.json",
+     "cases": [
+      "cases/spectrogram, linear power",
+      "cases/spectrogram, linear magnitude",
+      "cases/spectrogram, dB of the magnitude",
+      "cases/spectrogram, natural log, floor 1e-8",
+      "cases/mel, dB",
+      "cases/mel, natural log",
+      "cases/mel, linear",
+      "cases/mel, dB without a limit",
+      "cases/mel, dB, top dB 30",
+      "cases/mel, natural log, floor 0.001",
+      "cases/MFCC, of the natural log"
+     ]
     }
    ]
   },
   "audio::Spectrogram": {
-   "checks": "|STFT|^power through MelSpectrogram (power 2 and 1) and AmplitudeToDB vs torchaudio, 1e-4; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "checks": "|STFT|^power through MelSpectrogram (power 2 and 1) and AmplitudeToDB vs torchaudio, 1e-4; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND); every option of its node through a compiled graph (test_audio_training)",
    "evidence": [
     {
      "test": "test_oracle_audio_dsp",
@@ -2376,6 +2421,17 @@
      "cases": [
       "cases/mel_spectrogram/defaults",
       "cases/amplitude_to_db/power_top80"
+     ]
+    },
+    {
+     "test": "test_audio_training",
+     "fixture": "audio_nodes_torchaudio.json",
+     "cases": [
+      "cases/spectrogram, as dropped",
+      "cases/spectrogram, linear power",
+      "cases/spectrogram, linear magnitude",
+      "cases/spectrogram, dB of the magnitude",
+      "cases/spectrogram, natural log, floor 1e-8"
      ]
     }
    ]

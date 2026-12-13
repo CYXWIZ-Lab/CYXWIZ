@@ -265,8 +265,8 @@ void AudioFeatures(cyxwiz::TrainingConfiguration& config) {
     config.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
     config.audio_preprocessing.has_feature_node = true;
     config.audio_preprocessing.feature_type = cyxwiz::AudioFeatureType::Spectrogram;
-    config.audio_preprocessing.n_fft = 16;
-    config.audio_preprocessing.hop_length = 8;
+    config.audio_preprocessing.spec.n_fft = 16;
+    config.audio_preprocessing.spec.hop_length = 8;
 }
 
 // Five images of class_a, one of class_b.

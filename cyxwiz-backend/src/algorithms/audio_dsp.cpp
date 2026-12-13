@@ -82,6 +82,14 @@ double HzToMel(double hz, MelScale scale) {
     return mels;
 }
 
+double MelToHz(double mels, MelScale scale) {
+    if (scale == MelScale::Htk) return 700.0 * (std::pow(10.0, mels / 2595.0) - 1.0);
+    const double f_sp = 200.0 / 3.0;
+    const double min_log_mel = 1000.0 / f_sp;
+    const double logstep = std::log(6.4) / 27.0;
+    return mels >= min_log_mel ? 1000.0 * std::exp(logstep * (mels - min_log_mel)) : f_sp * mels;
+}
+
 af::array MelToHz(const af::array& mels, MelScale scale) {
     if (scale == MelScale::Htk) return 700.0f * (af::pow(10.0f, mels / 2595.0f) - 1.0f);
     const float f_sp = static_cast<float>(200.0 / 3.0);
@@ -285,6 +293,22 @@ af::array MelFilterbank(const AudioFeatureSpec& spec) {
         if (spec.mel_norm == MelNorm::Slaney) fb = fb * (2.0f / (right - left));
         return fb;
     });
+}
+
+int EmptyMelBands(const AudioFeatureSpec& spec) {
+    if (!ValidateSpec(spec).empty()) return 0;
+    const double low = HzToMel(spec.f_min, spec.mel_scale);
+    const double step = (HzToMel(spec.FMax(), spec.mel_scale) - low) / (spec.n_mels + 1);
+    const double bin_hz = static_cast<double>(spec.sample_rate / 2) / (spec.Bins() - 1);
+    int empty = 0;
+    for (int band = 0; band < spec.n_mels; ++band) {
+        // The triangle's two ends; the filter is above 0 between them.
+        const double left = MelToHz(low + band * step, spec.mel_scale);
+        const double right = MelToHz(low + (band + 2) * step, spec.mel_scale);
+        const double next = std::floor(left / bin_hz) + 1.0;  // the first bin above `left`
+        if (next * bin_hz >= right || next > spec.Bins() - 1) ++empty;
+    }
+    return empty;
 }
 
 af::array MelScaleSpectrogram(const af::array& spectrogram, const AudioFeatureSpec& spec) {

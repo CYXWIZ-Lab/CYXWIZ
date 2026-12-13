@@ -286,7 +286,18 @@ clips at four sample rates in one upload, against the resample fixture.
 `test_audio_training` (ctest `oracle_audio_training_<device>`) trains audio
 graphs from the Data Input on: every layer that can read the `[frames, bins]`
 features first, the features' device and upload count in the run's trace, the
-refusals before training, Run Test and Local Debug.
+refusals before training, Run Test and Local Debug. It also compiles every
+option of the Spectrogram, Mel Spectrogram and MFCC nodes from the parameters a
+graph saves and compares the features, before the per-clip normalization, with
+`torchaudio.transforms` (`fixtures/audio_nodes_torchaudio.json`,
+`reference/generate_audio_node_fixtures.py`): the nodes as dropped, power and
+magnitude, the three scales, top dB and the floor, windows, padding, centring,
+and the Slaney mel bands; 1e-4, MFCC 1e-3, on two clips whose own loudest values
+differ, so a top dB taken over the batch would fail.
+
+`test_audio_preparation` (ctest `oracle_audio_preparation_<device>`) keeps what
+a checkpoint records of those features: Run Test, a checkpoint loaded for it, a
+warm start and a resume refuse each changed setting by name.
 
 The fixtures need torchaudio, which the generators' usual `py -3.12` does not
 have. The reference venv is `D:/dev/tools/oracle-venv` on the lab's dev PC
@@ -299,7 +310,8 @@ py -3.12 -m venv <venv>
 <venv>/Scripts/python -m pip install torch==2.10.0+cpu torchaudio==2.10.0 --index-url https://download.pytorch.org/whl/cpu
 <venv>/Scripts/python -m pip install numpy scipy
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_dsp_fixtures.py
-py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_node_fixtures.py
+py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json
 ```
 
 Initial target cases:

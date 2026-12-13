@@ -2075,10 +2075,16 @@ void ApplyAudioFeatureShape(const gui::MLNode& node, TrainingConfiguration& conf
     const AudioFeatureShape shape = AudioFeatureShapeOf(config.audio_preprocessing, clips->sample_rate, clips->samples);
     if (shape.error.empty()) {
         ApplyAudioInputShape(shape, config);
+        if (const std::string warning = EmptyMelBandsWarning(config.audio_preprocessing, clips->sample_rate); !warning.empty())
+            AddIssue(config, IssueLevel::Warning, warning, node.id, node.name, errors::Compiler::InvalidParameter);
     } else {
         AddIssue(config, IssueLevel::Error, "'" + node.name + "' gives no features: " + shape.error, node.id, node.name,
                  errors::Compiler::InvalidParameter);
     }
+}
+
+bool IsAudioFeatureNode(gui::NodeType type) {
+    return type == gui::NodeType::Spectrogram || type == gui::NodeType::MelSpectrogram || type == gui::NodeType::MFCC;
 }
 
 // Audio features are [frames, bins] samples. A Dense or a Batch Norm reads a
@@ -5553,6 +5559,17 @@ TrainingConfiguration GraphCompiler::Compile(
         // Handle preprocessing nodes
         if (IsPreprocessing(node->type)) {
             CYXWIZ_BUILDER_INFO("GraphCompiler: Found preprocessing node '{}' (type={})", node->name, static_cast<int>(node->type));
+            // Each of them reads the clips' waveforms, so a second one would
+            // not add to the first but replace it.
+            if (IsAudioFeatureNode(node->type) && config.audio_preprocessing.has_feature_node) {
+                const gui::MLNode* first = FindNodeById(config.audio_preprocessing.feature_node_id, nodes);
+                AddIssue(config, IssueLevel::Error,
+                         "'" + node->name + "' and '" + (first ? first->name : std::string("another node")) +
+                             "' both turn the clips into features, and the model reads one set of features: keep one "
+                             "of them",
+                         node->id, node->name, errors::Compiler::InvalidConnectivity);
+                continue;
+            }
             ExtractPreprocessing(*node, config);
             ApplyTextInputShape(config);
             ApplyImageInputShape(config);
@@ -7980,66 +7997,15 @@ static void ExtractImageCvStep(const gui::MLNode& node, TrainingConfiguration& c
 
 // --- Audio extractors (Phase 2.1) ---
 //
-// Each extractor sets has_feature_node=true (except AudioAugmentation,
-// which sets has_augmentation=true) and copies the GUI node's parameters
-// into config.audio_preprocessing. AudioDatasetBatcher makes the
-// features from this alone; without a feature node the compiler reports
-// CW-C-0205 and the batcher refuses.
+// The feature node's parameters (has_feature_node) and the AudioAugmentation
+// node's (has_augmentation) go into config.audio_preprocessing.
+// AudioDatasetBatcher makes the features from this alone; without a feature
+// node the compiler reports CW-C-0205 and the batcher refuses.
 
-static void ExtractSpectrogram(const gui::MLNode& node, TrainingConfiguration& config) {
-    config.audio_preprocessing.has_feature_node = true;
-    config.audio_preprocessing.feature_node_id = node.id;
-    config.audio_preprocessing.feature_type = AudioFeatureType::Spectrogram;
-    if (node.parameters.count("n_fft"))
-        config.audio_preprocessing.n_fft = std::stoi(node.parameters.at("n_fft"));
-    if (node.parameters.count("hop_length"))
-        config.audio_preprocessing.hop_length = std::stoi(node.parameters.at("hop_length"));
-    if (node.parameters.count("log_scale"))
-        config.audio_preprocessing.log_scale = (node.parameters.at("log_scale") == "true");
-    CYXWIZ_BUILDER_INFO("GraphCompiler: Spectrogram n_fft={}, hop={}, log={}",
-                 config.audio_preprocessing.n_fft,
-                 config.audio_preprocessing.hop_length,
-                 config.audio_preprocessing.log_scale);
-}
-
-static void ExtractMelSpectrogram(const gui::MLNode& node, TrainingConfiguration& config) {
-    config.audio_preprocessing.has_feature_node = true;
-    config.audio_preprocessing.feature_node_id = node.id;
-    config.audio_preprocessing.feature_type = AudioFeatureType::MelSpectrogram;
-    if (node.parameters.count("n_fft"))
-        config.audio_preprocessing.n_fft = std::stoi(node.parameters.at("n_fft"));
-    if (node.parameters.count("hop_length"))
-        config.audio_preprocessing.hop_length = std::stoi(node.parameters.at("hop_length"));
-    if (node.parameters.count("n_mels"))
-        config.audio_preprocessing.n_mels = std::stoi(node.parameters.at("n_mels"));
-    if (node.parameters.count("fmin"))
-        config.audio_preprocessing.fmin = std::stof(node.parameters.at("fmin"));
-    if (node.parameters.count("fmax"))
-        config.audio_preprocessing.fmax = std::stof(node.parameters.at("fmax"));
-    if (node.parameters.count("log_scale"))
-        config.audio_preprocessing.log_scale = (node.parameters.at("log_scale") == "true");
-    CYXWIZ_BUILDER_INFO("GraphCompiler: MelSpectrogram n_mels={}, n_fft={}, hop={}",
-                 config.audio_preprocessing.n_mels,
-                 config.audio_preprocessing.n_fft,
-                 config.audio_preprocessing.hop_length);
-}
-
-static void ExtractMFCC(const gui::MLNode& node, TrainingConfiguration& config) {
-    config.audio_preprocessing.has_feature_node = true;
-    config.audio_preprocessing.feature_node_id = node.id;
-    config.audio_preprocessing.feature_type = AudioFeatureType::MFCC;
-    if (node.parameters.count("n_mfcc"))
-        config.audio_preprocessing.n_mfcc = std::stoi(node.parameters.at("n_mfcc"));
-    if (node.parameters.count("n_fft"))
-        config.audio_preprocessing.n_fft = std::stoi(node.parameters.at("n_fft"));
-    if (node.parameters.count("hop_length"))
-        config.audio_preprocessing.hop_length = std::stoi(node.parameters.at("hop_length"));
-    if (node.parameters.count("n_mels"))
-        config.audio_preprocessing.n_mels = std::stoi(node.parameters.at("n_mels"));
-    CYXWIZ_BUILDER_INFO("GraphCompiler: MFCC n_mfcc={}, n_mels={}, n_fft={}",
-                 config.audio_preprocessing.n_mfcc,
-                 config.audio_preprocessing.n_mels,
-                 config.audio_preprocessing.n_fft);
+static void ExtractAudioFeature(const gui::MLNode& node, TrainingConfiguration& config) {
+    if (const std::string error = ReadAudioFeatureNode(node, config.audio_preprocessing); !error.empty())
+        AddIssue(config, IssueLevel::Error, "'" + node.name + "': " + error, node.id, node.name,
+                 errors::Compiler::InvalidParameter);
 }
 
 static void ExtractAudioAugmentation(const gui::MLNode& node, TrainingConfiguration& config) {
@@ -8138,9 +8104,9 @@ static const PreprocessingNodeSpec kPreprocessingSpecs[] = {
     {gui::NodeType::GaussianNoise,      PreprocessingDomain::Image,       ExtractImageTransform},
     {gui::NodeType::RandomGrayscale,    PreprocessingDomain::Image,       ExtractImageTransform},
     // Audio (Phase 2.1)
-    {gui::NodeType::Spectrogram,        PreprocessingDomain::Audio,       ExtractSpectrogram},
-    {gui::NodeType::MelSpectrogram,     PreprocessingDomain::Audio,       ExtractMelSpectrogram},
-    {gui::NodeType::MFCC,               PreprocessingDomain::Audio,       ExtractMFCC},
+    {gui::NodeType::Spectrogram,        PreprocessingDomain::Audio,       ExtractAudioFeature},
+    {gui::NodeType::MelSpectrogram,     PreprocessingDomain::Audio,       ExtractAudioFeature},
+    {gui::NodeType::MFCC,               PreprocessingDomain::Audio,       ExtractAudioFeature},
     {gui::NodeType::AudioAugmentation,  PreprocessingDomain::Audio,       ExtractAudioAugmentation},
     // Text (Arrow materializer path; extract shape only)
     {gui::NodeType::TextTokenizer,      PreprocessingDomain::Text,        ExtractTextTokenizerShape},

@@ -45,7 +45,7 @@ sounds, point the Data Input at a folder of class folders the same way.
 | --- | --- |
 | **Train/Val Split** | 80 / 10 / 10 into training, validation and test clips (the name says Train/Val; it keeps a test part too). |
 | **DataLoader** | Batches of 16, shuffled, up to 60 epochs; it stops early when the validation loss has not improved for 15 checks. |
-| **Mel Spectrogram** | Cuts the clip into overlapping windows of 512 samples, 256 apart, and measures each window's energy in 40 pitch bands spaced as the ear hears them, on a log scale: 32 windows of 40 bands. |
+| **Mel Spectrogram** | Cuts the clip into overlapping windows of 512 samples, 256 apart, and measures how strong the sound is in 40 pitch bands spaced as the ear hears them, as logarithms: 32 windows of 40 bands. |
 | **Normalize** | Keeps the values as they are here (mean 0, std 1); set it to your data's mean and spread when you change the data. |
 | **Flatten** | Lines up the spectrogram, window after window, into one row of 1,280 values. |
 | **BatchNorm** | Scales each of those values to a common range from batch to batch. Without it this network learns very slowly. |

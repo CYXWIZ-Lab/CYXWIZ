@@ -75,7 +75,7 @@ AudioDatasetBatcher::AudioDatasetBatcher(
     spdlog::info("AudioDatasetBatcher: {} train / {} validation / {} test clips, {} classes, features [{} frames x {} bins] "
                  "(n_fft {}, hop {}), batch_size={}, num_workers={}{}",
                  train_indices_.size(), val_indices_.size(), test_indices_.size(), manifest_->class_names.size(),
-                 feature_shape_.frames, feature_shape_.bins, preprocessing_.n_fft, preprocessing_.hop_length, batch_size_, num_workers,
+                 feature_shape_.frames, feature_shape_.bins, preprocessing_.spec.n_fft, preprocessing_.spec.HopLength(), batch_size_, num_workers,
                  preprocessing_.has_augmentation ? ", training clips augmented" : "");
 }
 
@@ -177,7 +177,7 @@ void AudioDatasetBatcher::RecordFeatureDevice(size_t clips) {
     const NeuralDeviceTarget device = CaptureCurrentNeuralDeviceTarget();
     const std::string line =
         std::string(AudioFeatureName(preprocessing_.feature_type)) + " of " + std::to_string(clips) + " clips x " +
-        std::to_string(clip_samples_) + " samples (FFT size " + std::to_string(preprocessing_.n_fft) + ", " +
+        std::to_string(clip_samples_) + " samples (FFT size " + std::to_string(preprocessing_.spec.n_fft) + ", " +
         std::to_string(feature_shape_.frames) + " frames a clip) on " + NeuralDevicePlatformName(device.platform) + ":" +
         std::to_string(device.device_id);
     spdlog::info("AudioDatasetBatcher: {}", line);

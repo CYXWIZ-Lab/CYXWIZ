@@ -16,6 +16,7 @@
 #include "image_split_counts.h"
 #include "token_lengths.h"
 #include "../preprocessing/preprocessing_config.h"
+#include <cyxwiz/audio_dsp.h>
 #include <cyxwiz/image_augmentation.h>
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/layer.h>
@@ -144,8 +145,8 @@ enum class AudioFeatureType {
  * present in the graph. Audio training needs a feature node; the
  * AudioDatasetEntry carries only the loading settings.
  *
- * audio_features.h gives its DSP spec, the features' shape and the
- * computation.
+ * audio_features.h reads the node's parameters into it, and gives the
+ * features' shape and the computation.
  */
 struct AudioPreprocessingConfig {
     // True iff a Spectrogram/MelSpectrogram/MFCC node was found.
@@ -153,18 +154,11 @@ struct AudioPreprocessingConfig {
     AudioFeatureType feature_type = AudioFeatureType::None;
     int feature_node_id = -1;
 
-    // Shared STFT params (all feature types use these)
-    int n_fft = 512;
-    int hop_length = 256;
-    bool log_scale = true;
-
-    // Mel-specific (used by MelSpectrogram and MFCC)
-    int n_mels = 128;
-    float fmin = 0.0f;
-    float fmax = 0.0f;  // 0 = Nyquist (sample_rate / 2)
-
-    // MFCC-specific
-    int n_mfcc = 13;
+    // The node's parameters, as the DSP core computes them (TOFIX251 251.6).
+    // Its sample rate and the clips' length are the Data Input's: they are
+    // known once its recordings are loaded (clip_samples 0 until then).
+    audio::AudioFeatureSpec spec;
+    int64_t clip_samples = 0;
 
     // AudioAugmentation — applied to the raw waveform before feature
     // extraction. noise_level > 0 enables additive Gaussian noise.

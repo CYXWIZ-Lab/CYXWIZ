@@ -8,7 +8,8 @@ acted speech because recorded customer calls cannot be shared.
 
 ```
 Data Input (audio folder, 16 kHz, 3 s) -> Split 80/10/10 -> Loader (batch 32,
-  40 epochs, early stop after 10) -> Mel Spectrogram (512 / 256, 40 mels, log)
+  40 epochs, early stop after 10) -> Mel Spectrogram (512 / 256, 40 mels, natural log
+  of the magnitudes)
   -> Flatten -> BatchNorm -> Dense 256 -> ReLU -> Dropout 0.3
   -> Dense 128 -> ReLU -> Dropout 0.3 -> Class scores (3)
   -> CrossEntropy (targets from the Loader's labels) -> Adam 0.0001 -> Output (3)

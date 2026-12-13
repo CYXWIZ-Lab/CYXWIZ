@@ -4709,45 +4709,133 @@ void NodeMetadataRegistry::InitializeTimeSeriesNodes() {
 // =============================================================================
 // Audio Nodes
 // =============================================================================
+namespace {
+
+// The parameters of the Spectrogram, Mel Spectrogram and MFCC nodes, read by
+// ReadAudioFeatureNode (audio_features.h). Their defaults are torchaudio's.
+std::vector<ParameterDefinition> AudioFeatureParameters(gui::NodeType type) {
+    const bool mel = type != gui::NodeType::Spectrogram;
+    const bool mfcc = type == gui::NodeType::MFCC;
+    const char* frames = "Frames";
+    const char* bands = "Mel bands";
+    const char* values = "Values";
+    std::vector<ParameterDefinition> parameters;
+    if (mfcc)
+        parameters.push_back({"n_mfcc", "int", "40",
+            "Coefficients kept of the type-2 orthonormal DCT of each frame's mel bands: the model's inputs per "
+            "frame. At most N Mels",
+            {}, ">0", "N MFCC", values});
+    parameters.push_back({"n_fft", "int", "400",
+        "FFT size in samples: a frame's frequencies are the sample rate / n_fft apart, up to half the sample rate. "
+        "With Centre frames and reflected ends, a clip must be longer than half of it",
+        {}, ">1", "N FFT", frames});
+    parameters.push_back({"win_length", "int", "0",
+        "Samples of the clip each frame looks at, at most N FFT (shorter: zeros on both sides). 0 = N FFT",
+        {}, ">=0", "Window length", frames});
+    parameters.push_back({"hop_length", "int", "0",
+        "Samples from one frame to the next: with Centre frames a clip gives 1 + samples / hop of them. 0 = half the "
+        "window",
+        {}, ">=0", "Hop length", frames});
+    ParameterDefinition window{"window", "enum", "hann",
+        "The weight of each sample in a frame, periodic as torch.hann_window and torch.hamming_window make them. "
+        "Rectangular: every sample counts the same",
+        {"hann", "hamming", "rectangular"}, "", "Window", frames};
+    window.enum_labels = {"Hann", "Hamming", "Rectangular"};
+    parameters.push_back(std::move(window));
+    parameters.push_back({"center", "bool", "true",
+        "Each frame is centred on its sample: the clip's ends are padded by half of N FFT. Off: the first frame "
+        "starts at the first sample, and only whole frames count",
+        {}, "", "Centre frames", frames});
+    ParameterDefinition pad{"pad_mode", "enum", "reflect",
+        "What the padding at the clip's ends holds (Centre frames only): the clip mirrored, zeros, or its first and "
+        "last sample repeated",
+        {"reflect", "constant", "replicate"}, "", "Padding", frames, false, true};
+    pad.enum_labels = {"Reflection", "Zeros", "Edge sample"};
+    parameters.push_back(std::move(pad));
+    if (mel) {
+        parameters.push_back({"n_mels", "int", "128",
+            mfcc ? "Mel bands each frame is summed into before the DCT. More than N FFT can tell apart leaves bands "
+                   "without a frequency (Compile warns)"
+                 : "Mel bands each frame is summed into: the model's inputs per frame. More than N FFT can tell apart "
+                   "leaves bands without a frequency (Compile warns)",
+            {}, ">0", "N Mels", bands});
+        parameters.push_back({"fmin", "float", "0", "The lowest band's lower edge in Hz", {}, ">=0", "F min (Hz)", bands});
+        parameters.push_back({"fmax", "float", "0",
+            "The highest band's upper edge in Hz. 0 = half the sample rate, the highest frequency a recording holds",
+            {}, ">=0", "F max (Hz)", bands});
+        ParameterDefinition scale{"mel_scale", "enum", "htk",
+            "The formula that spaces the bands. HTK: 2595 log10(1 + f / 700), torchaudio's default. Slaney: even "
+            "steps up to 1 kHz and logarithmic above, librosa's default",
+            {"htk", "slaney"}, "", "Mel scale", bands};
+        scale.enum_labels = {"HTK", "Slaney"};
+        parameters.push_back(std::move(scale));
+        ParameterDefinition norm{"mel_norm", "enum", "none",
+            "None: every band's filter peaks at 1. Slaney: each is divided by its width in Hz, so wide bands do not "
+            "weigh more (librosa's default)",
+            {"none", "slaney"}, "", "Mel norm", bands};
+        norm.enum_labels = {"None", "Slaney"};
+        parameters.push_back(std::move(norm));
+    }
+    ParameterDefinition power{"power", "enum", "2",
+        "What a frequency's size is before the bands and the scale: its power (the squared magnitude) or its magnitude",
+        {"2", "1"}, "", "Power", values};
+    power.enum_labels = {"Power", "Magnitude"};
+    parameters.push_back(std::move(power));
+    ParameterDefinition scale{"scale", "enum", "db",
+        mfcc ? "What the DCT reads. dB: 10 log10 of the mel energies (torchaudio's MFCC). Natural log: ln of them"
+             : "dB: 10 log10 of the power, 20 log10 of the magnitude (torchaudio's AmplitudeToDB). Natural log: ln. "
+               "Linear: the values as they are, where a few loud ones cover the rest",
+        {"db", "log"}, "", mfcc ? "Mel input" : "Scale", values};
+    scale.enum_labels = {"dB", "Natural log"};
+    if (!mfcc) {
+        scale.enum_values.push_back("linear");
+        scale.enum_labels.push_back("Linear");
+    }
+    parameters.push_back(std::move(scale));
+    parameters.push_back({"top_db", "float", "80",
+        "dB only: values further below the clip's loudest are raised to this distance, so near-silence does not "
+        "stretch the range. 0 = no limit",
+        {}, ">=0", "Top dB", values});
+    parameters.push_back({"floor", "float", "1e-10",
+        "dB and natural log: smaller values are raised to this one first, since the log of 0 is minus infinity",
+        {}, ">0", "Floor", values, false, true});
+    return parameters;
+}
+
+}  // namespace
+
 void NodeMetadataRegistry::InitializeAudioNodes() {
     RegisterNode({NodeType::Spectrogram, NodeCategory::Audio, "Spectrogram", ICON_FA_CHART_AREA,
-        {"spectrogram", "stft"}, 0, false,
-        "The magnitude spectrogram of every clip, computed on the training device as torchaudio computes it (a "
-        "periodic Hann window, reflect padding at both ends). The model reads [frames, bins] per clip, "
-        "n_fft / 2 + 1 bins; each clip is brought to mean 0 and standard deviation 1", "", "",
+        {"spectrogram", "stft", "audio", "frequency"}, 0, false,
+        "The frequencies of every clip over time: a short-time Fourier transform, its power or magnitude, in dB by "
+        "default. Computed on the training device as torchaudio computes it, in Train, Run Test and Local Debug; a "
+        "pipeline run does not compute it. The model reads [frames, n_fft / 2 + 1] per clip; each clip is brought to "
+        "mean 0 and standard deviation 1", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
         {{"Spectrogram", PinType::Tensor, true, "[batch, frames, n_fft / 2 + 1]"}},
-        {{"n_fft", "int", "512", "FFT size in samples: the window each frame is measured over. A clip must be longer than half of it", {}, ">0"},
-         {"hop_length", "int", "256", "Samples advanced between frames: a clip gives 1 + samples / hop_length of them", {}, ">0"},
-         {"log_scale", "bool", "true", "Convert magnitudes to logarithmic scale", {}, ""}},
+        AudioFeatureParameters(NodeType::Spectrogram),
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::MelSpectrogram, NodeCategory::Audio, "Mel Spectrogram", ICON_FA_CHART_AREA,
-        {"mel", "spectrogram"}, 0, false,
-        "The natural log of every clip's mel energies, computed on the training device as torchaudio computes them "
-        "(the magnitude spectrogram on the HTK mel scale). The model reads [frames, n_mels] per clip; each clip is "
+        {"mel", "spectrogram", "audio", "speech"}, 0, false,
+        "Every clip's spectrogram summed into mel bands, which are narrow at low frequencies and wide at high ones as "
+        "hearing is, in dB by default. Computed on the training device as torchaudio computes it, in Train, Run Test "
+        "and Local Debug; a pipeline run does not compute it. The model reads [frames, n_mels] per clip; each clip is "
         "brought to mean 0 and standard deviation 1", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
         {{"MelSpec", PinType::Tensor, true, "[batch, frames, n_mels]"}},
-        {{"n_fft", "int", "512", "FFT size in samples: the window each frame is measured over. A clip must be longer than half of it", {}, ">0"},
-         {"hop_length", "int", "256", "Samples advanced between frames: a clip gives 1 + samples / hop_length of them", {}, ">0"},
-         {"n_mels", "int", "128", "Mel bands", {}, ">0"},
-         {"fmin", "float", "0", "Minimum analysis frequency", {}, ">=0"},
-         {"fmax", "float", "0", "Maximum frequency, or 0 for Nyquist", {}, ">=0"},
-         {"log_scale", "bool", "true", "Convert magnitudes to logarithmic scale", {}, ""}},
+        AudioFeatureParameters(NodeType::MelSpectrogram),
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::MFCC, NodeCategory::Audio, "MFCC", ICON_FA_WAVE_SQUARE,
-        {"mfcc", "cepstral"}, 0, false,
-        "Every clip's mel-frequency cepstral coefficients, computed on the training device as torchaudio computes "
-        "them (the DCT of the log mel energies). The model reads [frames, n_mfcc] per clip; each clip is brought to "
-        "mean 0 and standard deviation 1", "", "",
+        {"mfcc", "cepstral", "audio", "speech"}, 0, false,
+        "Every clip's mel-frequency cepstral coefficients: the discrete cosine transform of each frame's mel bands in "
+        "dB, a short description of the sound's shape. Computed on the training device as torchaudio computes them, in "
+        "Train, Run Test and Local Debug; a pipeline run does not compute them. The model reads [frames, n_mfcc] per "
+        "clip; each clip is brought to mean 0 and standard deviation 1", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
         {{"MFCC", PinType::Tensor, true, "[batch, frames, n_mfcc]"}},
-        {{"n_mfcc", "int", "13", "Number of cepstral coefficients, at most n_mels", {}, ">0"},
-         {"n_fft", "int", "512", "FFT size in samples: the window each frame is measured over. A clip must be longer than half of it", {}, ">0"},
-         {"hop_length", "int", "256", "Samples advanced between frames: a clip gives 1 + samples / hop_length of them", {}, ">0"},
-         {"n_mels", "int", "128", "Mel bands used before the DCT", {}, ">0"}},
+        AudioFeatureParameters(NodeType::MFCC),
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::AudioAugmentation, NodeCategory::Audio, "Audio Augmentation", ICON_FA_WAND_MAGIC_SPARKLES,

@@ -3,28 +3,24 @@
 // reads them as [frames, bins] samples in every layout it has (Flatten, Conv1D,
 // recurrent, Transformer, an image through a Reshape, branches), and what
 // cannot work is refused before training: clips too short for the node's FFT
-// size, a Dense or a Batch Norm straight on the features. Run Test, Local Debug
-// and the synthetic sample read the same layout.
+// size, a Dense or a Batch Norm straight on the features, two feature nodes.
+// Every option of the Spectrogram, Mel Spectrogram and MFCC nodes gives
+// torchaudio's values, through a compiled graph. Run Test, Local Debug and the
+// synthetic sample read the same layout.
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for, Strict.
 
-#include "audio_file_test_util.h"
-#include "oracle/training_oracle_test.h"
+#include "audio_graph_test_util.h"
 #include "role_transform_test_util.h"
 
 #include "../src/core/audio_dataset_batcher.h"
-#include "../src/core/audio_manifest.h"
 #include "../src/core/debug_executor.h"
 #include "../src/core/debug_sample_source.h"
+#include "../src/core/audio_features.h"
 #include "../src/core/execution_placement_plan.h"
-#include "../src/core/graph_compiler.h"
-#include "../src/core/graph_node_factory.h"
-#include "../src/core/media_training_recipe.h"
+#include "../src/core/node_metadata_registry.h"
 #include "../src/core/spatial_head_module.h"
 #include "../src/core/synthetic_batch.h"
 #include "../src/core/test_executor.h"
-#include "../src/core/training_executor.h"
-#include "../src/core/training_recipe.h"
-#include "../src/core/training_trace_collector.h"
 #include "../src/gui/loaders/data_loader.h"
 
 #include <algorithm>
@@ -32,6 +28,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -39,10 +36,10 @@
 #include <utility>
 #include <vector>
 
-namespace fs = std::filesystem;
-using T = gui::NodeType;
-using Params = std::map<std::string, std::string>;
-using Entry = cyxwiz::DataRegistry::AudioDatasetEntry;
+#include <arrayfire.h>
+#include <nlohmann/json.hpp>
+
+using namespace cyxwiz::test::audio_graph;
 
 namespace {
 
@@ -53,113 +50,6 @@ void Check(bool condition, const std::string& message) {
     std::fflush(stdout);
     if (!condition) ++failures;
 }
-
-// 2000 samples of 8 kHz, n_fft 256, hop 128: 16 frames of 12 mel bands.
-constexpr int kRate = 8000;
-constexpr float kSeconds = 0.25f;
-constexpr size_t kFrames = 16, kMels = 12, kClasses = 3, kClips = 24;
-
-Entry WriteClips(const fs::path& folder) {
-    const double hz[kClasses] = {300.0, 900.0, 2100.0};
-    for (size_t i = 0; i < kClips; ++i)
-        cyxwiz::test::WriteAudio(folder / std::string(1, static_cast<char>('a' + i % kClasses)) / ("c" + std::to_string(i) + ".wav"),
-                                 cyxwiz::test::kWav, kRate,
-                                 cyxwiz::test::Tone(1500 + 30 * i, hz[i % kClasses] * (1.0 + 0.004 * static_cast<double>(i)), kRate));
-    Entry entry;
-    entry.folder_path = folder;
-    entry.target_sr = kRate;
-    entry.max_duration = kSeconds;
-    cyxwiz::LoadAudioManifest(entry);
-    return entry;
-}
-
-struct Graph {
-    std::vector<gui::MLNode> nodes;
-    std::vector<gui::NodeLink> links;
-    int next_node = 1, next_pin = 1;
-
-    int Add(T type, const std::string& name, const Params& params = {}) {
-        gui::MLNode node = gui::CreateGraphNode(type, name, next_node, next_pin);
-        for (const auto& [key, value] : params) node.parameters[key] = value;
-        nodes.push_back(std::move(node));
-        return nodes.back().id;
-    }
-    gui::MLNode& Node(int id) {
-        return *std::find_if(nodes.begin(), nodes.end(), [id](const gui::MLNode& n) { return n.id == id; });
-    }
-    void Link(int from, int to, size_t from_pin = 0, size_t to_pin = 0) {
-        const int from_id = Node(from).outputs.at(from_pin).id, to_id = Node(to).inputs.at(to_pin).id;
-        links.push_back({static_cast<int>(links.size()) + 1, from, from_id, to, to_id});
-    }
-};
-
-using Layers = std::vector<std::pair<T, Params>>;
-
-// Data Input -> Data Split -> Data Loader -> the feature node -> `layers` ->
-// Cross Entropy -> Adam. The last layer is the class scores.
-Graph AudioGraph(const std::string& dataset, const Layers& layers, const Params& feature = {}, T feature_type = T::MelSpectrogram) {
-    Graph g;
-    const int data = g.Add(T::DataInput, "Data Input", {{"file_category", "audio"}, {"dataset_name", dataset},
-                                                        {"data_loaded", "true"}, {"configured", "true"}});
-    const int split = g.Add(T::DataSplit, "Split", {{"train_ratio", "0.5"}, {"val_ratio", "0.25"}, {"test_ratio", "0.25"}});
-    const int loader = g.Add(T::DataLoader, "Loader", {{"batch_size", "4"}, {"epochs", "6"}});
-    Params params = {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", std::to_string(kMels)}};
-    for (const auto& [key, value] : feature) params[key] = value;
-    const int features = g.Add(feature_type, "Features", params);
-    g.Link(data, split);
-    g.Link(split, loader);
-    g.Link(loader, features);
-    int last = features, n = 0;
-    for (const auto& [type, layer_params] : layers) {
-        const int layer = g.Add(type, "Layer " + std::to_string(++n), layer_params);
-        g.Link(last, layer);
-        last = layer;
-    }
-    const int loss = g.Add(T::CrossEntropyLoss, "Loss");
-    g.Link(last, loss);
-    g.Link(loader, loss, 1, 1);
-    const int adam = g.Add(T::Adam, "Adam", {{"learning_rate", "0.02"}});
-    g.Link(loss, adam);
-    return g;
-}
-
-cyxwiz::TrainingConfiguration Compile(const Graph& g) { return cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, false); }
-
-std::string ErrorsOf(const cyxwiz::TrainingConfiguration& config) {
-    std::string text;
-    for (const auto& issue : config.issues)
-        if (issue.level == cyxwiz::IssueLevel::Error) text += "[" + issue.node_name + "] " + issue.message + "; ";
-    return text;
-}
-
-bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
-
-struct Trained {
-    cyxwiz::TrainingMetrics metrics;
-    std::string error;
-    cyxwiz::TrainingTraceSummary trace;
-    std::shared_ptr<cyxwiz::IExecutableModel> model;
-    std::optional<cyxwiz::TrainedRun> run;
-};
-
-Trained Train(const Entry& entry, cyxwiz::TrainingConfiguration config, const fs::path& work) {
-    Trained out;
-    config.model_seed = 7;
-    config.dataloader_seed = 7;
-    config.checkpoint_dir = (work / "checkpoints").string();
-    config.early_stopping_patience = 0;
-    cyxwiz::test::PinTrainingDevice();
-    auto executor = cyxwiz::AudioTrainingRecipe(entry).make(config, config.batch_size, out.error);
-    if (!executor) return out;
-    executor->Train(config.epochs, config.batch_size);
-    out.metrics = executor->GetMetrics();
-    out.trace = cyxwiz::TrainingTraceCollector::Instance().Snapshot();
-    out.run = cyxwiz::TrainedRun{executor->GetConfig(), executor->GetLabelPolicy()};
-    out.model = std::shared_ptr<cyxwiz::IExecutableModel>(executor->ReleaseModel());
-    return out;
-}
-
-const Params kScores = {{"units", std::to_string(kClasses)}};
 
 void TestEveryLayoutTrains(const Entry& entry, const fs::path& work) {
     std::cout << "what reads the features\n";
@@ -271,6 +161,150 @@ void TestDeviceWork(const Entry& entry, const fs::path& work) {
     Check(batch.data.Shape() == std::vector<size_t>({4, kFrames, kMels}), "a batch is [clips, frames, bands]");
 }
 
+// The feature node alone, as it is dropped on the canvas, with `changed`.
+gui::MLNode FeatureNode(T type, const Params& changed) {
+    int node_id = 1, pin_id = 1;
+    gui::MLNode node = gui::CreateGraphNode(type, "Features", node_id, pin_id);
+    for (const auto& [key, value] : changed) node.parameters[key] = value;
+    return node;
+}
+
+// What each option gives is torchaudio's (audio_nodes_torchaudio.json), with
+// the parameters as the graph saves them and the compiler reads them. Before
+// the spec came from the node, a Mel Spectrogram gave the natural log of the
+// magnitude whatever its settings said.
+void TestNodeOptions() {
+    std::cout << "every option of the feature nodes vs torchaudio\n";
+    std::ifstream in(fs::path(CYXWIZ_SOURCE_ROOT) / "cyxwiz-engine/tests/computation_truth/fixtures/audio_nodes_torchaudio.json");
+    if (!in) throw std::runtime_error("cannot open the fixture audio_nodes_torchaudio.json");
+    const nlohmann::json fixture = nlohmann::json::parse(in);
+    const size_t samples = fixture.at("samples").get<size_t>(), clips = fixture.at("clips").size();
+    std::vector<float> waves;
+    for (const auto& clip : fixture.at("clips"))
+        for (const auto& v : clip) waves.push_back(v.get<float>());
+    const cyxwiz::Tensor batch({clips, samples}, waves.data());
+    for (const auto& c : fixture.at("cases")) {
+        const std::string name = c.at("name").get<std::string>(), type = c.at("node").get<std::string>();
+        const T node_type = type == "Spectrogram" ? T::Spectrogram : type == "MFCC" ? T::MFCC : T::MelSpectrogram;
+        Graph graph = AudioGraph("audio_training", {{T::Flatten, {}}, {T::Dense, kScores}}, {}, node_type);
+        for (auto& node : graph.nodes)
+            if (node.type == node_type) node.parameters = FeatureNode(node_type, c.at("parameters").get<Params>()).parameters;
+        const auto config = Compile(graph);
+        if (!config.is_valid) {
+            Check(false, name + ": compiles (" + ErrorsOf(config) + ")");
+            continue;
+        }
+        const af::array features = cyxwiz::ComputeAudioFeatures(batch, fixture.at("sample_rate").get<int>(), config.audio_preprocessing);
+        const auto expected = c.at("out").get<std::vector<double>>();
+        const bool shaped = features.dims(0) == c.at("bins").get<dim_t>() && features.dims(1) == c.at("frames").get<dim_t>() &&
+                            features.dims(2) == static_cast<dim_t>(clips);
+        double worst = 0.0, largest = 0.0;
+        if (shaped) {
+            std::vector<float> values(static_cast<size_t>(features.elements()));
+            features.host(values.data());
+            for (size_t i = 0; i < values.size(); ++i) {
+                worst = std::max(worst, std::fabs(values[i] - expected[i]));
+                largest = std::max(largest, std::fabs(expected[i]));
+            }
+        }
+        const double tolerance = node_type == T::MFCC ? 1e-3 : 1e-4;  // of the largest value, as test_oracle_audio_dsp
+        std::printf("    %-55s error %.2e\n", name.c_str(), shaped ? worst / largest : -1.0);
+        Check(shaped && worst <= tolerance * largest, name + ": torchaudio's values");
+    }
+}
+
+void TestNodeParameters() {
+    std::cout << "the nodes' parameters\n";
+    for (const T type : {T::Spectrogram, T::MelSpectrogram, T::MFCC}) {
+        const auto* metadata = cyxwiz::NodeMetadataRegistry::Instance().GetMetadata(type);
+        Check(metadata != nullptr && !metadata->parameters.empty(), "the node is registered");
+        if (!metadata) continue;
+        const std::string name = metadata->name;
+        // A node that holds none of them (an older graph's) is the node as it is dropped.
+        cyxwiz::AudioPreprocessingConfig dropped, empty;
+        gui::MLNode bare = FeatureNode(type, {});
+        const std::string dropped_error = cyxwiz::ReadAudioFeatureNode(bare, dropped);
+        bare.parameters = {{"log_scale", "true"}};
+        const std::string empty_error = cyxwiz::ReadAudioFeatureNode(bare, empty);
+        const auto same = [](const cyxwiz::audio::AudioFeatureSpec& a, const cyxwiz::audio::AudioFeatureSpec& b) {
+            return a.n_fft == b.n_fft && a.win_length == b.win_length && a.hop_length == b.hop_length && a.window == b.window &&
+                   a.center == b.center && a.pad_mode == b.pad_mode && a.power == b.power && a.n_mels == b.n_mels &&
+                   a.f_min == b.f_min && a.f_max == b.f_max && a.mel_scale == b.mel_scale && a.mel_norm == b.mel_norm &&
+                   a.scale == b.scale && a.floor == b.floor && a.top_db == b.top_db && a.n_mfcc == b.n_mfcc;
+        };
+        Check(dropped_error.empty() && empty_error.empty() && same(dropped.spec, empty.spec),
+              name + ": a missing parameter takes the default Properties shows (" + dropped_error + empty_error + ")");
+        std::string refused, accepted;
+        for (const auto& parameter : metadata->parameters) {
+            cyxwiz::AudioPreprocessingConfig config;
+            for (const auto& choice : parameter.enum_values) {
+                const std::string error = cyxwiz::ReadAudioFeatureNode(FeatureNode(type, {{parameter.name, choice}}), config);
+                if (!error.empty()) refused += parameter.name + "=" + choice + " (" + error + ") ";
+            }
+            const std::string error = cyxwiz::ReadAudioFeatureNode(FeatureNode(type, {{parameter.name, "12 apples"}}), config);
+            if (!Has(error, parameter.name) || !Has(error, "'12 apples'")) accepted += parameter.name + " ";
+        }
+        Check(refused.empty(), name + ": every choice Properties offers is read: " + refused);
+        Check(accepted.empty(), name + ": a value that is none is refused by its parameter's name: " + accepted);
+    }
+    const Layers head = {{T::Flatten, {}}, {T::Dense, kScores}};
+    const auto bad = Compile(AudioGraph("audio_training", head, {{"scale", "loud"}}));
+    Check(!bad.is_valid && Has(ErrorsOf(bad), "'Features': scale must be linear, log or db, not 'loud'"),
+          "the compile names it: " + ErrorsOf(bad));
+    const auto linear = Compile(AudioGraph("audio_training", head, {{"scale", "linear"}, {"n_mfcc", "5"}}, T::MFCC));
+    Check(!linear.is_valid && Has(ErrorsOf(linear), "db or log for MFCC"), "an MFCC of linear mels: " + ErrorsOf(linear));
+}
+
+void TestTwoFeatureNodes() {
+    std::cout << "one feature node\n";
+    const Params coefficients = {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}, {"n_mfcc", "5"}};
+    // The second used to replace the first without a word.
+    const auto chained = Compile(AudioGraph("audio_training", {{T::MFCC, coefficients}, {T::Flatten, {}}, {T::Dense, kScores}}));
+    Check(!chained.is_valid && Has(ErrorsOf(chained), "'Layer 1' and 'Features' both turn the clips into features"),
+          "a Mel Spectrogram into an MFCC is refused: " + ErrorsOf(chained));
+    Graph g = AudioGraph("audio_training", {{T::Flatten, {}}, {T::Dense, {{"units", "8"}}}, {T::Add, {}}, {T::Dense, kScores}});
+    int loader = 0, add = 0;
+    for (const auto& node : g.nodes) {
+        if (node.type == T::DataLoader) loader = node.id;
+        if (node.type == T::Add) add = node.id;
+    }
+    const int other = g.Add(T::MFCC, "Coefficients", coefficients), flat = g.Add(T::Flatten, "Flat"),
+              dense = g.Add(T::Dense, "Narrow", {{"units", "8"}});
+    g.Link(loader, other);
+    g.Link(other, flat);
+    g.Link(flat, dense);
+    g.Link(dense, add, 0, 1);
+    const auto branched = Compile(g);
+    Check(!branched.is_valid && Has(ErrorsOf(branched), "both turn the clips into features"),
+          "and on two branches: " + ErrorsOf(branched));
+}
+
+// More mels than the FFT can tell apart: the compile says how many bands are
+// empty, and they are the ones that never change.
+void TestEmptyMelBands() {
+    std::cout << "mel bands without a frequency\n";
+    const Layers head = {{T::Flatten, {}}, {T::Dense, kScores}};
+    const auto warning = [&](const Params& feature, T type = T::MelSpectrogram) {
+        const auto config = Compile(AudioGraph("audio_training", head, feature, type));
+        std::string text = config.is_valid ? "" : "INVALID " + ErrorsOf(config);
+        for (const auto& issue : config.issues)
+            if (issue.level == cyxwiz::IssueLevel::Warning && Has(issue.message, "no frequency")) text += issue.message;
+        return text;
+    };
+    Check(warning({}).empty(), "12 bands of n_fft 256 all hold one " + warning({}));
+    const std::string many = warning({{"n_mels", "128"}});
+    cyxwiz::audio::AudioFeatureSpec spec;
+    spec.sample_rate = kRate;
+    spec.n_fft = 256;
+    spec.n_mels = 128;
+    const int zero = af::count<int>(af::max(cyxwiz::audio::MelFilterbank(spec), 0) == 0.0f);
+    Check(zero > 0 && many.rfind(std::to_string(zero) + " of the 128 mel bands hold no frequency: n_fft 256 at 8000 Hz", 0) == 0 &&
+              Has(many, "use fewer mels or a larger n_fft"),
+          "128 bands: " + many);
+    Check(!warning({{"n_mels", "128"}, {"n_mfcc", "13"}}, T::MFCC).empty(), "an MFCC's too");
+    Check(warning({{"n_mels", "128"}}, T::Spectrogram).empty(), "a Spectrogram has none");
+}
+
 void TestRefusals(const Entry& entry, const fs::path& work) {
     std::cout << "refused before training\n";
     const Layers head = {{T::Flatten, {}}, {T::Dense, kScores}};
@@ -287,7 +321,7 @@ void TestRefusals(const Entry& entry, const fs::path& work) {
           "n_fft 4000 is refused at compile: " + why);
     std::string error;
     auto unchecked = longest;
-    unchecked.audio_preprocessing.n_fft = 4000;
+    unchecked.audio_preprocessing.spec.n_fft = 4000;
     const bool made = cyxwiz::AudioTrainingRecipe(entry).make(unchecked, 4, error) != nullptr;
     Check(!made && Has(error, "n_fft 4000"), "and by the run itself: " + error);
     const auto coefficients = Compile(AudioGraph("audio_training", head, {{"n_mfcc", "13"}}, T::MFCC));
@@ -354,10 +388,11 @@ void TestUnusualClips(const fs::path& root) {
     cyxwiz::LoadAudioManifest(entry);
     cyxwiz::AudioPreprocessingConfig settings;
     settings.has_feature_node = true;
-    settings.n_fft = 256;
-    settings.hop_length = 128;
-    settings.n_mels = static_cast<int>(kMels);
-    settings.n_mfcc = 5;
+    settings.spec.n_fft = 256;
+    settings.spec.hop_length = 128;
+    settings.spec.n_mels = static_cast<int>(kMels);
+    settings.spec.n_mfcc = 5;
+    settings.spec.scale = cyxwiz::audio::FeatureScale::Decibel;
     for (const auto type : {cyxwiz::AudioFeatureType::Spectrogram, cyxwiz::AudioFeatureType::MelSpectrogram,
                             cyxwiz::AudioFeatureType::MFCC}) {
         settings.feature_type = type;
@@ -398,6 +433,10 @@ int main() {
         const Entry entry = WriteClips(root / "tones");
         cyxwiz::DataRegistry::Instance().RegisterAudioDataset("audio_training", entry);
         TestConv1DReadsFrames();
+        TestNodeOptions();
+        TestNodeParameters();
+        TestTwoFeatureNodes();
+        TestEmptyMelBands();
         TestUnusualClips(root);
         TestEveryLayoutTrains(entry, root);
         TestDeviceWork(entry, root);

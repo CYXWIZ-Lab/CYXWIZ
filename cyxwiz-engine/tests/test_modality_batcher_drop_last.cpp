@@ -438,8 +438,8 @@ void TestAudioBatcher(const fs::path& root) {
     cyxwiz::AudioPreprocessingConfig preprocessing;
     preprocessing.has_feature_node = true;
     preprocessing.feature_type = cyxwiz::AudioFeatureType::Spectrogram;
-    preprocessing.n_fft = 16;
-    preprocessing.hop_length = 8;
+    preprocessing.spec.n_fft = 16;
+    preprocessing.spec.hop_length = 8;
     cyxwiz::AudioDatasetBatcher batcher(
         entry, preprocessing, 2, {0.75f, 0.25f, 0.0f, false, 19}, false, 0, 19);
     batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());

@@ -127,6 +127,11 @@ CYXWIZ_API af::array Spectrogram(const af::array& waveforms, const AudioFeatureS
 // is high for n_fft, as in torchaudio (512 / 128 mels at 16 kHz has one).
 CYXWIZ_API af::array MelFilterbank(const AudioFeatureSpec& spec);
 
+// The mel bands whose filter is all zero: no frequency of the FFT lies inside
+// them, so they are 0 in every frame (torchaudio warns about them). Worked out
+// on the host; 0 for a spec ValidateSpec refuses.
+CYXWIZ_API int EmptyMelBands(const AudioFeatureSpec& spec);
+
 // A spectrogram (bins, frames, clips) projected on the mel filterbank:
 // (n_mels, frames, clips), torchaudio.transforms.MelScale. No scaling.
 CYXWIZ_API af::array MelScaleSpectrogram(const af::array& spectrogram, const AudioFeatureSpec& spec);

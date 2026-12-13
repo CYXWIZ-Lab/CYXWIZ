@@ -702,8 +702,8 @@ void RunAudio() {
     cyxwiz::AudioPreprocessingConfig preprocessing;
     preprocessing.has_feature_node = true;
     preprocessing.feature_type = cyxwiz::AudioFeatureType::Spectrogram;
-    preprocessing.n_fft = f.at("n_fft").get<int>();
-    preprocessing.hop_length = f.at("hop").get<int>();
+    preprocessing.spec.n_fft = f.at("n_fft").get<int>();
+    preprocessing.spec.hop_length = f.at("hop").get<int>();
     preprocessing.has_augmentation = true;
     preprocessing.noise_level = 0.05f;
     auto config = Compile(Model({63, 33}, "oracle_resume_audio",

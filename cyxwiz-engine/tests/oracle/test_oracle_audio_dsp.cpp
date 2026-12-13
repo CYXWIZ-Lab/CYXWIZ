@@ -236,6 +236,8 @@ int Run() {
         Expect(empty == c.at("empty_filters").get<int>(), c.at("name").get<std::string>() + ": " +
                                                               std::to_string(empty) + " all-zero filters, torchaudio " +
                                                               std::to_string(c.at("empty_filters").get<int>()));
+        Expect(audio::EmptyMelBands(spec) == empty, c.at("name").get<std::string>() + ": counted on the host: " +
+                                                        std::to_string(audio::EmptyMelBands(spec)));
         // Made once per spec and device: the second call is the same table.
         Expect(af::allTrue<bool>(audio::MelFilterbank(spec) == fb), c.at("name").get<std::string>() + ": cached table");
     }

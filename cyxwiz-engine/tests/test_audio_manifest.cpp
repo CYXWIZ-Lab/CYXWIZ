@@ -78,8 +78,8 @@ cyxwiz::AudioPreprocessingConfig SmallSpectrogram() {
     cyxwiz::AudioPreprocessingConfig config;
     config.has_feature_node = true;
     config.feature_type = cyxwiz::AudioFeatureType::Spectrogram;
-    config.n_fft = 64;
-    config.hop_length = 32;
+    config.spec.n_fft = 64;
+    config.spec.hop_length = 32;
     return config;
 }
 

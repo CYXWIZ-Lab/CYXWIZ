@@ -18,7 +18,7 @@
 
       {"id": "augment", "type": "AudioAugmentation", "name": "AudioAugmentation", "pos": [750, 300], "params": {"noise_level": "$noise_level", "time_stretch": "false", "pitch_shift": "false"}},
 
-      {"id": "mel_spec", "type": "MelSpectrogram", "name": "MelSpectrogram", "pos": [1000, 300], "params": {"n_fft": "512", "hop_length": "256", "n_mels": "64", "log_scale": "true"}},
+      {"id": "mel_spec", "type": "MelSpectrogram", "name": "MelSpectrogram", "pos": [1000, 300], "params": {"n_fft": "512", "hop_length": "256", "n_mels": "64", "power": "2", "scale": "db", "top_db": "80"}},
 
       {"id": "normalize", "type": "Normalize", "name": "Normalize", "pos": [1250, 300], "params": {"mean": "0.0", "std": "1.0"}},
       {"id": "flatten", "type": "Flatten", "name": "Flatten", "pos": [1500, 300]},
