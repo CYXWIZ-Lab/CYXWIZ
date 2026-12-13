@@ -1004,7 +1004,7 @@ UpstreamData FindUpstreamData(NodeEditor* editor, int node_id) {
                 else if (auto parquet = registry.GetParquetBackedDataset(name)) found.rows = parquet->GetNumRows();
                 else if (const auto* image = registry.GetImageDatasetEntry(name))
                     found.rows = static_cast<int64_t>(image->num_images);
-                else if (const auto* audio = registry.GetAudioDatasetEntry(name))
+                else if (const auto audio = registry.CopyAudioDatasetEntry(name))
                     found.rows = static_cast<int64_t>(audio->num_samples);
                 found.input_name = it->name;
             }

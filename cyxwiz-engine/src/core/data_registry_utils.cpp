@@ -482,14 +482,6 @@ bool DataRegistry::IsAudioDataset(const std::string& name) const {
     return audio_dataset_entries_.find(name) != audio_dataset_entries_.end();
 }
 
-const DataRegistry::AudioDatasetEntry*
-DataRegistry::GetAudioDatasetEntry(const std::string& name) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto it = audio_dataset_entries_.find(name);
-    if (it == audio_dataset_entries_.end()) return nullptr;
-    return &it->second;
-}
-
 std::optional<DataRegistry::AudioDatasetEntry>
 DataRegistry::CopyAudioDatasetEntry(const std::string& name) const {
     std::lock_guard<std::mutex> lock(mutex_);

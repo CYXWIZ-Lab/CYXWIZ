@@ -134,7 +134,7 @@ void AudioLoader::Unregister(const std::string& name) {
 bool AudioLoader::RestoreFromRegistry(const std::string& name,
                                       const gui::MLNode& /*node*/,
                                       RestoreState& out) const {
-    auto* entry = cyxwiz::DataRegistry::Instance().GetAudioDatasetEntry(name);
+    const auto entry = cyxwiz::DataRegistry::Instance().CopyAudioDatasetEntry(name);
     if (!entry) return false;
 
     out.found   = true;

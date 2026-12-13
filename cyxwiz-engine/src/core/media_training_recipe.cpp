@@ -26,7 +26,7 @@ namespace {
 std::optional<DataRegistry::AudioDatasetEntry> WiredAudioEntry(const DatasetSourceRef& role, const std::string& part,
                                                                const DataRegistry::AudioDatasetEntry& training,
                                                                std::string& error) {
-    const auto* entry = DataRegistry::Instance().GetAudioDatasetEntry(role.dataset_name);
+    const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(role.dataset_name);
     if (!entry) {
         error = "'" + role.dataset_name + "' is wired as " + part + " but is not a loaded audio dataset";
         return std::nullopt;

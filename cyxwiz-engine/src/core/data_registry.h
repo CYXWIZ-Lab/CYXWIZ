@@ -422,8 +422,8 @@ public:
     };
     void RegisterAudioDataset(const std::string& name, const AudioDatasetEntry& entry);
     bool IsAudioDataset(const std::string& name) const;
-    const AudioDatasetEntry* GetAudioDatasetEntry(const std::string& name) const;
-    // A copy taken under the registry's lock, as CopyImageDatasetEntry.
+    // The entry as it is now: a copy taken under the registry's lock, since a
+    // load on another thread may replace or remove it (TOFIX251 251.6).
     std::optional<AudioDatasetEntry> CopyAudioDatasetEntry(const std::string& name) const;
     void UnregisterAudioDataset(const std::string& name);
 

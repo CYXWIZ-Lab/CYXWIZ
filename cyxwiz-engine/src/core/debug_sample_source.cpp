@@ -162,8 +162,7 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
             taken.label_policy = labels;
             return taken;
         }
-        if (const auto* found = registry.GetAudioDatasetEntry(config.dataset_name)) {
-            const DataRegistry::AudioDatasetEntry entry = *found;  // a copy: the registry may reload
+        if (const auto entry = registry.CopyAudioDatasetEntry(config.dataset_name)) {
             if (!config.audio_preprocessing.has_feature_node) {
                 sample.unavailable = kAudioFeaturesMissingMessage;
                 return sample;
@@ -171,7 +170,7 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
             // The batcher training makes, one clip per batch; the model's
             // input follows its features, as it does for Train.
             std::shared_ptr<const LabelPolicy> labels;
-            auto batcher = MakeAudioTrainingBatcher(entry, config, 1, AudioTrainingSplit(config), &labels);
+            auto batcher = MakeAudioTrainingBatcher(*entry, config, 1, AudioTrainingSplit(config), &labels);
             if (batcher->GetNumSamples() == 0) {
                 sample.unavailable = "the audio dataset has no clips";
                 return sample;

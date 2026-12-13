@@ -317,7 +317,7 @@ void TestApply(const fs::path& root) {
               Has(*unusable, "a/empty.wav (the file is empty (0 bytes))"),
           "the Audit tab names them: " + (unusable == state->audit_issue_lines.end() ? std::string("no line") : *unusable));
     auto& registry = cyxwiz::DataRegistry::Instance();
-    const auto* entry = registry.GetAudioDatasetEntry("manifest_apply");
+    const auto entry = registry.CopyAudioDatasetEntry("manifest_apply");
     Check(entry && entry->manifest && Batcher(*entry)->GetNumSamples() == 4, "and the registered dataset trains");
     registry.UnregisterAudioDataset("manifest_apply");
 }

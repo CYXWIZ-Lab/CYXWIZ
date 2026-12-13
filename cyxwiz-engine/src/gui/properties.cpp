@@ -116,7 +116,7 @@ properties_truth::DatasetTruthFact BuildDatasetTruthFact(const MLNode& node) {
         return fact;
     }
 
-    if (const auto* audio = registry.GetAudioDatasetEntry(fact.dataset_name)) {
+    if (const auto audio = registry.CopyAudioDatasetEntry(fact.dataset_name)) {
         fact.found = true;
         fact.backing_store = "AudioDataset";
         fact.rows = audio->num_samples;

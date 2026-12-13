@@ -27,7 +27,7 @@ cyxwiz::TrainingRecipe GraphTrainingRecipe(cyxwiz::DataRegistry& registry,
                          image->num_images, image->num_classes);
             return cyxwiz::ImageTrainingRecipe(*image);
         }
-        if (const auto* audio = registry.GetAudioDatasetEntry(name)) {
+        if (const auto audio = registry.CopyAudioDatasetEntry(name)) {
             spdlog::info("GraphTrainingRecipe: audio training: dataset={}, {} samples, {} classes, feature_type={}",
                          name, audio->num_samples, audio->num_classes,
                          static_cast<int>(run.audio_preprocessing.feature_type));
