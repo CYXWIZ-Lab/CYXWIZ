@@ -4755,9 +4755,9 @@ std::vector<ParameterDefinition> AudioFeatureParameters(gui::NodeType type) {
     if (mel) {
         parameters.push_back({"n_mels", "int", "128",
             mfcc ? "Mel bands each frame is summed into before the DCT. More than N FFT can tell apart leaves bands "
-                   "without a frequency (Compile warns)"
+                   "without a frequency, and Compile warns"
                  : "Mel bands each frame is summed into: the model's inputs per frame. More than N FFT can tell apart "
-                   "leaves bands without a frequency (Compile warns)",
+                   "leaves bands without a frequency, and Compile warns",
             {}, ">0", "N Mels", bands});
         parameters.push_back({"fmin", "float", "0", "The lowest band's lower edge in Hz", {}, ">=0", "F min (Hz)", bands});
         parameters.push_back({"fmax", "float", "0",
@@ -4771,7 +4771,7 @@ std::vector<ParameterDefinition> AudioFeatureParameters(gui::NodeType type) {
         parameters.push_back(std::move(scale));
         ParameterDefinition norm{"mel_norm", "enum", "none",
             "None: every band's filter peaks at 1. Slaney: each is divided by its width in Hz, so wide bands do not "
-            "weigh more (librosa's default)",
+            "weigh more; librosa's default",
             {"none", "slaney"}, "", "Mel norm", bands};
         norm.enum_labels = {"None", "Slaney"};
         parameters.push_back(std::move(norm));
