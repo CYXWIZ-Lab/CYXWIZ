@@ -3434,8 +3434,8 @@ void TrainingExecutor::LogFirstBatchSample(const Batch& batch, const Tensor& pre
         const double density = cells > 0.0
             ? static_cast<double>(sparse.values.size()) / cells
             : 0.0;
-        spdlog::info(
-            "DEBUG Arrow: Sparse CSR input rows={}, features={}, "
+        spdlog::debug(
+            "First batch: Sparse CSR input rows={}, features={}, "
             "nnz={}, density={:.6f}",
             sparse.rows,
             sparse.columns,
@@ -3453,8 +3453,8 @@ void TrainingExecutor::LogFirstBatchSample(const Batch& batch, const Tensor& pre
                 min_input = std::min(min_input, input_data[i]);
                 max_input = std::max(max_input, input_data[i]);
             }
-            spdlog::info(
-                "DEBUG Arrow: Input data range: [{:.4f}, {:.4f}]",
+            spdlog::debug(
+                "First batch: Input data range: [{:.4f}, {:.4f}]",
                 min_input,
                 max_input);
         }
@@ -3464,7 +3464,7 @@ void TrainingExecutor::LogFirstBatchSample(const Batch& batch, const Tensor& pre
     const auto& label_shape = batch.labels.Shape();
     std::string shape_str;
     for (auto d : label_shape) shape_str += std::to_string(d) + " ";
-    spdlog::info("DEBUG Arrow: Label shape: [{}], output_size={}", shape_str, config_.output_size);
+    spdlog::debug("First batch: Label shape: [{}], output_size={}", shape_str, config_.output_size);
 
     size_t label_count = 0;
     if (!label_shape.empty()) {
@@ -3492,16 +3492,16 @@ void TrainingExecutor::LogFirstBatchSample(const Batch& batch, const Tensor& pre
             }
         }
         label_str += "]";
-        spdlog::info("DEBUG Arrow: First label values: {}", label_str);
+        spdlog::debug("First batch: First label values: {}", label_str);
     } else {
-        spdlog::error("DEBUG Arrow: Labels tensor is empty or invalid!");
+        spdlog::error("First batch: the labels tensor is empty or invalid");
     }
 
     // Debug predictions
     const auto& pred_shape = predictions.Shape();
     std::string pred_shape_str;
     for (auto d : pred_shape) pred_shape_str += std::to_string(d) + " ";
-    spdlog::info("DEBUG Arrow: Predictions shape: [{}]", pred_shape_str);
+    spdlog::debug("First batch: Predictions shape: [{}]", pred_shape_str);
 }
 
 } // namespace cyxwiz
