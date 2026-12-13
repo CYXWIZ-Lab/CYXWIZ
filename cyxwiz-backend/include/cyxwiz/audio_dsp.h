@@ -33,9 +33,9 @@ namespace cyxwiz {
 // Bins 0 .. n/2 of the discrete Fourier transform of real signals along
 // dimension 0 (each column one signal), unnormalised: torch.fft.rfft /
 // numpy.fft.rfft. Complex float32 for a float32 signal. Every length on every
-// backend: ArrayFire's own real FFT where it plans the length, otherwise the
-// full transform of DeviceFft (Bluestein's algorithm on OpenCL for lengths
-// with a prime factor above 7) and its first n/2 + 1 bins.
+// backend, and a column's result never depends on the others: ArrayFire's own
+// real FFT where it keeps the columns apart, otherwise the first n/2 + 1 bins of
+// the full transform.
 CYXWIZ_API af::array DeviceRfft(const af::array& signals);
 
 namespace audio {

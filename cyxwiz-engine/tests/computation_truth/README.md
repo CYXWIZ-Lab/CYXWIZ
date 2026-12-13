@@ -238,8 +238,9 @@ then `check_oracle_fixtures.py . --update resume_pytorch.json`.
 
 - `torch.stft`: periodic Hann, Hamming and rectangular windows; reflect,
   constant and replicate padding; center off; `win_length < n_fft`; n_fft 400,
-  257 (a prime: Bluestein's algorithm on OpenCL) and 375 (odd, ArrayFire's own
-  real FFT). The edge frames of the reflect case are reported on their own.
+  257 (a prime: Bluestein's algorithm on OpenCL) and 375 (odd). The edge frames
+  of the reflect case are reported on their own. A silent column beside loud
+  ones is exactly zero at four lengths (`DeviceRfft`).
 - `melscale_fbanks` (htk / slaney scale x none / slaney norm), with the number
   of all-zero filters (torchaudio has one at n_fft 512, 128 mels, 16 kHz; none
   at 400 / 80); `create_dct(norm="ortho")`.

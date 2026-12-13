@@ -214,6 +214,19 @@ int Run() {
         }
     }
 
+    // A column's transform is its own: silence beside loud signals is exactly
+    // zero, as in torch (the real transforms of clFFT, and of cuFFT at odd
+    // lengths, left 1e-7 to 1e-6 of the neighbour).
+    for (const int length : {64, 257, 375, 400}) {
+        const af::array loud = af::randu(length, 9) - 0.5f;
+        const af::array silent = af::constant(0.0f, length, 9, f32);
+        const af::array mixed = af::moddims(af::join(0, loud, silent), length, 18);  // loud, silent, loud, ...
+        const af::array bins = af::abs(cyxwiz::DeviceRfft(mixed));
+        const float leaked = af::max<float>(bins(af::span, af::seq(1, 17, 2)));
+        std::printf("  silent columns of length %-4d beside loud ones %16s largest magnitude %.1e\n", length, "", leaked);
+        Expect(leaked == 0.0f, "length " + std::to_string(length) + ": a silent column holds " + std::to_string(leaked));
+    }
+
     std::cout << "melscale_fbanks\n";
     for (const auto& c : cases.at("melscale_fbanks")) {
         const auto spec = SpecOf(c, rate);
