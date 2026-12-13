@@ -238,6 +238,8 @@ set(ENGINE_SOURCES
     src/core/word_embeddings_presentation.cpp
     src/core/audio_clip_list.cpp
     src/core/audio_dataset_batcher.cpp
+    src/core/audio_manifest.cpp
+    src/core/project_cache_dir.cpp
     src/core/waveform_batch.cpp
     src/core/worker_pool.cpp
     src/core/text_arrow_adapter.cpp
@@ -5743,6 +5745,14 @@ target_link_libraries(test_audio_ingress PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_ingress PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_ingress)
 
+# ===== Test: the audio manifest: unusable recordings, changed files, one class order, the kept check (TOFIX251 251.4) =====
+add_executable(test_audio_manifest
+    tests/test_audio_manifest.cpp
+)
+target_link_libraries(test_audio_manifest PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_audio_manifest PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_audio_manifest)
+
 # ===== Test: class weights in the run's label policy for every kind of data, against PyTorch (TOFIX242 2.4c) =====
 add_executable(test_class_weights
     tests/test_class_weights.cpp
@@ -9076,6 +9086,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_prefetch_batcher_forwarding
     test_modality_batcher_drop_last
     test_audio_ingress
+    test_audio_manifest
     test_audio_wired_roles
     test_class_weights
     test_role_transform

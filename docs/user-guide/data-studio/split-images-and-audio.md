@@ -98,7 +98,9 @@ the compile refuses it, since the model's outputs would not line up.
 ## Audio
 
 An audio dataset (a folder of class folders) splits the same way, with the
-same three parts, the same settings and the same rule. Its test part is
+same three parts, the same settings and the same rule. Recordings that cannot
+be used are taken out first (see [Train on
+audio](../training/audio.md#see-what-was-left-out)). Its test part is
 scored at the end of training as for images. A loaded audio Data Input
 wired into the Data Split's Validation or Test input is that part whole,
 with the same features. Training refuses it, saying why, when its classes

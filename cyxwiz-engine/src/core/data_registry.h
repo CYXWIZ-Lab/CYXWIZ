@@ -33,6 +33,7 @@ namespace cyxwiz {
 
 // Forward declarations
 class DatasetHandle;
+struct AudioManifest;
 struct DatasetCatalogItem;
 
 /** Immutable snapshot used by debugger and Properties-panel consumers. */
@@ -393,9 +394,9 @@ public:
 
     // --- Audio dataset registry (Phase 2) ---
     // Same lightweight-metadata pattern as images: only the loading
-    // settings. AudioDatasetBatcher decodes the clips per batch at training
-    // time and makes the features of the graph's Spectrogram / MelSpectrogram
-    // / MFCC node, so registration just records what's there.
+    // settings and the manifest of the recordings. AudioDatasetBatcher decodes
+    // them per batch at training time and makes the features of the graph's
+    // Spectrogram / MelSpectrogram / MFCC node.
     struct AudioDatasetEntry {
         std::filesystem::path folder_path;
         bool labeled_subdirs = true;     // false = flat directory, no labels
@@ -411,8 +412,11 @@ public:
         int target_sr = 16000;           // resample to this rate (mono)
         float max_duration = 5.0f;       // seconds; pad/truncate to this length
 
-        // Populated by the dialog after a directory scan
-        size_t num_samples = 0;
+        // Filled by LoadAudioManifest (audio_manifest.h): one row per
+        // recording, the usable ones and the classes. Training reads only
+        // an entry that has it.
+        std::shared_ptr<const AudioManifest> manifest;
+        size_t num_samples = 0;  // usable recordings
         size_t num_classes = 0;
         std::vector<std::string> class_names;
     };

@@ -30,6 +30,18 @@ struct CYXWIZ_API AudioData {
 };
 
 /**
+ * What an audio file holds, found by decoding all of it
+ */
+struct CYXWIZ_API AudioFileFacts {
+    int sample_rate = 0;              // Hz
+    int channels = 0;
+    int64_t frames = 0;               // decoded (not the header's claim)
+    double rms = 0.0;                 // of the channels' average; 0: only silence
+    bool valid = false;
+    std::string error_message;        // why the file cannot be used, without its name
+};
+
+/**
  * Spectrogram configuration
  */
 struct CYXWIZ_API SpectrogramConfig {
@@ -96,6 +108,15 @@ public:
      */
     static AudioData ReadAudio(const std::filesystem::path& filepath, int64_t first_frame = 0,
                                int64_t samples = 0, int sample_rate = 0);
+
+    /**
+     * Decode a whole file, a block at a time (none of it is kept), and say
+     * what it holds. Invalid, with the reason: a file that cannot be opened or
+     * decoded to its end, is empty, holds samples that are not finite, or
+     * holds another number of frames than its header says (an MP3's header
+     * says none).
+     */
+    static AudioFileFacts CheckAudio(const std::filesystem::path& filepath);
 
     /**
      * Load a whole audio file: ReadAudio, then Resample

@@ -18,6 +18,7 @@
 #include "../src/core/audio_clip_list.h"
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/audio_formats.h"
+#include "../src/core/audio_manifest.h"
 #include "../src/core/path_text.h"
 #include "../src/core/training_trace_collector.h"
 #include "../src/core/waveform_batch.h"
@@ -114,6 +115,17 @@ cyxwiz::DataRegistry::AudioDatasetEntry Entry(const fs::path& folder, int rate, 
     return entry;
 }
 
+cyxwiz::DataRegistry::AudioDatasetEntry Loaded(const fs::path& folder, int rate, float seconds) {
+    auto entry = Entry(folder, rate, seconds);
+    cyxwiz::LoadAudioManifest(entry);
+    return entry;
+}
+
+size_t UsableClips(const cyxwiz::AudioClipList& list) {
+    return static_cast<size_t>(std::count_if(list.clips.begin(), list.clips.end(),
+                                             [](const cyxwiz::AudioClip& clip) { return clip.unusable.empty(); }));
+}
+
 cyxwiz::AudioPreprocessingConfig SmallSpectrogram() {
     cyxwiz::AudioPreprocessingConfig config;
     config.has_feature_node = true;
@@ -201,19 +213,25 @@ void TestFormats(const fs::path& root) {
         WriteAudio(file, format_of(format.extension), 48000, Tone(48000, 1000.0, 48000));
         csv << "all/clip_" << ext.substr(1) << ext << ",x\n";
         const AudioData clip = AudioProcessing::ReadAudio(file);
+        const cyxwiz::AudioFileFacts facts = AudioProcessing::CheckAudio(file);
         double power = 0.0;
         for (const float v : clip.samples) power += static_cast<double>(v) * v;
         const double rms = clip.samples.empty() ? 0.0 : std::sqrt(power / static_cast<double>(clip.samples.size()));
         Check(clip.valid && std::fabs(rms - 0.4 / std::sqrt(2.0)) < 0.02 && clip.samples.size() >= 47000,
               ext + " is decoded: " + std::to_string(clip.samples.size()) + " samples, RMS " + std::to_string(rms) + " " +
                   clip.error_message);
+        Check(facts.valid && facts.frames == static_cast<int64_t>(clip.samples.size()) && facts.sample_rate == 48000 &&
+                  facts.channels == 1 && std::fabs(facts.rms - rms) < 1e-6,
+              ext + " passes the whole-file check with those frames and that level " + facts.error_message);
     }
     csv.close();
     const auto by_folder = cyxwiz::ListAudioClips(Entry(folder, 48000, 1.0f));
     const auto by_csv = cyxwiz::ListAudioClips(Entry(folder, 48000, 1.0f, root / "formats.csv"));
-    Check(by_folder.files.size() == read && by_csv.files.size() == read,
+    Check(UsableClips(by_folder) == read && UsableClips(by_csv) == read &&
+              by_folder.clips.size() == cyxwiz::audio_formats::kFormats.size(),
           "class folders and a labels CSV list the same " + std::to_string(read) + " files (" +
-              std::to_string(by_folder.files.size()) + ", " + std::to_string(by_csv.files.size()) + ")");
+              std::to_string(UsableClips(by_folder)) + ", " + std::to_string(UsableClips(by_csv)) +
+              "); the types that are not read are listed as unusable");
     const auto scan = gui::data_input::ScanFolder(cyxwiz::PathText(folder));
     Check(scan.kind == gui::data_input::FolderKind::Audio &&
               scan.files == static_cast<int>(cyxwiz::audio_formats::kFormats.size()),
@@ -230,11 +248,10 @@ void TestUnicodeNames(const fs::path& root) {
     WriteAudio(folder / fs::path(u8"\u65e5\u672c\u8a9e") / fs::path(u8"\u4e00.wav"), kWav, 8000, tone);
     const auto list = cyxwiz::ListAudioClips(Entry(folder, 8000, 0.25f));
     const std::vector<std::string> classes = {cyxwiz::PathText(fs::path(u8"donn\u00e9es")), cyxwiz::PathText(fs::path(u8"\u65e5\u672c\u8a9e"))};
-    Check(list.files.size() == 2 && list.class_names == classes, "a Japanese folder's classes are listed in UTF-8");
-    cyxwiz::AudioDatasetBatcher batcher(Entry(folder, 8000, 0.25f), SmallSpectrogram(), 2, kAllTrain, false, 0, 1);
+    Check(list.clips.size() == 2 && list.class_names == classes, "a Japanese folder's classes are listed in UTF-8");
+    cyxwiz::AudioDatasetBatcher batcher(Loaded(folder, 8000, 0.25f), SmallSpectrogram(), 2, kAllTrain, false, 0, 1);
     batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
-    Check(batcher.GetNextBatch().size == 2 && batcher.LoadError().empty(),
-          "both clips reach a batch (" + batcher.LoadError() + ")");
+    Check(batcher.GetNextBatch().size == 2, "both clips reach a batch");
     Check(batcher.SourceSampleName(1) == cyxwiz::PathText(fs::path(u8"\u4e00.wav")), "a clip's name is UTF-8");
     {
         std::ofstream csv(root / "unicode.csv", std::ios::binary);
@@ -242,7 +259,7 @@ void TestUnicodeNames(const fs::path& root) {
             << cyxwiz::PathText(fs::path(u8"\u4e00")) << ",y\n";
     }
     const auto by_csv = cyxwiz::ListAudioClips(Entry(folder, 8000, 0.25f, root / "unicode.csv"));
-    Check(by_csv.files.size() == 2, "a UTF-8 labels CSV names them, by path and by bare name");
+    Check(UsableClips(by_csv) == 2, "a UTF-8 labels CSV names them, by path and by bare name");
     // The GUI's folder field and file dialogs give UTF-8 text.
     Check(cyxwiz::PathFromText(cyxwiz::PathText(folder)) == folder &&
               gui::data_input::ScanFolder(cyxwiz::PathText(folder)).files == 2,
@@ -268,8 +285,8 @@ void TestCsvNames(const fs::path& root) {
     const auto named = list("speakerA/0001.wav,x\nspeakerB/0001.wav,y\n0001.wav,x\nspeakerA/0001,y\n0002,x\nmissing.wav,x\n");
     const std::vector<fs::path> expected = {folder / "speakerA/0001.wav", folder / "speakerB/0001.wav", folder / "0001.wav",
                                             folder / "speakerA/0001.wav", folder / "speakerB/0002.wav"};
-    bool same = named.files.size() == expected.size();
-    for (size_t i = 0; same && i < expected.size(); ++i) same = fs::equivalent(named.files[i], expected[i]);
+    bool same = UsableClips(named) == expected.size();  // missing.wav is the sixth row, unusable
+    for (size_t i = 0; same && i < expected.size(); ++i) same = fs::equivalent(named.clips[i].path, expected[i]);
     Check(same, "rows resolve relative to the folder first, then without the extension, then by a name one file has");
     for (const auto& [row, first, second] :
          {std::tuple{"speakerB/0003,x\n", "speakerB/0003.wav", "speakerB/0003.flac"}, {"0003,x\n", "speakerB/0003.flac", "speakerB/0003.wav"}}) {
@@ -387,7 +404,7 @@ void TestBatcherWorkers(const fs::path& root) {
                    Tone(1500 + static_cast<size_t>(i) * 90, 200.0 + 60.0 * i, 8000));
     std::vector<float> first;
     for (const int workers : {0, 1, 8}) {
-        cyxwiz::AudioDatasetBatcher batcher(Entry(folder, 8000, 0.25f), SmallSpectrogram(), 12, kAllTrain, false, workers, 1);
+        cyxwiz::AudioDatasetBatcher batcher(Loaded(folder, 8000, 0.25f), SmallSpectrogram(), 12, kAllTrain, false, workers, 1);
         batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         const auto batch = batcher.GetNextBatch();
         const float* v = batch.data.ReadData<float>();

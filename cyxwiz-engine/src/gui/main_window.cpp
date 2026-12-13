@@ -129,6 +129,7 @@
 #include "../core/engine_config.h"
 #include "../core/project_session.h"
 #include "../core/cache_prune.h"
+#include "../core/project_cache_dir.h"
 #include "../core/data_budget.h"
 #include "../core/data_registry.h"
 #include "../core/arrow_dataset.h"
@@ -6308,7 +6309,7 @@ void MainWindow::OnProjectOpened(const std::string& project_root) {
     if (console_) console_->SetProjectRoot(project_root);
     // Saved query results (dashboards) live in the project.
     cyxwiz::SessionQueryService::Instance().SetProjectRoot(project_root);
-    cyxwiz::SetImageCacheProjectRoot(project_root);
+    cyxwiz::SetProjectCacheRoot(project_root);
     // DuckDB spills sorts, joins and group-bys into the project (TOFIX154).
     cyxwiz::SetDataSpillDirectory((std::filesystem::path(project_root) / "cache" / "duckdb_tmp").string());
     // The project's prepared-data caches: older than 30 days, then the oldest
@@ -6339,7 +6340,7 @@ void MainWindow::OnProjectOpened(const std::string& project_root) {
 void MainWindow::OnProjectClosed(const std::string& project_root) {
     spdlog::info("Project closed: {}", project_root);
     cyxwiz::SessionQueryService::Instance().SetProjectRoot("");
-    cyxwiz::SetImageCacheProjectRoot("");
+    cyxwiz::SetProjectCacheRoot("");
     cyxwiz::SetDataSpillDirectory("");
 
     // A pipeline run writes into the closed project's artifact/export paths;

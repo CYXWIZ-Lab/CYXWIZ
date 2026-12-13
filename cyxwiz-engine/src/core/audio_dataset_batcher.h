@@ -4,7 +4,7 @@
 #include "sample_split.h"
 #include "data_registry.h"
 #include "graph_compiler.h"
-#include "audio_clip_list.h"
+#include "audio_manifest.h"
 #include "worker_pool.h"
 #include <cyxwiz/audio_processing.h>
 #include <cstdint>
@@ -12,7 +12,6 @@
 #include <memory>
 #include <optional>
 #include <random>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -24,9 +23,9 @@ inline constexpr const char* kAudioFeaturesMissingMessage =
 /**
  * AudioDatasetBatcher — IBatcher implementation for audio datasets.
  *
- * Lists the entry's clips (ListAudioClips) and, per batch, decodes the part
- * of each clip the set's length needs on a pool of threads kept for the run,
- * makes one WaveformBatch of them (one upload, resampled on the device) and
+ * Reads the usable rows of the entry's manifest (audio_manifest.h): a row id
+ * is the manifest's row number. Per batch it decodes the part of each clip the
+ * set's length needs on a pool of threads kept for the run, makes one WaveformBatch of them (one upload, resampled on the device) and
  * computes the graph's feature node on it. The output tensor shape is:
  *
  *   default:  [batch_size, feature_rows, feature_cols]    (3D)
@@ -45,8 +44,10 @@ class AudioDatasetBatcher : public IBatcher {
 public:
     // The entry gives the loading settings; preprocess_config (filled by the
     // Spectrogram/MelSpectrogram/MFCC/AudioAugmentation extractors in
-    // GraphCompiler) gives the features. Without a feature node the batcher
-    // refuses: it holds no clips and GetNumSamples() is 0.
+    // GraphCompiler) gives the features. Throws, naming what is wrong:
+    // without a feature node, for an entry without a manifest, and when the
+    // files are no longer those the manifest was made from (the first change
+    // named).
     AudioDatasetBatcher(const DataRegistry::AudioDatasetEntry& entry,
                         const AudioPreprocessingConfig& preprocess_config,
                         int batch_size,
@@ -89,9 +90,6 @@ public:
 
     // Audio-specific accessors
     int GetFeatureRows() const { return feature_rows_; }
-    // Why the clips could not be loaded (empty when they were), e.g. no
-    // audio decoder in this build; the refusal shows it (TOFIX223 0.12).
-    const std::string& LoadError() const { return load_error_; }
     int GetFeatureCols() const { return feature_cols_; }
     // The clips in a part (Train, Val or Test), whatever the current phase.
     size_t SamplesIn(BatcherPhase phase) const { return Part(phase).size(); }
@@ -104,13 +102,12 @@ private:
     // These clips as one batch: the features, per-clip z-score, Normalize and
     // the label form; augmented when `augment`.
     Batch AssembleBatch(const size_t* indices, size_t n, bool augment);
-    // The part of the file the set's clip length reads; invalid with the
-    // reason when training cannot use it.
-    AudioData ReadClip(const std::filesystem::path& file) const;
+    // The part of the recording the set's clip length reads.
+    AudioData ReadClip(size_t row) const;
     AudioData Augment(AudioData clip, int64_t row) const;
 
-    AudioClipList clips_;
-    std::string load_error_;
+    std::filesystem::path folder_;
+    std::shared_ptr<const AudioManifest> manifest_;
 
     int batch_size_;
     bool shuffle_;
@@ -122,7 +119,6 @@ private:
     int64_t clip_samples_ = 0;                // every clip cut or padded to this many samples
     AudioPreprocessingConfig preprocessing_;  // the graph's feature and augmentation nodes
     uint32_t augmentation_seed_ = 0;
-    std::set<size_t> left_out_;               // clips a batch left out, each logged once
 
     int feature_rows_ = 0;  // n_fft/2+1, n_mels, or n_mfcc
     int feature_cols_ = 0;  // time frames

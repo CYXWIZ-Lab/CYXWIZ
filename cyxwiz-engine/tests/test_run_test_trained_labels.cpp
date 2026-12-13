@@ -20,6 +20,8 @@
 // before.
 
 #include "oracle/training_oracle_test.h"
+#include "../src/core/audio_manifest.h"
+#include "../src/core/project_cache_dir.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/data_registry.h"
@@ -465,7 +467,7 @@ void TestImagesAndAudio(const fs::path& work, const json& fixture) {
             WriteBmp(root / "class_a" / ("a" + std::to_string(i) + ".bmp"), 200, static_cast<uint8_t>(i * 20), 0);
         for (int i = 0; i < 2; ++i)
             WriteBmp(root / "class_b" / ("b" + std::to_string(i) + ".bmp"), 0, static_cast<uint8_t>(40 + i * 30), 200);
-        cyxwiz::SetImageCacheProjectRoot((work / "project").string());
+        cyxwiz::SetProjectCacheRoot((work / "project").string());
         cyxwiz::DataRegistry::ImageDatasetEntry entry;
         entry.folder_path = root.string();
         entry.layout = 0;
@@ -503,9 +505,7 @@ void TestImagesAndAudio(const fs::path& work, const json& fixture) {
         entry.labeled_subdirs = true;
         entry.target_sr = 8000;
         entry.max_duration = 0.016f;
-        entry.num_samples = 12;
-        entry.num_classes = 2;
-        entry.class_names = {"class_a", "class_b"};
+        cyxwiz::LoadAudioManifest(entry);
 
         auto config = MediaConfig(work, "audio");
         config.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;

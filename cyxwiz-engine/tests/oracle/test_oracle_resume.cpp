@@ -31,6 +31,7 @@
 #include "training_oracle_test.h"
 #include "../role_transform_test_util.h"
 #include "train_oracle_support.h"
+#include "../../src/core/audio_manifest.h"
 #include "../../src/core/arrow_dataset.h"
 #include "../../src/core/audio_dataset_batcher.h"
 #include "../../src/core/data_registry.h"
@@ -697,8 +698,7 @@ void RunAudio() {
     entry.labeled_subdirs = true;
     entry.target_sr = f.at("sample_rate").get<int>();
     entry.max_duration = f.at("seconds").get<float>();
-    entry.num_samples = f.at("rows").get<int>();
-    entry.num_classes = f.at("classes").get<int>();
+    cyxwiz::LoadAudioManifest(entry);
     cyxwiz::AudioPreprocessingConfig preprocessing;
     preprocessing.has_feature_node = true;
     preprocessing.feature_type = cyxwiz::AudioFeatureType::Spectrogram;

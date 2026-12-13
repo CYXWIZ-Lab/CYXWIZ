@@ -24,11 +24,6 @@
 
 namespace cyxwiz {
 
-// Where image caches live: <project>/cache/<kind> with a project open, the
-// system temp folder's cyxwiz/<kind> without one ("quality", "images").
-void SetImageCacheProjectRoot(const std::string& root);
-std::filesystem::path ImageCacheDir(const std::string& kind);
-
 // The files of an image Data Input in dataset order, with their labels and
 // class names; no pixels are read.
 struct ImageSetListing {

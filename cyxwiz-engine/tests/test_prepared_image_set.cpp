@@ -4,6 +4,7 @@
 // labels CSV) with grey, RGBA, 16-bit, JPEG and unreadable files; no
 // example dataset.
 
+#include "../src/core/project_cache_dir.h"
 #include "../src/core/image_channel_stats.h"
 #include "role_transform_test_util.h"
 #include "../src/core/image_dataset_batcher.h"
@@ -570,7 +571,7 @@ int main() {
     const fs::path root = fs::temp_directory_path() / "cyxwiz_test_prepared_image_set";
     std::error_code ec;
     fs::remove_all(root, ec);
-    SetImageCacheProjectRoot((root / "project").string());
+    SetProjectCacheRoot((root / "project").string());
 
     // Class folders: a = colour PNG, grey PNG, unreadable; b = RGBA PNG, 16-bit PNG, JPEG.
     const fs::path folder = root / "folders";
@@ -627,7 +628,7 @@ int main() {
     CheckOpenCvSteps(folders);
     CheckChangesAndStops(folder, folders);
 
-    SetImageCacheProjectRoot("");
+    SetProjectCacheRoot("");
     fs::remove_all(root, ec);
     std::cout << "test_prepared_image_set: all checks passed\n";
     return 0;

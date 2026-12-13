@@ -54,9 +54,12 @@ class names can use any language's letters.
    shorter one is padded with silence. Only the part that is used is read
    from the file, so a folder of hour-long recordings costs no more memory
    than one of short clips.
-6. Select **OK**.
+6. Select **OK**. Every recording is decoded once, to find out whether it can
+   be used, and the dialog says how many it loaded and how many it leaves
+   out. Applying the same files again decodes none of them.
 
-Several channels are averaged into one.
+Several channels are averaged into one. The classes are numbered in the order
+of their names (`2` before `10`), the same for class folders and a labels CSV.
 
 Next, add a **Mel Spectrogram**, **Spectrogram** or **MFCC** node after the
 Data Loader: it turns the sound into the features the model reads. A compile
@@ -77,7 +80,32 @@ A row names its file in one of these ways, tried in this order:
    the folder: `0001.wav`.
 
 A name that fits several files is refused, so a label never goes to the
-wrong recording.
+wrong recording. A row whose file is not there, or without a name or a
+label, is left out and counted.
+
+## See what was left out
+
+A recording is left out of training, validation and test when it cannot be
+decoded to its end, is empty, holds fewer frames than its header says, holds
+values that are not numbers, is of a type that is not read (M4A, AAC, WMA),
+or is at a rate that cannot be taken to the sample rate.
+
+1. In the Data Input dialog, open **Audit**.
+2. Read **unusable_audio_files**: how many recordings are left out, and the
+   first five with the reason. The log lists all of them at Debug level.
+
+They are taken out before the Data Split, so the parts and the batches keep
+their sizes. A class without one usable recording is refused.
+
+**silent_audio_files** counts the recordings that hold only silence, or
+almost (below -60 dBFS). Silence is data: they are used as they are.
+
+## Change the recordings
+
+Training reads the recordings as they were when you applied the Data Input.
+When a file or a class folder was added, removed or changed since, or a label
+in the CSV, **Train** and **Run Test** stop and name the change: open the
+**Data Input** and select **Apply**.
 
 ## Decode faster
 
@@ -95,9 +123,14 @@ the audio folder in the CSV.
 the dialog is not in the CSV. The message lists the columns it has. Clear
 the field to have the column found by name.
 
-**"no audio file the Engine reads"**: the folder holds none of the types in
-the table, or holds its recordings directly while **Labels from** is **Class
-folders**.
+**"the recordings in '...' are not those that were loaded"**: see [Change the
+recordings](#change-the-recordings).
+
+**"none of the ... recordings can be used"**: every file failed the check. The
+message gives the first one's reason.
+
+**"no audio file"**: the folder holds none of the types in the table, or
+holds its recordings directly while **Labels from** is **Class folders**.
 
 **"needs a filter of ... values"**: the clip's rate and the sample rate
 share only a small common divisor (44,100 and 16,001 Hz). Set a usual sample

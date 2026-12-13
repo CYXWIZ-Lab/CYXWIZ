@@ -147,8 +147,7 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                 return nullptr;
             }
             if (batcher->GetNumSamples() == 0) {
-                error = "the audio dataset has 0 samples";
-                if (!batcher->LoadError().empty()) error += ": " + batcher->LoadError();
+                error = "the Data Split leaves no recordings to train on";
                 return nullptr;
             }
 
@@ -175,11 +174,16 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                 const std::string part = dev ? "validation" : "test";
                 const auto entry = WiredAudioEntry(*role, part, audio_entry, error);
                 if (!entry) return nullptr;
-                auto set = MakeAudioTrainingBatcher(*entry, config, batch_size,
-                                                    SampleSplitSettings{0.0f, dev ? 1.0f : 0.0f, dev ? 0.0f : 1.0f,
-                                                                        false,
-                                                                        static_cast<uint32_t>(config.split_seed)},
-                                                    labels ? &labels : nullptr);
+                std::shared_ptr<AudioDatasetBatcher> set;
+                try {
+                    set = MakeAudioTrainingBatcher(*entry, config, batch_size,
+                                                   SampleSplitSettings{0.0f, dev ? 1.0f : 0.0f, dev ? 0.0f : 1.0f, false,
+                                                                       static_cast<uint32_t>(config.split_seed)},
+                                                   labels ? &labels : nullptr);
+                } catch (const std::exception& e) {
+                    error = "'" + role->dataset_name + "' (wired as " + part + "): " + e.what();
+                    return nullptr;
+                }
                 if (set->SamplesIn(dev ? BatcherPhase::Val : BatcherPhase::Test) == 0) {
                     error = "'" + role->dataset_name + "' (wired as " + part + ") has no clips";
                     return nullptr;
@@ -243,7 +247,6 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             if (batcher->SamplesIn(BatcherPhase::Test) == 0) {
                 std::string error = whole ? "'" + wired.dataset_name + "' (wired as test) has no clips"
                                           : "no test clips: the Data Split's Test ratio is 0 and no Test Dataset is wired";
-                if (!batcher->LoadError().empty()) error += ": " + batcher->LoadError();
                 throw std::runtime_error(error);
             }
             ApplyAudioInputShape(*batcher, config);

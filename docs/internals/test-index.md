@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 438 | 299 |
+| Engine tests | 439 | 300 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 9 modules | see below |
@@ -332,7 +332,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_metric_learning_inference_outputs` | Checks `core/metric_learning_inference_outputs.h` *(no description in the source yet)* | no |
 | `test_metric_learning_metrics` | Checks `core/metric_learning_metrics.h` *(no description in the source yet)* | yes |
 | `test_ml_readiness` | Data Studio's ML readiness. | yes |
-| `test_modality_batcher_drop_last` | Checks `core/audio_dataset_batcher.h` *(no description in the source yet)* | yes |
+| `test_modality_batcher_drop_last` | Checks `core/audio_manifest.h` *(no description in the source yet)* | yes |
 | `test_nas_mutation` | NAS mutations keep the graph connected: adding a layer splices it into the links that fed its target, removing one joins what fed it to what it fed. | no |
 | `test_nas_presentation` | Neural Architecture Search's presentation. | yes |
 | `test_one_batch_type` | One batch type for every kind of data. | yes |
@@ -367,6 +367,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_arrow_integration` | Tests the complete Data Studio foundation. | no |
 | `test_asset_preview` | Asset Browser light preview: file kinds, the bounded CSV / TSV / Parquet / text peek, the large-file row estimate and the summary line. | yes |
 | `test_audio_ingress` | Audio from files to the batch's waveforms. | yes |
+| `test_audio_manifest` | The audio manifest (audio_manifest.h): what an audio Data Input holds, decided once when it is applied. | yes |
 | `test_audio_wired_roles` | An audio Validation / Test dataset wired to the Data Split, as training and Run Test read it. | yes |
 | `test_cache_prune` | The prepared-data caches' rule. | yes |
 | `test_cloud_job_datasets` | The Engine's side of a CyxCloud dataset in a remote job. | yes |

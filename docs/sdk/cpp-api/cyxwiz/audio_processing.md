@@ -35,6 +35,19 @@ Raw audio data in memory
 - `bool valid = false`
 - `std::string error_message`
 
+## AudioFileFacts
+
+`struct cyxwiz::AudioFileFacts`
+
+What an audio file holds, found by decoding all of it
+
+- `int sample_rate = 0`: Hz.
+- `int channels = 0`
+- `int64_t frames = 0`: decoded (not the header's claim)
+- `double rms = 0.0`: of the channels' average; 0: only silence
+- `bool valid = false`
+- `std::string error_message`: why the file cannot be used, without its name
+
 ## SpectrogramConfig
 
 `struct cyxwiz::SpectrogramConfig`
@@ -91,6 +104,8 @@ MFCC configuration
   - `filepath`: The file (a path, so any Unicode name)
 
   Returns: AudioData, at sample rate and original_sample_rate the file's; invalid, with the reason, when the file cannot be opened or decoded, or holds nothing at first_frame
+
+- `static AudioFileFacts CheckAudio(const std::filesystem::path& filepath)`: Decode a whole file, a block at a time (none of it is kept), and say what it holds. Invalid, with the reason: a file that cannot be opened or decoded to its end, is empty, holds samples that are not finite, or holds another number of frames than its header says (an MP3's header says none).
 
 - `static AudioData LoadAudio(const std::filesystem::path& filepath, int target_sr = 16000)`: Load a whole audio file: ReadAudio, then Resample
 

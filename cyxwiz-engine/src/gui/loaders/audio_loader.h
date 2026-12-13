@@ -9,8 +9,9 @@ namespace cyxwiz::loaders {
 //   true  — folder/<class>/*.wav (ClassSubdirs in the dialog)
 //   false — folder/*.wav + CSV with filename + label columns
 // The audio is decoded per batch at training time and its features made by the
-// graph's feature node (AudioDatasetBatcher); this loader lists the clips to
-// fill num_samples / num_classes and to report a layout that cannot load.
+// graph's feature node (AudioDatasetBatcher); this loader makes the manifest
+// (LoadAudioManifest: every recording checked once, the unusable ones counted)
+// and reports a layout that cannot load.
 class AudioLoader : public DataLoader {
 public:
     FileCategory Category() const override { return FileCategory::Audio; }

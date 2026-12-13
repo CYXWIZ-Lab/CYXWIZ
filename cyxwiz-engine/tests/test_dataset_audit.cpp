@@ -1,3 +1,4 @@
+#include "../src/core/audio_manifest.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/dataset_audit.h"
 #include "../src/core/image_utils.h"
@@ -305,33 +306,38 @@ void TestImageSampleAudit() {
     fs::remove_all(root, ec);
 }
 
-void TestAudioSampleAudit() {
+void TestAudioAudit() {
     const fs::path root = fs::temp_directory_path() / "cyxwiz_dataset_audit_audio_test";
-    const fs::path class_dir = root / "drone";
-
     std::error_code ec;
     fs::remove_all(root, ec);
-    fs::create_directories(class_dir);
-
-    WriteMonoWav16(class_dir / "signal.wav", {0, 12000, -12000, 6000, -6000}, 16000);
-    WriteMonoWav16(class_dir / "silent.wav", {0, 0, 0, 0, 0}, 16000);
+    fs::create_directories(root / "drone");
+    fs::create_directories(root / "noise");
+    fs::create_directories(root / "nothing");
+    WriteMonoWav16(root / "drone" / "signal.wav", {0, 12000, -12000, 6000, -6000}, 16000);
+    WriteMonoWav16(root / "drone" / "silent.wav", {0, 0, 0, 0, 0}, 16000);
+    WriteMonoWav16(root / "drone" / "quiet.wav", {1, -1, 1, -1, 1}, 16000);
+    std::ofstream(root / "drone" / "broken.wav") << "not a wave file";
 
     DataRegistry::AudioDatasetEntry entry;
-    entry.folder_path = root.string();
-    entry.labeled_subdirs = true;
-    entry.target_sr = 16000;
-    entry.num_samples = 2;
-    entry.num_classes = 1;
-    entry.class_names = {"drone"};
-
+    entry.folder_path = root;
+    LoadAudioManifest(entry);
     auto result = DatasetAudit::AuditAudio("audio", entry);
-    assert(result.HasWarnings());
-    assert(HasIssue(result, DatasetAuditSeverity::Warning, "low_energy_audio_samples") ||
-           HasIssue(result, DatasetAuditSeverity::Warning, "high_low_energy_audio_sample_ratio"));
-    assert(HasIssue(result, DatasetAuditSeverity::Error,
-                    "high_low_energy_audio_class_ratio"));
-    assert(FormattedIssuesContain(result, "drone/silent.wav") ||
-           FormattedIssuesContain(result, "drone\\silent.wav"));
+    assert(HasIssue(result, DatasetAuditSeverity::Warning, "unusable_audio_files"));
+    assert(FormattedIssuesContain(result, "1 of 4 recordings cannot be used"));
+    assert(FormattedIssuesContain(result, "drone/broken.wav (the file cannot be opened as audio"));
+    // Silence is data: named, and not a reason to refuse the class.
+    assert(HasIssue(result, DatasetAuditSeverity::Warning, "silent_audio_files"));
+    assert(FormattedIssuesContain(result, "2 of 4 recordings are silent (1 all zeros, 1 below -60 dBFS RMS)"));
+    assert(FormattedIssuesContain(result, "drone/silent.wav"));
+    assert(FormattedIssuesContain(result, "Class 'nothing' has no recordings."));
+    assert(!result.HasErrors());
+
+    // A class the model could never learn is refused.
+    std::ofstream(root / "noise" / "broken.wav") << "not a wave file";
+    LoadAudioManifest(entry);
+    result = DatasetAudit::AuditAudio("audio", entry);
+    assert(HasIssue(result, DatasetAuditSeverity::Error, "audio_class_without_recordings"));
+    assert(FormattedIssuesContain(result, "Class 'noise' has no recording that can be used (1 listed)."));
 
     fs::remove_all(root, ec);
 }
@@ -471,7 +477,7 @@ int main() {
     TestWideTabularAuditIsBounded();
     TestImageAudit();
     TestImageSampleAudit();
-    TestAudioSampleAudit();
+    TestAudioAudit();
     TestTextAudit();
     TestTextCsvSampleAudit();
     TestTextFolderSampleAudit();

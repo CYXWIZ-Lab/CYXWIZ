@@ -11,6 +11,8 @@
 // audio clips. Runs without class labels get no policy and train as before.
 
 #include "oracle/training_oracle_test.h"
+#include "../src/core/audio_manifest.h"
+#include "../src/core/project_cache_dir.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/data_registry.h"
@@ -440,7 +442,7 @@ void TestImagesAgainstPyTorch(const fs::path& work, const json& fixture) {
     for (int i = 0; i < 5; ++i)
         WriteBmp(root / "class_a" / ("a" + std::to_string(i) + ".bmp"), 200, static_cast<uint8_t>(i * 20), 0);
     WriteBmp(root / "class_b" / "b0.bmp", 0, 40, 200);
-    cyxwiz::SetImageCacheProjectRoot((work / "project").string());
+    cyxwiz::SetProjectCacheRoot((work / "project").string());
     cyxwiz::DataRegistry::ImageDatasetEntry entry;
     entry.folder_path = root.string();
     entry.layout = 0;
@@ -489,9 +491,7 @@ void TestAudioAgainstPyTorch(const fs::path& work, const json& fixture) {
     entry.labeled_subdirs = true;
     entry.target_sr = 8000;
     entry.max_duration = 0.016f;
-    entry.num_samples = 6;
-    entry.num_classes = 2;
-    entry.class_names = {"class_a", "class_b"};
+    cyxwiz::LoadAudioManifest(entry);
 
     auto config = MediaConfig(work, "five_to_one_audio");
     config.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;

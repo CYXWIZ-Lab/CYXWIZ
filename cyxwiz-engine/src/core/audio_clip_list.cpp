@@ -4,8 +4,6 @@
 #include "datasets/class_order.h"
 #include "path_text.h"
 
-#include <spdlog/spdlog.h>
-
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -59,8 +57,24 @@ void Trim(std::string& text) {
     text = text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
 }
 
-bool IsReadAudioFile(const fs::path& file) {
-    return audio_formats::IsReadExtension(PathText(file.extension()));
+// The clip of a file in the folder, with its size and write time as a file
+// opened now has them (a directory listing's can be older).
+AudioClip ClipOf(const fs::path& folder, fs::path file, int label) {
+    AudioClip clip;
+    const fs::path inside = file.lexically_relative(folder);
+    clip.name = GenericPathText(inside.empty() ? file : inside);  // empty: a CSV names a file on another drive
+    clip.label = label;
+    std::error_code size_error, time_error;
+    const auto bytes = fs::file_size(file, size_error);
+    const auto written = fs::last_write_time(file, time_error);
+    if (!size_error) clip.bytes = static_cast<uint64_t>(bytes);
+    if (!time_error) clip.modified = static_cast<int64_t>(written.time_since_epoch().count());
+    const auto* format = audio_formats::Find(PathText(file.extension()));
+    if (!format || !format->read)
+        clip.unusable = (format ? std::string(format->name) + " files are" : std::string("this type of file is")) +
+                        " not read (" + audio_formats::ReadFormatsText() + " are)";
+    clip.path = std::move(file);
+    return clip;
 }
 
 // Every audio file under `folder`, by its path inside it with "/" separators,
@@ -68,7 +82,7 @@ bool IsReadAudioFile(const fs::path& file) {
 std::vector<fs::path> AudioFilesUnder(const fs::path& folder) {
     std::vector<std::pair<std::string, fs::path>> found;
     for (const auto& entry : fs::recursive_directory_iterator(folder, fs::directory_options::skip_permission_denied))
-        if (entry.is_regular_file() && IsReadAudioFile(entry.path()))
+        if (entry.is_regular_file() && audio_formats::IsAudioExtension(PathText(entry.path().extension())))
             found.emplace_back(GenericPathText(entry.path().lexically_relative(folder)), entry.path());
     std::sort(found.begin(), found.end());
     std::vector<fs::path> files;
@@ -85,12 +99,9 @@ void ListClassFolders(const fs::path& folder, AudioClipList& list) {
     }
     for (const auto& [name, path] : folders) list.class_names.push_back(name);
     SortClassNames(list.class_names);
-    for (size_t c = 0; c < list.class_names.size(); ++c) {
-        for (auto& file : AudioFilesUnder(folders.at(list.class_names[c]))) {
-            list.files.push_back(std::move(file));
-            list.labels.push_back(static_cast<int>(c));
-        }
-    }
+    for (size_t c = 0; c < list.class_names.size(); ++c)
+        for (auto& file : AudioFilesUnder(folders.at(list.class_names[c])))
+            list.clips.push_back(ClipOf(folder, std::move(file), static_cast<int>(c)));
 }
 
 // The column `wanted` names, or, with none named, the first of `known` the
@@ -129,6 +140,16 @@ public:
     }
 
     std::vector<fs::path> Find(const std::string& name) const {
+        std::vector<fs::path> fits = Candidates(name);
+        // a.wav beside a.m4a: the row means the one that is read.
+        const auto read = [](const fs::path& file) { return audio_formats::IsReadExtension(PathText(file.extension())); };
+        if (fits.size() > 1 && std::any_of(fits.begin(), fits.end(), read))
+            fits.erase(std::remove_if(fits.begin(), fits.end(), [&](const fs::path& f) { return !read(f); }), fits.end());
+        return fits;
+    }
+
+private:
+    std::vector<fs::path> Candidates(const std::string& name) const {
         const fs::path direct = folder_ / PathFromText(name);
         std::error_code ec;
         if (fs::is_regular_file(direct, ec)) return {direct};
@@ -136,14 +157,13 @@ public:
         for (const auto& format : audio_formats::kFormats) {
             fs::path with_extension = direct;
             with_extension += std::string(format.extension);
-            if (format.read && fs::is_regular_file(with_extension, ec)) fits.push_back(with_extension);
+            if (fs::is_regular_file(with_extension, ec)) fits.push_back(with_extension);
         }
         if (!fits.empty()) return fits;
         const auto it = by_name_.find(name);
         return it == by_name_.end() ? std::vector<fs::path>{} : it->second;
     }
 
-private:
     fs::path folder_;
     std::map<std::string, std::vector<fs::path>> by_name_;
 };
@@ -153,7 +173,9 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
     std::ifstream file(entry.csv_path);
     if (!file.is_open()) throw std::runtime_error("Labels CSV '" + csv + "' cannot be opened");
     std::string line;
+    size_t line_number = 0;
     while (std::getline(file, line)) {
+        ++line_number;
         if (line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3);
         Trim(line);
         if (!line.empty()) break;
@@ -173,24 +195,29 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
                                            std::min<size_t>(1, header.size() - 1), csv);
 
     const ClipResolver resolver(folder);
-    std::map<std::string, int> class_of;  // label text -> index, in the order the CSV gives them
-    size_t rows = 0, incomplete = 0, missing = 0, ambiguous = 0;
+    std::vector<std::string> label_of;  // each clip's label text
+    size_t ambiguous = 0;
     std::string ambiguous_examples;
+    const auto unusable = [&](std::string name, const std::string& why) {
+        AudioClip clip;
+        clip.name = std::move(name);
+        clip.unusable = why;
+        list.clips.push_back(std::move(clip));
+        label_of.emplace_back();
+    };
     while (std::getline(file, line)) {
+        ++line_number;
         Trim(line);
         if (line.empty()) continue;
-        ++rows;
         std::vector<std::string> row = ParseCsvLine(line, delimiter);
-        if (row.size() <= std::max(name_column, label_column)) {
-            ++incomplete;
-            continue;
-        }
+        row.resize(std::max(row.size(), header.size()));
         std::string& name = row[name_column];
         std::string& label = row[label_column];
         Trim(name);
         Trim(label);
         if (name.empty() || label.empty()) {
-            ++incomplete;
+            unusable(name.empty() ? "line " + std::to_string(line_number) + " of the labels CSV" : name,
+                     name.empty() ? "the row gives no file name" : "the row gives no label");
             continue;
         }
         const std::vector<fs::path> fits = resolver.Find(name);
@@ -205,21 +232,27 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
             continue;
         }
         if (fits.empty()) {
-            ++missing;
+            unusable(name, "the file is not in the audio folder");
             continue;
         }
-        const auto [it, added] = class_of.emplace(label, static_cast<int>(class_of.size()));
-        if (added) list.class_names.push_back(label);
-        list.files.push_back(fits.front());
-        list.labels.push_back(it->second);
+        list.clips.push_back(ClipOf(folder, fits.front(), -1));
+        label_of.push_back(label);
     }
     if (ambiguous > 0)
         throw std::runtime_error("Labels CSV '" + csv + "': " + std::to_string(ambiguous) +
                                  " row(s) fit more than one audio file, e.g. " + ambiguous_examples +
                                  ". Write each file's path relative to the audio folder in the CSV.");
-    if (incomplete + missing > 0)
-        spdlog::warn("Labels CSV '{}': {} of {} rows left out ({} without a file name or a label, {} naming a file that "
-                     "is not in the folder)", csv, incomplete + missing, rows, incomplete, missing);
+    // Classes in the order class folders give them, not the rows': the same
+    // labels are the same class indices in both layouts.
+    for (const auto& label : label_of)
+        if (!label.empty()) list.class_names.push_back(label);
+    std::sort(list.class_names.begin(), list.class_names.end());
+    list.class_names.erase(std::unique(list.class_names.begin(), list.class_names.end()), list.class_names.end());
+    SortClassNames(list.class_names);
+    std::map<std::string, int> class_of;
+    for (size_t c = 0; c < list.class_names.size(); ++c) class_of[list.class_names[c]] = static_cast<int>(c);
+    for (size_t i = 0; i < list.clips.size(); ++i)
+        if (!label_of[i].empty()) list.clips[i].label = class_of.at(label_of[i]);
 }
 
 }  // namespace
@@ -235,12 +268,10 @@ AudioClipList ListAudioClips(const DataRegistry::AudioDatasetEntry& entry) {
         ListClassFolders(folder, list);
     } else {
         list.class_names = {"audio"};
-        list.files = AudioFilesUnder(folder);
-        list.labels.assign(list.files.size(), 0);
+        for (auto& file : AudioFilesUnder(folder)) list.clips.push_back(ClipOf(folder, std::move(file), 0));
     }
-    if (list.files.empty())
-        throw std::runtime_error("no audio file the Engine reads (" + audio_formats::ReadFormatsText() + ") in '" +
-                                 PathText(folder) + "'");
+    if (list.clips.empty())
+        throw std::runtime_error("no audio file (" + audio_formats::ReadFormatsText() + ") in '" + PathText(folder) + "'");
     return list;
 }
 

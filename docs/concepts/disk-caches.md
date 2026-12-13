@@ -39,6 +39,14 @@ project's two folders. The temporary cache gets the same rule when the
 Engine starts. **Tools > Monitoring > Clear Caches...** lists the caches
 with their sizes and clears the ones you tick.
 
+Two folders of the project's `cache` are not in the list. They follow the 30-day /
+10 GB rule too, applied when something is added; delete the folder to clear one:
+
+| Folder | What it holds |
+| --- | --- |
+| `cache/images` | Image sets decoded at the Resize size (see [Image transforms](../reference/nodes/categories/preprocessing.md#image-transforms)) |
+| `cache/audio` | What each recording of an audio Data Input holds, so applying the same files again decodes none (see [Train on audio](../user-guide/training/audio.md)) |
+
 Example (an MNIST project): Prepared inputs holds 1 file of 3 MB.
 **Clear...**, then **Clear**, shows "Cleared 3 MB (1 file)." The next Apply
 of `mnist_test.csv` prepares the file again.

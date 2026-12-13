@@ -22,6 +22,8 @@
 // reference/generate_role_transform_fixtures.py).
 
 #include "oracle/training_oracle_test.h"
+#include "../src/core/audio_manifest.h"
+#include "../src/core/project_cache_dir.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/data_registry.h"
@@ -291,9 +293,7 @@ cyxwiz::DataRegistry::AudioDatasetEntry FiveToOneClips(const fs::path& work) {
     entry.labeled_subdirs = true;
     entry.target_sr = 8000;
     entry.max_duration = 0.016f;
-    entry.num_samples = 6;
-    entry.num_classes = 2;
-    entry.class_names = {"class_a", "class_b"};
+    cyxwiz::LoadAudioManifest(entry);
     return entry;
 }
 
@@ -671,8 +671,7 @@ void TestMediaRegression(const fs::path& work, const json& fixture) {
         entry.csv_path = (root / "ages.csv").string();
         entry.target_sr = 8000;
         entry.max_duration = 0.016f;
-        entry.num_samples = 6;
-        entry.num_classes = 3;
+        cyxwiz::LoadAudioManifest(entry);
         auto config = regression(MediaConfig("aged_audio", gui::NodeType::MSELoss));
         AudioFeatures(config);
         config.output_size = 1;
@@ -733,9 +732,7 @@ void TestBinaryLossNeedsTwoClasses(const fs::path& work) {
     three.labeled_subdirs = true;
     three.target_sr = 8000;
     three.max_duration = 0.016f;
-    three.num_samples = 6;
-    three.num_classes = 3;
-    three.class_names = {"class_a", "class_b", "class_c"};
+    cyxwiz::LoadAudioManifest(three);
 
     auto config = MediaConfig("three_audio", gui::NodeType::BCEWithLogits);
     config.loss_params.clear();
@@ -895,7 +892,7 @@ int main() {
     fs::remove_all(work, ignored);
     fs::create_directories(work);
     if (!cyxwiz::test::BeginTrainingOracleTest("test_role_transform")) return 1;
-    cyxwiz::SetImageCacheProjectRoot((work / "project").string());
+    cyxwiz::SetProjectCacheRoot((work / "project").string());
 
     const json fixture = LoadFixture();
     if (!fixture.empty()) {

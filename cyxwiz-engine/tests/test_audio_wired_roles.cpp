@@ -5,6 +5,7 @@
 // classes and scored them (cat = 0, dog = 1 against the model's 1, 2).
 
 #include "oracle/oracle_test.h"
+#include "../src/core/audio_manifest.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/media_training_recipe.h"
 
@@ -72,9 +73,7 @@ cyxwiz::DataRegistry::AudioDatasetEntry WriteSet(const fs::path& root, const std
     entry.labeled_subdirs = true;
     entry.target_sr = 8000;
     entry.max_duration = 0.016f;
-    entry.num_samples = classes.size() * 2;
-    entry.num_classes = classes.size();
-    entry.class_names = classes;
+    cyxwiz::LoadAudioManifest(entry);
     return entry;
 }
 

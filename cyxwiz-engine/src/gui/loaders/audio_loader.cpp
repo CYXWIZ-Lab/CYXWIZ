@@ -2,7 +2,7 @@
 #include "audio_loader.h"
 
 #include "../../core/async_task_manager.h"
-#include "../../core/audio_clip_list.h"
+#include "../../core/audio_manifest.h"
 #include "../../core/data_registry.h"
 #include "../../core/dataset_audit.h"
 #include "../../core/graph_compiler.h"  // PreprocessingDomain
@@ -11,6 +11,18 @@
 #include <spdlog/spdlog.h>
 
 namespace cyxwiz::loaders {
+
+namespace {
+
+// "397 audio files, 10 classes; 3 more cannot be used and are left out"
+std::string LoadedText(const cyxwiz::DataRegistry::AudioDatasetEntry& entry) {
+    const size_t left_out = entry.manifest ? entry.manifest->rows.size() - entry.num_samples : 0;
+    std::string text = std::to_string(entry.num_samples) + " audio files, " + std::to_string(entry.num_classes) + " classes";
+    if (left_out > 0) text += "; " + std::to_string(left_out) + " more cannot be used and " + (left_out == 1 ? "is" : "are") + " left out";
+    return text;
+}
+
+}  // namespace
 
 bool AudioLoader::ValidateApplyContext(const ApplyContext& ctx,
                                        std::string& err) const {
@@ -64,7 +76,7 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
         [name, entry, state]
         (cyxwiz::LambdaTask& task) {
             try {
-                task.ReportProgress(0.1f, "Scanning folder");
+                task.ReportProgress(0.05f, "Listing the recordings");
 
                 auto& reg = cyxwiz::DataRegistry::Instance();
                 // Clear stale cross-category entries under the same
@@ -73,26 +85,24 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                 reg.UnregisterTabularDataset(name);
                 reg.UnregisterAudioDataset(name);
 
-                const cyxwiz::AudioClipList clips = cyxwiz::ListAudioClips(entry);
-
                 cyxwiz::DataRegistry::AudioDatasetEntry final_entry = entry;
-                final_entry.num_samples = clips.files.size();
-                final_entry.num_classes = clips.class_names.size();
-                final_entry.class_names = clips.class_names;
+                cyxwiz::LoadAudioManifest(final_entry, [&task](size_t done, size_t total) {
+                    task.ReportProgress(0.05f + 0.85f * static_cast<float>(done) / static_cast<float>(total),
+                                        "Checking recording " + std::to_string(done) + " of " + std::to_string(total));
+                    return !task.ShouldStop();
+                });
 
                 task.ReportProgress(0.9f, "Registering dataset");
                 reg.RegisterAudioDataset(name, final_entry);
 
                 state->success      = true;
                 state->backend      = 4;
-                state->rows         = static_cast<int64_t>(clips.files.size());
+                state->rows         = static_cast<int64_t>(final_entry.num_samples);
                 state->cols         = 1;
                 state->bytes        = 0;  // decoded per batch by the feature node
-                state->num_classes  = clips.class_names.size();
-                state->message      = "Loaded " +
-                    std::to_string(clips.files.size()) + " audio files (" +
-                    std::to_string(clips.class_names.size()) + " classes) from " +
-                    cyxwiz::PathText(entry.folder_path.filename());
+                state->num_classes  = final_entry.num_classes;
+                state->message      = "Loaded " + cyxwiz::PathText(entry.folder_path.filename()) +
+                    " (" + LoadedText(final_entry) + ")";
                 auto audit = cyxwiz::DatasetAudit::AuditAudio(name, final_entry);
                 state->audit_errors = audit.ErrorCount();
                 state->audit_warnings = audit.WarningCount();
@@ -134,9 +144,7 @@ bool AudioLoader::RestoreFromRegistry(const std::string& name,
     out.bytes   = 0;  // decoded per batch by the feature node
     out.backend = 4;
     out.memory_is_estimate = false;
-    out.status_message = "Loaded " + name + " (" +
-        std::to_string(entry->num_samples) + " audio files, " +
-        std::to_string(entry->num_classes) + " classes)";
+    out.status_message = "Loaded " + name + " (" + LoadedText(*entry) + ")";
     return true;
 }
 

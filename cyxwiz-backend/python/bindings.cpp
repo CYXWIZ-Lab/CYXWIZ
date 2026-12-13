@@ -2203,6 +2203,14 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def_readwrite("n_mfcc", &cyxwiz::MFCCConfig::n_mfcc)
         .def_readwrite("use_energy", &cyxwiz::MFCCConfig::use_energy);
 
+    py::class_<cyxwiz::AudioFileFacts>(m, "AudioFileFacts")
+        .def_readonly("sample_rate", &cyxwiz::AudioFileFacts::sample_rate)
+        .def_readonly("channels", &cyxwiz::AudioFileFacts::channels)
+        .def_readonly("frames", &cyxwiz::AudioFileFacts::frames)
+        .def_readonly("rms", &cyxwiz::AudioFileFacts::rms)
+        .def_readonly("valid", &cyxwiz::AudioFileFacts::valid)
+        .def_readonly("error_message", &cyxwiz::AudioFileFacts::error_message);
+
     py::class_<cyxwiz::AudioFeatures>(m, "AudioFeatures")
         .def_readonly("data", &cyxwiz::AudioFeatures::data)
         .def_readonly("rows", &cyxwiz::AudioFeatures::rows)
@@ -2214,6 +2222,7 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def_static("read_audio", &cyxwiz::AudioProcessing::ReadAudio,
                     py::arg("filepath"), py::arg("first_frame") = 0, py::arg("samples") = 0,
                     py::arg("sample_rate") = 0)
+        .def_static("check_audio", &cyxwiz::AudioProcessing::CheckAudio, py::arg("filepath"))
         .def_static("load_audio", &cyxwiz::AudioProcessing::LoadAudio,
                     py::arg("filepath"), py::arg("target_sr") = 16000)
         .def_static("compute_spectrogram", &cyxwiz::AudioProcessing::ComputeSpectrogram,

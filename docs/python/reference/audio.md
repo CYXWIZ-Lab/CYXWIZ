@@ -40,12 +40,25 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 | `rows` (property) |  |
 | `valid` (property) |  |
 
+### `AudioFileFacts`
+
+| Member | What it does |
+|---|---|
+| `AudioFileFacts(/, *args, **kwargs)` |  |
+| `channels` (property) |  |
+| `error_message` (property) |  |
+| `frames` (property) |  |
+| `rms` (property) |  |
+| `sample_rate` (property) |  |
+| `valid` (property) |  |
+
 ### `AudioProcessing`
 
 | Member | What it does |
 |---|---|
 | `AudioProcessing(/, *args, **kwargs)` |  |
 | `add_noise(audio: AudioData, snr_db: float = 20.0, seed: int = 42) -> AudioData` |  |
+| `check_audio(filepath: os.PathLike \| str \| bytes) -> AudioFileFacts` |  |
 | `compute_mel_spectrogram(audio: AudioData, config: MelConfig = MelConfig()) -> AudioFeatures` |  |
 | `compute_mfcc(audio: AudioData, config: MFCCConfig = MFCCConfig()) -> AudioFeatures` |  |
 | `compute_spectrogram(audio: AudioData, config: SpectrogramConfig = SpectrogramConfig()) -> AudioFeatures` |  |

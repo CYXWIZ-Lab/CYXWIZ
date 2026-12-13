@@ -1,0 +1,349 @@
+// The audio manifest (audio_manifest.h): what an audio Data Input holds,
+// decided once when it is applied. Recordings that cannot be used are rows with
+// a reason, in no split and no batch; silence is used; the split is the same on
+// every scan; both label layouts give the classes one order; training refuses
+// files that changed since, naming the change; a second load decodes nothing.
+// Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
+
+#include "audio_file_test_util.h"
+#include "oracle/oracle_test.h"
+#include "role_transform_test_util.h"
+
+#include "../src/core/audio_dataset_batcher.h"
+#include "../src/core/audio_manifest.h"
+#include "../src/core/media_training_recipe.h"
+#include "../src/core/path_text.h"
+#include "../src/core/project_cache_dir.h"
+#include "../src/gui/loaders/audio_loader.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <limits>
+#include <memory>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace fs = std::filesystem;
+using cyxwiz::AudioDatasetBatcher;
+using cyxwiz::BatcherPhase;
+using cyxwiz::test::kFlac;
+using cyxwiz::test::kWav;
+using cyxwiz::test::Tone;
+using cyxwiz::test::WriteAudio;
+using Entry = cyxwiz::DataRegistry::AudioDatasetEntry;
+
+namespace {
+
+int failures = 0;
+
+void Check(bool condition, const std::string& message) {
+    std::printf("  %s %s\n", condition ? "ok  " : "FAIL", message.c_str());
+    if (!condition) ++failures;
+}
+
+std::string ThrownBy(const std::function<void()>& call) {
+    try {
+        call();
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    return {};
+}
+
+bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+Entry Load(const fs::path& folder, const fs::path& csv = {}, int rate = 8000) {
+    Entry entry;
+    entry.folder_path = folder;
+    entry.labeled_subdirs = csv.empty();
+    entry.csv_path = csv;
+    entry.target_sr = rate;
+    entry.max_duration = 0.25f;
+    cyxwiz::LoadAudioManifest(entry);
+    return entry;
+}
+
+cyxwiz::AudioPreprocessingConfig SmallSpectrogram() {
+    cyxwiz::AudioPreprocessingConfig config;
+    config.has_feature_node = true;
+    config.feature_type = cyxwiz::AudioFeatureType::Spectrogram;
+    config.n_fft = 64;
+    config.hop_length = 32;
+    return config;
+}
+
+std::unique_ptr<AudioDatasetBatcher> Batcher(const Entry& entry, int batch_size = 2,
+                                             const cyxwiz::SampleSplitSettings& split = {1.0f, 0.0f, 0.0f, false, 23}) {
+    auto batcher = std::make_unique<AudioDatasetBatcher>(entry, SmallSpectrogram(), batch_size, split, false, 0, 1);
+    batcher->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+    return batcher;
+}
+
+const cyxwiz::AudioManifestRow* RowOf(const Entry& entry, const std::string& path) {
+    for (const auto& row : entry.manifest->rows)
+        if (row.path == path) return &row;
+    return nullptr;
+}
+
+void TestUnusableRecordings(const fs::path& root) {
+    std::cout << "recordings that cannot be used\n";
+    const fs::path folder = root / "unusable";
+    WriteAudio(folder / "a" / "good.wav", kWav, 8000, Tone(2000, 440.0, 8000));
+    WriteAudio(folder / "a" / "absurd.flac", kFlac, 8000, Tone(2000, 440.0, 8000));
+    cyxwiz::test::ClaimFrames(folder / "a" / "absurd.flac", (uint64_t{1} << 36) - 1);
+    std::ofstream(folder / "a" / "corrupt.wav") << "RIFF this is not a wave file at all";
+    std::ofstream(folder / "a" / "empty.wav");
+    WriteAudio(folder / "b" / "good1.flac", kFlac, 11025, Tone(3000, 500.0, 11025));
+    WriteAudio(folder / "b" / "good2.wav", kWav, 8000, Tone(900, 600.0, 8000));
+    std::ofstream(folder / "b" / "phone.m4a") << "not decoded";
+    std::vector<float> broken = Tone(2000, 440.0, 8000);
+    broken[700] = std::numeric_limits<float>::quiet_NaN();
+    WriteAudio(folder / "b" / "nan.wav", SF_FORMAT_WAV | SF_FORMAT_FLOAT, 8000, broken);
+    WriteAudio(folder / "b" / "silent.wav", kWav, 8000, std::vector<float>(2000, 0.0f));
+
+    const Entry entry = Load(folder);
+    for (const auto& [path, reason] : {std::pair{"a/absurd.flac", "its header says 68719476735 frames, it holds 2000"},
+                                       {"a/corrupt.wav", "cannot be opened as audio"},
+                                       {"a/empty.wav", "empty (0 bytes)"},
+                                       {"b/phone.m4a", "M4A files are not read"},
+                                       {"b/nan.wav", "not finite"}}) {
+        const auto* row = RowOf(entry, path);
+        Check(row && !row->Usable() && Has(row->unusable, reason),
+              std::string(path) + " is an unusable row: " + (row ? row->unusable : std::string("no row")));
+    }
+    const auto* silent = RowOf(entry, "b/silent.wav");
+    Check(silent && silent->Usable() && silent->rms == 0.0, "a silent recording is usable, its level known");
+    const auto* good = RowOf(entry, "b/good1.flac");
+    Check(good && good->Usable() && good->sample_rate == 11025 && good->channels == 1 && good->frames == 3000 &&
+              good->label == 1 && std::abs(good->rms - 0.4 / std::sqrt(2.0)) < 0.01 &&
+              std::abs(good->Seconds() - 3000.0 / 11025.0) < 1e-9,
+          "a usable row has its rate, channels, frames, level, length and label");
+    Check(entry.num_samples == 4 && entry.num_classes == 2 && entry.manifest->rows.size() == 9,
+          "4 usable recordings of 9 rows in 2 classes (" + std::to_string(entry.num_samples) + " of " +
+              std::to_string(entry.manifest->rows.size()) + ")");
+
+    // Every batch is full and holds usable rows only; the silent one is among them.
+    auto batcher = Batcher(entry);
+    std::set<std::string> served;
+    std::vector<size_t> sizes;
+    while (!batcher->IsEpochComplete()) {
+        const auto batch = batcher->GetNextBatch();
+        sizes.push_back(batch.size);
+        for (const int64_t row : batch.row_ids) served.insert(entry.manifest->rows[static_cast<size_t>(row)].path);
+    }
+    Check(sizes == std::vector<size_t>({2, 2}) &&
+              served == std::set<std::string>({"a/good.wav", "b/good1.flac", "b/good2.wav", "b/silent.wav"}),
+          "an epoch is the usable recordings in full batches; a row id is the manifest's row");
+    const std::string picked = ThrownBy([&] { (void)batcher->GetSourceSamples({1}); });
+    Check(Has(picked, "corrupt.wav") && Has(picked, "cannot be opened"), "an unusable row asked for by number is refused: " + picked);
+
+    // A rate that cannot be brought to the Data Input's is a reason too, for the
+    // rate asked: the kept check holds the file's own facts.
+    const fs::path rates = root / "rates";
+    WriteAudio(rates / "a" / "0.wav", kWav, 8000, Tone(1000, 300.0, 8000));
+    WriteAudio(rates / "a" / "1.wav", kWav, 10007, Tone(1000, 300.0, 10007));
+    const Entry at_8000 = Load(rates), at_10007 = Load(rates, {}, 10007);
+    Check(RowOf(at_8000, "a/0.wav")->Usable() && Has(RowOf(at_8000, "a/1.wav")->unusable, "needs a filter") &&
+              !RowOf(at_10007, "a/0.wav")->Usable() && RowOf(at_10007, "a/1.wav")->Usable(),
+          "10007 Hz is unusable at 8000 Hz and usable at its own rate: " + RowOf(at_8000, "a/1.wav")->unusable);
+
+    const fs::path none = root / "none";
+    fs::create_directories(none / "a");
+    std::ofstream(none / "a" / "x.wav") << "nothing";
+    const std::string refused = ThrownBy([&] { Load(none); });
+    Check(Has(refused, "none of the 1 recordings") && Has(refused, "cannot be opened"), "no usable recording is refused: " + refused);
+}
+
+void TestChangedFiles(const fs::path& root) {
+    std::cout << "files that changed after they were loaded\n";
+    const fs::path folder = root / "changed";
+    for (const char* name : {"b", "c"})
+        for (int i = 0; i < 3; ++i) WriteAudio(folder / name / (std::to_string(i) + ".wav"), kWav, 8000, Tone(1500, 300.0 + 90 * i, 8000));
+    const Entry entry = Load(folder);
+    Check(cyxwiz::AudioManifestChange(entry).empty() && Batcher(entry)->GetNumSamples() == 6, "unchanged files train");
+
+    const auto refused = [&](const std::string& what, const std::string& named) {
+        const std::string why = ThrownBy([&] { Batcher(entry); });
+        Check(Has(why, named) && Has(why, "select Apply"), what + " is refused: " + why);
+    };
+    // The labels past the model's outputs used to reach a batch (or train as zero rows).
+    WriteAudio(folder / "d" / "0.wav", kWav, 8000, Tone(1500, 900.0, 8000));
+    refused("a class folder added", "the class 'd' was added");
+    // Through the Engine's recipe, as Train and Run Test start.
+    cyxwiz::TrainingConfiguration config;
+    config.audio_preprocessing = SmallSpectrogram();
+    std::string error;
+    const auto executor = cyxwiz::AudioTrainingRecipe(entry).make(config, 2, error);
+    Check(!executor && Has(error, "the class 'd' was added"), "training does not start: " + error);
+    fs::remove_all(folder / "d");
+
+    WriteAudio(folder / "b" / "9.wav", kWav, 8000, Tone(1500, 900.0, 8000));
+    refused("a recording added", "'b/9.wav' was added");
+    fs::remove(folder / "b" / "9.wav");
+    WriteAudio(folder / "b" / "1.wav", kWav, 8000, Tone(1700, 900.0, 8000));
+    refused("a recording written again", "'b/1.wav' was changed");
+    const Entry again = Load(folder);
+    Check(again.manifest->fingerprint != entry.manifest->fingerprint && Batcher(again)->GetNumSamples() == 6,
+          "loading again takes the new files");
+    fs::remove(folder / "c" / "2.wav");
+    const std::string removed = ThrownBy([&] { Batcher(again); });
+    Check(Has(removed, "'c/2.wav' was removed"), "a recording removed is refused: " + removed);
+
+    const fs::path csv = root / "changed.csv";
+    std::ofstream(csv) << "file,label\nb/0.wav,x\nb/2.wav,y\n";
+    const Entry labelled = Load(folder, csv);
+    std::ofstream(csv) << "file,label\nb/0.wav,y\nb/2.wav,x\n";
+    const std::string label = ThrownBy([&] { Batcher(labelled); });
+    Check(Has(label, "'b/0.wav' has another label"), "a label changed in the CSV is refused: " + label);
+
+    Entry unloaded = entry;
+    unloaded.manifest.reset();
+    Check(Has(ThrownBy([&] { Batcher(unloaded); }), "not loaded"), "an entry that was never loaded is refused");
+}
+
+void TestOneOrder(const fs::path& root) {
+    std::cout << "the same split and classes on every scan and layout\n";
+    const fs::path folder = root / "order";
+    std::vector<std::string> rows;
+    for (const char* name : {"2", "10", "1"})
+        for (int i = 0; i < 8; ++i) {
+            const std::string file = std::string(name) + "/" + std::to_string(i) + ".wav";
+            WriteAudio(folder / cyxwiz::PathFromText(file), kWav, 8000, Tone(1000, 200.0 + 40 * i, 8000));
+            rows.push_back(file + "," + name);
+        }
+    const cyxwiz::SampleSplitSettings split{0.5f, 0.25f, 0.25f, true, 7};
+    const Entry first = Load(folder), second = Load(folder);
+    const auto one = Batcher(first, 2, split), two = Batcher(second, 2, split);
+    bool same = first.manifest->fingerprint == second.manifest->fingerprint;
+    for (const auto phase : {BatcherPhase::Train, BatcherPhase::Val, BatcherPhase::Test})
+        same = same && !one->Part(phase).empty() && one->Part(phase) == two->Part(phase);
+    Check(same, "two scans give the same fingerprint, Train, Validation and Test rows");
+
+    const std::vector<std::string> classes = {"1", "2", "10"};
+    Check(first.class_names == classes, "class folders: 1, 2, 10");
+    const auto write_csv = [&](const fs::path& csv) {
+        std::ofstream out(csv);
+        out << "file,label\n";
+        for (const auto& row : rows) out << row << "\n";
+    };
+    write_csv(root / "order.csv");
+    const Entry listed = Load(folder, root / "order.csv");
+    std::reverse(rows.begin(), rows.end());
+    write_csv(root / "reversed.csv");
+    const Entry reversed = Load(folder, root / "reversed.csv");
+    Check(listed.class_names == classes && reversed.class_names == classes,
+          "a labels CSV gives the classes that order too, whatever its rows' order");
+    Check(listed.manifest->rows.front().path == "2/0.wav" && reversed.manifest->rows.front().path == "1/7.wav",
+          "its rows keep the CSV's order");
+    bool labels = true;
+    for (const auto& row : reversed.manifest->rows) labels = labels && row.label == RowOf(first, row.path)->label;
+    Check(labels, "a recording's class index is the same in both layouts");
+}
+
+void TestCsvRows(const fs::path& root) {
+    std::cout << "labels CSV rows without a recording\n";
+    const fs::path folder = root / "csv";
+    WriteAudio(folder / "0.wav", kWav, 8000, Tone(1000, 300.0, 8000));
+    const fs::path csv = root / "rows.csv";
+    std::ofstream(csv) << "file,label\n0.wav,x\ngone.wav,only_here\n0.wav\n,x\n";
+    const Entry entry = Load(folder, csv);
+    const auto& rows = entry.manifest->rows;
+    Check(rows.size() == 4 && rows[0].Usable() && Has(rows[1].unusable, "not in the audio folder") && rows[1].path == "gone.wav" &&
+              Has(rows[2].unusable, "no label") && Has(rows[3].unusable, "no file name") && Has(rows[3].path, "line 5"),
+          "a missing file, a row without a label and one without a name are unusable rows with their reason");
+    Check(entry.class_names == std::vector<std::string>{"x"} && entry.num_samples == 1,
+          "a label only a missing file has is not a class");
+}
+
+void TestKeptCheck(const fs::path& root) {
+    std::cout << "the check is kept in the project's cache\n";
+    const fs::path folder = root / "kept";
+    for (int i = 0; i < 40; ++i)
+        WriteAudio(folder / (i % 2 ? "a" : "b") / (std::to_string(i) + ".wav"), kWav, 8000, Tone(800, 300.0, 8000));
+    size_t calls = 0;
+    Entry entry;
+    entry.folder_path = folder;
+    entry.target_sr = 8000;
+    const std::string stopped = ThrownBy([&] { cyxwiz::LoadAudioManifest(entry, [](size_t, size_t) { return false; }); });
+    Check(Has(stopped, "stopped") && !entry.manifest, "a load can be stopped (" + stopped + ")");
+    cyxwiz::LoadAudioManifest(entry, [&](size_t done, size_t total) {
+        ++calls;
+        return done <= total;
+    });
+    const fs::path kept = cyxwiz::ProjectCacheDir("audio") / (entry.manifest->fingerprint + ".cyxaudio");
+    Check(calls > 0 && fs::exists(kept) && kept.parent_path() == root / "project" / "cache" / "audio",
+          "the first load checks the files and keeps what it found");
+    calls = 0;
+    Entry again = entry;
+    cyxwiz::LoadAudioManifest(again, [&](size_t, size_t) { return ++calls > 0; });
+    Check(calls == 0 && again.num_samples == 40 && again.manifest->rows[7].rms == entry.manifest->rows[7].rms &&
+              again.manifest->rows[7].frames == 800,
+          "the second decodes none of them");
+    std::ofstream(kept) << "{ broken";
+    cyxwiz::LoadAudioManifest(again, [&](size_t, size_t) { return ++calls > 0; });
+    Check(calls > 0 && again.num_samples == 40, "a kept check that cannot be read is made again");
+}
+
+// What the Data Input dialog shows after Apply.
+void TestApply(const fs::path& root) {
+    std::cout << "Apply counts what it leaves out\n";
+    cyxwiz::loaders::ApplyContext ctx;
+    ctx.dataset_name = "manifest_apply";
+    ctx.source_path = cyxwiz::PathText(root / "unusable");
+    ctx.audio_labeled_subdirs = true;
+    ctx.audio_target_sr = 8000;
+    ctx.audio_max_duration = 0.25f;
+    cyxwiz::loaders::AudioLoader loader;
+    const auto state = std::make_shared<cyxwiz::loaders::AsyncLoadState>();
+    loader.LaunchAsyncLoad(ctx, state);
+    for (int i = 0; i < 600 && !state->done.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    Check(state->done.load() && state->success && state->rows == 4 &&
+              state->message == "Loaded unusable (4 audio files, 2 classes; 5 more cannot be used and are left out)",
+          "the status line: " + state->message);
+    const auto unusable = std::find_if(state->audit_issue_lines.begin(), state->audit_issue_lines.end(),
+                                       [](const std::string& line) { return Has(line, "unusable_audio_files"); });
+    Check(unusable != state->audit_issue_lines.end() && Has(*unusable, "5 of 9 recordings cannot be used") &&
+              Has(*unusable, "a/empty.wav (the file is empty (0 bytes))"),
+          "the Audit tab names them: " + (unusable == state->audit_issue_lines.end() ? std::string("no line") : *unusable));
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    const auto* entry = registry.GetAudioDatasetEntry("manifest_apply");
+    Check(entry && entry->manifest && Batcher(*entry)->GetNumSamples() == 4, "and the registered dataset trains");
+    registry.UnregisterAudioDataset("manifest_apply");
+}
+
+}  // namespace
+
+int main() {
+    if (!cyxwiz::test::BeginOracleTest("test_audio_manifest")) return 1;
+    const fs::path root = fs::temp_directory_path() /
+                          ("cyxwiz_audio_manifest_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root);
+    cyxwiz::SetProjectCacheRoot((root / "project").string());
+    try {
+        TestUnusableRecordings(root);
+        TestApply(root);
+        TestChangedFiles(root);
+        TestOneOrder(root);
+        TestCsvRows(root);
+        TestKeptCheck(root);
+    } catch (const std::exception& e) {
+        std::cout << std::flush;
+        std::cerr << "FAIL: " << e.what() << '\n';
+        ++failures;
+    }
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    std::cout << (failures ? "FAILED: " + std::to_string(failures) + " checks\n" : std::string("all checks passed\n"));
+    return failures ? 1 : 0;
+}

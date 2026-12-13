@@ -67,9 +67,69 @@ Sndfile OpenForReading(const std::filesystem::path& path, SF_INFO& info) {
     return Sndfile(sf_open(path.c_str(), SFM_READ, &info));
 #endif
 }
+// Decodes up to `wanted` frames from where the file is, a block at a time, and
+// hands each frame's channel average to `take`. Returns the frames decoded.
+template <typename Take>
+int64_t DecodeMono(SNDFILE* file, const SF_INFO& info, int64_t wanted, const Take& take) {
+    const auto channels = static_cast<size_t>(info.channels);
+    const size_t block_frames = std::max<size_t>(1, 65536 / channels);
+    std::vector<float> block(block_frames * channels);
+    int64_t decoded = 0;
+    while (decoded < wanted) {
+        const sf_count_t got = sf_readf_float(
+            file, block.data(), static_cast<sf_count_t>(std::min<int64_t>(static_cast<int64_t>(block_frames), wanted - decoded)));
+        if (got <= 0) break;
+        for (size_t frame = 0; frame < static_cast<size_t>(got); ++frame) {
+            float sum = 0.0f;
+            for (size_t c = 0; c < channels; ++c) sum += block[frame * channels + c];
+            take(channels == 1 ? sum : sum / static_cast<float>(channels));
+        }
+        decoded += got;
+    }
+    return decoded;
+}
 #endif  // CYXWIZ_HAS_SNDFILE
 
 }  // namespace
+
+AudioFileFacts AudioProcessing::CheckAudio(const std::filesystem::path& filepath) {
+    AudioFileFacts facts;
+#ifdef CYXWIZ_HAS_SNDFILE
+    std::error_code size_error;
+    if (std::filesystem::file_size(filepath, size_error) == 0 && !size_error) {
+        facts.error_message = "the file is empty (0 bytes)";
+        return facts;
+    }
+    SF_INFO info;
+    const Sndfile file = OpenForReading(filepath, info);
+    if (!file) {
+        facts.error_message = std::string("the file cannot be opened as audio (") + sf_strerror(nullptr) + ")";
+        return facts;
+    }
+    facts.sample_rate = info.samplerate;
+    facts.channels = info.channels;
+    double squares = 0.0;
+    facts.frames = DecodeMono(file.get(), info, std::numeric_limits<int64_t>::max(),
+                              [&](float v) { squares += static_cast<double>(v) * v; });
+    if (facts.frames > 0) facts.rms = std::sqrt(squares / static_cast<double>(facts.frames));
+    // libsndfile gives SF_COUNT_MAX for a stream that does not say its length.
+    const bool states_length = info.frames != SF_COUNT_MAX && (info.format & SF_FORMAT_TYPEMASK) != SF_FORMAT_MPEG;
+    if (sf_error(file.get()) != SF_ERR_NO_ERROR)
+        facts.error_message = "decoding stopped after " + std::to_string(facts.frames) + " frames (" + sf_strerror(file.get()) + ")";
+    else if (facts.frames == 0)
+        facts.error_message = "the file holds no audio";
+    else if (states_length && info.frames != facts.frames)
+        facts.error_message = "its header says " + std::to_string(info.frames) + " frames, it holds " + std::to_string(facts.frames);
+    else if (!std::isfinite(facts.rms))
+        facts.error_message = "it holds samples that are not finite numbers";
+    if (!std::isfinite(facts.rms)) facts.rms = 0.0;
+    facts.valid = facts.error_message.empty();
+#else
+    (void)filepath;
+    facts.error_message = "reading audio files requires libsndfile (not available in this build)";
+#endif  // CYXWIZ_HAS_SNDFILE
+    return facts;
+}
 
 AudioData AudioProcessing::ReadAudio(const std::filesystem::path& filepath, int64_t first_frame,
                                      int64_t samples, int sample_rate) {
@@ -91,23 +151,9 @@ AudioData AudioProcessing::ReadAudio(const std::filesystem::path& filepath, int6
                                        : dsp::ResampleInputLength(samples, info.samplerate,
                                                                   sample_rate > 0 ? sample_rate : info.samplerate);
 
-    // A block at a time, each averaged to one channel as it comes: the samples
-    // kept grow with the frames the file gives.
-    const auto channels = static_cast<size_t>(info.channels);
-    const size_t block_frames = std::max<size_t>(1, 65536 / channels);
-    std::vector<float> block(block_frames * channels);
+    // The samples kept grow with the frames the file gives.
     if (samples > 0) result.samples.reserve(static_cast<size_t>(std::clamp<int64_t>(info.frames, 0, wanted)));
-    while (static_cast<int64_t>(result.samples.size()) < wanted) {
-        const auto ask = static_cast<sf_count_t>(
-            std::min<int64_t>(static_cast<int64_t>(block_frames), wanted - static_cast<int64_t>(result.samples.size())));
-        const sf_count_t got = sf_readf_float(file.get(), block.data(), ask);
-        if (got <= 0) break;
-        for (size_t frame = 0; frame < static_cast<size_t>(got); ++frame) {
-            float sum = 0.0f;
-            for (size_t c = 0; c < channels; ++c) sum += block[frame * channels + c];
-            result.samples.push_back(channels == 1 ? sum : sum / static_cast<float>(channels));
-        }
-    }
+    DecodeMono(file.get(), info, wanted, [&](float v) { result.samples.push_back(v); });
     if (sf_error(file.get()) != SF_ERR_NO_ERROR) {
         result.error_message = "Decoding " + result.filepath + " stopped after " +
                                std::to_string(result.samples.size()) + " frames (" + SndfileError(file.get()) + ")";
