@@ -50,11 +50,11 @@ std::string DeviceRoute(const RunDevice& device);
 // The toolbar line's end: " · CPU", " · CPU (fallback)"; empty before preflight
 std::string ToolbarSuffix(const RunDevice& device);
 
-// The end of the words of networks above their size limit on CUDA, after
-// the limit (rl::AboveFusedNetworkLimit): the dashboard knows such a run by
-// them in its compute path
-inline constexpr const char* kFusedNetworkLimitWords =
-    " under which the fused small-network kernels are faster than ArrayFire";
+// The words of every fused kernels' size limit (FusedWorkLimit::Sentence,
+// fused_work_limit.h), which the words of networks above it carry
+// (rl::AboveFusedNetworkLimit): the dashboard knows such a run by them in its
+// compute path
+inline constexpr const char* kFusedNetworkLimitWords = "fused small-network kernels are faster up to";
 
 // The dashboard's note under the header: the fallback explained; else, on a
 // GPU whose networks run layer by layer, the cause: a missing provider with

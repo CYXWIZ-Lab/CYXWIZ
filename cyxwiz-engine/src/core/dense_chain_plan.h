@@ -22,13 +22,16 @@
 //  - takes what the provider's contract takes (up to 8 Dense layers, an input
 //    up to 1,024 wide, layers up to 512 wide): a layer the provider declines
 //    starts a new chain, or runs alone on ArrayFire with the provider's reason;
-//  - stays under kDenseChainCeilingWork rows x weights per call: above it the
-//    fused kernels measured slower than ArrayFire, so the chain is cut there,
-//    and a single layer above it runs on ArrayFire (dense_chain_above_ceiling).
+//  - stays under the fused kernels' size limit on the device, in rows x
+//    weights per call (FusedWorkLimitFor, fused_work_limit.h: Verify's
+//    measure on the GPU, else a reference figure): above it ArrayFire is
+//    faster, so the chain is cut there, and a single layer above it runs on
+//    ArrayFire (dense_chain_above_ceiling).
 // A branched graph's Dense layers (the graph runtime) run on ArrayFire.
 // GUI-free, header-only (the Compile report and the placement plan include it).
 
 #include "dense_activation_configuration_policy.h"
+#include "fused_work_limit.h"
 #include "provider_placement.h"
 
 #include <cyxwiz/backend_fallback_reason.h>
@@ -43,18 +46,6 @@
 #include <vector>
 
 namespace cyxwiz {
-
-// The most rows x weights one fused call of a chain takes (the call's rows
-// times the sum over its Dense layers of inputs x units). On a GTX 1050 Ti
-// the fused kernels' forward and backward were 2x to 3x faster than
-// ArrayFire's under 4 million (0.14 ms against 0.28 ms for 784-128-10 at 32
-// rows, 3.2 million), 1.2x at 8.7 million, even at 13 million and 0.5x at 17
-// million (tests/unit/test_neural_device_resident.cpp, [dense_cost]). The
-// chain planner's own ceiling: the provider takes larger calls. The
-// reinforcement learning networks keep their own, measured on whole learner
-// updates, in the same measure and with the same reason
-// (rl::kFusedNetworkLimitWork, rl/learner_networks.h).
-inline constexpr uint64_t kDenseChainCeilingWork = 8'000'000;
 
 struct DenseChain {
     // Compiled layer indices (config.layers): the Dense layers and their
@@ -116,12 +107,6 @@ struct DenseChainPlan {
 };
 
 namespace dense_chain_plan_detail {
-
-inline std::string Grouped(uint64_t value) {
-    std::string digits = std::to_string(value);
-    for (int i = static_cast<int>(digits.size()) - 3; i > 0; i -= 3) digits.insert(static_cast<size_t>(i), ",");
-    return digits;
-}
 
 inline std::optional<NeuralActivation> FusedActivation(gui::NodeType type) {
     switch (type) {
@@ -209,24 +194,27 @@ inline void Ask(DenseChain& c, const NeuralDeviceTarget& target) {
         if (plan.provider_id == serving->ProviderId()) c.provider = serving;
 }
 
-inline void AboveCeiling(DenseChain& c, const TrainingConfiguration& config) {
+// "dense_3 is 12,000,000 rows x weights per call. On <GPU>, the fused
+// small-network kernels are faster up to ... (measured by Verify on ...)"
+inline void AboveCeiling(DenseChain& c, const TrainingConfiguration& config, const FusedWorkLimit& limit) {
     c.fused = false;
     c.reason = BackendFallbackReasonName(BackendFallbackReason::DenseChainAboveCeiling);
-    c.detail = LayerName(config, c.layers.front()) + " is " + Grouped(c.work) +
-               " rows x weights per call, above the " + Grouped(kDenseChainCeilingWork) +
-               " under which the fused small-network kernels are faster than ArrayFire";
+    c.detail = LayerName(config, c.layers.front()) + " is " + GroupedWork(c.work) + " rows x weights per call. " +
+               limit.Sentence();
 }
+
+inline bool Above(uint64_t work, const FusedWorkLimit& limit) { return limit.work > 0 && work > limit.work; }
 
 // The chains of one run of candidate items, cut greedily: a chain grows while
 // the provider takes it, it has at most kMaxMlpLayers Dense layers and its
-// call stays under the ceiling
+// call stays under the size limit
 inline void PlanRun(const TrainingConfiguration& config, const std::vector<Item>& items, size_t rows,
-                    const NeuralDeviceTarget& target, std::vector<DenseChain>& chains) {
+                    const NeuralDeviceTarget& target, const FusedWorkLimit& limit, std::vector<DenseChain>& chains) {
     size_t first = 0;
     while (first < items.size()) {
         DenseChain chain = ChainOf(items, first, first + 1, rows);
-        if (chain.work > kDenseChainCeilingWork) {
-            AboveCeiling(chain, config);
+        if (Above(chain.work, limit)) {
+            AboveCeiling(chain, config, limit);
             chains.push_back(std::move(chain));
             ++first;
             continue;
@@ -241,7 +229,7 @@ inline void PlanRun(const TrainingConfiguration& config, const std::vector<Item>
         while (end < items.size() && end - first < NeuralOpRequest::kMaxMlpLayers &&
                SameParameters(items, first, end, items[end])) {
             DenseChain longer = ChainOf(items, first, end + 1, rows);
-            if (longer.work > kDenseChainCeilingWork) break;
+            if (Above(longer.work, limit)) break;
             Ask(longer, target);
             if (!longer.fused) break;
             chain = std::move(longer);
@@ -265,6 +253,8 @@ inline DenseChainPlan PlanDenseChains(const TrainingConfiguration& config, const
     plan.offered = declared && ComputePathRunsOnProvider(*declared);
     if (!plan.offered) return plan;
     const size_t rows = static_cast<size_t>(std::max(1, config.batch_size));
+    // Compile and the run ask the same lookup for the same device
+    const FusedWorkLimit limit = FusedWorkLimitFor(target, FusedWorkConsumer::SupervisedChains);
 
     // A branched graph runs on the graph runtime, layer by layer
     if (!config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty()) {
@@ -281,7 +271,7 @@ inline DenseChainPlan PlanDenseChains(const TrainingConfiguration& config, const
 
     std::vector<Item> run;
     const auto flush = [&]() {
-        PlanRun(config, run, rows, target, plan.chains);
+        PlanRun(config, run, rows, target, limit, plan.chains);
         run.clear();
     };
     std::optional<size_t> width;  // the running feature width, where known
