@@ -1001,11 +1001,6 @@ MLNode CreateGraphNode(NodeType type,
 
         // ========== Audio Processing Nodes ==========
 
-        case NodeType::AudioInput: {
-            PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
-            break;
-        }
-
         case NodeType::Spectrogram:
         case NodeType::MelSpectrogram:
         case NodeType::MFCC: {

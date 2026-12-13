@@ -2322,13 +2322,6 @@ void NodeEditor::RenderNodes() {
             }
 
             // Audio
-            case NodeType::AudioInput: {
-                auto sr = node.parameters.find("sample_rate");
-                if (sr != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "SR: %s Hz", sr->second.c_str());
-                }
-                break;
-            }
             case NodeType::Spectrogram:
             case NodeType::MelSpectrogram: {
                 auto nfft = node.parameters.find("n_fft");

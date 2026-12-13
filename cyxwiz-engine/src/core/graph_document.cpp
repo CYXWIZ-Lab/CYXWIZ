@@ -355,6 +355,13 @@ bool ReadLoadableNodeType(const nlohmann::json& node_json, gui::NodeType& node_t
                 "that step with a Data Input (it loads a dataset of an HDF5 file)";
         return false;
     }
+    if (node_type == NodeType::AudioInput || node_type == NodeType::AudioFolderDataset) {
+        error = "node '" + node_json.value("name", std::string("<unnamed>")) + "' is an " +
+                (node_type == NodeType::AudioInput ? "Audio Input" : "Audio Folder") +
+                " node, which Data Input replaced: remove it from the file and load the recordings with a Data "
+                "Input (double-click it, pick the folder or the CSV that lists them, Apply)";
+        return false;
+    }
     if (node_type == NodeType::SelfAttention) {
         error = "node '" + node_json.value("name", std::string("<unnamed>")) +
                 "' is a Self Attention node, which Multi-Head Attention replaced: remove it from the file "

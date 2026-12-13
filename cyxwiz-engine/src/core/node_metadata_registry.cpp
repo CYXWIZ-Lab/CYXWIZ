@@ -1547,15 +1547,6 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         {{"file_path", "file", "", "NumPy file", {}, "*.npy;*.npz"}},
         NodeImplementationStatus::Implemented});
 
-    RegisterNode({NodeType::AudioFolderDataset, NodeCategory::DataSources, "Audio Folder", ICON_FA_FOLDER_OPEN,
-        {"audio", "wav", "flac", "ogg", "sound", "folder"}, 0, false,
-        "Load audio files from class folders", "", "",
-        {}, {{"Dataset", PinType::Dataset, false, "Dataset"}},
-        {{"folder", "folder", "", "Audio folder", {}, ""},
-         {"feature", "dropdown", "mfcc", "Feature", {"waveform", "spectrogram", "mel_spectrogram", "mfcc"}, ""},
-         {"sample_rate", "int", "16000", "Sample rate", {}, ""}},
-        NodeImplementationStatus::Implemented});
-
     RegisterNode({NodeType::TimeSeriesCSV, NodeCategory::DataSources, "Time Series Reader", ICON_FA_CHART_LINE,
         {"timeseries", "csv", "temporal", "sequence", "forecast"}, 0, false,
         "Load time series CSV with windowing", "", "",
@@ -4719,14 +4710,6 @@ void NodeMetadataRegistry::InitializeTimeSeriesNodes() {
 // Audio Nodes
 // =============================================================================
 void NodeMetadataRegistry::InitializeAudioNodes() {
-    RegisterNode({NodeType::AudioInput, NodeCategory::Audio, "Audio Input", ICON_FA_WAVE_SQUARE,
-        {"audio", "waveform", "dataset", "source"}, 0, false,
-        "Expose waveform and label batches from the loaded project audio dataset", "", "",
-        {}, {{"Waveform", PinType::Tensor, true, "Batched audio waveform tensor"},
-             {"Labels", PinType::Labels, false, "Optional batched class labels"}},
-        {},
-        NodeImplementationStatus::Implemented});
-
     RegisterNode({NodeType::Spectrogram, NodeCategory::Audio, "Spectrogram", ICON_FA_CHART_AREA,
         {"spectrogram", "stft"}, 0, false,
         "The magnitude spectrogram of every clip, computed on the training device as torchaudio computes it (a "

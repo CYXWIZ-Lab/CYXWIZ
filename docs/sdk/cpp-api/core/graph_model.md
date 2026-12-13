@@ -68,7 +68,7 @@ Node category for organization and UI display.
 - `DataPipeline`: DataLoader, DataSplit, image and text steps.
 - `TextProcessing`: Tokenizer, Vocabulary, Padding.
 - `TimeSeries`: Window, Features, Split.
-- `Audio`: AudioInput, Spectrogram, MFCC.
+- `Audio`: Spectrogram, MelSpectrogram, MFCC.
 - `JsonXml`: JSON Path, XML Reader (nodes can't run yet)
 
 **Specialized**
@@ -342,7 +342,7 @@ Node types for ML model building.
 
 **Audio Processing Nodes**
 
-- `AudioInput`: Load audio dataset.
+- `AudioInput`: Retired (Data Input loads audio): the slot stays so later ids do not move; a saved graph with one fails to load.
 - `Spectrogram`: Compute spectrogram from waveform.
 - `MelSpectrogram`: Compute mel-spectrogram.
 - `MFCC`: Extract MFCC features.
@@ -403,7 +403,7 @@ Node types for ML model building.
 
 - `NumPyFile`: NumPy .npy/.npz files.
 
-- `AudioFolderDataset`: Audio files with class folders.
+- `AudioFolderDataset`: Retired (Data Input loads a folder of recordings): the slot stays; a saved graph with one fails to load.
 
 - `TimeSeriesCSV`: Time series CSV with windowing.
 

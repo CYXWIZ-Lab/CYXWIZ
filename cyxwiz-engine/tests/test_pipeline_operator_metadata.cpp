@@ -5200,7 +5200,6 @@ int main() {
         gui::NodeType::FeatureImportanceNode,
         gui::NodeType::Normalize,
         gui::NodeType::OneHotEncode,
-        gui::NodeType::AudioInput,
         gui::NodeType::Spectrogram,
         gui::NodeType::MelSpectrogram,
         gui::NodeType::MFCC,
@@ -5282,7 +5281,6 @@ int main() {
         gui::NodeType::StreamingDataset,
         gui::NodeType::FashionMNISTDataset,
         gui::NodeType::CIFAR100Dataset,
-        gui::NodeType::AudioFolderDataset,
         gui::NodeType::TimeSeriesCSV,
         gui::NodeType::TextCorpusDataset,
     };
@@ -5311,7 +5309,6 @@ int main() {
         gui::NodeType::StreamingDataset,
         gui::NodeType::FashionMNISTDataset,
         gui::NodeType::CIFAR100Dataset,
-        gui::NodeType::AudioFolderDataset,
         gui::NodeType::TimeSeriesCSV,
         gui::NodeType::TextCorpusDataset,
     };
@@ -5328,7 +5325,6 @@ int main() {
     const gui::NodeType training_contract_fail_closed_cases[] = {
         gui::NodeType::Normalize,
         gui::NodeType::OneHotEncode,
-        gui::NodeType::AudioInput,
         gui::NodeType::Spectrogram,
         gui::NodeType::MelSpectrogram,
         gui::NodeType::MFCC,
@@ -6124,6 +6120,10 @@ int main() {
           "retired Tensor Reshape (the Reshape node replaced it) is not registered");
     Check(metadata.GetMetadata(gui::NodeType::HDF5Dataset) == nullptr,
           "retired HDF5 Reader (Data Input replaced it) is not registered");
+    for (const auto retired : {gui::NodeType::AudioInput, gui::NodeType::AudioFolderDataset}) {
+        Check(metadata.GetMetadata(retired) == nullptr,
+              "retired audio source nodes (Data Input replaced them) are not registered: " + TypeId(retired));
+    }
     Check(metadata.GetMetadata(gui::NodeType::HuggingFaceDataset) == nullptr,
           "the removed Hugging Face Dataset node is not registered");
     Check(metadata.GetMetadata(gui::NodeType::Bidirectional) == nullptr,

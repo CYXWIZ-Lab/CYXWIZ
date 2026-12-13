@@ -292,7 +292,6 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
                 return ICON_TI_CHART_LINE;
 
             // Audio
-            case NodeType::AudioInput:
             case NodeType::AudioAugmentation:
                 return ICON_TI_MUSIC;
             case NodeType::Spectrogram:
@@ -346,7 +345,6 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
                 return ICON_TI_PHOTO;
             case NodeType::StreamingDataset:
             case NodeType::TimeSeriesCSV:
-            case NodeType::AudioFolderDataset:
                 return ICON_TI_DATABASE;
 
             // Data Transform Nodes
@@ -771,7 +769,6 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
                 return ICON_RI_TEXT;
 
             // Audio
-            case NodeType::AudioInput:
             case NodeType::AudioAugmentation:
                 return ICON_RI_MUSIC;
 
@@ -779,7 +776,6 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::SQLQuery:
             case NodeType::StreamingDataset:
             case NodeType::TimeSeriesCSV:
-            case NodeType::AudioFolderDataset:
             case NodeType::ExportSQL:
                 return ICON_RI_DATABASE;
 
@@ -868,7 +864,6 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::SQLQuery:
             case NodeType::StreamingDataset:
             case NodeType::TimeSeriesCSV:
-            case NodeType::AudioFolderDataset:
             case NodeType::ExportSQL:
                 return ICON_LU_DATABASE;
             case NodeType::DNNPreprocess:
@@ -1125,7 +1120,6 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
                 return ICON_LU_BOT;
 
             // Audio
-            case NodeType::AudioInput:
             case NodeType::AudioAugmentation:
                 return ICON_LU_MUSIC;
 
@@ -1198,7 +1192,6 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::SQLQuery:
             case NodeType::StreamingDataset:
             case NodeType::TimeSeriesCSV:
-            case NodeType::AudioFolderDataset:
             case NodeType::ExportSQL:
                 return ICON_IO_DATABASE;
             case NodeType::DNNPreprocess:
@@ -1455,7 +1448,6 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
                 return ICON_IO_CUBE;
 
             // Audio
-            case NodeType::AudioInput:
             case NodeType::AudioAugmentation:
                 return ICON_IO_MUSIC;
 
@@ -1528,7 +1520,6 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::SQLQuery:
             case NodeType::StreamingDataset:
             case NodeType::TimeSeriesCSV:
-            case NodeType::AudioFolderDataset:
             case NodeType::ExportSQL:
                 return ICON_PH_DATABASE;
             case NodeType::DNNPreprocess:
@@ -1785,7 +1776,6 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
                 return ICON_PH_ROBOT;
 
             // Audio
-            case NodeType::AudioInput:
             case NodeType::AudioAugmentation:
                 return ICON_PH_MUSIC_NOTE;
 
@@ -2094,7 +2084,6 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             return ICON_FA_CHART_LINE;
 
         // Audio
-        case NodeType::AudioInput:
         case NodeType::AudioAugmentation:
             return ICON_FA_MUSIC;
         case NodeType::Spectrogram:
@@ -2150,7 +2139,6 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             return ICON_FA_IMAGES;
         case NodeType::StreamingDataset:
         case NodeType::TimeSeriesCSV:
-        case NodeType::AudioFolderDataset:
             return ICON_FA_DATABASE;
 
         // Data Transform Nodes

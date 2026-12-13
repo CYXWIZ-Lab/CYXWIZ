@@ -4056,7 +4056,6 @@ int main(int argc, char** argv) {
         {"FeatureImportanceNode", false},
         {"Normalize", false},
         {"OneHotEncode", false},
-        {"AudioInput", false},
         {"Spectrogram", false},
         {"MelSpectrogram", false},
         {"MFCC", false},
@@ -4131,7 +4130,6 @@ int main(int argc, char** argv) {
         {"StreamingDataset", false},
         {"FashionMNISTDataset", false},
         {"CIFAR100Dataset", false},
-        {"AudioFolderDataset", false},
         {"TimeSeriesCSV", false},
         {"TextCorpusDataset", false},
     };

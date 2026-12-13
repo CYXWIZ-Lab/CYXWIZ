@@ -8138,7 +8138,6 @@ static const PreprocessingNodeSpec kPreprocessingSpecs[] = {
     {gui::NodeType::GaussianNoise,      PreprocessingDomain::Image,       ExtractImageTransform},
     {gui::NodeType::RandomGrayscale,    PreprocessingDomain::Image,       ExtractImageTransform},
     // Audio (Phase 2.1)
-    {gui::NodeType::AudioInput,         PreprocessingDomain::Audio,       nullptr},
     {gui::NodeType::Spectrogram,        PreprocessingDomain::Audio,       ExtractSpectrogram},
     {gui::NodeType::MelSpectrogram,     PreprocessingDomain::Audio,       ExtractMelSpectrogram},
     {gui::NodeType::MFCC,               PreprocessingDomain::Audio,       ExtractMFCC},
