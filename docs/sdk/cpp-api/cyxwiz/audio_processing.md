@@ -58,7 +58,7 @@ Spectrogram configuration (torch.stft's conventions)
 - `int hop_length = 256`: Samples between frames (0: win_length / 2)
 - `int win_length = 0`: Window samples, at most n_fft (0: n_fft), centred in n_fft.
 - `bool center = true`: Reflect-pad n_fft / 2 samples at each end: 1 + samples / hop_length frames. The clip must be longer than n_fft / 2 (n_fft without center)
-- `int window_type = 0`
+- `int window_type = 0`: Window type, periodic: 0 = Hann, 1 = Hamming, 2 = Rectangular.
 
 ## MelConfig
 
