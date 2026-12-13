@@ -280,7 +280,7 @@ int Run() {
         clip.sample_rate = rate;
         clip.valid = true;
         const float floor_value = std::log(1e-10f);
-        for (const char* name : {"htk_none_512_128_16k", "htk_none_400_80_16k"}) {
+        for (const std::string name : {"htk_none_512_128_16k", "htk_none_400_80_16k"}) {
             const json& c = Named(cases.at("melscale_fbanks"), name);
             cyxwiz::MFCCConfig config;
             config.n_fft = c.at("n_fft");
@@ -289,24 +289,24 @@ int Run() {
             config.n_mfcc = 13;
             const auto spectrogram = cyxwiz::AudioProcessing::ComputeSpectrogram(clip, config);
             const auto mel = cyxwiz::AudioProcessing::ComputeMelSpectrogram(clip, config);
-            Expect(spectrogram.valid && mel.valid, std::string(name) + ": " + spectrogram.error_message + mel.error_message);
+            Expect(spectrogram.valid && mel.valid, name + ": " + spectrogram.error_message + mel.error_message);
             if (!mel.valid) continue;
             const int empty = RowsAllEqual(mel, floor_value);
-            std::printf("  %-48s %d empty mel rows (torchaudio's filterbank has %d)\n", name, empty,
+            std::printf("  %-48s %d empty mel rows (torchaudio's filterbank has %d)\n", name.c_str(), empty,
                         c.at("empty_filters").get<int>());
             Expect(empty == c.at("empty_filters").get<int>(),
-                   std::string(name) + ": the wrapper's mel path has " + std::to_string(empty) +
+                   name + ": the wrapper's mel path has " + std::to_string(empty) +
                        " empty filters, torchaudio's filterbank " + std::to_string(c.at("empty_filters").get<int>()));
 
             audio::AudioFeatureSpec spec = SpecOf(c, rate);
             spec.scale = audio::FeatureScale::Log;
             const af::array expected_mel = audio::ScaleFeatures(audio::MelScaleSpectrogram(Device(spectrogram), spec), spec);
-            Compare(std::string(name) + " wrapper mel = core on its spectrogram",
+            Compare(name + " wrapper mel = core on its spectrogram",
                     Device(mel), json(Host(expected_mel)), 1e-5);
             const auto mfcc = cyxwiz::AudioProcessing::ComputeMFCC(clip, config);
-            Expect(mfcc.valid, std::string(name) + ": MFCC " + mfcc.error_message);
+            Expect(mfcc.valid, name + ": MFCC " + mfcc.error_message);
             if (mfcc.valid)
-                Compare(std::string(name) + " wrapper MFCC = core DCT of its mel", Device(mfcc),
+                Compare(name + " wrapper MFCC = core DCT of its mel", Device(mfcc),
                         json(Host(audio::MfccFromMel(Device(mel), config.n_mfcc))), 1e-5);
         }
     }
