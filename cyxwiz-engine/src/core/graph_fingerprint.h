@@ -4,11 +4,10 @@
 // owner decision D2): what a trained model depends on - every node's id,
 // type, name and parameters (and an extension node's type, version and
 // code), and every link. Plot and Dashboard nodes (Visualization) and their
-// links are left out, and so are node positions: drawing or moving a plot
-// does not make a trained model out of date. Any model, data or link change
-// does. Stable across runs and sessions; a graph without plots hashes as the
-// Engine's graph hash always did, so fingerprints kept with checkpoints still
-// match.
+// links are left out, and so are node positions and a Data Input's
+// "data_loaded" (whether its data is in memory now): drawing or moving a
+// plot, or unloading the data, does not make a trained model out of date. Any
+// model, data or link change does. Stable across runs and sessions.
 
 #include "graph_model.h"
 

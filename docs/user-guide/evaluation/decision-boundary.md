@@ -104,7 +104,8 @@ layers). **Open the test results** opens the test's rows in Data Studio and
 active model changes (you train again or load another checkpoint) the plot
 draws the new one. After you edit the model or its data, the banner says
 *The graph changed after this model was trained* and offers **Train again**;
-moving, adding or editing a Plot or Dashboard node does not count.
+moving, adding or editing a Plot or Dashboard node does not count, nor
+does **Unload from memory** in the Data Input.
 
 The plot is refused, with the reason, for:
 

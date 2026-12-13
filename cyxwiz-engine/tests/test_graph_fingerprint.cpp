@@ -1,7 +1,7 @@
 // The model fingerprint of a graph (TOFIX134 decision boundary slice S2,
 // owner decision D2): adding, moving or editing a Plot or Dashboard node and
-// its links leaves it as it was; any model, data or link change moves it; a
-// graph without plots keeps the hash kept with older checkpoints.
+// its links, or unloading the data, leaves it as it was; any model, data or
+// link change moves it; a graph without plots keeps the hash it always had.
 
 #include "../src/core/graph_fingerprint.h"
 
@@ -44,9 +44,8 @@ NodeLink Link(int id, int from, int from_pin, int to, int to_pin) {
     return l;
 }
 
-// The hash the Engine kept with checkpoints before plots were left out
-// (main_window.cpp's graph hash, FNV-1a over the same parts): a graph with
-// no plot must hash the same, so their fingerprints still match.
+// The graph hash as first written (FNV-1a over the same parts), before plots
+// and the loaded note were left out: a graph with neither hashes the same.
 uint64_t OldHash(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
     uint64_t h = 0xcbf29ce484222325ULL;
     const auto mix = [&h](const std::string& s) {
@@ -129,6 +128,15 @@ int main() {
     auto data = nodes;
     data[0].parameters["dataset_name"] = "circles";
     Check(ModelGraphFingerprint(data, links) != model, "another dataset changes it");
+
+    // Whether the data is in memory is not part of the graph: unloading it, or
+    // applying the Data Input again, leaves the trained model up to date.
+    auto held = nodes;
+    held[0].parameters["data_loaded"] = "true";
+    auto unloaded = nodes;
+    unloaded[0].parameters["data_loaded"] = "false";
+    Check(ModelGraphFingerprint(held, links) == ModelGraphFingerprint(unloaded, links), "unloading the data keeps it");
+    Check(ModelGraphFingerprint(held, links) == model, "loading the data keeps it");
 
     // Order does not matter.
     std::vector<MLNode> reversed(nodes.rbegin(), nodes.rend());

@@ -43,6 +43,9 @@ uint64_t ModelGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector
         Mix(h, static_cast<int>(n->type));
         Mix(h, n->name);
         for (const auto& [k, v] : n->parameters) {  // std::map: sorted keys
+            // A Data Input's note that its data is in memory, not a setting:
+            // Unload from memory or a second Apply changes nothing trained.
+            if (k == "data_loaded") continue;
             Mix(h, k);
             Mix(h, v);
             Mix(h, std::string(1, ';'));
