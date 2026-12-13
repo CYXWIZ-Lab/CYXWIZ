@@ -5,16 +5,19 @@ length `L` with `C` channels), as `torch.nn.Conv1d` on `[N, C, L]`. The
 output is `[floor((L + 2p - kernel_size) / stride) + 1, filters]`; `same`
 padding keeps `L` at stride 1 (odd kernels), `valid` adds none.
 
-It gets its sequence one of two ways:
+It gets its sequence one of three ways:
 
-- **As the first model layer**, it reads each input row as channels laid end
-  to end, torch's `x.view(N, C, L)`:
+- **As the first model layer on rows**, it reads each input row as channels
+  laid end to end, torch's `x.view(N, C, L)`:
 
   | Data | Channels C | Length L |
   | --- | --- | --- |
   | Time Series Window (`input_width` W, `feature_cols`) | 1 + the feature columns | W |
-  | Audio features (Spectrogram, Mel, MFCC) | frequency bins (rows) | frames |
   | Table rows of F numbers | 1 | F |
+
+- **As the first model layer on audio features** (Spectrogram, Mel
+  Spectrogram, MFCC), it convolves the `[frames, bins]` sample over the
+  frames with one channel per bin, torch's `x.transpose(1, 2)`.
 
 - **After an Embedding** (text), it convolves the `[L, E]` token vectors
   over the tokens with one channel per embedding dimension, torch's

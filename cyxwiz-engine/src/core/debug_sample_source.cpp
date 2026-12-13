@@ -176,7 +176,7 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
                 sample.unavailable = "the audio dataset has no clips";
                 return sample;
             }
-            ApplyAudioInputShape(*batcher, config);
+            ApplyAudioInputShape(batcher->FeatureShape(), config);
             DebugSample taken = Take(*batcher, {batcher.get()}, request, "clip", config.dataset_name);
             taken.label_policy = labels;
             return taken;

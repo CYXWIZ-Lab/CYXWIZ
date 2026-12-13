@@ -174,8 +174,12 @@ row's values and label are compared with Python reading the same files:
   value window then each feature's, chronological parts);
 - image: PNG class folders (RGB, grey, RGBA, an 8 x 8 shrunk by its block
   means) at 4 x 4, u8 / 255 in height, width, channel order;
-- audio: WAV class folders, the magnitude spectrogram (centred, symmetric
-  Hann) z-scored per clip;
+- audio: WAV class folders; the magnitude spectrogram, the log mel
+  spectrogram and the MFCCs as torchaudio computes them (periodic Hann,
+  centred, reflect padding), `[frames, bins]`, z-scored per clip; on the
+  spectrogram a Flatten -> Dense and a GRU trained 2 epochs against PyTorch.
+  This kind alone needs torchaudio: run the generator with `audio` from the
+  venv of "Audio DSP against torchaudio" below;
 - sparse: `text.csv` through TFIDFVectorizer (vocabulary and idf from the
   Train rows, l2 rows), the CSR batches compared as dense rows; then a
   linear model (`sparse_linear.py`) trained 2 epochs on those batches against
@@ -247,8 +251,10 @@ then `check_oracle_fixtures.py . --update resume_pytorch.json`.
 - `MelSpectrogram` (defaults, the Engine node's 512 / 256 / 128, slaney
   magnitude), `AmplitudeToDB` (power with top_db 80, magnitude without),
   `ln(max(mel, 1e-10))`, `MFCC` (defaults, 13 of 40 mels, and the DCT of ln mel).
-- The SDK wrapper `AudioProcessing`: its mel path uses the core's filterbank
-  and DCT, so it has torchaudio's empty filters and no more.
+- The SDK wrapper `AudioProcessing`: its magnitude spectrogram against
+  `torch.stft` (Hann, `win_length < n_fft`, rectangular without center), its
+  mel and MFCC equal to the core's, and what it refuses (a window longer than
+  n_fft, an unknown window, a clip not longer than n_fft / 2).
 - `torchaudio.functional.resample` (`fixtures/audio_resample_torchaudio.json`,
   same generator): 44.1 -> 16, 8 -> 16, 22.05 -> 16 and 48 -> 22.05 kHz on a
   tone, a sweep to 95 % of the Nyquist frequency and noise, with torchaudio's
@@ -276,6 +282,11 @@ before: `AudioProcessing::ReadAudio` against `scipy.io.wavfile`
 (`fixtures/audio_decode_scipy.json`, same generator: 8, 16, 24 and 32 bit and
 float WAV files, 1 to 6 channels, exact to 1e-7) and the batch's waveforms,
 clips at four sample rates in one upload, against the resample fixture.
+
+`test_audio_training` (ctest `oracle_audio_training_<device>`) trains audio
+graphs from the Data Input on: every layer that can read the `[frames, bins]`
+features first, the features' device and upload count in the run's trace, the
+refusals before training, Run Test and Local Debug.
 
 The fixtures need torchaudio, which the generators' usual `py -3.12` does not
 have. The reference venv is `D:/dev/tools/oracle-venv` on the lab's dev PC

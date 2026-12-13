@@ -52,13 +52,13 @@ What an audio file holds, found by decoding all of it
 
 `struct cyxwiz::SpectrogramConfig`
 
-Spectrogram configuration
+Spectrogram configuration (torch.stft's conventions)
 
-- `int n_fft = 512`: FFT window size.
-- `int hop_length = 256`: Hop between windows (default: n_fft / 2)
-- `int win_length = 0`: Window length (default: n_fft)
-- `bool center = true`: Pad signal to center frames
-- `int window_type = 0`: Window type: 0 = Hann, 1 = Hamming, 2 = Rectangular.
+- `int n_fft = 512`: FFT size.
+- `int hop_length = 256`: Samples between frames (0: win_length / 2)
+- `int win_length = 0`: Window samples, at most n_fft (0: n_fft), centred in n_fft.
+- `bool center = true`: Reflect-pad n_fft / 2 samples at each end: 1 + samples / hop_length frames. The clip must be longer than n_fft / 2 (n_fft without center)
+- `int window_type = 0`
 
 ## MelConfig
 
@@ -77,7 +77,6 @@ Mel spectrogram configuration (extends SpectrogramConfig)
 MFCC configuration
 
 - `int n_mfcc = 13`: Number of MFCCs to return.
-- `bool use_energy = true`: Replace first coefficient with log energy.
 
 ## AudioFeatures
 
@@ -118,14 +117,14 @@ MFCC configuration
 
 **Feature Extraction**
 
-- `static AudioFeatures ComputeSpectrogram(const AudioData& audio, const SpectrogramConfig& config = {})`: Compute magnitude spectrogram (STFT) using FFTW3
+- `static AudioFeatures ComputeSpectrogram(const AudioData& audio, const SpectrogramConfig& config = {})`: Compute the magnitude spectrogram, |STFT| (audio::Spectrogram with power 1)
 
   Parameters:
 
   - `audio`: Audio data
   - `config`: Spectrogram configuration
 
-  Returns: AudioFeatures [n_fft/2 + 1, time_frames]
+  Returns: AudioFeatures [n_fft/2 + 1, time_frames]; invalid, with the reason, for settings or a clip length the core refuses
 
 - `static AudioFeatures ComputeMelSpectrogram(const AudioData& audio, const MelConfig& config = {})`: Compute the log mel spectrogram: ln(max(mel, 1e-10)) of the magnitude spectrogram projected on torchaudio's mel filterbank (HTK, no norm)
 
@@ -136,7 +135,7 @@ MFCC configuration
 
   Returns: AudioFeatures [n_mels, time_frames]
 
-- `static AudioFeatures ComputeMFCC(const AudioData& audio, const MFCCConfig& config = {})`: Compute MFCCs (Mel-Frequency Cepstral Coefficients): the type-2 ortho DCT of the log mel spectrogram; n_mfcc at most n_mels
+- `static AudioFeatures ComputeMFCC(const AudioData& audio, const MFCCConfig& config = {})`: Compute MFCCs (Mel-Frequency Cepstral Coefficients): the type-2 ortho DCT of the log mel spectrogram (its first coefficient included); n_mfcc at most n_mels
 
   Parameters:
 

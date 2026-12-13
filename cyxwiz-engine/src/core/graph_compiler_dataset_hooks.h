@@ -10,6 +10,7 @@
 #include "image_split_counts.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -62,12 +63,20 @@ struct GraphImageQualityResult {
     std::vector<std::string> excluded;
 };
 
+// The clips of an audio dataset, as training reads them: every one `samples`
+// samples at `sample_rate`.
+struct GraphAudioClips {
+    int sample_rate = 0;
+    int64_t samples = 0;
+};
+
 struct GraphDatasetCatalog {
     std::function<std::shared_ptr<ArrowDataset>(const std::string& name)> arrow_dataset;
     std::function<std::shared_ptr<ParquetBackedDataset>(const std::string& name)> parquet_dataset;
     std::function<std::shared_ptr<const SparseFeatureDataset>(const std::string& name)> sparse_dataset;
     std::function<bool(const std::string& name, GraphDatasetKind kind)> is_kind;
     std::function<std::optional<GraphTextDatasetInfo>(const std::string& name)> text_info;
+    std::function<std::optional<GraphAudioClips>(const std::string& name)> audio_clips;
     // The file a tabular dataset was loaded from (source fingerprinting).
     std::function<std::optional<std::string>(const std::string& name)> source_path;
     // What backs a dataset (the Engine answers from its dataset catalog);
@@ -91,6 +100,7 @@ std::shared_ptr<ParquetBackedDataset> GraphParquetDataset(const std::string& nam
 std::shared_ptr<const SparseFeatureDataset> GraphSparseDataset(const std::string& name);
 bool GraphDatasetIsKind(const std::string& name, GraphDatasetKind kind);
 std::optional<GraphTextDatasetInfo> GraphTextDatasetInfoFor(const std::string& name);
+std::optional<GraphAudioClips> GraphAudioClipsOf(const std::string& name);
 std::optional<std::string> GraphDatasetSourcePath(const std::string& name);
 // The catalog's answer; nullopt when the installed catalog has no storage_kind.
 std::optional<DatasetStorageKind> GraphDatasetStorageKind(const std::string& name);

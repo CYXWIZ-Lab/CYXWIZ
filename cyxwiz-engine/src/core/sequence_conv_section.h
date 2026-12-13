@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio_features.h"
 #include "graph_compiler.h"
 #include "spatial_layer_shapes.h"
 
@@ -14,26 +15,29 @@ namespace cyxwiz {
 // The 1-D (Conv1D) section of a sequential model (TOFIX140): the layers that
 // run on [L,C,N] sequences, from the first Conv1D up to the Flatten or Global
 // Avg / Max Pool that turns each sample back into a row for Dense. It opens either
-// on the model's input rows (Conv1D first: time-series windows, audio
-// features, table rows) or after an Embedding ([N,L,E] token vectors).
+// on the model's input (Conv1D first: the rows of time-series windows and
+// tables, the [N,L,C] features of audio) or after an Embedding ([N,L,E] token
+// vectors).
 // The compiler reports its rules; ModelBuilder builds from it.
 struct SequenceConvSection {
   static constexpr size_t kNone = std::numeric_limits<size_t>::max();
   size_t open_index = kNone;                  // the first Conv1D
-  bool from_rows = false;                     // opens on the input rows, else after an Embedding
+  bool from_rows = false;                     // opens on the input rows, else on [N,L,C] sequences
   size_t close_index = kNone;                 // the Flatten / global pool that ends it
   bool global_pool = false;                   // it is a Global Avg / Max Pool ([N,C] rows)
   std::vector<size_t> close_sample;           // [L,C] entering the close
   size_t features = 0;                        // row width after it: C*L, or C
   // The [L,C] sample entering each section layer (index = layer index);
-  // empty when the input length is not known yet (audio before its probe).
+  // empty when the input length is not known yet (audio that is not loaded).
   std::vector<std::vector<size_t>> input_shapes;
 };
 
-// The [L,C] sample the input rows hold when Conv1D is the first layer. The
-// rows are channel-major, torch's [N,C,L]: time-series windows and audio
-// features say so in `sequence_input_shape`; plain table rows are one channel.
+// The [L,C] sample of the model's input when Conv1D is the first layer. Audio
+// features are [N,L,C] batches, a frame after another. Rows are channel-major,
+// torch's [N,C,L]: time-series windows say so in `sequence_input_shape`; plain
+// table rows are one channel.
 inline std::vector<size_t> SequenceInputSample(const TrainingConfiguration &config) {
+  if (ReadsFrameSequences(config)) return config.input_shape;
   if (!config.sequence_input_shape.empty()) return config.sequence_input_shape;
   if (config.input_shape.size() == 1 && config.preprocessing_domain != PreprocessingDomain::Audio)
     return {config.input_shape[0], 1};
@@ -58,7 +62,7 @@ ResolveSequenceConvSection(const TrainingConfiguration &config) {
   section.open_index = open;
   std::vector<size_t> shape;
   if (open == 0) {
-    section.from_rows = true;
+    section.from_rows = !ReadsFrameSequences(config);
     shape = SequenceInputSample(config);
   } else {
     size_t before = open;

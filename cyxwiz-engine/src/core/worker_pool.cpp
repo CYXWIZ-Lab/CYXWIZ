@@ -19,11 +19,13 @@ void WorkerPool::Run(size_t count, const std::function<void(size_t)>& work) {
         return;
     }
     std::unique_lock<std::mutex> lock(mutex_);
+    // Before the work is set: when a thread cannot be started, those already
+    // running find none, instead of work that ended with this call.
+    while (threads_.size() < static_cast<size_t>(workers_)) threads_.emplace_back([this] { Work(); });
     work_ = &work;
     next_ = 0;
     count_ = count;
     error_ = nullptr;
-    while (threads_.size() < static_cast<size_t>(workers_)) threads_.emplace_back([this] { Work(); });
     start_.notify_all();
     done_.wait(lock, [this] { return next_ >= count_ && running_ == 0; });
     work_ = nullptr;

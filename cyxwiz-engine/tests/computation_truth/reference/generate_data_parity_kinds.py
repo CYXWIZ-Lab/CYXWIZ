@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Level 3 oracle fixtures (TOFIX228 1.6), batch level for the other data
 kinds: what each kind's batchers must serve for one small committed file,
-worked out in Python without the Engine (no third-party package beyond
-numpy and Pillow).
+worked out in Python without the Engine (numpy and Pillow; the audio features
+by torchaudio; the training runs by PyTorch).
 
 For each kind the fixture holds: the Train rows of each epoch in order (the
 epoch shuffle: std::mt19937 seeded with TrainingEpochSeed(dataloader seed 11,
@@ -24,7 +24,11 @@ does (the epoch seed, then Reset) and compares.
           (chronological: floor(windows x ratio) in float32, Validation takes
           a row from Train when it would be empty).
 
-    py -3.12 generate_data_parity_kinds.py
+    python generate_data_parity_kinds.py [kind ...]      (every kind without arguments)
+On a PC whose usual Python has no torchaudio:
+    py -3.12 generate_data_parity_kinds.py text series image sparse
+    <torchaudio venv>/Scripts/python generate_data_parity_kinds.py audio
+(the venv: computation_truth/README.md, "Audio DSP against torchaudio")
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ import csv
 import json
 import math
 import re
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -235,66 +240,90 @@ def image_kind() -> None:
 # ------------------------------------------------------------------ audio --
 
 def audio_kind() -> None:
-    """Class folders of 16-bit mono WAVs at the target rate, each clip read
-    as int16 / 32768 and padded / cut to rate x seconds; the magnitude
-    spectrogram: zeros of n_fft / 2 on each side, a symmetric Hann window,
-    |rfft| per frame, laid out [bins, frames]; then each clip z-scored
-    (population variance, its square terms in float32 as the Engine sums
-    them)."""
+    """Class folders of 16-bit mono WAVs at the target rate, each clip read as
+    int16 / 32768 and padded with zeros to rate x seconds. The three feature
+    nodes, by torchaudio with the nodes' settings (magnitude, power 1; a
+    periodic Hann window, centred, reflect padding): the spectrogram; the mel
+    spectrogram, ln(max(mel, 1e-10)); the MFCCs, the ortho DCT of that. Each is
+    laid out [frames, bins], torchaudio's [bins, frames] transposed, then each
+    clip is z-scored (population variance). The training run reads the
+    spectrogram."""
+    import torch
+    import torchaudio.functional as AF
     from scipy.io import wavfile
 
-    rate, seconds, n_fft, hop = 8000, 0.25, 64, 32
+    rate, seconds, n_fft, hop, n_mels, n_mfcc = 8000, 0.25, 64, 32, 12, 8
     length = int(rate * seconds)
     root = DATA_DIR / "audio"
     t = np.arange(length) / rate
+    noise = np.random.default_rng(25105)
     clips = []
     for cls, freqs in (("hum", (110.0, 165.0, 220.0)), ("tone", (880.0, 1320.0, 1760.0))):
         (root / cls).mkdir(parents=True, exist_ok=True)
         for k, f0 in enumerate(freqs):
             n = length - 400 * k  # shorter clips are padded
             wave = 0.4 * np.sin(2 * np.pi * f0 * t[:n]) + 0.05 * np.sin(2 * np.pi * 3 * f0 * t[:n])
+            # A little noise: a band with nothing in it but the rounding of the
+            # tone's transform has no value its logarithm could be compared by.
+            wave += 0.01 * noise.standard_normal(n)
             pcm = np.round(wave * 32767).astype(np.int16)
             name = f"{cls[0]}{k}.wav"
             wavfile.write(root / cls / name, rate, pcm)
             clips.append((cls, name, pcm))
     clips.sort(key=lambda c: (c[0], c[1]))
     classes = sorted({c[0] for c in clips})
-    window = np.array([0.5 * (1 - math.cos(2 * math.pi * i / (n_fft - 1))) for i in range(n_fft)])
-    values, labels = {}, {}
+
+    def served(feature: torch.Tensor) -> list[float]:
+        """torchaudio's [bins, frames] as the batcher serves it: each clip
+        z-scored, [frames, bins] row-major."""
+        x = feature.double()
+        std, mean = torch.std_mean(x, correction=0)
+        return ((x - mean) / std).T.reshape(-1).float().tolist()
+
+    window = torch.hann_window(n_fft)
+    filters = AF.melscale_fbanks(n_fft // 2 + 1, 0.0, float(rate // 2), n_mels, rate)
+    dct = AF.create_dct(n_mfcc, n_mels, norm="ortho")
+    values, mel_values, mfcc_values, labels = {}, {}, {}, {}
     for i, (cls, _, pcm) in enumerate(clips):
-        x = np.zeros(length)
-        x[: len(pcm)] = pcm.astype(np.float64) / 32768.0
-        padded = np.concatenate([np.zeros(n_fft // 2), x, np.zeros(n_fft // 2)])
-        frames = (len(padded) - n_fft) // hop + 1
-        spec = np.stack([np.abs(np.fft.rfft(padded[f * hop: f * hop + n_fft] * window)) for f in range(frames)], axis=1)
-        feat = spec.astype(np.float32).reshape(-1)  # [bins, frames] row-major
-        squares = (feat * feat).astype(np.float64)
-        mean = float(np.sum(feat.astype(np.float64)) / feat.size)
-        var = float(np.sum(squares) / feat.size - mean * mean)
-        std = np.float32(math.sqrt(var)) if var > 1e-8 else np.float32(1.0)
-        values[str(i)] = ((feat - np.float32(mean)) / std).tolist()
+        x = torch.zeros(length)
+        x[: len(pcm)] = torch.from_numpy(pcm.astype(np.float32) / 32768.0)
+        spectrogram = AF.spectrogram(x, pad=0, window=window, n_fft=n_fft, hop_length=hop, win_length=n_fft,
+                                     power=1.0, normalized=False, center=True, pad_mode="reflect")
+        mel = torch.log(torch.clamp(filters.T @ spectrogram, min=1e-10))
+        values[str(i)] = served(spectrogram)
+        mel_values[str(i)] = served(mel)
+        mfcc_values[str(i)] = served(dct.T @ mel)
         labels[str(i)] = float(classes.index(cls))
     labels_of = [classes.index(c[0]) for c in clips]
     split = {"train": 0.5, "val": 0.25, "test": 0.25, "stratified": True, "seed": 7}
     partition = assign_split(labels_of, (split["train"], split["val"], split["test"]), True, split["seed"])
     train = [i for i, p in enumerate(partition) if p == 0]
-    bins, frames = n_fft // 2 + 1, len(values["0"]) // (n_fft // 2 + 1)
+    bins = n_fft // 2 + 1
+    frames = len(values["0"]) // bins
     training = kind_training("audio_model", values, labels_of, partition, epoch_orders(train), 2,
-                             row_shape=(bins, frames))
+                             row_shape=(frames, bins))
+    training_sequence = kind_training("audio_sequence_model", values, labels_of, partition, epoch_orders(train), 2,
+                                      row_shape=(frames, bins))
     print(f"audio: {len(clips)} clips, {partition.count(0)} / {partition.count(1)} / {partition.count(2)}")
     write_fixture("audio", {
         "summary": f"{len(clips)} WAV in 2 class folders, {rate} Hz, {seconds} s, spectrogram n_fft {n_fft} hop {hop}",
         "rows": len(clips), "classes": len(classes), "sample_rate": rate, "seconds": seconds, "n_fft": n_fft,
-        "hop": hop, "batch_size": 2, "split": split,
-        "tolerance": {"atol": 2e-4, "rtol": 2e-4},
+        "hop": hop, "frames": frames, "batch_size": 2, "split": split,
+        "tolerance": {"atol": 2e-5, "rtol": 2e-5},
         "files": [f"{c[0]}/{c[1]}" for c in clips],
         "partition": partition,
         "epochs": epoch_orders(train),
         "val_rows": [i for i, p in enumerate(partition) if p == 1],
         "test_rows": [i for i, p in enumerate(partition) if p == 2],
         "values": values,
+        "features": [
+            {"name": "mel", "bins": n_mels, "n_mels": n_mels, "tolerance": 1e-4, "values": mel_values},
+            {"name": "mfcc", "bins": n_mfcc, "n_mels": n_mels, "n_mfcc": n_mfcc, "tolerance": 1e-3,
+             "values": mfcc_values},
+        ],
         "labels": labels,
         "training": training,
+        "training_sequence": training_sequence,
     })
 
 
@@ -408,11 +437,11 @@ def kind_training(model: str, values: dict, targets: list[float], partition: lis
 
 def main() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    text_kind()
-    series_kind()
-    image_kind()
-    audio_kind()
-    sparse_kind()
+    # Audio last: the only one that needs torchaudio.
+    kinds = {"text": text_kind, "series": series_kind, "image": image_kind, "sparse": sparse_kind,
+             "audio": audio_kind}
+    for name in sys.argv[1:] or kinds:
+        kinds[name]()
 
 
 if __name__ == "__main__":

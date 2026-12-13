@@ -13,6 +13,7 @@
 #include "upsampling_configuration_policy.h"
 #include "spatial_head_module.h"
 #include "stacked_metric_loss.h"
+#include "audio_features.h"
 #include "spatial_sequential_head.h"
 #include "sequence_conv_section.h"
 #include "sequence_length_readers.h"
@@ -442,6 +443,19 @@ bool BuildSequential(
     const auto spatial_head = ResolveSpatialSequentialHead(config);
     const auto sequence_section = ResolveSequenceConvSection(config);
 
+    // Audio features are [N, frames, bins]: the layer that reads them first
+    // takes one frame's bins (LSTM / GRU / RNN, attention, Layer Norm), unless
+    // it takes the whole sample, as Flatten and Reshape do.
+    if (ReadsFrameSequences(config)) {
+        current_sequence_length = config.input_shape[0];
+        const auto first = std::find_if(config.layers.begin(), config.layers.end(), [](const CompiledLayer& layer) {
+            return !spatial::IsShapePreservingLayer(layer.type);
+        });
+        const bool whole_sample = first == config.layers.end() || first->type == gui::NodeType::Flatten ||
+                                  first->type == gui::NodeType::Reshape || first->type == gui::NodeType::View;
+        if (!whole_sample) current_input_size = config.input_shape[1];
+    }
+
     for (size_t i = 0; i < config.layers.size(); ++i) {
         const auto& layer_cfg = config.layers[i];
         const size_t module_count_before = model.Size();
@@ -496,8 +510,8 @@ bool BuildSequential(
             current_input_size = layer_cfg.input_shape.back();
         }
 
-        // Rows that hold an [L, C] sequence channel-major (time-series windows,
-        // audio features: torch [N, C, L]) reach a first recurrent layer as
+        // Rows that hold an [L, C] sequence channel-major (time-series windows:
+        // torch [N, C, L]) reach a first recurrent layer as
         // [N, L, C] time steps, as torch's x.view(N, C, L).transpose(1, 2)
         // (TOFIX223 0.20, audit SEQ-01: they reached LSTM / GRU / RNN as
         // [N, L*C] rows and the layer threw on the first batch).

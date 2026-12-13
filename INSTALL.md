@@ -56,7 +56,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-incl
 cmake --build build && cmake --install build
 ```
 
-`-include cstdint` is for GCC 15 and newer, which no longer include `<cstdint>` through other standard headers; older compilers ignore the difference. Then build with `./build.sh --engine -DArrayFire_DIR=$HOME/opt/ArrayFire-3.10.0/share/ArrayFire/cmake`, and run with `LD_LIBRARY_PATH=$HOME/opt/ArrayFire-3.10.0/lib`.
+`-include cstdint` is for GCC 15 and newer, which no longer include `<cstdint>` through other standard headers; older compilers ignore the difference. This ArrayFire takes its Fourier transforms from FFTW and its matrix products from OpenBLAS: they are ArrayFire's dependencies, not the Engine's. ArrayFire's other choice is Intel oneMKL, `-DAF_COMPUTE_LIBRARY=Intel-MKL` with oneMKL installed, as in the official installer for Windows; we have not tried that build on Linux. Then build with `./build.sh --engine -DArrayFire_DIR=$HOME/opt/ArrayFire-3.10.0/share/ArrayFire/cmake`, and run with `LD_LIBRARY_PATH=$HOME/opt/ArrayFire-3.10.0/lib`.
 
 ### Python 3.12 for scripting (Linux)
 

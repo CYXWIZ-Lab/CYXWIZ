@@ -513,6 +513,9 @@ void TestImagesAndAudio(const fs::path& work, const json& fixture) {
         config.audio_preprocessing.feature_type = cyxwiz::AudioFeatureType::Spectrogram;
         config.audio_preprocessing.n_fft = 16;
         config.audio_preprocessing.hop_length = 8;
+        cyxwiz::CompiledLayer flatten;  // the features are [frames, bins]; a Dense reads one row
+        flatten.type = gui::NodeType::Flatten;
+        config.layers.insert(config.layers.begin(), flatten);
         CheckBalancedRunTest("audio", fixture, cyxwiz::AudioTrainingRecipe(entry), config, {"class_a", "class_b"});
     }
 }

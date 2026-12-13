@@ -5753,6 +5753,14 @@ target_link_libraries(test_audio_manifest PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_manifest PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_manifest)
 
+# ===== Test: audio graphs end to end: features on the run's device, [frames, bins] in every model layout, refusals (TOFIX251 251.5) =====
+add_executable(test_audio_training
+    tests/test_audio_training.cpp
+)
+target_link_libraries(test_audio_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_audio_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_audio_training)
+
 # ===== Test: class weights in the run's label policy for every kind of data, against PyTorch (TOFIX242 2.4c) =====
 add_executable(test_class_weights
     tests/test_class_weights.cpp
@@ -9087,6 +9095,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_modality_batcher_drop_last
     test_audio_ingress
     test_audio_manifest
+    test_audio_training
     test_audio_wired_roles
     test_class_weights
     test_role_transform

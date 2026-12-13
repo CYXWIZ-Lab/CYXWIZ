@@ -10,24 +10,13 @@
 #include <cmath>
 #include <algorithm>
 #include <cctype>
-#include <numeric>
 #include <random>
-#include <cstring>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <stdexcept>
 
 #ifdef CYXWIZ_HAS_SNDFILE
 #include <sndfile.h>
-#endif
-
-#ifdef CYXWIZ_HAS_FFTW
-#include <fftw3.h>
-#endif
-
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
 #endif
 
 namespace cyxwiz {
@@ -187,230 +176,75 @@ AudioData AudioProcessing::LoadAudio(const std::filesystem::path& filepath, int 
 }
 
 // ============================================================================
-// Window Functions
-// ============================================================================
-
-std::vector<float> AudioProcessing::HannWindow(int size) {
-    std::vector<float> w(size);
-    for (int i = 0; i < size; i++) {
-        w[i] = 0.5f * (1.0f - std::cos(2.0f * static_cast<float>(M_PI) * i / (size - 1)));
-    }
-    return w;
-}
-
-std::vector<float> AudioProcessing::HammingWindow(int size) {
-    std::vector<float> w(size);
-    for (int i = 0; i < size; i++) {
-        w[i] = 0.54f - 0.46f * std::cos(2.0f * static_cast<float>(M_PI) * i / (size - 1));
-    }
-    return w;
-}
-
-// ============================================================================
-// Spectrogram via FFTW3
-// ============================================================================
-
-#ifdef CYXWIZ_HAS_FFTW
-namespace {
-// FFTW's planner is not thread-safe; only fftw_execute is (FFTW manual,
-// "Thread safety"). Audio workers compute features in parallel, so making
-// and destroying plans share this lock (TOFIX223 0.13, audit AUD-03).
-std::mutex& FftwPlannerMutex() {
-    static std::mutex mutex;
-    return mutex;
-}
-}  // namespace
-#endif
-
-AudioFeatures AudioProcessing::ComputeSpectrogram(const AudioData& audio,
-                                                   const SpectrogramConfig& config) {
-    AudioFeatures result;
-
-    if (!audio.valid || audio.samples.empty()) {
-        result.error_message = "Invalid audio data";
-        return result;
-    }
-
-    int n_fft = config.n_fft;
-    int hop = config.hop_length > 0 ? config.hop_length : n_fft / 2;
-    int win_len = config.win_length > 0 ? config.win_length : n_fft;
-    // The window is copied into an n_fft buffer, so it cannot be longer
-    // (torch.stft refuses win_length > n_fft the same way).
-    if (n_fft < 2 || hop <= 0) {
-        result.error_message = "n_fft must be at least 2 and hop_length at least 1 (n_fft " + std::to_string(n_fft) +
-                               ", hop_length " + std::to_string(hop) + ")";
-        return result;
-    }
-    if (win_len > n_fft) {
-        result.error_message = "win_length (" + std::to_string(win_len) + ") must not be larger than n_fft (" +
-                               std::to_string(n_fft) + ")";
-        return result;
-    }
-
-    // Create window
-    std::vector<float> window;
-    if (config.window_type == 1) {
-        window = HammingWindow(win_len);
-    } else {
-        window = HannWindow(win_len);
-    }
-
-    // Pad signal if center=true
-    std::vector<float> padded;
-    if (config.center) {
-        int pad = n_fft / 2;
-        padded.resize(audio.num_samples + 2 * pad, 0.0f);
-        std::copy(audio.samples.begin(), audio.samples.end(), padded.begin() + pad);
-    } else {
-        padded = audio.samples;
-    }
-
-    if (padded.size() < static_cast<size_t>(win_len)) {
-        result.error_message = "Audio too short for given FFT parameters";
-        return result;
-    }
-    int n_frames = static_cast<int>((padded.size() - win_len) / hop) + 1;
-    if (n_frames <= 0) {
-        result.error_message = "Audio too short for given FFT parameters";
-        return result;
-    }
-
-    int freq_bins = n_fft / 2 + 1;
-    result.rows = freq_bins;
-    result.cols = n_frames;
-    result.data.resize(static_cast<size_t>(freq_bins) * static_cast<size_t>(n_frames));
-
-#ifdef CYXWIZ_HAS_FFTW
-    {
-        // Buffers and plan made, and later destroyed, under the planner lock;
-        // only fftw_execute runs unlocked.
-        double* fft_in = nullptr;
-        fftw_complex* fft_out = nullptr;
-        fftw_plan plan = nullptr;
-        {
-            const std::lock_guard<std::mutex> planner(FftwPlannerMutex());
-            fft_in = fftw_alloc_real(n_fft);
-            fft_out = fftw_alloc_complex(freq_bins);
-            if (fft_in && fft_out) plan = fftw_plan_dft_r2c_1d(n_fft, fft_in, fft_out, FFTW_ESTIMATE);
-        }
-        auto cleanup = [&]() {
-            const std::lock_guard<std::mutex> planner(FftwPlannerMutex());
-            if (plan) fftw_destroy_plan(plan);
-            if (fft_in) fftw_free(fft_in);
-            if (fft_out) fftw_free(fft_out);
-        };
-        if (!plan) {
-            const bool allocated = fft_in && fft_out;
-            cleanup();
-            result.error_message = allocated ? "FFTW could not plan an FFT of size " + std::to_string(n_fft)
-                                             : "FFTW allocation failed";
-            return result;
-        }
-
-        for (int frame = 0; frame < n_frames; frame++) {
-            // Zero-fill and apply window
-            std::memset(fft_in, 0, n_fft * sizeof(double));
-            int start = frame * hop;
-            for (int i = 0; i < win_len && (start + i) < static_cast<int>(padded.size()); i++) {
-                fft_in[i] = static_cast<double>(padded[start + i] * window[i]);
-            }
-
-            // Execute FFT
-            fftw_execute(plan);
-
-            // Compute magnitude spectrum
-            for (int f = 0; f < freq_bins; f++) {
-                double re = fft_out[f][0];
-                double im = fft_out[f][1];
-                result.data[static_cast<size_t>(f) * n_frames + frame] = static_cast<float>(std::sqrt(re * re + im * im));
-            }
-        }
-
-        cleanup();
-        result.valid = true;
-    }
-#else
-    result.error_message = "Spectrogram computation requires FFTW3 (not available in this build)";
-#endif // CYXWIZ_HAS_FFTW
-
-    return result;
-}
-
-// ============================================================================
-// Mel Spectrogram and MFCC: the DSP core's filterbank and DCT on the device
+// Features: the DSP core on the ArrayFire device the calling thread is on
 // ============================================================================
 
 namespace {
 
-// The wrapper keeps its meanings (the FFTW magnitude spectrogram above, ln
-// with a 1e-10 floor) and takes the core's torchaudio filterbank (HTK, no
-// norm) and DCT (type 2, ortho), on the device the calling thread is on.
-dsp::AudioFeatureSpec WrapperMelSpec(const MelConfig& config, int sample_rate) {
+dsp::AudioFeatureSpec SpecOf(const SpectrogramConfig& config, int sample_rate) {
     dsp::AudioFeatureSpec spec;
     spec.sample_rate = sample_rate;
     spec.n_fft = config.n_fft;
+    spec.win_length = std::max(config.win_length, 0);  // 0: n_fft
+    spec.hop_length = std::max(config.hop_length, 0);  // 0: half the window
+    spec.window = static_cast<dsp::WindowType>(config.window_type);
+    spec.center = config.center;
+    spec.power = 1.0f;
+    return spec;
+}
+
+// Mel energies as ln(max(mel, 1e-10)).
+dsp::AudioFeatureSpec SpecOf(const MelConfig& config, int sample_rate) {
+    dsp::AudioFeatureSpec spec = SpecOf(static_cast<const SpectrogramConfig&>(config), sample_rate);
     spec.n_mels = config.n_mels;
     spec.f_min = config.fmin;
     spec.f_max = config.fmax;
-    spec.power = 1.0f;
     spec.scale = dsp::FeatureScale::Log;
     spec.floor = 1e-10f;
     return spec;
 }
 
-// A host [rows, cols] row-major map as a device (rows, cols) array, and back.
-af::array ToDevice(const AudioFeatures& map) {
-    return af::transpose(af::array(map.cols, map.rows, map.data.data()));
-}
-
-AudioFeatures ToHost(const af::array& map) {
+// `compute` ((samples, 1) -> (rows, frames)) on the clip, read back as
+// [rows, frames]; `what` names it in an error.
+AudioFeatures ComputeFeatures(const AudioData& audio, const dsp::AudioFeatureSpec& spec, const char* what,
+                              af::array (*compute)(const af::array&, const dsp::AudioFeatureSpec&)) {
     AudioFeatures out;
-    out.rows = static_cast<int>(map.dims(0));
-    out.cols = static_cast<int>(map.dims(1));
-    out.data.resize(static_cast<size_t>(map.elements()));
-    af::array row_major = af::transpose(map);
-    row_major.eval();
-    MaterializeArrayFireToHost(row_major, out.data.data(), ArrayFireHostSyncCategory::OutputMaterialization,
-                               "AudioProcessing features", "row_major_rows_by_frames");
-    out.valid = true;
+    if (!audio.valid || audio.samples.empty()) {
+        out.error_message = "Invalid audio data";
+        return out;
+    }
+    try {
+        const af::array clip(static_cast<dim_t>(audio.samples.size()), audio.samples.data());
+        af::array row_major = af::transpose(compute(clip, spec));
+        row_major.eval();
+        out.data.resize(static_cast<size_t>(row_major.elements()));
+        MaterializeArrayFireToHost(row_major, out.data.data(), ArrayFireHostSyncCategory::OutputMaterialization,
+                                   "AudioProcessing features", "row_major_rows_by_frames");
+        out.rows = static_cast<int>(row_major.dims(1));
+        out.cols = static_cast<int>(row_major.dims(0));
+        out.valid = true;
+    } catch (const std::invalid_argument& e) {
+        out.error_message = e.what();
+    } catch (const af::exception& e) {
+        out.error_message = std::string(what) + " failed on the ArrayFire device: " + e.what();
+    }
     return out;
-}
-
-// ln of the mel energies of the wrapper's spectrogram: (n_mels, frames).
-af::array LogMel(const AudioFeatures& spectrogram, const MelConfig& config, int sample_rate) {
-    const dsp::AudioFeatureSpec spec = WrapperMelSpec(config, sample_rate);
-    return dsp::ScaleFeatures(dsp::MelScaleSpectrogram(ToDevice(spectrogram), spec), spec);
 }
 
 }  // namespace
 
-AudioFeatures AudioProcessing::ComputeMelSpectrogram(const AudioData& audio,
-                                                      const MelConfig& config) {
-    AudioFeatures spec = ComputeSpectrogram(audio, config);
-    if (!spec.valid) return spec;
-    AudioFeatures result;
-    try {
-        return ToHost(LogMel(spec, config, audio.sample_rate));
-    } catch (const std::invalid_argument& e) {
-        result.error_message = e.what();
-    } catch (const af::exception& e) {
-        result.error_message = std::string("Mel spectrogram failed on the ArrayFire device: ") + e.what();
-    }
-    return result;
+AudioFeatures AudioProcessing::ComputeSpectrogram(const AudioData& audio, const SpectrogramConfig& config) {
+    return ComputeFeatures(audio, SpecOf(config, audio.sample_rate), "The spectrogram", dsp::Spectrogram);
+}
+
+AudioFeatures AudioProcessing::ComputeMelSpectrogram(const AudioData& audio, const MelConfig& config) {
+    return ComputeFeatures(audio, SpecOf(config, audio.sample_rate), "The mel spectrogram", dsp::MelSpectrogram);
 }
 
 AudioFeatures AudioProcessing::ComputeMFCC(const AudioData& audio, const MFCCConfig& config) {
-    AudioFeatures spec = ComputeSpectrogram(audio, config);
-    if (!spec.valid) return spec;
-    AudioFeatures result;
-    try {
-        return ToHost(dsp::MfccFromMel(LogMel(spec, config, audio.sample_rate), config.n_mfcc));
-    } catch (const std::invalid_argument& e) {
-        result.error_message = e.what();
-    } catch (const af::exception& e) {
-        result.error_message = std::string("MFCC failed on the ArrayFire device: ") + e.what();
-    }
-    return result;
+    dsp::AudioFeatureSpec spec = SpecOf(static_cast<const MelConfig&>(config), audio.sample_rate);
+    spec.n_mfcc = config.n_mfcc;
+    return ComputeFeatures(audio, spec, "MFCC", dsp::Mfcc);
 }
 
 // ============================================================================

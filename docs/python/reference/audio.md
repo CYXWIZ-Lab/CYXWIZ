@@ -78,7 +78,6 @@ Derives from `MelConfig`.
 |---|---|
 | `MFCCConfig(self: MFCCConfig) -> None` |  |
 | `n_mfcc` (property) |  |
-| `use_energy` (property) |  |
 
 ### `MelConfig`
 

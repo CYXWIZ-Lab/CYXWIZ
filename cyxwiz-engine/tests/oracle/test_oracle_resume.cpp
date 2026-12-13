@@ -706,7 +706,7 @@ void RunAudio() {
     preprocessing.hop_length = f.at("hop").get<int>();
     preprocessing.has_augmentation = true;
     preprocessing.noise_level = 0.05f;
-    auto config = Compile(Model({33, 63}, "oracle_resume_audio",
+    auto config = Compile(Model({63, 33}, "oracle_resume_audio",
                                 {{gui::NodeType::Flatten, {}}, {gui::NodeType::Dense, {{"units", "2"}}}},
                                 gui::NodeType::CrossEntropyLoss, gui::NodeType::Adam, {{"learning_rate", "0.005"}}),
                           "audio");

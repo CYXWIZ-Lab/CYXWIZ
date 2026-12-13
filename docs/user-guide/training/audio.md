@@ -65,6 +65,38 @@ Next, add a **Mel Spectrogram**, **Spectrogram** or **MFCC** node after the
 Data Loader: it turns the sound into the features the model reads. A compile
 without one is refused, and its message offers to add one.
 
+## What the model reads
+
+The feature node cuts each clip into frames of **n_fft** samples,
+**hop_length** samples apart, and measures what every frame holds:
+
+| Node | Values in a frame (its bins) |
+| --- | --- |
+| **Spectrogram** | `n_fft / 2 + 1` magnitudes, one per frequency |
+| **Mel Spectrogram** | `n_mels` mel band energies, as natural logarithms |
+| **MFCC** | `n_mfcc` cepstral coefficients, the cosine transform of the log mel energies |
+
+The results are torchaudio's for the same settings: a periodic Hann window,
+each end of the clip mirrored by `n_fft / 2` samples so that a frame is
+centred on every hop, magnitudes (torchaudio's `power=1`) and the HTK mel
+scale. Each clip is then brought to mean 0 and standard deviation 1.
+
+The clips of a batch go to the training device once, as sound; resampling and
+the features are computed there, on the GPU when you train on one.
+
+A clip reaches the model as `[frames, bins]`, one frame after another, with
+`1 + samples / hop_length` frames. Choose the first layer to suit:
+
+- **Flatten**, then **Dense**: every value of the clip as one row. A Dense or
+  a Batch Norm without a Flatten before it is refused.
+- **LSTM**, **GRU**, **RNN** or a **Transformer Encoder**: one frame per step.
+  A Transformer Encoder's `d_model` is the number of bins.
+- **Conv1D**: along the frames, with a channel for each bin.
+- **Reshape** to `frames,bins,1`, then **Conv2D**: the features as a picture.
+
+**Compile** shows the size under **input per sample** once the recordings are
+loaded.
+
 ## Name files in a labels CSV
 
 The columns are found by name (`filename`, `file`, `path`, `id` and the like;
@@ -109,7 +141,7 @@ in the CSV, **Train** and **Run Test** stop and name the change: open the
 
 ## Decode faster
 
-Recordings are decoded for every batch. Set **num_workers** on the Data
+Recordings are decoded for every batch, on the CPU. Set **num_workers** on the Data
 Loader to use that many threads for it; they are kept for the whole run.
 The batches are the same whatever the number.
 
@@ -131,6 +163,11 @@ message gives the first one's reason.
 
 **"no audio file"**: the folder holds none of the types in the table, or
 holds its recordings directly while **Labels from** is **Class folders**.
+
+**"a clip is ... samples long ... and n_fft ... needs more than ..."**: the
+clips are no longer than half of **n_fft**, so there is nothing to mirror past
+their ends. Set a longer **Length** on the Data Input, or a smaller **n_fft**
+on the feature node.
 
 **"needs a filter of ... values"**: the clip's rate and the sample rate
 share only a small common divisor (44,100 and 16,001 Hz). Set a usual sample

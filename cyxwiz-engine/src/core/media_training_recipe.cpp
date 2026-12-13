@@ -130,10 +130,9 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                 return nullptr;
             }
 
-            // AudioDatasetBatcher loads with the entry's settings, extracts the
-            // features config.audio_preprocessing describes (Spectrogram /
-            // MelSpectrogram / MFCC / AudioAugmentation nodes) and probes a
-            // sample for the actual feature shape.
+            // AudioDatasetBatcher loads with the entry's settings and computes
+            // the features config.audio_preprocessing describes (Spectrogram /
+            // MelSpectrogram / MFCC / AudioAugmentation nodes).
             // The run's label policy, made from the clips' Train part (the
             // loss's balanced class weights, the class names) and read by a
             // wired Validation / Test set; the role transform refuses a loss
@@ -151,14 +150,12 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                 return nullptr;
             }
 
-            // input_size is feature_rows x feature_cols (the flattened feature
-            // map): the model's first Dense layer sees this many features.
-            ApplyAudioInputShape(*batcher, config);
+            ApplyAudioInputShape(batcher->FeatureShape(), config);
 
             spdlog::info("TrainingManager: Audio dataset {} train / {} validation / {} test clips, input_size={} "
-                         "({}x{}), num_workers={}, split seed={}", batcher->SamplesIn(BatcherPhase::Train),
+                         "({} frames x {} bins), num_workers={}, split seed={}", batcher->SamplesIn(BatcherPhase::Train),
                          batcher->SamplesIn(BatcherPhase::Val), batcher->SamplesIn(BatcherPhase::Test),
-                         config.input_size, batcher->GetFeatureRows(), batcher->GetFeatureCols(), config.num_workers,
+                         config.input_size, batcher->FeatureShape().frames, batcher->FeatureShape().bins, config.num_workers,
                          config.split_seed);
 
             // A Validation or Test audio dataset wired to the Data Split (the
@@ -188,13 +185,13 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                     error = "'" + role->dataset_name + "' (wired as " + part + ") has no clips";
                     return nullptr;
                 }
-                if (set->GetFeatureRows() != batcher->GetFeatureRows() ||
-                    set->GetFeatureCols() != batcher->GetFeatureCols()) {
-                    error = "'" + role->dataset_name + "' (wired as " + part + ") gives " +
-                            std::to_string(set->GetFeatureRows()) + "x" + std::to_string(set->GetFeatureCols()) +
-                            " features, the training dataset " + std::to_string(batcher->GetFeatureRows()) + "x" +
-                            std::to_string(batcher->GetFeatureCols()) +
-                            "; load it with the same sample rate and duration";
+                if (!(set->FeatureShape() == batcher->FeatureShape())) {
+                    const auto text = [](const AudioFeatureShape& shape) {
+                        return std::to_string(shape.frames) + " x " + std::to_string(shape.bins);
+                    };
+                    error = "'" + role->dataset_name + "' (wired as " + part + ") gives " + text(set->FeatureShape()) +
+                            " features (frames x bins), the training dataset " + text(batcher->FeatureShape()) +
+                            "; load it with the same sample rate and length";
                     return nullptr;
                 }
                 spdlog::info("TrainingManager: '{}' is the {} part: {} clips", role->dataset_name, part,
@@ -249,7 +246,7 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                                           : "no test clips: the Data Split's Test ratio is 0 and no Test Dataset is wired";
                 throw std::runtime_error(error);
             }
-            ApplyAudioInputShape(*batcher, config);
+            ApplyAudioInputShape(batcher->FeatureShape(), config);
             batcher->SetPhase(BatcherPhase::Test);
             batcher->Reset();
             TestRoleBatcher role;

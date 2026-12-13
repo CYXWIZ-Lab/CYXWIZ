@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio_features.h"
 #include "backend_placement_capabilities.h"
 #include "dense_chain_plan.h"
 #include "execution_device_context.h"
@@ -493,6 +494,19 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
         placement.fallback_backend.clear();
         if (chain.provider) placement.runtime_device = NeuralProviderRuntimeDevice(chain.provider.get(), bound_target);
     };
+    // First, as it is in the run: the plan's summary keeps its beginning.
+    if (config.preprocessing_domain == PreprocessingDomain::Audio && config.audio_preprocessing.has_feature_node) {
+        AppendExecutionPlacement(plan, MakeExecutionPlacementEntry(
+            config.audio_preprocessing.feature_node_id,
+            "audio_features",
+            std::string("DataPreparation.") + AudioFeatureName(config.audio_preprocessing.feature_type),
+            context,
+            ExecutionPlacementStatus::ArrayFire,
+            "audio_features_arrayfire",
+            backend,
+            "The decoded clips go up once per batch; resampling, the short-time Fourier transform and the features made "
+            "from it run on the selected ArrayFire backend."));
+    }
     for (const auto& compiler_placement : config.backend_placements) {
         auto placement = compiler_placement;
         const auto layer_index = CompiledLayerIndexOfPlacement(config, placement);

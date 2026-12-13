@@ -42,14 +42,15 @@ struct CYXWIZ_API AudioFileFacts {
 };
 
 /**
- * Spectrogram configuration
+ * Spectrogram configuration (torch.stft's conventions)
  */
 struct CYXWIZ_API SpectrogramConfig {
-    int n_fft = 512;                  // FFT window size
-    int hop_length = 256;             // Hop between windows (default: n_fft / 2)
-    int win_length = 0;              // Window length (default: n_fft)
-    bool center = true;               // Pad signal to center frames
-    // Window type: 0 = Hann, 1 = Hamming, 2 = Rectangular
+    int n_fft = 512;                  // FFT size
+    int hop_length = 256;             // Samples between frames (0: win_length / 2)
+    int win_length = 0;               // Window samples, at most n_fft (0: n_fft), centred in n_fft
+    bool center = true;               // Reflect-pad n_fft / 2 samples at each end: 1 + samples / hop_length
+                                      // frames. The clip must be longer than n_fft / 2 (n_fft without center)
+    // Window type, periodic: 0 = Hann, 1 = Hamming, 2 = Rectangular
     int window_type = 0;
 };
 
@@ -67,7 +68,6 @@ struct CYXWIZ_API MelConfig : public SpectrogramConfig {
  */
 struct CYXWIZ_API MFCCConfig : public MelConfig {
     int n_mfcc = 13;                  // Number of MFCCs to return
-    bool use_energy = true;           // Replace first coefficient with log energy
 };
 
 /**
@@ -83,9 +83,10 @@ struct CYXWIZ_API AudioFeatures {
 
 // ============================================================================
 // Audio Processing Class
-// Uses libsndfile for I/O and FFTW3 for the STFT; the mel filterbank, the DCT
-// and resampling are the audio DSP core's (cyxwiz/audio_dsp.h: torchaudio's,
-// on the ArrayFire device the calling thread is on)
+// Uses libsndfile for I/O. The features and resampling are the audio DSP
+// core's (cyxwiz/audio_dsp.h: torchaudio's results), on the ArrayFire device
+// the calling thread is on; one clip at a time, the result read back to the
+// host. To compute on the device over a batch of clips, call the core.
 // ============================================================================
 
 class CYXWIZ_API AudioProcessing {
@@ -129,10 +130,12 @@ public:
     // ==================== Feature Extraction ====================
 
     /**
-     * Compute magnitude spectrogram (STFT) using FFTW3
+     * Compute the magnitude spectrogram, |STFT| (audio::Spectrogram with power
+     * 1)
      * @param audio Audio data
      * @param config Spectrogram configuration
-     * @return AudioFeatures [n_fft/2 + 1, time_frames]
+     * @return AudioFeatures [n_fft/2 + 1, time_frames]; invalid, with the
+     *         reason, for settings or a clip length the core refuses
      */
     static AudioFeatures ComputeSpectrogram(const AudioData& audio,
                                             const SpectrogramConfig& config = {});
@@ -149,7 +152,8 @@ public:
 
     /**
      * Compute MFCCs (Mel-Frequency Cepstral Coefficients): the type-2 ortho
-     * DCT of the log mel spectrogram; n_mfcc at most n_mels
+     * DCT of the log mel spectrogram (its first coefficient included); n_mfcc
+     * at most n_mels
      * @param audio Audio data
      * @param config MFCC configuration
      * @return AudioFeatures [n_mfcc, time_frames]
@@ -195,11 +199,6 @@ public:
      * Trim silence from beginning and end
      */
     static AudioData TrimSilence(const AudioData& audio, float threshold_db = -40.0f);
-
-private:
-    // Window functions
-    static std::vector<float> HannWindow(int size);
-    static std::vector<float> HammingWindow(int size);
 };
 
 } // namespace cyxwiz

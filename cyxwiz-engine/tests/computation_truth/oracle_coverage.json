@@ -202,7 +202,6 @@
    "gap": "the copy budget (uploads / copies per batch) is not measured: no upload counter exists"
   },
   "AudioDatasetBatcher": {
-   "gap": "batch level only; the spectrogram (Mel / MFCC not yet against Python)",
    "evidence": [
     {
      "test": "test_oracle_data",
@@ -210,11 +209,12 @@
      "cases": [
       "epochs",
       "values",
+      "features",
       "labels"
      ]
     }
    ],
-   "checks": "; level 3 batch level: every Train epoch's order, the Validation / Test rows, every row's values and label vs Python reading the same files (audio)"
+   "checks": "; level 3 batch level: every Train epoch's order, the Validation / Test rows, every row's values and label vs Python reading the same files (audio): the spectrogram, the log mel spectrogram and the MFCCs against torchaudio, [frames, bins], z-scored per clip; a Flatten -> Dense and a GRU trained on the spectrogram's batches vs PyTorch"
   },
   "AvgPool2DLayer": {
    "checks": "through AvgPool2DModule (which wraps it): forward, input gradient (3 cases); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",

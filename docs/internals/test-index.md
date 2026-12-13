@@ -32,8 +32,8 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 439 | 300 |
-| Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
+| Engine tests | 440 | 301 |
+| Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 9 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
@@ -308,6 +308,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_arrow_batcher_chunking` | Feature values do not depend on how a table is chunked. | yes |
 | `test_arrow_batcher_resident` | Device-resident training features. | yes |
 | `test_async_task_lifecycle` | Task-manager shutdown and owner lifetime. | no |
+| `test_audio_training` | Audio graphs from the Data Input to a trained model. | yes |
 | `test_batcher_refusals` | A batcher refuses what it cannot train on, with the reason, instead of returning something that trains silently wrong. | yes |
 | `test_branch_graph_training` | Branched graphs through the Engine's own path, against PyTorch: Data Input -&gt; Split -&gt; two Dense branches -&gt; Concatenate / Add -&gt; MSE. | yes |
 | `test_classification_probabilities` | ClassificationClassProbabilities: the per-class probabilities the Test step keeps for its curves. | yes |
@@ -587,7 +588,6 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_arrayfire_host_materialization.cpp` | Cases "Production ArrayFire host calls stay behind attributed owners", "Shared ArrayFire host boundary reports complete attribution" |
 | `tests/unit/test_arrayfire_matmul.cpp` | DeviceMatMul: ArrayFire's OpenCL backend reads the result buffer of a one-column product (its BLAS's matrix-vector routine computes beta * y with beta 0), so a buffer the memory pool hands out with ... |
 | `tests/unit/test_attention_contract.cpp` | The attention contract every provider module applies (one header in the providers' folder, not a public one), and the oneAPI provider's floor. |
-| `tests/unit/test_audio_fftw_threads.cpp` | Spectrograms from several threads at once, as the audio batcher's workers compute features. |
 | `tests/unit/test_backend_fallback_reason_taxonomy_scan.cpp` | Cases "Backend fallback reason names pin the persisted taxonomy contract", "Device-only ArrayFire exception handlers report the device error", "Backend fallback reason strings have exactly one defining header" |
 | `tests/unit/test_bpe_piece_policy.cpp` | Cases "Leading-space BPE merges boundaries without changing the v1 default", "Leading-space artifacts survive reload and reject mismatched boundaries atomically", "Leading-space BPE preserves whitespace all bytes special literals and long pieces" and 5 more |
 | `tests/unit/test_byte_bpe.cpp` | Cases "BPE learns ranked merges with deterministic byte IDs", "BPE preserves unseen bytes case spaces UTF8 and literal special spellings", "BPE pieces do not cross whitespace or document boundaries" and 3 more |

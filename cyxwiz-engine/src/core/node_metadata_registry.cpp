@@ -4728,20 +4728,26 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Spectrogram, NodeCategory::Audio, "Spectrogram", ICON_FA_CHART_AREA,
-        {"spectrogram", "stft"}, 0, false, "Compute spectrogram", "", "",
+        {"spectrogram", "stft"}, 0, false,
+        "The magnitude spectrogram of every clip, computed on the training device as torchaudio computes it (a "
+        "periodic Hann window, reflect padding at both ends). The model reads [frames, bins] per clip, "
+        "n_fft / 2 + 1 bins; each clip is brought to mean 0 and standard deviation 1", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
-        {{"Spectrogram", PinType::Tensor, true, "Spectrogram"}},
-        {{"n_fft", "int", "512", "FFT window size", {}, ">0"},
-         {"hop_length", "int", "256", "Samples advanced between frames", {}, ">0"},
+        {{"Spectrogram", PinType::Tensor, true, "[batch, frames, n_fft / 2 + 1]"}},
+        {{"n_fft", "int", "512", "FFT size in samples: the window each frame is measured over. A clip must be longer than half of it", {}, ">0"},
+         {"hop_length", "int", "256", "Samples advanced between frames: a clip gives 1 + samples / hop_length of them", {}, ">0"},
          {"log_scale", "bool", "true", "Convert magnitudes to logarithmic scale", {}, ""}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::MelSpectrogram, NodeCategory::Audio, "Mel Spectrogram", ICON_FA_CHART_AREA,
-        {"mel", "spectrogram"}, 0, false, "Mel spectrogram", "", "",
+        {"mel", "spectrogram"}, 0, false,
+        "The natural log of every clip's mel energies, computed on the training device as torchaudio computes them "
+        "(the magnitude spectrogram on the HTK mel scale). The model reads [frames, n_mels] per clip; each clip is "
+        "brought to mean 0 and standard deviation 1", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
-        {{"MelSpec", PinType::Tensor, true, "Mel spec"}},
-        {{"n_fft", "int", "512", "FFT window size", {}, ">0"},
-         {"hop_length", "int", "256", "Samples advanced between frames", {}, ">0"},
+        {{"MelSpec", PinType::Tensor, true, "[batch, frames, n_mels]"}},
+        {{"n_fft", "int", "512", "FFT size in samples: the window each frame is measured over. A clip must be longer than half of it", {}, ">0"},
+         {"hop_length", "int", "256", "Samples advanced between frames: a clip gives 1 + samples / hop_length of them", {}, ">0"},
          {"n_mels", "int", "128", "Mel bands", {}, ">0"},
          {"fmin", "float", "0", "Minimum analysis frequency", {}, ">=0"},
          {"fmax", "float", "0", "Maximum frequency, or 0 for Nyquist", {}, ">=0"},
@@ -4749,12 +4755,15 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::MFCC, NodeCategory::Audio, "MFCC", ICON_FA_WAVE_SQUARE,
-        {"mfcc", "cepstral"}, 0, false, "Extract MFCCs", "", "",
+        {"mfcc", "cepstral"}, 0, false,
+        "Every clip's mel-frequency cepstral coefficients, computed on the training device as torchaudio computes "
+        "them (the DCT of the log mel energies). The model reads [frames, n_mfcc] per clip; each clip is brought to "
+        "mean 0 and standard deviation 1", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
-        {{"MFCC", PinType::Tensor, true, "MFCCs"}},
-        {{"n_mfcc", "int", "13", "Number of cepstral coefficients", {}, ">0"},
-         {"n_fft", "int", "512", "FFT window size", {}, ">0"},
-         {"hop_length", "int", "256", "Samples advanced between frames", {}, ">0"},
+        {{"MFCC", PinType::Tensor, true, "[batch, frames, n_mfcc]"}},
+        {{"n_mfcc", "int", "13", "Number of cepstral coefficients, at most n_mels", {}, ">0"},
+         {"n_fft", "int", "512", "FFT size in samples: the window each frame is measured over. A clip must be longer than half of it", {}, ">0"},
+         {"hop_length", "int", "256", "Samples advanced between frames: a clip gives 1 + samples / hop_length of them", {}, ">0"},
          {"n_mels", "int", "128", "Mel bands used before the DCT", {}, ">0"}},
         NodeImplementationStatus::Implemented});
 

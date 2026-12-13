@@ -3,6 +3,7 @@
 // Contains: Versioning, Preprocessing, Augmentation, Annotation, Arrow integration
 
 #include "graph_compiler_dataset_hooks.h"
+#include "audio_features.h"
 #include "data_registry.h"
 #include "dataset_catalog.h"
 #include "arrow_dataset.h"
@@ -489,6 +490,14 @@ DataRegistry::GetAudioDatasetEntry(const std::string& name) const {
     return &it->second;
 }
 
+std::optional<DataRegistry::AudioDatasetEntry>
+DataRegistry::CopyAudioDatasetEntry(const std::string& name) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = audio_dataset_entries_.find(name);
+    if (it == audio_dataset_entries_.end()) return std::nullopt;
+    return it->second;
+}
+
 void DataRegistry::UnregisterAudioDataset(const std::string& name) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = audio_dataset_entries_.find(name);
@@ -653,6 +662,11 @@ const bool kGraphDatasetCatalogInstalled = [] {
         GraphTextDatasetInfo info;
         info.num_samples = entry->num_samples;
         return info;
+    };
+    catalog.audio_clips = [](const std::string& name) -> std::optional<GraphAudioClips> {
+        const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(name);
+        if (!entry) return std::nullopt;
+        return GraphAudioClips{entry->target_sr, AudioClipSamples(entry->target_sr, entry->max_duration)};
     };
     catalog.source_path = [](const std::string& name) {
         return DataRegistry::Instance().GetTabularSourcePath(name);

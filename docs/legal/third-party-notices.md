@@ -7,7 +7,7 @@ audience: organisation
 status: stable
 since: 1.0.7
 owner: legal
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-13
 related:
   - licensing-faq.md
 redirect_from: []
@@ -25,7 +25,7 @@ In an installed CyxWiz or an unpacked release package:
 | --- | --- |
 | `LICENSE`, `LICENSE-ADDITIONAL-PERMISSIONS.md`, `LICENSE-COMMERCIAL.md` | CyxWiz's own licence (see the [Licensing FAQ](licensing-faq.md)) |
 | `THIRD_PARTY_LICENSES/vcpkg/` | The copyright and licence file of every library built through vcpkg, one file per package |
-| `THIRD_PARTY_LICENSES/ArrayFire/` | ArrayFire's licences |
+| `THIRD_PARTY_LICENSES/ArrayFire/` | ArrayFire's licences, and in the macOS packages the licence of the FFTW that ArrayFire uses there |
 | `THIRD_PARTY_LICENSES/Intel/` | The notices for the Intel oneAPI runtimes (oneMKL, DPC++ / SYCL, TBB, UMF), including Intel's list of redistributable files |
 | `THIRD_PARTY_LICENSES/NVIDIA/` | The notices for the NVIDIA CUDA runtimes, in packages that bundle them |
 | The bundled Python runtime's `LICENSE` | Python's licence |
@@ -58,7 +58,7 @@ the package is the authoritative text for the version shipped.
 | cpp-httplib, jwt-cpp | HTTP calls and sign-in tokens | MIT |
 | pybind11 | The `pycyxwiz` Python bindings | BSD 3-Clause |
 | Python (bundled runtime) | Scripting and Python nodes | Python Software Foundation License |
-| FFTW | Fourier transforms | GNU GPL 2.0 or later |
+| FFTW (macOS packages only) | Fourier transforms inside the ArrayFire they carry | GNU GPL 2.0 or later |
 | OpenCV | Image processing (CPU) | Apache 2.0 |
 | libsndfile | Audio files | GNU LGPL 2.1 |
 | HighFive (HDF5) | HDF5 files | Boost Software License |
@@ -76,12 +76,15 @@ the package is the authoritative text for the version shipped.
 
 Libraries used only to build and test (for example Catch2) are not shipped.
 
-## FFTW and closed products
+## FFTW in some ArrayFire builds
 
-FFTW is licensed under the GNU GPL. It is compatible with CyxWiz's AGPL, but
-a product licensed on closed terms under the commercial licence cannot
-include it without a separate licence from FFTW's authors. See the
-[Licensing FAQ](licensing-faq.md#when-do-i-need-the-commercial-licence).
+CyxWiz does not use or link FFTW: its Fourier transforms run on ArrayFire.
+ArrayFire in turn takes them from a library chosen when it is built. The
+official ArrayFire for Windows, which the Windows packages carry, uses Intel
+oneMKL on the CPU. An ArrayFire built against FFTW uses FFTW, which is
+licensed under the GNU GPL: the one from Homebrew, which the macOS packages
+carry, and one you build from source with its `FFTW/LAPACK/BLAS` option. FFTW
+is then that ArrayFire's own dependency.
 
 ## Related
 

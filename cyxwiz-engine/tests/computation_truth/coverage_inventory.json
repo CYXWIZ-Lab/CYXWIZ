@@ -2,9 +2,9 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 63,
+  "covered": 64,
   "gap": 27,
-  "partial": 63
+  "partial": 62
  },
  "components": [
   {
@@ -242,8 +242,8 @@
    "component": "AudioDatasetBatcher",
    "kind": "batcher",
    "header": "cyxwiz-engine/src/core/audio_dataset_batcher.h",
-   "status": "partial",
-   "checks": "; level 3 batch level: every Train epoch's order, the Validation / Test rows, every row's values and label vs Python reading the same files (audio)",
+   "status": "covered",
+   "checks": "; level 3 batch level: every Train epoch's order, the Validation / Test rows, every row's values and label vs Python reading the same files (audio): the spectrogram, the log mel spectrogram and the MFCCs against torchaudio, [frames, bins], z-scored per clip; a Flatten -> Dense and a GRU trained on the spectrogram's batches vs PyTorch",
    "evidence": [
     {
      "test": "test_oracle_data",
@@ -251,11 +251,12 @@
      "cases": [
       "epochs",
       "values",
+      "features",
       "labels"
      ]
     }
    ],
-   "gap": "batch level only; the spectrogram (Mel / MFCC not yet against Python)"
+   "gap": ""
   },
   {
    "component": "AvgPool2DLayer",

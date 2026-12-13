@@ -105,7 +105,7 @@ scored at the end of training as for images. A loaded audio Data Input
 wired into the Data Split's Validation or Test input is that part whole,
 with the same features. Training refuses it, saying why, when its classes
 differ from the training dataset's (names and order) or its features have
-another shape: load it with the same sample rate and duration.
+another shape: load it with the same sample rate and length.
 
 ## Related
 

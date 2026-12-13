@@ -2200,8 +2200,7 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     py::class_<cyxwiz::MFCCConfig, cyxwiz::MelConfig>(m, "MFCCConfig")
         .def(py::init<>())
-        .def_readwrite("n_mfcc", &cyxwiz::MFCCConfig::n_mfcc)
-        .def_readwrite("use_energy", &cyxwiz::MFCCConfig::use_energy);
+        .def_readwrite("n_mfcc", &cyxwiz::MFCCConfig::n_mfcc);
 
     py::class_<cyxwiz::AudioFileFacts>(m, "AudioFileFacts")
         .def_readonly("sample_rate", &cyxwiz::AudioFileFacts::sample_rate)

@@ -61,6 +61,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <sstream>
 
@@ -157,10 +158,17 @@ cyxwiz::test::TrainGraph ImageModel() {
                      gui::NodeType::CrossEntropyLoss, "0.05");
 }
 
-// Audio: the [33 bins, 63 frames] spectrogram, Flatten, Dense 2.
+// Audio: the spectrogram, 63 frames x 33 bins, Flatten, Dense 2.
 cyxwiz::test::TrainGraph AudioModel() {
-    return KindModel({33, 63}, "oracle_audio", {{gui::NodeType::Flatten, {}}, {gui::NodeType::Dense, {{"units", "2"}}}},
+    return KindModel({63, 33}, "oracle_audio", {{gui::NodeType::Flatten, {}}, {gui::NodeType::Dense, {{"units", "2"}}}},
                      gui::NodeType::CrossEntropyLoss, "0.005");
+}
+
+// The same features as a sequence of frames, torch's nn.GRU(batch_first=True).
+cyxwiz::test::TrainGraph AudioSequenceModel() {
+    return KindModel({63, 33}, "oracle_audio",
+                     {{gui::NodeType::GRU, {{"hidden_size", "6"}}}, {gui::NodeType::Dense, {{"units", "2"}}}},
+                     gui::NodeType::CrossEntropyLoss, "0.05");
 }
 
 void WriteExport(const fs::path& dir, const std::string& name, const cyxwiz::test::TrainGraph& graph) {
@@ -189,6 +197,7 @@ int WriteExports(const fs::path& dir) {
     WriteExport(dir, "series_model", SeriesModel());
     WriteExport(dir, "image_model", ImageModel());
     WriteExport(dir, "audio_model", AudioModel());
+    WriteExport(dir, "audio_sequence_model", AudioSequenceModel());
     return 0;
 }
 
@@ -1524,7 +1533,9 @@ void RunImage() {
 }
 
 // Audio: a class-per-folder set of 16-bit mono WAVs, the magnitude
-// spectrogram (n_fft 64, hop 32), served by AudioDatasetBatcher.
+// spectrogram (n_fft 64, hop 32), the mel spectrogram and the MFCCs, served by
+// AudioDatasetBatcher as torchaudio computes them; a Flatten -> Dense and a GRU
+// on the spectrogram trained as torch trains them.
 void RunAudio() {
     const json f = LoadKind("audio");
     std::cout << "audio: " << f.at("summary").get<std::string>() << "\n";
@@ -1544,6 +1555,29 @@ void RunAudio() {
     batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     Check(batcher.GetNumSamples() > 0, "audio: the clips load");
     ReadPhases("audio", f, batcher);
+    std::vector<size_t> every_clip(f.at("rows").get<size_t>());
+    std::iota(every_clip.begin(), every_clip.end(), size_t{0});
+    for (const json& feature : f.at("features")) {
+        const std::string name = feature.at("name").get<std::string>();
+        auto settings = preprocessing;
+        settings.feature_type = name == "mel" ? cyxwiz::AudioFeatureType::MelSpectrogram : cyxwiz::AudioFeatureType::MFCC;
+        settings.n_mels = feature.at("n_mels").get<int>();
+        settings.n_mfcc = feature.value("n_mfcc", settings.n_mfcc);
+        cyxwiz::AudioDatasetBatcher reader(entry, settings, f.at("batch_size").get<int>(), SplitOf(f), true, 0, kLoaderSeed);
+        reader.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+        const auto batch = reader.GetSourceSamples(every_clip);
+        const std::vector<size_t> shape = {every_clip.size(), f.at("frames").get<size_t>(), feature.at("bins").get<size_t>()};
+        Check(batch && batch->data.Shape() == shape, "audio: " + name + " batches are [clips, frames, bins]");
+        if (!batch || batch->data.Shape() != shape) continue;
+        const std::vector<double> served = Values(batch->data);
+        double worst = 0.0;
+        for (size_t clip = 0, at = 0; clip < every_clip.size(); ++clip)
+            for (const auto& expected : feature.at("values").at(std::to_string(clip)))
+                worst = std::max(worst, std::fabs(served.at(at++) - expected.get<double>()));
+        std::cout << "    " << name << ": worst difference from torchaudio " << worst << " (tolerance "
+                  << feature.at("tolerance").get<double>() << ")\n";
+        Check(worst <= feature.at("tolerance").get<double>(), "audio: " + name + " values are torchaudio's");
+    }
     CheckReplay<cyxwiz::IBatcher>("audio, additive noise", [&]() {
         auto noisy = preprocessing;
         noisy.has_augmentation = true;
@@ -1564,6 +1598,9 @@ void RunAudio() {
     const auto trained = TrainKind("audio", f, AudioModel(), "audio_model", [](cyxwiz::TrainingConfiguration&) {}, make);
     if (trained) CheckNaNStops("audio", *trained, make);
     if (trained) CheckMidEpochResume("audio", "audio", *trained, make);
+    json sequence = f;
+    sequence["training"] = f.at("training_sequence");
+    TrainKind("audio frames", sequence, AudioSequenceModel(), "audio_sequence_model", [](cyxwiz::TrainingConfiguration&) {}, make);
 }
 
 // Sparse: the text CSV through TFIDFVectorizer (sparse output, vocabulary

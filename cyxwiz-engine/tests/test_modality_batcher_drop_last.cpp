@@ -500,7 +500,7 @@ void TestAudioBatcher(const fs::path& root) {
     picker.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     const auto& val_part = picker.Part(cyxwiz::BatcherPhase::Val);
     Check(!val_part.empty(), "the audio split has a validation clip");
-    const size_t sample_dim = static_cast<size_t>(picker.GetFeatureRows() * picker.GetFeatureCols());
+    const size_t sample_dim = picker.FeatureShape().frames * picker.FeatureShape().bins;
     for (size_t clip = 0; clip < 4; ++clip) {
         const auto picked = picker.GetSourceSamples({clip});
         Check(picked && picked->size == 1 && picked->data.NumElements() == sample_dim,

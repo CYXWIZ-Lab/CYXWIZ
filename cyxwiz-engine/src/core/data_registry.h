@@ -423,6 +423,8 @@ public:
     void RegisterAudioDataset(const std::string& name, const AudioDatasetEntry& entry);
     bool IsAudioDataset(const std::string& name) const;
     const AudioDatasetEntry* GetAudioDatasetEntry(const std::string& name) const;
+    // A copy taken under the registry's lock, as CopyImageDatasetEntry.
+    std::optional<AudioDatasetEntry> CopyAudioDatasetEntry(const std::string& name) const;
     void UnregisterAudioDataset(const std::string& name);
 
     // --- Text dataset registry (Phase 3) ---

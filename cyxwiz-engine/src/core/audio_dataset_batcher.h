@@ -4,6 +4,7 @@
 #include "sample_split.h"
 #include "data_registry.h"
 #include "graph_compiler.h"
+#include "audio_features.h"
 #include "audio_manifest.h"
 #include "worker_pool.h"
 #include <cyxwiz/audio_processing.h>
@@ -25,16 +26,15 @@ inline constexpr const char* kAudioFeaturesMissingMessage =
  *
  * Reads the usable rows of the entry's manifest (audio_manifest.h): a row id
  * is the manifest's row number. Per batch it decodes the part of each clip the
- * set's length needs on a pool of threads kept for the run, makes one WaveformBatch of them (one upload, resampled on the device) and
- * computes the graph's feature node on it. The output tensor shape is:
+ * set's length needs on a pool of threads kept for the run, uploads them once
+ * as one WaveformBatch, and the DSP core computes the graph's feature node on
+ * them on the calling thread's ArrayFire device (audio_features.h), then each
+ * clip's z-score and the Normalize node. The batch is one Float32 tensor,
  *
- *   default:  [batch_size, feature_rows, feature_cols]    (3D)
- *   flatten:  [batch_size, feature_rows * feature_cols]   (2D, for Dense head)
+ *   [batch_size, frames, bins]
  *
- * Where feature_rows / feature_cols come from the feature type:
- *   Spectrogram:    n_fft/2 + 1   ×   n_frames
- *   MelSpectrogram: n_mels        ×   n_frames
- *   MFCC:           n_mfcc        ×   n_frames
+ * where bins are n_fft / 2 + 1 (Spectrogram), n_mels (MelSpectrogram) or
+ * n_mfcc (MFCC), and frames follow from the clip length and the hop.
  *
  * The clips split once into train, validation and test (SplitSamples, the
  * rule every training path uses; TOFIX178 1.5); the phase picks the part a
@@ -45,9 +45,9 @@ public:
     // The entry gives the loading settings; preprocess_config (filled by the
     // Spectrogram/MelSpectrogram/MFCC/AudioAugmentation extractors in
     // GraphCompiler) gives the features. Throws, naming what is wrong:
-    // without a feature node, for an entry without a manifest, and when the
-    // files are no longer those the manifest was made from (the first change
-    // named).
+    // without a feature node, for an entry without a manifest, when the files
+    // are no longer those the manifest was made from (the first change named),
+    // and when the node's settings give no features on clips of the set's length.
     AudioDatasetBatcher(const DataRegistry::AudioDatasetEntry& entry,
                         const AudioPreprocessingConfig& preprocess_config,
                         int batch_size,
@@ -84,13 +84,12 @@ public:
     // Normalize node's mean and std (after each clip's own z-score).
     void SetRoleTransform(const RoleTransform& transform) override;
     const RoleTransform* GetRoleTransform() const override { return targets_ ? &*targets_ : nullptr; }
-    void SetFlatten(bool flatten) override;
+    void SetFlatten(bool /*flatten*/) override {}  // always [batch, frames, bins]; the graph's Flatten makes rows
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     void SetPhase(BatcherPhase phase) override;
 
-    // Audio-specific accessors
-    int GetFeatureRows() const { return feature_rows_; }
-    int GetFeatureCols() const { return feature_cols_; }
+    // One clip's [frames, bins].
+    const AudioFeatureShape& FeatureShape() const { return feature_shape_; }
     // The clips in a part (Train, Val or Test), whatever the current phase.
     size_t SamplesIn(BatcherPhase phase) const { return Part(phase).size(); }
     const std::vector<size_t>& Part(BatcherPhase phase) const;
@@ -102,6 +101,7 @@ private:
     // These clips as one batch: the features, per-clip z-score, Normalize and
     // the label form; augmented when `augment`.
     Batch AssembleBatch(const size_t* indices, size_t n, bool augment);
+    void RecordFeatureDevice(size_t clips);
     // The part of the recording the set's clip length reads.
     AudioData ReadClip(size_t row) const;
     AudioData Augment(AudioData clip, int64_t row) const;
@@ -112,7 +112,6 @@ private:
     int batch_size_;
     bool shuffle_;
     bool drop_last_ = false;
-    bool flatten_ = true;   // default flatten — most audio classifiers use Dense head
 
     WorkerPool decoders_;                     // the Data Loader's num_workers threads
     int sample_rate_ = 0;                     // Hz
@@ -120,8 +119,8 @@ private:
     AudioPreprocessingConfig preprocessing_;  // the graph's feature and augmentation nodes
     uint32_t augmentation_seed_ = 0;
 
-    int feature_rows_ = 0;  // n_fft/2+1, n_mels, or n_mfcc
-    int feature_cols_ = 0;  // time frames
+    AudioFeatureShape feature_shape_;
+    bool feature_device_recorded_ = false;
 
     float norm_mean_ = 0.0f;
     float norm_std_ = 1.0f;
@@ -159,8 +158,5 @@ SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config);
 std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(
     const DataRegistry::AudioDatasetEntry& entry, const TrainingConfiguration& config, int batch_size,
     const SampleSplitSettings& split, std::shared_ptr<const LabelPolicy>* run_labels = nullptr);
-// The model input the batcher's features give: rows x cols flattened, the
-// [bins, frames] shape and, for a Conv1D, [frames, bins].
-void ApplyAudioInputShape(const AudioDatasetBatcher& batcher, TrainingConfiguration& config);
 
 } // namespace cyxwiz

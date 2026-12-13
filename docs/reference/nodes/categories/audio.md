@@ -19,8 +19,8 @@ The **Audio** group of the node palette has 5 nodes: 4 run, 1 cannot run yet or 
 | --- | --- | --- |
 | [Audio Augmentation](../audio/audio-augmentation.md) | Can't run yet | Configure training-time waveform augmentation before feature extraction. |
 | [Audio Input](../audio/audio-input.md) | Runs | Expose waveform and label batches from the loaded project audio dataset. |
-| [Mel Spectrogram](../audio/mel-spectrogram.md) | Runs | Mel spectrogram. |
-| [MFCC](../audio/mfcc.md) | Runs | Extract MFCCs. |
-| [Spectrogram](../audio/spectrogram.md) | Runs | Compute spectrogram. |
+| [Mel Spectrogram](../audio/mel-spectrogram.md) | Runs | The natural log of every clip's mel energies, computed on the training device as torchaudio computes them (the magnitude spectrogram on the HTK mel scale). |
+| [MFCC](../audio/mfcc.md) | Runs | Every clip's mel-frequency cepstral coefficients, computed on the training device as torchaudio computes them (the DCT of the log mel energies). |
+| [Spectrogram](../audio/spectrogram.md) | Runs | The magnitude spectrogram of every clip, computed on the training device as torchaudio computes it (a periodic Hann window, reflect padding at both ends). |
 
 [All nodes](../index.md)

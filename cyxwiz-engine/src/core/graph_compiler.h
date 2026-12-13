@@ -144,13 +144,14 @@ enum class AudioFeatureType {
  * present in the graph. Audio training needs a feature node; the
  * AudioDatasetEntry carries only the loading settings.
  *
- * Shape matches what backend MelConfig / MFCCConfig accept, which
- * AudioDatasetBatcher computes the features with.
+ * audio_features.h gives its DSP spec, the features' shape and the
+ * computation.
  */
 struct AudioPreprocessingConfig {
     // True iff a Spectrogram/MelSpectrogram/MFCC node was found.
     bool has_feature_node = false;
     AudioFeatureType feature_type = AudioFeatureType::None;
+    int feature_node_id = -1;
 
     // Shared STFT params (all feature types use these)
     int n_fft = 512;
@@ -485,9 +486,9 @@ struct TrainingConfiguration {
     BertEncoderGraphContract bert_encoder_graph;
 
     // Input/Output configuration
-    std::vector<size_t> input_shape;    // e.g., [28, 28, 1] for MNIST
+    std::vector<size_t> input_shape;    // e.g., [28, 28, 1] for MNIST; audio features: [frames, bins]
     // [L, C] when the input rows are channel-major sequences, torch's [N,C,L]
-    // (time-series windows: [input_width, features]; audio: [frames, bins]).
+    // (time-series windows: [input_width, features]).
     // A first-layer Conv1D reads it (sequence_conv_section.h).
     std::vector<size_t> sequence_input_shape;
     size_t input_size = 0;              // Flattened size

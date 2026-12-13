@@ -41,7 +41,6 @@
     },
     "duckdb",
     "libsndfile",
-    "fftw3",
     "highs",
     {
       "name": "arrow",

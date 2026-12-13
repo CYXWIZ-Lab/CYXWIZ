@@ -26,6 +26,7 @@
 #include "upsampling_configuration_policy.h"
 #include "spatial_layer_shapes.h"
 #include "spatial_sequential_head.h"
+#include "audio_features.h"
 #include "sequence_conv_section.h"
 #include "arrow_dataset.h"
 #include "parquet_backed_dataset.h"
@@ -2060,6 +2061,52 @@ void ApplyImageInputShape(TrainingConfiguration& config) {
     config.input_size = shape.Size();
     config.image_channels =
         cyxwiz::CompiledImageChannels(config.image_augmentation, config.image_cv_steps, DecodedImageShape(config));
+}
+
+// An audio Data Input feeds [frames, bins] samples: what `node` (the feature
+// node) gives for clips of the loaded set's length and rate. Unknown until the
+// set is loaded.
+void ApplyAudioFeatureShape(const gui::MLNode& node, TrainingConfiguration& config) {
+    if (config.preprocessing_domain != PreprocessingDomain::Audio ||
+        config.audio_preprocessing.feature_node_id != node.id)
+        return;
+    const auto clips = GraphAudioClipsOf(config.dataset_name);
+    if (!clips) return;
+    const AudioFeatureShape shape = AudioFeatureShapeOf(config.audio_preprocessing, clips->sample_rate, clips->samples);
+    if (shape.error.empty()) {
+        ApplyAudioInputShape(shape, config);
+    } else {
+        AddIssue(config, IssueLevel::Error, "'" + node.name + "' gives no features: " + shape.error, node.id, node.name,
+                 errors::Compiler::InvalidParameter);
+    }
+}
+
+// Audio features are [frames, bins] samples. A Dense or a Batch Norm reads a
+// sample as one row of values, so the first one needs a Flatten before it.
+void CheckAudioInputLayers(TrainingConfiguration& config) {
+    const bool branched = !config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty();
+    const std::vector<size_t> features = ReadsFrameSequences(config) ? config.input_shape : std::vector<size_t>{};
+    bool first = true;  // only activations and Dropout so far
+    for (const auto& layer : config.layers) {
+        const bool reads_features = first || (branched && !features.empty() && layer.input_shape == features);
+        if (!spatial::IsShapePreservingLayer(layer.type)) first = false;
+        if (!reads_features) continue;
+        if (layer.type == gui::NodeType::Dense || layer.type == gui::NodeType::BatchNorm) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + layer.name + "' reads one row of values per clip, and the audio features reach it as "
+                     "frames x bins: put a Flatten before it" +
+                         (layer.type == gui::NodeType::Dense ? " (or use Time Distributed, a Dense on every frame)" : ""),
+                     layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
+        } else if ((layer.type == gui::NodeType::Reshape || layer.type == gui::NodeType::View) && !features.empty() &&
+                   features[0] != features[1] && layer.output_shape.size() == 3 &&
+                   layer.output_shape[0] == features[1] && layer.output_shape[1] == features[0]) {
+            AddIssue(config, IssueLevel::Warning,
+                     "'" + layer.name + "' reads the audio features as bins x frames, and they are frames x bins: it "
+                     "mixes values of different frames. Use " + std::to_string(features[0]) + "," +
+                         std::to_string(features[1]) + "," + std::to_string(layer.output_shape[2]),
+                     layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
+        }
+    }
 }
 
 void ApplyTextInputShape(TrainingConfiguration& config) {
@@ -5509,6 +5556,7 @@ TrainingConfiguration GraphCompiler::Compile(
             ExtractPreprocessing(*node, config);
             ApplyTextInputShape(config);
             ApplyImageInputShape(config);
+            ApplyAudioFeatureShape(*node, config);
             current_shape = config.input_shape;
             if (branched) record_outputs(*node, current_shape);
             if (node->type == gui::NodeType::Normalize) {
@@ -6308,10 +6356,9 @@ TrainingConfiguration GraphCompiler::Compile(
     //     batch size vs row count) run on the pre-materialized CSV —
     //     validating the user's raw column pick, not the post-window
     //     x_0..x_n schema.
-    //   - Audio: either the graph has extractor nodes (Spectrogram /
-    //     MelSpec / MFCC) that populate config.audio_preprocessing later,
-    //     or we fall back to the dialog-baked defaults on the registry
-    //     entry. The end-of-Compile() log reports which mode won.
+    //   - Audio: the graph's Spectrogram / MelSpec / MFCC node gives the
+    //     features (config.audio_preprocessing); a graph without one is
+    //     refused.
     //   - Text: tokenizing runs only in the Text Tokenizer (or a
     //     vectorizer) operator; text without one is refused.
     if (dataset_node) {
@@ -6466,6 +6513,7 @@ TrainingConfiguration GraphCompiler::Compile(
                  "Spectrogram, Spectrogram or MFCC after the Data Loader",
                  dataset_node->id, dataset_node->name, errors::Compiler::AudioFeaturesMissing);
     }
+    if (config.preprocessing_domain == PreprocessingDomain::Audio) CheckAudioInputLayers(config);
 
     // Data Input only loads text (TOFIX129 B-8); a node turns it into
     // numbers: a Text Tokenizer (ids), a TF-IDF or Count vectorizer, or Word
@@ -6650,8 +6698,10 @@ TrainingConfiguration GraphCompiler::Compile(
         };
         // Before the data is loaded the rows' width is unknown; the data's
         // compile checks it.
+        // Audio features, [frames, bins], are as many values in the same order.
         const bool rows_fit = first.input_shape.empty() ||
-                              (first.input_shape.size() == 1 && elements(first.input_shape) == elements(first.output_shape));
+                              ((first.input_shape.size() == 1 || ReadsFrameSequences(config)) &&
+                               elements(first.input_shape) == elements(first.output_shape));
         if ((first.type == gui::NodeType::Reshape || first.type == gui::NodeType::View) && rows_fit && first.output_shape.size() == 3 &&
             (spatial::IsSpatialLayer(next) || spatial::IsGlobalPoolLayer(next))) {
             config.input_shape = first.output_shape;
@@ -7938,6 +7988,7 @@ static void ExtractImageCvStep(const gui::MLNode& node, TrainingConfiguration& c
 
 static void ExtractSpectrogram(const gui::MLNode& node, TrainingConfiguration& config) {
     config.audio_preprocessing.has_feature_node = true;
+    config.audio_preprocessing.feature_node_id = node.id;
     config.audio_preprocessing.feature_type = AudioFeatureType::Spectrogram;
     if (node.parameters.count("n_fft"))
         config.audio_preprocessing.n_fft = std::stoi(node.parameters.at("n_fft"));
@@ -7953,6 +8004,7 @@ static void ExtractSpectrogram(const gui::MLNode& node, TrainingConfiguration& c
 
 static void ExtractMelSpectrogram(const gui::MLNode& node, TrainingConfiguration& config) {
     config.audio_preprocessing.has_feature_node = true;
+    config.audio_preprocessing.feature_node_id = node.id;
     config.audio_preprocessing.feature_type = AudioFeatureType::MelSpectrogram;
     if (node.parameters.count("n_fft"))
         config.audio_preprocessing.n_fft = std::stoi(node.parameters.at("n_fft"));
@@ -7974,6 +8026,7 @@ static void ExtractMelSpectrogram(const gui::MLNode& node, TrainingConfiguration
 
 static void ExtractMFCC(const gui::MLNode& node, TrainingConfiguration& config) {
     config.audio_preprocessing.has_feature_node = true;
+    config.audio_preprocessing.feature_node_id = node.id;
     config.audio_preprocessing.feature_type = AudioFeatureType::MFCC;
     if (node.parameters.count("n_mfcc"))
         config.audio_preprocessing.n_mfcc = std::stoi(node.parameters.at("n_mfcc"));

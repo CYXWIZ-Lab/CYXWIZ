@@ -5,8 +5,8 @@
 // odd n_fft), melscale_fbanks (htk / slaney x none / slaney, all-zero filters
 // counted), create_dct, MelSpectrogram, AmplitudeToDB (top_db per clip), ln
 // with a floor and MFCC, on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND selects.
-// Then the old SDK wrapper (AudioProcessing): its mel filterbank and DCT are
-// the core's, so its mel path has torchaudio's empty filters, not more. Then
+// Then the SDK wrapper (AudioProcessing), which gives the core's results on the
+// host, and its refusals. Then
 // band-limited resampling against torchaudio.functional.resample
 // (fixtures/audio_resample_torchaudio.json, same generator): 44.1 -> 16,
 // 8 -> 16, 22.05 -> 16 and 48 -> 22.05 kHz on a tone, a sweep and noise, and a
@@ -283,15 +283,40 @@ int Run() {
         Compare(c.at("name").get<std::string>(), audio::Mfcc(batch, spec), c.at("out"), 1e-3);
     }
 
-    // The SDK wrapper's mel path: the core's filterbank on its spectrogram,
-    // ln with its 1e-10 floor. Its empty filters are torchaudio's.
+    // The SDK wrapper: one clip in, the core's features back on the host.
     std::cout << "AudioProcessing (SDK wrapper)\n";
     {
-        cyxwiz::AudioData clip;
-        clip.samples = Floats(fixture.at("clips").at("noise_tone"));
-        clip.num_samples = clip.samples.size();
-        clip.sample_rate = rate;
-        clip.valid = true;
+        const auto clip_of = [&](const std::string& name) {
+            cyxwiz::AudioData clip;
+            clip.samples = Floats(fixture.at("clips").at(name));
+            clip.num_samples = clip.samples.size();
+            clip.sample_rate = rate;
+            clip.valid = true;
+            return clip;
+        };
+        for (const std::string name : {"hann_reflect_400", "hann_reflect_win_lt_nfft", "rectangular_no_center"}) {
+            const json& c = Named(cases.at("stft"), name);
+            cyxwiz::SpectrogramConfig config;
+            config.n_fft = c.at("n_fft");
+            config.win_length = c.at("win_length");
+            config.hop_length = c.at("hop_length");
+            config.center = c.at("center");
+            config.window_type = static_cast<int>(WindowOf(c.at("window")));
+            const std::vector<float> re = Floats(c.at("re")), im = Floats(c.at("im"));
+            const size_t per_clip = re.size() / fixture.at("batch").size();
+            for (size_t k = 0; k < fixture.at("batch").size(); ++k) {
+                const auto made = cyxwiz::AudioProcessing::ComputeSpectrogram(
+                    clip_of(fixture.at("batch")[k].get<std::string>()), config);
+                Expect(made.valid, name + ": the wrapper's spectrogram: " + made.error_message);
+                if (!made.valid) continue;
+                std::vector<float> magnitude(per_clip);
+                for (size_t i = 0; i < per_clip; ++i) magnitude[i] = std::hypot(re[k * per_clip + i], im[k * per_clip + i]);
+                Compare(name + " wrapper spectrogram, clip " + std::to_string(k), Device(made), json(magnitude), 1e-5);
+            }
+        }
+
+        const cyxwiz::AudioData clip = clip_of("noise_tone");
+        const af::array samples_on_device(static_cast<dim_t>(clip.samples.size()), clip.samples.data());
         const float floor_value = std::log(1e-10f);
         for (const std::string name : {"htk_none_512_128_16k", "htk_none_400_80_16k"}) {
             const json& c = Named(cases.at("melscale_fbanks"), name);
@@ -300,10 +325,10 @@ int Run() {
             config.hop_length = config.n_fft / 4;
             config.n_mels = c.at("n_mels");
             config.n_mfcc = 13;
-            const auto spectrogram = cyxwiz::AudioProcessing::ComputeSpectrogram(clip, config);
             const auto mel = cyxwiz::AudioProcessing::ComputeMelSpectrogram(clip, config);
-            Expect(spectrogram.valid && mel.valid, name + ": " + spectrogram.error_message + mel.error_message);
-            if (!mel.valid) continue;
+            const auto mfcc = cyxwiz::AudioProcessing::ComputeMFCC(clip, config);
+            Expect(mel.valid && mfcc.valid, name + ": " + mel.error_message + mfcc.error_message);
+            if (!mel.valid || !mfcc.valid) continue;
             const int empty = RowsAllEqual(mel, floor_value);
             std::printf("  %-48s %d empty mel rows (torchaudio's filterbank has %d)\n", name.c_str(), empty,
                         c.at("empty_filters").get<int>());
@@ -312,16 +337,31 @@ int Run() {
                        " empty filters, torchaudio's filterbank " + std::to_string(c.at("empty_filters").get<int>()));
 
             audio::AudioFeatureSpec spec = SpecOf(c, rate);
+            spec.hop_length = config.hop_length;
+            spec.power = 1.0f;
             spec.scale = audio::FeatureScale::Log;
-            const af::array expected_mel = audio::ScaleFeatures(audio::MelScaleSpectrogram(Device(spectrogram), spec), spec);
-            Compare(name + " wrapper mel = core on its spectrogram",
-                    Device(mel), json(Host(expected_mel)), 1e-5);
-            const auto mfcc = cyxwiz::AudioProcessing::ComputeMFCC(clip, config);
-            Expect(mfcc.valid, name + ": MFCC " + mfcc.error_message);
-            if (mfcc.valid)
-                Compare(name + " wrapper MFCC = core DCT of its mel", Device(mfcc),
-                        json(Host(audio::MfccFromMel(Device(mel), config.n_mfcc))), 1e-5);
+            spec.n_mfcc = config.n_mfcc;
+            Compare(name + " wrapper mel = the core's", Device(mel), json(Host(audio::MelSpectrogram(samples_on_device, spec))), 1e-6);
+            Compare(name + " wrapper MFCC = the core's", Device(mfcc), json(Host(audio::Mfcc(samples_on_device, spec))), 1e-6);
         }
+
+        // Refusals come back as an invalid result with the reason.
+        cyxwiz::SpectrogramConfig config;
+        config.n_fft = 256;
+        config.win_length = 512;  // torch.stft refuses it the same way
+        const auto long_window = cyxwiz::AudioProcessing::ComputeSpectrogram(clip, config);
+        Expect(!long_window.valid && long_window.error_message.find("win_length") != std::string::npos,
+               "the wrapper refuses a window longer than n_fft: " + long_window.error_message);
+        config.win_length = 0;
+        config.window_type = 3;
+        const auto no_window = cyxwiz::AudioProcessing::ComputeSpectrogram(clip, config);
+        Expect(!no_window.valid && no_window.error_message.find("window type 3") != std::string::npos,
+               "the wrapper refuses an unknown window: " + no_window.error_message);
+        config.window_type = 0;
+        config.n_fft = static_cast<int>(clip.samples.size()) * 2;
+        const auto too_short = cyxwiz::AudioProcessing::ComputeSpectrogram(clip, config);
+        Expect(!too_short.valid && too_short.error_message.find("too short") != std::string::npos,
+               "the wrapper refuses a clip not longer than n_fft / 2: " + too_short.error_message);
     }
 
     std::cout << "torchaudio.functional.resample\n";

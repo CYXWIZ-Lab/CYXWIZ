@@ -10,14 +10,16 @@ Tensor SpatialBatchFromRows(const Tensor &rows,
                             const std::vector<size_t> &sample_shape) {
   const size_t features = SpatialSampleElements(sample_shape);
   // The image batcher emits [N,H,W,C] (row-major, the same bytes as N rows of
-  // HWC); tabular batchers emit [N,H*W*C] rows. Both enter here.
+  // HWC); tabular batchers emit [N,H*W*C] rows; the audio batcher [N,H*W,C] or
+  // [N,H,W*C] frames by bins, which a Reshape reads as [H,W,C]. All enter here.
   const auto &in = rows.Shape();
   const bool image_batch = in.size() == 4 && in[1] == sample_shape[0] &&
                            in[2] == sample_shape[1] && in[3] == sample_shape[2];
-  if (rows.GetDataType() != DataType::Float32 || (in.size() != 2 && !image_batch))
+  const bool frames_batch = in.size() == 3 && in[1] * in[2] == features;
+  if (rows.GetDataType() != DataType::Float32 || (in.size() != 2 && !image_batch && !frames_batch))
     throw std::invalid_argument(
-        "Spatial batch ingress requires Float32 [N,H*W*C] rows or [N,H,W,C] images");
-  if (!image_batch && in[1] != features)
+        "Spatial batch ingress requires Float32 [N,H*W*C] rows, [N,H,W,C] images or [N,frames,bins] features");
+  if (in.size() == 2 && in[1] != features)
     throw std::invalid_argument(
         "Spatial row feature count does not match [H,W,C]");
   const auto shape = SpatialRuntimeShape(sample_shape, in[0]);
@@ -93,7 +95,7 @@ Tensor SequenceRowsModule::Backward(const Tensor &gradient) {
 
 Tensor SequenceChannelsLastModule::Forward(const Tensor &input) {
   if (input.Shape().size() != 3)
-    throw std::invalid_argument("Conv1D after an Embedding needs its [N, L, E] output");
+    throw std::invalid_argument("Conv1D needs an [N, L, C] sequence batch (an Embedding's output, audio features)");
   return input.Permute({1, 2, 0});
 }
 
