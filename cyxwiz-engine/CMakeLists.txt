@@ -9668,6 +9668,11 @@ add_test(NAME nas_presentation COMMAND test_nas_presentation)
 add_executable(cyxwiz-training-profile tests/tool_training_profile.cpp)
 target_link_libraries(cyxwiz-training-profile PRIVATE cyxwiz-training-core)
 set_target_properties(cyxwiz-training-profile PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+# TEMPORARY showcase runner (scratchpad source; not to be committed)
+add_executable(cyxwiz-showcase25-runner "C:/Users/chick/AppData/Local/Temp/claude/4ada21a1ec0efb2f/976d5b0a-72a6-4e1a-a339-5a02c3b4edeb/scratchpad/showcase25/runner25.cpp" src/gui/node_type_import_registry.cpp)
+target_include_directories(cyxwiz-showcase25-runner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(cyxwiz-showcase25-runner PRIVATE cyxwiz-training-core)
+set_target_properties(cyxwiz-showcase25-runner PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 # ===== Test: remote jobs ship whole dataset files (TOFIX118 P2) =====
 add_executable(test_dataset_file_server
