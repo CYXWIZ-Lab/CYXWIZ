@@ -11,7 +11,10 @@
 #include "core/prefetch_batcher.h"
 #include "oracle/oracle_test.h"
 
+#include <cyxwiz/memory_manager.h>
+
 #include <stdexcept>
+#include <arrayfire.h>
 #include <arrow/api.h>
 
 #include <cstdio>
@@ -129,6 +132,28 @@ int main() {
     CompareRuns(dataset, true, 0.15f, false, "train with a validation share");
     CompareRuns(dataset, false, 0.15f, false, "validation");
     CompareRuns(dataset, true, 0.0f, true, "train, classes balanced");
+
+    // On a GPU the resident rows are on the device only: the batcher keeps no
+    // copy of them in host memory for the run (it kept one as large as the
+    // data). ArrayFire's CPU backend keeps them in memory by design.
+    if (af::getActiveBackend() != AF_BACKEND_CPU) {
+        const auto kept_after_a_batch = [&](bool resident) {
+            auto batcher = std::make_unique<cyxwiz::ArrowDatasetBatcher>(
+                dataset, "label", 64, true, 0.7f, true, "", 0, 0, cyxwiz::BatcherPhase::Train, 0.0f, 1234u, false,
+                "none", "max", 99u);
+            batcher->SetDeviceResidentFeatures(resident);
+            const size_t before = cyxwiz::MemoryManager::GetAllocatedBytes();
+            batcher->Reset();
+            { const cyxwiz::Batch first = batcher->GetNextBatch(); }
+            return std::make_pair(cyxwiz::MemoryManager::GetAllocatedBytes() - before, std::move(batcher));
+        };
+        const auto resident = kept_after_a_batch(true);
+        const auto host = kept_after_a_batch(false);
+        const size_t least_data_bytes = 600 * 4 * sizeof(float);  // 700 training rows of 4 features
+        Check(resident.first < host.first + least_data_bytes,
+              "the resident rows have no copy in host memory for the run (the resident batcher holds " +
+                  std::to_string(resident.first) + " bytes, the per-batch one " + std::to_string(host.first) + ")");
+    }
 
     // Local Debug's picked row (TOFIX178 6.0b): row N as validation sees it,
     // whatever the batcher's part or shuffle - the same values as that row in

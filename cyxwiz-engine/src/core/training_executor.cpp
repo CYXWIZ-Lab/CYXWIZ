@@ -2533,9 +2533,11 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         // (none for a power-of-two batch size).
         averaged_grads = std::move(grads);
     } else {
-        for (const auto& [name, grad] : grads) {
+        // This function owns `grads`: a gradient that needs no weight (a sum
+        // reduction) moves into the accumulator, it is not copied
+        for (auto& [name, grad] : grads) {
             Tensor weighted_grad = !mean_reduction
-                ? grad
+                ? std::move(grad)
                 : device_gradient_weight != nullptr
                     ? ApplyDeviceScalar(grad, *device_gradient_weight, false)
                     : grad * gradient_weight;
@@ -2546,7 +2548,7 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
             }
 
             Tensor& accumulated = found->second;
-            if (accumulated.Shape() != grad.Shape()) {
+            if (accumulated.Shape() != weighted_grad.Shape()) {
                 throw std::runtime_error(
                     "TrainingExecutor: gradient accumulation shape mismatch for '" +
                     name + "'");
