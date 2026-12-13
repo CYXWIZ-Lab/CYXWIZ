@@ -70,6 +70,7 @@ json ReadJson(const fs::path& path) {
 // The checkpoint as an Engine before this record wrote it: preparation.json
 // without its audio part, the manifest naming that file.
 fs::path WithoutAudioRecord(const fs::path& checkpoint, const fs::path& to) {
+    fs::create_directories(to.parent_path());
     fs::copy(checkpoint, to, fs::copy_options::recursive);
     json preparation = ReadJson(to / "preparation.json");
     preparation.erase("audio");
