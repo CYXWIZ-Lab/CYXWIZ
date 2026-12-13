@@ -5,6 +5,7 @@
 // rows written as token-window Parquet (document_id, token_ids, window bounds,
 // vocabulary metadata) and its graph wired as a trainable token-window graph.
 
+#include "../src/core/gcc_diagnostics.h"
 #include "../src/core/graph_model.h"
 
 #include <arrow/api.h>
@@ -35,6 +36,9 @@ inline std::string ReadText(const fs::path& path) {
 // The example's token rows (t0..t7, trailing padding dropped) as token-window
 // Parquet in the shape the Engine writes: document_id + token_ids list, window
 // bounds, and the frozen vocabulary in the schema metadata.
+// Arrow's builders inlined here: GCC -Warray-bounds false positive (it tries a
+// union builder's length() on `values`, which is always an Int64Builder).
+CYXWIZ_GCC_IGNORE_BEGIN("-Warray-bounds")
 inline bool WriteTokenWindows(const fs::path& root, const fs::path& parquet_path, size_t first_row, size_t row_count) {
     std::vector<std::string> words;
     {
@@ -106,6 +110,7 @@ inline bool WriteTokenWindows(const fs::path& root, const fs::path& parquet_path
                                       parquet::default_writer_properties(), properties)
         .ok();
 }
+CYXWIZ_GCC_IGNORE_END
 
 // The tracked causal-LM example (text corpus -> Tokenizer causal windows ->
 // Split -> Loader -> decoder) with its Data Input reading the token-window
