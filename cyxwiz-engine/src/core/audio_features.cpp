@@ -75,7 +75,7 @@ struct NodeReader {
 
 }  // namespace
 
-std::string ReadAudioFeatureNode(const gui::MLNode& node, AudioPreprocessingConfig& config) {
+std::string ReadAudioFeatureNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config) {
     config.has_feature_node = true;
     config.feature_node_id = node.id;
     config.feature_type = node.type == gui::NodeType::Spectrogram ? AudioFeatureType::Spectrogram

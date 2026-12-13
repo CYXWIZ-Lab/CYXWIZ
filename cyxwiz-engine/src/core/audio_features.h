@@ -35,7 +35,7 @@ int64_t AudioClipSamples(int sample_rate, float seconds);
 // (transforms.Spectrogram, MelSpectrogram, MFCC), with the values in dB, at
 // most 80 below the clip's largest. Empty, or the parameter that cannot be
 // used and why.
-std::string ReadAudioFeatureNode(const gui::MLNode& node, AudioPreprocessingConfig& config);
+std::string ReadAudioFeatureNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config);
 
 // The node's spec on clips at `sample_rate`.
 audio::AudioFeatureSpec AudioFeatureSpecOf(const AudioPreprocessingConfig& config, int sample_rate);

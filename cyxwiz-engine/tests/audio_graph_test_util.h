@@ -29,7 +29,7 @@
 namespace cyxwiz::test::audio_graph {
 
 namespace fs = std::filesystem;
-using T = gui::NodeType;
+using T = ::gui::NodeType;
 using Params = std::map<std::string, std::string>;
 using Entry = cyxwiz::DataRegistry::AudioDatasetEntry;
 
@@ -53,18 +53,18 @@ inline Entry WriteClips(const fs::path& folder) {
 }
 
 struct Graph {
-    std::vector<gui::MLNode> nodes;
-    std::vector<gui::NodeLink> links;
+    std::vector<::gui::MLNode> nodes;
+    std::vector<::gui::NodeLink> links;
     int next_node = 1, next_pin = 1;
 
     int Add(T type, const std::string& name, const Params& params = {}) {
-        gui::MLNode node = gui::CreateGraphNode(type, name, next_node, next_pin);
+        ::gui::MLNode node = ::gui::CreateGraphNode(type, name, next_node, next_pin);
         for (const auto& [key, value] : params) node.parameters[key] = value;
         nodes.push_back(std::move(node));
         return nodes.back().id;
     }
-    gui::MLNode& Node(int id) {
-        return *std::find_if(nodes.begin(), nodes.end(), [id](const gui::MLNode& n) { return n.id == id; });
+    ::gui::MLNode& Node(int id) {
+        return *std::find_if(nodes.begin(), nodes.end(), [id](const ::gui::MLNode& n) { return n.id == id; });
     }
     void Link(int from, int to, size_t from_pin = 0, size_t to_pin = 0) {
         const int from_id = Node(from).outputs.at(from_pin).id, to_id = Node(to).inputs.at(to_pin).id;
