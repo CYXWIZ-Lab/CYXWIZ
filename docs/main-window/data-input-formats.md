@@ -12,6 +12,7 @@ related:
   - data-input-dialog.md
   - node-dialogs.md
   - ../user-guide/graph-editor/compile-and-run.md
+  - ../user-guide/training/audio.md
 redirect_from: []
 ---
 
@@ -151,7 +152,9 @@ Data Input only loads images and audio:
   **Add a Resize**.
 - Audio features come from a **Mel Spectrogram**, **Spectrogram** or
   **MFCC** node after the Data Loader. Compile refuses an audio graph
-  without one (*CW-C-0205*) and offers the three.
+  without one (*CW-C-0205*) and offers the three. The file types, the
+  labels CSV and the file names are in
+  [Train on audio](../user-guide/training/audio.md).
 
 The added node goes after the Data Loader's data output (the labels keep
 their link) and opens its settings.

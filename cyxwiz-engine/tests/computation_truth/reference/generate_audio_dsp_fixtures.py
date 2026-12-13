@@ -31,33 +31,45 @@ Cases (fixtures/audio_resample_torchaudio.json):
                    rolloff 0.99) 44.1 -> 16, 8 -> 16, 22.05 -> 16 and
                    48 -> 22.05 kHz on a tone, a sweep and noise; the RMS
                    torchaudio leaves of a 10 kHz tone taken from 44.1 to 16 kHz
+  long             150 s of 8 kHz noise (a formula the test repeats) taken to
+                   16 kHz: every 997th value, the ends, and the values around
+                   the places where the Engine splits the clip into blocks
+
+Cases (fixtures/audio_decode_scipy.json):
+  WAV files written and read back by scipy.io.wavfile: 8, 16, 24 and 32 bit
+  integers and 32 bit floats, 1, 2 and 6 channels: the file's bytes and
+  scipy's samples scaled to [-1, 1) and averaged over the channels
 
 Run it with the oracle venv (D:/dev/tools/oracle-venv: Python 3.12, torch
 2.10.0+cpu, torchaudio 2.10.0+cpu, numpy, scipy; see the computation_truth
 README), then record the fixtures:
 
     D:/dev/tools/oracle-venv/Scripts/python.exe generate_audio_dsp_fixtures.py
-    py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json
+    py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
 import sys
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 import torchaudio
 import torchaudio.functional as AF
 import torchaudio.transforms as AT
+from scipy.io import wavfile
 
 SCHEMA_VERSION = 1
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 DSP_OUTPUT = FIXTURES / "audio_dsp_torchaudio.json"
 RESAMPLE_OUTPUT = FIXTURES / "audio_resample_torchaudio.json"
+DECODE_OUTPUT = FIXTURES / "audio_decode_scipy.json"
 RATE = 16000
 
 
@@ -257,6 +269,31 @@ def resample_signals(rate: int) -> torch.Tensor:
     return torch.stack([tone, sweep, noise]).float()
 
 
+LONG_SAMPLES = 150 * 8000
+
+
+def long_noise(samples: int) -> torch.Tensor:
+    """16-bit noise from a linear congruential generator, / 32768: the test makes
+    the same values, so the fixture stores none of them."""
+    out = np.empty(samples, dtype=np.float32)
+    state = 251
+    for i in range(samples):
+        state = (state * 1103515245 + 12345) & 0x7FFFFFFF
+        out[i] = ((state >> 15) - 32768) / 32768.0
+    return torch.from_numpy(out)
+
+
+def long_resample() -> dict[str, Any]:
+    """The Engine reads at most 2^24 framed values (15 per input sample here) in
+    one product, so this clip takes two blocks; the split must not show."""
+    out = AF.resample(long_noise(LONG_SAMPLES), 8000, 16000)
+    n = out.shape[0]
+    split = 2 * ((1 << 24) // 15)
+    picked = sorted({*range(0, n, 997), *range(40), *range(n - 40, n), *range(split - 40, split + 40)})
+    return {"orig_rate": 8000, "new_rate": 16000, "samples": LONG_SAMPLES, "out_samples": n, "seed": 251,
+            "indices": picked, "out": values(out[picked])}
+
+
 def resample_payload() -> dict[str, Any]:
     cases = []
     for orig, new in RESAMPLE_PAIRS:
@@ -271,8 +308,52 @@ def resample_payload() -> dict[str, Any]:
     alias = torch.sin(2 * math.pi * 10000 * t).float()
     rms = float(AF.resample(alias, 44100, 16000).pow(2).mean().sqrt())
     return {"schema_version": SCHEMA_VERSION, "generator": "generate_audio_dsp_fixtures.py", "versions": versions(),
-            "cases": cases, "alias_10k_44100_to_16000": {"input_rms": float(alias.pow(2).mean().sqrt()),
-                                                        "output_rms": rms}}
+            "cases": cases, "long": long_resample(),
+            "alias_10k_44100_to_16000": {"input_rms": float(alias.pow(2).mean().sqrt()), "output_rms": rms}}
+
+
+def decode_payload() -> dict[str, Any]:
+    """scipy reads what it wrote; its integers are left as they are in the file
+    (24-bit samples in the top three bytes of an int32), so full scale is the
+    type's, and 8-bit WAV is unsigned around 128."""
+    rng = np.random.default_rng(251)
+    cases = []
+    for name, dtype, channels, rate in [("pcm8_mono", np.uint8, 1, 8000), ("pcm16_mono", np.int16, 1, 8000),
+                                        ("pcm16_stereo", np.int16, 2, 44100), ("pcm24_stereo", None, 2, 22050),
+                                        ("pcm32_six", np.int32, 6, 48000), ("float32_stereo", np.float32, 2, 16000)]:
+        frames = 300
+        wave = rng.uniform(-1.0, 1.0, size=(frames, channels))
+        buffer = io.BytesIO()
+        if name == "pcm24_stereo":
+            # wavfile.write has no 24-bit form: the standard 44-byte header by hand.
+            pcm = np.round(wave * (2**23 - 1)).astype("<i4")
+            data = pcm.reshape(-1, 1).view(np.uint8).reshape(-1, 4)[:, :3].tobytes()
+            block = 3 * channels
+            buffer.write(b"RIFF" + (36 + len(data)).to_bytes(4, "little") + b"WAVEfmt " + (16).to_bytes(4, "little") +
+                         (1).to_bytes(2, "little") + channels.to_bytes(2, "little") + rate.to_bytes(4, "little") +
+                         (rate * block).to_bytes(4, "little") + block.to_bytes(2, "little") + (24).to_bytes(2, "little") +
+                         b"data" + len(data).to_bytes(4, "little") + data)
+        else:
+            if dtype is np.float32:
+                samples = wave.astype(np.float32)
+            elif dtype is np.uint8:
+                samples = np.round(wave * 127 + 128).astype(np.uint8)
+            else:
+                samples = np.round(wave * np.iinfo(dtype).max).astype(dtype)
+            wavfile.write(buffer, rate, samples if channels > 1 else samples[:, 0])
+        read_rate, read = wavfile.read(io.BytesIO(buffer.getvalue()))
+        read = read.reshape(frames, channels)
+        if read.dtype == np.uint8:
+            scaled = (read.astype(np.float64) - 128) / 128
+        elif read.dtype == np.float32:
+            scaled = read.astype(np.float64)
+        else:
+            scaled = read.astype(np.float64) / (np.iinfo(read.dtype).max + 1.0)
+        cases.append({"name": name, "rate": int(read_rate), "channels": channels, "frames": frames,
+                      "wav_hex": buffer.getvalue().hex(),
+                      "mono": [float(f"{v:.9g}") for v in scaled.mean(axis=1).tolist()]})
+    return {"schema_version": SCHEMA_VERSION, "generator": "generate_audio_dsp_fixtures.py",
+            "versions": {**versions(), "scipy": __import__("scipy").__version__}, "cases": cases}
 
 
 def write(path: Path, payload: dict[str, Any]) -> None:
@@ -285,10 +366,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dsp-output", type=Path, default=DSP_OUTPUT)
     parser.add_argument("--resample-output", type=Path, default=RESAMPLE_OUTPUT)
+    parser.add_argument("--decode-output", type=Path, default=DECODE_OUTPUT)
     args = parser.parse_args()
     torch.use_deterministic_algorithms(True)
     write(args.dsp_output, dsp_payload())
     write(args.resample_output, resample_payload())
+    write(args.decode_output, decode_payload())
 
 
 if __name__ == "__main__":

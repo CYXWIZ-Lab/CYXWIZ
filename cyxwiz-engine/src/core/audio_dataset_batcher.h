@@ -4,11 +4,15 @@
 #include "sample_split.h"
 #include "data_registry.h"
 #include "graph_compiler.h"
-#include "formats/audio_dataset.h"
+#include "audio_clip_list.h"
+#include "worker_pool.h"
+#include <cyxwiz/audio_processing.h>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -20,9 +24,10 @@ inline constexpr const char* kAudioFeaturesMissingMessage =
 /**
  * AudioDatasetBatcher — IBatcher implementation for audio datasets.
  *
- * Wraps an AudioDataset (which lazily decodes wav/flac/etc. and runs
- * the feature extraction per GetItem call) and stacks samples into
- * fixed-size batches. The output tensor shape is:
+ * Lists the entry's clips (ListAudioClips) and, per batch, decodes the part
+ * of each clip the set's length needs on a pool of threads kept for the run,
+ * makes one WaveformBatch of them (one upload, resampled on the device) and
+ * computes the graph's feature node on it. The output tensor shape is:
  *
  *   default:  [batch_size, feature_rows, feature_cols]    (3D)
  *   flatten:  [batch_size, feature_rows * feature_cols]   (2D, for Dense head)
@@ -41,7 +46,7 @@ public:
     // The entry gives the loading settings; preprocess_config (filled by the
     // Spectrogram/MelSpectrogram/MFCC/AudioAugmentation extractors in
     // GraphCompiler) gives the features. Without a feature node the batcher
-    // refuses: it holds no dataset and GetNumSamples() is 0.
+    // refuses: it holds no clips and GetNumSamples() is 0.
     AudioDatasetBatcher(const DataRegistry::AudioDatasetEntry& entry,
                         const AudioPreprocessingConfig& preprocess_config,
                         int batch_size,
@@ -99,15 +104,25 @@ private:
     // These clips as one batch: the features, per-clip z-score, Normalize and
     // the label form; augmented when `augment`.
     Batch AssembleBatch(const size_t* indices, size_t n, bool augment);
+    // The part of the file the set's clip length reads; invalid with the
+    // reason when training cannot use it.
+    AudioData ReadClip(const std::filesystem::path& file) const;
+    AudioData Augment(AudioData clip, int64_t row) const;
 
-    std::shared_ptr<AudioDataset> dataset_;
+    AudioClipList clips_;
     std::string load_error_;
 
     int batch_size_;
     bool shuffle_;
-    int num_workers_ = 0;
     bool drop_last_ = false;
     bool flatten_ = true;   // default flatten — most audio classifiers use Dense head
+
+    WorkerPool decoders_;                     // the Data Loader's num_workers threads
+    int sample_rate_ = 0;                     // Hz
+    int64_t clip_samples_ = 0;                // every clip cut or padded to this many samples
+    AudioPreprocessingConfig preprocessing_;  // the graph's feature and augmentation nodes
+    uint32_t augmentation_seed_ = 0;
+    std::set<size_t> left_out_;               // clips a batch left out, each logged once
 
     int feature_rows_ = 0;  // n_fft/2+1, n_mels, or n_mfcc
     int feature_cols_ = 0;  // time frames
@@ -116,7 +131,6 @@ private:
     float norm_std_ = 1.0f;
     bool do_normalize_ = false;
 
-    size_t num_classes_ = 0;
     // The role transform's targets (unset: no transform yet).
     std::optional<RoleTransform> targets_;
 

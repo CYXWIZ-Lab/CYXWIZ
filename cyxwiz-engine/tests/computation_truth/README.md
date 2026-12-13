@@ -255,6 +255,10 @@ then `check_oracle_fixtures.py . --update resume_pytorch.json`.
   -40 dB, torchaudio's RMS) by `audio::Resample` and by
   `AudioProcessing::Resample` (linear interpolation used to fold it to 6 kHz at
   RMS 0.598); `SignalProcessing::Resample` to fewer than 2 samples is empty.
+- The same resample on 150 s of 8 kHz noise, which the core takes in two
+  blocks: the values at the split, at both ends and every 997th; the first
+  outputs from the inputs `audio::ResampleInputLength` names alone; the device
+  memory of ten minutes resampled.
 - The settings the core refuses (win_length above n_fft, hop 0, a clip too
   short for reflect padding, n_mfcc above n_mels, dB at power 3, another DSP
   version, integer samples, a rate of 0, rates whose filter passes 2^24
@@ -266,7 +270,13 @@ Error is the largest |actual - expected| of a case over its largest
 a 4-D batch; on a 3-D batch torchaudio takes one largest value over all clips
 (the fixture's `joint_3d` keeps that result, and the test shows it differs).
 
-The fixture needs torchaudio, which the generators' usual `py -3.12` does not
+`test_audio_ingress` (ctest `oracle_audio_ingress_<device>`) checks what comes
+before: `AudioProcessing::ReadAudio` against `scipy.io.wavfile`
+(`fixtures/audio_decode_scipy.json`, same generator: 8, 16, 24 and 32 bit and
+float WAV files, 1 to 6 channels, exact to 1e-7) and the batch's waveforms,
+clips at four sample rates in one upload, against the resample fixture.
+
+The fixtures need torchaudio, which the generators' usual `py -3.12` does not
 have. The reference venv is `D:/dev/tools/oracle-venv` on the lab's dev PC
 (Python 3.12.8, torch 2.10.0+cpu, torchaudio 2.10.0+cpu, numpy 2.5.5, scipy
 1.18.1; C: is kept free, so nothing goes into `C:\Python312`). To make it
@@ -277,7 +287,7 @@ py -3.12 -m venv <venv>
 <venv>/Scripts/python -m pip install torch==2.10.0+cpu torchaudio==2.10.0 --index-url https://download.pytorch.org/whl/cpu
 <venv>/Scripts/python -m pip install numpy scipy
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_dsp_fixtures.py
-py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json
+py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json
 ```
 
 Initial target cases:

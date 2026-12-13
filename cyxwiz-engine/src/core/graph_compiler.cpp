@@ -7932,9 +7932,9 @@ static void ExtractImageCvStep(const gui::MLNode& node, TrainingConfiguration& c
 //
 // Each extractor sets has_feature_node=true (except AudioAugmentation,
 // which sets has_augmentation=true) and copies the GUI node's parameters
-// into config.audio_preprocessing. AudioDatasetBatcher builds its
-// AudioDatasetConfig features from this alone; without a feature node the
-// compiler reports CW-C-0205 and the batcher refuses.
+// into config.audio_preprocessing. AudioDatasetBatcher makes the
+// features from this alone; without a feature node the compiler reports
+// CW-C-0205 and the batcher refuses.
 
 static void ExtractSpectrogram(const gui::MLNode& node, TrainingConfiguration& config) {
     config.audio_preprocessing.has_feature_node = true;

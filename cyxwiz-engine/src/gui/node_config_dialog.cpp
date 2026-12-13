@@ -8,6 +8,7 @@
 #include "ui_buttons.h"
 #include "ui_tokens.h"
 #include "ui_widgets.h"
+#include "../core/path_text.h"
 #include "../core/project_data_path.h"
 #include "../core/project_manager.h"
 #include <cyxwiz/tokenizer.h>
@@ -591,19 +592,6 @@ struct VocabFacts {
     bool found = false;
 };
 
-bool ValidUtf8(const std::string& s) {
-    size_t i = 0;
-    while (i < s.size()) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        const size_t n = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : (c >> 3) == 0x1E ? 4 : 0;
-        if (n == 0 || i + n > s.size()) return false;
-        for (size_t k = 1; k < n; ++k)
-            if ((static_cast<unsigned char>(s[i + k]) >> 6) != 0x2) return false;
-        i += n;
-    }
-    return true;
-}
-
 VocabFacts ReadVocabFacts(const std::string& path) {
     VocabFacts facts;
     std::ifstream in(path, std::ios::binary);
@@ -612,7 +600,7 @@ VocabFacts ReadVocabFacts(const std::string& path) {
     for (std::string line; std::getline(in, line);) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         ++facts.entries;
-        if (!ValidUtf8(line)) ++facts.broken;
+        if (!cyxwiz::IsUtf8(line)) ++facts.broken;
     }
     return facts;
 }

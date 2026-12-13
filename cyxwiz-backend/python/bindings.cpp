@@ -1,5 +1,6 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <pybind11/stl/filesystem.h>
 #include <pybind11/numpy.h>
 #include <pybind11/complex.h>
 #include "cyxwiz/cyxwiz.h"
@@ -2210,6 +2211,9 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def_readonly("error_message", &cyxwiz::AudioFeatures::error_message);
 
     py::class_<cyxwiz::AudioProcessing>(m, "AudioProcessing")
+        .def_static("read_audio", &cyxwiz::AudioProcessing::ReadAudio,
+                    py::arg("filepath"), py::arg("first_frame") = 0, py::arg("samples") = 0,
+                    py::arg("sample_rate") = 0)
         .def_static("load_audio", &cyxwiz::AudioProcessing::LoadAudio,
                     py::arg("filepath"), py::arg("target_sr") = 16000)
         .def_static("compute_spectrogram", &cyxwiz::AudioProcessing::ComputeSpectrogram,

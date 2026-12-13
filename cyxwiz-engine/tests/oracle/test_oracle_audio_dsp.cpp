@@ -11,7 +11,8 @@
 // (fixtures/audio_resample_torchaudio.json, same generator): 44.1 -> 16,
 // 8 -> 16, 22.05 -> 16 and 48 -> 22.05 kHz on a tone, a sweep and noise, and a
 // 10 kHz tone taken from 44.1 to 16 kHz removed (> 40 dB) by the core and by
-// AudioProcessing::Resample. Then the settings the core refuses.
+// AudioProcessing::Resample, and 150 s of noise resampled in blocks. Then the
+// settings the core refuses.
 //
 // Error = the largest |actual - expected| over a case divided by the largest
 // |expected| of that case; every case prints its worst. Tolerances (TOFIX251
@@ -329,6 +330,67 @@ int Run() {
             Compare(name, out, c.at("out"), 1e-4);
         }
 
+        // A long clip is resampled in blocks (its frames all at once would take
+        // 15 times its memory): torchaudio's values across the split and at
+        // the ends, and the device memory of two blocks, not of the whole clip.
+        {
+            const json& c = resample.at("long");
+            std::vector<float> input(c.at("samples").get<size_t>());
+            uint32_t state = c.at("seed").get<uint32_t>();
+            for (float& v : input) {
+                state = (state * 1103515245u + 12345u) & 0x7FFFFFFFu;
+                v = static_cast<float>(static_cast<int>(state >> 15) - 32768) / 32768.0f;
+            }
+            const int orig = c.at("orig_rate"), next = c.at("new_rate");
+            const af::array clip(static_cast<dim_t>(input.size()), input.data());
+            const std::vector<float> out = Host(audio::Resample(clip, orig, next));
+            Expect(out.size() == c.at("out_samples").get<size_t>(), "long clip: " + std::to_string(out.size()) + " samples");
+            std::vector<std::complex<double>> picked, expected;
+            for (const auto& i : c.at("indices")) picked.emplace_back(out.at(i.get<size_t>()));
+            for (const auto& v : c.at("out")) expected.emplace_back(v.get<double>());
+            Compare("long 8000_to_16000 (in blocks)", picked, expected, 1e-4);
+            // One block of it alone gives the same values as inside the long clip.
+            constexpr dim_t kPart = 200000;
+            const int64_t needed = audio::ResampleInputLength(kPart, orig, next);
+            Expect(needed < kPart, "ResampleInputLength: " + std::to_string(needed) + " inputs decide " +
+                                       std::to_string(kPart) + " outputs");
+            const std::vector<float> part =
+                Host(audio::Resample(clip(af::seq(0, static_cast<double>(needed - 1))), orig, next)(af::seq(0, kPart - 1)));
+            const std::vector<std::complex<double>> part_c(part.begin(), part.end()), whole_c(out.begin(), out.begin() + kPart);
+            Compare("the inputs ResampleInputLength names", part_c, whole_c, 1e-6);
+
+            const auto allocated = [] {
+                size_t bytes = 0, buffers = 0, locked = 0, locked_buffers = 0;
+                af::deviceMemInfo(&bytes, &buffers, &locked, &locked_buffers);
+                return bytes;
+            };
+            constexpr dim_t kTenMinutes = 600 * 8000;
+            af::deviceGC();
+            const size_t before = allocated();
+            {
+                af::array minutes = af::constant(0.25f, kTenMinutes, f32).copy();
+                minutes.eval();
+                af::array resampled = audio::Resample(minutes, 8000, 16000);
+                resampled.eval();
+                af::sync();
+            }
+            const double megabytes = static_cast<double>(allocated() - before) / 1048576.0;
+            const double in_out = 3.0 * kTenMinutes * sizeof(float) / 1048576.0;
+            std::printf("  10 min at 8 kHz to 16 kHz took %.0f MB of device memory; its input and output are %.0f MB\n",
+                        megabytes, in_out);
+            Expect(megabytes < in_out + 200.0, "resampling 10 minutes took " + std::to_string(megabytes) +
+                                                   " MB of device memory (framing it all at once takes 310 MB more than its input and output)");
+            af::deviceGC();
+        }
+        for (const auto& [orig, next] : {std::pair{44100, 16000}, {16000, 44100}, {48000, 16000}, {16000, 16000}}) {
+            const af::array noise = af::randu(6000) - 0.5f;
+            const int64_t needed = audio::ResampleInputLength(1000, orig, next);
+            const std::vector<float> whole = Host(audio::Resample(noise, orig, next)(af::seq(0, 999)));
+            const std::vector<float> part = Host(audio::Resample(noise(af::seq(0, static_cast<double>(needed - 1))), orig, next)(af::seq(0, 999)));
+            const std::vector<std::complex<double>> whole_c(whole.begin(), whole.end()), part_c(part.begin(), part.end());
+            Compare("first 1000 of " + std::to_string(orig) + "_to_" + std::to_string(next), part_c, whole_c, 1e-6);
+        }
+
         // 10 kHz at 44.1 kHz lies above 16 kHz's Nyquist frequency: taken to
         // 16 kHz it must be removed, not folded to 6 kHz (linear
         // interpolation left RMS 0.598 of 0.707).
@@ -407,6 +469,9 @@ int Run() {
         refused("integer samples", [&] { audio::Stft(batch.as(s32), base); });
         refused("resampling from 0 Hz", [&] { audio::Resample(batch, 0, 16000); });
         refused("resampling 44100 to 16001 Hz (filter too large)", [&] { audio::Resample(batch, 44100, 16001); });
+        Expect(audio::ValidateResample(44100, 16000).empty() && !audio::ValidateResample(44100, 16001).empty() &&
+                   !audio::ValidateResample(0, 16000).empty() && audio::ResampleInputLength(0, 8000, 16000) == 0,
+               "ValidateResample: empty for 44.1 -> 16 kHz, a reason for 44100 -> 16001 and 0 Hz");
         Expect(audio::ResampledLength(1600, 16000, 16000) == 1600 && audio::ResampledLength(441, 44100, 16000) == 160 &&
                    audio::ResampledLength(442, 44100, 16000) == 161,
                "ResampledLength: equal rates keep the count; ceil(160 x samples / 441) for 44.1 -> 16 kHz");

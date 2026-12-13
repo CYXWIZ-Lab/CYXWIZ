@@ -1,0 +1,110 @@
+---
+title: Train on audio
+description: Load a folder of recordings, say where their labels are, and set the sample rate and length every clip gets before its features are made.
+type: how-to
+area: training
+audience: user
+status: experimental
+since: 1.0.8
+owner: training
+last_reviewed: 2026-12-13
+related:
+  - ../../main-window/data-input-formats.md
+  - ../data-studio/split-images-and-audio.md
+  - ../../tutorials/audio-classification.md
+  - ../../reference/nodes/categories/audio.md
+redirect_from: []
+---
+
+Use this when you have a folder of recordings, each with a class or a
+number to predict. For a first run on a ready dataset, follow the lesson
+[Classify audio](../../tutorials/audio-classification.md).
+
+## Before you start
+
+The recordings are files of these types, in one folder:
+
+| Type | Extensions |
+| --- | --- |
+| WAV | `.wav` |
+| FLAC | `.flac` |
+| Ogg Vorbis and Ogg Opus | `.ogg`, `.oga`, `.opus` |
+| AIFF | `.aiff`, `.aif` |
+| MP3 | `.mp3` |
+
+The same list holds for class folders, a labels CSV and the dialog's scan.
+M4A, AAC and WMA files are not read: convert them first. Folder, file and
+class names can use any language's letters.
+
+## Load the recordings
+
+1. Add a **Data Input** node and double-click it.
+2. On **Source**, set **File or folder** to the folder. **Detected** names
+   the class folders and counts the audio files.
+3. Under **Labels from**, choose where the labels are:
+   - **Class folders**: each folder inside is a class, and every recording
+     under it, at any depth, belongs to it.
+   - **Flat folder + labels CSV**: a CSV with a column of file names and a
+     column of labels. See [Name files in a labels
+     CSV](#name-files-in-a-labels-csv).
+4. Set **Sample rate**. A clip recorded at another rate is resampled to it
+   on the training device; sound above half the new rate is removed, not
+   folded back into lower pitches.
+5. Set **Length**, in seconds. A longer clip keeps its beginning and a
+   shorter one is padded with silence. Only the part that is used is read
+   from the file, so a folder of hour-long recordings costs no more memory
+   than one of short clips.
+6. Select **OK**.
+
+Several channels are averaged into one.
+
+Next, add a **Mel Spectrogram**, **Spectrogram** or **MFCC** node after the
+Data Loader: it turns the sound into the features the model reads. A compile
+without one is refused, and its message offers to add one.
+
+## Name files in a labels CSV
+
+The columns are found by name (`filename`, `file`, `path`, `id` and the like;
+`label`, `class`, `category`, `target` and the like), or type them in **File
+name column** and **Label column**. The separator is a comma, a semicolon or
+a tab.
+
+A row names its file in one of these ways, tried in this order:
+
+1. The path inside the audio folder: `speakerA/0001.wav`.
+2. The same path without its extension: `speakerA/0001`.
+3. The file's name alone, with or without its extension, wherever it is in
+   the folder: `0001.wav`.
+
+A name that fits several files is refused, so a label never goes to the
+wrong recording.
+
+## Decode faster
+
+Recordings are decoded for every batch. Set **num_workers** on the Data
+Loader to use that many threads for it; they are kept for the whole run.
+The batches are the same whatever the number.
+
+## If something goes wrong
+
+**"row(s) fit more than one audio file"**: the labels CSV gives a name that
+several files have. The message lists them. Write each file's path inside
+the audio folder in the CSV.
+
+**"the file name column '...' is not in the header"**: the column typed in
+the dialog is not in the CSV. The message lists the columns it has. Clear
+the field to have the column found by name.
+
+**"no audio file the Engine reads"**: the folder holds none of the types in
+the table, or holds its recordings directly while **Labels from** is **Class
+folders**.
+
+**"needs a filter of ... values"**: the clip's rate and the sample rate
+share only a small common divisor (44,100 and 16,001 Hz). Set a usual sample
+rate, such as 16,000 Hz.
+
+## Related
+
+- [Split images and audio](../data-studio/split-images-and-audio.md)
+- [Data Input formats](../../main-window/data-input-formats.md)
+- [Audio nodes](../../reference/nodes/categories/audio.md)

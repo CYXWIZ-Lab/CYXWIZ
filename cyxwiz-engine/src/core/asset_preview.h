@@ -23,7 +23,7 @@ enum class FileKind {
     Graph,        // .cyxgraph
     Model,        // .onnx .pt .pth .safetensors .bin .ckpt .checkpoint .gguf .lora
     Image,        // the types in image_formats.h
-    Audio,        // .wav .mp3 .flac .ogg .m4a
+    Audio,        // audio_formats.h
     Video,        // .mp4 .avi .mov .mkv .webm
     Text,         // .txt .md .log .rst
     Plugin,       // .dll .so .dylib

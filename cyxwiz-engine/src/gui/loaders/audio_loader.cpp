@@ -2,17 +2,13 @@
 #include "audio_loader.h"
 
 #include "../../core/async_task_manager.h"
+#include "../../core/audio_clip_list.h"
 #include "../../core/data_registry.h"
 #include "../../core/dataset_audit.h"
-#include "../../core/formats/audio_dataset.h"
 #include "../../core/graph_compiler.h"  // PreprocessingDomain
+#include "../../core/path_text.h"
 
-#include <cyxwiz/device.h>
 #include <spdlog/spdlog.h>
-
-#include <filesystem>
-
-namespace fs = std::filesystem;
 
 namespace cyxwiz::loaders {
 
@@ -46,32 +42,28 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
     // fills num_samples / num_classes / class_names from a folder scan.
     // Captured by value — the dialog can close mid-load without racing.
     cyxwiz::DataRegistry::AudioDatasetEntry entry;
-    entry.folder_path     = ctx.source_path;
+    entry.folder_path     = cyxwiz::PathFromText(ctx.source_path);
     entry.labeled_subdirs = ctx.audio_labeled_subdirs;
     if (!ctx.audio_labeled_subdirs) {
-        entry.csv_path     = ctx.audio_labels_csv;
+        entry.csv_path     = cyxwiz::PathFromText(ctx.audio_labels_csv);
         entry.filename_col = ctx.audio_filename_col;
         entry.label_col    = ctx.audio_label_col;
     }
     entry.target_sr    = ctx.audio_target_sr;
     entry.max_duration = ctx.audio_max_duration > 0.0f ? ctx.audio_max_duration : 5.0f;
 
-    const std::string folder = ctx.source_path;
     const std::string name   = ctx.dataset_name;
 
     state->dataset_name = name;
     state->previous_dataset_name = ctx.previous_dataset_name;
-    state->source_path  = folder;
+    state->source_path  = ctx.source_path;
 
     auto& mgr = cyxwiz::AsyncTaskManager::Instance();
     return mgr.RunAsync(
         "Loading audio " + name,
-        [folder, name, entry, state]
+        [name, entry, state]
         (cyxwiz::LambdaTask& task) {
             try {
-                // The audit's resampling runs on the ArrayFire device, whose
-                // backend is per thread: this worker takes the process's.
-                cyxwiz::Device::ActivateProcessDeviceOnThisThread();
                 task.ReportProgress(0.1f, "Scanning folder");
 
                 auto& reg = cyxwiz::DataRegistry::Instance();
@@ -81,36 +73,26 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                 reg.UnregisterTabularDataset(name);
                 reg.UnregisterAudioDataset(name);
 
-                cyxwiz::AudioDatasetConfig scan_cfg;
-                scan_cfg.probe_feature_shape = false;
-                scan_cfg.target_sr           = entry.target_sr;
-                scan_cfg.max_duration        = entry.max_duration;
-                scan_cfg.labeled_subdirs     = entry.labeled_subdirs;
-                scan_cfg.csv_path            = entry.csv_path;
-                scan_cfg.filename_col        = entry.filename_col;
-                scan_cfg.label_col           = entry.label_col;
-
-                cyxwiz::AudioDataset scan(folder, scan_cfg);
-                auto info = scan.GetInfo();
+                const cyxwiz::AudioClipList clips = cyxwiz::ListAudioClips(entry);
 
                 cyxwiz::DataRegistry::AudioDatasetEntry final_entry = entry;
-                final_entry.num_samples = info.num_samples;
-                final_entry.num_classes = info.num_classes;
-                final_entry.class_names = scan.GetClassNames();
+                final_entry.num_samples = clips.files.size();
+                final_entry.num_classes = clips.class_names.size();
+                final_entry.class_names = clips.class_names;
 
                 task.ReportProgress(0.9f, "Registering dataset");
                 reg.RegisterAudioDataset(name, final_entry);
 
                 state->success      = true;
                 state->backend      = 4;
-                state->rows         = static_cast<int64_t>(info.num_samples);
+                state->rows         = static_cast<int64_t>(clips.files.size());
                 state->cols         = 1;
                 state->bytes        = 0;  // decoded per batch by the feature node
-                state->num_classes  = info.num_classes;
+                state->num_classes  = clips.class_names.size();
                 state->message      = "Loaded " +
-                    std::to_string(info.num_samples) + " audio files (" +
-                    std::to_string(info.num_classes) + " classes) from " +
-                    fs::path(folder).filename().string();
+                    std::to_string(clips.files.size()) + " audio files (" +
+                    std::to_string(clips.class_names.size()) + " classes) from " +
+                    cyxwiz::PathText(entry.folder_path.filename());
                 auto audit = cyxwiz::DatasetAudit::AuditAudio(name, final_entry);
                 state->audit_errors = audit.ErrorCount();
                 state->audit_warnings = audit.WarningCount();
@@ -166,9 +148,8 @@ CompletedLoadDescription AudioLoader::DescribeCompletedLoad(
         std::to_string(state.rows) + " audio files, " +
         std::to_string(state.num_classes) + " classes";
 
-    fs::path p(state.source_path);
-    d.default_status_message = std::string("Loaded audio from ") +
-        p.filename().string();
+    d.default_status_message = "Loaded audio from " +
+        cyxwiz::PathText(cyxwiz::PathFromText(state.source_path).filename());
     return d;
 }
 
@@ -184,7 +165,6 @@ std::vector<ParamSchema> AudioLoader::NodeParams() const {
         {"audio_filename_col",  "",      "Filename column (auto-detect if empty)"},
         {"audio_label_col",     "",      "Label column (auto-detect if empty)"},
         {"sample_rate",         "16000", "Target sample rate (Hz)"},
-        {"mono",                "true",  "Mix to mono"},
     };
 }
 

@@ -236,7 +236,10 @@ set(ENGINE_SOURCES
     src/core/image_channel_stats.cpp
     src/core/quality_analyzer_presentation.cpp
     src/core/word_embeddings_presentation.cpp
+    src/core/audio_clip_list.cpp
     src/core/audio_dataset_batcher.cpp
+    src/core/waveform_batch.cpp
+    src/core/worker_pool.cpp
     src/core/text_arrow_adapter.cpp
     src/core/duckdb_connector.cpp
     src/core/session_query_engine.cpp
@@ -455,7 +458,6 @@ set(ENGINE_SOURCES
     src/core/formats/cyxmodel_archive.cpp
     src/core/formats/text_dataset.cpp
     src/core/formats/timeseries_dataset.cpp
-    src/core/formats/audio_dataset.cpp
     src/gui/graph_training_launcher.cpp
     src/gui/engine_graph_training_dispatch.cpp
     src/gui/main_window.cpp
@@ -5731,6 +5733,16 @@ target_link_libraries(test_audio_wired_roles PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_wired_roles PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui)
 configure_training_executor_harness(test_audio_wired_roles)
 
+# ===== Test: audio ingress: decoding against scipy, formats, names, the labels CSV, the waveform batch (TOFIX251 251.3) =====
+# Writes its own FLAC, Ogg, Opus, AIFF and MP3 files with libsndfile.
+find_package(SndFile CONFIG REQUIRED)
+add_executable(test_audio_ingress
+    tests/test_audio_ingress.cpp
+)
+target_link_libraries(test_audio_ingress PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_audio_ingress PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_audio_ingress)
+
 # ===== Test: class weights in the run's label policy for every kind of data, against PyTorch (TOFIX242 2.4c) =====
 add_executable(test_class_weights
     tests/test_class_weights.cpp
@@ -9063,6 +9075,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_run_resolver
     test_prefetch_batcher_forwarding
     test_modality_batcher_drop_last
+    test_audio_ingress
     test_audio_wired_roles
     test_class_weights
     test_role_transform

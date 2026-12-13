@@ -9,12 +9,14 @@
 #include <arrayfire.h>
 #include <cmath>
 #include <algorithm>
+#include <cctype>
 #include <numeric>
 #include <random>
 #include <cstring>
+#include <limits>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
-#include <spdlog/spdlog.h>
 
 #ifdef CYXWIZ_HAS_SNDFILE
 #include <sndfile.h>
@@ -36,71 +38,106 @@ namespace dsp = audio;
 // Audio Loading via libsndfile
 // ============================================================================
 
-AudioData AudioProcessing::LoadAudio(const std::string& filepath, int target_sr) {
-    AudioData result;
-    result.filepath = filepath;
+namespace {
+
+std::string Utf8(const std::filesystem::path& path) {
+    const std::u8string text = path.u8string();
+    return std::string(text.begin(), text.end());
+}
 
 #ifdef CYXWIZ_HAS_SNDFILE
-    SF_INFO sfinfo;
-    sfinfo.format = 0;
-    SNDFILE* sndfile = sf_open(filepath.c_str(), SFM_READ, &sfinfo);
+struct SndfileCloser {
+    void operator()(SNDFILE* file) const { sf_close(file); }
+};
+using Sndfile = std::unique_ptr<SNDFILE, SndfileCloser>;
 
-    if (!sndfile) {
-        result.error_message = "Cannot open audio file: " + filepath +
-                               " (" + sf_strerror(nullptr) + ")";
+// libsndfile's error for `file` (nullptr: the last open), without the line break
+// system errors end with.
+std::string SndfileError(SNDFILE* file) {
+    std::string text = sf_strerror(file);
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
+    return text;
+}
+
+Sndfile OpenForReading(const std::filesystem::path& path, SF_INFO& info) {
+    info = SF_INFO{};
+#ifdef _WIN32
+    return Sndfile(sf_wchar_open(path.c_str(), SFM_READ, &info));
+#else
+    return Sndfile(sf_open(path.c_str(), SFM_READ, &info));
+#endif
+}
+#endif  // CYXWIZ_HAS_SNDFILE
+
+}  // namespace
+
+AudioData AudioProcessing::ReadAudio(const std::filesystem::path& filepath, int64_t first_frame,
+                                     int64_t samples, int sample_rate) {
+    AudioData result;
+    result.filepath = Utf8(filepath);
+#ifdef CYXWIZ_HAS_SNDFILE
+    SF_INFO info;
+    const Sndfile file = OpenForReading(filepath, info);
+    if (!file) {
+        result.error_message = "Cannot open audio file: " + result.filepath + " (" + SndfileError(nullptr) + ")";
         return result;
     }
-
-    int num_channels = sfinfo.channels;
-    sf_count_t total_frames = sfinfo.frames;
-
-    // Read all samples as float (interleaved if multi-channel)
-    std::vector<float> raw(total_frames * num_channels);
-    sf_count_t read = sf_readf_float(sndfile, raw.data(), total_frames);
-    sf_close(sndfile);
-
-    if (read <= 0) {
-        result.error_message = "Failed to read audio data from: " + filepath;
+    if (first_frame < 0 || (first_frame > 0 && sf_seek(file.get(), first_frame, SEEK_SET) != first_frame)) {
+        result.error_message = "Cannot read " + result.filepath + " from frame " + std::to_string(first_frame) +
+                               " (its header says " + std::to_string(info.frames) + " frames)";
         return result;
     }
+    const int64_t wanted = samples < 1 ? std::numeric_limits<int64_t>::max()
+                                       : dsp::ResampleInputLength(samples, info.samplerate,
+                                                                  sample_rate > 0 ? sample_rate : info.samplerate);
 
-    // Mix to mono by averaging channels
-    result.samples.resize(read);
-    if (num_channels == 1) {
-        result.samples.assign(raw.begin(), raw.begin() + read);
-    } else {
-        for (sf_count_t i = 0; i < read; i++) {
+    // A block at a time, each averaged to one channel as it comes: the samples
+    // kept grow with the frames the file gives.
+    const auto channels = static_cast<size_t>(info.channels);
+    const size_t block_frames = std::max<size_t>(1, 65536 / channels);
+    std::vector<float> block(block_frames * channels);
+    if (samples > 0) result.samples.reserve(static_cast<size_t>(std::clamp<int64_t>(info.frames, 0, wanted)));
+    while (static_cast<int64_t>(result.samples.size()) < wanted) {
+        const auto ask = static_cast<sf_count_t>(
+            std::min<int64_t>(static_cast<int64_t>(block_frames), wanted - static_cast<int64_t>(result.samples.size())));
+        const sf_count_t got = sf_readf_float(file.get(), block.data(), ask);
+        if (got <= 0) break;
+        for (size_t frame = 0; frame < static_cast<size_t>(got); ++frame) {
             float sum = 0.0f;
-            for (int ch = 0; ch < num_channels; ch++) {
-                sum += raw[i * num_channels + ch];
-            }
-            result.samples[i] = sum / num_channels;
+            for (size_t c = 0; c < channels; ++c) sum += block[frame * channels + c];
+            result.samples.push_back(channels == 1 ? sum : sum / static_cast<float>(channels));
         }
     }
+    if (sf_error(file.get()) != SF_ERR_NO_ERROR) {
+        result.error_message = "Decoding " + result.filepath + " stopped after " +
+                               std::to_string(result.samples.size()) + " frames (" + SndfileError(file.get()) + ")";
+        result.samples.clear();
+        return result;
+    }
+    if (result.samples.empty()) {
+        result.error_message = "No audio in " + result.filepath +
+                               (first_frame > 0 ? " from frame " + std::to_string(first_frame) : std::string());
+        return result;
+    }
 
-    result.sample_rate = sfinfo.samplerate;
-    result.original_sample_rate = sfinfo.samplerate;
+    result.sample_rate = info.samplerate;
+    result.original_sample_rate = info.samplerate;
     result.channels = 1;
     result.num_samples = result.samples.size();
-    result.duration_seconds = static_cast<float>(result.num_samples) / result.sample_rate;
+    result.duration_seconds = static_cast<float>(result.num_samples) / static_cast<float>(result.sample_rate);
     result.valid = true;
-
-    // Resample if needed
-    if (target_sr > 0 && target_sr != result.sample_rate) {
-        result = Resample(result, target_sr);
-    }
-
-    spdlog::info("AudioProcessing: loaded {} ({:.2f}s, {}Hz, {} samples)",
-                 filepath, result.duration_seconds, result.sample_rate, result.num_samples);
-
-    return result;
 #else
-    result.error_message = "Audio loading requires libsndfile (not available in this build)";
-    if (target_sr > 0) {
-        result.error_message += "; requested sample rate: " + std::to_string(target_sr);
-    }
+    result.error_message = "Reading audio files requires libsndfile (not available in this build)";
+    (void)first_frame;
+    (void)samples;
+    (void)sample_rate;
+#endif  // CYXWIZ_HAS_SNDFILE
     return result;
-#endif // CYXWIZ_HAS_SNDFILE
+}
+
+AudioData AudioProcessing::LoadAudio(const std::filesystem::path& filepath, int target_sr) {
+    AudioData audio = ReadAudio(filepath);
+    return audio.valid && target_sr > 0 ? Resample(audio, target_sr) : audio;
 }
 
 // ============================================================================

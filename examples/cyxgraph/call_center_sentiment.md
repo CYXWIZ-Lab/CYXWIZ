@@ -104,8 +104,8 @@ does worse.
 ## Your own audio
 
 Point Data Input at any folder with one sub-folder per class (`positive/`,
-`neutral/`, `negative/`) of WAV, FLAC, OGG or AIFF clips, for example segments of
-calls you are allowed to use. Set **sample_rate** to the clips' rate (8000 for
+`neutral/`, `negative/`) of WAV, FLAC, OGG, Opus, AIFF or MP3 clips, for example segments
+of calls you are allowed to use. Set **sample_rate** to the clips' rate (8000 for
 telephone audio) and **max_duration** to the segment length; longer clips are
 cut, shorter ones padded. More or fewer classes: one folder each, and set
 **num_classes** to match.

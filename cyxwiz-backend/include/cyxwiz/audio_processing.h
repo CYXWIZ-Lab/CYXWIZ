@@ -6,6 +6,7 @@
 #include <vector>
 #include <string>
 #include <cstdint>
+#include <filesystem>
 
 namespace cyxwiz {
 
@@ -23,7 +24,7 @@ struct CYXWIZ_API AudioData {
     int channels = 1;                 // Number of channels (stored as mono)
     size_t num_samples = 0;           // Number of samples
     float duration_seconds = 0.0f;    // Duration in seconds
-    std::string filepath;             // Source file path
+    std::string filepath;             // Source file path, UTF-8
     bool valid = false;
     std::string error_message;
 };
@@ -80,12 +81,29 @@ public:
     // ==================== Loading ====================
 
     /**
-     * Load audio from file (WAV, FLAC, OGG, AIFF via libsndfile)
-     * @param filepath Path to audio file
+     * Decode a part of an audio file: one channel (the file's channels
+     * averaged) at the file's own rate, from `first_frame`. With `samples` at
+     * least 1: only the frames the first `samples` samples at `sample_rate`
+     * are resampled from (audio::ResampleInputLength; sample_rate 0 = the
+     * file's), so a long recording costs the length that is used. With
+     * samples 0: to the end of the file. Memory follows the audio the file
+     * holds, not the frame count its header claims. Formats: those of the
+     * libsndfile build (WAV, AIFF, FLAC, Ogg Vorbis, Ogg Opus, MP3).
+     * @param filepath The file (a path, so any Unicode name)
+     * @return AudioData, at sample rate and original_sample_rate the file's;
+     *         invalid, with the reason, when the file cannot be opened or
+     *         decoded, or holds nothing at first_frame
+     */
+    static AudioData ReadAudio(const std::filesystem::path& filepath, int64_t first_frame = 0,
+                               int64_t samples = 0, int sample_rate = 0);
+
+    /**
+     * Load a whole audio file: ReadAudio, then Resample
+     * @param filepath The file (a path, so any Unicode name)
      * @param target_sr Target sample rate (resamples if different, 0 = keep original)
      * @return AudioData with samples
      */
-    static AudioData LoadAudio(const std::string& filepath, int target_sr = 16000);
+    static AudioData LoadAudio(const std::filesystem::path& filepath, int target_sr = 16000);
 
     // ==================== Feature Extraction ====================
 

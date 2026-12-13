@@ -162,13 +162,25 @@ CYXWIZ_API af::array Mfcc(const af::array& waveforms, const AudioFeatureSpec& sp
 // for equal rates; 0 for a rate below 1.
 CYXWIZ_API int64_t ResampledLength(int64_t samples, int orig_rate, int new_rate);
 
+// Empty when Resample takes this rate pair, otherwise why not: a rate below
+// 1 Hz, or rates whose filter would pass 2^24 values (they share only a small
+// divisor, as 44100 and 16001).
+CYXWIZ_API std::string ValidateResample(int orig_rate, int new_rate);
+
+// The first input samples that decide the first `out_samples` of Resample's
+// output: read (decode) only these, and Resample gives the same first
+// out_samples as from the whole clip. out_samples itself for equal rates.
+CYXWIZ_API int64_t ResampleInputLength(int64_t out_samples, int orig_rate, int new_rate);
+
 // torchaudio.functional.resample with its defaults: band-limited, a
 // Hann-windowed sinc (sinc_interp_hann) with 6 zero crossings and the cut-off at
 // 0.99 of the lower Nyquist frequency, evaluated at integer positions (the rates
 // divided by their greatest common divisor): (samples, clips) ->
 // (ResampledLength(samples, orig_rate, new_rate), clips). Equal rates return
-// the waveforms. Rates whose filter would pass 2^24 values (they share only a
-// small divisor, as 44100 and 16001) are refused.
+// the waveforms. A long clip or a large batch is resampled in blocks that
+// overlap by the filter's width, so the device memory it needs beside its input
+// and output stays at about 64 to 128 MB whatever its length. Rate pairs ValidateResample
+// refuses throw.
 CYXWIZ_API af::array Resample(const af::array& waveforms, int orig_rate, int new_rate);
 
 }  // namespace audio

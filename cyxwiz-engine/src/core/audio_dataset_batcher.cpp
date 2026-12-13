@@ -1,22 +1,53 @@
 #include "audio_dataset_batcher.h"
 #include "batch_uploads.h"
+#include "path_text.h"
 #include "training_batcher_setup.h"
+#include "waveform_batch.h"
+#include "cyxwiz/audio_dsp.h"
 #include "cyxwiz/portable_random.h"
 #include <cyxwiz/error_codes.h>
 #include <arrayfire.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cmath>
-#include <exception>
-#include <mutex>
 #include <numeric>
 #include <stdexcept>
-#include <filesystem>
 #include <string>
-#include <thread>
 #include <utility>
 
 namespace cyxwiz {
+
+namespace {
+
+// The features of one clip as the graph's feature node sets them.
+AudioFeatures ComputeClipFeatures(const AudioData& clip, const AudioPreprocessingConfig& config) {
+    MFCCConfig spec;  // the widest of the three configs; each function takes its own part
+    spec.n_fft = config.n_fft;
+    spec.hop_length = config.hop_length;
+    spec.n_mels = config.n_mels;
+    spec.fmin = config.fmin;
+    spec.fmax = config.fmax;
+    spec.n_mfcc = config.n_mfcc;
+    switch (config.feature_type) {
+        case AudioFeatureType::Spectrogram: return AudioProcessing::ComputeSpectrogram(clip, spec);
+        case AudioFeatureType::MFCC: return AudioProcessing::ComputeMFCC(clip, spec);
+        default: return AudioProcessing::ComputeMelSpectrogram(clip, spec);
+    }
+}
+
+// A clip cut from a waveform batch, for the per-clip features.
+AudioData ClipOf(const float* samples, size_t count, int sample_rate) {
+    AudioData clip;
+    clip.samples.assign(samples, samples + count);
+    clip.num_samples = count;
+    clip.sample_rate = sample_rate;
+    clip.original_sample_rate = sample_rate;
+    clip.duration_seconds = static_cast<float>(count) / static_cast<float>(sample_rate);
+    clip.valid = true;
+    return clip;
+}
+
+}  // namespace
 
 AudioDatasetBatcher::AudioDatasetBatcher(
     const DataRegistry::AudioDatasetEntry& entry,
@@ -27,7 +58,10 @@ AudioDatasetBatcher::AudioDatasetBatcher(
     int num_workers,
     uint32_t shuffle_seed)
     : batch_size_(batch_size), shuffle_(shuffle),
-      num_workers_(std::max(0, num_workers)), rng_(shuffle_seed)
+      decoders_(num_workers), sample_rate_(entry.target_sr),
+      clip_samples_(static_cast<int64_t>(static_cast<float>(entry.target_sr) * entry.max_duration)),
+      preprocessing_(preprocess_config), augmentation_seed_(shuffle_seed ^ 0x9E3779B9u),  // as image augmentation
+      rng_(shuffle_seed)
 {
     // Loading settings come from the Data Input entry; the features come only
     // from the graph's Spectrogram / Mel Spectrogram / MFCC node (TOFIX129 B-9).
@@ -38,100 +72,64 @@ AudioDatasetBatcher::AudioDatasetBatcher(
         return;
     }
 
-    AudioDatasetConfig cfg;
-    switch (preprocess_config.feature_type) {
-        case AudioFeatureType::Spectrogram:
-            cfg.feature_type = AudioDatasetConfig::FeatureType::Spectrogram; break;
-        case AudioFeatureType::MFCC:
-            cfg.feature_type = AudioDatasetConfig::FeatureType::MFCC; break;
-        case AudioFeatureType::MelSpectrogram:
-        default:
-            cfg.feature_type = AudioDatasetConfig::FeatureType::MelSpectrogram; break;
-    }
-    cfg.n_fft          = preprocess_config.n_fft;
-    cfg.hop_length     = preprocess_config.hop_length;
-    cfg.n_mels         = preprocess_config.n_mels;
-    cfg.fmin           = preprocess_config.fmin;
-    cfg.fmax           = preprocess_config.fmax;
-    cfg.n_mfcc         = preprocess_config.n_mfcc;
-    cfg.target_sr      = entry.target_sr;
-    cfg.max_duration   = entry.max_duration;
-    cfg.labeled_subdirs = entry.labeled_subdirs;
-    cfg.csv_path       = entry.csv_path;       // FlatWithCSV mode if non-empty
-    cfg.filename_col   = entry.filename_col;
-    cfg.label_col      = entry.label_col;
-    spdlog::info("AudioDatasetBatcher: features from the graph node (feature_type={}, n_fft={}, "
-                 "hop_length={}, n_mels={}, n_mfcc={})",
-                 static_cast<int>(preprocess_config.feature_type),
-                 cfg.n_fft, cfg.hop_length, cfg.n_mels, cfg.n_mfcc);
-
-    // Augmentation is orthogonal to the feature type.
-    if (preprocess_config.has_augmentation) {
-        cfg.noise_level  = preprocess_config.noise_level;
-        cfg.time_stretch = preprocess_config.time_stretch;
-        cfg.pitch_shift  = preprocess_config.pitch_shift;
-        cfg.augmentation_seed = shuffle_seed ^ 0x9E3779B9u;  // as image augmentation
-        spdlog::info("AudioDatasetBatcher: graph augmentation enabled "
-                     "(noise_level={}, time_stretch={}, pitch_shift={})",
-                     cfg.noise_level, cfg.time_stretch, cfg.pitch_shift);
-    }
-
+    // The clips, and the features' size from a clip of the set's length.
+    AudioClipList clips;
+    AudioFeatures shape;
     try {
-        dataset_ = std::make_shared<AudioDataset>(entry.folder_path, cfg);
+        clips = ListAudioClips(entry);
+        const std::vector<float> silence(static_cast<size_t>(std::max<int64_t>(1, clip_samples_)));
+        shape = ComputeClipFeatures(ClipOf(silence.data(), silence.size(), sample_rate_), preprocessing_);
+        if (!shape.valid) throw std::runtime_error("the clips give no features: " + shape.error_message);
+        // Not one of the first clips can be read: a build without an audio
+        // decoder, or a folder of broken files. Refused here, not at the
+        // first batch (TOFIX223 0.12).
+        const size_t tried = std::min<size_t>(clips.files.size(), 32);
+        for (size_t i = 0; i < tried; ++i) {
+            const AudioData clip = ReadClip(clips.files[i]);
+            if (clip.valid) break;
+            if (i + 1 == tried)
+                throw std::runtime_error("none of the first " + std::to_string(tried) + " clips could be read (" +
+                                         clip.error_message + ")");
+        }
     } catch (const std::exception& e) {
-        spdlog::error("AudioDatasetBatcher: failed to construct AudioDataset: {}", e.what());
+        spdlog::error("AudioDatasetBatcher: the clips of '{}' cannot be used: {}", PathText(entry.folder_path), e.what());
         load_error_ = e.what();
         return;
     }
-
-    if (!dataset_ || dataset_->Size() == 0) {
-        spdlog::error("AudioDatasetBatcher: dataset is empty or null");
-        return;
-    }
-
-    // Probe one sample to discover the feature shape. Cheaper than
-    // recomputing from config and avoids a config/extraction mismatch.
-    auto info = dataset_->GetInfo();
-    if (info.shape.size() >= 2) {
-        feature_rows_ = static_cast<int>(info.shape[0]);
-        feature_cols_ = static_cast<int>(info.shape[1]);
-    } else {
-        // Fallback: recompute from config
-        int max_samples = static_cast<int>(cfg.target_sr * cfg.max_duration);
-        feature_cols_ = (max_samples + cfg.n_fft) / cfg.hop_length;
-        switch (cfg.feature_type) {
-            case AudioDatasetConfig::FeatureType::Spectrogram:
-                feature_rows_ = cfg.n_fft / 2 + 1; break;
-            case AudioDatasetConfig::FeatureType::MelSpectrogram:
-                feature_rows_ = cfg.n_mels; break;
-            case AudioDatasetConfig::FeatureType::MFCC:
-                feature_rows_ = cfg.n_mfcc; break;
-        }
-    }
+    clips_ = std::move(clips);
+    feature_rows_ = shape.rows;
+    feature_cols_ = shape.cols;
 
     // Train / validation / test by the shared rule (by class when
     // stratified); the split has its own seed, apart from the batch order.
-    std::vector<size_t> all_indices(dataset_->Size());
+    std::vector<size_t> all_indices(clips_.files.size());
     std::iota(all_indices.begin(), all_indices.end(), 0);
-    auto parts = SplitSamples(all_indices, dataset_->Labels(), split);
+    auto parts = SplitSamples(all_indices, clips_.labels, split);
     train_indices_ = std::move(parts.train);
     val_indices_ = std::move(parts.val);
     test_indices_ = std::move(parts.test);
 
-    num_classes_ = entry.num_classes;
-    if (num_classes_ == 0) {
-        num_classes_ = info.num_classes;
-    }
-
     Reset();
-    spdlog::info("AudioDatasetBatcher: {} train / {} validation / {} test samples, "
-                 "{} classes, feature shape [{} x {}], batch_size={}, num_workers={}",
-                 train_indices_.size(), val_indices_.size(), test_indices_.size(), num_classes_,
-                 feature_rows_, feature_cols_, batch_size_, num_workers_);
+    spdlog::info("AudioDatasetBatcher: {} train / {} validation / {} test clips, {} classes, features [{} x {}] "
+                 "(n_fft {}, hop {}), batch_size={}, num_workers={}{}",
+                 train_indices_.size(), val_indices_.size(), test_indices_.size(), clips_.class_names.size(),
+                 feature_rows_, feature_cols_, preprocessing_.n_fft, preprocessing_.hop_length, batch_size_, num_workers,
+                 preprocessing_.has_augmentation ? ", training clips augmented" : "");
+}
+
+AudioData AudioDatasetBatcher::ReadClip(const std::filesystem::path& file) const {
+    AudioData clip = AudioProcessing::ReadAudio(file, 0, clip_samples_, sample_rate_);
+    if (!clip.valid) return clip;
+    clip.error_message = audio::ValidateResample(clip.sample_rate, sample_rate_);
+    if (clip.error_message.empty() &&
+        std::all_of(clip.samples.begin(), clip.samples.end(), [](float v) { return v == 0.0f; }))
+        clip.error_message = "only silence (all samples are zero)";
+    clip.valid = clip.error_message.empty();
+    return clip;
 }
 
 Batch AudioDatasetBatcher::GetNextBatch() {
-    if (!dataset_ || IsEpochComplete()) return {};
+    if (clips_.files.empty() || IsEpochComplete()) return {};
     const size_t actual_size = std::min(static_cast<size_t>(batch_size_), epoch_order_.size() - current_idx_);
     if (actual_size == 0) return {};
     // The AudioAugmentation node's random noise, stretch and pitch shift are
@@ -144,15 +142,15 @@ Batch AudioDatasetBatcher::GetNextBatch() {
 }
 
 size_t AudioDatasetBatcher::SourceSampleCount() const {
-    return dataset_ ? dataset_->Size() : 0;
+    return clips_.files.size();
 }
 
 std::optional<Batch> AudioDatasetBatcher::GetSourceSamples(const std::vector<size_t>& indices) {
-    if (!dataset_ || indices.empty()) return std::nullopt;
+    if (clips_.files.empty() || indices.empty()) return std::nullopt;
     for (size_t index : indices)
-        if (index >= dataset_->Size())
+        if (index >= clips_.files.size())
             throw std::out_of_range("clip " + std::to_string(index) + " is outside the " +
-                                    std::to_string(dataset_->Size()) + " clips");
+                                    std::to_string(clips_.files.size()) + " clips");
     // Items by number come back all, in order, or not at all: a batch that
     // left out an unreadable clip would pair the next clips' rows with the
     // names and numbers the caller asked for.
@@ -176,108 +174,70 @@ std::optional<BatcherPhase> AudioDatasetBatcher::SourceSamplePart(size_t index) 
 }
 
 std::string AudioDatasetBatcher::SourceSampleName(size_t index) const {
-    return index < dataset_->Size() ? std::filesystem::path(dataset_->GetFilePath(index)).filename().string()
-                                     : std::string();
+    return index < clips_.files.size() ? PathText(clips_.files[index].filename()) : std::string();
 }
 
 std::vector<int> AudioDatasetBatcher::ClassesOf(BatcherPhase phase) const {
     std::vector<int> classes;
-    if (!dataset_) return classes;
-    const auto& labels = dataset_->Labels();
-    for (const size_t index : Part(phase))
-        if (index < labels.size()) classes.push_back(labels[index]);
+    for (const size_t index : Part(phase)) classes.push_back(clips_.labels[index]);
     return classes;
 }
 
-std::vector<std::string> AudioDatasetBatcher::ClassNames() const { return dataset_->GetClassNames(); }
+std::vector<std::string> AudioDatasetBatcher::ClassNames() const { return clips_.class_names; }
 
 Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_size, bool augment) {
-    Batch batch;
-
-    size_t sample_dim = static_cast<size_t>(feature_rows_) *
-                        static_cast<size_t>(feature_cols_);
-
-    std::vector<float> batch_data;
-    batch_data.reserve(actual_size * sample_dim);
     if (!targets_)
         throw std::runtime_error("AudioDatasetBatcher: the clips' labels have no target form: the run's role "
                                  "transform was not set before the first batch");
+    std::vector<AudioData> read(actual_size);
+    decoders_.Run(actual_size, [&](size_t i) { read[i] = ReadClip(clips_.files[indices[i]]); });
+
+    // A clip that cannot be read is left out of the batch: zeros with its
+    // label would be trained on (TOFIX223 0.12).
+    std::vector<AudioData> clips;
+    std::vector<int64_t> rows;
     std::vector<int> classes;
-    classes.reserve(actual_size);
-
-    std::vector<std::pair<std::vector<float>, int>> samples(actual_size);
-
-    // A worker's exception is carried to this thread and rethrown after the
-    // join: thrown inside a std::thread it would end the process
-    // (TOFIX223 0.12).
-    std::mutex error_mutex;
-    std::exception_ptr worker_error;
-    // ArrayFire's backend and device are per thread, and a clip's resampling
-    // and features compute on the device (the audio DSP core's resampler, mel
-    // filterbank and DCT): a worker takes this thread's, not ArrayFire's
-    // default.
-    const af::Backend backend = af::getActiveBackend();
-    const int device = af::getDevice();
-    const std::thread::id batch_thread = std::this_thread::get_id();
-    auto load_range = [&](size_t begin, size_t end) {
-        try {
-            if (std::this_thread::get_id() != batch_thread) {
-                af::setBackend(backend);
-                af::setDevice(device);
-            }
-            for (size_t i = begin; i < end; ++i) {
-                size_t idx = indices[i];
-                samples[i] = dataset_->GetItem(idx, augment);
-            }
-        } catch (...) {
-            std::lock_guard<std::mutex> lock(error_mutex);
-            if (!worker_error) worker_error = std::current_exception();
-        }
-    };
-
-    if (num_workers_ > 1 && actual_size > 1) {
-        size_t worker_count = std::min(static_cast<size_t>(num_workers_), actual_size);
-        size_t chunk_size = (actual_size + worker_count - 1) / worker_count;
-        std::vector<std::thread> workers;
-        workers.reserve(worker_count);
-
-        for (size_t worker = 0; worker < worker_count; ++worker) {
-            size_t begin = worker * chunk_size;
-            size_t end = std::min(actual_size, begin + chunk_size);
-            if (begin >= end) break;
-            workers.emplace_back(load_range, begin, end);
-        }
-
-        for (auto& worker : workers) {
-            worker.join();
-        }
-    } else {
-        load_range(0, actual_size);
-    }
-    if (worker_error) std::rethrow_exception(worker_error);
-
-    // A clip that gave no features of the expected size (decode failure,
-    // silence, a different length) is left out of the batch: a zero-filled
-    // sample with its label, or class 0, would be trained on (TOFIX223
-    // 0.12). AudioDataset logs each one.
-    std::vector<size_t> kept;
-    kept.reserve(actual_size);
     for (size_t i = 0; i < actual_size; ++i) {
-        if (samples[i].first.size() == sample_dim) {
-            kept.push_back(i);
-        } else if (!samples[i].first.empty()) {
-            spdlog::warn("AudioDatasetBatcher: leaving out '{}': {} feature values, the set's shape needs {}",
-                         dataset_->GetFilePath(indices[i]), samples[i].first.size(), sample_dim);
+        if (!read[i].valid) {
+            if (left_out_.insert(indices[i]).second)  // once per clip, not once per epoch
+                spdlog::warn("AudioDatasetBatcher: leaving out '{}' ({})", read[i].filepath, read[i].error_message);
+            continue;
         }
+        clips.push_back(std::move(read[i]));
+        rows.push_back(static_cast<int64_t>(indices[i]));
+        classes.push_back(clips_.labels[indices[i]]);
     }
-    if (kept.empty()) {
+    if (clips.empty()) {
         throw std::runtime_error("AudioDatasetBatcher: none of the " + std::to_string(actual_size) +
                                  " clips of this batch could be read (see the log for each file)");
     }
+    const WaveformBatch waves = MakeWaveformBatch("AudioDatasetBatcher", clips, std::move(rows), sample_rate_, clip_samples_);
 
-    for (size_t k = 0; k < kept.size(); ++k) {
-        const size_t i = kept[k];
-        auto& [features, label] = samples[i];
+    // The features, a clip at a time on the host's spectrogram.
+    const size_t used = classes.size();
+    const size_t sample_dim = static_cast<size_t>(feature_rows_) * static_cast<size_t>(feature_cols_);
+    std::vector<float> batch_data(used * sample_dim);
+    const float* samples = waves.waveform.ReadData<float>();
+    const int32_t* lengths = waves.lengths.ReadData<int32_t>();
+    const auto clip_samples = static_cast<size_t>(clip_samples_);
+    // ArrayFire's backend and device are per thread, and the mel filterbank and
+    // DCT compute on the device: a worker takes this thread's.
+    const af::Backend backend = af::getActiveBackend();
+    const int device = af::getDevice();
+    decoders_.Run(used, [&](size_t i) {
+        af::setBackend(backend);
+        af::setDevice(device);
+        const float* row = samples + i * clip_samples;
+        AudioData clip = augment ? Augment(ClipOf(row, static_cast<size_t>(lengths[i]), sample_rate_), waves.row_ids[i])
+                                 : ClipOf(row, clip_samples, sample_rate_);
+        clip.samples.resize(clip_samples, 0.0f);
+        clip.num_samples = clip_samples;
+        AudioFeatures made = ComputeClipFeatures(clip, preprocessing_);
+        if (!made.valid || made.data.size() != sample_dim)
+            throw std::runtime_error("AudioDatasetBatcher: the features of '" +
+                                     PathText(clips_.files[static_cast<size_t>(waves.row_ids[i])]) + "' failed: " +
+                                     (made.valid ? "unexpected size" : made.error_message));
+        std::vector<float>& features = made.data;
 
         // Always apply per-sample z-score normalization for audio.
         // Mel spectrogram values live in the dB range (-80 to ~0) and
@@ -306,13 +266,10 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
                 v = (v - norm_mean_) / norm_std_;
             }
         }
+        std::copy(features.begin(), features.end(), batch_data.begin() + static_cast<std::ptrdiff_t>(i * sample_dim));
+    });
 
-        batch_data.insert(batch_data.end(), features.begin(), features.end());
-
-        classes.push_back(label);
-    }
-
-    const size_t used = kept.size();
+    Batch batch;
     if (flatten_) {
         batch.data = HostBatchTensor("AudioDatasetBatcher", "features", {used, sample_dim}, batch_data.data());
     } else {
@@ -320,14 +277,27 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
                                      {used, static_cast<size_t>(feature_rows_), static_cast<size_t>(feature_cols_)},
                                      batch_data.data());
     }
-
     batch.labels = ItemTargets(*targets_, classes, "AudioDatasetBatcher");
-
     // Clip numbers in the dataset: test results name the clips with them.
-    batch.row_ids.clear();
-    for (const size_t i : kept) batch.row_ids.push_back(static_cast<int64_t>(indices[i]));
+    batch.row_ids = waves.row_ids;
     batch.size = used;
     return batch;
+}
+
+// The AudioAugmentation node's random noise, stretch (up to 10 %) and pitch
+// shift (up to 2 semitones) of a training clip, drawn from the run's seed, the
+// epoch's round and the clip's row.
+AudioData AudioDatasetBatcher::Augment(AudioData clip, int64_t row) const {
+    if (!preprocessing_.has_augmentation) return clip;
+    std::mt19937 rng(augmentation_seed_ ^ (augmentation_round_ * 0x85EBCA6Bu) ^
+                     (static_cast<uint32_t>(row) * 0x9E3779B1u));
+    if (preprocessing_.noise_level > 0.0f)
+        clip = AudioProcessing::AddNoise(clip, preprocessing_.noise_level, static_cast<uint32_t>(rng()));
+    if (preprocessing_.time_stretch)
+        clip = AudioProcessing::TimeStretch(clip, cyxwiz::portable::UniformFloat(rng, 0.9f, 1.1f));
+    if (preprocessing_.pitch_shift)
+        clip = AudioProcessing::PitchShift(clip, cyxwiz::portable::UniformFloat(rng, -2.0f, 2.0f));
+    return clip;
 }
 
 void AudioDatasetBatcher::Reset() {
@@ -343,7 +313,6 @@ void AudioDatasetBatcher::Reset() {
     } else if (current_phase_ == BatcherPhase::Train) {
         ++augmentation_round_;
     }
-    if (current_phase_ == BatcherPhase::Train && dataset_) dataset_->SetAugmentationRound(augmentation_round_);
     if (current_phase_ == BatcherPhase::Train && shuffle_) cyxwiz::portable::Shuffle(epoch_order_.begin(), epoch_order_.end(), rng_);
     current_idx_ = 0;
 }

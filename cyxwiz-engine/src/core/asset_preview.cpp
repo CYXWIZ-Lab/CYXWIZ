@@ -1,5 +1,6 @@
 #include "asset_preview.h"
 
+#include "audio_formats.h"
 #include "image_formats.h"
 
 #include "excel_table_adapter.h"
@@ -350,7 +351,7 @@ FileKind KindOfPath(const std::string& path, bool is_directory) {
     if (OneOf(ext, {".onnx", ".pt", ".pth", ".safetensors", ".bin", ".ckpt", ".checkpoint", ".gguf", ".lora"}))
         return FileKind::Model;
     if (image_formats::IsImageExtension(ext)) return FileKind::Image;
-    if (OneOf(ext, {".wav", ".mp3", ".flac", ".ogg", ".m4a"})) return FileKind::Audio;
+    if (audio_formats::IsAudioExtension(ext)) return FileKind::Audio;
     if (OneOf(ext, {".mp4", ".avi", ".mov", ".mkv", ".webm"})) return FileKind::Video;
     if (OneOf(ext, {".txt", ".md", ".log", ".rst"})) return FileKind::Text;
     if (OneOf(ext, {".dll", ".so", ".dylib"})) return FileKind::Plugin;

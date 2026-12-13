@@ -178,8 +178,6 @@ void DataInputDialog::Apply() {
         } else if (file_category_ == FileCategory::Audio) {
             node_->parameters["sample_rate"] = std::to_string(sample_rate_);
             node_->parameters["max_duration"] = std::to_string(duration_sec_);
-            // Audio is always mixed to mono; the checkbox did nothing.
-            node_->parameters.erase("mono");
         } else if (file_category_ == FileCategory::Text) {
             // Persist text dialog state so reopening the dialog restores
             // the layout choice and column mapping. Tokenizing is the Text
@@ -529,11 +527,10 @@ void DataInputDialog::Apply() {
         return;
     } else if (strlen(folder_path_) > 0 &&
                file_category_ == FileCategory::Audio) {
-        // Audio folder load — routes through AudioLoader. Feature
-        // extraction still runs lazily inside AudioDataset::GetItem
-        // at training time; the loader only scans to surface invalid
-        // folders early and stash num_samples / num_classes /
-        // feature shape in the registry.
+        // Audio folder load — routes through AudioLoader. The audio is
+        // decoded per batch at training time; the loader lists the clips to
+        // report a folder that cannot load and put their number and classes
+        // in the registry.
         if (is_loading_async_) {
             spdlog::warn("DataInputDialog: Audio Apply ignored - load already in progress");
             apply_in_progress_ = false;

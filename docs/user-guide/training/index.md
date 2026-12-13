@@ -82,6 +82,8 @@ Search and special kinds of training:
 
 - [Hyperparameter search](hyperparameter-search.md)
 - [Neural architecture search](neural-architecture-search.md)
+- [Train on audio](audio.md): recordings in class folders or with a labels
+  CSV.
 - [Metric learning](metric-learning.md): pairs, triplets and embeddings.
 - [Fine-tune language models](fine-tune-language-models.md)
 - [Generation previews](generation-previews.md): prompt a language model

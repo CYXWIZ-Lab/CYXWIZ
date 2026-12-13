@@ -1,9 +1,11 @@
 #include "dataset_audit.h"
 
 #include "arrow_dataset.h"
+#include "audio_formats.h"
 #include "image_formats.h"
 #include "image_utils.h"
 #include "parquet_backed_dataset.h"
+#include "path_text.h"
 
 #include <cyxwiz/audio_processing.h>
 
@@ -254,16 +256,6 @@ void AuditClassNameList(DatasetAuditResult& result,
     }
 }
 
-bool IsSupportedAudioExtension(std::string ext) {
-    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    static const std::vector<std::string> kExtensions = {
-        ".wav", ".flac", ".ogg", ".aiff", ".aif", ".mp3"
-    };
-    return std::find(kExtensions.begin(), kExtensions.end(), ext) != kExtensions.end();
-}
-
 bool IsSupportedTextExtension(std::string ext) {
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
@@ -378,7 +370,7 @@ std::vector<fs::path> CollectTextPaths(const std::string& folder) {
     return paths;
 }
 
-std::vector<fs::path> CollectAudioPaths(const std::string& folder) {
+std::vector<fs::path> CollectAudioPaths(const fs::path& folder) {
     std::vector<fs::path> paths;
     if (folder.empty()) return paths;
 
@@ -390,7 +382,7 @@ std::vector<fs::path> CollectAudioPaths(const std::string& folder) {
     for (const auto& entry : fs::recursive_directory_iterator(folder, ec)) {
         if (ec) break;
         if (!entry.is_regular_file(ec)) continue;
-        if (IsSupportedAudioExtension(entry.path().extension().string())) {
+        if (audio_formats::IsReadExtension(PathText(entry.path().extension()))) {
             paths.push_back(entry.path());
         }
     }
@@ -405,14 +397,13 @@ std::string ClassNameFromPath(const fs::path& root, const fs::path& file) {
     if (ec || rel.empty() || rel == ".") {
         return {};
     }
-    return (*rel.begin()).string();
+    return PathText(*rel.begin());
 }
 
 std::string ExamplePath(const fs::path& root, const fs::path& file) {
     std::error_code ec;
     const fs::path rel = fs::relative(file, root, ec);
-    return (ec || rel.empty()) ? file.filename().generic_string()
-                               : rel.generic_string();
+    return GenericPathText((ec || rel.empty()) ? file.filename() : rel);
 }
 
 void AddIssueExample(std::vector<std::string>& examples,
@@ -549,10 +540,9 @@ void AuditImageSampleFiles(DatasetAuditResult& result,
 }
 
 void AuditAudioSampleFiles(DatasetAuditResult& result,
-                           const std::string& folder,
-                           int target_sample_rate,
-                           bool class_subdirs) {
-    const auto paths = CollectAudioPaths(folder);
+                           const DataRegistry::AudioDatasetEntry& entry) {
+    const auto paths = CollectAudioPaths(entry.folder_path);
+    const auto clip_samples = static_cast<int64_t>(static_cast<float>(entry.target_sr) * entry.max_duration);
     if (paths.empty()) {
         result.Add(DatasetAuditSeverity::Warning,
                    "no_audio_files_found",
@@ -568,14 +558,14 @@ void AuditAudioSampleFiles(DatasetAuditResult& result,
     std::map<std::string, size_t> sampled_by_class;
     std::map<std::string, size_t> bad_by_class;
     std::vector<std::string> examples;
-    const fs::path root(folder);
+    const fs::path& root = entry.folder_path;
 
     for (size_t i = 0; i < samples_to_check; ++i) {
         const size_t idx = paths.size() == samples_to_check
             ? i
             : (i * paths.size()) / samples_to_check;
         const auto& path = paths[idx];
-        const std::string class_name = class_subdirs
+        const std::string class_name = entry.labeled_subdirs
             ? ClassNameFromPath(root, path)
             : std::string();
         if (!class_name.empty()) {
@@ -588,7 +578,8 @@ void AuditAudioSampleFiles(DatasetAuditResult& result,
             ++zero_byte;
             suspicious = true;
         } else {
-            AudioData audio = AudioProcessing::LoadAudio(path.string(), target_sample_rate);
+            // The part of the clip training reads, at the file's own rate.
+            AudioData audio = AudioProcessing::ReadAudio(path, 0, clip_samples, entry.target_sr);
             if (!audio.valid || audio.samples.empty()) {
                 ++decode_failed;
                 suspicious = true;
@@ -1376,8 +1367,7 @@ DatasetAuditResult DatasetAudit::AuditAudio(
     if (entry.folder_path.empty()) {
         return result;
     }
-    AuditAudioSampleFiles(result, entry.folder_path, entry.target_sr,
-                          entry.labeled_subdirs);
+    AuditAudioSampleFiles(result, entry);
     return result;
 }
 

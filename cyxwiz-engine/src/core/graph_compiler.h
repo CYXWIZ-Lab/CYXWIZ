@@ -144,9 +144,8 @@ enum class AudioFeatureType {
  * present in the graph. Audio training needs a feature node; the
  * AudioDatasetEntry carries only the loading settings.
  *
- * Shape matches what backend MelConfig / MFCCConfig accept — the
- * batcher translates this into the AudioDatasetConfig fed into
- * AudioDataset's feature extraction path.
+ * Shape matches what backend MelConfig / MFCCConfig accept, which
+ * AudioDatasetBatcher computes the features with.
  */
 struct AudioPreprocessingConfig {
     // True iff a Spectrogram/MelSpectrogram/MFCC node was found.

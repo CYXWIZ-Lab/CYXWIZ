@@ -6,6 +6,7 @@
 #include "node_editor.h"
 #include "ui_buttons.h"
 #include "ui_tokens.h"
+#include "../core/audio_formats.h"
 #include "../core/data_input_formats.h"
 #include "../core/data_input_presentation.h"
 #include "../core/arrow_dataset.h"
@@ -13,6 +14,7 @@
 #include "../core/image_index.h"
 #include "../core/label_column_resolver.h"
 #include "../core/normalize_statistics.h"
+#include "../core/path_text.h"
 
 #include <arrow/api.h>
 #include <imgui_stdlib.h>
@@ -85,7 +87,7 @@ void DataInputDialog::SetSource(const std::string& path) {
     std::strncpy(source_buf_, path.c_str(), sizeof(source_buf_) - 1);
     source_buf_[sizeof(source_buf_) - 1] = '\0';
     std::error_code ec;
-    if (!path.empty() && fs::is_directory(path, ec)) {
+    if (!path.empty() && fs::is_directory(cyxwiz::PathFromText(path), ec)) {
         // A folder: its files say what it is (images, audio, text).
         std::strncpy(folder_path_, path.c_str(), sizeof(folder_path_) - 1);
         folder_path_[sizeof(folder_path_) - 1] = '\0';
@@ -634,7 +636,8 @@ void DataInputDialog::RenderAudioLoading() {
     }
     ImGui::SameLine();
     ImGui::TextDisabled("seconds, padded or cut");
-    ImGui::TextColored(t.text_dim, "Audio is mixed to mono (channels averaged). WAV, FLAC, OGG and AIFF are read.");
+    ImGui::TextColored(t.text_dim, "Audio is mixed to mono (channels averaged). %s files are read.",
+                       cyxwiz::audio_formats::ReadFormatsText().c_str());
 }
 
 void DataInputDialog::RenderDatasetRoleNote() {

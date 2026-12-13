@@ -393,19 +393,18 @@ public:
 
     // --- Audio dataset registry (Phase 2) ---
     // Same lightweight-metadata pattern as images: only the loading
-    // settings. AudioDatasetBatcher builds the AudioDataset at training
-    // start with these and the features from the graph's Spectrogram /
-    // MelSpectrogram / MFCC node. Audio files (wav/flac/ogg/aiff) are
-    // decoded per GetItem(), so registration just records what's there.
+    // settings. AudioDatasetBatcher decodes the clips per batch at training
+    // time and makes the features of the graph's Spectrogram / MelSpectrogram
+    // / MFCC node, so registration just records what's there.
     struct AudioDatasetEntry {
-        std::string folder_path;
+        std::filesystem::path folder_path;
         bool labeled_subdirs = true;     // false = flat directory, no labels
 
         // FlatWithCSV mode: when csv_path is non-empty, the dataset reads
         // labels from this CSV file instead of folder structure. The two
         // column names are optional — empty strings trigger auto-detection
         // by header name (filename/file/path/id and label/class/category).
-        std::string csv_path;
+        std::filesystem::path csv_path;
         std::string filename_col;
         std::string label_col;
 
@@ -741,9 +740,8 @@ private:
     // training start by ImageDatasetBatcher.
     std::map<std::string, ImageDatasetEntry> image_dataset_entries_;
 
-    // Audio dataset entries (Phase 2) — same pattern as images.
-    // The actual feature-extracting AudioDataset is constructed at
-    // training start by AudioDatasetBatcher.
+    // Audio dataset entries (Phase 2) — same pattern as images: the clips
+    // are listed and decoded by AudioDatasetBatcher.
     std::map<std::string, AudioDatasetEntry> audio_dataset_entries_;
 
     // Text dataset entries (Phase 3) — metadata beside the raw Arrow table.

@@ -229,8 +229,7 @@ void TextDataset::LoadCSV(const std::string& path) {
     }
 
     // String labels: we map unique label strings to sequential integer IDs
-    // as we encounter them. This mirrors how audio_dataset handles string
-    // class names in its ClassSubdirs layout. The map is kept local to the
+    // as we encounter them. The map is kept local to the
     // loader; the resolved int labels go into labels_ and the class name
     // list is cached for GetInfo() to return.
     //
