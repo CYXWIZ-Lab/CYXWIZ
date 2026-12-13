@@ -300,10 +300,9 @@ a checkpoint records of those features: Run Test, a checkpoint loaded for it, a
 warm start and a resume refuse each changed setting by name.
 
 The fixtures need torchaudio, which the generators' usual `py -3.12` does not
-have. The reference venv is `D:/dev/tools/oracle-venv` on the lab's dev PC
-(Python 3.12.8, torch 2.10.0+cpu, torchaudio 2.10.0+cpu, numpy 2.5.5, scipy
-1.18.1; C: is kept free, so nothing goes into `C:\Python312`). To make it
-elsewhere:
+have. They are generated in a venv of their own that holds Python 3.12.8,
+torch 2.10.0+cpu, torchaudio 2.10.0+cpu, numpy 2.5.5 and scipy 1.18.1. To
+make it:
 
 ```
 py -3.12 -m venv <venv>

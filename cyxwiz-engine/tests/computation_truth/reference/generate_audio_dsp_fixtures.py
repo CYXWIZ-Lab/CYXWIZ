@@ -40,11 +40,11 @@ Cases (fixtures/audio_decode_scipy.json):
   integers and 32 bit floats, 1, 2 and 6 channels: the file's bytes and
   scipy's samples scaled to [-1, 1) and averaged over the channels
 
-Run it with the oracle venv (D:/dev/tools/oracle-venv: Python 3.12, torch
+Run it with the oracle venv (Python 3.12, torch
 2.10.0+cpu, torchaudio 2.10.0+cpu, numpy, scipy; see the computation_truth
 README), then record the fixtures:
 
-    D:/dev/tools/oracle-venv/Scripts/python.exe generate_audio_dsp_fixtures.py
+    <venv>/Scripts/python generate_audio_dsp_fixtures.py
     py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json
 """
 

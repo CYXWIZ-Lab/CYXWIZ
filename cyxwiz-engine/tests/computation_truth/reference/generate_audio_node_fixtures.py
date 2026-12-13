@@ -15,7 +15,7 @@ frames, bins] row-major (torchaudio's [bins, frames] transposed).
 
 Run it with the oracle venv (see the computation_truth README), then record it:
 
-    D:/dev/tools/oracle-venv/Scripts/python.exe generate_audio_node_fixtures.py
+    <venv>/Scripts/python generate_audio_node_fixtures.py
     py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_nodes_torchaudio.json
 """
 
