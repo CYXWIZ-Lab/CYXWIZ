@@ -213,8 +213,11 @@ int main() {
         Check(std::fabs(one.pitch - 16.0f) < 1e-4f && std::fabs(one.offset - 24.0f) < 1e-4f,
               "one pin sits at the middle of the side");
         const PinColumn five = FitPins(5, 64.0f, 16.0f);
-        Check(std::fabs(five.pitch - 12.8f) < 1e-4f && std::fabs(five.offset) < 1e-4f,
-              "five pins share a side that has no room for five full rows");
+        Check(std::fabs(five.pitch - 12.0f) < 1e-4f && std::fabs(five.offset - 2.0f) < 1e-4f,
+              "five pins share a side that has no room for five full rows, on whole pixels, centred");
+        const PinColumn odd = FitPins(3, 64.0f * 0.9f, 16.0f * 0.9f);
+        Check(std::fabs(odd.pitch - 14.0f) < 1e-4f && std::fabs(odd.offset - 7.0f) < 1e-4f,
+              "a zoom off the pixel grid gives whole rows too");
         const PinColumn small = FitPins(2, 64.0f * 0.25f, 16.0f * 0.25f);
         Check(std::fabs(small.pitch - 4.0f) < 1e-4f && std::fabs(small.offset - 4.0f) < 1e-4f,
               "at 25 % the rows are a quarter as high, as the box is");

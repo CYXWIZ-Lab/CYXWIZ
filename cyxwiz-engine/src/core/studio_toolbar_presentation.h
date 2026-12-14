@@ -169,7 +169,8 @@ std::string ZoomText(float zoom);  // "100%"
 // ---- A node's pins on the canvas.
 // The pins down one side of a node's box: `pitch` apart (the zoomed row of one
 // pin), closer when the side has no room for that many, the column centred on
-// the side. So the pins follow the zoom and never reach past the box.
+// the side. So the pins follow the zoom and never reach past the box. Whole
+// pixels, as the canvas places rows on whole pixels.
 struct PinColumn {
     float offset = 0.0f;  // from the top of the side to the first pin's row
     float pitch = 0.0f;   // the height of one pin's row
