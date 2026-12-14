@@ -670,7 +670,7 @@ Tensor SequencePoolLayer::Forward(const Tensor& input) {
                                     " rows of " + std::to_string(lengths_->MaxLength()) + " steps, the input has " +
                                     std::to_string(d.n) + " rows of " + std::to_string(d.t) + " steps");
     }
-    const dim_t dn = static_cast<dim_t>(d.n), df = static_cast<dim_t>(d.f);
+    const dim_t dn = static_cast<dim_t>(d.n), dt = static_cast<dim_t>(d.t), df = static_cast<dim_t>(d.f);
     try {
         af::array x = TensorToAf(input);
         if (axis_ == SequenceTimeAxis::TimeFirst) x = af::reorder(x, 2, 0, 1);  // [N,T,F]
@@ -680,13 +680,26 @@ Tensor SequencePoolLayer::Forward(const Tensor& input) {
         const af::array kept = lengths_ ? af::select(valid, x, 0.0f) : x;
         af::array output;
         if (statistic_ == SequencePoolStatistic::Max) {
+            // The step is ours by construction, not the reduction's index
+            // (another on each backend): the first real step holding the
+            // maximum, as torch.max(dim). A NaN among a row's real steps
+            // makes its maximum NaN and takes the gradient at the first
+            // NaN step, as torch.max(dim) (whatever af::max does with NaN).
+            const unsigned tile_steps = static_cast<unsigned>(d.t);
+            const af::array real = lengths_ ? valid : af::constant(1, dn, dt, df, b8);
             const af::array masked =
                 lengths_ ? af::select(valid, x, -std::numeric_limits<float>::infinity()) : x;
-            af::array maxima, index;
-            af::max(maxima, index, masked, 1);  // the first step holding the maximum, as torch.max(dim)
+            const af::array nan = af::isNaN(x) && real;
+            const af::array has_nan = af::anyTrue(nan, 1);  // [N,1,F]
+            af::array maxima = af::max(masked, 1);
+            const af::array nan_row = af::tile(has_nan, 1, tile_steps);
+            const af::array hit = (nan_row && nan) || (!nan_row && real && masked == af::tile(maxima, 1, tile_steps));
+            const af::array step = af::range(af::dim4(dn, dt, df), 1, f32);
+            const af::array first = af::min(af::select(hit, step, static_cast<double>(d.t)), 1);  // T: no step
+            maxima = af::select(has_nan, std::numeric_limits<float>::quiet_NaN(), maxima);
             if (lengths_) maxima = af::select(af::anyTrue(valid, 1), maxima, 0.0f);
             output = af::moddims(maxima, dn, df);
-            af::array steps = af::moddims(index, dn, df).as(s32);
+            af::array steps = af::moddims(first, dn, df).as(s32);
             steps.eval();
             argmax_ = Tensor::FromSemanticArray(steps, {d.n, d.f});
         } else {

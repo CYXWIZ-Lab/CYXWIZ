@@ -7,8 +7,11 @@
 // population std (+ 1e-5 inside the root) over each row's own steps, the
 // output and dL/dx, in the batch-first [N,T,F] layout and the time-first
 // [T,F,N] one (a 1-D convolution's). The padded steps hold 1000, larger than
-// every real value; a tie case checks that the gradient goes to the first
-// step holding the maximum (torch.max(dim)); a row of length 0 pools to 0
+// every real value; tie cases check that the gradient goes to the first
+// step holding the maximum (torch.max(dim)), also with three equal maxima
+// not starting at step 0 and real steps equal to the padding's value; NaN
+// among the real steps gives torch's NaN (the max's gradient at the first NaN
+// step; a NaN in the padding is never read); a row of length 0 pools to 0
 // with no gradient.
 //
 // Engine against itself: whatever the padding holds (0, NaN, Inf, -1e30) the
@@ -75,18 +78,34 @@ std::shared_ptr<const cyxwiz::SequenceLengths> Lengths(const std::vector<int32_t
         cyxwiz::Tensor({lengths.size()}, lengths.data(), cyxwiz::DataType::Int32), steps);
 }
 
+// A fixture tensor: JSON has no NaN, so a NaN is stored as 0 with its flat
+// index in "nan_at".
+std::vector<double> FixtureValues(const json& j) {
+    auto values = j.at("values").get<std::vector<double>>();
+    if (j.contains("nan_at"))
+        for (const size_t at : j.at("nan_at").get<std::vector<size_t>>()) values.at(at) = std::nan("");
+    return values;
+}
+
 cyxwiz::Tensor ReadTensor(const json& j) {
     const auto shape = j.at("shape").get<std::vector<size_t>>();
-    const auto values = j.at("values").get<std::vector<float>>();
+    const auto wide = FixtureValues(j);
+    std::vector<float> values(wide.size());
+    std::transform(wide.begin(), wide.end(), values.begin(), [](double v) { return static_cast<float>(v); });
     return cyxwiz::Tensor(shape, values.data(), cyxwiz::DataType::Float32);
 }
 
+// Within 1e-5 + 1e-5 |torch|, and NaN exactly where torch has NaN.
 void CheckAgainstTorch(const cyxwiz::Tensor& actual, const json& expected, const std::string& what) {
     const auto shape = expected.at("shape").get<std::vector<size_t>>();
-    const auto values = expected.at("values").get<std::vector<double>>();
+    const auto values = FixtureValues(expected);
     bool same = actual.Shape() == shape && actual.NumElements() == values.size();
     const auto got = same ? Host(actual) : std::vector<float>{};
     for (size_t i = 0; same && i < values.size(); ++i) {
+        if (std::isnan(values[i]) || std::isnan(got[i])) {
+            same = std::isnan(values[i]) && std::isnan(got[i]);
+            continue;
+        }
         const double diff = std::abs(static_cast<double>(got[i]) - values[i]);
         g_torch_worst = (std::max)(g_torch_worst, diff);
         same = diff <= 1e-5 + 1e-5 * std::abs(values[i]);
@@ -116,16 +135,19 @@ void CheckAgainstPyTorch(const std::filesystem::path& path) {
             const cyxwiz::Tensor input = time_first ? x.Permute({1, 2, 0}) : x;
             const cyxwiz::Tensor y = module.Forward(input);
             CheckAgainstTorch(y, c.at("output"), what + ": the output");
+            // A NaN among the real steps is the only way to a value that is
+            // not finite (checked against torch's NaN above).
             const auto out = Host(y);
-            Check(std::all_of(out.begin(), out.end(), [](float v) { return std::isfinite(v); }),
-                  what + ": every output is finite");
+            if (!c.at("input").contains("nan_at"))
+                Check(std::all_of(out.begin(), out.end(), [](float v) { return std::isfinite(v); }),
+                      what + ": every output is finite");
             cyxwiz::Tensor dx = module.Backward(upstream);
             if (time_first) dx = dx.Permute({2, 0, 1});
             CheckAgainstTorch(dx, c.at("grad_input"), what + ": the input gradient");
         }
         ++cases;
     }
-    Check(cases >= 13, "the fixture's cases were read (" + std::to_string(cases) + ")");
+    Check(cases >= 17, "the fixture's cases were read (" + std::to_string(cases) + ")");
 }
 
 constexpr size_t kBatch = 3, kSteps = 6, kWidth = 5;

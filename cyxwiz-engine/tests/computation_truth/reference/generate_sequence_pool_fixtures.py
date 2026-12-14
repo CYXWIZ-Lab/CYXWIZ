@@ -18,7 +18,11 @@ Without lengths every step is real (x.mean(1), x.max(1).values,
 sqrt(x.var(1, unbiased=False) + 1e-5)). The padded steps hold values larger
 than every real one (1000), so a max that read them would give 1000. A tie
 case puts equal values in a row, compared against torch.max(dim)'s gradient
-(one step, the first). A row with lengths 0 pools to 0 with no gradient (the
+(one step, the first); another has three equal maxima not starting at step 0,
+and real steps equal to the padding's value. NaN among the real steps (stored
+as 0 with its index in "nan_at": JSON has no NaN): torch.max(dim) gives NaN
+with the gradient at the first NaN step, and the mean and std are NaN; a NaN
+in the padding is never read. A row with lengths 0 pools to 0 with no gradient (the
 Engine's guard; the batchers never give one). Each case stores the input, the
 lengths (none: every step is real), the output, a fixed upstream gradient and
 dL/dx, all computed in float64.
@@ -37,8 +41,14 @@ PAD = 1000.0
 
 
 def tensor_json(t):
-    t = t.detach().to(torch.float64).contiguous()
-    return {"shape": list(t.shape), "values": [round(v, 9) for v in t.reshape(-1).tolist()]}
+    # JSON has no NaN: a NaN is stored as 0 and its flat index in "nan_at".
+    shape = list(t.shape)
+    t = t.detach().to(torch.float64).contiguous().reshape(-1)
+    nan = torch.isnan(t)
+    out = {"shape": shape, "values": [round(v, 9) for v in torch.where(nan, 0.0, t).tolist()]}
+    if nan.any():
+        out["nan_at"] = torch.nonzero(nan).reshape(-1).tolist()
+    return out
 
 
 def pool(x, lengths, statistic):
@@ -59,7 +69,7 @@ def pool(x, lengths, statistic):
     return torch.cat([mean, std], dim=1)
 
 
-def make_case(name, statistic, batch, steps, features, lengths, seed, ties=False):
+def make_case(name, statistic, batch, steps, features, lengths, seed, ties=False, edit=None):
     torch.manual_seed(seed)
     x = torch.randn(batch, steps, features, dtype=torch.float64)
     if ties:
@@ -67,6 +77,8 @@ def make_case(name, statistic, batch, steps, features, lengths, seed, ties=False
     if lengths is not None:
         for b, n in enumerate(lengths):
             x[b, n:, :] = PAD
+    if edit is not None:
+        edit(x)
     x.requires_grad_(True)
     length_tensor = None if lengths is None else torch.tensor(lengths, dtype=torch.long)
     y = pool(x, length_tensor, statistic)
@@ -90,6 +102,26 @@ def main():
         cases.append(make_case(statistic + "_wide_padded", statistic, 4, 33, 13, [33, 20, 2, 17], seed + 20))
         cases.append(make_case(statistic + "_empty_row", statistic, 2, 4, 3, [4, 0], seed + 30))
     cases.append(make_case("max_ties", "max", 3, 9, 5, [9, 6, 4], 41, ties=True))
+
+    def late_ties(x):
+        # Three equal maxima, the first not at step 0; and in row 1 real steps
+        # equal to the padding's value, which must not win the gradient.
+        x[0, [2, 5, 7], 1] = 9.0
+        x[1, [1, 3, 4], 2] = 9.0
+        x[1, [2, 4], 3] = PAD
+
+    cases.append(make_case("max_ties_late", "max", 2, 8, 4, [8, 6], 42, edit=late_ties))
+
+    def real_nans(x):
+        # NaN among real steps (two in row 0, feature 1: the first at step 2)
+        # and one in row 1's padding (never read).
+        x[0, 2, 1] = float("nan")
+        x[0, 4, 1] = float("nan")
+        x[1, 3, 0] = float("nan")
+        x[1, 5, 2] = float("nan")
+
+    for statistic, seed in (("max", 43), ("mean", 44), ("mean_std", 45)):
+        cases.append(make_case(statistic + "_nan", statistic, 2, 6, 3, [6, 4], seed, edit=real_nans))
     OUT.write_text(json.dumps({"schema_version": 1, "torch_version": torch.__version__, "cases": cases}))
     print(f"wrote {OUT} ({len(cases)} cases, {OUT.stat().st_size // 1024} KB)")
 

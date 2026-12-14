@@ -153,14 +153,18 @@ enum class SequenceTimeAxis {
 // Forward and its Backward) row b reads steps 0 .. lengths[b] - 1. Mean: the
 // sum of its steps divided by lengths[b]. Max: the largest of its steps (a
 // padded step never wins, whatever it holds); the gradient goes to the first
-// step holding it, as torch.max(dim). Std: the population std over its steps
-// with the epsilon inside the root, sqrt(sum((x - mean)^2) / lengths[b] +
-// std_epsilon), as BatchNorm and LayerNorm; a one-step row gives
-// sqrt(std_epsilon) and a gradient of 0. The padded steps are never read (NaN
-// or Inf there change nothing) and get a gradient of exactly 0. A row whose
-// length is 0 pools to 0 with no gradient (the batchers never give one). A
-// batch whose lengths are all T gives what it gives without lengths, bit for
-// bit. Output [N,F] rows ([N,2F] for MeanStd: the means, then the stds).
+// step holding it, as torch.max(dim), on every backend (the step is found as
+// the smallest one equal to the maximum, not taken from the reduction). A NaN
+// among a row's real steps makes its maximum NaN with the gradient at the
+// first NaN step, as torch.max(dim); its mean and std are NaN, as torch's.
+// Std: the population std over its steps with the epsilon inside the root,
+// sqrt(sum((x - mean)^2) / lengths[b] + std_epsilon), as BatchNorm and
+// LayerNorm; a one-step row gives sqrt(std_epsilon) and a gradient of 0. The
+// padded steps are never read (NaN or Inf there change nothing) and get a
+// gradient of exactly 0. A row whose length is 0 pools to 0 with no gradient
+// (the batchers never give one). A batch whose lengths are all T gives what it
+// gives without lengths, bit for bit. Output [N,F] rows ([N,2F] for MeanStd:
+// the means, then the stds).
 class CYXWIZ_API SequencePoolLayer : public Layer {
 public:
     explicit SequencePoolLayer(SequencePoolStatistic statistic,

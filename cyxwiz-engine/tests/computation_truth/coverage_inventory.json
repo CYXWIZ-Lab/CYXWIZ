@@ -2431,7 +2431,7 @@
    "kind": "layer",
    "header": "cyxwiz-backend/include/cyxwiz/layers/pooling.h",
    "status": "covered",
-   "checks": "masked mean, max and population std (+ 1e-5 inside the root) over each row's own steps vs PyTorch (where / max(dim) / sqrt(var + eps) over the valid steps, float64), output and input gradient, 13 cases: padded rows of 1 to 33 steps whose padding (1000) is larger than every real value, unpadded rows, a row of length 0 (pools to 0, no gradient), a tie case (the gradient to the first step holding the maximum, torch.max(dim)); batch-first [N,T,F] and time-first [T,F,N]; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits and a gradient of exactly 0 at the pads, each padded row gives what it gives alone, lengths all T give the bits of no lengths, lengths serve one forward; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "masked mean, max and population std (+ 1e-5 inside the root) over each row's own steps vs PyTorch (where / max(dim) / sqrt(var + eps) over the valid steps, float64), output and input gradient, 17 cases: padded rows of 1 to 33 steps whose padding (1000) is larger than every real value, unpadded rows, a row of length 0 (pools to 0, no gradient), tie cases (the gradient to the first step holding the maximum, torch.max(dim), found by the layer itself on every backend: three equal maxima not at step 0, real steps equal to the padding's value); NaN among the real steps (torch's NaN, the max's gradient at the first NaN step; a NaN pad never read); batch-first [N,T,F] and time-first [T,F,N]; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits and a gradient of exactly 0 at the pads, each padded row gives what it gives alone, lengths all T give the bits of no lengths, lengths serve one forward; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
    "evidence": [
     {
      "test": "test_computation_truth_sequence_pool",
@@ -2449,7 +2449,11 @@
       "cases/mean_std_unpadded",
       "cases/mean_std_wide_padded",
       "cases/mean_std_empty_row",
-      "cases/max_ties"
+      "cases/max_ties",
+      "cases/max_ties_late",
+      "cases/max_nan",
+      "cases/mean_nan",
+      "cases/mean_std_nan"
      ]
     }
    ],
@@ -2478,7 +2482,11 @@
       "cases/mean_std_unpadded",
       "cases/mean_std_wide_padded",
       "cases/mean_std_empty_row",
-      "cases/max_ties"
+      "cases/max_ties",
+      "cases/max_ties_late",
+      "cases/max_nan",
+      "cases/mean_nan",
+      "cases/mean_std_nan"
      ]
     }
    ],
