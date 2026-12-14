@@ -99,7 +99,8 @@ void TestNormalize() {
     Check(choices.size() == 5 && choices[0].word == "per_bin" && choices[1].word == "per_clip" && choices[2].word == "same",
           "the audio choices first, as M1 lists them");
     Check(Has(view::StatisticsState("per_bin", nullptr, 40), "Not fitted yet") &&
-              Has(view::StatisticsState("per_bin", nullptr, 40), "40 means and 40 standard deviations"),
+              Has(view::StatisticsState("per_bin", nullptr, 40), "40 means and 40 standard deviations") &&
+              Has(view::StatisticsState("per_bin", nullptr, 40), "its middle window"),
           "per bin before training: " + view::StatisticsState("per_bin", nullptr, 40));
     cyxwiz::AudioBinStatistics statistics;
     statistics.mean.assign(40, 0.0);

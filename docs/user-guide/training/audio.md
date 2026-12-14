@@ -142,7 +142,9 @@ after the feature node and choose its **Statistics**:
   band, frequency or coefficient, measured on the Train clips' own frames
   (the padding left out) when training starts. They are kept with the model
   and its checkpoints, so **Run Test**, a warm start and a resumed run scale
-  by the same values. A Validation or Test clip never changes them.
+  by the same values. A Validation or Test clip never changes them. Each
+  Train clip is measured as Validation and Test read it: with **Random
+  (Train)**, its middle window, not the random windows training reads.
 - **Per clip**: each clip by the mean and standard deviation of its own
   frames. Nothing is kept. An older Engine did much the same to every audio
   graph without being asked (it counted the padding too); choose this to

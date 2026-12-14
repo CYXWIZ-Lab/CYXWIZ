@@ -281,7 +281,7 @@ std::string StatisticsState(const std::string& statistics, const FittedStep* fit
                    " standard deviations," + kept;
         }
         return "Not fitted yet: fitted when training starts, from the Train clips over their real frames (padding "
-               "left out).\n" +
+               "left out), each clip as Validation and Test read it (with Random (Train), its middle window).\n" +
                (bins > 0 ? std::to_string(bins) + " means and " + std::to_string(bins) + " standard deviations are"
                          : std::string("One mean and std per feature row is")) +
                kept;

@@ -1670,7 +1670,8 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
                                        "same: one mean and std typed here for every value (tables, audio, images); "
                                        "per_bin: audio features, one mean and std per feature row (mel bin, frequency "
                                        "bin or coefficient), fitted on the Train clips' real frames when training "
-                                       "starts and kept with the model and its checkpoints; per_clip: audio features, "
+                                       "starts (each clip as Validation reads it: with Random (Train), its middle "
+                                       "window) and kept with the model and its checkpoints; per_clip: audio features, "
                                        "each clip by the mean and std of its own real frames, nothing kept; "
                                        "per_channel: one per image channel; imagenet: torchvision's ImageNet values",
                                        {"same", "per_bin", "per_clip", "per_channel", "imagenet"}, "", "Statistics"};
@@ -1682,7 +1683,8 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
             "Centre and scale the inputs by a mean and standard deviation",
             "Each value becomes (x - mean) / std. Statistics: same for every channel (one mean and std typed here: "
             "tables, audio, images), per bin (audio features: one mean and std per mel bin, frequency bin or "
-            "coefficient, fitted on the Train clips' real frames when training starts and kept with the model and "
+            "coefficient, fitted on the Train clips' real frames when training starts, each clip as Validation reads "
+            "it (with Random (Train), its middle window), and kept with the model and "
             "its checkpoints, so Run Test, a warm start and a resume use the same), per clip (audio features: each "
             "clip by the mean and std of its own real frames, nothing kept), per channel (one for each image "
             "channel, often measured in Data Studio), or ImageNet (0.485, 0.456, 0.406 / 0.229, 0.224, 0.225, for "
