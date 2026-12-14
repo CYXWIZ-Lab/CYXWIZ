@@ -564,8 +564,8 @@ void CheckReturnParts() {
     f.endings = endings;
     const ReturnParts only_endings = BuildReturnParts(f);
     Check(only_endings.Shown() && only_endings.rows.empty() && only_endings.endings.size() == 3 &&
-              only_endings.total.empty(),
-          "return parts: an environment that names only its endings shows only them");
+              only_endings.total.empty() && only_endings.title.empty() && only_endings.subtitle.empty(),
+          "return parts: an environment that names only its endings shows only them, with no title about reward terms");
 }
 
 }  // namespace

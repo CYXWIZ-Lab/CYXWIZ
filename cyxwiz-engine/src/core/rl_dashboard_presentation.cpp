@@ -445,11 +445,11 @@ ReturnParts BuildReturnParts(const RunFacts& f) {
     ReturnParts parts;
     const Update* last = Last(f);
     if (!f.ppo || !last) return parts;
-    parts.title = "Where the return comes from";
-    parts.subtitle = "each reward term's part of an episode, mean of the last 100";
 
     const size_t count = (std::min)(f.reward_terms.size(), last->reward_terms.size());
     if (count > 0) {
+        parts.title = "Where the return comes from";
+        parts.subtitle = "each reward term's part of an episode, mean of the last 100";
         std::vector<double> values(last->reward_terms.begin(), last->reward_terms.begin() + static_cast<long long>(count));
         // What the return has that no term names (an environment whose terms do not add up to its reward)
         const double named = std::accumulate(values.begin(), values.end(), 0.0);

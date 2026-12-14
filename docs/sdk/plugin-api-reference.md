@@ -110,7 +110,7 @@ Plugin Manager card and in the log. A `signature` field left in an older
 | `id` | string | Required. `a-z`, `0-9`, `.`, `-`, `_`; a plugin whose id has other characters loads, but all its nodes are refused. Part of every node's saved type id (`<id>:<TypeName>`), so do not change it once graphs use it. A plugin whose id is already loaded is not loaded again: **Refresh** skips it, **Install...** says it is already loaded |
 | `name` | string | Shown in the Plugin Manager (default: `id`) |
 | `version` | `"major.minor.patch"` | Your plugin's version (default `0.0.0`). Permission answers are stored per version |
-| `api_version` | `"major.minor.patch"` | The plugin API you built against (default `1.0.0`). Loads when the major equals the Engine's and the minor is not higher (1.6 today). The library itself must be built against plugin API 1.6 or newer: its build fingerprint is checked too ([build fingerprint](guides/trainable-nodes.md#10-build-fingerprint)) |
+| `api_version` | `"major.minor.patch"` | The plugin API you built against (default `1.0.0`). Loads when the major equals the Engine's and the minor is not higher (1.7 today). The library itself must be built against plugin API 1.7 or newer: its build fingerprint is checked too ([build fingerprint](guides/trainable-nodes.md#10-build-fingerprint)) |
 | `description`, `author`, `license`, `homepage`, `repository` | string | Stored; the Plugin Manager card shows `description` and `author` |
 | `capabilities` | array of strings | What the plugin says it provides (table below). Informational: the Engine finds interfaces through `QueryInterface` whatever this says |
 | `permissions` | array of strings | What it may do (table below) |
@@ -566,6 +566,7 @@ The `IEnvironmentBatch` you return:
 | `std::vector<PluginEnvironmentStat> Stats()` | Optional (default: none). Numbers about the copies so far, `{label, value, note}` ("Difficulty", "0.35", "curriculum, rising"); the RL Training Dashboard shows them as cards beside the return, read once per update between steps |
 | `void LabelShownCopy(const PluginShownCopyLabel& label)` | Optional (default: ignored; API 1.4). How your view names the copy `ShowCopy` shows, each part optional: `subtitle` (the line under the task's name, "Preview of update 1,580"), `status` ("Training preview") and `rows` put first in your live numbers (`{"Networks of", "update 1,580"}`). `watch_only`: the copy is a training's own, so your view must not change it (drop the user's pushes, throws and ground changes for it). `ShowCopy` starts it empty (your view's own words). The Engine labels its training preview and a training copy shown while it trains |
 | `bool ShowCopyAsGhost(int copy, const std::string& name)` | Optional (default: false, no ghost; API 1.4). Shows copy `copy` see-through in your view beside the copy another batch shows (`ShowCopy`), as later Resets and Steps move it, until `ShowCopyAsGhost(-1, "")` or `Release`: a second policy to compare. `name` names it (the policy). The Engine calls it when Policy Playback plays a second saved policy beside the first (**Show as a ghost**): that batch has the same environment and seed, and the played copy is labelled with a `Policy` row. Draw it only when it plays the same model and scene as the shown copy; return false when your view draws no ghost (the Engine then shows its numbers only) |
+| `int RewardTermCount() const`, `int EndingCount() const` | Optional (default: 0; API 1.7). How many reward terms `Step` writes per copy and how many endings `ended_by` counts, for an environment that names them ([Reward terms and endings](#reward-terms-and-endings-api-17)). The Engine refuses a batch whose numbers are not the description's |
 | `bool ShowCopy(int copy)` | Optional (default: false, no picture). Name the panel that shows it in `PluginEnvironmentInfo::view_panel_id`; the Engine opens that panel when it plays a policy. Show copy `copy` in your own view as later `Reset`s and `Step`s move it, until `ShowCopy(-1)` or `Release`; the Engine calls it to play a trained policy. Return false for a copy out of range. The batch must still not use your plugin object: share a small state object with your view instead (the MuJoCo plugin publishes the copy's `mj_getState` into a slot its viewport reads) |
 | `void Release()` | Free the batch in your own module (`delete this`) |
 
@@ -612,6 +613,22 @@ as one number, as before.
 | `PluginEnvironmentStepBuffers::reward_terms` | `[count x reward_terms.size()]` floats, or null when the Engine does not ask. For each copy, each term's part of this step's reward, weight included: the parts of a copy add up to its `rewards` entry. Written for every copy on every step |
 | `PluginEnvironmentStepBuffers::ended_by` | `[count]` `int32_t`, or null. For a copy that terminated in this step, the index in `endings` of the reason; -1 for a copy that goes on, was cut at its step limit, or ended for a reason you do not name |
 
+Your batch also says how many of each it writes, so that a step never writes
+past the Engine's buffers:
+
+| `IEnvironmentBatch` function | What you return |
+| --- | --- |
+| `RewardTermCount()` | The number of reward terms `Step` writes per copy: `reward_terms.size()` of the environment as it is with the batch's settings. Default 0 |
+| `EndingCount()` | The number of endings `ended_by` counts: `endings.size()`. Default 0 |
+
+The Engine compares both with the description (`DescribeEnvironment` with the
+same settings) when it creates the batch, and refuses a batch that differs
+(*... copies that write 1 reward terms and 1 endings, but it describes 2 and
+1*). A reward term or an ending with an empty name is refused when the plugin
+registers. `cyxwiz-plugin-check` steps each environment with both buffers and
+fails when a copy's terms do not add up to its reward, or when `ended_by` is
+out of range or names an ending for a copy that did not terminate.
+
 The Engine sums each term per copy over an episode, as it sums the reward, and
 keeps the last 100 episodes: the dashboard's parts add up to its mean return.
 A copy that terminated with `ended_by` -1 is counted under *another reason*.
@@ -628,6 +645,10 @@ if (out.reward_terms) {
     out.reward_terms[2 * i + 1] = effort;
 }
 if (out.ended_by) out.ended_by[i] = fell ? 0 : -1;
+
+// in the batch:
+int RewardTermCount() const override { return 2; }
+int EndingCount() const override { return 1; }
 ```
 
 ### `IDataProvider`, `IAnalyticsProvider`
@@ -707,7 +728,7 @@ returned, then frees its library. Data already read stays readable.
 | `CyxWiz::Backend` | The backend's import library alone |
 | `cyxwiz_plugin_folder(<target> [FOLDER <dir>])` | Puts the library in `<dir>/bin` for every configuration and copies `plugin.json` from the current source folder to `<dir>` (default `<build>/<target>`). With MSVC every configuration uses the release C++ runtime (`MultiThreadedDLL`), so Debug builds load. Needs policy CMP0091, which `cmake_minimum_required(VERSION 3.15)` or later turns on |
 | `CyxWizSDK_VERSION` | The SDK version (0.2.0) |
-| `CyxWizSDK_PLUGIN_API_VERSION` | The plugin API version (1.6) |
+| `CyxWizSDK_PLUGIN_API_VERSION` | The plugin API version (1.7) |
 | `CyxWizSDK_TEMPLATE_DIR` | The template plugin's folder |
 
 <!-- excerpt: cmake/sdk/CyxWizPluginHelpers.cmake -->

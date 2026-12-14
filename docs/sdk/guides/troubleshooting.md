@@ -37,11 +37,12 @@ Engine's own words.
   `platforms` entry must exist at that path (for example
   `bin/my_nodes.dll`).
 - `api_version` must have the Engine's major number and a minor number no
-  higher than the Engine's (1.6 today).
-- A plugin library built against plugin API 1.5 or older is refused: the
-  plugin manifest changed shape in 1.5, and the recurrent and attention
+  higher than the Engine's (1.7 today).
+- A plugin library built against plugin API 1.6 or older is refused: the
+  plugin manifest changed shape in 1.5, the recurrent and attention
   layers (sequence lengths, RNN dropout) and `NeuralOpRequest` (key lengths)
-  in 1.6. Rebuild it against this SDK.
+  in 1.6, and an environment's description and step buffers (reward terms
+  and endings by name) in 1.7. Rebuild it against this SDK.
 - **Install...** shows why a plugin did not load: *Failed to load plugin
   from &lt;folder&gt;: &lt;reason&gt;*. **Refresh** and startup write the
   reason to the **Console**. A plugin that loaded but failed to start shows

@@ -12,7 +12,7 @@
 // CYXWIZ_PLUGIN_ENTRY exports the fingerprint of the plugin's own build
 // (CyxwizPluginBuildFingerprint); the loader compares it with the Engine's
 // before any other plugin code runs. The text is
-//   "sdk=0.2;api=1.6;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=3.10"
+//   "sdk=0.2;api=1.7;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=3.10"
 // and is computed where this header is compiled: in the plugin for the
 // plugin, in the Engine for the Engine.
 

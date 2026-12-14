@@ -157,6 +157,7 @@ void TrainingDashboardPanel::ResetRLMetrics() {
     endings_.clear();
     term_chart_dirty_ = true;
     if (chart_tab_ == 2) chart_tab_ = 0;  // the reward terms were the run's
+    if (term_view_) term_view_->own_window = false;  // and so was their chart in a window of its own
     end_ = rd::End::None;
     end_message_.clear();
     export_note_.clear();
@@ -539,14 +540,16 @@ void TrainingDashboardPanel::RenderReturnParts(const rd::ReturnParts& parts) {
     const float line = ImGui::GetTextLineHeight();
     ui::BeginCard("##rl_return_parts");
     // The title, and its words beside it when they fit (under it when they do not)
-    {
-        ui::FontScope medium(ui::Font::Medium);
-        ImGui::TextUnformatted(parts.title.c_str());
+    if (!parts.title.empty()) {
+        {
+            ui::FontScope medium(ui::Font::Medium);
+            ImGui::TextUnformatted(parts.title.c_str());
+        }
+        if (ImGui::GetItemRectSize().x + t.space_md + ImGui::CalcTextSize(parts.subtitle.c_str()).x <=
+            ImGui::GetContentRegionAvail().x)
+            ImGui::SameLine(0.0f, t.space_md);
+        Wrapped(t.text_dim, parts.subtitle);
     }
-    if (ImGui::GetItemRectSize().x + t.space_md + ImGui::CalcTextSize(parts.subtitle.c_str()).x <=
-        ImGui::GetContentRegionAvail().x)
-        ImGui::SameLine(0.0f, t.space_md);
-    Wrapped(t.text_dim, parts.subtitle);
 
     const auto right = [](const ImVec4& colour, const std::string& text) {
         const float room = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(text.c_str()).x;
@@ -564,6 +567,8 @@ void TrainingDashboardPanel::RenderReturnParts(const rd::ReturnParts& parts) {
             for (const auto& row : parts.rows) name_width = (std::max)(name_width, dot_room + ImGui::CalcTextSize(row.name.c_str()).x);
             value_width = (std::max)(value_width, ImGui::CalcTextSize(parts.total.c_str()).x);
         }
+        // The sum row's label stands in the name column too
+        name_width = (std::max)(name_width, dot_room + ImGui::CalcTextSize(parts.total_label.c_str()).x);
         for (const auto& row : parts.rows) {
             name_width = (std::max)(name_width, dot_room + ImGui::CalcTextSize(row.note.c_str()).x);
             value_width = (std::max)(value_width, ImGui::CalcTextSize(row.value.c_str()).x);
@@ -648,7 +653,9 @@ void TrainingDashboardPanel::RenderReturnParts(const rd::ReturnParts& parts) {
             draw->AddLine(ImVec2(table_left, sum_y), ImVec2(table_right, sum_y), ImGui::GetColorU32(t.border_soft));
             ImGui::Dummy(ImVec2(0.0f, 2.0f));
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + dot_room);
+            ImGui::PushTextWrapPos(0.0f);
             ImGui::TextUnformatted(parts.total_label.c_str());
+            ImGui::PopTextWrapPos();
             ImGui::TableNextColumn();
             ImGui::TableNextColumn();
             ImGui::Dummy(ImVec2(0.0f, 2.0f));

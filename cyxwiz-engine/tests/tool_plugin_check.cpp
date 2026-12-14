@@ -244,13 +244,41 @@ bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environme
     };
     if (!batch->Reset(7, obs.data(), error)) return fail("reset: " + error);
     if (!finite(obs)) return fail("reset gave an observation that is not a number");
-    const cyxwiz::plugin::PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(),
-                                                           truncated.data(), final_obs.data()};
+    // An environment that names its reward terms and endings writes them each step (plugin API 1.7)
+    const size_t term_count = batch->Info().reward_terms.size();
+    const int ending_count = static_cast<int>(batch->Info().endings.size());
+    std::vector<float> terms(kCopies * term_count);
+    std::vector<int32_t> ended_by(ending_count > 0 ? kCopies : 0, -1);
+    const cyxwiz::plugin::PluginEnvironmentStepBuffers out{obs.data(),
+                                                           rewards.data(),
+                                                           terminated.data(),
+                                                           truncated.data(),
+                                                           final_obs.data(),
+                                                           terms.empty() ? nullptr : terms.data(),
+                                                           ended_by.empty() ? nullptr : ended_by.data()};
     int episodes = 0;
     for (int step = 0; step < 20; ++step) {
-        if (!batch->Step(actions.data(), out, error)) return fail("step " + std::to_string(step) + ": " + error);
-        if (!finite(obs) || !finite(rewards)) return fail("step " + std::to_string(step) + " gave a value that is not a number");
-        for (int i = 0; i < kCopies; ++i) episodes += (terminated[i] || truncated[i]) ? 1 : 0;
+        const std::string at = "step " + std::to_string(step);
+        if (!batch->Step(actions.data(), out, error)) return fail(at + ": " + error);
+        if (!finite(obs) || !finite(rewards) || !finite(terms)) return fail(at + " gave a value that is not a number");
+        for (int i = 0; i < kCopies; ++i) {
+            episodes += (terminated[i] || truncated[i]) ? 1 : 0;
+            if (term_count > 0) {
+                double sum = 0.0;
+                for (size_t t = 0; t < term_count; ++t) sum += terms[static_cast<size_t>(i) * term_count + t];
+                if (std::abs(sum - rewards[i]) > 1e-3 + 1e-4 * std::abs(rewards[i]))
+                    return fail(at + ": copy " + std::to_string(i) + "'s reward terms add up to " + std::to_string(sum) +
+                                ", its reward is " + std::to_string(rewards[i]));
+            }
+            if (ending_count > 0) {
+                const int32_t by = ended_by[i];
+                if (by < -1 || by >= ending_count)
+                    return fail(at + ": copy " + std::to_string(i) + " was ended by number " + std::to_string(by) +
+                                ", but the environment names " + std::to_string(ending_count) + " endings");
+                if (by >= 0 && !terminated[i])
+                    return fail(at + ": copy " + std::to_string(i) + " names an ending but did not terminate");
+            }
+        }
     }
     const auto count = [](int n, const char* one, const char* many) {
         return std::to_string(n) + " " + (n == 1 ? one : many);
@@ -258,7 +286,11 @@ bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environme
     std::cout << "  ok   environment " << info.id << " (observes " << info.observation_size << ", "
               << (info.discrete_actions ? count(info.action_count, "choice", "choices")
                                         : count(info.action_size, "action", "actions"))
-              << ", 2 copies x 20 steps, " << count(episodes, "episode", "episodes") << " ended)\n";
+              << ", 2 copies x 20 steps, " << count(episodes, "episode", "episodes") << " ended";
+    if (term_count > 0 || ending_count > 0)
+        std::cout << ", " << count(static_cast<int>(term_count), "reward term", "reward terms") << " and "
+                  << count(ending_count, "ending", "endings") << " by name";
+    std::cout << ")\n";
     return true;
 }
 

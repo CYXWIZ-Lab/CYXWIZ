@@ -256,8 +256,9 @@ void CheckSimulationRegistry() {
 // three steps. Copy i of seed s starts at 0.1 * ((s + i) % 3).
 class FakeLine final : public cyxwiz::plugin::IEnvironmentBatch {
 public:
-    FakeLine(int count, int observation_size, int* releases)
-        : count_(count), observation_size_(observation_size), releases_(releases), x_(count), steps_(count) {}
+    FakeLine(int count, int observation_size, int* releases, int reward_terms = 2)
+        : count_(count), observation_size_(observation_size), releases_(releases), reward_terms_(reward_terms),
+          x_(count), steps_(count) {}
     int Count() const override { return count_; }
     int ObservationSize() const override { return observation_size_; }
     int ActionSize() const override { return 1; }
@@ -277,6 +278,11 @@ public:
             out.rewards[i] = -std::abs(x_[i]);
             out.terminated[i] = std::abs(x_[i]) >= 1.0f ? 1 : 0;
             out.truncated[i] = !out.terminated[i] && steps_[i] >= 3 ? 1 : 0;
+            if (out.reward_terms) {  // "reach" is the whole reward, "effort" costs nothing
+                out.reward_terms[2 * i] = out.rewards[i];
+                out.reward_terms[2 * i + 1] = 0.0f;
+            }
+            if (out.ended_by) out.ended_by[i] = out.terminated[i] ? 0 : -1;
             out.observations[i] = x_[i];
             if (out.terminated[i] || out.truncated[i]) {
                 out.final_observations[i] = x_[i];
@@ -289,6 +295,8 @@ public:
     std::vector<cyxwiz::plugin::PluginEnvironmentStat> Stats() const override {
         return {{"Level", std::to_string(steps_.empty() ? 0 : steps_[0]), "steps of copy 0"}};
     }
+    int RewardTermCount() const override { return reward_terms_; }
+    int EndingCount() const override { return 1; }
     void Release() override {
         ++*releases_;
         delete this;
@@ -303,6 +311,7 @@ private:
     int count_;
     int observation_size_;
     int* releases_;
+    int reward_terms_;
     uint64_t seed_ = 0;
     std::vector<float> x_;
     std::vector<int> steps_;
@@ -341,16 +350,21 @@ public:
         line.endings = {"left the line"};
         auto liar = line;  // its copies report another observation size
         liar.id = "Liar-v0";
+        auto short_of = line;  // its copies write fewer reward terms than it names
+        short_of.id = "Short-v0";
         auto blind = line;  // observes nothing: not added
         blind.id = "Blind-v0";
         blind.observation_size = 0;
+        auto nameless = line;  // a reward term without a name: not added
+        nameless.id = "Nameless-v0";
+        nameless.reward_terms[1].name.clear();
         cyxwiz::plugin::PluginEnvironmentInfo coin;  // one choice is no choice: not added
         coin.id = "Coin-v0";
         coin.observation_size = 1;
         coin.discrete_actions = true;
         coin.action_size = 1;
         coin.action_count = 1;
-        return {line, liar, blind, coin};
+        return {line, liar, short_of, blind, nameless, coin};
     }
     bool DescribeEnvironment(const std::string& id, const std::map<std::string, std::string>& settings,
                              cyxwiz::plugin::PluginEnvironmentInfo& info, std::string& error) override {
@@ -375,7 +389,7 @@ public:
         if (speed != settings.end() && speed->second == "fast") return {nullptr, "Speed must be a number."};
         const auto wide = settings.find("wide");
         const bool is_wide = wide != settings.end() && wide->second == "1";
-        return {new FakeLine(count, id == "Liar-v0" || is_wide ? 2 : 1, &releases), {}};
+        return {new FakeLine(count, id == "Liar-v0" || is_wide ? 2 : 1, &releases, id == "Short-v0" ? 1 : 2), {}};
     }
 };
 
@@ -387,7 +401,7 @@ void CheckEnvironmentRegistry() {
     std::weak_ptr<int> library_alive = library;
     for (const auto& info : fake.GetEnvironments()) environments.Register("com.example.env", info, &fake, library);
     environments.Register("com.example.env", fake.GetEnvironments()[0], &fake, library);  // a duplicate is skipped
-    Check(environments.GetCount() == 3, "the two usable environments are registered once, beside the built-in one");
+    Check(environments.GetCount() == 4, "the three usable environments are registered once, beside the built-in one");
     cyxwiz::plugin::PluginEnvironmentRegistry::Environment found;
     Check(environments.Find("com.example.env:Line-v0", found) && found.info.max_episode_steps == 3 &&
               found.info.settings.size() == 3 && found.info.settings[0].default_value == "0.5",
@@ -418,6 +432,7 @@ void CheckEnvironmentRegistry() {
     }
     Check(!environments.Find("com.example.env:Blind-v0", found) && !environments.Find("com.example.env:Coin-v0", found),
           "an environment that observes nothing or has one choice is not added");
+    Check(!environments.Find("com.example.env:Nameless-v0", found), "an environment with a nameless reward term is not added");
 
     std::string error;
     Check(!environments.Create("com.example.env:Nope", {}, 2, error) && error.find("not available") != std::string::npos,
@@ -429,20 +444,27 @@ void CheckEnvironmentRegistry() {
     Check(!environments.Create("com.example.env:Liar-v0", {}, 2, error) && fake.releases == 2 &&
               error.find("do not match") != std::string::npos,
           "copies that do not match their description are refused and released");
+    Check(!environments.Create("com.example.env:Short-v0", {}, 2, error) && fake.releases == 3 &&
+              error.find("write 1 reward terms and 1 endings, but it describes 2 and 1") != std::string::npos,
+          "copies that write another number of reward terms than described are refused and released: " + error);
 
     auto batch = environments.Create("com.example.env:Line-v0", {{"speed", "0.5"}}, 3, error);
     Check(batch != nullptr, "three copies are created: " + error);
     Check(fake.last_settings.at("speed") == "0.5", "the settings reach the plugin");
     Check(batch->Count() == 3 && batch->ObservationSize() == 1 && batch->ActionSize() == 1, "the batch's sizes");
-    std::vector<float> obs(3), rewards(3), final_obs(3, -9.0f);
+    std::vector<float> obs(3), rewards(3), final_obs(3, -9.0f), terms(3 * 2, 9.0f);
     std::vector<uint8_t> terminated(3), truncated(3);
-    const PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(),
-                                           final_obs.data()};
+    std::vector<int32_t> ended_by(3, 9);
+    const PluginEnvironmentStepBuffers out{obs.data(),       rewards.data(), terminated.data(), truncated.data(),
+                                           final_obs.data(), terms.data(),   ended_by.data()};
     Check(batch->Reset(1, obs.data(), error), "reset: " + error);
     Check(obs[0] == 0.1f && obs[1] == 0.2f && obs[2] == 0.0f, "each copy starts from the seed and its index");
     const float push[3] = {2.0f, 0.0f, -2.0f};
     Check(batch->Step(push, out, error), "step: " + error);
     Check(terminated[0] == 1 && terminated[1] == 0 && terminated[2] == 1, "copies 0 and 2 leave the line");
+    Check(ended_by == std::vector<int32_t>({0, -1, 0}) && terms[0] == rewards[0] && terms[1] == 0.0f &&
+              terms[2] == rewards[1] && terms[4] == rewards[2],
+          "the step's reward by term and the ending's index reach the Engine");
     Check(final_obs[0] == 1.1f && final_obs[2] == -1.0f && final_obs[1] == -9.0f,
           "a copy that ended gives its last observation; the others are left alone");
     Check(obs[0] == 0.1f && obs[2] == 0.0f && obs[1] == 0.2f, "an ended copy starts again in the same step");
@@ -458,7 +480,7 @@ void CheckEnvironmentRegistry() {
     library.reset();
     Check(!library_alive.expired(), "a live batch keeps the plugin's library loaded");
     batch.reset();
-    Check(fake.releases == 3 && library_alive.expired(), "dropping the batch releases it, then the library");
+    Check(fake.releases == 4 && library_alive.expired(), "dropping the batch releases it, then the library");
 }
 
 // The Engine's own CartPole-v1 (Gymnasium's classic control), with no plugin

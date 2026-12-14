@@ -195,7 +195,7 @@ struct TermRow {
     int series = 0;     // the dot's colour and the chart line's; -1: the part no term names (dim)
 };
 struct ReturnParts {
-    std::string title, subtitle;
+    std::string title, subtitle;  // empty when the environment names endings only
     std::vector<TermRow> rows;
     double zero = 0;  // where zero is across the bars: the longest loss over (longest loss + longest gain)
     std::string total_label, total;  // "Mean return", "1147.6"

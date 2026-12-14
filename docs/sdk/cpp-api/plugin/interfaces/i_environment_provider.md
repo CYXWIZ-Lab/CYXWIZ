@@ -104,8 +104,8 @@ One part of a step's reward (plugin API 1.7): its name ("forward") and, optional
 - `double step_seconds = 0.0`: simulated time one Step covers (for playback at real speed)
 - `std::string view_panel_id`: The plugin panel that shows a copy (IEnvironmentBatch::ShowCopy): the Engine opens it when it plays a policy. Empty: no picture.
 - `std::vector<PluginEnvironmentSetting> settings`
-- `std::vector<PluginEnvironmentRewardTerm> reward_terms`: Optional (plugin API 1.7): the parts a step's reward is the sum of, by name, and the reasons an episode can end before its step limit ("tipped_over"). An environment that names them fills PluginEnvironmentStepBuffers::reward_terms and ended_by when the Engine gives those buffers; the dashboard then shows where the return comes from and how episodes ended. Empty: the reward is one number.
-- `std::vector<std::string> endings`
+- `std::vector<PluginEnvironmentRewardTerm> reward_terms`: Optional (plugin API 1.7): the parts a step's reward is the sum of, by name. An environment that names them fills PluginEnvironmentStepBuffers::reward_terms when the Engine gives that buffer, and its batch says how many it writes (IEnvironmentBatch::RewardTermCount); the dashboard then shows where the return comes from. Empty: the reward is one number. A name is never empty.
+- `std::vector<std::string> endings`: Optional (plugin API 1.7): the reasons an episode can end before its step limit, by name ("tipped_over"). An environment that names them fills PluginEnvironmentStepBuffers::ended_by when the Engine gives that buffer, and its batch says how many there are (IEnvironmentBatch::EndingCount); the dashboard then shows how episodes ended. A name is never empty.
 
 ## PluginEnvironmentStepBuffers
 
@@ -118,8 +118,8 @@ Where Step writes. final_observations holds, for each copy that ended in this St
 - `uint8_t* terminated = nullptr`: 1: the episode reached a terminal state
 - `uint8_t* truncated = nullptr`: 1: the episode was cut (step limit)
 - `float* final_observations = nullptr`: A copy that ends both ways reports terminated: the trainer bootstraps a cut episode from its last observation only when it was not terminated (as Stable-Baselines3 reads Gymnasium's flags).
-- `float* reward_terms = nullptr`: Plugin API 1.7. Null unless the environment's info names reward terms (or endings) and the caller wants them. reward_terms is [count x info.reward_terms.size()]: each term's part of this step's reward, weight included, so a row adds up to the copy's reward. ended_by is [count]: for a copy that terminated in this Step, the index in info.endings of the reason; -1 otherwise (it goes on, or it was cut at the step limit).
-- `int32_t* ended_by = nullptr`
+- `float* reward_terms = nullptr`: Plugin API 1.7. Null unless the environment's info names reward terms and the caller wants them. [count x info.reward_terms.size()]: each term's part of this step's reward, weight included, so a row adds up to the copy's reward.
+- `int32_t* ended_by = nullptr`: Plugin API 1.7. Null unless the environment's info names endings and the caller wants them. [count]: for a copy that terminated in this Step, the index in info.endings of the reason; -1 otherwise (it goes on, or it was cut at the step limit).
 
 ## IEnvironmentBatch
 
@@ -138,6 +138,8 @@ Copies of one environment. It is the plugin's object but stands alone: it must n
 - `virtual std::vector<PluginEnvironmentStat> Stats() const`: Optional: numbers about the copies so far (a curriculum's level, how many episodes ended in a fall), read between steps for the dashboard. Declared last, so the order of the earlier functions stays as it was.
 - `virtual void LabelShownCopy(const PluginShownCopyLabel&)`: Optional: how the view names the copy ShowCopy shows (the Engine's training preview, or a training copy). ShowCopy starts it empty: the view's own words. Declared last, like Stats.
 - `virtual bool ShowCopyAsGhost(int, const std::string&)`: Optional: shows copy `copy` see-through in the plugin's view, beside the copy another batch shows (ShowCopy), as later Resets and Steps move it, until ShowCopyAsGhost(-1, "") or Release: a second policy to compare. `name` names it in the view (the policy). False: the view draws no ghost. Declared last, like LabelShownCopy.
+- `virtual int RewardTermCount() const`: Plugin API 1.7: how many numbers per copy Step writes into PluginEnvironmentStepBuffers::reward_terms. A batch whose environment names reward terms returns their number; the Engine refuses a batch whose number is not the description's, so a Step never writes past the Engine's buffer. Default: none. Declared last, like ShowCopyAsGhost.
+- `virtual int EndingCount() const`: Plugin API 1.7: how many endings Step's ended_by counts (the largest index it writes, plus one). Checked against the description like RewardTermCount. Default: none. Declared last.
 
 ## PluginEnvironmentCreateResult
 

@@ -524,7 +524,7 @@ directly, so your plugin must be built the way the Engine was.
 compiler that builds your plugin, for example
 
 ```
-sdk=0.2;api=1.6;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=none
+sdk=0.2;api=1.7;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=none
 ```
 
 The Engine loads your library, then compares the fingerprint with its own
@@ -534,7 +534,7 @@ global constructors (and `DllMain` on Windows): keep them trivial.
 | Item | Must match | Values |
 |---|---|---|
 | `sdk` | The CyxWiz SDK major and minor version | `0.2` |
-| `api` | Same major; your minor not newer than the Engine's and not older than 1.6 (the plugin manifest changed shape in 1.5; recurrent and attention layers and `NeuralOpRequest` in 1.6) | `1.6` |
+| `api` | Same major; your minor not newer than the Engine's and not older than 1.7 (the plugin manifest changed shape in 1.5; recurrent and attention layers and `NeuralOpRequest` in 1.6; an environment's description and step buffers in 1.7) | `1.7` |
 | `compiler` | Compiler family and major version | `msvc-19` (every Visual Studio from 2015 to 2026), `gcc-11`, `clang-16`. clang-cl reports `clang-N`, MinGW `gcc-N`: both differ from a Visual Studio Engine |
 | `stdlib` | The C++ standard library | `msvc-stl`, `libstdc++`, `libc++` |
 | `build` | `debug` with the debug Visual C++ runtime (`_DEBUG`) or `_GLIBCXX_DEBUG`, otherwise `release` | The Engine is `release` |

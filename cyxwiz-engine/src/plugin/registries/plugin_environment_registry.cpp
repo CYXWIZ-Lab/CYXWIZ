@@ -59,6 +59,10 @@ std::string InfoProblem(const PluginEnvironmentInfo& info) {
             info.action_high.size() != static_cast<size_t>(info.action_size))
             return "its action bounds do not match its action size";
     }
+    for (const auto& term : info.reward_terms)
+        if (term.name.empty()) return "a reward term has no name";
+    for (const auto& ending : info.endings)
+        if (ending.empty()) return "an ending has no name";
     return {};
 }
 
@@ -282,17 +286,28 @@ std::unique_ptr<EnvironmentBatch> PluginEnvironmentRegistry::Create(const std::s
         return nullptr;
     }
     batch->batch_ = created.batch;  // released by the handle from here on
-    int made[3] = {0, 0, 0};
+    int made[5] = {0, 0, 0, 0, 0};
     auto* made_batch = created.batch;
     const auto sizes = security::SafeExecute(batch->plugin_id_, "DescribeEnvironments", [&made, made_batch]() {
         made[0] = made_batch->Count();
         made[1] = made_batch->ObservationSize();
         made[2] = made_batch->ActionSize();
+        made[3] = made_batch->RewardTermCount();
+        made[4] = made_batch->EndingCount();
     });
     if (!sizes.success || made[0] != count || made[1] != batch->info_.observation_size ||
         made[2] != batch->info_.action_size) {
         error = "The plugin " + batch->plugin_id_ + " made " + batch->info_.name +
                 " copies that do not match the environment it describes (count, observation or action size).";
+        return nullptr;
+    }
+    // A Step writes this many reward terms per copy into a buffer sized from the description
+    if (made[3] != static_cast<int>(batch->info_.reward_terms.size()) ||
+        made[4] != static_cast<int>(batch->info_.endings.size())) {
+        error = "The plugin " + batch->plugin_id_ + " made " + batch->info_.name + " copies that write " +
+                std::to_string(made[3]) + " reward terms and " + std::to_string(made[4]) +
+                " endings, but it describes " + std::to_string(batch->info_.reward_terms.size()) + " and " +
+                std::to_string(batch->info_.endings.size()) + ". Try again; if it stays, the plugin is at fault.";
         return nullptr;
     }
     return batch;
