@@ -1404,6 +1404,13 @@ private:
     bool pipeline_notice_pending_ = false;
     std::string pipeline_notice_;
     void ShowPipelineNotice(std::string message);
+    // Why a graph file was not opened (a retired node, a damaged file): the
+    // load paths below record it, LoadGraph(path) shows it (it was only a
+    // Console line).
+    std::string load_error_;
+    bool load_refusal_pending_ = false;
+    std::string load_refusal_;
+    bool LoadGraphFile(const std::string& filepath);  // LoadGraph's work, after CanReplaceGraph
     // `only` (optional): the node ids this run executes, for a partial run.
     bool SubmitDataPipelineJson(nlohmann::json pipeline_json, const std::set<int>* only = nullptr);
     // The executable pipeline document for this graph (recipes lowered, Plot

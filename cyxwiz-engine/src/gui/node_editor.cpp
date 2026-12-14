@@ -1136,6 +1136,12 @@ void NodeEditor::DrawStudioDialogs() {
     }
     ui::MessageDialog("Pipeline##PipelineNotice", pipeline_notice_.c_str());
 
+    if (load_refusal_pending_) {
+        ImGui::OpenPopup("Graph not opened##LoadRefusal");
+        load_refusal_pending_ = false;
+    }
+    ui::MessageDialog("Graph not opened##LoadRefusal", load_refusal_.c_str());
+
     if (save_refusal_pending_) {
         ImGui::OpenPopup("Nothing to save yet##SaveRefusal");
         save_refusal_pending_ = false;

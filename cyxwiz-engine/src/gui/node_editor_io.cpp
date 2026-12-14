@@ -70,6 +70,7 @@ bool NodeEditor::LoadPatternAsGraph(const std::string& filepath) {
         !library.InstantiatePatternWithCreator(pattern, {}, nodes, links, next_node_id, next_link_id, ImVec2(0, 0),
                                                create, &error)) {
         spdlog::error("Cannot open pattern {} as a graph: {}", filepath, error);
+        load_error_ = error;
         return false;
     }
     if (!CanReplaceGraph("load a graph")) return false;
@@ -78,6 +79,7 @@ bool NodeEditor::LoadPatternAsGraph(const std::string& filepath) {
     DetachFromFile();
     if (const std::string refused = InsertPattern(nodes, links); !refused.empty()) {
         spdlog::error("Cannot open pattern {} as a graph: {}", filepath, refused);
+        load_error_ = refused;
         return false;
     }
     ForgetUndoHistory();
@@ -413,6 +415,7 @@ bool NodeEditor::LoadGraphJson(const nlohmann::json& graph_json,
         !graph_json.contains("links") || !graph_json["links"].is_array()) {
         spdlog::error("Cannot load graph from {}: expected nodes and links arrays",
                       source_description);
+        load_error_ = "the file has no nodes and links arrays";
         return false;
     }
 
@@ -523,6 +526,7 @@ bool NodeEditor::LoadGraphJson(const nlohmann::json& graph_json,
         std::string load_error;
         if (!cyxwiz::BuildGraphDocument(graph_json, flat_graph, load_options, document, load_error)) {
             spdlog::error("Cannot load graph from {}: {}", source_description, load_error);
+            load_error_ = load_error;
             return false;
         }
         std::vector<MLNode> loaded_nodes = std::move(document.nodes);
@@ -583,12 +587,24 @@ bool NodeEditor::LoadGraphJson(const nlohmann::json& graph_json,
         spdlog::error("Error loading graph from {}: {}",
                       source_description,
                       error.what());
+        load_error_ = error.what();
         return false;
     }
 }
 
 bool NodeEditor::LoadGraph(const std::string& filepath) {
-    if (!CanReplaceGraph("load a graph")) return false;
+    if (!CanReplaceGraph("load a graph")) return false;  // says why itself, or the user kept the graph
+    load_error_.clear();
+    const bool loaded = LoadGraphFile(filepath);
+    if (!loaded && !load_error_.empty()) {
+        show_window_ = true;
+        load_refusal_ = std::filesystem::path(filepath).filename().string() + " was not opened.\n\n" + load_error_;
+        load_refusal_pending_ = true;
+    }
+    return loaded;
+}
+
+bool NodeEditor::LoadGraphFile(const std::string& filepath) {
     using json = nlohmann::json;
 
     spdlog::info("Loading graph from: {}", filepath);
@@ -596,6 +612,7 @@ bool NodeEditor::LoadGraph(const std::string& filepath) {
         std::ifstream file(filepath);
         if (!file.is_open()) {
             spdlog::error("Failed to open file for reading: {}", filepath);
+            load_error_ = "the file cannot be read";
             return false;
         }
 
@@ -623,6 +640,7 @@ bool NodeEditor::LoadGraph(const std::string& filepath) {
         return true;
     } catch (const std::exception& error) {
         spdlog::error("Error loading graph from {}: {}", filepath, error.what());
+        load_error_ = error.what();
         return false;
     }
 }
