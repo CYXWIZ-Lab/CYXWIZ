@@ -5806,6 +5806,14 @@ target_link_libraries(test_audio_normalize PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_normalize PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_normalize)
 
+# Audio data-path benchmark (TOFIX251 251.8): manifest, prepared set, epochs.
+add_executable(cyxwiz-bench-audio-data tests/tool_bench_audio_data.cpp)
+target_include_directories(cyxwiz-bench-audio-data PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_link_libraries(cyxwiz-bench-audio-data PRIVATE cyxwiz-engine-lib)
+target_link_libraries(cyxwiz-bench-audio-data PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(cyxwiz-bench-audio-data)
+
 # ===== Test: the prepared audio set: kept once in cache/audio, read by every run of the same settings (TOFIX251 251.8) =====
 add_executable(test_prepared_audio_set
     tests/test_prepared_audio_set.cpp
