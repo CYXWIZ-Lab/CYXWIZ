@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: remote
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-14
 related:
   - data-shipping.md
   - run-a-remote-job.md
@@ -67,6 +67,10 @@ Right-click a dataset and choose **Use for Training**. A Data Input appears
 on the canvas on the dataset's largest Arrow IPC or Parquet file, with its
 dialog open so you can pick another file. A dataset without such a file
 says so on the browser's error line.
+
+After you confirm **Delete** for a dataset you own, the browser refreshes
+the list automatically. If deletion fails, the loading state ends and the
+browser shows the error; you can retry after resolving it.
 
 ## Train on a node
 

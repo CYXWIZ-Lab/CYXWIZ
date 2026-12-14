@@ -4706,6 +4706,20 @@ endif()
 set_target_properties(test_cloud_source_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME cloud_source_presentation COMMAND test_cloud_source_presentation)
 
+# The existing GUI ownership paths, against an isolated loopback RPC fixture.
+add_executable(test_cloud_lifetimes
+    tests/test_cloud_lifetimes.cpp
+    tests/support/stb_image_impl.cpp
+)
+target_link_libraries(test_cloud_lifetimes PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_cloud_lifetimes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_cloud_lifetimes PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_cloud_lifetimes PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME cloud_lifetimes COMMAND test_cloud_lifetimes)
+set_tests_properties(cloud_lifetimes PROPERTIES TIMEOUT 30)
+
 # ===== Test: jobs on the active model take turns (Explain, Feature Importance, generation) =====
 add_executable(test_active_model_use
     tests/test_active_model_use.cpp

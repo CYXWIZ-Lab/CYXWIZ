@@ -2743,7 +2743,6 @@ void MainWindow::SetNetworkComponents(network::GRPCClient* client, network::JobM
 
 void MainWindow::SetDataStreamClient(network::DataStreamClient* client) {
     datastream_client_ = client;
-    cyxwiz::cloud::SetClient(client);  // the Data Input dialog lists datasets through it
 
     // Pass DataStreamClient to cloud panels
     if (cloud_browser_panel_) {

@@ -61,7 +61,7 @@ struct DataInputDialog::CloudListTask {
 bool DataInputDialog::CloudSourceChosen() const { return source_kind_ == SourceKind::CyxCloud; }
 
 void DataInputDialog::RefreshCloudDatasets() {
-    auto* client = cyxwiz::cloud::Client();
+    auto client = cyxwiz::cloud::Client();
     if (!client || !client->IsConnected()) return;
     auto task = std::make_shared<CloudListTask>();
     cloud_datasets_task_ = task;
@@ -89,7 +89,7 @@ void DataInputDialog::RefreshCloudDatasets() {
 }
 
 void DataInputDialog::RefreshCloudFiles(const std::string& dataset_id) {
-    auto* client = cyxwiz::cloud::Client();
+    auto client = cyxwiz::cloud::Client();
     if (!client || !client->IsConnected() || dataset_id.empty()) return;
     auto task = std::make_shared<CloudListTask>();
     task->dataset_id = dataset_id;
@@ -118,11 +118,19 @@ void DataInputDialog::RefreshCloudFiles(const std::string& dataset_id) {
 }
 
 void DataInputDialog::PollCloudLists() {
-    if (cloud_datasets_task_) {
-        std::lock_guard<std::mutex> lock(cloud_datasets_task_->mutex);
-        if (cloud_datasets_task_->done) {
-            cloud_datasets_error_ = cloud_datasets_task_->ok ? std::string() : cloud_datasets_task_->error;
-            if (cloud_datasets_task_->ok) cloud_datasets_ = std::move(cloud_datasets_task_->datasets);
+    // A lock guard does not keep its mutex alive. Retain a task owner until
+    // after unlocking, even when this is the worker's last remaining owner.
+    if (auto task = cloud_datasets_task_) {
+        bool done = false;
+        {
+            std::lock_guard<std::mutex> lock(task->mutex);
+            done = task->done;
+            if (done) {
+                cloud_datasets_error_ = task->ok ? std::string() : task->error;
+                if (task->ok) cloud_datasets_ = std::move(task->datasets);
+            }
+        }
+        if (done) {
             cloud_datasets_task_.reset();
             // A reopened node: highlight what the graph remembers and list its files.
             if (cloud_selected_dataset_.empty() && cloud_remembered_.Any()) {
@@ -138,16 +146,20 @@ void DataInputDialog::PollCloudLists() {
             }
         }
     }
-    if (cloud_files_task_) {
-        std::lock_guard<std::mutex> lock(cloud_files_task_->mutex);
-        if (cloud_files_task_->done) {
-            if (cloud_files_task_->ok && cloud_files_task_->dataset_id == cloud_selected_dataset_) {
-                cloud_files_ = std::move(cloud_files_task_->files);
-            } else if (!cloud_files_task_->ok) {
-                cloud_datasets_error_ = cloud_files_task_->error;
+    if (auto task = cloud_files_task_) {
+        bool done = false;
+        {
+            std::lock_guard<std::mutex> lock(task->mutex);
+            done = task->done;
+            if (done) {
+                if (task->ok && task->dataset_id == cloud_selected_dataset_) {
+                    cloud_files_ = std::move(task->files);
+                } else if (!task->ok) {
+                    cloud_datasets_error_ = task->error;
+                }
             }
-            cloud_files_task_.reset();
         }
+        if (done) cloud_files_task_.reset();
     }
 }
 
@@ -156,7 +168,7 @@ view::Input DataInputDialog::CloudInput() const {
     auto& auth = cyxwiz::auth::AuthClient::Instance();
     in.signed_in = auth.IsAuthenticated();
     if (in.signed_in) in.account = auth.GetUserInfo().email;
-    auto* client = cyxwiz::cloud::Client();
+    auto client = cyxwiz::cloud::Client();
     in.browser_opened = client != nullptr;
     in.connected = client != nullptr && client->IsConnected();
     in.gateway = cyxwiz::core::EngineConfig::Instance().GetCloudGatewayAddress();
@@ -196,7 +208,7 @@ void DataInputDialog::RenderCloudSource() {
     if (v.offer_try_again) {
         ImGui::SameLine();
         if (cyxwiz::ui::LinkButton("Try again")) {
-            if (auto* client = cyxwiz::cloud::Client()) {
+            if (auto client = cyxwiz::cloud::Client()) {
                 if (client->Connect(input.gateway)) cyxwiz::cloud::SetLastConnectError({});
                 else cyxwiz::cloud::SetLastConnectError(client->GetLastError());
             }
