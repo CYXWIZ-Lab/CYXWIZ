@@ -1618,6 +1618,28 @@ void RunAudio() {
         const auto batch = reader.GetSourceSamples(every_clip);
         if (!batch) continue;
         const std::vector<double> served = Values(batch->data);
+        if (statistics == "per_bin") {
+            // Per bin divides by the bin's std, fixed by the Train clips, so
+            // the features' own float32 difference from torchaudio grows by
+            // 1 / std in a quiet bin (std 0.02 here): compared in feature
+            // units, x = z * std + mean, against the features' tolerance.
+            const auto mean = expected.at("mean").get<std::vector<double>>();
+            const auto deviation = expected.at("std").get<std::vector<double>>();
+            const double atol = f.at("tolerance").at("atol").get<double>();
+            const double rtol = f.at("tolerance").at("rtol").get<double>();
+            double worst = 0.0;  // the largest |difference| / (atol + rtol |x|), in feature units
+            for (size_t clip = 0, at = 0; clip < every_clip.size(); ++clip)
+                for (const auto& value : expected.at("values").at(std::to_string(clip))) {
+                    const size_t b = at % mean.size();
+                    const double x = value.get<double>() * deviation[b] + mean[b];
+                    worst = std::max(worst, std::fabs(served.at(at++) - value.get<double>()) * deviation[b] /
+                                                (atol + rtol * std::fabs(x)));
+                }
+            std::cout << "    normalized per_bin: worst difference from torch, in feature units, " << worst
+                      << " of the tolerance\n";
+            Check(worst <= 1.0, "audio: Normalize per_bin values are torch's");
+            continue;
+        }
         double worst = 0.0;
         for (size_t clip = 0, at = 0; clip < every_clip.size(); ++clip)
             for (const auto& value : expected.at("values").at(std::to_string(clip)))
