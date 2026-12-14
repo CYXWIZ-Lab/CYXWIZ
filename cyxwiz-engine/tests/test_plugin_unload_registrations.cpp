@@ -257,9 +257,9 @@ void CheckSimulationRegistry() {
 // three steps. Copy i of seed s starts at 0.1 * ((s + i) % 3).
 class FakeLine final : public cyxwiz::plugin::IEnvironmentBatch {
 public:
-    FakeLine(int count, int observation_size, int* releases, int reward_terms = 2)
+    FakeLine(int count, int observation_size, int* releases, int reward_terms = 2, int endings = 1)
         : count_(count), observation_size_(observation_size), releases_(releases), reward_terms_(reward_terms),
-          x_(count), steps_(count) {}
+          endings_(endings), x_(count), steps_(count) {}
     int Count() const override { return count_; }
     int ObservationSize() const override { return observation_size_; }
     int ActionSize() const override { return 1; }
@@ -297,7 +297,7 @@ public:
         return {{"Level", std::to_string(steps_.empty() ? 0 : steps_[0]), "steps of copy 0"}};
     }
     int RewardTermCount() const override { return reward_terms_; }
-    int EndingCount() const override { return 1; }
+    int EndingCount() const override { return endings_; }
     void Release() override {
         ++*releases_;
         delete this;
@@ -313,6 +313,7 @@ private:
     int observation_size_;
     int* releases_;
     int reward_terms_;
+    int endings_;
     uint64_t seed_ = 0;
     std::vector<float> x_;
     std::vector<int> steps_;
@@ -353,6 +354,11 @@ public:
         liar.id = "Liar-v0";
         auto short_of = line;  // its copies write fewer reward terms than it names
         short_of.id = "Short-v0";
+        auto endless = line;  // its copies write no endings, though it names one
+        endless.id = "Endless-v0";
+        auto unnamed = line;  // an ending without a name: not added
+        unnamed.id = "Unnamed-v0";
+        unnamed.endings = {""};
         auto blind = line;  // observes nothing: not added
         blind.id = "Blind-v0";
         blind.observation_size = 0;
@@ -374,7 +380,7 @@ public:
         coin.discrete_actions = true;
         coin.action_size = 1;
         coin.action_count = 1;
-        return {line, liar, short_of, blind, nameless, graph, coin};
+        return {line, liar, short_of, endless, unnamed, blind, nameless, graph, coin};
     }
     bool DescribeEnvironment(const std::string& id, const std::map<std::string, std::string>& settings,
                              cyxwiz::plugin::PluginEnvironmentInfo& info, std::string& error) override {
@@ -387,6 +393,8 @@ public:
                 return false;
             }
             if (wide != settings.end() && wide->second == "1") info.observation_size = 2;
+            const auto forget = settings.find("forget");  // a description that loses a term's name
+            if (forget != settings.end() && forget->second == "1") info.reward_terms[0].name.clear();
             if (id == "Graph-v0") {  // the task says what is observed: here, its length
                 const auto task = settings.find("task");
                 if (task == settings.end() || task->second.empty()) {
@@ -410,7 +418,9 @@ public:
         if (speed != settings.end() && speed->second == "fast") return {nullptr, "Speed must be a number."};
         const auto wide = settings.find("wide");
         const bool is_wide = wide != settings.end() && wide->second == "1";
-        return {new FakeLine(count, id == "Liar-v0" || is_wide ? 2 : 1, &releases, id == "Short-v0" ? 1 : 2), {}};
+        return {new FakeLine(count, id == "Liar-v0" || is_wide ? 2 : 1, &releases, id == "Short-v0" ? 1 : 2,
+                             id == "Endless-v0" ? 0 : 1),
+                {}};
     }
 };
 
@@ -422,7 +432,7 @@ void CheckEnvironmentRegistry() {
     std::weak_ptr<int> library_alive = library;
     for (const auto& info : fake.GetEnvironments()) environments.Register("com.example.env", info, &fake, library);
     environments.Register("com.example.env", fake.GetEnvironments()[0], &fake, library);  // a duplicate is skipped
-    Check(environments.GetCount() == 5, "the four usable environments are registered once, beside the built-in one");
+    Check(environments.GetCount() == 6, "the five usable environments are registered once, beside the built-in one");
     cyxwiz::plugin::PluginEnvironmentRegistry::Environment found;
     Check(environments.Find("com.example.env:Line-v0", found) && found.info.max_episode_steps == 3 &&
               found.info.settings.size() == 3 && found.info.settings[0].default_value == "0.5",
@@ -454,6 +464,14 @@ void CheckEnvironmentRegistry() {
     Check(!environments.Find("com.example.env:Blind-v0", found) && !environments.Find("com.example.env:Coin-v0", found),
           "an environment that observes nothing or has one choice is not added");
     Check(!environments.Find("com.example.env:Nameless-v0", found), "an environment with a nameless reward term is not added");
+    Check(!environments.Find("com.example.env:Unnamed-v0", found), "an environment with a nameless ending is not added");
+    {
+        cyxwiz::plugin::PluginEnvironmentRegistry::Environment described;
+        std::string why;
+        Check(!environments.Describe("com.example.env:Line-v0", {{"forget", "1"}}, described, why) &&
+                  why.find("wrongly: a reward term has no name") != std::string::npos,
+              "a description that loses a reward term's name is refused: " + why);
+    }
     {
         // An environment whose task comes from the graph is listed without sizes and described with its task
         cyxwiz::plugin::PluginEnvironmentRegistry::Environment graph;
@@ -481,6 +499,47 @@ void CheckEnvironmentRegistry() {
     Check(!environments.Create("com.example.env:Short-v0", {}, 2, error) && fake.releases == 3 &&
               error.find("write 1 reward terms and 1 endings, but it describes 2 and 1") != std::string::npos,
           "copies that write another number of reward terms than described are refused and released: " + error);
+    Check(!environments.Create("com.example.env:Endless-v0", {}, 2, error) && fake.releases == 4 &&
+              error.find("write 2 reward terms and 0 endings, but it describes 2 and 1") != std::string::npos,
+          "copies that write another number of endings than described are refused and released: " + error);
+    {
+        // What one step's named parts get wrong (the plugin check tool runs this on every step)
+        using cyxwiz::plugin::EnvironmentStepProblem;
+        const float rewards[2] = {1.5f, -2.0f};
+        const uint8_t terminated[2] = {0, 1};
+        const float good_terms[4] = {1.0f, 0.5f, -2.5f, 0.5f};
+        const int32_t good_endings[2] = {-1, 1};
+        Check(EnvironmentStepProblem(2, 2, 2, rewards, terminated, good_terms, good_endings).empty(),
+              "terms that add up and an ending on the copy that terminated are right");
+        Check(EnvironmentStepProblem(2, 0, 0, rewards, terminated, nullptr, nullptr).empty(),
+              "an environment that names nothing has nothing to get wrong");
+        const int32_t unnamed_end[2] = {-1, -1};
+        Check(EnvironmentStepProblem(2, 2, 2, rewards, terminated, good_terms, unnamed_end).empty(),
+              "a copy that terminated may name no ending");
+        const float short_terms[4] = {1.0f, 0.5f, -2.5f, 0.0f};
+        Check(EnvironmentStepProblem(2, 2, 2, rewards, terminated, short_terms, good_endings).find(
+                  "copy 1's reward terms add up to -2.5") == 0,
+              "terms that do not add up to the reward name the copy");
+        const float nan_terms[4] = {1.0f, 0.5f, std::nanf(""), 0.5f};
+        Check(!EnvironmentStepProblem(2, 2, 2, rewards, terminated, nan_terms, good_endings).empty(),
+              "a term that is not a number does not add up");
+        // Large terms that cancel: the float sum is off by more than the reward's size allows for
+        const float big_reward[1] = {1.0019f};
+        const uint8_t running[1] = {0};
+        const float big_terms[2] = {40000.0019f, -39999.0f};
+        Check(EnvironmentStepProblem(1, 2, 0, big_reward, running, big_terms, nullptr).empty(),
+              "large terms that cancel are allowed the rounding of their sizes");
+        const int32_t beyond[2] = {-1, 2};
+        Check(EnvironmentStepProblem(2, 2, 2, rewards, terminated, good_terms, beyond) ==
+                  "copy 1 was ended by number 2, but the environment names 2 endings",
+              "an ending the environment does not name");
+        const int32_t below[2] = {-2, 1};
+        Check(!EnvironmentStepProblem(2, 2, 2, rewards, terminated, good_terms, below).empty(), "an ending below -1");
+        const int32_t early[2] = {0, 1};
+        Check(EnvironmentStepProblem(2, 2, 2, rewards, terminated, good_terms, early) ==
+                  "copy 0 names an ending but did not terminate",
+              "an ending on a copy that did not terminate");
+    }
 
     auto batch = environments.Create("com.example.env:Line-v0", {{"speed", "0.5"}}, 3, error);
     Check(batch != nullptr, "three copies are created: " + error);
@@ -514,7 +573,7 @@ void CheckEnvironmentRegistry() {
     library.reset();
     Check(!library_alive.expired(), "a live batch keeps the plugin's library loaded");
     batch.reset();
-    Check(fake.releases == 4 && library_alive.expired(), "dropping the batch releases it, then the library");
+    Check(fake.releases == 5 && library_alive.expired(), "dropping the batch releases it, then the library");
 }
 
 // A plugin whose tasks are built in the graph

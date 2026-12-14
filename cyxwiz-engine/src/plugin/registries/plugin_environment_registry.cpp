@@ -6,6 +6,8 @@
 
 #include <spdlog/spdlog.h>
 
+#include <cmath>
+
 namespace cyxwiz::plugin {
 
 namespace {
@@ -52,6 +54,10 @@ PluginEnvironmentInfo CopyInfo(const PluginEnvironmentInfo& in) {
 // an environment whose task comes from the graph has no task yet, and so no sizes.
 std::string InfoProblem(const PluginEnvironmentInfo& info, bool listed) {
     if (info.id.empty()) return "it has no id";
+    for (const auto& term : info.reward_terms)
+        if (term.name.empty()) return "a reward term has no name";
+    for (const auto& ending : info.endings)
+        if (ending.empty()) return "an ending has no name";
     if (listed && !info.task_setting.empty()) return {};
     if (info.observation_size <= 0) return "it observes nothing";
     if (info.discrete_actions) {
@@ -62,14 +68,38 @@ std::string InfoProblem(const PluginEnvironmentInfo& info, bool listed) {
             info.action_high.size() != static_cast<size_t>(info.action_size))
             return "its action bounds do not match its action size";
     }
-    for (const auto& term : info.reward_terms)
-        if (term.name.empty()) return "a reward term has no name";
-    for (const auto& ending : info.endings)
-        if (ending.empty()) return "an ending has no name";
     return {};
 }
 
 }  // namespace
+
+std::string EnvironmentStepProblem(int copies, int reward_terms, int endings, const float* rewards,
+                                   const uint8_t* terminated, const float* terms, const int32_t* ended_by) {
+    for (int i = 0; i < copies; ++i) {
+        const std::string copy = "copy " + std::to_string(i);
+        if (reward_terms > 0 && terms) {
+            // The terms are floats: what their sum may be off by grows with their sizes, not with the reward's
+            double sum = 0.0, sizes = 0.0;
+            for (int t = 0; t < reward_terms; ++t) {
+                const double term = terms[static_cast<size_t>(i) * static_cast<size_t>(reward_terms) + static_cast<size_t>(t)];
+                sum += term;
+                sizes += std::abs(term);
+            }
+            const double reward = rewards[i];
+            if (!(std::abs(sum - reward) <= 1e-3 + 1e-5 * (std::abs(reward) + sizes)))
+                return copy + "'s reward terms add up to " + std::to_string(sum) + ", its reward is " +
+                       std::to_string(reward);
+        }
+        if (endings > 0 && ended_by) {
+            const int32_t by = ended_by[i];
+            if (by < -1 || by >= endings)
+                return copy + " was ended by number " + std::to_string(by) + ", but the environment names " +
+                       std::to_string(endings) + (endings == 1 ? " ending" : " endings");
+            if (by >= 0 && !terminated[i]) return copy + " names an ending but did not terminate";
+        }
+    }
+    return {};
+}
 
 EnvironmentBatch::~EnvironmentBatch() {
     if (!batch_) return;

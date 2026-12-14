@@ -285,24 +285,11 @@ bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environme
         const std::string at = "step " + std::to_string(step);
         if (!batch->Step(actions.data(), out, error)) return fail(at + ": " + error);
         if (!finite(obs) || !finite(rewards) || !finite(terms)) return fail(at + " gave a value that is not a number");
-        for (int i = 0; i < kCopies; ++i) {
-            episodes += (terminated[i] || truncated[i]) ? 1 : 0;
-            if (term_count > 0) {
-                double sum = 0.0;
-                for (size_t t = 0; t < term_count; ++t) sum += terms[static_cast<size_t>(i) * term_count + t];
-                if (std::abs(sum - rewards[i]) > 1e-3 + 1e-4 * std::abs(rewards[i]))
-                    return fail(at + ": copy " + std::to_string(i) + "'s reward terms add up to " + std::to_string(sum) +
-                                ", its reward is " + std::to_string(rewards[i]));
-            }
-            if (ending_count > 0) {
-                const int32_t by = ended_by[i];
-                if (by < -1 || by >= ending_count)
-                    return fail(at + ": copy " + std::to_string(i) + " was ended by number " + std::to_string(by) +
-                                ", but the environment names " + std::to_string(ending_count) + " endings");
-                if (by >= 0 && !terminated[i])
-                    return fail(at + ": copy " + std::to_string(i) + " names an ending but did not terminate");
-            }
-        }
+        for (int i = 0; i < kCopies; ++i) episodes += (terminated[i] || truncated[i]) ? 1 : 0;
+        const std::string problem = cyxwiz::plugin::EnvironmentStepProblem(
+            kCopies, static_cast<int>(term_count), ending_count, rewards.data(), terminated.data(),
+            terms.empty() ? nullptr : terms.data(), ended_by.empty() ? nullptr : ended_by.data());
+        if (!problem.empty()) return fail(at + ": " + problem);
     }
     const auto count = [](int n, const char* one, const char* many) {
         return std::to_string(n) + " " + (n == 1 ? one : many);

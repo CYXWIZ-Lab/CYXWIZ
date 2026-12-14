@@ -4,6 +4,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <exception>
 #include <set>
 #include <utility>
 
@@ -54,6 +55,31 @@ PluginTaskCheck CopyCheck(const PluginTaskCheck& in) {
         out.parts.push_back(std::move(copied));
     }
     return out;
+}
+
+// Calls the plugin. An exception it throws is caught here, so its own words reach the user; a crash
+// is caught by SafeExecute. False with what went wrong.
+template <typename Call>
+bool CallPlugin(const std::string& plugin_id, const char* operation, Call&& call, std::string& problem) {
+    std::string thrown;
+    bool threw = false;
+    const auto result = security::SafeExecute(plugin_id, operation, [&]() {
+        try {
+            call();
+        } catch (const std::exception& ex) {
+            threw = true;
+            thrown = ex.what();
+        }
+    });
+    if (!result.success) {
+        problem = result.error_message;
+        return false;
+    }
+    if (threw) {
+        problem = thrown;
+        return false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -141,14 +167,17 @@ std::vector<PluginTaskModel> PluginTaskRegistry::Models(const std::string& plugi
     std::string error;
     if (!Provider(plugin_id, provider, lease, error)) return {};
     std::vector<PluginTaskModel> models;
-    const auto result = security::SafeExecute(plugin_id, "GetTaskModels", [&]() {
-        for (const auto& model : provider->GetTaskModels()) {
-            if (model.reference.empty()) continue;
-            models.push_back({Own(model.reference), Own(model.label.empty() ? model.reference : model.label)});
-        }
-    });
-    if (!result.success) {
-        spdlog::warn("Plugin {} failed to list its task models: {}", plugin_id, result.error_message);
+    const bool ok = CallPlugin(
+        plugin_id, "GetTaskModels",
+        [&]() {
+            for (const auto& model : provider->GetTaskModels()) {
+                if (model.reference.empty()) continue;
+                models.push_back({Own(model.reference), Own(model.label.empty() ? model.reference : model.label)});
+            }
+        },
+        error);
+    if (!ok) {
+        spdlog::warn("Plugin {} failed to list its task models: {}", plugin_id, error);
         return {};
     }
     return models;
@@ -159,10 +188,9 @@ bool PluginTaskRegistry::Check(const std::string& plugin_id, const std::string& 
     ITaskProvider* provider = nullptr;
     std::shared_ptr<void> lease;
     if (!Provider(plugin_id, provider, lease, error)) return false;
-    const auto result =
-        security::SafeExecute(plugin_id, "CheckTask", [&]() { out = CopyCheck(provider->CheckTask(task)); });
-    if (!result.success) {
-        error = "The plugin " + plugin_id + " failed to check the task: " + result.error_message;
+    std::string problem;
+    if (!CallPlugin(plugin_id, "CheckTask", [&]() { out = CopyCheck(provider->CheckTask(task)); }, problem)) {
+        error = "The plugin " + plugin_id + " failed to check the task: " + problem;
         return false;
     }
     return true;
@@ -174,11 +202,9 @@ bool PluginTaskRegistry::WriteFile(const std::string& plugin_id, const std::stri
     std::shared_ptr<void> lease;
     if (!Provider(plugin_id, provider, lease, error)) return false;
     bool ok = false;
-    std::string reason;
-    const auto result = security::SafeExecute(plugin_id, "WriteTaskFile",
-                                              [&]() { ok = provider->WriteTaskFile(task, path, reason); });
-    if (!result.success) {
-        error = "The plugin " + plugin_id + " failed to write the task file: " + result.error_message;
+    std::string reason, problem;
+    if (!CallPlugin(plugin_id, "WriteTaskFile", [&]() { ok = provider->WriteTaskFile(task, path, reason); }, problem)) {
+        error = "The plugin " + plugin_id + " failed to write the task file: " + problem;
         return false;
     }
     if (!ok) error = reason.empty() ? "The plugin " + plugin_id + " could not write the task file." : Own(reason);
@@ -191,11 +217,9 @@ bool PluginTaskRegistry::ReadFile(const std::string& plugin_id, const std::strin
     std::shared_ptr<void> lease;
     if (!Provider(plugin_id, provider, lease, error)) return false;
     bool ok = false;
-    std::string reason, read;
-    const auto result =
-        security::SafeExecute(plugin_id, "ReadTaskFile", [&]() { ok = provider->ReadTaskFile(path, read, reason); });
-    if (!result.success) {
-        error = "The plugin " + plugin_id + " failed to read the task file: " + result.error_message;
+    std::string reason, read, problem;
+    if (!CallPlugin(plugin_id, "ReadTaskFile", [&]() { ok = provider->ReadTaskFile(path, read, reason); }, problem)) {
+        error = "The plugin " + plugin_id + " failed to read the task file: " + problem;
         return false;
     }
     if (!ok) {
