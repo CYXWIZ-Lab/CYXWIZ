@@ -274,6 +274,34 @@ void TestStoreIsTheClips(const fs::path& root, Entry entry) {
                   set.FixedFrames() > 0,
               name + ": " + (set.FixedFrames() > 0 ? "fixed rows" : "rows of each clip's own length"));
     }
+    // The augmentation is given a whole clip: noise changes every batch and
+    // a stretch keeps each clip's frames (an empty clip has none).
+    {
+        entry.clip_mode = cyxwiz::AudioClipMode::Head;
+        cyxwiz::AudioPreprocessingConfig noisy = Mel();
+        noisy.has_augmentation = true;
+        noisy.noise_level = 10.0f;  // dB of signal over the noise
+        cyxwiz::AudioPreprocessingConfig stretched = Mel();
+        stretched.has_augmentation = true;
+        stretched.time_stretch = true;
+        auto plain = Batcher(entry, Mel(), 1);
+        auto with_noise = Batcher(entry, noisy, 1);
+        auto with_stretch = Batcher(entry, stretched, 1);
+        bool every_noisy = true, every_kept = true;
+        while (!plain->IsEpochComplete()) {
+            const auto p = plain->GetNextBatch();
+            const auto n = with_noise->GetNextBatch();
+            const auto t = with_stretch->GetNextBatch();
+            const float* pv = p.data.ReadData<float>();
+            const float* nv = n.data.ReadData<float>();
+            every_noisy = every_noisy && n.data.NumElements() == p.data.NumElements() &&
+                          !std::equal(pv, pv + p.data.NumElements(), nv);
+            every_kept = every_kept && t.HasLengths() && p.HasLengths() &&
+                         t.lengths.ReadData<int32_t>()[0] >= p.lengths.ReadData<int32_t>()[0] - 1;
+        }
+        Check(every_noisy, "the noise changes every clip");
+        Check(every_kept, "a stretched clip keeps its frames (within one, for a shortening stretch)");
+    }
     // A waveform set is the recordings, whatever the window and the features.
     entry.clip_mode = cyxwiz::AudioClipMode::Random;
     auto random = SpecOf(entry, Mel());

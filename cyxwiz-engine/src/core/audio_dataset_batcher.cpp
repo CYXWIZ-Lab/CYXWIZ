@@ -247,6 +247,10 @@ af::array AudioDatasetBatcher::ClipFeatures(const size_t* indices, size_t actual
             const float* values = set_->Values(positions[i]) + first[i];
             clips[i].samples.assign(values, values + own[i]);
             clips[i].sample_rate = sample_rate_;
+            clips[i].original_sample_rate = sample_rate_;
+            clips[i].channels = 1;
+            clips[i].num_samples = static_cast<size_t>(own[i]);  // what the transforms read
+            clips[i].duration_seconds = static_cast<float>(own[i]) / static_cast<float>(sample_rate_);
             clips[i].valid = true;
             clips[i] = Augment(std::move(clips[i]), static_cast<int64_t>(indices[i]));
         }
