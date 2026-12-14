@@ -577,7 +577,15 @@ public:
     // Replace the graph with an edited copy of it (Neural Architecture
     // Search): unchanged nodes keep their id, place and group; new or retyped
     // nodes are built for their type and placed between their neighbours.
-    void ReplaceWithEditedGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
+    // `places`: where a new node goes (grid space, by its id in the edited
+    // copy) instead of between its neighbours. `what`: the action as the
+    // refusal names it ("... cannot apply the architecture").
+    void ReplaceWithEditedGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                const std::map<int, ImVec2>& places = {}, const char* what = "apply the architecture");
+    // The same at the start of the next frame: for a panel that is drawing one
+    // of the graph's nodes (Properties) and so cannot replace the graph now.
+    void ReplaceWithEditedGraphNextFrame(std::vector<MLNode> nodes, std::vector<NodeLink> links,
+                                         std::map<int, ImVec2> places, std::string what);
 
     // ID getters for pattern library to generate unique IDs
     int GetNextNodeId() const { return next_node_id_; }
@@ -1491,6 +1499,14 @@ private:
     // "+ Add a term" row was clicked
     std::map<int, int> task_term_selected_;
     int task_add_request_node_ = -1;
+    // ReplaceWithEditedGraphNextFrame: the graph to put in place when the next frame starts
+    struct PendingEditedGraph {
+        std::vector<MLNode> nodes;
+        std::vector<NodeLink> links;
+        std::map<int, ImVec2> places;
+        std::string what;
+    };
+    std::optional<PendingEditedGraph> pending_edited_graph_;
     ImVec2 knime_drag_offset_ = ImVec2(0, 0);
 
     // KNIME-style: Node description editing

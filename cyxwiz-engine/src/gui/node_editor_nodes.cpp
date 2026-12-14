@@ -391,8 +391,14 @@ std::map<int, int> NodeEditor::AddWithFreshIds(const std::vector<MLNode>& nodes,
     return node_ids;
 }
 
-void NodeEditor::ReplaceWithEditedGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
-    if (!CanReplaceGraph("apply the architecture")) return;
+void NodeEditor::ReplaceWithEditedGraphNextFrame(std::vector<MLNode> nodes, std::vector<NodeLink> links,
+                                                 std::map<int, ImVec2> places, std::string what) {
+    pending_edited_graph_ = PendingEditedGraph{std::move(nodes), std::move(links), std::move(places), std::move(what)};
+}
+
+void NodeEditor::ReplaceWithEditedGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                        const std::map<int, ImVec2>& places, const char* what) {
+    if (!CanReplaceGraph(what)) return;
     if (nodes.empty()) return;
     SaveUndoState();
     ClearValidationState();
@@ -424,10 +430,12 @@ void NodeEditor::ReplaceWithEditedGraph(const std::vector<MLNode>& nodes, const 
         for (size_t i = 0; i < std::min(node.outputs.size(), fresh.outputs.size()); ++i)
             pin_ids[node.outputs[i].id] = fresh.outputs[i].id;
         node_ids[node.id] = fresh.id;
-        // A retyped node stays where it was.
+        // A retyped node stays where it was; a new one may have been given its place.
         if (it != current.end()) {
             const auto was = cached_node_positions_.find(node.id);
             if (was != cached_node_positions_.end()) pending_positions_[fresh.id] = was->second;
+        } else if (const auto place = places.find(node.id); place != places.end()) {
+            pending_positions_[fresh.id] = place->second;
         }
         built.push_back(fresh.id);
         next.push_back(std::move(fresh));
@@ -506,8 +514,8 @@ void NodeEditor::ReplaceWithEditedGraph(const std::vector<MLNode>& nodes, const 
     links_ = std::move(next_links);
     RebuildPinLookup();
     SyncDataAfterSwap(before);
-    spdlog::info("Applied an edited architecture: {} nodes, {} links ({} new)", nodes_.size(), links_.size(),
-                 built.size());
+    spdlog::info("Replaced the graph with an edited copy ({}): {} nodes, {} links ({} new)", what, nodes_.size(),
+                 links_.size(), built.size());
 }
 
 // ===== Undo/Redo System =====

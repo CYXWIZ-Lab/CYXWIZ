@@ -354,6 +354,12 @@ void NodeEditor::Render() {
     if (!simulation_session_.IsActive()) simulation_plugins_.clear();
     ApplySubgraphRequest();
     ApplyStepAfterInsert();
+    if (pending_edited_graph_) {
+        // Asked for by a panel that was drawing one of the graph's nodes (ReplaceWithEditedGraphNextFrame)
+        const PendingEditedGraph edited = std::move(*pending_edited_graph_);
+        pending_edited_graph_.reset();
+        ReplaceWithEditedGraph(edited.nodes, edited.links, edited.places, edited.what.c_str());
+    }
 
     // The RL run, its dashboard and the policy playback are windows of their
     // own: they keep going and stay on screen with the Studio window closed.

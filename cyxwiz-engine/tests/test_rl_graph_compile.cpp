@@ -34,6 +34,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1285,6 +1286,50 @@ void CheckGraphTask() {
         Check(cyxwiz::rl_graph::ReadGraphTask(g.nodes, g.links, env, read, none) && read.node_ids[1] == task.rewards &&
                   cyxwiz::rl_graph::GraphTaskNode(read, env, 1) == task.rewards && cyxwiz::rl_graph::GraphTaskNode(read, env, -1) == id.env,
               "the task read from the graph remembers which node gave each group");
+    }
+    {
+        // A task document put into a graph (a task file opened as nodes): the Environment node alone
+        // gets a node for each group that has terms, wired in; read back it is the same task
+        Ids id;
+        TaskIds task;
+        Graph full = TaskPattern(id, task);
+        cyxwiz::rl_graph::GraphTask wanted;
+        cyxwiz::rl_graph::GraphTaskProblem none;
+        Check(cyxwiz::rl_graph::ReadGraphTask(full.nodes, full.links, full.At(id.env), wanted, none), "the pattern's task reads");
+        wanted.document.about = {{"name", "Hop"}};
+        Ids bare_id;
+        Graph bare = Pattern(bare_id);
+        bare.At(bare_id.env).parameters["environment"] = kGraphEnvironment;
+        const size_t nodes_before = bare.nodes.size();
+        const size_t links_before = bare.links.size();
+        cyxwiz::rl_graph::GraphTaskEdit edit;
+        Check(cyxwiz::rl_graph::WriteGraphTask(bare.nodes, bare.links, bare_id.env, wanted.document, edit),
+              "a task is written into a graph that has the Environment node only");
+        Check(bare.nodes.size() == nodes_before + 3 && bare.links.size() == links_before + 3 && edit.added[0] >= 0 &&
+                  edit.added[1] >= 0 && edit.added[2] >= 0 && edit.added[3] == -1 && edit.added[4] == -1,
+              "each group with terms gets a node, wired in; a group without terms gets none");
+        std::set<int> ids;
+        for (const auto& node : bare.nodes) ids.insert(node.id);
+        Check(ids.size() == bare.nodes.size(), "the new nodes have ids of their own");
+        cyxwiz::rl_graph::GraphTask back;
+        Check(cyxwiz::rl_graph::ReadGraphTask(bare.nodes, bare.links, bare.At(bare_id.env), back, none) &&
+                  rl::WriteTaskDocument(back.document) == rl::WriteTaskDocument(wanted.document) &&
+                  back.node_ids[1] == edit.added[1],
+              "read back from the graph it is the same task: " + none.message);
+        Check(Compile(bare).is_valid, "and the graph compiles with it:" + Issues(Compile(bare)));
+        // Written again over the nodes that are there: no new node; a group the document leaves
+        // empty keeps its node, with no terms
+        rl::TaskDocument fewer = wanted.document;
+        fewer.groups[2].clear();
+        fewer.groups[1][0].name = "ahead";
+        const size_t nodes_after = bare.nodes.size();
+        Check(cyxwiz::rl_graph::WriteGraphTask(bare.nodes, bare.links, bare_id.env, fewer, edit) &&
+                  bare.nodes.size() == nodes_after && edit.added[1] == -1 &&
+                  cyxwiz::rl_graph::ReadGraphTask(bare.nodes, bare.links, bare.At(bare_id.env), back, none) &&
+                  back.document.groups[1][0].name == "ahead" && back.document.groups[2].empty() && back.node_ids[2] >= 0,
+              "a second task goes onto the nodes that are there");
+        Check(!cyxwiz::rl_graph::WriteGraphTask(bare.nodes, bare.links, bare_id.p1, fewer, edit),
+              "a node that is no Environment takes no task");
     }
     for (const char* name : {"TaskObservations", "TaskRewards", "TaskEnds", "TaskStart", "TaskActions"})
         Check(gui::ResolveNodeTypeImportName(name).has_value(), std::string("a saved graph names the node ") + name);

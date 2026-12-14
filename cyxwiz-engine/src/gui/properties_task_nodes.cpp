@@ -7,6 +7,7 @@
 #include "ui_buttons.h"
 #include "ui_tokens.h"
 #include "ui_widgets.h"
+#include "../core/file_dialogs.h"
 #include "../core/rl_graph_task.h"
 #include "../core/rl_task_presentation.h"
 #include "../plugin/registries/plugin_panel_registry.h"
@@ -18,6 +19,7 @@
 #include <cfloat>
 #include <chrono>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -454,6 +456,96 @@ void WriteSettings(MLNode& environment, const std::vector<TaskSetting>& settings
     environment.parameters[cyxwiz::rl_graph::kTaskSettingsParam] = cyxwiz::rl::WriteTaskSettings(settings);
 }
 
+// The file's own name, for a message
+std::string FileName(const std::string& path) {
+    const size_t slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+// Where the task nodes a task file adds go: a column left of the Environment node, under the
+// task nodes that feed it already, each as tall as its rows
+std::map<int, ImVec2> PlacesForNewTaskNodes(const NodeEditor& editor, const MLNode& environment, const TaskView& view,
+                                            const cyxwiz::rl::TaskDocument& document,
+                                            const cyxwiz::rl_graph::GraphTaskEdit& edit) {
+    constexpr float kColumn = 380.0f;  // a task node is 300 wide
+    constexpr float kHeader = 30.0f, kRow = 24.0f, kBetween = 20.0f;
+    const auto& placed = editor.GetCachedNodePositions();
+    const auto at = placed.find(environment.id);
+    const ImVec2 origin = at == placed.end() ? ImVec2(0.0f, 0.0f) : at->second;
+    float y = origin.y - 40.0f;
+    for (int g = 0; g < cyxwiz::rl::kTaskGroupCount; ++g) {
+        const int wired = view.task.node_ids[static_cast<size_t>(g)];
+        const auto where = wired >= 0 ? placed.find(wired) : placed.end();
+        if (where == placed.end()) continue;
+        const float rows = static_cast<float>(view.task.document.groups[static_cast<size_t>(g)].size() + 1);
+        y = std::max(y, where->second.y + kHeader + kRow * rows + kBetween);
+    }
+    std::map<int, ImVec2> places;
+    for (int g = 0; g < cyxwiz::rl::kTaskGroupCount; ++g) {
+        const int added = edit.added[static_cast<size_t>(g)];
+        if (added < 0) continue;
+        places[added] = ImVec2(origin.x - kColumn, y);
+        y += kHeader + kRow * static_cast<float>(document.groups[static_cast<size_t>(g)].size() + 1) + kBetween;
+    }
+    return places;
+}
+
+// "Save as a task file..." and "Open a task file as nodes...": the task as one of the plugin's own
+// files, both ways. What the last of them said stays under the buttons.
+void RenderTaskFileButtons(const MLNode& environment, NodeEditor& editor, const TaskView& view) {
+    struct Said {
+        int node_id = -1;
+        bool ok = false;
+        std::string text;
+    };
+    static Said said;
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    const auto& tasks = cyxwiz::plugin::PluginTaskRegistry::Instance();
+    const std::string& extension = view.description.file_extension;
+    const cyxwiz::FileDialogs::FilterList filters{
+        {view.description.file_label.empty() ? std::string("Task file") : view.description.file_label,
+         extension.rfind('.', 0) == 0 ? extension.substr(1) : extension}};
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(1);
+    if (cyxwiz::ui::SecondaryButton("Save as a task file...", view.read, "The task cannot be read yet: see above")) {
+        if (auto picked = cyxwiz::FileDialogs::SaveFile("Save the task as a file", filters)) {
+            std::string file = *picked;
+            const bool has_extension = file.size() >= extension.size() &&
+                                       file.compare(file.size() - extension.size(), extension.size(), extension) == 0;
+            if (!has_extension) file += extension;
+            std::string error;
+            const bool ok = tasks.WriteFile(view.plugin_id, cyxwiz::rl::WriteTaskDocument(view.task.document), file, error);
+            said = {environment.id, ok, ok ? "Saved as " + FileName(file) + "." : error};
+        }
+    }
+    cyxwiz::ui::Tooltip("Writes the task as one of the plugin's task files: the plugin then offers it as an environment "
+                        "of its own");
+    Beside(cyxwiz::ui::ButtonWidth("Open a task file as nodes...", cyxwiz::ui::ButtonSize::Small));
+    if (cyxwiz::ui::SecondaryButton("Open a task file as nodes...")) {
+        if (const auto picked = cyxwiz::FileDialogs::OpenFile("Open a task file as nodes", filters)) {
+            std::string text, error;
+            cyxwiz::rl::TaskDocument document;
+            std::vector<MLNode> nodes = editor.GetNodes();
+            std::vector<NodeLink> links = editor.GetLinks();
+            cyxwiz::rl_graph::GraphTaskEdit edit;
+            if (!tasks.ReadFile(view.plugin_id, *picked, text, error)) {
+                said = {environment.id, false, error};
+            } else if (!cyxwiz::rl::ReadTaskDocument(text, document, error)) {
+                said = {environment.id, false, "The task in " + FileName(*picked) + " could not be read: " + error};
+            } else if (cyxwiz::rl_graph::WriteGraphTask(nodes, links, environment.id, document, edit)) {
+                editor.ReplaceWithEditedGraphNextFrame(std::move(nodes), std::move(links),
+                                                       PlacesForNewTaskNodes(editor, environment, view, document, edit),
+                                                       "open the task file");
+                said = {environment.id, true,
+                        "Opened " + FileName(*picked) + " as nodes. Undo brings back the task that was here."};
+            }
+        }
+    }
+    cyxwiz::ui::Tooltip("Puts a task file's terms onto the task nodes wired in here (adding the ones that are missing) "
+                        "and its model and settings onto this node");
+    if (said.node_id == environment.id) ColouredNote(said.text, said.ok ? t.text_dim : t.caution);
+}
+
 }  // namespace
 
 bool RenderTaskNode(MLNode& node, NodeEditor& editor) {
@@ -639,6 +731,7 @@ bool RenderTaskSections(MLNode& environment, NodeEditor& editor) {
             editor.FocusNode(shown_node);
         }
     }
+    if (view.described && !view.description.file_extension.empty()) RenderTaskFileButtons(environment, editor, view);
     if (!view.read) return edited;  // the settings below are part of what could not be read
 
     // ---- The task's own numbers, then its settings

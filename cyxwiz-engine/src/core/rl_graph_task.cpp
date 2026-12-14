@@ -1,6 +1,9 @@
 #include "rl_graph_task.h"
 
+#include "graph_node_factory.h"
 #include "rl_graph_presentation.h"
+
+#include <algorithm>
 
 namespace cyxwiz::rl_graph {
 
@@ -96,6 +99,63 @@ bool EnvironmentSettings(const std::vector<gui::MLNode>& nodes, const std::vecto
         return false;
     }
     settings[task_setting] = rl::WriteTaskDocument(task.document);
+    return true;
+}
+
+bool WriteGraphTask(std::vector<gui::MLNode>& nodes, std::vector<gui::NodeLink>& links, int environment_id,
+                    const rl::TaskDocument& document, GraphTaskEdit& edit) {
+    edit = {};
+    size_t at = nodes.size();
+    for (size_t i = 0; i < nodes.size(); ++i)
+        if (nodes[i].id == environment_id && nodes[i].type == gui::NodeType::RLEnvironment) at = i;
+    if (at == nodes.size()) return false;
+    {
+        gui::MLNode& environment = nodes[at];
+        environment.parameters[kTaskModelParam] = document.model;
+        environment.parameters[kTaskFieldsParam] = document.fields.empty() ? std::string() : rl::WriteTaskFields(document.fields);
+        environment.parameters[kTaskSettingsParam] =
+            document.settings.empty() ? std::string() : rl::WriteTaskSettings(document.settings);
+        environment.parameters[kTaskAboutParam] = rl::WriteTaskWords(document.about);
+    }
+    int next_node = 0, next_pin = 0, next_link = 0;
+    for (const auto& node : nodes) {
+        next_node = std::max(next_node, node.id + 1);
+        for (const auto& pin : node.inputs) next_pin = std::max(next_pin, pin.id + 1);
+        for (const auto& pin : node.outputs) next_pin = std::max(next_pin, pin.id + 1);
+    }
+    for (const auto& link : links) next_link = std::max(next_link, link.id + 1);
+    static const gui::NodeType kNodeTypes[rl::kTaskGroupCount] = {
+        gui::NodeType::TaskObservations, gui::NodeType::TaskRewards, gui::NodeType::TaskEnds, gui::NodeType::TaskStart,
+        gui::NodeType::TaskActions};
+    for (int g = 0; g < rl::kTaskGroupCount; ++g) {
+        const auto pin = static_cast<size_t>(g);
+        if (!IsTaskPin(nodes[at], pin)) continue;
+        const int pin_id = nodes[at].inputs[pin].id;
+        const auto& terms = document.groups[pin];
+        gui::MLNode* wired = nullptr;
+        for (const auto& link : links) {
+            if (link.to_node != environment_id || link.to_pin != pin_id) continue;
+            for (auto& node : nodes)
+                if (node.id == link.from_node && gui::TaskNodeGroup(node.type) == g) wired = &node;
+        }
+        if (wired) {
+            wired->parameters[kTaskTermsParam] = rl::WriteTaskTerms(terms);
+            continue;
+        }
+        if (terms.empty()) continue;
+        gui::MLNode added = gui::CreateGraphNode(kNodeTypes[g], rl::TaskGroupLabel(g), next_node, next_pin);
+        if (added.outputs.empty()) continue;
+        added.parameters[kTaskTermsParam] = rl::WriteTaskTerms(terms);
+        gui::NodeLink link{};
+        link.id = next_link++;
+        link.from_node = added.id;
+        link.from_pin = added.outputs.front().id;
+        link.to_node = environment_id;
+        link.to_pin = pin_id;
+        links.push_back(link);
+        edit.added[pin] = added.id;
+        nodes.push_back(std::move(added));  // may move the nodes: `at` is an index
+    }
     return true;
 }
 

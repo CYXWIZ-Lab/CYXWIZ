@@ -55,6 +55,22 @@ bool EnvironmentSettings(const std::vector<gui::MLNode>& nodes, const std::vecto
                          const gui::MLNode& environment, const std::string& task_setting,
                          std::map<std::string, std::string>& settings, GraphTaskProblem& problem);
 
+// What WriteGraphTask added: the new task node of each group, by its id in
+// the edited graph (-1: the group had its node already, or has no terms)
+struct GraphTaskEdit {
+    std::array<int, rl::kTaskGroupCount> added{{-1, -1, -1, -1, -1}};
+};
+
+// Puts `document` into the graph as the task of the Environment node
+// `environment_id` (a task file opened as nodes): its model, its own numbers,
+// its settings and its words go onto the Environment node, each group's terms
+// onto the task node wired into its pin. A group with terms and no node gets
+// a new node of its kind, wired in, with ids above every id in the graph. A
+// wired node whose group the document leaves empty stays, with no terms.
+// False when the graph has no such Environment node.
+bool WriteGraphTask(std::vector<gui::MLNode>& nodes, std::vector<gui::NodeLink>& links, int environment_id,
+                    const rl::TaskDocument& document, GraphTaskEdit& edit);
+
 // Whether a task node feeds this Environment node (any of its task pins)
 bool HasTaskNodes(const std::vector<gui::NodeLink>& links, const gui::MLNode& environment);
 
