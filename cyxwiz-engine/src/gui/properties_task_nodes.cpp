@@ -80,8 +80,8 @@ void WideLine(const std::string& text, const ImVec4& colour, const ImVec4* dot =
     const float wrap = std::max(60.0f, right - at.x - indent);
     const ImVec2 size = ImGui::CalcTextSize(text.c_str(), nullptr, false, wrap);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 window = ImGui::GetWindowPos();
-    dl->PushClipRect(window, ImVec2(window.x + ImGui::GetWindowSize().x, window.y + ImGui::GetWindowSize().y));
+    const properties_rows::RowClip clip = properties_rows::WideRowClip();
+    dl->PushClipRect(clip.min, clip.max);
     if (dot)
         dl->AddCircleFilled(ImVec2(at.x + 5.0f, at.y + ImGui::GetTextLineHeight() * 0.5f), 3.5f, cyxwiz::ui::ToU32(*dot));
     dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(at.x + indent, at.y), cyxwiz::ui::ToU32(colour), text.c_str(),
@@ -539,9 +539,10 @@ std::map<int, ImVec2> PlacesForTaskNodes(const NodeEditor& editor, const MLNode&
     for (size_t i = 0; i < wired.size(); ++i) {
         for (size_t above = 0; above < i; ++above) {
             const bool same_column = std::abs(wired[above].pos.x - wired[i].pos.x) < task_node_canvas::kWidth;
-            const float clear = wired[above].pos.y + wired[above].height + kBetween;
-            if (same_column && wired[i].pos.y < clear) {
-                wired[i].pos.y = clear;
+            // Only a node the one above now reaches into moves; two the user put close together stay
+            const float bottom = wired[above].pos.y + wired[above].height;
+            if (same_column && wired[i].pos.y < bottom) {
+                wired[i].pos.y = bottom + kBetween;
                 places[wired[i].id] = wired[i].pos;
             }
         }
@@ -593,8 +594,8 @@ void RenderTaskFileButtons(const MLNode& environment, NodeEditor& editor, const 
     ImGui::TableSetColumnIndex(1);
     const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
     ImGui::TableSetColumnIndex(0);
-    const ImVec2 window = ImGui::GetWindowPos();
-    ImGui::PushClipRect(window, ImVec2(window.x + ImGui::GetWindowSize().x, window.y + ImGui::GetWindowSize().y), false);
+    const properties_rows::RowClip clip = properties_rows::WideRowClip();
+    ImGui::PushClipRect(clip.min, clip.max, false);
     if (cyxwiz::ui::SecondaryButton("Save as a task file...", view.read, "The task cannot be read yet: see above")) {
         if (auto picked = cyxwiz::FileDialogs::SaveFile("Save the task as a file", filters)) {
             std::string file = *picked;

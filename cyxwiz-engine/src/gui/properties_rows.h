@@ -48,6 +48,14 @@ void Label(const char* label, bool required = false, const char* tooltip = nullp
 bool LabelWithReset(const char* label, bool required, const char* tooltip, const char* reset_tooltip, bool* drawn);
 // A muted note on its own full-width row (a hint under a setting).
 void Note(const char* text);
+// The clip for something a cell draws across the whole row: the panel's width,
+// the cell's own height range, so it is not drawn over the panel's title or
+// tabs when the row scrolls past the top.
+struct RowClip {
+    ImVec2 min;
+    ImVec2 max;
+};
+RowClip WideRowClip();
 // A heading row that starts a group of settings ("ROBUSTNESS (TRAINING)").
 void Section(const char* title);
 // Section() with an arrow that opens and closes it: returns the new open state
