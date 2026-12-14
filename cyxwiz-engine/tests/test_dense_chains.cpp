@@ -6,8 +6,9 @@
 //  - the chain planner (dense_chain_plan.h): chains of up to 8 Dense layers
 //    and their fused activations, cut at any other layer, at a slope or
 //    alpha that differs, where the provider declines a layer and at the
-//    8,000,000 rows x weights ceiling; a branched graph and a Dense layer
-//    over a sequence are not fused; nothing is planned on the CPU;
+//    fused kernels' size limit (the 8,000,000 rows x weights reference figure,
+//    or Verify's measure of the GPU, said as such); a branched graph and a
+//    Dense layer over a sequence are not fused; nothing is planned on the CPU;
 //  - the placement plan and Compile's forecast stamp the same chains
 //    (family dense_matmul, an experimental path: Strict + path starts above
 //    the ceiling, the record says why);
@@ -249,7 +250,7 @@ void TestPlanning(const cyxwiz::NeuralDeviceTarget& cuda) {
         const auto plan = cyxwiz::PlanDenseChains(config, cuda);
         Check(plan.chains.size() == 2 && plan.chains[0].layers == std::vector<size_t>{0, 1} &&
                   plan.chains[1].layers == std::vector<size_t>{2, 3, 4} && plan.chains[0].fused &&
-                  plan.chains[1].fused && plan.chains[0].work <= cyxwiz::kDenseChainCeilingWork,
+                  plan.chains[1].fused && plan.chains[0].work <= cyxwiz::kSupervisedChainReferenceWork,
               "the ceiling cuts the chain: " + Describe(plan));
         const auto big = cyxwiz::PlanDenseChains(Config(784, 128, {Dense(128), Layer(NodeType::ReLU), Dense(10)}), cuda);
         Check(big.chains.size() == 2 && !big.chains[0].fused &&
@@ -257,6 +258,45 @@ void TestPlanning(const cyxwiz::NeuralDeviceTarget& cuda) {
                   big.chains[0].detail.find("12,845,056 rows x weights") != std::string::npos &&
                   big.chains[1].fused && big.chains[1].layers == std::vector<size_t>{2},
               "a layer above the ceiling runs alone on ArrayFire, with why: " + Describe(big));
+    }
+    // The limit is the lookup's (fused_work_limit.h): the reference figure,
+    // said as such, until Verify measured the GPU; then the measure times the
+    // supervised chains' factor, said with the GPU and the day
+    {
+        const auto config = Config(784, 128, {Dense(128), Layer(NodeType::ReLU), Dense(10)});  // 12,845,056
+        const auto reference = cyxwiz::PlanDenseChains(config, cuda);
+        Check(!reference.chains.empty() && !reference.chains[0].fused &&
+                  reference.chains[0].detail ==
+                      "L0 is 12,845,056 rows x weights per call. The fused small-network kernels are faster up to "
+                      "8,000,000 rows x weights (a reference figure from a GTX 1050 Ti; Verify measures your GPU)",
+              "the reference figure's words: " + Describe(reference));
+        struct Restore {
+            ~Restore() { cyxwiz::SetMeasuredFusedSpeeds({}); }
+        } restore;
+        // A faster GPU's measure: the chain is under it, fused whole
+        const auto measure = [](double limit) {
+            return static_cast<std::uint64_t>(limit / cyxwiz::kSupervisedChainSpeedFactor);
+        };
+        cyxwiz::SetMeasuredFusedSpeeds({{cuda, measure(14e6), "NVIDIA GeForce Test GPU", "2026-12-11"}});
+        const auto faster = cyxwiz::PlanDenseChains(config, cuda);
+        Check(faster.chains.size() == 1 && faster.chains[0].fused,
+              "under a faster GPU's measured limit the chain is fused whole: " + Describe(faster));
+        // A slower GPU's: the first layer alone on ArrayFire, in the measure's words
+        cyxwiz::SetMeasuredFusedSpeeds({{cuda, measure(4e6), "NVIDIA GeForce Test GPU", "2026-12-11"}});
+        const auto slower = cyxwiz::PlanDenseChains(config, cuda);
+        const cyxwiz::FusedWorkLimit limit =
+            cyxwiz::FusedWorkLimitFor(cuda, cyxwiz::FusedWorkConsumer::SupervisedChains);
+        Check(limit.measured && !slower.chains.empty() && !slower.chains[0].fused &&
+                  slower.chains[0].reason == "dense_chain_above_ceiling" &&
+                  slower.chains[0].detail == "L0 is 12,845,056 rows x weights per call. On NVIDIA GeForce Test GPU, "
+                                             "the fused small-network kernels are faster up to " +
+                                                 cyxwiz::GroupedWork(limit.work) +
+                                                 " rows x weights (measured by Verify on 2026-12-11)",
+              "a slower GPU's measured limit, in its words: " + Describe(slower));
+        // Another device keeps the reference figure
+        const cyxwiz::NeuralDeviceTarget second{cuda.platform, cuda.device_id + 1};
+        Check(!cyxwiz::FusedWorkLimitFor(second, cyxwiz::FusedWorkConsumer::SupervisedChains).measured,
+              "another GPU keeps the reference figure");
     }
     // What the provider declines: a layer wider than 512 runs alone on ArrayFire
     {

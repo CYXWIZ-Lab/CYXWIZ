@@ -1623,6 +1623,83 @@ TEST_CASE("Compute path evidence round-trips through the evidence file, and olde
         }
     }
 
+    SECTION("the fused kernels' speed measure round-trips; an entry without one is not measured") {
+        cyxwiz::ComputePathEvidence evidence;
+        evidence.family = "fused_mlp";
+        evidence.provider_id = "cyxwiz.nvidia-cublas-cell";
+        evidence.result = cyxwiz::ComputePathEvidenceResult::Verified;
+        evidence.fused_speed.bound = "crossed";
+        evidence.fused_speed.faster_up_to = 9'123'456;
+        evidence.fused_speed.measure_ms = 612.5;
+        evidence.fused_speed.points = {{1'949'696, 0.41, 0.93}, {7'976'960, 0.88, 0.95}, {15'976'704, 1.6, 1.0}};
+        cyxwiz::ComputePathEvidence parsed;
+        std::string error;
+        REQUIRE(cyxwiz::ParseComputePathEvidenceJson(cyxwiz::ComputePathEvidenceJson(evidence), parsed, error));
+        CHECK(parsed.fused_speed.Measured());
+        CHECK(parsed.fused_speed.bound == "crossed");
+        CHECK(parsed.fused_speed.faster_up_to == 9'123'456u);
+        CHECK(parsed.fused_speed.measure_ms == Catch::Approx(612.5));
+        REQUIRE(parsed.fused_speed.points.size() == 3);
+        CHECK(parsed.fused_speed.points[1].work == 7'976'960u);
+        CHECK(parsed.fused_speed.points[1].fused_ms == Catch::Approx(0.88));
+        CHECK(parsed.fused_speed.points[2].arrayfire_ms == Catch::Approx(1.0));
+
+        // Through the evidence file, as Verify saves it
+        cyxwiz::RouteQualificationRecord record;
+        record.type = cyxwiz::DeviceType::CUDA;
+        record.device_id = 0;
+        record.operation_count = cyxwiz::kRouteQualificationOperationCount;
+        record.pass_count = record.operation_count;
+        record.certified = true;
+        record.compute_paths = {evidence};
+        cyxwiz::RouteQualificationSnapshot snapshot;
+        snapshot.matrix_id = cyxwiz::kRouteQualificationMatrixId;
+        snapshot.pack_id = "test-pack";
+        snapshot.routes = {record};
+        const auto path = root / "fused-speed.json";
+        REQUIRE(cyxwiz::SaveRouteQualificationSnapshotAtomic(path, snapshot, error));
+        cyxwiz::ClearRouteQualificationSnapshot();
+        const auto loaded = cyxwiz::LoadAndInstallRouteQualificationSnapshot(path);
+        INFO(loaded.message);
+        REQUIRE(loaded.loaded);
+        const auto installed = cyxwiz::GetRouteQualificationSnapshot();
+        REQUIRE(installed.has_value());
+        REQUIRE(installed->routes.front().compute_paths.size() == 1);
+        CHECK(installed->routes.front().compute_paths.front().fused_speed.faster_up_to == 9'123'456u);
+        CHECK(installed->routes.front().compute_paths.front().fused_speed.points.size() == 3);
+
+        // Evidence written before the measure existed: no key, or null
+        REQUIRE(cyxwiz::ParseComputePathEvidenceJson(
+            R"({"family":"fused_mlp","provider_id":"cyxwiz.nvidia-cublas-cell","result":"verified"})", parsed, error));
+        CHECK(parsed.fused_speed.Empty());
+        CHECK_FALSE(parsed.fused_speed.Measured());
+        REQUIRE(cyxwiz::ParseComputePathEvidenceJson(
+            R"({"family":"fused_mlp","provider_id":"cyxwiz.nvidia-cublas-cell","result":"verified","fused_speed":null})",
+            parsed, error));
+        CHECK(parsed.fused_speed.Empty());
+        // An entry with nothing measured writes no key
+        cyxwiz::ComputePathEvidence plain;
+        plain.family = "recurrent";
+        plain.provider_id = "cyxwiz.nvidia-cublas-cell";
+        CHECK(cyxwiz::ComputePathEvidenceJson(plain).find("fused_speed") == std::string::npos);
+        // A measure that could not be taken keeps why
+        cyxwiz::ComputePathEvidence unmeasured = evidence;
+        unmeasured.fused_speed = {};
+        unmeasured.fused_speed.bound = "none";
+        unmeasured.fused_speed.note = "not measured: the device ran out of memory";
+        REQUIRE(cyxwiz::ParseComputePathEvidenceJson(cyxwiz::ComputePathEvidenceJson(unmeasured), parsed, error));
+        CHECK_FALSE(parsed.fused_speed.Measured());
+        CHECK(parsed.fused_speed.note == "not measured: the device ran out of memory");
+        // A malformed measure rejects the entry, as other malformed fields do
+        CHECK_FALSE(cyxwiz::ParseComputePathEvidenceJson(
+            R"({"family":"fused_mlp","provider_id":"p","fused_speed":{"faster_up_to":-5}})", parsed, error));
+        CHECK_FALSE(cyxwiz::ParseComputePathEvidenceJson(
+            R"({"family":"fused_mlp","provider_id":"p","fused_speed":{"points":[{"work":1,"fused_ms":-1}]}})", parsed,
+            error));
+        CHECK_FALSE(cyxwiz::ParseComputePathEvidenceJson(
+            R"({"family":"fused_mlp","provider_id":"p","fused_speed":[1,2]})", parsed, error));
+    }
+
     SECTION("compute_paths that is not a list rejects the file, as other malformed fields do") {
         const auto path = root / "malformed.json";
         std::ofstream(path) << R"({"schema":1,"matrix_id":"m","routes":[{"backend":"cpu","device_id":0,

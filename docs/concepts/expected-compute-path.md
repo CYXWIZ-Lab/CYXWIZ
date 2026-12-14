@@ -121,17 +121,19 @@ What counts as a part that should run on the provider:
   the Adam step did not run on the provider and why.
 - A model's Dense layers on CUDA (chains of them fused on the NVIDIA
   provider) are an experimental path: a chain the provider does not run
-  (above 8,000,000 rows x weights per call, a layer wider than the provider
+  (above the size the fused kernels are faster for on the GPU, which Verify
+  measures, 8,000,000 rows x weights per call until it has; a layer wider than the provider
   takes, a branched graph's Dense layers) runs on ArrayFire, the record says
   why, and the run is never refused for it. Reinforcement learning networks
   that are not a chain of Dense layers and activations (with a Layer Norm or
   a Dropout) are such Dense layers too: they run on ArrayFire layer by
   layer, under every policy, and are not refused.
-- Reinforcement learning networks on CUDA whose largest call is above
-  20,000,000 rows x weights per network, where ArrayFire was measured
-  faster than the fused kernels, run on ArrayFire by design: the run is not
-  refused, and its record says "as expected", naming the networks and their
-  size (`dense_chain_above_ceiling`).
+- Reinforcement learning networks on CUDA whose largest call is above the
+  size the fused kernels are faster for on the GPU (which Verify measures;
+  20,000,000 rows x weights per network until it has), where ArrayFire is
+  faster, run on ArrayFire by design: the run is not refused, and its
+  record says "as expected", naming the networks, their size and the figure
+  used, measured or reference (`dense_chain_above_ceiling`).
 - A layer whose shapes are only known during the run is not judged before
   it: the run starts, and its record says at the end whether the layer ran
   on the provider.

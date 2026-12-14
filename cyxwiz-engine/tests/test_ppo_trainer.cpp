@@ -387,17 +387,18 @@ void CheckSizeLimitPlans() {
     const RLTrainingConfiguration graph = CartPolePlanConfig(config, 8);
     const NeuralDeviceTarget target = CaptureCurrentNeuralDeviceTarget();
     const ExecutionDeviceContext context = CaptureCurrentExecutionDeviceContext(ExecutionPolicy::StrictPath);
-    rl::SetFusedNetworkLimitForTesting(1140000);
+    SetFusedWorkLimitForTesting(FusedWorkConsumer::RlNetworks, 1140000);
     const auto outcome = Train("cyxwiz.builtin:CartPole-v1", 8, config, 1e9f, 3);
     const rl_device::NetworkForecast forecast = ForecastRLNetworks(graph, target.platform, target.device_id);
     const ExecutionPlacementPlan plan = BuildRLExecutionPlacementPlan(graph, context);
-    rl::ResetFusedNetworkLimitForTesting();
+    ResetFusedWorkLimitsForTesting();
     Check(outcome.ok && outcome.updates.size() == 2, "a run above the size limit trains: " + outcome.error);
     if (outcome.updates.empty()) return;
     const auto& last = outcome.updates.back();
     std::printf("size limit 1,140,000: %s\n", last.compute_path.c_str());
-    const std::string words = "policy network: 1,146,880 rows x weights per call, above the limit of 1,140,000 under "
-                              "which the fused small-network kernels are faster than ArrayFire";
+    const std::string words = "policy network: 1,146,880 rows x weights per call. The fused small-network kernels are "
+                              "faster up to 1,140,000 rows x weights (a reference figure from a GTX 1050 Ti; Verify "
+                              "measures your GPU)";
     Check(outcome.updates.front().compute_path.rfind("ArrayFire operations (" + words + ")", 0) == 0 &&
               last.compute_path.rfind("ArrayFire operations (" + words + ")", 0) == 0,
           "from the first update on, the networks are on ArrayFire in the limit's words: " + last.compute_path);
