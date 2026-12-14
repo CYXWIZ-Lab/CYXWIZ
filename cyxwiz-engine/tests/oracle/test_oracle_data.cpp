@@ -1590,7 +1590,7 @@ void RunAudio() {
     // frames; per clip, each clip's own; the padding 0 after both.
     const json& normalize = f.at("normalize");
     for (const std::string statistics : {"per_bin", "per_clip"}) {
-        cyxwiz::AudioDatasetBatcher reader(entry, preprocessing, f.at("batch_size").get<int>(), SplitOf(f), true, 0,
+        cyxwiz::AudioDatasetBatcher reader(entry, preprocessing, f.at("batch_size").get<int>(), SplitOf(f), true,
                                            kLoaderSeed);
         cyxwiz::RoleTransform transform = cyxwiz::test::ClassIndexTargets();
         transform.normalize = true;

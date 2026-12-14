@@ -466,9 +466,9 @@ void TestAudioBatcher(const fs::path& root) {
     // A dataset wired as the whole validation part (0 / 1 / 0): every clip
     // is validation, none trains.
     const cyxwiz::SampleSplitSettings whole_val{0.0f, 1.0f, 0.0f, false, 23};
-    cyxwiz::AudioDatasetBatcher wired(entry, preprocessing, 2, whole_val, true, 0, 1);
+    cyxwiz::AudioDatasetBatcher wired(entry, preprocessing, 2, whole_val, true, 1);
     wired.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
-    cyxwiz::AudioDatasetBatcher wired_other(entry, preprocessing, 2, whole_val, true, 0, 77);
+    cyxwiz::AudioDatasetBatcher wired_other(entry, preprocessing, 2, whole_val, true, 77);
     wired_other.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     CheckThreeParts(wired, wired_other, 4, 0, 4, 0, "AudioDatasetBatcher wired as validation");
 
@@ -479,7 +479,7 @@ void TestAudioBatcher(const fs::path& root) {
     augmented.noise_level = 0.5f;
     const cyxwiz::SampleSplitSettings halves{0.5f, 0.5f, 0.0f, false, 23};
     const auto read_part = [&](const cyxwiz::AudioPreprocessingConfig& config, cyxwiz::BatcherPhase phase) {
-        cyxwiz::AudioDatasetBatcher reader(entry, config, 4, halves, false, 0, 23);
+        cyxwiz::AudioDatasetBatcher reader(entry, config, 4, halves, false, 23);
         reader.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         reader.SetPhase(phase);
         reader.Reset();
@@ -496,7 +496,7 @@ void TestAudioBatcher(const fs::path& root) {
     // Clips by number (TOFIX178 6.0b, Local Debug's picked sample): a clip as
     // validation reads it, even from a training clip of an augmented graph,
     // with its part.
-    cyxwiz::AudioDatasetBatcher picker(entry, augmented, 4, halves, false, 0, 23);
+    cyxwiz::AudioDatasetBatcher picker(entry, augmented, 4, halves, false, 23);
     picker.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     const auto& val_part = picker.Part(cyxwiz::BatcherPhase::Val);
     Check(!val_part.empty(), "the audio split has a validation clip");

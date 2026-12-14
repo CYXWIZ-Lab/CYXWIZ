@@ -173,7 +173,7 @@ std::vector<float> Direct(const Entry& entry, const cyxwiz::PreparedAudioSpec& s
         recording.sample_rate == spec.sample_rate
             ? window.first
             : static_cast<int64_t>(static_cast<double>(window.first) * recording.sample_rate / spec.sample_rate);
-    const AudioData clip = AudioProcessing::ReadAudio(entry.folder_path / cyxwiz::PathFromText(recording.path), first_frame,
+    const cyxwiz::AudioData clip = cyxwiz::AudioProcessing::ReadAudio(entry.folder_path / cyxwiz::PathFromText(recording.path), first_frame,
                                                       whole ? 0 : window.samples, spec.sample_rate);
     if (!clip.valid) throw std::runtime_error("cannot read " + recording.path);
     int64_t own = cyxwiz::audio::ResampledLength(static_cast<int64_t>(clip.samples.size()), clip.sample_rate, spec.sample_rate);
