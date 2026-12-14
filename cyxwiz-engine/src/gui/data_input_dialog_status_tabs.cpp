@@ -38,7 +38,7 @@ void DataInputDialog::RenderMemoryTab() {
             } else if (loaded_backend_ == 4) {
                 ImGui::TextColored(t.success, "Lazy-loaded");
                 ImGui::SameLine();
-                ImGui::TextDisabled("- decoded for every batch; nothing is held");
+                ImGui::TextDisabled("- prepared once with its features into cache/audio when training starts");
             } else if (loaded_memory_is_estimate_) {
                 ImGui::TextColored(t.success, "Lazy-loaded");
                 ImGui::SameLine();

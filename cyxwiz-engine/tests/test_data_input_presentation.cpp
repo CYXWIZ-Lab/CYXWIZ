@@ -109,7 +109,7 @@ void CheckLoaded() {
     audio.rows = 400;
     audio.classes = 10;
     audio.backend = Backend::AudioFolder;
-    Check(BuildStrip(audio).facts.size() == 2 && BuildStrip(audio).note == "decoded for every batch; nothing is held",
+    Check(BuildStrip(audio).facts.size() == 2 && BuildStrip(audio).note == "prepared once with its features into cache/audio when training starts",
           "audio: clips and classes, " + BuildStrip(audio).note);
     audio.left_out = 2;
     s = BuildStrip(audio);

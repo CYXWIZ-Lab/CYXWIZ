@@ -29,23 +29,23 @@ what a cache held is made again when it is needed (slower once).
 | Streamed preparations (this project) | The output of preparing data kept on disk, written again each run | 30 days, 10 GB |
 | Prepared datasets (this project) | Training data after its preparation steps | 32 entries, 10 GB |
 | Saved query answers (this project) | Data Studio and dashboard query results | 512 MB |
+| Prepared audio (this project) | The recordings of audio Data Inputs, checked and prepared once with their features (see [Train on audio](../user-guide/training/audio.md#prepared-once-read-by-every-run)) | 30 days, 10 GB |
 
 Each cache shows what it holds, its folder and **Show in Explorer**; its
 size and number of files; its limit; and **Clear...**, which asks first. A
-file a loaded dataset reads stays.
+file a loaded dataset reads, or a prepared audio set a run reads, stays.
 
 When a project opens, the Engine applies the 30-day / 10 GB rule to that
-project's two folders. The temporary cache gets the same rule when the
+project's folders. The temporary cache gets the same rule when the
 Engine starts. **Tools > Monitoring > Clear Caches...** lists the caches
 with their sizes and clears the ones you tick.
 
-Two folders of the project's `cache` are not in the list. They follow the 30-day /
-10 GB rule too, applied when something is added; delete the folder to clear one:
+One folder of the project's `cache` is not in the list. It follows the 30-day /
+10 GB rule too, applied when something is added; delete the folder to clear it:
 
 | Folder | What it holds |
 | --- | --- |
 | `cache/images` | Image sets decoded at the Resize size (see [Image transforms](../reference/nodes/categories/preprocessing.md#image-transforms)) |
-| `cache/audio` | What each recording of an audio Data Input holds, so applying the same files again decodes none (see [Train on audio](../user-guide/training/audio.md)) |
 
 Example (an MNIST project): Prepared inputs holds 1 file of 3 MB.
 **Clear...**, then **Clear**, shows "Cleared 3 MB (1 file)." The next Apply

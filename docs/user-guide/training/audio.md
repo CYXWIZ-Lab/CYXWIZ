@@ -249,11 +249,38 @@ A checkpoint of an audio run from an Engine that did not record this cannot be
 used: train again. Neither can one from an Engine that scaled every clip
 without a node: the message names it ("an older Engine").
 
-## Decode faster
+## Prepared once, read by every run
 
-Recordings are decoded for every batch, on the CPU. Set **num_workers** on the Data
-Loader to use that many threads for it; they are kept for the whole run.
-The batches are the same whatever the number.
+When training starts, every recording is decoded once and the feature node's
+features are computed from it on the run's device, in parts. The Console
+counts them ("Preparing audio: 2400 of 11704 recordings") and **Stop** ends
+the preparation. The result is kept in the project's `cache/audio` as one
+file, the prepared audio set.
+
+The next run reads the set and decodes nothing ("Reading the 11704 prepared
+recordings from ..."), as long as the recordings, the clip mode and length,
+every setting of the feature node and the device are the same. **Run Test**,
+**Local Debug**, a warm start, a resumed run and the **Per bin** statistics
+read the same set. Change one of these, and the next run prepares a new set.
+
+What the set holds depends on the clip mode:
+
+| Mode | The set holds | Each batch |
+| --- | --- | --- |
+| **Head**, **Centre**, **Whole clip** | Each clip's features | Takes its clips' features |
+| **Random (Train)** | Every recording whole, at the sample rate | Cuts its windows and computes their features |
+| Any mode with an **Audio Augmentation** | Every recording whole, at the sample rate | Cuts, changes and computes each clip |
+
+The set stays in the device's memory for the run when it fits a quarter of
+it (on the CPU, a quarter of the **Data budget** in **Preferences**).
+Otherwise each batch is read from the file. The batches are the same either
+way. **num_workers** on the Data Loader does not change audio runs: the
+preparation decodes on every CPU core.
+
+A file in `cache/audio` that is damaged or cut short is not read: the Console
+says why and the set is prepared again. To free the space, clear **Prepared
+audio (this project)** in **Preferences > Storage**. The set a run is reading
+stays.
 
 ## If something goes wrong
 

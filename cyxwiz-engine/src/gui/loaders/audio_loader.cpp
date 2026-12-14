@@ -100,7 +100,7 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                 state->backend      = 4;
                 state->rows         = static_cast<int64_t>(final_entry.num_samples);
                 state->cols         = 1;
-                state->bytes        = 0;  // decoded for every batch
+                state->bytes        = 0;  // prepared into cache/audio when training starts
                 state->num_classes  = final_entry.num_classes;
                 state->message      = "Loaded " + cyxwiz::PathText(entry.folder_path.filename()) +
                     " (" + LoadedText(final_entry) + ")";
@@ -142,7 +142,7 @@ bool AudioLoader::RestoreFromRegistry(const std::string& name,
     out.rows    = static_cast<int64_t>(entry->num_samples);
     out.classes = static_cast<int64_t>(entry->num_classes);
     out.cols    = 1;
-    out.bytes   = 0;  // decoded for every batch
+    out.bytes   = 0;  // prepared into cache/audio when training starts
     out.backend = 4;
     out.memory_is_estimate = false;
     out.status_message = "Loaded " + name + " (" + LoadedText(*entry) + ")";

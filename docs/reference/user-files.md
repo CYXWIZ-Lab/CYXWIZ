@@ -57,12 +57,14 @@ On Linux, `XDG_STATE_HOME` and `XDG_CACHE_HOME` replace `~/.local/state` and
 | `python/pycache/` | Caches | An installed Engine's compiled Python bytecode: of its own Python and of every Python it starts (the Python check, new environments, a project's environment, pip) |
 | `cloud/` | Caches | Cached CyxCloud dataset files |
 | `no-project/` | Caches | What a run writes when no project is open: `artifacts/`, `checkpoints/`, `prepared/` (prepared data) |
+| `cyxwiz/audio/` | The temporary folder | Audio recordings checked and prepared with their features when no project is open (a project keeps them in its `cache/audio`) |
 | `cyxwiz/exports/` | The temporary folder | Files an export node writes when no project is open (`no-project/exports/` in Caches if there is no temporary folder) |
 | `.cyxwiz/menagerie/`, `.cyxwiz/imported/` | Your home folder (`%USERPROFILE%` on Windows) | The MuJoCo add-on: downloaded Menagerie models and models imported from a URL |
 
 With a project open, runs write into the project folder (`artifacts/`,
-`checkpoints/`, the prepared-data cache). The project's own caches are
-described in [Disk caches](../concepts/disk-caches.md).
+`checkpoints/`, the prepared-data cache, and the prepared audio sets in
+`cache/audio`). The project's own caches are described in
+[Disk caches](../concepts/disk-caches.md).
 
 On Linux the per-user installation folder (`~/.local/share/cyxwiz`) is never
 used for your files: uninstalling removes it.
