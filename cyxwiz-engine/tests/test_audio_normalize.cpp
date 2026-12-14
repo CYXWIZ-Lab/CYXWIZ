@@ -157,20 +157,21 @@ void TestTrainNotValidation(const fs::path& root) {
     }
     const Entry val_changed = WriteSet(root / "val_changed", 1.0f, val_name);
     const Entry train_changed = WriteSet(root / "train_changed", 1.0f, train_name);
+    // The batchers are held: a reference into a temporary's statistics
+    // dangles once the statement ends (it read freed memory on Linux).
+    const auto again_batcher = Batcher(base, "per_bin");
+    const auto val_batcher = Batcher(val_changed, "per_bin");
+    const auto train_batcher = Batcher(train_changed, "per_bin");
     const auto& s = *reference->BinStatistics();
-    const auto& v = *Batcher(val_changed, "per_bin")->BinStatistics();
-    const auto& t = *Batcher(train_changed, "per_bin")->BinStatistics();
-    // Within float32 rounding, not bit for bit: on the Linux CPU build the
-    // two readings differed although the same Train clips were read (the
-    // amount is printed). A changed Train clip moves them by far more.
-    double unchanged = 0.0;  // the largest relative move
-    for (size_t b = 0; b < s.mean.size() && b < v.mean.size() && b < s.std.size() && b < v.std.size(); ++b) {
-        unchanged = std::max(unchanged, std::fabs(s.mean[b] - v.mean[b]) / std::max(1.0, std::fabs(v.mean[b])));
-        unchanged = std::max(unchanged, std::fabs(s.std[b] - v.std[b]) / std::max(1.0, std::fabs(v.std[b])));
-    }
-    std::cout << "    a Validation clip changed: the statistics moved by " << unchanged << " (relative)\n";
-    Check(s.mean.size() == v.mean.size() && s.std.size() == v.std.size() && unchanged < 1e-5,
-          "another Validation clip (" + val_name + ") leaves them as they were");
+    const auto& again = *again_batcher->BinStatistics();
+    const auto& v = *val_batcher->BinStatistics();
+    const auto& t = *train_batcher->BinStatistics();
+    // A fresh run on the same files fits the same statistics (the same Train
+    // rows in the same order, the same chunks), as replay needs.
+    Check(s.mean == again.mean && s.std == again.std && s.frames == again.frames,
+          "the same files read again give them bit for bit");
+    Check(s.mean == v.mean && s.std == v.std && s.frames == v.frames,
+          "another Validation clip (" + val_name + ") leaves them as they were, bit for bit");
     Check(Largest(s.mean, t.mean) > 1e-3, "another Train clip (" + train_name + ") moves them");
     size_t real = 0;
     for (const size_t i : reference->Part(cyxwiz::BatcherPhase::Train))
