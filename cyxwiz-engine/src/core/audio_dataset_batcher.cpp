@@ -326,7 +326,7 @@ af::array AudioDatasetBatcher::GatherRows(const std::vector<size_t>& positions, 
     const af::array at = af::tile(af::moddims(af::array(clips, first.data()), 1, 1, clips), static_cast<unsigned>(bins),
                                   static_cast<unsigned>(frames)) +
                          af::range(shape, 1, s32) * static_cast<int>(bins) + af::range(shape, 0, s32);
-    const af::array taken = af::lookup(resident_->values, af::flat(af::select(mask > 0.0f, at, 0)));
+    const af::array taken = af::lookup(resident_->values, af::flat(af::select(mask > 0.0f, at, 0.0)));
     return af::moddims(taken, shape) * mask;
 }
 
