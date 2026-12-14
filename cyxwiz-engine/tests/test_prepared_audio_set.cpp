@@ -282,6 +282,17 @@ void TestStoreIsTheClips(const fs::path& root, Entry entry) {
     const std::string device = cyxwiz::PreparedAudioDeviceId();
     Check(cyxwiz::PreparedAudioSetKey(entry, random, device) == cyxwiz::PreparedAudioSetKey(entry, other, device),
           "Random windows of any length and any features read one waveform set");
+    {
+        entry.clip_mode = cyxwiz::AudioClipMode::Head;
+        cyxwiz::AudioPreprocessingConfig noisy = Mel();
+        noisy.has_augmentation = true;
+        noisy.noise_level = 0.05f;
+        auto augmented = Batcher(entry, noisy);
+        const auto batch = augmented->GetNextBatch();
+        Check(augmented->PreparedSet() && augmented->PreparedSet()->Kind() == cyxwiz::PreparedAudioKind::Waveform &&
+                  batch.size == 5 && batch.data.Shape() == std::vector<size_t>({5, augmented->FeatureShape().frames, kMels}),
+              "an augmented run reads the waveform set and computes each batch's features");
+    }
     entry.clip_mode = cyxwiz::AudioClipMode::Head;
     auto head = SpecOf(entry, Mel());
     auto wider = head;
