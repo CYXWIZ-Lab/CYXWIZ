@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cctype>
 #include <map>
@@ -506,25 +507,46 @@ std::string FileName(const std::string& path) {
     return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
-// Where the task nodes a task file adds go: a column left of the Environment node, under the
-// task nodes that feed it already, each as tall as its rows
-std::map<int, ImVec2> PlacesForNewTaskNodes(const NodeEditor& editor, const MLNode& environment, const TaskView& view,
-                                            const cyxwiz::rl::TaskDocument& document,
-                                            const cyxwiz::rl_graph::GraphTaskEdit& edit) {
+// Where the task nodes go once a task file is on them. The nodes a file adds go in a column left of
+// the Environment node, under the task nodes that feed it already. A node that is there keeps its
+// place, unless a node above it in its column now has more rows and would cover it: it then moves
+// down, clear of that node.
+std::map<int, ImVec2> PlacesForTaskNodes(const NodeEditor& editor, const MLNode& environment, const TaskView& view,
+                                         const cyxwiz::rl::TaskDocument& document,
+                                         const cyxwiz::rl_graph::GraphTaskEdit& edit) {
     constexpr float kColumn = task_node_canvas::kWidth + 80.0f;
     constexpr float kBetween = 20.0f;
     const auto& placed = editor.GetCachedNodePositions();
     const auto at = placed.find(environment.id);
     const ImVec2 origin = at == placed.end() ? ImVec2(0.0f, 0.0f) : at->second;
-    float y = origin.y - 40.0f;
-    for (int g = 0; g < cyxwiz::rl::kTaskGroupCount; ++g) {
-        const int wired = view.task.node_ids[static_cast<size_t>(g)];
-        const auto where = wired >= 0 ? placed.find(wired) : placed.end();
-        if (where == placed.end()) continue;
-        y = std::max(y, where->second.y + task_node_canvas::HeightOf(view.task.document.groups[static_cast<size_t>(g)].size()) +
-                            kBetween);
-    }
     std::map<int, ImVec2> places;
+
+    // The nodes wired in already, from the top down, each as tall as the file's terms make it
+    struct Wired {
+        int id;
+        ImVec2 pos;
+        float height;
+    };
+    std::vector<Wired> wired;
+    for (int g = 0; g < cyxwiz::rl::kTaskGroupCount; ++g) {
+        const int id = view.task.node_ids[static_cast<size_t>(g)];
+        const auto where = id >= 0 ? placed.find(id) : placed.end();
+        if (where == placed.end()) continue;
+        wired.push_back({id, where->second, task_node_canvas::HeightOf(document.groups[static_cast<size_t>(g)].size())});
+    }
+    std::sort(wired.begin(), wired.end(), [](const Wired& a, const Wired& b) { return a.pos.y < b.pos.y; });
+    float y = origin.y - 40.0f;
+    for (size_t i = 0; i < wired.size(); ++i) {
+        for (size_t above = 0; above < i; ++above) {
+            const bool same_column = std::abs(wired[above].pos.x - wired[i].pos.x) < task_node_canvas::kWidth;
+            const float clear = wired[above].pos.y + wired[above].height + kBetween;
+            if (same_column && wired[i].pos.y < clear) {
+                wired[i].pos.y = clear;
+                places[wired[i].id] = wired[i].pos;
+            }
+        }
+        y = std::max(y, wired[i].pos.y + wired[i].height + kBetween);
+    }
     for (int g = 0; g < cyxwiz::rl::kTaskGroupCount; ++g) {
         const int added = edit.added[static_cast<size_t>(g)];
         if (added < 0) continue;
@@ -603,7 +625,7 @@ void RenderTaskFileButtons(const MLNode& environment, NodeEditor& editor, const 
                 say(false, "The task in " + FileName(*picked) + " could not be put onto this node.");
             } else {
                 editor.ReplaceWithEditedGraphNextFrame(std::move(nodes), std::move(links),
-                                                       PlacesForNewTaskNodes(editor, environment, view, document, edit),
+                                                       PlacesForTaskNodes(editor, environment, view, document, edit),
                                                        "open the task file");
                 say(true, "Opened " + FileName(*picked) + " as nodes. Undo brings back the task that was here.");
             }

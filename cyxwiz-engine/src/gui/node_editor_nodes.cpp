@@ -425,6 +425,8 @@ void NodeEditor::ReplaceWithEditedGraph(const std::vector<MLNode>& nodes, const 
             node_ids[node.id] = node.id;
             for (const auto& pin : node.inputs) pin_ids[pin.id] = pin.id;
             for (const auto& pin : node.outputs) pin_ids[pin.id] = pin.id;
+            // It stays where it is, unless the edit gave it a place (a node that grew moves the ones under it)
+            if (const auto place = places.find(node.id); place != places.end()) pending_positions_[node.id] = place->second;
             continue;
         }
         MLNode fresh = CreateNode(node.type, node.name);

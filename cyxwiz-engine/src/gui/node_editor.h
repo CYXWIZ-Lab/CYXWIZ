@@ -582,8 +582,9 @@ public:
     // Replace the graph with an edited copy of it (Neural Architecture
     // Search): unchanged nodes keep their id, place and group; new or retyped
     // nodes are built for their type and placed between their neighbours.
-    // `places`: where a new node goes (grid space, by its id in the edited
-    // copy) instead of between its neighbours. `what`: the action as the
+    // `places`: where a node goes (grid space, by its id in the edited copy):
+    // a new one instead of between its neighbours, a kept one instead of
+    // where it is. `what`: the action as the
     // refusal names it ("... cannot apply the architecture").
     void ReplaceWithEditedGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
                                 const std::map<int, ImVec2>& places = {}, const char* what = "apply the architecture");
