@@ -320,7 +320,7 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
         rows.push_back({"Gives", "The same shape as its input."});
         rows.push_back({"Runs on", "The run's training device, on every batch."});
         rows.push_back({"Runs in", runs_in});
-        rows.push_back({"Checked against", audio ? "PyTorch: the mean and std over the real frames only (masked), float64"
+        rows.push_back({"Matches", audio ? "PyTorch: the mean and std over the real frames only (masked), float64"
                                                  : "PyTorch: the same formula"});
         return rows;
     }
@@ -366,11 +366,15 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
                                "every batch."});
     rows.push_back({"Runs in", std::string(runs_in) + ". Not in a pipeline run or a code export (the exported model "
                                                       "reads the features)."});
-    rows.push_back({"Checked against",
-                    feature.feature_type == AudioFeatureType::Spectrogram ? "torchaudio Spectrogram (+ AmplitudeToDB), clip by clip"
-                    : feature.feature_type == AudioFeatureType::MelSpectrogram
-                        ? "torchaudio MelSpectrogram + AmplitudeToDB, clip by clip"
-                        : "torchaudio MFCC, clip by clip"});
+    // "Matches": the oracle the features are tested against ("Checked
+    // against" did not fit the facts table's label column).
+    rows.push_back({"Matches",
+                    std::string(feature.feature_type == AudioFeatureType::Spectrogram      ? "torchaudio Spectrogram"
+                                : feature.feature_type == AudioFeatureType::MelSpectrogram ? "torchaudio MelSpectrogram"
+                                                                                           : "torchaudio MFCC") +
+                        (feature.feature_type == AudioFeatureType::MFCC
+                             ? ", clip by clip"
+                             : " and its scale (AmplitudeToDB or the natural log), clip by clip")});
     return rows;
 }
 

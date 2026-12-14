@@ -130,6 +130,7 @@ void TestWhatItDoes() {
           "a Mel Spectrogram: " + value(rows, "Computes"));
     Check(Has(value(rows, "Runs in"), "Not in a pipeline run or a code export"),
           "it says where it does not run: " + value(rows, "Runs in"));
+    Check(Has(value(rows, "Matches"), "torchaudio MelSpectrogram and its scale"), "its oracle: " + value(rows, "Matches"));
     cyxwiz::TrainingConfiguration compiled;
     compiled.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
     compiled.audio_preprocessing = Mel();
@@ -153,7 +154,7 @@ void TestWhatItDoes() {
     const auto norm = view::WhatItDoes(normalize, nullptr);
     Check(Has(value(norm, "Computes"), "fitted on the Train clips' real frames") &&
               Has(value(norm, "Computes"), "padding after each clip's own frames is 0") &&
-              Has(value(norm, "Checked against"), "masked"),
+              Has(value(norm, "Matches"), "masked"),
           "Normalize per bin: " + value(norm, "Computes"));
     gui::MLNode dense;
     dense.type = gui::NodeType::Dense;
