@@ -241,7 +241,8 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
         // Its label policy is made from the Train part, as training made it; a
         // wired Test set reads the trained run's (with none kept, the one made
         // from the training clips' Train part).
-        [audio_entry](TrainingConfiguration& config, int batch_size, const TrainedRun* trained) {
+        [audio_entry](TrainingConfiguration& config, int batch_size, const TrainedRun* trained,
+                      const std::function<bool()>& stopped) {
             if (!config.audio_preprocessing.has_feature_node)
                 throw std::runtime_error(std::string("[") + errors::Compiler::AudioFeaturesMissing + "] " +
                                          kAudioFeaturesMissingMessage);
@@ -275,8 +276,9 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             ApplyAudioInputShape(batcher->FeatureShape(), config);
             // The prepared audio set, made or opened here on the testing
             // thread's device: the one the training run read when it ran on
-            // this device with these settings.
-            batcher->PrepareData();
+            // this device with these settings. The test's Stop ends a first
+            // preparation (no file is left).
+            batcher->PrepareData(stopped);
             // The statistics the model trained with (its run's, or its
             // checkpoint's), never fitted on the clips tested.
             batcher->PrepareFittedSteps(trained ? trained->config.fitted_steps : config.fitted_steps, false);

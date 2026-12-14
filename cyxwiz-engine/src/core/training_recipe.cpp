@@ -121,7 +121,8 @@ TestRoleBatcher SequenceTestRole(SequenceArrowBatcherBuildResult&& built, bool w
 }
 
 TestRoleBuilder ArrowTestRole(std::shared_ptr<ArrowDataset> dataset, std::string label_column, TestDatasetScope scope) {
-    return [dataset, label_column, scope](TrainingConfiguration& config, int batch_size, const TrainedRun* trained) {
+    return [dataset, label_column, scope](TrainingConfiguration& config, int batch_size, const TrainedRun* trained,
+                                          const std::function<bool()>& /*stopped*/) {
         if (!dataset) throw std::runtime_error("the test table is missing");
         const bool whole = scope == TestDatasetScope::EntireProvidedDataset;
         const TrainingConfiguration build = whole ? WholeTableConfig(config) : config;
@@ -138,7 +139,8 @@ TestRoleBuilder ArrowTestRole(std::shared_ptr<ArrowDataset> dataset, std::string
 
 TestRoleBuilder ParquetTestRole(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column,
                                 TestDatasetScope scope) {
-    return [dataset, label_column, scope](TrainingConfiguration& config, int batch_size, const TrainedRun* trained) {
+    return [dataset, label_column, scope](TrainingConfiguration& config, int batch_size, const TrainedRun* trained,
+                                          const std::function<bool()>& /*stopped*/) {
         if (!dataset) throw std::runtime_error("the test file is missing");
         const bool whole = scope == TestDatasetScope::EntireProvidedDataset;
         const TrainingConfiguration build = whole ? WholeTableConfig(config) : config;
@@ -234,9 +236,10 @@ TrainingRecipe MakeTrainingRecipe(
     };
     if (make_test) {
         recipe.make_test = [make_test = std::move(make_test)](TrainingConfiguration& config, int batch_size,
-                                                              const TrainedRun* trained) {
+                                                              const TrainedRun* trained,
+                                                              const std::function<bool()>& stopped) {
             NormalizeTrainingNumWorkers(config);
-            return make_test(config, batch_size, trained);
+            return make_test(config, batch_size, trained, stopped);
         };
     }
     return recipe;
@@ -287,7 +290,7 @@ TrainingRecipe ResolvedBatchersTrainingRecipe(ResolvedBatchersBuilder build, std
         },
         // Its label policy comes from the Train rows, as training made it; Run
         // Test compares it with the trained run's.
-        [build](TrainingConfiguration& config, int batch_size, const TrainedRun*) {
+        [build](TrainingConfiguration& config, int batch_size, const TrainedRun*, const std::function<bool()>&) {
             RoleBatchers batchers;
             std::string error;
             if (!build(config, batch_size, batchers, error)) throw std::runtime_error(error);

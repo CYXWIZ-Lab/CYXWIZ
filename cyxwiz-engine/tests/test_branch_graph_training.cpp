@@ -291,7 +291,8 @@ void CheckTestRunsGraphModel(const std::string& name, const cyxwiz::TrainingConf
     const size_t rows = out_shape.front();
     const size_t width = expected.NumElements() / rows;
     const float* out = expected.ReadData<float>();
-    cyxwiz::TestRoleBuilder source = [input, out_shape](cyxwiz::TrainingConfiguration&, int, const cyxwiz::TrainedRun*) {
+    cyxwiz::TestRoleBuilder source = [input, out_shape](cyxwiz::TrainingConfiguration&, int, const cyxwiz::TrainedRun*,
+                                                        const std::function<bool()>&) {
         cyxwiz::TestRoleBatcher role;
         role.rows = std::make_shared<OneBatch>(input, cyxwiz::Tensor::Zeros(out_shape));
         return role;

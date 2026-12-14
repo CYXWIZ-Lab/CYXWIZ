@@ -322,7 +322,23 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     // The run's test role, built here on the testing thread as a training
     // run builds its batchers (TOFIX242 2.3e); it may finish the
     // configuration (input size, audio features) before the model is read.
-    TestRoleBatcher role = test_role_(config_, batch_size, trained_ ? &*trained_ : nullptr);
+    // A Stop while it prepares the data (an audio set's first preparation)
+    // ends the test as stopped, not failed.
+    TestRoleBatcher role;
+    try {
+        role = test_role_(config_, batch_size, trained_ ? &*trained_ : nullptr, [this] { return ShouldStop(); });
+    } catch (const std::exception&) {
+        if (!ShouldStop()) throw;
+        UpdateMetrics([](TestingMetrics& m) {
+            m.is_testing = false;
+            m.is_complete = false;
+            m.status_message = "Testing stopped while the data was being prepared";
+        });
+        is_testing_.store(false);
+        spdlog::info("TestExecutor: stopped while the data was being prepared");
+        if (complete_cb) complete_cb(GetMetrics());
+        return;
+    }
     row_file_ = role.row_file;
     labels_ = TestLabels(role);
     class_names_ = !role.class_names.empty() ? role.class_names

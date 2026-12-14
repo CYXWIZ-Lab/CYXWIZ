@@ -76,10 +76,12 @@ struct TestRoleBatcher {
 // `trained`: the run that trained the model (null: not kept); data read
 // whole as the Test set (a table given as Test, a wired Test image or audio
 // set) has no Train rows of its own and reads its classes through the
-// trained run's policy. Throws std::runtime_error with the reason when there
-// is no test part.
-using TestRoleBuilder =
-    std::function<TestRoleBatcher(TrainingConfiguration& config, int batch_size, const TrainedRun* trained)>;
+// trained run's policy. `stopped`: the test's Stop; a builder that prepares
+// its data first (an audio set's prepared recordings) checks it and throws when
+// it answers yes. Throws std::runtime_error with the reason when there is no
+// test part.
+using TestRoleBuilder = std::function<TestRoleBatcher(TrainingConfiguration& config, int batch_size,
+                                                      const TrainedRun* trained, const std::function<bool()>& stopped)>;
 
 struct TrainingRecipe {
     std::string task_name = "Training Model";

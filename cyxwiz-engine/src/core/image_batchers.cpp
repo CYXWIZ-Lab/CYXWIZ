@@ -61,7 +61,8 @@ SampleSplitSettings ImageSplitOf(const TrainingConfiguration& run) {
 }
 
 TestRoleBuilder ImageTestRole(DataRegistry::ImageDatasetEntry training_images) {
-    return [training_images](TrainingConfiguration& config, int batch_size, const TrainedRun* trained) {
+    return [training_images](TrainingConfiguration& config, int batch_size, const TrainedRun* trained,
+                             const std::function<bool()>& /*stopped*/) {
         // A Test image dataset wired to the Data Split is read whole, as the
         // run's test part; otherwise the split's test part of the training images.
         const DatasetSourceRef& wired = config.dataset_roles.test;

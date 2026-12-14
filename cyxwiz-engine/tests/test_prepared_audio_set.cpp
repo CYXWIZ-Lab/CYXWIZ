@@ -489,6 +489,23 @@ void TestStop(const fs::path& root) {
           "Stop during the preparation cancels the run (" + trained.metrics.terminal_status + " " + trained.error + ")");
     Check(log.Lines().Count("Preparing audio:") >= 1 && FilesIn(cache, ".arrow") == 0 && FilesIn(cache, ".tmp") == 0,
           "after the preparation began, and no set or temporary file is left");
+
+    // Run Test's first preparation (no run made the set): its Stop ends it too.
+    cyxwiz::SetProjectCacheRoot(root / "project_stop_test");
+    const fs::path test_cache = root / "project_stop_test" / "cache" / "audio";
+    cyxwiz::TestExecutor tester(config, cyxwiz::AudioTrainingRecipe(entry).make_test);
+    const size_t preparing = log.Lines().Count("Preparing audio:");
+    log.Lines().on_line = [&](const std::string& line) {
+        if (Has(line, "Preparing audio:")) tester.Stop();
+    };
+    tester.Test(4);
+    log.Lines().on_line = nullptr;
+    const cyxwiz::TestingMetrics tested = tester.GetMetrics();
+    Check(log.Lines().Count("Preparing audio:") > preparing && !tested.is_complete &&
+              Has(tested.status_message, "stopped while the data was being prepared"),
+          "Stop during Run Test's preparation ends the test as stopped (" + tested.status_message + ")");
+    Check(FilesIn(test_cache, ".arrow") == 0 && FilesIn(test_cache, ".tmp") == 0,
+          "and leaves no set or temporary file (" + std::to_string(FilesIn(test_cache, ".arrow")) + " sets)");
     cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("audio_stop");
 }
 
