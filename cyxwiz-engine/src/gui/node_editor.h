@@ -379,6 +379,13 @@ public:
     const std::map<int, ImVec2>& GetCachedNodePositions() const { return cached_node_positions_; }
     int GetSelectedNodeId() const { return selected_node_id_; }
     int GetSelectedNodeCount() const { return static_cast<int>(selected_node_ids_.size()); }
+    // A task node's term that Properties shows: the row picked on the node
+    // (0 until one is picked). SelectTaskTerm also selects the node.
+    int SelectedTaskTerm(int node_id) const;
+    void SelectTaskTerm(int node_id, int term);
+    // "+ Add a term" was clicked on this task node since the last call
+    // (Properties then opens its list of kinds)
+    bool TakeTaskAddRequest(int node_id);
     // A node to configure by id (e.g. the Properties panel opening another
     // node's dialog); nullptr when it no longer exists.
     MLNode* GetNodeForConfiguration(int node_id) { return FindNodeById(node_id); }
@@ -1480,6 +1487,10 @@ private:
 
     // KNIME-style node dragging (icon-only drag to avoid pin-drag moving the node)
     int dragging_knime_node_id_ = -1;
+    // Task nodes: the term picked on each (by node id), and the node whose
+    // "+ Add a term" row was clicked
+    std::map<int, int> task_term_selected_;
+    int task_add_request_node_ = -1;
     ImVec2 knime_drag_offset_ = ImVec2(0, 0);
 
     // KNIME-style: Node description editing

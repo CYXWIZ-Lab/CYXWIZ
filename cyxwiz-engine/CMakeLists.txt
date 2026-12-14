@@ -487,6 +487,8 @@ set(ENGINE_SOURCES
     src/gui/node_editor_validation.cpp
     src/gui/tensor_shape_inference_contract.cpp
     src/gui/node_editor_skip.cpp
+    src/gui/node_editor_task_nodes.cpp
+    src/gui/rl_task_view.cpp
     src/gui/node_editor_add_search.cpp
     src/gui/node_editor_icons.cpp
     src/gui/node_documentation.cpp
@@ -512,6 +514,7 @@ set(ENGINE_SOURCES
     src/gui/sql_workbench_guided.cpp
     src/gui/properties_contract.cpp
     src/gui/properties_node_editors.cpp
+    src/gui/properties_task_nodes.cpp
     src/gui/properties_plugin_node_editors.cpp
     src/gui/properties_extension_node.cpp
     src/gui/properties_parameter_rules.cpp
