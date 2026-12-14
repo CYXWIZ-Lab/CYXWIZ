@@ -23,7 +23,7 @@ Engine's guard; the batchers never give one). Each case stores the input, the
 lengths (none: every step is real), the output, a fixed upstream gradient and
 dL/dx, all computed in float64.
 
-    D:/dev/tools/oracle-venv/Scripts/python generate_sequence_pool_fixtures.py
+    python generate_sequence_pool_fixtures.py      (in an environment with torch)
 """
 
 import json

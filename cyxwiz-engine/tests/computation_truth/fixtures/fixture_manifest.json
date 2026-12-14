@@ -358,7 +358,7 @@
   "sequence_pool_pytorch.json": {
    "fixture_sha256": "4c2d17189c4743f123c82b41cc3c053d55253d0e64f8379bbb2f86d44d5efddb",
    "generator": "reference/generate_sequence_pool_fixtures.py",
-   "generator_sha256": "04aa20307e07fbf3ac68c2bb783ef5575161f4e1611212ea40dbbb2cdf560ffb"
+   "generator_sha256": "ed5fc230e922cedf2e6f67688693e64349037268b43c2ef8c13d41a450686459"
   },
   "signal_scipy.json": {
    "fixture_sha256": "31e9e202168a7bce8d864143aaa88344b68f3838ed3c2d6debadc3f09ad44a7c",
