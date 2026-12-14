@@ -313,9 +313,19 @@ void TestSecondRunDecodesNothing(const fs::path& root, const Entry& entry) {
     const std::vector<float> batches = Pass(*first);
     Check(first->DecodedRecordings() == entry.manifest->UsableRows().size(),
           "the first run decodes each recording once (" + std::to_string(first->DecodedRecordings()) + ")");
-    first->PrepareFittedSteps({}, true);
-    Check(first->DecodedRecordings() == entry.manifest->UsableRows().size(), "its per-bin fit decodes nothing more");
     first.reset();
+    {
+        // A per-bin Normalize's fit, from a batcher that prepared nothing yet:
+        // it reads the set.
+        auto fitting = Batcher(entry, Mel());
+        cyxwiz::RoleTransform transform = cyxwiz::test::ClassIndexTargets();
+        transform.normalize = true;
+        transform.statistics = "per_bin";
+        fitting->SetRoleTransform(transform);
+        const auto steps = fitting->PrepareFittedSteps({}, true);
+        Check(steps.size() == 1 && fitting->BinStatistics().has_value() && fitting->DecodedRecordings() == 0,
+              "the per-bin fit reads the set and decodes nothing (" + std::to_string(fitting->DecodedRecordings()) + ")");
+    }
 
     const fs::path file = entry.folder_path / cyxwiz::PathFromText(entry.manifest->rows[1].path);
     const auto stamp = fs::last_write_time(file);
