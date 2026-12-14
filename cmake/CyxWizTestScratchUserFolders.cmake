@@ -13,6 +13,7 @@
 
 set(CYXWIZ_SCRATCH_TEST_TOOLS
     cyxwiz-tests
+    cyxwiz-bench-audio-data
     cyxwiz-bench-out-of-core
     cyxwiz-bench-training-data
     cyxwiz-bench-training-loop
