@@ -60,7 +60,7 @@ Environment node, so the lists you see are that plugin's.
    up or down or removes it.
 7. Select the **Environment** node again and read the **Task** section. Its
    first line is the plugin's answer. When the task fits its model, the
-   graph compiles and **Train** is available. Otherwise the line names the
+   graph compiles and training can start. Otherwise the line names the
    term and what is wrong with it; **Show the term** selects that row.
 
 ## Numbers and task settings

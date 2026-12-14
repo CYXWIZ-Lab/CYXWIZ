@@ -8,7 +8,6 @@
 #include "node_editor.h"
 #include "../core/rl/replay_buffer.h"
 #include "../core/rl_graph_presentation.h"
-#include "../core/rl_graph_task.h"
 #include "../plugin/builtin/classic_control_environments.h"
 #include "../plugin/plugin_manager.h"
 #include "../plugin/registries/plugin_environment_registry.h"

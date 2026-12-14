@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <chrono>
+#include <cstdint>
 #include <cctype>
 #include <map>
 #include <string>
@@ -118,7 +119,7 @@ void DetailLine(const std::string& text) {
 
 std::string SettingLabel(const TaskSetting& setting) { return setting.label.empty() ? setting.key : setting.label; }
 
-// The number field every task number uses: typed, shown as it was typed (ten significant digits)
+// The number field every task number uses: typed, ten significant digits shown
 bool TypedNumber(const char* id, double* value, float width, const TaskSetting* bounds = nullptr) {
     cyxwiz::ui::NumberFieldOptions options;
     options.format = "%.10g";
@@ -265,6 +266,7 @@ bool FieldEditor(const model::FieldRow& row, TaskValue& value, const std::vector
                 // under the field until it is typed in again, not dropped without a word
                 static ImGuiID refused_field = 0;
                 static std::string refused_text;
+                static std::chrono::steady_clock::time_point refused_at;
                 const ImGuiID field = ImGui::GetID("##numbers");
                 std::string text = value.kind == TaskValue::Kind::Numbers ? NumbersText(value.numbers) : std::string();
                 if (cyxwiz::ui::TextField("##numbers", &text, 0.0f, "Numbers with commas between them")) {
@@ -276,8 +278,12 @@ bool FieldEditor(const model::FieldRow& row, TaskValue& value, const std::vector
                     } else {
                         refused_field = field;
                         refused_text = text;
+                        refused_at = std::chrono::steady_clock::now();
                     }
                 }
+                // For a while: the field's id is its place (node, term, key), which another term can take
+                if (refused_field == field && std::chrono::steady_clock::now() - refused_at > std::chrono::seconds(12))
+                    refused_field = 0;
                 if (refused_field == field)
                     Wrapped(t.caution, "\"" + refused_text + "\" is not numbers with commas between them: the value is as it was.");
             }
@@ -543,13 +549,14 @@ bool EndsWith(const std::string& file, const std::string& dotted) {
 void RenderTaskFileButtons(const MLNode& environment, NodeEditor& editor, const TaskView& view) {
     struct Said {
         int node_id = -1;
+        uint64_t graph = 0;  // the editor's graph: another graph's node may have the same id
         bool ok = false;
         std::string text;
         std::chrono::steady_clock::time_point at{};
     };
     static Said said;
     const auto say = [&](bool ok, std::string text) {
-        said = {environment.id, ok, std::move(text), std::chrono::steady_clock::now()};
+        said = {environment.id, editor.GraphGeneration(), ok, std::move(text), std::chrono::steady_clock::now()};
     };
     const auto& t = cyxwiz::ui::CurrentTokens();
     const auto& tasks = cyxwiz::plugin::PluginTaskRegistry::Instance();
@@ -558,8 +565,14 @@ void RenderTaskFileButtons(const MLNode& environment, NodeEditor& editor, const 
     const std::string dotted = given.rfind('.', 0) == 0 ? given : "." + given;
     const cyxwiz::FileDialogs::FilterList filters{
         {view.description.file_label.empty() ? std::string("Task file") : view.description.file_label, dotted.substr(1)}};
+    // The two buttons across the whole row (the editor column alone cuts the longer one off in a
+    // narrow panel), the second under the first when the row is too short for both
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(1);
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    ImGui::TableSetColumnIndex(0);
+    const ImVec2 window = ImGui::GetWindowPos();
+    ImGui::PushClipRect(window, ImVec2(window.x + ImGui::GetWindowSize().x, window.y + ImGui::GetWindowSize().y), false);
     if (cyxwiz::ui::SecondaryButton("Save as a task file...", view.read, "The task cannot be read yet: see above")) {
         if (auto picked = cyxwiz::FileDialogs::SaveFile("Save the task as a file", filters)) {
             std::string file = *picked;
@@ -570,7 +583,9 @@ void RenderTaskFileButtons(const MLNode& environment, NodeEditor& editor, const 
         }
     }
     cyxwiz::ui::Tooltip("Writes the task as one of the plugin's task files, for the plugin to read as a task of its own");
-    Beside(cyxwiz::ui::ButtonWidth("Open a task file as nodes...", cyxwiz::ui::ButtonSize::Small));
+    ImGui::SameLine(0.0f, kGap);
+    if (ImGui::GetCursorScreenPos().x + cyxwiz::ui::ButtonWidth("Open a task file as nodes...", cyxwiz::ui::ButtonSize::Small) > right)
+        ImGui::NewLine();
     // The graph is replaced when the next frame starts: refused here, with the reason, when it could not be
     const std::string blocked = editor.GetGraphReplacementBlockReason();
     if (cyxwiz::ui::SecondaryButton("Open a task file as nodes...", blocked.empty(), blocked.c_str())) {
@@ -596,8 +611,9 @@ void RenderTaskFileButtons(const MLNode& environment, NodeEditor& editor, const 
     }
     cyxwiz::ui::Tooltip("Puts a task file's terms onto the task nodes wired in here (adding the ones that are missing) "
                         "and its model and settings onto this node");
+    ImGui::PopClipRect();
     const bool lapsed = said.ok && std::chrono::steady_clock::now() - said.at > std::chrono::seconds(12);
-    if (said.node_id == environment.id && !lapsed) ColouredNote(said.text, said.ok ? t.text_dim : t.caution);
+    if (said.node_id == environment.id && said.graph == editor.GraphGeneration() && !lapsed) WideLine(said.text, said.ok ? t.text_dim : t.caution);
 }
 
 }  // namespace
@@ -627,7 +643,10 @@ bool RenderTaskNode(MLNode& node, NodeEditor& editor) {
     const auto* description = view.Description();
     const bool in_task = view.read && view.task.node_ids[static_cast<size_t>(group)] == node.id;
     const std::string pin = cyxwiz::rl::TaskGroupLabel(group);
-    if (!description) {
+    if (view.environment_id >= 0 && !view.environment_known) {
+        Wrapped(t.text_dim, "The environment picked on the Environment node is not on this PC (its plugin is not "
+                            "loaded), so these terms cannot be checked.");
+    } else if (!description) {
         Wrapped(t.text_dim, cyxwiz::plugin::PluginTaskRegistry::Instance().GetCount() == 0
                                 ? "No loaded plugin offers task terms, so a term's kind cannot be picked: load one in "
                                   "Plugin Manager."
@@ -636,9 +655,6 @@ bool RenderTaskNode(MLNode& node, NodeEditor& editor) {
     } else if (view.environment_id < 0) {
         Wrapped(t.text_dim, "Wire Terms into the " + pin + " pin of an Environment node: the terms are checked against "
                             "the task's model there.");
-    } else if (!view.environment_known) {
-        Wrapped(t.text_dim, "The environment picked on the Environment node is not on this PC (its plugin is not "
-                            "loaded), so these terms cannot be checked.");
     } else if (!view.takes_task) {
         Wrapped(t.text_dim, "The environment picked on the Environment node has a task of its own, so these terms are "
                             "not used. Pick an environment there that takes its task from the graph.");

@@ -150,6 +150,8 @@ const TaskView& TaskViewOf(const std::vector<MLNode>& nodes, const std::vector<N
     std::string signature;
     const auto& tasks = cyxwiz::plugin::PluginTaskRegistry::Instance();
     Add(signature, std::to_string(tasks.Changes()));  // a plugin loaded, unloaded or loaded again
+    // And one that offers environments but no tasks: which environment is known follows it
+    Add(signature, std::to_string(cyxwiz::plugin::PluginEnvironmentRegistry::Instance().GetCount()));
     if (environment) {
         Add(signature, Param(*environment, "environment"));
         Add(signature, Param(*environment, cyxwiz::rl_graph::kTaskModelParam));

@@ -268,9 +268,14 @@ bool SectionToggle(const char* title, bool open) {
     cyxwiz::ui::FontScope font(cyxwiz::ui::Font::Medium);
     ImGui::PushStyleColor(ImGuiCol_Text, t.text_dim);
     ImGui::SetNextItemOpen(open, ImGuiCond_Always);
+    // The row spans the columns, but ImGui keeps the title inside the label column: drawn with the
+    // panel as its clip, as Section() draws its title, so a long heading is not cut
+    const ImVec2 window = ImGui::GetWindowPos();
+    ImGui::PushClipRect(window, ImVec2(window.x + ImGui::GetWindowSize().x, window.y + ImGui::GetWindowSize().y), false);
     const bool now = ImGui::TreeNodeEx(upper.c_str(), ImGuiTreeNodeFlags_NoTreePushOnOpen |
                                                           ImGuiTreeNodeFlags_NoAutoOpenOnLog |
                                                           ImGuiTreeNodeFlags_SpanAllColumns);
+    ImGui::PopClipRect();
     ImGui::PopStyleColor();
     return now;
 }

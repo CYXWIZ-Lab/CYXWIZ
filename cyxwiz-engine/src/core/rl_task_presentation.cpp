@@ -282,7 +282,7 @@ std::vector<ModelChoice> ModelChoices(const std::vector<plugin::PluginTaskModel>
 
 TaskStatus BuildTaskStatus(const std::string& engine_problem, int engine_group, int engine_term,
                            const PluginTaskCheck* check, const std::string& plugin_error) {
-    static const char* const kStaysOff = "Train stays off until the task fits.";
+    static const char* const kStaysOff = "Training does not start until the task fits.";
     TaskStatus status;
     if (!engine_problem.empty()) {
         status.message = engine_problem;

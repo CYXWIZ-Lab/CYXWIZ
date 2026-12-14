@@ -120,7 +120,7 @@ void CheckNumbers() {
           "a number is written as it would be typed, and reads back as itself: " + NumberText(0.1 + 0.2));
     Check(NumberText(100000) == "100000" && NumberText(1000000) == "1000000" && NumberText(0.0001) == "0.0001" &&
               NumberText(-250000.5) == "-250000.5" && NumberText(1e15) == "1e+15" && NumberText(1e-7) == "1e-07",
-          "in plain digits up to a million million and down to a millionth: " + NumberText(100000) + " " +
+          "in plain digits from a millionth up to fifteen digits: " + NumberText(100000) + " " +
               NumberText(0.0001) + " " + NumberText(1e15) + " " + NumberText(1e-7));
     double value = 0.0;
     Check(rl_task::ReadNumber(" 0.25 ", value) && value == 0.25 && rl_task::ReadNumber("+3", value) && value == 3.0 &&
@@ -332,11 +332,11 @@ void CheckEnvironmentSection() {
     check.advice = "A term names a body by the name it has in the model file.";
     status = rl_task::BuildTaskStatus("", -1, -1, &check, "");
     Check(!status.fits && status.message == check.message &&
-              status.advice == "Train stays off until the task fits. A term names a body by the name it has in the model file." &&
+              status.advice == "Training does not start until the task fits. A term names a body by the name it has in the model file." &&
               status.group == 1 && status.term == 0,
           "a task that does not fit: the reason, what follows, and the term to show");
     check.advice.clear();
-    Check(rl_task::BuildTaskStatus("", -1, -1, &check, "").advice == "Train stays off until the task fits.", "without the plugin's advice");
+    Check(rl_task::BuildTaskStatus("", -1, -1, &check, "").advice == "Training does not start until the task fits.", "without the plugin's advice");
     status = rl_task::BuildTaskStatus("Reward 2 has no name.", 1, 1, &check, "");
     Check(!status.fits && status.message == "Reward 2 has no name." && status.group == 1 && status.term == 1,
           "what the Engine saw first is said before the plugin's check");
@@ -349,6 +349,15 @@ void CheckEnvironmentSection() {
               fields[0].value == TaskValue::Number(500) && fields[0].now.empty() && fields[1].value == TaskValue::Setting("frame_skip", 1.0) &&
               fields[1].now == "10 now." && fields[1].default_text == "1",
           "the task's own numbers in the plugin's order, typed or from a setting");
+    {   // A product that is not exact in binary is said as it would be typed
+        auto inexact = walk;
+        for (auto& setting : inexact.settings)
+            if (setting.key == "frame_skip") setting.value = 0.1;
+        for (auto& field : inexact.fields)
+            if (field.second.kind == TaskValue::Kind::Setting) field.second = TaskValue::Setting("frame_skip", 3.0);
+        const auto rows = rl_task::FieldRows(described, inexact);
+        Check(rows.size() == 2 && rows[1].now == "0.3 now.", "0.1 times 3 comes to 0.3: " + (rows.size() == 2 ? rows[1].now : std::string()));
+    }
     walk.fields.clear();
     Check(rl_task::FieldRows(described, walk)[0].value.kind == TaskValue::Kind::None, "a number not given shows its default");
 

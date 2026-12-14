@@ -4850,7 +4850,7 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         "The environment's own settings come from its plugin. An environment that takes its task from the graph "
         "(a plugin offers it) is put together from task nodes: wire Observations, Rewards, Ends, Start and Actions "
         "nodes into the five task pins and pick the model they are about; Properties says whether the task fits "
-        "the model, and Train stays off until it does. Any other environment ignores the task pins.",
+        "the model, and training does not start until it does. Any other environment ignores the task pins.",
         "Environment -> Dense -> Tanh -> Dense -> Tanh -> Policy Head -> PPO",
         {{"Observations", PinType::Task, false,
           "From an Observations node: what the policy observes. Only an environment that takes its task from the "

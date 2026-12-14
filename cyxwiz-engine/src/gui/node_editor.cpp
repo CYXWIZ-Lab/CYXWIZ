@@ -2086,6 +2086,7 @@ void NodeEditor::RenderNodes() {
                 ImNodes::SelectNode(node.id);
                 selected_node_id_ = node.id;
                 // A task node's row: Properties shows that term; "+ Add a term" opens its list of kinds
+                task_add_pressed_node_ = -1;  // a press whose node was gone when the button came up
                 if (task_body) {
                     const int row = task_node_canvas::RowAt(icon_pos, *task_body, ImGui::GetMousePos());
                     if (row >= 0) {
