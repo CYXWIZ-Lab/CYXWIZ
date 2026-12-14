@@ -2232,10 +2232,6 @@ PYBIND11_MODULE(pycyxwiz, m) {
                     py::arg("audio"), py::arg("config") = cyxwiz::MFCCConfig{})
         .def_static("add_noise", &cyxwiz::AudioProcessing::AddNoise,
                     py::arg("audio"), py::arg("snr_db") = 20.0f, py::arg("seed") = 42u)
-        .def_static("time_stretch", &cyxwiz::AudioProcessing::TimeStretch,
-                    py::arg("audio"), py::arg("rate") = 1.0f)
-        .def_static("pitch_shift", &cyxwiz::AudioProcessing::PitchShift,
-                    py::arg("audio"), py::arg("semitones") = 0.0f)
         .def_static("resample", &cyxwiz::AudioProcessing::Resample,
                     py::arg("audio"), py::arg("target_sr"))
         .def_static("normalize", &cyxwiz::AudioProcessing::Normalize,

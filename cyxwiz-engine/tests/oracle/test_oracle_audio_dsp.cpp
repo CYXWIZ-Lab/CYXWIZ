@@ -516,18 +516,93 @@ int Run() {
             uniforms_match = uniforms_match && audio::CounterUniform(u64_of(uniforms.at("key")), u64_of(uniforms.at("indices").at(i))) ==
                                                    uniforms.at("values").at(i).get<float>();
         Expect(uniforms_match, "CounterUniform gives numpy's uniforms bit for bit");
+        // The device's: the same u64 hash in ArrayFire (wrap-around products,
+        // shifts, 64-bit constants), every value bit for bit the host's, the
+        // high index and key bits included.
+        {
+            std::vector<unsigned long long> keys_in, indices_in;
+            std::vector<float> host_values;
+            for (unsigned long long i = 0; i < 4096; ++i) {
+                const unsigned long long key = i % 3 == 0 ? ~0ull - i : 0x0123456789ABCDEFull * (i + 1);
+                const unsigned long long index = i < 2048 ? i : (1ull << (i % 64)) + i;
+                keys_in.push_back(key);
+                indices_in.push_back(index);
+                host_values.push_back(audio::CounterUniform(key, index));
+            }
+            const auto n = static_cast<dim_t>(keys_in.size());
+            const std::vector<float> device_values =
+                Host(audio::CounterUniforms(af::array(n, keys_in.data()), af::array(n, indices_in.data())));
+            size_t differ = 0;
+            for (size_t i = 0; i < host_values.size(); ++i) differ += device_values[i] != host_values[i];
+            std::printf("  %-48s %zu of %zu differ\n", "CounterUniforms on the device vs the host", differ, host_values.size());
+            Expect(differ == 0, "CounterUniforms on the device equals CounterUniform on the host bit for bit (" +
+                                    std::to_string(differ) + " differ)");
+        }
         std::printf("  %-48s %s\n", "hash and uniforms", hashes_match && uniforms_match ? "exact" : "DIFFER");
 
         const json& normal = augment.at("counter_normal");
         std::vector<unsigned long long> keys;
         for (const auto& key : normal.at("keys")) keys.push_back(u64_of(key));
         const af::array key_array(static_cast<dim_t>(keys.size()), keys.data());
-        const auto samples = normal.at("samples").get<int64_t>();
-        const af::array noise = audio::CounterNormal(samples, key_array);
+        const auto noise_samples = normal.at("samples").get<int64_t>();
+        const af::array noise = audio::CounterNormal(noise_samples, key_array);
         Compare("CounterNormal (Box-Muller of the uniforms)", noise, normal.at("values"), 1e-5);
         // A clip's first values do not depend on how many are asked for.
         Expect(af::allTrue<bool>(audio::CounterNormal(100, key_array) == noise(af::seq(0, 99), af::span)),
                "CounterNormal: the first 100 values are the same for 100 and for all samples");
+        {
+            // Runs: two clips of 2^20 samples are made in two runs of 2^19
+            // samples each; each clip alone (2^20 values) in one. Every value
+            // of the runs equals the one-run value bit for bit.
+            constexpr dim_t kSamples = dim_t{1} << 20;
+            const unsigned long long pair[] = {0x0123456789ABCDEFull, ~0ull};
+            const af::array in_runs = audio::CounterNormal(kSamples, af::array(2, pair));
+            bool same = true;
+            for (int c = 0; c < 2; ++c)
+                same = same && af::allTrue<bool>(audio::CounterNormal(kSamples, af::array(1, &pair[c])) == in_runs(af::span, c));
+            std::printf("  %-48s %s\n", "CounterNormal in runs vs in one run", same ? "bit for bit" : "DIFFER");
+            Expect(same, "CounterNormal: the values made in runs equal those made in one run, bit for bit");
+        }
+        {
+            // A noisy batch of a long whole recording: 10 and 20 minutes at
+            // 16 kHz. Beside the clip, its memory is the noise and the result
+            // (2 x the waveform) and the noise's runs, whose u64 temporaries
+            // are about 2^20 values whatever the clip: the memory beyond the
+            // noise and the result does not grow with the clip.
+            const auto allocated = [] {
+                size_t bytes = 0, buffers = 0, locked = 0, locked_buffers = 0;
+                af::deviceMemInfo(&bytes, &buffers, &locked, &locked_buffers);
+                return bytes;
+            };
+            const auto beyond = [&](dim_t samples_long) {
+                af::array clip = af::sin(af::range(af::dim4(samples_long), 0, f32) * 0.001f);
+                clip.eval();
+                af::sync();
+                af::deviceGC();
+                const size_t before = allocated();
+                {
+                    const unsigned long long key = 7;
+                    const int whole = static_cast<int>(samples_long);
+                    const float snr_db = 10.0f;
+                    af::array noisy = audio::AddNoise(clip, audio::CounterNormal(samples_long, af::array(1, &key)),
+                                                      af::array(1, &snr_db), af::array(1, &whole));
+                    noisy.eval();
+                    af::sync();
+                }
+                const double megabytes = static_cast<double>(allocated() - before) / 1048576.0;
+                const double waveform = static_cast<double>(samples_long) * sizeof(float) / 1048576.0;
+                std::printf("  noise at an SNR on %lld min at 16 kHz: %.0f MB of device memory beside the clip (%.0f MB), "
+                            "%.0f MB beyond the noise and the result\n",
+                            static_cast<long long>(samples_long / 960000), megabytes, waveform, megabytes - 2.0 * waveform);
+                af::deviceGC();
+                return megabytes - 2.0 * waveform;
+            };
+            const double ten_minutes = beyond(600 * 16000), twenty_minutes = beyond(1200 * 16000);
+            Expect(twenty_minutes < ten_minutes + 16.0 && ten_minutes < 160.0,
+                   "noise on a long clip: the memory beyond the noise and the result stays bounded (" + std::to_string(ten_minutes) +
+                       " MB for 10 minutes, " + std::to_string(twenty_minutes) + " MB for 20)");
+            af::deviceGC();
+        }
 
         std::vector<float> clip_samples;
         for (const auto& name : augment.at("batch")) {
@@ -541,6 +616,47 @@ int Run() {
         Compare("gain", audio::Gain(waves, gain_db), augment.at("gain").at("out"), 1e-6);
         const float no_gain[] = {0.0f, 0.0f};
         Expect(af::allTrue<bool>(audio::Gain(waves, af::array(2, no_gain)) == waves), "Gain: 0 dB leaves the clips as they are");
+        {
+            // A gain of g dB on dB features: the whole clip moves by g, the
+            // top_db floor too (it is the clip's largest value - top_db), and
+            // a per-clip normalization (its mean and std) gives the same values
+            // as without the gain. top_db 30 puts many values on the floor.
+            constexpr dim_t kSamples = 8000;
+            const unsigned long long keys2[] = {11, 12};
+            const af::array tone = af::sin(af::range(af::dim4(kSamples, 2), 0, f32) * 0.2f) * 0.5f +
+                                   0.01f * audio::CounterNormal(kSamples, af::array(2, keys2));
+            const float db[] = {6.0f, -9.5f};
+            const af::array gained = audio::Gain(tone, af::array(2, db));
+            for (const float power : {2.0f, 1.0f}) {
+                audio::AudioFeatureSpec spec;
+                spec.n_fft = 256;
+                spec.hop_length = 128;
+                spec.n_mels = 32;
+                spec.power = power;
+                spec.scale = audio::FeatureScale::Decibel;
+                spec.top_db = 30.0f;
+                const af::array plain = audio::MelSpectrogram(tone, spec), loud = audio::MelSpectrogram(gained, spec);
+                const auto clips2 = static_cast<unsigned>(plain.dims(2));
+                const af::array shift = af::tile(af::moddims(af::array(2, db), 1, 1, 2), static_cast<unsigned>(plain.dims(0)),
+                                                 static_cast<unsigned>(plain.dims(1)));
+                const double moved = af::max<double>(af::abs(loud - plain - shift));
+                const double peaks = af::max<double>(af::max(af::max(plain, 0), 1));
+                const af::array clip_max = af::tile(af::max(af::max(plain, 0), 1), static_cast<unsigned>(plain.dims(0)),
+                                                    static_cast<unsigned>(plain.dims(1)));
+                const double on_floor = af::count<double>(plain <= clip_max - 30.0f + 1e-4f);
+                const auto normalized = [&](const af::array& x) {
+                    const af::array flat = af::moddims(x, x.dims(0) * x.dims(1), clips2);
+                    const af::array centred = flat - af::tile(af::mean(flat, 0), static_cast<unsigned>(flat.dims(0)));
+                    return centred / af::tile(af::stdev(flat, AF_VARIANCE_POPULATION, 0), static_cast<unsigned>(flat.dims(0)));
+                };
+                const double after = af::max<double>(af::abs(normalized(loud) - normalized(plain)));
+                std::printf("  gain on dB features (power %.0f): moved by g within %.1e (%.0f of %lld values on the top_db floor, peak %.1f dB); per-clip normalized differ by %.1e\n",
+                            power, moved, on_floor, static_cast<long long>(plain.elements()), peaks, after);
+                Expect(on_floor > 0 && moved < 1e-3, "a gain of g dB moves every dB feature by g, the top_db floor included (" +
+                                                          std::to_string(moved) + ")");
+                Expect(after < 1e-4, "a per-clip normalization removes a gain on dB features (" + std::to_string(after) + ")");
+            }
+        }
 
         const json& noisy = augment.at("add_noise");
         const std::vector<float> input = Floats(noisy.at("waveforms"));
@@ -548,7 +664,7 @@ int Run() {
         std::vector<int> lengths;
         for (const auto& length : noisy.at("lengths")) lengths.push_back(length.get<int>());
         const auto noise_clips = static_cast<dim_t>(lengths.size());
-        const af::array noise_in(samples, noise_clips, input.data());
+        const af::array noise_in(noise_samples, noise_clips, input.data());
         const af::array added = audio::AddNoise(noise_in, noise, af::array(noise_clips, snr.data()),
                                                 af::array(noise_clips, lengths.data()));
         // torchaudio adds noise after a clip's length too; the Engine leaves
@@ -559,8 +675,8 @@ int Run() {
         bool padding_kept = true;
         for (dim_t c = 0; c < noise_clips; ++c) {
             double signal = 0.0, added_energy = 0.0;
-            for (dim_t i = 0; i < samples; ++i) {
-                const size_t at = static_cast<size_t>(c * samples + i);
+            for (dim_t i = 0; i < noise_samples; ++i) {
+                const size_t at = static_cast<size_t>(c * noise_samples + i);
                 if (i < lengths[static_cast<size_t>(c)]) {
                     within.emplace_back(got[at]);
                     expected_within.emplace_back(torch_out[at]);
@@ -587,6 +703,23 @@ int Run() {
         Expect(af::allTrue<bool>(audio::AddNoise(noise_in, noise, af::array(noise_clips, infinite),
                                                  af::array(noise_clips, lengths.data())) == noise_in),
                "AddNoise: an infinite SNR leaves the clips as they are");
+        // The SDK wrapper: the core's noise from its seed.
+        {
+            cyxwiz::AudioData clip;
+            clip.samples.assign(input.begin(), input.begin() + noise_samples);
+            clip.num_samples = clip.samples.size();
+            clip.sample_rate = 16000;
+            clip.valid = true;
+            const cyxwiz::AudioData wrapped = cyxwiz::AudioProcessing::AddNoise(clip, 10.0f, 251u);
+            const unsigned long long key = 251u;
+            const float ten = 10.0f;
+            const int whole = static_cast<int>(noise_samples);
+            const std::vector<float> core = Host(audio::AddNoise(
+                af::array(noise_samples, clip.samples.data()), audio::CounterNormal(noise_samples, af::array(1, &key)),
+                af::array(1, &ten), af::array(1, &whole)));
+            Expect(wrapped.valid && wrapped.samples == core,
+                   "AudioProcessing::AddNoise gives the core's AddNoise with CounterNormal from its seed");
+        }
 
         const json& masks = augment.at("masks");
         const auto bins = masks.at("bins").get<dim_t>(), frames = masks.at("frames").get<dim_t>(),

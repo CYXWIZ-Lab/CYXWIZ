@@ -2,7 +2,7 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 68,
+  "covered": 69,
   "gap": 27,
   "partial": 62
  },
@@ -2921,7 +2921,7 @@
    "kind": "dsp",
    "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
    "status": "covered",
-   "checks": "torchaudio.functional.add_noise(waveform, noise, snr, lengths) at 10, 0 and 20 dB with a clip shorter than the batch and a silent clip, 1e-5 within each length; padding after a length unchanged; the SNR measured within 0.01 dB of the one asked; an infinite SNR and a silent clip unchanged; noise of another shape refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "checks": "torchaudio.functional.add_noise(waveform, noise, snr, lengths) at 10, 0 and 20 dB with a clip shorter than the batch and a silent clip, 1e-5 within each length; padding after a length unchanged; the SNR measured within 0.01 dB of the one asked; an infinite SNR and a silent clip unchanged; AudioProcessing::AddNoise (SDK, Python add_noise) equals the core with CounterNormal from its seed; noise of another shape refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
    "evidence": [
     {
      "test": "test_oracle_audio_dsp",
@@ -2938,7 +2938,7 @@
    "kind": "dsp",
    "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
    "status": "covered",
-   "checks": "Box-Muller of two counter uniforms against numpy (float64, from the same SplitMix64 uniforms, which CounterHash / CounterUniform match bit for bit), 3 keys x 1600 samples, 1e-5; the first values the same whatever the length; non-u64 keys refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "checks": "Box-Muller of two counter uniforms against numpy (float64, from the same SplitMix64 uniforms, which CounterHash / CounterUniform match bit for bit), 3 keys x 1600 samples, 1e-5; the first values the same whatever the length; 10 minutes at 16 kHz with AddNoise under 4 x the waveform in device memory (made in runs); non-u64 keys refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
    "evidence": [
     {
      "test": "test_oracle_audio_dsp",
@@ -2947,6 +2947,23 @@
       "hash",
       "uniforms",
       "counter_normal"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::CounterUniforms",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "4096 (key, index) pairs, high key and index bits included, against the host's CounterUniform (itself numpy's SplitMix64 uniforms) bit for bit; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_augment_torchaudio.json",
+     "cases": [
+      "uniforms"
      ]
     }
    ],

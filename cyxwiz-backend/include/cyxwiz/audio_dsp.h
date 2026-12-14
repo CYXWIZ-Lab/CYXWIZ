@@ -208,10 +208,17 @@ CYXWIZ_API uint64_t CounterHash(uint64_t z);
 // equally spaced values, each exact in float32; never 0 or 1.
 CYXWIZ_API float CounterUniform(uint64_t key, uint64_t index);
 
+// CounterUniform on the device: keys and indices are u64 arrays of one shape
+// (or keys one value); the float32 result is the host's bit for bit, on every
+// backend (u64 wrap-around products, shifts and constants in ArrayFire).
+CYXWIZ_API af::array CounterUniforms(const af::array& keys, const af::array& indices);
+
 // Standard normal noise, (samples, clips) float32 on the device: value i of
 // clip c is sqrt(-2 ln(1 - u)) cos(2 pi v) with u = CounterUniform(keys[c],
 // 2 i) and v = CounterUniform(keys[c], 2 i + 1). `keys` is a u64 vector, one
 // key per clip. A clip's first n values are the same whatever `samples` is.
+// Made in runs of about 2^20 values, so its working memory beside the noise
+// (4 bytes a value) stays near 40 MB whatever the batch.
 CYXWIZ_API af::array CounterNormal(int64_t samples, const af::array& keys);
 
 // torchaudio.functional.gain on each clip: waveforms (samples, clips) times
@@ -227,7 +234,9 @@ CYXWIZ_API af::array Gain(const af::array& waveforms, const af::array& gain_db);
 // 0). A silent clip (energy 0) and a clip with an infinite SNR are returned
 // unchanged, as torchaudio's scale of 0 gives; so is a clip whose noise is all
 // 0 there (torchaudio divides by 0). `snr_db` is float32 and `lengths` an
-// integer or float vector, one value per clip.
+// integer or float vector, one value per clip. The energies are summed in
+// runs of about 2^20 values, so its working memory beside the waveforms, the
+// noise and the result stays near 40 MB whatever the batch.
 CYXWIZ_API af::array AddNoise(const af::array& waveforms, const af::array& noise, const af::array& snr_db,
                               const af::array& lengths);
 
@@ -239,6 +248,9 @@ struct MaskSpan {
     int64_t first = 0;
     int64_t end = 0;
 };
+// The span of one mask along an axis of `size` positions, from mask_param and
+// the two uniform numbers, as torchaudio draws it. Pass min(mask_param, size)
+// for a mask that is never wider than the axis.
 CYXWIZ_API MaskSpan MaskSpanOf(float u_width, float u_start, int mask_param, int64_t size);
 
 // Features (bins, frames, clips) with positions first .. end - 1 along `axis`

@@ -163,21 +163,13 @@ public:
     // ==================== Augmentation ====================
 
     /**
-     * Add Gaussian noise at a signal-to-noise ratio in dB. The noise is drawn
-     * from `seed` (cyxwiz::portable, the same on every platform): give each
-     * clip its own seed, or every clip gets the same noise.
+     * Add Gaussian noise at a signal-to-noise ratio in dB over the whole
+     * clip: the audio DSP core's AddNoise with CounterNormal's noise, keyed
+     * by `seed` (the same on every platform and device): give each clip its
+     * own seed, or every clip gets the same noise. A silent clip is returned
+     * unchanged; a failure returns valid = false with error_message.
      */
     static AudioData AddNoise(const AudioData& audio, float snr_db = 20.0f, uint32_t seed = 42);
-
-    /**
-     * Time stretch (change speed without changing pitch)
-     */
-    static AudioData TimeStretch(const AudioData& audio, float rate = 1.0f);
-
-    /**
-     * Pitch shift (simplified via resampling)
-     */
-    static AudioData PitchShift(const AudioData& audio, float semitones = 0.0f);
 
     // ==================== Utility ====================
 

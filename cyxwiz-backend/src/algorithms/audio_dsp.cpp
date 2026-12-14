@@ -9,6 +9,7 @@
 
 #include <arrayfire.h>
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <map>
@@ -419,6 +420,32 @@ af::array PerClip(const af::array& values, dim_t clips, const char* what, af::dt
     return af::moddims(values.as(type), 1, clips);
 }
 
+// The noise and the energies are made in runs of samples of about 2^20
+// values: their temporaries (the hash's u64 arrays: 8 bytes a value; a
+// reduction's evaluated input) stay that size whatever the batch.
+constexpr dim_t kRunValues = dim_t{1} << 20;
+
+dim_t RunSamples(dim_t samples, dim_t clips) {
+    return std::max<dim_t>(1, std::min<dim_t>(samples, kRunValues / std::max<dim_t>(1, clips)));
+}
+
+// The energy of each clip's first lengths[c] samples (1, clips), summed run
+// by run.
+af::array OwnEnergy(const af::array& clips, const af::array& length_row) {
+    const dim_t samples = clips.dims(0), count = clips.dims(1);
+    const dim_t run = RunSamples(samples, count);
+    af::array energy = af::constant(0.0f, af::dim4(1, count), f32);
+    for (dim_t first = 0; first < samples; first += run) {
+        const dim_t n = std::min<dim_t>(run, samples - first);
+        const af::array part = clips(af::seq(static_cast<double>(first), static_cast<double>(first + n - 1)), af::span);
+        const af::array position = af::range(af::dim4(n, count), 0, s32) + static_cast<int>(first);
+        const af::array kept = (position < af::tile(length_row, static_cast<unsigned>(n))).as(f32);
+        energy += af::sum(part * part * kept, 0);
+        energy.eval();
+    }
+    return energy;
+}
+
 }  // namespace
 
 uint64_t CounterHash(uint64_t z) {
@@ -433,15 +460,37 @@ float CounterUniform(uint64_t key, uint64_t index) {
     return static_cast<float>(2 * (h >> 41) + 1) * static_cast<float>(1.0 / 16777216.0);
 }
 
+af::array CounterUniforms(const af::array& keys, const af::array& indices) {
+    if (keys.type() != u64 || indices.type() != u64) Refuse("counter keys and indices must be u64");
+    if (keys.elements() == 1) return UniformArray(af::tile(keys, indices.dims()), indices);
+    if (keys.dims() != indices.dims()) Refuse("counter keys must be one value or the indices' shape");
+    return UniformArray(keys, indices);
+}
+
 af::array CounterNormal(int64_t samples, const af::array& keys) {
     if (samples < 1) Refuse("noise needs at least one sample per clip");
     if (keys.isempty() || (!keys.isvector() && !keys.isscalar())) Refuse("noise needs one key per clip");
     if (keys.type() != u64) Refuse("the noise keys must be u64");
     const auto clips = static_cast<dim_t>(keys.elements());
-    const af::dim4 shape(static_cast<dim_t>(samples), clips);
-    const af::array key = af::tile(af::moddims(keys, 1, clips), static_cast<unsigned>(samples));
-    const af::array twice = af::range(shape, 0, u64) * af::constant(2ull, shape, u64);
-    return NormalFromUniforms(UniformArray(key, twice), UniformArray(key, twice + af::constant(1ull, shape, u64)));
+    const af::array row = af::moddims(keys, 1, clips);
+    // In runs (RunSamples): the noise itself (4 bytes a value) is the only
+    // array of the batch's size.
+    const dim_t run = RunSamples(static_cast<dim_t>(samples), clips);
+    af::array noise;  // made when there is more than one run
+    for (dim_t first = 0; first < samples; first += run) {
+        const dim_t count = std::min<dim_t>(run, static_cast<dim_t>(samples) - first);
+        const af::dim4 shape(count, clips);
+        const af::array key = af::tile(row, static_cast<unsigned>(count));
+        const af::array twice = (af::range(shape, 0, u64) + af::constant(static_cast<unsigned long long>(first), shape, u64)) *
+                                af::constant(2ull, shape, u64);
+        af::array block =
+            NormalFromUniforms(UniformArray(key, twice), UniformArray(key, twice + af::constant(1ull, shape, u64)));
+        block.eval();
+        if (run >= samples) return block;
+        if (noise.isempty()) noise = af::array(static_cast<dim_t>(samples), clips, f32);
+        noise(af::seq(static_cast<double>(first), static_cast<double>(first + count - 1)), af::span) = block;
+    }
+    return noise;
 }
 
 af::array Gain(const af::array& waveforms, const af::array& gain_db) {
@@ -458,18 +507,31 @@ af::array AddNoise(const af::array& waveforms, const af::array& noise, const af:
     const af::array added = AsClips(noise);
     if (added.dims() != clips.dims()) Refuse("the noise must have the waveforms' shape (samples, clips)");
     const dim_t samples = clips.dims(0), count = clips.dims(1);
-    const auto across = [samples](const af::array& row) { return af::tile(row, static_cast<unsigned>(samples)); };
     const af::array snr = PerClip(snr_db, count, "snr_db");
     // Each clip's own samples: torchaudio's mask from `lengths`.
-    const af::array own =
-        af::range(af::dim4(samples, count), 0, s32) < across(PerClip(lengths, count, "lengths", s32));
-    const af::array kept = own.as(f32);
-    const af::array signal_energy = af::sum(clips * clips * kept, 0);
-    const af::array noise_energy = af::sum(added * added * kept, 0);
+    const af::array length_row = PerClip(lengths, count, "lengths", s32);
+    const af::array signal_energy = OwnEnergy(clips, length_row);
+    const af::array noise_energy = OwnEnergy(added, length_row);
     // 10^((10 log10(Es / En) - snr) / 20) = sqrt(Es / En) 10^(-snr / 20).
     const af::array scale = af::sqrt(signal_energy / noise_energy) * af::pow(10.0f, -snr / 20.0f);
     const af::array applies = signal_energy > 0.0f && noise_energy > 0.0f && !af::isInf(snr) && scale > 0.0f;
-    return af::select(own && across(applies), clips + across(scale) * added, clips);
+    // Added run by run into the result (each value alone, so the same bits
+    // as in one run): the positions, the mask and the sum are the run's size.
+    const dim_t run = RunSamples(samples, count);
+    af::array out;
+    for (dim_t first = 0; first < samples; first += run) {
+        const dim_t n = std::min<dim_t>(run, samples - first);
+        const af::seq rows(static_cast<double>(first), static_cast<double>(first + n - 1));
+        const auto across = [n](const af::array& row) { return af::tile(row, static_cast<unsigned>(n)); };
+        const af::array part = clips(rows, af::span);
+        const af::array own = af::range(af::dim4(n, count), 0, s32) + static_cast<int>(first) < across(length_row);
+        af::array block = af::select(own && across(applies), part + across(scale) * added(rows, af::span), part);
+        if (run >= samples) return block;
+        if (out.isempty()) out = af::array(samples, count, f32);
+        block.eval();
+        out(rows, af::span) = block;
+    }
+    return out;
 }
 
 MaskSpan MaskSpanOf(float u_width, float u_start, int mask_param, int64_t size) {
@@ -499,7 +561,7 @@ af::array MaskAlongAxis(const af::array& features, const af::array& firsts, cons
         return af::tile(af::moddims(row, 1, 1, clips), static_cast<unsigned>(bins), static_cast<unsigned>(frames));
     };
     af::array masked = af::constant(0, shape, b8);
-    for (dim_t m = 0; m < firsts.dims(0); ++m)
+    for (int m = 0; m < static_cast<int>(firsts.dims(0)); ++m)
         masked = masked || (position >= across(first.row(m)) && position < across(end.row(m)));
     return af::select(masked, static_cast<double>(value), features);
 }

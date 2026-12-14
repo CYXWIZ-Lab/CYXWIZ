@@ -5,12 +5,10 @@
 #include "cyxwiz/audio_processing.h"
 #include "cyxwiz/audio_dsp.h"
 #include "arrayfire_host_materialization.h"
-#include "cyxwiz/portable_random.h"
 #include <arrayfire.h>
 #include <cmath>
 #include <algorithm>
 #include <cctype>
-#include <random>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -253,57 +251,23 @@ AudioFeatures AudioProcessing::ComputeMFCC(const AudioData& audio, const MFCCCon
 
 AudioData AudioProcessing::AddNoise(const AudioData& audio, float snr_db, uint32_t seed) {
     AudioData result = audio;
-    if (!audio.valid) return result;
-
-    float signal_power = 0.0f;
-    for (float s : audio.samples) signal_power += s * s;
-    signal_power /= audio.num_samples;
-
-    float noise_power = signal_power / std::pow(10.0f, snr_db / 10.0f);
-    float noise_std = std::sqrt(noise_power);
-
-    std::mt19937 rng(seed);
-    for (size_t i = 0; i < result.num_samples; i++) {
-        result.samples[i] += static_cast<float>(cyxwiz::portable::Normal(rng, 0.0, noise_std));
+    if (!audio.valid || audio.samples.empty()) return result;
+    // The core's: dsp::AddNoise with dsp::CounterNormal's noise, keyed by the seed.
+    try {
+        const auto samples = static_cast<dim_t>(audio.samples.size());
+        const af::array clip(samples, audio.samples.data());
+        const unsigned long long key = seed;
+        const int length = static_cast<int>(audio.samples.size());
+        af::array noisy = dsp::AddNoise(clip, dsp::CounterNormal(samples, af::array(1, &key)), af::array(1, &snr_db),
+                                        af::array(1, &length));
+        noisy.eval();
+        MaterializeArrayFireToHost(noisy, result.samples.data(), ArrayFireHostSyncCategory::OutputMaterialization,
+                                   "AudioProcessing noise", "samples");
+    } catch (const std::exception& e) {
+        result.valid = false;
+        result.error_message = std::string("Adding noise failed: ") + e.what();
     }
-
     return result;
-}
-
-AudioData AudioProcessing::TimeStretch(const AudioData& audio, float rate) {
-    if (!audio.valid || rate <= 0.0f) return audio;
-
-    AudioData result;
-    size_t new_length = static_cast<size_t>(audio.num_samples / rate);
-    result.samples.resize(new_length);
-
-    for (size_t i = 0; i < new_length; i++) {
-        float src_idx = i * rate;
-        int idx0 = static_cast<int>(src_idx);
-        float frac = src_idx - idx0;
-        int idx1 = std::min(idx0 + 1, static_cast<int>(audio.num_samples) - 1);
-        idx0 = std::min(idx0, static_cast<int>(audio.num_samples) - 1);
-        result.samples[i] = audio.samples[idx0] * (1.0f - frac) + audio.samples[idx1] * frac;
-    }
-
-    result.sample_rate = audio.sample_rate;
-    result.original_sample_rate = audio.original_sample_rate;
-    result.channels = 1;
-    result.num_samples = new_length;
-    result.duration_seconds = static_cast<float>(new_length) / result.sample_rate;
-    result.filepath = audio.filepath;
-    result.valid = true;
-    return result;
-}
-
-AudioData AudioProcessing::PitchShift(const AudioData& audio, float semitones) {
-    if (!audio.valid || semitones == 0.0f) return audio;
-
-    float rate = std::pow(2.0f, semitones / 12.0f);
-    AudioData stretched = TimeStretch(audio, rate);
-    int new_sr = static_cast<int>(audio.sample_rate * rate);
-    stretched.sample_rate = new_sr;
-    return Resample(stretched, audio.sample_rate);
 }
 
 // ============================================================================
