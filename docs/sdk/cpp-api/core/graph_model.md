@@ -817,7 +817,7 @@ Node types for ML model building.
 
 - `TaskObservations`: what the policy observes
 
-  ===== Appended task nodes ===== A task put together in the graph: each holds a list of terms and feeds one of the Environment node's task pins. What a term means is the plugin's (ITaskProvider); the Engine keeps the terms and hands them over.
+  A task put together in the graph: each of the five nodes below holds a list of terms and feeds one of the Environment node's task pins. What a term means is the plugin's (ITaskProvider); the Engine keeps the terms and hands them over. ===== Appended task nodes =====
 
 - `TaskRewards`: what a step's reward is the sum of
 
