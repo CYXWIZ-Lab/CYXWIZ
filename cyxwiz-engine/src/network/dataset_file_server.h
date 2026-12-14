@@ -33,7 +33,8 @@ public:
 
     // False with a reason when the job cannot be served (graph refused by the
     // headless runner, or a dataset the graph needs is not loaded). Exports
-    // go to cache_dir (created on first use, deleted on unregister).
+    // go to cache_dir (created on first use, deleted on unregister). Export
+    // basenames use the full SHA-256 of the exact name; requests keep that name.
     bool RegisterJob(const std::string& job_id, const std::string& graph_json,
                      const std::filesystem::path& cache_dir, std::string& error);
     // Forgets the job and deletes its exported files.

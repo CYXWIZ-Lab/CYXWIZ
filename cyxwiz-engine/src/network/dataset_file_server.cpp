@@ -8,7 +8,6 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <cctype>
 #include <fstream>
 #include <vector>
 
@@ -33,15 +32,6 @@ cyxwiz::protocol::DatasetFileChunk ErrorChunk(const cyxwiz::protocol::DatasetFil
     chunk.mutable_error()->set_code(code);
     chunk.mutable_error()->set_message(message);
     return chunk;
-}
-
-// Dataset names become file names: keep only path-safe characters.
-std::string SafeName(const std::string& text) {
-    std::string safe;
-    for (const char c : text) {
-        safe.push_back((std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') ? c : '_');
-    }
-    return safe.empty() ? std::string("_") : safe;
 }
 
 }  // namespace
@@ -107,9 +97,14 @@ bool DatasetFileServer::Prepare(Job& job, const std::string& dataset_name, Prepa
     }
     PreparedFile prepared;
     if (auto arrow = cyxwiz::GraphArrowDataset(dataset_name)) {
+        // Hash the exact registry name: replacing punctuation or preserving case
+        // in a filename can alias distinct datasets on the host filesystem.
+        cyxwiz::Sha256Hasher name_hasher;
+        std::string name_digest;
+        if (!name_hasher.Update(dataset_name, error) || !name_hasher.Finish(name_digest, error)) return false;
         std::error_code ec;
         fs::create_directories(job.cache_dir, ec);
-        prepared.path = job.cache_dir / (SafeName(dataset_name) + ".arrow");
+        prepared.path = job.cache_dir / (name_digest + ".arrow");
         prepared.format = "arrow_ipc";
         prepared.exported = true;
         if (!arrow->ExportFeather(prepared.path.string())) {

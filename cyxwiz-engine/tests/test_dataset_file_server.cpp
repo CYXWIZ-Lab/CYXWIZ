@@ -13,15 +13,18 @@
 
 #include <nlohmann/json.hpp>
 
-#include <arrow/table.h>
+#include <arrow/api.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef STATUS_ERROR
@@ -46,6 +49,28 @@ void Check(bool condition, const std::string& what) {
 bool Contains(const std::string& text, const std::string& part) {
     return text.find(part) != std::string::npos;
 }
+
+struct WorkDirectory {
+    fs::path path;
+
+    WorkDirectory() {
+        const auto temporary = fs::absolute(fs::temp_directory_path());
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        for (int attempt = 0; attempt < 32; ++attempt) {
+            path = temporary /
+                   ("cyxwiz_dataset_file_server_" + std::to_string(stamp) + "_" + std::to_string(attempt));
+            if (fs::create_directory(path)) return;
+        }
+        throw std::runtime_error("could not create an isolated dataset file server fixture");
+    }
+    WorkDirectory(const WorkDirectory&) = delete;
+    WorkDirectory& operator=(const WorkDirectory&) = delete;
+
+    ~WorkDirectory() {
+        std::error_code ec;
+        fs::remove_all(path, ec);  // Only the directory created exclusively by this instance.
+    }
+};
 
 const std::string kTrain = "tiny_causal_lm_tokens";
 const std::string kTest = "tiny_causal_lm_heldout";
@@ -90,14 +115,108 @@ Received Request(network::DatasetFileServer& server, const std::string& job, con
     return received;
 }
 
+void CheckDistinctExports(const fs::path& root, const fs::path& work,
+                          std::map<std::string, std::shared_ptr<cyxwiz::ArrowDataset>>& loaded) {
+    // Fixed-width scalar tables have equal serialized lengths and different
+    // values, catching replacement with an old hash even when file sizes match.
+    const auto scalar_dataset = [](int32_t value, const std::string& name) {
+        arrow::Int32Builder builder;
+        if (!builder.Append(value).ok()) throw std::runtime_error("build scalar export fixture");
+        std::shared_ptr<arrow::Array> values;
+        if (!builder.Finish(&values).ok()) throw std::runtime_error("finish scalar export fixture");
+        auto table = arrow::Table::Make(arrow::schema({arrow::field("value", arrow::int32())}), {values});
+        return std::make_shared<cyxwiz::ArrowDataset>(table, name);
+    };
+    const std::vector<std::shared_ptr<cyxwiz::ArrowDataset>> datasets{
+        loaded.at(kTrain), loaded.at(kTest),
+        scalar_dataset(17, "first_scalar"), scalar_dataset(29, "second_scalar")};
+    std::vector<std::string> expected_bytes, expected_sha;
+    for (size_t i = 0; i < datasets.size(); ++i) {
+        const fs::path expected = work / ("expected_" + std::to_string(i) + ".arrow");
+        if (!datasets[i]->ExportFeather(expected.string())) {
+            Check(false, "could not export the expected dataset fixture");
+            return;
+        }
+        std::string digest, error;
+        if (!cyxwiz::Sha256File(expected, digest, error)) {
+            Check(false, "could not hash the expected dataset fixture: " + error);
+            return;
+        }
+        expected_bytes.push_back(cyxwiz::test::ReadText(expected));
+        expected_sha.push_back(std::move(digest));
+    }
+    Check(expected_bytes[0].size() != expected_bytes[1].size(), "different-size export fixtures");
+    Check(expected_bytes[2].size() == expected_bytes[3].size() && expected_bytes[2] != expected_bytes[3],
+          "equal-size export fixtures contain different bytes");
+
+    const std::string long_name(260, 'x');
+    const std::vector<std::pair<std::string, std::string>> names{
+        {"a.b", "a b"}, {"x.y", "x y"}, {"Train", "train"},
+        {"audio/clip", "audio\\clip"}, {"CON", "con"}, {long_name + ".a", long_name + " a"}};
+    for (size_t case_index = 0; case_index < names.size(); ++case_index) {
+        const auto& [first, second] = names[case_index];
+        const size_t fixture = case_index == 0 ? 0 : 2;
+        loaded[first] = datasets[fixture];
+        loaded[second] = datasets[fixture + 1];
+        auto graph = GraphWithTestInput(root);
+        nlohmann::json validation;
+        for (auto& node : graph["nodes"]) {
+            if (node.value("id", 0) != 1) continue;
+            node["parameters"]["dataset_name"] = first;
+            validation = node;
+        }
+        validation["id"] = 20;
+        validation["parameters"]["dataset_name"] = second;
+        graph["nodes"].push_back(validation);
+        graph["links"].push_back({{"id", 40}, {"from_node", 20}, {"from_pin", 0}, {"from_pin_index", 0},
+                                  {"to_node", 3}, {"to_pin", 0}, {"to_pin_index", 1}, {"link_type", 0}});
+        const auto cache = work / ("distinct_exports_" + std::to_string(case_index));
+        network::DatasetFileServer server;
+        std::string error;
+        const bool registered = server.RegisterJob("distinct_exports", graph.dump(), cache, error);
+        Check(registered, "distinct dataset names register: " + error);
+        if (!registered) return;
+        auto check_request = [&](const std::string& name, size_t expected_index, int64_t offset) {
+            const Received received = Request(server, "distinct_exports", name, offset);
+            bool valid = !received.chunks.empty();
+            int64_t position = offset;
+            for (size_t i = 0; i < received.chunks.size(); ++i) {
+                const auto& chunk = received.chunks[i];
+                valid = valid && chunk.status() == cyxwiz::protocol::STATUS_SUCCESS &&
+                        chunk.dataset_name() == name && chunk.request_id() == 7 && chunk.format() == "arrow_ipc" &&
+                        chunk.offset() == position && chunk.last() == (i + 1 == received.chunks.size()) &&
+                        chunk.total_size() == static_cast<int64_t>(expected_bytes[expected_index].size()) &&
+                        chunk.sha256() == expected_sha[expected_index];
+                position += static_cast<int64_t>(chunk.data().size());
+            }
+            Check(valid && received.bytes == expected_bytes[expected_index].substr(static_cast<size_t>(offset)),
+                  "case " + std::to_string(case_index) + ": original name, bytes and hash survive offset " +
+                      std::to_string(offset));
+        };
+        for (int round = 0; round < 2; ++round) {
+            check_request(first, fixture, 0);
+            check_request(second, fixture + 1, 0);
+            check_request(first, fixture, 64);
+            check_request(second, fixture + 1, 64);
+        }
+        size_t exports = 0;
+        for (const auto& entry : fs::directory_iterator(cache)) {
+            if (entry.is_regular_file() && entry.path().extension() == ".arrow") ++exports;
+        }
+        Check(exports == 2, "distinct names have two export files on this filesystem");
+        server.UnregisterJob("distinct_exports");
+        Check(!fs::exists(cache), "both distinct exports removed on unregister");
+        loaded.erase(first);
+        loaded.erase(second);
+    }
+}
+
 }  // namespace
 
 int main() {
     const fs::path root = CYXWIZ_SOURCE_ROOT;
-    const fs::path work = fs::temp_directory_path() / "cyxwiz_dataset_file_server_test";
-    std::error_code ec;
-    fs::remove_all(work, ec);
-    fs::create_directories(work);
+    const WorkDirectory fixture;
+    const fs::path& work = fixture.path;
     const fs::path parquet = work / "tokens.parquet";
     const fs::path heldout = work / "heldout.parquet";
     if (!cyxwiz::test::WriteTokenWindows(root, parquet, 0, 8) ||
@@ -284,6 +403,9 @@ int main() {
               "unknown job refused");
     }
 
+    std::cout << "distinct names keep their own exports across repeated and resumed requests\n";
+    CheckDistinctExports(root, work, loaded);
+
     std::cout << "node side: binds the received file and trains\n";
     {
         cyxwiz::SetGraphDatasetCatalog({});  // the node has no Engine registry
@@ -323,12 +445,11 @@ int main() {
 
     std::cout << "unregister deletes the export\n";
     {
-        Check(fs::exists(cache / (kTrain + ".arrow")), "export exists while registered");
+        Check(fs::exists(cache) && !fs::is_empty(cache), "export exists while registered");
         server.UnregisterJob("job_1");
-        Check(!fs::exists(cache / (kTrain + ".arrow")) && !server.HasJob("job_1"), "export deleted");
+        Check(!fs::exists(cache) && !server.HasJob("job_1"), "export deleted");
     }
 
-    fs::remove_all(work, ec);
     if (g_failures > 0) {
         std::cout << g_failures << " check(s) failed\n";
         return EXIT_FAILURE;
