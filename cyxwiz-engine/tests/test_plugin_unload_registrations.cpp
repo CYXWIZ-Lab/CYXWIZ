@@ -337,6 +337,8 @@ public:
         colours.options = {{"red", "Red"}, {"blue", "Blue"}};
         colours.section = "More";
         line.settings.push_back(colours);
+        line.reward_terms = {{"reach", "Target distance x -1"}, {"effort", ""}};
+        line.endings = {"left the line"};
         auto liar = line;  // its copies report another observation size
         liar.id = "Liar-v0";
         auto blind = line;  // observes nothing: not added
@@ -393,12 +395,19 @@ void CheckEnvironmentRegistry() {
     Check(found.info.settings[1].kind == cyxwiz::plugin::PluginSettingKind::Flag && found.info.settings[1].section == "More" &&
               found.info.settings[2].options.size() == 2 && found.info.settings[2].options[1].label == "Blue",
           "a setting's kind, section and options are kept");
+    Check(found.info.reward_terms.size() == 2 && found.info.reward_terms[0].name == "reach" &&
+              found.info.reward_terms[0].note == "Target distance x -1" && found.info.reward_terms[1].name == "effort" &&
+              found.info.endings == std::vector<std::string>{"left the line"},
+          "the names of the reward terms and endings are kept");
     {
         cyxwiz::plugin::PluginEnvironmentRegistry::Environment described;
         std::string why;
         Check(environments.Describe("com.example.env:Line-v0", {{"wide", "1"}}, described, why) &&
                   described.info.observation_size == 2,
               "the description follows the settings (a wider observation)");
+        Check(described.info.reward_terms.size() == 2 && described.info.reward_terms[1].name == "effort" &&
+                  described.info.endings.size() == 1,
+              "a description keeps the names of the reward terms and endings");
         Check(!environments.Describe("com.example.env:Line-v0", {{"wide", "maybe"}}, described, why) &&
                   why == "Wide is 1 or 0.",
               "settings the plugin cannot describe are refused with its reason");

@@ -41,6 +41,9 @@ PluginEnvironmentInfo CopyInfo(const PluginEnvironmentInfo& in) {
         copy.unit = std::string(setting.unit.c_str());
         out.settings.push_back(std::move(copy));
     }
+    for (const auto& term : in.reward_terms)
+        out.reward_terms.push_back({std::string(term.name.c_str()), std::string(term.note.c_str())});
+    for (const auto& ending : in.endings) out.endings.push_back(std::string(ending.c_str()));
     return out;
 }
 
