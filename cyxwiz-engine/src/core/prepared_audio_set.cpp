@@ -158,10 +158,10 @@ std::string PreparedAudioSetKey(const DataRegistry::AudioDatasetEntry& entry, co
 fs::path PreparedAudioSetPath(const std::string& key) { return ProjectCacheDir("audio") / (key + kExtension); }
 
 void PruneAudioCache() {
-    CacheFolder folder;
-    folder.path = ProjectCacheDir("audio");
-    folder.extension.clear();  // manifests and prepared sets alike; open sets are held
-    const auto pruned = PruneCacheFolder(folder);
+    NamedCacheFolder cache;
+    cache.folder.path = ProjectCacheDir("audio");
+    cache.rules = AudioCacheRules(cache.folder.path);  // open sets are held
+    const auto pruned = PruneNamedCacheFolder(cache);
     if (pruned.removed > 0)
         spdlog::info("Prepared audio: the cache rule removed {} older file{} ({} bytes)", pruned.removed,
                      pruned.removed == 1 ? "" : "s", pruned.freed_bytes);

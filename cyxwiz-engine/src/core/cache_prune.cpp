@@ -1,6 +1,7 @@
 #include "cache_prune.h"
 
 #include "parquet_backed_dataset.h"
+#include "path_text.h"
 
 #include <spdlog/spdlog.h>
 
@@ -109,7 +110,8 @@ CachePruneResult PruneCacheFolder(const CacheFolder& folder, uint64_t max_bytes,
     const auto cutoff = fs::file_time_type::clock::now() - std::chrono::hours(24) * max_age_days;
     for (const auto& f : files) {
         const bool expired = f.written < cutoff;
-        if (!expired && total <= max_bytes) {
+        const bool newest_kept = folder.keep_newest && &f == &files.back();
+        if (!expired && (total <= max_bytes || newest_kept)) {
             ++result.kept;
             result.kept_bytes += f.size;
             continue;
@@ -127,7 +129,7 @@ CachePruneResult PruneCacheFolder(const CacheFolder& folder, uint64_t max_bytes,
         result.kept_bytes += f.size;
     }
     if (result.removed > 0)
-        spdlog::info("Cache {}: removed {} file(s) ({:.1f} MB), {} kept ({:.1f} MB)", folder.path.string(),
+        spdlog::info("Cache {}: removed {} file(s) ({:.1f} MB), {} kept ({:.1f} MB)", PathText(folder.path),
                      result.removed, result.freed_bytes / (1024.0 * 1024.0), result.kept,
                      result.kept_bytes / (1024.0 * 1024.0));
     return result;
@@ -170,9 +172,35 @@ std::vector<NamedCacheFolder> PreparedDataCacheFolders(
             "what each recording of an audio Data Input holds and the features computed from it once, reused while the "
             "recordings and the settings are the same",
             project_root / "cache" / "audio");
-        folders.back().folder.extension.clear();  // the manifests (.cyxaudio) and the prepared sets (.arrow)
+        folders.back().folder.extension.clear();  // measured and cleared whole
+        folders.back().rules = AudioCacheRules(folders.back().folder.path, in_use);
     }
     return folders;
+}
+
+std::vector<CacheFolder> AudioCacheRules(const fs::path& folder, const std::function<bool(const fs::path&)>& in_use) {
+    CacheFolder manifests;
+    manifests.path = folder;
+    manifests.extension = ".cyxaudio";  // audio_manifest.cpp
+    manifests.in_use = in_use;
+    CacheFolder sets = manifests;
+    sets.extension = ".arrow";  // prepared_audio_set.cpp
+    sets.keep_newest = true;
+    return {manifests, sets};
+}
+
+CachePruneResult PruneNamedCacheFolder(const NamedCacheFolder& cache, uint64_t max_bytes, int max_age_days) {
+    if (cache.rules.empty()) return PruneCacheFolder(cache.folder, max_bytes, max_age_days);
+    CachePruneResult total;
+    for (const CacheFolder& rule : cache.rules) {
+        const CachePruneResult r = PruneCacheFolder(rule, max_bytes, max_age_days);
+        total.removed += r.removed;
+        total.freed_bytes += r.freed_bytes;
+        total.kept += r.kept;
+        total.kept_bytes += r.kept_bytes;
+        total.in_use += r.in_use;
+    }
+    return total;
 }
 
 }  // namespace cyxwiz

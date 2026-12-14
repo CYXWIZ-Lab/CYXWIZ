@@ -29,7 +29,7 @@ what a cache held is made again when it is needed (slower once).
 | Streamed preparations (this project) | The output of preparing data kept on disk, written again each run | 30 days, 10 GB |
 | Prepared datasets (this project) | Training data after its preparation steps | 32 entries, 10 GB |
 | Saved query answers (this project) | Data Studio and dashboard query results | 512 MB |
-| Prepared audio (this project) | The recordings of audio Data Inputs, checked and prepared once with their features (see [Train on audio](../user-guide/training/audio.md#prepared-once-read-by-every-run)) | 30 days, 10 GB |
+| Prepared audio (this project) | The recordings of audio Data Inputs, checked and prepared once with their features (see [Train on audio](../user-guide/training/audio.md#prepared-once-read-by-every-run)) | 30 days, 10 GB, for the checks and the prepared sets apart; the most recently used set always stays |
 
 Each cache shows what it holds, its folder and **Show in Explorer**; its
 size and number of files; its limit; and **Clear...**, which asks first. A

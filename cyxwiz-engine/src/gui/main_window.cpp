@@ -6321,7 +6321,7 @@ void MainWindow::OnProjectOpened(const std::string& project_root) {
             uint64_t freed = 0;
             for (const auto& cache : cyxwiz::PreparedDataCacheFolders(project_root, in_use)) {
                 if (cache.label.find("this project") == std::string::npos) continue;
-                freed += cyxwiz::PruneCacheFolder(cache.folder).freed_bytes;
+                freed += cyxwiz::PruneNamedCacheFolder(cache).freed_bytes;
             }
             task.MarkCompleted(freed ? cyxwiz::FormatDataBytes(freed) + " freed" : "nothing to remove");
         });

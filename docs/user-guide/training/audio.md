@@ -278,9 +278,11 @@ way. **num_workers** on the Data Loader does not change audio runs: the
 preparation decodes on every CPU core.
 
 A file in `cache/audio` that is damaged or cut short is not read: the Console
-says why and the set is prepared again. To free the space, clear **Prepared
-audio (this project)** in **Preferences > Storage**. The set a run is reading
-stays.
+says why and the set is prepared again. A set not used for 30 days goes, and
+the oldest sets go when the sets pass 10 GB; the most recently used set always
+stays, and so do the checks of the recordings, which are kept by a rule of
+their own. To free the space, clear **Prepared audio (this project)** in
+**Preferences > Storage**. The set a run is reading stays.
 
 ## If something goes wrong
 

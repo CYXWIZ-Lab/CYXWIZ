@@ -156,8 +156,9 @@ struct PreparedAudioResult {
 PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry, const PreparedAudioSpec& spec,
                                     int threads = 0, const PreparedAudioProgress& progress = {});
 
-// Applies the cache rule to cache/audio (the manifests and the prepared sets);
-// an open set stays.
+// Applies the cache rules to cache/audio (AudioCacheRules: the manifests by
+// themselves, the prepared sets among themselves keeping the most recently
+// used); an open set stays.
 void PruneAudioCache();
 
 }  // namespace cyxwiz
