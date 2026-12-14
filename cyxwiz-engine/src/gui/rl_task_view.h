@@ -19,6 +19,8 @@ namespace gui {
 struct TaskView {
     // The Environment node the task belongs to; -1: the task node feeds none
     int environment_id = -1;
+    // The environment picked there is one a loaded plugin (or the Engine) offers
+    bool environment_known = false;
     // The environment picked there takes its task from the graph
     bool takes_task = false;
     // The plugin whose kinds of term the task is made of; empty: none is known
@@ -32,6 +34,8 @@ struct TaskView {
     // (`engine_problem` says why)
     bool read = false;
     cyxwiz::rl_graph::GraphTask task{};
+    // The task as one document's text (what the plugin is handed); empty when not read
+    std::string written{};
     // What the Engine sees is wrong before the plugin is asked; empty: nothing
     std::string engine_problem{};
     int engine_group = -1;
@@ -48,11 +52,17 @@ struct TaskView {
 };
 
 // The view of the task `node` belongs to: `node` is an Environment node or
-// one of the five task nodes. The reference stays good until the next call.
-const TaskView& TaskViewOf(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links, const MLNode& node);
+// one of the five task nodes (one that feeds several Environment nodes: the
+// first that takes its task from the graph). The reference stays good until
+// the next call. `watched`: a panel shows this task to be put right, so one
+// that does not fit is asked about again every 2 s (a model added in the
+// plugin's panel is then seen); the canvas, which draws every task node every
+// frame, never makes the plugin work again by itself.
+const TaskView& TaskViewOf(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links, const MLNode& node,
+                           bool watched = false);
 
-// A task node's own terms, read from its parameter (for a node that feeds no
-// Environment). False with the reason when the text is no list of terms.
+// A task node's own terms, read from its parameter (kept until the text
+// changes). False with the reason when the text is no list of terms.
 bool ReadTaskNodeTerms(const MLNode& node, std::vector<cyxwiz::rl::TaskTerm>& terms, std::string& error);
 
 }  // namespace gui

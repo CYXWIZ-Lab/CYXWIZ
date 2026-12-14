@@ -9,6 +9,7 @@
 
 #include "../interfaces/i_task_provider.h"
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -39,6 +40,9 @@ public:
     // What the plugin's tasks are made of. False: the plugin offers none.
     bool Find(const std::string& plugin_id, PluginTaskDescription& out) const;
     size_t GetCount() const;
+    // Counts every Register and RemoveByPlugin: what was read from the registry before a change of
+    // this number is out of date (a plugin loaded again offers the same count)
+    uint64_t Changes() const;
     // The plugins that offer task terms, by id
     std::vector<std::string> PluginIds() const;
 
@@ -65,6 +69,7 @@ private:
 
     mutable std::mutex mutex_;
     std::map<std::string, Registered> providers_;
+    uint64_t changes_ = 0;
 };
 
 }  // namespace cyxwiz::plugin

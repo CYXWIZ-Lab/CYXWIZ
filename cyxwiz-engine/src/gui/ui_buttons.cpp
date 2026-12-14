@@ -212,7 +212,7 @@ float FilterChipWidth(const char* label, const char* count) {
     return ImGui::CalcTextSize(label, nullptr, true).x + 5.0f + ImGui::CalcTextSize(count).x + 20.0f;
 }
 
-bool FilterChip(const char* id, const char* label, const char* count, bool chosen) {
+bool FilterChip(const char* id, const char* label, const char* count, bool chosen, const ImVec4* label_colour) {
     RefreshColors();
     const ui::Tokens& t = ui::CurrentTokens();
     const float height = ImGui::GetFrameHeight() - 2.0f;
@@ -226,7 +226,8 @@ bool FilterChip(const char* id, const char* label, const char* count, bool chose
     dl->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + height), ImGui::GetColorU32(fill), height * 0.5f);
     const float text_y = pos.y + (height - ImGui::GetTextLineHeight()) * 0.5f;
     const char* label_end = ImGui::FindRenderedTextEnd(label);
-    dl->AddText(ImVec2(pos.x + 10.0f, text_y), ImGui::GetColorU32(chosen ? t.accent_text : t.text), label, label_end);
+    dl->AddText(ImVec2(pos.x + 10.0f, text_y), ImGui::GetColorU32(label_colour ? *label_colour : chosen ? t.accent_text : t.text),
+                label, label_end);
     dl->AddText(ImVec2(pos.x + 10.0f + ImGui::CalcTextSize(label, nullptr, true).x + 5.0f, text_y),
                 ImGui::GetColorU32(t.text_dim), count);
     if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);

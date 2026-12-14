@@ -74,9 +74,11 @@ bool WriteGraphTask(std::vector<gui::MLNode>& nodes, std::vector<gui::NodeLink>&
 // Whether a task node feeds this Environment node (any of its task pins)
 bool HasTaskNodes(const std::vector<gui::NodeLink>& links, const gui::MLNode& environment);
 
-// The Environment node a task node feeds; null when it feeds none
-const gui::MLNode* TaskEnvironment(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
-                                   const gui::MLNode& task_node);
+// The Environment nodes a task node feeds (in the order of the links)
+std::vector<const gui::MLNode*> TaskEnvironments(const std::vector<gui::MLNode>& nodes,
+                                                 const std::vector<gui::NodeLink>& links, const gui::MLNode& task_node);
+// Whether a task node feeds this Environment node
+bool FeedsEnvironment(const std::vector<gui::NodeLink>& links, const gui::MLNode& task_node, int environment_id);
 
 // Why a link from `from`'s output pin into `to`'s input pin `to_input` (its
 // place among the inputs) cannot be: a task node's terms go to the task pin

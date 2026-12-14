@@ -190,7 +190,6 @@ bool Parse(const std::string& text, Json& json, const std::string& what, std::st
 
 }  // namespace
 
-const char* TaskGroupKey(int group) { return group >= 0 && group < kTaskGroupCount ? kGroupKeys[group] : ""; }
 const char* TaskGroupLabel(int group) { return group >= 0 && group < kTaskGroupCount ? kGroupLabels[group] : ""; }
 
 TaskValue TaskValue::Number(double value) {

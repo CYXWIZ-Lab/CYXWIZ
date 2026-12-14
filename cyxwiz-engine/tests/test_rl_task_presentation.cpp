@@ -118,6 +118,10 @@ void CheckNumbers() {
     Check(NumberText(0.5) == "0.5" && NumberText(1000) == "1000" && NumberText(-0.001) == "-0.001" &&
               NumberText(-0.0) == "0" && NumberText(2) == "2" && NumberText(0.1 + 0.2) == "0.30000000000000004",
           "a number is written as it would be typed, and reads back as itself: " + NumberText(0.1 + 0.2));
+    Check(NumberText(100000) == "100000" && NumberText(1000000) == "1000000" && NumberText(0.0001) == "0.0001" &&
+              NumberText(-250000.5) == "-250000.5" && NumberText(1e15) == "1e+15" && NumberText(1e-7) == "1e-07",
+          "in plain digits up to a million million and down to a millionth: " + NumberText(100000) + " " +
+              NumberText(0.0001) + " " + NumberText(1e15) + " " + NumberText(1e-7));
     double value = 0.0;
     Check(rl_task::ReadNumber(" 0.25 ", value) && value == 0.25 && rl_task::ReadNumber("+3", value) && value == 3.0 &&
               rl_task::ReadNumber("1e-3", value) && value == 0.001 && rl_task::ReadNumber("-7", value) && value == -7.0,
@@ -260,23 +264,25 @@ void CheckEdits() {
 
     // Another kind: what both take in the same form stays
     rl::TaskTerm& forward = rewards[0];
-    rl_task::SetKind(forward, &speed, upright, rewards);
+    rl_task::SetKind(forward, upright, rewards);
     Check(forward.kind == "upright" && forward.name == "forward" && forward.params.size() == 2 && forward.Find("body") &&
               forward.Find("weight") && !forward.Find("axis") && !forward.Find("up_to"),
           "a term that changes kind keeps the body and the weight, and its own name");
-    rl_task::SetKind(forward, &upright, reach, rewards);
+    rl_task::SetKind(forward, reach, rewards);
     Check(forward.kind == "target_distance" && forward.params.empty(), "nothing in common: nothing kept");
     rewards.push_back(added);
-    rl_task::SetKind(rewards.back(), &alive, speed, rewards);
+    rl_task::SetKind(rewards.back(), speed, rewards);
     Check(rewards.back().name == "travel_speed" && rewards.back().kind == "travel_speed", "a name the Engine gave follows the kind: " + rewards.back().name);
-    rl_task::SetKind(rewards[2], &alive, upright, rewards);
+    rl_task::SetKind(rewards[2], upright, rewards);
     Check(rewards[2].name == "upright_2", "and stays unique in the group: " + rewards[2].name);
     const std::string before = rewards[1].name;
-    rl_task::SetKind(rewards[1], &upright, upright, rewards);
+    rl_task::SetKind(rewards[1], upright, rewards);
     Check(rewards[1].name == before && rewards[1].params.size() == 2, "the same kind changes nothing");
 
     Check(rl_task::Rename(rewards, 0, "  go  ") && rewards[0].name == "go", "a typed name is trimmed");
     Check(rl_task::Rename(rewards, 0, "upright") && rewards[0].name == "upright_3", "a taken name gets a number: " + rewards[0].name);
+    Check(!rl_task::Rename(rewards, 0, "upright") && rewards[0].name == "upright_3",
+          "the taken name typed again changes nothing, and says so");
     Check(!rl_task::Rename(rewards, 0, "upright_3") && !rl_task::Rename(rewards, 0, "   ") && !rl_task::Rename(rewards, 9, "x"),
           "the same name, an empty one or no such term change nothing");
 
@@ -312,6 +318,9 @@ void CheckEnvironmentSection() {
               missing[0].label == "menagerie:anymal_c/scene.xml \xC2\xB7 not on this PC",
           "a picked model the plugin does not list stays, said to be missing");
     Check(rl_task::ModelChoices({{"builtin:hopper.xml", "Hopper"}}, "").size() == 1, "nothing picked adds nothing");
+    const auto unlisted = rl_task::ModelChoices({}, "builtin:hopper.xml");
+    Check(unlisted.size() == 1 && unlisted[0].label == "builtin:hopper.xml",
+          "a plugin that listed nothing: the picked model is shown as it is, with no claim: " + unlisted[0].label);
 
     PluginTaskCheck check = Fitting();
     auto status = rl_task::BuildTaskStatus("", -1, -1, &check, "");

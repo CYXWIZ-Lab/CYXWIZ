@@ -168,14 +168,22 @@ bool HasTaskNodes(const std::vector<gui::NodeLink>& links, const gui::MLNode& en
     return false;
 }
 
-const gui::MLNode* TaskEnvironment(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
-                                   const gui::MLNode& task_node) {
+std::vector<const gui::MLNode*> TaskEnvironments(const std::vector<gui::MLNode>& nodes,
+                                                 const std::vector<gui::NodeLink>& links, const gui::MLNode& task_node) {
+    std::vector<const gui::MLNode*> fed;
     for (const auto& link : links) {
         if (link.from_node != task_node.id) continue;
         const gui::MLNode* to = FindNode(nodes, link.to_node);
-        if (to && to->type == gui::NodeType::RLEnvironment) return to;
+        if (to && to->type == gui::NodeType::RLEnvironment && std::find(fed.begin(), fed.end(), to) == fed.end())
+            fed.push_back(to);
     }
-    return nullptr;
+    return fed;
+}
+
+bool FeedsEnvironment(const std::vector<gui::NodeLink>& links, const gui::MLNode& task_node, int environment_id) {
+    return std::any_of(links.begin(), links.end(), [&](const gui::NodeLink& link) {
+        return link.from_node == task_node.id && link.to_node == environment_id;
+    });
 }
 
 std::string TaskLinkProblem(const gui::MLNode& from, const gui::NodePin& from_pin, const gui::MLNode& to,
@@ -183,9 +191,11 @@ std::string TaskLinkProblem(const gui::MLNode& from, const gui::NodePin& from_pi
     const bool gives_terms = from_pin.type == gui::PinType::Task;
     const bool takes_terms = to_input < to.inputs.size() && to.inputs[to_input].type == gui::PinType::Task;
     if (!gives_terms && !takes_terms) return {};
-    if (gives_terms && !takes_terms)
-        return std::string(rl::TaskGroupLabel(gui::TaskNodeGroup(from.type))) + " goes to an Environment node's " +
-               rl::TaskGroupLabel(gui::TaskNodeGroup(from.type)) + " pin.";
+    if (gives_terms && !takes_terms) {
+        const std::string group = rl::TaskGroupLabel(gui::TaskNodeGroup(from.type));
+        return group.empty() ? std::string("Task terms go to an Environment node's task pins.")
+                             : group + " goes to an Environment node's " + group + " pin.";
+    }
     const int group = static_cast<int>(to_input);
     if (!gives_terms || gui::TaskNodeGroup(from.type) != group || !IsTaskPin(to, to_input))
         return to.name + "'s " + to.inputs[to_input].name + " takes " + NodeOfGroup(group) + ".";

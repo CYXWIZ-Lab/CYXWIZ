@@ -686,10 +686,11 @@ enum class NodeType {
     // ===== Appended Cyx blocks (TOFIX124) =====
     CyxTransformerDecoder,  // TransformerDecoder whose block can run `repeat` times with one set of weights
 
+    // A task put together in the graph: each of the five nodes below holds a list
+    // of terms and feeds one of the Environment node's task pins. What a term
+    // means is the plugin's (ITaskProvider); the Engine keeps the terms and hands
+    // them over.
     // ===== Appended task nodes (TOFIX257 part B) =====
-    // A task put together in the graph: each holds a list of terms and feeds one
-    // of the Environment node's task pins. What a term means is the plugin's
-    // (ITaskProvider); the Engine keeps the terms and hands them over.
     TaskObservations,   // what the policy observes
     TaskRewards,        // what a step's reward is the sum of
     TaskEnds,           // what ends an episode

@@ -16,13 +16,24 @@ using Clock = std::chrono::steady_clock;
 // A task that does not fit is checked again this often, so a model added in
 // the plugin's panel (or a file put right outside the graph) is seen
 constexpr auto kRecheckEvery = std::chrono::seconds(2);
-constexpr size_t kMostViews = 32;
+constexpr size_t kMostViews = 256;
 
 struct Kept {
     std::string signature;  // everything the view is made from
     Clock::time_point checked_at{};
+    Clock::time_point used_at{};
     TaskView view;
 };
+
+// Room for one more: the view asked for longest ago goes (a node long deleted)
+template <typename Map>
+void MakeRoom(Map& kept, size_t most) {
+    if (kept.size() < most) return;
+    auto oldest = kept.begin();
+    for (auto it = kept.begin(); it != kept.end(); ++it)
+        if (it->second.used_at < oldest->second.used_at) oldest = it;
+    kept.erase(oldest);
+}
 
 std::string Param(const MLNode& node, const char* key) {
     const auto it = node.parameters.find(key);
@@ -59,8 +70,8 @@ void AskPlugin(TaskView& view) {
     view.check = {};
     view.plugin_error.clear();
     if (!view.described || !view.read) return;
-    view.checked = cyxwiz::plugin::PluginTaskRegistry::Instance().Check(
-        view.plugin_id, cyxwiz::rl::WriteTaskDocument(view.task.document), view.check, view.plugin_error);
+    view.checked = cyxwiz::plugin::PluginTaskRegistry::Instance().Check(view.plugin_id, view.written, view.check,
+                                                                        view.plugin_error);
 }
 
 // The view of an Environment node's task
@@ -70,6 +81,7 @@ void Build(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
     view.environment_id = environment.id;
     cyxwiz::plugin::PluginEnvironmentRegistry::Environment picked;
     if (cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Find(Param(environment, "environment"), picked)) {
+        view.environment_known = true;
         view.takes_task = !picked.info.task_setting.empty();
         if (view.takes_task) view.plugin_id = picked.plugin_id;
     }
@@ -82,6 +94,7 @@ void Build(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
         view.engine_node = problem.node_id;
         return;
     }
+    view.written = cyxwiz::rl::WriteTaskDocument(view.task.document);
     const cyxwiz::rl::TaskProblem found = cyxwiz::rl::FindTaskProblem(view.task.document);
     if (!found.message.empty()) {
         view.engine_problem = found.message;
@@ -112,16 +125,31 @@ void BuildAlone(const MLNode& node, TaskView& view) {
     }
 }
 
+// The Environment node whose task a task node is part of: of the ones it feeds, the first whose
+// environment takes its task from the graph, else the first
+const MLNode* EnvironmentOf(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links, const MLNode& node) {
+    if (node.type == NodeType::RLEnvironment) return &node;
+    const auto fed = cyxwiz::rl_graph::TaskEnvironments(nodes, links, node);
+    if (fed.size() > 1) {
+        cyxwiz::plugin::PluginEnvironmentRegistry::Environment picked;
+        for (const MLNode* environment : fed)
+            if (cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Find(Param(*environment, "environment"), picked) &&
+                !picked.info.task_setting.empty())
+                return environment;
+    }
+    return fed.empty() ? nullptr : fed.front();
+}
+
 }  // namespace
 
-const TaskView& TaskViewOf(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links, const MLNode& node) {
+const TaskView& TaskViewOf(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links, const MLNode& node,
+                           bool watched) {
     static std::map<int, Kept> kept;  // by the Environment node's id; a lone task node: minus its id, minus one
-    const MLNode* environment =
-        node.type == NodeType::RLEnvironment ? &node : cyxwiz::rl_graph::TaskEnvironment(nodes, links, node);
+    const MLNode* environment = EnvironmentOf(nodes, links, node);
 
     std::string signature;
     const auto& tasks = cyxwiz::plugin::PluginTaskRegistry::Instance();
-    Add(signature, std::to_string(tasks.GetCount()));  // a plugin loaded or unloaded
+    Add(signature, std::to_string(tasks.Changes()));  // a plugin loaded, unloaded or loaded again
     if (environment) {
         Add(signature, Param(*environment, "environment"));
         Add(signature, Param(*environment, cyxwiz::rl_graph::kTaskModelParam));
@@ -149,24 +177,53 @@ const TaskView& TaskViewOf(const std::vector<MLNode>& nodes, const std::vector<N
     auto it = kept.find(key);
     if (it != kept.end() && it->second.signature == signature) {
         Kept& same = it->second;
+        same.used_at = now;
         const bool fits = same.view.checked && same.view.check.fits;
-        if (environment && same.view.takes_task && !fits && now - same.checked_at >= kRecheckEvery) {
+        if (watched && environment && same.view.takes_task && !fits && now - same.checked_at >= kRecheckEvery) {
             AskPlugin(same.view);
             same.checked_at = now;
         }
         return same.view;
     }
-    if (it == kept.end() && kept.size() >= kMostViews) kept.clear();  // nodes long deleted
+    if (it == kept.end()) MakeRoom(kept, kMostViews);
     Kept& fresh = kept[key];
     fresh.signature = std::move(signature);
     fresh.checked_at = now;
+    fresh.used_at = now;
     if (environment) Build(nodes, links, *environment, fresh.view);
     else BuildAlone(node, fresh.view);
     return fresh.view;
 }
 
 bool ReadTaskNodeTerms(const MLNode& node, std::vector<cyxwiz::rl::TaskTerm>& terms, std::string& error) {
-    return cyxwiz::rl::ReadTaskTerms(Param(node, cyxwiz::rl_graph::kTaskTermsParam), terms, error);
+    // Asked every frame for every task node on the canvas: the text is parsed when it changes
+    struct Read {
+        std::string text;
+        bool ok = false;
+        std::vector<cyxwiz::rl::TaskTerm> terms;
+        std::string error;
+        Clock::time_point used_at{};
+    };
+    static std::map<int, Read> kept;  // by node id
+    const auto found = node.parameters.find(cyxwiz::rl_graph::kTaskTermsParam);
+    static const std::string none;
+    const std::string& text = found == node.parameters.end() ? none : found->second;
+    auto it = kept.find(node.id);
+    if (it == kept.end() || it->second.text != text) {
+        if (it == kept.end()) {
+            MakeRoom(kept, kMostViews);
+            it = kept.emplace(node.id, Read{}).first;
+        }
+        Read& read = it->second;
+        read.text = text;
+        read.terms.clear();
+        read.error.clear();
+        read.ok = cyxwiz::rl::ReadTaskTerms(text, read.terms, read.error);
+    }
+    it->second.used_at = Clock::now();
+    terms = it->second.terms;
+    error = it->second.error;
+    return it->second.ok;
 }
 
 }  // namespace gui

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstdlib>
+#include <cstdio>
 #include <cmath>
 
 namespace cyxwiz::rl_task {
@@ -40,7 +42,10 @@ std::string NowText(const rl::TaskValue& value, const std::vector<rl::TaskSettin
     if (value.kind != rl::TaskValue::Kind::Setting) return {};
     double now = 0.0;
     if (!rl::ResolveTaskNumber(value, settings, now)) return "The task has no setting '" + value.text + "'.";
-    return NumberText(now) + (unit.empty() ? "" : " " + unit) + " now.";
+    // To twelve digits: 0.1 times 3 is "0.3", not the sum's last bits
+    char rounded[40];
+    std::snprintf(rounded, sizeof(rounded), "%.12g", now);
+    return NumberText(std::strtod(rounded, nullptr)) + (unit.empty() ? "" : " " + unit) + " now.";
 }
 
 // The value's form is the one the parameter takes
@@ -78,8 +83,13 @@ bool NamedAfter(const std::string& name, const std::string& kind) {
 std::string NumberText(double value) {
     if (!std::isfinite(value)) return {};
     if (value == 0.0) return "0";  // not "-0"
-    char buffer[40];
-    const auto written = std::to_chars(buffer, buffer + sizeof(buffer), value);
+    // Plain digits where a person would write them so ("100000", "0.0001", never "1e+05"); the
+    // shortest text that reads back as the same number either way
+    const double size = std::fabs(value);
+    const bool plain = size >= 1e-6 && size < 1e15;
+    char buffer[64];
+    const auto written = std::to_chars(buffer, buffer + sizeof(buffer), value,
+                                       plain ? std::chars_format::fixed : std::chars_format::scientific);
     return written.ec == std::errc() ? std::string(buffer, written.ptr) : std::string();
 }
 
@@ -203,14 +213,13 @@ rl::TaskTerm NewTerm(const PluginTaskTermKind& kind, const std::vector<rl::TaskT
     return term;
 }
 
-void SetKind(rl::TaskTerm& term, const PluginTaskTermKind* old_kind, const PluginTaskTermKind& kind,
-             const std::vector<rl::TaskTerm>& terms) {
+void SetKind(rl::TaskTerm& term, const PluginTaskTermKind& kind, const std::vector<rl::TaskTerm>& terms) {
     if (term.kind == kind.kind) return;
     rl::TaskValues kept;
     for (const auto& [key, value] : term.params)
         for (const auto& parameter : kind.parameters)
             if (parameter.key == key && Fits(value, parameter.kind)) kept.emplace_back(key, value);
-    if (old_kind ? NamedAfter(term.name, old_kind->kind) : NamedAfter(term.name, term.kind)) {
+    if (NamedAfter(term.name, term.kind)) {
         std::vector<rl::TaskTerm> others;
         for (const auto& other : terms)
             if (&other != &term) others.push_back(other);
@@ -225,7 +234,9 @@ bool Rename(std::vector<rl::TaskTerm>& terms, int index, const std::string& type
     const std::string wanted = Trimmed(typed);
     rl::TaskTerm& term = terms[static_cast<size_t>(index)];
     if (wanted.empty() || wanted == term.name) return false;
-    term.name = rl::UniqueTaskTermName(Others(terms, index), wanted);
+    std::string name = rl::UniqueTaskTermName(Others(terms, index), wanted);
+    if (name == term.name) return false;  // "upright" typed on "upright_2" beside an "upright"
+    term.name = std::move(name);
     return true;
 }
 
@@ -264,7 +275,8 @@ std::vector<ModelChoice> ModelChoices(const std::vector<plugin::PluginTaskModel>
         listed = listed || model.reference == current;
     }
     std::sort(choices.begin(), choices.end(), [](const ModelChoice& a, const ModelChoice& b) { return a.label < b.label; });
-    if (!listed) choices.insert(choices.begin(), {current, current + " \xC2\xB7 not on this PC"});
+    // Not in the plugin's list: said so, unless the plugin listed nothing at all (it may not have answered)
+    if (!listed) choices.insert(choices.begin(), {current, models.empty() ? current : current + " \xC2\xB7 not on this PC"});
     return choices;
 }
 

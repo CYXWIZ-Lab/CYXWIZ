@@ -15,6 +15,7 @@
 #include "icons.h"
 #include "properties_rows.h"
 #include "properties_task_nodes.h"
+#include "rl_task_view.h"
 #include "simulation_scope_plot.h"
 #include "ui_buttons.h"
 #include "ui_widgets.h"
@@ -384,9 +385,10 @@ std::map<std::string, std::string> GraphSettings(const MLNode& env_node, const s
                                                  NodeEditor* editor) {
     std::map<std::string, std::string> settings = cyxwiz::rl_graph::StoredSettings(env_node.parameters);
     if (editor && !task_setting.empty()) {
-        cyxwiz::rl_graph::GraphTaskProblem problem;
-        cyxwiz::rl_graph::EnvironmentSettings(editor->GetNodes(), editor->GetLinks(), env_node, task_setting, settings,
-                                              problem);
+        // As rl_graph::EnvironmentSettings makes them, from the task the view has read already (this
+        // runs every frame): the task goes in when the Engine sees nothing wrong with it
+        const TaskView& view = TaskViewOf(editor->GetNodes(), editor->GetLinks(), env_node, true);
+        if (view.read && view.engine_problem.empty()) settings[task_setting] = view.written;
     }
     return settings;
 }

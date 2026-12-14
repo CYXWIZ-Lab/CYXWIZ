@@ -227,10 +227,8 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         } else if (q_index >= 0) {
             card.role = "Layer " + std::to_string(q_index + 1) + " of " + std::to_string(rl.q_layers.size()) +
                         " of the Q network";
-        } else if (const gui::MLNode* fed = gui::TaskNodeGroup(node->type) >= 0
-                                                ? rl_graph::TaskEnvironment(nodes, links, *node)
-                                                : nullptr;
-                   fed && fed->id == rl.environment_node_id && !RLTaskSetting(rl.environment_key).empty()) {
+        } else if (gui::TaskNodeGroup(node->type) >= 0 && rl_graph::FeedsEnvironment(links, *node, rl.environment_node_id) &&
+                   !RLTaskSetting(rl.environment_key).empty()) {
             card.role = "Part of the task of the environment " + learner + " trains in";
         } else {
             card.role = "Not part of the RL training";

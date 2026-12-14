@@ -2,6 +2,7 @@
 
 #include "icons.h"
 #include "node_editor.h"
+#include "node_editor_task_nodes.h"
 #include "properties_rows.h"
 #include "rl_task_view.h"
 #include "ui_buttons.h"
@@ -18,7 +19,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <chrono>
-#include <cstring>
+#include <cctype>
 #include <map>
 #include <string>
 #include <vector>
@@ -117,10 +118,10 @@ void DetailLine(const std::string& text) {
 
 std::string SettingLabel(const TaskSetting& setting) { return setting.label.empty() ? setting.key : setting.label; }
 
-// The number field every task number uses: typed, six significant digits shown
+// The number field every task number uses: typed, shown as it was typed (ten significant digits)
 bool TypedNumber(const char* id, double* value, float width, const TaskSetting* bounds = nullptr) {
     cyxwiz::ui::NumberFieldOptions options;
-    options.format = "%.6g";
+    options.format = "%.10g";
     options.width = width;
     if (bounds && bounds->has_min) options.min = bounds->min;
     if (bounds && bounds->has_max) options.max = bounds->max;
@@ -176,12 +177,14 @@ bool NumberOrSetting(TaskValue& value, bool required, const std::string& default
         ImGui::SetNextItemWidth(std::clamp(ImGui::GetContentRegionAvail().x, 120.0f, 200.0f));
         if (ImGui::BeginCombo("##setting", picked ? SettingLabel(*picked).c_str() : value.text.c_str())) {
             for (const auto& setting : settings) {
+                ImGui::PushID(setting.key.c_str());  // two settings may share a label
                 if (ImGui::Selectable(SettingLabel(setting).c_str(), setting.key == value.text) && setting.key != value.text) {
                     value = TaskValue::Setting(setting.key, value.number);
                     changed = true;
                 }
                 if (!setting.description.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                     ImGui::SetTooltip("%s", setting.description.c_str());
+                ImGui::PopID();
             }
             ImGui::EndCombo();
         }
@@ -258,14 +261,25 @@ bool FieldEditor(const model::FieldRow& row, TaskValue& value, const std::vector
                     ImGui::TextColored(t.text_dim, "(default)");
                 }
             } else {
+                // What was typed last and is no list of numbers, by the field it was typed in: said
+                // under the field until it is typed in again, not dropped without a word
+                static ImGuiID refused_field = 0;
+                static std::string refused_text;
+                const ImGuiID field = ImGui::GetID("##numbers");
                 std::string text = value.kind == TaskValue::Kind::Numbers ? NumbersText(value.numbers) : std::string();
                 if (cyxwiz::ui::TextField("##numbers", &text, 0.0f, "Numbers with commas between them")) {
                     std::vector<double> numbers;
                     if (ReadNumbers(text, numbers)) {
                         value = numbers.empty() ? TaskValue{} : TaskValue::Numbers(numbers);
                         changed = true;
+                        if (refused_field == field) refused_field = 0;
+                    } else {
+                        refused_field = field;
+                        refused_text = text;
                     }
                 }
+                if (refused_field == field)
+                    Wrapped(t.caution, "\"" + refused_text + "\" is not numbers with commas between them: the value is as it was.");
             }
             return changed;
         }
@@ -346,9 +360,7 @@ bool FieldEditor(const model::FieldRow& row, TaskValue& value, const std::vector
                 const bool on = std::find(chosen.begin(), chosen.end(), name) != chosen.end();
                 const bool known = std::find(row.parts.begin(), row.parts.end(), name) != row.parts.end();
                 ImGui::PushID(static_cast<int>(i));
-                if (!known) ImGui::PushStyleColor(ImGuiCol_Text, t.caution);
-                const bool clicked = cyxwiz::ui::FilterChip("##chip", name.c_str(), "", on);
-                if (!known) ImGui::PopStyleColor();
+                const bool clicked = cyxwiz::ui::FilterChip("##chip", name.c_str(), "", on, known ? nullptr : &t.caution);
                 ImGui::PopID();
                 if (!clicked) continue;
                 std::vector<std::string> next;
@@ -382,10 +394,10 @@ bool Resettable(const model::FieldRow& row) {
 }
 
 // The picked term: its name, its kind and the kind's parameters. True when
-// `terms` changed.
+// `terms` changed; `kind_changed`: its kind was (the old kind's values are gone).
 bool RenderTerm(const cyxwiz::plugin::PluginTaskDescription& description, const cyxwiz::plugin::PluginTaskCheck* check,
                 const cyxwiz::rl::TaskDocument& document, int group, int index, std::vector<TaskTerm>& terms,
-                const std::string& engine_problem) {
+                const std::string& engine_problem, bool& kind_changed) {
     const auto& t = cyxwiz::ui::CurrentTokens();
     const model::TermEditor shown = model::BuildTermEditor(description, check, document, group, index);
     if (!shown.found) return false;
@@ -407,14 +419,17 @@ bool RenderTerm(const cyxwiz::plugin::PluginTaskDescription& description, const 
             const bool open = ImGui::BeginCombo("##kind", kind_shown.c_str());
             if (!shown.kind_known) ImGui::PopStyleColor();
             if (open) {
-                const auto* old_kind = model::FindKind(description, group, term.kind);
                 for (const auto* kind : model::KindsOf(description, group)) {
-                    if (ImGui::Selectable(kind->label.c_str(), kind->kind == term.kind) && kind->kind != term.kind) {
-                        model::SetKind(term, old_kind, *kind, terms);
+                    ImGui::PushID(kind->kind.c_str());  // two kinds may share a label
+                    if (ImGui::Selectable(kind->label.c_str(), kind->kind == term.kind) && kind->kind != term.kind &&
+                        !kind_changed) {
+                        model::SetKind(term, *kind, terms);
                         edited = true;
+                        kind_changed = true;
                     }
                     if (!kind->description.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                         ImGui::SetTooltip("%s", kind->description.c_str());
+                    ImGui::PopID();
                 }
                 ImGui::EndCombo();
             }
@@ -490,8 +505,8 @@ std::string FileName(const std::string& path) {
 std::map<int, ImVec2> PlacesForNewTaskNodes(const NodeEditor& editor, const MLNode& environment, const TaskView& view,
                                             const cyxwiz::rl::TaskDocument& document,
                                             const cyxwiz::rl_graph::GraphTaskEdit& edit) {
-    constexpr float kColumn = 380.0f;  // a task node is 300 wide
-    constexpr float kHeader = 30.0f, kRow = 24.0f, kBetween = 20.0f;
+    constexpr float kColumn = task_node_canvas::kWidth + 80.0f;
+    constexpr float kBetween = 20.0f;
     const auto& placed = editor.GetCachedNodePositions();
     const auto at = placed.find(environment.id);
     const ImVec2 origin = at == placed.end() ? ImVec2(0.0f, 0.0f) : at->second;
@@ -500,51 +515,65 @@ std::map<int, ImVec2> PlacesForNewTaskNodes(const NodeEditor& editor, const MLNo
         const int wired = view.task.node_ids[static_cast<size_t>(g)];
         const auto where = wired >= 0 ? placed.find(wired) : placed.end();
         if (where == placed.end()) continue;
-        const float rows = static_cast<float>(view.task.document.groups[static_cast<size_t>(g)].size() + 1);
-        y = std::max(y, where->second.y + kHeader + kRow * rows + kBetween);
+        y = std::max(y, where->second.y + task_node_canvas::HeightOf(view.task.document.groups[static_cast<size_t>(g)].size()) +
+                            kBetween);
     }
     std::map<int, ImVec2> places;
     for (int g = 0; g < cyxwiz::rl::kTaskGroupCount; ++g) {
         const int added = edit.added[static_cast<size_t>(g)];
         if (added < 0) continue;
         places[added] = ImVec2(origin.x - kColumn, y);
-        y += kHeader + kRow * static_cast<float>(document.groups[static_cast<size_t>(g)].size() + 1) + kBetween;
+        y += task_node_canvas::HeightOf(document.groups[static_cast<size_t>(g)].size()) + kBetween;
     }
     return places;
 }
 
+// Whether `file` ends in `dotted` (".task.json"), whatever the case of its letters
+bool EndsWith(const std::string& file, const std::string& dotted) {
+    if (file.size() < dotted.size()) return false;
+    return std::equal(dotted.begin(), dotted.end(), file.end() - static_cast<std::ptrdiff_t>(dotted.size()),
+                      [](char a, char b) {
+                          return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+                      });
+}
+
 // "Save as a task file..." and "Open a task file as nodes...": the task as one of the plugin's own
-// files, both ways. What the last of them said stays under the buttons.
+// files, both ways. What went wrong with the last of them stays under the buttons until the next
+// try; what went right is said for a while.
 void RenderTaskFileButtons(const MLNode& environment, NodeEditor& editor, const TaskView& view) {
     struct Said {
         int node_id = -1;
         bool ok = false;
         std::string text;
+        std::chrono::steady_clock::time_point at{};
     };
     static Said said;
+    const auto say = [&](bool ok, std::string text) {
+        said = {environment.id, ok, std::move(text), std::chrono::steady_clock::now()};
+    };
     const auto& t = cyxwiz::ui::CurrentTokens();
     const auto& tasks = cyxwiz::plugin::PluginTaskRegistry::Instance();
-    const std::string& extension = view.description.file_extension;
+    // The plugin's extension with its dot, and without it for the file dialog
+    const std::string& given = view.description.file_extension;
+    const std::string dotted = given.rfind('.', 0) == 0 ? given : "." + given;
     const cyxwiz::FileDialogs::FilterList filters{
-        {view.description.file_label.empty() ? std::string("Task file") : view.description.file_label,
-         extension.rfind('.', 0) == 0 ? extension.substr(1) : extension}};
+        {view.description.file_label.empty() ? std::string("Task file") : view.description.file_label, dotted.substr(1)}};
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(1);
     if (cyxwiz::ui::SecondaryButton("Save as a task file...", view.read, "The task cannot be read yet: see above")) {
         if (auto picked = cyxwiz::FileDialogs::SaveFile("Save the task as a file", filters)) {
             std::string file = *picked;
-            const bool has_extension = file.size() >= extension.size() &&
-                                       file.compare(file.size() - extension.size(), extension.size(), extension) == 0;
-            if (!has_extension) file += extension;
+            if (!EndsWith(file, dotted)) file += dotted;
             std::string error;
-            const bool ok = tasks.WriteFile(view.plugin_id, cyxwiz::rl::WriteTaskDocument(view.task.document), file, error);
-            said = {environment.id, ok, ok ? "Saved as " + FileName(file) + "." : error};
+            const bool ok = tasks.WriteFile(view.plugin_id, view.written, file, error);
+            say(ok, ok ? "Saved as " + FileName(file) + "." : error);
         }
     }
-    cyxwiz::ui::Tooltip("Writes the task as one of the plugin's task files: the plugin then offers it as an environment "
-                        "of its own");
+    cyxwiz::ui::Tooltip("Writes the task as one of the plugin's task files, for the plugin to read as a task of its own");
     Beside(cyxwiz::ui::ButtonWidth("Open a task file as nodes...", cyxwiz::ui::ButtonSize::Small));
-    if (cyxwiz::ui::SecondaryButton("Open a task file as nodes...")) {
+    // The graph is replaced when the next frame starts: refused here, with the reason, when it could not be
+    const std::string blocked = editor.GetGraphReplacementBlockReason();
+    if (cyxwiz::ui::SecondaryButton("Open a task file as nodes...", blocked.empty(), blocked.c_str())) {
         if (const auto picked = cyxwiz::FileDialogs::OpenFile("Open a task file as nodes", filters)) {
             std::string text, error;
             cyxwiz::rl::TaskDocument document;
@@ -552,21 +581,23 @@ void RenderTaskFileButtons(const MLNode& environment, NodeEditor& editor, const 
             std::vector<NodeLink> links = editor.GetLinks();
             cyxwiz::rl_graph::GraphTaskEdit edit;
             if (!tasks.ReadFile(view.plugin_id, *picked, text, error)) {
-                said = {environment.id, false, error};
+                say(false, error);
             } else if (!cyxwiz::rl::ReadTaskDocument(text, document, error)) {
-                said = {environment.id, false, "The task in " + FileName(*picked) + " could not be read: " + error};
-            } else if (cyxwiz::rl_graph::WriteGraphTask(nodes, links, environment.id, document, edit)) {
+                say(false, "The task in " + FileName(*picked) + " could not be read: " + error);
+            } else if (!cyxwiz::rl_graph::WriteGraphTask(nodes, links, environment.id, document, edit)) {
+                say(false, "The task in " + FileName(*picked) + " could not be put onto this node.");
+            } else {
                 editor.ReplaceWithEditedGraphNextFrame(std::move(nodes), std::move(links),
                                                        PlacesForNewTaskNodes(editor, environment, view, document, edit),
                                                        "open the task file");
-                said = {environment.id, true,
-                        "Opened " + FileName(*picked) + " as nodes. Undo brings back the task that was here."};
+                say(true, "Opened " + FileName(*picked) + " as nodes. Undo brings back the task that was here.");
             }
         }
     }
     cyxwiz::ui::Tooltip("Puts a task file's terms onto the task nodes wired in here (adding the ones that are missing) "
                         "and its model and settings onto this node");
-    if (said.node_id == environment.id) ColouredNote(said.text, said.ok ? t.text_dim : t.caution);
+    const bool lapsed = said.ok && std::chrono::steady_clock::now() - said.at > std::chrono::seconds(12);
+    if (said.node_id == environment.id && !lapsed) ColouredNote(said.text, said.ok ? t.text_dim : t.caution);
 }
 
 }  // namespace
@@ -575,7 +606,10 @@ bool RenderTaskNode(MLNode& node, NodeEditor& editor) {
     const auto& t = cyxwiz::ui::CurrentTokens();
     const int group = TaskNodeGroup(node.type);
     if (group < 0) return false;
-    const TaskView& view = TaskViewOf(editor.GetNodes(), editor.GetLinks(), node);
+    const TaskView& view = TaskViewOf(editor.GetNodes(), editor.GetLinks(), node, true);
+    // Taken whatever is drawn below, so a click on "+ Add a term" that cannot be answered now is not
+    // answered later
+    const bool add_wanted = editor.TakeTaskAddRequest(node.id);
     Wrapped(t.text_dim, model::GroupIntro(group));
 
     std::vector<TaskTerm> terms;
@@ -583,6 +617,7 @@ bool RenderTaskNode(MLNode& node, NodeEditor& editor) {
     if (!ReadTaskNodeTerms(node, terms, error)) {
         cyxwiz::ui::NoticeLine("This node's terms cannot be read: " + error, t.caution);
         if (cyxwiz::ui::DangerButton("Start again with no terms")) {
+            editor.RememberForUndo();  // Undo brings the unread text back
             node.parameters[cyxwiz::rl_graph::kTaskTermsParam] = "[]";
             return true;
         }
@@ -601,6 +636,9 @@ bool RenderTaskNode(MLNode& node, NodeEditor& editor) {
     } else if (view.environment_id < 0) {
         Wrapped(t.text_dim, "Wire Terms into the " + pin + " pin of an Environment node: the terms are checked against "
                             "the task's model there.");
+    } else if (!view.environment_known) {
+        Wrapped(t.text_dim, "The environment picked on the Environment node is not on this PC (its plugin is not "
+                            "loaded), so these terms cannot be checked.");
     } else if (!view.takes_task) {
         Wrapped(t.text_dim, "The environment picked on the Environment node has a task of its own, so these terms are "
                             "not used. Pick an environment there that takes its task from the graph.");
@@ -612,13 +650,16 @@ bool RenderTaskNode(MLNode& node, NodeEditor& editor) {
     const int count = static_cast<int>(terms.size());
     const int index = count == 0 ? -1 : std::clamp(editor.SelectedTaskTerm(node.id), 0, count - 1);
     bool edited = false;
+    // An edit that loses work (a term removed, its kind changed) or changes how many terms there
+    // are: the graph before it becomes an undo step
+    bool structural = false;
     if (count == 0) {
         ImGui::Spacing();
         ImGui::TextColored(t.text_dim, "No terms yet.");
     } else if (description) {
         const bool engine_fault = in_task && view.engine_group == group && view.engine_term == index;
         edited |= RenderTerm(*description, in_task ? view.Check() : nullptr, document, group, index, terms,
-                             engine_fault ? view.engine_problem : std::string());
+                             engine_fault ? view.engine_problem : std::string(), structural);
     } else {
         // No plugin says what the kinds are: the term by its own words
         ImGui::Spacing();
@@ -632,20 +673,20 @@ bool RenderTaskNode(MLNode& node, NodeEditor& editor) {
 
     // Add a term (also asked for by the node's "+ Add a term" row), and what to do with the picked one
     ImGui::Spacing();
-    const bool wanted = editor.TakeTaskAddRequest(node.id);
     const std::vector<const cyxwiz::plugin::PluginTaskTermKind*> kinds =
         description ? model::KindsOf(*description, group) : std::vector<const cyxwiz::plugin::PluginTaskTermKind*>{};
     if (cyxwiz::ui::SecondaryButton("Add a term", !kinds.empty(),
                                     description ? "The plugin has no kind of term for this group"
                                                 : "No plugin says which kinds of term there are") ||
-        (wanted && !kinds.empty()))
+        (add_wanted && !kinds.empty()))
         ImGui::OpenPopup("##add_term");
     if (ImGui::BeginPopup("##add_term")) {
         for (const auto* kind : kinds) {
-            if (ImGui::MenuItem(kind->label.c_str())) {
+            ImGui::PushID(kind->kind.c_str());  // two kinds may share a label
+            if (ImGui::MenuItem(kind->label.c_str()) && !structural) {
                 terms.push_back(model::NewTerm(*kind, terms));
                 editor.SelectTaskTerm(node.id, static_cast<int>(terms.size()) - 1);
-                edited = true;
+                edited = structural = true;
             }
             if (!kind->description.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
                 ImGui::BeginTooltip();
@@ -654,24 +695,25 @@ bool RenderTaskNode(MLNode& node, NodeEditor& editor) {
                 ImGui::PopTextWrapPos();
                 ImGui::EndTooltip();
             }
+            ImGui::PopID();
         }
         ImGui::EndPopup();
     }
     ImGui::SameLine(0.0f, kGap);
-    if (cyxwiz::ui::SecondaryButton("Actions", index >= 0, "The node has no term yet")) ImGui::OpenPopup("##term_actions");
+    if (cyxwiz::ui::SecondaryButton("Term actions", index >= 0, "The node has no term yet")) ImGui::OpenPopup("##term_actions");
     if (ImGui::BeginPopup("##term_actions")) {
         if (ImGui::MenuItem("Move up", nullptr, false, index > 0) && model::Move(terms, index, -1)) {
             editor.SelectTaskTerm(node.id, index - 1);
-            edited = true;
+            edited = structural = true;
         }
         if (ImGui::MenuItem("Move down", nullptr, false, index >= 0 && index + 1 < count) && model::Move(terms, index, 1)) {
             editor.SelectTaskTerm(node.id, index + 1);
-            edited = true;
+            edited = structural = true;
         }
         ImGui::Separator();
         if (ImGui::MenuItem("Remove this term", nullptr, false, index >= 0) && model::Remove(terms, index)) {
             editor.SelectTaskTerm(node.id, std::max(index - 1, 0));
-            edited = true;
+            edited = structural = true;
         }
         ImGui::EndPopup();
     }
@@ -683,16 +725,19 @@ bool RenderTaskNode(MLNode& node, NodeEditor& editor) {
                                                                 view.Check(), view.plugin_error);
         StatusLine(status.fits, status.message);
     }
-    if (edited) node.parameters[cyxwiz::rl_graph::kTaskTermsParam] = cyxwiz::rl::WriteTaskTerms(terms);
+    if (edited) {
+        if (structural) editor.RememberForUndo();  // the node still has the terms it had
+        node.parameters[cyxwiz::rl_graph::kTaskTermsParam] = cyxwiz::rl::WriteTaskTerms(terms);
+    }
     return edited;
 }
 
 bool TakesTaskFromGraph(const MLNode& environment, NodeEditor& editor) {
-    return TaskViewOf(editor.GetNodes(), editor.GetLinks(), environment).takes_task;
+    return TaskViewOf(editor.GetNodes(), editor.GetLinks(), environment, true).takes_task;
 }
 
 bool RenderTaskModelRow(MLNode& environment, NodeEditor& editor) {
-    const TaskView& view = TaskViewOf(editor.GetNodes(), editor.GetLinks(), environment);
+    const TaskView& view = TaskViewOf(editor.GetNodes(), editor.GetLinks(), environment, true);
     if (!view.takes_task) return false;
     bool edited = false;
     const std::string current = Param(environment, cyxwiz::rl_graph::kTaskModelParam);
@@ -708,10 +753,12 @@ bool RenderTaskModelRow(MLNode& environment, NodeEditor& editor) {
     ImGui::SetNextItemWidth(beside ? room - button - kGap : -FLT_MIN);
     if (ImGui::BeginCombo("##task_model", shown.c_str())) {
         for (const auto& choice : choices) {
+            ImGui::PushID(choice.reference.c_str());  // two models may share a label
             if (ImGui::Selectable(choice.label.c_str(), choice.reference == current) && choice.reference != current) {
                 environment.parameters[cyxwiz::rl_graph::kTaskModelParam] = choice.reference;
                 edited = true;
             }
+            ImGui::PopID();
         }
         if (choices.empty()) ImGui::TextColored(cyxwiz::ui::CurrentTokens().text_dim, "The plugin lists no model yet");
         ImGui::EndCombo();
@@ -727,7 +774,7 @@ bool RenderTaskModelRow(MLNode& environment, NodeEditor& editor) {
 
 bool RenderTaskSections(MLNode& environment, NodeEditor& editor) {
     const auto& t = cyxwiz::ui::CurrentTokens();
-    const TaskView& view = TaskViewOf(editor.GetNodes(), editor.GetLinks(), environment);
+    const TaskView& view = TaskViewOf(editor.GetNodes(), editor.GetLinks(), environment, true);
     if (!view.takes_task) return false;
     bool edited = false;
 
@@ -833,6 +880,7 @@ bool RenderTaskSections(MLNode& environment, NodeEditor& editor) {
             added.value = draft.value;
             added.unit = draft.unit;
             settings.push_back(std::move(added));
+            editor.RememberForUndo();
             WriteSettings(environment, settings);
             edited = true;
             ImGui::CloseCurrentPopup();
@@ -841,22 +889,25 @@ bool RenderTaskSections(MLNode& environment, NodeEditor& editor) {
         if (cyxwiz::ui::SecondaryButton("Cancel")) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
-    ImGui::SameLine(0.0f, 12.0f);
+    Beside(cyxwiz::ui::ButtonWidth("Remove a setting", cyxwiz::ui::ButtonSize::Small));
     if (cyxwiz::ui::SecondaryButton("Remove a setting", !settings.empty(), "The task has no settings"))
         ImGui::OpenPopup("##remove_setting");
     if (ImGui::BeginPopup("##remove_setting")) {
         for (size_t i = 0; i < settings.size(); ++i) {
             const int uses = model::SettingUses(view.task.document, settings[i].key);
-            if (ImGui::MenuItem(SettingLabel(settings[i]).c_str(), nullptr, false, uses == 0)) {
-                settings.erase(settings.begin() + static_cast<std::ptrdiff_t>(i));
-                WriteSettings(environment, settings);
-                edited = true;
-                break;
-            }
-            if (uses > 0 && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip(uses == 1 ? "1 value takes this setting: give it a number or another setting first"
-                                            : "%d values take this setting: give them a number or another setting first",
-                                  uses);
+            ImGui::PushID(static_cast<int>(i));  // two settings may share a label
+            const bool picked = ImGui::MenuItem(SettingLabel(settings[i]).c_str(), nullptr, false, uses == 0);
+            if (uses == 1 && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("1 value takes this setting: give it a number or another setting first");
+            else if (uses > 1 && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%d values take this setting: give them a number or another setting first", uses);
+            ImGui::PopID();
+            if (!picked) continue;
+            editor.RememberForUndo();
+            settings.erase(settings.begin() + static_cast<std::ptrdiff_t>(i));
+            WriteSettings(environment, settings);
+            edited = true;
+            break;
         }
         ImGui::EndPopup();
     }

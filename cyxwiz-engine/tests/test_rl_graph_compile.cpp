@@ -1206,6 +1206,48 @@ void CheckGraphTask() {
         Check(HasIssue(config, IssueLevel::Warning, "Observations is not wired into the Environment that is trained on"),
               "a task node left unwired is warned about:" + Issues(config));
     }
+    {   // A second Environment node that nothing trains on: a task node may feed both
+        Ids id;
+        TaskIds task;
+        Graph g = TaskPattern(id, task);
+        const int other = g.Add(NodeType::RLEnvironment, "Spare");
+        g.At(other).parameters["environment"] = kGraphEnvironment;
+        // Linked to the spare first: the trained Environment is still found among the ones it feeds
+        g.Unlink(task.rewards, id.env);
+        g.Link(task.rewards, other, 0, 1);
+        g.Link(task.rewards, id.env, 0, 1);
+        const auto config = Compile(g);
+        Check(config.rl && !HasIssue(config, IssueLevel::Warning, "Rewards is not wired into the Environment that is trained on"),
+              "a task node that feeds two Environment nodes is not called unwired:" + Issues(config));
+        const auto fed = cyxwiz::rl_graph::TaskEnvironments(g.nodes, g.links, g.At(task.rewards));
+        Check(fed.size() == 2 && fed[0]->id == other && fed[1]->id == id.env, "both Environment nodes it feeds are found");
+        if (config.rl) {
+            cyxwiz::CompiledNodeInputs inputs;
+            inputs.state = cyxwiz::LiveCompileState::Compiled;
+            inputs.config = &config;
+            Check(cyxwiz::BuildCompiledNodeCard(g.nodes, g.links, task.rewards, inputs).role ==
+                      "Part of the task of the environment PPO trains in",
+                  "and its compiled card says it is part of the trained task");
+        }
+    }
+    {   // The plugin of the picked environment is not loaded: nothing is said about a task of its own
+        Ids id;
+        TaskIds task;
+        Graph g = TaskPattern(id, task);
+        g.At(id.env).parameters["environment"] = "gone.plugin:Task";
+        const auto config = Compile(g);
+        Check(!config.is_valid && !IssueWith(config, "has a task of its own"),
+              "an environment that is not loaded is not said to have its own task:" + Issues(config));
+    }
+    {   // An environment with a task of its own: the wired task nodes are not used, and that is said
+        Ids id;
+        TaskIds task;
+        Graph g = TaskPattern(id, task);
+        g.At(id.env).parameters["environment"] = "cyxwiz.builtin:CartPole-v1";
+        const auto config = Compile(g);
+        Check(HasIssue(config, IssueLevel::Warning, "has a task of its own"),
+              "task nodes wired into an environment with its own task are warned about:" + Issues(config));
+    }
     {   // What the Engine can see is wrong, on the node it is about
         Ids id;
         TaskIds task;
@@ -1289,7 +1331,10 @@ void CheckGraphTask() {
         Check(problem(task.start, id.p1, 0) == "Start goes to an Environment node's Start pin.",
               "terms go nowhere else (a layer's Tensor input): " + problem(task.start, id.p1, 0));
         Check(problem(id.p1, id.pa1, 0).empty(), "links that are not about tasks are not this rule's");
-        Check(cyxwiz::rl_graph::HasTaskNodes(g.links, env) && cyxwiz::rl_graph::TaskEnvironment(g.nodes, g.links, g.At(task.ends)) == &env,
+        Check(cyxwiz::rl_graph::HasTaskNodes(g.links, env) &&
+                  cyxwiz::rl_graph::TaskEnvironments(g.nodes, g.links, g.At(task.ends)) == std::vector<const gui::MLNode*>{&env} &&
+                  cyxwiz::rl_graph::FeedsEnvironment(g.links, g.At(task.ends), id.env) &&
+                  !cyxwiz::rl_graph::FeedsEnvironment(g.links, g.At(task.ends), id.p1),
               "the Environment a task node feeds is found");
         cyxwiz::rl_graph::GraphTask read;
         cyxwiz::rl_graph::GraphTaskProblem none;
@@ -1318,9 +1363,17 @@ void CheckGraphTask() {
         Check(bare.nodes.size() == nodes_before + 3 && bare.links.size() == links_before + 3 && edit.added[0] >= 0 &&
                   edit.added[1] >= 0 && edit.added[2] >= 0 && edit.added[3] == -1 && edit.added[4] == -1,
               "each group with terms gets a node, wired in; a group without terms gets none");
-        std::set<int> ids;
-        for (const auto& node : bare.nodes) ids.insert(node.id);
-        Check(ids.size() == bare.nodes.size(), "the new nodes have ids of their own");
+        std::set<int> ids, pins, link_ids;
+        size_t pin_count = 0;
+        for (const auto& node : bare.nodes) {
+            ids.insert(node.id);
+            for (const auto& pin : node.inputs) pins.insert(pin.id);
+            for (const auto& pin : node.outputs) pins.insert(pin.id);
+            pin_count += node.inputs.size() + node.outputs.size();
+        }
+        for (const auto& link : bare.links) link_ids.insert(link.id);
+        Check(ids.size() == bare.nodes.size() && pins.size() == pin_count && link_ids.size() == bare.links.size(),
+              "the new nodes, their pins and their links have ids of their own");
         cyxwiz::rl_graph::GraphTask back;
         Check(cyxwiz::rl_graph::ReadGraphTask(bare.nodes, bare.links, bare.At(bare_id.env), back, none) &&
                   rl::WriteTaskDocument(back.document) == rl::WriteTaskDocument(wanted.document) &&

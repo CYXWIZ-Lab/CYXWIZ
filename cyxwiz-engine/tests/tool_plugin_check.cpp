@@ -236,6 +236,14 @@ bool CheckTaskEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Envir
     std::string error;
     if (!tasks.Check(environment.plugin_id, "{}", check, error)) return fail(error);
     if (check.fits || check.message.empty()) return fail("an empty task must not fit, and the check must say why");
+    // A graph's compile cannot ask the task provider (it runs off the main thread): it refuses a task
+    // through DescribeEnvironment, which so must refuse what CheckTask refuses
+    cyxwiz::plugin::PluginEnvironmentRegistry::Environment described;
+    std::string describe_error;
+    if (cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Describe(environment.key, {{info.task_setting, "{}"}},
+                                                                       described, describe_error))
+        return fail("DescribeEnvironment accepts an empty task: it must refuse a task that CheckTask says does not fit");
+    if (describe_error.empty()) return fail("DescribeEnvironment refuses an empty task without saying why");
     std::cout << "  ok   environment " << info.id << " (its task comes from the graph: " << description.kinds.size()
               << " term kinds, " << tasks.Models(environment.plugin_id).size() << " models; not stepped)\n";
     return true;

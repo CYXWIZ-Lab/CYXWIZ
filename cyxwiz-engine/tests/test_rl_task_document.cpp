@@ -228,10 +228,10 @@ void CheckDocument() {
               error == "Ends, term 1: 'bodies' is not a number, a word, a list of either, or a setting.",
           "a value that is none: " + error);
 
-    Check(std::string(TaskGroupKey(0)) == "observations" && std::string(TaskGroupKey(2)) == "ends" &&
-              std::string(TaskGroupKey(3)) == "start" && std::string(TaskGroupLabel(4)) == "Actions" &&
-              std::string(TaskGroupKey(5)).empty() && std::string(TaskGroupLabel(-1)).empty(),
-          "the groups' keys and labels");
+    Check(std::string(TaskGroupLabel(0)) == "Observations" && std::string(TaskGroupLabel(2)) == "Ends" &&
+              std::string(TaskGroupLabel(4)) == "Actions" && std::string(TaskGroupLabel(5)).empty() &&
+              std::string(TaskGroupLabel(-1)).empty(),
+          "the groups' labels");
 }
 
 void CheckProblems() {
@@ -293,11 +293,11 @@ void CheckProblems() {
     Check(UniqueTaskTermName(more, "alive") == "alive_3", "and counts on past the taken ones");
 }
 
-// The shipped hopper's task as CyxSim's plugin writes it for the nodes (its test_mujoco_environments
-// keeps this text as out/graph_task/hopper.document.json and pins it as kCyxSimHopper), and the same
-// task as the Engine writes it (kEngineHopper, which CyxSim's test reads): the two sides are tested on
-// each other's text. When a writer changes, its test fails with the new text: copy it to both tests.
-const char* const kCyxSimHopper =
+// A hopper task as a task plugin writes it for the nodes (the plugin's own test pins this text), and
+// the same task as the Engine writes it (kEngineHopper, which that plugin's test reads): the two sides
+// are tested on each other's text. When a writer changes, its test fails with the new text: copy it
+// to both tests.
+const char* const kPluginHopper =
     R"hop({"format":1,"model":"builtin:hopper.xml","about":{"id":"Hopper-v5","name":"Hopper")hop"
     R"hop(,"description":"Make a one-legged robot hop forward: forward speed plus a reward for staying up, minus a control cost.","category":"Locomotion"})hop"
     R"hop(,"fields":{"frame_skip":{"setting":"frame_skip","times":1.0},"max_episode_steps":1000},"settings":[{"key":"frame_skip","label":"Frame skip")hop"
@@ -335,10 +335,10 @@ const char* const kEngineHopper =
     R"hop(,"times":1.0}}},{"kind":"joint_velocity_noise","name":"joint_velocity_noise","params":{"distribution":"uniform","scale":{"setting":"reset_noise_scale")hop"
     R"hop(,"times":1.0}}}],"actions":[]})hop";
 
-void CheckCyxSimDocument() {
+void CheckPluginDocument() {
     TaskDocument document;
     std::string error;
-    Check(ReadTaskDocument(kCyxSimHopper, document, error), "the document CyxSim writes reads: " + error);
+    Check(ReadTaskDocument(kPluginHopper, document, error), "the document a task plugin writes reads: " + error);
     Check(document.model == "builtin:hopper.xml" && document.about.size() == 4 && document.fields.size() == 2 &&
               document.settings.size() == 5 && document.groups[0].size() == 2 && document.groups[1].size() == 3 &&
               document.groups[2].size() == 3 && document.groups[3].size() == 2 && document.groups[4].empty(),
@@ -358,7 +358,7 @@ void CheckCyxSimDocument() {
     // Written by the Engine it is the same task in the Engine's own order of keys (a whole number
     // keeps its ".0"); read again it is written the same
     const std::string written = WriteTaskDocument(document);
-    Check(written == kEngineHopper, "the Engine writes it as the text CyxSim's test reads:\n" + written);
+    Check(written == kEngineHopper, "the Engine writes it as the text the plugin's test reads:\n" + written);
     TaskDocument again;
     Check(ReadTaskDocument(written, again, error) && WriteTaskDocument(again) == written,
           "and what the Engine wrote reads back as the same task: " + error);
@@ -371,7 +371,7 @@ int main() {
     CheckSettingsAndFields();
     CheckDocument();
     CheckProblems();
-    CheckCyxSimDocument();
+    CheckPluginDocument();
     if (failures == 0) std::printf("test_rl_task_document: all checks passed\n");
     return failures == 0 ? 0 : 1;
 }

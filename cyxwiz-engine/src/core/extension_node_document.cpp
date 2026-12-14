@@ -93,9 +93,10 @@ const char* PinTypeToText(gui::PinType type) {
 }
 
 bool PinTypeFromText(const std::string& text, gui::PinType& type) {
+    // Not Task: task terms pass only between the Engine's task nodes and the Environment node
     const gui::PinType all[] = {gui::PinType::Tensor, gui::PinType::Labels, gui::PinType::Parameters,
                                 gui::PinType::Loss, gui::PinType::Optimizer, gui::PinType::Dataset,
-                                gui::PinType::Environment, gui::PinType::Task};
+                                gui::PinType::Environment};
     for (const auto candidate : all) {
         if (text == PinTypeToText(candidate)) {
             type = candidate;

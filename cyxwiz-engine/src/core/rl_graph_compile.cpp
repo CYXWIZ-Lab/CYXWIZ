@@ -395,10 +395,6 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
         rl_graph::GraphTaskProblem task_problem;
         const bool task_read =
             rl_graph::EnvironmentSettings(nodes, links, *env, task_setting, rl->environment_settings, task_problem);
-        if (task_setting.empty() && rl_graph::HasTaskNodes(links, *env))
-            issue(IssueLevel::Warning,
-                  "The environment picked here has a task of its own: the task nodes wired into it are not used",
-                  env, errors::Compiler::InvalidConnectivity);
         try {
             rl->copies = std::stoi(Param(*env, "copies", "1"));
         } catch (...) {
@@ -409,6 +405,11 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
         std::string settings_error;
         const bool found = task_read && LookupEnvironment(rl->environment_key, rl->environment_settings,
                                                           rl->environment, settings_error);
+        // Only of an environment that is known: one whose plugin is not loaded may well take its task
+        if (found && task_setting.empty() && rl_graph::HasTaskNodes(links, *env))
+            issue(IssueLevel::Warning,
+                  "The environment picked here has a task of its own: the task nodes wired into it are not used",
+                  env, errors::Compiler::InvalidConnectivity);
         if (!task_read) {  // the task cannot be handed over as it is
             const gui::MLNode* at = FindNodeById(task_problem.node_id, nodes);
             error(task_problem.message, at ? at : env, errors::Compiler::InvalidParameter);
@@ -676,8 +677,7 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
     // ---- Every RL node takes part
     for (const auto& n : nodes) {
         if (gui::TaskNodeGroup(n.type) >= 0) {
-            const gui::MLNode* fed = rl_graph::TaskEnvironment(nodes, links, n);
-            if (!fed || fed->id != rl->environment_node_id)
+            if (!rl_graph::FeedsEnvironment(links, n, rl->environment_node_id))
                 issue(IssueLevel::Warning, n.name + " is not wired into the Environment that is trained on", &n,
                       errors::Compiler::InvalidConnectivity);
             continue;

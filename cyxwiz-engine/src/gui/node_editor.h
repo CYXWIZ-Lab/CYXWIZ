@@ -380,12 +380,17 @@ public:
     int GetSelectedNodeId() const { return selected_node_id_; }
     int GetSelectedNodeCount() const { return static_cast<int>(selected_node_ids_.size()); }
     // A task node's term that Properties shows: the row picked on the node
-    // (0 until one is picked). SelectTaskTerm also selects the node.
+    // (0 until one is picked). SelectTaskTerm picks a row and leaves the
+    // selection and the view alone (FocusNode shows a node).
     int SelectedTaskTerm(int node_id) const;
     void SelectTaskTerm(int node_id, int term);
-    // "+ Add a term" was clicked on this task node since the last call
-    // (Properties then opens its list of kinds)
+    // "+ Add a term" was clicked on this task node in this frame or the one
+    // before (Properties then opens its list of kinds); a click nobody took
+    // is forgotten
     bool TakeTaskAddRequest(int node_id);
+    // The graph as it is now becomes an undo step: for a panel about to change
+    // a node in a way that loses work (a term removed from a task node)
+    void RememberForUndo() { SaveUndoState(); }
     // A node to configure by id (e.g. the Properties panel opening another
     // node's dialog); nullptr when it no longer exists.
     MLNode* GetNodeForConfiguration(int node_id) { return FindNodeById(node_id); }
@@ -1495,10 +1500,18 @@ private:
 
     // KNIME-style node dragging (icon-only drag to avoid pin-drag moving the node)
     int dragging_knime_node_id_ = -1;
-    // Task nodes: the term picked on each (by node id), and the node whose
-    // "+ Add a term" row was clicked
+    // Task nodes: the term picked on each (by node id). A row clicked on the
+    // canvas is picked when the next frame starts: Properties, drawn after the
+    // canvas, still shows the term it had in this frame, so a number typed
+    // there and not yet entered is kept and not dropped with its field.
     std::map<int, int> task_term_selected_;
+    int task_row_clicked_node_ = -1;
+    int task_row_clicked_ = -1;
+    // "+ Add a term": the node the row was pressed on, and the node it was
+    // released on without a drag (with the frame, so the request can lapse)
+    int task_add_pressed_node_ = -1;
     int task_add_request_node_ = -1;
+    int task_add_request_frame_ = 0;
     // ReplaceWithEditedGraphNextFrame: the graph to put in place when the next frame starts
     struct PendingEditedGraph {
         std::vector<MLNode> nodes;

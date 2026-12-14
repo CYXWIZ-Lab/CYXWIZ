@@ -17,7 +17,6 @@ namespace cyxwiz::rl {
 
 // The groups in the order of plugin::PluginTaskGroup
 inline constexpr int kTaskGroupCount = 5;
-const char* TaskGroupKey(int group);    // "observations", "rewards", "ends", "start", "actions"
 const char* TaskGroupLabel(int group);  // "Observations", "Rewards", "Ends", "Start", "Actions"
 
 // A parameter's value

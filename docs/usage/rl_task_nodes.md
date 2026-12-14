@@ -33,8 +33,9 @@ Environment node, so the lists you see are that plugin's.
 ## Before you start
 
 - A plugin that offers such an environment is loaded (**Apps > Plugin
-  Manager**). The Environment node lists it as **Task from the graph**, with
-  the plugin's name.
+  Manager**). The Environment node's **Environment** list then has an
+  environment that takes its task from the graph. The plugin names it; this
+  page calls it the task environment.
 - The canvas has a reinforcement learning graph: an Environment node, the
   layers, the heads and a learner. **View > Patterns** has ready ones under
   Reinforcement Learning.
@@ -42,11 +43,11 @@ Environment node, so the lists you see are that plugin's.
 ## Steps
 
 1. Select the **Environment** node. In **Properties**, set **Environment** to
-   **Task from the graph**. A **Model** row and the **Task** and **Task
+   the task environment. A **Model** row and the **Task** and **Task
    settings** sections appear.
 2. In **Model**, pick the model the task is about. **Library...** opens the
    plugin's panel where models are added.
-3. From the **Nodes** panel, under Reinforcement Learning, add
+3. From the **Nodes** panel, under **RL**, add
    **Observations**, **Rewards** and **Ends**. Add **Start** and **Actions**
    when the task needs them.
 4. Wire each node's output into the Environment node's pin of the same name.
@@ -55,12 +56,12 @@ Environment node, so the lists you see are that plugin's.
    The term appears as a row: its name, what it is, and its value.
 6. Select a row to edit that term in **Properties**: its **Name**, its
    **Kind** and the kind's values. Names of joints, bodies, sites and sensors
-   are picked from the model. **Actions** in Properties moves the term up or
-   down or removes it.
-7. Select the **Environment** node again and read the **Task** section. When
-   it says **The task fits its model**, the graph compiles and **Train** is
-   available. Otherwise it names the term and what is wrong with it; **Show
-   the term** selects that row.
+   are picked from the model. **Term actions** in Properties moves the term
+   up or down or removes it.
+7. Select the **Environment** node again and read the **Task** section. Its
+   first line is the plugin's answer. When the task fits its model, the
+   graph compiles and **Train** is available. Otherwise the line names the
+   term and what is wrong with it; **Show the term** selects that row.
 
 ## Numbers and task settings
 
@@ -87,8 +88,9 @@ limit).
 When the plugin has a task file type, the **Task** section has two buttons:
 
 - **Save as a task file...** writes the task as one of the plugin's task
-  files. The plugin then offers it as an environment of its own, which other
-  graphs and projects can pick.
+  files. Saved where the plugin looks for its task files (see the plugin's
+  documentation), it becomes an environment of its own, which other graphs
+  and projects can pick.
 - **Open a task file as nodes...** puts a task file's terms onto the task
   nodes wired into the Environment node, adds the nodes that are missing, and
   sets the model and the task settings. **Edit > Undo** brings back the task
@@ -108,8 +110,8 @@ remembers the task it was trained on.
 
 **The environment picked here has a task of its own: the task nodes wired
 into it are not used**: the Environment node is set to an environment with a
-fixed task. Set **Environment** to **Task from the graph**, or remove the
-task nodes.
+fixed task. Set **Environment** to the task environment, or remove the task
+nodes.
 
 **The Task section names a term and a part the model does not have**: a term
 names a joint, body, site or sensor by the name it has in the model file.

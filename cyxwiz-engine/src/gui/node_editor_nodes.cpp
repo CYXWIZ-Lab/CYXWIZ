@@ -260,6 +260,10 @@ void NodeEditor::ResetGraphContents() {
     // Reset selection state
     selected_node_id_ = -1;
     selected_node_ids_.clear();
+    task_term_selected_.clear();  // the next graph's node ids are not this one's
+    task_row_clicked_node_ = -1;
+    task_add_pressed_node_ = -1;
+    task_add_request_node_ = -1;
 
     // Request a full ImNodes context reset - this fully clears ImNodes' internal state
     // which prevents crashes from stale node references

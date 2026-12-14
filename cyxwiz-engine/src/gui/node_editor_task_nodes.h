@@ -11,6 +11,7 @@
 
 #include <imgui.h>
 
+#include <cstddef>
 #include <vector>
 
 namespace gui::task_node_canvas {
@@ -18,6 +19,13 @@ namespace gui::task_node_canvas {
 // What RowAt answers for the "+ Add a term" row and for no row
 inline constexpr int kAddRow = -2;
 inline constexpr int kNoRow = -1;
+
+// The box at zoom 1, as the approved mockup has it
+inline constexpr float kWidth = 300.0f;
+inline constexpr float kHeaderHeight = 30.0f;
+inline constexpr float kRowHeight = 24.0f;
+// How tall a node with this many terms is at zoom 1 (its rows and "+ Add a term")
+inline constexpr float HeightOf(size_t terms) { return kHeaderHeight + kRowHeight * static_cast<float>(terms + 1); }
 
 struct Body {
     cyxwiz::rl_task::NodeBody rows;

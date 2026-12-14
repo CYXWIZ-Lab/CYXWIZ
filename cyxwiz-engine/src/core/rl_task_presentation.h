@@ -90,8 +90,7 @@ std::string GroupIntro(int group);
 rl::TaskTerm NewTerm(const plugin::PluginTaskTermKind& kind, const std::vector<rl::TaskTerm>& terms);
 // The term becomes another kind: what the new kind also takes, in the same
 // form, is kept; a name that was the old kind's follows the new one
-void SetKind(rl::TaskTerm& term, const plugin::PluginTaskTermKind* old_kind, const plugin::PluginTaskTermKind& kind,
-             const std::vector<rl::TaskTerm>& terms);
+void SetKind(rl::TaskTerm& term, const plugin::PluginTaskTermKind& kind, const std::vector<rl::TaskTerm>& terms);
 // The term's name as typed, made unique in its group; empty text keeps the name
 bool Rename(std::vector<rl::TaskTerm>& terms, int index, const std::string& typed);
 bool Move(std::vector<rl::TaskTerm>& terms, int index, int by);

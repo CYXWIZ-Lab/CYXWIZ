@@ -354,6 +354,10 @@ void NodeEditor::Render() {
     if (!simulation_session_.IsActive()) simulation_plugins_.clear();
     ApplySubgraphRequest();
     ApplyStepAfterInsert();
+    if (task_row_clicked_node_ >= 0) {
+        task_term_selected_[task_row_clicked_node_] = task_row_clicked_;
+        task_row_clicked_node_ = -1;
+    }
     if (pending_edited_graph_) {
         // Asked for by a panel that was drawing one of the graph's nodes (ReplaceWithEditedGraphNextFrame)
         const PendingEditedGraph edited = std::move(*pending_edited_graph_);
@@ -2084,8 +2088,22 @@ void NodeEditor::RenderNodes() {
                 // A task node's row: Properties shows that term; "+ Add a term" opens its list of kinds
                 if (task_body) {
                     const int row = task_node_canvas::RowAt(icon_pos, *task_body, ImGui::GetMousePos());
-                    if (row >= 0) task_term_selected_[node.id] = row;
-                    else if (row == task_node_canvas::kAddRow) task_add_request_node_ = node.id;
+                    if (row >= 0) {
+                        task_row_clicked_node_ = node.id;  // picked when the next frame starts
+                        task_row_clicked_ = row;
+                    } else if (row == task_node_canvas::kAddRow) {
+                        task_add_pressed_node_ = node.id;
+                    }
+                }
+            }
+            // "+ Add a term" is a click, not the start of a drag: asked for when the button comes up
+            // on the row it went down on, the node not moved
+            if (task_body && task_add_pressed_node_ == node.id && ImGui::IsItemDeactivated()) {
+                task_add_pressed_node_ = -1;
+                if (!ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left) &&
+                    task_node_canvas::RowAt(icon_pos, *task_body, ImGui::GetMousePos()) == task_node_canvas::kAddRow) {
+                    task_add_request_node_ = node.id;
+                    task_add_request_frame_ = ImGui::GetFrameCount();
                 }
             }
 

@@ -112,14 +112,24 @@ void PluginTaskRegistry::Register(const std::string& plugin_id, const PluginTask
                          plugin_id, copy.kind);
             continue;
         }
+        std::set<std::string> keys;
         for (const auto& parameter : kind.parameters) {
-            if (parameter.key.empty()) continue;
+            if (parameter.key.empty() || !keys.insert(parameter.key).second) {
+                spdlog::warn("PluginTaskRegistry: {} term kind '{}': a parameter without a key, or listed twice ('{}'), "
+                             "is left out",
+                             plugin_id, copy.kind, parameter.key);
+                continue;
+            }
             copy.parameters.push_back(CopyParameter(parameter));
         }
         entry.description.kinds.push_back(std::move(copy));
     }
     for (const auto& field : description.fields) {
-        if (field.key.empty() || field.kind != PluginTaskParameterKind::Number) continue;
+        if (field.key.empty() || field.kind != PluginTaskParameterKind::Number) {
+            spdlog::warn("PluginTaskRegistry: {} task number '{}' is left out: it has no key or is not a Number",
+                         plugin_id, field.key);
+            continue;
+        }
         entry.description.fields.push_back(CopyParameter(field));
     }
     entry.description.file_extension = Own(description.file_extension);
@@ -133,11 +143,18 @@ void PluginTaskRegistry::Register(const std::string& plugin_id, const PluginTask
         return;
     }
     providers_[plugin_id] = std::move(entry);
+    ++changes_;
 }
 
 void PluginTaskRegistry::RemoveByPlugin(const std::string& plugin_id) {
     std::lock_guard lock(mutex_);
     providers_.erase(plugin_id);
+    ++changes_;
+}
+
+uint64_t PluginTaskRegistry::Changes() const {
+    std::lock_guard lock(mutex_);
+    return changes_;
 }
 
 bool PluginTaskRegistry::Find(const std::string& plugin_id, PluginTaskDescription& out) const {
