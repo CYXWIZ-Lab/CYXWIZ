@@ -166,6 +166,16 @@ Availability ZoomIn(float zoom);
 Availability ZoomOut(float zoom);
 std::string ZoomText(float zoom);  // "100%"
 
+// ---- A node's pins on the canvas.
+// The pins down one side of a node's box: `pitch` apart (the zoomed row of one
+// pin), closer when the side has no room for that many, the column centred on
+// the side. So the pins follow the zoom and never reach past the box.
+struct PinColumn {
+    float offset = 0.0f;  // from the top of the side to the first pin's row
+    float pitch = 0.0f;   // the height of one pin's row
+};
+PinColumn FitPins(size_t count, float side_height, float pitch);
+
 // ---- The bar's fold (A3-1).
 
 // The width of each item, measured by the renderer; 0 for an item the bar

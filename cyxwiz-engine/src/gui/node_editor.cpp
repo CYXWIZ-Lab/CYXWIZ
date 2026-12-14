@@ -1822,6 +1822,9 @@ void NodeEditor::RenderNodes() {
             // Settings - match Node Browser exactly
             const float ICON_BOX_SIZE = 64.0f * zoom_;
             const float CORNER_RADIUS = 6.0f;
+            // The row of one pin at 100 % (what the pins had before they followed the zoom)
+            constexpr float kInputPinPitch = 16.0f;
+            constexpr float kOutputPinPitch = 14.0f;
             // A task node is a box of rows, one per term, instead of an icon
             // (approved mockup); every other node keeps the square icon box.
             std::optional<task_node_canvas::Body> task_body;
@@ -1846,11 +1849,13 @@ void NodeEditor::RenderNodes() {
             // Input pins (left side)
             if (!node.inputs.empty()) {
                 ImGui::BeginGroup();
-                // Vertical centering for ALL input pins
-                const float PIN_HEIGHT = 12.0f;
-                float total_pin_height = node.inputs.size() * PIN_HEIGHT;
-                float vert_offset = (box.y - total_pin_height) * 0.5f;
-                if (vert_offset > 0) ImGui::Dummy(ImVec2(0, vert_offset));
+                // One row a pin, as high as the zoom makes it and no higher than
+                // the box has room for: the pins follow the zoom and a node with
+                // many pins keeps them all beside its box. No item spacing
+                // between the rows (it does not follow the zoom).
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+                const auto pin_rows = cyxwiz::studio_toolbar::FitPins(node.inputs.size(), box.y, kInputPinPitch * zoom_);
+                if (pin_rows.offset > 0) ImGui::Dummy(ImVec2(0, pin_rows.offset));
                 for (const auto& pin : node.inputs) {
                     bool is_running = (exec_state == NodeExecutionState::Executing);
                     bool has_error = (exec_state == NodeExecutionState::Error);
@@ -1899,11 +1904,12 @@ void NodeEditor::RenderNodes() {
                     ImNodes::PushColorStyle(ImNodesCol_Pin, pin_color);
                     ImNodes::PushColorStyle(ImNodesCol_PinHovered, pin_hover);
                     ImNodes::BeginInputAttribute(pin.id, pin_shape);
-                    ImGui::Dummy(ImVec2(0, 12));
+                    ImGui::Dummy(ImVec2(0, pin_rows.pitch));
                     ImNodes::EndInputAttribute();
                     ImNodes::PopColorStyle();
                     ImNodes::PopColorStyle();
                 }
+                ImGui::PopStyleVar();
                 ImGui::EndGroup();
                 ImGui::SameLine(0, 0);  // Exactly at icon edge
             }
@@ -1916,12 +1922,12 @@ void NodeEditor::RenderNodes() {
             if (!node.outputs.empty()) {
                 ImGui::SameLine(0, 0);  // No gap so pin is tied to icon edge
                 ImGui::BeginGroup();
-                // Vertical centering for ALL output pins
-                const float PIN_HEIGHT = 10.0f;
-                float total_pin_height = node.outputs.size() * PIN_HEIGHT;
-                // A task node's pin sits beside its header, not half way down its rows
-                float vert_offset = ((task_body ? task_body->header_height : box.y) - total_pin_height) * 0.5f;
-                if (vert_offset > 0) ImGui::Dummy(ImVec2(0, vert_offset));
+                // Rows as on the input side. A task node's pin sits beside its
+                // header, not half way down its rows.
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+                const auto pin_rows = cyxwiz::studio_toolbar::FitPins(
+                    node.outputs.size(), task_body ? task_body->header_height : box.y, kOutputPinPitch * zoom_);
+                if (pin_rows.offset > 0) ImGui::Dummy(ImVec2(0, pin_rows.offset));
                 for (const auto& pin : node.outputs) {
                     bool is_running = (exec_state == NodeExecutionState::Executing);
                     bool has_error = (exec_state == NodeExecutionState::Error);
@@ -1968,11 +1974,12 @@ void NodeEditor::RenderNodes() {
                     ImNodes::PushColorStyle(ImNodesCol_Pin, pin_color);
                     ImNodes::PushColorStyle(ImNodesCol_PinHovered, pin_hover);
                     ImNodes::BeginOutputAttribute(pin.id, pin_shape);
-                    ImGui::Dummy(ImVec2(0, 10));
+                    ImGui::Dummy(ImVec2(0, pin_rows.pitch));
                     ImNodes::EndOutputAttribute();
                     ImNodes::PopColorStyle();
                     ImNodes::PopColorStyle();
                 }
+                ImGui::PopStyleVar();
                 ImGui::EndGroup();
             }
 
