@@ -53,7 +53,7 @@ inline constexpr int kPluginTaskGroupCount = 5;
 
 // How the Engine draws a term's parameter in Properties.
 //   Number   a typed number, or a task setting times a factor
-//   Numbers  `count` typed numbers (a place: 3)
+//   Numbers  `count` typed numbers (a place: 3); count 0: as many as the user types
 //   Choice   one of `options`
 //   Flag     on or off
 //   Part     the name of one part, picked from PluginTaskCheck::parts of `part_kind`
@@ -68,7 +68,7 @@ struct PluginTaskParameter {
     PluginTaskParameterKind kind = PluginTaskParameterKind::Number;
     std::string part_kind{};  // Part, Parts: which names to offer ("body"; a PluginTaskParts::kind)
     std::vector<PluginSettingOption> options{};  // Choice
-    int count = 0;            // Numbers: how many
+    int count = 0;            // Numbers: how many (0: any)
     std::string unit{};       // Number, Numbers: shown after the value ("m/s")
     bool required = false;    // the term cannot be read without it
     std::string default_value{};  // what the term uses when it is not given, as the user would type it
