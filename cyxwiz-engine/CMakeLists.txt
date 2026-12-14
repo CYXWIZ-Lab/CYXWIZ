@@ -747,6 +747,7 @@ set(ENGINE_SOURCES
     src/inference/bert_encoder_inference_contract.cpp
     src/inference/language_model_inference_contract.cpp
     src/inference/metric_learning_inference_input.cpp
+    src/inference/numeric_inference_input.cpp
     src/inference/text_inference_input.cpp
     src/core/language_model_chat.cpp
     src/core/language_model_checkpoints.cpp
@@ -2101,6 +2102,20 @@ endif()
 set_target_properties(test_metric_learning_inference_input PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+
+# ===== Test: Numeric inference ingress and listener ownership =====
+foreach(_inference_test numeric_inference_input inference_server_lifecycle)
+    add_executable(test_${_inference_test} tests/test_${_inference_test}.cpp)
+    target_link_libraries(test_${_inference_test} PRIVATE cyxwiz-engine-lib)
+    target_include_directories(test_${_inference_test} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(WIN32)
+        target_compile_definitions(test_${_inference_test} PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+    endif()
+    set_target_properties(test_${_inference_test} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME ${_inference_test} COMMAND test_${_inference_test})
+    set_tests_properties(${_inference_test} PROPERTIES TIMEOUT 60)
+endforeach()
+target_link_libraries(test_inference_server_lifecycle PRIVATE cyxwiz-build-info)
 
 # ===== Test: ML Primitive CPU/GPU Coverage Matrix =====
 add_executable(test_ml_primitive_coverage_matrix

@@ -69,8 +69,9 @@ public:
     bool HasModel() const;
 
     /**
-     * Start serving on the specified port (non-blocking)
-     * @param port Port number (e.g., 8080)
+     * Start serving on the specified port; waits for listener readiness.
+     * Call Start/Stop from the owning thread.
+     * @param port Port number (e.g., 8080), or 0 for an available port
      * @return true if started successfully
      */
     bool Start(int port);
