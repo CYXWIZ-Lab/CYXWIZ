@@ -3,6 +3,7 @@
 #include "audio_clip_policy.h"
 #include "audio_features.h"
 #include "audio_formats.h"
+#include "prepared_audio_set.h"
 #include "../gui/node_editor.h"
 
 #include <algorithm>
@@ -324,6 +325,31 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
                                                  : "PyTorch: the same formula"});
         return rows;
     }
+    if (node.type == ::gui::NodeType::AudioAugmentation) {
+        AudioPreprocessingConfig read;
+        if (!ReadAudioAugmentationNode(node, read).empty()) return rows;  // the settings say what is wrong
+        const AudioAugmentationSpec& spec = read.augmentation;
+        rows.push_back({"Computes", "Per Train clip, each step with its own probability: " +
+                                        AudioAugmentationSummary(spec) +
+                                        ". Drawn from the run's seed, the epoch and the clip: a resumed run draws "
+                                        "the same."});
+        std::string where;
+        if (spec.OnWaveforms())
+            where = "gain then noise on each batch's waveforms, before the feature node (the prepared audio set keeps "
+                    "the recordings whole and the features are computed every batch)";
+        if (spec.OnFeatures())
+            where += std::string(where.empty() ? "" : "; ") +
+                     "masks on each batch's features after Normalize, set to 0 (the mean after a per-clip or per-bin "
+                     "Normalize; without one, 0 is a loud value for dB, log or MFCC features)" +
+                     (spec.OnWaveforms() ? "" : "; the prepared audio set keeps the features");
+        if (where.empty()) where = "nothing: every probability is 0";
+        rows.push_back({"Runs on", "The run's training device (CUDA, OpenCL or the ArrayFire CPU): " + where + "."});
+        rows.push_back({"Runs in", "Train only. Validation, Test, Run Test, Local Debug's sample and the per-bin "
+                                   "Normalize statistics read every clip unchanged."});
+        rows.push_back({"Matches", "torchaudio gain, add_noise (the noise added inside each clip's own samples; a "
+                                   "silent clip is left as it is) and mask_along_axis"});
+        return rows;
+    }
     if (node.type != ::gui::NodeType::Spectrogram && node.type != ::gui::NodeType::MelSpectrogram &&
         node.type != ::gui::NodeType::MFCC)
         return rows;
@@ -363,13 +389,13 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
     }
     rows.push_back({"Gives", gives});
     // Where the prepared audio set computes them (prepared_audio_set.h):
-    // once, or per batch from the whole recordings for a Random window or a
-    // waveform augmentation.
+    // once, or per batch from the whole recordings for a Random window or an
+    // Audio Augmentation's gain or noise.
     std::string when = "once when training starts, kept in the project's prepared audio set (on every batch with "
-                       "Random (Train) or an Audio Augmentation)";
+                       "Random (Train) or an Audio Augmentation's gain or noise)";
     if (same_node)
-        when = compiled->audio_preprocessing.clip_mode == AudioClipMode::Random ||
-                       compiled->audio_preprocessing.has_augmentation
+        when = PreparedAudioKindFor(compiled->audio_preprocessing.clip_mode, compiled->audio_preprocessing) ==
+                       PreparedAudioKind::Waveform
                    ? "on every batch, from the recordings kept whole in the project's prepared audio set"
                    : "once when training starts, kept in the project's prepared audio set";
     rows.push_back({"Runs on", "The run's training device (CUDA, OpenCL or the ArrayFire CPU), each clip alone, " + when + "."});

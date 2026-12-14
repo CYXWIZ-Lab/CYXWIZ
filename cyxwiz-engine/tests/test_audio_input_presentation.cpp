@@ -164,6 +164,30 @@ void TestWhatItDoes() {
               Has(value(norm, "Computes"), "padding after each clip's own frames is 0") &&
               Has(value(norm, "Matches"), "masked"),
           "Normalize per bin: " + value(norm, "Computes"));
+    // The Audio Augmentation: what it draws, where each step runs, Train only,
+    // and what a mask's 0 is.
+    gui::MLNode augment;
+    augment.type = gui::NodeType::AudioAugmentation;
+    const auto aug = view::WhatItDoes(augment, nullptr);
+    Check(aug.size() == 4 && Has(value(aug, "Computes"), "gain -6 to 6 dB (p 0.5)") &&
+              Has(value(aug, "Computes"), "a resumed run draws the same"),
+          "the Audio Augmentation computes: " + value(aug, "Computes"));
+    Check(Has(value(aug, "Runs on"), "gain then noise on each batch's waveforms, before the feature node") &&
+              Has(value(aug, "Runs on"), "the mean after a per-clip or per-bin Normalize") &&
+              Has(value(aug, "Runs on"), "0 is a loud value for dB, log or MFCC features"),
+          "where it runs, and what a mask's 0 is: " + value(aug, "Runs on"));
+    Check(Has(value(aug, "Runs in"), "Train only. Validation, Test, Run Test") && Has(value(aug, "Matches"), "torchaudio gain"),
+          "Train only, and its oracle: " + value(aug, "Runs in"));
+    augment.parameters = {{"gain_probability", "0"}, {"noise_probability", "0"}};
+    const std::string masks_only = value(view::WhatItDoes(augment, nullptr), "Runs on");
+    Check(!Has(masks_only, "waveforms") && Has(masks_only, "the prepared audio set keeps the features"),
+          "masks alone run on the kept features: " + masks_only);
+    augment.parameters = {{"gain_probability", "0"}, {"noise_probability", "0"}, {"freq_mask_probability", "0"},
+                          {"time_mask_probability", "0"}};
+    Check(Has(value(view::WhatItDoes(augment, nullptr), "Runs on"), "nothing: every probability is 0"), "every probability 0");
+    augment.parameters = {{"gain_probability", "2"}};
+    Check(view::WhatItDoes(augment, nullptr).empty(), "a setting out of range shows no rows (the setting says why)");
+
     gui::MLNode dense;
     dense.type = gui::NodeType::Dense;
     Check(view::WhatItDoes(dense, nullptr).empty(), "another node has no rows");

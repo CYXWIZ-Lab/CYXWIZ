@@ -6,19 +6,6 @@
 
 namespace cyxwiz {
 
-namespace {
-
-// SplitMix64: one well-mixed number per (seed, row), the same on every
-// platform and compiler.
-uint64_t Mix(uint64_t z) {
-    z += 0x9E3779B97F4A7C15ull;
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    return z ^ (z >> 31);
-}
-
-}  // namespace
-
 AudioClipWindow AudioClipWindowOf(AudioClipMode mode, int64_t total, int64_t cap, bool train, uint64_t seed,
                                   int64_t row) {
     total = std::max<int64_t>(0, total);
@@ -29,7 +16,9 @@ AudioClipWindow AudioClipWindowOf(AudioClipMode mode, int64_t total, int64_t cap
             return {0, cap};
         case AudioClipMode::Random:
             if (train) {
-                const uint64_t draw = Mix(seed ^ Mix(static_cast<uint64_t>(row)));
+                // SplitMix64 (audio_dsp.h): one well-mixed number per (seed,
+                // row), the same on every platform and compiler.
+                const uint64_t draw = audio::CounterHash(seed ^ audio::CounterHash(static_cast<uint64_t>(row)));
                 return {static_cast<int64_t>(draw % static_cast<uint64_t>(spare + 1)), cap};
             }
             [[fallthrough]];

@@ -188,6 +188,51 @@ Speech at 16 kHz is often read with N FFT 400, Hop length 160 and 80 mels.
 many mels, the narrow low bands fall between two frequencies and stay at the
 floor. Use fewer mels or a larger N FFT.
 
+## Augment the training clips
+
+To show the model more kinds of sound than the recordings hold, put an
+**Audio Augmentation** node between the **Data Loader** and the feature node.
+It changes each Train clip of a training pass, each step with its own chance
+(its **probability**, 0 to 1; 0 leaves the step out):
+
+| Step | What it does | Settings (default) |
+| --- | --- | --- |
+| **Gain** | Multiplies the clip by 10^(g / 20), g drawn between the two values, in dB. Nothing is clipped. | 0.5, -6 to 6 dB |
+| **Noise** | Adds Gaussian noise at a signal-to-noise ratio drawn between the two values, measured over the clip's own samples. A silent clip gets none. | 0.5, 10 to 30 dB |
+| **Frequency masks** | Sets bands of up to the given bins to 0 in every frame (SpecAugment). | 0.5, 1 mask of up to 10 bins |
+| **Time masks** | Sets runs of up to the given frames to 0 in every bin, inside the clip's own frames (SpecAugment). | 0.5, 1 mask of up to 20 frames |
+
+They are torchaudio's `gain`, `add_noise` and `mask_along_axis`, and are
+checked against them. Each clip's draws come from the run's seed, the epoch
+and the clip, so a resumed run draws the same and every epoch draws new ones.
+**Validation**, **Test**, **Run Test**, **Local Debug**'s sample and the
+**Per bin** statistics read every clip as it is.
+
+Where each step runs:
+
+- **Gain**, then **noise**, change the waveform before the feature node. The
+  prepared audio set then keeps the recordings whole and the features are
+  computed for every batch on the training device, which is slower than
+  reading prepared features.
+- The **masks** run on the features after **Normalize**, so a masked value is
+  0: the mean when a **Per clip** or **Per bin** Normalize centres the
+  features. Masks alone keep the prepared features: a graph with only masks
+  reads the same set as without them.
+
+Use the masks with a **Per clip** or **Per bin** Normalize after the feature
+node. Without one, 0 is not silence for dB, log or MFCC features but a loud
+value (0 dB is a power of 1), so a mask adds a bright band instead of hiding
+one. Compile warns when the masks are on and no such Normalize follows the
+feature node; linear features are not affected (0 is silence there).
+
+With dB features, a gain of g dB moves every value of the clip by g, the
+**Top dB** floor included (it follows the clip's loudest value); only values
+clamped at the **Floor** setting stay. A **Per clip** Normalize removes the
+gain again, **Per bin** keeps it.
+
+The Console says once where the augmentation ran ("Train clips augmented on
+...") and what it draws. A graph can have one **Audio Augmentation** node.
+
 ## Name files in a labels CSV
 
 The columns are found by name (`filename`, `file`, `path`, `id` and the like;
@@ -254,7 +299,7 @@ without a node: the message names it ("an older Engine").
 When training starts, every recording is decoded once and the feature node's
 features are computed from it on the run's device, in parts. The Console
 counts them ("Preparing audio: 2400 of 11704 recordings") and **Stop** ends
-the preparation. The result is kept in the project's `cache/audio` as one
+the preparation, in a training run and in **Run Test**. The result is kept in the project's `cache/audio` as one
 file, the prepared audio set.
 
 The next run reads the set and decodes nothing ("Reading the 11704 prepared
@@ -269,7 +314,7 @@ What the set holds depends on the clip mode:
 | --- | --- | --- |
 | **Head**, **Centre**, **Whole clip** | Each clip's features | Takes its clips' features |
 | **Random (Train)** | Every recording whole, at the sample rate | Cuts its windows and computes their features |
-| Any mode with an **Audio Augmentation** | Every recording whole, at the sample rate | Cuts, changes and computes each clip |
+| Any mode with an **Audio Augmentation**'s gain or noise | Every recording whole, at the sample rate | Cuts, changes and computes each clip |
 
 On a GPU the set stays in the device's memory for the run when it fits a
 quarter of it; otherwise, and on the CPU, each batch is read from the file
@@ -328,6 +373,11 @@ bin** model whose checkpoint has no fitted statistics.
 **"... is an Audio Input node, which Data Input replaced"**: the graph file is
 from an older Engine. Open it in a text editor and delete that node and its
 links, or build the graph again with a **Data Input**.
+
+**"is an Audio Augmentation node from an earlier Engine"**: the node holds
+the settings of an older Engine (noise level, time stretch, pitch shift),
+which were removed. Open the graph file in a text editor, delete that node
+and its links, open the graph and add a new **Audio Augmentation**.
 
 **"needs a filter of ... values"**: the clip's rate and the sample rate
 share only a small common divisor (44,100 and 16,001 Hz). Set a usual sample

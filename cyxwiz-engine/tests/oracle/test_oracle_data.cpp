@@ -1647,16 +1647,24 @@ void RunAudio() {
         std::cout << "    normalized " << statistics << ": worst difference from torch " << worst << "\n";
         Check(worst <= normalize.at("tolerance").get<double>(), "audio: Normalize " + statistics + " values are torch's");
     }
-    CheckReplay<cyxwiz::IBatcher>("audio, additive noise", [&]() {
-        auto noisy = preprocessing;
-        noisy.has_augmentation = true;
-        noisy.noise_level = 0.05f;
-        auto augmented = std::make_shared<cyxwiz::AudioDatasetBatcher>(entry, noisy, f.at("batch_size").get<int>(),
-                                                                       SplitOf(f), true, kLoaderSeed);
-        augmented->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
-        augmented->SetPhase(cyxwiz::BatcherPhase::Train);
-        return std::shared_ptr<cyxwiz::IBatcher>(augmented);
-    }, true);
+    // The Audio Augmentation's two places (audio_augmentation.h): gain and
+    // noise on the waveforms (a waveform set), masks on the features (the
+    // features set).
+    for (const bool on_waveforms : {true, false}) {
+        CheckReplay<cyxwiz::IBatcher>(on_waveforms ? "audio, gain and noise" : "audio, frequency and time masks", [&]() {
+            auto augmented_config = preprocessing;
+            augmented_config.has_augmentation = true;
+            cyxwiz::AudioAugmentationSpec& spec = augmented_config.augmentation;
+            spec.gain_probability = spec.noise_probability = on_waveforms ? 0.5f : 0.0f;
+            spec.freq_mask_probability = spec.time_mask_probability = on_waveforms ? 0.0f : 0.5f;
+            spec.time_mask_frames = 3;
+            auto augmented = std::make_shared<cyxwiz::AudioDatasetBatcher>(
+                entry, augmented_config, f.at("batch_size").get<int>(), SplitOf(f), true, kLoaderSeed);
+            augmented->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+            augmented->SetPhase(cyxwiz::BatcherPhase::Train);
+            return std::shared_ptr<cyxwiz::IBatcher>(augmented);
+        }, true);
+    }
     const auto make = [&](const cyxwiz::TrainingConfiguration& c) {
         auto shared = std::make_shared<cyxwiz::AudioDatasetBatcher>(entry, preprocessing, c.batch_size, SplitOf(f), true,
                                                                     kLoaderSeed);

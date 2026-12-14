@@ -225,10 +225,11 @@ int main() {
         root / "cats_dogs_gabor_bank.cyxgraph",
         root / "cats_dogs_se_hardswish.cyxgraph",
         root / "cats_dogs_resnet18_finetune.cyxgraph",
-        // The audio feature nodes (test_05 needs the augmentation node, which is blocked).
+        // The audio feature nodes, and test_05 with the Audio Augmentation.
         root / "audio" / "test_02_mel_spectrogram.cyxgraph",
         root / "audio" / "test_03_mfcc.cyxgraph",
         root / "audio" / "test_04_spectrogram.cyxgraph",
+        root / "audio" / "test_05_audio_augmentation.cyxgraph",
         root / "audio" / "test_06_high_resolution_mel.cyxgraph",
         root / "drone_sound_detector.cyxgraph",
         // The five starters the empty canvas and the start page offer

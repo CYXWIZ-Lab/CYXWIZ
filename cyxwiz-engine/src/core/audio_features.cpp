@@ -114,6 +114,39 @@ std::string ReadAudioFeatureNode(const ::gui::MLNode& node, AudioPreprocessingCo
     return read.error;
 }
 
+std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config) {
+    config.has_augmentation = true;
+    AudioAugmentationSpec spec;
+    NodeReader read{node.parameters};
+    const auto text = [&read](const char* name) {  // the node's own text (a value out of range is the node's)
+        const std::string* held = read.Find(name);
+        return held ? *held : std::string();
+    };
+    const auto probability = [&](const char* name, float& out) {
+        read.Real(name, out);
+        if (out < 0.0f || out > 1.0f) read.Refuse(name, text(name), "a probability from 0 to 1");
+    };
+    const auto range = [&](const char* low_name, const char* high_name, float& low, float& high) {
+        read.Real(low_name, low);
+        read.Real(high_name, high);
+        if (low > high) read.Refuse(low_name, text(low_name), std::string("at most ") + high_name + " (" + text(high_name) + ")");
+    };
+    probability("gain_probability", spec.gain_probability);
+    range("gain_min_db", "gain_max_db", spec.gain_min_db, spec.gain_max_db);
+    probability("noise_probability", spec.noise_probability);
+    range("snr_min_db", "snr_max_db", spec.snr_min_db, spec.snr_max_db);
+    probability("freq_mask_probability", spec.freq_mask_probability);
+    read.Whole("freq_masks", 0, spec.freq_masks);
+    read.Whole("freq_mask_bins", 1, spec.freq_mask_bins);
+    probability("time_mask_probability", spec.time_mask_probability);
+    read.Whole("time_masks", 0, spec.time_masks);
+    read.Whole("time_mask_frames", 1, spec.time_mask_frames);
+    for (const auto& [name, count] : {std::pair<const char*, int>{"freq_masks", spec.freq_masks}, {"time_masks", spec.time_masks}})
+        if (count > kMaxAudioMasks) read.Refuse(name, text(name), "at most " + std::to_string(kMaxAudioMasks));
+    config.augmentation = spec;
+    return read.error;
+}
+
 int64_t AudioClipSamples(int sample_rate, float seconds) {
     return std::max<int64_t>(1, static_cast<int64_t>(static_cast<float>(sample_rate) * seconds));
 }

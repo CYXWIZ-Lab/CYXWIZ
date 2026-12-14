@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio_augmentation.h"
 #include "audio_clip_mode.h"
 #include "bert_encoder_contract.h"
 #include "compiled_graph_plan.h"
@@ -169,15 +170,10 @@ struct AudioPreprocessingConfig {
     int64_t clip_samples = 0;
     AudioClipMode clip_mode = AudioClipMode::Head;
 
-    // AudioAugmentation — applied to the raw waveform before feature
-    // extraction. noise_level > 0 enables additive Gaussian noise.
-    // time_stretch / pitch_shift are boolean flags; v1 uses hardcoded
-    // random ranges (±10% stretch, ±2 semitones). v2 will expose the
-    // ranges as float parameters on the GUI node.
+    // The Audio Augmentation node's (TOFIX251 251.9): gain and noise on the
+    // Train clips' waveforms, masks on their features (audio_augmentation.h).
     bool has_augmentation = false;
-    float noise_level = 0.0f;
-    bool time_stretch = false;
-    bool pitch_shift = false;
+    AudioAugmentationSpec augmentation;
 };
 
 /**

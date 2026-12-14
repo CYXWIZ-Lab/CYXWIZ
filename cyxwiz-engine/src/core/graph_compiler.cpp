@@ -5604,6 +5604,15 @@ TrainingConfiguration GraphCompiler::Compile(
             CYXWIZ_BUILDER_INFO("GraphCompiler: Found preprocessing node '{}' (type={})", node->name, static_cast<int>(node->type));
             // Each of them reads the clips' waveforms, so a second one would
             // not add to the first but replace it.
+            // One draw per Train clip and step: a second node would replace
+            // the first's settings.
+            if (node->type == gui::NodeType::AudioAugmentation && config.audio_preprocessing.has_augmentation) {
+                AddIssue(config, IssueLevel::Error,
+                         "'" + node->name + "': the graph has another Audio Augmentation node, and a run applies "
+                         "one: keep one and set all its steps there",
+                         node->id, node->name, errors::Compiler::InvalidConnectivity);
+                continue;
+            }
             if (IsAudioFeatureNode(node->type) && config.audio_preprocessing.has_feature_node) {
                 const gui::MLNode* first = FindNodeById(config.audio_preprocessing.feature_node_id, nodes);
                 AddIssue(config, IssueLevel::Error,
@@ -6574,6 +6583,31 @@ TrainingConfiguration GraphCompiler::Compile(
                  dataset_node->id, dataset_node->name, errors::Compiler::AudioFeaturesMissing);
     }
     if (config.preprocessing_domain == PreprocessingDomain::Audio) CheckAudioInputLayers(config);
+
+    // The masks set features to 0 after Normalize: the mean when a per-clip or
+    // per-bin Normalize centres them. Without one, 0 is a loud value for dB,
+    // log and MFCC features (0 dB is a power of 1), so a mask paints a band
+    // instead of hiding one: say so, and what to do.
+    if (const auto& sound = config.audio_preprocessing;
+        config.preprocessing_domain == PreprocessingDomain::Audio && sound.has_feature_node &&
+        sound.has_augmentation && sound.augmentation.OnFeatures() &&
+        (sound.feature_type == AudioFeatureType::MFCC || sound.spec.scale != audio::FeatureScale::Linear) &&
+        (!config.preprocessing.has_normalization || config.preprocessing.norm_statistics == "same")) {
+        const auto augmentation = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
+            return node.type == gui::NodeType::AudioAugmentation && ContainsWhenFiltered(training_path_ids, node.id);
+        });
+        const std::string kind = sound.feature_type == AudioFeatureType::MFCC ? "MFCC"
+                                 : sound.spec.scale == audio::FeatureScale::Decibel ? "dB"
+                                                                                   : "log";
+        const std::string name = augmentation != nodes.end() ? augmentation->name : std::string("Audio Augmentation");
+        AddIssue(config, IssueLevel::Warning,
+                 "'" + name + "': its frequency and time masks set the features to 0, and the graph has no "
+                 "Normalize that centres them (per clip or per bin) after the feature node. For " + kind +
+                 " features 0 is not silence but a loud value (0 dB is a power of 1), so a mask adds a band "
+                 "instead of hiding one: add a Normalize with per-clip or per-bin statistics after the feature "
+                 "node, or set both mask probabilities to 0",
+                 augmentation != nodes.end() ? augmentation->id : -1, name);
+    }
 
     // Data Input only loads text (TOFIX129 B-8); a node turns it into
     // numbers: a Text Tokenizer (ids), a TF-IDF or Count vectorizer, or Word
@@ -8054,8 +8088,8 @@ static void ExtractImageCvStep(const gui::MLNode& node, TrainingConfiguration& c
 
 // --- Audio extractors (Phase 2.1) ---
 //
-// The feature node's parameters (has_feature_node) and the AudioAugmentation
-// node's (has_augmentation) go into config.audio_preprocessing.
+// The feature node's parameters (has_feature_node) and the Audio Augmentation
+// node's (has_augmentation, augmentation) go into config.audio_preprocessing.
 // AudioDatasetBatcher makes the features from this alone; without a feature
 // node the compiler reports CW-C-0205 and the batcher refuses.
 
@@ -8066,17 +8100,11 @@ static void ExtractAudioFeature(const gui::MLNode& node, TrainingConfiguration& 
 }
 
 static void ExtractAudioAugmentation(const gui::MLNode& node, TrainingConfiguration& config) {
-    config.audio_preprocessing.has_augmentation = true;
-    if (node.parameters.count("noise_level"))
-        config.audio_preprocessing.noise_level = std::stof(node.parameters.at("noise_level"));
-    if (node.parameters.count("time_stretch"))
-        config.audio_preprocessing.time_stretch = (node.parameters.at("time_stretch") == "true");
-    if (node.parameters.count("pitch_shift"))
-        config.audio_preprocessing.pitch_shift = (node.parameters.at("pitch_shift") == "true");
-    CYXWIZ_BUILDER_INFO("GraphCompiler: AudioAugmentation noise={}, time_stretch={}, pitch_shift={}",
-                 config.audio_preprocessing.noise_level,
-                 config.audio_preprocessing.time_stretch,
-                 config.audio_preprocessing.pitch_shift);
+    if (const std::string error = ReadAudioAugmentationNode(node, config.audio_preprocessing); !error.empty())
+        AddIssue(config, IssueLevel::Error, "'" + node.name + "': " + error, node.id, node.name,
+                 errors::Compiler::InvalidParameter);
+    CYXWIZ_BUILDER_INFO("GraphCompiler: AudioAugmentation {}",
+                        AudioAugmentationSummary(config.audio_preprocessing.augmentation));
 }
 
 // --- Text preprocessing ---

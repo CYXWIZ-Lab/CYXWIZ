@@ -691,7 +691,8 @@ void RunImage() {
     });
 }
 
-// Audio: the class folders' spectrograms with additive noise.
+// Audio: the class folders' spectrograms with the Audio Augmentation on (gain,
+// noise, frequency and time masks, each on every Train clip).
 void RunAudio() {
     const json f = LoadJson(FixtureRoot() / "data_parity_audio.json");
     cyxwiz::DataRegistry::AudioDatasetEntry entry;
@@ -706,7 +707,11 @@ void RunAudio() {
     preprocessing.spec.n_fft = f.at("n_fft").get<int>();
     preprocessing.spec.hop_length = f.at("hop").get<int>();
     preprocessing.has_augmentation = true;
-    preprocessing.noise_level = 0.05f;
+    preprocessing.augmentation.gain_probability = 1.0f;
+    preprocessing.augmentation.noise_probability = 1.0f;
+    preprocessing.augmentation.freq_mask_probability = 1.0f;
+    preprocessing.augmentation.time_mask_probability = 1.0f;
+    preprocessing.augmentation.time_mask_frames = 5;
     auto config = Compile(Model({63, 33}, "oracle_resume_audio",
                                 {{gui::NodeType::Flatten, {}}, {gui::NodeType::Dense, {{"units", "2"}}}},
                                 gui::NodeType::CrossEntropyLoss, gui::NodeType::Adam, {{"learning_rate", "0.005"}}),

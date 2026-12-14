@@ -1,14 +1,13 @@
 #include "audio_dataset_batcher.h"
 #include "algorithms/arrayfire_host_materialization.h"
+#include "audio_augmentation.h"
 #include "audio_clip_policy.h"
 #include "batch_uploads.h"
 #include "device_data_budget.h"
 #include "path_text.h"
 #include "training_batcher_setup.h"
 #include "training_trace_collector.h"
-#include "waveform_batch.h"
 #include "cyxwiz/neural_provider.h"
-#include "cyxwiz/portable_random.h"
 #include <cyxwiz/error_codes.h>
 #include <arrayfire.h>
 #include <spdlog/spdlog.h>
@@ -85,7 +84,10 @@ AudioDatasetBatcher::AudioDatasetBatcher(
                  train_indices_.size(), val_indices_.size(), test_indices_.size(), manifest_->class_names.size(),
                  clip_mode_ == AudioClipMode::Whole ? "up to " : "", feature_shape_.frames, feature_shape_.bins,
                  preprocessing_.spec.n_fft, preprocessing_.spec.HopLength(), AudioClipModeWord(clip_mode_), batch_size_,
-                 PreparedAudioKindWord(set_kind_), preprocessing_.has_augmentation ? ", training clips augmented" : "");
+                 PreparedAudioKindWord(set_kind_),
+                 preprocessing_.has_augmentation
+                     ? ", Train clips augmented: " + AudioAugmentationSummary(preprocessing_.augmentation)
+                     : std::string());
 }
 
 void AudioDatasetBatcher::PrepareData(const std::function<bool()>& stopped) {
@@ -124,8 +126,8 @@ Batch AudioDatasetBatcher::GetNextBatch() {
     if (IsEpochComplete()) return {};
     const size_t actual_size = std::min(static_cast<size_t>(batch_size_), epoch_order_.size() - current_idx_);
     if (actual_size == 0) return {};
-    // The AudioAugmentation node's random noise, stretch and pitch shift are
-    // for training clips only: validation and test read each clip as it is.
+    // The Audio Augmentation node changes Train clips of a training pass
+    // only: Validation and Test read each clip as it is.
     Batch batch = AssembleBatch(epoch_order_.data() + current_idx_, actual_size,
                                 current_phase_ == BatcherPhase::Train);
     current_idx_ += actual_size;
@@ -182,6 +184,12 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
                                  "and they were not prepared before the first batch");
     std::vector<int32_t> own_frames;
     af::array features = Scale(ClipFeatures(indices, actual_size, augment, own_frames), own_frames);
+    if (augment && preprocessing_.has_augmentation && preprocessing_.augmentation.OnFeatures()) {
+        // The masks after Normalize: a masked value is the scaled features' 0.
+        features = MaskAudioFeatures(features, own_frames, std::vector<int64_t>(indices, indices + actual_size),
+                                     AugmentationRound(), preprocessing_.augmentation, kUploader);
+        RecordAugmentationDevice();
+    }
     features.eval();
     std::vector<int> classes;
     for (size_t i = 0; i < actual_size; ++i) classes.push_back(manifest_->rows[indices[i]].label);
@@ -226,7 +234,7 @@ af::array AudioDatasetBatcher::ClipFeatures(const size_t* indices, size_t actual
     // and Test take the centre), Head and Centre cut it, Whole takes it all.
     // A batch is the length cap long, or in Whole mode its longest clip's (at
     // least the feature node's fewest).
-    const uint64_t round = (static_cast<uint64_t>(augmentation_seed_) << 32) | augmentation_round_;
+    const uint64_t round = AugmentationRound();
     std::vector<int64_t> first(actual_size);
     std::vector<int32_t> own(actual_size);
     int64_t samples = clip_mode_ == AudioClipMode::Whole ? minimum_samples_ : clip_samples_;
@@ -239,37 +247,15 @@ af::array AudioDatasetBatcher::ClipFeatures(const size_t* indices, size_t actual
     }
     for (auto& length : own) length = static_cast<int32_t>(std::min<int64_t>(length, samples));
 
-    Tensor waveforms;
-    if (train && preprocessing_.has_augmentation) {
-        // The blocked AudioAugmentation node's host transforms, on each clip's
-        // window at the set's rate: its length may change.
-        std::vector<AudioData> clips(actual_size);
-        for (size_t i = 0; i < actual_size; ++i) {
-            const float* values = set_->Values(positions[i]) + first[i];
-            clips[i].samples.assign(values, values + own[i]);
-            clips[i].sample_rate = sample_rate_;
-            clips[i].original_sample_rate = sample_rate_;
-            clips[i].channels = 1;
-            clips[i].num_samples = static_cast<size_t>(own[i]);  // what the transforms read
-            clips[i].duration_seconds = static_cast<float>(own[i]) / static_cast<float>(sample_rate_);
-            clips[i].valid = true;
-            clips[i] = Augment(std::move(clips[i]), static_cast<int64_t>(indices[i]));
-        }
-        // Measured after the augmentation, which may lengthen a clip: in
-        // Whole mode the batch is as long as its longest augmented clip.
-        if (clip_mode_ == AudioClipMode::Whole) {
-            samples = minimum_samples_;
-            for (const AudioData& clip : clips) samples = std::max(samples, static_cast<int64_t>(clip.samples.size()));
-        }
-        for (size_t i = 0; i < actual_size; ++i)
-            own[i] = static_cast<int32_t>(std::min<int64_t>(static_cast<int64_t>(clips[i].samples.size()), samples));
-        waveforms = MakeWaveformBatch(kUploader, clips, std::vector<int64_t>(indices, indices + actual_size),
-                                      sample_rate_, samples)
-                        .waveform;
-    } else {
-        const af::array waves = GatherRows(positions, first, own, samples, "waveforms");  // (1, samples, clips)
-        waveforms = Tensor::FromRowMajorFlatArray(af::flat(waves), {actual_size, static_cast<size_t>(samples)});
+    af::array waves = af::moddims(GatherRows(positions, first, own, samples, "waveforms"),
+                                  static_cast<dim_t>(samples), static_cast<dim_t>(actual_size));
+    if (train && preprocessing_.has_augmentation && preprocessing_.augmentation.OnWaveforms()) {
+        // Gain then noise on the device, inside each clip's own samples.
+        waves = AugmentAudioWaveforms(waves, own, std::vector<int64_t>(indices, indices + actual_size), round,
+                                      preprocessing_.augmentation, kUploader);
+        RecordAugmentationDevice();
     }
+    const Tensor waveforms = Tensor::FromRowMajorFlatArray(af::flat(waves), {actual_size, static_cast<size_t>(samples)});
     return ComputeAudioFeatures(waveforms, own, sample_rate_, preprocessing_, own_frames);
 }
 
@@ -307,8 +293,7 @@ af::array GatherFixedRows(const af::array& values, const std::vector<size_t>& po
 // places. Otherwise, and on ArrayFire's CPU backend, every batch is copied
 // from the mapped file, as the image set does: on the CPU that copy was 3 to
 // 9 times faster than the gather from a resident copy, with half the peak
-// memory (drone set, 11704 clips). A waveform augmentation works on the
-// host, so its set stays in the file. Uploaded in parts straight from the
+// memory (drone set, 11704 clips). Uploaded in parts straight from the
 // mapped file, so the host never holds a second copy.
 void AudioDatasetBatcher::KeepSetOnDevice() {
     resident_tried_ = true;
@@ -316,7 +301,6 @@ void AudioDatasetBatcher::KeepSetOnDevice() {
     const uint64_t bytes = set_->TotalValues() * sizeof(float);
     const uint64_t budget = ResidentDataBudgetBytes();
     const double megabytes = static_cast<double>(bytes) / 1048576.0;
-    if (preprocessing_.has_augmentation && set_->Kind() == PreparedAudioKind::Waveform) return;
     if (bytes > budget || set_->TotalValues() > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
         spdlog::info("AudioDatasetBatcher: the prepared audio set ({:.1f} MB) is over the device budget ({:.1f} MB); each "
                      "batch is read from {}", megabytes, static_cast<double>(budget) / 1048576.0, PathText(set_->Path()));
@@ -528,19 +512,20 @@ void AudioDatasetBatcher::RecordFeatureDevice(bool from_cache) {
     TrainingTraceCollector::Instance().RecordRuntimeEvent("AudioFeatures.Device", line);
 }
 
-// The AudioAugmentation node's random noise, stretch (up to 10 %) and pitch
-// shift (up to 2 semitones) of a training clip, drawn from the run's seed, the
-// epoch's round and the clip's row.
-AudioData AudioDatasetBatcher::Augment(AudioData clip, int64_t row) const {
-    std::mt19937 rng(augmentation_seed_ ^ (augmentation_round_ * 0x85EBCA6Bu) ^
-                     (static_cast<uint32_t>(row) * 0x9E3779B1u));
-    if (preprocessing_.noise_level > 0.0f)
-        clip = AudioProcessing::AddNoise(clip, preprocessing_.noise_level, static_cast<uint32_t>(rng()));
-    if (preprocessing_.time_stretch)
-        clip = AudioProcessing::TimeStretch(clip, cyxwiz::portable::UniformFloat(rng, 0.9f, 1.1f));
-    if (preprocessing_.pitch_shift)
-        clip = AudioProcessing::PitchShift(clip, cyxwiz::portable::UniformFloat(rng, -2.0f, 2.0f));
-    return clip;
+// Where the Audio Augmentation ran, said once per run (Console and trace).
+void AudioDatasetBatcher::RecordAugmentationDevice() {
+    if (augmentation_recorded_) return;
+    augmentation_recorded_ = true;
+    const NeuralDeviceTarget device = CaptureCurrentNeuralDeviceTarget();
+    const AudioAugmentationSpec& spec = preprocessing_.augmentation;
+    const std::string line =
+        std::string("Train clips augmented on ") + NeuralDevicePlatformName(device.platform) + ":" +
+        std::to_string(device.device_id) + ": " + AudioAugmentationSummary(spec) +
+        (spec.OnWaveforms() ? "; gain and noise on each batch's waveforms before the features" : "") +
+        (spec.OnFeatures() ? "; masks on each batch's features after Normalize" : "") +
+        "; Validation and Test clips unchanged";
+    spdlog::info("AudioDatasetBatcher: {}", line);
+    TrainingTraceCollector::Instance().RecordRuntimeEvent("AudioAugmentation.Device", line);
 }
 
 void AudioDatasetBatcher::Reset() {

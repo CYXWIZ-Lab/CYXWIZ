@@ -291,7 +291,7 @@ enum class NodeType {
     Spectrogram,        // Compute spectrogram from waveform
     MelSpectrogram,     // Compute mel-spectrogram
     MFCC,               // Extract MFCC features
-    AudioAugmentation,  // Time stretch, pitch shift, noise
+    AudioAugmentation,  // Training gain, noise at an SNR, frequency and time masks
 
     // ===== Retired RL nodes (TOFIX195 S4.3) =====
     // Environment, Policy Head, Value Head and PPO (appended below) replaced

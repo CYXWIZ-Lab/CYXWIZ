@@ -17,6 +17,7 @@
 #include "../src/core/debug_sample_source.h"
 #include "../src/core/audio_features.h"
 #include "../src/core/execution_placement_plan.h"
+#include "../src/core/graph_document.h"
 #include "../src/core/node_metadata_registry.h"
 #include "../src/core/spatial_head_module.h"
 #include "../src/core/synthetic_batch.h"
@@ -33,6 +34,7 @@
 #include <iostream>
 #include <map>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -266,6 +268,103 @@ void TestNodeParameters() {
     Check(!linear.is_valid && Has(ErrorsOf(linear), "db or log for MFCC"), "an MFCC of linear mels: " + ErrorsOf(linear));
 }
 
+// The Audio Augmentation node (TOFIX251 251.9): read from its parameters, refused
+// with the parameter's name, one per graph.
+void TestAugmentationNode() {
+    std::cout << "the Audio Augmentation node\n";
+    // Data Loader -> one Augmentation node per `params` -> the feature node.
+    const auto augmented = [](const std::vector<Params>& nodes) {
+        Graph g = AudioGraph("audio_training", {{T::Flatten, {}}, {T::Dense, kScores}});
+        const ::gui::NodeLink feed = g.links.at(2);  // Loader -> Features
+        g.links.erase(g.links.begin() + 2);
+        int last = feed.from_node;
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            const int node = g.Add(T::AudioAugmentation, "Augment " + std::to_string(i + 1), nodes[i]);
+            g.Link(last, node);
+            last = node;
+        }
+        g.Link(last, feed.to_node);
+        return g;
+    };
+    const auto one = Compile(augmented({{}}));
+    const cyxwiz::AudioAugmentationSpec defaults;
+    const auto& spec = one.audio_preprocessing.augmentation;
+    Check(one.is_valid && one.audio_preprocessing.has_augmentation && spec.gain_probability == defaults.gain_probability &&
+              spec.snr_min_db == defaults.snr_min_db && spec.time_mask_frames == defaults.time_mask_frames,
+          "a graph with the node compiles with its defaults: " + ErrorsOf(one));
+    const auto set = Compile(augmented({{{"snr_min_db", "-5"}, {"snr_max_db", "0"}, {"freq_masks", "3"}}}));
+    Check(set.is_valid && set.audio_preprocessing.augmentation.snr_min_db == -5.0f &&
+              set.audio_preprocessing.augmentation.freq_masks == 3,
+          "the node's settings reach the run: " + ErrorsOf(set));
+    for (const auto& [params, said] :
+         {std::pair<Params, std::string>{{{"gain_probability", "1.5"}}, "gain_probability must be a probability from 0 to 1, not '1.5'"},
+          {{{"snr_min_db", "40"}, {"snr_max_db", "30"}}, "snr_min_db must be at most snr_max_db (30), not '40'"},
+          {{{"time_masks", "11"}}, "time_masks must be at most 10, not '11'"},
+          {{{"freq_mask_bins", "0"}}, "freq_mask_bins must be a whole number, 1 or more, not '0'"}}) {
+        const auto refused = Compile(augmented({params}));
+        Check(!refused.is_valid && Has(ErrorsOf(refused), said), "refused: " + said + " (" + ErrorsOf(refused) + ")");
+    }
+    const auto* metadata = cyxwiz::NodeMetadataRegistry::Instance().GetMetadata(T::AudioAugmentation);
+    std::string accepted;
+    for (const auto& parameter : metadata ? metadata->parameters : std::vector<cyxwiz::ParameterDefinition>{}) {
+        cyxwiz::AudioPreprocessingConfig config;
+        gui::MLNode node = FeatureNode(T::AudioAugmentation, {{parameter.name, "12 apples"}});
+        const std::string error = cyxwiz::ReadAudioAugmentationNode(node, config);
+        if (!Has(error, parameter.name) || !Has(error, "'12 apples'")) accepted += parameter.name + " ";
+        node.parameters = {{parameter.name, parameter.default_value}};
+        if (!cyxwiz::ReadAudioAugmentationNode(node, config).empty()) accepted += parameter.name + "(default) ";
+    }
+    Check(metadata && accepted.empty(), "every parameter reads its default and refuses a value that is none: " + accepted);
+    // A saved node of the earlier Engine (noise_level, time_stretch,
+    // pitch_shift) is refused when the graph opens; today's opens.
+    for (const bool earlier : {true, false}) {
+        const nlohmann::json saved = {
+            {"nodes", nlohmann::json::array({{{"id", 1}, {"type", static_cast<int>(T::AudioAugmentation)}, {"name", "Noise"},
+                                              {"parameters", earlier ? nlohmann::json{{"noise_level", "0.05"}}
+                                                                     : nlohmann::json{{"gain_probability", "0.5"}}}}})},
+            {"links", nlohmann::json::array()}};
+        cyxwiz::GraphDocument graph;
+        std::string error;
+        const bool opened = cyxwiz::ParseGraphDocument(saved.dump(), graph, error);
+        Check(earlier ? !opened && Has(error, "add a new Audio Augmentation node") : opened,
+              earlier ? "an Audio Augmentation node holding noise_level is refused: " + error
+                      : "an Audio Augmentation node of this Engine opens: " + error);
+    }
+    const auto two = Compile(augmented({{}, {}}));
+    Check(!two.is_valid && Has(ErrorsOf(two), "'Augment 2': the graph has another Audio Augmentation node"),
+          "a second Audio Augmentation node is refused: " + ErrorsOf(two));
+    // Masks write 0, the mean after a centring Normalize; without one, 0 is a
+    // loud dB / log / MFCC value: a warning (the graph still compiles).
+    const auto masks_warning = [](const std::string& scale, const std::string& statistics, T type, bool masks) {
+        Graph g = AudioGraph("audio_training", {{T::Flatten, {}}, {T::Dense, kScores}}, {{"scale", scale}}, type, statistics);
+        const ::gui::NodeLink feed = g.links.at(2);  // Loader -> Features
+        g.links.erase(g.links.begin() + 2);
+        const int node = g.Add(T::AudioAugmentation, "Augment",
+                               {{"freq_mask_probability", masks ? "0.5" : "0"}, {"time_mask_probability", masks ? "0.5" : "0"}});
+        g.Link(feed.from_node, node);
+        g.Link(node, feed.to_node);
+        const auto config = Compile(g);
+        std::string warning;
+        for (const auto& issue : config.issues)
+            if (issue.level == cyxwiz::IssueLevel::Warning && Has(issue.message, "masks set the features to 0"))
+                warning = "[" + issue.node_name + "] " + issue.message;
+        return std::pair{config.is_valid, warning};
+    };
+    const auto [db_valid, db_warning] = masks_warning("db", "", T::MelSpectrogram, true);
+    Check(db_valid && Has(db_warning, "[Augment]") && Has(db_warning, "For dB features 0 is not silence") &&
+              Has(db_warning, "add a Normalize with per-clip or per-bin statistics"),
+          "masks on dB features without a Normalize: a warning naming the node and what to do: " + db_warning);
+    Check(Has(masks_warning("log", "same", T::MelSpectrogram, true).second, "For log features"),
+          "a Normalize with fixed statistics does not centre them: the warning too");
+    Check(Has(masks_warning("db", "", T::MFCC, true).second, "For MFCC features"), "MFCC without a Normalize: the warning");
+    for (const auto& [scale, statistics, masks, why] :
+         {std::tuple<std::string, std::string, bool, std::string>{"db", "per_clip", true, "after a per-clip Normalize"},
+          {"db", "per_bin", true, "after a per-bin Normalize"},
+          {"linear", "", true, "on linear features (0 is silence)"},
+          {"db", "", false, "with both mask probabilities 0"}})
+        Check(masks_warning(scale, statistics, T::MelSpectrogram, masks).second.empty(), "no warning " + why);
+}
+
 void TestTwoFeatureNodes() {
     std::cout << "one feature node\n";
     const Params coefficients = {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}, {"n_mfcc", "5"}};
@@ -450,6 +549,7 @@ int main() {
         TestNodeOptions();
         TestNodeParameters();
         TestTwoFeatureNodes();
+        TestAugmentationNode();
         TestEmptyMelBands();
         TestUnusualClips(root);
         TestEveryLayoutTrains(entry, root);

@@ -1231,7 +1231,6 @@ void NodeMetadataRegistry::InitializeCatalogPreviewNodes() {
         {NodeType::ArgMax, NodeCategory::Utility, "ArgMax", {"tensor", "argmax"}},
         {NodeType::TopK, NodeCategory::Utility, "Top K", {"tensor", "topk"}},
         {NodeType::ThresholdFilter, NodeCategory::DNN, "Threshold Filter", {"threshold", "filter"}},
-        {NodeType::AudioAugmentation, NodeCategory::Audio, "Audio Augmentation", {"audio", "augmentation"}},
         {NodeType::PivotTable, NodeCategory::DataTransform, "Pivot Table", {"table", "pivot"}},
         {NodeType::UnionTables, NodeCategory::DataTransform, "Union Tables", {"table", "union"}},
         {NodeType::CrossTabulation, NodeCategory::DataTransform, "Cross Tabulation", {"table", "crosstab"}},
@@ -4823,7 +4822,7 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         {"spectrogram", "stft", "audio", "frequency"}, 0, false,
         "The frequencies of every clip over time: a short-time Fourier transform, its power or magnitude, in dB by "
         "default. Computed on the training device as torchaudio computes it, once when training starts into the "
-        "project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation), and read by Train, "
+        "project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation's gain or noise), and read by Train, "
         "Run Test and Local Debug; a pipeline run does not compute it. The model reads [frames, n_fft / 2 + 1] per clip"
         "; each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
         "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
@@ -4836,7 +4835,7 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         {"mel", "spectrogram", "audio", "speech"}, 0, false,
         "Every clip's spectrogram summed into mel bands, which are narrow at low frequencies and wide at high ones as "
         "hearing is, in dB by default. Computed on the training device as torchaudio computes it, once when training "
-        "starts into the project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation), "
+        "starts into the project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation's gain or noise), "
         "and read by Train, Run Test and Local Debug; a pipeline run does not compute it. The model reads [frames, n_mels] per clip"
         "; each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
         "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
@@ -4850,7 +4849,7 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "Every clip's mel-frequency cepstral coefficients: the discrete cosine transform of each frame's mel bands in "
         "dB, a short description of the sound's shape. Computed on the training device as torchaudio computes them, "
         "once when training starts into the project's prepared audio set (on every batch with Random (Train) or an "
-        "Audio Augmentation), and read by Train, Run Test and Local Debug; a pipeline run does not compute them. The model reads [frames, n_mfcc] per "
+        "Audio Augmentation's gain or noise), and read by Train, Run Test and Local Debug; a pipeline run does not compute them. The model reads [frames, n_mfcc] per "
         "clip; each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
         "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
@@ -4859,16 +4858,45 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::AudioAugmentation, NodeCategory::Audio, "Audio Augmentation", ICON_FA_WAND_MAGIC_SPARKLES,
-        {"audio", "augmentation", "noise", "stretch", "pitch"}, 0, false,
-        "Configure training-time waveform augmentation before feature extraction",
-        "Blocked because the current graph noise_level contract is amplitude-like while the backend AddNoise helper expects SNR dB. Time-stretch and pitch-shift ranges are also hardcoded and lack deterministic node-level policy.",
-        "",
-        {{"Audio", PinType::Tensor, true, "Input waveform batch"}},
-        {{"Augmented", PinType::Tensor, true, "Training waveform after configured augmentation"}},
-        {{"noise_level", "float", "0.01", "Requested additive-noise control; units are not yet aligned with the backend helper", {}, ">=0", "Noise level", "Augmentation", false},
-         {"time_stretch", "bool", "false", "Enable bounded random time stretching", {}, "", "Time stretch", "Augmentation"},
-         {"pitch_shift", "bool", "false", "Enable bounded random pitch shifting", {}, "", "Pitch shift", "Augmentation"}},
-        NodeImplementationStatus::Template, "Blocked"});
+        {"audio", "augmentation", "noise", "gain", "specaugment", "mask"}, 0, false,
+        "Changes each Train clip of a training pass: a gain, Gaussian noise at a signal-to-noise ratio, and "
+        "SpecAugment frequency and time masks, each with its own probability per clip (torchaudio's gain, add_noise "
+        "and mask_along_axis). Drawn from the run's seed, the epoch and the clip, so a resumed run draws the same; "
+        "Validation, Test, Run Test and the fitted Normalize statistics read every clip unchanged. Gain and noise "
+        "run on each batch's waveforms before the feature node, so the prepared audio set keeps the recordings' "
+        "waveforms and the features are computed every batch; masks alone run on the features and keep the prepared "
+        "features. Gain is before noise: on dB features a gain of g dB moves every value of the clip by g, the top_db "
+        "floor included (values clamped at the floor setting excepted), so a per-clip Normalize removes it and a "
+        "per-bin one keeps it. Masks run after Normalize and set the masked values to 0: the mean when a per-clip or "
+        "per-bin Normalize centres them. Put one after the feature node: without it, 0 is not silence for dB, log or "
+        "MFCC features but a loud value (0 dB is a power of 1), and Compile warns. Everything runs on the training "
+        "device", "", "",
+        {{"Audio", PinType::Tensor, true, "Waveform"}},
+        {{"Augmented", PinType::Tensor, true, "Waveform (Train clips augmented)"}},
+        {{"gain_probability", "float", "0.5", "The chance a Train clip gets a gain. 0 = never", {}, "0-1",
+          "Gain probability", "Gain"},
+         {"gain_min_db", "float", "-6", "The lowest gain drawn, in dB (negative: quieter)", {}, "-60-60", "Gain min (dB)",
+          "Gain"},
+         {"gain_max_db", "float", "6", "The highest gain drawn, in dB", {}, "-60-60", "Gain max (dB)", "Gain"},
+         {"noise_probability", "float", "0.5", "The chance a Train clip gets Gaussian noise. 0 = never. A silent clip "
+          "gets none (no SNR can be measured)", {}, "0-1", "Noise probability", "Noise"},
+         {"snr_min_db", "float", "10", "The lowest signal-to-noise ratio drawn, in dB over the clip's own samples "
+          "(lower: louder noise)", {}, "-30-100", "SNR min (dB)", "Noise"},
+         {"snr_max_db", "float", "30", "The highest signal-to-noise ratio drawn, in dB", {}, "-30-100", "SNR max (dB)",
+          "Noise"},
+         {"freq_mask_probability", "float", "0.5", "The chance a Train clip gets its frequency masks. 0 = never", {},
+          "0-1", "Frequency mask probability", "Frequency masks"},
+         {"freq_masks", "int", "1", "Frequency masks a clip gets: bands of bins set to 0 in every frame", {}, "0-10",
+          "Frequency masks", "Frequency masks"},
+         {"freq_mask_bins", "int", "10", "The widest band, in bins (mel bands, frequency bins or coefficients); the "
+          "width is drawn from 0 to this", {}, "1-4096", "Frequency mask bins", "Frequency masks"},
+         {"time_mask_probability", "float", "0.5", "The chance a Train clip gets its time masks. 0 = never", {}, "0-1",
+          "Time mask probability", "Time masks"},
+         {"time_masks", "int", "1", "Time masks a clip gets: runs of frames set to 0 in every bin, inside the clip's "
+          "own frames", {}, "0-10", "Time masks", "Time masks"},
+         {"time_mask_frames", "int", "20", "The longest run, in frames (at most the clip's own frames); the length is "
+          "drawn from 0 to this", {}, "1-100000", "Time mask frames", "Time masks"}},
+        NodeImplementationStatus::Implemented});
 }
 
 // =============================================================================

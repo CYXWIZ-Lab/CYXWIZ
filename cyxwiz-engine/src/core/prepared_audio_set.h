@@ -16,7 +16,8 @@
 //   length's frames, zeros after the clip's own; Whole: list rows of its own
 //   frames).
 // - Waveform: what cannot be kept as features (a Random window, which moves
-//   every epoch; a waveform augmentation, drawn every epoch): each usable
+//   every epoch; gain or noise of an Audio Augmentation, drawn every epoch;
+//   its masks run on the features and keep this kind): each usable
 //   recording whole at the Data Input's rate (resampled once on the run's
 //   device when its file has another). The batches cut their windows from it
 //   and compute the features with the same core.
@@ -65,8 +66,8 @@ struct PreparedAudioSpec {
     AudioPreprocessingConfig features;
 };
 
-// The kind a run needs: Waveform for a Random window or a waveform
-// augmentation, Features otherwise.
+// The kind a run needs: Waveform for a Random window or an Audio Augmentation
+// with gain or noise, Features otherwise (masks alone included).
 PreparedAudioKind PreparedAudioKindFor(AudioClipMode mode, const AudioPreprocessingConfig& features);
 
 // "arrayfire_cpu:<device name>": the calling thread's ArrayFire device, which

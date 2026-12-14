@@ -472,11 +472,14 @@ void TestAudioBatcher(const fs::path& root) {
     wired_other.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     CheckThreeParts(wired, wired_other, 4, 0, 4, 0, "AudioDatasetBatcher wired as validation");
 
-    // The AudioAugmentation node's noise is for training clips only:
-    // validation reads each clip as it is (it used to be noised too).
+    // The Audio Augmentation node is for training clips only: validation
+    // reads each clip as it is, bit for bit (it used to be noised too).
     cyxwiz::AudioPreprocessingConfig augmented = preprocessing;
     augmented.has_augmentation = true;
-    augmented.noise_level = 0.5f;
+    augmented.augmentation.gain_probability = 1.0f;
+    augmented.augmentation.noise_probability = 1.0f;
+    augmented.augmentation.freq_mask_probability = 1.0f;
+    augmented.augmentation.time_mask_probability = 1.0f;
     const cyxwiz::SampleSplitSettings halves{0.5f, 0.5f, 0.0f, false, 23};
     const auto read_part = [&](const cyxwiz::AudioPreprocessingConfig& config, cyxwiz::BatcherPhase phase) {
         cyxwiz::AudioDatasetBatcher reader(entry, config, 4, halves, false, 23);
@@ -490,6 +493,30 @@ void TestAudioBatcher(const fs::path& root) {
     const auto clean_val = read_part(preprocessing, cyxwiz::BatcherPhase::Val);
     Check(!clean_val.empty() && read_part(augmented, cyxwiz::BatcherPhase::Val) == clean_val,
           "AudioDatasetBatcher does not augment validation clips");
+    {
+        // Test clips too, and the per-bin Normalize fit reads the Train clips
+        // unaugmented: the same statistics with and without the node.
+        const cyxwiz::SampleSplitSettings thirds{0.5f, 0.25f, 0.25f, false, 23};
+        const auto read_test = [&](const cyxwiz::AudioPreprocessingConfig& config) {
+            cyxwiz::AudioDatasetBatcher reader(entry, config, 4, thirds, false, 23);
+            cyxwiz::RoleTransform transform = cyxwiz::test::ClassIndexTargets();
+            transform.normalize = true;
+            transform.statistics = "per_bin";
+            reader.SetRoleTransform(transform);
+            reader.PrepareFittedSteps({}, true);
+            reader.SetPhase(cyxwiz::BatcherPhase::Test);
+            reader.Reset();
+            const auto batch = reader.GetNextBatch();
+            const float* values = batch.data.ReadData<float>();
+            return std::pair{std::vector<float>(values, values + batch.data.NumElements()), *reader.BinStatistics()};
+        };
+        const auto [clean_test, clean_fit] = read_test(preprocessing);
+        const auto [augmented_test, augmented_fit] = read_test(augmented);
+        Check(!clean_test.empty() && augmented_test == clean_test, "AudioDatasetBatcher does not augment test clips");
+        Check(clean_fit.frames > 0 && augmented_fit.mean == clean_fit.mean && augmented_fit.std == clean_fit.std &&
+                  augmented_fit.frames == clean_fit.frames,
+              "the per-bin Normalize statistics are fitted on the Train clips unaugmented");
+    }
     Check(read_part(augmented, cyxwiz::BatcherPhase::Train) != read_part(preprocessing, cyxwiz::BatcherPhase::Train),
           "AudioDatasetBatcher still augments training clips");
 

@@ -132,8 +132,10 @@ std::string RowsChecksum(const int64_t* ids, const int32_t* lengths, const float
 }  // namespace
 
 PreparedAudioKind PreparedAudioKindFor(AudioClipMode mode, const AudioPreprocessingConfig& features) {
-    return mode == AudioClipMode::Random || features.has_augmentation ? PreparedAudioKind::Waveform
-                                                                       : PreparedAudioKind::Features;
+    // Masks run on the features: only gain and noise need the waveforms.
+    return mode == AudioClipMode::Random || (features.has_augmentation && features.augmentation.OnWaveforms())
+               ? PreparedAudioKind::Waveform
+               : PreparedAudioKind::Features;
 }
 
 std::string PreparedAudioDeviceId() {

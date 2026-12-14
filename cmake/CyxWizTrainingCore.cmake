@@ -169,6 +169,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/image_cv_steps.cpp
     ${_cyxwiz_engine_src}/core/sequence_fusion_presentation.cpp
     ${_cyxwiz_engine_src}/core/graph_compiler_dataset_hooks.cpp
+    ${_cyxwiz_engine_src}/core/audio_augmentation.cpp
     ${_cyxwiz_engine_src}/core/audio_clip_policy.cpp
     ${_cyxwiz_engine_src}/core/audio_features.cpp
     ${_cyxwiz_engine_src}/core/audio_preparation.cpp

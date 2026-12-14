@@ -362,6 +362,23 @@ bool ReadLoadableNodeType(const nlohmann::json& node_json, gui::NodeType& node_t
                 "Input (double-click it, pick the folder or the CSV that lists them, Apply)";
         return false;
     }
+    // The Audio Augmentation node before TOFIX251 251.9 (noise_level, time_stretch,
+    // pitch_shift; it never trained): its settings do not map onto the node's
+    // probabilities and dB ranges, so the node is refused, not converted.
+    if (node_type == NodeType::AudioAugmentation) {
+        for (const char* key : {"parameters", "params"}) {
+            const auto held = node_json.find(key);
+            if (held == node_json.end() || !held->is_object()) continue;
+            for (const char* old : {"noise_level", "time_stretch", "pitch_shift"}) {
+                if (!held->contains(old)) continue;
+                error = "node '" + node_json.value("name", std::string("<unnamed>")) +
+                        "' is an Audio Augmentation node from an earlier Engine (it holds " + old +
+                        "), whose noise, time stretch and pitch shift were removed: remove it from the file and "
+                        "add a new Audio Augmentation node (gain, noise at an SNR, frequency and time masks)";
+                return false;
+            }
+        }
+    }
     if (node_type == NodeType::SelfAttention) {
         error = "node '" + node_json.value("name", std::string("<unnamed>")) +
                 "' is a Self Attention node, which Multi-Head Attention replaced: remove it from the file "

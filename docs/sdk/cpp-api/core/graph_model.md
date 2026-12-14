@@ -346,7 +346,7 @@ Node types for ML model building.
 - `Spectrogram`: Compute spectrogram from waveform.
 - `MelSpectrogram`: Compute mel-spectrogram.
 - `MFCC`: Extract MFCC features.
-- `AudioAugmentation`: Time stretch, pitch shift, noise.
+- `AudioAugmentation`: Training gain, noise at an SNR, frequency and time masks.
 
 **Other members**
 

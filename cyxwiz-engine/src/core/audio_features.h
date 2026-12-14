@@ -38,6 +38,12 @@ int64_t AudioClipSamples(int sample_rate, float seconds);
 // used and why.
 std::string ReadAudioFeatureNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config);
 
+// Reads an Audio Augmentation node into config.augmentation (audio_augmentation.h)
+// and sets has_augmentation. Probabilities are 0 to 1, a range's minimum at most
+// its maximum, mask counts 0 to kMaxAudioMasks and widths 1 or more. Empty, or
+// the parameter that cannot be used and why.
+std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config);
+
 // The node's spec on clips at `sample_rate`.
 audio::AudioFeatureSpec AudioFeatureSpecOf(const AudioPreprocessingConfig& config, int sample_rate);
 

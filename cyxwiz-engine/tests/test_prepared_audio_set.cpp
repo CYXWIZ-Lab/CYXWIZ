@@ -1,6 +1,6 @@
 // The prepared audio set (prepared_audio_set.h): every recording of an audio
 // Data Input decoded once, its features computed once (or, for a Random
-// window or a waveform augmentation, the recording kept whole), kept in
+// window or an Audio Augmentation's gain or noise, the recording kept whole), kept in
 // cache/audio and read by every later run of the same recordings and
 // settings. Checked here: a second run decodes nothing; a changed file makes
 // a new set; the set's features are the clip's own, computed alone, bit for
@@ -9,11 +9,18 @@
 // from the file with the same batches; a damaged or cut file is refused and
 // made again, never read halfway; two preparations of the same set at once
 // both end with it whole; Run Test and Local Debug read the set a run made.
+// The Audio Augmentation (audio_augmentation.h, TOFIX251 251.9): the SNR the
+// noise gives is the one drawn, gain is 10^(g / 20), the noise stays inside
+// each clip's own samples and leaves a silent clip as it is, a clip's draws do
+// not depend on its place in the batch, masks zero exactly the drawn bands and
+// frames and never reach past a clip's own frames, and masks alone keep the
+// features set.
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for, Strict.
 
 #include "audio_graph_test_util.h"
 #include "role_transform_test_util.h"
 
+#include "../src/core/audio_augmentation.h"
 #include "../src/core/audio_clip_policy.h"
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/audio_features.h"
@@ -38,6 +45,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -222,8 +230,19 @@ std::unique_ptr<cyxwiz::AudioDatasetBatcher> Batcher(const Entry& entry, const c
     return batcher;
 }
 
+// An Audio Augmentation with gain and noise (`waveforms`) and/or masks.
+cyxwiz::AudioPreprocessingConfig Augmented(bool waveforms, bool masks) {
+    cyxwiz::AudioPreprocessingConfig settings = Mel();
+    settings.has_augmentation = true;
+    cyxwiz::AudioAugmentationSpec& spec = settings.augmentation;
+    spec.gain_probability = spec.noise_probability = waveforms ? 1.0f : 0.0f;
+    spec.freq_mask_probability = spec.time_mask_probability = masks ? 1.0f : 0.0f;
+    return settings;
+}
+
 // Head and Centre keep fixed rows of the length cap's frames, Whole each
-// clip's own; Random and an augmentation keep whole recordings. Each row is
+// clip's own; Random and an augmentation's gain or noise keep whole
+// recordings; masks alone keep the features. Each row is
 // the clip's own, computed alone from its file, bit for bit.
 void TestStoreIsTheClips(const fs::path& root, Entry entry) {
     std::cout << "the set holds each clip's own features, bit for bit\n";
@@ -232,27 +251,26 @@ void TestStoreIsTheClips(const fs::path& root, Entry entry) {
     struct Case {
         cyxwiz::AudioClipMode mode;
         cyxwiz::AudioFeatureType type;
-        bool augment;
+        int augment;  // 0: none, 1: gain and noise, 2: masks alone
         cyxwiz::PreparedAudioKind kind;
     };
     const Case cases[] = {
-        {cyxwiz::AudioClipMode::Head, cyxwiz::AudioFeatureType::MelSpectrogram, false, cyxwiz::PreparedAudioKind::Features},
-        {cyxwiz::AudioClipMode::Centre, cyxwiz::AudioFeatureType::Spectrogram, false, cyxwiz::PreparedAudioKind::Features},
-        {cyxwiz::AudioClipMode::Whole, cyxwiz::AudioFeatureType::MFCC, false, cyxwiz::PreparedAudioKind::Features},
-        {cyxwiz::AudioClipMode::Random, cyxwiz::AudioFeatureType::MelSpectrogram, false, cyxwiz::PreparedAudioKind::Waveform},
-        {cyxwiz::AudioClipMode::Head, cyxwiz::AudioFeatureType::MelSpectrogram, true, cyxwiz::PreparedAudioKind::Waveform},
+        {cyxwiz::AudioClipMode::Head, cyxwiz::AudioFeatureType::MelSpectrogram, 0, cyxwiz::PreparedAudioKind::Features},
+        {cyxwiz::AudioClipMode::Centre, cyxwiz::AudioFeatureType::Spectrogram, 0, cyxwiz::PreparedAudioKind::Features},
+        {cyxwiz::AudioClipMode::Whole, cyxwiz::AudioFeatureType::MFCC, 0, cyxwiz::PreparedAudioKind::Features},
+        {cyxwiz::AudioClipMode::Random, cyxwiz::AudioFeatureType::MelSpectrogram, 0, cyxwiz::PreparedAudioKind::Waveform},
+        {cyxwiz::AudioClipMode::Head, cyxwiz::AudioFeatureType::MelSpectrogram, 1, cyxwiz::PreparedAudioKind::Waveform},
+        {cyxwiz::AudioClipMode::Head, cyxwiz::AudioFeatureType::MelSpectrogram, 2, cyxwiz::PreparedAudioKind::Features},
     };
     for (const Case& c : cases) {
         entry.clip_mode = c.mode;
-        cyxwiz::AudioPreprocessingConfig features = Mel();
+        cyxwiz::AudioPreprocessingConfig features = c.augment ? Augmented(c.augment == 1, c.augment == 2) : Mel();
         features.feature_type = c.type;
         if (c.type == cyxwiz::AudioFeatureType::MFCC) features.spec.n_mfcc = 8;
-        features.has_augmentation = c.augment;
-        features.noise_level = c.augment ? 0.05f : 0.0f;
         const auto spec = SpecOf(entry, features);
         const auto prepared = cyxwiz::PrepareAudioSet(entry, spec);
         const std::string name = std::string(cyxwiz::AudioClipModeWord(c.mode)) + " " + cyxwiz::AudioFeatureName(c.type) +
-                                 (c.augment ? " augmented" : "");
+                                 (c.augment == 1 ? " with gain and noise" : c.augment == 2 ? " with masks" : "");
         if (!prepared.set) {
             Check(false, name + ": prepared (" + prepared.error + ")");
             continue;
@@ -274,57 +292,6 @@ void TestStoreIsTheClips(const fs::path& root, Entry entry) {
                   set.FixedFrames() > 0,
               name + ": " + (set.FixedFrames() > 0 ? "fixed rows" : "rows of each clip's own length"));
     }
-    // The augmentation is given a whole clip: noise changes every batch and
-    // a stretch keeps each clip's frames (an empty clip has none).
-    {
-        entry.clip_mode = cyxwiz::AudioClipMode::Head;
-        cyxwiz::AudioPreprocessingConfig noisy = Mel();
-        noisy.has_augmentation = true;
-        noisy.noise_level = 10.0f;  // dB of signal over the noise
-        cyxwiz::AudioPreprocessingConfig stretched = Mel();
-        stretched.has_augmentation = true;
-        stretched.time_stretch = true;
-        auto plain = Batcher(entry, Mel(), 1);
-        auto with_noise = Batcher(entry, noisy, 1);
-        auto with_stretch = Batcher(entry, stretched, 1);
-        bool every_noisy = true, every_kept = true;
-        while (!plain->IsEpochComplete()) {
-            const auto p = plain->GetNextBatch();
-            const auto n = with_noise->GetNextBatch();
-            const auto t = with_stretch->GetNextBatch();
-            const float* pv = p.data.ReadData<float>();
-            const float* nv = n.data.ReadData<float>();
-            every_noisy = every_noisy && n.data.NumElements() == p.data.NumElements() &&
-                          !std::equal(pv, pv + p.data.NumElements(), nv);
-            every_kept = every_kept && t.HasLengths() && p.HasLengths() &&
-                         t.lengths.ReadData<int32_t>()[0] >= p.lengths.ReadData<int32_t>()[0] - 1;
-        }
-        Check(every_noisy, "the noise changes every clip");
-        Check(every_kept, "a stretched clip keeps its frames (within one, for a shortening stretch)");
-    }
-    // Whole clips with a time stretch: a batch is as long as its longest
-    // clip after the stretch, so a lengthened clip keeps its own frames.
-    {
-        entry.clip_mode = cyxwiz::AudioClipMode::Whole;
-        cyxwiz::AudioPreprocessingConfig stretched = Mel();
-        stretched.has_augmentation = true;
-        stretched.time_stretch = true;
-        auto plain = Batcher(entry, Mel(), 1);
-        auto augmented = Batcher(entry, stretched, 1);
-        bool longer = false, every = true;
-        for (int epoch = 0; epoch < 3 && every; ++epoch) {
-            plain->Reset();
-            augmented->Reset();
-            while (!augmented->IsEpochComplete()) {
-                const auto a = augmented->GetNextBatch();
-                const auto p = plain->GetNextBatch();
-                every = every && a.size == 1 && a.HasLengths() && p.HasLengths() &&
-                        static_cast<size_t>(a.lengths.ReadData<int32_t>()[0]) == a.data.Shape()[1];
-                if (every && a.lengths.ReadData<int32_t>()[0] > p.lengths.ReadData<int32_t>()[0]) longer = true;
-            }
-        }
-        Check(every && longer, "a clip the stretch lengthens keeps its frames in Whole mode");
-    }
     // A waveform set is the recordings, whatever the window and the features.
     entry.clip_mode = cyxwiz::AudioClipMode::Random;
     auto random = SpecOf(entry, Mel());
@@ -336,15 +303,15 @@ void TestStoreIsTheClips(const fs::path& root, Entry entry) {
           "Random windows of any length and any features read one waveform set");
     {
         entry.clip_mode = cyxwiz::AudioClipMode::Head;
-        cyxwiz::AudioPreprocessingConfig noisy = Mel();
-        noisy.has_augmentation = true;
-        noisy.noise_level = 0.05f;
-        auto augmented = Batcher(entry, noisy);
+        auto augmented = Batcher(entry, Augmented(true, false));
         const auto batch = augmented->GetNextBatch();
         Check(augmented->PreparedSet() && augmented->PreparedSet()->Kind() == cyxwiz::PreparedAudioKind::Waveform &&
                   batch.size == 5 && batch.data.Shape() == std::vector<size_t>({5, augmented->FeatureShape().frames, kMels}),
-              "an augmented run reads the waveform set and computes each batch's features");
+              "a run with gain and noise reads the waveform set and computes each batch's features");
     }
+    Check(cyxwiz::PreparedAudioSetKey(entry, SpecOf(entry, Augmented(false, true)), device) ==
+              cyxwiz::PreparedAudioSetKey(entry, SpecOf(entry, Mel()), device),
+          "masks alone read the features set of the same graph without them");
     entry.clip_mode = cyxwiz::AudioClipMode::Head;
     auto head = SpecOf(entry, Mel());
     auto wider = head;
@@ -745,6 +712,146 @@ void TestEveryReader(const fs::path& root) {
 
 }  // namespace
 
+// The Audio Augmentation on the device (audio_augmentation.h).
+void TestAugmentation(const fs::path& root, Entry entry) {
+    std::cout << "the Audio Augmentation\n";
+    cyxwiz::SetProjectCacheRoot(root / "project_augment");
+    entry.clip_mode = cyxwiz::AudioClipMode::Head;
+    constexpr uint64_t kRound = (uint64_t{0x9E3779B9u ^ 5u} << 32) | 3u;
+    const auto usable = entry.manifest->UsableRows();
+
+    // Three clips of the waveform set: the first whole, the second cut to half
+    // its samples (zeros after, as a batch pads it), the third silent.
+    auto source = Batcher(entry, Augmented(true, false));
+    source->PrepareData();
+    const cyxwiz::PreparedAudioSet& set = *source->PreparedSet();
+    const auto at0 = static_cast<size_t>(set.RowOf(usable[0])), at1 = static_cast<size_t>(set.RowOf(usable[1]));
+    const int32_t own0 = set.Length(at0), own1 = set.Length(at1) / 2;
+    const int64_t samples = std::max<int64_t>(own0, own1);
+    std::vector<float> host(static_cast<size_t>(samples) * 3, 0.0f);
+    std::memcpy(host.data(), set.Values(at0), static_cast<size_t>(own0) * sizeof(float));
+    std::memcpy(host.data() + samples, set.Values(at1), static_cast<size_t>(own1) * sizeof(float));
+    const std::vector<int32_t> own{own0, own1, static_cast<int32_t>(samples)};
+    const std::vector<int64_t> rows{static_cast<int64_t>(usable[0]), static_cast<int64_t>(usable[1]),
+                                    static_cast<int64_t>(usable[2])};
+    const af::array waves(samples, 3, host.data());
+    const auto read = [](const af::array& a) {
+        std::vector<float> out(static_cast<size_t>(a.elements()));
+        a.host(out.data());
+        return out;
+    };
+
+    cyxwiz::AudioAugmentationSpec noise_only;
+    noise_only.gain_probability = 0.0f;
+    noise_only.noise_probability = 1.0f;
+    noise_only.snr_min_db = 5.0f;
+    noise_only.snr_max_db = 25.0f;
+    const std::vector<float> noisy = read(cyxwiz::AugmentAudioWaveforms(waves, own, rows, kRound, noise_only, "test"));
+    bool snr_as_drawn = true, padding_kept = true, silent_kept = true;
+    for (size_t c = 0; c < 2; ++c) {
+        double signal = 0.0, noise = 0.0;
+        for (int64_t i = 0; i < samples; ++i) {
+            const size_t at = c * static_cast<size_t>(samples) + static_cast<size_t>(i);
+            if (i < own[c]) {
+                signal += double(host[at]) * host[at];
+                noise += (double(noisy[at]) - host[at]) * (double(noisy[at]) - host[at]);
+            } else {
+                padding_kept = padding_kept && noisy[at] == 0.0f;
+            }
+        }
+        const float drawn = cyxwiz::DrawAudioWaveform(noise_only, kRound, rows[c]).snr_db;
+        const double measured = 10.0 * std::log10(signal / noise);
+        std::printf("  clip %zu: SNR %.4f dB measured, %.4f dB drawn\n", c, measured, drawn);
+        snr_as_drawn = snr_as_drawn && drawn >= 5.0f && drawn <= 25.0f && std::fabs(measured - drawn) < 0.5;
+    }
+    for (int64_t i = 0; i < samples; ++i) silent_kept = silent_kept && noisy[2 * static_cast<size_t>(samples) + i] == 0.0f;
+    Check(snr_as_drawn, "the noise gives each clip the SNR drawn for it (within 0.5 dB, over its own samples)");
+    Check(padding_kept, "the noise leaves the samples after a clip's own as 0");
+    Check(silent_kept, "a silent clip is left silent");
+
+    cyxwiz::AudioAugmentationSpec gain_only;
+    gain_only.gain_probability = 1.0f;
+    gain_only.noise_probability = 0.0f;
+    const std::vector<float> gained = read(cyxwiz::AugmentAudioWaveforms(waves, own, rows, kRound, gain_only, "test"));
+    bool gain_as_drawn = true;
+    for (size_t c = 0; c < 2; ++c) {
+        const float g = cyxwiz::DrawAudioWaveform(gain_only, kRound, rows[c]).gain_db;
+        const double factor = std::pow(10.0, g / 20.0);
+        for (int64_t i = 0; i < own[c]; ++i) {
+            const size_t at = c * static_cast<size_t>(samples) + static_cast<size_t>(i);
+            gain_as_drawn = gain_as_drawn && g >= -6.0f && g <= 6.0f &&
+                            std::fabs(gained[at] - host[at] * factor) <= 1e-6 * (1.0 + std::fabs(host[at] * factor));
+        }
+    }
+    Check(gain_as_drawn, "the gain multiplies each clip by 10^(g / 20) with the g drawn for it");
+
+    // The draws are the clip's, not its place's: the batch in the other
+    // order gives each clip the same values.
+    cyxwiz::AudioAugmentationSpec both = noise_only;
+    both.gain_probability = 1.0f;
+    const af::array swapped = af::join(1, waves.col(1), waves.col(0));
+    const std::vector<float> forward =
+        read(cyxwiz::AugmentAudioWaveforms(waves(af::span, af::seq(0, 1)), {own0, own1}, {rows[0], rows[1]}, kRound, both, "test"));
+    const std::vector<float> backward =
+        read(cyxwiz::AugmentAudioWaveforms(swapped, {own1, own0}, {rows[1], rows[0]}, kRound, both, "test"));
+    double worst = 0.0;
+    for (int64_t i = 0; i < samples; ++i) {
+        worst = std::max(worst, double(std::fabs(forward[i] - backward[samples + i])));
+        worst = std::max(worst, double(std::fabs(forward[samples + i] - backward[i])));
+    }
+    Check(worst <= 1e-6, "a clip's gain and noise do not depend on its place in the batch (" + std::to_string(worst) + ")");
+    const std::vector<float> other_epoch =
+        read(cyxwiz::AugmentAudioWaveforms(waves(af::span, af::seq(0, 1)), {own0, own1}, {rows[0], rows[1]}, kRound + 1,
+                                           both, "test"));
+    Check(other_epoch != forward, "another epoch draws other gain and noise");
+
+    // Masks: features of ones, (bins, frames, clips); the second and third
+    // clips own fewer frames than the batch.
+    constexpr int64_t kBins = 40, kMaskFrames = 30;
+    const std::vector<int32_t> own_frames{30, 12, 1};
+    cyxwiz::AudioAugmentationSpec masks;
+    masks.gain_probability = masks.noise_probability = 0.0f;
+    masks.freq_mask_probability = masks.time_mask_probability = 1.0f;
+    masks.freq_masks = 2;
+    masks.freq_mask_bins = 10;
+    masks.time_masks = 2;
+    masks.time_mask_frames = 50;  // wider than every clip: a clip's own frames bound it
+    const std::vector<float> masked = read(cyxwiz::MaskAudioFeatures(af::constant(1.0f, kBins, kMaskFrames, 3), own_frames,
+                                                                     rows, kRound, masks, "test"));
+    bool exact = true, inside = true;
+    size_t zeros = 0;
+    for (size_t c = 0; c < 3; ++c) {
+        const cyxwiz::AudioMaskDraws draws = cyxwiz::DrawAudioMasks(masks, kRound, rows[c], kBins, own_frames[c]);
+        for (const auto& [first, end] : draws.frames) inside = inside && first >= 0 && end <= own_frames[c];
+        for (int64_t f = 0; f < kMaskFrames; ++f)
+            for (int64_t bin = 0; bin < kBins; ++bin) {
+                bool in_bins = false, in_frames = false;
+                for (const auto& [first, end] : draws.bins) in_bins = in_bins || (bin >= first && bin < end);
+                for (const auto& [first, end] : draws.frames) in_frames = in_frames || (f >= first && f < end);
+                const float value = masked[(c * kMaskFrames + f) * kBins + bin];
+                exact = exact && value == (in_bins || in_frames ? 0.0f : 1.0f);
+                // A frequency mask spans every frame, padding included; a time
+                // mask never reaches the padding.
+                if (f >= own_frames[c] && !in_bins) inside = inside && value == 1.0f;
+                zeros += value == 0.0f;
+            }
+    }
+    Check(exact && zeros > 0, "the masks set exactly the drawn bins and frames to 0 (" + std::to_string(zeros) + " values)");
+    Check(inside, "a time mask stays inside the clip's own frames");
+
+    // Masks alone keep the features set: a run with them decodes nothing after
+    // a run without, and its Train batches differ.
+    auto plain = Batcher(entry, Mel());
+    const std::vector<float> plain_pass = Pass(*plain);
+    auto masked_run = Batcher(entry, Augmented(false, true));
+    const std::vector<float> masked_pass = Pass(*masked_run);
+    Check(masked_run->PreparedSet() && masked_run->PreparedSet()->Kind() == cyxwiz::PreparedAudioKind::Features &&
+              masked_run->DecodedRecordings() == 0,
+          "masks alone read the features set made without them (" + std::to_string(masked_run->DecodedRecordings()) +
+              " decoded)");
+    Check(masked_pass.size() == plain_pass.size() && masked_pass != plain_pass, "masks change the Train batches");
+}
+
 int main() {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_prepared_audio_set")) return 1;
     const fs::path root = fs::temp_directory_path() /
@@ -755,6 +862,7 @@ int main() {
         TestGatherPreparedRows();
         const Entry entry = WriteSet(root / "set", 23);
         TestStoreIsTheClips(root, entry);
+        TestAugmentation(root, entry);
         TestThreads(root, entry);
         TestOverBudget(root, entry);
         TestDamagedFile(root, entry);

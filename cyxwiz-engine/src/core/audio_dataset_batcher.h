@@ -7,7 +7,6 @@
 #include "audio_features.h"
 #include "audio_manifest.h"
 #include "prepared_audio_set.h"
-#include <cyxwiz/audio_processing.h>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -41,9 +40,11 @@ af::array GatherFixedRows(const af::array& values, const std::vector<size_t>& po
  * prepared audio set (prepared_audio_set.h) on the calling thread's ArrayFire
  * device: every recording decoded once and the graph's feature node computed
  * on the part its clip mode takes (audio_clip_policy.h), each clip as if it
- * were alone (audio_features.h); with a Random window or a waveform
- * augmentation, every recording whole, the features computed per batch by the
- * same core from its window. On a GPU the set stays on the device for the run
+ * were alone (audio_features.h); with a Random window or an Audio
+ * Augmentation's gain or noise, every recording whole, the features computed
+ * per batch by the same core from its window. The Audio Augmentation changes a
+ * training pass's Train clips only, on the device (audio_augmentation.h):
+ * gain and noise on the waveforms, masks on the features after Normalize. On a GPU the set stays on the device for the run
  * when it fits the device budget (device_data_budget.h); otherwise, and on
  * ArrayFire's CPU backend, each batch is read from the mapped file. No batch decodes a file. Then the graph's Normalize, if it
  * has one: nothing else scales the features. The batch is one Float32 tensor,
@@ -146,7 +147,7 @@ private:
     Batch AssembleBatch(const size_t* indices, size_t n, bool augment);
     // The clips' features (bins, frames, clips) and each clip's own frames,
     // from the prepared set; `train`: a training pass's Train clips (a
-    // Random window is drawn, a waveform augmentation applied).
+    // Random window is drawn, the Audio Augmentation's gain and noise applied).
     af::array ClipFeatures(const size_t* indices, size_t n, bool train, std::vector<int32_t>& own_frames);
     // Rows `positions` of the set, each from its value `skip` on (a waveform
     // window's first sample), `own[c]` x Bins() values of it, as (Bins(),
@@ -160,7 +161,12 @@ private:
     AudioBinStatistics FitBinStatistics(const std::function<bool()>& stopped);
     void UploadBinStatistics();
     void RecordFeatureDevice(bool from_cache);
-    AudioData Augment(AudioData clip, int64_t row) const;
+    void RecordAugmentationDevice();
+    // The epoch's draw round: the run's augmentation seed and the epoch
+    // (Random windows and the Audio Augmentation's draws).
+    uint64_t AugmentationRound() const {
+        return (static_cast<uint64_t>(augmentation_seed_) << 32) | augmentation_round_;
+    }
 
     DataRegistry::AudioDatasetEntry entry_;
     std::shared_ptr<const AudioManifest> manifest_;
@@ -210,6 +216,7 @@ private:
     std::mt19937 rng_;
     std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset
     uint32_t augmentation_round_ = 0;  // training epochs begun (augmentation and Random window draws)
+    bool augmentation_recorded_ = false;  // RecordAugmentationDevice said where it ran
 };
 
 // The Data Split's settings for the training dataset's audio batcher.
