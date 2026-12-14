@@ -600,6 +600,36 @@ void TestFolderNamedOutsideAscii(const fs::path& root, const Entry& entry) {
     Check(cyxwiz::ClearCacheFolder(folder).in_use == 1 && fs::exists(made.set->Path()), "Clear keeps the open set");
 }
 
+// The gather of rows kept one after another: each clip's own frames from its
+// start, zeros after; a start outside the set is an error, not a read.
+void TestGatherPreparedRows() {
+    std::cout << "the gather of rows kept one after another\n";
+    std::vector<float> host(40);
+    for (size_t i = 0; i < host.size(); ++i) host[i] = static_cast<float>(i + 1);
+    const af::array values(static_cast<dim_t>(host.size()), host.data());
+    // bins 2; clip 0 from 4 with 3 frames, clip 1 from 30 with 1, clip 2 from 0 with 4.
+    const std::vector<int64_t> first{4, 30, 0};
+    const std::vector<int32_t> own{3, 1, 4};
+    const af::array batch = cyxwiz::GatherPreparedRows(values, first, own, 4, 2);
+    std::vector<float> got(static_cast<size_t>(batch.elements()));
+    batch.host(got.data());
+    bool same = batch.dims(0) == 2 && batch.dims(1) == 4 && batch.dims(2) == 3;
+    for (size_t c = 0; c < 3 && same; ++c)
+        for (int64_t f = 0; f < 4; ++f)
+            for (int64_t b = 0; b < 2; ++b) {
+                const float want = f < own[c] ? host[static_cast<size_t>(first[c] + f * 2 + b)] : 0.0f;
+                same = same && got[static_cast<size_t>(b + 2 * f + 8 * static_cast<int64_t>(c))] == want;
+            }
+    Check(same, "each clip's own frames from its start, zeros after");
+    bool threw = false;
+    try {
+        cyxwiz::GatherPreparedRows(values, {38}, {2}, 2, 2);
+    } catch (const std::out_of_range&) {
+        threw = true;
+    }
+    Check(threw, "a row past the end of the set is an error");
+}
+
 // A chunk of the preparation fits the device's budget: as many clips as keep
 // its working memory within it, at most 256, at least one.
 void TestChunkBound() {
@@ -671,6 +701,7 @@ int main() {
     (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
     try {
         TestChunkBound();
+        TestGatherPreparedRows();
         const Entry entry = WriteSet(root / "set", 23);
         TestStoreIsTheClips(root, entry);
         TestThreads(root, entry);

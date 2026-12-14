@@ -21,6 +21,13 @@ namespace cyxwiz {
 inline constexpr const char* kAudioFeaturesMissingMessage =
     "audio needs a Mel Spectrogram, Spectrogram or MFCC node after the Data Loader";
 
+// Rows of a prepared set kept one after another on the device (`values`), as
+// one (bins, frames, clips) batch: clip c reads its own[c] frames of `bins`
+// values from first[c] (value (b, f) at first[c] + f * bins + b), and the
+// frames after them are 0. The indices are made on the device from `first`.
+af::array GatherPreparedRows(const af::array& values, const std::vector<int64_t>& first,
+                             const std::vector<int32_t>& own, int64_t frames, int64_t bins);
+
 /**
  * AudioDatasetBatcher — IBatcher implementation for audio datasets.
  *

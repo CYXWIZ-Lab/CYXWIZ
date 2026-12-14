@@ -29,11 +29,12 @@ constexpr const char* kUploader = "AudioDatasetBatcher";
 
 }  // namespace
 
-// Every row's values of the prepared set, one after another, and where each
-// row starts.
+// The prepared set on the device: fixed rows as one column per row
+// (stored values x rows), other rows one after another with where each starts.
 struct AudioDatasetBatcher::Resident {
     af::array values;
-    std::vector<int64_t> starts;  // by set row
+    bool fixed = false;
+    std::vector<int64_t> starts;  // by set row (not fixed)
     int device = -1;              // the ArrayFire device it is on
 };
 
@@ -272,11 +273,30 @@ af::array AudioDatasetBatcher::ClipFeatures(const size_t* indices, size_t actual
     return ComputeAudioFeatures(waveforms, own, sample_rate_, preprocessing_, own_frames);
 }
 
+af::array GatherPreparedRows(const af::array& values, const std::vector<int64_t>& first,
+                             const std::vector<int32_t>& own, int64_t frames, int64_t bins) {
+    const auto clips = static_cast<dim_t>(first.size());
+    std::vector<int32_t> at32(first.size());
+    for (size_t c = 0; c < first.size(); ++c) {
+        if (first[c] < 0 || first[c] + static_cast<int64_t>(own[c]) * bins > static_cast<int64_t>(values.elements()))
+            throw std::out_of_range("a prepared row is outside the set on the device");
+        at32[c] = static_cast<int32_t>(first[c]);  // the set is under 2^31 values when it is on the device
+    }
+    const af::dim4 shape(bins, frames, clips);
+    const af::array mask = AudioFrameMask(own, bins, frames);
+    const af::array at = af::tile(af::moddims(af::array(clips, at32.data()), 1, 1, clips), static_cast<unsigned>(bins),
+                                  static_cast<unsigned>(frames)) +
+                         af::range(shape, 1, s32) * static_cast<int>(bins) + af::range(shape, 0, s32);
+    const af::array taken = af::lookup(values, af::flat(af::select(mask > 0.0f, at, 0.0)));
+    return af::moddims(taken, shape) * mask;
+}
+
 // The whole set up once for the run when it fits the budget (a quarter of the
 // device's memory; on ArrayFire's CPU backend a quarter of the data budget):
 // a batch then uploads only its rows' places. Otherwise every batch is read
 // from the file. A waveform augmentation works on the host, so its set stays
-// in the file.
+// in the file. Uploaded in parts straight from the mapped file, so the host
+// never holds a second copy.
 void AudioDatasetBatcher::KeepSetOnDevice() {
     resident_tried_ = true;
     const uint64_t bytes = set_->TotalValues() * sizeof(float);
@@ -290,20 +310,41 @@ void AudioDatasetBatcher::KeepSetOnDevice() {
     }
     try {
         auto resident = std::make_unique<Resident>();
-        std::vector<float> all(static_cast<size_t>(set_->TotalValues()));
-        size_t at = 0;
-        for (size_t i = 0; i < set_->Count(); ++i) {
-            resident->starts.push_back(static_cast<int64_t>(at));
-            std::memcpy(all.data() + at, set_->Values(i), set_->Stored(i) * sizeof(float));
-            at += set_->Stored(i);
+        resident->fixed = set_->FixedFrames() > 0;
+        const size_t count = set_->Count();
+        const auto stored = static_cast<dim_t>(resident->fixed ? set_->Stored(0) : 0);
+        resident->values = resident->fixed ? af::array(stored, static_cast<dim_t>(count), f32)
+                                           : af::array(static_cast<dim_t>(set_->TotalValues()), f32);
+        // Runs of rows that lie one after another in the file (a record
+        // batch), at most about 64 MB each.
+        constexpr size_t kPartValues = size_t{16} << 20;
+        int64_t at = 0;
+        for (size_t first = 0; first < count;) {
+            size_t last = first, values = set_->Stored(first);
+            while (last + 1 < count && set_->Values(last) + set_->Stored(last) == set_->Values(last + 1) &&
+                   values + set_->Stored(last + 1) <= kPartValues) {
+                ++last;
+                values += set_->Stored(last);
+            }
+            if (resident->fixed) {
+                resident->values(af::span, af::seq(static_cast<double>(first), static_cast<double>(last))) =
+                    af::array(stored, static_cast<dim_t>(last - first + 1), set_->Values(first));
+            } else {
+                for (size_t i = first; i <= last; ++i) resident->starts.push_back(at + static_cast<int64_t>(set_->Values(i) - set_->Values(first)));
+                resident->values(af::seq(static_cast<double>(at), static_cast<double>(at + static_cast<int64_t>(values) - 1))) =
+                    af::array(static_cast<dim_t>(values), set_->Values(first));
+                at += static_cast<int64_t>(values);
+            }
+            resident->values.eval();
+            first = last + 1;
         }
-        resident->values = af::array(static_cast<dim_t>(all.size()), all.data());
-        resident->values.eval();
+        af::sync();
         resident->device = af::getDevice();
-        RecordBatchUpload(kUploader, "prepared audio", BatchUploadReason::Resident, {all.size()}, DataType::Float32);
+        RecordBatchUpload(kUploader, "prepared audio", BatchUploadReason::Resident,
+                          {static_cast<size_t>(set_->TotalValues())}, DataType::Float32);
         resident_ = std::move(resident);
         spdlog::info("AudioDatasetBatcher: the prepared audio set ({} recordings, {:.1f} MB) is on the device for the run",
-                     set_->Count(), megabytes);
+                     count, megabytes);
     } catch (const std::exception& e) {
         resident_.reset();
         spdlog::warn("AudioDatasetBatcher: the prepared audio set could not stay on the device ({}); each batch is read "
@@ -325,19 +366,17 @@ af::array AudioDatasetBatcher::GatherRows(const std::vector<size_t>& positions, 
                           {positions.size(), static_cast<size_t>(frames), static_cast<size_t>(bins)}, DataType::Float32);
         return af::array(bins, frames, clips, host.data());
     }
-    // From the device copy: value (b, f) of clip c is at its row's start +
-    // skip + f * bins + b, for f below its own frames.
-    std::vector<int32_t> first(positions.size());
-    for (size_t c = 0; c < positions.size(); ++c)
-        first[c] = static_cast<int32_t>(resident_->starts[positions[c]] + skip[c]);
     RecordBatchUpload(kUploader, "row positions", BatchUploadReason::Index, {positions.size()}, DataType::Int32);
-    const af::dim4 shape(bins, frames, clips);
-    const af::array mask = AudioFrameMask(own, bins, frames);
-    const af::array at = af::tile(af::moddims(af::array(clips, first.data()), 1, 1, clips), static_cast<unsigned>(bins),
-                                  static_cast<unsigned>(frames)) +
-                         af::range(shape, 1, s32) * static_cast<int>(bins) + af::range(shape, 0, s32);
-    const af::array taken = af::lookup(resident_->values, af::flat(af::select(mask > 0.0f, at, 0.0)));
-    return af::moddims(taken, shape) * mask;
+    if (resident_->fixed) {
+        // A column per row, its padding already 0: the rows' columns.
+        std::vector<int32_t> columns(positions.size());  // under 2^31 rows: the set is on the device
+        for (size_t c = 0; c < positions.size(); ++c) columns[c] = static_cast<int32_t>(positions[c]);
+        const af::array taken = af::lookup(resident_->values, af::array(clips, columns.data()), 1);
+        return af::moddims(taken, bins, static_cast<dim_t>(set_->FixedFrames()), clips);
+    }
+    std::vector<int64_t> first(positions.size());
+    for (size_t c = 0; c < positions.size(); ++c) first[c] = resident_->starts[positions[c]] + skip[c];
+    return GatherPreparedRows(resident_->values, first, own, frames, bins);
 }
 
 af::array AudioDatasetBatcher::Scale(const af::array& features, const std::vector<int32_t>& own_frames) {
