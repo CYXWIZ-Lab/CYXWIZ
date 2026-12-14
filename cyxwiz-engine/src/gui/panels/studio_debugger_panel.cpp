@@ -1581,26 +1581,22 @@ void StudioDebuggerPanel::RefreshLiveTrainingTrace() {
         return;
     }
     next_training_trace_refresh_ = now + std::chrono::milliseconds(250);
-    // Only live training replaces the shown evidence, and it is labeled live.
-    if (!TrainingManager::Instance().IsTrainingActive()) {
+    const bool training_active = TrainingManager::Instance().IsTrainingActive();
+    const auto awaiting_terminal = [this](const StudioDebuggerSnapshot& snapshot) {
+        return (snapshot.run_id.empty() || snapshot.run_id == current_run_id_) &&
+            IsTrainingTraceLive(snapshot.training_trace, true);
+    };
+    // The manager may clear active before we observe the terminal trace.
+    // Stop copying collector history once current evidence is terminal.
+    if (!training_active && !awaiting_terminal(session_) &&
+        !(parked_latest_ && awaiting_terminal(*parked_latest_))) {
         return;
     }
     const auto trace = TrainingTraceCollector::Instance().Snapshot();
-    if (!IsTrainingTraceLive(trace, true)) {
-        return;
-    }
     if (parked_latest_) {
-        parked_latest_->training_trace = trace;
-        parked_latest_->training_trace_historical = false;
+        UpdateStudioDebuggerTrainingTrace(*parked_latest_, current_run_id_, trace, training_active);
     }
-    const bool viewing_saved_history = !current_run_id_.empty() &&
-        !session_.run_id.empty() &&
-        session_.run_id != current_run_id_;
-    if (!viewing_saved_history) {
-        session_.training_trace = trace;
-        session_.training_trace_historical = false;
-        session_.execution = MakeDebugRunExecutionSummary(trace);
-    }
+    UpdateStudioDebuggerTrainingTrace(session_, current_run_id_, trace, training_active);
 }
 
 void StudioDebuggerPanel::RenderLiveTrainingStatus() {

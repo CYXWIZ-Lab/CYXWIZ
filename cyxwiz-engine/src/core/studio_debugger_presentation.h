@@ -54,6 +54,12 @@ StudioDebuggerOutcome AggregateStudioDebuggerOutcome(
 // must not stand in for this debugger run's execution (tofix96).
 bool IsTrainingTraceLive(const TrainingTraceSummary& trace, bool training_active);
 
+// Refresh only current debugger evidence. A matching training run may deliver
+// its terminal snapshot after the manager has already become inactive.
+bool UpdateStudioDebuggerTrainingTrace(
+    StudioDebuggerSnapshot& snapshot, const std::string& current_run_id,
+    const TrainingTraceSummary& trace, bool training_active);
+
 // One vocabulary for raw trace statuses (ok, shape_mismatch, nan, ...).
 DebuggerTone TraceStatusTone(const std::string& status);
 std::string TraceStatusLabel(const std::string& status);

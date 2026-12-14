@@ -119,6 +119,11 @@ While another debugger run is active the item only opens the debugger.
 
 ## Debugger options
 
+The live training status updates to the final result when training ends,
+including early stopping. It then becomes historical training evidence.
+Selecting a saved debugger run keeps that run's evidence; later training
+does not replace it.
+
 The gear button at the right of the debugger's toolbar (*Debugger options*)
 opens:
 

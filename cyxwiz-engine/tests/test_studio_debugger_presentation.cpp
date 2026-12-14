@@ -168,6 +168,66 @@ void TestTrainingProvenance() {
     Check(!IsTrainingTraceLive(TrainingTraceSummary{}, true), "unavailable trace is not live");
 }
 
+void TestTrainingTraceCompletion() {
+    TrainingTraceSummary running;
+    running.available = true;
+    running.run_id = "training-current";
+    running.status = "running";
+    for (const std::string status : {"completed", "failed", "cancelled", "early_stopped"}) {
+        StudioDebuggerSnapshot snapshot;
+        snapshot.run_id = "debug-current";
+        snapshot.outcome = StudioDebuggerOutcome::Passed;
+        snapshot.steps = {MakeStep("compile", StudioDebuggerStepState::Passed)};
+        Check(UpdateStudioDebuggerTrainingTrace(snapshot, "debug-current", running, true),
+              "current debugger accepts live training");
+        auto terminal = running;
+        terminal.status = status;
+        terminal.latest_stage = "TrainingFinished";
+        terminal.synchronization_event_count = 17;
+        Check(!IsTrainingTraceLive(terminal, true), "terminal status is never live: " + status);
+        Check(UpdateStudioDebuggerTrainingTrace(snapshot, "debug-current", terminal, false),
+              "terminal trace arrives after manager is inactive: " + status);
+        Check(snapshot.training_trace.status == status && snapshot.training_trace_historical &&
+                  snapshot.training_trace.latest_stage == "TrainingFinished" &&
+                  snapshot.execution.status == status && snapshot.execution.synchronization_event_count == 17,
+              "trace and execution summary advance together: " + status);
+        Check(snapshot.outcome == StudioDebuggerOutcome::Passed && snapshot.steps.size() == 1 &&
+                  snapshot.steps.front().state == StudioDebuggerStepState::Passed && !snapshot.execution.correlated,
+              "training completion does not change debugger outcome or invent correlation");
+    }
+
+    StudioDebuggerSnapshot parked;
+    parked.run_id = "debug-current";
+    parked.mode = StudioDebuggerRunMode::RuntimeTrace;
+    Check(UpdateStudioDebuggerTrainingTrace(parked, "debug-current", running, true), "parked current run attaches");
+    Check(UpdateStudioDebuggerTrainingTrace(parked, "debug-current", running, false),
+          "inactive manager can precede terminal collector update");
+    auto terminal = running;
+    terminal.status = "completed";
+    Check(UpdateStudioDebuggerTrainingTrace(parked, "debug-current", terminal, false) &&
+              parked.execution.status == "completed" && parked.execution.correlated,
+          "parked terminal update remains possible after historical marking and keeps correlation");
+    auto unrelated = terminal;
+    unrelated.run_id = "another-training-run";
+    Check(!UpdateStudioDebuggerTrainingTrace(parked, "debug-current", unrelated, false) &&
+              parked.execution.training_run_id == running.run_id,
+          "unrelated terminal evidence cannot replace the attached run");
+    Check(!UpdateStudioDebuggerTrainingTrace(parked, "debug-current", TrainingTraceSummary{}, true),
+          "unavailable evidence cannot replace the attached run");
+    auto saved = parked;
+    saved.run_id = "saved-debug-run";
+    for (const std::string current : {"", "debug-current"}) {
+        Check(!UpdateStudioDebuggerTrainingTrace(saved, current, running, true) &&
+                  saved.training_trace.status == "completed" && saved.execution.status == "completed",
+              "saved history stays unchanged with or without a current debugger run");
+    }
+    StudioDebuggerSnapshot empty;
+    Check(!UpdateStudioDebuggerTrainingTrace(empty, "", terminal, false),
+          "empty debugger does not attach unrelated historical evidence");
+    Check(UpdateStudioDebuggerTrainingTrace(empty, "", running, true),
+          "empty debugger still displays current live training");
+}
+
 StudioDebuggerSnapshot OwnerMachineSnapshot() {
     StudioDebuggerSnapshot snapshot;
     snapshot.run_id = "debug-20261001-101500";
@@ -373,6 +433,7 @@ int main() {
     TestOutcomeAggregation();
     TestTraceStatusVocabulary();
     TestTrainingProvenance();
+    TestTrainingTraceCompletion();
     TestStatusLine();
     TestGraphLayout();
     TestNodeAggregation();
