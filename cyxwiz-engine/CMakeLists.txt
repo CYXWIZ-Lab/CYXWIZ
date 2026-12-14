@@ -239,6 +239,7 @@ set(ENGINE_SOURCES
     src/core/audio_clip_list.cpp
     src/core/audio_dataset_batcher.cpp
     src/core/audio_manifest.cpp
+    src/core/prepared_audio_set.cpp
     src/core/project_cache_dir.cpp
     src/core/waveform_batch.cpp
     src/core/worker_pool.cpp
@@ -5805,6 +5806,14 @@ target_link_libraries(test_audio_normalize PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_normalize PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_normalize)
 
+# ===== Test: the prepared audio set: kept once in cache/audio, read by every run of the same settings (TOFIX251 251.8) =====
+add_executable(test_prepared_audio_set
+    tests/test_prepared_audio_set.cpp
+)
+target_link_libraries(test_prepared_audio_set PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_prepared_audio_set PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_prepared_audio_set)
+
 # ===== Test: what an audio run's checkpoint records of its features, and Run Test, warm start and resume reading it (TOFIX251 251.6) =====
 add_executable(test_audio_preparation
     tests/test_audio_preparation.cpp
@@ -9151,6 +9160,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_audio_clip_policy
     test_audio_normalize
     test_audio_preparation
+    test_prepared_audio_set
     test_audio_wired_roles
     test_class_weights
     test_role_transform

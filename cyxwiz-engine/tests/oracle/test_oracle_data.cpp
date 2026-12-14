@@ -1551,7 +1551,7 @@ void RunAudio() {
     preprocessing.spec.n_fft = f.at("n_fft").get<int>();
     preprocessing.spec.hop_length = f.at("hop").get<int>();
     preprocessing.spec.power = 1.0f;  // the fixture's magnitude, and below ln(max(mel, 1e-10))
-    cyxwiz::AudioDatasetBatcher batcher(entry, preprocessing, f.at("batch_size").get<int>(), SplitOf(f), true, 0,
+    cyxwiz::AudioDatasetBatcher batcher(entry, preprocessing, f.at("batch_size").get<int>(), SplitOf(f), true,
                                         kLoaderSeed);
     batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     Check(batcher.GetNumSamples() > 0, "audio: the clips load");
@@ -1571,7 +1571,7 @@ void RunAudio() {
         settings.spec.scale = cyxwiz::audio::FeatureScale::Log;
         settings.spec.n_mels = feature.at("n_mels").get<int>();
         settings.spec.n_mfcc = feature.value("n_mfcc", settings.spec.n_mfcc);
-        cyxwiz::AudioDatasetBatcher reader(entry, settings, f.at("batch_size").get<int>(), SplitOf(f), true, 0, kLoaderSeed);
+        cyxwiz::AudioDatasetBatcher reader(entry, settings, f.at("batch_size").get<int>(), SplitOf(f), true, kLoaderSeed);
         reader.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         const auto batch = reader.GetSourceSamples(every_clip);
         const std::vector<size_t> shape = {every_clip.size(), f.at("frames").get<size_t>(), feature.at("bins").get<size_t>()};
@@ -1652,14 +1652,14 @@ void RunAudio() {
         noisy.has_augmentation = true;
         noisy.noise_level = 0.05f;
         auto augmented = std::make_shared<cyxwiz::AudioDatasetBatcher>(entry, noisy, f.at("batch_size").get<int>(),
-                                                                       SplitOf(f), true, 0, kLoaderSeed);
+                                                                       SplitOf(f), true, kLoaderSeed);
         augmented->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         augmented->SetPhase(cyxwiz::BatcherPhase::Train);
         return std::shared_ptr<cyxwiz::IBatcher>(augmented);
     }, true);
     const auto make = [&](const cyxwiz::TrainingConfiguration& c) {
         auto shared = std::make_shared<cyxwiz::AudioDatasetBatcher>(entry, preprocessing, c.batch_size, SplitOf(f), true,
-                                                                    0, kLoaderSeed);
+                                                                    kLoaderSeed);
         // As the Engine's audio setup does for Cross Entropy (role_transform.h): class indices.
         shared->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         return cyxwiz::RoleBatchers{shared, shared, shared};

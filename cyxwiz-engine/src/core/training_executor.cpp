@@ -928,6 +928,25 @@ void TrainingExecutor::Train(
         test_batcher_phase = roles.test_phase;
     }
 
+    // What each batcher reads, made once before any batch on this thread's
+    // device (TOFIX251 251.8: the prepared audio set); a Stop while it is
+    // made cancels the run, as one while the batchers are built does.
+    if (active_train_ibatcher) {
+        try {
+            for (IBatcher* batcher : {active_train_ibatcher, active_val_ibatcher, active_test_ibatcher})
+                if (batcher) batcher->PrepareData([this] { return stop_requested_.load(); });
+        } catch (const std::exception& e) {
+            if (stop_requested_.load()) {
+                spdlog::info("TrainingExecutor: stopped while preparing the data");
+                cancel_run("Training cancelled while preparing the data");
+                return;
+            }
+            spdlog::error("TrainingExecutor: preparing the data failed: {}", e.what());
+            fail_run(std::string("dataset_batcher_setup_failed: ") + e.what());
+            return;
+        }
+    }
+
     // The steps fitted on the Train rows (fitted_step.h; Normalize's per-bin
     // statistics of audio features, TOFIX251 251.7), before any batch: a
     // resumed or warm-started run takes its checkpoint's (the model's input),

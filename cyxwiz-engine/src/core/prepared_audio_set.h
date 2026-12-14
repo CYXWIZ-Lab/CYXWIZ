@@ -1,0 +1,163 @@
+#pragma once
+
+// The prepared audio set (TOFIX251 251.8, D14): what an audio Data Input's
+// recordings give a run, computed once and kept in the project's cache/audio
+// as an Arrow IPC file, opened memory-mapped. A run reads its batches from it
+// instead of decoding every recording again each epoch; Run Test, Local Debug,
+// a warm start and a resume of the same settings on the same device read the
+// same file.
+//
+// Two kinds:
+// - Features: each usable recording's clip (Head, Centre: its window at the
+//   length cap; Whole: all of it) decoded, resampled and given to the feature
+//   node on the run's device, as ComputeAudioFeatures computes a batch. One
+//   row per recording: its manifest row id, its own frames and its features
+//   (frames x bins, row-major; Head and Centre: fixed rows of the clip
+//   length's frames, zeros after the clip's own; Whole: list rows of its own
+//   frames).
+// - Waveform: what cannot be kept as features (a Random window, which moves
+//   every epoch; a waveform augmentation, drawn every epoch): each usable
+//   recording whole at the Data Input's rate (resampled once on the run's
+//   device when its file has another). The batches cut their windows from it
+//   and compute the features with the same core.
+//
+// The file's name is its key: a hash of the format, the recordings (the
+// manifest's fingerprint), the sample rate, the clip mode and length, the
+// feature node's spec and kind (features only), the DSP version and the
+// device that computes it. Each record batch carries a checksum of its
+// buffers; a file that is not whole, or whose bytes do not match, is refused
+// when it is opened and made again. No ImGui.
+
+#include "audio_clip_mode.h"
+#include "data_registry.h"
+#include "graph_compiler.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace arrow {
+class RecordBatch;
+namespace io {
+class MemoryMappedFile;
+}
+}  // namespace arrow
+
+namespace cyxwiz {
+
+enum class PreparedAudioKind { Features, Waveform };
+
+inline const char* PreparedAudioKindWord(PreparedAudioKind kind) {
+    return kind == PreparedAudioKind::Features ? "features" : "waveform";
+}
+
+// What a set is made of. `features` is the graph's feature node (its kind and
+// spec); a waveform set does not read it.
+struct PreparedAudioSpec {
+    PreparedAudioKind kind = PreparedAudioKind::Features;
+    int sample_rate = 0;
+    AudioClipMode clip_mode = AudioClipMode::Head;
+    int64_t clip_samples = 0;  // the length cap (Head, Centre, Random)
+    AudioPreprocessingConfig features;
+};
+
+// The kind a run needs: Waveform for a Random window or a waveform
+// augmentation, Features otherwise.
+PreparedAudioKind PreparedAudioKindFor(AudioClipMode mode, const AudioPreprocessingConfig& features);
+
+// "arrayfire_cpu:<device name>": the calling thread's ArrayFire device, which
+// computes the set and so is part of its key.
+std::string PreparedAudioDeviceId();
+
+// The key of the set of `entry` at `spec` on `device` (hex).
+std::string PreparedAudioSetKey(const DataRegistry::AudioDatasetEntry& entry, const PreparedAudioSpec& spec,
+                                const std::string& device);
+std::filesystem::path PreparedAudioSetPath(const std::string& key);
+
+class PreparedAudioSet {
+public:
+    ~PreparedAudioSet();
+    PreparedAudioSet(const PreparedAudioSet&) = delete;
+    PreparedAudioSet& operator=(const PreparedAudioSet&) = delete;
+
+    PreparedAudioKind Kind() const { return kind_; }
+    // Rows: the usable recordings, in manifest order.
+    size_t Count() const { return row_ids_.size(); }
+    // Values per frame: the feature bins; 1 for a waveform set.
+    size_t Bins() const { return bins_; }
+    // Frames of a fixed row (Head, Centre features); 0 for list rows.
+    size_t FixedFrames() const { return fixed_frames_; }
+    // The row of manifest row `row`, or -1 when the set has none (unusable).
+    int64_t RowOf(size_t manifest_row) const {
+        return manifest_row < row_of_.size() ? row_of_[manifest_row] : -1;
+    }
+    int64_t RowId(size_t i) const { return row_ids_[i]; }
+    // Row i's own frames (a waveform set: its samples).
+    int32_t Length(size_t i) const { return lengths_[i]; }
+    // Row i's values: Length(i) x Bins() of them are its own (a fixed row has
+    // FixedFrames() x Bins(), zeros after its own). Valid while the set lives.
+    const float* Values(size_t i) const { return values_[i]; }
+    // Floats row i holds (fixed rows: FixedFrames() x Bins()).
+    size_t Stored(size_t i) const { return fixed_frames_ ? fixed_frames_ * bins_ : lengths_[i] * bins_; }
+    // Floats in every row together.
+    uint64_t TotalValues() const { return total_values_; }
+    const std::filesystem::path& Path() const { return path_; }
+    const std::string& Key() const { return key_; }
+    const std::string& Device() const { return device_; }
+
+    // The set at `path` when it is whole and its key is `key`: nullptr, with
+    // the reason, otherwise (not there, cut short, another format or key, a
+    // record batch whose checksum or layout does not match, rows that are not
+    // the manifest's usable ones). `manifest_rows`: the manifest's rows.
+    static std::shared_ptr<const PreparedAudioSet> Open(const std::filesystem::path& path, const std::string& key,
+                                                        size_t manifest_rows, std::string* error = nullptr);
+
+private:
+    PreparedAudioSet() = default;
+
+    PreparedAudioKind kind_ = PreparedAudioKind::Features;
+    size_t bins_ = 1;
+    size_t fixed_frames_ = 0;
+    std::vector<int64_t> row_ids_;
+    std::vector<int32_t> lengths_;
+    std::vector<const float*> values_;
+    std::vector<int64_t> row_of_;
+    uint64_t total_values_ = 0;
+    std::filesystem::path path_;
+    std::string key_;
+    std::string device_;
+    std::shared_ptr<arrow::io::MemoryMappedFile> file_;
+    std::vector<std::shared_ptr<arrow::RecordBatch>> batches_;
+};
+
+// Clips done of total; return false to stop.
+using PreparedAudioProgress = std::function<bool(size_t done, size_t total)>;
+
+struct PreparedAudioResult {
+    std::shared_ptr<const PreparedAudioSet> set;  // nullptr: see error
+    bool from_cache = false;
+    size_t decoded = 0;    // recordings decoded by this call (0 when from the cache)
+    double seconds = 0.0;  // preparing time (0 when from the cache)
+    std::string error;     // "stopped" when `progress` stopped it
+};
+
+// The set of `entry` at `spec`, on the calling thread's ArrayFire device:
+// opened from cache/audio when it is there and whole, otherwise made there in
+// chunks (each recording decoded once on `threads` threads, 0: every core;
+// resampling and the features on the device) and opened. A set another run
+// writes at the same time is fine: each writes its own temporary file, and the
+// one renamed last is the file both read afterwards (equal, as both come from
+// the same recordings on the same device). The folder keeps files for 30 days
+// and at most 10 GB.
+PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry, const PreparedAudioSpec& spec,
+                                    int threads = 0, const PreparedAudioProgress& progress = {});
+
+// Applies the cache rule to cache/audio (the manifests and the prepared sets);
+// an open set stays.
+void PruneAudioCache();
+
+}  // namespace cyxwiz

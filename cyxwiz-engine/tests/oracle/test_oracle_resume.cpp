@@ -715,7 +715,7 @@ void RunAudio() {
     config.batch_size = 1;
     const auto split = SplitOf(f);
     CheckKindResumes("audio", config, [entry, preprocessing, split](const cyxwiz::TrainingConfiguration& c) {
-        auto shared = std::make_shared<cyxwiz::AudioDatasetBatcher>(entry, preprocessing, c.batch_size, split, true, 0,
+        auto shared = std::make_shared<cyxwiz::AudioDatasetBatcher>(entry, preprocessing, c.batch_size, split, true,
                                                                     kLoaderSeed);
         shared->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         return cyxwiz::RunBatchers::Roles(cyxwiz::RoleBatchers{shared, shared, shared});
@@ -743,7 +743,7 @@ void RunAudioClips() {
     const auto runs = [](cyxwiz::DataRegistry::AudioDatasetEntry clips, cyxwiz::AudioPreprocessingConfig features,
                          cyxwiz::SampleSplitSettings split) {
         return [clips, features, split](const cyxwiz::TrainingConfiguration& c) {
-            auto shared = std::make_shared<cyxwiz::AudioDatasetBatcher>(clips, features, c.batch_size, split, true, 0,
+            auto shared = std::make_shared<cyxwiz::AudioDatasetBatcher>(clips, features, c.batch_size, split, true,
                                                                         kLoaderSeed);
             shared->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
             return cyxwiz::RunBatchers::Roles(cyxwiz::RoleBatchers{shared, shared, shared});

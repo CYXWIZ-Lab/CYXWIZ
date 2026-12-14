@@ -188,6 +188,13 @@ public:
                                                        const std::function<bool()>& /*stopped*/ = {}) {
         return {};
     }
+    // What the batcher reads, made before its first batch on the calling
+    // thread's device (the prepared audio set: the recordings decoded and
+    // their features computed once, or opened from the project's cache).
+    // `stopped`, when set, is asked as it goes; a true answer ends it with an
+    // exception. A batcher whose first batch comes first makes it then. The
+    // default has nothing to make.
+    virtual void PrepareData(const std::function<bool()>& /*stopped*/ = {}) {}
     virtual void SetFlatten(bool flatten) = 0;
     virtual void SetBatchInspectionEnabled(bool /*enable*/) {}
     virtual void SetDropLast(bool /*drop_last*/) {}

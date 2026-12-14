@@ -428,7 +428,7 @@ void TestAudioBatcher(const fs::path& root) {
     std::string refusal;
     try {
         cyxwiz::AudioDatasetBatcher refused(entry, cyxwiz::AudioPreprocessingConfig{}, 2,
-                                            {0.75f, 0.25f, 0.0f, false, 19}, false, 0, 19);
+                                            {0.75f, 0.25f, 0.0f, false, 19}, false, 19);
     } catch (const std::exception& e) {
         refusal = e.what();
     }
@@ -441,15 +441,15 @@ void TestAudioBatcher(const fs::path& root) {
     preprocessing.spec.n_fft = 16;
     preprocessing.spec.hop_length = 8;
     cyxwiz::AudioDatasetBatcher batcher(
-        entry, preprocessing, 2, {0.75f, 0.25f, 0.0f, false, 19}, false, 0, 19);
+        entry, preprocessing, 2, {0.75f, 0.25f, 0.0f, false, 19}, false, 19);
     batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     CheckTrainOnlyDropLast(batcher, "AudioDatasetBatcher");
 
     cyxwiz::AudioDatasetBatcher first_seeded(
-        entry, preprocessing, 2, {0.75f, 0.25f, 0.0f, false, 1901}, true, 0, 1901);
+        entry, preprocessing, 2, {0.75f, 0.25f, 0.0f, false, 1901}, true, 1901);
     first_seeded.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     cyxwiz::AudioDatasetBatcher second_seeded(
-        entry, preprocessing, 2, {0.75f, 0.25f, 0.0f, false, 1901}, true, 0, 1901);
+        entry, preprocessing, 2, {0.75f, 0.25f, 0.0f, false, 1901}, true, 1901);
     second_seeded.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     CheckMatchingPayloads(CollectEpochPayload(first_seeded),
                           CollectEpochPayload(second_seeded),
@@ -457,9 +457,9 @@ void TestAudioBatcher(const fs::path& root) {
 
     // A test part (TOFIX178 1.5): it used to be dropped, and Test read Train.
     const cyxwiz::SampleSplitSettings split{0.5f, 0.0f, 0.5f, true, 23};
-    cyxwiz::AudioDatasetBatcher three(entry, preprocessing, 2, split, true, 0, 1);
+    cyxwiz::AudioDatasetBatcher three(entry, preprocessing, 2, split, true, 1);
     three.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
-    cyxwiz::AudioDatasetBatcher other_shuffle(entry, preprocessing, 2, split, true, 0, 77);
+    cyxwiz::AudioDatasetBatcher other_shuffle(entry, preprocessing, 2, split, true, 77);
     other_shuffle.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     CheckThreeParts(three, other_shuffle, 4, 2, 0, 2, "AudioDatasetBatcher");
 

@@ -41,6 +41,13 @@ struct CacheFolder {
     std::function<bool(const std::filesystem::path&)> in_use;
 };
 
+// A cache file this process has open (a prepared audio set mapped by a run):
+// held, it is in use for every folder's rule and Clear. Hold and Release in
+// pairs; a file held twice is released twice.
+void HoldCacheFile(const std::filesystem::path& path);
+void ReleaseCacheFile(const std::filesystem::path& path);
+bool CacheFileHeld(const std::filesystem::path& path);
+
 CacheFolderUsage MeasureCacheFolder(const CacheFolder& folder);
 
 // Files older than `max_age_days` go, then the oldest until the folder holds
@@ -55,8 +62,9 @@ CachePruneResult ClearCacheFolder(const CacheFolder& folder);
 
 // The prepared-data caches: this PC's temp cache (Parquet copies of large
 // files), and with a project its cache/ingestion (Data Input copies, reused
-// next time) and cache/materialized/streamed (a streamed preparation's
-// output, written again each run). `in_use` is set on each.
+// next time), cache/materialized/streamed (a streamed preparation's output,
+// written again each run) and cache/audio (audio manifests and prepared audio
+// sets, every file in it). `in_use` is set on each.
 struct NamedCacheFolder {
     std::string label;
     std::string detail;

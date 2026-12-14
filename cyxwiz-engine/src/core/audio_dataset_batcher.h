@@ -6,7 +6,7 @@
 #include "graph_compiler.h"
 #include "audio_features.h"
 #include "audio_manifest.h"
-#include "worker_pool.h"
+#include "prepared_audio_set.h"
 #include <cyxwiz/audio_processing.h>
 #include <cstdint>
 #include <filesystem>
@@ -25,13 +25,16 @@ inline constexpr const char* kAudioFeaturesMissingMessage =
  * AudioDatasetBatcher — IBatcher implementation for audio datasets.
  *
  * Reads the usable rows of the entry's manifest (audio_manifest.h): a row id
- * is the manifest's row number. Per batch it decodes the part of each
- * recording its clip mode takes (audio_clip_policy.h) on a pool of threads
- * kept for the run, uploads them once as one WaveformBatch, and the DSP core
- * computes the graph's feature node on them on the calling thread's ArrayFire
- * device (audio_features.h), each clip as if it were alone, then the graph's
- * Normalize, if it has one: nothing else scales the features. The batch is
- * one Float32 tensor,
+ * is the manifest's row number. Before its first batch it makes or opens the
+ * prepared audio set (prepared_audio_set.h) on the calling thread's ArrayFire
+ * device: every recording decoded once and the graph's feature node computed
+ * on the part its clip mode takes (audio_clip_policy.h), each clip as if it
+ * were alone (audio_features.h); with a Random window or a waveform
+ * augmentation, every recording whole, the features computed per batch by the
+ * same core from its window. The set stays on the device for the run when it
+ * fits the data budget (device_data_budget.h), otherwise each batch is read
+ * from the file. No batch decodes a file. Then the graph's Normalize, if it
+ * has one: nothing else scales the features. The batch is one Float32 tensor,
  *
  *   [batch_size, frames, bins]
  *
@@ -58,8 +61,8 @@ public:
                         int batch_size,
                         const SampleSplitSettings& split = {},
                         bool shuffle = true,
-                        int num_workers = 0,
                         uint32_t shuffle_seed = 42);
+    ~AudioDatasetBatcher() override;
 
     // IBatcher interface
     Batch GetNextBatch() override;
@@ -102,6 +105,17 @@ public:
     void SetFlatten(bool /*flatten*/) override {}  // always [batch, frames, bins]; the graph's Flatten makes rows
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     void SetPhase(BatcherPhase phase) override;
+    // The prepared audio set, made (each recording decoded once, progress in
+    // the log every tenth) or opened from cache/audio; a stop ends it with an
+    // exception and leaves no file. The first batch, the per-bin fit and
+    // GetSourceSamples make it when nothing did before.
+    void PrepareData(const std::function<bool()>& stopped = {}) override;
+    // The set it reads (null until prepared), and the recordings it decoded
+    // (0 when the set came from the cache).
+    const PreparedAudioSet* PreparedSet() const { return set_.get(); }
+    size_t DecodedRecordings() const { return decoded_; }
+    // Whether the set is on the device for the run (decided at the first batch).
+    bool SetOnDevice() const { return resident_ != nullptr; }
 
     // The recordings it reads (AudioManifest::fingerprint).
     const std::string& FilesFingerprint() const { return manifest_->fingerprint; }
@@ -118,26 +132,31 @@ private:
     // These clips as one batch: the features, Normalize and the label form;
     // augmented when `augment` (a training pass's Train clips).
     Batch AssembleBatch(const size_t* indices, size_t n, bool augment);
-    // The clips' features (bins, frames, clips) and each clip's own frames.
-    af::array ClipFeatures(const size_t* indices, size_t n, bool augment, std::vector<int32_t>& own_frames);
+    // The clips' features (bins, frames, clips) and each clip's own frames,
+    // from the prepared set; `train`: a training pass's Train clips (a
+    // Random window is drawn, a waveform augmentation applied).
+    af::array ClipFeatures(const size_t* indices, size_t n, bool train, std::vector<int32_t>& own_frames);
+    // Rows `positions` of the set, each from its value `skip` on (a waveform
+    // window's first sample), `own[c]` x Bins() values of it, as (Bins(),
+    // frames, clips) with zeros after each row's own: gathered from the
+    // device copy, or read from the file and uploaded once as `part`.
+    af::array GatherRows(const std::vector<size_t>& positions, const std::vector<int64_t>& skip,
+                         const std::vector<int32_t>& own, int64_t frames, const char* part);
+    void KeepSetOnDevice();
     // The Normalize node on them; the frames after each clip's own stay 0.
     af::array Scale(const af::array& features, const std::vector<int32_t>& own_frames);
     AudioBinStatistics FitBinStatistics(const std::function<bool()>& stopped);
     void UploadBinStatistics();
-    void RecordFeatureDevice(size_t clips);
-    // The part of the recording its clip mode takes; `train`: a Train row of
-    // a training pass (Random draws its window only for those).
-    AudioData ReadClip(size_t row, bool train) const;
+    void RecordFeatureDevice(bool from_cache);
     AudioData Augment(AudioData clip, int64_t row) const;
 
-    std::filesystem::path folder_;
+    DataRegistry::AudioDatasetEntry entry_;
     std::shared_ptr<const AudioManifest> manifest_;
 
     int batch_size_;
     bool shuffle_;
     bool drop_last_ = false;
 
-    WorkerPool decoders_;                     // the Data Loader's num_workers threads
     int sample_rate_ = 0;                     // Hz
     AudioClipMode clip_mode_ = AudioClipMode::Head;
     int64_t clip_samples_ = 0;                // the length cap, or in Whole mode the longest recording
@@ -146,7 +165,13 @@ private:
     uint32_t augmentation_seed_ = 0;
 
     AudioFeatureShape feature_shape_;
-    bool feature_device_recorded_ = false;
+
+    PreparedAudioKind set_kind_ = PreparedAudioKind::Features;
+    std::shared_ptr<const PreparedAudioSet> set_;
+    size_t decoded_ = 0;
+    struct Resident;                       // the set's values on the device
+    std::unique_ptr<Resident> resident_;
+    bool resident_tried_ = false;
 
     float norm_mean_ = 0.0f;
     float norm_std_ = 1.0f;

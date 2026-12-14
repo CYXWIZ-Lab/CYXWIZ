@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <chrono>
 #include <mutex>
+#include <set>
+#include <string>
 #include <vector>
 
 namespace cyxwiz {
@@ -51,9 +53,36 @@ std::vector<CacheFile> ListFiles(const CacheFolder& folder, bool drop_stale_temp
     return files;
 }
 
-bool InUse(const CacheFolder& folder, const fs::path& p) { return folder.in_use && folder.in_use(p); }
+std::mutex held_mutex;
+std::multiset<std::string>& Held() {
+    static auto* held = new std::multiset<std::string>();  // never destroyed: sets may outlive statics
+    return *held;
+}
+
+std::string HeldName(const fs::path& p) { return p.lexically_normal().string(); }
+
+bool InUse(const CacheFolder& folder, const fs::path& p) {
+    return (folder.in_use && folder.in_use(p)) || CacheFileHeld(p);
+}
 
 }  // namespace
+
+void HoldCacheFile(const fs::path& path) {
+    const std::lock_guard<std::mutex> lock(held_mutex);
+    Held().insert(HeldName(path));
+}
+
+void ReleaseCacheFile(const fs::path& path) {
+    const std::lock_guard<std::mutex> lock(held_mutex);
+    auto& held = Held();
+    const auto it = held.find(HeldName(path));
+    if (it != held.end()) held.erase(it);
+}
+
+bool CacheFileHeld(const fs::path& path) {
+    const std::lock_guard<std::mutex> lock(held_mutex);
+    return Held().count(HeldName(path)) > 0;
+}
 
 CacheFolderUsage MeasureCacheFolder(const CacheFolder& folder) {
     CacheFolderUsage usage;
@@ -137,6 +166,11 @@ std::vector<NamedCacheFolder> PreparedDataCacheFolders(
             project_root / "cache" / "ingestion");
         add("Streamed preparations (this project)", "the output of preparing data kept on disk, written again each run",
             project_root / "cache" / "materialized" / "streamed");
+        add("Prepared audio (this project)",
+            "what each recording of an audio Data Input holds and the features computed from it once, reused while the "
+            "recordings and the settings are the same",
+            project_root / "cache" / "audio");
+        folders.back().folder.extension.clear();  // the manifests (.cyxaudio) and the prepared sets (.arrow)
     }
     return folders;
 }

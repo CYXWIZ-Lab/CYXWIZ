@@ -79,7 +79,7 @@ cyxwiz::AudioPreprocessingConfig MelSettings() {
 const cyxwiz::SampleSplitSettings kSplit{0.5f, 0.25f, 0.25f, true, 3};
 
 std::unique_ptr<cyxwiz::AudioDatasetBatcher> Batcher(const Entry& entry, const std::string& statistics) {
-    auto batcher = std::make_unique<cyxwiz::AudioDatasetBatcher>(entry, MelSettings(), 4, kSplit, true, 0, 5);
+    auto batcher = std::make_unique<cyxwiz::AudioDatasetBatcher>(entry, MelSettings(), 4, kSplit, true, 5);
     cyxwiz::RoleTransform transform = cyxwiz::test::ClassIndexTargets();
     transform.normalize = !statistics.empty();
     transform.statistics = statistics.empty() ? "same" : statistics;

@@ -140,22 +140,26 @@ void TestDeviceWork(const Entry& entry, const fs::path& work) {
           "the run's trace names the feature computation and the " + backend + " device it ran on");
     Check(Has(trained.trace.placement_summary, "audio_features:DataPreparation.MelSpectrogram=arrayfire_" + backend),
           "the placement plan places it on the run's device");
-    uint64_t waveforms = 0, others = 0;
+    uint64_t rows = 0, resident = 0, others = 0;
     for (const auto& group : trained.trace.host_upload_groups) {
         if (group.category != "AudioDatasetBatcher" || group.operation == "labels") continue;
-        (group.operation == "waveforms" ? waveforms : others) += group.event_count;
+        (group.operation == "row positions" ? rows : group.operation == "prepared audio" ? resident : others) +=
+            group.event_count;
     }
     uint64_t reads = 0;
     for (const auto& group : trained.trace.arrayfire_host_sync_groups)
         if (Has(group.operation, "AudioProcessing") || Has(group.operation, "GetRowMajorFlatArray")) reads += group.event_count;
-    // 12 Train clips in batches of 4 for 6 epochs, 6 Validation clips after
-    // each, 6 Test clips at the end.
-    Check(waveforms == 6 * 3 + 6 * 2 + 2 && others == 0 && reads == 0,
-          "each batch uploads its waveforms once, uploads no features and reads nothing back (" + std::to_string(waveforms) +
-              " waveform uploads, " + std::to_string(others) + " others, " + std::to_string(reads) + " reads)");
+    // The prepared features go up once and stay on the device (they fit the
+    // budget); then 12 Train clips in batches of 4 for 6 epochs, 6 Validation
+    // clips after each, 6 Test clips at the end, each batch uploading only
+    // its rows' places.
+    Check(resident == 1 && rows == 6 * 3 + 6 * 2 + 2 && others == 0 && reads == 0,
+          "the prepared features go up once, each batch uploads only its rows' places and nothing is read back (" +
+              std::to_string(resident) + " set uploads, " + std::to_string(rows) + " row uploads, " +
+              std::to_string(others) + " others, " + std::to_string(reads) + " reads)");
 
     // A batch comes back evaluated: no graph of pending work is carried on.
-    cyxwiz::AudioDatasetBatcher batcher(entry, config.audio_preprocessing, 4, {1.0f, 0.0f, 0.0f, false, 1}, false, 0, 1);
+    cyxwiz::AudioDatasetBatcher batcher(entry, config.audio_preprocessing, 4, {1.0f, 0.0f, 0.0f, false, 1}, false, 1);
     batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     const auto batch = batcher.GetNextBatch();
     Check(batch.data.Shape() == std::vector<size_t>({4, kFrames, kMels}), "a batch is [clips, frames, bands]");
@@ -400,7 +404,7 @@ void TestUnusualClips(const fs::path& root) {
                             cyxwiz::AudioFeatureType::MFCC}) {
         settings.feature_type = type;
         const auto read = [&](const std::vector<size_t>& rows) {
-            cyxwiz::AudioDatasetBatcher batcher(entry, settings, 4, {1.0f, 0.0f, 0.0f, false, 1}, false, 0, 1);
+            cyxwiz::AudioDatasetBatcher batcher(entry, settings, 4, {1.0f, 0.0f, 0.0f, false, 1}, false, 1);
             cyxwiz::RoleTransform transform = cyxwiz::test::ClassIndexTargets();
             transform.normalize = true;
             transform.statistics = "per_clip";  // Normalize, each clip by its own frames

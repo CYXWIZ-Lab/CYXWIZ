@@ -1,6 +1,8 @@
 #include "audio_dataset_batcher.h"
 #include "algorithms/arrayfire_host_materialization.h"
 #include "audio_clip_policy.h"
+#include "batch_uploads.h"
+#include "device_data_budget.h"
 #include "path_text.h"
 #include "training_batcher_setup.h"
 #include "training_trace_collector.h"
@@ -12,11 +14,30 @@
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
 namespace cyxwiz {
+
+namespace {
+
+// The copy budget's name for this batcher's uploads (batch_uploads.h).
+constexpr const char* kUploader = "AudioDatasetBatcher";
+
+}  // namespace
+
+// Every row's values of the prepared set, one after another, and where each
+// row starts.
+struct AudioDatasetBatcher::Resident {
+    af::array values;
+    std::vector<int64_t> starts;  // by set row
+    int device = -1;              // the ArrayFire device it is on
+};
+
+AudioDatasetBatcher::~AudioDatasetBatcher() = default;
 
 AudioDatasetBatcher::AudioDatasetBatcher(
     const DataRegistry::AudioDatasetEntry& entry,
@@ -24,10 +45,9 @@ AudioDatasetBatcher::AudioDatasetBatcher(
     int batch_size,
     const SampleSplitSettings& split,
     bool shuffle,
-    int num_workers,
     uint32_t shuffle_seed)
-    : folder_(entry.folder_path), manifest_(entry.manifest), batch_size_(batch_size), shuffle_(shuffle),
-      decoders_(num_workers), sample_rate_(entry.target_sr), clip_mode_(entry.clip_mode),
+    : entry_(entry), manifest_(entry.manifest), batch_size_(batch_size), shuffle_(shuffle),
+      sample_rate_(entry.target_sr), clip_mode_(entry.clip_mode),
       clip_samples_(AudioSetClipSamples(entry)),
       preprocessing_(preprocess_config), augmentation_seed_(shuffle_seed ^ 0x9E3779B9u),  // as image augmentation
       rng_(shuffle_seed)
@@ -49,6 +69,7 @@ AudioDatasetBatcher::AudioDatasetBatcher(
     if (!feature_shape_.error.empty())
         throw std::invalid_argument("the recordings give no features: " + feature_shape_.error);
     minimum_samples_ = MinimumClipSamples(AudioFeatureSpecOf(preprocessing_, sample_rate_));
+    set_kind_ = PreparedAudioKindFor(clip_mode_, preprocessing_);
 
     // Train / validation / test by the shared rule (by class when
     // stratified); the split has its own seed, apart from the batch order.
@@ -59,32 +80,43 @@ AudioDatasetBatcher::AudioDatasetBatcher(
 
     Reset();
     spdlog::info("AudioDatasetBatcher: {} train / {} validation / {} test clips, {} classes, features [{}{} frames x {} bins] "
-                 "(n_fft {}, hop {}), clip mode {}, batch_size={}, num_workers={}{}",
+                 "(n_fft {}, hop {}), clip mode {}, batch_size={}, prepared as {}{}",
                  train_indices_.size(), val_indices_.size(), test_indices_.size(), manifest_->class_names.size(),
                  clip_mode_ == AudioClipMode::Whole ? "up to " : "", feature_shape_.frames, feature_shape_.bins,
                  preprocessing_.spec.n_fft, preprocessing_.spec.HopLength(), AudioClipModeWord(clip_mode_), batch_size_,
-                 num_workers, preprocessing_.has_augmentation ? ", training clips augmented" : "");
+                 PreparedAudioKindWord(set_kind_), preprocessing_.has_augmentation ? ", training clips augmented" : "");
 }
 
-AudioData AudioDatasetBatcher::ReadClip(size_t row, bool train) const {
-    const AudioManifestRow& recording = manifest_->rows[row];
-    const std::string& name = recording.path;
-    // The window at the set's rate, read from the file sample at its start:
-    // at another rate the window is resampled on its own, so its first and
-    // last few samples (the resampling filter's reach) can differ from those
-    // of the whole recording resampled.
-    const uint64_t round = (static_cast<uint64_t>(augmentation_seed_) << 32) | augmentation_round_;
-    const AudioClipWindow window = AudioClipWindowOf(clip_mode_, RecordingSamples(recording, sample_rate_),
-                                                     clip_samples_, train, round, static_cast<int64_t>(row));
-    const int64_t first_frame =
-        recording.sample_rate == sample_rate_
-            ? window.first
-            : static_cast<int64_t>(static_cast<double>(window.first) * recording.sample_rate / sample_rate_);
-    AudioData clip = AudioProcessing::ReadAudio(folder_ / PathFromText(name), first_frame,
-                                                clip_mode_ == AudioClipMode::Whole ? 0 : window.samples, sample_rate_);
-    // The manifest decoded it whole, so the file changed or went since.
-    if (!clip.valid) throw std::runtime_error("the recording '" + name + "' can no longer be read: " + clip.error_message);
-    return clip;
+void AudioDatasetBatcher::PrepareData(const std::function<bool()>& stopped) {
+    if (set_) return;
+    PreparedAudioSpec spec;
+    spec.kind = set_kind_;
+    spec.sample_rate = sample_rate_;
+    spec.clip_mode = clip_mode_;
+    spec.clip_samples = clip_samples_;
+    spec.features = preprocessing_;
+    size_t reported = 0;
+    PreparedAudioResult prepared = PrepareAudioSet(entry_, spec, 0, [&](size_t done, size_t total) {
+        if (done * 10 / total != reported * 10 / total || done == total) {
+            reported = done;
+            spdlog::info("Preparing audio: {} of {} recordings", done, total);
+        }
+        return !(stopped && stopped());
+    });
+    decoded_ += prepared.decoded;
+    if (!prepared.set) {
+        if (prepared.error == "stopped") throw std::runtime_error("stopped while the recordings were being prepared");
+        throw std::runtime_error("the recordings in '" + PathText(entry_.folder_path) + "' could not be prepared: " +
+                                 prepared.error);
+    }
+    for (const size_t row : manifest_->UsableRows())
+        if (prepared.set->RowOf(row) < 0)
+            throw std::runtime_error("the prepared audio set " + PathText(prepared.set->Path()) + " has no row for '" +
+                                     manifest_->rows[row].path + "'");
+    if (prepared.from_cache)
+        spdlog::info("Reading the {} prepared recordings from {}", prepared.set->Count(), PathText(prepared.set->Path()));
+    set_ = std::move(prepared.set);
+    RecordFeatureDevice(prepared.from_cache);
 }
 
 Batch AudioDatasetBatcher::GetNextBatch() {
@@ -164,34 +196,138 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
     return batch;
 }
 
-af::array AudioDatasetBatcher::ClipFeatures(const size_t* indices, size_t actual_size, bool augment,
+af::array AudioDatasetBatcher::ClipFeatures(const size_t* indices, size_t actual_size, bool train,
                                             std::vector<int32_t>& own_frames) {
-    std::vector<AudioData> clips(actual_size);
-    decoders_.Run(actual_size, [&](size_t i) { clips[i] = ReadClip(indices[i], augment); });
-    if (augment && preprocessing_.has_augmentation)
-        for (size_t i = 0; i < actual_size; ++i) clips[i] = Augment(std::move(clips[i]), static_cast<int64_t>(indices[i]));
-
-    // Each clip's own samples at the set's rate; a batch is the length cap
-    // long, or in Whole mode its longest clip's (at least the feature node's
-    // fewest).
-    std::vector<int32_t> own(actual_size);
-    int64_t samples = clip_samples_;
-    if (clip_mode_ == AudioClipMode::Whole) samples = minimum_samples_;
+    if (!set_) PrepareData();
+    if (!resident_tried_) KeepSetOnDevice();
+    std::vector<size_t> positions(actual_size);
     for (size_t i = 0; i < actual_size; ++i) {
-        const int64_t length =
-            audio::ResampledLength(static_cast<int64_t>(clips[i].samples.size()), clips[i].sample_rate, sample_rate_);
-        if (clip_mode_ == AudioClipMode::Whole) samples = std::max(samples, length);
-        own[i] = static_cast<int32_t>(length);
+        const int64_t position = set_->RowOf(indices[i]);
+        if (position < 0)
+            throw std::runtime_error("clip " + std::to_string(indices[i]) + " is not in the prepared audio set");
+        positions[i] = static_cast<size_t>(position);
+    }
+
+    if (set_->Kind() == PreparedAudioKind::Features) {
+        // Computed once: each clip's own frames, the batch as long as the
+        // length cap's frames or its longest clip.
+        own_frames.resize(actual_size);
+        int64_t frames = static_cast<int64_t>(set_->FixedFrames());
+        for (size_t i = 0; i < actual_size; ++i) {
+            own_frames[i] = set_->Length(positions[i]);
+            frames = std::max<int64_t>(frames, own_frames[i]);
+        }
+        return GatherRows(positions, std::vector<int64_t>(actual_size, 0), own_frames, frames, "features");
+    }
+
+    // A window of each recording kept whole: Random draws it for a training
+    // pass's Train clips from the epoch's seed and the row alone (Validation
+    // and Test take the centre), Head and Centre cut it, Whole takes it all.
+    // A batch is the length cap long, or in Whole mode its longest clip's (at
+    // least the feature node's fewest).
+    const uint64_t round = (static_cast<uint64_t>(augmentation_seed_) << 32) | augmentation_round_;
+    std::vector<int64_t> first(actual_size);
+    std::vector<int32_t> own(actual_size);
+    int64_t samples = clip_mode_ == AudioClipMode::Whole ? minimum_samples_ : clip_samples_;
+    for (size_t i = 0; i < actual_size; ++i) {
+        const AudioClipWindow window = AudioClipWindowOf(clip_mode_, set_->Length(positions[i]), clip_samples_, train,
+                                                         round, static_cast<int64_t>(indices[i]));
+        first[i] = window.first;
+        own[i] = static_cast<int32_t>(window.samples);
+        if (clip_mode_ == AudioClipMode::Whole) samples = std::max(samples, window.samples);
     }
     for (auto& length : own) length = static_cast<int32_t>(std::min<int64_t>(length, samples));
 
-    // Up once as waveforms; from there everything is on this thread's
-    // ArrayFire device, the run's.
-    WaveformBatch waves = MakeWaveformBatch("AudioDatasetBatcher", clips,
-                                            std::vector<int64_t>(indices, indices + actual_size), sample_rate_, samples);
-    af::array features = ComputeAudioFeatures(waves.waveform, own, sample_rate_, preprocessing_, own_frames);
-    RecordFeatureDevice(actual_size);
-    return features;
+    Tensor waveforms;
+    if (train && preprocessing_.has_augmentation) {
+        // The blocked AudioAugmentation node's host transforms, on each clip's
+        // window at the set's rate: its length may change.
+        std::vector<AudioData> clips(actual_size);
+        for (size_t i = 0; i < actual_size; ++i) {
+            const float* values = set_->Values(positions[i]) + first[i];
+            clips[i].samples.assign(values, values + own[i]);
+            clips[i].sample_rate = sample_rate_;
+            clips[i].valid = true;
+            clips[i] = Augment(std::move(clips[i]), static_cast<int64_t>(indices[i]));
+        }
+        for (size_t i = 0; i < actual_size; ++i)
+            own[i] = static_cast<int32_t>(std::min<int64_t>(static_cast<int64_t>(clips[i].samples.size()), samples));
+        waveforms = MakeWaveformBatch(kUploader, clips, std::vector<int64_t>(indices, indices + actual_size),
+                                      sample_rate_, samples)
+                        .waveform;
+    } else {
+        const af::array waves = GatherRows(positions, first, own, samples, "waveforms");  // (1, samples, clips)
+        waveforms = Tensor::FromRowMajorFlatArray(af::flat(waves), {actual_size, static_cast<size_t>(samples)});
+    }
+    return ComputeAudioFeatures(waveforms, own, sample_rate_, preprocessing_, own_frames);
+}
+
+// The whole set up once for the run when it fits the budget (a quarter of the
+// device's memory; on ArrayFire's CPU backend a quarter of the data budget):
+// a batch then uploads only its rows' places. Otherwise every batch is read
+// from the file. A waveform augmentation works on the host, so its set stays
+// in the file.
+void AudioDatasetBatcher::KeepSetOnDevice() {
+    resident_tried_ = true;
+    const uint64_t bytes = set_->TotalValues() * sizeof(float);
+    const uint64_t budget = ResidentDataBudgetBytes();
+    const double megabytes = static_cast<double>(bytes) / 1048576.0;
+    if (preprocessing_.has_augmentation && set_->Kind() == PreparedAudioKind::Waveform) return;
+    if (bytes > budget || set_->TotalValues() > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+        spdlog::info("AudioDatasetBatcher: the prepared audio set ({:.1f} MB) is over the device budget ({:.1f} MB); each "
+                     "batch is read from {}", megabytes, static_cast<double>(budget) / 1048576.0, PathText(set_->Path()));
+        return;
+    }
+    try {
+        auto resident = std::make_unique<Resident>();
+        std::vector<float> all(static_cast<size_t>(set_->TotalValues()));
+        size_t at = 0;
+        for (size_t i = 0; i < set_->Count(); ++i) {
+            resident->starts.push_back(static_cast<int64_t>(at));
+            std::memcpy(all.data() + at, set_->Values(i), set_->Stored(i) * sizeof(float));
+            at += set_->Stored(i);
+        }
+        resident->values = af::array(static_cast<dim_t>(all.size()), all.data());
+        resident->values.eval();
+        resident->device = af::getDevice();
+        RecordBatchUpload(kUploader, "prepared audio", BatchUploadReason::Resident, {all.size()}, DataType::Float32);
+        resident_ = std::move(resident);
+        spdlog::info("AudioDatasetBatcher: the prepared audio set ({} recordings, {:.1f} MB) is on the device for the run",
+                     set_->Count(), megabytes);
+    } catch (const std::exception& e) {
+        resident_.reset();
+        spdlog::warn("AudioDatasetBatcher: the prepared audio set could not stay on the device ({}); each batch is read "
+                     "from {}", e.what(), PathText(set_->Path()));
+    }
+}
+
+af::array AudioDatasetBatcher::GatherRows(const std::vector<size_t>& positions, const std::vector<int64_t>& skip,
+                                          const std::vector<int32_t>& own, int64_t frames, const char* part) {
+    const auto clips = static_cast<dim_t>(positions.size());
+    const auto bins = static_cast<dim_t>(set_->Bins());
+    if (!resident_ || resident_->device != af::getDevice()) {
+        // One batch from the mapped file, zeros after each row's own values.
+        std::vector<float> host(static_cast<size_t>(bins * frames * clips), 0.0f);
+        for (size_t c = 0; c < positions.size(); ++c)
+            std::memcpy(host.data() + c * static_cast<size_t>(bins * frames), set_->Values(positions[c]) + skip[c],
+                        static_cast<size_t>(own[c]) * static_cast<size_t>(bins) * sizeof(float));
+        RecordBatchUpload(kUploader, part, BatchUploadReason::Batch,
+                          {positions.size(), static_cast<size_t>(frames), static_cast<size_t>(bins)}, DataType::Float32);
+        return af::array(bins, frames, clips, host.data());
+    }
+    // From the device copy: value (b, f) of clip c is at its row's start +
+    // skip + f * bins + b, for f below its own frames.
+    std::vector<int32_t> first(positions.size());
+    for (size_t c = 0; c < positions.size(); ++c)
+        first[c] = static_cast<int32_t>(resident_->starts[positions[c]] + skip[c]);
+    RecordBatchUpload(kUploader, "row positions", BatchUploadReason::Index, {positions.size()}, DataType::Int32);
+    const af::dim4 shape(bins, frames, clips);
+    const af::array mask = AudioFrameMask(own, bins, frames);
+    const af::array at = af::tile(af::moddims(af::array(clips, first.data()), 1, 1, clips), static_cast<unsigned>(bins),
+                                  static_cast<unsigned>(frames)) +
+                         af::range(shape, 1, s32) * static_cast<int>(bins) + af::range(shape, 0, s32);
+    const af::array taken = af::lookup(resident_->values, af::flat(af::select(mask > 0.0f, at, 0)));
+    return af::moddims(taken, shape) * mask;
 }
 
 af::array AudioDatasetBatcher::Scale(const af::array& features, const std::vector<int32_t>& own_frames) {
@@ -241,6 +377,7 @@ std::vector<FittedStep> AudioDatasetBatcher::PrepareFittedSteps(const std::vecto
     if (!may_fit)
         throw std::runtime_error("Normalize scales by the per-bin statistics of the Train clips, and the model's were "
                                  "not kept with it: train again");
+    PrepareData(stopped);  // the fit reads the prepared set
     bin_statistics_ = FitBinStatistics(stopped);
     bin_device_ = -1;
     return {AudioBinStatisticsStep(*bin_statistics_, {}, train_indices_.size())};
@@ -264,8 +401,9 @@ AudioBinStatistics AudioDatasetBatcher::FitBinStatistics(const std::function<boo
         throw std::runtime_error("Normalize's per-bin statistics are fitted on the Train clips, and the Train part has none");
     const size_t bins = feature_shape_.bins;
     const af::dtype type = af::isDoubleAvailable(af::getDevice()) ? f64 : f32;
-    // Every Train clip is read and its features computed before the first
-    // batch: a large set waits here, so say so.
+    // Every Train clip's features are read from the prepared set (computed
+    // from its window there when it holds waveforms) before the first batch:
+    // a large set waits here, so say so.
     spdlog::info("AudioDatasetBatcher: fitting Normalize's per-bin statistics on {} Train clips before the first batch",
                  train_indices_.size());
     // Chan's pairwise combination of each chunk's count, mean and sum of
@@ -313,18 +451,19 @@ AudioBinStatistics AudioDatasetBatcher::FitBinStatistics(const std::function<boo
     return statistics;
 }
 
-// One line in the run's trace and in the log, from its first batch: what
-// computed the features and where.
-void AudioDatasetBatcher::RecordFeatureDevice(size_t clips) {
-    if (feature_device_recorded_) return;
-    feature_device_recorded_ = true;
+// One line in the run's trace and in the log, once the set is prepared: what
+// computes the features, where, and whether once into the set or per batch.
+void AudioDatasetBatcher::RecordFeatureDevice(bool from_cache) {
     const NeuralDeviceTarget device = CaptureCurrentNeuralDeviceTarget();
+    const bool once = set_->Kind() == PreparedAudioKind::Features;
     const std::string line =
-        std::string(AudioFeatureName(preprocessing_.feature_type)) + " of " + std::to_string(clips) + " clips x " +
-        (clip_mode_ == AudioClipMode::Whole ? "up to " : "") + std::to_string(clip_samples_) + " samples (FFT size " +
-        std::to_string(preprocessing_.spec.n_fft) + ", " + (clip_mode_ == AudioClipMode::Whole ? "up to " : "") +
-        std::to_string(feature_shape_.frames) + " frames a clip) on " + NeuralDevicePlatformName(device.platform) + ":" +
-        std::to_string(device.device_id);
+        std::string(AudioFeatureName(preprocessing_.feature_type)) + " of " + std::to_string(set_->Count()) +
+        " clips x " + (clip_mode_ == AudioClipMode::Whole ? "up to " : "") + std::to_string(clip_samples_) +
+        " samples (FFT size " + std::to_string(preprocessing_.spec.n_fft) + ", " +
+        (clip_mode_ == AudioClipMode::Whole ? "up to " : "") + std::to_string(feature_shape_.frames) + " frames a clip) on " +
+        NeuralDevicePlatformName(device.platform) + ":" + std::to_string(device.device_id) +
+        (once ? from_cache ? ", computed once before (prepared audio set)" : ", computed once into the prepared audio set"
+              : ", each batch from the prepared waveforms");
     spdlog::info("AudioDatasetBatcher: {}", line);
     TrainingTraceCollector::Instance().RecordRuntimeEvent("AudioFeatures.Device", line);
 }
@@ -408,8 +547,7 @@ std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(const DataRegistry
                                                               const SampleSplitSettings& split,
                                                               std::shared_ptr<const LabelPolicy>* run_labels) {
     auto batcher = std::make_shared<AudioDatasetBatcher>(entry, config.audio_preprocessing, batch_size, split,
-                                                         config.shuffle, config.num_workers,
-                                                         static_cast<uint32_t>(config.dataloader_seed));
+                                                         config.shuffle, static_cast<uint32_t>(config.dataloader_seed));
     batcher->SetDropLast(config.drop_last);
     std::shared_ptr<const LabelPolicy> labels;
     if (run_labels) {

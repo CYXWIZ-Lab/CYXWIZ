@@ -2,7 +2,7 @@
 
 // Preferences > Storage (TOFIX160 P7, approved mockup
 // D:/bench157/storage_mockup.html): every disk cache of prepared data with
-// its size, its limit and a way to clear it. The three folders under the
+// its size, its limit and a way to clear it. The four folders under the
 // prune rule (core/cache_prune) plus the two caches with limits of their
 // own: prepared datasets (materialization cache) and saved query answers.
 // Measuring walks the folders, so callers run it off the UI thread. No ImGui.
@@ -16,7 +16,7 @@
 namespace cyxwiz {
 
 struct StorageCache {
-    std::string id;      // temp, ingestion, streamed, prepared, queries
+    std::string id;      // temp, ingestion, streamed, audio, prepared, queries
     std::string label;   // "Prepared inputs (this project)"
     std::string detail;  // what it holds
     std::string path;

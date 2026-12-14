@@ -145,6 +145,10 @@ public:
         StopWorker();
         return source_->PrepareFittedSteps(given, may_fit, stopped);
     }
+    void PrepareData(const std::function<bool()>& stopped = {}) override {
+        StopWorker();
+        source_->PrepareData(stopped);
+    }
 
     void SetFlatten(bool flatten) override {
         StopWorker();

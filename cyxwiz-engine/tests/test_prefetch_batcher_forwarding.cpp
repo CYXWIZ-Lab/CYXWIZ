@@ -73,6 +73,12 @@ public:
         step.fitted_on = 4;
         return {step};
     }
+    // Counts its preparations; a stop asked ends one.
+    void PrepareData(const std::function<bool()>& stopped = {}) override {
+        if (stopped && stopped()) throw std::runtime_error("stopped");
+        ++prepared;
+    }
+    int prepared = 0;
 
 private:
     static constexpr size_t kCount = 6;
@@ -145,6 +151,14 @@ int main() {
         stopped = true;
     }
     Check(stopped, "the stop check reaches the source");
+    prefetch.PrepareData();
+    bool data_stopped = false;
+    try {
+        prefetch.PrepareData([] { return true; });
+    } catch (const std::runtime_error&) {
+        data_stopped = true;
+    }
+    Check(source->prepared == 1 && data_stopped, "preparing the data, and its stop check, reach the source");
 
     // The same answers when the wrapper borrows its source.
     KnownSource borrowed;

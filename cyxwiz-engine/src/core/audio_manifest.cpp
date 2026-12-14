@@ -1,8 +1,8 @@
 #include "audio_manifest.h"
 
 #include "audio_clip_list.h"
-#include "cache_prune.h"
 #include "path_text.h"
+#include "prepared_audio_set.h"
 #include "project_cache_dir.h"
 #include "sha256_digest.h"
 #include "worker_pool.h"
@@ -108,10 +108,7 @@ void Keep(const std::string& fingerprint, const std::vector<AudioManifestRow>& r
         spdlog::warn("Audio manifest {} was not kept: {}", PathText(path), e.what());
         return;
     }
-    CacheFolder folder;
-    folder.path = path.parent_path();
-    folder.extension = kExtension;
-    PruneCacheFolder(folder);
+    PruneAudioCache();
 }
 
 // Decodes every listed file once (a file several rows name, once) and fills

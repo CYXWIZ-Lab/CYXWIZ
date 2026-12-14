@@ -4,7 +4,7 @@
 // audio_formats.h marks as read written and decoded, names outside ASCII, how a
 // labels CSV names its files, the waveform batch against torchaudio's resample
 // (fixtures/audio_resample_torchaudio.json) with its one recorded upload, and
-// the batcher's kept threads. Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND
+// the decoding thread pool. Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND
 // asks for.
 
 #ifndef NOMINMAX
@@ -249,7 +249,7 @@ void TestUnicodeNames(const fs::path& root) {
     const auto list = cyxwiz::ListAudioClips(Entry(folder, 8000, 0.25f));
     const std::vector<std::string> classes = {cyxwiz::PathText(fs::path(u8"donn\u00e9es")), cyxwiz::PathText(fs::path(u8"\u65e5\u672c\u8a9e"))};
     Check(list.clips.size() == 2 && list.class_names == classes, "a Japanese folder's classes are listed in UTF-8");
-    cyxwiz::AudioDatasetBatcher batcher(Loaded(folder, 8000, 0.25f), SmallSpectrogram(), 2, kAllTrain, false, 0, 1);
+    cyxwiz::AudioDatasetBatcher batcher(Loaded(folder, 8000, 0.25f), SmallSpectrogram(), 2, kAllTrain, false, 1);
     batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     Check(batcher.GetNextBatch().size == 2, "both clips reach a batch");
     Check(batcher.SourceSampleName(1) == cyxwiz::PathText(fs::path(u8"\u4e00.wav")), "a clip's name is UTF-8");
@@ -396,24 +396,6 @@ void TestWorkerPool() {
     Check(again == 1, "the pool runs on after it");
 }
 
-void TestBatcherWorkers(const fs::path& root) {
-    std::cout << "a batch is the same whatever the number of workers\n";
-    const fs::path folder = root / "workers";
-    for (int i = 0; i < 12; ++i)
-        WriteAudio(folder / (i % 2 ? "a" : "b") / ("c" + std::to_string(i) + ".wav"), kWav, i % 3 ? 8000 : 11025,
-                   Tone(1500 + static_cast<size_t>(i) * 90, 200.0 + 60.0 * i, 8000));
-    std::vector<float> first;
-    for (const int workers : {0, 1, 8}) {
-        cyxwiz::AudioDatasetBatcher batcher(Loaded(folder, 8000, 0.25f), SmallSpectrogram(), 12, kAllTrain, false, workers, 1);
-        batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
-        const auto batch = batcher.GetNextBatch();
-        const float* v = batch.data.ReadData<float>();
-        const std::vector<float> values(v, v + batch.data.NumElements());
-        if (first.empty()) first = values;
-        Check(batch.size == 12 && values == first, std::to_string(workers) + " workers");
-    }
-}
-
 }  // namespace
 
 int main() {
@@ -429,7 +411,6 @@ int main() {
         TestCsvNames(root);
         TestWaveformBatch();
         TestWorkerPool();
-        TestBatcherWorkers(root);
     } catch (const std::exception& e) {
         std::cout << std::flush;
         std::cerr << "FAIL: " << e.what() << '\n';

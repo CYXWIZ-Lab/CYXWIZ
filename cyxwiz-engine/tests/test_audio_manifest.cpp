@@ -85,7 +85,7 @@ cyxwiz::AudioPreprocessingConfig SmallSpectrogram() {
 
 std::unique_ptr<AudioDatasetBatcher> Batcher(const Entry& entry, int batch_size = 2,
                                              const cyxwiz::SampleSplitSettings& split = {1.0f, 0.0f, 0.0f, false, 23}) {
-    auto batcher = std::make_unique<AudioDatasetBatcher>(entry, SmallSpectrogram(), batch_size, split, false, 0, 1);
+    auto batcher = std::make_unique<AudioDatasetBatcher>(entry, SmallSpectrogram(), batch_size, split, false, 1);
     batcher->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     return batcher;
 }
