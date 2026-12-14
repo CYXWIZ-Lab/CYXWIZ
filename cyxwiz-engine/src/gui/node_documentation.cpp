@@ -483,12 +483,17 @@ void NodeDocumentationManager::InitializeDocumentation() {
     docs_[NodeType::GlobalMaxPool] = {
         "Global Max Pooling",
         "Takes each channel's maximum over its height and width (or over the sequence length after "
-        "Conv1D). Ends the convolution section the way Flatten does, with one value per channel.",
+        "Conv1D), or each feature's maximum over a sequence's steps (audio features, token vectors, a "
+        "recurrent or attention layer's steps). Ends the convolution section or the sequence the way "
+        "Flatten does, with one value per channel.",
         "[H,W,C] -> [C] or [L,C] -> [C], as torch adaptive_max_pool2d / adaptive_max_pool1d(x, 1)"
-        ".flatten(1); the gradient goes to the first position holding the maximum.",
+        ".flatten(1); a sequence's [steps,F] -> [F], as x.amax(dim=1) over each row's own steps when the "
+        "batch carries the lengths (the padding never wins). The gradient goes to the first position "
+        "holding the maximum.",
         {},
         {
             "Max-over-time pooling for text CNNs: Embedding -> Conv1D -> ReLU -> Global Max Pool",
+            "Whole clip audio: MFCC -> Normalize -> Global Max Pool -> Dense",
             "Far fewer Dense weights than Flatten: C inputs"
         },
         "Pooling"
@@ -496,13 +501,18 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::GlobalAvgPool] = {
         "Global Average Pooling",
-        "Averages each channel over its height and width. Ends the convolution section of a model "
-        "the way Flatten does, with one value per channel. Used by ResNet and EfficientNet.",
-        "[H,W,C] -> [C], as torch adaptive_avg_pool2d(x, 1).flatten(1); the gradient spreads each "
-        "channel's gradient evenly over its H x W positions.",
+        "Averages each channel over its height and width, or each feature over a sequence's steps "
+        "(audio features, token vectors, a recurrent or attention layer's steps). Ends the convolution "
+        "section or the sequence the way Flatten does, with one value per channel. Used by ResNet and "
+        "EfficientNet; with Statistics Mean + std it is the statistics pooling of speaker and sound "
+        "models (x-vector).",
+        "[H,W,C] -> [C], as torch adaptive_avg_pool2d(x, 1).flatten(1); a sequence's [steps,F] -> [F], "
+        "x.mean(dim=1) over each row's own steps when the batch carries the lengths (the padding is never "
+        "read). Mean + std gives [2F]: the means, then the population stds, sqrt(variance + 1e-5).",
         {},
         {
             "Place it after the last convolution block, before Dense",
+            "Whole clip audio: MFCC -> Normalize -> Global Avg Pool (Mean + std) -> Dense",
             "Far fewer Dense weights than Flatten: C inputs instead of H x W x C"
         },
         "Pooling"

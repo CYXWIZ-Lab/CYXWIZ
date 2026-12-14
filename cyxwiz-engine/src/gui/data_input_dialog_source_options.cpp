@@ -689,7 +689,8 @@ void DataInputDialog::RenderAudioLoading() {
                         "Random (Train): a window at a place drawn each epoch from the run's seed, the epoch and the "
                         "clip's row (a resume draws the same); Validation and Test take the middle.\n"
                         "Whole clip: every recording whole; a batch is padded to its longest clip and carries each "
-                        "clip's length (LSTM, GRU, RNN, attention and Transformer Encoder layers read it).");
+                        "clip's length (LSTM, GRU, RNN, attention, Transformer Encoder and Global Avg / Max Pool "
+                        "layers read it).");
     cyxwiz::AudioPreprocessingConfig feature;
     const bool has_feature = AudioFeatureAfterInput(feature);
     const audio_view::ClipView clip =

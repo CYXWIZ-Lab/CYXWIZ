@@ -2983,7 +2983,9 @@ static void AddSequenceDataInputTruth(NodeTruthReport& report, const MLNode& nod
         "LSTM, GRU and RNN layers read each sentence up to its length, as PyTorch's packed sequences: the steps "
         "after it give 0 and get no gradient, a bidirectional layer reads the sentence backwards from its last "
         "token, and without Return Sequences the layer gives its last real step. Multi-Head Attention and Linear "
-        "Attention (not causal) and the Transformer Encoder give the padding no attention. The padding is always "
+        "Attention (not causal) and the Transformer Encoder give the padding no attention. Global Avg / Max Pool "
+        "on the tokens' steps pools each sentence's own tokens (the mean over its length, the maximum of its "
+        "tokens, the std over them). The padding is always "
         "masked; a saved model and the inference server read the lengths the same way.";
     report.properties.push_back(std::move(lengths));
 }

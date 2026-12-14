@@ -6,7 +6,8 @@
 // layers that keep the time axis, LSTM / GRU / RNN read them (2.5f), and so do
 // non-causal Multi-Head Attention, Transformer Encoder and non-causal Linear
 // Attention (2.5g: padded keys get no attention; a causal attention needs no
-// key mask, Q26); the walk stops
+// key mask, Q26), and a Global Avg / Max Pool that pools the steps (251.10a:
+// each row over its own steps, sequence_pool_layers.h); the walk stops
 // at the first layer that ends or changes the time axis (a recurrent layer
 // without return_sequences, Flatten, reshapes, convolutions, pools,
 // reductions). Position-wise layers (Embedding, Positional Encoding, Layer
@@ -23,6 +24,7 @@
 #include "code_export.h"
 #include "executable_model.h"
 #include "graph_compiler.h"
+#include "sequence_pool_layers.h"
 
 #include <cyxwiz/sequence_lengths.h>
 #include <spdlog/spdlog.h>
@@ -45,18 +47,24 @@ inline bool BoolParameter(const std::map<std::string, std::string>& parameters, 
 
 }  // namespace sequence_length_detail
 
-// A layer of this type is built as a module that can take the lengths (one
-// SequenceLengthReader module per such layer, in layer order).
-inline bool TakesSequenceLengths(gui::NodeType type) {
+// Layer `index` is built as a module that can take the lengths (one
+// SequenceLengthReader module per such layer, in layer order): the recurrent
+// and attention layers, and the global pools built as SequencePoolModule.
+inline bool TakesSequenceLengths(const TrainingConfiguration& config, size_t index) {
+    const gui::NodeType type = config.layers[index].type;
     return type == gui::NodeType::LSTM || type == gui::NodeType::GRU || type == gui::NodeType::RNN ||
            type == gui::NodeType::MultiHeadAttention || type == gui::NodeType::TransformerEncoder ||
-           type == gui::NodeType::LinearAttention;
+           type == gui::NodeType::LinearAttention || BuildsSequencePoolModule(config, index);
 }
 
-inline bool ReadsSequenceLengths(gui::NodeType type, const std::map<std::string, std::string>& parameters) {
-    if (type == gui::NodeType::MultiHeadAttention || type == gui::NodeType::LinearAttention)
-        return !sequence_length_detail::BoolParameter(parameters, "causal");
-    return TakesSequenceLengths(type);
+// Layer `index` reads the lengths when the padded steps reach it: a
+// non-causal attention, a recurrent layer, a global pool over the steps.
+inline bool ReadsSequenceLengths(const TrainingConfiguration& config, size_t index) {
+    const auto& layer = config.layers[index];
+    if (layer.type == gui::NodeType::MultiHeadAttention || layer.type == gui::NodeType::LinearAttention)
+        return !sequence_length_detail::BoolParameter(layer.parameters, "causal");
+    if (spatial::IsGlobalPoolLayer(layer.type)) return PoolsSequenceSteps(config, index);
+    return TakesSequenceLengths(config, index);
 }
 
 inline bool KeepsSequenceAxis(gui::NodeType type, const std::map<std::string, std::string>& parameters) {
@@ -106,72 +114,15 @@ inline bool RunHasSequenceLengths(const TrainingConfiguration& config) {
            (ReadsFrameSequences(config) && config.audio_preprocessing.clip_mode == AudioClipMode::Whole);
 }
 
-namespace sequence_length_detail {
-
-// A graph operation's output keeps a batch-first [batch, steps, features]
-// input's time axis: element-wise merges, and a Concatenate or Split along
-// the features (the last axis).
-inline bool GraphOperationKeepsSequenceAxis(const CompiledGraphNode& node) {
-    switch (node.type) {
-        case gui::NodeType::Add:
-        case gui::NodeType::Multiply:
-        case gui::NodeType::Average:
-            return true;
-        case gui::NodeType::Concatenate:
-        case gui::NodeType::Split: {
-            const auto it = node.parameters.find("dim");
-            const std::string dim = it == node.parameters.end() ? std::string("1") : it->second;
-            return dim == "-1" || dim == "2";
-        }
-        default:
-            return false;
-    }
-}
-
-}  // namespace sequence_length_detail
-
 inline std::vector<bool> LayersReadingSequenceLengths(const TrainingConfiguration& config) {
     std::vector<bool> reads(config.layers.size(), false);
     if (!RunHasSequenceLengths(config)) return reads;
-    if (config.graph_op_node_ids.empty() && config.multi_input_layer_node_ids.empty()) {
-        for (size_t i = 0; i < config.layers.size(); ++i) {
-            const auto& layer = config.layers[i];
-            reads[i] = ReadsSequenceLengths(layer.type, layer.parameters);
-            if (!KeepsSequenceAxis(layer.type, layer.parameters)) break;
-        }
-        return reads;
-    }
-    // A graph with branches: along its edges, in the plan's run order. A node
-    // that is neither a layer nor a graph operation (the data path) passes the
-    // padded rows on.
-    const auto& plan = config.graph_plan;
-    if (!plan.available) return reads;
-    std::map<int, size_t> layer_at;
-    for (size_t i = 0; i < config.layers.size(); ++i) layer_at[config.layers[i].node_id] = i;
-    const auto is_graph_op = [&](int node_id) {
-        return std::find(config.graph_op_node_ids.begin(), config.graph_op_node_ids.end(), node_id) !=
-               config.graph_op_node_ids.end();
-    };
-    std::map<int, bool> carries;  // node id -> its outputs hold the padded time axis
-    for (const auto& node : plan.nodes) {
-        bool has_input = false, padded_input = false;
-        for (const auto& edge : plan.edges) {
-            if (edge.to_node_id != node.node_id) continue;
-            has_input = true;
-            const auto from = carries.find(edge.from_node_id);
-            padded_input = padded_input || (from != carries.end() && from->second);
-        }
-        const auto layer = layer_at.find(node.node_id);
-        if (layer != layer_at.end()) {
-            const auto& compiled = config.layers[layer->second];
-            reads[layer->second] = padded_input && ReadsSequenceLengths(compiled.type, compiled.parameters);
-            carries[node.node_id] = padded_input && KeepsSequenceAxis(compiled.type, compiled.parameters);
-        } else if (is_graph_op(node.node_id)) {
-            carries[node.node_id] = padded_input && sequence_length_detail::GraphOperationKeepsSequenceAxis(node);
-        } else {
-            carries[node.node_id] = !has_input || padded_input;
-        }
-    }
+    // The padded rows reach the model's input; along the edges of a graph
+    // with branches, in the plan's run order (WalkLayerInputs).
+    const auto padded = WalkLayerInputs(config, true, [&](size_t i, bool reaching) {
+        return reaching && KeepsSequenceAxis(config.layers[i].type, config.layers[i].parameters);
+    });
+    for (size_t i = 0; i < config.layers.size(); ++i) reads[i] = padded[i] && ReadsSequenceLengths(config, i);
     return reads;
 }
 
@@ -184,7 +135,7 @@ inline std::vector<bool> SequenceLengthReaderFlags(const TrainingConfiguration& 
     const auto reads = LayersReadingSequenceLengths(config);
     std::vector<bool> flags;
     for (size_t i = 0; i < config.layers.size(); ++i)
-        if (TakesSequenceLengths(config.layers[i].type)) flags.push_back(reads[i]);
+        if (TakesSequenceLengths(config, i)) flags.push_back(reads[i]);
     return flags;
 }
 
@@ -233,13 +184,16 @@ inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfigur
 
 // The export of a compiled run packs the rows for the layers that read the
 // lengths (CodeExportOptions::token_pad_id / packed_layer_nodes): the Text
-// Tokenizer's pad id, or the token sequences' word pad id.
+// Tokenizer's pad id, or the token sequences' word pad id. Whole audio clips
+// carry their lengths with the batch: the forward takes them
+// (CodeExportOptions::lengths_argument).
 inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, CodeExportOptions& options) {
     const auto reads = LayersReadingSequenceLengths(config);
     options.packed_layer_nodes.clear();
     for (size_t i = 0; i < reads.size(); ++i)
         if (reads[i]) options.packed_layer_nodes.push_back(config.layers[i].node_id);
     options.token_pad_id = SequenceLengthsPadId(config);
+    options.lengths_argument = !options.token_pad_id && !options.packed_layer_nodes.empty();
 }
 
 }  // namespace cyxwiz

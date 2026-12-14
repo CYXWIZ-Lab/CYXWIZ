@@ -1626,9 +1626,14 @@ void CheckConvolutionPoolingFamilyContract(
                   TypeId(type));
     }
 
+    // Global Avg Pool's statistics: mean (as every graph saved before it) or
+    // mean + std (TOFIX251 251.10a); Global Max Pool has none.
+    const auto* global_avg = metadata.GetMetadata(gui::NodeType::GlobalAvgPool);
     Check(metadata.GetMetadata(gui::NodeType::GlobalMaxPool)->parameters.empty() &&
-              metadata.GetMetadata(gui::NodeType::GlobalAvgPool)->parameters.empty(),
-          "global pooling nodes have no parameters");
+              global_avg->parameters.size() == 1 && ParameterMatches(global_avg, "statistics", "enum", "mean") &&
+              global_avg->parameters.front().enum_values == std::vector<std::string>{"mean", "mean_std"} &&
+              global_avg->parameters.front().enum_labels.size() == 2,
+          "Global Max Pool has no parameters; Global Avg Pool has statistics, mean or mean_std (default mean)");
     const auto* adaptive = metadata.GetMetadata(gui::NodeType::AdaptiveAvgPool);
     Check(adaptive->parameters.size() == 1 &&
               ParameterMatches(adaptive, "output_size", "int", "1"),

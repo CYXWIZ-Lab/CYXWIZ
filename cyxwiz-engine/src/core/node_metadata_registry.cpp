@@ -1,4 +1,5 @@
 #include "node_metadata_registry.h"
+#include "global_pool_statistics.h"
 #include "user_folders.h"
 #include "frozen_layers.h"
 #include "data_convert_formats.h"
@@ -3439,23 +3440,55 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::GlobalMaxPool, NodeCategory::Pooling, "Global Max Pool", ICON_FA_COMPRESS,
-        {"global", "max", "pooling"}, 0, false,
-        "Takes each channel's maximum over H and W ([H,W,C] -> [C]) or over L ([L,C] -> [C])",
+        {"global", "max", "pooling", "max over time", "sequence", "audio"}, 0, false,
+        "Takes each channel's maximum over H and W ([H,W,C] -> [C]), over L ([L,C] -> [C]), or each feature's "
+        "maximum over a sequence's steps ([steps,F] -> [F])",
         "torch adaptive_max_pool2d(x, 1).flatten(1) (adaptive_max_pool1d after Conv1D): ends the "
-        "convolution section the way Flatten does, with one value per channel; the gradient goes to the "
-        "position holding the maximum.", "",
-        {{"Input", PinType::Tensor, true, "[H,W,C] feature map or [L,C] sequence from a convolution layer"}},
-        {{"Output", PinType::Tensor, true, "[C] channel maxima; connect a Dense layer"}},
+        "convolution section the way Flatten does, with one value per channel. On a sequence (audio features, "
+        "an Embedding's token vectors, a recurrent layer that returns its sequences, an attention or Transformer "
+        "layer) it takes each feature's maximum over the steps, x.amax(dim=1); when the batch carries each row's "
+        "length (Whole clip audio, padded token rows) only the row's own steps count, so the padding never wins, "
+        "whatever it holds. The gradient goes to the first step holding the maximum (as torch.max(dim)); a tie "
+        "gives it to the earliest step only. Runs on the run's device.", "",
+        {{"Input", PinType::Tensor, true,
+          "[H,W,C] feature map, [L,C] sequence from a convolution layer, or a sequence's [steps, features]"}},
+        {{"Output", PinType::Tensor, true, "[C] channel maxima ([F] feature maxima); connect a Dense layer"}},
         {}, NodeImplementationStatus::Implemented});
 
-    RegisterNode({NodeType::GlobalAvgPool, NodeCategory::Pooling, "Global Avg Pool", ICON_FA_COMPRESS,
-        {"global", "average", "pooling"}, 0, false,
-        "Averages each channel over H and W: [H,W,C] -> [C]",
-        "torch adaptive_avg_pool2d(x, 1).flatten(1): ends the convolution section the way Flatten "
-        "does, with one value per channel instead of H x W x C, so the Dense after it needs C inputs.", "",
-        {{"Input", PinType::Tensor, true, "[H,W,C] feature map from a convolution, pooling or normalisation layer"}},
-        {{"Output", PinType::Tensor, true, "[C] channel averages; connect a Dense layer"}},
-        {}, NodeImplementationStatus::Implemented});
+    {
+        ParameterDefinition statistics{"statistics", "enum", "mean",
+                                       std::string("What each feature gives. Mean: its average. Mean + std "
+                                                   "(statistics pooling, x-vector): its average, then its standard "
+                                                   "deviation, twice the features, so the Dense after it takes 2F "
+                                                   "inputs. The std is the population one, sqrt(variance + ") +
+                                           kSequencePoolStdEpsilonText +
+                                           "), over the same steps as the mean; a row of one step gives sqrt(" +
+                                           kSequencePoolStdEpsilonText +
+                                           "). Mean + std pools a sequence or a Conv1D's output, not an [H,W,C] "
+                                           "feature map",
+                                       {"mean", "mean_std"}, "", "Statistics", "Pooling", false, false};
+        statistics.enum_labels = {"Mean", "Mean + std"};
+        RegisterNode({NodeType::GlobalAvgPool, NodeCategory::Pooling, "Global Avg Pool", ICON_FA_COMPRESS,
+            {"global", "average", "pooling", "mean over time", "statistics pooling", "x-vector", "std", "sequence",
+             "audio"}, 0, false,
+            "Averages each channel over H and W ([H,W,C] -> [C]), over L ([L,C] -> [C]), or each feature over a "
+            "sequence's steps ([steps,F] -> [F], or [2F] with its std)",
+            "torch adaptive_avg_pool2d(x, 1).flatten(1): ends the convolution section the way Flatten "
+            "does, with one value per channel instead of H x W x C, so the Dense after it needs C inputs. On a "
+            "sequence (audio features, an Embedding's token vectors, a recurrent layer that returns its sequences, "
+            "an attention or Transformer layer) it averages each feature over the steps, x.mean(dim=1); when the "
+            "batch carries each row's length (Whole clip audio, padded token rows) a row's mean is the sum of its "
+            "own steps divided by its own length, and the padding is never read (its gradient is 0). Statistics "
+            "Mean + std adds each feature's standard deviation over the same steps. Runs on the run's device.",
+            "MFCC -> Normalize -> Global Avg Pool (Mean + std) -> Dense",
+            {{"Input", PinType::Tensor, true,
+              "[H,W,C] feature map from a convolution, pooling or normalisation layer, [L,C] from Conv1D, or a "
+              "sequence's [steps, features]"}},
+            {{"Output", PinType::Tensor, true,
+              "[C] channel averages ([F] feature means; [2F] means then stds with Mean + std); connect a Dense "
+              "layer"}},
+            {statistics}, NodeImplementationStatus::Implemented});
+    }
 
     RegisterNode({NodeType::AdaptiveAvgPool, NodeCategory::Pooling,
         "Adaptive Average Pool", ICON_FA_COMPRESS,

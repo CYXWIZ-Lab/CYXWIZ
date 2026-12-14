@@ -398,7 +398,8 @@ void CheckPoolsAndUnwrittenLayers() {
     sequence.Connect(tokens, embed);
     sequence.Connect(embed, over_time);
     sequence.Connect(over_time, classes);
-    Check(Contains(PyTorchOf(sequence), "x = x.amax(dim=1)"), "GlobalMaxPool on a sequence: the max over time");
+    Check(Contains(PyTorchOf(sequence), "x = x.max(dim=1).values  # over time"),
+          "GlobalMaxPool on a sequence: the max over time, its gradient to the first maximum (max, not amax)");
 
     // A feature map reached through an Identity and a Concatenate is still a
     // feature map; a Data Input of [H, W, C] is one; a pool after a Dense is
@@ -470,6 +471,90 @@ void CheckPoolsAndUnwrittenLayers() {
 // before, TOFIX233 A19); TensorFlow and Keras write a straight chain only and
 // refuse a graph that branches, naming where (they wrote another network
 // before, A17).
+// Global Avg / Max Pool over a sequence's steps (TOFIX251 251.10a): mean +
+// std unmasked; masked over each row's own steps when the layer reads the
+// lengths (padded token rows, counted from the ids; whole audio clips, given
+// to forward(self, x, lengths=None)); mean + std on a feature map refused.
+void CheckSequencePools() {
+    const auto token_graph = [](const std::map<std::string, std::string>& pool, gui::NodeType type, int& pool_id) {
+        Graph g;
+        const int tokens = g.Add(gui::NodeType::DataInput, "Tokens");
+        const int embed = g.Add(gui::NodeType::Embedding, "Embed", {{"num_embeddings", "20"}, {"embedding_dim", "6"}});
+        pool_id = g.Add(type, "Pool", pool);
+        const int classes = g.Add(gui::NodeType::Dense, "Classes", {{"units", "2"}});
+        g.Connect(tokens, embed);
+        g.Connect(embed, pool_id);
+        g.Connect(pool_id, classes);
+        return g;
+    };
+    int pool = 0;
+    const Graph statistics = token_graph({{"statistics", "mean_std"}}, gui::NodeType::GlobalAvgPool, pool);
+    Check(Contains(PyTorchOf(statistics),
+                   "x = torch.cat([x.mean(dim=1), torch.sqrt(x.var(dim=1, unbiased=False) + 1e-5)], dim=1)"),
+          "mean + std on a sequence: the means, then the population stds with 1e-5 inside the root");
+    Graph mean = token_graph({}, gui::NodeType::GlobalAvgPool, pool);
+    for (auto& node : mean.nodes)
+        if (node.id == pool) node.parameters.erase("statistics");  // a graph saved before the parameter
+    Check(Contains(PyTorchOf(mean), "x = x.mean(dim=1)  # over time"), "a Global Avg Pool saved without statistics is the mean");
+
+    cyxwiz::CodeExportOptions tokens;
+    tokens.timestamp = false;
+    tokens.token_pad_id = 0;
+    tokens.packed_layer_nodes = {pool};
+    const std::string packed =
+        cyxwiz::ExportGraphCode(statistics.nodes, statistics.links, cyxwiz::CodeFramework::PyTorch, tokens).code;
+    Check(Contains(packed, "lengths = ((x if x.dim() == 2 else x[..., 0]) != 0).sum(dim=1).clamp(min=1).cpu()") &&
+              Contains(packed, "valid = (torch.arange(x.size(1), device=x.device)[None, :] < lengths.to(x.device)[:, None])[..., None]") &&
+              Contains(packed, "count = lengths.to(x.device).clamp(1, x.size(1))[:, None].to(x.dtype)") &&
+              Contains(packed, "mean = torch.where(valid, x, 0.0).sum(dim=1) / count") &&
+              Contains(packed, "x = torch.cat([mean, torch.sqrt(torch.where(valid, x - mean[:, None, :], 0.0).pow(2).sum(dim=1) / count + 1e-5)], dim=1)") &&
+              Contains(packed, "    def forward(self, x):"),
+          "padded token rows: mean + std over each row's own tokens, the lengths counted from the ids");
+    int max_pool = 0;
+    const Graph maximum = token_graph({}, gui::NodeType::GlobalMaxPool, max_pool);
+    tokens.packed_layer_nodes = {max_pool};
+    Check(Contains(cyxwiz::ExportGraphCode(maximum.nodes, maximum.links, cyxwiz::CodeFramework::PyTorch, tokens).code,
+                   "x = torch.where(valid, x, float('-inf')).max(dim=1).values"),
+          "padded token rows: the max over each row's own tokens, a pad never wins");
+
+    // Whole audio clips: the features reach the model as [batch, frames,
+    // bins], and the batch carries each clip's frames.
+    Graph audio;
+    const int clips = audio.Add(gui::NodeType::DataInput, "Clips", {{"file_category", "audio"}});
+    const int mfcc = audio.Add(gui::NodeType::MFCC, "MFCC", {{"n_mfcc", "13"}});
+    const int scale = audio.Add(gui::NodeType::Normalize, "Scale", {{"statistics", "per_bin"}});
+    const int clip_pool = audio.Add(gui::NodeType::GlobalAvgPool, "Clip pool", {{"statistics", "mean"}});
+    const int digits = audio.Add(gui::NodeType::Dense, "Digits", {{"units", "10"}});
+    audio.Connect(clips, mfcc);
+    audio.Connect(mfcc, scale);
+    audio.Connect(scale, clip_pool);
+    audio.Connect(clip_pool, digits);
+    Check(Contains(PyTorchOf(audio), "x = x.mean(dim=1)  # over time"),
+          "a pool after an MFCC and a Normalize pools the frames");
+    cyxwiz::CodeExportOptions whole;
+    whole.timestamp = false;
+    whole.lengths_argument = true;
+    whole.packed_layer_nodes = {clip_pool};
+    const std::string whole_code = cyxwiz::ExportGraphCode(audio.nodes, audio.links, cyxwiz::CodeFramework::PyTorch, whole).code;
+    Check(Contains(whole_code, "    def forward(self, x, lengths=None):") &&
+              Contains(whole_code, "lengths = torch.full((x.size(0),), steps, dtype=torch.long) if lengths is None else lengths.cpu()") &&
+              Contains(whole_code, "x = torch.where(valid, x, 0.0).sum(dim=1) / count") && !Contains(whole_code, "!= 0).sum"),
+          "whole clips: the forward takes each clip's frames (None: every frame is real) and pools its own frames");
+
+    Graph image;
+    const int pixels = image.Add(gui::NodeType::DataInput, "Pixels", {{"shape", "[8, 8, 3]"}});
+    const int conv = image.Add(gui::NodeType::Conv2D, "Conv", {{"filters", "4"}, {"padding", "same"}});
+    const int stats = image.Add(gui::NodeType::GlobalAvgPool, "Stats", {{"statistics", "mean_std"}});
+    const int head = image.Add(gui::NodeType::Dense, "Head", {{"units", "2"}});
+    image.Connect(pixels, conv);
+    image.Connect(conv, stats);
+    image.Connect(stats, head);
+    const std::string image_code = PyTorchOf(image);
+    Check(Contains(image_code, "raise ValueError('Stats: mean + std statistics pool a sequence over time, not a feature map") &&
+              !Contains(image_code, "AdaptiveAvgPool2d(1)"),
+          "mean + std on a feature map is refused, by name, not written as a mean");
+}
+
 void CheckSplitAndChainOnlyExports() {
     Graph g;
     const int data = g.Add(gui::NodeType::DataInput, "Data", {{"shape", "[8]"}});
@@ -815,6 +900,7 @@ int main() {
         CheckBranchesAndImages();
         CheckWidthsAndNoModel();
         CheckPoolsAndUnwrittenLayers();
+        CheckSequencePools();
         CheckSplitAndChainOnlyExports();
         CheckLeftOutActivation();
         CheckCyxTransformerDecoder();

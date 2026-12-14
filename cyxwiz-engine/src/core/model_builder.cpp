@@ -17,6 +17,7 @@
 #include "spatial_sequential_head.h"
 #include "sequence_conv_section.h"
 #include "sequence_length_readers.h"
+#include "sequence_pool_layers.h"
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cctype>
@@ -1752,17 +1753,30 @@ bool BuildSequential(
 
             // A global pool ends the spatial or sequence section like Flatten:
             // one value per channel, [N,C] rows (torch adaptive_avg/max_pool + flatten).
+            // Over a sequence's steps it pools each row's own steps
+            // (sequence_pool_layers.h); Global Avg Pool's mean + std
+            // statistics give [N,2C].
             case gui::NodeType::GlobalAvgPool:
             case gui::NodeType::GlobalMaxPool: {
                 const bool average = layer_cfg.type == gui::NodeType::GlobalAvgPool;
-                if (sequence_section && sequence_section->close_index == i) {
+                const SequencePoolStatistic statistic = GlobalPoolStatistic(layer_cfg.type, layer_cfg.parameters);
+                const size_t widths = statistic == SequencePoolStatistic::MeanStd ? 2 : 1;
+                if (PoolsSequenceSteps(config, i)) {
+                    model.Add<SequencePoolModule>(statistic, SequenceTimeAxis::BatchFirst, kSequencePoolStdEpsilon);
+                    current_input_size =
+                        widths * (layer_cfg.input_shape.empty() ? current_input_size : layer_cfg.input_shape.back());
+                } else if (sequence_section && sequence_section->close_index == i &&
+                           statistic == SequencePoolStatistic::MeanStd) {
+                    model.Add<SequencePoolModule>(statistic, SequenceTimeAxis::TimeFirst, kSequencePoolStdEpsilon);
+                    current_input_size = sequence_section->features;
+                } else if (sequence_section && sequence_section->close_index == i) {
                     if (average) {
                         model.Add<SequenceGlobalAvgPoolModule>();
                     } else {
                         model.Add<SequenceGlobalMaxPoolModule>();
                     }
                     current_input_size = sequence_section->features;
-                } else if (spatial_head && spatial_head->flatten_index == i) {
+                } else if (spatial_head && spatial_head->flatten_index == i && widths == 1) {
                     if (average) {
                         model.Add<GlobalAvgPool2DModule>();
                     } else {
@@ -1772,7 +1786,8 @@ bool BuildSequential(
                 } else {
                     throw std::runtime_error(
                         std::string(average ? "Global Avg Pool" : "Global Max Pool") + " at index " +
-                        std::to_string(i) + " needs an [H,W,C] or [L,C] sample before it");
+                        std::to_string(i) + " needs an [H,W,C] or [L,C] sample or a sequence's steps before it" +
+                        (widths == 2 ? " (mean + std: a sequence's steps or a Conv1D's output)" : ""));
                 }
                 CYXWIZ_BUILDER_INFO("  [{}] {} -> [N,{}]", i,
                                     model.GetModule(model.Size() - 1)->GetName(), current_input_size);

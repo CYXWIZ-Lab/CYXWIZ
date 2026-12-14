@@ -231,6 +231,9 @@ int main() {
         root / "audio" / "test_04_spectrogram.cyxgraph",
         root / "audio" / "test_05_audio_augmentation.cyxgraph",
         root / "audio" / "test_06_high_resolution_mel.cyxgraph",
+        // Whole clips -> MFCC -> Normalize -> Global Avg Pool (mean + std)
+        // -> Dense (TOFIX251 251.10a).
+        root / "audio" / "test_07_mfcc_statistics_pooling.cyxgraph",
         root / "drone_sound_detector.cyxgraph",
         // The five starters the empty canvas and the start page offer
         // (gui/starter_graphs.cpp); each trains on a sample in examples/datasets.
@@ -273,6 +276,7 @@ int main() {
     const fs::path repo = FindRepoRoot();
     for (const char* starter : {"cats_dogs_classifier.cyxgraph", "mnist_mlp.cyxgraph",
                                 "review_sentiment_classifier.cyxgraph", "speech_command_classifier.cyxgraph",
+                                "audio/test_07_mfcc_statistics_pooling.cyxgraph",
                                 "timeseries/airline_passengers_dense.cyxgraph"}) {
         std::ifstream in(root / starter);
         const json document = json::parse(in);

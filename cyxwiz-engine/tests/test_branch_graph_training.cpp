@@ -14,6 +14,7 @@
 #include "../src/core/model_exporter.h"
 #include "../src/core/model_importer.h"
 #include "../src/core/sequence_length_readers.h"
+#include "../src/core/sequence_pool_layers.h"
 #include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/feature_importance.h>
 #include "route_qualification_test_fixture.h"
@@ -807,6 +808,112 @@ void CheckBranchedGraphReadsLengths() {
     std::cout << "  padded token rows through branches read their lengths\n";
 }
 
+// Global Avg / Max Pool over padded token rows (TOFIX251 251.10a): Embedding
+// -> the pool -> Dense, and two recurrent branches merged by Add -> the pool
+// -> Dense. The pool reads each row's length (a padded row gives what it
+// gives alone), mean + std gives the Dense twice the features (compiled
+// shapes and the built model), and the reader flags pair with the built
+// reader modules. Before, a global pool on a sequence was refused.
+void CheckPooledTokenRows() {
+    const auto graph_with = [](const std::map<std::string, std::string>& pool, gui::NodeType pool_type, bool branched) {
+        Graph g;
+        gui::MLNode data;
+        data.id = 1;
+        data.type = gui::NodeType::DataInput;
+        data.name = "Tokens";
+        data.outputs = {Pin(111, gui::PinType::Tensor, "Data", false), Pin(112, gui::PinType::Labels, "Labels", false)};
+        data.parameters = {{"dataset_name", "pooled_tokens"}, {"shape", "[6]"}};
+        gui::MLNode loss = Node(9, gui::NodeType::MSELoss, "MSE", 0, 0);
+        loss.inputs = {Pin(901, gui::PinType::Tensor, "Predictions", true), Pin(902, gui::PinType::Labels, "Targets", true)};
+        loss.outputs = {Pin(911, gui::PinType::Loss, "Loss", false)};
+        gui::MLNode sgd = Node(10, gui::NodeType::SGD, "SGD", 0, 0);
+        sgd.inputs = {Pin(1001, gui::PinType::Loss, "Loss", true)};
+        g.nodes = {data, Node(3, gui::NodeType::Embedding, "Embed", 1, 1, {{"num_embeddings", "20"}, {"embedding_dim", "4"}}),
+                   Node(7, pool_type, "Pool", 1, 1, pool), Node(8, gui::NodeType::Dense, "Head", 1, 1, {{"units", "2"}}),
+                   loss, sgd};
+        if (branched) {
+            g.nodes.push_back(Node(4, gui::NodeType::LSTM, "Recurrent branch", 1, 1,
+                                   {{"hidden_size", "4"}, {"num_layers", "1"}, {"return_sequences", "true"}}));
+            g.nodes.push_back(Node(5, gui::NodeType::GRU, "Second branch", 1, 1,
+                                   {{"hidden_size", "4"}, {"num_layers", "1"}, {"return_sequences", "true"}}));
+            g.nodes.push_back(Node(6, gui::NodeType::Add, "Merge", 2, 1));
+            g.links = {Link(1, 0, 3, 0), Link(3, 0, 4, 0), Link(3, 0, 5, 0), Link(4, 0, 6, 0), Link(5, 0, 6, 1),
+                       Link(6, 0, 7, 0)};
+        } else {
+            g.links = {Link(1, 0, 3, 0), Link(3, 0, 7, 0)};
+        }
+        g.links.push_back(Link(7, 0, 8, 0));
+        g.links.push_back(Link(8, 0, 9, 0));
+        g.links.push_back(Link(9, 0, 10, 0));
+        gui::NodeLink labels;
+        labels.id = 991; labels.from_node = 1; labels.from_pin = 112; labels.to_node = 9; labels.to_pin = 902;
+        g.links.push_back(labels);
+        return g;
+    };
+    struct Variant {
+        const char* name;
+        gui::NodeType type;
+        std::map<std::string, std::string> pool;
+        bool branched;
+        size_t width;  // what the Dense reads
+    };
+    const std::vector<Variant> variants = {
+        {"Embedding -> Global Avg Pool (mean)", gui::NodeType::GlobalAvgPool, {{"statistics", "mean"}}, false, 4},
+        {"Embedding -> Global Max Pool", gui::NodeType::GlobalMaxPool, {}, false, 4},
+        {"Embedding -> Global Avg Pool (mean + std)", gui::NodeType::GlobalAvgPool, {{"statistics", "mean_std"}}, false, 8},
+        {"two recurrent branches -> Add -> Global Avg Pool (mean + std)", gui::NodeType::GlobalAvgPool,
+         {{"statistics", "mean_std"}}, true, 8},
+        {"two recurrent branches -> Add -> Global Max Pool", gui::NodeType::GlobalMaxPool, {}, true, 4},
+    };
+    for (const auto& v : variants) {
+        const Graph g = graph_with(v.pool, v.type, v.branched);
+        cyxwiz::GraphCompiler compiler;
+        auto config = compiler.Compile(g.nodes, g.links, true);
+        if (!config.is_valid) PrintIssues(config);
+        Check(config.is_valid, std::string(v.name) + ": compiles");
+        if (!config.is_valid) continue;
+        config.token_padding = cyxwiz::TokenPadding{0};
+        const auto& pool = LayerNamed(config, "Pool");
+        const auto& head = LayerNamed(config, "Head");
+        Check(pool.output_shape == std::vector<size_t>{v.width} && head.input_shape == std::vector<size_t>{v.width},
+              std::string(v.name) + ": the pool gives " + ShapeText(pool.output_shape) + " and the Dense reads " +
+                  ShapeText(head.input_shape) + ", expected [" + std::to_string(v.width) + "]");
+        const auto reads = cyxwiz::LayersReadingSequenceLengths(config);
+        size_t pool_index = 0;
+        for (size_t i = 0; i < config.layers.size(); ++i)
+            if (config.layers[i].name == "Pool") pool_index = i;
+        Check(cyxwiz::PoolsSequenceSteps(config, pool_index) && reads.at(pool_index),
+              std::string(v.name) + ": the pool pools the steps and reads the lengths");
+        auto built = cyxwiz::BuildExecutableFromConfig(config);
+        Check(built.ok(), std::string(v.name) + ": builds: " + built.error_message);
+        if (!built.ok()) continue;
+        cyxwiz::IExecutableModel& model = *built.model;
+        size_t reader_modules = 0;
+        for (size_t m = 0; m < model.LayerCount(); ++m)
+            if (dynamic_cast<cyxwiz::SequenceLengthReader*>(model.LayerModule(m))) ++reader_modules;
+        Check(model.ReadsSequenceLengths() && reader_modules == cyxwiz::SequenceLengthReaderFlags(config).size(),
+              std::string(v.name) + ": one flag per reader module (" + std::to_string(reader_modules) + "), routed");
+        model.SetTraining(false);
+        const std::vector<float> ids = {5, 7, 9, 0, 0, 0, 3, 4, 5, 6, 7, 8};
+        const std::vector<int32_t> lengths = {3, 6};
+        model.SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(
+            cyxwiz::Tensor({2}, lengths.data(), cyxwiz::DataType::Int32), 6));
+        const cyxwiz::Tensor padded = model.Forward(cyxwiz::Tensor({2, 6}, ids.data()));
+        const float* y = padded.ReadData<float>();
+        for (size_t row = 0; row < 2; ++row) {
+            const size_t steps = static_cast<size_t>(lengths[row]);
+            const std::vector<float> alone_ids(ids.begin() + row * 6, ids.begin() + row * 6 + steps);
+            const cyxwiz::Tensor alone = model.Forward(cyxwiz::Tensor({1, steps}, alone_ids.data()));
+            const float* a = alone.ReadData<float>();
+            double worst = 0.0;
+            for (size_t j = 0; j < 2; ++j) worst = (std::max)(worst, std::abs(static_cast<double>(y[row * 2 + j]) - a[j]));
+            Check(worst <= 1e-5, std::string(v.name) + ": row " + std::to_string(row) + " (" + std::to_string(steps) +
+                                     " tokens) gives what it gives alone (worst " + std::to_string(worst) + ")");
+        }
+    }
+    std::cout << "  global pools over padded token rows read their lengths\n";
+}
+
 void RunCase(const json& c) {
     const std::string name = c.at("name").get<std::string>();
     const auto graph = BuildGraph(c);
@@ -1002,6 +1109,11 @@ int main(int, char** argv) {
         CheckBranchedGraphReadsLengths();
     } catch (const std::exception& e) {
         Check(false, std::string("padded token rows through branches threw: ") + e.what());
+    }
+    try {
+        CheckPooledTokenRows();
+    } catch (const std::exception& e) {
+        Check(false, std::string("global pools over padded token rows threw: ") + e.what());
     }
     try {
         CheckGraphTrainingKeepsBestCheckpoint();

@@ -28,6 +28,7 @@
 #include "spatial_sequential_head.h"
 #include "audio_features.h"
 #include "sequence_length_readers.h"
+#include "sequence_pool_layers.h"
 #include "sequence_conv_section.h"
 #include "arrow_dataset.h"
 #include "parquet_backed_dataset.h"
@@ -2093,13 +2094,15 @@ bool IsAudioFeatureNode(gui::NodeType type) {
 // clip's own frames end at its length. Along the layers that keep the frames
 // (sequence_length_readers.h) the recurrent and attention layers read the
 // lengths; the first layer that ends or changes the frames decides: LSTM, GRU
-// and RNN end them at each clip's last real frame; a convolution or a pool
-// over time reads the padding as silence (a warning); a layer whose size
-// follows the number of frames (Flatten, Reshape, Conv2D ...) cannot take
-// batches of different lengths (an error).
+// and RNN end them at each clip's last real frame, and Global Avg / Max Pool
+// pools each clip's own frames (sequence_pool_layers.h); a convolution reads
+// the padding as silence (a warning); a layer whose size follows the number
+// of frames (Flatten, Reshape, Conv2D ...) cannot take batches of different
+// lengths (an error).
 void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_t>& features, bool branched) {
     // A branched graph: the layers that read the features themselves.
-    for (const auto& layer : config.layers) {
+    for (size_t index = 0; index < config.layers.size(); ++index) {
+        const auto& layer = config.layers[index];
         if (branched && layer.input_shape != features) continue;
         if (KeepsSequenceAxis(layer.type, layer.parameters)) continue;
         switch (layer.type) {
@@ -2107,20 +2110,24 @@ void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_
             case gui::NodeType::GRU:
             case gui::NodeType::RNN:
                 break;
-            case gui::NodeType::Conv1D:
             case gui::NodeType::GlobalAvgPool:
             case gui::NodeType::GlobalMaxPool:
+                if (PoolsSequenceSteps(config, index)) break;
+                [[fallthrough]];
+            case gui::NodeType::Conv1D:
             case gui::NodeType::AdaptiveAvgPool:
                 AddIssue(config, IssueLevel::Warning,
                          "'" + layer.name + "' reads the padding after each shorter clip as frames of silence (zeros): "
-                         "with Whole clip on the Data Input, only LSTM, GRU, RNN and the attention layers skip it",
+                         "with Whole clip on the Data Input, only LSTM, GRU, RNN, the attention layers and Global "
+                         "Avg / Max Pool on the frames skip it",
                          layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
                 break;
             default:
                 AddIssue(config, IssueLevel::Error,
                          "'" + layer.name + "' needs every clip to have the same number of frames, and Whole clip on "
                          "the Data Input gives each batch the length of its longest clip: choose Head, Centre or "
-                         "Random there, or end the frames first with an LSTM, GRU or RNN (return sequences off)",
+                         "Random there, or end the frames first with an LSTM, GRU or RNN (return sequences off) or "
+                         "a Global Avg / Max Pool",
                          layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
                 break;
         }
@@ -6837,10 +6844,19 @@ TrainingConfiguration GraphCompiler::Compile(
         }
     }
     if (!config.HasErrors()) {
-        // A global pool only ends a spatial ([H,W,C]) or sequence ([L,C]) section.
+        // A global pool ends a spatial ([H,W,C]) or Conv1D ([L,C]) section,
+        // or pools a sequence's steps (sequence_pool_layers.h).
         for (size_t i = 0; i < config.layers.size(); ++i) {
             const auto& layer = config.layers[i];
             if (!spatial::IsGlobalPoolLayer(layer.type)) continue;
+            try {
+                GlobalPoolStatistic(layer.type, layer.parameters);
+            } catch (const std::invalid_argument& error) {
+                AddIssue(config, IssueLevel::Error, layer.name + ": " + error.what(), layer.node_id, layer.name,
+                         errors::Compiler::InvalidParameter);
+                continue;
+            }
+            if (PoolsSequenceSteps(config, i)) continue;
             if (sequence_section && sequence_section->close_index == i) continue;
             const bool after_spatial =
                 i == 0 ? UsesSpatialSequentialInput(config)
@@ -6848,8 +6864,10 @@ TrainingConfiguration GraphCompiler::Compile(
                              spatial::IsShapePreservingLayer(config.layers[i - 1].type);
             if (!UsesSpatialSequentialInput(config) || !after_spatial) {
                 AddIssue(config, IssueLevel::Error,
-                         layer.name + " pools each channel of an [H,W,C] or [L,C] sample: place it after a "
-                         "convolution, pooling or normalisation layer (and their activations), before Dense",
+                         layer.name + " pools each channel of an [H,W,C] or [L,C] sample, or each feature of a "
+                         "sequence over its steps: place it after a convolution, pooling or normalisation layer "
+                         "(and their activations), or on audio features, an Embedding, a recurrent layer that "
+                         "returns its sequences, an attention or Transformer layer, before Dense",
                          layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
             }
         }
@@ -8450,14 +8468,17 @@ std::vector<size_t> GraphCompiler::InferOutputShape(
             break;
 
         case gui::NodeType::GlobalMaxPool:
-        case gui::NodeType::GlobalAvgPool:
-            // Global pooling: [H, W, C] -> [C]
+        case gui::NodeType::GlobalAvgPool: {
+            // Global pooling: [H, W, C] -> [C]; a sequence's [steps, F] -> [F]
+            // ([2F] for the mean + std statistics: the means, then the stds).
+            const size_t widths = GivesMeanAndStd(layer.type, layer.parameters) ? 2 : 1;
             if (input_shape.size() >= 3) {
-                output_shape = {input_shape[2]};  // Just channels remain
+                output_shape = {widths * input_shape[2]};  // Just channels remain
             } else if (!input_shape.empty()) {
-                output_shape = {input_shape.back()};
+                output_shape = {widths * input_shape.back()};
             }
             break;
+        }
 
         case gui::NodeType::Flatten:
             // Flatten: [H, W, C] -> [H*W*C]

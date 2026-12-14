@@ -188,6 +188,56 @@ void TestWhatItDoes() {
     augment.parameters = {{"gain_probability", "2"}};
     Check(view::WhatItDoes(augment, nullptr).empty(), "a setting out of range shows no rows (the setting says why)");
 
+    // Global Avg / Max Pool (TOFIX251 251.10a): what it pools, and whether it
+    // reads each row's length, from the compiled graph.
+    gui::MLNode pool;
+    pool.id = 7;
+    pool.type = gui::NodeType::GlobalAvgPool;
+    pool.parameters = {{"statistics", "mean_std"}};
+    Check(Has(value(view::WhatItDoes(pool, nullptr), "Sequence lengths"), "Known when the graph compiles"),
+          "a pool before the graph compiles: its lengths are known then");
+    cyxwiz::TrainingConfiguration frames;
+    frames.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
+    frames.audio_preprocessing = Mel();
+    frames.audio_preprocessing.clip_mode = cyxwiz::AudioClipMode::Whole;
+    frames.input_shape = {20, 13};
+    cyxwiz::CompiledLayer pooled;
+    pooled.node_id = 7;
+    pooled.type = gui::NodeType::GlobalAvgPool;
+    pooled.parameters = pool.parameters;
+    pooled.input_shape = {20, 13};
+    pooled.output_shape = {26};
+    frames.layers = {pooled};
+    const auto pool_rows = view::WhatItDoes(pool, &frames);
+    Check(Has(value(pool_rows, "Computes"), "over the sequence's steps") &&
+              Has(value(pool_rows, "Computes"), "sqrt(variance + 1e-5)") &&
+              Has(value(pool_rows, "Gives"), "[26] per sample: the means, then the stds") &&
+              Has(value(pool_rows, "Sequence lengths"), "Read: each row is pooled over its own steps (each clip's own frames)") &&
+              Has(value(pool_rows, "Matches"), "var(unbiased=False) + 1e-5"),
+          "mean + std over whole clips: " + value(pool_rows, "Sequence lengths"));
+    frames.audio_preprocessing.clip_mode = cyxwiz::AudioClipMode::Head;
+    Check(Has(value(view::WhatItDoes(pool, &frames), "Sequence lengths"), "Not needed: every row has the same steps"),
+          "clips of one length: the lengths are not needed");
+    cyxwiz::TrainingConfiguration image;
+    image.preprocessing_domain = cyxwiz::PreprocessingDomain::Image;
+    image.input_shape = {8, 8, 3};
+    cyxwiz::CompiledLayer conv;
+    conv.node_id = 6;
+    conv.type = gui::NodeType::Conv2D;
+    cyxwiz::CompiledLayer map_pool;
+    map_pool.node_id = 8;
+    map_pool.type = gui::NodeType::GlobalMaxPool;
+    map_pool.input_shape = {8, 8, 4};
+    map_pool.output_shape = {4};
+    image.layers = {conv, map_pool};
+    gui::MLNode max_pool;
+    max_pool.id = 8;
+    max_pool.type = gui::NodeType::GlobalMaxPool;
+    const auto map_rows = view::WhatItDoes(max_pool, &image);
+    Check(Has(value(map_rows, "Sequence lengths"), "Not used: a feature map has no steps") &&
+              Has(value(map_rows, "Computes"), "maximum over the feature map's height and width"),
+          "a pool on a feature map: " + value(map_rows, "Computes"));
+
     gui::MLNode dense;
     dense.type = gui::NodeType::Dense;
     Check(view::WhatItDoes(dense, nullptr).empty(), "another node has no rows");

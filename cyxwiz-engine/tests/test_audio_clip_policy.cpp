@@ -13,7 +13,10 @@
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/audio_features.h"
 #include "../src/core/audio_preparation.h"
+#include "../src/core/model_builder.h"
 #include "../src/core/sequence_length_readers.h"
+#include "../src/core/sequence_pool_layers.h"
+#include <cyxwiz/sequence_lengths.h>
 #include "../src/gui/loaders/data_loader.h"
 
 #include <algorithm>
@@ -319,6 +322,81 @@ void TestWholeCompile(const fs::path& root) {
           "with a length cap the LSTM reads every frame of the cap");
 }
 
+// Whole clips pooled over time (TOFIX251 251.10a): features -> Global Avg
+// Pool (mean, or mean + std) or Global Max Pool -> Dense compiles with no
+// warning, the pool reads each clip's frames, mean + std gives the Dense
+// twice the bins, and each clip of a padded batch gives what it gives alone
+// (its own frames only). Fail-first: before, a global pool on the frames was
+// refused, and a pool that read the padding would give another value.
+void TestWholePooling(const fs::path& root) {
+    std::cout << "whole clips pooled over their own frames\n";
+    const Entry entry = WriteVaried(root / "whole_pooled", AudioClipMode::Whole);
+    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("clip_whole_pooled", entry);
+    const auto warnings = [](const cyxwiz::TrainingConfiguration& config) {
+        std::string text;
+        for (const auto& issue : config.issues)
+            if (issue.level == cyxwiz::IssueLevel::Warning && Has(issue.message, "Whole clip")) text += issue.message;
+        return text;
+    };
+    struct Variant {
+        const char* name;
+        T type;
+        Params params;
+        size_t widths;
+    };
+    const std::vector<Variant> variants = {{"Global Avg Pool (mean)", T::GlobalAvgPool, {{"statistics", "mean"}}, 1},
+                                           {"Global Max Pool", T::GlobalMaxPool, {}, 1},
+                                           {"Global Avg Pool (mean + std)", T::GlobalAvgPool, {{"statistics", "mean_std"}}, 2}};
+    for (const auto& v : variants) {
+        const std::string name = v.name;
+        const auto config = Compile(AudioGraph("clip_whole_pooled", {{v.type, v.params}, {T::Dense, {{"units", "2"}}}}));
+        Check(config.is_valid && warnings(config).empty(),
+              name + " -> Dense on whole clips compiles with no warning (" + ErrorsOf(config) + warnings(config) + ")");
+        if (!config.is_valid) continue;
+        const size_t bins = config.input_shape.at(1);
+        const auto reads = cyxwiz::LayersReadingSequenceLengths(config);
+        Check(cyxwiz::PoolsSequenceSteps(config, 0) && !reads.empty() && reads.front(),
+              name + ": pools the frames and reads each clip's frames");
+        Check(config.layers[0].output_shape == std::vector<size_t>{v.widths * bins} &&
+                  config.layers[1].input_shape == std::vector<size_t>{v.widths * bins},
+              name + ": the Dense reads " + std::to_string(v.widths) + " x " + std::to_string(bins) + " values");
+        auto built = cyxwiz::BuildExecutableFromConfig(config);
+        Check(built.ok(), name + ": builds (" + built.error_message + ")");
+        if (!built.ok()) continue;
+        cyxwiz::IExecutableModel& model = *built.model;
+        model.SetTraining(false);
+        auto batcher = cyxwiz::MakeAudioTrainingBatcher(entry, config, 4, cyxwiz::AudioTrainingSplit(config));
+        batcher->SetPhase(cyxwiz::BatcherPhase::Train);
+        batcher->BeginEpoch(3);
+        double worst = 0.0;
+        size_t compared = 0, shorter = 0;
+        while (!batcher->IsEpochComplete()) {
+            const cyxwiz::Batch b = batcher->GetNextBatch();
+            if (b.size == 0) break;
+            const auto own = Lengths(b);
+            const size_t frames = b.data.Shape()[1];
+            model.SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(b.lengths, frames));
+            const auto pooled = Values(model.Forward(b.data));
+            const auto data = Values(b.data);
+            for (size_t i = 0; i < b.size; ++i) {
+                const size_t n = static_cast<size_t>(own.at(i));
+                shorter += n < frames ? 1 : 0;
+                const std::vector<float> clip(data.begin() + static_cast<std::ptrdiff_t>(i * frames * bins),
+                                              data.begin() + static_cast<std::ptrdiff_t>((i * frames + n) * bins));
+                const auto alone = Values(model.Forward(cyxwiz::Tensor({1, n, bins}, clip.data())));
+                for (size_t j = 0; j < alone.size(); ++j)
+                    worst = std::max(worst, std::fabs(static_cast<double>(pooled.at(i * alone.size() + j)) - alone[j]));
+                ++compared;
+            }
+        }
+        std::printf("    %-30s %zu clips (%zu padded), worst %.2e\n", name.c_str(), compared, shorter, worst);
+        Check(compared > 0 && shorter > 0 && worst <= 1e-5,
+              name + ": each clip of a padded batch gives what it gives alone (" + std::to_string(shorter) +
+                  " padded clips)");
+    }
+    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_whole_pooled");
+}
+
 void TestWholeTrains(const fs::path& root) {
     std::cout << "a whole-clip run trains\n";
     const Entry entry = WriteVaried(root / "whole_train", AudioClipMode::Whole);
@@ -377,6 +455,7 @@ int main() {
         TestRandomReplays(root);
         TestWholeBatches(root);
         TestWholeCompile(root);
+        TestWholePooling(root);
         TestWholeTrains(root);
         TestRecordedByName();
         cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_features");

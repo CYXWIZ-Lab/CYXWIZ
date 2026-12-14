@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 related:
   - ../../main-window/data-input-formats.md
   - ../data-studio/split-images-and-audio.md
@@ -96,6 +96,11 @@ A clip reaches the model as `[frames, bins]`, one frame after another, with
 - **LSTM**, **GRU**, **RNN** or a **Transformer Encoder**: one frame per step.
   A Transformer Encoder's `d_model` is the number of bins.
 - **Conv1D**: along the frames, with a channel for each bin.
+- **Global Avg Pool** or **Global Max Pool**, then **Dense**: each bin's mean
+  or maximum over the clip's frames, one row of `bins` values whatever the
+  clip's length. With **Statistics** set to **Mean + std**, Global Avg Pool
+  gives each bin's mean, then its standard deviation: `2 x bins` values
+  (statistics pooling, as in x-vector speaker models).
 - **Reshape** to `frames,bins,1`, then **Conv2D**: the features as a picture.
 
 **Compile** shows the size under **input per sample** once the recordings are
@@ -126,12 +131,20 @@ and the first layers decide what that means:
 | **LSTM**, **GRU**, **RNN** | Each clip stops at its own last frame (the lengths are given to the layer). |
 | **Multi-Head Attention**, **Transformer Encoder** | The padding frames are masked out. |
 | **Normalize** | Its statistics leave the padding out. |
-| **Dense**, **Layer Norm**, **Dropout**, activations | Frame by frame: they keep the frames, and the next layer decides. |
-| **Conv1D**, global pooling | Allowed, with a warning: they read the padding after a shorter clip as silence. |
+| **Global Avg Pool**, **Global Max Pool** | Each clip is pooled over its own frames: the mean divides by the clip's frames, the maximum never comes from the padding. |
+| **Time Distributed**, **Layer Norm**, **Dropout**, activations | Frame by frame: they keep the frames, and the next layer decides. |
+| **Conv1D** | Allowed, with a warning: it reads the padding after a shorter clip as silence, and so does a global pool after it. |
 | **Flatten**, **Reshape**, **Conv2D** | Refused: they need every clip to have the same number of frames. Use **Head**, **Centre** or **Random**. |
 
-Code export does not compute audio features, and exported code does not pass
-the lengths: an exported model of a Whole clip run reads the padding.
+Code export does not compute audio features. The exported model of a Whole
+clip run takes each clip's frames as `forward(x, lengths=None)` and gives them
+to the layers that read them (global pools, LSTM, GRU, RNN); without
+`lengths`, every frame is read.
+
+The example `examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`
+trains a Dense network on whole spoken digits this way: **MFCC**,
+**Normalize** per bin, **Global Avg Pool** with **Mean + std**, then
+**Dense**.
 
 ## Scale the features
 

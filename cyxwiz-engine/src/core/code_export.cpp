@@ -4,6 +4,7 @@
 
 #include "activation_codegen_contract.h"
 #include "extension_node_metadata.h"
+#include "global_pool_statistics.h"
 #include "graph_compiler.h"
 #include "loss_node_types.h"
 #include "node_metadata_registry.h"
@@ -280,7 +281,34 @@ bool IsLayerCategoryNode(NodeType type) {
 bool KeepsLayout(NodeType type) {
     return spatial::IsShapePreservingLayer(type) || type == NodeType::BatchNorm || type == NodeType::LayerNorm ||
            type == NodeType::Dropout || type == NodeType::Identity || type == NodeType::Add ||
-           type == NodeType::Concatenate || type == NodeType::Multiply || type == NodeType::Average;
+           type == NodeType::Concatenate || type == NodeType::Multiply || type == NodeType::Average ||
+           type == NodeType::Normalize || type == NodeType::AudioAugmentation;
+}
+
+// A Global Avg / Max Pool over a sequence's steps, [batch, steps, features]
+// -> [batch, F] ([batch, 2F] for mean + std), as the Engine's
+// SequencePoolModule: with `masked`, over each row's own steps (`lengths`),
+// the padding never read; the maximum's gradient goes to the first step
+// holding it (max(dim), not amax, which splits a tie).
+std::string SequencePoolLines(const MLNode& node, bool masked) {
+    const SequencePoolStatistic statistic = GlobalPoolStatisticOr(node.type, node.parameters);
+    const std::string eps = kSequencePoolStdEpsilonText;
+    if (!masked) {
+        if (statistic == SequencePoolStatistic::Max) return "        x = x.max(dim=1).values  # over time\n";
+        if (statistic == SequencePoolStatistic::Mean) return "        x = x.mean(dim=1)  # over time\n";
+        return "        x = torch.cat([x.mean(dim=1), torch.sqrt(x.var(dim=1, unbiased=False) + " + eps +
+               ")], dim=1)  # over time: the means, then the stds\n";
+    }
+    std::string code =
+        "        valid = (torch.arange(x.size(1), device=x.device)[None, :] < lengths.to(x.device)[:, None])[..., None]"
+        "  # each row's own steps\n";
+    if (statistic == SequencePoolStatistic::Max)
+        return code + "        x = torch.where(valid, x, float('-inf')).max(dim=1).values\n";
+    code += "        count = lengths.to(x.device).clamp(1, x.size(1))[:, None].to(x.dtype)\n";
+    if (statistic == SequencePoolStatistic::Mean) return code + "        x = torch.where(valid, x, 0.0).sum(dim=1) / count\n";
+    return code + "        mean = torch.where(valid, x, 0.0).sum(dim=1) / count\n"
+                  "        x = torch.cat([mean, torch.sqrt(torch.where(valid, x - mean[:, None, :], 0.0).pow(2).sum(dim=1) / "
+                  "count + " + eps + ")], dim=1)  # the means, then the stds\n";
 }
 
 // A node the model's forward runs: not the loss, the Output, an optimizer, a
@@ -1290,19 +1318,31 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     };
 
     // Forward pass
-    code += "    def forward(self, x):\n";
+    const bool lengths_argument = options_.lengths_argument && !options_.token_pad_id &&
+                                  !options_.packed_layer_nodes.empty();
+    code += lengths_argument ? "    def forward(self, x, lengths=None):\n" : "    def forward(self, x):\n";
     // Rows padded at the end whose recurrent layers read each row's length
     const auto packed = [&](int id) {
-        return options_.token_pad_id &&
+        return (options_.token_pad_id || lengths_argument) &&
                std::find(options_.packed_layer_nodes.begin(), options_.packed_layer_nodes.end(), id) !=
                    options_.packed_layer_nodes.end();
     };
-    if (options_.token_pad_id && !options_.packed_layer_nodes.empty()) {
-        const std::string pad = std::to_string(*options_.token_pad_id);
-        code += "        # Each row's real tokens: the rows are padded at the end with " + pad +
-                " (the Engine reads the same lengths)\n";
-        code += "        lengths = ((x if x.dim() == 2 else x[..., 0]) != " + pad + ").sum(dim=1).clamp(min=1).cpu()\n";
+    if (lengths_argument) {
+        code += "        # Each row's own steps: the rows are padded at the end to the batch's longest, and the batch "
+                "carries each row's length (the Engine reads the same lengths); None: every step is real\n";
         code += "        steps = x.size(1)\n";
+        code += "        lengths = torch.full((x.size(0),), steps, dtype=torch.long) if lengths is None else "
+                "lengths.cpu()\n";
+    }
+    if (lengths_argument || (options_.token_pad_id && !options_.packed_layer_nodes.empty())) {
+        if (!lengths_argument) {
+            const std::string pad = std::to_string(*options_.token_pad_id);
+            code += "        # Each row's real tokens: the rows are padded at the end with " + pad +
+                    " (the Engine reads the same lengths)\n";
+            code += "        lengths = ((x if x.dim() == 2 else x[..., 0]) != " + pad +
+                    ").sum(dim=1).clamp(min=1).cpu()\n";
+            code += "        steps = x.size(1)\n";
+        }
         bool attention = false;
         for (const int id : options_.packed_layer_nodes)
             if (const MLNode* n = FindNodeById(id))
@@ -1569,8 +1609,12 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 if (!NodeTypeToPythonLayer(*node).empty()) {
                     code += "        x = self.layer" + std::to_string(layer_idx++) + "(x)\n";
                 } else if (LayoutRead(*node) == InputLayout::Sequence) {  // [batch, length, features]: over time
-                    code += std::string("        x = x.") +
-                            (node->type == NodeType::GlobalAvgPool ? "mean(dim=1)" : "amax(dim=1)") + "\n";
+                    code += SequencePoolLines(*node, packed(node->id));
+                } else if (GivesMeanAndStd(node->type, node->parameters) && ReadsFeatureMap(*node)) {
+                    if (unwritten_layer.empty())
+                        unwritten_layer = EffectiveNodeName(*node) +
+                                          ": mean + std statistics pool a sequence over time, not a feature map; "
+                                          "choose mean";
                 } else if (unwritten_layer.empty()) {
                     // Pooled over the wrong axes, the script would train another network.
                     unwritten_layer = EffectiveNodeName(*node) +
@@ -2598,6 +2642,10 @@ GraphCodeExporter::InputLayout GraphCodeExporter::LayoutRead(const MLNode& node)
                 return PythonBoolLiteral(GetParamOrDefault(*source, "return_sequences", "false")) == "True"
                            ? InputLayout::Sequence
                            : InputLayout::Unknown;
+            case NodeType::Spectrogram:
+            case NodeType::MelSpectrogram:
+            case NodeType::MFCC:
+                return InputLayout::Sequence;  // [batch, frames, bins]
             case NodeType::Reshape:
             case NodeType::View:
             case NodeType::DataInput: {
@@ -2783,7 +2831,7 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
         // mean / max over time instead, with no module.
         case NodeType::GlobalAvgPool:
         case NodeType::GlobalMaxPool:
-            if (ReadsFeatureMap(node))
+            if (ReadsFeatureMap(node) && !GivesMeanAndStd(node.type, node.parameters))
                 code = std::string("nn.Sequential(") +
                        (node.type == NodeType::GlobalAvgPool ? "nn.AdaptiveAvgPool2d(1)" : "nn.AdaptiveMaxPool2d(1)") +
                        ", nn.Flatten())";

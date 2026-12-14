@@ -1254,9 +1254,11 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         {gui::NodeType::AdaptiveAvgPool, PipelineTrainingSupportRole::ModelLayer,
          "compiled as an ArrayFire adaptive average pool inside the spatial section"},
         {gui::NodeType::GlobalMaxPool, PipelineTrainingSupportRole::ModelLayer,
-         "compiled as the ArrayFire global max pool that ends a spatial or sequence section with [N,C] rows"},
+         "compiled as the ArrayFire global max pool that ends a spatial or Conv1D section with [N,C] rows, "
+         "or pools a sequence's steps reading each row's length"},
         {gui::NodeType::GlobalAvgPool, PipelineTrainingSupportRole::ModelLayer,
-         "compiled as the ArrayFire global average pool that ends the spatial section with [N,C] rows"},
+         "compiled as the ArrayFire global average pool that ends a spatial or Conv1D section with [N,C] rows, "
+         "or pools a sequence's steps reading each row's length (mean, or mean + std: [N,2C])"},
         {gui::NodeType::AvgPool2D, PipelineTrainingSupportRole::ModelLayer,
          "compiled as an ArrayFire pooling layer"},
         {gui::NodeType::ConvTranspose2D, PipelineTrainingSupportRole::ModelLayer,

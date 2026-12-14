@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audio_features.h"
+#include "global_pool_statistics.h"
 #include "graph_compiler.h"
 #include "spatial_layer_shapes.h"
 
@@ -26,7 +27,7 @@ struct SequenceConvSection {
   size_t close_index = kNone;                 // the Flatten / global pool that ends it
   bool global_pool = false;                   // it is a Global Avg / Max Pool ([N,C] rows)
   std::vector<size_t> close_sample;           // [L,C] entering the close
-  size_t features = 0;                        // row width after it: C*L, or C
+  size_t features = 0;                        // row width after it: C*L, or C (2C for mean + std)
   // The [L,C] sample entering each section layer (index = layer index);
   // empty when the input length is not known yet (audio that is not loaded).
   std::vector<std::vector<size_t>> input_shapes;
@@ -87,7 +88,10 @@ ResolveSequenceConvSection(const TrainingConfiguration &config) {
       section.close_index = i;
       section.global_pool = spatial::IsGlobalPoolLayer(layer.type);
       section.close_sample = shape;
-      if (shape.size() == 2) section.features = section.global_pool ? shape[1] : shape[0] * shape[1];
+      if (shape.size() == 2)
+        section.features = !section.global_pool                       ? shape[0] * shape[1]
+                           : GivesMeanAndStd(layer.type, layer.parameters) ? 2 * shape[1]
+                                                                           : shape[1];
       closed = true;
       continue;
     }

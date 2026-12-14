@@ -72,9 +72,10 @@ std::string ScalingFacts(const std::string& statistics);
 // graph compiles (0: not known).
 std::string StatisticsState(const std::string& statistics, const FittedStep* fitted, size_t bins);
 
-// The "What it does" rows of an audio feature node or of Normalize; empty for
-// any other node. `compiled`: the graph's configuration when it compiles
-// (frames at the clips' length, the rate).
+// The "What it does" rows of an audio feature node, Normalize, Global Avg Pool
+// or Global Max Pool (what it pools and whether it reads each row's length);
+// empty for any other node. `compiled`: the graph's configuration when it
+// compiles (frames at the clips' length, the rate).
 struct Row {
     std::string label;
     std::string value;
