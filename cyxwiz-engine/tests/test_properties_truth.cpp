@@ -626,6 +626,31 @@ int main() {
     }
 
     {
+        // So is a folder of recordings.
+        auto input = MakeNode(1, gui::NodeType::DataInput, "Audio input");
+        input.parameters["file_category"] = "audio";
+        input.parameters["dataset_name"] = "spoken_digits";
+
+        const auto unloaded = gui::properties_truth::ResolveNodeTruth(input, gui::properties_truth::NodeTruthContext{});
+        Check(unloaded.properties.empty() && !unloaded.has_issue, "unloaded audio input has no label column row");
+
+        gui::properties_truth::DatasetTruthFact fact;
+        fact.dataset_name = "spoken_digits";
+        fact.backing_store = "AudioDataset";
+        fact.found = true;
+        fact.rows = 400;
+        fact.has_labels = true;
+        fact.has_class_count = true;
+        fact.class_count = 10;
+        std::vector<gui::properties_truth::DatasetTruthFact> facts = {fact};
+        const auto report = gui::properties_truth::ResolveNodeTruth(
+            input, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
+        Check(report.properties.size() == 1 && report.properties[0].canonical_key == "dataset_class_count" &&
+                  !report.has_issue,
+              "loaded audio input shows its classes only, no missing label column");
+    }
+
+    {
         auto input = MakeNode(1, gui::NodeType::DataInput, "Tabular input");
         input.parameters["dataset_name"] = "table";
         input.parameters["label_column"] = "missing";

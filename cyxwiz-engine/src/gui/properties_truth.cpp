@@ -64,10 +64,13 @@ bool LooksLikeTextDataInput(const MLNode& node) {
 }
 
 // Images are labelled by their class folders or labels CSV, not a column.
-bool LooksLikeImageDataInput(const MLNode& node, const DatasetTruthFact* fact) {
-    if (fact && fact->found) return fact->backing_store == "ImageDataset";
+// Images and recordings take their labels from class folders or a labels
+// CSV chosen in the dialog: no "Label column" parameter applies (it read
+// "missing" on an audio folder, TOFIX251 251.7).
+bool LabelledByFolderOrCsv(const MLNode& node, const DatasetTruthFact* fact) {
+    if (fact && fact->found) return fact->backing_store == "ImageDataset" || fact->backing_store == "AudioDataset";
     const std::string* category = FindParameter(node, "file_category");
-    return category && *category == "image";
+    return category && (*category == "image" || *category == "audio");
 }
 
 int ParsePositiveInt(const std::string* value) {
@@ -2994,7 +2997,7 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
         const DatasetTruthFact* fact = FindDatasetFact(node, context);
         if (fact) report.properties.push_back(BuildDatasetClassesTruth(*fact));
         AddSequenceDataInputTruth(report, node, fact);
-    } else if (node.type == NodeType::DataInput && LooksLikeImageDataInput(node, FindDatasetFact(node, context))) {
+    } else if (node.type == NodeType::DataInput && LabelledByFolderOrCsv(node, FindDatasetFact(node, context))) {
         if (const DatasetTruthFact* fact = FindDatasetFact(node, context))
             report.properties.push_back(BuildDatasetClassesTruth(*fact));
     } else if (node.type == NodeType::DataInput) {
