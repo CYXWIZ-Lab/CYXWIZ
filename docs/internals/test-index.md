@@ -603,7 +603,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_engine.cpp` | Cases "Backend lifecycle tolerates concurrent initialize calls" |
 | `tests/unit/test_flatten_layer.cpp` | Cases "FlattenLayer matches PyTorch forward and backward", "FlattenModule matches configured PyTorch start dimensions", "Flatten rejects invalid forward and backward contracts" and 3 more |
 | `tests/unit/test_fused_attention_benchmark.cpp` | Fused attention vs the ArrayFire path. |
-| `tests/unit/test_gpu_execution_modes.cpp` | Cases "GPU execution mode and family names pin the declared spellings", "Declared execution modes record the audited truth", "The registry of record has one entry per family and device family" and 8 more |
+| `tests/unit/test_gpu_execution_modes.cpp` | Cases "GPU execution mode and family names pin the declared spellings", "Declared execution modes record the audited truth", "The registry of record has one entry per family and device family" and 9 more |
 | `tests/unit/test_gui_tensor_shape_inference.cpp` | Cases "GUI pooling shape matches the runtime valid-window contract", "GUI reshape inference preserves the input element count" |
 | `tests/unit/test_language_model_training.cpp` | Cases "Causal LM batch shifts next-token targets", "Causal LM batch pads short sequences and ignores missing targets", "Causal LM batch ignores padding-token targets" and 33 more |
 | `tests/unit/test_linear_algebra.cpp` | Host LinearAlgebra on the ArrayFire device; PyTorch parity is in cyxwiz-engine/tests/computation_truth/test_computation_truth_linear_algebra.cpp. |

@@ -58,11 +58,6 @@ void SetMeasuredFusedSpeeds(std::vector<MeasuredFusedSpeed> measured) {
     g_measured = std::move(measured);
 }
 
-std::vector<MeasuredFusedSpeed> MeasuredFusedSpeeds() {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    return g_measured;
-}
-
 FusedWorkLimit FusedWorkLimitFor(const NeuralDeviceTarget& target, FusedWorkConsumer consumer) {
     FusedWorkLimit limit;
     std::lock_guard<std::mutex> lock(g_mutex);

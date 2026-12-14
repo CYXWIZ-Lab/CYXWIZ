@@ -28,7 +28,8 @@
 //    faster, so the chain is cut there, and a single layer above it runs on
 //    ArrayFire (dense_chain_above_ceiling).
 // A branched graph's Dense layers (the graph runtime) run on ArrayFire.
-// GUI-free, header-only (the Compile report and the placement plan include it).
+// GUI-free (the Compile report and the placement plan include it); the size
+// limit is fused_work_limit.cpp's.
 
 #include "dense_activation_configuration_policy.h"
 #include "fused_work_limit.h"

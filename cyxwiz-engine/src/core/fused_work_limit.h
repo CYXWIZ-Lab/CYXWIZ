@@ -123,7 +123,6 @@ struct MeasuredFusedSpeed {
 // Replaces every device's measure: ApplyComputePathEvidence's, from the
 // current, Verified fused MLP entries (compute_path_evidence.h)
 void SetMeasuredFusedSpeeds(std::vector<MeasuredFusedSpeed> measured);
-std::vector<MeasuredFusedSpeed> MeasuredFusedSpeeds();
 
 // The limit of `consumer` on `target`: measured x the consumer's factor
 // (rounded to 100,000) where Verify measured the device, else the reference
