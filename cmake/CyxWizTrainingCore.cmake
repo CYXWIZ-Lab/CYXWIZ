@@ -103,6 +103,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/compute_path_part.cpp
     ${_cyxwiz_engine_src}/core/rl/ppo_trainer.cpp
     ${_cyxwiz_engine_src}/core/rl/episode_terms.cpp
+    ${_cyxwiz_engine_src}/core/rl/task_document.cpp
     ${_cyxwiz_engine_src}/core/rl/vec_normalize.cpp
     ${_cyxwiz_engine_src}/core/rl/replay_buffer.cpp
     ${_cyxwiz_engine_src}/core/rl/rl_common.cpp

@@ -7575,6 +7575,13 @@ target_link_libraries(test_rl_episode_terms PRIVATE cyxwiz-training-core)
 target_include_directories(test_rl_episode_terms PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME rl_episode_terms COMMAND test_rl_episode_terms)
 
+add_executable(test_rl_task_document
+    tests/test_rl_task_document.cpp
+)
+target_link_libraries(test_rl_task_document PRIVATE cyxwiz-training-core)
+target_include_directories(test_rl_task_document PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME rl_task_document COMMAND test_rl_task_document)
+
 # ===== Test: the PPO trainer learns CartPole (and InvertedPendulum with the MuJoCo plugin) (TOFIX195 S4.2) =====
 add_executable(test_ppo_trainer
     tests/test_ppo_trainer.cpp

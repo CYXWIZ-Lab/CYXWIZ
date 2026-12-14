@@ -23,7 +23,8 @@
 //     "format": 1,
 //     "model": "<a reference GetTaskModels listed>",
 //     "fields": {"frame_skip": 10},
-//     "settings": [{"key": "top_speed", "label": "Top speed", "value": 1.0, "unit": "m/s"}],
+//     "settings": [{"key": "top_speed", "label": "Top speed", "value": 1.0, "unit": "m/s",
+//                   "description": "", "min": 0, "max": 5, "integer": false}],
 //     "observations": [{"kind": "joint_positions", "name": "joints", "params": {}}],
 //     "rewards": [{"kind": "travel_speed", "name": "forward",
 //                  "params": {"body": "trunk", "weight": {"setting": "top_speed", "times": 2}}}],
@@ -34,7 +35,8 @@
 // the user's, unique in its group. A parameter's value is a number, a word,
 // true or false, a list of numbers or of words, or {"setting": key, "times":
 // factor}: the value of the task setting with that key, times the factor. A
-// parameter the user left empty is not written.
+// parameter the user left empty is not written. A field is a number or such
+// a setting. Of a setting, only "key" and "value" are always there.
 
 #include "i_environment_provider.h"
 
