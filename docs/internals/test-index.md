@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 439 | 300 |
+| Engine tests | 442 | 303 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 9 modules | see below |
@@ -325,6 +325,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_graph_training_sequence_preflight` | Checks `core/user_folders.h` *(no description in the source yet)* | no |
 | `test_hyperparam_search` | Hyperparameter search logic with a stand-in trial function. | yes |
 | `test_hyperparam_search_presentation` | Hyperparameter Search's presentation. | yes |
+| `test_inference_server_lifecycle` | Checks `core/graph_model.h` *(no description in the source yet)* | yes |
 | `test_kept_tests` | Kept tests: a test's per-row table saved once as a Parquet file in &lt;project&gt;/results/tests - the file name, the round trip with its metadata and kept name, never replacing a file, and the list newest ... | yes |
 | `test_learning_rate_range` | The learning rate range test. | yes |
 | `test_metric_accumulator` | MetricAccumulator: a pass's loss and metrics summed on the device and read once, against the same sums worked by hand. | yes |
@@ -498,6 +499,7 @@ its own program and exits with a non-zero code when a check fails.
 | Test | What it checks | ctest |
 | --- | --- | --- |
 | `test_cloud_gateway_address` | Where the Engine looks for the CyxCloud gateway. | yes |
+| `test_cloud_lifetimes` | Real GUI ownership paths against an isolated loopback service. | yes |
 | `test_cloud_source_presentation` | The Data Input dialog's CyxCloud source panel. | yes |
 | `test_remote_job_presentation` | Remote training screens: fit card, failure card, checkpoints, resume and progress. | no |
 | `test_server_address` | One server address for the Engine and the server node: the same rules as the cyxcloud CLI. | yes |
@@ -565,6 +567,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_class_weights` | Class weights in the run's label policy. | yes |
 | `test_dense_chains` | A supervised model's chains of Dense layers, fused on CUDA (the NVIDIA provider's small-network kernels) and on ArrayFire elsewhere. | yes |
 | `test_engine_instance` | Each running Engine gets its own log. | yes |
+| `test_numeric_inference_input` | Checks `inference/numeric_inference_input.h` *(no description in the source yet)* | yes |
 | `test_role_transform` | The run's role transform. | yes |
 | `test_run_resolver` | One run resolver for every host. | yes |
 | `test_sequence_ignore_index` | One ignore_index for token tagging, as causal LM targets already had. | yes |
