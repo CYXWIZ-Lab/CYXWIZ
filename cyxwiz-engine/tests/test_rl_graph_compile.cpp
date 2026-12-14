@@ -13,6 +13,7 @@
 // pattern file and compile; the SAC ones to the stability gate's settings,
 // with their recorded SB3 reference.
 
+#include "../src/core/compiled_node_presentation.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/pipeline_runtime_capabilities.h"
@@ -256,6 +257,15 @@ void CheckPresentation() {
     Check(choices.size() == 2 && choices[0].label == "com.cyxwiz.simulation.mujoco:HalfCheetah-v5 · not loaded" &&
               choices[1].label == "CartPole-v1 · CyxWiz (built in)",
           "a saved environment whose plugin is not loaded stays listed, marked");
+    {
+        auto from_graph = Pendulum();
+        from_graph.id = "TaskFromGraph";
+        from_graph.name = "Task from the graph";
+        from_graph.task_setting = "task";
+        const auto named = EnvironmentChoices({{"sim:TaskFromGraph", "Sim", from_graph}}, "sim:TaskFromGraph");
+        Check(named.size() == 1 && named[0].label == "Task from the graph · Sim",
+              "an environment that takes its task from the graph is listed by its name, not its id");
+    }
     Check(StoredSettings({{"setting.frame_skip", "5"}, {"setting.empty", ""}, {"copies", "8"}}) ==
               std::map<std::string, std::string>{{"frame_skip", "5"}},
           "the plugin settings are the setting.* parameters with a value");
@@ -1316,7 +1326,18 @@ void CheckGraphTask() {
                   rl::WriteTaskDocument(back.document) == rl::WriteTaskDocument(wanted.document) &&
                   back.node_ids[1] == edit.added[1],
               "read back from the graph it is the same task: " + none.message);
-        Check(Compile(bare).is_valid, "and the graph compiles with it:" + Issues(Compile(bare)));
+        const auto compiled = Compile(bare);
+        Check(compiled.is_valid, "and the graph compiles with it:" + Issues(compiled));
+        {
+            // The compiled card of a task node says it is part of the task, not left out of the run
+            cyxwiz::CompiledNodeInputs inputs;
+            inputs.state = cyxwiz::LiveCompileState::Compiled;
+            inputs.config = &compiled;
+            const auto card = cyxwiz::BuildCompiledNodeCard(bare.nodes, bare.links, edit.added[1], inputs);
+            Check(card.role == "Part of the task of the environment PPO trains in", "a task node's compiled card: " + card.role);
+            const auto layer = cyxwiz::BuildCompiledNodeCard(bare.nodes, bare.links, bare_id.p1, inputs);
+            Check(layer.role.rfind("Layer 1 of ", 0) == 0, "a layer's compiled card is as before: " + layer.role);
+        }
         // Written again over the nodes that are there: no new node; a group the document leaves
         // empty keeps its node, with no terms
         rl::TaskDocument fewer = wanted.document;

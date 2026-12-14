@@ -1,6 +1,7 @@
 #include "compiled_node_presentation.h"
 #include "frozen_layers.h"
 #include "rl_graph_compile.h"
+#include "rl_graph_task.h"
 #include "normalize_statistics.h"
 
 #include "sequence_fusion_presentation.h"
@@ -226,6 +227,11 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         } else if (q_index >= 0) {
             card.role = "Layer " + std::to_string(q_index + 1) + " of " + std::to_string(rl.q_layers.size()) +
                         " of the Q network";
+        } else if (const gui::MLNode* fed = gui::TaskNodeGroup(node->type) >= 0
+                                                ? rl_graph::TaskEnvironment(nodes, links, *node)
+                                                : nullptr;
+                   fed && fed->id == rl.environment_node_id && !RLTaskSetting(rl.environment_key).empty()) {
+            card.role = "Part of the task of the environment " + learner + " trains in";
         } else {
             card.role = "Not part of the RL training";
         }

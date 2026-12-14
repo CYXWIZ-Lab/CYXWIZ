@@ -104,7 +104,7 @@ void Draw(ImDrawList* draw_list, const ImVec2& pos, const Body& body, const MLNo
     for (size_t i = 0; i < body.rows.rows.size(); ++i, y += body.row_height) {
         const auto& row = body.rows.rows[i];
         const float text_y = y + (body.row_height - row_size) * 0.5f;
-        if (static_cast<int>(i) == selected_term) {
+        if (node_selected && static_cast<int>(i) == selected_term) {
             const float bar = 3.0f * zoom;
             draw_list->AddRectFilled(ImVec2(pos.x + bar, y + 5.0f * zoom), ImVec2(pos.x + 2.0f * bar, y + body.row_height - 5.0f * zoom),
                                      cyxwiz::ui::ToU32(t.accent), 2.0f * zoom);

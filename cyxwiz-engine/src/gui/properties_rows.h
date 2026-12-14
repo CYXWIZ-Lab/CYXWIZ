@@ -50,6 +50,9 @@ bool LabelWithReset(const char* label, bool required, const char* tooltip, const
 void Note(const char* text);
 // A heading row that starts a group of settings ("ROBUSTNESS (TRAINING)").
 void Section(const char* title);
+// Section() with an arrow that opens and closes it: returns the new open state
+// (the caller keeps it and draws the section's rows only when open).
+bool SectionToggle(const char* title, bool open);
 // The status cell for the setting `key`: its truth chip, with the provenance
 // and message on hover, and under the row when details are shown. Call after
 // the editor, once per row.

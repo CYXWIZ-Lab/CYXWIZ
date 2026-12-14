@@ -24,6 +24,7 @@
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <optional>
+#include <set>
 #include <utility>
 #include <chrono>
 #include <map>
@@ -452,10 +453,26 @@ bool RenderEnvironment(MLNode& node, NodeEditor* editor) {
     std::vector<std::string> sections{""};
     for (const auto& s : env->info.settings)
         if (std::find(sections.begin(), sections.end(), s.section) == sections.end()) sections.push_back(s.section);
+    // Beside a task from the graph the plugin's other sections start closed: the task's own
+    // sections come first and take the room. Kept open per node once opened.
+    static std::set<std::pair<int, std::string>> opened_sections;
     for (const auto& section : sections) {
-        properties_rows::Section(section.c_str());
-        for (const auto& s : env->info.settings)
-            if (s.section == section && RenderEnvironmentSetting(node, s)) edited = true;
+        bool open = true;
+        if (task_from_graph && !section.empty()) {
+            const std::pair<int, std::string> key{node.id, section};
+            open = opened_sections.count(key) != 0;
+            const bool now = properties_rows::SectionToggle(section.c_str(), open);
+            if (now != open) {
+                if (now) opened_sections.insert(key);
+                else opened_sections.erase(key);
+            }
+            open = now;
+        } else {
+            properties_rows::Section(section.c_str());
+        }
+        if (open)
+            for (const auto& s : env->info.settings)
+                if (s.section == section && RenderEnvironmentSetting(node, s)) edited = true;
         if (section.empty() && task_from_graph && properties_task_nodes::RenderTaskSections(node, *editor)) edited = true;
     }
     return edited;

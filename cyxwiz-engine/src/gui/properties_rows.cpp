@@ -257,6 +257,24 @@ void Section(const char* title) {
     ImGui::Dummy(ImVec2(1.0f, ImGui::GetTextLineHeight()));
 }
 
+bool SectionToggle(const char* title, bool open) {
+    if (!title || !title[0]) return open;
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
+    std::string upper(title);
+    for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    ImGui::Spacing();
+    cyxwiz::ui::FontScope font(cyxwiz::ui::Font::Medium);
+    ImGui::PushStyleColor(ImGuiCol_Text, t.text_dim);
+    ImGui::SetNextItemOpen(open, ImGuiCond_Always);
+    const bool now = ImGui::TreeNodeEx(upper.c_str(), ImGuiTreeNodeFlags_NoTreePushOnOpen |
+                                                          ImGuiTreeNodeFlags_NoAutoOpenOnLog |
+                                                          ImGuiTreeNodeFlags_SpanAllColumns);
+    ImGui::PopStyleColor();
+    return now;
+}
+
 void Status(const char* key) {
     if (!g_frame.view) return;
     const Truth* truth = cyxwiz::properties_view::FindTruth(g_frame.view->truths, key ? key : "");

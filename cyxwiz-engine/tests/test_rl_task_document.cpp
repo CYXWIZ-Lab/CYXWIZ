@@ -293,6 +293,53 @@ void CheckProblems() {
     Check(UniqueTaskTermName(more, "alive") == "alive_3", "and counts on past the taken ones");
 }
 
+// The shipped hopper's task as CyxSim's plugin writes it for the nodes (its test_mujoco_environments
+// keeps this text as out/graph_task/hopper.document.json): the two sides are tested on one document.
+// When CyxSim's writer changes, copy the new text here.
+const char* const kCyxSimHopper =
+    R"hop({"format":1,"model":"builtin:hopper.xml","about":{"id":"Hopper-v5","name":"Hopper")hop"
+    R"hop(,"description":"Make a one-legged robot hop forward: forward speed plus a reward for staying up, minus a control cost.","category":"Locomotion"})hop"
+    R"hop(,"fields":{"frame_skip":{"setting":"frame_skip","times":1.0},"max_episode_steps":1000},"settings":[{"key":"frame_skip","label":"Frame skip")hop"
+    R"hop(,"value":4.0,"description":"Model steps in one environment step","min":1.0,"max":1000.0,"integer":true},{"key":"reset_noise_scale")hop"
+    R"hop(,"label":"Start noise","value":0.005,"description":"How far the start state is set at random from the model's rest state")hop"
+    R"hop(,"min":0.0},{"key":"forward_reward_weight","label":"Forward reward weight","value":1.0,"description":"Reward per metre a second of forward speed")hop"
+    R"hop(,"min":0.0},{"key":"ctrl_cost_weight","label":"Control cost weight","value":0.001,"description":"Cost per unit of squared action")hop"
+    R"hop(,"min":0.0},{"key":"healthy_reward","label":"Healthy reward","value":1.0,"description":"Reward for each step that does not end the episode")hop"
+    R"hop(,"min":0.0}],"observations":[{"kind":"joint_positions","name":"joint_positions","params":{"except":["rootx"]}},{"kind":"joint_velocities")hop"
+    R"hop(,"name":"joint_velocities","params":{"clip":10.0}}],"rewards":[{"kind":"joint_travel_speed","name":"forward","params":{"joint":"rootx")hop"
+    R"hop(,"weight":{"setting":"forward_reward_weight","times":1.0}}},{"kind":"alive","name":"healthy","params":{"weight":{"setting":"healthy_reward")hop"
+    R"hop(,"times":1.0}}},{"kind":"control_cost","name":"control","params":{"weight":{"setting":"ctrl_cost_weight","times":-1.0}}}])hop"
+    R"hop(,"ends":[{"kind":"state_outside","name":"state_out_of_range","params":{"except":["rootx","rootz"],"high":100.0,"low":-100.0}},{"kind":"joint_outside")hop"
+    R"hop(,"name":"too_low","params":{"joint":"rootz","low":0.7}},{"kind":"joint_outside","name":"leaning","params":{"high":0.2,"joint":"rooty","low":-0.2}}])hop"
+    R"hop(,"start":[{"kind":"joint_position_noise","name":"joint_position_noise","params":{"distribution":"uniform","scale":{"setting":"reset_noise_scale")hop"
+    R"hop(,"times":1.0}}},{"kind":"joint_velocity_noise","name":"joint_velocity_noise","params":{"distribution":"uniform","scale":{"setting":"reset_noise_scale")hop"
+    R"hop(,"times":1.0}}}],"actions":[]})hop";
+
+void CheckCyxSimDocument() {
+    TaskDocument document;
+    std::string error;
+    Check(ReadTaskDocument(kCyxSimHopper, document, error), "the document CyxSim writes reads: " + error);
+    Check(document.model == "builtin:hopper.xml" && document.about.size() == 4 && document.fields.size() == 2 &&
+              document.settings.size() == 5 && document.groups[0].size() == 2 && document.groups[1].size() == 3 &&
+              document.groups[2].size() == 3 && document.groups[3].size() == 2 && document.groups[4].empty(),
+          "with its model, words, numbers, settings and each group's terms");
+    if (document.settings.size() == 5 && document.groups[1].size() == 3 && document.groups[2].size() == 3) {
+        const TaskSetting& skip = document.settings[0];
+        Check(skip.key == "frame_skip" && skip.value == 4.0 && skip.has_min && skip.min == 1.0 && skip.has_max &&
+                  skip.max == 1000.0 && skip.integer && !document.settings[1].has_max,
+              "a setting keeps its range and whether it is whole");
+        const TaskValue* weight = document.groups[1][2].Find("weight");
+        Check(document.groups[1][2].name == "control" && weight && *weight == TaskValue::Setting("ctrl_cost_weight", -1.0),
+              "a weight taken from a setting keeps its factor");
+        const TaskValue* except = document.groups[2][0].Find("except");
+        Check(except && *except == TaskValue::Texts({"rootx", "rootz"}), "a list of names reads as names");
+    }
+    Check(FindTaskProblem(document).message.empty(), "and the Engine finds nothing wrong with it");
+    // Written back by the Engine it is the same text: what the nodes hand the plugin is what the
+    // plugin wrote for them
+    Check(WriteTaskDocument(document) == kCyxSimHopper, "the Engine writes it back as it was:\n" + WriteTaskDocument(document));
+}
+
 }  // namespace
 
 int main() {
@@ -300,6 +347,7 @@ int main() {
     CheckSettingsAndFields();
     CheckDocument();
     CheckProblems();
+    CheckCyxSimDocument();
     if (failures == 0) std::printf("test_rl_task_document: all checks passed\n");
     return failures == 0 ? 0 : 1;
 }

@@ -64,6 +64,29 @@ void ColouredNote(const std::string& text, const ImVec4& colour) {
     Wrapped(colour, text);
 }
 
+// A line across the whole row of the settings table, wrapped at the panel, with a status dot
+// before it when `dot` is given: the editor column alone breaks a sentence every few words
+void WideLine(const std::string& text, const ImVec4& colour, const ImVec4* dot = nullptr) {
+    if (text.empty()) return;
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(1);
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    ImGui::TableSetColumnIndex(0);
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float indent = dot ? 16.0f : 0.0f;
+    const float wrap = std::max(60.0f, right - at.x - indent);
+    const ImVec2 size = ImGui::CalcTextSize(text.c_str(), nullptr, false, wrap);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 window = ImGui::GetWindowPos();
+    dl->PushClipRect(window, ImVec2(window.x + ImGui::GetWindowSize().x, window.y + ImGui::GetWindowSize().y));
+    if (dot)
+        dl->AddCircleFilled(ImVec2(at.x + 5.0f, at.y + ImGui::GetTextLineHeight() * 0.5f), 3.5f, cyxwiz::ui::ToU32(*dot));
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(at.x + indent, at.y), cyxwiz::ui::ToU32(colour), text.c_str(),
+                nullptr, wrap);
+    dl->PopClipRect();
+    ImGui::Dummy(ImVec2(1.0f, size.y));
+}
+
 // A dot in the status colour and the line beside it
 void StatusLine(bool fits, const std::string& text) {
     const auto& t = cyxwiz::ui::CurrentTokens();
@@ -712,8 +735,8 @@ bool RenderTaskSections(MLNode& environment, NodeEditor& editor) {
     rows::Section("Task");
     const model::TaskStatus status =
         model::BuildTaskStatus(view.engine_problem, view.engine_group, view.engine_term, view.Check(), view.plugin_error);
-    ColouredNote(status.message, status.fits ? t.text : t.caution);
-    rows::Note(status.advice.c_str());
+    WideLine(status.message, status.fits ? t.text : t.caution, status.fits ? &t.success : &t.caution);
+    WideLine(status.advice, t.text_dim);
     // The term at fault (or the node, when the fault is how the nodes are wired)
     int shown_node = -1;
     int shown_term = -1;
