@@ -5,6 +5,7 @@
 #include "audio_features.h"
 #include "audio_manifest.h"
 #include "cache_prune.h"
+#include "device_data_budget.h"
 #include "path_text.h"
 #include "project_cache_dir.h"
 #include "sha256_digest.h"
@@ -28,6 +29,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <new>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -41,8 +43,9 @@ namespace fs = std::filesystem;
 constexpr const char* kFormat = "cyxwiz_prepared_audio_v1";
 constexpr const char* kExtension = ".arrow";
 constexpr const char* kUploader = "PreparedAudioSet";
-constexpr size_t kChunkClips = 256;                // recordings a chunk holds at most
-constexpr int64_t kChunkSamples = int64_t{1} << 24;  // and samples (clips x the chunk's length)
+constexpr size_t kChunkClips = 256;  // recordings a chunk holds at most
+// A chunk's working memory when the device does not say how much it has.
+constexpr uint64_t kUnknownDeviceChunkBytes = uint64_t{256} << 20;
 
 // FNV-like mixing of 8-byte words: the checksum of a record batch's rows. Not
 // cryptographic; it finds a file whose bytes changed or were cut.
@@ -156,6 +159,26 @@ std::string PreparedAudioSetKey(const DataRegistry::AudioDatasetEntry& entry, co
 }
 
 fs::path PreparedAudioSetPath(const std::string& key) { return ProjectCacheDir("audio") / (key + kExtension); }
+
+uint64_t PreparedAudioClipWorkingBytes(int64_t samples, const PreparedAudioSpec& spec) {
+    const auto n = static_cast<uint64_t>(std::max<int64_t>(1, samples));
+    uint64_t bytes = n * sizeof(float) * 3;  // decoded, uploaded, resampled
+    if (spec.kind != PreparedAudioKind::Features) return bytes;
+    const audio::AudioFeatureSpec& s = spec.features.spec;
+    const auto fft = static_cast<uint64_t>(std::max(1, s.n_fft));
+    const auto hop = static_cast<uint64_t>(std::max(1, s.HopLength()));
+    const uint64_t frames = n / hop + 1;
+    const uint64_t spectrum = fft / 2 + 1;
+    bytes += frames * fft * sizeof(float) * 2;            // the framed and windowed signal
+    bytes += frames * spectrum * 2 * sizeof(float) * 2;   // its complex spectrum and a working copy
+    bytes += frames * spectrum * sizeof(float) * 3;       // power, mel or dB steps, the features read back
+    return bytes;
+}
+
+size_t PreparedAudioChunkClips(int64_t samples, const PreparedAudioSpec& spec, uint64_t budget) {
+    const uint64_t clip = PreparedAudioClipWorkingBytes(samples, spec);
+    return static_cast<size_t>(std::clamp<uint64_t>(budget / clip, 1, kChunkClips));
+}
 
 void PruneAudioCache() {
     NamedCacheFolder cache;
@@ -344,16 +367,17 @@ std::shared_ptr<arrow::RecordBatch> MakeBatch(const std::shared_ptr<arrow::Schem
     return arrow::RecordBatch::Make(schema, n, {id_array, length_array, list});
 }
 
-// The usable rows of the manifest in chunks of at most kChunkClips recordings
-// and kChunkSamples samples (clips x the longest).
-std::vector<std::vector<size_t>> Chunks(const std::vector<size_t>& rows, const std::function<int64_t(size_t)>& samples_of) {
+// The usable rows of the manifest in chunks of at most `clips_for(longest)`
+// recordings, the longest being the chunk's longest recording.
+std::vector<std::vector<size_t>> Chunks(const std::vector<size_t>& rows, const std::function<int64_t(size_t)>& samples_of,
+                                        const std::function<size_t(int64_t)>& clips_for) {
     std::vector<std::vector<size_t>> chunks;
     std::vector<size_t> chunk;
     int64_t longest = 0;
     for (const size_t row : rows) {
         const int64_t samples = std::max<int64_t>(1, samples_of(row));
         const int64_t wider = std::max(longest, samples);
-        if (!chunk.empty() && (chunk.size() >= kChunkClips || wider * static_cast<int64_t>(chunk.size() + 1) > kChunkSamples)) {
+        if (!chunk.empty() && chunk.size() + 1 > clips_for(wider)) {
             chunks.push_back(std::move(chunk));
             chunk.clear();
             longest = 0;
@@ -428,13 +452,20 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
         if (!features || spec.clip_mode == AudioClipMode::Whole) return AudioClipWindow{0, total};
         return AudioClipWindowOf(spec.clip_mode, total, spec.clip_samples, false, 0, static_cast<int64_t>(row));
     };
-    const auto chunks = Chunks(rows, [&](size_t row) { return window_of(row).samples; });
+    // Each chunk's working memory within the device's data budget (on the
+    // CPU, a quarter of the data budget).
+    uint64_t budget = ResidentDataBudgetBytes();
+    if (budget == 0) budget = kUnknownDeviceChunkBytes;
+    const auto chunks = Chunks(rows, [&](size_t row) { return window_of(row).samples; },
+                               [&](int64_t longest) { return PreparedAudioChunkClips(longest, spec, budget); });
     WorkerPool decoders(threads > 0 ? threads : static_cast<int>(std::max(1u, std::thread::hardware_concurrency())));
+    size_t part_clips = 0;  // the chunk being prepared, for an out-of-memory message
     try {
         SetWriter writer(path, schema);
         size_t done = 0;
         for (const auto& chunk : chunks) {
             const size_t n = chunk.size();
+            part_clips = n;
             std::vector<AudioData> clips(n);
             decoders.Run(n, [&](size_t i) {
                 const AudioManifestRow& recording = manifest.rows[chunk[i]];
@@ -517,6 +548,17 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
             }
         }
         if (!writer.Finish(path)) spdlog::info("Prepared audio: another run wrote {} meanwhile; it is used", PathText(path));
+    } catch (af::exception& e) {  // err() is not const
+        result.error = e.err() == AF_ERR_NO_MEM
+                           ? "the device (" + device + ") ran out of memory preparing " + std::to_string(part_clips) +
+                                 " recordings at a time; free memory on it (close other programs that use it) or train on "
+                                 "another device"
+                           : std::string(e.what());
+        return result;
+    } catch (const std::bad_alloc&) {
+        result.error = "this computer ran out of memory preparing " + std::to_string(part_clips) +
+                       " recordings at a time; close other programs or lower the data budget in Preferences";
+        return result;
     } catch (const std::exception& e) {
         result.error = e.what();
         return result;

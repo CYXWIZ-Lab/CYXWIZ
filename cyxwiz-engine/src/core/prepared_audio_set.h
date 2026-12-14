@@ -134,6 +134,17 @@ private:
     std::vector<std::shared_ptr<arrow::RecordBatch>> batches_;
 };
 
+// The bytes one clip of `samples` (at the set's rate) takes while a chunk is
+// prepared: its decoded, uploaded and resampled waveform, and for features
+// its frames, their spectrum and the features read back. An estimate, on the
+// generous side.
+uint64_t PreparedAudioClipWorkingBytes(int64_t samples, const PreparedAudioSpec& spec);
+
+// How many clips of `samples` one chunk of the preparation takes: as many as
+// keep the chunk's working memory within `budget` (bytes), at most 256 and at
+// least 1 (a single recording longer than the budget is still prepared alone).
+size_t PreparedAudioChunkClips(int64_t samples, const PreparedAudioSpec& spec, uint64_t budget);
+
 // Clips done of total; return false to stop.
 using PreparedAudioProgress = std::function<bool(size_t done, size_t total)>;
 

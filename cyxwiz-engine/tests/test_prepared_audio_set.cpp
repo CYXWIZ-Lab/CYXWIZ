@@ -549,6 +549,31 @@ void TestFolderNamedOutsideAscii(const fs::path& root, const Entry& entry) {
     Check(cyxwiz::ClearCacheFolder(folder).in_use == 1 && fs::exists(made.set->Path()), "Clear keeps the open set");
 }
 
+// A chunk of the preparation fits the device's budget: as many clips as keep
+// its working memory within it, at most 256, at least one.
+void TestChunkBound() {
+    std::cout << "a chunk of the preparation fits the device's budget\n";
+    cyxwiz::PreparedAudioSpec features;
+    features.kind = cyxwiz::PreparedAudioKind::Features;
+    features.sample_rate = 16000;
+    features.features = Mel();
+    features.features.spec.hop_length = 32;  // small hops: many frames a clip
+    cyxwiz::PreparedAudioSpec waveform = features;
+    waveform.kind = cyxwiz::PreparedAudioKind::Waveform;
+    const uint64_t clip = cyxwiz::PreparedAudioClipWorkingBytes(16000, features);
+    Check(clip > 16000 * sizeof(float) * 3 && cyxwiz::PreparedAudioClipWorkingBytes(16000, waveform) == 16000 * 12 &&
+              cyxwiz::PreparedAudioClipWorkingBytes(32000, features) > clip,
+          "a clip's working memory grows with its samples and its frames (" + std::to_string(clip) + " bytes a 1 s clip)");
+    Check(cyxwiz::PreparedAudioChunkClips(16000, features, clip * 10) == 10 &&
+              cyxwiz::PreparedAudioChunkClips(16000, features, clip * 10 + clip - 1) == 10,
+          "ten clips' worth of budget: ten clips");
+    Check(cyxwiz::PreparedAudioChunkClips(16000, features, 1) == 1 &&
+              cyxwiz::PreparedAudioChunkClips(int64_t{16000} * 3600, features, clip) == 1,
+          "a budget under one clip, or an hour-long recording: one at a time");
+    Check(cyxwiz::PreparedAudioChunkClips(16000, features, uint64_t{1} << 40) == 256, "at most 256 clips");
+    Check(cyxwiz::PreparedAudioChunkClips(16000, waveform, clip * 10) > 10, "whole waveforms take less than features");
+}
+
 // A run makes the set; a second run, Run Test and Local Debug read it.
 void TestEveryReader(const fs::path& root) {
     std::cout << "the runs, Run Test and Local Debug read one set\n";
@@ -594,6 +619,7 @@ int main() {
                           ("cyxwiz_prepared_audio_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
     try {
+        TestChunkBound();
         const Entry entry = WriteSet(root / "set", 23);
         TestStoreIsTheClips(root, entry);
         TestThreads(root, entry);
