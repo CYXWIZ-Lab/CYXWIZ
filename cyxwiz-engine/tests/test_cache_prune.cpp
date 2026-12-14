@@ -6,6 +6,7 @@
 #include "../src/core/cache_prune.h"
 
 #include <chrono>
+#include <cwctype>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -118,6 +119,29 @@ int main() {
               fs::exists(audio / "recordings.cyxaudio"),
           "a held set over the size removes nothing else, the manifest included");
     Check(MeasureCacheFolder(audio_cache.folder).files == 3, "Storage measures every file of the folder");
+
+    // A held file is one file however its path is spelled, in a folder whose
+    // name is outside the Windows code page too.
+    const fs::path named = dir / fs::path(u8"\u97f3\u58f0") / "a.arrow";
+    fs::create_directories(named.parent_path());
+    Make(named, 10, 0);
+    HoldCacheFile(named);
+    Check(CacheFileHeld(named.parent_path() / "." / "a.arrow") &&
+              CacheFileHeld(named.parent_path() / ".." / named.parent_path().filename() / "a.arrow"),
+          "a held file is found by another spelling of its path");
+#ifdef _WIN32
+    {
+        auto upper = named.native();
+        for (auto& c : upper) c = static_cast<wchar_t>(std::towupper(c));
+        Check(CacheFileHeld(fs::path(upper)), "and in other case on Windows");
+    }
+#endif
+    CacheFolder unicode;
+    unicode.path = named.parent_path();
+    unicode.extension.clear();
+    Check(ClearCacheFolder(unicode).in_use == 1 && fs::exists(named), "Clear keeps it in a folder named outside ASCII");
+    ReleaseCacheFile(named.parent_path() / "." / "a.arrow");
+    Check(!CacheFileHeld(named), "released by another spelling");
 
     std::error_code ec;
     fs::remove_all(dir, ec);

@@ -17,6 +17,7 @@
 #include "../src/core/audio_clip_policy.h"
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/audio_features.h"
+#include "../src/core/cache_prune.h"
 #include "../src/core/data_budget.h"
 #include "../src/core/device_data_budget.h"
 #include "../src/core/debug_executor.h"
@@ -226,7 +227,7 @@ std::unique_ptr<cyxwiz::AudioDatasetBatcher> Batcher(const Entry& entry, const c
 // the clip's own, computed alone from its file, bit for bit.
 void TestStoreIsTheClips(const fs::path& root, Entry entry) {
     std::cout << "the set holds each clip's own features, bit for bit\n";
-    cyxwiz::SetProjectCacheRoot(cyxwiz::PathText(root / "project_store"));
+    cyxwiz::SetProjectCacheRoot(root / "project_store");
     const fs::path cache = root / "project_store" / "cache" / "audio";
     struct Case {
         cyxwiz::AudioClipMode mode;
@@ -307,7 +308,7 @@ void TestStoreIsTheClips(const fs::path& root, Entry entry) {
 // with other sound of the same size and time stamp is not read again.
 void TestSecondRunDecodesNothing(const fs::path& root, const Entry& entry) {
     std::cout << "a second run decodes nothing\n";
-    cyxwiz::SetProjectCacheRoot(cyxwiz::PathText(root / "project_again"));
+    cyxwiz::SetProjectCacheRoot(root / "project_again");
     auto first = Batcher(entry, Mel());
     first->PrepareData();
     const std::vector<float> batches = Pass(*first);
@@ -351,7 +352,7 @@ void TestSecondRunDecodesNothing(const fs::path& root, const Entry& entry) {
 // made from the old list refuses, and loading them again prepares again.
 void TestTouchedFile(const fs::path& root, Entry entry) {
     std::cout << "a touched file makes a new set\n";
-    cyxwiz::SetProjectCacheRoot(cyxwiz::PathText(root / "project_touch"));
+    cyxwiz::SetProjectCacheRoot(root / "project_touch");
     const auto spec = SpecOf(entry, Mel());
     const auto first = cyxwiz::PrepareAudioSet(entry, spec);
     Check(first.set && !first.from_cache && first.decoded == entry.manifest->UsableRows().size(), "prepared");
@@ -378,7 +379,7 @@ void TestThreads(const fs::path& root, const Entry& entry) {
     std::cout << "the same set whatever the number of decoding threads\n";
     std::vector<std::vector<float>> first;
     for (const int threads : {0, 1, 8}) {
-        cyxwiz::SetProjectCacheRoot(cyxwiz::PathText(root / ("project_threads_" + std::to_string(threads))));
+        cyxwiz::SetProjectCacheRoot(root / ("project_threads_" + std::to_string(threads)));
         const auto prepared = cyxwiz::PrepareAudioSet(entry, SpecOf(entry, Mel()), threads);
         if (!prepared.set || prepared.from_cache) {
             Check(false, std::to_string(threads) + " threads: prepared (" + prepared.error + ")");
@@ -405,7 +406,7 @@ void TestStop(const fs::path& root) {
     entry.target_sr = kRate;
     entry.max_duration = 0.15f;
     cyxwiz::LoadAudioManifest(entry);
-    cyxwiz::SetProjectCacheRoot(cyxwiz::PathText(root / "project_stop"));
+    cyxwiz::SetProjectCacheRoot(root / "project_stop");
     const fs::path cache = root / "project_stop" / "cache" / "audio";
     size_t calls = 0, last_done = 0;
     const auto stopped = cyxwiz::PrepareAudioSet(entry, SpecOf(entry, Mel()), 0, [&](size_t done, size_t) {
@@ -437,7 +438,7 @@ void TestStop(const fs::path& root) {
 // batches as the set kept on the device.
 void TestOverBudget(const fs::path& root, const Entry& entry) {
     std::cout << "a set over the device budget\n";
-    cyxwiz::SetProjectCacheRoot(cyxwiz::PathText(root / "project_budget"));
+    cyxwiz::SetProjectCacheRoot(root / "project_budget");
     auto resident = Batcher(entry, Mel());
     const std::vector<float> on_device = Pass(*resident);
     Check(resident->SetOnDevice(), "a set within the budget stays on the device");
@@ -459,7 +460,7 @@ void TestOverBudget(const fs::path& root, const Entry& entry) {
 // A damaged or cut file is refused, named, and made again: never read halfway.
 void TestDamagedFile(const fs::path& root, const Entry& entry) {
     std::cout << "a damaged or cut file\n";
-    cyxwiz::SetProjectCacheRoot(cyxwiz::PathText(root / "project_damage"));
+    cyxwiz::SetProjectCacheRoot(root / "project_damage");
     const auto spec = SpecOf(entry, Mel());
     std::vector<std::vector<float>> rows;
     fs::path path;
@@ -509,7 +510,7 @@ void TestDamagedFile(const fs::path& root, const Entry& entry) {
 // whole set, and one file is left.
 void TestTwoAtOnce(const fs::path& root, const Entry& entry) {
     std::cout << "two preparations of the same set at once\n";
-    cyxwiz::SetProjectCacheRoot(cyxwiz::PathText(root / "project_two"));
+    cyxwiz::SetProjectCacheRoot(root / "project_two");
     const fs::path cache = root / "project_two" / "cache" / "audio";
     const auto spec = SpecOf(entry, Mel());
     const af::Backend backend = af::getActiveBackend();
@@ -530,10 +531,28 @@ void TestTwoAtOnce(const fs::path& root, const Entry& entry) {
     Check(later.set && later.from_cache && Rows(*later.set) == Rows(*results[0].set), "a later run opens it");
 }
 
+// A project folder named outside ASCII (outside the Windows code page): the
+// set is written, renamed, opened again and kept by Clear while it is open.
+void TestFolderNamedOutsideAscii(const fs::path& root, const Entry& entry) {
+    std::cout << "a project folder named outside ASCII\n";
+    const fs::path project = root / fs::path(u8"\u97f3\u58f0\u30d7\u30ed\u30b8\u30a7\u30af\u30c8");
+    cyxwiz::SetProjectCacheRoot(project);
+    const auto spec = SpecOf(entry, Mel());
+    const auto made = cyxwiz::PrepareAudioSet(entry, spec);
+    Check(made.set && !made.from_cache && made.set->Path().parent_path() == project / "cache" / "audio",
+          "prepared in it (" + made.error + ")");
+    const auto again = cyxwiz::PrepareAudioSet(entry, spec);
+    Check(again.set && again.from_cache, "opened from it again");
+    cyxwiz::CacheFolder folder;
+    folder.path = project / "cache" / "audio";
+    folder.extension = ".arrow";
+    Check(cyxwiz::ClearCacheFolder(folder).in_use == 1 && fs::exists(made.set->Path()), "Clear keeps the open set");
+}
+
 // A run makes the set; a second run, Run Test and Local Debug read it.
 void TestEveryReader(const fs::path& root) {
     std::cout << "the runs, Run Test and Local Debug read one set\n";
-    cyxwiz::SetProjectCacheRoot(cyxwiz::PathText(root / "project_readers"));
+    cyxwiz::SetProjectCacheRoot(root / "project_readers");
     const Entry entry = WriteClips(root / "tones");
     cyxwiz::DataRegistry::Instance().RegisterAudioDataset("audio_store", entry);
     const Graph graph = AudioGraph("audio_store", {{T::Flatten, {}}, {T::Dense, kScores}}, {}, T::MelSpectrogram, "per_bin");
@@ -581,6 +600,7 @@ int main() {
         TestOverBudget(root, entry);
         TestDamagedFile(root, entry);
         TestTwoAtOnce(root, entry);
+        TestFolderNamedOutsideAscii(root, entry);
         TestTouchedFile(root, WriteSet(root / "touch", 9));
         TestSecondRunDecodesNothing(root, WriteSet(root / "again", 9));
         TestStop(root);

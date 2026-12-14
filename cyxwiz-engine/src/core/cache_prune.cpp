@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cwctype>
 #include <mutex>
 #include <set>
 #include <string>
@@ -24,7 +25,9 @@ struct CacheFile {
     fs::file_time_type written{};
 };
 
-bool IsTemp(const fs::path& p) { return p.filename().string().find(".tmp.") != std::string::npos; }
+bool IsTemp(const fs::path& p) {
+    return p.filename().native().find(fs::path(".tmp.").native()) != fs::path::string_type::npos;
+}
 
 // The files the rule covers, with their size and time; a day-old temp file
 // is removed on the way (it was left by a crash).
@@ -55,12 +58,27 @@ std::vector<CacheFile> ListFiles(const CacheFolder& folder, bool drop_stale_temp
 }
 
 std::mutex held_mutex;
-std::multiset<std::string>& Held() {
-    static auto* held = new std::multiset<std::string>();  // never destroyed: sets may outlive statics
+std::multiset<fs::path::string_type>& Held() {
+    static auto* held = new std::multiset<fs::path::string_type>();  // never destroyed: sets may outlive statics
     return *held;
 }
 
-std::string HeldName(const fs::path& p) { return p.lexically_normal().string(); }
+// One spelling per file, lossless (the native string, never string(), which
+// throws on Windows outside the code page): the absolute, normal form, its
+// existing part resolved; on Windows, whose file names ignore case, lower
+// case. A set opened from ProjectCacheDir and the prune's walk of
+// <project>/cache/audio then name the file the same.
+fs::path::string_type HeldName(const fs::path& p) {
+    std::error_code ec;
+    fs::path full = fs::weakly_canonical(p, ec);
+    if (ec) full = fs::absolute(p, ec);
+    if (ec) full = p;
+    fs::path::string_type name = full.lexically_normal().native();
+#ifdef _WIN32
+    std::transform(name.begin(), name.end(), name.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+#endif
+    return name;
+}
 
 bool InUse(const CacheFolder& folder, const fs::path& p) {
     return (folder.in_use && folder.in_use(p)) || CacheFileHeld(p);
@@ -69,20 +87,23 @@ bool InUse(const CacheFolder& folder, const fs::path& p) {
 }  // namespace
 
 void HoldCacheFile(const fs::path& path) {
+    auto name = HeldName(path);  // file system calls outside the lock
     const std::lock_guard<std::mutex> lock(held_mutex);
-    Held().insert(HeldName(path));
+    Held().insert(std::move(name));
 }
 
 void ReleaseCacheFile(const fs::path& path) {
+    const auto name = HeldName(path);
     const std::lock_guard<std::mutex> lock(held_mutex);
     auto& held = Held();
-    const auto it = held.find(HeldName(path));
+    const auto it = held.find(name);
     if (it != held.end()) held.erase(it);
 }
 
 bool CacheFileHeld(const fs::path& path) {
+    const auto name = HeldName(path);
     const std::lock_guard<std::mutex> lock(held_mutex);
-    return Held().count(HeldName(path)) > 0;
+    return Held().count(name) > 0;
 }
 
 CacheFolderUsage MeasureCacheFolder(const CacheFolder& folder) {

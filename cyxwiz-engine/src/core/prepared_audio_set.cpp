@@ -279,9 +279,11 @@ namespace {
 // The set's file, written chunk by chunk to a temporary file beside it.
 class SetWriter {
 public:
-    SetWriter(const fs::path& path, const std::shared_ptr<arrow::Schema>& schema)
-        : temp_(path.string() + ".tmp." + std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())) + "." +
-                std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())) {
+    SetWriter(const fs::path& path, const std::shared_ptr<arrow::Schema>& schema) : temp_(path) {
+        // Appended as a path: string() throws on Windows for a folder name
+        // outside the code page.
+        temp_ += ".tmp." + std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())) + "." +
+                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
         std::error_code ec;
         fs::create_directories(path.parent_path(), ec);
         auto stream = arrow::io::FileOutputStream::Open(PathText(temp_));
