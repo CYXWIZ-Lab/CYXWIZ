@@ -252,7 +252,7 @@ int main(int argc, char** argv) {
         cyxwiz::SetNeuralProvidersDisabledForTesting(true);
     // CYXWIZ_GATE_NETWORK_LIMIT=<n>: the fused networks' size limit, for measurements (not the gate)
     if (const char* limit = std::getenv("CYXWIZ_GATE_NETWORK_LIMIT"); limit && limit[0] != '\0')
-        cyxwiz::rl::SetFusedNetworkLimitForTesting(std::strtoull(limit, nullptr, 10));
+        cyxwiz::SetFusedWorkLimitForTesting(cyxwiz::FusedWorkConsumer::RlNetworks, std::strtoull(limit, nullptr, 10));
     // The learner's gate tasks, targets and budgets are its reference file's
     const std::string learner_name = sac ? "SAC" : td3 ? "TD3" : dqn ? "DQN" : "PPO";
     const std::string reference_file =

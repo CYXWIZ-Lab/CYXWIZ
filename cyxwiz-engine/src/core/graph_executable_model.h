@@ -59,7 +59,15 @@ public:
 private:
     bool IsLayerNode(int node_id, size_t* module_index = nullptr) const;
     bool IsGraphOpNode(int node_id) const;
+    // One forward's tensors by the pin they leave. A pin holds a tensor it
+    // shares with every other pin the same tensor leaves by (the batch on
+    // the data node's pins and on the data steps that hand it on): a batch
+    // whose values are in host memory is copied once per forward, and goes
+    // to the device once for all its readers.
+    using CachedTensor = std::shared_ptr<const Tensor>;
+    CachedTensor FindSharedTensor(int node_id, int pin_id) const;
     void CacheTensor(int node_id, int pin_id, const Tensor& tensor);
+    void ShareTensor(int node_id, int pin_id, CachedTensor tensor);
     void ObserveLayer(size_t module_index, const Tensor& input, const Tensor& output,
                       std::chrono::steady_clock::time_point start) const;
 
@@ -67,7 +75,7 @@ private:
     CompiledGraphPlan plan_;
     std::vector<int> layer_node_ids_;
     std::vector<int> graph_op_node_ids_;
-    std::map<std::pair<int, int>, Tensor> tensor_cache_;
+    std::map<std::pair<int, int>, CachedTensor> tensor_cache_;
 };
 
 } // namespace cyxwiz

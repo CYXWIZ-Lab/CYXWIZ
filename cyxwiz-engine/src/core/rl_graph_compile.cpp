@@ -232,7 +232,8 @@ rl_device::NetworkForecast ForecastRLNetworks(const RLTrainingConfiguration& con
     }
     // Above the fused networks' size limit on the device: ArrayFire, by
     // design, before any provider is asked, as the run plans it
-    if (FusedMlp::Plan above; rl::AboveFusedNetworkLimit(learner, chains, rl::FusedNetworkLimitWork(platform), above)) {
+    if (FusedMlp::Plan above; rl::AboveFusedNetworkLimit(
+            learner, chains, FusedWorkLimitFor({platform, device_id}, FusedWorkConsumer::RlNetworks), above)) {
         forecast.reason = above.refusal.reason;
         forecast.why = rl::NetworksNamed(learner, above.refused) + ": " + above.refusal.text;
         forecast.detail = forecast.why;  // the run's record says it in the same words

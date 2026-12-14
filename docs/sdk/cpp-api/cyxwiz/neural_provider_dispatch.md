@@ -105,6 +105,41 @@ Fused attention (NeuralOpRequest's attention contract). Only a layer whose mask 
 - `Absent`: No provider serves the device for the family: `reason` says why (not installed, did not load, another ABI, ...)
 - `NotChecked`: The check could not be made: the entry names no provider that exists today, the thread is on another device, or ArrayFire's CPU backend could not be used for the reference
 
+## FusedSpeedPoint
+
+`struct cyxwiz::FusedSpeedPoint`
+
+One size of Verify's speed measure of the fused small-network kernels beside ArrayFire (ComputePathCheck::fused_speed)
+
+- `uint64_t work = 0`: rows x weights of the network in one call
+- `double fused_ms = 0.0`: a training step's calls on the provider; 0: it did not take this size
+- `double arrayfire_ms = 0.0`: the same calls as the layers on ArrayFire; 0: not timed
+
+## FusedSpeedMeasure
+
+`struct cyxwiz::FusedSpeedMeasure`
+
+Where the fused small-network kernels stop being faster than ArrayFire on the checked device: measured after the fused MLP check passed, in the same process. A training step's calls (the forward kept, then the backward with the parameters' gradients, synchronised once as a step is) of one network (64 inputs, two hidden layers with ReLU, 16 outputs, 256 rows) whose hidden width puts it near 2, 8, 16 and 32 million rows x weights, on the provider and as the layers on ArrayFire. Timing only: it never changes the check's result.
+
+**How faster_up_to was found**
+
+- `enum class Bound`
+
+  - `None`: not measured (`note` says why)
+  - `Crossed`: between two sizes, interpolated
+  - `FasterAtEverySize`: faster at every size timed: the largest (a lower bound)
+  - `SlowerAtEverySize`: slower already at the smallest: the smallest (an upper bound)
+
+- `Bound bound = Bound::None`
+
+- `uint64_t faster_up_to = 0`: Rows x weights where the fused kernels stop being faster; 0 when None.
+
+- `std::vector<FusedSpeedPoint> points`
+
+- `double milliseconds = 0.0`: the whole measure
+
+- `std::string note`: why not measured, or what limited it (a size the provider declined)
+
 ## ComputePathCheck
 
 `struct cyxwiz::ComputePathCheck`
@@ -122,6 +157,7 @@ Fused attention (NeuralOpRequest's attention contract). Only a layer whose mask 
 - `std::string module_version`
 - `int module_abi = 0`
 - `std::string module_sha256`
+- `FusedSpeedMeasure fused_speed`: The fused MLP entry, Verified: where its kernels stop being faster than ArrayFire on this device (not counted in `milliseconds`). Bound::None for every other family and result.
 
 ## ScopedNeuralDispatchObserver
 
@@ -238,12 +274,16 @@ In `cyxwiz`:
 
 - `const char* ComputePathCheckResultName(ComputePathCheckResult result)`
 
+- `const char* FusedSpeedBoundName(FusedSpeedMeasure::Bound bound)`: "crossed", "faster_at_every_size", "slower_at_every_size", "none"
+
+- `void DecideFusedSpeed(FusedSpeedMeasure& measure)`: Sets `measure`'s bound and faster_up_to from its points (in rising work; a point with either time 0 is skipped): the first size where the fused time is not under ArrayFire's, interpolated linearly in work from the size before it (the fused kernels' time grows about linearly with the work, ArrayFire's stays nearly flat). None when no point has both times.
+
 - `ComputePathCheck QualifyDeclaredComputePath(const DeclaredComputePath& entry, const NeuralDeviceTarget& target)`: Checks a Shipped or Experimental provider entry on `target`, which must be the thread's ArrayFire device (the caller activates it). In order:
 
   - a provider serves the device (else Absent, with WhyNoNeuralProviderServes' reason);
   - the entry's provider takes each reference request (ReferenceProviderRequests) and is the one the registry finds;
   - a small forward sample of the family through the run's own entry point (the recurrent, attention and Conv2D layers, FusedMlp, the joint Adam step, PPO's sampling, loss and GAE; the device probe, y = 2x, must be exact), under the Fail provider policy, with a dispatch tally that must show the entry's provider ran every op of the sample;
-  - the same code with the same inputs and parameters on ArrayFire's CPU backend, where no provider runs, as the reference. Never throws; the thread is back on `target` when it returns. Changes no registry state: applying a failure is the caller's (Verify's evidence).
+  - the same code with the same inputs and parameters on ArrayFire's CPU backend, where no provider runs, as the reference. A Verified fused MLP entry then has its speed measured beside ArrayFire on the device (fused_speed, about half a second to a second). Never throws; the thread is back on `target` when it returns. Changes no registry state: applying a failure is the caller's (Verify's evidence).
 
 - `NeuralProviderFailurePolicy CurrentNeuralProviderFailurePolicy()`
 

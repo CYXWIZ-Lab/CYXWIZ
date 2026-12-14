@@ -208,8 +208,69 @@ nlohmann::json TextOrNull(const std::string& value) {
     return value.empty() ? nlohmann::json(nullptr) : nlohmann::json(value);
 }
 
+nlohmann::json FusedSpeedToJson(const FusedSpeedEvidence& speed) {
+    nlohmann::json points = nlohmann::json::array();
+    for (const auto& point : speed.points) {
+        points.push_back({{"work", point.work},
+                          {"fused_ms", point.fused_ms},
+                          {"arrayfire_ms", point.arrayfire_ms}});
+    }
+    return {{"bound", TextOrNull(speed.bound)},
+            {"faster_up_to", speed.faster_up_to},
+            {"measure_ms", speed.measure_ms},
+            {"points", std::move(points)},
+            {"note", TextOrNull(speed.note)}};
+}
+
+std::uint64_t OptionalCount(const nlohmann::json& value, const char* key) {
+    if (!value.contains(key) || value.at(key).is_null()) return 0;
+    if (!value.at(key).is_number_unsigned() &&
+        !(value.at(key).is_number_integer() && value.at(key).get<std::int64_t>() >= 0)) {
+        throw std::runtime_error(std::string("Field '") + key +
+                                 "' must be a non-negative integer or null");
+    }
+    return value.at(key).get<std::uint64_t>();
+}
+
+// Absent or null (evidence written before the measure existed): not measured
+FusedSpeedEvidence FusedSpeedFromJson(const nlohmann::json& value) {
+    FusedSpeedEvidence speed;
+    if (!value.contains("fused_speed") || value.at("fused_speed").is_null()) return speed;
+    const auto& json = value.at("fused_speed");
+    if (!json.is_object()) {
+        throw std::runtime_error("Qualification compute path fused_speed must be an object");
+    }
+    speed.bound = OptionalString(json, "bound");
+    speed.faster_up_to = OptionalCount(json, "faster_up_to");
+    speed.measure_ms = OptionalDouble(json, "measure_ms");
+    speed.note = OptionalString(json, "note");
+    if (json.contains("points") && !json.at("points").is_null()) {
+        if (!json.at("points").is_array()) {
+            throw std::runtime_error("Qualification compute path fused_speed points must be an array");
+        }
+        for (const auto& point_json : json.at("points")) {
+            if (!point_json.is_object()) {
+                throw std::runtime_error("Qualification compute path fused_speed point must be an object");
+            }
+            FusedSpeedEvidencePoint point;
+            point.work = OptionalCount(point_json, "work");
+            point.fused_ms = OptionalDouble(point_json, "fused_ms");
+            point.arrayfire_ms = OptionalDouble(point_json, "arrayfire_ms");
+            if (point.fused_ms < 0.0 || point.arrayfire_ms < 0.0) {
+                throw std::runtime_error(
+                    "Qualification compute path fused_speed contains a negative time");
+            }
+            speed.points.push_back(point);
+        }
+    }
+    if (speed.measure_ms < 0.0) {
+        throw std::runtime_error("Qualification compute path fused_speed contains a negative time");
+    }
+    return speed;
+}
+
 nlohmann::json ComputePathToJson(const ComputePathEvidence& evidence) {
-    return {
+    nlohmann::json json = {
         {"family", evidence.family},
         {"provider_id", evidence.provider_id},
         {"status", TextOrNull(evidence.status)},
@@ -224,6 +285,8 @@ nlohmann::json ComputePathToJson(const ComputePathEvidence& evidence) {
         {"module_abi", evidence.module_abi == 0 ? nlohmann::json(nullptr)
                                                 : nlohmann::json(evidence.module_abi)},
         {"module_sha256", TextOrNull(evidence.module_sha256)}};
+    if (!evidence.fused_speed.Empty()) json["fused_speed"] = FusedSpeedToJson(evidence.fused_speed);
+    return json;
 }
 
 // Throws for a malformed entry, as the route fields do.
@@ -250,6 +313,7 @@ ComputePathEvidence ComputePathFromJson(const nlohmann::json& value) {
     evidence.module_version = OptionalString(value, "module_version");
     evidence.module_abi = OptionalInt(value, "module_abi");
     evidence.module_sha256 = OptionalString(value, "module_sha256");
+    evidence.fused_speed = FusedSpeedFromJson(value);
     if (evidence.largest_difference < 0.0 || evidence.check_ms < 0.0 ||
         evidence.module_abi < 0) {
         throw std::runtime_error(

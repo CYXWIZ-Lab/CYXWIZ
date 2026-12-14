@@ -852,8 +852,8 @@ void CheckTd3() {
             Check(forecast.above_limit && !forecast.fused && forecast.reason == "dense_chain_above_ceiling" &&
                       forecast.why ==
                           "critic, twin critic, target critic and twin target critic: 33,152,000 rows x weights per "
-                          "call each, above the limit of 20,000,000 under which the fused small-network kernels are "
-                          "faster than ArrayFire" &&
+                          "call each. The fused small-network kernels are faster up to 20,000,000 rows x weights (a "
+                          "reference figure from a GTX 1050 Ti; Verify measures your GPU)" &&
                       advice.rfind("The networks run as ArrayFire operations on CUDA by design: " + forecast.why + ".",
                                    0) == 0 &&
                       advice.find("refuse") == std::string::npos && advice.find("Small networks") == std::string::npos,

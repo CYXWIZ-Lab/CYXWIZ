@@ -17,7 +17,7 @@ related:
 
 Linear projection over the final input dimension.
 
-Maps input features to a configurable output width. Add a separate activation node when nonlinear behavior is required. In training on a CUDA GPU with the NVIDIA provider, Dense layers that follow each other (with the activation after each) run as one fused call; Compile says which do and why the others do not.
+Maps input features to a configurable output width. Add a separate activation node when nonlinear behavior is required. In training on a CUDA GPU with the NVIDIA provider, Dense layers that follow each other (with the activation after each) run as one fused call, up to the size the fused kernels are faster for (Verify measures it on your GPU); Compile says which do and why the others do not.
 
 | | |
 | --- | --- |
@@ -115,10 +115,11 @@ Flatten -> Dense -> ReLU -> Dense -> Tanh -> Dropout -> Dense -> Softmax
   layer (Dropout, a normalisation, Softmax, Mish, ...) ends the chain.
 - The provider takes inputs up to 1,024 wide and layers up to 512 wide. A
   wider layer runs on ArrayFire, with the provider's reason.
-- A chain stops before one call would pass 8,000,000 rows x weights (the
-  batch's rows times the sum of inputs x units over its Dense layers):
-  past it the fused kernels' lead fades, and on a GTX 1050 Ti ArrayFire was
-  as fast at 13,000,000 and twice as fast at 17,000,000. A single Dense
+- A chain stops before one call would pass the size the fused kernels are
+  faster for on your GPU (the batch's rows times the sum of inputs x units
+  over its Dense layers). Verify measures it; until it has, the figure is
+  8,000,000, from a GTX 1050 Ti, where ArrayFire was as fast at 13,000,000
+  and twice as fast at 17,000,000 per call. A single Dense
   layer above it runs on ArrayFire with the reason
   `dense_chain_above_ceiling`.
 - Validation, testing and inference run the layers one by one, and so do the
