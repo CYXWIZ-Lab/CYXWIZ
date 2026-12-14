@@ -813,20 +813,13 @@ Node types for ML model building.
 
 - `CyxTransformerDecoder`: TransformerDecoder whose block can run `repeat` times with one set of weights.
 
-**Other members**
+**Appended task nodes**
 
 - `TaskObservations`: what the policy observes
-
-  A task put together in the graph: each of the five nodes below holds a list of terms and feeds one of the Environment node's task pins. What a term means is the plugin's (ITaskProvider); the Engine keeps the terms and hands them over. ===== Appended task nodes =====
-
 - `TaskRewards`: what a step's reward is the sum of
-
 - `TaskEnds`: what ends an episode
-
 - `TaskStart`: how an episode starts
-
 - `TaskActions`: how the policy's actions reach the motors
-
 - `Unknown`: Special sentinel value.
 
 ## PinType

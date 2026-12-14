@@ -690,6 +690,7 @@ enum class NodeType {
     // of terms and feeds one of the Environment node's task pins. What a term
     // means is the plugin's (ITaskProvider); the Engine keeps the terms and hands
     // them over.
+
     // ===== Appended task nodes (TOFIX257 part B) =====
     TaskObservations,   // what the policy observes
     TaskRewards,        // what a step's reward is the sum of
