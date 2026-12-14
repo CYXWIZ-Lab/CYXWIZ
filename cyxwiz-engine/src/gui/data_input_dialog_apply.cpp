@@ -71,6 +71,7 @@ void DataInputDialog::Apply() {
                 apply_status_message_ = "Already loaded - reused " +
                     existing->second;
                 apply_in_progress_ = false;
+                CommitApplied();
                 spdlog::info(
                     "DataInputDialog: unchanged Apply reused registered dataset '{}'",
                     existing->second);
@@ -823,6 +824,7 @@ void DataInputDialog::PollAsyncLoadResult() {
             }
         }
 
+        if (apply_success_) CommitApplied();
         spdlog::info("DataInputDialog: async load complete - {}", apply_status_message_);
     } else {
         apply_success_ = false;

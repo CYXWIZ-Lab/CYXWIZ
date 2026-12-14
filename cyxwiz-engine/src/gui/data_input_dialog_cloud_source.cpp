@@ -343,6 +343,7 @@ void DataInputDialog::ApplyCloudSource() {
     apply_success_ = true;
     apply_in_progress_ = false;
     apply_status_message_ = view::ApplyMessage(chosen);
+    CommitApplied();
     has_changes_ = false;
     spdlog::info("Data Input '{}': CyxCloud file {} ({}) in dataset {} ({}), {} bytes", node_->name, chosen.file_name,
                  chosen.file_id, chosen.dataset_name, chosen.dataset_id, chosen.size_bytes);

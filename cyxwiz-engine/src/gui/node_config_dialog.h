@@ -110,6 +110,12 @@ protected:
     int current_tab_ = 0;
     bool has_changes_ = false;
     std::map<std::string, std::string> original_params_;
+    // A successful Apply is kept: Cancel afterwards undoes only the edits
+    // made since (it used to put back the parameters from before the Apply,
+    // "Not loaded", while the data it loaded stayed registered).
+    void CommitApplied() {
+        if (node_) original_params_ = node_->parameters;
+    }
 };
 
 /**
