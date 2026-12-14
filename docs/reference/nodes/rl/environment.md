@@ -17,7 +17,7 @@ related:
 
 N copies of an environment to train in.
 
-Picks an environment from the ones the Engine and the loaded plugins offer (CartPole-v1 is built in; the Simulation (MuJoCo) plugin adds InvertedPendulum-v5 and HalfCheetah-v5) and steps several copies side by side. Its observation feeds the policy and value (or Q) layers; its Environment pin goes to the learner, PPO, SAC, TD3 or DQN. The environment's own settings come from its plugin. An environment that takes its task from the graph (a plugin offers it) is put together from task nodes: wire Observations, Rewards, Ends, Start and Actions nodes into the five task pins and pick the model they are about; Properties says whether the task fits the model, and Train stays off until it does. Any other environment ignores the task pins.
+Picks an environment from the ones the Engine and the loaded plugins offer (CartPole-v1 is built in; the Simulation (MuJoCo) plugin adds InvertedPendulum-v5 and HalfCheetah-v5) and steps several copies side by side. Its observation feeds the policy and value (or Q) layers; its Environment pin goes to the learner, PPO, SAC, TD3 or DQN. The environment's own settings come from its plugin. An environment that takes its task from the graph (a plugin offers it) is put together from task nodes: wire Observations, Rewards, Ends, Start and Actions nodes into the five task pins and pick the model they are about; Properties says whether the task fits the model, and training does not start until it does. Any other environment ignores the task pins.
 
 | | |
 | --- | --- |
