@@ -47,6 +47,15 @@ constexpr size_t kChunkClips = 256;  // recordings a chunk holds at most
 // A chunk's working memory when the device does not say how much it has.
 constexpr uint64_t kUnknownDeviceChunkBytes = uint64_t{256} << 20;
 
+// `value` as an int32 (a clip's samples or frames, a list offset), or an
+// error naming `what`: Arrow's lists and the batches count in int32.
+int32_t Int32Of(int64_t value, const std::string& what) {
+    if (value < 0 || value > std::numeric_limits<int32_t>::max())
+        throw std::runtime_error(what + " is " + std::to_string(value) + " values, more than a prepared audio set holds (" +
+                                 std::to_string(std::numeric_limits<int32_t>::max()) + ")");
+    return static_cast<int32_t>(value);
+}
+
 // FNV-like mixing of 8-byte words: the checksum of a record batch's rows. Not
 // cryptographic; it finds a file whose bytes changed or were cut.
 class Checksum {
@@ -494,7 +503,7 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
                 const int64_t length =
                     audio::ResampledLength(static_cast<int64_t>(clips[i].samples.size()), clips[i].sample_rate, rate);
                 if (!features || spec.clip_mode == AudioClipMode::Whole) samples = std::max(samples, length);
-                own[i] = static_cast<int32_t>(length);
+                own[i] = Int32Of(length, "the recording '" + manifest.rows[chunk[i]].path + "'");
             }
             for (auto& length : own) length = static_cast<int32_t>(std::min<int64_t>(length, samples));
 
@@ -506,7 +515,7 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
                 // Nothing to compute: the decoded samples as they are.
                 for (size_t i = 0; i < n; ++i) {
                     values.insert(values.end(), clips[i].samples.begin(), clips[i].samples.begin() + own[i]);
-                    offsets.push_back(static_cast<int32_t>(values.size()));
+                    offsets.push_back(Int32Of(static_cast<int64_t>(values.size()), "a part of the prepared audio set"));
                 }
                 lengths = own;
             } else {
@@ -536,7 +545,7 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
                         const auto own_values = static_cast<size_t>(frames[i]) * bins;
                         values.insert(values.end(), host.begin() + static_cast<std::ptrdiff_t>(i * per_clip),
                                       host.begin() + static_cast<std::ptrdiff_t>(i * per_clip + own_values));
-                        offsets.push_back(static_cast<int32_t>(values.size()));
+                        offsets.push_back(Int32Of(static_cast<int64_t>(values.size()), "a part of the prepared audio set"));
                     }
                 }
                 lengths = frames;
