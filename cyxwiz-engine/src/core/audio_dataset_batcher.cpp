@@ -1,4 +1,5 @@
 #include "audio_dataset_batcher.h"
+#include "algorithms/arrayfire_host_materialization.h"
 #include "audio_clip_policy.h"
 #include "path_text.h"
 #include "training_batcher_setup.h"
@@ -286,8 +287,12 @@ AudioBinStatistics AudioDatasetBatcher::FitBinStatistics(const std::function<boo
             (x - af::tile(part_mean, 1, static_cast<unsigned>(x.dims(1)), static_cast<unsigned>(x.dims(2)))) * mask;
         const af::array part_squares = af::sum(af::sum(centred * centred, 2), 1);
         std::vector<double> m(bins), s(bins);
-        part_mean.as(f64).host(m.data());
-        part_squares.as(f64).host(s.data());
+        MaterializeArrayFireToHost(part_mean.as(f64), m.data(), ArrayFireHostSyncCategory::MetricScalarReadback,
+                                   "AudioDatasetBatcher::FitBinStatistics", "arrayfire_aggregate_vector",
+                                   "bounded_metric_readback", "per-bin mean of a chunk of Train clips");
+        MaterializeArrayFireToHost(part_squares.as(f64), s.data(), ArrayFireHostSyncCategory::MetricScalarReadback,
+                                   "AudioDatasetBatcher::FitBinStatistics", "arrayfire_aggregate_vector",
+                                   "bounded_metric_readback", "per-bin sum of squared deviations of a chunk");
         const double total = count + part;
         for (size_t b = 0; b < bins; ++b) {
             const double delta = m[b] - mean[b];
