@@ -127,7 +127,7 @@ and the first layers decide what that means:
 | **Multi-Head Attention**, **Transformer Encoder** | The padding frames are masked out. |
 | **Normalize** | Its statistics leave the padding out. |
 | **Dense**, **Layer Norm**, **Dropout**, activations | Frame by frame: they keep the frames, and the next layer decides. |
-| **Conv1D**, global pooling | Allowed, with a warning: they read the padding after a shorter clip as silence. Pooling that leaves the padding out comes in a later version. |
+| **Conv1D**, global pooling | Allowed, with a warning: they read the padding after a shorter clip as silence. |
 | **Flatten**, **Reshape**, **Conv2D** | Refused: they need every clip to have the same number of frames. Use **Head**, **Centre** or **Random**. |
 
 Code export does not compute audio features, and exported code does not pass
