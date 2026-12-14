@@ -516,7 +516,9 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
                 if (features) {
                     computed = ComputeAudioFeatures(waves.waveform, own, rate, node, frames);
                 } else {
-                    computed = af::moddims(waves.waveform.GetRowMajorFlatArray(), static_cast<dim_t>(samples), static_cast<dim_t>(n));
+                    // (1, samples, clips): one value a frame, as features are (bins, frames, clips).
+                    computed = af::moddims(waves.waveform.GetRowMajorFlatArray(), 1, static_cast<dim_t>(samples),
+                                           static_cast<dim_t>(n));
                     frames = own;
                 }
                 const auto per_clip = static_cast<size_t>(computed.dims(0) * computed.dims(1));
