@@ -73,6 +73,13 @@ struct AudioMaskDraws {
     std::vector<std::pair<int64_t, int64_t>> frames;
 };
 
+// The key of manifest row `row`'s draws in the epoch `round`: SplitMix64(
+// SplitMix64(round ^ "AUG1") ^ row). Its uniforms (audio::CounterUniform):
+// 0 gain applies, 1 gain, 2 noise applies, 3 SNR, 4 frequency masks apply,
+// 5 time masks apply, 16 + 2m and 17 + 2m frequency mask m (width, start),
+// 1024 + 2m and 1025 + 2m time mask m. The noise has its own key from it.
+uint64_t AudioAugmentationKey(uint64_t round, int64_t row);
+
 // The draws of manifest row `row` in the epoch `round` (the batcher's
 // (seed << 32) | epoch). `bins`: the features' bins; `own_frames`: the clip's
 // own frames (time masks stay inside them).

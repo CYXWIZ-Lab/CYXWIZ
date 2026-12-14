@@ -27,10 +27,6 @@ constexpr uint64_t kGainApplies = 0, kGainValue = 1, kNoiseApplies = 2, kNoiseVa
 constexpr uint64_t kFrequencyMasks = 16;   // mask m: 16 + 2m (width), 17 + 2m (start)
 constexpr uint64_t kTimeMasks = 1024;      // mask m: 1024 + 2m, 1025 + 2m
 
-uint64_t ClipKey(uint64_t round, int64_t row) {
-    return audio::CounterHash(audio::CounterHash(round ^ kAugmentationStream) ^ static_cast<uint64_t>(row));
-}
-
 float Between(float low, float high, float u) { return low + (high - low) * u; }
 
 // Up to `count` masks of up to `param` positions in `size`, as
@@ -49,8 +45,12 @@ void DrawSpans(uint64_t key, uint64_t first_index, int count, int param, int64_t
 
 }  // namespace
 
+uint64_t AudioAugmentationKey(uint64_t round, int64_t row) {
+    return audio::CounterHash(audio::CounterHash(round ^ kAugmentationStream) ^ static_cast<uint64_t>(row));
+}
+
 AudioWaveformDraws DrawAudioWaveform(const AudioAugmentationSpec& spec, uint64_t round, int64_t row) {
-    const uint64_t key = ClipKey(round, row);
+    const uint64_t key = AudioAugmentationKey(round, row);
     AudioWaveformDraws draws;
     draws.snr_db = std::numeric_limits<float>::infinity();
     if (audio::CounterUniform(key, kGainApplies) < spec.gain_probability)
@@ -64,7 +64,7 @@ AudioWaveformDraws DrawAudioWaveform(const AudioAugmentationSpec& spec, uint64_t
 
 AudioMaskDraws DrawAudioMasks(const AudioAugmentationSpec& spec, uint64_t round, int64_t row, int64_t bins,
                               int64_t own_frames) {
-    const uint64_t key = ClipKey(round, row);
+    const uint64_t key = AudioAugmentationKey(round, row);
     AudioMaskDraws draws;
     if (audio::CounterUniform(key, kFrequencyApplies) < spec.freq_mask_probability)
         DrawSpans(key, kFrequencyMasks, spec.freq_masks, spec.freq_mask_bins, bins, draws.bins);

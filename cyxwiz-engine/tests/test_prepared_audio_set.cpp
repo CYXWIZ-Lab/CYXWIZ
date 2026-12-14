@@ -838,6 +838,52 @@ void TestAugmentation(const fs::path& root, Entry entry) {
     }
     Check(exact && zeros > 0, "the masks set exactly the drawn bins and frames to 0 (" + std::to_string(zeros) + " values)");
     Check(inside, "a time mask stays inside the clip's own frames");
+    {
+        // The spans themselves, without DrawAudioMasks' own span code: for
+        // 300 rows (own frames 1 to 60, wider and narrower than the
+        // settings), each mask is torchaudio's span of the documented
+        // uniforms of the clip's key (frequency mask m: 16 + 2m, 17 + 2m;
+        // time mask m: 1024 + 2m, 1025 + 2m) for a width up to min(setting,
+        // axis), and lies inside the axis (the bins; the clip's own frames).
+        cyxwiz::AudioAugmentationSpec wide = masks;
+        wide.freq_masks = wide.time_masks = 3;
+        wide.time_mask_frames = 25;
+        bool torchaudio_spans = true, inside_axis = true;
+        size_t spans = 0;
+        for (int64_t row = 0; row < 300; ++row) {
+            const int64_t own_frames_of_row = 1 + row % 60;
+            const uint64_t key = cyxwiz::AudioAugmentationKey(kRound, row);
+            const auto expected = [&](uint64_t first_index, int count, int setting, int64_t size) {
+                std::vector<std::pair<int64_t, int64_t>> out;
+                const int widest = static_cast<int>(std::min<int64_t>(setting, size));
+                for (int m = 0; m < count; ++m) {
+                    const uint64_t at = first_index + 2 * static_cast<uint64_t>(m);
+                    const float u_width = cyxwiz::audio::CounterUniform(key, at);
+                    const float u_start = cyxwiz::audio::CounterUniform(key, at + 1);
+                    // mask_along_axis_iid in float32: value = u * param,
+                    // min_value = u * (size - value), first = long(min_value),
+                    // end = first + long(value).
+                    const float width = u_width * static_cast<float>(widest);
+                    const float low = u_start * (static_cast<float>(size) - width);
+                    const auto first = static_cast<int64_t>(low);
+                    const int64_t end = first + static_cast<int64_t>(width);
+                    if (end > first) out.emplace_back(first, end);
+                }
+                return out;
+            };
+            const cyxwiz::AudioMaskDraws draws = cyxwiz::DrawAudioMasks(wide, kRound, row, kBins, own_frames_of_row);
+            torchaudio_spans = torchaudio_spans && draws.bins == expected(16, wide.freq_masks, wide.freq_mask_bins, kBins) &&
+                               draws.frames == expected(1024, wide.time_masks, wide.time_mask_frames, own_frames_of_row);
+            for (const auto& [first, end] : draws.bins)
+                inside_axis = inside_axis && first >= 0 && end <= kBins && end - first <= wide.freq_mask_bins;
+            for (const auto& [first, end] : draws.frames)
+                inside_axis = inside_axis && first >= 0 && end <= own_frames_of_row && end - first <= std::min<int64_t>(wide.time_mask_frames, own_frames_of_row);
+            spans += draws.bins.size() + draws.frames.size();
+        }
+        Check(torchaudio_spans && spans > 600, "each mask is torchaudio's span of the clip's documented uniforms (300 rows, " +
+                                                   std::to_string(spans) + " masks)");
+        Check(inside_axis, "every mask lies inside its axis and is at most min(its setting, the axis) wide");
+    }
 
     // Masks alone keep the features set: a run with them decodes nothing after
     // a run without, and its Train batches differ.
