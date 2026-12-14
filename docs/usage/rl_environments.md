@@ -150,8 +150,9 @@ Name a site your model has (turn on **Labels > sites** in the MuJoCo Viewport
 to see them) and a target it can reach. Every actuator needs a `ctrlrange`: one
 without gets the range 0 to 0 and never moves. This runs in Python, outside the Engine's
 own learners: no RL Training Dashboard, viewport playback or `.cyxmodel`
-policy. Tasks built from nodes, for the Engine's learners and any model, are
-planned.
+policy. For the Engine's learners, a plugin that offers an environment which
+takes its task from the graph lets you build the task from nodes: see
+[Build a task from nodes](rl_task_nodes.md).
 
 ## Checks
 
