@@ -291,14 +291,28 @@ af::array GatherPreparedRows(const af::array& values, const std::vector<int64_t>
     return af::moddims(taken, shape) * mask;
 }
 
-// The whole set up once for the run when it fits the budget (a quarter of the
-// device's memory; on ArrayFire's CPU backend a quarter of the data budget):
-// a batch then uploads only its rows' places. Otherwise every batch is read
-// from the file. A waveform augmentation works on the host, so its set stays
-// in the file. Uploaded in parts straight from the mapped file, so the host
-// never holds a second copy.
+af::array GatherFixedRows(const af::array& values, const std::vector<size_t>& positions, int64_t frames, int64_t bins) {
+    std::vector<int32_t> columns(positions.size());
+    for (size_t c = 0; c < positions.size(); ++c) {
+        if (positions[c] >= static_cast<size_t>(values.dims(1)))
+            throw std::out_of_range("a prepared row is outside the set on the device");
+        columns[c] = static_cast<int32_t>(positions[c]);  // under 2^31 rows: the set is on the device
+    }
+    const af::array taken = af::lookup(values, af::array(static_cast<dim_t>(columns.size()), columns.data()), 1);
+    return af::moddims(taken, bins, frames, static_cast<dim_t>(positions.size()));
+}
+
+// On a GPU the whole set goes up once for the run when it fits the budget (a
+// quarter of the device's memory): a batch then uploads only its rows'
+// places. Otherwise, and on ArrayFire's CPU backend, every batch is copied
+// from the mapped file, as the image set does: on the CPU that copy was 3 to
+// 9 times faster than the gather from a resident copy, with half the peak
+// memory (drone set, 11704 clips). A waveform augmentation works on the
+// host, so its set stays in the file. Uploaded in parts straight from the
+// mapped file, so the host never holds a second copy.
 void AudioDatasetBatcher::KeepSetOnDevice() {
     resident_tried_ = true;
+    if (af::getActiveBackend() == AF_BACKEND_CPU) return;
     const uint64_t bytes = set_->TotalValues() * sizeof(float);
     const uint64_t budget = ResidentDataBudgetBytes();
     const double megabytes = static_cast<double>(bytes) / 1048576.0;
@@ -369,10 +383,7 @@ af::array AudioDatasetBatcher::GatherRows(const std::vector<size_t>& positions, 
     RecordBatchUpload(kUploader, "row positions", BatchUploadReason::Index, {positions.size()}, DataType::Int32);
     if (resident_->fixed) {
         // A column per row, its padding already 0: the rows' columns.
-        std::vector<int32_t> columns(positions.size());  // under 2^31 rows: the set is on the device
-        for (size_t c = 0; c < positions.size(); ++c) columns[c] = static_cast<int32_t>(positions[c]);
-        const af::array taken = af::lookup(resident_->values, af::array(clips, columns.data()), 1);
-        return af::moddims(taken, bins, static_cast<dim_t>(set_->FixedFrames()), clips);
+        return GatherFixedRows(resident_->values, positions, static_cast<int64_t>(set_->FixedFrames()), bins);
     }
     std::vector<int64_t> first(positions.size());
     for (size_t c = 0; c < positions.size(); ++c) first[c] = resident_->starts[positions[c]] + skip[c];

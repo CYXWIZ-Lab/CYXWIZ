@@ -9,7 +9,8 @@
 //             from the page cache first; Linux) and warm;
 //   epoch N:  one pass of GetNextBatch over every clip, synchronised on the
 //             device, in clips per second, with the set on the device when it
-//             fits the budget ("resident");
+//             fits the budget ("on_device"; a GPU only: on ArrayFire's CPU
+//             backend every pass reads the file, the faster way there);
 //   file epoch N: the same passes with the set read from the file: the data
 //             budget set to nothing, which bounds ArrayFire's CPU backend
 //             only (a GPU keeps a quarter of its memory; "on_device" says

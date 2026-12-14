@@ -271,10 +271,9 @@ What the set holds depends on the clip mode:
 | **Random (Train)** | Every recording whole, at the sample rate | Cuts its windows and computes their features |
 | Any mode with an **Audio Augmentation** | Every recording whole, at the sample rate | Cuts, changes and computes each clip |
 
-The set stays in the device's memory for the run when it fits a quarter of
-it (on the CPU, a quarter of the **Data budget** in **Preferences**).
-Otherwise each batch is read from the file. The batches are the same either
-way. **num_workers** on the Data Loader does not change audio runs: the
+On a GPU the set stays in the device's memory for the run when it fits a
+quarter of it; otherwise, and on the CPU, each batch is read from the file
+(on the CPU that is the faster way). The batches are the same either way. **num_workers** on the Data Loader does not change audio runs: the
 preparation decodes on every CPU core.
 
 A file in `cache/audio` that is damaged or cut short is not read: the Console

@@ -28,6 +28,11 @@ inline constexpr const char* kAudioFeaturesMissingMessage =
 af::array GatherPreparedRows(const af::array& values, const std::vector<int64_t>& first,
                              const std::vector<int32_t>& own, int64_t frames, int64_t bins);
 
+// Fixed rows of a prepared set kept as one column per row (`values`: stored
+// values x rows, each row's padding already 0), as one (bins, frames, clips)
+// batch of the rows at `positions`. A position outside the set is an error.
+af::array GatherFixedRows(const af::array& values, const std::vector<size_t>& positions, int64_t frames, int64_t bins);
+
 /**
  * AudioDatasetBatcher — IBatcher implementation for audio datasets.
  *
@@ -38,9 +43,9 @@ af::array GatherPreparedRows(const af::array& values, const std::vector<int64_t>
  * on the part its clip mode takes (audio_clip_policy.h), each clip as if it
  * were alone (audio_features.h); with a Random window or a waveform
  * augmentation, every recording whole, the features computed per batch by the
- * same core from its window. The set stays on the device for the run when it
- * fits the data budget (device_data_budget.h), otherwise each batch is read
- * from the file. No batch decodes a file. Then the graph's Normalize, if it
+ * same core from its window. On a GPU the set stays on the device for the run
+ * when it fits the device budget (device_data_budget.h); otherwise, and on
+ * ArrayFire's CPU backend, each batch is read from the mapped file. No batch decodes a file. Then the graph's Normalize, if it
  * has one: nothing else scales the features. The batch is one Float32 tensor,
  *
  *   [batch_size, frames, bins]

@@ -492,13 +492,18 @@ void TestStop(const fs::path& root) {
     cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("audio_stop");
 }
 
-// A set over the device budget is read from the file batch by batch: the same
-// batches as the set kept on the device.
+// On ArrayFire's CPU backend the set is read from the file. On a GPU it stays
+// on the device within the budget, and a set over the budget is read from the
+// file batch by batch: the same batches.
 void TestOverBudget(const fs::path& root, const Entry& entry) {
     std::cout << "a set over the device budget\n";
     cyxwiz::SetProjectCacheRoot(root / "project_budget");
     auto resident = Batcher(entry, Mel());
     const std::vector<float> on_device = Pass(*resident);
+    if (af::getActiveBackend() == AF_BACKEND_CPU) {
+        Check(!resident->SetOnDevice(), "on the CPU each batch is read from the file");
+        return;  // the gathers from a resident set: TestGatherPreparedRows
+    }
     Check(resident->SetOnDevice(), "a set within the budget stays on the device");
     cyxwiz::SetDataBudgetBytes(64);  // under any set, on any backend's share of it
     const bool small = cyxwiz::ResidentDataBudgetBytes() < resident->PreparedSet()->TotalValues() * sizeof(float);
@@ -635,6 +640,28 @@ void TestGatherPreparedRows() {
         threw = true;
     }
     Check(threw, "a row past the end of the set is an error");
+
+    // Fixed rows, a column each: rows 3, 0 and 3 again of four rows of
+    // 2 frames x 3 bins.
+    std::vector<float> fixed(24);
+    for (size_t i = 0; i < fixed.size(); ++i) fixed[i] = static_cast<float>(100 + i);
+    const af::array columns(6, 4, fixed.data());
+    const af::array rows = cyxwiz::GatherFixedRows(columns, {3, 0, 3}, 2, 3);
+    std::vector<float> taken(static_cast<size_t>(rows.elements()));
+    rows.host(taken.data());
+    bool exact = rows.dims(0) == 3 && rows.dims(1) == 2 && rows.dims(2) == 3;
+    const size_t picked[] = {3, 0, 3};
+    for (size_t c = 0; c < 3 && exact; ++c)
+        exact = std::equal(taken.begin() + static_cast<std::ptrdiff_t>(c * 6), taken.begin() + static_cast<std::ptrdiff_t>(c * 6 + 6),
+                           fixed.begin() + static_cast<std::ptrdiff_t>(picked[c] * 6));
+    Check(exact, "fixed rows: each clip its row's column, as (bins, frames, clips)");
+    threw = false;
+    try {
+        cyxwiz::GatherFixedRows(columns, {4}, 2, 3);
+    } catch (const std::out_of_range&) {
+        threw = true;
+    }
+    Check(threw, "fixed rows: a row past the set is an error");
 }
 
 // A chunk of the preparation fits the device's budget: as many clips as keep

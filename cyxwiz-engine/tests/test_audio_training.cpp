@@ -149,14 +149,18 @@ void TestDeviceWork(const Entry& entry, const fs::path& work) {
     uint64_t reads = 0;
     for (const auto& group : trained.trace.arrayfire_host_sync_groups)
         if (Has(group.operation, "AudioProcessing") || Has(group.operation, "GetRowMajorFlatArray")) reads += group.event_count;
-    // The prepared features go up once and stay on the device (they fit the
-    // budget); then 12 Train clips in batches of 4 for 6 epochs, 6 Validation
-    // clips after each, 6 Test clips at the end, each batch uploading only
-    // its rows' places.
-    Check(resident == 1 && rows == 6 * 3 + 6 * 2 + 2 && others == 0 && reads == 0,
-          "the prepared features go up once, each batch uploads only its rows' places and nothing is read back (" +
-              std::to_string(resident) + " set uploads, " + std::to_string(rows) + " row uploads, " +
-              std::to_string(others) + " others, " + std::to_string(reads) + " reads)");
+    // 12 Train clips in batches of 4 for 6 epochs, 6 Validation clips after
+    // each, 6 Test clips at the end. On a GPU the prepared features go up
+    // once and stay (they fit the budget), each batch uploading only its rows'
+    // places; on ArrayFire's CPU backend each batch is copied from the file.
+    const uint64_t batches = 6 * 3 + 6 * 2 + 2;
+    const bool cpu = af::getActiveBackend() == AF_BACKEND_CPU;
+    Check((cpu ? resident == 0 && rows == 0 && others == batches : resident == 1 && rows == batches && others == 0) &&
+              reads == 0,
+          std::string(cpu ? "each batch is copied from the prepared set" : "the prepared features go up once, each batch "
+                                                                           "uploads only its rows' places") +
+              " and nothing is read back (" + std::to_string(resident) + " set uploads, " + std::to_string(rows) +
+              " row uploads, " + std::to_string(others) + " batch uploads, " + std::to_string(reads) + " reads)");
 
     // A batch comes back evaluated: no graph of pending work is carried on.
     cyxwiz::AudioDatasetBatcher batcher(entry, config.audio_preprocessing, 4, {1.0f, 0.0f, 0.0f, false, 1}, false, 1);
