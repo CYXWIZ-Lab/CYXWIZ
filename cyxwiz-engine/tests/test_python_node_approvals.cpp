@@ -88,6 +88,46 @@ int main() {
                   parsed.size() == 1 && parsed[0].bundle_id == "ok",
               "entries without an id or a sha256 hash are ignored");
     }
+    // TOFIX254 B17: valid JSON with invalid field types must fail atomically,
+    // rather than throwing or retaining approvals parsed before the bad field.
+    for (const std::string version : {"null", "\"1\"", "true", "1.0", "4294967297",
+                                      "18446744073709551615"}) {
+        std::vector<cyxwiz::PythonNodeApproval> parsed{{"old", kHashA, "", "", ""}};
+        std::string error;
+        Check(!cyxwiz::ParsePythonNodeApprovals(
+                  "{\"version\":" + version + ",\"approvals\":[]}", parsed, error) &&
+                  parsed.empty() && error.find("version 1") != std::string::npos,
+              "invalid version type/value is refused without narrowing: " + version);
+    }
+    const std::string valid_entry =
+        "{\"bundle_id\":\"already-parsed\",\"content_hash\":\"" + kHashA + "\"}";
+    for (const std::string field : {"bundle_id", "content_hash", "folder", "approved_on", "how"}) {
+        for (const std::string value : {"null", "12", "false", "[]", "{}"}) {
+            const std::string text = "{\"version\":1,\"approvals\":[" + valid_entry +
+                                     ",{\"" + field + "\":" + value + "}]}";
+            std::vector<cyxwiz::PythonNodeApproval> parsed{{"old", kHashA, "", "", ""}};
+            std::string error;
+            Check(!cyxwiz::ParsePythonNodeApprovals(text, parsed, error) && parsed.empty() &&
+                      error.find("approvals[1]." + field) != std::string::npos,
+                  "invalid " + field + " type " + value + " rejects the whole file with its location");
+        }
+    }
+    {
+        cyxwiz::PythonNodeApprovals store(file);
+        Check(store.Approve({"previous", kHashA, "", "", ""}), "load failure fixture has an approval");
+        std::ofstream(file) << "{\"version\":1,\"approvals\":[" << valid_entry
+                            << ",{\"folder\":false}]}";
+        std::string error;
+        Check(!store.Load(&error) && store.All().empty() &&
+                  error.find(file.string()) != std::string::npos &&
+                  error.find("approvals[1].folder") != std::string::npos,
+              "Load reports malformed field context and clears previous and partial approvals");
+        std::vector<cyxwiz::PythonNodeApproval> parsed;
+        Check(cyxwiz::ParsePythonNodeApprovals("{\"version\":1,\"approvals\":[" + valid_entry + "]}",
+                                              parsed, error) &&
+                  parsed.size() == 1 && error.empty(),
+              "a valid parse clears a previous diagnostic and accepts omitted optional fields");
+    }
     Check(cyxwiz::PythonNodeApprovalsPath().filename() == "node_approvals.json", "the store's file name");
 
     fs::remove_all(work);

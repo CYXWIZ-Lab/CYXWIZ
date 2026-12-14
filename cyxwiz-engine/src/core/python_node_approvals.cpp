@@ -29,6 +29,7 @@ std::string SerializePythonNodeApprovals(const std::vector<PythonNodeApproval>& 
 
 bool ParsePythonNodeApprovals(const std::string& text, std::vector<PythonNodeApproval>& out, std::string& error) {
     out.clear();
+    error.clear();
     json root;
     try {
         root = json::parse(text);
@@ -36,7 +37,8 @@ bool ParsePythonNodeApprovals(const std::string& text, std::vector<PythonNodeApp
         error = std::string("not valid JSON: ") + e.what();
         return false;
     }
-    if (!root.is_object() || root.value("version", 0) != kApprovalsVersion) {
+    if (!root.is_object() || !root.contains("version") || !root["version"].is_number_integer() ||
+        root["version"] != kApprovalsVersion) {
         error = "not a version 1 approvals file";
         return false;
     }
@@ -45,8 +47,17 @@ bool ParsePythonNodeApprovals(const std::string& text, std::vector<PythonNodeApp
         error = "'approvals' must be a list";
         return false;
     }
-    for (const json& item : *list) {
+    std::vector<PythonNodeApproval> parsed;
+    for (size_t index = 0; index < list->size(); ++index) {
+        const json& item = (*list)[index];
         if (!item.is_object()) continue;
+        for (const char* field : {"bundle_id", "content_hash", "folder", "approved_on", "how"}) {
+            const auto value = item.find(field);
+            if (value != item.end() && !value->is_string()) {
+                error = "approvals[" + std::to_string(index) + "]." + field + " must be a string";
+                return false;
+            }
+        }
         PythonNodeApproval a;
         a.bundle_id = item.value("bundle_id", "");
         a.content_hash = item.value("content_hash", "");
@@ -54,8 +65,9 @@ bool ParsePythonNodeApprovals(const std::string& text, std::vector<PythonNodeApp
         a.approved_on = item.value("approved_on", "");
         a.how = item.value("how", "");
         if (a.bundle_id.empty() || a.content_hash.rfind("sha256:", 0) != 0) continue;  // unusable entry
-        out.push_back(std::move(a));
+        parsed.push_back(std::move(a));
     }
+    out = std::move(parsed);
     return true;
 }
 
