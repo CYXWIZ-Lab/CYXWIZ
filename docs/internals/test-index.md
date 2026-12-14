@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 436 | 297 |
+| Engine tests | 439 | 300 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 9 modules | see below |
@@ -101,10 +101,13 @@ its own program and exits with a non-zero code when a check fails.
 | `test_python_environment_switch` | A running interpreter moves to another project's environment: two venvs on the Python the build uses, each with its own site-packages. | yes |
 | `test_rl_dashboard_presentation` | What the RL Training Dashboard says: the header in plain words, the figure cards, the updates CSV. | yes |
 | `test_rl_device_presentation` | What the RL surfaces say about a PPO run's device. | yes |
+| `test_rl_episode_terms` | The episode term log: each reward term summed per copy over an episode, the last episodes kept, endings counted. | yes |
 | `test_rl_graph_compile` | A reinforcement learning graph compiles. | yes |
 | `test_rl_graph_training` | Train on an RL graph, as the Engine's Train does it. | yes |
 | `test_rl_playback_presentation` | The Policy Playback panel's words: status, buttons, facts, where the copy is seen, the action in words, the policy's line. | yes |
 | `test_rl_provider_dispatch` | The RL provider calls go through the one provider dispatch. | yes |
+| `test_rl_task_document` | The task document: the terms of the five task nodes, the task's settings and its own numbers, composed into the text a plugin's ITaskProvider reads and read back. | yes |
+| `test_rl_task_presentation` | What the task nodes show (core/rl_task_presentation.h). | yes |
 | `test_route_probe_environment_child` | *No description in the source yet.* | yes |
 | `test_sac_trainer` | The Engine's SAC, headless. | yes |
 | `test_simulation_commands` | The graph run's commands (core/simulation_commands). | no |

@@ -29,6 +29,7 @@
 #include "../src/plugin/registries/plugin_analytics_registry.h"
 #include "../src/plugin/registries/plugin_data_loader_registry.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
+#include "../src/plugin/registries/plugin_task_registry.h"
 #include "../src/plugin/registries/plugin_panel_registry.h"
 #include "../src/plugin/security/permission_store.h"
 
@@ -218,10 +219,41 @@ bool OpenThrough(const std::string& plugin_id, const fs::path& file) {
     return RunAnalytics(plugin_id, file_name, *table);
 }
 
+// An environment whose task is built in the graph has no task here, so it is not stepped: its plugin
+// must offer the term kinds, and checking an empty task must give a reason, not a crash.
+bool CheckTaskEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environment& environment) {
+    const auto& info = environment.info;
+    const auto fail = [&](const std::string& why) {
+        std::cout << "  FAIL environment " << info.id << ": " << why << "\n";
+        return false;
+    };
+    auto& tasks = cyxwiz::plugin::PluginTaskRegistry::Instance();
+    cyxwiz::plugin::PluginTaskDescription description;
+    if (!tasks.Find(environment.plugin_id, description))
+        return fail("it takes its task from the graph (task_setting), but the plugin offers no ITaskProvider");
+    if (description.kinds.empty()) return fail("the plugin's ITaskProvider lists no term kinds");
+    cyxwiz::plugin::PluginTaskCheck check;
+    std::string error;
+    if (!tasks.Check(environment.plugin_id, "{}", check, error)) return fail(error);
+    if (check.fits || check.message.empty()) return fail("an empty task must not fit, and the check must say why");
+    // A graph's compile cannot ask the task provider (it runs off the main thread): it refuses a task
+    // through DescribeEnvironment, which so must refuse what CheckTask refuses
+    cyxwiz::plugin::PluginEnvironmentRegistry::Environment described;
+    std::string describe_error;
+    if (cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Describe(environment.key, {{info.task_setting, "{}"}},
+                                                                       described, describe_error))
+        return fail("DescribeEnvironment accepts an empty task: it must refuse a task that CheckTask says does not fit");
+    if (describe_error.empty()) return fail("DescribeEnvironment refuses an empty task without saying why");
+    std::cout << "  ok   environment " << info.id << " (its task comes from the graph: " << description.kinds.size()
+              << " term kinds, " << tasks.Models(environment.plugin_id).size() << " models; not stepped)\n";
+    return true;
+}
+
 // Two copies of the environment, reset and stepped 20 times with the middle
 // of each action's range (the first choice when discrete).
 bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environment& environment) {
     const auto& info = environment.info;
+    if (!info.task_setting.empty()) return CheckTaskEnvironment(environment);
     const auto fail = [&](const std::string& why) {
         std::cout << "  FAIL environment " << info.id << ": " << why << "\n";
         return false;
@@ -244,13 +276,28 @@ bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environme
     };
     if (!batch->Reset(7, obs.data(), error)) return fail("reset: " + error);
     if (!finite(obs)) return fail("reset gave an observation that is not a number");
-    const cyxwiz::plugin::PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(),
-                                                           truncated.data(), final_obs.data()};
+    // An environment that names its reward terms and endings writes them each step (plugin API 1.7)
+    const size_t term_count = batch->Info().reward_terms.size();
+    const int ending_count = static_cast<int>(batch->Info().endings.size());
+    std::vector<float> terms(kCopies * term_count);
+    std::vector<int32_t> ended_by(ending_count > 0 ? kCopies : 0, -1);
+    const cyxwiz::plugin::PluginEnvironmentStepBuffers out{obs.data(),
+                                                           rewards.data(),
+                                                           terminated.data(),
+                                                           truncated.data(),
+                                                           final_obs.data(),
+                                                           terms.empty() ? nullptr : terms.data(),
+                                                           ended_by.empty() ? nullptr : ended_by.data()};
     int episodes = 0;
     for (int step = 0; step < 20; ++step) {
-        if (!batch->Step(actions.data(), out, error)) return fail("step " + std::to_string(step) + ": " + error);
-        if (!finite(obs) || !finite(rewards)) return fail("step " + std::to_string(step) + " gave a value that is not a number");
+        const std::string at = "step " + std::to_string(step);
+        if (!batch->Step(actions.data(), out, error)) return fail(at + ": " + error);
+        if (!finite(obs) || !finite(rewards) || !finite(terms)) return fail(at + " gave a value that is not a number");
         for (int i = 0; i < kCopies; ++i) episodes += (terminated[i] || truncated[i]) ? 1 : 0;
+        const std::string problem = cyxwiz::plugin::EnvironmentStepProblem(
+            kCopies, static_cast<int>(term_count), ending_count, rewards.data(), terminated.data(),
+            terms.empty() ? nullptr : terms.data(), ended_by.empty() ? nullptr : ended_by.data());
+        if (!problem.empty()) return fail(at + ": " + problem);
     }
     const auto count = [](int n, const char* one, const char* many) {
         return std::to_string(n) + " " + (n == 1 ? one : many);
@@ -258,7 +305,11 @@ bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environme
     std::cout << "  ok   environment " << info.id << " (observes " << info.observation_size << ", "
               << (info.discrete_actions ? count(info.action_count, "choice", "choices")
                                         : count(info.action_size, "action", "actions"))
-              << ", 2 copies x 20 steps, " << count(episodes, "episode", "episodes") << " ended)\n";
+              << ", 2 copies x 20 steps, " << count(episodes, "episode", "episodes") << " ended";
+    if (term_count > 0 || ending_count > 0)
+        std::cout << ", " << count(static_cast<int>(term_count), "reward term", "reward terms") << " and "
+                  << count(ending_count, "ending", "endings") << " by name";
+    std::cout << ")\n";
     return true;
 }
 
@@ -367,6 +418,19 @@ bool CheckFolder(const fs::path& folder, const std::vector<fs::path>& files) {
         if (environment.plugin_id != manifest.id) continue;
         ++environments;
         ok = CheckEnvironment(environment) && ok;
+    }
+    // A plugin that offers task terms needs an environment that runs the task the graph puts together
+    if (cyxwiz::plugin::PluginTaskDescription described;
+        cyxwiz::plugin::PluginTaskRegistry::Instance().Find(manifest.id, described)) {
+        const auto& listed = cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Environments();
+        const bool takes_a_task = std::any_of(listed.begin(), listed.end(), [&](const auto& environment) {
+            return environment.plugin_id == manifest.id && !environment.info.task_setting.empty();
+        });
+        if (!takes_a_task) {
+            std::cout << "  FAIL the plugin offers task terms (ITaskProvider), but none of its environments takes a task "
+                         "(PluginEnvironmentInfo::task_setting)\n";
+            ok = false;
+        }
     }
     if (const auto* loaded = manager.GetLoadedPlugin(manifest.id)) {
         for (const auto& reason : loaded->skipped_nodes) {

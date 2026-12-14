@@ -1027,7 +1027,12 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::QHead:  // TOFIX216
         case NodeType::SAC:
         case NodeType::TD3:
-        case NodeType::DQN: {
+        case NodeType::DQN:
+        case NodeType::TaskObservations:  // TOFIX257 part B
+        case NodeType::TaskRewards:
+        case NodeType::TaskEnds:
+        case NodeType::TaskStart:
+        case NodeType::TaskActions: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }

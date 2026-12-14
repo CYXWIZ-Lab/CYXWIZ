@@ -102,6 +102,8 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/optimizer_step.cpp
     ${_cyxwiz_engine_src}/core/compute_path_part.cpp
     ${_cyxwiz_engine_src}/core/rl/ppo_trainer.cpp
+    ${_cyxwiz_engine_src}/core/rl/episode_terms.cpp
+    ${_cyxwiz_engine_src}/core/rl/task_document.cpp
     ${_cyxwiz_engine_src}/core/rl/vec_normalize.cpp
     ${_cyxwiz_engine_src}/core/rl/replay_buffer.cpp
     ${_cyxwiz_engine_src}/core/rl/rl_common.cpp
@@ -113,6 +115,8 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/rl/dqn_trainer.cpp
     ${_cyxwiz_engine_src}/core/rl/rl_reference.cpp
     ${_cyxwiz_engine_src}/core/rl_graph_presentation.cpp
+    ${_cyxwiz_engine_src}/core/rl_graph_task.cpp
+    ${_cyxwiz_engine_src}/core/rl_task_presentation.cpp
     ${_cyxwiz_engine_src}/core/rl_graph_compile.cpp
     ${_cyxwiz_engine_src}/core/metric_learning_sampling.cpp
     ${_cyxwiz_engine_src}/core/metric_learning_evaluation.cpp

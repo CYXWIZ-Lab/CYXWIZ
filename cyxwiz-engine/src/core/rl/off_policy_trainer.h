@@ -12,6 +12,7 @@
 // GUI-free.
 
 #include "../executable_model.h"
+#include "episode_terms.h"
 #include "rl_common.h"
 #include "replay_buffer.h"
 #include "training_environment.h"
@@ -96,6 +97,12 @@ struct OffPolicyUpdateMetrics {
     // is missing and can be supplied; empty otherwise (NetworkRoute)
     std::string missing_provider;
     std::vector<plugin::PluginEnvironmentStat> environment_stats;
+    // For an environment that names them: each reward term's part of an episode's
+    // return and how episodes ended, over the same last 100 episodes as the mean
+    // return (the parts add up to it). Empty otherwise, and before the first
+    // episode ends.
+    std::vector<RewardTermPart> reward_terms;
+    std::vector<EpisodeEnding> endings;
 };
 
 // An algorithm's networks and update, driven by OffPolicyLoop. Every random

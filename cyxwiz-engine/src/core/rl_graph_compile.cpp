@@ -1,6 +1,7 @@
 #include "rl_graph_compile.h"
 
 #include "rl_graph_presentation.h"
+#include "rl_graph_task.h"
 #include "rl/learner_networks.h"
 
 #include <cyxwiz/error_codes.h>
@@ -19,6 +20,7 @@ namespace {
 
 std::mutex g_lookup_mutex;
 RLEnvironmentLookup g_lookup;
+RLTaskSettingLookup g_task_setting_lookup;
 
 bool LookupEnvironment(const std::string& key, const std::map<std::string, std::string>& settings,
                        plugin::PluginEnvironmentInfo& info, std::string& error) {
@@ -52,6 +54,16 @@ const gui::NodeLink* LinkInto(const std::vector<gui::NodeLink>& links, const gui
 void SetRLEnvironmentLookup(RLEnvironmentLookup lookup) {
     std::lock_guard<std::mutex> lock(g_lookup_mutex);
     g_lookup = std::move(lookup);
+}
+
+void SetRLTaskSettingLookup(RLTaskSettingLookup lookup) {
+    std::lock_guard<std::mutex> lock(g_lookup_mutex);
+    g_task_setting_lookup = std::move(lookup);
+}
+
+std::string RLTaskSetting(const std::string& key) {
+    std::lock_guard<std::mutex> lock(g_lookup_mutex);
+    return g_task_setting_lookup ? g_task_setting_lookup(key) : std::string();
 }
 
 std::vector<int> HiddenUnits(const std::vector<CompiledLayer>& layers) {
@@ -376,7 +388,13 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
     if (env) {
         rl->environment_node_id = env->id;
         rl->environment_key = Param(*env, "environment", "");
-        rl->environment_settings = rl_graph::StoredSettings(env->parameters);
+        // A task from the graph: the task nodes wired into the Environment node become the task its
+        // plugin takes, as one of the environment's settings (so the run, the playback, the stress
+        // test and the saved policy all get it)
+        const std::string task_setting = RLTaskSetting(rl->environment_key);
+        rl_graph::GraphTaskProblem task_problem;
+        const bool task_read =
+            rl_graph::EnvironmentSettings(nodes, links, *env, task_setting, rl->environment_settings, task_problem);
         try {
             rl->copies = std::stoi(Param(*env, "copies", "1"));
         } catch (...) {
@@ -385,9 +403,18 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
         if (rl->copies < 1 || rl->copies > 1024)
             error("Copies must be a whole number from 1 to 1024", env, errors::Compiler::InvalidParameter);
         std::string settings_error;
-        const bool found =
-            LookupEnvironment(rl->environment_key, rl->environment_settings, rl->environment, settings_error);
-        if (!found && !settings_error.empty()) {  // known, but its settings are not valid
+        const bool found = task_read && LookupEnvironment(rl->environment_key, rl->environment_settings,
+                                                          rl->environment, settings_error);
+        // Only of an environment that is known: one whose plugin is not loaded may well take its task
+        if (found && task_setting.empty() && rl_graph::HasTaskNodes(links, *env))
+            issue(IssueLevel::Warning,
+                  "The environment picked here has a task of its own: the task nodes wired into it are not used",
+                  env, errors::Compiler::InvalidConnectivity);
+        if (!task_read) {  // the task cannot be handed over as it is
+            const gui::MLNode* at = FindNodeById(task_problem.node_id, nodes);
+            error(task_problem.message, at ? at : env, errors::Compiler::InvalidParameter);
+            env = nullptr;
+        } else if (!found && !settings_error.empty()) {  // known, but its settings are not valid
             error(settings_error, env, errors::Compiler::InvalidParameter);
             env = nullptr;
         } else if (!found) {
@@ -649,6 +676,12 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
 
     // ---- Every RL node takes part
     for (const auto& n : nodes) {
+        if (gui::TaskNodeGroup(n.type) >= 0) {
+            if (!rl_graph::FeedsEnvironment(links, n, rl->environment_node_id))
+                issue(IssueLevel::Warning, n.name + " is not wired into the Environment that is trained on", &n,
+                      errors::Compiler::InvalidConnectivity);
+            continue;
+        }
         if (!IsRLGraphNode(n.type)) continue;
         if (n.id != rl->environment_node_id && n.id != rl->policy_head_node_id && n.id != rl->value_head_node_id &&
             n.id != rl->q_head_node_id && n.id != rl->learner_node_id)

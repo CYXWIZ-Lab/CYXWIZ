@@ -12,7 +12,7 @@
 // CYXWIZ_PLUGIN_ENTRY exports the fingerprint of the plugin's own build
 // (CyxwizPluginBuildFingerprint); the loader compares it with the Engine's
 // before any other plugin code runs. The text is
-//   "sdk=0.2;api=1.6;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=3.10"
+//   "sdk=0.2;api=1.7;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=3.10"
 // and is computed where this header is compiled: in the plugin for the
 // plugin, in the Engine for the Engine.
 
@@ -49,16 +49,18 @@ namespace cyxwiz::plugin {
 // Engine's is refused.
 // 1.6: the recurrent and attention layers' shape (RNNLayer dropout, sequence
 // lengths, SequenceLengthReader, NeuralOpRequest::key_lengths), on top of
-// 1.5's manifest without its signature field.
+// 1.5's manifest without its signature field. 1.7: PluginEnvironmentInfo and
+// PluginEnvironmentStepBuffers gained the reward terms and endings.
 inline constexpr int kFingerprintApiMajor = 1;
-inline constexpr int kFingerprintApiMinor = 6;
+inline constexpr int kFingerprintApiMinor = 7;
 // The oldest minor whose binary shape this Engine still reads. Raise it with
 // kFingerprintApiMinor when a type the Engine and a plugin pass to each other
 // by value, or a class a plugin derives from, changes layout (1.5: PluginManifest
 // lost its signature field; 1.6: the recurrent and attention layers gained
-// members and NeuralOpRequest gained key_lengths), so a plugin built on the
-// older headers is refused with "rebuild" instead of being read wrongly.
-inline constexpr int kFingerprintOldestApiMinor = 6;
+// members and NeuralOpRequest gained key_lengths; 1.7: the environment info
+// and step buffers gained members), so a plugin built on the older headers is
+// refused with "rebuild" instead of being read wrongly.
+inline constexpr int kFingerprintOldestApiMinor = 7;
 static_assert(kFingerprintOldestApiMinor <= kFingerprintApiMinor,
               "the oldest plugin API minor read cannot be newer than the one provided");
 

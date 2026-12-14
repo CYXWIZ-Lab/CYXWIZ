@@ -2105,6 +2105,16 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
         // RL
         case NodeType::RLEnvironment:
             return ICON_FA_BULLSEYE;
+        case NodeType::TaskObservations:
+            return ICON_FA_EYE;
+        case NodeType::TaskRewards:
+            return ICON_FA_TROPHY;
+        case NodeType::TaskEnds:
+            return ICON_FA_STOP;
+        case NodeType::TaskStart:
+            return ICON_FA_ROTATE_LEFT;
+        case NodeType::TaskActions:
+            return ICON_FA_GEARS;
         case NodeType::PolicyHead:
         case NodeType::ValueHead:
         case NodeType::QHead:

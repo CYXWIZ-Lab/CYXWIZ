@@ -104,6 +104,7 @@ set(CYXWIZ_PLUGIN_SDK_HEADERS
     plugin/interfaces/i_node_provider.h
     plugin/interfaces/i_simulation_provider.h
     plugin/interfaces/i_environment_provider.h
+    plugin/interfaces/i_task_provider.h
     plugin/interfaces/i_panel_provider.h
     plugin/interfaces/i_preferences_provider.h
     plugin/interfaces/i_tensor_node_provider.h
@@ -134,6 +135,7 @@ add_library(cyxwiz-plugin-host STATIC
     src/plugin/registries/plugin_preferences_registry.cpp
     src/plugin/registries/plugin_simulation_registry.cpp
     src/plugin/registries/plugin_environment_registry.cpp
+    src/plugin/registries/plugin_task_registry.cpp
     src/plugin/builtin/classic_control_environments.cpp
     src/plugin/registries/plugin_data_loader_registry.cpp
     src/plugin/registries/plugin_analytics_registry.cpp
@@ -485,6 +487,8 @@ set(ENGINE_SOURCES
     src/gui/node_editor_validation.cpp
     src/gui/tensor_shape_inference_contract.cpp
     src/gui/node_editor_skip.cpp
+    src/gui/node_editor_task_nodes.cpp
+    src/gui/rl_task_view.cpp
     src/gui/node_editor_add_search.cpp
     src/gui/node_editor_icons.cpp
     src/gui/node_documentation.cpp
@@ -510,6 +514,7 @@ set(ENGINE_SOURCES
     src/gui/sql_workbench_guided.cpp
     src/gui/properties_contract.cpp
     src/gui/properties_node_editors.cpp
+    src/gui/properties_task_nodes.cpp
     src/gui/properties_plugin_node_editors.cpp
     src/gui/properties_extension_node.cpp
     src/gui/properties_parameter_rules.cpp
@@ -7593,6 +7598,29 @@ target_link_libraries(test_computation_truth_vec_normalize PRIVATE cyxwiz-traini
 target_link_libraries(test_computation_truth_vec_normalize PRIVATE nlohmann_json::nlohmann_json)
 target_compile_definitions(test_computation_truth_vec_normalize PRIVATE
     CYXWIZ_VEC_NORMALIZE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/vec_normalize_sb3.json")
+
+# ===== Test: an episode's reward terms and endings, summed as the trainers sum the return (TOFIX257 A2) =====
+add_executable(test_rl_episode_terms
+    tests/test_rl_episode_terms.cpp
+)
+target_link_libraries(test_rl_episode_terms PRIVATE cyxwiz-training-core)
+target_include_directories(test_rl_episode_terms PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME rl_episode_terms COMMAND test_rl_episode_terms)
+
+add_executable(test_rl_task_document
+    tests/test_rl_task_document.cpp
+)
+target_link_libraries(test_rl_task_document PRIVATE cyxwiz-training-core)
+target_include_directories(test_rl_task_document PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME rl_task_document COMMAND test_rl_task_document)
+
+# ===== Test: what the task nodes and their Properties say (TOFIX257) =====
+add_executable(test_rl_task_presentation
+    tests/test_rl_task_presentation.cpp
+)
+target_link_libraries(test_rl_task_presentation PRIVATE cyxwiz-training-core)
+target_include_directories(test_rl_task_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME rl_task_presentation COMMAND test_rl_task_presentation)
 
 # ===== Test: the PPO trainer learns CartPole (and InvertedPendulum with the MuJoCo plugin) (TOFIX195 S4.2) =====
 add_executable(test_ppo_trainer

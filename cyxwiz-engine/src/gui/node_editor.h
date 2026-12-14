@@ -379,6 +379,18 @@ public:
     const std::map<int, ImVec2>& GetCachedNodePositions() const { return cached_node_positions_; }
     int GetSelectedNodeId() const { return selected_node_id_; }
     int GetSelectedNodeCount() const { return static_cast<int>(selected_node_ids_.size()); }
+    // A task node's term that Properties shows: the row picked on the node
+    // (0 until one is picked). SelectTaskTerm picks a row and leaves the
+    // selection and the view alone (FocusNode shows a node).
+    int SelectedTaskTerm(int node_id) const;
+    void SelectTaskTerm(int node_id, int term);
+    // "+ Add a term" was clicked on this task node in this frame or the one
+    // before (Properties then opens its list of kinds); a click nobody took
+    // is forgotten
+    bool TakeTaskAddRequest(int node_id);
+    // The graph as it is now becomes an undo step: for a panel about to change
+    // a node in a way that loses work (a term removed from a task node)
+    void RememberForUndo() { SaveUndoState(); }
     // A node to configure by id (e.g. the Properties panel opening another
     // node's dialog); nullptr when it no longer exists.
     MLNode* GetNodeForConfiguration(int node_id) { return FindNodeById(node_id); }
@@ -570,7 +582,16 @@ public:
     // Replace the graph with an edited copy of it (Neural Architecture
     // Search): unchanged nodes keep their id, place and group; new or retyped
     // nodes are built for their type and placed between their neighbours.
-    void ReplaceWithEditedGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
+    // `places`: where a node goes (grid space, by its id in the edited copy):
+    // a new one instead of between its neighbours, a kept one instead of
+    // where it is. `what`: the action as the
+    // refusal names it ("... cannot apply the architecture").
+    void ReplaceWithEditedGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                const std::map<int, ImVec2>& places = {}, const char* what = "apply the architecture");
+    // The same at the start of the next frame: for a panel that is drawing one
+    // of the graph's nodes (Properties) and so cannot replace the graph now.
+    void ReplaceWithEditedGraphNextFrame(std::vector<MLNode> nodes, std::vector<NodeLink> links,
+                                         std::map<int, ImVec2> places, std::string what);
 
     // ID getters for pattern library to generate unique IDs
     int GetNextNodeId() const { return next_node_id_; }
@@ -1480,6 +1501,26 @@ private:
 
     // KNIME-style node dragging (icon-only drag to avoid pin-drag moving the node)
     int dragging_knime_node_id_ = -1;
+    // Task nodes: the term picked on each (by node id). A row clicked on the
+    // canvas is picked when the next frame starts: Properties, drawn after the
+    // canvas, still shows the term it had in this frame, so a number typed
+    // there and not yet entered is kept and not dropped with its field.
+    std::map<int, int> task_term_selected_;
+    int task_row_clicked_node_ = -1;
+    int task_row_clicked_ = -1;
+    // "+ Add a term": the node the row was pressed on, and the node it was
+    // released on without a drag (with the frame, so the request can lapse)
+    int task_add_pressed_node_ = -1;
+    int task_add_request_node_ = -1;
+    int task_add_request_frame_ = 0;
+    // ReplaceWithEditedGraphNextFrame: the graph to put in place when the next frame starts
+    struct PendingEditedGraph {
+        std::vector<MLNode> nodes;
+        std::vector<NodeLink> links;
+        std::map<int, ImVec2> places;
+        std::string what;
+    };
+    std::optional<PendingEditedGraph> pending_edited_graph_;
     ImVec2 knime_drag_offset_ = ImVec2(0, 0);
 
     // KNIME-style: Node description editing
