@@ -3446,7 +3446,7 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "torch adaptive_max_pool2d(x, 1).flatten(1) (adaptive_max_pool1d after Conv1D): ends the "
         "convolution section the way Flatten does, with one value per channel. On a sequence (audio features, "
         "an Embedding's token vectors, a recurrent layer that returns its sequences, an attention or Transformer "
-        "layer) it takes each feature's maximum over the steps, x.amax(dim=1); when the batch carries each row's "
+        "layer) it takes each feature's maximum over the steps, x.max(dim=1).values; when the batch carries each row's "
         "length (Whole clip audio, padded token rows) only the row's own steps count, so the padding never wins, "
         "whatever it holds. The gradient goes to the first step holding the maximum (as torch.max(dim)); a tie "
         "gives it to the earliest step only. Runs on the run's device.", "",

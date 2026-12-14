@@ -487,7 +487,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "recurrent or attention layer's steps). Ends the convolution section or the sequence the way "
         "Flatten does, with one value per channel.",
         "[H,W,C] -> [C] or [L,C] -> [C], as torch adaptive_max_pool2d / adaptive_max_pool1d(x, 1)"
-        ".flatten(1); a sequence's [steps,F] -> [F], as x.amax(dim=1) over each row's own steps when the "
+        ".flatten(1); a sequence's [steps,F] -> [F], as x.max(dim=1).values over each row's own steps when the "
         "batch carries the lengths (the padding never wins). The gradient goes to the first position "
         "holding the maximum.",
         {},
