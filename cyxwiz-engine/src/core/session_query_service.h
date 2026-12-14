@@ -22,6 +22,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <map>
@@ -61,7 +62,9 @@ public:
     void SetSideTable(const std::string& name, const std::string& parquet_path, size_t rows);
 
 private:
+    friend struct SessionQueryServiceTestAccess;
     SessionQueryService();
+    explicit SessionQueryService(const std::filesystem::path& session_base);
     // Attaches the catalog tables the request names (or lists); false + error.
     // `identities` (optional) gets one identity per table (the cache key);
     // with `attach` false only those are collected (a saved result needs no
