@@ -61,8 +61,9 @@ public:
 
     void SetRoleTransform(const RoleTransform& transform) override { source_->SetRoleTransform(transform); }
     const RoleTransform* GetRoleTransform() const override { return source_->GetRoleTransform(); }
-    std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit) override {
-        return source_->PrepareFittedSteps(given, may_fit);
+    std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit,
+                                               const std::function<bool()>& stopped = {}) override {
+        return source_->PrepareFittedSteps(given, may_fit, stopped);
     }
     void SetFlatten(bool flatten) override { source_->SetFlatten(flatten); }
     void SetBatchInspectionEnabled(bool enable) override { source_->SetBatchInspectionEnabled(enable); }

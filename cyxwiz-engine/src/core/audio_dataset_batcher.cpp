@@ -221,7 +221,8 @@ af::array AudioDatasetBatcher::Scale(const af::array& features, const std::vecto
     return scaled * mask;
 }
 
-std::vector<FittedStep> AudioDatasetBatcher::PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit) {
+std::vector<FittedStep> AudioDatasetBatcher::PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit,
+                                                                const std::function<bool()>& stopped) {
     if (statistics_ != "per_bin") {
         bin_statistics_.reset();
         return {};
@@ -239,7 +240,7 @@ std::vector<FittedStep> AudioDatasetBatcher::PrepareFittedSteps(const std::vecto
     if (!may_fit)
         throw std::runtime_error("Normalize scales by the per-bin statistics of the Train clips, and the model's were "
                                  "not kept with it: train again");
-    bin_statistics_ = FitBinStatistics();
+    bin_statistics_ = FitBinStatistics(stopped);
     bin_device_ = -1;
     return {AudioBinStatisticsStep(*bin_statistics_, {}, train_indices_.size())};
 }
@@ -257,17 +258,23 @@ void AudioDatasetBatcher::UploadBinStatistics() {
     bin_device_ = af::getDevice();
 }
 
-AudioBinStatistics AudioDatasetBatcher::FitBinStatistics() {
+AudioBinStatistics AudioDatasetBatcher::FitBinStatistics(const std::function<bool()>& stopped) {
     if (train_indices_.empty())
         throw std::runtime_error("Normalize's per-bin statistics are fitted on the Train clips, and the Train part has none");
     const size_t bins = feature_shape_.bins;
     const af::dtype type = af::isDoubleAvailable(af::getDevice()) ? f64 : f32;
+    // Every Train clip is read and its features computed before the first
+    // batch: a large set waits here, so say so.
+    spdlog::info("AudioDatasetBatcher: fitting Normalize's per-bin statistics on {} Train clips before the first batch",
+                 train_indices_.size());
     // Chan's pairwise combination of each chunk's count, mean and sum of
     // squared deviations, in double on the host.
     double count = 0.0;
     std::vector<double> mean(bins, 0.0), squares(bins, 0.0);
     const size_t chunk = std::max<size_t>(64, static_cast<size_t>(batch_size_));
     for (size_t first = 0; first < train_indices_.size(); first += chunk) {
+        if (stopped && stopped())
+            throw std::runtime_error("stopped while fitting Normalize's per-bin statistics");
         const size_t n = std::min(chunk, train_indices_.size() - first);
         std::vector<int32_t> own_frames;
         const af::array x = ClipFeatures(train_indices_.data() + first, n, false, own_frames).as(type);

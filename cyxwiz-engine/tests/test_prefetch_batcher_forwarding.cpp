@@ -61,11 +61,13 @@ public:
     }
     std::string SourceSampleName(size_t index) const override { return "item" + std::to_string(index) + ".png"; }
     std::vector<std::string> ClassNames() const override { return {"cat", "dog"}; }
-    // One step fitted on the four Train items, or the one given.
-    std::vector<cyxwiz::FittedStep> PrepareFittedSteps(const std::vector<cyxwiz::FittedStep>& given,
-                                                       bool may_fit) override {
+    // One step fitted on the four Train items, or the one given; a stop asked
+    // before fitting ends it.
+    std::vector<cyxwiz::FittedStep> PrepareFittedSteps(const std::vector<cyxwiz::FittedStep>& given, bool may_fit,
+                                                       const std::function<bool()>& stopped = {}) override {
         if (!given.empty()) return given;
         if (!may_fit) throw std::runtime_error("no step given");
+        if (stopped && stopped()) throw std::runtime_error("stopped");
         cyxwiz::FittedStep step;
         step.kind = "test";
         step.fitted_on = 4;
@@ -136,6 +138,13 @@ int main() {
     }
     Check(fitted.size() == 1 && fitted[0].fitted_on == 4 && taken.size() == 1 && taken[0].kind == "given" && refused,
           "the steps fitted on the Train items, a given step and a refusal are the source's");
+    bool stopped = false;
+    try {
+        prefetch.PrepareFittedSteps({}, true, [] { return true; });
+    } catch (const std::runtime_error&) {
+        stopped = true;
+    }
+    Check(stopped, "the stop check reaches the source");
 
     // The same answers when the wrapper borrows its source.
     KnownSource borrowed;

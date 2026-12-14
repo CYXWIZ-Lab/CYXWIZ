@@ -947,12 +947,18 @@ void TrainingExecutor::Train(
             // Only a run without a source checkpoint fits: a resume or a warm
             // start whose checkpoint lacks the steps is refused, as Run Test
             // is (weights trained on other statistics).
-            config_.fitted_steps = active_train_ibatcher->PrepareFittedSteps(given, source.empty());
+            config_.fitted_steps = active_train_ibatcher->PrepareFittedSteps(
+                given, source.empty(), [this] { return stop_requested_.load(); });
             for (FittedStep& step : config_.fitted_steps)
                 if (step.node.empty() && step.kind == kAudioBinStatistics) step.node = config_.preprocessing.norm_node_name;
             for (IBatcher* other : {active_val_ibatcher, active_test_ibatcher})
                 if (other && other != active_train_ibatcher) other->PrepareFittedSteps(config_.fitted_steps, false);
         } catch (const std::exception& e) {
+            if (stop_requested_.load()) {  // Stop while the statistics were being fitted: cancelled
+                spdlog::info("TrainingExecutor: stopped while fitting the steps on the Train rows");
+                cancel_run("Training cancelled while fitting Normalize's statistics");
+                return;
+            }
             spdlog::error("TrainingExecutor: fitting the steps on the Train rows failed: {}", e.what());
             fail_run(std::string("fitted_steps_failed: ") + e.what());
             return;

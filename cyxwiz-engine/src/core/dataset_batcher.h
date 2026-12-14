@@ -9,6 +9,7 @@
 #include <cyxwiz/tensor.h>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <stdexcept>
 #include <optional>
 #include <vector>
@@ -181,8 +182,10 @@ public:
     // Test set), else fitted on this batcher's Train part when `may_fit`;
     // returns the steps it reads with. Throws when a step it needs is neither
     // given nor may be fitted (Run Test of a model whose statistics were not
-    // kept). The default fits nothing.
-    virtual std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& /*given*/, bool /*may_fit*/) {
+    // kept). `stopped`, when set, is asked between the chunks of a fit; a
+    // true answer ends it with an exception. The default fits nothing.
+    virtual std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& /*given*/, bool /*may_fit*/,
+                                                       const std::function<bool()>& /*stopped*/ = {}) {
         return {};
     }
     virtual void SetFlatten(bool flatten) = 0;

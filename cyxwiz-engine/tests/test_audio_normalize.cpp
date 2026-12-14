@@ -272,6 +272,13 @@ void TestRunKeepsStatistics(const Entry& entry, const fs::path& root) {
         refused = e.what();
     }
     Check(Has(refused, "train again"), "without the model's statistics it refuses: " + refused);
+    std::string stopped;
+    try {
+        batcher->PrepareFittedSteps({}, true, [] { return true; });
+    } catch (const std::exception& e) {
+        stopped = e.what();
+    }
+    Check(Has(stopped, "stopped while fitting"), "a stop asked during the fit ends it: " + stopped);
 
     // A resume and a warm start take the checkpoint's statistics, not their own.
     const fs::path moved = WithMovedStatistics(*checkpoint, root / "moved" / checkpoint->filename());

@@ -95,7 +95,8 @@ public:
     // else fitted on the Train part's clips when `may_fit`: their real frames,
     // each recording as Validation reads it (Random's centre, no
     // augmentation), accumulated in float64 where the device has it.
-    std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit) override;
+    std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit,
+                                               const std::function<bool()>& stopped = {}) override;
     // The per-bin statistics it scales by (unset: none, or not prepared).
     const std::optional<AudioBinStatistics>& BinStatistics() const { return bin_statistics_; }
     void SetFlatten(bool /*flatten*/) override {}  // always [batch, frames, bins]; the graph's Flatten makes rows
@@ -121,7 +122,7 @@ private:
     af::array ClipFeatures(const size_t* indices, size_t n, bool augment, std::vector<int32_t>& own_frames);
     // The Normalize node on them; the frames after each clip's own stay 0.
     af::array Scale(const af::array& features, const std::vector<int32_t>& own_frames);
-    AudioBinStatistics FitBinStatistics();
+    AudioBinStatistics FitBinStatistics(const std::function<bool()>& stopped);
     void UploadBinStatistics();
     void RecordFeatureDevice(size_t clips);
     // The part of the recording its clip mode takes; `train`: a Train row of
