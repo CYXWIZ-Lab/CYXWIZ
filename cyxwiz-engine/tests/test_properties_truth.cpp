@@ -127,6 +127,22 @@ int main() {
                   missing, state_path),
               "Transform Only should browse for an existing fitted state");
 
+        // Normalize: the typed values its statistics read, and no others.
+        auto normalize = MakeNode(102, gui::NodeType::Normalize, "Normalize");
+        cyxwiz::ParameterDefinition mean;
+        mean.name = "mean";
+        cyxwiz::ParameterDefinition channel_mean;
+        channel_mean.name = "channel_mean";
+        const auto shown = [&](const char* statistics, const cyxwiz::ParameterDefinition& param) {
+            normalize.parameters["statistics"] = statistics;
+            return !gui::properties_rules::ShouldHideGenericParameter(normalize, param);
+        };
+        Check(shown("same", mean) && !shown("same", channel_mean), "Normalize, same: one mean, no channel rows");
+        Check(!shown("per_bin", mean) && !shown("per_bin", channel_mean), "Normalize, per bin: no typed values");
+        Check(!shown("per_clip", mean) && !shown("per_clip", channel_mean), "Normalize, per clip: no typed values");
+        Check(!shown("per_channel", mean) && shown("per_channel", channel_mean), "Normalize, per channel: the channel rows");
+        Check(shown("imagenet", channel_mean), "Normalize, ImageNet: the channel rows it fills");
+
         auto scaler = MakeNode(
             101, gui::NodeType::StandardScaler, "Standard Scaler");
         scaler.parameters["operation_mode"] = "transform_only";
