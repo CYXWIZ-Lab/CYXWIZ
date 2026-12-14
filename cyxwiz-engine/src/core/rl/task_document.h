@@ -67,6 +67,10 @@ struct TaskSetting {
 
 struct TaskDocument {
     std::string model{};
+    // What the task says about itself (its name, its description ...): words the
+    // plugin gives with a task file and reads back when one is written. The
+    // Engine keeps them as they are and never reads a meaning into a key.
+    std::vector<std::pair<std::string, std::string>> about{};
     TaskValues fields{};  // numbers of the task itself (Number or Setting)
     std::vector<TaskSetting> settings{};
     std::array<std::vector<TaskTerm>, kTaskGroupCount> groups{};

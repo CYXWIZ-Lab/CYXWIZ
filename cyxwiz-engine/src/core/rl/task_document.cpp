@@ -274,6 +274,11 @@ std::string WriteTaskDocument(const TaskDocument& document) {
                 {"model", document.model},
                 {"fields", ValuesJson(document.fields)},
                 {"settings", SettingsJson(document.settings)}};
+    if (!document.about.empty()) {
+        Json about = Json::object();
+        for (const auto& [key, words] : document.about) about[key] = words;
+        out["about"] = std::move(about);
+    }
     for (int g = 0; g < kTaskGroupCount; ++g) out[kGroupKeys[g]] = TermsJson(document.groups[static_cast<size_t>(g)]);
     return out.dump();
 }
@@ -291,6 +296,10 @@ bool ReadTaskDocument(const std::string& text, TaskDocument& document, std::stri
         return false;
     }
     if (json.contains("model") && json["model"].is_string()) document.model = json["model"].get<std::string>();
+    if (json.contains("about") && json["about"].is_object()) {
+        for (const auto& [key, words] : json["about"].items())
+            if (words.is_string()) document.about.emplace_back(key, words.get<std::string>());
+    }
     if (!ReadValues(json.contains("fields") ? json["fields"] : Json(nullptr), document.fields, "The task's numbers", error))
         return false;
     if (!ReadSettingsJson(json.contains("settings") ? json["settings"] : Json(nullptr), document.settings, error)) return false;

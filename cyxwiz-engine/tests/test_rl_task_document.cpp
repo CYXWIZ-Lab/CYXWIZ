@@ -180,6 +180,18 @@ void CheckDocument() {
               read.groups[3].size() == 1 && read.groups[4].empty() && read.groups[1][0].params == document.groups[1][0].params,
           "with its model, numbers, settings and terms");
     Check(WriteTaskDocument(read) == text, "writing what was read gives the same text");
+    Check(text.find("\"about\"") == std::string::npos && read.about.empty(), "a task that says nothing about itself writes no words");
+    // What a plugin's task file says about itself travels with the task, as it was given
+    TaskDocument named = document;
+    named.about = {{"id", "Go1Walk"}, {"name", "Go1 walk"}, {"description", "Walk forward."}};
+    const std::string named_text = WriteTaskDocument(named);
+    Check(named_text.find(R"("about":{"id":"Go1Walk","name":"Go1 walk","description":"Walk forward."})") != std::string::npos,
+          "the task's own words are written in their order");
+    Check(ReadTaskDocument(named_text, read, error) && read.about == named.about && WriteTaskDocument(read) == named_text,
+          "and read back as they were: " + error);
+    Check(ReadTaskDocument(R"({"about":{"name":"A","version":3,"tags":["x"]}})", read, error) &&
+              read.about == std::vector<std::pair<std::string, std::string>>({{"name", "A"}}),
+          "of a task's words, only text is kept");
 
     Check(ReadTaskDocument("{}", read, error) && read.model.empty() && read.groups[1].empty(), "an empty document is an empty task");
     Check(!ReadTaskDocument("[]", read, error) && error == "The task cannot be read: it is not a task document.", "a list: " + error);

@@ -22,6 +22,7 @@
 //   {
 //     "format": 1,
 //     "model": "<a reference GetTaskModels listed>",
+//     "about": {"name": "Go1 walk", "description": "Walk forward."},
 //     "fields": {"frame_skip": 10},
 //     "settings": [{"key": "top_speed", "label": "Top speed", "value": 1.0, "unit": "m/s",
 //                   "description": "", "min": 0, "max": 5, "integer": false}],
@@ -36,7 +37,10 @@
 // true or false, a list of numbers or of words, or {"setting": key, "times":
 // factor}: the value of the task setting with that key, times the factor. A
 // parameter the user left empty is not written. A field is a number or such
-// a setting. Of a setting, only "key" and "value" are always there.
+// a setting. Of a setting, only "key" and "value" are always there. "about"
+// is the plugin's own: words (text under keys it chooses) that ReadTaskFile
+// gives with a task; the Engine keeps them with the graph and hands them
+// back unchanged, and leaves the key out when there are none.
 
 #include "i_environment_provider.h"
 
