@@ -403,9 +403,42 @@ ZooModel MhaTextPadded() {
     return With(g, model);
 }
 
+// Padded token rows as above, pooled over each row's own tokens (TOFIX251
+// 251.10a): Global Avg Pool with mean + std (statistics pooling: the means,
+// then the population stds, sqrt(var + 1e-5); the Dense reads 2 x 6) or
+// Global Max Pool (a pad never wins; the gradient to the first maximum, as
+// torch.max(dim)). The export pools the same masked steps.
+ZooModel PooledTextPadded(bool statistics) {
+    GraphBuilder g;
+    const int data = g.Data({8});
+    const int last = g.Chain(
+        data, {g.Add(NodeType::Embedding, "Tokens", {{"num_embeddings", "20"}, {"embedding_dim", "6"}}),
+               statistics ? g.Add(NodeType::GlobalAvgPool, "Pool", {{"statistics", "mean_std"}})
+                          : g.Add(NodeType::GlobalMaxPool, "Pool"),
+               g.Add(NodeType::Dense, "Head", {{"units", "3"}})});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    const int adam = g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.01"}, {"grad_clip_norm", "1.0"}});
+    g.Finish(data, last, loss, adam);
+    ZooModel model;
+    model.name = statistics ? "stats_pool_text_padded" : "max_pool_text_padded";
+    model.summary = std::string("padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 6, ") +
+                    (statistics ? "Global Avg Pool mean + std over each row's tokens, Dense 3 (reads 12)"
+                                : "Global Max Pool over each row's tokens, Dense 3") +
+                    "; cross-entropy; Adam clip";
+    model.input_shape = {8};
+    model.token_ids = 20;
+    model.token_padding = true;
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
 std::vector<ZooModel> Zoo() {
-    return {MlpBatchNorm(), GruRegressor(), TransformerClassifier(), ResNetBlock(), BiLstmClassifier(),
-            BiLstmTagger(), LstmTextPadded(), TransformerTextPadded(), MhaTextPadded(), MlpSoftmaxHead()};
+    return {MlpBatchNorm(),          GruRegressor(),          TransformerClassifier(),  ResNetBlock(),
+            BiLstmClassifier(),      BiLstmTagger(),          LstmTextPadded(),         TransformerTextPadded(),
+            MhaTextPadded(),         MlpSoftmaxHead(),        PooledTextPadded(true),   PooledTextPadded(false)};
 }
 
 // The run's token contract, as the Engine's data gives it: a token-tagging
