@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <limits>
 #include <sstream>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -55,6 +56,43 @@ SearchParameter SearchParameter::Categorical(const std::string& name, const std:
 
 namespace {
 
+// Return zero for an invalid/unrepresentable grid, before any float-to-integer cast.
+size_t ParameterGridCount(const SearchParameter& p) {
+    if (p.type == ParamType::Categorical) {
+        return p.options.size() <= static_cast<size_t>(std::numeric_limits<int>::max())
+            ? p.options.size() : 0;
+    }
+    if (!std::isfinite(p.min_value) || !std::isfinite(p.max_value) || p.min_value >= p.max_value ||
+        !std::isfinite(p.max_value - p.min_value)) return 0;
+    switch (p.type) {
+        case ParamType::Continuous: return 10;
+        case ParamType::LogScale: return p.min_value > 0.0f ? 10 : 0;
+        case ParamType::Discrete: {
+            if (!std::isfinite(p.step) || p.step <= 0 || std::trunc(p.step) != p.step ||
+                std::trunc(p.min_value) != p.min_value || std::trunc(p.max_value) != p.max_value ||
+                static_cast<double>(p.min_value) < std::numeric_limits<int>::min() ||
+                static_cast<double>(p.max_value) > std::numeric_limits<int>::max()) return 0;
+            const double count = std::floor((static_cast<double>(p.max_value) - p.min_value) / p.step) + 1.0;
+            if (count >= static_cast<double>(std::numeric_limits<size_t>::max())) return 0;
+            return static_cast<size_t>(count);
+        }
+        default: return 0;
+    }
+}
+
+// Observers do not own the search worker or change the outcome of a trained trial.
+template <typename Callback, typename... Args>
+void NotifyObserver(const char* name, const Callback& callback, Args&&... args) {
+    if (!callback) return;
+    try {
+        callback(std::forward<Args>(args)...);
+    } catch (const std::exception& e) {
+        spdlog::error("Hyperparameter search {} callback failed: {}", name, e.what());
+    } catch (...) {
+        spdlog::error("Hyperparameter search {} callback failed with an unknown exception", name);
+    }
+}
+
 // A whole-number parameter's value on its grid: min + k * step, inside the range.
 float OnStep(const SearchParameter& p, float value) {
     if (p.type != ParamType::Discrete || p.step <= 0) return value;
@@ -69,22 +107,8 @@ size_t SearchSpace::GetTotalCombinations() const {
 
     size_t total = 1;
     for (const auto& param : parameters) {
-        size_t count = 1;
-        switch (param.type) {
-            case ParamType::Discrete:
-                if (param.step > 0) {
-                    count = static_cast<size_t>((param.max_value - param.min_value) / param.step) + 1;
-                }
-                break;
-            case ParamType::Categorical:
-                count = param.options.size();
-                break;
-            case ParamType::Continuous:
-            case ParamType::LogScale:
-                // For continuous, we'd need a grid resolution - use 10 points as default
-                count = 10;
-                break;
-        }
+        const size_t count = ParameterGridCount(param);
+        if (count == 0 || total > std::numeric_limits<size_t>::max() / count) return 0;
         total *= count;
     }
     return total;
@@ -96,9 +120,7 @@ bool SearchSpace::IsValid() const {
     for (const auto& param : parameters) {
         if (param.name.empty()) return false;
         if (param.node_id < 0 || param.property.empty()) return false;
-        if (param.type == ParamType::Categorical && param.options.empty()) return false;
-        if (param.type == ParamType::LogScale && param.min_value <= 0.0f) return false;
-        if (param.type != ParamType::Categorical && param.min_value >= param.max_value) return false;
+        if (ParameterGridCount(param) == 0) return false;
     }
     return true;
 }
@@ -147,6 +169,14 @@ bool HyperparamSearch::Start() {
     }
     if (!trial_function_) {
         spdlog::error("Hyperparameter search: no graph to train (start it from a compiled graph)");
+        return false;
+    }
+    if (!std::isfinite(config_.max_time_seconds) || config_.max_time_seconds <= 0 ||
+        (config_.strategy != SearchStrategy::Grid && config_.max_trials <= 0) ||
+        (config_.strategy == SearchStrategy::Grid &&
+         (config_.space.GetTotalCombinations() == 0 ||
+          config_.space.GetTotalCombinations() > static_cast<size_t>(std::numeric_limits<int>::max())))) {
+        spdlog::error("Hyperparameter search: time/trial limits must be positive and finite, and the grid must fit INT_MAX trials");
         return false;
     }
     if (search_thread_ && search_thread_->joinable()) search_thread_->join();
@@ -251,14 +281,14 @@ void HyperparamSearch::RunSearchThread() {
 
     for (int trial = 0; trial < total_trials && !stop_requested_.load(); ++trial) {
         // Wait while paused
-        while (is_paused_.load() && !stop_requested_.load()) {
+        while (is_paused_.load() && !stop_requested_.load() && !TimeLimitReached()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
 
         if (stop_requested_.load()) break;
 
         // Check time limit
-        if (GetElapsedSeconds() > config_.max_time_seconds) {
+        if (TimeLimitReached()) {
             spdlog::info("Time limit reached, stopping search");
             end_ = SearchEnd::TimeLimit;
             break;
@@ -283,9 +313,7 @@ void HyperparamSearch::RunSearchThread() {
         }
 
         // Notify trial start
-        if (on_trial_start_) {
-            on_trial_start_(trial, params);
-        }
+        NotifyObserver("trial start", on_trial_start_, trial, params);
 
         spdlog::info("Starting trial {}/{}", trial + 1, total_trials);
 
@@ -330,8 +358,10 @@ void HyperparamSearch::RunSearchThread() {
         }
 
         // Notify trial complete
-        if (on_trial_complete_) {
-            on_trial_complete_(result);
+        NotifyObserver("trial complete", on_trial_complete_, result);
+        if (TimeLimitReached() && !stop_requested_.load()) {
+            end_ = SearchEnd::TimeLimit;
+            break;
         }
         if (consecutive_failures >= 3) {
             spdlog::error("Hyperparameter search stopped: three trials in a row failed ({})", result.error_message);
@@ -341,17 +371,21 @@ void HyperparamSearch::RunSearchThread() {
     }
 
     if (stop_requested_.load() && end_.load() == SearchEnd::AllTrials) end_ = SearchEnd::Stopped;
-    is_running_ = false;
-    is_complete_ = true;
     current_trial_ = total_trials;
 
     spdlog::info("Search completed. {} trials finished.", results_.size());
 
     // Notify search complete
-    if (on_search_complete_) {
-        std::lock_guard<std::mutex> lock(results_mutex_);
-        on_search_complete_(results_);
-    }
+    if (on_search_complete_) NotifyObserver("search complete", on_search_complete_, GetResults());
+    // A completed worker includes observer delivery. Keep configuration/restart
+    // blocked until observers return, so a caller cannot join its own thread.
+    is_complete_ = true;
+    is_running_ = false;
+}
+
+bool HyperparamSearch::TimeLimitReached() const {
+    return std::chrono::steady_clock::now() - start_time_ >=
+           std::chrono::duration<double>(config_.max_time_seconds);
 }
 
 TrialResult HyperparamSearch::RunTrial(
@@ -381,11 +415,12 @@ TrialResult HyperparamSearch::RunTrial(
     trial_epoch_ = 0;
     trial_epochs_ = 0;
     TrialCallbacks callbacks;
-    callbacks.should_cancel = [this] { return stop_requested_.load(); };
+    callbacks.should_cancel = [this] { return stop_requested_.load() || TimeLimitReached(); };
     callbacks.on_epoch = [this, trial_id](const TrialProgress& progress) {
         trial_epoch_ = progress.epoch;
         trial_epochs_ = progress.epochs;
-        if (on_trial_progress_) on_trial_progress_(trial_id, progress.epoch, progress.val_loss, progress.val_accuracy);
+        NotifyObserver("trial progress", on_trial_progress_, trial_id, progress.epoch,
+                       progress.val_loss, progress.val_accuracy);
     };
     TrialOutcome outcome;
     try {
@@ -403,6 +438,13 @@ TrialResult HyperparamSearch::RunTrial(
     result.val_rmse = outcome.score.val_rmse;
     result.train_loss = outcome.score.train_loss;
     result.train_accuracy = outcome.score.train_accuracy;
+    if (result.completed && !std::isfinite(ObjectiveValue(config_, result))) {
+        result.completed = false;
+        result.error_message = "Trial produced a non-finite " + config_.objective + " objective";
+    }
+    if (!result.completed && TimeLimitReached() && !stop_requested_.load()) {
+        result.error_message = "Search time limit reached";
+    }
     if (!outcome.ok) spdlog::warn("Trial {}: {}", trial_id, outcome.error);
 
     auto trial_end = std::chrono::steady_clock::now();
@@ -429,12 +471,7 @@ HyperparamSearch::SampleGrid(int trial_idx) {
             remaining /= param.options.size();
             categorical_params[param.name] = param.options[idx];
         } else {
-            int num_steps = 10;  // Default grid resolution for continuous
-            if (param.type == ParamType::Discrete && param.step > 0) {
-                num_steps = static_cast<int>((param.max_value - param.min_value) / param.step) + 1;
-            }
-
-            const size_t step_count = static_cast<size_t>(std::max(1, num_steps));
+            const size_t step_count = ParameterGridCount(param);
             const size_t idx = remaining % step_count;
             remaining /= step_count;
 
