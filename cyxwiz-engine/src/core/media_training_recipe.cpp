@@ -181,10 +181,12 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
 
             ApplyAudioInputShape(batcher->FeatureShape(), config);
 
+            // No worker count: the prepared set decodes on every core and no
+            // batch decodes (prepared_audio_set.h).
             spdlog::info("TrainingManager: Audio dataset {} train / {} validation / {} test clips, input_size={} "
-                         "({} frames x {} bins), num_workers={}, split seed={}", batcher->SamplesIn(BatcherPhase::Train),
+                         "({} frames x {} bins), split seed={}", batcher->SamplesIn(BatcherPhase::Train),
                          batcher->SamplesIn(BatcherPhase::Val), batcher->SamplesIn(BatcherPhase::Test),
-                         config.input_size, batcher->FeatureShape().frames, batcher->FeatureShape().bins, config.num_workers,
+                         config.input_size, batcher->FeatureShape().frames, batcher->FeatureShape().bins,
                          config.split_seed);
 
             // A Validation or Test audio dataset wired to the Data Split (the
