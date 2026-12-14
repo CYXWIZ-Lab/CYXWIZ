@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-15
 related:
   - ../user-guide/data-studio/text.md
   - gpu-providers.md
@@ -104,8 +104,8 @@ row cannot overflow it), the steps past a row's length give 0 and get no
 gradient, the reverse direction of a bidirectional layer
 reads the row backwards from its last real token, and without **Return
 Sequences** the layer gives the row's last real step. Layers after the time
-axis ends (after a layer without Return Sequences, a Flatten, a convolution
-or a pool) do not read the lengths. In a graph with branches the lengths
+axis ends (after a layer without Return Sequences, a Flatten, a Dense, a
+convolution or a pool) do not read the lengths. In a graph with branches the lengths
 follow the links: an Add, Multiply or Average of branches, and a Concatenate
 or Split on the last (feature) axis, keep the time axis; another graph
 operation ends it for what comes after. Such a layer trains on ArrayFire on
@@ -130,6 +130,27 @@ Multi-Head Attention over padded keys runs the providers' fused kernels,
 which stop each row's keys at its length; on oneAPI and on the CPU it runs
 ArrayFire's masked path on the chosen device ([GPU
 providers](gpu-providers.md)). The PyTorch export passes the same masks.
+
+## Pool the tokens
+
+A **Global Avg Pool** or **Global Max Pool** after the tokens (an Embedding,
+a recurrent layer with **Return Sequences**, an attention or Transformer
+layer) pools each row over its own real tokens: the mean divides by the row's
+length, the maximum never comes from a pad, and the pads get no gradient.
+With **Statistics** set to **Mean + std**, Global Avg Pool gives each
+feature's mean, then its standard deviation, so the Dense after it reads twice
+the features.
+
+The lengths reach the pool through the layers that keep each step apart from
+the padding: Embedding, Positional Encoding, Layer Norm, Dropout, Time
+Distributed, activations and Softmax, and the recurrent and attention layers
+above (causal ones too: the pads come after every real token). A **Cross
+Attention** keeps the steps but stops the lengths: it attends to its Key and
+Value inputs without a mask, so their pads are mixed into the real steps. A
+pool after it pools every step, pads included, and **Compile** warns, naming
+the layer where the lengths stopped. A Dense ends the steps: it reads each
+row's tokens as one row of values (use **Time Distributed** for a Dense on
+every token).
 
 ## Related
 

@@ -10,8 +10,12 @@
 // that gives one ([N, steps, features]): an Embedding (and the word + POS
 // fusion), an LSTM / GRU / RNN with return_sequences, Multi-Head, Linear or
 // Cross Attention, a Transformer Encoder or Decoder. Activations, Dropout,
-// Layer Norm, Positional Encoding and Time Distributed keep it; any other
-// layer ends it. In a graph with branches it follows the graph's edges: an
+// Layer Norm, Positional Encoding, Time Distributed, Softmax and Identity keep
+// it; any other layer ends it (Dense too: it reads each row's steps as one
+// row of values; Time Distributed is the Dense on every step). One table,
+// SequenceStepRuleOf, says both what keeps the steps and what keeps the padded
+// steps out of the real ones (so the lengths pass: sequence_length_readers.h).
+// In a graph with branches it follows the graph's edges: an
 // element-wise merge (Add, Multiply, Average) or a Concatenate / Split on the
 // feature axis keeps it. A global pool fed a sequence pools each feature over
 // the steps (SequencePoolModule, batch-first), reading each row's length when
@@ -50,33 +54,71 @@ inline bool InputIsSequenceSteps(const TrainingConfiguration& config) {
             config.input_shape.empty());
 }
 
-// What a layer gives given whether a sequence reaches it.
-inline bool GivesSequenceSteps(const CompiledLayer& layer, bool steps_in) {
-    switch (layer.type) {
+// What a layer does to a batch-first [N, steps, features] sequence (TOFIX251
+// 251.10a R10a-1: the one source for the steps walk below and the lengths
+// walk, KeepsSequenceAxis in sequence_length_readers.h).
+//   starts:     gives a sequence whatever reaches it (a token or sequence layer);
+//   keeps:      a sequence in gives the same steps out;
+//   rows_apart: no padded step reaches a real one, so each row's length still
+//               says which steps are real after it (the lengths pass on).
+struct SequenceStepRule {
+    bool starts = false, keeps = false, rows_apart = false;
+};
+
+inline SequenceStepRule SequenceStepRuleOf(gui::NodeType type, const std::map<std::string, std::string>& parameters) {
+    switch (type) {
+        // One token or step at a time: the lookup per token.
         case gui::NodeType::Embedding:
+        // Non-causal: they read the lengths and mask the padded keys. Causal:
+        // a step attends to itself and the steps before it, and the padding is
+        // at each row's end, after every real step.
         case gui::NodeType::MultiHeadAttention:
-        case gui::NodeType::CrossAttention:
         case gui::NodeType::LinearAttention:
         case gui::NodeType::TransformerEncoder:
+        // Decoder-only blocks: causal self-attention (TransformerDecoderModule).
         case gui::NodeType::TransformerDecoder:
         case gui::NodeType::CyxTransformerDecoder:
-            return true;
+            return {true, true, true};
+        // Its keys and values come from its Key / Value inputs with no mask: a
+        // padded key there is attended by the real steps, so the padding is
+        // mixed into them and the lengths cannot say what is real after it.
+        case gui::NodeType::CrossAttention:
+            return {true, true, false};
+        // With return_sequences they read the lengths (packed: 0 past each
+        // row's length); without, they give the last real step, not steps.
         case gui::NodeType::LSTM:
         case gui::NodeType::GRU:
-        case gui::NodeType::RNN:
-            return sequence_pool_detail::BoolParameter(layer.parameters, "return_sequences");
-        case gui::NodeType::Concatenate:
+        case gui::NodeType::RNN: {
+            const bool steps = sequence_pool_detail::BoolParameter(parameters, "return_sequences");
+            return {steps, steps, steps};
+        }
+        case gui::NodeType::Concatenate: {
             // The word + POS fusion joins the two embeddings per token
-            return sequence_pool_detail::BoolParameter(layer.parameters, "sequence_feature_fusion");
+            const bool fusion = sequence_pool_detail::BoolParameter(parameters, "sequence_feature_fusion");
+            return {fusion, fusion, fusion};
+        }
+        // Each step on its own: per-step normalisation, a position's vector, a
+        // Dense on every step, Softmax over the features (dim -1), element-wise.
         case gui::NodeType::LayerNorm:
         case gui::NodeType::PositionalEncoding:
         case gui::NodeType::TimeDistributed:
         case gui::NodeType::Identity:
         case gui::NodeType::Softmax:
-            return steps_in;
+        case gui::NodeType::PReLU:
+            return {false, true, true};
         default:
-            return steps_in && spatial::IsShapePreservingLayer(layer.type);
+            // The element-wise activations and Dropout keep each step;
+            // anything else (Dense: it reads each row's steps as one row of
+            // values) ends the sequence.
+            if (spatial::IsShapePreservingLayer(type)) return {false, true, true};
+            return {};
     }
+}
+
+// What a layer gives given whether a sequence reaches it.
+inline bool GivesSequenceSteps(const CompiledLayer& layer, bool steps_in) {
+    const SequenceStepRule rule = SequenceStepRuleOf(layer.type, layer.parameters);
+    return rule.starts || (steps_in && rule.keeps);
 }
 
 namespace sequence_pool_detail {

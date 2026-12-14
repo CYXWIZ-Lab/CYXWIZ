@@ -36,6 +36,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
+#include <set>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -1079,6 +1081,132 @@ std::filesystem::path FixturePath(const char* argv0) {
 
 }  // namespace
 
+// One table for the steps and the lengths (TOFIX251 251.10a R10a-1): through
+// every node type (and the settings that change what it gives), a layer that
+// passes a sequence's steps on passes the padded rows' lengths too, except
+// Cross Attention (its unmasked keys mix the padding into the real steps); no
+// layer passes the lengths and not the steps; and a pool over steps that the
+// lengths do not reach in a run that has them gets a Compile warning naming
+// the layer where they stopped.
+void CheckLengthsReachEveryPool() {
+    std::cout << "every layer that passes steps passes the lengths, or the pool after it is warned\n";
+    const std::vector<std::map<std::string, std::string>> settings = {
+        {}, {{"return_sequences", "true"}}, {{"causal", "true"}}, {{"sequence_feature_fusion", "true"}}};
+    std::set<int> steps_only, lengths_only;
+    size_t passing = 0, warned = 0;
+    for (int k = 0; k < static_cast<int>(gui::NodeType::Unknown); ++k) {
+        const auto type = static_cast<gui::NodeType>(k);
+        for (const auto& parameters : settings) {
+            cyxwiz::CompiledLayer layer;
+            layer.type = type;
+            layer.parameters = parameters;
+            const bool steps = cyxwiz::GivesSequenceSteps(layer, true);
+            const bool lengths = cyxwiz::KeepsSequenceAxis(type, parameters);
+            if (steps && !lengths) steps_only.insert(k);
+            if (lengths && !steps) lengths_only.insert(k);
+            // Tokens -> Embedding -> the layer -> Global Avg Pool, padded rows.
+            cyxwiz::TrainingConfiguration config;
+            config.token_padding = cyxwiz::TokenPadding{0};
+            cyxwiz::CompiledLayer embedding, pool;
+            embedding.type = gui::NodeType::Embedding;
+            embedding.node_id = 1;
+            layer.node_id = 2;
+            layer.name = "Layer";
+            pool.type = gui::NodeType::GlobalAvgPool;
+            pool.node_id = 3;
+            config.layers = {embedding, layer, pool};
+            if (!cyxwiz::PoolsSequenceSteps(config, 2)) continue;
+            ++passing;
+            const bool reads = cyxwiz::LayersReadingSequenceLengths(config).at(2);
+            const auto stop = cyxwiz::SequencePoolLengthsStop(config, 2);
+            if (!reads) ++warned;
+            Check(reads ? !stop.has_value() : stop == std::optional<size_t>{1},
+                  "node type " + std::to_string(k) + (parameters.empty() ? "" : " (" + parameters.begin()->first + ")") +
+                      ": the pool after it reads the lengths, or the warning names it");
+        }
+    }
+    Check(steps_only == std::set<int>{static_cast<int>(gui::NodeType::CrossAttention)},
+          "only Cross Attention passes the steps and stops the lengths (" + std::to_string(steps_only.size()) +
+              " types do)");
+    Check(lengths_only.empty(), "no layer passes the lengths and ends the steps (" +
+                                    std::to_string(lengths_only.size()) + " do)");
+    Check(!cyxwiz::KeepsSequenceAxis(gui::NodeType::Dense, {}),
+          "Dense stops the lengths: it reads each row's steps as one row of values");
+    std::printf("    %zu type settings pass the steps to the pool, %zu of them warned\n", passing, warned);
+
+    // Compiled: a Text Tokenizer's padded table -> Embedding -> Cross
+    // Attention (query, key and value the tokens) or Multi-Head Attention ->
+    // Global Avg Pool -> Dense. The tokenizer tells the compiler the rows are
+    // padded (their lengths come with the batches).
+    const auto compiled = [](bool cross) {
+        Graph g;
+        gui::MLNode data;
+        data.id = 1;
+        data.type = gui::NodeType::DataInput;
+        data.name = "Tokens";
+        data.outputs = {Pin(111, gui::PinType::Tensor, "Data", false), Pin(112, gui::PinType::Labels, "Labels", false)};
+        data.parameters = {{"dataset_name", "pooled_tokens"}};
+        gui::MLNode tokenizer = Node(2, gui::NodeType::TextTokenizer, "Tokenizer", 1, 1,
+                                     {{"text_col", "text"}, {"max_length", "6"}, {"pad_value", "0"}});
+        tokenizer.inputs[0].type = gui::PinType::Dataset;
+        tokenizer.outputs[0].type = gui::PinType::Dataset;
+        gui::MLNode loss = Node(9, gui::NodeType::MSELoss, "MSE", 0, 0);
+        loss.inputs = {Pin(901, gui::PinType::Tensor, "Predictions", true), Pin(902, gui::PinType::Labels, "Targets", true)};
+        loss.outputs = {Pin(911, gui::PinType::Loss, "Loss", false)};
+        gui::MLNode sgd = Node(10, gui::NodeType::SGD, "SGD", 0, 0);
+        sgd.inputs = {Pin(1001, gui::PinType::Loss, "Loss", true)};
+        g.nodes = {data, tokenizer,
+                   Node(3, gui::NodeType::Embedding, "Embed", 1, 1, {{"num_embeddings", "20"}, {"embedding_dim", "4"}}),
+                   Node(7, gui::NodeType::GlobalAvgPool, "Pool", 1, 1, {{"statistics", "mean"}}),
+                   Node(8, gui::NodeType::Dense, "Head", 1, 1, {{"units", "2"}}), loss, sgd};
+        if (cross) {
+            g.nodes.push_back(Node(5, gui::NodeType::CrossAttention, "Cross", 3, 1, {{"embed_dim", "4"}, {"num_heads", "1"}}));
+            g.links = {Link(1, 0, 2, 0), Link(2, 0, 3, 0), Link(3, 0, 5, 0), Link(3, 0, 5, 1), Link(3, 0, 5, 2),
+                       Link(5, 0, 7, 0)};
+        } else {
+            g.nodes.push_back(Node(5, gui::NodeType::MultiHeadAttention, "Attention", 1, 1, {{"embed_dim", "4"}, {"num_heads", "1"}}));
+            g.links = {Link(1, 0, 2, 0), Link(2, 0, 3, 0), Link(3, 0, 5, 0), Link(5, 0, 7, 0)};
+        }
+        g.links.push_back(Link(7, 0, 8, 0));
+        g.links.push_back(Link(8, 0, 9, 0));
+        g.links.push_back(Link(9, 0, 10, 0));
+        gui::NodeLink labels;
+        labels.id = 991; labels.from_node = 1; labels.from_pin = 112; labels.to_node = 9; labels.to_pin = 902;
+        g.links.push_back(labels);
+        cyxwiz::GraphCompiler compiler;
+        auto config = compiler.Compile(g.nodes, g.links, true);
+        if (!config.is_valid) PrintIssues(config);
+        return config;
+    };
+    const auto warning = [](const cyxwiz::TrainingConfiguration& config) {
+        for (const auto& issue : config.issues)
+            if (issue.level == cyxwiz::IssueLevel::Warning && issue.node_name == "Pool" &&
+                issue.message.find("the padding included") != std::string::npos)
+                return issue.message;
+        return std::string();
+    };
+    for (const bool cross : {true, false}) {
+        const auto config = compiled(cross);
+        const std::string name = cross ? "Cross Attention" : "Multi-Head Attention";
+        Check(config.is_valid && config.token_padding.has_value(),
+              "Tokenizer -> Embedding -> " + name + " -> pool compiles with padded rows");
+        if (!config.is_valid) continue;
+        size_t pool_index = 0;
+        for (size_t i = 0; i < config.layers.size(); ++i)
+            if (config.layers[i].name == "Pool") pool_index = i;
+        const auto stop = cyxwiz::SequencePoolLengthsStop(config, pool_index);
+        const std::string message = warning(config);
+        if (cross) {
+            Check(stop.has_value() && config.layers.at(*stop).name == "Cross" &&
+                      message.find("they stop at 'Cross'") != std::string::npos,
+                  "after Cross Attention Compile warns that the pool reads the padding, naming it: " + message);
+        } else {
+            Check(!stop.has_value() && cyxwiz::LayersReadingSequenceLengths(config).at(pool_index) && message.empty(),
+                  "after Multi-Head Attention the pool reads the lengths, with no warning: " + message);
+        }
+    }
+}
+
 int main(int, char** argv) {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_branch_graph_training")) return 1;
     cyxwiz::GraphCompilerDatasetHooks hooks;
@@ -1112,6 +1240,7 @@ int main(int, char** argv) {
     }
     try {
         CheckPooledTokenRows();
+        CheckLengthsReachEveryPool();
     } catch (const std::exception& e) {
         Check(false, std::string("global pools over padded token rows threw: ") + e.what());
     }

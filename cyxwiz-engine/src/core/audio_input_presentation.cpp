@@ -344,7 +344,9 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
                                                                                            : "each row's real tokens") +
                   "), and the padding is never read; its gradient is 0.";
     } else if (steps && RunHasSequenceLengths(*compiled)) {
-        lengths = "Not read: a layer before it ends or changes the steps.";
+        const auto stop = SequencePoolLengthsStop(*compiled, index);
+        lengths = "Not read: every step is pooled, the padding included" +
+                  (stop && *stop != index ? ": they stop at '" + compiled->layers[*stop].name + "'." : std::string("."));
     } else if (steps) {
         lengths = "Not needed: every row has the same steps (Head, Centre or Random clips, or rows without padding).";
     } else if (conv) {
@@ -357,7 +359,7 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
     rows.push_back({"Sequence lengths", lengths});
     rows.push_back({"Runs on", "The run's training device, on every batch."});
     rows.push_back({"Matches", steps ? std::string("PyTorch: ") +
-                                           (!average   ? "x.amax(dim=1)"
+                                           (!average   ? "x.max(dim=1).values"
                                             : with_std ? "torch.cat([mean, sqrt(var(unbiased=False) + " +
                                                              std::string(kSequencePoolStdEpsilonText) + ")], 1)"
                                                        : "x.mean(dim=1)") +

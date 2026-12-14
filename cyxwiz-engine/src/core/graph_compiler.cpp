@@ -6856,7 +6856,24 @@ TrainingConfiguration GraphCompiler::Compile(
                          errors::Compiler::InvalidParameter);
                 continue;
             }
-            if (PoolsSequenceSteps(config, i)) continue;
+            if (PoolsSequenceSteps(config, i)) {
+                // The batches carry each row's length and they do not reach
+                // the pool: it pools the padding too (TOFIX251 251.10a R10a-1).
+                if (const auto stop = SequencePoolLengthsStop(config, i)) {
+                    const std::string where =
+                        *stop == i ? std::string("they do not reach it")
+                                   : "they stop at '" + config.layers[*stop].name +
+                                         (config.layers[*stop].type == gui::NodeType::CrossAttention
+                                              ? "', whose unmasked keys mix the padding into the real steps"
+                                              : "', which does not keep the padded steps apart");
+                    AddIssue(config, IssueLevel::Warning,
+                             "'" + layer.name + "' pools every step of each row, the padding included: the batches "
+                             "carry each row's length, but " + where + ". Pool before that layer, or give rows "
+                             "of one length",
+                             layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
+                }
+                continue;
+            }
             if (sequence_section && sequence_section->close_index == i) continue;
             const bool after_spatial =
                 i == 0 ? UsesSpatialSequentialInput(config)

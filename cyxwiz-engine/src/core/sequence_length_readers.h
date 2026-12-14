@@ -10,9 +10,12 @@
 // each row over its own steps, sequence_pool_layers.h); the walk stops
 // at the first layer that ends or changes the time axis (a recurrent layer
 // without return_sequences, Flatten, reshapes, convolutions, pools,
-// reductions). Position-wise layers (Embedding, Positional Encoding, Layer
-// Norm, Dropout, Dense / Time Distributed, activations, the word + POS
-// fusion) and attention blocks keep the axis. In a graph with branches the
+// reductions, Dense). Position-wise layers (Embedding, Positional Encoding,
+// Layer Norm, Dropout, Time Distributed, activations, Softmax, the word + POS
+// fusion) and the attention blocks that read the lengths or are causal keep
+// the axis; Cross Attention keeps the steps but mixes its unmasked keys'
+// padding into them, so the lengths stop there (SequenceStepRuleOf in
+// sequence_pool_layers.h is the one table). In a graph with branches the
 // walk follows the graph's edges: an element-wise merge (Add, Multiply,
 // Average) or a Concatenate / Split on the feature axis keeps the
 // axis of the branches that carry it; any other graph operation ends it
@@ -67,41 +70,11 @@ inline bool ReadsSequenceLengths(const TrainingConfiguration& config, size_t ind
     return TakesSequenceLengths(config, index);
 }
 
+// The padded rows' lengths pass this layer: it keeps (or gives) the steps and
+// keeps the padded steps out of the real ones (SequenceStepRuleOf).
 inline bool KeepsSequenceAxis(gui::NodeType type, const std::map<std::string, std::string>& parameters) {
-    switch (type) {
-        case gui::NodeType::LSTM:
-        case gui::NodeType::GRU:
-        case gui::NodeType::RNN:
-            return sequence_length_detail::BoolParameter(parameters, "return_sequences");
-        case gui::NodeType::Concatenate:
-            // The word + POS fusion joins the two embeddings per token
-            return sequence_length_detail::BoolParameter(parameters, "sequence_feature_fusion");
-        case gui::NodeType::Embedding:
-        case gui::NodeType::PositionalEncoding:
-        case gui::NodeType::LayerNorm:
-        case gui::NodeType::Dropout:
-        case gui::NodeType::Dense:
-        case gui::NodeType::TimeDistributed:
-        case gui::NodeType::MultiHeadAttention:
-        case gui::NodeType::TransformerEncoder:
-        case gui::NodeType::TransformerDecoder:
-        case gui::NodeType::LinearAttention:
-        case gui::NodeType::ReLU:
-        case gui::NodeType::LeakyReLU:
-        case gui::NodeType::PReLU:
-        case gui::NodeType::ELU:
-        case gui::NodeType::SELU:
-        case gui::NodeType::GELU:
-        case gui::NodeType::Swish:
-        case gui::NodeType::Mish:
-        case gui::NodeType::Sigmoid:
-        case gui::NodeType::Tanh:
-        case gui::NodeType::Softmax:
-        case gui::NodeType::Identity:
-            return true;
-        default:
-            return false;
-    }
+    const SequenceStepRule rule = SequenceStepRuleOf(type, parameters);
+    return (rule.starts || rule.keeps) && rule.rows_apart;
 }
 
 // Padded token rows, or whole audio clips (TOFIX251 251.7): a batch of whole
@@ -124,6 +97,22 @@ inline std::vector<bool> LayersReadingSequenceLengths(const TrainingConfiguratio
     });
     for (size_t i = 0; i < config.layers.size(); ++i) reads[i] = padded[i] && ReadsSequenceLengths(config, i);
     return reads;
+}
+
+// A Global Avg / Max Pool over a sequence's steps, in a run whose batches
+// carry each row's length, that the lengths do not reach: the layer where they
+// stopped (the nearest one before it that they reached and could not pass),
+// or the pool itself when none did. Empty when the pool reads them, or the run
+// has none, or the pool does not pool steps. The compiler warns with it.
+inline std::optional<size_t> SequencePoolLengthsStop(const TrainingConfiguration& config, size_t index) {
+    if (!RunHasSequenceLengths(config) || !PoolsSequenceSteps(config, index)) return std::nullopt;
+    const auto padded = WalkLayerInputs(config, true, [&](size_t i, bool reaching) {
+        return reaching && KeepsSequenceAxis(config.layers[i].type, config.layers[i].parameters);
+    });
+    if (padded[index]) return std::nullopt;
+    for (size_t j = index; j-- > 0;)
+        if (padded[j] && !KeepsSequenceAxis(config.layers[j].type, config.layers[j].parameters)) return j;
+    return index;
 }
 
 // One flag per layer whose module can take lengths (TakesSequenceLengths), in
