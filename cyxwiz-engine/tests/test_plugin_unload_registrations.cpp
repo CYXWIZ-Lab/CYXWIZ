@@ -12,6 +12,7 @@
 #include "../src/plugin/engine_plugin_context.h"
 #include "../src/plugin/registries/plugin_simulation_registry.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
+#include "../src/plugin/registries/plugin_task_registry.h"
 #include "../src/plugin/builtin/classic_control_environments.h"
 #include "../src/core/user_folders.h"
 
@@ -358,13 +359,22 @@ public:
         auto nameless = line;  // a reward term without a name: not added
         nameless.id = "Nameless-v0";
         nameless.reward_terms[1].name.clear();
+        auto graph = line;  // its task comes from the graph: listed without sizes, described with the task
+        graph.id = "Graph-v0";
+        graph.observation_size = 0;
+        graph.action_size = 0;
+        graph.action_low.clear();
+        graph.action_high.clear();
+        graph.reward_terms.clear();
+        graph.endings.clear();
+        graph.task_setting = "task";
         cyxwiz::plugin::PluginEnvironmentInfo coin;  // one choice is no choice: not added
         coin.id = "Coin-v0";
         coin.observation_size = 1;
         coin.discrete_actions = true;
         coin.action_size = 1;
         coin.action_count = 1;
-        return {line, liar, short_of, blind, nameless, coin};
+        return {line, liar, short_of, blind, nameless, graph, coin};
     }
     bool DescribeEnvironment(const std::string& id, const std::map<std::string, std::string>& settings,
                              cyxwiz::plugin::PluginEnvironmentInfo& info, std::string& error) override {
@@ -377,6 +387,17 @@ public:
                 return false;
             }
             if (wide != settings.end() && wide->second == "1") info.observation_size = 2;
+            if (id == "Graph-v0") {  // the task says what is observed: here, its length
+                const auto task = settings.find("task");
+                if (task == settings.end() || task->second.empty()) {
+                    error = "Wire a task into the environment.";
+                    return false;
+                }
+                info.observation_size = static_cast<int>(task->second.size());
+                info.action_size = 1;
+                info.action_low = {-1.0f};
+                info.action_high = {1.0f};
+            }
             return true;
         }
         error = "No " + id;
@@ -401,7 +422,7 @@ void CheckEnvironmentRegistry() {
     std::weak_ptr<int> library_alive = library;
     for (const auto& info : fake.GetEnvironments()) environments.Register("com.example.env", info, &fake, library);
     environments.Register("com.example.env", fake.GetEnvironments()[0], &fake, library);  // a duplicate is skipped
-    Check(environments.GetCount() == 4, "the three usable environments are registered once, beside the built-in one");
+    Check(environments.GetCount() == 5, "the four usable environments are registered once, beside the built-in one");
     cyxwiz::plugin::PluginEnvironmentRegistry::Environment found;
     Check(environments.Find("com.example.env:Line-v0", found) && found.info.max_episode_steps == 3 &&
               found.info.settings.size() == 3 && found.info.settings[0].default_value == "0.5",
@@ -433,6 +454,19 @@ void CheckEnvironmentRegistry() {
     Check(!environments.Find("com.example.env:Blind-v0", found) && !environments.Find("com.example.env:Coin-v0", found),
           "an environment that observes nothing or has one choice is not added");
     Check(!environments.Find("com.example.env:Nameless-v0", found), "an environment with a nameless reward term is not added");
+    {
+        // An environment whose task comes from the graph is listed without sizes and described with its task
+        cyxwiz::plugin::PluginEnvironmentRegistry::Environment graph;
+        std::string why;
+        Check(environments.Find("com.example.env:Graph-v0", graph) && graph.info.task_setting == "task" &&
+                  graph.info.observation_size == 0,
+              "an environment that takes its task from the graph is listed before it has one");
+        Check(!environments.Describe("com.example.env:Graph-v0", {}, graph, why) && why == "Wire a task into the environment.",
+              "without a task it cannot be described, with the plugin's reason");
+        Check(environments.Describe("com.example.env:Graph-v0", {{"task", "12345"}}, graph, why) &&
+                  graph.info.observation_size == 5 && graph.info.action_size == 1,
+              "with its task it is described: " + why);
+    }
 
     std::string error;
     Check(!environments.Create("com.example.env:Nope", {}, 2, error) && error.find("not available") != std::string::npos,
@@ -481,6 +515,144 @@ void CheckEnvironmentRegistry() {
     Check(!library_alive.expired(), "a live batch keeps the plugin's library loaded");
     batch.reset();
     Check(fake.releases == 4 && library_alive.expired(), "dropping the batch releases it, then the library");
+}
+
+// A plugin whose tasks are built in the graph
+class FakeTasks final : public cyxwiz::plugin::ITaskProvider {
+public:
+    cyxwiz::plugin::PluginTaskDescription DescribeTasks() override {
+        using namespace cyxwiz::plugin;
+        PluginTaskDescription d;
+        PluginTaskTermKind speed;
+        speed.group = PluginTaskGroup::Rewards;
+        speed.kind = "travel_speed";
+        speed.label = "Travel speed";
+        speed.description = "The speed of a body along an axis.";
+        PluginTaskParameter body;
+        body.key = "body";
+        body.label = "Body";
+        body.kind = PluginTaskParameterKind::Part;
+        body.part_kind = "body";
+        body.required = true;
+        PluginTaskParameter axis;
+        axis.key = "axis";
+        axis.label = "Axis";
+        axis.kind = PluginTaskParameterKind::Choice;
+        axis.options = {{"x", "x"}, {"y", "y"}};
+        axis.default_value = "x";
+        PluginTaskParameter keyless;  // a parameter without a key is left out
+        keyless.label = "Nothing";
+        speed.parameters = {body, axis, keyless};
+        auto twin = speed;  // listed twice in its group: left out
+        auto observed = speed;  // the same kind in another group is another kind
+        observed.group = PluginTaskGroup::Observations;
+        PluginTaskTermKind nameless;  // no kind: left out
+        nameless.label = "Nameless";
+        PluginTaskTermKind unlabelled;  // no label: left out
+        unlabelled.kind = "unlabelled";
+        d.kinds = {speed, twin, observed, nameless, unlabelled};
+        PluginTaskParameter skip;
+        skip.key = "frame_skip";
+        skip.label = "Frame skip";
+        skip.default_value = "1";
+        PluginTaskParameter word;  // a field is a number: left out
+        word.key = "word";
+        word.kind = PluginTaskParameterKind::Text;
+        d.fields = {skip, word};
+        d.file_extension = ".task.json";
+        d.file_label = "Task file";
+        d.models_panel_id = "com.example.tasks.library";
+        return d;
+    }
+    std::vector<cyxwiz::plugin::PluginTaskModel> GetTaskModels() override {
+        return {{"arm.xml", "Arm"}, {"", "No reference"}, {"cart.xml", ""}};
+    }
+    cyxwiz::plugin::PluginTaskCheck CheckTask(const std::string& task) override {
+        if (task == "crash") throw std::runtime_error("the model exploded");
+        cyxwiz::plugin::PluginTaskCheck check;
+        check.fits = task == "good";
+        check.message = check.fits ? "The task fits its model." : "Reward 'forward': the model has no body 'trunk2'.";
+        if (!check.fits) {
+            check.group = static_cast<int>(cyxwiz::plugin::PluginTaskGroup::Rewards);
+            check.term = 0;
+            check.key = "body";
+        }
+        check.terms = {{}, {{"Travel speed", "x 2", "A step gives 0 to 2"}}};
+        check.group_notes = {"46 values"};
+        check.parts = {{"body", {"trunk", "hip"}}};
+        return check;
+    }
+    bool WriteTaskFile(const std::string& task, const std::string& path, std::string& error) override {
+        if (path.empty()) {
+            error = "No file to write.";
+            return false;
+        }
+        written = path + "=" + task;
+        return true;
+    }
+    bool ReadTaskFile(const std::string& path, std::string& task, std::string& error) override {
+        if (path != "walk.task.json") {
+            error = path + " is not a task file.";
+            return false;
+        }
+        task = "good";
+        return true;
+    }
+    std::string written;
+};
+
+void CheckTaskRegistry() {
+    using namespace cyxwiz::plugin;
+    auto& tasks = PluginTaskRegistry::Instance();
+    FakeTasks fake;
+    tasks.Register("com.example.tasks", fake.DescribeTasks(), &fake, nullptr);
+    tasks.Register("com.example.tasks", fake.DescribeTasks(), &fake, nullptr);  // a second time: skipped
+    PluginTaskDescription d;
+    Check(tasks.GetCount() == 1 && tasks.Find("com.example.tasks", d) && !tasks.Find("com.example.other", d),
+          "a plugin's tasks are registered once, by its id");
+    Check(d.kinds.size() == 2 && d.kinds[0].group == PluginTaskGroup::Rewards && d.kinds[0].kind == "travel_speed" &&
+              d.kinds[0].label == "Travel speed" && d.kinds[1].group == PluginTaskGroup::Observations,
+          "a kind without a name or a label, or listed twice in its group, is left out");
+    Check(d.kinds[0].parameters.size() == 2 && d.kinds[0].parameters[0].kind == PluginTaskParameterKind::Part &&
+              d.kinds[0].parameters[0].part_kind == "body" && d.kinds[0].parameters[0].required &&
+              d.kinds[0].parameters[1].options.size() == 2 && d.kinds[0].parameters[1].default_value == "x",
+          "a kind's parameters are kept, without the one that has no key");
+    Check(d.fields.size() == 1 && d.fields[0].key == "frame_skip" && d.file_extension == ".task.json" &&
+              d.file_label == "Task file" && d.models_panel_id == "com.example.tasks.library",
+          "the task's own numbers, its file type and its models panel are kept");
+    const auto models = tasks.Models("com.example.tasks");
+    Check(models.size() == 2 && models[0].reference == "arm.xml" && models[0].label == "Arm" && models[1].label == "cart.xml",
+          "the models are listed; one without a reference is left out, one without a label shows its reference");
+    Check(tasks.Models("com.example.other").empty(), "a plugin without tasks lists no models");
+
+    PluginTaskCheck check;
+    std::string error;
+    Check(tasks.Check("com.example.tasks", "good", check, error) && check.fits && check.message == "The task fits its model." &&
+              check.group == -1,
+          "a task that fits: " + error);
+    Check(tasks.Check("com.example.tasks", "bad", check, error) && !check.fits && check.group == 1 && check.term == 0 &&
+              check.key == "body" && check.message.find("trunk2") != std::string::npos,
+          "a task that does not fit names the term and the parameter");
+    Check(check.terms.size() == 2 && check.terms[1].size() == 1 && check.terms[1][0].value == "x 2" &&
+              check.terms[1][0].detail == "A step gives 0 to 2" && check.group_notes == std::vector<std::string>{"46 values"} &&
+              check.parts.size() == 1 && check.parts[0].kind == "body" && check.parts[0].names.size() == 2,
+          "the terms' summaries, the groups' notes and the model's parts reach the Engine");
+    Check(!tasks.Check("com.example.tasks", "crash", check, error) && error.find("the model exploded") != std::string::npos,
+          "a plugin that throws while it checks is an error, not a crash: " + error);
+    Check(!tasks.Check("com.example.other", "good", check, error) && error.find("no longer offers tasks") != std::string::npos,
+          "a plugin without tasks cannot check one");
+
+    Check(tasks.WriteFile("com.example.tasks", "good", "walk.task.json", error) && fake.written == "walk.task.json=good",
+          "a task file is written by the plugin: " + error);
+    Check(!tasks.WriteFile("com.example.tasks", "good", "", error) && error == "No file to write.",
+          "the plugin's refusal to write is the error");
+    std::string task;
+    Check(tasks.ReadFile("com.example.tasks", "walk.task.json", task, error) && task == "good", "a task file is read: " + error);
+    Check(!tasks.ReadFile("com.example.tasks", "notes.txt", task, error) && error == "notes.txt is not a task file.",
+          "the plugin's refusal to read is the error");
+
+    tasks.RemoveByPlugin("com.example.tasks");
+    Check(tasks.GetCount() == 0 && !tasks.Find("com.example.tasks", d), "removing the plugin removes its tasks");
 }
 
 // The Engine's own CartPole-v1 (Gymnasium's classic control), with no plugin
@@ -532,6 +704,7 @@ int main() {
     CheckPluginSettings();
     CheckSimulationRegistry();
     CheckEnvironmentRegistry();
+    CheckTaskRegistry();
     CheckBuiltinCartPole();
     const auto dir = PluginDir();
     Check(!dir.empty(), "plugins/examples/image_nodes not found; run from the repository root");

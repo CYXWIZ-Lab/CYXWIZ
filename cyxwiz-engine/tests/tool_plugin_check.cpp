@@ -29,6 +29,7 @@
 #include "../src/plugin/registries/plugin_analytics_registry.h"
 #include "../src/plugin/registries/plugin_data_loader_registry.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
+#include "../src/plugin/registries/plugin_task_registry.h"
 #include "../src/plugin/registries/plugin_panel_registry.h"
 #include "../src/plugin/security/permission_store.h"
 
@@ -218,10 +219,33 @@ bool OpenThrough(const std::string& plugin_id, const fs::path& file) {
     return RunAnalytics(plugin_id, file_name, *table);
 }
 
+// An environment whose task is built in the graph has no task here, so it is not stepped: its plugin
+// must offer the term kinds, and checking an empty task must give a reason, not a crash.
+bool CheckTaskEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environment& environment) {
+    const auto& info = environment.info;
+    const auto fail = [&](const std::string& why) {
+        std::cout << "  FAIL environment " << info.id << ": " << why << "\n";
+        return false;
+    };
+    auto& tasks = cyxwiz::plugin::PluginTaskRegistry::Instance();
+    cyxwiz::plugin::PluginTaskDescription description;
+    if (!tasks.Find(environment.plugin_id, description))
+        return fail("it takes its task from the graph (task_setting), but the plugin offers no ITaskProvider");
+    if (description.kinds.empty()) return fail("the plugin's ITaskProvider lists no term kinds");
+    cyxwiz::plugin::PluginTaskCheck check;
+    std::string error;
+    if (!tasks.Check(environment.plugin_id, "{}", check, error)) return fail(error);
+    if (check.fits || check.message.empty()) return fail("an empty task must not fit, and the check must say why");
+    std::cout << "  ok   environment " << info.id << " (its task comes from the graph: " << description.kinds.size()
+              << " term kinds, " << tasks.Models(environment.plugin_id).size() << " models; not stepped)\n";
+    return true;
+}
+
 // Two copies of the environment, reset and stepped 20 times with the middle
 // of each action's range (the first choice when discrete).
 bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environment& environment) {
     const auto& info = environment.info;
+    if (!info.task_setting.empty()) return CheckTaskEnvironment(environment);
     const auto fail = [&](const std::string& why) {
         std::cout << "  FAIL environment " << info.id << ": " << why << "\n";
         return false;

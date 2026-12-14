@@ -44,12 +44,15 @@ PluginEnvironmentInfo CopyInfo(const PluginEnvironmentInfo& in) {
     for (const auto& term : in.reward_terms)
         out.reward_terms.push_back({std::string(term.name.c_str()), std::string(term.note.c_str())});
     for (const auto& ending : in.endings) out.endings.push_back(std::string(ending.c_str()));
+    out.task_setting = std::string(in.task_setting.c_str());
     return out;
 }
 
-// What makes an environment usable at all; empty when it is.
-std::string InfoProblem(const PluginEnvironmentInfo& info) {
+// What makes an environment usable at all; empty when it is. `listed`: as the plugin lists it, where
+// an environment whose task comes from the graph has no task yet, and so no sizes.
+std::string InfoProblem(const PluginEnvironmentInfo& info, bool listed) {
     if (info.id.empty()) return "it has no id";
+    if (listed && !info.task_setting.empty()) return {};
     if (info.observation_size <= 0) return "it observes nothing";
     if (info.discrete_actions) {
         if (info.action_size != 1 || info.action_count < 2) return "a discrete action space needs one action of 2 or more choices";
@@ -157,7 +160,7 @@ void PluginEnvironmentRegistry::Register(const std::string& plugin_id, const Plu
     if (!provider) return;
     Registered entry;
     entry.environment.info = CopyInfo(info);
-    if (const std::string problem = InfoProblem(entry.environment.info); !problem.empty()) {
+    if (const std::string problem = InfoProblem(entry.environment.info, true); !problem.empty()) {
         spdlog::warn("PluginEnvironmentRegistry: {} environment '{}' not added: {}", plugin_id,
                      entry.environment.info.id, problem);
         return;
@@ -229,7 +232,7 @@ bool PluginEnvironmentRegistry::Describe(const std::string& key, const std::map<
         return false;
     }
     described = CopyInfo(described);
-    if (const std::string problem = InfoProblem(described); !problem.empty() || described.id != id) {
+    if (const std::string problem = InfoProblem(described, false); !problem.empty() || described.id != id) {
         error = "The plugin " + out.plugin_id + " described " + out.info.name + " wrongly: " +
                 (problem.empty() ? std::string("another id") : problem);
         return false;

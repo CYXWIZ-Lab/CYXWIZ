@@ -117,6 +117,15 @@ struct PluginEnvironmentInfo {
     // (IEnvironmentBatch::EndingCount); the dashboard then shows how episodes
     // ended. A name is never empty.
     std::vector<std::string> endings;
+
+    // Optional (plugin API 1.7): this environment runs a task built in the
+    // graph (i_task_provider.h). The key of the setting that takes the task
+    // document; the Engine fills it from the task nodes wired into the
+    // Environment node and never draws it as a field. As GetEnvironments
+    // lists such an environment it has no task yet, so its sizes may be 0;
+    // DescribeEnvironment with the task gives them. Empty: an ordinary
+    // environment.
+    std::string task_setting{};
 };
 
 // Where Step writes. final_observations holds, for each copy that ended in
