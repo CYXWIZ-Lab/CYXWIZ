@@ -39,6 +39,8 @@ public:
     // What the plugin's tasks are made of. False: the plugin offers none.
     bool Find(const std::string& plugin_id, PluginTaskDescription& out) const;
     size_t GetCount() const;
+    // The plugins that offer task terms, by id
+    std::vector<std::string> PluginIds() const;
 
     // The models a task can be about now (none when the plugin fails).
     std::vector<PluginTaskModel> Models(const std::string& plugin_id) const;

@@ -29,7 +29,9 @@ constexpr uint16_t PLUGIN_API_VERSION_MAJOR = 1;
 // (SequenceLengths, SequenceLengthReader) and NeuralOpRequest::key_lengths,
 // on top of 1.5; 1.7: an environment names its reward terms and endings
 // (PluginEnvironmentInfo::reward_terms, endings) and reports them each step
-// (PluginEnvironmentStepBuffers::reward_terms, ended_by) (TOFIX257). Plugins
+// (PluginEnvironmentStepBuffers::reward_terms, ended_by), and a plugin offers
+// the kinds of term its tasks are made of (ITaskProvider,
+// PluginEnvironmentInfo::task_setting) (TOFIX257). Plugins
 // built before 1.7 are refused (kFingerprintOldestApiMinor) and are rebuilt.
 constexpr uint16_t PLUGIN_API_VERSION_MINOR = 7;
 constexpr uint16_t PLUGIN_API_VERSION_PATCH = 0;

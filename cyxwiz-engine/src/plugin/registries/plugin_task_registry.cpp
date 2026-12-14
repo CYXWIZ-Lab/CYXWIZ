@@ -153,6 +153,13 @@ size_t PluginTaskRegistry::GetCount() const {
     return providers_.size();
 }
 
+std::vector<std::string> PluginTaskRegistry::PluginIds() const {
+    std::lock_guard lock(mutex_);
+    std::vector<std::string> ids;
+    for (const auto& [id, registered] : providers_) ids.push_back(id);
+    return ids;
+}
+
 bool PluginTaskRegistry::Provider(const std::string& plugin_id, ITaskProvider*& provider, std::shared_ptr<void>& lease,
                                   std::string& error) const {
     std::lock_guard lock(mutex_);

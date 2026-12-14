@@ -628,6 +628,7 @@ public:
     }
     cyxwiz::plugin::PluginTaskCheck CheckTask(const std::string& task) override {
         if (task == "crash") throw std::runtime_error("the model exploded");
+        if (task == "odd crash") throw 7;
         cyxwiz::plugin::PluginTaskCheck check;
         check.fits = task == "good";
         check.message = check.fits ? "The task fits its model." : "Reward 'forward': the model has no body 'trunk2'.";
@@ -635,10 +636,11 @@ public:
             check.group = static_cast<int>(cyxwiz::plugin::PluginTaskGroup::Rewards);
             check.term = 0;
             check.key = "body";
+            check.advice = "A term names a body by the name it has in the model file.";
         }
         check.terms = {{}, {{"Travel speed", "x 2", "A step gives 0 to 2"}}};
         check.group_notes = {"46 values"};
-        check.parts = {{"body", {"trunk", "hip"}}};
+        check.parts = {{"body", {"trunk", "hip"}, "From the model's bodies."}};
         return check;
     }
     bool WriteTaskFile(const std::string& task, const std::string& path, std::string& error) override {
@@ -667,6 +669,7 @@ void CheckTaskRegistry() {
     tasks.Register("com.example.tasks", fake.DescribeTasks(), &fake, nullptr);
     tasks.Register("com.example.tasks", fake.DescribeTasks(), &fake, nullptr);  // a second time: skipped
     PluginTaskDescription d;
+    Check(tasks.PluginIds() == std::vector<std::string>{"com.example.tasks"}, "the plugins that offer tasks are listed");
     Check(tasks.GetCount() == 1 && tasks.Find("com.example.tasks", d) && !tasks.Find("com.example.other", d),
           "a plugin's tasks are registered once, by its id");
     Check(d.kinds.size() == 2 && d.kinds[0].group == PluginTaskGroup::Rewards && d.kinds[0].kind == "travel_speed" &&
@@ -694,10 +697,17 @@ void CheckTaskRegistry() {
           "a task that does not fit names the term and the parameter");
     Check(check.terms.size() == 2 && check.terms[1].size() == 1 && check.terms[1][0].value == "x 2" &&
               check.terms[1][0].detail == "A step gives 0 to 2" && check.group_notes == std::vector<std::string>{"46 values"} &&
-              check.parts.size() == 1 && check.parts[0].kind == "body" && check.parts[0].names.size() == 2,
-          "the terms' summaries, the groups' notes and the model's parts reach the Engine");
+              check.parts.size() == 1 && check.parts[0].kind == "body" && check.parts[0].names.size() == 2 &&
+              check.parts[0].note == "From the model's bodies." &&
+              check.advice == "A term names a body by the name it has in the model file.",
+          "the terms' summaries, the groups' notes, the model's parts with their note and the advice reach the Engine");
     Check(!tasks.Check("com.example.tasks", "crash", check, error) && error.find("the model exploded") != std::string::npos,
           "a plugin that throws while it checks is an error, not a crash: " + error);
+    Check(!check.fits && check.message.empty() && check.parts.empty() && check.terms.empty() && check.advice.empty(),
+          "nothing of the check before stays when a check fails");
+    Check(!tasks.Check("com.example.tasks", "odd crash", check, error) &&
+              error.find("it threw something that is not a std::exception") != std::string::npos,
+          "a plugin that throws something else is an error too: " + error);
     Check(!tasks.Check("com.example.other", "good", check, error) && error.find("no longer offers tasks") != std::string::npos,
           "a plugin without tasks cannot check one");
 

@@ -45,6 +45,7 @@ SDK installs, with the types it declares, is listed in
 | `plugin/interfaces/i_preferences_provider.h` | `IPreferencesProvider`, `PluginPreferencesSection` (settings in Preferences, API 1.4) |
 | `plugin/interfaces/i_simulation_provider.h` | `ISimulationProvider`, `PluginSimulationNodeInfo`, `PluginSimulationGraphNode`, `PluginSimulationBeginResult` (graph simulation runs, API 1.4) |
 | `plugin/interfaces/i_environment_provider.h` | `IEnvironmentProvider`, `IEnvironmentBatch`, `PluginEnvironmentInfo`, `PluginEnvironmentSetting`, `PluginSettingKind`, `PluginSettingOption`, `PluginEnvironmentStat`, `PluginEnvironmentStepBuffers`, `PluginEnvironmentCreateResult` (environments for reinforcement learning, API 1.4) |
+| `plugin/interfaces/i_task_provider.h` | `ITaskProvider`, `PluginTaskDescription`, `PluginTaskTermKind`, `PluginTaskParameter`, `PluginTaskParameterKind`, `PluginTaskGroup`, `PluginTaskModel`, `PluginTaskCheck`, `PluginTaskTermSummary`, `PluginTaskParts` (tasks built in the graph, API 1.7) |
 | `plugin/interfaces/i_training_hook.h` | `ITrainingHook`, `TrainingContext` |
 | `plugin/interfaces/arrow_c_stream.h` | `ArrowSchema`, `ArrowArray`, `ArrowArrayStream` (the Arrow C data and C stream interfaces) |
 | `plugin/interfaces/i_data_provider.h` | `IDataProvider`, `PluginDataLoaderInfo` |
@@ -130,7 +131,7 @@ Plugin Manager card and in the log. A `signature` field left in an older
 
 | Permission | Granted | Checked by |
 |---|---|---|
-| `Training` | Without asking | `ITensorNodeProvider` (trainable nodes), `IEnvironmentProvider`, `ITrainingHook`, `RegisterTrainingHook` |
+| `Training` | Without asking | `ITensorNodeProvider` (trainable nodes), `IEnvironmentProvider`, `ITaskProvider`, `ITrainingHook`, `RegisterTrainingHook` |
 | `UIModify` | Without asking | `INodeProvider`, `IPanelProvider`, `ICommandProvider`, `IPreferencesProvider`, `ISimulationProvider`, `RegisterNodeProvider`, `RegisterPanelProvider` |
 | `DataRegistry` | Without asking | `IDataProvider`, `IAnalyticsProvider`, `RegisterDataProvider`, `RegisterAnalyticsProvider` |
 | `GPU` | Without asking | Nothing |
@@ -210,6 +211,7 @@ return, inside the crash guard. Unloading removes all of it.
 | `"IPreferencesProvider"` | `IPreferencesProvider` | Draws your settings at the end of the Preferences tab they name (plugin API 1.4, section 9) |
 | `"ISimulationProvider"` | `ISimulationProvider` | Names your nodes that run in a graph simulation and starts and ends each run (plugin API 1.4, section 9) |
 | `"IEnvironmentProvider"` | `IEnvironmentProvider` | Lists your environments; creates copies of one for reinforcement learning, resets and steps them (plugin API 1.4, section 9) |
+| `"ITaskProvider"` | `ITaskProvider` | Lists the kinds of term your tasks are made of; checks a task the user builds from task nodes, and reads and writes your task files (plugin API 1.7, section 9) |
 | `"ITrainingHook"` | `ITrainingHook` | Calls it at training start and end, each epoch's and each training batch's start and end, and asks `ShouldStopEarly` (section 8) |
 | `"IDataProvider"` | `IDataProvider` | Registers the dataset formats (plugin API 1.3 or newer): Data Input lists and opens them |
 | `"IAnalyticsProvider"` | `IAnalyticsProvider` | Registers the analytics (plugin API 1.3 or newer); Data Studio's Explore > Plugins tab runs them |
@@ -541,7 +543,7 @@ The MuJoCo plugin offers its tasks this way. Needs `Training`.
 
 | Member | Contract |
 |---|---|
-| `std::vector<PluginEnvironmentInfo> GetEnvironments()` | Asked once when the plugin starts. Each: `id` (unique in your plugin), `name`, `description`, `category`, `observation_size`, the action space (continuous: `action_size` with `action_low` / `action_high` per value; discrete: `discrete_actions`, `action_size` 1 and `action_count` choices), `max_episode_steps` (0 = no limit), `step_seconds` (simulated time of one step), `view_panel_id` (your panel that shows a copy, see `ShowCopy`; empty: none), `settings` (below) and, optional since API 1.7, `reward_terms` and `endings` (see "Reward terms and endings" below). An environment that observes nothing, takes no action, has bounds that do not match its action size, or one discrete choice, is not added (the log says why) |
+| `std::vector<PluginEnvironmentInfo> GetEnvironments()` | Asked once when the plugin starts. Each: `id` (unique in your plugin), `name`, `description`, `category`, `observation_size`, the action space (continuous: `action_size` with `action_low` / `action_high` per value; discrete: `discrete_actions`, `action_size` 1 and `action_count` choices), `max_episode_steps` (0 = no limit), `step_seconds` (simulated time of one step), `view_panel_id` (your panel that shows a copy, see `ShowCopy`; empty: none), `settings` (below) and, optional since API 1.7, `reward_terms` and `endings` (see "Reward terms and endings" below) and `task_setting` (an environment whose task is built in the graph, see `ITaskProvider`). An environment that observes nothing, takes no action, has bounds that do not match its action size, or one discrete choice, is not added (the log says why) |
 | `bool DescribeEnvironment(const std::string& id, const std::map<std::string, std::string>& settings, PluginEnvironmentInfo& info, std::string& error)` | Optional (default: the environment as `GetEnvironments` lists it). The environment as these settings make it, when what it observes follows them (the MuJoCo plugin's Look ahead adds 10 values). The Engine asks while it draws the Environment node and before it creates copies, so answer from what you already know (no file loading). False with `error` for settings you cannot use |
 | `PluginEnvironmentCreateResult CreateEnvironments(const std::string& id, const std::map<std::string, std::string>& settings, int count)` | `count` copies of environment `id`. Settings you are not given keep their defaults; a value you cannot use is an error (`{nullptr, "why and what to do"}`), never a silent default. The batch must report the count and sizes `DescribeEnvironment` gives for these settings, or the Engine releases it and refuses it |
 
@@ -650,6 +652,121 @@ if (out.ended_by) out.ended_by[i] = fell ? 0 : -1;
 int RewardTermCount() const override { return 2; }
 int EndingCount() const override { return 1; }
 ```
+
+### `ITaskProvider` (tasks built in the graph, API 1.7)
+
+A task is what an environment asks of a robot: what the policy observes, what
+it is rewarded for, when an episode ends, how an episode starts and what an
+action does. A plugin that builds its tasks from such terms tells the Engine
+which kinds of term it has. The user then puts a task together on the canvas:
+one node per group (**Observations**, **Rewards**, **Ends**, **Start**,
+**Actions**) wired into the **Environment** node. The Engine hands the task to
+your environment as text.
+
+The header is `plugin/interfaces/i_task_provider.h`. The Engine finds the
+interface through `QueryInterface("ITaskProvider")` when the plugin starts
+(`Training` permission). You also list one environment whose
+`PluginEnvironmentInfo::task_setting` names the setting that takes the task:
+that environment runs what the graph describes.
+
+| Function | What you do |
+| --- | --- |
+| `PluginTaskDescription DescribeTasks()` | Asked once when the plugin starts. `kinds`: one `PluginTaskTermKind` per kind of term (`group`, `kind` as the document writes it, `label`, `description`, `parameters`). `fields`: numbers of the task itself, not of one term (the document's `"fields"`). `file_extension` and `file_label`: your own task files, when you have them (`".task.json"`, `"Task file"`). `models_panel_id`: your panel where the user adds models; empty for none. A kind without a name or a label, or listed twice in its group, is left out with a warning |
+| `std::vector<PluginTaskModel> GetTaskModels()` | The models a task can be about now: `reference` (what the document's `"model"` holds) and `label`. Asked each time the Engine lists them, so a model the user added in your panel appears |
+| `PluginTaskCheck CheckTask(const std::string& task)` | Checks a task document against its model and describes its terms (the table after this one). Called when the task changes, not every frame; keep the last model you loaded |
+| `bool WriteTaskFile(const std::string& task, const std::string& path, std::string& error)` | Writes the task as one of your task files. False with the reason |
+| `bool ReadTaskFile(const std::string& path, std::string& task, std::string& error)` | Reads one of your task files into a task document. False with the reason |
+
+A `PluginTaskParameter` says how a term's parameter is typed: `key` (as the
+document writes it), `label`, `description`, `kind`, and, by kind, `part_kind`,
+`options`, `count` and `unit`; `required` and `default_value` say what happens
+when the user leaves it empty.
+
+| `PluginTaskParameterKind` | The value in the document |
+| --- | --- |
+| `Number` | A number, or `{"setting": key, "times": factor}`: a task setting times a factor |
+| `Numbers` | A list of `count` numbers (`count` 0: any length) |
+| `Choice` | One of `options`, as its value |
+| `Flag` | `true` or `false` |
+| `Part` | The name of one part of the model, from `PluginTaskCheck::parts` of `part_kind` |
+| `Parts` | A list of such names |
+| `Text` | A word the user types |
+
+#### The task document
+
+Wherever a task travels (`CheckTask`, `WriteTaskFile`, `ReadTaskFile` and the
+environment's task setting) it is UTF-8 JSON of this shape. The Engine writes
+it and your plugin reads it:
+
+```json
+{
+  "format": 1,
+  "model": "<a reference GetTaskModels listed>",
+  "about": {"name": "Go1 walk", "description": "Walk forward."},
+  "fields": {"frame_skip": 10},
+  "settings": [{"key": "top_speed", "label": "Top speed", "value": 1.0, "unit": "m/s",
+                "description": "", "min": 0, "max": 5, "integer": false}],
+  "observations": [{"kind": "joint_positions", "name": "joints", "params": {}}],
+  "rewards": [{"kind": "travel_speed", "name": "forward",
+               "params": {"body": "trunk", "weight": {"setting": "top_speed", "times": 2}}}],
+  "ends": [], "start": [], "actions": []
+}
+```
+
+- A term's `"kind"` is a `PluginTaskTermKind::kind` of its group. Its `"name"`
+  is the user's, unique in its group.
+- A parameter the user left empty is not written. A list the user emptied is
+  not written either.
+- A field is a number or a task setting times a factor.
+- Of a setting, only `"key"` and `"value"` are always there. A setting without
+  `"min"` has no minimum, and one without `"max"` has no maximum.
+- `"about"` is your plugin's own: text under keys you choose, which
+  `ReadTaskFile` gives with a task. The Engine keeps it with the graph, hands
+  it back unchanged, and leaves the key out when there is none.
+- A task still being put together reaches `CheckTask` too: a group can be
+  empty, and the model can be missing. Say what the task lacks; do not throw.
+
+Text is UTF-8 everywhere in this interface: the document, a model's reference
+and label, a part's name, a message, and a task file's path. Make a path with
+`std::filesystem::path(std::u8string(...))`, not with the computer's code page.
+Bytes the Engine cannot write as UTF-8 reach you as the replacement character.
+
+#### What `CheckTask` returns
+
+| `PluginTaskCheck` field | What you write |
+| --- | --- |
+| `fits` | True when the task can run on its model |
+| `message` | One line. Fits: the facts (*The task fits its model: 3 observations, 2 rewards ...*). Does not fit: what is wrong, naming the term (*Reward 'forward': the model has no body 'trunk2'.*) |
+| `group`, `term`, `key` | The term at fault, so the Engine can show it: its group (`PluginTaskGroup`), its place in the group's list, and the parameter's `key` (`"name"` or `"kind"` for the term's name or kind; empty for the whole term). -1 and empty when the fault is not one term's |
+| `terms` | One list per group, one `PluginTaskTermSummary` per term in the document's order: `note` (the term in words), `value` (a short text at the row's end, such as a weight) and `detail` (one more line, such as what a step of a reward can give). Fill what you can when the task does not fit |
+| `group_notes` | One line per group for its node (*46 values*); empty for none |
+| `parts` | The names `Part` and `Parts` parameters offer, by `kind`, read from the task's model, each with an optional `note` on where the names come from (*From the model's bodies.*) |
+| `advice` | Optional, when the task does not fit: one more line on how to put it right |
+
+#### The environment that runs the task
+
+List one environment with `task_setting` set to a key of your choice. The
+Engine fills that setting with the task document from the task nodes wired into
+the **Environment** node, and never draws it as a field. The key need not be in
+`settings`, and no other setting may use it.
+
+As `GetEnvironments` lists that environment it has no task yet, so its
+observation and action sizes may be 0. `DescribeEnvironment` and
+`CreateEnvironments` receive the task in the settings and give the real sizes,
+reward terms and endings. A task that does not fit makes `DescribeEnvironment`
+fail with the reason, which the graph shows on the node.
+
+#### Threads
+
+The Engine calls every `ITaskProvider` function from its main thread, one call
+at a time. It can call them while a training run steps your environments on
+other threads: guard what the two share. An exception one of these functions
+throws is caught and shown to the user with its own words.
+
+`cyxwiz-plugin-check` checks a plugin's task terms without stepping the task
+environment: the plugin must list term kinds, a check of an empty task must say
+why it does not fit, and a plugin with an `ITaskProvider` must list an
+environment that takes a task.
 
 ### `IDataProvider`, `IAnalyticsProvider`
 

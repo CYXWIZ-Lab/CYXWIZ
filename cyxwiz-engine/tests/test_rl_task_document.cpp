@@ -74,13 +74,30 @@ void CheckTerms() {
     every.Set("left_out", TaskValue{});
     const std::string every_text = WriteTaskTerms({every});
     Check(every_text.find("left_out") == std::string::npos, "a value that is not set is not written");
-    Check(ReadTaskTerms(every_text, read, error) && read.size() == 1 && read[0].params.size() == 4, "every kind is read: " + error);
+    Check(ReadTaskTerms(every_text, read, error) && read.size() == 1 && read[0].params.size() == 3, "every kind is read: " + error);
     Check(read[0].Find("low") && read[0].Find("low")->kind == TaskValue::Kind::Numbers &&
               read[0].Find("low")->numbers == std::vector<double>{-0.5, 0.0, 0.25},
           "a list of numbers");
-    Check(read[0].Find("joints") && read[0].Find("joints")->texts == std::vector<std::string>{"hip", "knee"} &&
-              read[0].Find("none") && read[0].Find("none")->kind == TaskValue::Kind::Texts && read[0].Find("none")->texts.empty(),
-          "a list of names, and an empty one");
+    Check(read[0].Find("joints") && read[0].Find("joints")->texts == std::vector<std::string>{"hip", "knee"},
+          "a list of names");
+    Check(!read[0].Find("none") && every_text.find("none") == std::string::npos,
+          "a list the user emptied is not written: the term then uses its default, as with no value");
+    {
+        // An empty list written by hand still reads (as no names)
+        std::vector<TaskTerm> by_hand;
+        Check(ReadTaskTerms(R"([{"kind":"k","name":"n","params":{"none":[]}}])", by_hand, error) && by_hand.size() == 1 &&
+                  by_hand[0].Find("none") && by_hand[0].Find("none")->kind == TaskValue::Kind::Texts &&
+                  by_hand[0].Find("none")->texts.empty(),
+              "an empty list in the text reads as no names: " + error);
+        // Text that is not UTF-8 (a name pasted from another encoding) is written, not thrown
+        TaskTerm odd{"travel_speed", "f\xFFrward", {}};
+        odd.Set("body", TaskValue::Text("tr\xE9nk"));
+        const std::string odd_text = WriteTaskTerms({odd});
+        Check(!odd_text.empty() && odd_text.find("travel_speed") != std::string::npos &&
+                  odd_text.find("\xEF\xBF\xBD") != std::string::npos && ReadTaskTerms(odd_text, by_hand, error) &&
+                  by_hand.size() == 1,
+              "bytes that are not UTF-8 are written as the replacement character: " + odd_text);
+    }
     Check(read[0].Find("relative") && read[0].Find("relative")->kind == TaskValue::Kind::Flag && read[0].Find("relative")->flag,
           "a flag");
 
