@@ -65,12 +65,14 @@ struct TaskSetting {
     bool integer = false;
 };
 
+// What a task says about itself (its name, its description ...): words the
+// plugin gives with a task file and reads back when one is written. The
+// Engine keeps them as they are and never reads a meaning into a key.
+using TaskWords = std::vector<std::pair<std::string, std::string>>;
+
 struct TaskDocument {
     std::string model{};
-    // What the task says about itself (its name, its description ...): words the
-    // plugin gives with a task file and reads back when one is written. The
-    // Engine keeps them as they are and never reads a meaning into a key.
-    std::vector<std::pair<std::string, std::string>> about{};
+    TaskWords about{};
     TaskValues fields{};  // numbers of the task itself (Number or Setting)
     std::vector<TaskSetting> settings{};
     std::array<std::vector<TaskTerm>, kTaskGroupCount> groups{};
@@ -87,6 +89,9 @@ std::string WriteTaskSettings(const std::vector<TaskSetting>& settings);
 bool ReadTaskSettings(const std::string& text, std::vector<TaskSetting>& settings, std::string& error);
 std::string WriteTaskFields(const TaskValues& fields);
 bool ReadTaskFields(const std::string& text, TaskValues& fields, std::string& error);
+// The task's own words, likewise (no words: empty text)
+std::string WriteTaskWords(const TaskWords& words);
+bool ReadTaskWords(const std::string& text, TaskWords& words, std::string& error);
 
 // The whole document, as the plugin reads it
 std::string WriteTaskDocument(const TaskDocument& document);

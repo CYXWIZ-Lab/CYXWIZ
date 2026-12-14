@@ -404,9 +404,14 @@ static_assert(Number(NodeType::SAC) == 383);
 static_assert(Number(NodeType::TD3) == 384);
 static_assert(Number(NodeType::DQN) == 385);
 static_assert(Number(NodeType::CyxTransformerDecoder) == 386);
+static_assert(Number(NodeType::TaskObservations) == 387);
+static_assert(Number(NodeType::TaskRewards) == 388);
+static_assert(Number(NodeType::TaskEnds) == 389);
+static_assert(Number(NodeType::TaskStart) == 390);
+static_assert(Number(NodeType::TaskActions) == 391);
 
 // Every type is pinned: a type added before Unknown without a line above fails here.
-static_assert(Number(NodeType::Unknown) == 387);
+static_assert(Number(NodeType::Unknown) == 392);
 
 }  // namespace
 

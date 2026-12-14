@@ -190,8 +190,15 @@ void CheckDocument() {
     Check(ReadTaskDocument(named_text, read, error) && read.about == named.about && WriteTaskDocument(read) == named_text,
           "and read back as they were: " + error);
     Check(ReadTaskDocument(R"({"about":{"name":"A","version":3,"tags":["x"]}})", read, error) &&
-              read.about == std::vector<std::pair<std::string, std::string>>({{"name", "A"}}),
+              read.about == TaskWords({{"name", "A"}}),
           "of a task's words, only text is kept");
+    TaskWords words;
+    Check(WriteTaskWords({}).empty() && ReadTaskWords("", words, error) && words.empty(), "no words are no text");
+    Check(WriteTaskWords(named.about) == R"({"id":"Go1Walk","name":"Go1 walk","description":"Walk forward."})" &&
+              ReadTaskWords(WriteTaskWords(named.about), words, error) && words == named.about,
+          "the words alone, as the Environment node keeps them");
+    Check(!ReadTaskWords("{", words, error) && error == "What the task says about itself cannot be read: the text is damaged.",
+          "damaged words: " + error);
 
     Check(ReadTaskDocument("{}", read, error) && read.model.empty() && read.groups[1].empty(), "an empty document is an empty task");
     Check(!ReadTaskDocument("[]", read, error) && error == "The task cannot be read: it is not a task document.", "a list: " + error);

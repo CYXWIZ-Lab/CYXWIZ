@@ -269,16 +269,41 @@ bool ReadTaskFields(const std::string& text, TaskValues& fields, std::string& er
     return Parse(text, json, "The task's numbers", error) && ReadValues(json, fields, "The task's numbers", error);
 }
 
+namespace {
+
+Json WordsJson(const TaskWords& words) {
+    Json out = Json::object();
+    for (const auto& [key, text] : words) out[key] = text;
+    return out;
+}
+
+// Of a task's words, only text is kept
+void ReadWordsJson(const Json& json, TaskWords& words) {
+    words.clear();
+    if (!json.is_object()) return;
+    for (const auto& [key, text] : json.items())
+        if (text.is_string()) words.emplace_back(key, text.get<std::string>());
+}
+
+}  // namespace
+
+std::string WriteTaskWords(const TaskWords& words) { return words.empty() ? std::string() : WordsJson(words).dump(); }
+
+bool ReadTaskWords(const std::string& text, TaskWords& words, std::string& error) {
+    words.clear();
+    if (text.empty()) return true;
+    Json json;
+    if (!Parse(text, json, "What the task says about itself", error)) return false;
+    ReadWordsJson(json, words);
+    return true;
+}
+
 std::string WriteTaskDocument(const TaskDocument& document) {
     Json out = {{"format", 1},
                 {"model", document.model},
                 {"fields", ValuesJson(document.fields)},
                 {"settings", SettingsJson(document.settings)}};
-    if (!document.about.empty()) {
-        Json about = Json::object();
-        for (const auto& [key, words] : document.about) about[key] = words;
-        out["about"] = std::move(about);
-    }
+    if (!document.about.empty()) out["about"] = WordsJson(document.about);
     for (int g = 0; g < kTaskGroupCount; ++g) out[kGroupKeys[g]] = TermsJson(document.groups[static_cast<size_t>(g)]);
     return out.dump();
 }
@@ -296,10 +321,7 @@ bool ReadTaskDocument(const std::string& text, TaskDocument& document, std::stri
         return false;
     }
     if (json.contains("model") && json["model"].is_string()) document.model = json["model"].get<std::string>();
-    if (json.contains("about") && json["about"].is_object()) {
-        for (const auto& [key, words] : json["about"].items())
-            if (words.is_string()) document.about.emplace_back(key, words.get<std::string>());
-    }
+    if (json.contains("about")) ReadWordsJson(json["about"], document.about);
     if (!ReadValues(json.contains("fields") ? json["fields"] : Json(nullptr), document.fields, "The task's numbers", error))
         return false;
     if (!ReadSettingsJson(json.contains("settings") ? json["settings"] : Json(nullptr), document.settings, error)) return false;

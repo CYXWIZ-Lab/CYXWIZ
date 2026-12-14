@@ -813,7 +813,9 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
         "GraphCompiler compiles the RL graph and the Engine's PPO, SAC, TD3 or DQN (core/rl) trains it on the "
         "environment's copies; PipelineExecutor and the supervised trainer do not run it.";
     for (NodeType node_type : {NodeType::RLEnvironment, NodeType::PolicyHead, NodeType::ValueHead, NodeType::PPO,
-                               NodeType::QHead, NodeType::SAC, NodeType::TD3, NodeType::DQN}) {
+                               NodeType::QHead, NodeType::SAC, NodeType::TD3, NodeType::DQN,
+                               NodeType::TaskObservations, NodeType::TaskRewards, NodeType::TaskEnds,
+                               NodeType::TaskStart, NodeType::TaskActions}) {
         auto it = metadata_.find(node_type);
         if (it == metadata_.end()) continue;
         apply_workflow_lane_guidance(node_type, "reinforcement_learning", rl_reason.c_str());
@@ -4845,9 +4847,19 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         "the Simulation (MuJoCo) plugin adds InvertedPendulum-v5 and HalfCheetah-v5) and steps several copies "
         "side by side. Its observation feeds the policy and value (or Q) layers; its Environment pin goes to the "
         "learner, PPO, SAC, TD3 or DQN. "
-        "The environment's own settings come from its plugin.",
+        "The environment's own settings come from its plugin. An environment that takes its task from the graph "
+        "(a plugin offers it) is put together from task nodes: wire Observations, Rewards, Ends, Start and Actions "
+        "nodes into the five task pins and pick the model they are about; Properties says whether the task fits "
+        "the model, and Train stays off until it does. Any other environment ignores the task pins.",
         "Environment -> Dense -> Tanh -> Dense -> Tanh -> Policy Head -> PPO",
-        {},
+        {{"Observations", PinType::Task, false,
+          "From an Observations node: what the policy observes. Only an environment that takes its task from the "
+          "graph reads it."},
+         {"Rewards", PinType::Task, false, "From a Rewards node: the terms a step's reward is the sum of."},
+         {"Ends", PinType::Task, false, "From an Ends node: what ends an episode."},
+         {"Start", PinType::Task, false, "From a Start node: how an episode starts. Optional."},
+         {"Actions", PinType::Task, false,
+          "From an Actions node: how the policy's actions reach the motors. Optional: without it they go as they are."}},
         {{"Observation", PinType::Tensor, true,
           "What each copy observes, [copies, observation size]: connect it to the first policy and value layers."},
          {"Environment", PinType::Environment, true,
@@ -4856,8 +4868,77 @@ void NodeMetadataRegistry::InitializeRLNodes() {
           "The environment, as <provider>:<id> (the built-in ones are cyxwiz.builtin)", {}, "",
           "Environment", "Environment", true},
          {"copies", "int", "8", "Copies stepped side by side; one rollout is copies x steps per copy", {},
-          "1-1024", "Copies", "Environment", true}},
+          "1-1024", "Copies", "Environment", true},
+         // A task from the graph (the task nodes hold its terms; these are the rest of it)
+         {"task_model", "string", "",
+          "The model the graph's task is about, as its plugin names it. Picked in Properties from the plugin's models",
+          {}, "", "Model", "Task"},
+         {"task_fields", "multiline", "",
+          "The task's own numbers (how many model steps one step takes, the episode limit), as JSON. Set in Properties",
+          {}, "", "Task numbers", "Task"},
+         {"task_settings", "multiline", "",
+          "The task's settings, as a JSON list: named numbers its terms can use instead of typed ones. Set in Properties",
+          {}, "", "Task settings", "Task"},
+         {"task_about", "multiline", "",
+          "What a task opened from a task file says about itself (its name, its description), as JSON. Kept so that "
+          "saving it as a task file gives the same task",
+          {}, "", "About the task", "Task"}},
         NodeImplementationStatus::Implemented}, NodePropertiesEditor::Custom));
+
+    // The task nodes: each a list of terms for one of the Environment node's task
+    // pins. What a term is comes from the plugin behind the environment
+    // (ITaskProvider); the node keeps them as JSON text.
+    struct TaskNode {
+        NodeType type;
+        const char* name;
+        const char* icon;
+        std::vector<std::string> keywords;
+        const char* brief;
+        const char* help;
+        const char* pin;
+    };
+    const TaskNode task_nodes[] = {
+        {NodeType::TaskObservations, "Observations", ICON_FA_EYE, {"observations", "observe", "sensors", "task", "rl"},
+         "What the policy observes, term by term",
+         "A list of observation terms (joint positions, a body's velocity, sensor readings ...). The policy's input is "
+         "their values, one after the other, in the order of the list. Add and change terms in Properties; each row "
+         "ends with how many numbers the term gives on the picked model.",
+         "The terms the policy observes: connect it to the Environment's Observations."},
+        {NodeType::TaskRewards, "Rewards", ICON_FA_TROPHY, {"rewards", "reward", "cost", "task", "rl"},
+         "What a step's reward is the sum of",
+         "A list of reward terms. A step's reward is the sum of the terms, each times its weight; a cost is a term "
+         "with a negative weight. A weight is a typed number or one of the task's settings times a factor. The RL "
+         "Training Dashboard shows how much of the return each term gave.",
+         "The reward terms: connect it to the Environment's Rewards."},
+        {NodeType::TaskEnds, "Ends", ICON_FA_STOP, {"ends", "termination", "done", "fall", "task", "rl"},
+         "What ends an episode",
+         "A list of ending terms (the body tilted too far, a joint out of range ...). The first one that is true ends "
+         "the episode as failed; the episode limit ends it as cut. The RL Training Dashboard shows how episodes ended.",
+         "The ending terms: connect it to the Environment's Ends."},
+        {NodeType::TaskStart, "Start", ICON_FA_ROTATE_LEFT, {"start", "reset", "initial", "noise", "task", "rl"},
+         "How an episode starts",
+         "A list of start terms, applied in order when an episode begins: a keyframe of the model, noise on the "
+         "joints, a target drawn at random. Without one, an episode starts from the model's own rest state.",
+         "The start terms: connect it to the Environment's Start."},
+        {NodeType::TaskActions, "Actions", ICON_FA_GEARS, {"actions", "motors", "actuators", "control", "task", "rl"},
+         "How the policy's actions reach the motors",
+         "A list of action terms: how a policy output in [-1, 1] becomes a motor command (for example an offset "
+         "from a keyframe, times a scale). Without one, the policy's actions go to the motors as they are.",
+         "The action terms: connect it to the Environment's Actions."},
+    };
+    for (const TaskNode& task : task_nodes) {
+        RegisterNode(WithPropertiesEditor({task.type, NodeCategory::RL, task.name, task.icon, task.keywords, 0, false,
+            task.brief,
+            std::string(task.help) + " The kinds of term and their settings come from the plugin behind the "
+            "Environment node this feeds; the node works with an environment that takes its task from the graph.",
+            "Observations, Rewards, Ends, Start, Actions -> Environment -> Dense -> Policy Head -> PPO",
+            {},
+            {{"Terms", PinType::Task, true, task.pin}},
+            {{"terms", "multiline", "",
+              "The terms, as a JSON list. Add, order and change them in Properties rather than here", {}, "",
+              "Terms", "Task"}},
+            NodeImplementationStatus::Implemented}, NodePropertiesEditor::Custom));
+    }
 
     RegisterNode({NodeType::PolicyHead, NodeCategory::RL, "Policy Head", ICON_FA_BULLSEYE,
         {"policy", "actor", "head", "rl", "ppo"}, 0, false,

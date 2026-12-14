@@ -7,6 +7,7 @@
 
 #include "node_editor.h"
 #include "subgraph_presentation.h"
+#include "../core/rl_graph_task.h"
 #include <vector>
 #include <string>
 
@@ -110,6 +111,30 @@ bool NodeEditor::ValidateLink(int from_pin, int to_pin, std::string& error) cons
     if (!target->is_input) {
         error = "Target must be an input pin";
         return false;
+    }
+
+    // A task node's terms go to the task pin of their kind on an Environment
+    // node, and nothing else goes there (before the Tensor rule: it lets any
+    // type meet a Tensor)
+    if (source->type == PinType::Task || target->type == PinType::Task) {
+        const MLNode* from_node = nullptr;
+        const MLNode* to_node = nullptr;
+        size_t to_input = 0;
+        for (const auto& node : nodes_) {
+            for (const auto& pin : node.outputs)
+                if (pin.id == from_pin) from_node = &node;
+            for (size_t i = 0; i < node.inputs.size(); ++i) {
+                if (node.inputs[i].id != to_pin) continue;
+                to_node = &node;
+                to_input = i;
+            }
+        }
+        if (!from_node || !to_node) {
+            error = "Invalid pin ID";
+            return false;
+        }
+        error = cyxwiz::rl_graph::TaskLinkProblem(*from_node, *source, *to_node, to_input);
+        if (!error.empty()) return false;
     }
 
     // Type compatibility check

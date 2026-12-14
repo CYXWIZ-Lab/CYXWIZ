@@ -255,6 +255,14 @@ NodeEditor::NodeEditor()
         info = environment.info;
         return true;
     });
+    // An environment that takes its task from the graph's task nodes says so
+    // where it is listed
+    cyxwiz::SetRLTaskSettingLookup([](const std::string& key) {
+        cyxwiz::plugin::PluginEnvironmentRegistry::Environment environment;
+        return cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Find(key, environment)
+                   ? environment.info.task_setting
+                   : std::string();
+    });
 }
 
 NodeEditor::~NodeEditor() {
