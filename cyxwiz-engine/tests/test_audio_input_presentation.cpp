@@ -82,7 +82,7 @@ void TestClipViews() {
           "Random: Train only, replayed on resume");
     const auto whole = view::MakeClipView(cyxwiz::AudioClipMode::Whole, 1.0, 8000, &facts, &mel);
     // 0.19 s = 1520 samples: 1 + 1520 / 256 = 6; 1.31 s = 10480: 1 + 40 = 41.
-    Check(!whole.shows_length && Has(whole.mode_text, "(0.19 to 1.31 s)") && Has(whole.mode_text, "LSTM, GRU and RNN") &&
+    Check(!whole.shows_length && Has(whole.mode_text, "(0.19 to 1.31 s)") && Has(whole.mode_text, "LSTM, GRU and RNN layers stop") &&
               whole.frame_text == "Mel Spectrogram (n_fft 512, hop 256): 6 to 41 frames x 40 mel bins, each clip's own.",
           "Whole clip: no cap, which layers read the lengths, each clip's frames: " + whole.frame_text);
     const auto unloaded = view::MakeClipView(cyxwiz::AudioClipMode::Head, 1.0, 8000, nullptr, nullptr);

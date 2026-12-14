@@ -207,9 +207,10 @@ ClipView MakeClipView(AudioClipMode mode, double cap_seconds, int sample_rate, c
             }
             view.mode_text = "Every clip keeps its whole length" + lengths +
                              ". A batch is padded to its longest clip and carries each clip's length: Normalize "
-                             "leaves the padding out, and LSTM, GRU and RNN layers stop at each clip's end. Conv1D and "
-                             "global pooling read the padding as silence; Flatten and Dense need one length for every "
-                             "clip, and the graph says so.\nSpeech of different lengths needs this mode.";
+                             "leaves the padding out, LSTM, GRU and RNN layers stop at each clip's end, and attention "
+                             "and Transformer Encoder layers do not look at it. Conv1D and global pooling read the "
+                             "padding as silence; Flatten, Reshape and Conv2D need one length for every clip, and the "
+                             "graph says so.\nSpeech of different lengths needs this mode.";
             break;
         }
     }
