@@ -5,6 +5,7 @@
 #include "cyxwiz/audio_dsp.h"
 
 #include "arrayfire_matmul.h"
+#include "device_random.h"
 
 #include <arrayfire.h>
 
@@ -380,6 +381,127 @@ af::array Mfcc(const af::array& waveforms, const AudioFeatureSpec& spec) {
     const af::array scaled = spec.scale == FeatureScale::Decibel ? Decibels(mel, 10.0f, spec.floor, spec.top_db)
                                                                  : af::log(af::max(mel, static_cast<double>(spec.floor)));
     return MfccFromMel(scaled, spec.n_mfcc);
+}
+
+// ---- Training augmentation ----
+
+namespace {
+
+constexpr uint64_t kHashAdd = 0x9E3779B97F4A7C15ull;
+constexpr uint64_t kHashMulA = 0xBF58476D1CE4E5B9ull;
+constexpr uint64_t kHashMulB = 0x94D049BB133111EBull;
+
+// CounterHash on u64 arrays. Every constant is an explicit u64 array, so no
+// operand becomes a narrower type; u64 multiplication wraps on every backend.
+af::array HashArray(af::array z) {
+    const af::dim4 dims = z.dims();
+    const auto c = [&dims](uint64_t v) { return af::constant(static_cast<unsigned long long>(v), dims, u64); };
+    z = z + c(kHashAdd);
+    z = (z ^ (z >> c(30))) * c(kHashMulA);
+    z = (z ^ (z >> c(27))) * c(kHashMulB);
+    return z ^ (z >> c(31));
+}
+
+// CounterUniform on u64 arrays: float32, bit for bit the host's.
+af::array UniformArray(const af::array& keys, const af::array& indices) {
+    const af::dim4 dims = keys.dims();
+    const af::array h = HashArray(keys ^ HashArray(indices));
+    const af::array odd = (h >> af::constant(41ull, dims, u64)) * af::constant(2ull, dims, u64) +
+                          af::constant(1ull, dims, u64);  // below 2^24: exact in float32
+    return odd.as(f32) * static_cast<float>(1.0 / 16777216.0);
+}
+
+// One value per clip as a row (1, clips) of `type`.
+af::array PerClip(const af::array& values, dim_t clips, const char* what, af::dtype type = f32) {
+    if (values.elements() != clips || (!values.isvector() && !values.isscalar()))
+        Refuse(std::string(what) + " must hold one value per clip (" + std::to_string(clips) + "), not " +
+               std::to_string(values.elements()));
+    return af::moddims(values.as(type), 1, clips);
+}
+
+}  // namespace
+
+uint64_t CounterHash(uint64_t z) {
+    z += kHashAdd;
+    z = (z ^ (z >> 30)) * kHashMulA;
+    z = (z ^ (z >> 27)) * kHashMulB;
+    return z ^ (z >> 31);
+}
+
+float CounterUniform(uint64_t key, uint64_t index) {
+    const uint64_t h = CounterHash(key ^ CounterHash(index));
+    return static_cast<float>(2 * (h >> 41) + 1) * static_cast<float>(1.0 / 16777216.0);
+}
+
+af::array CounterNormal(int64_t samples, const af::array& keys) {
+    if (samples < 1) Refuse("noise needs at least one sample per clip");
+    if (keys.isempty() || (!keys.isvector() && !keys.isscalar())) Refuse("noise needs one key per clip");
+    if (keys.type() != u64) Refuse("the noise keys must be u64");
+    const auto clips = static_cast<dim_t>(keys.elements());
+    const af::dim4 shape(static_cast<dim_t>(samples), clips);
+    const af::array key = af::tile(af::moddims(keys, 1, clips), static_cast<unsigned>(samples));
+    const af::array twice = af::range(shape, 0, u64) * af::constant(2ull, shape, u64);
+    return NormalFromUniforms(UniformArray(key, twice), UniformArray(key, twice + af::constant(1ull, shape, u64)));
+}
+
+af::array Gain(const af::array& waveforms, const af::array& gain_db) {
+    const af::array clips = AsClips(waveforms);
+    const dim_t samples = clips.dims(0);
+    const af::array db = PerClip(gain_db, clips.dims(1), "gain_db");
+    const af::array factor = af::tile(af::pow(10.0f, db / 20.0f), static_cast<unsigned>(samples));
+    return af::select(af::tile(db == 0.0f, static_cast<unsigned>(samples)), clips, clips * factor);
+}
+
+af::array AddNoise(const af::array& waveforms, const af::array& noise, const af::array& snr_db,
+                   const af::array& lengths) {
+    const af::array clips = AsClips(waveforms);
+    const af::array added = AsClips(noise);
+    if (added.dims() != clips.dims()) Refuse("the noise must have the waveforms' shape (samples, clips)");
+    const dim_t samples = clips.dims(0), count = clips.dims(1);
+    const auto across = [samples](const af::array& row) { return af::tile(row, static_cast<unsigned>(samples)); };
+    const af::array snr = PerClip(snr_db, count, "snr_db");
+    // Each clip's own samples: torchaudio's mask from `lengths`.
+    const af::array own =
+        af::range(af::dim4(samples, count), 0, s32) < across(PerClip(lengths, count, "lengths", s32));
+    const af::array kept = own.as(f32);
+    const af::array signal_energy = af::sum(clips * clips * kept, 0);
+    const af::array noise_energy = af::sum(added * added * kept, 0);
+    // 10^((10 log10(Es / En) - snr) / 20) = sqrt(Es / En) 10^(-snr / 20).
+    const af::array scale = af::sqrt(signal_energy / noise_energy) * af::pow(10.0f, -snr / 20.0f);
+    const af::array applies = signal_energy > 0.0f && noise_energy > 0.0f && !af::isInf(snr) && scale > 0.0f;
+    return af::select(own && across(applies), clips + across(scale) * added, clips);
+}
+
+MaskSpan MaskSpanOf(float u_width, float u_start, int mask_param, int64_t size) {
+    // float32 throughout, as torch.rand's values are.
+    const float width = u_width * static_cast<float>(mask_param);
+    const float low = u_start * (static_cast<float>(size) - width);
+    MaskSpan span;
+    span.first = static_cast<int64_t>(low);  // .long() truncates toward 0
+    span.end = span.first + static_cast<int64_t>(width);
+    return span;
+}
+
+af::array MaskAlongAxis(const af::array& features, const af::array& firsts, const af::array& ends, int axis,
+                        float value) {
+    if (features.isempty()) Refuse("the features to mask are empty");
+    if (!features.isfloating() || features.iscomplex()) Refuse("the features to mask must be real floating-point values");
+    if (axis != 0 && axis != 1) Refuse("masks run along the bins (axis 0) or the frames (axis 1)");
+    const dim_t bins = features.dims(0), frames = features.dims(1), clips = features.dims(2);
+    if (features.dims(3) != 1) Refuse("the features must be (bins, frames, clips)");
+    if (firsts.dims() != ends.dims() || firsts.dims(1) != clips || firsts.numdims() > 2)
+        Refuse("the masks' firsts and ends must both be (masks, clips) with " + std::to_string(clips) + " clips");
+    if (firsts.isempty()) return features;
+    const af::dim4 shape(bins, frames, clips);
+    const af::array position = af::range(shape, axis, s32);
+    const af::array first = firsts.as(s32), end = ends.as(s32);
+    const auto across = [&](const af::array& row) {  // (1, clips) -> (bins, frames, clips)
+        return af::tile(af::moddims(row, 1, 1, clips), static_cast<unsigned>(bins), static_cast<unsigned>(frames));
+    };
+    af::array masked = af::constant(0, shape, b8);
+    for (dim_t m = 0; m < firsts.dims(0); ++m)
+        masked = masked || (position >= across(first.row(m)) && position < across(end.row(m)));
+    return af::select(masked, static_cast<double>(value), features);
 }
 
 }  // namespace cyxwiz::audio

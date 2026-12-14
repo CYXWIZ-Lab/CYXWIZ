@@ -12,11 +12,19 @@
 // 8 -> 16, 22.05 -> 16 and 48 -> 22.05 kHz on a tone, a sweep and noise, and a
 // 10 kHz tone taken from 44.1 to 16 kHz removed (> 40 dB) by the core and by
 // AudioProcessing::Resample, and 150 s of noise resampled in blocks. Then the
+// training augmentations (fixtures/audio_augment_torchaudio.json, same
+// generator): the counter hash and uniforms against numpy, CounterNormal
+// against numpy's Box-Muller, Gain against torchaudio.functional.gain,
+// AddNoise against torchaudio.functional.add_noise with lengths (and the SNR
+// it gives, measured), and MaskAlongAxis with MaskSpanOf against
+// torchaudio.functional.mask_along_axis_iid given its random numbers. Then the
 // settings the core refuses.
 //
 // Error = the largest |actual - expected| over a case divided by the largest
 // |expected| of that case; every case prints its worst. Tolerances (TOFIX251
-// D18): STFT 1e-5, filterbank / mel / dB / log / resample 1e-4, MFCC 1e-3.
+// D18): STFT 1e-5, filterbank / mel / dB / log / resample 1e-4, MFCC 1e-3;
+// augmentation (251.9): counter hash and uniforms exact, CounterNormal 1e-5,
+// gain 1e-6, add_noise 1e-5, masks exact.
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -33,6 +41,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <functional>
@@ -490,6 +499,125 @@ int Run() {
         Expect(two.size() == 2 && two[0] == 1.0 && two[1] == 3.0, "SignalProcessing::Resample to 2 samples keeps the end points");
     }
 
+    std::cout << "training augmentation\n";
+    {
+        std::ifstream augment_in(CYXWIZ_AUDIO_AUGMENT_FIXTURE);
+        if (!augment_in.good()) throw std::runtime_error(std::string("cannot open ") + CYXWIZ_AUDIO_AUGMENT_FIXTURE);
+        const json augment = json::parse(augment_in);
+        const auto u64_of = [](const json& text) { return std::stoull(text.get<std::string>()); };
+
+        bool hashes_match = true;
+        for (const auto& pair : augment.at("hash"))
+            hashes_match = hashes_match && audio::CounterHash(u64_of(pair.at(0))) == u64_of(pair.at(1));
+        Expect(hashes_match, "CounterHash gives SplitMix64's values");
+        const json& uniforms = augment.at("uniforms");
+        bool uniforms_match = true;
+        for (size_t i = 0; i < uniforms.at("indices").size(); ++i)
+            uniforms_match = uniforms_match && audio::CounterUniform(u64_of(uniforms.at("key")), u64_of(uniforms.at("indices").at(i))) ==
+                                                   uniforms.at("values").at(i).get<float>();
+        Expect(uniforms_match, "CounterUniform gives numpy's uniforms bit for bit");
+        std::printf("  %-48s %s\n", "hash and uniforms", hashes_match && uniforms_match ? "exact" : "DIFFER");
+
+        const json& normal = augment.at("counter_normal");
+        std::vector<unsigned long long> keys;
+        for (const auto& key : normal.at("keys")) keys.push_back(u64_of(key));
+        const af::array key_array(static_cast<dim_t>(keys.size()), keys.data());
+        const auto samples = normal.at("samples").get<int64_t>();
+        const af::array noise = audio::CounterNormal(samples, key_array);
+        Compare("CounterNormal (Box-Muller of the uniforms)", noise, normal.at("values"), 1e-5);
+        // A clip's first values do not depend on how many are asked for.
+        Expect(af::allTrue<bool>(audio::CounterNormal(100, key_array) == noise(af::seq(0, 99), af::span)),
+               "CounterNormal: the first 100 values are the same for 100 and for all samples");
+
+        std::vector<float> clip_samples;
+        for (const auto& name : augment.at("batch")) {
+            const std::vector<float> clip = Floats(augment.at("clips").at(name.get<std::string>()));
+            clip_samples.insert(clip_samples.end(), clip.begin(), clip.end());
+        }
+        const auto clips = static_cast<dim_t>(augment.at("batch").size());
+        const af::array waves(static_cast<dim_t>(clip_samples.size()) / clips, clips, clip_samples.data());
+        const std::vector<float> gains = Floats(augment.at("gain").at("gain_db"));
+        const af::array gain_db(static_cast<dim_t>(gains.size()), gains.data());
+        Compare("gain", audio::Gain(waves, gain_db), augment.at("gain").at("out"), 1e-6);
+        const float no_gain[] = {0.0f, 0.0f};
+        Expect(af::allTrue<bool>(audio::Gain(waves, af::array(2, no_gain)) == waves), "Gain: 0 dB leaves the clips as they are");
+
+        const json& noisy = augment.at("add_noise");
+        const std::vector<float> input = Floats(noisy.at("waveforms"));
+        const std::vector<float> snr = Floats(noisy.at("snr_db"));
+        std::vector<int> lengths;
+        for (const auto& length : noisy.at("lengths")) lengths.push_back(length.get<int>());
+        const auto noise_clips = static_cast<dim_t>(lengths.size());
+        const af::array noise_in(samples, noise_clips, input.data());
+        const af::array added = audio::AddNoise(noise_in, noise, af::array(noise_clips, snr.data()),
+                                                af::array(noise_clips, lengths.data()));
+        // torchaudio adds noise after a clip's length too; the Engine leaves
+        // the batch's padding as it is: compared within the lengths, and
+        // unchanged after them.
+        const std::vector<float> torch_out = Floats(noisy.at("out")), got = Host(added), noise_host = Host(noise);
+        std::vector<std::complex<double>> within, expected_within;
+        bool padding_kept = true;
+        for (dim_t c = 0; c < noise_clips; ++c) {
+            double signal = 0.0, added_energy = 0.0;
+            for (dim_t i = 0; i < samples; ++i) {
+                const size_t at = static_cast<size_t>(c * samples + i);
+                if (i < lengths[static_cast<size_t>(c)]) {
+                    within.emplace_back(got[at]);
+                    expected_within.emplace_back(torch_out[at]);
+                    signal += double(input[at]) * input[at];
+                    added_energy += (double(got[at]) - input[at]) * (double(got[at]) - input[at]);
+                } else {
+                    padding_kept = padding_kept && got[at] == input[at];
+                }
+            }
+            if (signal > 0.0) {
+                const double measured = 10.0 * std::log10(signal / added_energy);
+                std::printf("  add_noise clip %d: SNR %.4f dB measured, %.1f dB asked\n", static_cast<int>(c), measured,
+                            snr[static_cast<size_t>(c)]);
+                Expect(std::fabs(measured - snr[static_cast<size_t>(c)]) < 0.01,
+                       "AddNoise: clip " + std::to_string(c) + " has SNR " + std::to_string(measured) + " dB, asked " +
+                           std::to_string(snr[static_cast<size_t>(c)]));
+            } else {
+                Expect(added_energy == 0.0, "AddNoise: a silent clip is left as it is");
+            }
+        }
+        Compare("add_noise (within each clip's length)", within, expected_within, 1e-5);
+        Expect(padding_kept, "AddNoise: the samples after a clip's length are left as they are");
+        const float infinite[] = {INFINITY, INFINITY, INFINITY};
+        Expect(af::allTrue<bool>(audio::AddNoise(noise_in, noise, af::array(noise_clips, infinite),
+                                                 af::array(noise_clips, lengths.data())) == noise_in),
+               "AddNoise: an infinite SNR leaves the clips as they are");
+
+        const json& masks = augment.at("masks");
+        const auto bins = masks.at("bins").get<dim_t>(), frames = masks.at("frames").get<dim_t>(),
+                   mask_clips = masks.at("clips").get<dim_t>();
+        const std::vector<float> feature_values = Floats(masks.at("features"));
+        const af::array features(bins, frames, mask_clips, feature_values.data());
+        for (const auto& c : masks.at("cases")) {
+            const std::string name = c.at("name").get<std::string>();
+            const int param = c.at("mask_param").get<int>();
+            const auto size = c.at("size").get<int64_t>();
+            std::vector<int> firsts, ends;  // (masks, clips) column-major: mask fastest
+            bool spans_match = true;
+            const size_t count = c.at("widths").size();
+            for (dim_t clip = 0; clip < mask_clips; ++clip) {
+                for (size_t m = 0; m < count; ++m) {
+                    const audio::MaskSpan span = audio::MaskSpanOf(c.at("widths").at(m).at(clip).get<float>(),
+                                                                   c.at("starts").at(m).at(clip).get<float>(), param, size);
+                    spans_match = spans_match && span.first == c.at("firsts").at(m).at(clip).get<int64_t>() &&
+                                  span.end == c.at("ends").at(m).at(clip).get<int64_t>();
+                    firsts.push_back(static_cast<int>(span.first));
+                    ends.push_back(static_cast<int>(span.end));
+                }
+            }
+            Expect(spans_match, name + ": MaskSpanOf gives torchaudio's spans");
+            const af::array masked = audio::MaskAlongAxis(features, af::array(static_cast<dim_t>(count), mask_clips, firsts.data()),
+                                                          af::array(static_cast<dim_t>(count), mask_clips, ends.data()),
+                                                          c.at("engine_axis").get<int>());
+            Compare("mask_along_axis_iid " + name, masked, c.at("out"), 0.0);
+        }
+    }
+
     std::cout << "refusals\n";
     {
         const auto refused = [&](const std::string& what, const std::function<void()>& call) {
@@ -524,6 +652,17 @@ int Run() {
         refused("integer samples", [&] { audio::Stft(batch.as(s32), base); });
         refused("resampling from 0 Hz", [&] { audio::Resample(batch, 0, 16000); });
         refused("resampling 44100 to 16001 Hz (filter too large)", [&] { audio::Resample(batch, 44100, 16001); });
+        refused("a gain for one of two clips", [&] { audio::Gain(batch, af::constant(1.0f, 1)); });
+        refused("noise of another shape", [&] {
+            audio::AddNoise(batch, batch(af::seq(0, 99), af::span), af::constant(10.0f, 2), af::constant(100, 2));
+        });
+        refused("noise keys that are not u64", [&] { audio::CounterNormal(10, af::constant(1, 2, s32)); });
+        refused("a mask along the clips (axis 2)", [&] {
+            audio::MaskAlongAxis(af::constant(1.0f, 4, 5, 2), af::constant(0, 1, 2, s32), af::constant(1, 1, 2, s32), 2);
+        });
+        refused("mask bounds for one of two clips", [&] {
+            audio::MaskAlongAxis(af::constant(1.0f, 4, 5, 2), af::constant(0, 1, 1, s32), af::constant(1, 1, 1, s32), 0);
+        });
         Expect(audio::ValidateResample(44100, 16000).empty() && !audio::ValidateResample(44100, 16001).empty() &&
                    !audio::ValidateResample(0, 16000).empty() && audio::ResampleInputLength(0, 8000, 16000) == 0,
                "ValidateResample: empty for 44.1 -> 16 kHz, a reason for 44100 -> 16001 and 0 Hz");

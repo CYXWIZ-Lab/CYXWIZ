@@ -4,7 +4,8 @@
 
 // Audio features on the ArrayFire device, batched over clips: the short-time
 // Fourier transform, power or magnitude spectrograms, the mel filterbank, log
-// and decibel scaling, MFCCs, and band-limited resampling. torchaudio is the oracle: every default and
+// and decibel scaling, MFCCs, band-limited resampling, and the training
+// augmentations (gain, noise at an SNR, masks). torchaudio is the oracle: every default and
 // option follows torchaudio.functional / torchaudio.transforms 2.10, and
 // test_oracle_audio_dsp checks them against its fixtures on CPU, CUDA and
 // OpenCL. Everything computes in float32 on the device the calling thread is
@@ -187,6 +188,66 @@ CYXWIZ_API int64_t ResampleInputLength(int64_t out_samples, int orig_rate, int n
 // and output stays at about 64 to 128 MB whatever its length. Rate pairs ValidateResample
 // refuses throw.
 CYXWIZ_API af::array Resample(const af::array& waveforms, int orig_rate, int new_rate);
+
+// ---- Training augmentation: torchaudio.functional's gain, add_noise and
+// mask_along_axis, with every random draw given by the caller ----
+//
+// The draws are counter-based: a value depends on a key and an index alone,
+// never on the batch it is computed in or on how many values came before, so
+// a run that resumes or replays an epoch draws the same values. The host and
+// the device compute the same uniforms bit for bit; a normal value is made
+// from two of them on the device (Box-Muller), the same on every backend up
+// to float32 rounding of log, sqrt and cos.
+
+// SplitMix64's finaliser: a well-mixed 64-bit number from z, the same on every
+// platform and compiler.
+CYXWIZ_API uint64_t CounterHash(uint64_t z);
+
+// The uniform number `index` of the stream `key`, in (0, 1): with h =
+// CounterHash(key ^ CounterHash(index)), (2 (h >> 41) + 1) / 2^24, one of 2^23
+// equally spaced values, each exact in float32; never 0 or 1.
+CYXWIZ_API float CounterUniform(uint64_t key, uint64_t index);
+
+// Standard normal noise, (samples, clips) float32 on the device: value i of
+// clip c is sqrt(-2 ln(1 - u)) cos(2 pi v) with u = CounterUniform(keys[c],
+// 2 i) and v = CounterUniform(keys[c], 2 i + 1). `keys` is a u64 vector, one
+// key per clip. A clip's first n values are the same whatever `samples` is.
+CYXWIZ_API af::array CounterNormal(int64_t samples, const af::array& keys);
+
+// torchaudio.functional.gain on each clip: waveforms (samples, clips) times
+// 10^(gain_db / 20), gain_db one float32 value per clip. A clip with 0 dB is
+// returned unchanged (bit for bit). Nothing is clipped.
+CYXWIZ_API af::array Gain(const af::array& waveforms, const af::array& gain_db);
+
+// torchaudio.functional.add_noise(waveform, noise, snr, lengths) on each clip
+// of waveforms (samples, clips): the noise (same shape) is scaled so that the
+// clip's first lengths[c] samples have the signal-to-noise ratio snr_db[c] (in
+// dB, energies over those samples), and added to them. Unlike torchaudio,
+// samples after a clip's length are left as they are (a batch's padding stays
+// 0). A silent clip (energy 0) and a clip with an infinite SNR are returned
+// unchanged, as torchaudio's scale of 0 gives; so is a clip whose noise is all
+// 0 there (torchaudio divides by 0). `snr_db` is float32 and `lengths` an
+// integer or float vector, one value per clip.
+CYXWIZ_API af::array AddNoise(const af::array& waveforms, const af::array& noise, const af::array& snr_db,
+                              const af::array& lengths);
+
+// The mask torchaudio.functional.mask_along_axis(_iid) draws from its two
+// uniform numbers: width = u_width * mask_param, low = u_start * (size -
+// width) (float32, as torch.rand), first = trunc(low), end = trunc(low) +
+// trunc(width). Positions first .. end - 1 are masked (none when end <= first).
+struct MaskSpan {
+    int64_t first = 0;
+    int64_t end = 0;
+};
+CYXWIZ_API MaskSpan MaskSpanOf(float u_width, float u_start, int mask_param, int64_t size);
+
+// Features (bins, frames, clips) with positions first .. end - 1 along `axis`
+// (0: bins, as torchaudio's frequency masks; 1: frames, as its time masks) set
+// to `value` in each clip: `firsts` and `ends` are integer (masks, clips)
+// arrays, mask m of clip c from firsts(m, c) to ends(m, c). A mask with end <=
+// first masks nothing; masks may overlap. Other values are unchanged.
+CYXWIZ_API af::array MaskAlongAxis(const af::array& features, const af::array& firsts, const af::array& ends, int axis,
+                                   float value = 0.0f);
 
 }  // namespace audio
 }  // namespace cyxwiz

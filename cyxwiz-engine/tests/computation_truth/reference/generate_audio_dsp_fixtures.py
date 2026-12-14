@@ -40,12 +40,25 @@ Cases (fixtures/audio_decode_scipy.json):
   integers and 32 bit floats, 1, 2 and 6 channels: the file's bytes and
   scipy's samples scaled to [-1, 1) and averaged over the channels
 
+Cases (fixtures/audio_augment_torchaudio.json), the training augmentations:
+  hash, uniforms   SplitMix64 (CounterHash) and CounterUniform worked out in
+                   numpy uint64 (64-bit values as decimal strings)
+  counter_normal   CounterNormal: Box-Muller of two exact uniforms in float64
+  gain             torchaudio.functional.gain, one gain per clip
+  add_noise        torchaudio.functional.add_noise(waveform, noise, snr,
+                   lengths) with CounterNormal's noise; one clip shorter than
+                   the batch (zeros after it) and one silent clip
+  masks            torchaudio.functional.mask_along_axis_iid with torch.rand
+                   replaced by given numbers (frequency and time masks, two
+                   masks one after the other, a mask wider than the axis):
+                   the numbers, the spans torch takes and its output
+
 Run it with the oracle venv (Python 3.12, torch
 2.10.0+cpu, torchaudio 2.10.0+cpu, numpy, scipy; see the computation_truth
 README), then record the fixtures:
 
     <venv>/Scripts/python generate_audio_dsp_fixtures.py
-    py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json
+    py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_augment_torchaudio.json
 """
 
 from __future__ import annotations
@@ -70,6 +83,7 @@ FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 DSP_OUTPUT = FIXTURES / "audio_dsp_torchaudio.json"
 RESAMPLE_OUTPUT = FIXTURES / "audio_resample_torchaudio.json"
 DECODE_OUTPUT = FIXTURES / "audio_decode_scipy.json"
+AUGMENT_OUTPUT = FIXTURES / "audio_augment_torchaudio.json"
 RATE = 16000
 
 
@@ -356,6 +370,117 @@ def decode_payload() -> dict[str, Any]:
             "versions": {**versions(), "scipy": __import__("scipy").__version__}, "cases": cases}
 
 
+MASK64 = (1 << 64) - 1
+
+
+def counter_hash(z: np.ndarray) -> np.ndarray:
+    """SplitMix64's finaliser on uint64 (numpy wraps the products)."""
+    with np.errstate(over="ignore"):
+        z = (z + np.uint64(0x9E3779B97F4A7C15)).astype(np.uint64)
+        z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+        z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+        return z ^ (z >> np.uint64(31))
+
+
+def counter_uniform(key: np.ndarray, index: np.ndarray) -> np.ndarray:
+    """(2 (h >> 41) + 1) / 2^24, exact in float32."""
+    h = counter_hash(key ^ counter_hash(index))
+    return ((h >> np.uint64(41)) * np.uint64(2) + np.uint64(1)).astype(np.float64) / 2.0**24
+
+
+def counter_normal(samples: int, keys: list[int]) -> np.ndarray:
+    """[clips, samples] float32: Box-Muller in float64 of the two uniforms."""
+    key = np.array(keys, dtype=np.uint64)[:, None]
+    twice = (np.arange(samples, dtype=np.uint64) * np.uint64(2))[None, :]
+    u = counter_uniform(key, twice)
+    v = counter_uniform(key, twice + np.uint64(1))
+    return (np.sqrt(-2.0 * np.log(1.0 - u)) * np.cos(2.0 * math.pi * v)).astype(np.float32)
+
+
+NOISE_KEYS = [0x0123456789ABCDEF, 251, 0xFFFFFFFFFFFFFFFF]
+
+
+def masked_iid(specgram: torch.Tensor, mask_param: int, axis: int, widths: list[float],
+               starts: list[float]) -> torch.Tensor:
+    """mask_along_axis_iid with its two torch.rand draws replaced by the given
+    numbers (float32, one per clip)."""
+    given = [torch.tensor(widths, dtype=torch.float32), torch.tensor(starts, dtype=torch.float32)]
+    real_rand = torch.rand
+
+    def rand(*args, **kwargs):  # noqa: ARG001 - the shapes are torchaudio's
+        return given.pop(0).clone()
+
+    torch.rand = rand
+    try:
+        return AF.mask_along_axis_iid(specgram, mask_param, 0.0, axis)
+    finally:
+        torch.rand = real_rand
+
+
+def torch_span(width: float, start: float, mask_param: int, size: int) -> tuple[int, int]:
+    """The span mask_along_axis_iid masks for these numbers, in float32 as torch."""
+    value = torch.tensor([width], dtype=torch.float32) * mask_param
+    low = torch.tensor([start], dtype=torch.float32) * (size - value)
+    return int(low.long()), int(low.long() + value.long())
+
+
+def augment_payload() -> dict[str, Any]:
+    hash_inputs = [0, 1, 251, 0x9E3779B97F4A7C15, MASK64]
+    hashes = counter_hash(np.array(hash_inputs, dtype=np.uint64))
+    uniform_key, uniform_indices = 0x0123456789ABCDEF, [0, 1, 2, 3, 1000, 1 << 40]
+    uniforms = counter_uniform(np.full(len(uniform_indices), uniform_key, dtype=np.uint64),
+                               np.array(uniform_indices, dtype=np.uint64))
+    samples = BATCH.shape[1]
+    noise = counter_normal(samples, NOISE_KEYS)
+
+    gains = [-6.0, 3.5]
+    gained = torch.stack([AF.gain(BATCH[c], gains[c]) for c in range(BATCH.shape[0])])
+
+    # The second clip is 1200 samples in a 1600-sample batch (zeros after it,
+    # as a batch pads it); the third is silent.
+    waves = torch.stack([BATCH[0], BATCH[1].clone(), torch.zeros(samples)])
+    waves[1, 1200:] = 0.0
+    snr = torch.tensor([10.0, 0.0, 20.0])
+    lengths = torch.tensor([samples, 1200, samples])
+    noisy = AF.add_noise(waves, torch.from_numpy(noise), snr, lengths)
+
+    g = torch.Generator().manual_seed(2519)
+    spec = torch.randn(2, 40, 50, generator=g, dtype=torch.float32)  # torchaudio's (clips, bins, frames)
+    mask_cases = []
+    for name, axis, mask_param, draws in [
+        ("frequency", 1, 10, [([0.75, 0.31], [0.5, 0.9])]),
+        ("time", 2, 20, [([0.42, 0.99], [0.13, 0.66])]),
+        ("time_two_masks", 2, 12, [([0.5, 0.25], [0.1, 0.8]), ([0.9, 0.6], [0.7, 0.05])]),
+        ("frequency_wider_than_axis", 1, 60, [([0.95, 0.2], [0.4, 0.5])]),
+    ]:
+        out = spec.clone()
+        firsts, ends = [], []
+        size = spec.shape[axis]
+        for widths, starts in draws:
+            out = masked_iid(out, mask_param, axis, widths, starts)
+            spans = [torch_span(w, s, mask_param, size) for w, s in zip(widths, starts)]
+            firsts.append([f for f, _ in spans])
+            ends.append([e for _, e in spans])
+        mask_cases.append({"name": name, "engine_axis": 0 if axis == 1 else 1, "mask_param": mask_param, "size": size,
+                           "widths": [d[0] for d in draws], "starts": [d[1] for d in draws], "firsts": firsts,
+                           "ends": ends, "out": values(engine_order(out))})
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "generator": "generate_audio_dsp_fixtures.py",
+        "versions": versions(),
+        "hash": [[str(z), str(int(h))] for z, h in zip(hash_inputs, hashes)],
+        "uniforms": {"key": str(uniform_key), "indices": [str(i) for i in uniform_indices],
+                     "values": [float(u) for u in uniforms]},
+        "clips": {name: values(clip) for name, clip in CLIPS.items()},
+        "batch": list(CLIPS),
+        "counter_normal": {"keys": [str(k) for k in NOISE_KEYS], "samples": samples, "values": values(torch.from_numpy(noise))},
+        "gain": {"gain_db": gains, "out": values(gained)},
+        "add_noise": {"snr_db": snr.tolist(), "lengths": lengths.tolist(), "waveforms": values(waves), "out": values(noisy)},
+        "masks": {"bins": spec.shape[1], "frames": spec.shape[2], "clips": spec.shape[0],
+                   "features": values(engine_order(spec)), "cases": mask_cases},
+    }
+
+
 def write(path: Path, payload: dict[str, Any]) -> None:
     # One line: it is nearly all numbers (half the size of an indented file).
     path.write_text(json.dumps(payload, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
@@ -367,11 +492,13 @@ def main() -> None:
     parser.add_argument("--dsp-output", type=Path, default=DSP_OUTPUT)
     parser.add_argument("--resample-output", type=Path, default=RESAMPLE_OUTPUT)
     parser.add_argument("--decode-output", type=Path, default=DECODE_OUTPUT)
+    parser.add_argument("--augment-output", type=Path, default=AUGMENT_OUTPUT)
     args = parser.parse_args()
     torch.use_deterministic_algorithms(True)
     write(args.dsp_output, dsp_payload())
     write(args.resample_output, resample_payload())
     write(args.decode_output, decode_payload())
+    write(args.augment_output, augment_payload())
 
 
 if __name__ == "__main__":

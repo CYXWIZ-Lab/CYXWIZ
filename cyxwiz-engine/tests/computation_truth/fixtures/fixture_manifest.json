@@ -6,15 +6,20 @@
    "generator": "reference/generate_attention_padding_fixtures.py",
    "generator_sha256": "54cb15e456ab9976546c1e797b93a51f95beadda86c0f7e3584e5665abaa40ae"
   },
+  "audio_augment_torchaudio.json": {
+   "fixture_sha256": "26e680157bf33b78c9bcc21171f65727451b471d59320f6c6d562fb1be0423de",
+   "generator": "reference/generate_audio_dsp_fixtures.py",
+   "generator_sha256": "d281a362ee8c5a65347c404f983c85e2983fbef05eec636942dea56542bec85b"
+  },
   "audio_decode_scipy.json": {
    "fixture_sha256": "26ad333d9cb85e4f5cec0103c77ef85c19de6349fdbe9189e0d4e31a4b226aeb",
    "generator": "reference/generate_audio_dsp_fixtures.py",
-   "generator_sha256": "2ce4146684233ca0c1608da4aec53cc1f682f77f11d391b48c4902ada086a54e"
+   "generator_sha256": "d281a362ee8c5a65347c404f983c85e2983fbef05eec636942dea56542bec85b"
   },
   "audio_dsp_torchaudio.json": {
    "fixture_sha256": "a5f3322f14235c50c84c3198b770787edc7f7d2d713925330efc1f22a23075c9",
    "generator": "reference/generate_audio_dsp_fixtures.py",
-   "generator_sha256": "2ce4146684233ca0c1608da4aec53cc1f682f77f11d391b48c4902ada086a54e"
+   "generator_sha256": "d281a362ee8c5a65347c404f983c85e2983fbef05eec636942dea56542bec85b"
   },
   "audio_nodes_torchaudio.json": {
    "fixture_sha256": "1747ab348ec5df9260901ae1b25e985222ded676c1b2f14e36e0d6decf0dc89c",
@@ -24,7 +29,7 @@
   "audio_resample_torchaudio.json": {
    "fixture_sha256": "2f63eb2af85de178a8e55183e08250eaca994ae24b65c77bfaf0aea7c886630f",
    "generator": "reference/generate_audio_dsp_fixtures.py",
-   "generator_sha256": "2ce4146684233ca0c1608da4aec53cc1f682f77f11d391b48c4902ada086a54e"
+   "generator_sha256": "d281a362ee8c5a65347c404f983c85e2983fbef05eec636942dea56542bec85b"
   },
   "batchnorm1d_pytorch.json": {
    "fixture_sha256": "44068eb704bbab597e49ac0b31e8d7b72490bd45e86aafe1619586df3371f5f7",

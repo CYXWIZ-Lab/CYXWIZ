@@ -2454,6 +2454,59 @@
      ]
     }
    ]
+  },
+  "audio::CounterNormal": {
+   "checks": "Box-Muller of two counter uniforms against numpy (float64, from the same SplitMix64 uniforms, which CounterHash / CounterUniform match bit for bit), 3 keys x 1600 samples, 1e-5; the first values the same whatever the length; non-u64 keys refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_augment_torchaudio.json",
+     "cases": [
+      "hash",
+      "uniforms",
+      "counter_normal"
+     ]
+    }
+   ]
+  },
+  "audio::Gain": {
+   "checks": "torchaudio.functional.gain at -6 and 3.5 dB on two clips, 1e-6; 0 dB returns the clips unchanged (bit for bit); a gain count other than the clips' refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_augment_torchaudio.json",
+     "cases": [
+      "gain"
+     ]
+    }
+   ]
+  },
+  "audio::AddNoise": {
+   "checks": "torchaudio.functional.add_noise(waveform, noise, snr, lengths) at 10, 0 and 20 dB with a clip shorter than the batch and a silent clip, 1e-5 within each length; padding after a length unchanged; the SNR measured within 0.01 dB of the one asked; an infinite SNR and a silent clip unchanged; noise of another shape refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_augment_torchaudio.json",
+     "cases": [
+      "add_noise"
+     ]
+    }
+   ]
+  },
+  "audio::MaskAlongAxis": {
+   "checks": "torchaudio.functional.mask_along_axis_iid with its random numbers given: frequency and time masks, two masks one after the other, a mask wider than the axis; MaskSpanOf gives torchaudio's spans and the output is exact; masks along the clips and bounds of the wrong shape refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_augment_torchaudio.json",
+     "cases": [
+      "masks/cases/frequency",
+      "masks/cases/time",
+      "masks/cases/time_two_masks",
+      "masks/cases/frequency_wider_than_axis"
+     ]
+    }
+   ]
   }
  }
 }
