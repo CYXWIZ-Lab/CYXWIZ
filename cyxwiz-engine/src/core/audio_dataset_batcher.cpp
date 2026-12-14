@@ -254,6 +254,12 @@ af::array AudioDatasetBatcher::ClipFeatures(const size_t* indices, size_t actual
             clips[i].valid = true;
             clips[i] = Augment(std::move(clips[i]), static_cast<int64_t>(indices[i]));
         }
+        // Measured after the augmentation, which may lengthen a clip: in
+        // Whole mode the batch is as long as its longest augmented clip.
+        if (clip_mode_ == AudioClipMode::Whole) {
+            samples = minimum_samples_;
+            for (const AudioData& clip : clips) samples = std::max(samples, static_cast<int64_t>(clip.samples.size()));
+        }
         for (size_t i = 0; i < actual_size; ++i)
             own[i] = static_cast<int32_t>(std::min<int64_t>(static_cast<int64_t>(clips[i].samples.size()), samples));
         waveforms = MakeWaveformBatch(kUploader, clips, std::vector<int64_t>(indices, indices + actual_size),

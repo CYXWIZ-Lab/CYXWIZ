@@ -302,6 +302,29 @@ void TestStoreIsTheClips(const fs::path& root, Entry entry) {
         Check(every_noisy, "the noise changes every clip");
         Check(every_kept, "a stretched clip keeps its frames (within one, for a shortening stretch)");
     }
+    // Whole clips with a time stretch: a batch is as long as its longest
+    // clip after the stretch, so a lengthened clip keeps its own frames.
+    {
+        entry.clip_mode = cyxwiz::AudioClipMode::Whole;
+        cyxwiz::AudioPreprocessingConfig stretched = Mel();
+        stretched.has_augmentation = true;
+        stretched.time_stretch = true;
+        auto plain = Batcher(entry, Mel(), 1);
+        auto augmented = Batcher(entry, stretched, 1);
+        bool longer = false, every = true;
+        for (int epoch = 0; epoch < 3 && every; ++epoch) {
+            plain->Reset();
+            augmented->Reset();
+            while (!augmented->IsEpochComplete()) {
+                const auto a = augmented->GetNextBatch();
+                const auto p = plain->GetNextBatch();
+                every = every && a.size == 1 && a.HasLengths() && p.HasLengths() &&
+                        static_cast<size_t>(a.lengths.ReadData<int32_t>()[0]) == a.data.Shape()[1];
+                if (every && a.lengths.ReadData<int32_t>()[0] > p.lengths.ReadData<int32_t>()[0]) longer = true;
+            }
+        }
+        Check(every && longer, "a clip the stretch lengthens keeps its frames in Whole mode");
+    }
     // A waveform set is the recordings, whatever the window and the features.
     entry.clip_mode = cyxwiz::AudioClipMode::Random;
     auto random = SpecOf(entry, Mel());
