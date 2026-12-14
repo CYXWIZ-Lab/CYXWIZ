@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-14
 related:
   - overview.md
   - plugin-system.md
@@ -92,6 +92,18 @@ subclass `AsyncTask` for a task with its own state.
   variable reads).
 
 A finished `LambdaTask` drops its function, so the task history pins no data.
+
+`PostToMainThread` calls made inside a managed task retain that task's original
+manager generation. This includes synchronous helpers and nested `RunHere`
+calls. If shutdown times out and a new manager generation starts before the
+old task returns, its late posts are discarded. Queued callbacks are checked
+again at delivery, including when an earlier callback restarted the manager.
+Owner lifetime checks still apply independently.
+
+Calls outside managed task execution use the current generation. The scoped
+context is restored when `RunHere` returns or fails; it does not propagate to
+separately created threads. Such threads still need their own cancellation and
+owner-lifetime contract.
 
 ## The frozen-snapshot rule
 
