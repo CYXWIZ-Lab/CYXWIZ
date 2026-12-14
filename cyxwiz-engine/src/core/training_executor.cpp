@@ -944,7 +944,10 @@ void TrainingExecutor::Train(
                 if (const auto checkpoint = OpenCheckpoint(source, open_error))
                     given = checkpoint->Preparation().fitted_steps;
             }
-            config_.fitted_steps = active_train_ibatcher->PrepareFittedSteps(given, given.empty());
+            // Only a run without a source checkpoint fits: a resume or a warm
+            // start whose checkpoint lacks the steps is refused, as Run Test
+            // is (weights trained on other statistics).
+            config_.fitted_steps = active_train_ibatcher->PrepareFittedSteps(given, source.empty());
             for (FittedStep& step : config_.fitted_steps)
                 if (step.node.empty() && step.kind == kAudioBinStatistics) step.node = config_.preprocessing.norm_node_name;
             for (IBatcher* other : {active_val_ibatcher, active_test_ibatcher})

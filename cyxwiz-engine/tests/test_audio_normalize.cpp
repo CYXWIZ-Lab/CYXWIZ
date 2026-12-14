@@ -175,15 +175,14 @@ json ReadJson(const fs::path& path) {
     return json::parse(in);
 }
 
-// The checkpoint with its per-bin statistics moved (bin 0's mean + 1000), the
-// manifest naming the changed file: a run that takes the checkpoint's
-// statistics shows it, one that fitted its own would not.
-fs::path WithMovedStatistics(const fs::path& checkpoint, const fs::path& to) {
+// A copy of the checkpoint with its preparation record edited, the manifest
+// naming the changed file.
+template <typename Edit>
+fs::path WithPreparation(const fs::path& checkpoint, const fs::path& to, Edit edit) {
     fs::create_directories(to.parent_path());
     fs::copy(checkpoint, to, fs::copy_options::recursive);
     json preparation = ReadJson(to / "preparation.json");
-    for (auto& step : preparation.at("fitted_steps"))
-        step["state"]["mean"][0] = step["state"]["mean"][0].get<double>() + 1000.0;
+    edit(preparation);
     std::ofstream(to / "preparation.json", std::ios::binary | std::ios::trunc) << preparation.dump(2);
     json manifest = ReadJson(to / "manifest.json");
     for (auto& payload : manifest.at("payloads")) {
@@ -195,6 +194,20 @@ fs::path WithMovedStatistics(const fs::path& checkpoint, const fs::path& to) {
     }
     std::ofstream(to / "manifest.json", std::ios::binary | std::ios::trunc) << manifest.dump(2);
     return to;
+}
+
+// Its per-bin statistics moved (bin 0's mean + 1000): a run that takes the
+// checkpoint's statistics shows it, one that fitted its own would not.
+fs::path WithMovedStatistics(const fs::path& checkpoint, const fs::path& to) {
+    return WithPreparation(checkpoint, to, [](json& preparation) {
+        for (auto& step : preparation.at("fitted_steps"))
+            step["state"]["mean"][0] = step["state"]["mean"][0].get<double>() + 1000.0;
+    });
+}
+
+// A per-bin record without its statistics.
+fs::path WithoutStatistics(const fs::path& checkpoint, const fs::path& to) {
+    return WithPreparation(checkpoint, to, [](json& preparation) { preparation["fitted_steps"] = json::array(); });
 }
 
 cyxwiz::TrainingConfiguration Config(const std::string& statistics) {
@@ -280,6 +293,23 @@ void TestRunKeepsStatistics(const Entry& entry, const fs::path& root) {
     Check(warm.metrics.terminal_status == "completed" && warm_steps.size() == 1 &&
               cyxwiz::AudioBinStatisticsOf(warm_steps[0]).mean[0] == cyxwiz::AudioBinStatisticsOf(steps[0]).mean[0] + 1000.0,
           "a warm start too " + warm.metrics.terminal_reason);
+
+    // A per-bin checkpoint without its statistics: a resume and a warm start
+    // refuse, as Run Test does, rather than fit new ones under weights trained
+    // on others.
+    const fs::path bare = WithoutStatistics(*checkpoint, root / "bare" / checkpoint->filename());
+    const Trained bare_resume = Train(entry, resume_config, root, [&](cyxwiz::TrainingExecutor& run) {
+        run.SetResumeFrom(bare);
+        run.EnableResumeCheckpoints(Identity(entry, "per_bin"), 100);
+    });
+    Check(bare_resume.metrics.terminal_status == "failed" && Has(bare_resume.metrics.terminal_reason, "train again"),
+          "a resume from a checkpoint without the statistics is refused: " + bare_resume.metrics.terminal_reason);
+    auto bare_warm_config = Config("per_bin");
+    bare_warm_config.initialize_from_checkpoint = bare.string();
+    const Trained bare_warm = Train(entry, bare_warm_config, root);
+    Check(bare_warm.metrics.terminal_status == "failed" && Has(bare_warm.metrics.terminal_reason, "train again"),
+          "a warm start from it too: " + bare_warm.metrics.terminal_reason);
+
     const auto other = Train(entry, Config("per_clip"), root, [&](cyxwiz::TrainingExecutor& run) {
         run.SetResumeFrom(*checkpoint);
         run.EnableResumeCheckpoints(cyxwiz::RunIdentity{}, 100);
