@@ -401,12 +401,22 @@ void TestWholeTrains(const fs::path& root) {
     std::cout << "a whole-clip run trains\n";
     const Entry entry = WriteVaried(root / "whole_train", AudioClipMode::Whole);
     cyxwiz::DataRegistry::Instance().RegisterAudioDataset("clip_whole_train", entry);
-    auto config = Compile(AudioGraph("clip_whole_train", {{T::LSTM, {{"hidden_size", "8"}}}, {T::Dense, {{"units", "2"}}}}));
-    config.epochs = 4;
-    const Trained trained = config.is_valid ? Train(entry, config, root / "whole_train_run") : Trained{};
-    Check(config.is_valid && trained.error.empty() && trained.metrics.terminal_status == "completed",
-          "LSTM -> Dense on whole clips completes (" + ErrorsOf(config) + trained.error + " " +
-              trained.metrics.terminal_reason + ")");
+    // The global pools read each clip's own frames (TOFIX251 251.10a).
+    const std::vector<std::pair<std::string, std::pair<T, Params>>> firsts = {
+        {"LSTM", {T::LSTM, {{"hidden_size", "8"}}}},
+        {"Global Avg Pool (mean + std)", {T::GlobalAvgPool, {{"statistics", "mean_std"}}}},
+        {"Global Max Pool", {T::GlobalMaxPool, {}}},
+    };
+    for (const auto& [name, first] : firsts) {
+        auto config = Compile(AudioGraph("clip_whole_train", {first, {T::Dense, {{"units", "2"}}}}));
+        config.epochs = 4;
+        const Trained trained = config.is_valid ? Train(entry, config, root / "whole_train_run") : Trained{};
+        bool finite = !trained.metrics.loss_history.empty();
+        for (const float loss : trained.metrics.loss_history) finite = finite && std::isfinite(loss);
+        Check(config.is_valid && trained.error.empty() && trained.metrics.terminal_status == "completed" && finite,
+              name + " -> Dense on whole clips completes with a finite loss (" + ErrorsOf(config) + trained.error +
+                  " " + trained.metrics.terminal_reason + ")");
+    }
     cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_whole_train");
 }
 

@@ -64,6 +64,10 @@ void TestEveryLayoutTrains(const Entry& entry, const fs::path& work) {
         {"Conv1D -> Global Avg Pool -> Dense",
          {{T::Conv1D, {{"filters", "8"}, {"kernel_size", "3"}}}, {T::ReLU, {}}, {T::GlobalAvgPool, {}}, {T::Dense, kScores}}},
         {"LSTM -> Dense", {{T::LSTM, {{"hidden_size", "8"}}}, {T::Dense, kScores}}},
+        // Pooled over the frames (TOFIX251 251.10a): each band's mean and std,
+        // or its maximum, then a Dense.
+        {"Global Avg Pool (mean + std) -> Dense", {{T::GlobalAvgPool, {{"statistics", "mean_std"}}}, {T::Dense, kScores}}},
+        {"Global Max Pool -> Dense", {{T::GlobalMaxPool, {}}, {T::Dense, kScores}}},
         {"GRU (every step) -> Flatten -> Dense",
          {{T::GRU, {{"hidden_size", "8"}, {"return_sequences", "true"}}}, {T::Flatten, {}}, {T::Dense, kScores}}},
         {"Layer Norm -> LSTM -> Dense", {{T::LayerNorm, {}}, {T::LSTM, {{"hidden_size", "8"}}}, {T::Dense, kScores}}},
