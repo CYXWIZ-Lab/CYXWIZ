@@ -46,6 +46,17 @@ int main() {
     using namespace cyxwiz;
     using namespace cyxwiz::properties_view;
 
+    // ---- The header's name field across graphs with the same node ids -------
+    {
+        const NameField shown{4, "MFCC"};
+        const auto spectrogram = MakeNode(4, gui::NodeType::Spectrogram, "Spectrogram");
+        const auto mfcc = MakeNode(4, gui::NodeType::MFCC, "MFCC");
+        const auto other = MakeNode(5, gui::NodeType::MFCC, "MFCC");
+        Check(NameFieldStale(shown, spectrogram), "name field: another graph's node #4 is shown by its own name");
+        Check(!NameFieldStale(shown, mfcc), "name field: the same node keeps what is typed in it");
+        Check(NameFieldStale(shown, other), "name field: another node id is copied again");
+    }
+
     // ---- Dense (128): one row, its truth attached, nothing written ---------
     {
         NodeMetadata dense_meta(gui::NodeType::Dense, gui::NodeCategory::Layers, "Dense", "L");

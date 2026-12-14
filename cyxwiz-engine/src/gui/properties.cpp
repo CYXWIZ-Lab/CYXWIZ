@@ -435,10 +435,10 @@ void Properties::RenderHeader(MLNode& node) {
 
     // Name: an input that looks like a heading; saved on Enter or when it
     // loses focus (not on every keystroke).
-    if (name_buffer_node_ != node.id) {
+    if (cyxwiz::properties_view::NameFieldStale(name_field_, node)) {
         std::strncpy(name_buffer_, node.name.c_str(), sizeof(name_buffer_) - 1);
         name_buffer_[sizeof(name_buffer_) - 1] = '\0';
-        name_buffer_node_ = node.id;
+        name_field_ = {node.id, node.name};
     }
     if (!h.icon.empty()) {
         ImGui::AlignTextToFramePadding();
@@ -458,6 +458,7 @@ void Properties::RenderHeader(MLNode& node) {
         cyxwiz::ui::Tooltip("Click to rename; Enter or clicking away saves it");
         if (commit && node.name != name_buffer_) {
             node.name = name_buffer_;
+            name_field_.copied = node.name;
             NotifyEdited();
         }
     }

@@ -153,7 +153,7 @@ private:
     std::set<int> fusion_details_open_;     // Concatenate ids with Details shown
     std::set<int> compiled_details_open_;   // node ids with AS COMPILED Details shown
     char name_buffer_[128] = {};
-    int name_buffer_node_ = -1;
+    cyxwiz::properties_view::NameField name_field_;  // what name_buffer_ was copied from
     char preset_name_buffer_[64] = {};
     // Saved presets (core/node_presets), read from the user's file on first use.
     cyxwiz::node_presets::Store presets_;
