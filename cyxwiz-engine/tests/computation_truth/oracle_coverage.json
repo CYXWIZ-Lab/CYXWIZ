@@ -2519,6 +2519,54 @@
      ]
     }
    ]
+  },
+  "SequencePoolLayer": {
+   "checks": "masked mean, max and population std (+ 1e-5 inside the root) over each row's own steps vs PyTorch (where / max(dim) / sqrt(var + eps) over the valid steps, float64), output and input gradient, 13 cases: padded rows of 1 to 33 steps whose padding (1000) is larger than every real value, unpadded rows, a row of length 0 (pools to 0, no gradient), a tie case (the gradient to the first step holding the maximum, torch.max(dim)); batch-first [N,T,F] and time-first [T,F,N]; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits and a gradient of exactly 0 at the pads, each padded row gives what it gives alone, lengths all T give the bits of no lengths, lengths serve one forward; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_sequence_pool",
+     "fixture": "sequence_pool_pytorch.json",
+     "cases": [
+      "cases/mean_padded",
+      "cases/mean_unpadded",
+      "cases/mean_wide_padded",
+      "cases/mean_empty_row",
+      "cases/max_padded",
+      "cases/max_unpadded",
+      "cases/max_wide_padded",
+      "cases/max_empty_row",
+      "cases/mean_std_padded",
+      "cases/mean_std_unpadded",
+      "cases/mean_std_wide_padded",
+      "cases/mean_std_empty_row",
+      "cases/max_ties"
+     ]
+    }
+   ]
+  },
+  "SequencePoolModule": {
+   "checks": "the SequencePoolLayer checks through the module (one-shot lengths, SetSequenceLengths)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_sequence_pool",
+     "fixture": "sequence_pool_pytorch.json",
+     "cases": [
+      "cases/mean_padded",
+      "cases/mean_unpadded",
+      "cases/mean_wide_padded",
+      "cases/mean_empty_row",
+      "cases/max_padded",
+      "cases/max_unpadded",
+      "cases/max_wide_padded",
+      "cases/max_empty_row",
+      "cases/mean_std_padded",
+      "cases/mean_std_unpadded",
+      "cases/mean_std_wide_padded",
+      "cases/mean_std_empty_row",
+      "cases/max_ties"
+     ]
+    }
+   ]
   }
  }
 }

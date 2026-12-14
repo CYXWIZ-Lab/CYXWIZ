@@ -526,6 +526,31 @@ private:
 };
 
 /**
+ * @brief Parameter-free SequentialModel adapter for SequencePoolLayer: pools a
+ * sequence over time into [N,F] rows ([N,2F] for MeanStd), each row over its
+ * own steps when the batch's lengths are given before the Forward (one-shot,
+ * as the recurrent modules: no other forward inherits them; null: every step
+ * is real). Batch-first [N,T,F] (audio frames, token vectors, a recurrent or
+ * attention layer's steps) or time-first [T,F,N] (a 1-D convolution's
+ * [L,C,N]).
+ */
+class CYXWIZ_API SequencePoolModule : public Module, public SequenceLengthReader {
+public:
+    explicit SequencePoolModule(SequencePoolStatistic statistic,
+                                SequenceTimeAxis axis = SequenceTimeAxis::BatchFirst,
+                                float std_epsilon = 1e-5f);
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
+    std::string GetName() const override { return layer_->GetName(); }
+
+private:
+    std::unique_ptr<SequencePoolLayer> layer_;
+    std::shared_ptr<const SequenceLengths> lengths_;
+};
+
+/**
  * @brief Parameter-free SequentialModel adapter for AdaptiveAvgPool2DLayer:
  * [H,W,C,N] -> [out_h,out_w,C,N] (torch AdaptiveAvgPool2d).
  */

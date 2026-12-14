@@ -603,4 +603,163 @@ Tensor AdaptiveAvgPool2DLayer::Backward(const Tensor& grad_output) {
     }
 }
 
+// ============================================================================
+// SequencePool Layer Implementation
+// ============================================================================
+
+namespace {
+
+const char* SequencePoolStatisticName(SequencePoolStatistic statistic) {
+    switch (statistic) {
+        case SequencePoolStatistic::Mean: return "mean";
+        case SequencePoolStatistic::Max: return "max";
+        default: return "mean_std";
+    }
+}
+
+struct SequencePoolDims {
+    size_t n = 0, t = 0, f = 0;
+};
+
+SequencePoolDims SequencePoolDimsOf(const std::vector<size_t>& shape, SequenceTimeAxis axis) {
+    if (axis == SequenceTimeAxis::TimeFirst) return {shape[2], shape[0], shape[1]};
+    return {shape[0], shape[1], shape[2]};
+}
+
+// Each row's steps as a float [N,1,F] count (1 to T: a row the lengths give
+// no step pools to 0 with no gradient), and with lengths the valid steps
+// [N,T,F].
+void SequencePoolMasks(const SequenceLengths* lengths, const SequencePoolDims& d, af::array& count, af::array& valid) {
+    const dim_t dn = static_cast<dim_t>(d.n), dt = static_cast<dim_t>(d.t), df = static_cast<dim_t>(d.f);
+    if (!lengths) {
+        count = af::constant(static_cast<float>(d.t), dn, 1, df, f32);
+        return;
+    }
+    const af::array own = af::moddims(lengths->Lengths().GetSemanticArray(), dn, 1, 1).as(f32);
+    count = af::tile(af::min(af::max(own, 1.0f), static_cast<float>(d.t)), 1, 1, static_cast<unsigned>(d.f));
+    valid = af::tile(af::moddims(lengths->Valid().GetSemanticArray(), dn, dt, 1) > 0.5f, 1, 1,
+                     static_cast<unsigned>(d.f));
+}
+
+}  // namespace
+
+SequencePoolLayer::SequencePoolLayer(SequencePoolStatistic statistic, SequenceTimeAxis axis, float std_epsilon)
+    : statistic_(statistic), axis_(axis), std_epsilon_(std_epsilon) {
+    if (!(std_epsilon > 0.0f) || !std::isfinite(std_epsilon)) {
+        throw std::invalid_argument("SequencePool std_epsilon must be a finite value above 0");
+    }
+}
+
+std::string SequencePoolLayer::GetName() const {
+    return std::string("SequencePool(") + SequencePoolStatisticName(statistic_) +
+           (axis_ == SequenceTimeAxis::TimeFirst ? ", time first)" : ")");
+}
+
+Tensor SequencePoolLayer::Forward(const Tensor& input) {
+    has_forward_ = false;
+    const auto& shape = input.Shape();
+    if (input.GetDataType() != DataType::Float32 || shape.size() != 3 || shape[0] == 0 || shape[1] == 0 ||
+        shape[2] == 0) {
+        throw std::invalid_argument(axis_ == SequenceTimeAxis::TimeFirst
+                                        ? "SequencePool expects a Float32 [T,F,N] input with no empty axis"
+                                        : "SequencePool expects a Float32 [N,T,F] input with no empty axis");
+    }
+    const SequencePoolDims d = SequencePoolDimsOf(shape, axis_);
+    if (lengths_ && (lengths_->Batch() != d.n || lengths_->MaxLength() != d.t)) {
+        throw std::invalid_argument("SequencePool: the lengths are for " + std::to_string(lengths_->Batch()) +
+                                    " rows of " + std::to_string(lengths_->MaxLength()) + " steps, the input has " +
+                                    std::to_string(d.n) + " rows of " + std::to_string(d.t) + " steps");
+    }
+    const dim_t dn = static_cast<dim_t>(d.n), df = static_cast<dim_t>(d.f);
+    try {
+        af::array x = TensorToAf(input);
+        if (axis_ == SequenceTimeAxis::TimeFirst) x = af::reorder(x, 2, 0, 1);  // [N,T,F]
+        af::array count, valid;
+        SequencePoolMasks(lengths_.get(), d, count, valid);
+        // The padded steps are never read: selected out, not multiplied by 0.
+        const af::array kept = lengths_ ? af::select(valid, x, 0.0f) : x;
+        af::array output;
+        if (statistic_ == SequencePoolStatistic::Max) {
+            const af::array masked =
+                lengths_ ? af::select(valid, x, -std::numeric_limits<float>::infinity()) : x;
+            af::array maxima, index;
+            af::max(maxima, index, masked, 1);  // the first step holding the maximum, as torch.max(dim)
+            if (lengths_) maxima = af::select(af::anyTrue(valid, 1), maxima, 0.0f);
+            output = af::moddims(maxima, dn, df);
+            af::array steps = af::moddims(index, dn, df).as(s32);
+            steps.eval();
+            argmax_ = Tensor::FromSemanticArray(steps, {d.n, d.f});
+        } else {
+            const af::array mean = af::sum(kept, 1) / count;  // [N,1,F]
+            output = af::moddims(mean, dn, df);
+            if (statistic_ == SequencePoolStatistic::MeanStd) {
+                af::array centred = kept - af::tile(mean, 1, static_cast<unsigned>(d.t));
+                if (lengths_) centred = af::select(valid, centred, 0.0f);
+                af::array deviation =
+                    af::moddims(af::sqrt(af::sum(centred * centred, 1) / count + std_epsilon_), dn, df);
+                centred.eval();
+                deviation.eval();
+                centred_ = Tensor::FromSemanticArray(centred, {d.n, d.t, d.f});
+                std_ = Tensor::FromSemanticArray(deviation, {d.n, d.f});
+                output = af::join(1, output, deviation);
+            }
+        }
+        output.eval();
+        const size_t width = statistic_ == SequencePoolStatistic::MeanStd ? 2 * d.f : d.f;
+        Tensor result = Tensor::FromSemanticArray(output, {d.n, width});
+        input_shape_ = shape;
+        has_forward_ = true;
+        return result;
+    } catch (const af::exception& e) {
+        ThrowPoolingDeviceError("SequencePoolLayer::Forward", e);
+    }
+}
+
+Tensor SequencePoolLayer::Backward(const Tensor& grad_output) {
+    if (!has_forward_) {
+        throw std::logic_error("SequencePoolLayer::Backward requires a successful Forward call");
+    }
+    const SequencePoolDims d = SequencePoolDimsOf(input_shape_, axis_);
+    const size_t width = statistic_ == SequencePoolStatistic::MeanStd ? 2 * d.f : d.f;
+    if (grad_output.GetDataType() != DataType::Float32 || grad_output.Shape() != std::vector<size_t>{d.n, width}) {
+        throw std::invalid_argument("SequencePool backward needs a Float32 [" + std::to_string(d.n) + ", " +
+                                    std::to_string(width) + "] gradient");
+    }
+    const dim_t dn = static_cast<dim_t>(d.n), dt = static_cast<dim_t>(d.t), df = static_cast<dim_t>(d.f);
+    const unsigned steps = static_cast<unsigned>(d.t);
+    try {
+        const af::array g = TensorToAf(grad_output);  // [N, width]
+        af::array count, valid;
+        SequencePoolMasks(lengths_.get(), d, count, valid);
+        af::array grad_input;
+        if (statistic_ == SequencePoolStatistic::Max) {
+            const af::array upstream = af::moddims(g, dn, 1, df);
+            const af::array at = af::moddims(TensorToAf(argmax_), dn, 1, df);
+            const af::array step = af::range(af::dim4(dn, dt, df), 1, s32);
+            af::array hit = step == af::tile(at, 1, steps);
+            if (lengths_) hit = hit && valid;  // a row with no step takes none
+            grad_input = af::select(hit, af::tile(upstream, 1, steps), 0.0f);
+        } else {
+            const af::array g_mean = af::moddims(g(af::span, af::seq(0, static_cast<double>(df - 1))), dn, 1, df);
+            grad_input = af::tile(g_mean / count, 1, steps);
+            if (lengths_) grad_input = af::select(valid, grad_input, 0.0f);
+            if (statistic_ == SequencePoolStatistic::MeanStd) {
+                // d std / d x_t = (x_t - mean) / (count * std): the mean's own
+                // part cancels (the centred steps sum to 0), and the centred
+                // values are 0 at the pads.
+                const af::array g_std =
+                    af::moddims(g(af::span, af::seq(static_cast<double>(df), static_cast<double>(2 * df - 1))), dn,
+                                1, df);
+                const af::array deviation = af::moddims(TensorToAf(std_), dn, 1, df);
+                grad_input = grad_input + af::tile(g_std / (count * deviation), 1, steps) * TensorToAf(centred_);
+            }
+        }
+        if (axis_ == SequenceTimeAxis::TimeFirst) grad_input = af::reorder(grad_input, 1, 2, 0);  // [T,F,N]
+        grad_input.eval();
+        return Tensor::FromSemanticArray(grad_input, input_shape_);
+    } catch (const af::exception& e) {
+        ThrowPoolingDeviceError("SequencePoolLayer::Backward", e);
+    }
+}
+
 } // namespace cyxwiz

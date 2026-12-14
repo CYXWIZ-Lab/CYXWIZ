@@ -580,6 +580,34 @@ Parameter-free SequentialModel adapter for GlobalMaxPool2DLayer: [H,W,C,N] in, [
 
 - `std::string GetName() const override`: Get module name for debugging.
 
+## SequencePoolModule
+
+`class cyxwiz::SequencePoolModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
+
+Parameter-free SequentialModel adapter for SequencePoolLayer: pools a sequence over time into [N,F] rows ([N,2F] for MeanStd), each row over its own steps when the batch's lengths are given before the Forward (one-shot, as the recurrent modules: no other forward inherits them; null: every step is real). Batch-first [N,T,F] (audio frames, token vectors, a recurrent or attention layer's steps) or time-first [T,F,N] (a 1-D convolution's [L,C,N]).
+
+- `explicit SequencePoolModule(SequencePoolStatistic statistic, SequenceTimeAxis axis = SequenceTimeAxis::BatchFirst, float std_epsilon = 1e-5f)`
+
+- `Tensor Forward(const Tensor& input) override`: Forward pass.
+
+  Parameters:
+
+  - `input`: Input tensor
+
+  Returns: Output tensor
+
+- `Tensor Backward(const Tensor& grad_output) override`: Backward pass.
+
+  Parameters:
+
+  - `grad_output`: Gradient from next layer
+
+  Returns: Gradient w.r.t input
+
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`
+
+- `std::string GetName() const override`: Get module name for debugging.
+
 ## AdaptiveAvgPool2DModule
 
 `class cyxwiz::AdaptiveAvgPool2DModule : public cyxwiz::Module`

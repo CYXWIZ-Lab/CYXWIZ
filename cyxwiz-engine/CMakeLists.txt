@@ -6285,6 +6285,43 @@ set_target_properties(test_computation_truth_attention_padding PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Test: pooling over time that reads each row's length (TOFIX251 251.10a) =====
+# SequencePoolLayer / SequencePoolModule (cyxwiz/layers/pooling.h) behind Global
+# Avg Pool (mean, mean and std) and Global Max Pool on padded sequences, against
+# PyTorch's masked mean / max / std (reference/generate_sequence_pool_fixtures.py).
+set(CYXWIZ_SEQUENCE_POOL_PYTORCH_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/sequence_pool_pytorch.json"
+)
+add_executable(test_computation_truth_sequence_pool
+    tests/computation_truth/test_computation_truth_sequence_pool.cpp
+)
+target_include_directories(test_computation_truth_sequence_pool PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+)
+target_link_libraries(test_computation_truth_sequence_pool PRIVATE
+    nlohmann_json::nlohmann_json
+    cyxwiz-backend
+)
+target_compile_definitions(test_computation_truth_sequence_pool PRIVATE
+    CYXWIZ_SEQUENCE_POOL_FIXTURE="${CYXWIZ_SEQUENCE_POOL_PYTORCH_FIXTURE}"
+)
+add_custom_target(copy_test_computation_truth_sequence_pool_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_sequence_pool>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_SEQUENCE_POOL_PYTORCH_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_sequence_pool>/computation_truth_fixtures/sequence_pool_pytorch.json"
+    SOURCES "${CYXWIZ_SEQUENCE_POOL_PYTORCH_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_sequence_pool copy_test_computation_truth_sequence_pool_fixture)
+if(WIN32)
+    target_compile_definitions(test_computation_truth_sequence_pool PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_computation_truth_sequence_pool PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # ===== Test: LSTM / GRU modules against PyTorch (TOFIX140 recurrent on the device) =====
 set(CYXWIZ_RECURRENT_PYTORCH_FIXTURE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/recurrent_pytorch.json"
@@ -9129,6 +9166,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_recurrent_states
     test_computation_truth_recurrent_dropout
     test_computation_truth_attention_padding
+    test_computation_truth_sequence_pool
     test_computation_truth_roc_pr
     test_computation_truth_signal
     test_computation_truth_spatial_layers

@@ -4,10 +4,13 @@
 
 #include "cyxwiz/api_export.h"
 #include "cyxwiz/layers/layer_base.h"
+#include "cyxwiz/sequence_lengths.h"
 #include "cyxwiz/tensor.h"
 
 #include <map>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace cyxwiz {
 
@@ -125,6 +128,68 @@ public:
 private:
     int out_h_;
     int out_w_;
+    bool has_forward_ = false;
+};
+
+// ============================================================================
+// SequencePool Layer - pooling over time that reads each row's length
+// ============================================================================
+
+// What a SequencePoolLayer gives per row and feature, over the row's steps.
+enum class SequencePoolStatistic {
+    Mean,     // [N,F]: the mean
+    Max,      // [N,F]: the maximum; the gradient goes to the first step holding it
+    MeanStd,  // [N,2F]: the means, then the standard deviations (statistics pooling, x-vector)
+};
+
+// Where the time axis is in the input.
+enum class SequenceTimeAxis {
+    BatchFirst,  // [N,T,F]: audio frames, token vectors, a recurrent or attention layer's steps
+    TimeFirst,   // [T,F,N]: a 1-D convolution's [L,C,N]
+};
+
+// Pools each row of a padded batch over its own steps only; without lengths
+// every step is real. With lengths (SetSequenceLengths, kept for the next
+// Forward and its Backward) row b reads steps 0 .. lengths[b] - 1. Mean: the
+// sum of its steps divided by lengths[b]. Max: the largest of its steps (a
+// padded step never wins, whatever it holds); the gradient goes to the first
+// step holding it, as torch.max(dim). Std: the population std over its steps
+// with the epsilon inside the root, sqrt(sum((x - mean)^2) / lengths[b] +
+// std_epsilon), as BatchNorm and LayerNorm; a one-step row gives
+// sqrt(std_epsilon) and a gradient of 0. The padded steps are never read (NaN
+// or Inf there change nothing) and get a gradient of exactly 0. A row whose
+// length is 0 pools to 0 with no gradient (the batchers never give one). A
+// batch whose lengths are all T gives what it gives without lengths, bit for
+// bit. Output [N,F] rows ([N,2F] for MeanStd: the means, then the stds).
+class CYXWIZ_API SequencePoolLayer : public Layer {
+public:
+    explicit SequencePoolLayer(SequencePoolStatistic statistic,
+                               SequenceTimeAxis axis = SequenceTimeAxis::BatchFirst,
+                               float std_epsilon = 1e-5f);
+
+    // Lengths for the next Forward (and its Backward); null: every step is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    std::map<std::string, Tensor> GetParameters() override { return {}; }
+    void SetParameters(const std::map<std::string, Tensor>&) override {}
+    std::string GetName() const override;
+
+    SequencePoolStatistic Statistic() const { return statistic_; }
+    SequenceTimeAxis Axis() const { return axis_; }
+    float StdEpsilon() const { return std_epsilon_; }
+
+private:
+    SequencePoolStatistic statistic_;
+    SequenceTimeAxis axis_;
+    float std_epsilon_;
+    std::shared_ptr<const SequenceLengths> lengths_;
+    // What the last Forward kept for its Backward (the lengths above too).
+    std::vector<size_t> input_shape_;
+    Tensor centred_;  // [N,T,F]: x - mean at the valid steps, 0 at the pads (MeanStd)
+    Tensor std_;      // [N,F] (MeanStd)
+    Tensor argmax_;   // [N,F] int32: the step holding the maximum (Max)
     bool has_forward_ = false;
 };
 

@@ -415,6 +415,21 @@ std::string GlobalMaxPool2DModule::GetName() const {
     return "GlobalMaxPool2D";
 }
 
+SequencePoolModule::SequencePoolModule(SequencePoolStatistic statistic, SequenceTimeAxis axis, float std_epsilon)
+    : layer_(std::make_unique<SequencePoolLayer>(statistic, axis, std_epsilon)) {}
+
+// The lengths given for this Forward (none: every step is real); the layer
+// keeps them for the Backward.
+Tensor SequencePoolModule::Forward(const Tensor& input) {
+    layer_->SetSequenceLengths(std::move(lengths_));
+    lengths_.reset();
+    return layer_->Forward(input);
+}
+
+Tensor SequencePoolModule::Backward(const Tensor& grad_output) {
+    return layer_->Backward(grad_output);
+}
+
 AdaptiveAvgPool2DModule::AdaptiveAvgPool2DModule(int out_h, int out_w)
     : layer_(std::make_unique<AdaptiveAvgPool2DLayer>(out_h, out_w)),
       out_h_(out_h),
