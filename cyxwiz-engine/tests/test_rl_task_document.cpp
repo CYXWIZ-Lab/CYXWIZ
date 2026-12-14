@@ -294,8 +294,9 @@ void CheckProblems() {
 }
 
 // The shipped hopper's task as CyxSim's plugin writes it for the nodes (its test_mujoco_environments
-// keeps this text as out/graph_task/hopper.document.json): the two sides are tested on one document.
-// When CyxSim's writer changes, copy the new text here.
+// keeps this text as out/graph_task/hopper.document.json and pins it as kCyxSimHopper), and the same
+// task as the Engine writes it (kEngineHopper, which CyxSim's test reads): the two sides are tested on
+// each other's text. When a writer changes, its test fails with the new text: copy it to both tests.
 const char* const kCyxSimHopper =
     R"hop({"format":1,"model":"builtin:hopper.xml","about":{"id":"Hopper-v5","name":"Hopper")hop"
     R"hop(,"description":"Make a one-legged robot hop forward: forward speed plus a reward for staying up, minus a control cost.","category":"Locomotion"})hop"
@@ -306,6 +307,25 @@ const char* const kCyxSimHopper =
     R"hop(,"min":0.0},{"key":"ctrl_cost_weight","label":"Control cost weight","value":0.001,"description":"Cost per unit of squared action")hop"
     R"hop(,"min":0.0},{"key":"healthy_reward","label":"Healthy reward","value":1.0,"description":"Reward for each step that does not end the episode")hop"
     R"hop(,"min":0.0}],"observations":[{"kind":"joint_positions","name":"joint_positions","params":{"except":["rootx"]}},{"kind":"joint_velocities")hop"
+    R"hop(,"name":"joint_velocities","params":{"clip":10.0}}],"rewards":[{"kind":"joint_travel_speed","name":"forward","params":{"joint":"rootx")hop"
+    R"hop(,"weight":{"setting":"forward_reward_weight","times":1.0}}},{"kind":"alive","name":"healthy","params":{"weight":{"setting":"healthy_reward")hop"
+    R"hop(,"times":1.0}}},{"kind":"control_cost","name":"control","params":{"weight":{"setting":"ctrl_cost_weight","times":-1.0}}}])hop"
+    R"hop(,"ends":[{"kind":"state_outside","name":"state_out_of_range","params":{"except":["rootx","rootz"],"high":100.0,"low":-100.0}},{"kind":"joint_outside")hop"
+    R"hop(,"name":"too_low","params":{"joint":"rootz","low":0.7}},{"kind":"joint_outside","name":"leaning","params":{"high":0.2,"joint":"rooty","low":-0.2}}])hop"
+    R"hop(,"start":[{"kind":"joint_position_noise","name":"joint_position_noise","params":{"distribution":"uniform","scale":{"setting":"reset_noise_scale")hop"
+    R"hop(,"times":1.0}}},{"kind":"joint_velocity_noise","name":"joint_velocity_noise","params":{"distribution":"uniform","scale":{"setting":"reset_noise_scale")hop"
+    R"hop(,"times":1.0}}}],"actions":[]})hop";
+
+const char* const kEngineHopper =
+    R"hop({"format":1,"model":"builtin:hopper.xml","fields":{"frame_skip":{"setting":"frame_skip","times":1.0},"max_episode_steps":1000.0})hop"
+    R"hop(,"settings":[{"key":"frame_skip","label":"Frame skip","value":4.0,"description":"Model steps in one environment step","min":1.0,"max":1000.0)hop"
+    R"hop(,"integer":true},{"key":"reset_noise_scale","label":"Start noise","value":0.005)hop"
+    R"hop(,"description":"How far the start state is set at random from the model's rest state","min":0.0},{"key":"forward_reward_weight")hop"
+    R"hop(,"label":"Forward reward weight","value":1.0,"description":"Reward per metre a second of forward speed","min":0.0},{"key":"ctrl_cost_weight")hop"
+    R"hop(,"label":"Control cost weight","value":0.001,"description":"Cost per unit of squared action","min":0.0},{"key":"healthy_reward")hop"
+    R"hop(,"label":"Healthy reward","value":1.0,"description":"Reward for each step that does not end the episode","min":0.0}],"about":{"id":"Hopper-v5")hop"
+    R"hop(,"name":"Hopper","description":"Make a one-legged robot hop forward: forward speed plus a reward for staying up, minus a control cost.")hop"
+    R"hop(,"category":"Locomotion"},"observations":[{"kind":"joint_positions","name":"joint_positions","params":{"except":["rootx"]}},{"kind":"joint_velocities")hop"
     R"hop(,"name":"joint_velocities","params":{"clip":10.0}}],"rewards":[{"kind":"joint_travel_speed","name":"forward","params":{"joint":"rootx")hop"
     R"hop(,"weight":{"setting":"forward_reward_weight","times":1.0}}},{"kind":"alive","name":"healthy","params":{"weight":{"setting":"healthy_reward")hop"
     R"hop(,"times":1.0}}},{"kind":"control_cost","name":"control","params":{"weight":{"setting":"ctrl_cost_weight","times":-1.0}}}])hop"
@@ -335,9 +355,13 @@ void CheckCyxSimDocument() {
         Check(except && *except == TaskValue::Texts({"rootx", "rootz"}), "a list of names reads as names");
     }
     Check(FindTaskProblem(document).message.empty(), "and the Engine finds nothing wrong with it");
-    // Written back by the Engine it is the same text: what the nodes hand the plugin is what the
-    // plugin wrote for them
-    Check(WriteTaskDocument(document) == kCyxSimHopper, "the Engine writes it back as it was:\n" + WriteTaskDocument(document));
+    // Written by the Engine it is the same task in the Engine's own order of keys (a whole number
+    // keeps its ".0"); read again it is written the same
+    const std::string written = WriteTaskDocument(document);
+    Check(written == kEngineHopper, "the Engine writes it as the text CyxSim's test reads:\n" + written);
+    TaskDocument again;
+    Check(ReadTaskDocument(written, again, error) && WriteTaskDocument(again) == written,
+          "and what the Engine wrote reads back as the same task: " + error);
 }
 
 }  // namespace

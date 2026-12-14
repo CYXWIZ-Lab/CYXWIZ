@@ -41,6 +41,12 @@ graph (choose the hidden width and the activation when you insert it).
 | **Value Head** | Ends the value layers: adds the one-output layer (the expected return). |
 | **PPO** | The training settings (below). **Tuned for <environment>** loads tuned values for CartPole-v1, InvertedPendulum-v5 and HalfCheetah-v5 (RL Zoo's, or the Engine's tested ones; hover for the source). |
 
+The Environment node also has five task pins (Observations, Rewards, Ends,
+Start, Actions). They are for an environment that takes its task from the
+graph, which a plugin can offer: the task is then five nodes of terms wired
+into those pins. See [Build a task from nodes](rl_task_nodes.md). Every other
+environment has its own task and ignores the pins.
+
 The networks start as SB3's do: orthogonal weights with gain sqrt 2, the
 policy's output layer 0.01, the value's 1, biases zero.
 
@@ -595,7 +601,10 @@ return over the second half of the run, as described above.
   humanoids, ...) load and run in the [MuJoCo Viewport](mujoco_viewport.md),
   but have no task: nothing says what the policy observes, what earns reward
   and when an episode ends.
-- Building a task from the MuJoCo Plant, Observation Filter and Reward
-  Function nodes, or writing one in Python, for these learners. Meanwhile you
+- Building a task for the Simulation (MuJoCo) add-on's models from nodes
+  (the add-on does not offer an environment that takes its task from the
+  graph; see [Build a task from nodes](rl_task_nodes.md) for plugins that
+  do), from the MuJoCo Plant, Observation Filter and Reward Function nodes,
+  or writing one in Python, for these learners. Meanwhile you
   can train such a model from a script: see
   [Your own task in Python](rl_environments.md#your-own-task-in-python).

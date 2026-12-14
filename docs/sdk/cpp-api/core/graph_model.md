@@ -812,6 +812,21 @@ Node types for ML model building.
 **Appended Cyx blocks**
 
 - `CyxTransformerDecoder`: TransformerDecoder whose block can run `repeat` times with one set of weights.
+
+**Other members**
+
+- `TaskObservations`: what the policy observes
+
+  ===== Appended task nodes ===== A task put together in the graph: each holds a list of terms and feeds one of the Environment node's task pins. What a term means is the plugin's (ITaskProvider); the Engine keeps the terms and hands them over.
+
+- `TaskRewards`: what a step's reward is the sum of
+
+- `TaskEnds`: what ends an episode
+
+- `TaskStart`: how an episode starts
+
+- `TaskActions`: how the policy's actions reach the motors
+
 - `Unknown`: Special sentinel value.
 
 ## PinType
@@ -827,6 +842,7 @@ Attribute for node pins (inputs/outputs)
 - `Optimizer`: Optimizer state.
 - `Dataset`: Dataset handle reference.
 - `Environment`: Environment copies (RL Environment -> PPO)
+- `Task`: A task node's terms (Observations, Rewards ... -> RL Environment)
 
 ## NodePin
 
@@ -946,6 +962,7 @@ Subgraph data for encapsulated node groups.
 
 In `gui`:
 
+- `int TaskNodeGroup(NodeType type)`: The task nodes, in the order of the Environment node's task pins (and of the task document's groups); -1: not a task node.
 - `bool IsDecoderBlockNode(NodeType type)`: The decoder-only transformer block nodes: Transformer Decoder and Cyx Transformer Decoder (the same block plus repeat and step_signal).
 - `const char* PinTypeName(PinType type)`: What a pin carries, in words: the canvas pin tooltip, the Info panel and the Nodes panel's tooltip say the same thing.
 - `bool IsGeneratedDenseName(const std::string& name)`

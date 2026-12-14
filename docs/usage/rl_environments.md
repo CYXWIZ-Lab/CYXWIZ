@@ -10,6 +10,11 @@ Training a policy from the graph: see [Training a policy](rl_training.md)
 (Environment, Policy Head, Value Head and PPO nodes). This page covers the
 environments themselves and how to use them from Python.
 
+A plugin can also offer an environment whose task is put together in the
+graph, from Observations, Rewards, Ends, Start and Actions nodes: see
+[Build a task from nodes](rl_task_nodes.md). Plugin authors: `ITaskProvider`
+in the plugin API reference.
+
 ## Built in: CartPole-v1
 
 The Engine itself offers Gymnasium's classic-control **CartPole-v1**, with no
