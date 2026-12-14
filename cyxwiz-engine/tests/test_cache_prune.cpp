@@ -111,7 +111,8 @@ int main() {
     // A set a run reads, itself over the size, and a newer one: neither goes,
     // and the manifest stays.
     Make(audio / "set5.arrow", 1500, 0);
-    fs::last_write_time(audio / "set4.arrow", fs::file_time_type::clock::now() - std::chrono::hours(2));
+    std::error_code touched;  // set4 is gone when the rule above is broken: the checks below say so
+    fs::last_write_time(audio / "set4.arrow", fs::file_time_type::clock::now() - std::chrono::hours(2), touched);
     HoldCacheFile(audio / "set4.arrow");
     const auto held = PruneNamedCacheFolder(audio_cache, 1000, 30);
     ReleaseCacheFile(audio / "set4.arrow");

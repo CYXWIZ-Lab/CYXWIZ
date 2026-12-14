@@ -460,11 +460,18 @@ void TestStop(const fs::path& root) {
     cyxwiz::SetProjectCacheRoot(root / "project_stop");
     const fs::path cache = root / "project_stop" / "cache" / "audio";
     size_t calls = 0, last_done = 0;
+    // While the set is written, its own path holds nothing: a reader never
+    // opens a part-written set (it goes to a temporary file, renamed at the end).
+    const fs::path final_path =
+        cyxwiz::PreparedAudioSetPath(cyxwiz::PreparedAudioSetKey(entry, SpecOf(entry, Mel()), cyxwiz::PreparedAudioDeviceId()));
+    bool aside = false;
     const auto stopped = cyxwiz::PrepareAudioSet(entry, SpecOf(entry, Mel()), 0, [&](size_t done, size_t) {
         ++calls;
         last_done = done;
+        aside = !fs::exists(final_path) && FilesIn(cache, ".tmp.") == 1;
         return false;
     });
+    Check(aside, "while it is written the set's own path holds nothing; a temporary file beside it does");
     Check(!stopped.set && stopped.error == "stopped" && calls == 1 && last_done < 300,
           "the call ends at the first chunk (" + std::to_string(last_done) + " of 300)");
     Check(FilesIn(cache, ".arrow") == 0, "and leaves no file (" + std::to_string(FilesIn(cache, ".arrow")) + ")");
