@@ -32,6 +32,10 @@ public:
                   std::shared_ptr<void> library_lease);
     void RemoveByPlugin(const std::string& plugin_id);
 
+    // The calls below reach the plugin on the calling thread: the Engine makes
+    // them from its main thread only (ITaskProvider's contract), never from a
+    // training thread.
+
     // What the plugin's tasks are made of. False: the plugin offers none.
     bool Find(const std::string& plugin_id, PluginTaskDescription& out) const;
     size_t GetCount() const;

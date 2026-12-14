@@ -411,6 +411,19 @@ bool CheckFolder(const fs::path& folder, const std::vector<fs::path>& files) {
         ++environments;
         ok = CheckEnvironment(environment) && ok;
     }
+    // A plugin that offers task terms needs an environment that runs the task the graph puts together
+    if (cyxwiz::plugin::PluginTaskDescription described;
+        cyxwiz::plugin::PluginTaskRegistry::Instance().Find(manifest.id, described)) {
+        const auto& listed = cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Environments();
+        const bool takes_a_task = std::any_of(listed.begin(), listed.end(), [&](const auto& environment) {
+            return environment.plugin_id == manifest.id && !environment.info.task_setting.empty();
+        });
+        if (!takes_a_task) {
+            std::cout << "  FAIL the plugin offers task terms (ITaskProvider), but none of its environments takes a task "
+                         "(PluginEnvironmentInfo::task_setting)\n";
+            ok = false;
+        }
+    }
     if (const auto* loaded = manager.GetLoadedPlugin(manifest.id)) {
         for (const auto& reason : loaded->skipped_nodes) {
             std::cout << "  FAIL not added: " << reason << "\n";

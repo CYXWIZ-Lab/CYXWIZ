@@ -123,8 +123,9 @@ struct PluginEnvironmentInfo {
     // document; the Engine fills it from the task nodes wired into the
     // Environment node and never draws it as a field. As GetEnvironments
     // lists such an environment it has no task yet, so its sizes may be 0;
-    // DescribeEnvironment with the task gives them. Empty: an ordinary
-    // environment.
+    // DescribeEnvironment with the task gives them. The key need not be in
+    // `settings` (it is never drawn), and no other setting may use it. Empty:
+    // an ordinary environment.
     std::string task_setting{};
 };
 

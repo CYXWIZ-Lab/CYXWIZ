@@ -52,8 +52,10 @@ PluginTaskCheck CopyCheck(const PluginTaskCheck& in) {
         PluginTaskParts copied;
         copied.kind = Own(parts.kind);
         for (const auto& name : parts.names) copied.names.push_back(Own(name));
+        copied.note = Own(parts.note);
         out.parts.push_back(std::move(copied));
     }
+    out.advice = Own(in.advice);
     return out;
 }
 
@@ -69,6 +71,9 @@ bool CallPlugin(const std::string& plugin_id, const char* operation, Call&& call
         } catch (const std::exception& ex) {
             threw = true;
             thrown = ex.what();
+        } catch (...) {
+            threw = true;
+            thrown = "it threw something that is not a std::exception";
         }
     });
     if (!result.success) {
@@ -185,11 +190,13 @@ std::vector<PluginTaskModel> PluginTaskRegistry::Models(const std::string& plugi
 
 bool PluginTaskRegistry::Check(const std::string& plugin_id, const std::string& task, PluginTaskCheck& out,
                                std::string& error) const {
+    out = PluginTaskCheck{};  // nothing of an earlier check stays when this one fails
     ITaskProvider* provider = nullptr;
     std::shared_ptr<void> lease;
     if (!Provider(plugin_id, provider, lease, error)) return false;
     std::string problem;
     if (!CallPlugin(plugin_id, "CheckTask", [&]() { out = CopyCheck(provider->CheckTask(task)); }, problem)) {
+        out = PluginTaskCheck{};
         error = "The plugin " + plugin_id + " failed to check the task: " + problem;
         return false;
     }

@@ -41,6 +41,18 @@
 // is the plugin's own: words (text under keys it chooses) that ReadTaskFile
 // gives with a task; the Engine keeps them with the graph and hands them
 // back unchanged, and leaves the key out when there are none.
+//
+// Text is UTF-8 everywhere in this interface: the document, a model's
+// reference and label, a part's name, a message, and the path of a task file
+// (make a path of it with std::filesystem::path(std::u8string(...)), not with
+// the PC's code page). What the Engine cannot write as UTF-8 reaches the
+// plugin as the replacement character.
+//
+// Threads. The Engine calls every ITaskProvider function from its main
+// thread, one call at a time, and may call them while a training run steps
+// the plugin's environments on other threads: what the two share is the
+// plugin's to guard. The environment's own functions take the task as its
+// setting and follow IEnvironmentProvider's rules.
 
 #include "i_environment_provider.h"
 
@@ -117,6 +129,9 @@ struct PluginTaskModel {
 struct PluginTaskParts {
     std::string kind;
     std::vector<std::string> names;
+    // Where the names come from, shown under the picker ("From the model's
+    // bodies."); empty: nothing is shown.
+    std::string note{};
 };
 
 // What the Engine shows for one term: on its node's row and in Properties.
@@ -134,7 +149,9 @@ struct PluginTaskCheck {
     // body 'trunk2'.").
     std::string message;
     // The term at fault, so the Engine can show it: its group
-    // (PluginTaskGroup), its place in the group's list, and the parameter.
+    // (PluginTaskGroup), its place in the group's list, and the parameter
+    // (a PluginTaskParameter::key; "name" or "kind" when it is the term's
+    // name or kind; empty: the whole term).
     // -1 and empty when the fault is not one term's (the model did not load).
     int group = -1;
     int term = -1;
@@ -147,6 +164,9 @@ struct PluginTaskCheck {
     std::vector<std::string> group_notes{};
     // The names the parameters can pick from, read from the task's model.
     std::vector<PluginTaskParts> parts{};
+    // Not fits: one more line under the message, on how to put it right ("A
+    // term names a joint by the name it has in the model file."); optional.
+    std::string advice{};
 };
 
 class ITaskProvider {

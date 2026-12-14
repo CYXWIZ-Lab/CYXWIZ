@@ -18,6 +18,11 @@ constexpr const char* kGroupLabels[kTaskGroupCount] = {"Observations", "Rewards"
 // One term of a group, for a message ("Reward 'forward'")
 constexpr const char* kGroupTerm[kTaskGroupCount] = {"Observation", "Reward", "End", "Start term", "Action term"};
 
+// The JSON as text. Never throws: bytes that are not UTF-8 (a name typed in another encoding, a
+// path a plugin gave in the PC's code page) are written as the replacement character, and the
+// plugin's check then says what it cannot find.
+std::string Text(const Json& json) { return json.dump(-1, ' ', false, Json::error_handler_t::replace); }
+
 Json ValueJson(const TaskValue& value) {
     switch (value.kind) {
         case TaskValue::Kind::Number: return value.number;
@@ -63,8 +68,13 @@ bool ReadValue(const Json& json, TaskValue& value) {
 
 Json ValuesJson(const TaskValues& values) {
     Json out = Json::object();
-    for (const auto& [key, value] : values)
-        if (value.kind != TaskValue::Kind::None) out[key] = ValueJson(value);
+    for (const auto& [key, value] : values) {
+        // A parameter the user left empty is not written: an emptied list is as empty as no value
+        const bool empty = value.kind == TaskValue::Kind::None ||
+                           (value.kind == TaskValue::Kind::Numbers && value.numbers.empty()) ||
+                           (value.kind == TaskValue::Kind::Texts && value.texts.empty());
+        if (!empty) out[key] = ValueJson(value);
+    }
     return out;
 }
 
@@ -242,7 +252,7 @@ void TaskTerm::Erase(const std::string& key) {
     params.erase(std::remove_if(params.begin(), params.end(), [&](const auto& p) { return p.first == key; }), params.end());
 }
 
-std::string WriteTaskTerms(const std::vector<TaskTerm>& terms) { return TermsJson(terms).dump(); }
+std::string WriteTaskTerms(const std::vector<TaskTerm>& terms) { return Text(TermsJson(terms)); }
 
 bool ReadTaskTerms(const std::string& text, std::vector<TaskTerm>& terms, std::string& error) {
     terms.clear();
@@ -251,7 +261,7 @@ bool ReadTaskTerms(const std::string& text, std::vector<TaskTerm>& terms, std::s
     return Parse(text, json, "The node's terms", error) && ReadTermsJson(json, terms, "The node's terms", error);
 }
 
-std::string WriteTaskSettings(const std::vector<TaskSetting>& settings) { return SettingsJson(settings).dump(); }
+std::string WriteTaskSettings(const std::vector<TaskSetting>& settings) { return Text(SettingsJson(settings)); }
 
 bool ReadTaskSettings(const std::string& text, std::vector<TaskSetting>& settings, std::string& error) {
     settings.clear();
@@ -260,7 +270,7 @@ bool ReadTaskSettings(const std::string& text, std::vector<TaskSetting>& setting
     return Parse(text, json, "The task settings", error) && ReadSettingsJson(json, settings, error);
 }
 
-std::string WriteTaskFields(const TaskValues& fields) { return ValuesJson(fields).dump(); }
+std::string WriteTaskFields(const TaskValues& fields) { return Text(ValuesJson(fields)); }
 
 bool ReadTaskFields(const std::string& text, TaskValues& fields, std::string& error) {
     fields.clear();
@@ -287,7 +297,7 @@ void ReadWordsJson(const Json& json, TaskWords& words) {
 
 }  // namespace
 
-std::string WriteTaskWords(const TaskWords& words) { return words.empty() ? std::string() : WordsJson(words).dump(); }
+std::string WriteTaskWords(const TaskWords& words) { return words.empty() ? std::string() : Text(WordsJson(words)); }
 
 bool ReadTaskWords(const std::string& text, TaskWords& words, std::string& error) {
     words.clear();
@@ -305,7 +315,7 @@ std::string WriteTaskDocument(const TaskDocument& document) {
                 {"settings", SettingsJson(document.settings)}};
     if (!document.about.empty()) out["about"] = WordsJson(document.about);
     for (int g = 0; g < kTaskGroupCount; ++g) out[kGroupKeys[g]] = TermsJson(document.groups[static_cast<size_t>(g)]);
-    return out.dump();
+    return Text(out);
 }
 
 bool ReadTaskDocument(const std::string& text, TaskDocument& document, std::string& error) {
