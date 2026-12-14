@@ -362,8 +362,17 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
                            " s clips: " + std::to_string(frames) + " frames.";
     }
     rows.push_back({"Gives", gives});
-    rows.push_back({"Runs on", "The run's training device (CUDA, OpenCL or the ArrayFire CPU), each clip alone, on "
-                               "every batch."});
+    // Where the prepared audio set computes them (prepared_audio_set.h):
+    // once, or per batch from the whole recordings for a Random window or a
+    // waveform augmentation.
+    std::string when = "once when training starts, kept in the project's prepared audio set (on every batch with "
+                       "Random (Train) or an Audio Augmentation)";
+    if (same_node)
+        when = compiled->audio_preprocessing.clip_mode == AudioClipMode::Random ||
+                       compiled->audio_preprocessing.has_augmentation
+                   ? "on every batch, from the recordings kept whole in the project's prepared audio set"
+                   : "once when training starts, kept in the project's prepared audio set";
+    rows.push_back({"Runs on", "The run's training device (CUDA, OpenCL or the ArrayFire CPU), each clip alone, " + when + "."});
     rows.push_back({"Runs in", std::string(runs_in) + ". Not in a pipeline run or a code export (the exported model "
                                                       "reads the features)."});
     // "Matches": the oracle the features are tested against ("Checked

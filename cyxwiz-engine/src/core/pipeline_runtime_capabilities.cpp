@@ -1500,11 +1500,14 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         {gui::NodeType::QualityAnalyzer, PipelineTrainingSupportRole::Preprocessing,
          "its cached analysis is judged at compile time; the image batcher leaves the rejected files out"},
         {gui::NodeType::Spectrogram, PipelineTrainingSupportRole::Preprocessing,
-         "the audio batcher computes it for every batch of clips on the training device, in Train, Run Test and Local Debug"},
+         "the prepared audio set computes it once on the training device (the audio batcher per batch for a Random window or "
+         "an augmentation), read in Train, Run Test and Local Debug"},
         {gui::NodeType::MelSpectrogram, PipelineTrainingSupportRole::Preprocessing,
-         "the audio batcher computes it for every batch of clips on the training device, in Train, Run Test and Local Debug"},
+         "the prepared audio set computes it once on the training device (the audio batcher per batch for a Random window or "
+         "an augmentation), read in Train, Run Test and Local Debug"},
         {gui::NodeType::MFCC, PipelineTrainingSupportRole::Preprocessing,
-         "the audio batcher computes it for every batch of clips on the training device, in Train, Run Test and Local Debug"},
+         "the prepared audio set computes it once on the training device (the audio batcher per batch for a Random window or "
+         "an augmentation), read in Train, Run Test and Local Debug"},
         {gui::NodeType::DataInput, PipelineTrainingSupportRole::DataSource,
          "compiled as the configured project dataset source for training"},
 

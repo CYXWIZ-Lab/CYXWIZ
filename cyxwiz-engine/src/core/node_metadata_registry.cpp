@@ -4822,8 +4822,9 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
     RegisterNode({NodeType::Spectrogram, NodeCategory::Audio, "Spectrogram", ICON_FA_CHART_AREA,
         {"spectrogram", "stft", "audio", "frequency"}, 0, false,
         "The frequencies of every clip over time: a short-time Fourier transform, its power or magnitude, in dB by "
-        "default. Computed on the training device as torchaudio computes it, in Train, Run Test and Local Debug; a "
-        "pipeline run does not compute it. The model reads [frames, n_fft / 2 + 1] per clip"
+        "default. Computed on the training device as torchaudio computes it, once when training starts into the "
+        "project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation), and read by Train, "
+        "Run Test and Local Debug; a pipeline run does not compute it. The model reads [frames, n_fft / 2 + 1] per clip"
         "; each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
         "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
@@ -4834,8 +4835,9 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
     RegisterNode({NodeType::MelSpectrogram, NodeCategory::Audio, "Mel Spectrogram", ICON_FA_CHART_AREA,
         {"mel", "spectrogram", "audio", "speech"}, 0, false,
         "Every clip's spectrogram summed into mel bands, which are narrow at low frequencies and wide at high ones as "
-        "hearing is, in dB by default. Computed on the training device as torchaudio computes it, in Train, Run Test "
-        "and Local Debug; a pipeline run does not compute it. The model reads [frames, n_mels] per clip"
+        "hearing is, in dB by default. Computed on the training device as torchaudio computes it, once when training "
+        "starts into the project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation), "
+        "and read by Train, Run Test and Local Debug; a pipeline run does not compute it. The model reads [frames, n_mels] per clip"
         "; each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
         "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
@@ -4846,8 +4848,9 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
     RegisterNode({NodeType::MFCC, NodeCategory::Audio, "MFCC", ICON_FA_WAVE_SQUARE,
         {"mfcc", "cepstral", "audio", "speech"}, 0, false,
         "Every clip's mel-frequency cepstral coefficients: the discrete cosine transform of each frame's mel bands in "
-        "dB, a short description of the sound's shape. Computed on the training device as torchaudio computes them, in "
-        "Train, Run Test and Local Debug; a pipeline run does not compute them. The model reads [frames, n_mfcc] per "
+        "dB, a short description of the sound's shape. Computed on the training device as torchaudio computes them, "
+        "once when training starts into the project's prepared audio set (on every batch with Random (Train) or an "
+        "Audio Augmentation), and read by Train, Run Test and Local Debug; a pipeline run does not compute them. The model reads [frames, n_mfcc] per "
         "clip; each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
         "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},

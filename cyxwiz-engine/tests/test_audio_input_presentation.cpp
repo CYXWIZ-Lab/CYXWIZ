@@ -141,6 +141,13 @@ void TestWhatItDoes() {
     const auto with = view::WhatItDoes(mel, &compiled);
     Check(Has(value(with, "Gives"), "1.0 s clips: 32 frames") && Has(value(with, "Computes"), "to 4000 Hz"),
           "with the compiled graph, the frames and the band edge: " + value(with, "Gives"));
+    Check(Has(value(rows, "Runs on"), "once when training starts") && Has(value(rows, "Runs on"), "Random (Train)") &&
+              Has(value(with, "Runs on"), "once when training starts, kept in the project's prepared audio set") &&
+              !Has(value(with, "Runs on"), "every batch"),
+          "computed once into the prepared audio set: " + value(with, "Runs on"));
+    compiled.audio_preprocessing.clip_mode = cyxwiz::AudioClipMode::Random;
+    Check(Has(value(view::WhatItDoes(mel, &compiled), "Runs on"), "on every batch, from the recordings kept whole"),
+          "a Random window: on every batch from the kept recordings");
     compiled.audio_preprocessing.clip_mode = cyxwiz::AudioClipMode::Whole;
     Check(Has(value(view::WhatItDoes(mel, &compiled), "Gives"), "Whole clips: up to 32 frames"), "whole clips");
 
