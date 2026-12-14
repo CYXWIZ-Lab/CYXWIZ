@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: docs
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 related:
   - index.md
   - first-model-from-a-starter.md
@@ -33,7 +33,8 @@ About 15 minutes.
 2. Double-click the **Data Input**. On **Source**, **File or folder** is the
    `spoken_digits` folder and **Detected** says what it found: class
    folders `0` to `9`. The rows are used as **Audio**, at a sample rate of
-   8,000 per second, each clip cut or padded to 1 second.
+   8,000 per second, each clip cut or padded to 1 second from its start
+   (**Clip length** is **Head**).
 3. Select **OK**. It loads the clips and closes the dialog.
 
 The label of each clip is the name of its folder. To train on your own
@@ -46,7 +47,7 @@ sounds, point the Data Input at a folder of class folders the same way.
 | **Train/Val Split** | 80 / 10 / 10 into training, validation and test clips (the name says Train/Val; it keeps a test part too). |
 | **DataLoader** | Batches of 16, shuffled, up to 60 epochs; it stops early when the validation loss has not improved for 15 checks. |
 | **Mel Spectrogram** | Cuts the clip into overlapping windows of 512 samples, 256 apart, and measures how strong the sound is in 40 pitch bands spaced as the ear hears them, as logarithms: 32 windows of 40 bands. |
-| **Normalize** | Keeps the values as they are here (mean 0, std 1); set it to your data's mean and spread when you change the data. |
+| **Normalize** | Scales each clip by the mean and spread of its own values (**Per clip**); nothing else scales the features. **Per bin, fitted on Train** is the other choice for audio: one mean and spread per band, measured on the training clips and kept with the model. |
 | **Flatten** | Lines up the spectrogram, window after window, into one row of 1,280 values. |
 | **BatchNorm** | Scales each of those values to a common range from batch to batch. Without it this network learns very slowly. |
 | **Dense 256**, **ReLU**, **Dropout 0.3**, **Dense 128**, **ReLU**, **Dropout 0.2** | Two hidden layers, with dropout against learning the 320 training clips by heart. |

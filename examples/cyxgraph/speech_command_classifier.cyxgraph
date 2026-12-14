@@ -44,7 +44,7 @@
       {"id": "data_split", "type": "DataSplit", "name": "Train/Val Split", "pos": [250, 300], "params": {"train_ratio": "0.8", "val_ratio": "0.1", "test_ratio": "0.1"}},
       {"id": "data_loader", "type": "DataLoader", "name": "DataLoader", "pos": [500, 300], "params": {"batch_size": "$batch_size", "epochs": "$epochs", "shuffle": "true", "early_stopping_patience": "15"}},
       {"id": "mel_spec", "type": "MelSpectrogram", "name": "Mel Spectrogram", "pos": [750, 300], "params": {"n_fft": "512", "hop_length": "256", "n_mels": "40", "power": "1", "scale": "log"}},
-      {"id": "normalize", "type": "Normalize", "name": "Normalize", "pos": [1000, 300], "params": {"mean": "0.0", "std": "1.0"}},
+      {"id": "normalize", "type": "Normalize", "name": "Normalize", "pos": [1000, 300], "params": {"statistics": "per_clip"}},
 
       {"id": "flatten", "type": "Flatten", "name": "Flatten", "pos": [1250, 300]},
       {"id": "batchnorm", "type": "BatchNorm", "name": "BatchNorm", "pos": [1375, 450]},

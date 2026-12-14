@@ -20,7 +20,7 @@
 
       {"id": "mel_spec", "type": "MelSpectrogram", "name": "MelSpectrogram", "pos": [750, 300], "params": {"n_fft": "$n_fft", "hop_length": "$hop_length", "n_mels": "$n_mels", "power": "2", "scale": "db", "top_db": "80"}},
 
-      {"id": "normalize", "type": "Normalize", "name": "Normalize", "pos": [1000, 300], "params": {"mean": "0.0", "std": "1.0"}},
+      {"id": "normalize", "type": "Normalize", "name": "Normalize", "pos": [1000, 300], "params": {"statistics": "per_clip"}},
       {"id": "flatten", "type": "Flatten", "name": "Flatten", "pos": [1250, 300]},
 
       {"id": "fc1", "type": "Dense", "name": "Dense 512", "pos": [1500, 300], "params": {"units": "512"}},

@@ -144,6 +144,10 @@ compute devices and their **GPU provider** line are described in
 
 - **Fine-tuning > A frozen BatchNorm**: what a new BatchNorm node's "When
   frozen" setting starts as.
+- **Audio clips**: the clip mode (**Head**, **Centre**, **Random (Train)**,
+  **Whole clip**) and the length a Data Input starts with when it reads audio
+  and has never cut clips; one that has keeps its own. See [Train on
+  audio](../user-guide/training/audio.md#cut-or-keep-the-clips).
 - **Training Dashboard**: how its charts start each time the Engine starts:
   **Auto scale**, **Follow the latest epoch** (with the epochs shown, 3 to
   50), **Log loss axis**, **Smooth** (with the points in the moving average,

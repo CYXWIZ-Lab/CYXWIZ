@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 related:
   - ../../main-window/data-input-formats.md
   - ../data-studio/split-images-and-audio.md
@@ -50,10 +50,11 @@ class names can use any language's letters.
 4. Set **Sample rate**. A clip recorded at another rate is resampled to it
    on the training device; sound above half the new rate is removed, not
    folded back into lower pitches.
-5. Set **Length**, in seconds. A longer clip keeps its beginning and a
-   shorter one is padded with silence. Only the part that is used is read
-   from the file, so a folder of hour-long recordings costs no more memory
-   than one of short clips.
+5. Under **Clip length**, choose which part of each recording the model
+   reads, and its **Length** in seconds. See [Cut or keep the
+   clips](#cut-or-keep-the-clips). Only the part that is used is read from
+   the file, so a folder of hour-long recordings costs no more memory than
+   one of short clips.
 6. Select **OK**. Every recording is decoded once, to find out whether it can
    be used, and the dialog says how many it loaded and how many it leaves
    out. Applying the same files again decodes none of them.
@@ -76,9 +77,13 @@ The feature node cuts each clip into frames of **n_fft** samples,
 | **Mel Spectrogram** | `n_mels` mel bands, spaced as the ear hears them |
 | **MFCC** | `n_mfcc` cepstral coefficients, the cosine transform of the mel bands |
 
-Each clip's features are then brought to mean 0 and standard deviation 1. A
-graph has one feature node; a second one, in a row or on another branch, is
-refused.
+Each clip's features are computed from that clip alone: the edge of a
+shorter clip is mirrored at its own end, the dB floor is below its own
+loudest frame, and the frames after its own are 0. The batch carries each
+clip's length in frames. Nothing scales the features: put a **Normalize**
+after the feature node to centre them (see [Scale the
+features](#scale-the-features)). A graph has one feature node; a second one,
+in a row or on another branch, is refused.
 
 The clips of a batch go to the training device once, as sound; resampling and
 the features are computed there, on the GPU when you train on one.
@@ -94,7 +99,61 @@ A clip reaches the model as `[frames, bins]`, one frame after another, with
 - **Reshape** to `frames,bins,1`, then **Conv2D**: the features as a picture.
 
 **Compile** shows the size under **input per sample** once the recordings are
-loaded.
+loaded. With **Whole clip**, see which first layers read the clips' lengths
+in [Cut or keep the clips](#cut-or-keep-the-clips).
+
+## Cut or keep the clips
+
+**Clip length** on the Data Input says which part of each recording the model
+reads. The dialog shows what the mode does with your recordings (how many
+are longer than the length) and how many frames the feature node gives.
+
+| Mode | What the model reads |
+| --- | --- |
+| **Head** | Each clip from its start, cut at **Length**; a shorter one padded with silence after its end. The default. |
+| **Centre** | Each longer clip around its middle, cut at **Length**; a shorter one padded after its end. |
+| **Random (Train)** | Training: a window of **Length** at a random place in each longer clip, drawn again each epoch from the run's seed, the epoch and the clip's row, so a resumed run draws the same windows. Validation, Test and Run Test take the middle. |
+| **Whole clip** | Every recording whole. A batch is padded to its longest clip and carries each clip's length. **Length** is not used. |
+
+The mode and the length a new Data Input starts with are set in
+**Preferences > Training > Audio clips**.
+
+With **Whole clip**, the clips of a batch have different numbers of frames,
+and the first layers decide what that means:
+
+| First layer | With Whole clip |
+| --- | --- |
+| **LSTM**, **GRU**, **RNN** | Each clip stops at its own last frame (the lengths are given to the layer). |
+| **Multi-Head Attention**, **Transformer Encoder** | The padding frames are masked out. |
+| **Normalize** | Its statistics leave the padding out. |
+| **Dense**, **Layer Norm**, **Dropout**, activations | Frame by frame: they keep the frames, and the next layer decides. |
+| **Conv1D**, global pooling | Allowed, with a warning: they read the padding after a shorter clip as silence. Pooling that leaves the padding out comes in a later version. |
+| **Flatten**, **Reshape**, **Conv2D** | Refused: they need every clip to have the same number of frames. Use **Head**, **Centre** or **Random**. |
+
+Code export does not compute audio features, and exported code does not pass
+the lengths: an exported model of a Whole clip run reads the padding.
+
+## Scale the features
+
+Nothing scales audio features unless the graph says so. Add a **Normalize**
+after the feature node and choose its **Statistics**:
+
+- **Per bin, fitted on Train**: one mean and standard deviation for each mel
+  band, frequency or coefficient, measured on the Train clips' own frames
+  (the padding left out) when training starts. They are kept with the model
+  and its checkpoints, so **Run Test**, a warm start and a resumed run scale
+  by the same values. A Validation or Test clip never changes them.
+- **Per clip**: each clip by the mean and standard deviation of its own
+  frames. Nothing is kept. An older Engine did much the same to every audio
+  graph without being asked (it counted the padding too); choose this to
+  keep that.
+- **Same for every channel**: the one mean and standard deviation typed on
+  the node.
+
+After any of them, the frames after a clip's own stay 0. **Per channel** and
+**ImageNet** are for images and are refused here. Properties shows, under the
+choices, whether the per-bin statistics are fitted yet, and **What it does**
+says what the node computes.
 
 ## Set the feature node
 
@@ -172,8 +231,9 @@ in the CSV, **Train** and **Run Test** stop and name the change: open the
 ## The features belong to the model
 
 A model only understands the features it learned from, so a run's checkpoints
-record them: the sample rate, the clips' length and every setting of the
-feature node. **Run Test**, a warm start and a resumed run compare them with
+record them: the sample rate, the clip mode and length, every setting of the
+feature node, the Normalize statistics and, for **Per bin**, the fitted
+values. **Run Test**, a warm start and a resumed run compare them with
 the graph and the recordings as they are now, and stop when one differs, with
 its name: "the Mel Spectrogram's scale is now log; the model trained with db".
 Set it back, or train again.
@@ -184,7 +244,8 @@ Dataset wired to the Data Split must be loaded with the training recordings'
 sample rate and length.
 
 A checkpoint of an audio run from an Engine that did not record this cannot be
-used: train again.
+used: train again. Neither can one from an Engine that scaled every clip
+without a node: the message names it ("an older Engine").
 
 ## Decode faster
 
@@ -222,6 +283,17 @@ Spectrogram** before it.
 
 **"does not record how recordings became its features"**: see [The features
 belong to the model](#the-features-belong-to-the-model).
+
+**"needs every clip to have the same number of frames, and Whole clip..."**:
+the first layer after the features cannot read clips of different lengths.
+See [Cut or keep the clips](#cut-or-keep-the-clips).
+
+**"Per bin is for audio features after a Spectrogram, Mel Spectrogram or
+MFCC"**: the Normalize is not after the feature node, or the data is not
+audio.
+
+**"the model's were not kept with it: train again"**: Run Test of a **Per
+bin** model whose checkpoint has no fitted statistics.
 
 **"... is an Audio Input node, which Data Input replaced"**: the graph file is
 from an older Engine. Open it in a text editor and delete that node and its
