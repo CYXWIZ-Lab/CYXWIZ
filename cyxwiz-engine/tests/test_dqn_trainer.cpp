@@ -274,6 +274,8 @@ rl::TrainingEnvironment Pick(int copies) {
     env.info.action_size = 1;
     env.info.action_count = 2;
     env.info.max_episode_steps = 10;
+    env.info.reward_terms = {{"right", ""}};  // the whole reward, by name
+    env.info.endings = {"never"};       // an episode only ends at its step limit
     env.count = copies;
     env.reset = [s](uint64_t seed, float* obs, std::string&) {
         s->rng = seed * 2654435761ull + 1;
@@ -291,6 +293,8 @@ rl::TrainingEnvironment Pick(int copies) {
                 return false;
             }
             out.rewards[i] = (actions[i] == 1.0f) == (s->x[i] > 0.0f) ? 1.0f : 0.0f;
+            if (out.reward_terms) out.reward_terms[i] = out.rewards[i];
+            if (out.ended_by) out.ended_by[i] = -1;
             out.terminated[i] = 0;
             out.truncated[i] = ++s->t[i] >= 10;
             if (out.truncated[i]) {
@@ -377,6 +381,12 @@ void CheckPick() {
     Check(last.buffer_size == 6000 && last.buffer_capacity == 10000 && last.buffer_bytes == 10000ull * 5 * 4,
           "the report says how full the buffer is (the choice kept as one value)");
     Check(last.actor_loss == 0.0f && last.ent_coef == 0.0f, "DQN reports no actor or entropy weight");
+    Check(last.reward_terms.size() == 1 && last.reward_terms[0].name == "right" &&
+              std::abs(last.reward_terms[0].per_episode - last.mean_episode_return) < 1e-4f,
+          "a report names the environment's reward term; its part of an episode is the mean return");
+    Check(last.endings.size() == 2 && last.endings[0].name == rl::kEndingTimeLimit && last.endings[0].share == 1.0f &&
+              last.endings[1].name == "never" && last.endings[1].share == 0.0f,
+          "a report says how the last episodes ended: all at the step limit");
     Check(trained.networks.q && trained.networks.q_target && trained.normalizer && trained.optimizers.count("q"),
           "what a run leaves: the networks, the statistics and the optimizer");
     if (trained.networks.q) {

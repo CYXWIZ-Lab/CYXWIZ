@@ -2,7 +2,8 @@
 // Part of the CyxWiz plugin SDK (see cmake/sdk/NOTICE).
 #pragma once
 
-// Environments for reinforcement learning (plugin API 1.4). The Engine finds
+// Environments for reinforcement learning (plugin API 1.4; reward terms and
+// endings by name since 1.7). The Engine finds
 // this through IPlugin::QueryInterface("IEnvironmentProvider") when the plugin
 // starts (Training permission). The Engine is the learner: it asks for many
 // copies of one environment, sends one action per copy and reads back what
@@ -70,6 +71,13 @@ struct PluginShownCopyLabel {
     bool watch_only = false;
 };
 
+// One part of a step's reward (plugin API 1.7): its name ("forward") and,
+// optional, a few words shown beside it ("travel_speed x 2"; UTF-8).
+struct PluginEnvironmentRewardTerm {
+    std::string name;
+    std::string note;
+};
+
 struct PluginEnvironmentInfo {
     std::string id;           // unique within the plugin ("InvertedPendulum-v5")
     std::string name;         // shown to the user ("Inverted Pendulum")
@@ -93,6 +101,15 @@ struct PluginEnvironmentInfo {
     // Engine opens it when it plays a policy. Empty: no picture.
     std::string view_panel_id;
     std::vector<PluginEnvironmentSetting> settings;
+
+    // Optional (plugin API 1.7): the parts a step's reward is the sum of, by
+    // name, and the reasons an episode can end before its step limit
+    // ("tipped_over"). An environment that names them fills
+    // PluginEnvironmentStepBuffers::reward_terms and ended_by when the Engine
+    // gives those buffers; the dashboard then shows where the return comes
+    // from and how episodes ended. Empty: the reward is one number.
+    std::vector<PluginEnvironmentRewardTerm> reward_terms;
+    std::vector<std::string> endings;
 };
 
 // Where Step writes. final_observations holds, for each copy that ended in
@@ -108,6 +125,15 @@ struct PluginEnvironmentStepBuffers {
     // episode from its last observation only when it was not terminated (as
     // Stable-Baselines3 reads Gymnasium's flags).
     float* final_observations = nullptr;
+    // Plugin API 1.7. Null unless the environment's info names reward terms
+    // (or endings) and the caller wants them. reward_terms is
+    // [count x info.reward_terms.size()]: each term's part of this step's
+    // reward, weight included, so a row adds up to the copy's reward.
+    // ended_by is [count]: for a copy that terminated in this Step, the index
+    // in info.endings of the reason; -1 otherwise (it goes on, or it was cut
+    // at the step limit).
+    float* reward_terms = nullptr;
+    int32_t* ended_by = nullptr;
 };
 
 // Copies of one environment. It is the plugin's object but stands alone: it

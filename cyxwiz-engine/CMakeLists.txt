@@ -7565,6 +7565,14 @@ target_link_libraries(test_computation_truth_vec_normalize PRIVATE nlohmann_json
 target_compile_definitions(test_computation_truth_vec_normalize PRIVATE
     CYXWIZ_VEC_NORMALIZE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/vec_normalize_sb3.json")
 
+# ===== Test: an episode's reward terms and endings, summed as the trainers sum the return (TOFIX257 A2) =====
+add_executable(test_rl_episode_terms
+    tests/test_rl_episode_terms.cpp
+)
+target_link_libraries(test_rl_episode_terms PRIVATE cyxwiz-training-core)
+target_include_directories(test_rl_episode_terms PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME rl_episode_terms COMMAND test_rl_episode_terms)
+
 # ===== Test: the PPO trainer learns CartPole (and InvertedPendulum with the MuJoCo plugin) (TOFIX195 S4.2) =====
 add_executable(test_ppo_trainer
     tests/test_ppo_trainer.cpp

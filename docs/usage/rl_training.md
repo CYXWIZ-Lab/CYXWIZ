@@ -360,7 +360,8 @@ and **Save policy...** after it; **More** has **Export updates (CSV)...**
 KL, clip fraction, explained variance, action spread and speed; it asks where
 to save and says where it saved; a SAC, TD3 or DQN run's reports have its
 gradient steps, critic and actor loss, mean Q, entropy weight or exploration
-rate and replay buffer instead) and **Clear all...**, which asks first: the
+rate and replay buffer instead; an environment that names its reward terms
+adds a column per term, `reward_<name>`) and **Clear all...**, which asks first: the
 run's Play and Save buttons go with it, so save the policy before.
 
 **Cards.**
@@ -385,8 +386,19 @@ run's Play and Save buttons go with it, so save the policy before.
   how it falls), **Mean Q** of the chosen actions and the replay buffer.
 - An environment's own figures (a curriculum's Difficulty) on a row of their own.
 
+**Where the return comes from.** For an environment that names the parts of
+its reward (a plugin's choice; the built-in CartPole names none), a card under
+the tiles lists each reward term: its name, the environment's note beside it,
+a bar, its part of an episode's return and its share among the parts. Gains
+grow to the right of the zero line and costs to its left. The parts are means
+over the same last 100 episodes as the mean return, so the row under them,
+**Mean return**, is their sum; reward that no term names appears as a row
+called *other*. **How episodes ended** gives the share of those episodes cut
+at the step limit (*time limit*) and the share each of the environment's own
+endings stopped. The card appears once the first episode has finished.
+
 **Charts.** **Episodes** and **Policy diagnostics**, side by side when the
-window is wide. Every update is drawn; each chart has Fit, Log Y, Legend,
+window is wide, and **Reward terms** for an environment that names them. Every update is drawn; each chart has Fit, Log Y, Legend,
 Export and its own window. The mouse wheel scrolls the dashboard; **Ctrl +
 wheel** zooms a chart (in a chart's own window the wheel zooms).
 - **Episodes**: mean return and episode length by environment step. The
@@ -408,6 +420,10 @@ wheel** zooms a chart (in a chart's own window the wheel zooms).
   (continuous actions). SAC: critic loss, actor loss, entropy weight and
   mean Q. TD3: critic loss, actor loss and mean Q. DQN: loss, exploration
   rate and mean Q.
+- **Reward terms**: **Return by term**, one line per reward term by
+  environment step in the card's colours, beside the mean return they add up
+  to. A term that falls while the return rises shows what the policy trades
+  away.
 
 A script can report to the same window with `pycyxwiz.rl_update_metric`
 (see [Plotting](../user-guide/evaluation/plots-from-python.md#report-reinforcement-learning-metrics-from-a-script)): the pill reads

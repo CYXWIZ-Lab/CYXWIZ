@@ -21,7 +21,7 @@ today. For a walk-through read the [quickstart](get-started/first-cpp-plugin.md)
 [developer guide](guides/trainable-nodes.md); for the rules a trainable
 module must keep, the [node contract](../reference/graph-spec/node-contract.md).
 
-> Checked against plugin API 1.6.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.7.0 and pycyxwiz 0.2.0.
 > The CyxWiz SDK is version 0.2.
 
 ## 1. Headers
@@ -541,7 +541,7 @@ The MuJoCo plugin offers its tasks this way. Needs `Training`.
 
 | Member | Contract |
 |---|---|
-| `std::vector<PluginEnvironmentInfo> GetEnvironments()` | Asked once when the plugin starts. Each: `id` (unique in your plugin), `name`, `description`, `category`, `observation_size`, the action space (continuous: `action_size` with `action_low` / `action_high` per value; discrete: `discrete_actions`, `action_size` 1 and `action_count` choices), `max_episode_steps` (0 = no limit), `step_seconds` (simulated time of one step), `view_panel_id` (your panel that shows a copy, see `ShowCopy`; empty: none) and `settings` (below). An environment that observes nothing, takes no action, has bounds that do not match its action size, or one discrete choice, is not added (the log says why) |
+| `std::vector<PluginEnvironmentInfo> GetEnvironments()` | Asked once when the plugin starts. Each: `id` (unique in your plugin), `name`, `description`, `category`, `observation_size`, the action space (continuous: `action_size` with `action_low` / `action_high` per value; discrete: `discrete_actions`, `action_size` 1 and `action_count` choices), `max_episode_steps` (0 = no limit), `step_seconds` (simulated time of one step), `view_panel_id` (your panel that shows a copy, see `ShowCopy`; empty: none), `settings` (below) and, optional since API 1.7, `reward_terms` and `endings` (see "Reward terms and endings" below). An environment that observes nothing, takes no action, has bounds that do not match its action size, or one discrete choice, is not added (the log says why) |
 | `bool DescribeEnvironment(const std::string& id, const std::map<std::string, std::string>& settings, PluginEnvironmentInfo& info, std::string& error)` | Optional (default: the environment as `GetEnvironments` lists it). The environment as these settings make it, when what it observes follows them (the MuJoCo plugin's Look ahead adds 10 values). The Engine asks while it draws the Environment node and before it creates copies, so answer from what you already know (no file loading). False with `error` for settings you cannot use |
 | `PluginEnvironmentCreateResult CreateEnvironments(const std::string& id, const std::map<std::string, std::string>& settings, int count)` | `count` copies of environment `id`. Settings you are not given keep their defaults; a value you cannot use is an error (`{nullptr, "why and what to do"}`), never a silent default. The batch must report the count and sizes `DescribeEnvironment` gives for these settings, or the Engine releases it and refuses it |
 
@@ -561,7 +561,7 @@ The `IEnvironmentBatch` you return:
 |---|---|
 | `int Count()`, `int ObservationSize()`, `int ActionSize()` | What the batch holds |
 | `bool Reset(uint64_t seed, float* observations)` | Starts every copy and writes `[count x observation_size]`. Copy `i`'s randomness comes from `(seed, i)` alone, so one seed gives the same runs on any number of threads |
-| `bool Step(const float* actions, const PluginEnvironmentStepBuffers& out)` | `actions` is `[count x action_size]` (discrete: the choice's index as a float). Advance every copy one step and write `observations`, `rewards`, `terminated` (a terminal state) and `truncated` (the step limit). A copy whose episode ends starts its next episode in the same call: its row of `final_observations` gets the observation it ended on, and its row of `observations` the first one of the next episode. Rows of copies that did not end are left alone in `final_observations`. Return false with `LastError()` when a step fails |
+| `bool Step(const float* actions, const PluginEnvironmentStepBuffers& out)` | `actions` is `[count x action_size]` (discrete: the choice's index as a float). Advance every copy one step and write `observations`, `rewards`, `terminated` (a terminal state) and `truncated` (the step limit). A copy whose episode ends starts its next episode in the same call: its row of `final_observations` gets the observation it ended on, and its row of `observations` the first one of the next episode. Rows of copies that did not end are left alone in `final_observations`. When `out.reward_terms` or `out.ended_by` is not null, fill it too (see "Reward terms and endings" below). Return false with `LastError()` when a step fails |
 | `std::string LastError()` | Why the last `Reset` or `Step` failed |
 | `std::vector<PluginEnvironmentStat> Stats()` | Optional (default: none). Numbers about the copies so far, `{label, value, note}` ("Difficulty", "0.35", "curriculum, rising"); the RL Training Dashboard shows them as cards beside the return, read once per update between steps |
 | `void LabelShownCopy(const PluginShownCopyLabel& label)` | Optional (default: ignored; API 1.4). How your view names the copy `ShowCopy` shows, each part optional: `subtitle` (the line under the task's name, "Preview of update 1,580"), `status` ("Training preview") and `rows` put first in your live numbers (`{"Networks of", "update 1,580"}`). `watch_only`: the copy is a training's own, so your view must not change it (drop the user's pushes, throws and ground changes for it). `ShowCopy` starts it empty (your view's own words). The Engine labels its training preview and a training copy shown while it trains |
@@ -596,6 +596,38 @@ PluginEnvironmentCreateResult CreateEnvironments(const std::string& id,
                                                  int count) override {
     return {new PendulumBatch(count), {}};  // PendulumBatch : IEnvironmentBatch
 }
+```
+
+#### Reward terms and endings (API 1.7)
+
+An environment whose reward is a sum of parts can name them, and the RL
+Training Dashboard then shows where the return comes from and how episodes
+ended. Both are optional: an environment that names nothing reports its reward
+as one number, as before.
+
+| Field | What you write |
+| --- | --- |
+| `PluginEnvironmentInfo::reward_terms` | One `PluginEnvironmentRewardTerm` per part of the reward: `name` ("forward") and, optional, a `note` shown beside it ("travel_speed x 2"; UTF-8). Fill it in `GetEnvironments` and `DescribeEnvironment`; the order is the order of the step buffer |
+| `PluginEnvironmentInfo::endings` | The names of the reasons an episode can end before its step limit ("tipped_over"), in the order `ended_by` counts them |
+| `PluginEnvironmentStepBuffers::reward_terms` | `[count x reward_terms.size()]` floats, or null when the Engine does not ask. For each copy, each term's part of this step's reward, weight included: the parts of a copy add up to its `rewards` entry. Written for every copy on every step |
+| `PluginEnvironmentStepBuffers::ended_by` | `[count]` `int32_t`, or null. For a copy that terminated in this step, the index in `endings` of the reason; -1 for a copy that goes on, was cut at its step limit, or ended for a reason you do not name |
+
+The Engine sums each term per copy over an episode, as it sums the reward, and
+keeps the last 100 episodes: the dashboard's parts add up to its mean return.
+A copy that terminated with `ended_by` -1 is counted under *another reason*.
+
+<!-- not compiled: a sketch; a whole environment that names its terms is NamedTermsEnvironment in cyxwiz-engine/tests/test_ppo_trainer.cpp -->
+```cpp
+info.reward_terms = {{"forward", "speed x 2"}, {"effort", ""}};
+info.endings = {"fell"};
+
+// in Step, for copy i:
+out.rewards[i] = forward + effort;
+if (out.reward_terms) {
+    out.reward_terms[2 * i] = forward;
+    out.reward_terms[2 * i + 1] = effort;
+}
+if (out.ended_by) out.ended_by[i] = fell ? 0 : -1;
 ```
 
 ### `IDataProvider`, `IAnalyticsProvider`
