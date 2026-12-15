@@ -582,14 +582,24 @@ public:
     // provider_failed_verification there. Another device of the same family
     // keeps it. `detail` is what the check found. Marking again replaces the
     // detail; the mark lasts until cleared or the process ends.
+    // `families` (GpuOperationFamilyName) narrows the mark to the ops of those
+    // families: a check that only found wrong numbers in one family (fused
+    // MLP) keeps the provider for the families that passed (attention).
+    // Empty: every op on the device. An op of no known family is left out
+    // whenever the provider has any mark on the device.
     void MarkFailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target,
-                                const std::string& detail);
+                                const std::string& detail, std::vector<std::string> families = {});
     // Takes the mark off (a later check passed); nothing when there is none.
     void ClearFailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target);
     // Whether `provider_id` failed its check on `target`; `detail`, when
     // given, gets what the check found.
     bool FailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target,
                             std::string* detail = nullptr) const;
+    // Whether that mark leaves `provider_id` out for `op` on `target`.
+    bool FailedVerificationFor(const std::string& provider_id, const NeuralDeviceTarget& target, NeuralOp op) const;
+    // ListServing for one op: a provider marked only for other families stays.
+    std::vector<std::shared_ptr<INeuralNetworkProvider>> ListServing(const NeuralDeviceTarget& target,
+                                                                     NeuralOp op) const;
 
     NeuralProviderRegistry(const NeuralProviderRegistry&) = delete;
     NeuralProviderRegistry& operator=(const NeuralProviderRegistry&) = delete;

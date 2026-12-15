@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-15
 related:
   - gpu-providers.md
   - expected-compute-path.md
@@ -106,7 +106,7 @@ names what the provider runs, never the individual checks:
 | Status | What the line says |
 | --- | --- |
 | **verified** | What the provider runs on this device, for example *Runs recurrent layers, attention and PPO on this device.* PPO's sampling, loss and advantages read *PPO* together when the provider runs all three, and are named one by one (*PPO advantages*) when it runs only some. |
-| **failed its check**, **timed out** or **crashed** | What went wrong (for example *Attention gave a wrong result (largest difference 0.31, limit 0.0001).*), that the provider is left out on this device for every operation and ArrayFire runs them instead, which is slower, and the fix: update the GPU pack, then Verify again. The route stays verified and ready for training, with a **Provider failed** badge. |
+| **failed its check**, **timed out** or **crashed** | What went wrong (for example *Attention gave a wrong result (largest difference 0.31, limit 0.0001).*), which operations the provider is left out for on this device (after a wrong result, the failed operations only, and its other operations still run on it; after a timeout or a crash, every operation) and that ArrayFire runs those instead, which is slower, and the fix: update the GPU pack, then Verify again. The route stays verified and ready for training, with a **Provider failed** badge. |
 | **not checked yet** | The route was verified before provider checks existed. Verify again to check the provider; until then it is used as before. |
 | **checked when you verify the route** | The route is not verified yet. |
 | **not installed** | No provider serves the device, and ArrayFire runs every layer there. This is not a warning. |
@@ -136,9 +136,13 @@ The Engine uses the results when it starts and after each Verify that saves
 new evidence (once no run is training; a run that is going keeps the
 providers it started with). A provider whose check **failed**, **timed out**
 or **crashed** on a device is left out on that device: ArrayFire computes
-what it would have, on the same device. It is left out for every operation
-on that device, not only the one whose check failed. Another device keeps
-it, also one of the same family.
+what it would have, on the same device. How much is left out depends on
+what failed. A check that **failed** (wrong numbers) in one operation
+leaves the provider out for that operation only (attention, say, or the
+fused small networks), and the operations whose checks passed still run on
+it. A check that **timed out** or **crashed**, or a failed device probe,
+leaves it out for every operation on that device, since the driver itself
+is in doubt. Another device keeps it, also one of the same family.
 
 What you see:
 
