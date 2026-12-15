@@ -198,6 +198,60 @@ int main() {
             const auto older = ReadCheckpointTokenizer(folder, error);
             Require(older && error.empty() && older->labels == std::vector<std::string>{"<pad>", "x", "y", "z", " "},
                     "an older sequence.json reads its labels");
+
+            // Exact labels take precedence, but malformed compatibility data
+            // must still fail as it did before removing the legacy copy.
+            const auto reject = [&](const nlohmann::json& broken, const char* reason) {
+                { std::ofstream(folder / "tokenizer" / "sequence.json") << broken.dump(); }
+                Require(!ReadCheckpointTokenizer(folder, error) && !error.empty(), reason);
+            };
+            auto broken = sequence;
+            broken["labels"][0] = 42;
+            reject(broken, "reject a malformed compatibility label alongside valid byte labels");
+            broken["labels"] = nullptr;
+            reject(broken, "reject a malformed compatibility label array");
+            broken = sequence;
+            broken["labels_hex"][0] = "3";
+            reject(broken, "reject an incomplete hex byte");
+            broken["labels_hex"][0] = "zy";
+            reject(broken, "reject invalid hex digits");
+            broken["labels_hex"][0] = false;
+            reject(broken, "reject non-string byte labels");
+        }
+
+        {
+            CheckpointTokenizer binary = kept;
+            binary.config_json.clear();
+            binary.vocabulary = std::string("a\0b\n", 4);
+            binary.labels[1] = std::string("x\0y", 3);
+            TrainingCheckpointState state;
+            state.identity.run_id = "empty-settings";
+            state.tokenizer = binary;
+            const auto folder = root / "empty-settings" / TrainingBestCheckpointName(1);
+            Require(SaveTrainingCheckpoint(folder, CheckpointKind::Best, model, optimizer, state, error),
+                    "a tokenizer can have empty settings");
+            const auto loaded = ReadCheckpointTokenizer(folder, error);
+            Require(loaded && loaded->config_json.empty() && loaded->labels == binary.labels &&
+                        loaded->vocabulary == binary.vocabulary, "preserve empty settings and embedded zeros");
+            Require(OpenCheckpoint(folder, error).has_value(), "empty settings do not invalidate the manifest");
+
+            const auto blocked = root / "blocked";
+            fs::create_directories(blocked / "tokenizer" / "vocab.txt");
+            Require(!WriteCheckpointTokenizer(blocked, kept, error) && !error.empty() &&
+                        !fs::exists(blocked / "tokenizer" / "sequence.json"),
+                    "a failed vocabulary write stops before sequence publication");
+            Require(!ReadCheckpointTokenizer(blocked, error) && error.find("vocab.txt") != std::string::npos,
+                    "a directory in place of the vocabulary is a read error");
+#ifdef __linux__
+            const auto full = root / "full";
+            fs::create_directories(full / "tokenizer");
+            if (fs::exists("/dev/full")) {
+                fs::create_symlink("/dev/full", full / "tokenizer" / "config.json");
+                Require(!WriteCheckpointTokenizer(full, kept, error) && !error.empty() &&
+                            !fs::exists(full / "tokenizer" / "vocab.txt"),
+                        "a deferred write failure stops the tokenizer save");
+            }
+#endif
         }
 
         fs::remove_all(root);

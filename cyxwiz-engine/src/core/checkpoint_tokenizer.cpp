@@ -4,7 +4,7 @@
 #include <nlohmann/json.hpp>
 
 #include <fstream>
-#include <sstream>
+#include <limits>
 
 namespace cyxwiz {
 
@@ -14,23 +14,37 @@ namespace {
 
 bool WriteText(const fs::path& path, const std::string& text, std::string& error) {
     std::ofstream out(path, std::ios::binary);
-    out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    if (!out.good()) {
+    if (!out || !(out << text) || !out.flush()) {
         error = "cannot write " + path.string();
+        return false;
+    }
+    out.close();
+    if (out.fail()) {
+        error = "cannot close " + path.string();
         return false;
     }
     return true;
 }
 
 bool ReadText(const fs::path& path, std::string& text, std::string& error) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in.is_open()) {
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) {
+        error = "cannot read tokenizer file " + path.string();
+        if (ec) error += ": " + ec.message();
+        return false;
+    }
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    const std::streamoff size = in.tellg();
+    if (size < 0 || size > std::numeric_limits<std::streamsize>::max() ||
+        static_cast<std::uintmax_t>(size) > text.max_size() || !in.seekg(0)) {
         error = "cannot read " + path.string();
         return false;
     }
-    std::ostringstream buffer;
-    buffer << in.rdbuf();
-    text = buffer.str();
+    text.resize(static_cast<size_t>(size));
+    if (size && !in.read(text.data(), static_cast<std::streamsize>(size))) {
+        error = "incomplete read of " + path.string();
+        return false;
+    }
     return true;
 }
 
@@ -103,7 +117,10 @@ std::optional<CheckpointTokenizer> ReadCheckpointTokenizer(const fs::path& check
     error.clear();
     const fs::path folder = checkpoint / "tokenizer";
     std::error_code ec;
-    if (!fs::exists(folder / "vocab.txt", ec)) return std::nullopt;
+    if (!fs::exists(folder / "vocab.txt", ec)) {
+        if (ec) error = "cannot inspect tokenizer/vocab.txt: " + ec.message();
+        return std::nullopt;
+    }
     CheckpointTokenizer tokenizer;
     std::string sequence_text;
     if (!ReadText(folder / "config.json", tokenizer.config_json, error) ||
@@ -121,20 +138,31 @@ std::optional<CheckpointTokenizer> ReadCheckpointTokenizer(const fs::path& check
         tokenizer.tag_vocabulary_size = sequence.value("tag_vocabulary_size", size_t{0});
         tokenizer.word_pad_id = sequence.value("word_pad_id", int64_t{0});
         tokenizer.pos_pad_id = sequence.value("pos_pad_id", int64_t{0});
-        tokenizer.labels = sequence.value("labels", std::vector<std::string>{});
-        // Exact bytes when the writer kept them (a checkpoint of this Engine)
+        // Keep validating the compatibility field without copying every legacy
+        // string into a second vocabulary when exact byte labels are available.
         if (const auto hex = sequence.find("labels_hex"); hex != sequence.end() && hex->is_array()) {
-            std::vector<std::string> exact;
-            exact.reserve(hex->size());
+            if (const auto legacy = sequence.find("labels"); legacy != sequence.end()) {
+                if (!legacy->is_array()) {
+                    error = "the checkpoint's tokenizer/sequence.json labels must be an array";
+                    return std::nullopt;
+                }
+                for (const auto& label : *legacy) {
+                    if (!label.is_string()) {
+                        error = "the checkpoint's tokenizer/sequence.json labels must be strings";
+                        return std::nullopt;
+                    }
+                }
+            }
+            tokenizer.labels.reserve(hex->size());
             for (const auto& item : *hex) {
-                std::string label;
-                if (!item.is_string() || !FromHex(item.get<std::string>(), label)) {
+                if (!item.is_string() ||
+                    !FromHex(item.get_ref<const std::string&>(), tokenizer.labels.emplace_back())) {
                     error = "the checkpoint's tokenizer/sequence.json has a labels_hex entry that is not hex";
                     return std::nullopt;
                 }
-                exact.push_back(std::move(label));
             }
-            tokenizer.labels = std::move(exact);
+        } else {
+            tokenizer.labels = sequence.value("labels", std::vector<std::string>{});
         }
     } catch (const std::exception& exception) {
         error = std::string("the checkpoint's tokenizer/sequence.json cannot be read: ") + exception.what();
