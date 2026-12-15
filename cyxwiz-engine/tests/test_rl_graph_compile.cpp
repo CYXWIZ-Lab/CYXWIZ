@@ -1402,6 +1402,18 @@ void CheckGraphTask() {
                   cyxwiz::rl_graph::ReadGraphTask(bare.nodes, bare.links, bare.At(bare_id.env), back, none) &&
                   back.document.groups[1][0].name == "ahead" && back.document.groups[2].empty() && back.node_ids[2] >= 0,
               "a second task goes onto the nodes that are there");
+        // The dashboard finds a reward by its name, on the Rewards node that is part of a task
+        int place = -1;
+        rl::TaskTerm found;
+        const int rewards = back.node_ids[1];
+        gui::MLNode aside = bare.At(rewards);  // a copy of the node, wired to nothing
+        aside.id = 100000;
+        bare.nodes.insert(bare.nodes.begin(), aside);
+        Check(cyxwiz::rl_graph::FindRewardTerm(bare.nodes, bare.links, "ahead", place, found) == rewards && place == 0 &&
+                  found.name == "ahead" &&
+                  cyxwiz::rl_graph::FindRewardTerm(bare.nodes, bare.links, "nowhere", place, found) == -1,
+              "a reward is found by its name on the node that feeds the environment");
+        bare.nodes.erase(bare.nodes.begin());
         Check(!cyxwiz::rl_graph::WriteGraphTask(bare.nodes, bare.links, bare_id.p1, fewer, edit),
               "a node that is no Environment takes no task");
     }

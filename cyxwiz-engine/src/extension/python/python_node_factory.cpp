@@ -108,6 +108,11 @@ std::string CheckPythonNodeSettings(const ExtensionNodeDescriptor& descriptor,
     return {};
 }
 
+std::string PythonPathText(const std::filesystem::path& path) {
+    const std::u8string text = path.u8string();
+    return std::string(text.begin(), text.end());
+}
+
 std::string PythonBundleModuleName(const std::string& bundle_id, const std::string& content_hash) {
     std::string name = "cyxwiz_node_";
     for (char c : bundle_id) name += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
@@ -225,8 +230,9 @@ private:
 class PythonTensorNodeFactory final : public ITensorNodeFactory {
 public:
     PythonTensorNodeFactory(const PythonBundle& bundle, const PythonBundleNode& node)
-        : folder_(bundle.folder.string()),
+        : folder_(PythonPathText(bundle.folder)),
           module_name_(PythonBundleModuleName(bundle.id, bundle.content_hash)),
+          content_hash_(bundle.content_hash),
           entry_class_(node.entry_class),
           same_shape_(node.same_shape),
           descriptor_(node.descriptor) {}
@@ -242,7 +248,7 @@ public:
         py::gil_scoped_acquire gil;
         try {
             py::object nodes = py::module_::import("pycyxwiz.nodes");
-            py::object shape = nodes.attr("_engine_output_shape")(folder_, module_name_, entry_class_, parameters,
+            py::object shape = nodes.attr("_engine_output_shape")(folder_, module_name_, content_hash_, entry_class_, parameters,
                                                                   input_shape);
             return {true, shape.cast<std::vector<size_t>>(), {}};
         } catch (py::error_already_set& e) {
@@ -263,7 +269,7 @@ public:
         py::gil_scoped_acquire gil;
         try {
             py::object nodes = py::module_::import("pycyxwiz.nodes");
-            py::tuple made = nodes.attr("_engine_create")(folder_, module_name_, entry_class_, parameters,
+            py::tuple made = nodes.attr("_engine_create")(folder_, module_name_, content_hash_, entry_class_, parameters,
                                                           input_shape);
             auto* target = reinterpret_cast<Module*>(made[1].cast<std::uintptr_t>());
             if (!target) {
@@ -283,6 +289,7 @@ public:
 private:
     std::string folder_;
     std::string module_name_;
+    std::string content_hash_;
     std::string entry_class_;
     bool same_shape_;
     ExtensionNodeDescriptor descriptor_;
@@ -291,8 +298,9 @@ private:
 class PythonLossFactory final : public ITensorLossFactory {
 public:
     PythonLossFactory(const PythonBundle& bundle, const PythonBundleNode& node)
-        : folder_(bundle.folder.string()),
+        : folder_(PythonPathText(bundle.folder)),
           module_name_(PythonBundleModuleName(bundle.id, bundle.content_hash)),
+          content_hash_(bundle.content_hash),
           entry_class_(node.entry_class),
           descriptor_(node.descriptor) {}
 
@@ -306,7 +314,7 @@ public:
         py::gil_scoped_acquire gil;
         try {
             py::object nodes = py::module_::import("pycyxwiz.nodes");
-            py::tuple made = nodes.attr("_engine_create_loss")(folder_, module_name_, entry_class_, parameters);
+            py::tuple made = nodes.attr("_engine_create_loss")(folder_, module_name_, content_hash_, entry_class_, parameters);
             auto* target = reinterpret_cast<Loss*>(made[1].cast<std::uintptr_t>());
             if (!target) {
                 error = "pycyxwiz returned no loss";
@@ -325,6 +333,7 @@ public:
 private:
     std::string folder_;
     std::string module_name_;
+    std::string content_hash_;
     std::string entry_class_;
     ExtensionNodeDescriptor descriptor_;
 };

@@ -37,7 +37,7 @@ rl::EngineTermKind PythonTermKind(const PythonBundle& bundle, const PythonBundle
     kind.provider = bundle.id;
     kind.version = d.version;
     kind.content_hash = bundle.content_hash;
-    kind.code_path = (bundle.folder / "node.py").string();
+    kind.code_path = PythonPathText(bundle.folder / "node.py");
     kind.entry = term.entry_class;
     kind.approved = approved;
     kind.changed = changed;
@@ -100,11 +100,12 @@ public:
         reward_ = nodes.attr("_engine_reward");
         end_step_ = nodes.attr("_engine_end_step");
         for (const auto& term : terms) {
-            const std::string folder = std::filesystem::path(term.kind.code_path).parent_path().string();
+            const std::u8string code(term.kind.code_path.begin(), term.kind.code_path.end());
+            const std::string folder = PythonPathText(std::filesystem::path(code).parent_path());
             try {
                 objects_.push_back(nodes.attr("_engine_create_term")(
-                    folder, PythonBundleModuleName(term.kind.provider, term.kind.content_hash), term.kind.entry,
-                    term.settings));
+                    folder, PythonBundleModuleName(term.kind.provider, term.kind.content_hash), term.kind.content_hash,
+                    term.kind.entry, term.settings));
             } catch (const std::exception& e) {
                 error = Failed(term, e);
                 return false;

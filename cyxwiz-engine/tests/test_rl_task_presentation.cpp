@@ -457,6 +457,14 @@ void CheckEngineTerms() {
               std::string::npos,
           "before the environment is known, the field says what is missing");
 
+    Check(editor.leftover.empty(), "a term of its kind's own settings has nothing left over");
+    // A newer bundle took a setting away: the term still has it, to be removed
+    whole.groups[1][1].Set("reach", TaskValue::Number(2.0));
+    editor = rl_task::BuildTermEditor(description, &check, whole, 1, 1);
+    Check(editor.leftover == std::vector<std::string>{"reach"}, "a setting the kind no longer has is shown to be removed");
+    Check(rl_task::SetValue(whole.groups[1][1], "reach", TaskValue{}) && !whole.groups[1][1].Find("reach"),
+          "and can be removed");
+
     // The plugin's fault is at the term's place in the whole task
     of_plugin.fits = false;
     of_plugin.group = 1;

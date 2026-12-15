@@ -589,6 +589,14 @@ bool RenderTerm(const cyxwiz::plugin::PluginTaskDescription& description, const 
                 rows::Note(note.c_str());
                 ImGui::PopID();
             }
+            for (const std::string& key : shown.leftover) {
+                ImGui::PushID(key.c_str());
+                rows::Label(key.c_str());
+                if (cyxwiz::ui::LinkButton("Remove") && model::SetValue(term, key, TaskValue{})) edited = true;
+                cyxwiz::ui::Tooltip("Takes this setting off the term");
+                ColouredNote("The term's code has no setting of this name now.", t.caution);
+                ImGui::PopID();
+            }
         }
     }
     ImGui::PopID();

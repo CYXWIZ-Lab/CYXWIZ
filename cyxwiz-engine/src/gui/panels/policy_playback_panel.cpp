@@ -159,7 +159,7 @@ void PolicyPlaybackPanel::Render() {
         ImGui::End();
         return;
     }
-    if (const std::string& changed = CodeChange(*policy); !changed.empty()) ui::NoticeLine(changed, t.caution);
+    if (const std::string& changed = CodeChange(policy); !changed.empty()) ui::NoticeLine(changed, t.caution);
     if (ImGui::BeginTabBar("##playback_tabs")) {
         const ImGuiTabItemFlags play_flags = select_play_ ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
         select_play_ = false;
@@ -176,12 +176,12 @@ void PolicyPlaybackPanel::Render() {
     ImGui::End();
 }
 
-const std::string& PolicyPlaybackPanel::CodeChange(const rl::TrainedPolicy& policy) {
+const std::string& PolicyPlaybackPanel::CodeChange(const std::shared_ptr<rl::TrainedPolicy>& policy) {
     const uint64_t now = rl::EngineTermRegistry::Instance().Changes();
-    if (code_change_of_ == &policy && code_change_at_ == now) return code_change_;
-    code_change_of_ = &policy;
+    if (code_change_of_.lock() == policy && code_change_at_ == now) return code_change_;
+    code_change_of_ = policy;
     code_change_at_ = now;
-    const auto& settings = policy.config.environment_settings;
+    const auto& settings = policy->config.environment_settings;
     const auto terms = settings.find(rl::kEngineTermsSetting);
     code_change_ = terms == settings.end() ? std::string() : rl::EngineTermsCodeChange(terms->second);
     return code_change_;

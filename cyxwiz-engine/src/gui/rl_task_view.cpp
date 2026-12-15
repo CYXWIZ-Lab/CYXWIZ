@@ -88,14 +88,14 @@ void Check(TaskView& view, const MLNode& environment) {
                                                                             view.plugin_error);
     if (view.split.engine_term_count == 0) return;
     cyxwiz::plugin::PluginEnvironmentRegistry::Environment made;
+    std::string not_described;
     if (view.checked && view.check.fits) {
         auto settings = cyxwiz::rl_graph::StoredSettings(environment.parameters);
         const auto& environments = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
         cyxwiz::plugin::PluginEnvironmentRegistry::Environment picked;
-        std::string error;
         if (environments.Find(Param(environment, "environment"), picked)) {
             settings[picked.info.task_setting] = view.written;
-            view.quantities_known = environments.Describe(picked.key, settings, made, error);
+            view.quantities_known = environments.Describe(picked.key, settings, made, not_described);
         }
         if (view.quantities_known) view.quantities = made.info.quantities;
     }
@@ -107,6 +107,7 @@ void Check(TaskView& view, const MLNode& environment) {
     cyxwiz::rl::TaskProblem found = cyxwiz::rl::FindTaskProblem(view.task.document);
     if (found.message.empty())
         found = cyxwiz::rl::FindEngineTermProblem(view.task.document, view.quantities_known ? &made.info : nullptr);
+    if (found.message.empty() && !view.quantities_known) found.message = not_described;
     TakeProblem(view, environment, found);
 }
 

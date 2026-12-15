@@ -515,6 +515,11 @@ void RLTrainingRun::Run() {
                         "): " + blockers);
         }
 
+        // The policy's record says which code its Python terms ran: the code as it was at Start
+        if (const auto terms = c.environment_settings.find(kEngineTermsSetting);
+            terms != c.environment_settings.end() && StampEngineTerms(terms->second) != terms->second)
+            return fail("The Python code of a reward changed after this run was started: start it again.");
+
         std::string error;
         std::shared_ptr<plugin::EnvironmentBatch> batch(
             plugin::PluginEnvironmentRegistry::Instance().Create(c.environment_key, c.environment_settings, c.copies,

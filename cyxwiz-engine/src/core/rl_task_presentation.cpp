@@ -373,6 +373,10 @@ TermEditor BuildTermEditor(const PluginTaskDescription& description, const Plugi
         }
         editor.fields.push_back(std::move(row));
     }
+    if (rl::IsEngineTermKind(term.kind))
+        for (const auto& [key, value] : term.params)
+            if (std::none_of(editor.fields.begin(), editor.fields.end(), [&key](const FieldRow& row) { return row.key == key; }))
+                editor.leftover.push_back(key);
     return editor;
 }
 

@@ -537,14 +537,17 @@ def _verify(cls):
 _engine_modules = {}
 
 
-def _engine_load(folder, private_name):
+def _engine_load(folder, private_name, content_hash):
     """Imports <folder>/node.py as the module `private_name` (once).
 
+    Only the code with `content_hash` (what the user approved) runs: the file
+    is read once, and those bytes are checked and then run.
     The name includes the bundle's hash, so an edited bundle loads fresh and
     two bundles never collide. The folder is not added to sys.path: a
     bundle must not shadow real packages. No __pycache__ is written into
     the bundle folder (it belongs to the user, or to the repository).
     """
+    import hashlib
     import importlib.util
     import os
     import sys
@@ -552,50 +555,49 @@ def _engine_load(folder, private_name):
     module = _engine_modules.get(private_name)
     if module is not None:
         return module
-    spec = importlib.util.spec_from_file_location(private_name, os.path.join(folder, "node.py"))
-    if spec is None or spec.loader is None:
-        raise ImportError("cannot load node.py from %s" % folder)
-    module = importlib.util.module_from_spec(spec)
+    path = os.path.join(folder, "node.py")
+    with open(path, "rb") as handle:
+        code = handle.read()
+    if "sha256:" + hashlib.sha256(code).hexdigest() != content_hash:
+        raise ImportError("the code in node.py changed since it was approved")
+    module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(private_name, path))
     sys.modules[private_name] = module
-    previous = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
     try:
-        spec.loader.exec_module(module)
+        exec(compile(code, path, "exec", dont_inherit=True), module.__dict__)
     except BaseException:
         del sys.modules[private_name]
         raise
-    finally:
-        sys.dont_write_bytecode = previous
     _engine_modules[private_name] = module
     return module
 
 
-def _engine_class(folder, private_name, entry_class):
-    cls = getattr(_engine_load(folder, private_name), entry_class, None)
+def _engine_class(folder, private_name, content_hash, entry_class):
+    cls = getattr(_engine_load(folder, private_name, content_hash), entry_class, None)
     if cls is None:
         raise LookupError("node.py has no class %s" % entry_class)
     _require_node(cls)
     return cls
 
 
-def _engine_create(folder, private_name, entry_class, settings, input_shape):
+def _engine_create(folder, private_name, content_hash, entry_class, settings, input_shape):
     """(module, its C++ address) for the Engine's model builder."""
-    module = create(_engine_class(folder, private_name, entry_class), settings, input_shape)
+    module = create(_engine_class(folder, private_name, content_hash, entry_class), settings, input_shape)
     return module, _cyx._module_address(module)
 
 
-def _engine_create_loss(folder, private_name, entry_class, settings):
+def _engine_create_loss(folder, private_name, content_hash, entry_class, settings):
     """(loss, its C++ address) for the Engine's model builder."""
-    cls = _engine_class(folder, private_name, entry_class)
+    cls = _engine_class(folder, private_name, content_hash, entry_class)
     if not is_loss(cls):
         raise TypeError("%s is not a loss node" % entry_class)
     loss = create(cls, settings)
     return loss, _cyx._loss_address(loss)
 
 
-def _engine_create_term(folder, private_name, entry_class, settings):
-    """The term object for a run (TOFIX258); its quantities must be picked."""
-    cls = _engine_class(folder, private_name, entry_class)
+# A task term (TOFIX258)
+def _engine_create_term(folder, private_name, content_hash, entry_class, settings):
+    """The term object for a run; its quantities must be picked."""
+    cls = _engine_class(folder, private_name, content_hash, entry_class)
     if not is_term(cls):
         raise TypeError("%s is not a task term" % entry_class)
     term = create(cls, settings)
@@ -635,8 +637,8 @@ def _engine_end_step(step):
     step._over = True
 
 
-def _engine_output_shape(folder, private_name, entry_class, settings, input_shape):
-    return output_shape(_engine_class(folder, private_name, entry_class), settings, input_shape)
+def _engine_output_shape(folder, private_name, content_hash, entry_class, settings, input_shape):
+    return output_shape(_engine_class(folder, private_name, content_hash, entry_class), settings, input_shape)
 
 
 # --- used by the Engine's "Create node from script" (TOFIX125 P4 step 4.5) --

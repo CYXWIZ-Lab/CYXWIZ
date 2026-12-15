@@ -157,9 +157,9 @@ void CheckMistakes() {
     Check(Has(error, "Reward 'wide' failed") && Has(error, "shape [8, 4]") && Has(error, "[8] or [8, 1]"),
           "the wrong shape: " + error.substr(0, 160));
     error = said("Remembers", "counts");
-    Check(Has(error, "Reward 'counts' gave two answers for the same step"), "two answers: " + error);
+    Check(Has(error, "Reward 'counts' failed: it gave two answers for the same step"), "two answers: " + error);
     error = said("Infinite", "endless");
-    Check(Has(error, "Reward 'endless' gave ") && Has(error, "for copy 0 (Infinite.value in ") && Has(error, "node.py)"),
+    Check(Has(error, "Reward 'endless' failed: it gave ") && Has(error, "for copy 0 (Infinite.value in ") && Has(error, "node.py)"),
           "not finite: " + error);
     error = said("Fails", "broken");
     Check(Has(error, "Reward 'broken' failed: Fails (Python bundle com.example.terms), node.py line ") &&

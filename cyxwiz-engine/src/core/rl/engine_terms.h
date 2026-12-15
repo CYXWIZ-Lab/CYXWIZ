@@ -202,6 +202,7 @@ private:
     std::unique_ptr<IEngineTerms> code_;
     int copies_ = 0;
     int plugin_terms_ = 0;
+    int columns_ = 0;  // reward terms a copy as described: the plugin's (or its own reward), then these
     int observation_size_ = 0;
     int action_size_ = 0;
     double seconds_ = 0.0;
@@ -217,6 +218,7 @@ private:
     std::vector<float> final_quantities_;
     std::vector<float> shown_quantities_;     // quantity after quantity, each [copies x its size]
     std::vector<float> terminated_, truncated_;
+    EngineTermStep shown_{};                  // the view of these buffers; its actions are each step's
     std::vector<float> answers_, again_;      // [terms x copies]
     double terms_seconds_ = 0.0;
     double step_seconds_ = 0.0;

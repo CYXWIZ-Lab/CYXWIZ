@@ -329,6 +329,7 @@ std::unique_ptr<EngineTermRun> EngineTermRun::Create(std::vector<EngineTerm> ter
     std::unique_ptr<EngineTermRun> run(new EngineTermRun());
     run->copies_ = copies;
     run->plugin_terms_ = plugin_terms;
+    run->columns_ = static_cast<int>(described.reward_terms.size());
     run->observation_size_ = described.observation_size;
     run->action_size_ = described.action_size;
     run->seconds_ = described.step_seconds;
@@ -360,6 +361,20 @@ std::unique_ptr<EngineTermRun> EngineTermRun::Create(std::vector<EngineTerm> ter
     run->answers_.resize(n * terms.size());
     run->again_.resize(run->answers_.size());
     run->terms_ = std::move(terms);
+    EngineTermStep& shown = run->shown_;
+    shown.copies = copies;
+    shown.seconds = run->seconds_;
+    shown.action_size = run->action_size_;
+    shown.observations = run->observations_.data();
+    shown.observation_size = run->observation_size_;
+    shown.terminated = run->terminated_.data();
+    shown.truncated = run->truncated_.data();
+    size_t before = 0;
+    for (size_t q = 0; q < run->quantity_names_.size(); ++q) {
+        shown.quantities.push_back(
+            {run->quantity_names_[q], run->quantity_sizes_[q], run->shown_quantities_.data() + before * n});
+        before += static_cast<size_t>(run->quantity_sizes_[q]);
+    }
     return run;
 }
 
@@ -370,7 +385,7 @@ bool EngineTermRun::Ask(const EngineTermStep& step, std::vector<float>& answers,
         for (size_t c = 0; c < n; ++c) {
             const float answer = answers[t * n + c];
             if (std::isfinite(static_cast<float>(terms_[t].weight * static_cast<double>(answer)))) continue;
-            error = Who(terms_[t].name) + " gave " + (std::isnan(answer) ? "nan" : std::isinf(answer) ? "inf" : "too large a number") +
+            error = TermFailedWords(terms_[t].name) + "it gave " + (std::isnan(answer) ? "nan" : std::isinf(answer) ? "inf" : "too large a number") +
                     " for copy " + std::to_string(c) + " (" + terms_[t].kind.entry + ".value in " +
                     terms_[t].kind.code_path + ").";
             return false;
@@ -408,42 +423,30 @@ bool EngineTermRun::RunStep(const float* actions, const plugin::PluginEnvironmen
             before += wide;
         }
     }
-    EngineTermStep shown;
-    shown.copies = copies_;
-    shown.seconds = seconds_;
-    shown.actions = actions;
-    shown.action_size = action_size_;
-    shown.observations = observations_.data();
-    shown.observation_size = observation_size_;
-    shown.terminated = terminated_.data();
-    shown.truncated = truncated_.data();
-    size_t before = 0;
-    for (size_t q = 0; q < quantity_names_.size(); ++q) {
-        shown.quantities.push_back({quantity_names_[q], quantity_sizes_[q], shown_quantities_.data() + before * n});
-        before += static_cast<size_t>(quantity_sizes_[q]);
-    }
+    shown_.actions = actions;
 
     const auto asked_at = Clock::now();
-    if (!Ask(shown, answers_, error)) return false;
+    if (!Ask(shown_, answers_, error)) return false;
     const auto answered_at = Clock::now();
     if (!asked_) {
-        if (!Ask(shown, again_, error)) return false;
+        if (!Ask(shown_, again_, error)) return false;
         const auto differs = std::mismatch(answers_.begin(), answers_.end(), again_.begin()).first;
         if (differs != answers_.end()) {
             const size_t t = static_cast<size_t>(differs - answers_.begin()) / n;
-            error = Who(terms_[t].name) +
-                    " gave two answers for the same step: a term must not use random numbers or remember earlier steps.";
+            error = TermFailedWords(terms_[t].name) +
+                    "it gave two answers for the same step: a term must not use random numbers or remember earlier steps.";
             return false;
         }
         asked_ = true;
     }
 
     // Each copy's reward, and each term's part of it
-    const size_t columns = std::max<size_t>(own, 1) + terms_.size();
+    const auto columns = static_cast<size_t>(columns_);
+    const bool own_reward = columns > own + terms_.size();  // Describe listed the environment's own reward
     for (size_t c = 0; c < n; ++c) {
         float* column = out.reward_terms ? out.reward_terms + c * columns : nullptr;
         if (column && own > 0) column = std::copy_n(plugin_columns_.data() + c * own, own, column);
-        else if (column) *column++ = out.rewards[c];
+        else if (column && own_reward) *column++ = out.rewards[c];
         double reward = out.rewards[c];
         for (size_t t = 0; t < terms_.size(); ++t) {
             const double part = terms_[t].weight * static_cast<double>(answers_[t * n + c]);

@@ -7,6 +7,7 @@
 #include "../src/core/rl/engine_terms.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -326,6 +327,48 @@ void CheckSteps() {
 }
 
 // What a term is shown of one step
+// A task whose rewards are all the Engine's: its rows hold the terms and nothing before them
+void CheckOnlyEngineRewards() {
+    Install({Kind(kUpright, "Upright"), Kind(kTravel, "Travel")});
+    g_answer = [](const EngineTerm& term, const EngineTermStep& step, float* out, std::string&) {
+        for (int c = 0; c < step.copies; ++c) out[c] = (term.name == "upright" ? 1.0f : 10.0f) + static_cast<float>(c);
+        return true;
+    };
+    plugin::PluginEnvironmentInfo info;
+    info.observation_size = 1;
+    info.action_size = 1;
+    info.task_setting = "task";
+    info.quantities = {{"pole.angle", "", "", "", 1, ""}};
+    std::vector<EngineTerm> terms;
+    std::string error;
+    const std::string text = Terms({Term(kUpright, "upright", {{"angle", TaskValue::Text("pole.angle")}}),
+                                    Term(kTravel, "far", {{"angle", TaskValue::Text("pole.angle")}})});
+    if (!rl::ReadEngineTerms(text, terms, error) || !rl::EngineTermRun::Describe(terms, info, error))
+        return Check(false, "a task of terms only: " + error);
+    constexpr int copies = 3;
+    auto run = rl::EngineTermRun::Create(terms, info, 0, copies, error);
+    if (!run) return Check(false, "a task of terms only: " + error);
+    const std::vector<float> actions(copies);
+    std::vector<float> observations(copies), rewards(copies), columns(copies * 2 + copies, -7.0f);  // and some spare
+    std::vector<uint8_t> terminated(copies), truncated(copies);
+    plugin::PluginEnvironmentStepBuffers out{observations.data(), rewards.data(), terminated.data(), truncated.data()};
+    out.reward_terms = columns.data();
+    const bool ok = run->RunStep(
+        actions.data(), out,
+        [](const plugin::PluginEnvironmentStepBuffers& plugin_out, std::string&) {
+            std::fill_n(plugin_out.rewards, copies, 0.0f);
+            return plugin_out.reward_terms == nullptr;
+        },
+        [](float* values, float*, std::string&) {
+            std::fill_n(values, copies, 0.0f);
+            return true;
+        },
+        error);
+    Check(ok && info.reward_terms.size() == 2 &&
+              columns == std::vector<float>({1, 10, 2, 11, 3, 12, -7, -7, -7}) && rewards == std::vector<float>({11, 13, 15}),
+          "a copy's row holds the task's terms only, and nothing is written after the rows: " + error);
+}
+
 void CheckShown() {
     Install({Kind(kWatch, "Watch")});
     int asked = 0, over = 0;
@@ -382,7 +425,7 @@ void CheckRefusals() {
             return true;
         },
         good);
-    Check(error == "Reward 'upright' gave two answers for the same step: a term must not use random numbers or remember "
+    Check(error == "Reward 'upright' failed: it gave two answers for the same step: a term must not use random numbers or remember "
                    "earlier steps.",
           "two answers stop the run: " + error);
     error = StepError(
@@ -391,7 +434,7 @@ void CheckRefusals() {
             return true;
         },
         good);
-    Check(error == "Reward 'upright' gave nan for copy 4 (Upright.value in terms.cyxnode/node.py).",
+    Check(error == "Reward 'upright' failed: it gave nan for copy 4 (Upright.value in terms.cyxnode/node.py).",
           "a number that is not finite names the term, its code and the copy: " + error);
     error = StepError(
         [](const EngineTerm&, const EngineTermStep&, float*, std::string& why) {
@@ -443,6 +486,7 @@ int main() {
     CheckSplit();
     CheckProblems();
     CheckSteps();
+    CheckOnlyEngineRewards();
     CheckShown();
     CheckRefusals();
     CheckStamp();

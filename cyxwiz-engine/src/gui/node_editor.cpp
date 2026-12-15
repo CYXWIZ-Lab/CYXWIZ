@@ -4573,7 +4573,7 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
     controls.show_term = [this](const std::string& name) {
         int index = 0;
         cyxwiz::rl::TaskTerm term;
-        const int node = cyxwiz::rl_graph::FindRewardTerm(nodes_, name, index, term);
+        const int node = cyxwiz::rl_graph::FindRewardTerm(nodes_, links_, name, index, term);
         if (node < 0) return;  // renamed or removed since
         SelectTaskTerm(node, index);
         FocusNode(node);
@@ -4582,7 +4582,7 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
         int index = 0;
         cyxwiz::rl::TaskTerm term;
         cyxwiz::rl::EngineTermKind kind;
-        if (cyxwiz::rl_graph::FindRewardTerm(nodes_, name, index, term) < 0 ||
+        if (cyxwiz::rl_graph::FindRewardTerm(nodes_, links_, name, index, term) < 0 ||
             !cyxwiz::rl::EngineTermRegistry::Instance().Find(term.kind, kind))
             return;
         if (const auto* bundle = cyxwiz::python_ui::FindBundle(kind.provider)) cyxwiz::python_ui::OpenCode(*bundle);

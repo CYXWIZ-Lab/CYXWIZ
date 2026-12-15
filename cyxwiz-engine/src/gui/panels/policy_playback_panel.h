@@ -64,9 +64,9 @@ private:
     std::string file_name_;
     // "The Python code of 'x' has changed since this policy was trained.", asked again when the policy
     // or the Python bundles change
-    const std::string& CodeChange(const rl::TrainedPolicy& policy);
+    const std::string& CodeChange(const std::shared_ptr<rl::TrainedPolicy>& policy);
     std::string code_change_;
-    const rl::TrainedPolicy* code_change_of_ = nullptr;
+    std::weak_ptr<const rl::TrainedPolicy> code_change_of_;
     uint64_t code_change_at_ = 0;
     bool visible_ = false;
     bool was_visible_ = false;  // closing the window stops the playback

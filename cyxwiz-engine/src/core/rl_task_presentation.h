@@ -113,6 +113,7 @@ struct TermEditor {
     std::string kind_description;
     bool kind_known = false;
     std::vector<FieldRow> fields;
+    std::vector<std::string> leftover;  // settings the term has and its Python kind no longer takes
     std::string detail;          // "A step gives 0 to 2"
     std::string problem;         // what the check says about this term; empty: nothing
 };

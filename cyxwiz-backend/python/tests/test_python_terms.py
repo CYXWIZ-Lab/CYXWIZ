@@ -10,6 +10,7 @@ Run with the Python that pycyxwiz was built for:
 Exit code 0 when every check passes.
 """
 import array
+import hashlib
 import itertools
 import json
 import os
@@ -201,14 +202,19 @@ def called_by_the_engine():
     try:
         with open(os.path.join(folder, "node.py"), "w", encoding="utf-8") as file:
             file.write(TERMS_FILE)
+        with open(os.path.join(folder, "node.py"), "rb") as file:
+            approved = "sha256:" + hashlib.sha256(file.read()).hexdigest()
         report = {r["name"]: r for r in json.loads(nodes._engine_check(os.path.join(folder, "node.py")))}
         check([report[name]["status"] for name in ("Near", "Ends", "Wide")] == ["passed"] * 3,
               "the Engine's check runs the terms: %s" % report)
-        check("not picked" in raised(ValueError, lambda: nodes._engine_create_term(folder, private, "Near", {})),
+        check("changed since it was approved" in raised(ImportError, lambda: nodes._engine_create_term(
+            folder, private, "sha256:" + "0" * 64, "Near", {"place": "cart.position"})) and private not in sys.modules,
+              "code that is not the approved code does not run")
+        check("not picked" in raised(ValueError, lambda: nodes._engine_create_term(folder, private, approved, "Near", {})),
               "a run needs the quantity picked")
-        near_term = nodes._engine_create_term(folder, private, "Near", {"place": "cart.position"})
-        ends_term = nodes._engine_create_term(folder, private, "Ends", {})
-        wide_term = nodes._engine_create_term(folder, private, "Wide", {})
+        near_term = nodes._engine_create_term(folder, private, approved, "Near", {"place": "cart.position"})
+        ends_term = nodes._engine_create_term(folder, private, approved, "Ends", {})
+        wide_term = nodes._engine_create_term(folder, private, approved, "Wide", {})
 
         numbers = array.array("f", [0.5, -0.25, 2.0])
         step = nodes._engine_step(3, 0.5, {"cart.position": (memoryview(numbers), 1)}, (floats(range(6)), 2),

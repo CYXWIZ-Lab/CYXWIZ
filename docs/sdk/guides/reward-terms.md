@@ -154,10 +154,11 @@ and **Show the term** and **View code** go to it.
 
 | Message | Cause |
 |---|---|
+| `the code in node.py changed since it was approved` | The file was edited as the run started. Read and approve it again |
 | `the quantity 'body' is not picked yet` | Pick it in the term's Properties |
 | `value gave a Tensor of shape [4, 3]; it must give one number per copy` | Reduce the columns: `.sum(1)`, or take one with `.slice(1, k, k + 1)` |
-| `gave nan for copy 2`, `gave inf for copy 0` | A division by zero or a logarithm of 0. Add a small number, or bound the value with `.clip(low, high)` |
-| `gave two answers for the same step` | The term uses random numbers or remembers earlier steps |
+| `it gave nan for copy 2`, `it gave inf for copy 0` | A division by zero or a logarithm of 0. Add a small number, or bound the value with `.clip(low, high)` |
+| `it gave two answers for the same step` | The term uses random numbers or remembers earlier steps |
 | `the step is over: a term must not keep it for later` | The term stored `step` on `self` |
 
 **The Python code of 'x' has changed since this policy was trained** in
