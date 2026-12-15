@@ -10,6 +10,7 @@
 // TrainingExecutor.
 #include "oracle/training_oracle_test.h"
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/compiled_node_presentation.h"
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/execution_device_context.h"
 #include "../src/core/execution_device_preferences.h"
@@ -726,6 +727,28 @@ void CheckTraining(const std::filesystem::path& work_dir) {
     Check(metrics.loss_history.size() == 12 && metrics.loss_history.back() < metrics.loss_history.front(),
           "the training loss falls: " + std::to_string(metrics.loss_history.front()) + " -> " +
               std::to_string(metrics.loss_history.back()));
+
+    // The section's layout module stands before the Conv1D's own, so module
+    // numbers are one ahead of the layers': the parameter counts and the
+    // training health still name the layer that holds the weights.
+    // Fail-first: Conv counted 0 parameters and its health row read "ReLU".
+    const auto name_of = [&](size_t layer) { return layer < config.layers.size() ? config.layers[layer].name : "?"; };
+    const auto built = cyxwiz::BuildSequentialFromConfig(config);
+    Check(built.model != nullptr, "the training graph builds");
+    std::vector<std::pair<std::string, long long>> named;
+    for (const auto& [name, tensor] : built.model->GetParameters())
+        named.emplace_back(name, static_cast<long long>(tensor.NumElements()));
+    std::map<std::string, long long> counts;
+    for (const auto& [layer, count] :
+         cyxwiz::CountParametersPerLayer(named, cyxwiz::CompiledLayerOfModule(built.module_provenance)))
+        counts[name_of(layer)] = count;
+    Check(counts == std::map<std::string, long long>{{"Conv", 3 * 1 * 4 + 4}, {"Dense", 40 + 1}},
+          "the Conv1D holds its 16 parameters and the Dense its 41 (Conv " + std::to_string(counts["Conv"]) +
+              ", Dense " + std::to_string(counts["Dense"]) + ")");
+    std::string health_layers;
+    Check(!metrics.health.epochs.empty(), "the run recorded its health");
+    for (const auto& weight : metrics.health.epochs.back().weights) health_layers += name_of(weight.layer) + " ";
+    Check(health_layers == "Conv Dense ", "the health's weight layers are the Conv1D and the Dense: " + health_layers);
 }
 
 }  // namespace

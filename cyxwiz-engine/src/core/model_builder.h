@@ -33,6 +33,12 @@ struct BuiltModuleProvenance {
     bool created() const { return module_index.has_value(); }
 };
 
+// The compiled layer each module was made for, by module index: the N of a
+// parameter's name "layerN.<rest>" counts modules, and one layer can make
+// several (a Conv1D section or a recurrent layer on time-series rows puts
+// layout modules before its own), so N is not the layer's index.
+std::map<size_t, size_t> CompiledLayerOfModule(const std::vector<BuiltModuleProvenance>& provenance);
+
 // Result of assembling a SequentialModel + Loss + Optimizer from a
 // compiled TrainingConfiguration. On failure, `model` is nullptr and the
 // builder has already logged the reason.

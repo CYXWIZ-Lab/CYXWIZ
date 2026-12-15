@@ -151,7 +151,7 @@ void LiveGraphCompile::Update(const std::vector<gui::MLNode>& nodes,
                         if (state.count(name)) continue;
                         named.emplace_back(name, static_cast<long long>(tensor.NumElements()));
                     }
-                    result->layer_parameters = CountParametersPerLayer(named);
+                    result->layer_parameters = CountParametersPerLayer(named, CompiledLayerOfModule(built.module_provenance));
                     result->weight_slots = ::cyxwiz::WeightSlots(*built.model, built.module_provenance);
                     result->memory = EstimateTrainingMemory(built, result->config.input_shape,
                                                             result->config.batch_size);

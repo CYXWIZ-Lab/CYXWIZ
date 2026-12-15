@@ -1717,6 +1717,7 @@ void TrainingExecutor::Train(
             // Frozen layers get no gradients: judged, they would read as vanishing.
             EpochHealth epoch_health = health_->EndEpoch(epoch, model_->GetTrainableParameters());
             if (!validation_ran_this_epoch) epoch_health.relus.clear();
+            PutOnCompiledLayers(epoch_health, CompiledLayerOfModule(module_provenance_));
             UpdateMetrics([&epoch_health](TrainingMetrics& m) { m.health.epochs.push_back(std::move(epoch_health)); });
         }
 

@@ -2432,6 +2432,13 @@ ResolvedOptimizerConfiguration ResolveOptimizerConfiguration(
     return ResolveOptimizerConfigurationImpl(config);
 }
 
+std::map<size_t, size_t> CompiledLayerOfModule(const std::vector<BuiltModuleProvenance>& provenance) {
+    std::map<size_t, size_t> layer_of_module;
+    for (const auto& entry : provenance)
+        if (entry.module_index) layer_of_module[*entry.module_index] = entry.compiled_layer_index;
+    return layer_of_module;
+}
+
 BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels) {
     BuiltModel out;
 

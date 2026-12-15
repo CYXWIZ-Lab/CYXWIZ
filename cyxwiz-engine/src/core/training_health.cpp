@@ -43,6 +43,15 @@ struct TrainingHealthRecorder::DeviceState {
 TrainingHealthRecorder::TrainingHealthRecorder() : state_(std::make_unique<DeviceState>()) {}
 TrainingHealthRecorder::~TrainingHealthRecorder() = default;
 
+void PutOnCompiledLayers(EpochHealth& health, const std::map<size_t, size_t>& layer_of_module) {
+    const auto put = [&](size_t& layer) {
+        const auto found = layer_of_module.find(layer);
+        if (found != layer_of_module.end()) layer = found->second;
+    };
+    for (auto& weight : health.weights) put(weight.layer);
+    for (auto& relu : health.relus) put(relu.layer);
+}
+
 size_t HealthLayerIndex(const std::string& parameter) {
     if (parameter.rfind("layer", 0) != 0) return std::string::npos;
     size_t end = 5;

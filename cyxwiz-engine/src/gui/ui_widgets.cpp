@@ -248,14 +248,21 @@ void TextWrapAnywhere(const std::string& text, const ImVec4& colour) {
 
 void FactsTable(const char* id, const std::vector<KeyValue>& rows) {
     const Tokens& t = CurrentTokens();
+    // The labels' column: a fifth of the width, more when a label needs it (a
+    // narrow panel cut "Sequence lengths"), at most two fifths, where it wraps.
+    const float available = ImGui::GetContentRegionAvail().x;
+    float widest = 0.0f;
+    for (const auto& row : rows)
+        if (!row.value.empty()) widest = std::max(widest, ImGui::CalcTextSize(row.key.c_str()).x);
+    const float key_width = std::clamp(widest, available * 0.22f, available * 0.4f);
     if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoSavedSettings)) return;
-    ImGui::TableSetupColumn("key", ImGuiTableColumnFlags_WidthStretch, 0.28f);
+    ImGui::TableSetupColumn("key", ImGuiTableColumnFlags_WidthFixed, key_width);
     ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch, 1.0f);
     for (const auto& row : rows) {
         if (row.value.empty()) continue;
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
-        ImGui::TextColored(t.text_dim, "%s", row.key.c_str());
+        TextWrapAnywhere(row.key, t.text_dim);
         ImGui::TableNextColumn();
         TextWrapAnywhere(row.value, ImGui::GetStyleColorVec4(ImGuiCol_Text));
     }
