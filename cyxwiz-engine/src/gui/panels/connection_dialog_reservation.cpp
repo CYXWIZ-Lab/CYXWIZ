@@ -87,8 +87,8 @@ ActiveReservationInputs ConnectionDialog::CurrentReservationInputs() const {
     in.now = static_cast<long long>(std::time(nullptr));
     in.start_time = active_reservation_.start_time;
     in.end_time = active_reservation_.end_time;
-    in.server_seconds_left = reservation_seconds_left_.load();
-    in.server_checked_at = reservation_heartbeat_at_.load();
+    in.server_seconds_left = reservation_seconds_left_;
+    in.server_checked_at = reservation_heartbeat_at_;
     in.p2p_connected = p2p_client_ && p2p_client_->IsConnected();
     in.training_running = p2p_client_ && p2p_client_->IsStreaming() && !p2p_client_->IsWaitingForNewJob();
     if (p2p_training_panel_) {
@@ -186,19 +186,6 @@ void ConnectionDialog::RenderReservationPanel() {
 void ConnectionDialog::RenderActiveReservationPanel() {
     const ActiveReservationInputs in = CurrentReservationInputs();
     const ActiveReservationCard card = BuildActiveReservationCard(in);
-
-    // The central server no longer knows the reservation (heartbeat 404):
-    // it is over, whatever this clock says.
-    if (reservation_gone_.load()) {
-        std::string words;
-        {
-            std::lock_guard<std::mutex> lock(reservation_gone_mutex_);
-            words = reservation_gone_message_;
-        }
-        reservation_gone_ = false;
-        FinishReservation(ReservationEndReason::Lost, words);
-        return;
-    }
 
     // The node ends the reservation itself and tells the Engine why (gap 6);
     // give its message a moment to arrive, then close up here.

@@ -4,7 +4,6 @@
 #include "../../core/remote_job_presentation.h"
 #include "../../core/reservation_presentation.h"
 #include <atomic>
-#include <mutex>
 #include <future>
 #include <string>
 #include <functional>
@@ -15,6 +14,7 @@
 #include "../../network/reservation_client.h"
 #include "../../network/p2p_client.h"
 #include "p2p_training_panel.h"
+#include "reservation_delivery.h"
 
 namespace network {
     class GRPCClient;
@@ -101,6 +101,9 @@ private:
 
     // Reservation actions
     void StartReservation();
+    void ApplyReservationUpdate();
+    void StartReservationHeartbeat();
+    void RetireReservationDelivery();
     // Leave the node (after the confirm popup): the reservation keeps running
     // and moves to the reconnect prompt; the reserved time stays the user's
     // (owner rule 2026-10-07: no early end, nothing returned).
@@ -178,16 +181,9 @@ private:
     std::string reservation_error_;
     network::ReservationInfo active_reservation_;
     bool has_active_reservation_ = false;
-    // From the Central Server's heartbeat (every 30 s, heartbeat thread):
-    // seconds left, -1 before the first reply; and its "extend soon" hint.
-    std::atomic<long long> reservation_seconds_left_{-1};
-    std::atomic<long long> reservation_heartbeat_at_{0};  // Unix seconds of that reply
-    std::atomic<bool> reservation_should_extend_{false};
-    // The heartbeat found the reservation gone (heartbeat thread); the
-    // render thread turns it into the receipt.
-    std::atomic<bool> reservation_gone_{false};
-    std::mutex reservation_gone_mutex_;
-    std::string reservation_gone_message_;
+    ReservationDelivery reservation_delivery_;
+    long long reservation_seconds_left_ = -1;  // unknown until the first heartbeat
+    long long reservation_heartbeat_at_ = 0;   // Unix seconds of that reply
     long long expired_at_ = 0;       // when the card first saw time run out
     int jobs_started_ = 0;           // in the active reservation
     bool has_receipt_ = false;       // show the receipt of the last reservation
