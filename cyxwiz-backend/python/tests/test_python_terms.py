@@ -63,6 +63,42 @@ def raised(kind, call):
     return ""
 
 
+@nodes.observation_term(id=TERMS_ID, name="Height", version="1.0.0", size=2, description="Height and how fast it changes")
+class Height:
+    place = nodes.Quantity(size=3)
+    speed = nodes.Quantity(size=3)
+
+    def observe(self, step):
+        return cyx.Tensor.cat([step[self.place].slice(1, 2, 3), step[self.speed].slice(1, 2, 3)], 1)
+
+
+def observes(observe, size, **settings):
+    """A fresh observation term class with this observe method."""
+    cls = type("Trial", (), dict(settings, observe=observe))
+    return nodes.observation_term(TERMS_ID, "Trial", "1.0.0", size)(cls)
+
+
+def observed():
+    info = nodes.describe(Height)
+    check(nodes.is_term(Height) and info["tier"] == "term" and info["role"] == "observation" and info["size"] == 2
+          and "category" not in info and "inputs" not in info, "an observation term says how many numbers it gives")
+    check("size" not in nodes.describe(Upright), "a reward term has no size to say")
+    check("observe(self, step)" in raised(TypeError, lambda: nodes.observation_term(TERMS_ID, "X", "1.0.0", 1)(
+        type("X", (), {"value": lambda self, step: None}))), "a class without observe is refused")
+    for wrong in (0, 1.5, True):
+        check("size must be a whole number" in raised(ValueError, lambda: observes(lambda self, step: None, wrong)),
+              "a size of %r is refused" % (wrong,))
+    check(nodes.check_term(Height).passed, "the check passes a good one: %s" % nodes.check_term(Height))
+    check(nodes.check_term(observes(lambda self, step: step.terminated, 1)).passed, "[copies] will do for one number")
+    wide = nodes.check_term(observes(lambda self, step: step[self.body], 2, body=nodes.Quantity(size=3)))
+    check(wide.problem == "observe gave a Tensor of shape [3, 3]; it must give 2 numbers per copy: [3, 2]",
+          "three numbers where two were said fail: %s" % wide.problem)
+    infinite = nodes.check_term(observes(lambda self, step: 1.0 / (step[self.body] * 0.0), 3, body=nodes.Quantity(size=3)))
+    check(infinite.problem == "observe gave inf for copy 0", "a number that is not finite fails: %s" % infinite.problem)
+    weighted = observes(lambda self, step: step.terminated, 1, weight=nodes.Param(float, 1.0))
+    check(nodes.check_term(weighted).passed, "an observation has no weight of its own, so one may be a setting")
+
+
 def term_of(value, **settings):
     """A fresh term class with this value method and these settings."""
     cls = type("Trial", (), dict(settings, value=value))
@@ -95,7 +131,7 @@ def declared():
         type("Bad", (cyx.Module,), {"body": nodes.Quantity(), "forward": lambda self, x: x,
                                     "backward": lambda self, g: g}))), "a layer cannot have a Quantity")
     check("no gradient" in raised(TypeError, lambda: nodes.gradcheck(Upright)), "a term has no gradient check")
-    check("one number per copy" in raised(TypeError, lambda: nodes.output_shape(Upright, [4])),
+    check("numbers per copy" in raised(TypeError, lambda: nodes.output_shape(Upright, [4])),
           "a term has no output shape")
 
 
@@ -220,14 +256,14 @@ def called_by_the_engine():
         step = nodes._engine_step(3, 0.5, {"cart.position": (memoryview(numbers), 1)}, (floats(range(6)), 2),
                                   (floats(range(12)), 4), floats([0, 1, 0]), floats([0, 0, 1]))
         out = array.array("f", [9.0] * 3)
-        nodes._engine_reward(near_term, step, memoryview(out))
+        nodes._engine_answer(near_term, step, memoryview(out))
         check(near(list(out), [0.0, 0.25, -1.5]), "the answer is written into the Engine's buffer: %s" % list(out))
-        nodes._engine_reward(ends_term, step, memoryview(out))
+        nodes._engine_answer(ends_term, step, memoryview(out))
         check(near(list(out), [0.0, 1.0, 0.0]), "an answer of another number type is converted: %s" % list(out))
         check(list(step.observation.shape()) == [3, 4] and list(step.action.shape()) == [3, 2]
               and near(values(step.observation), list(range(12))) and near(values(step.truncated), [0, 0, 1]),
               "observation, action and the ends are rows of copies")
-        check("[3] or [3, 1]" in raised(ValueError, lambda: nodes._engine_reward(wide_term, step, memoryview(out))),
+        check("[3] or [3, 1]" in raised(ValueError, lambda: nodes._engine_answer(wide_term, step, memoryview(out))),
               "two numbers per copy are refused")
         numbers[0] = 100.0
         check(near(values(step["cart.position"]), [0.5, -0.25, 2.0]), "a Tensor is the step's own copy")
@@ -235,7 +271,7 @@ def called_by_the_engine():
         check("the step is over" in raised(RuntimeError, lambda: near_term.kept.observation),
               "a step that was kept says it is over")
         try:
-            nodes._engine_reward(near_term, nodes._engine_step(3, 0.5, {}, (floats([0] * 3), 1), (floats([0] * 3), 1),
+            nodes._engine_answer(near_term, nodes._engine_step(3, 0.5, {}, (floats([0] * 3), 1), (floats([0] * 3), 1),
                                                                floats([0] * 3), floats([0] * 3)), memoryview(out))
             said = ""
         except LookupError as error:
@@ -251,6 +287,7 @@ def called_by_the_engine():
 declared()
 answered()
 checked()
+observed()
 bundled()
 called_by_the_engine()
 check.finish("test_python_terms")

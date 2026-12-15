@@ -13,6 +13,8 @@ A part of a reinforcement-learning task is a term:
 
 - @nodes.reward_term on a class with value(self, step): one number per copy of
   the environment, from the quantities and buffers of one step (Step).
+- @nodes.observation_term on a class with observe(self, step): `size` numbers
+  per copy, which the policy observes after the environment's own.
 
 Settings are declared with nodes.Param as class attributes, and what a term
 measures with nodes.Quantity. A graph stores settings as text; create()
@@ -30,7 +32,7 @@ try:
 except NameError:
     import pycyxwiz as _cyx
 
-__all__ = ["Param", "Quantity", "Step", "activation", "node", "loss", "reward_term", "create", "output_shape",
+__all__ = ["Param", "Quantity", "Step", "activation", "node", "loss", "reward_term", "observation_term", "create", "output_shape",
            "describe", "gradcheck", "check_term", "bundle", "is_node", "is_loss", "is_term"]
 
 BUNDLE_FORMAT = 1
@@ -336,6 +338,28 @@ def reward_term(id, name, version, description="", display_name=None):
     return wrap
 
 
+def observation_term(id, name, version, size, description="", display_name=None):
+    """An observation term of a reinforcement-learning task: a class with observe(self, step).
+
+    observe returns `size` numbers per copy, a Tensor [copies, size] (or
+    [copies] when size is 1). They follow the environment's own observation.
+    At the start of an episode it is asked with no action yet: step.action is
+    zeros and neither flag is set. The answer may depend only on the step and
+    the term's settings, as a reward term's.
+    """
+    def wrap(cls):
+        if not isinstance(cls, type) or issubclass(cls, (_cyx.Module, _cyx.Loss)):
+            raise TypeError("@nodes.observation_term goes on a plain class, not on a Module or a Loss")
+        if not callable(getattr(cls, "observe", None)):
+            raise TypeError("@nodes.observation_term needs observe(self, step) on %s" % cls.__name__)
+        if isinstance(size, bool) or not isinstance(size, int) or size < 1:
+            raise ValueError("size must be a whole number, 1 or more: the numbers observe gives per copy")
+        _attach(cls, "term", id, name, version, "", "observation", description, display_name, roles=("observation",))
+        cls.__cyxwiz_node__["size"] = size
+        return cls
+    return wrap
+
+
 def is_node(cls):
     """True for a class marked with a decorator of this module (a node, a loss or a term)."""
     return isinstance(getattr(cls, "__cyxwiz_node__", None), dict)
@@ -347,14 +371,14 @@ def is_loss(cls):
 
 
 def is_term(cls):
-    """True for a class marked with @nodes.reward_term."""
+    """True for a class marked with @nodes.reward_term or @nodes.observation_term."""
     return is_node(cls) and cls.__cyxwiz_node__["tier"] == "term"
 
 
 def _require_node(cls):
     if not is_node(cls):
-        raise TypeError("%r is not a node; decorate it with @nodes.node, @nodes.activation, @nodes.loss or "
-                        "@nodes.reward_term" % (cls,))
+        raise TypeError("%r is not a node; decorate it with @nodes.node, @nodes.activation, @nodes.loss, "
+                        "@nodes.reward_term or @nodes.observation_term" % (cls,))
 
 
 def _same_as_input(cls):
@@ -402,7 +426,7 @@ def output_shape(cls, settings=None, input_shape=()):
     if is_loss(cls):
         raise TypeError("%s is a loss: it gives one value, not an output per sample" % cls.__cyxwiz_node__["name"])
     if is_term(cls):
-        raise TypeError("%s is a task term: it gives one number per copy" % cls.__cyxwiz_node__["name"])
+        raise TypeError("%s is a task term: it gives numbers per copy of an environment" % cls.__cyxwiz_node__["name"])
     if _same_as_input(cls):
         return list(input_shape)
     return list(create(cls, settings).output_shape(list(input_shape)))
@@ -449,15 +473,27 @@ class TermCheck:
         return "TermCheck(passed=%s, problem=%r, error=%r)" % (self.passed, self.problem, self.error)
 
 
-def _one_per_copy(answer, step):
-    """The answer when it is one number per copy; else raises with what is wrong."""
+class _WrongAnswer(ValueError):
+    """A term ran and gave something else than its kind must give."""
+
+
+def _method(term):
+    """The method a term answers with."""
+    return "value" if term.__cyxwiz_node__["role"] == "reward" else "observe"
+
+
+def _answer(term, step):
+    """What the term answers for the step, when it is what its kind must give; else raises with what is wrong."""
+    method = _method(term)
+    size = term.__cyxwiz_node__.get("size", 1)
+    answer = getattr(term, method)(step)
+    wanted = "one number per copy" if size == 1 else "%d numbers per copy" % size
     if not isinstance(answer, _cyx.Tensor):
-        raise TypeError("value gave %s; it must give a pycyxwiz.Tensor with one number per copy"
-                        % type(answer).__name__)
+        raise _WrongAnswer("%s gave %s; it must give a pycyxwiz.Tensor with %s" % (method, type(answer).__name__, wanted))
     shape = list(answer.shape())
-    if shape != [step.copies] and shape != [step.copies, 1]:
-        raise ValueError("value gave a Tensor of shape %s; it must give one number per copy: [%d] or [%d, 1]"
-                         % (shape, step.copies, step.copies))
+    if shape != [step.copies, size] and not (size == 1 and shape == [step.copies]):
+        right = "[%d] or [%d, 1]" % (step.copies, step.copies) if size == 1 else "[%d, %d]" % (step.copies, size)
+        raise _WrongAnswer("%s gave a Tensor of shape %s; it must give %s: %s" % (method, shape, wanted, right))
     return answer
 
 
@@ -480,7 +516,7 @@ def _made_up_step(quantities, copies, action_size, observation_size):
 
 
 def check_term(cls, settings=None, copies=3, action_size=1, observation_size=1):
-    """Tries a term on a made-up step: one finite number per copy, and the same answer when asked twice.
+    """Tries a term on a made-up step: finite numbers in the right shape, and the same answer when asked twice.
 
     A Quantity that is not picked gets made-up numbers of its size (1 when it
     takes any). Give the sizes of your environment when the term reads its
@@ -499,18 +535,17 @@ def check_term(cls, settings=None, copies=3, action_size=1, observation_size=1):
     try:
         term = create(cls, settings)
         step = _made_up_step(made_up, copies, action_size, observation_size)
-        answers = [term.value(step), term.value(step)]
+        first, second = _numbers(_answer(term, step)), _numbers(_answer(term, step))
+    except _WrongAnswer as error:
+        return TermCheck(problem=str(error))
     except Exception as error:
         return TermCheck(error=str(error).splitlines()[0] if str(error) else type(error).__name__)
-    try:
-        first, second = (_numbers(_one_per_copy(answer, step)) for answer in answers)
-    except Exception as error:
-        return TermCheck(problem=str(error).splitlines()[0])
-    for copy, number in enumerate(first):
+    method = _method(term)
+    for at, number in enumerate(first):
         if number != number or number in (float("inf"), float("-inf")):
-            return TermCheck(problem="value gave %s for copy %d" % (number, copy))
+            return TermCheck(problem="%s gave %s for copy %d" % (method, number, at // (len(first) // copies)))
     if first != second:
-        return TermCheck(problem="value gave two answers for the same step: a term must not use random numbers "
+        return TermCheck(problem=method + " gave two answers for the same step: a term must not use random numbers "
                                  "or remember earlier steps")
     return TermCheck()
 
@@ -616,9 +651,9 @@ def _engine_step(copies, seconds, quantities, action, observation, terminated, t
                 later(terminated, [copies]), later(truncated, [copies]))
 
 
-def _engine_reward(term, step, out):
+def _engine_answer(term, step, out):
     """The term's answer for the step, checked, written into the Engine's float buffer."""
-    _cyx._tensor_to_floats(_one_per_copy(term.value(step), step), out)
+    _cyx._tensor_to_floats(_answer(term, step), out)
 
 
 def _engine_failure(error):
@@ -773,7 +808,7 @@ def bundle(*classes, folder="nodes", name=None, check_gradients=True):
         info = describe(cls)
         entry = {key: info[key] for key in ("name", "version")}
         entry["entry"] = "node.py:" + cls.__name__
-        for key in ("tier", "display_name", "category", "role", "description", "shape_rule", "target",
+        for key in ("tier", "display_name", "category", "role", "size", "description", "shape_rule", "target",
                     "inputs", "outputs", "parameters"):
             if key in info:
                 entry[key] = info[key]
