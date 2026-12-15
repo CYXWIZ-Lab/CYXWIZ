@@ -95,7 +95,9 @@ A clip reaches the model as `[frames, bins]`, one frame after another, with
   a Batch Norm without a Flatten before it is refused.
 - **LSTM**, **GRU**, **RNN** or a **Transformer Encoder**: one frame per step.
   A Transformer Encoder's `d_model` is the number of bins.
-- **Conv1D**: along the frames, with a channel for each bin.
+- **Conv1D**: along the frames, with a channel for each bin. **Max Pool 1D**
+  and **Avg Pool 1D** shorten the frames between them, and a global pool or
+  **Flatten** ends them before **Dense**.
 - **Global Avg Pool** or **Global Max Pool**, then **Dense**: each bin's mean
   or maximum over the clip's frames, one row of `bins` values whatever the
   clip's length. With **Statistics** set to **Mean + std**, Global Avg Pool
@@ -133,18 +135,26 @@ and the first layers decide what that means:
 | **Normalize** | Its statistics leave the padding out. |
 | **Global Avg Pool**, **Global Max Pool** | Each clip is pooled over its own frames: the mean divides by the clip's frames, the maximum never comes from the padding. |
 | **Time Distributed**, **Layer Norm**, **Dropout**, activations | Frame by frame: they keep the frames, and the next layer decides. |
-| **Conv1D** | Allowed, with a warning: it reads the padding after a shorter clip as silence, and so does a global pool after it. |
+| **Conv1D**, **Max Pool 1D**, **Avg Pool 1D** | Each reads each clip's own frames only: the padding never reaches a real output, and a clip gives the same output in any batch. The global pool that ends them pools each clip's own frames after them. **Batch Norm** and **Layer Norm** are refused between them. |
 | **Flatten**, **Reshape**, **Conv2D** | Refused: they need every clip to have the same number of frames. Use **Head**, **Centre** or **Random**. |
+
+After a stride, a pool or `valid` padding, a clip's own frames are
+`floor((frames + 2 x padding - dilation x (kernel - 1) - 1) / stride) + 1`, as
+PyTorch counts them. A clip so short that none are left gives zeros at the
+global pool, with no gradient.
 
 Code export does not compute audio features. The exported model of a Whole
 clip run takes each clip's frames as `forward(x, lengths=None)` and gives them
-to the layers that read them (global pools, LSTM, GRU, RNN); without
-`lengths`, every frame is read.
+to the layers that read them (global pools, LSTM, GRU, RNN, Conv1D and the
+1-D pools); without `lengths`, every frame is read.
 
 The example `examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`
 trains a Dense network on whole spoken digits this way: **MFCC**,
 **Normalize** per bin, **Global Avg Pool** with **Mean + std**, then
-**Dense**.
+**Dense**. Two more examples run Conv1D over the frames of whole clips:
+`test_08_mel_conv1d_cnn.cyxgraph`, a CNN on mel with a dilated
+depthwise-separable block and **Max Pool 1D**, and `test_09_mfcc_tdnn.cyxgraph`,
+a time-delay network (the frame layers of x-vector speaker models) on MFCC.
 
 ## Scale the features
 
