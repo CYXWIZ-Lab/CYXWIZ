@@ -1,5 +1,7 @@
 #include "installer_transaction_journal.h"
 
+#include "../core/atomic_json_file.h"
+
 #include <nlohmann/json.hpp>
 
 #include <chrono>
@@ -15,6 +17,53 @@ namespace {
 std::string PathText(const std::filesystem::path &path) {
   const auto value = path.u8string();
   return {reinterpret_cast<const char *>(value.data()), value.size()};
+}
+
+// Each writer owns its staging file even if two helpers share the journal.
+bool PublishReceipt(const std::filesystem::path &path,
+                    const std::string &payload, std::string &error) {
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  std::error_code ec;
+  std::filesystem::path stage;
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    const auto candidate = path.parent_path() /
+                           (".journal-" + std::to_string(stamp) + "-" +
+                            std::to_string(attempt));
+    if (std::filesystem::create_directory(candidate, ec)) {
+      stage = candidate;
+      break;
+    }
+    if (ec) {
+      break;
+    }
+  }
+  if (stage.empty()) {
+    error = "Cannot stage the installer transaction journal";
+    if (ec) {
+      error += ": " + ec.message();
+    }
+    return false;
+  }
+
+  const auto next = stage / "receipt.json";
+  std::ofstream output(next, std::ios::binary | std::ios::trunc);
+  if (!output) {
+    error = "Cannot open the installer transaction journal";
+  } else {
+    output << payload << '\n';
+    output.flush();
+    output.close();
+    if (!output) {
+      error = "Cannot write the installer transaction journal";
+    } else if (!cyxwiz::ReplaceFileAtomically(next, path)) {
+      error = "Cannot publish the installer transaction journal";
+    }
+  }
+  if (!error.empty()) {
+    std::filesystem::remove(next, ec);
+  }
+  std::filesystem::remove(stage, ec);
+  return error.empty();
 }
 
 } // namespace
@@ -65,6 +114,7 @@ bool WriteInstallerTransactionJournal(
     const std::filesystem::path &path,
     const InstallerTransactionRecord &record,
     std::string &error) {
+  error.clear();
   if (!path.is_absolute() || record.transaction_id.empty() ||
       !record.runtime_root.is_absolute() || record.status.empty()) {
     error = "Installer transaction journal requires absolute bounded state";
@@ -99,34 +149,13 @@ bool WriteInstallerTransactionJournal(
         {"install_plugin_pack_ids", record.plan.plugin_pack_ids},
         {"remove_pack_ids", record.plan.remove_pack_ids},
         {"deactivate_backends", record.plan.deactivate_backends}}}};
-  auto next = path;
-  next += ".next";
-  {
-    std::ofstream output(next, std::ios::binary | std::ios::trunc);
-    if (!output) {
-      error = "Cannot open the installer transaction journal";
-      return false;
-    }
-    output << value.dump(2) << '\n';
-    if (!output) {
-      error = "Cannot write the installer transaction journal";
-      return false;
-    }
-  }
-#ifdef _WIN32
-  std::filesystem::remove(path, filesystem_error);
-  filesystem_error.clear();
-#endif
-  std::filesystem::rename(next, path, filesystem_error);
-  if (filesystem_error) {
-    const auto rename_error = filesystem_error.message();
-    filesystem_error.clear();
-    std::filesystem::remove(next, filesystem_error);
-    error = "Cannot publish the installer transaction journal: " +
-            rename_error;
+  try {
+    return PublishReceipt(path, value.dump(2), error);
+  } catch (const nlohmann::json::exception &ex) {
+    error = "Cannot encode the installer transaction journal: " +
+            std::string(ex.what());
     return false;
   }
-  return true;
 }
 
 } // namespace cyxwiz::installer

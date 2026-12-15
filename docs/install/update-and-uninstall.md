@@ -100,6 +100,12 @@ picks the settings up again.
 
 ## If something goes wrong
 
+On Windows, the most recent installer receipt is in
+`%LOCALAPPDATA%\CyxWiz\Installer\last-transaction.json`. If the installer
+warns that it could not update the receipt, check its date before using it
+for diagnostics. It may describe the previous operation. Use the installer
+to check the active runtime.
+
 **"Uninstall requires a manager running outside the installation"**: the
 installer you opened runs from inside the install folder. Selecting
 **Uninstall CyxWiz** reopens the installed manager; continue there.
