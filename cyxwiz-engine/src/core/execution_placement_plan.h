@@ -337,8 +337,11 @@ inline std::string PickedDevice(const ExecutionDeviceContext& context) {
                                              : rl_device::BackendPhrase(context.requested_backend);
 }
 
-// " (reason)" or nothing
-inline std::string Bracketed(const std::string& reason) {
+// " (reason)" or nothing; a reason's own closing full stop and spaces are
+// dropped (ArrayFire's error words end with either)
+inline std::string Bracketed(std::string reason) {
+    while (!reason.empty() && (reason.back() == '.' || reason.back() == ' ' || reason.back() == '\n' || reason.back() == '\r'))
+        reason.pop_back();
     return reason.empty() ? std::string() : " (" + reason + ")";
 }
 
@@ -356,8 +359,10 @@ inline std::string SelectionFallbackWords(const ExecutionDeviceContext& context)
     using placement_detail::Bracketed;
     const std::string picked = placement_detail::PickedDevice(context);
     const std::string& reason = context.selection_fallback_reason;
-    const std::string head =
-        "The run was set for " + picked + " and ran on " + rl_device::BackendPhrase(context.effective_backend) + ": ";
+    // The same backend both times (another device of it) would read as no move at all
+    const std::string ran_on = rl_device::BackendPhrase(context.effective_backend);
+    const std::string head = picked == ran_on ? std::string("The run is not on the device that was picked: ")
+                                              : "The run was set for " + picked + " and ran on " + ran_on + ": ";
     switch (context.selection_fallback_cause) {
         case SelectionFallbackCause::NotVerified:
             return head + picked + " is not verified on this PC. Verify it in Preferences > Devices to train on it.";
@@ -369,8 +374,11 @@ inline std::string SelectionFallbackWords(const ExecutionDeviceContext& context)
             if (!reason.empty()) return head + reason + (reason.back() == '.' ? "" : ".");
             return head + "this model cannot run on " + picked + " here.";
         case SelectionFallbackCause::DeviceNotFound:
-            return head + "the device saved in Preferences was not found on this PC" + Bracketed(reason) +
-                   ". Pick a device in Preferences > Devices.";
+            // Not found, or not told apart from another: the selection's own
+            // message names both and is two sentences, so it is not quoted
+            return head + "the device chosen in Preferences > Devices could not be identified on this PC now "
+                          "(unplugged, a changed driver, or two devices alike). Open Preferences > Devices and choose "
+                          "the device again.";
         case SelectionFallbackCause::DidNotStart:
             return head + picked + " did not start" + Bracketed(reason) +
                    ". Verify it again in Preferences > Devices to see what is wrong.";
@@ -385,8 +393,10 @@ inline std::string SelectionFallbackWords(const ExecutionDeviceContext& context)
 // carries it once): "The run moved from CUDA to the CPU."
 inline std::string SelectionFallbackPartWords(const ExecutionDeviceContext& context) {
     if (!context.selection_fallback_applied) return {};
-    return "The run moved from " + placement_detail::PickedDevice(context) + " to " +
-           rl_device::BackendPhrase(context.effective_backend) + ".";
+    const std::string picked = placement_detail::PickedDevice(context);
+    const std::string ran_on = rl_device::BackendPhrase(context.effective_backend);
+    if (picked == ran_on) return "The run is not on the device that was picked.";
+    return "The run moved from " + picked + " to " + ran_on + ".";
 }
 
 // A plan's last step, for every kind of run: where a run recovered on another

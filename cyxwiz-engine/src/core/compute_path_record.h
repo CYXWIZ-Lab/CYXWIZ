@@ -364,8 +364,7 @@ inline std::string ComputePathRecordRowText(const ComputePathRecordRow& row) {
 // part is where it is because of the device, so the parts are not listed (the
 // record's rows and codes keep them).
 //   "The run was set for CUDA and ran on the CPU: CUDA is not verified on this PC. Verify it in
-//    Preferences > Devices to train on it. Because of that, 2 of its 2 provider parts are off the path
-//    expected on CUDA."
+//    Preferences > Devices to train on it. 2 of its 2 provider parts are off the path expected on CUDA."
 inline std::string ComputePathRecordLine(const ComputePathRecord& record) {
     using compute_path_detail::PathWord;
     if (record.rows.empty()) return {};
@@ -376,7 +375,7 @@ inline std::string ComputePathRecordLine(const ComputePathRecord& record) {
     if (!record.device_fallback.empty()) {
         const size_t off = record.Deviations();
         if (off == 0) return record.device_fallback;
-        return record.device_fallback + " Because of that, " + std::to_string(off) + " of its " +
+        return record.device_fallback + " " + std::to_string(off) + " of its " +
                std::to_string(provider_rows) + (provider_rows == 1 ? " provider part is" : " provider parts are") +
                " off the path expected on " + device + ".";
     }

@@ -973,8 +973,8 @@ void TestStrictPathPlan() {
         // every part is where it is because of the device
         std::string line = cyxwiz::ComputePathRecordLine(record);
         Check(line == "The run was set for CUDA and ran on the CPU: CUDA is not verified on this PC. Verify it in "
-                      "Preferences > Devices to train on it. Because of that, 2 of its 2 provider parts are off the "
-                      "path expected on CUDA.",
+                      "Preferences > Devices to train on it. 2 of its 2 provider parts are off the path expected "
+                      "on CUDA.",
               "a run that moved to the CPU says why and what to do: " + line);
         Check(!Contains(line, "expected the") && !Contains(line, "stage=") && !Contains(line, "error=") &&
                   !Contains(line, "retained qualification"),
@@ -1002,13 +1002,29 @@ void TestStrictPathPlan() {
         said = words(cyxwiz::SelectionFallbackCause::ModelUnsupported, "");
         Check(said == head + "this model cannot run on CUDA here.", "and has words without a reason: " + said);
         said = words(cyxwiz::SelectionFallbackCause::DeviceNotFound, "Requested route is not present in the current inventory");
-        Check(said == head + "the device saved in Preferences was not found on this PC (Requested route is not present "
-                             "in the current inventory). Pick a device in Preferences > Devices.",
+        // The selection's own message is two sentences with a backend code: it is not quoted
+        Check(said == head + "the device chosen in Preferences > Devices could not be identified on this PC now "
+                             "(unplugged, a changed driver, or two devices alike). Open Preferences > Devices and "
+                             "choose the device again.",
               "a saved device that is not on this PC: " + said);
         said = words(cyxwiz::SelectionFallbackCause::DidNotStart, "out of device memory");
         Check(said == head + "CUDA did not start (out of device memory). Verify it again in Preferences > Devices to "
                              "see what is wrong.",
               "a verified device that did not start: " + said);
+        // ArrayFire's error words end with a full stop or a space
+        said = words(cyxwiz::SelectionFallbackCause::DidNotStart, "Failed to load dynamic library. ");
+        Check(Contains(said, "CUDA did not start (Failed to load dynamic library). Verify"),
+              "a reason's own full stop and spaces stay out of the brackets: " + said);
+        said = words(cyxwiz::SelectionFallbackCause::DidNotStart, " . ");
+        Check(Contains(said, "CUDA did not start. Verify"), "a reason of nothing but those leaves no brackets: " + said);
+        // The model's real reason has its own colon and remedy, and reads as one sentence after the head
+        said = words(cyxwiz::SelectionFallbackCause::ModelUnsupported,
+                     "Conv2D cannot run on ArrayFire CUDA here: the NVIDIA provider is not installed. Install the CUDA "
+                     "GPU pack, or choose ArrayFire OpenCL on this GPU in Preferences > Devices (faster than the CPU)");
+        Check(said == head + "Conv2D cannot run on ArrayFire CUDA here: the NVIDIA provider is not installed. Install "
+                             "the CUDA GPU pack, or choose ArrayFire OpenCL on this GPU in Preferences > Devices "
+                             "(faster than the CPU).",
+              "the model's reason as the Engine words it: " + said);
         for (const auto cause :
              {cyxwiz::SelectionFallbackCause::NotVerified, cyxwiz::SelectionFallbackCause::VerificationNotValid,
               cyxwiz::SelectionFallbackCause::ModelUnsupported, cyxwiz::SelectionFallbackCause::DeviceNotFound,
@@ -1026,7 +1042,36 @@ void TestStrictPathPlan() {
         context.selection_fallback_reason = "out of device memory";
         record = cyxwiz::JoinComputePathRecord(cyxwiz::BuildExecutionPlacementPlan(config, context), {}, context, true);
         line = cyxwiz::ComputePathRecordLine(record);
-        Check(Contains(line, head + "CUDA did not start (out of device memory)."), "the record's line follows it: " + line);
+        Check(Contains(line, head + "CUDA did not start (out of device memory). Verify it again in Preferences > "
+                                    "Devices to see what is wrong. 2 of its 2 provider parts are off"),
+              "the record's line follows it: " + line);
+        // One provider part, and none: the count agrees in number, and is left out when nothing is off
+        {
+            cyxwiz::ComputePathRecord one;
+            one.requested_device = "cuda:0";
+            one.device_fallback = "It moved.";
+            cyxwiz::ComputePathRecordRow row;
+            row.what = "LSTM";
+            row.expected = "cyxwiz.nvidia-cublas-cell";
+            row.ran = "arrayfire";
+            row.deviation = true;
+            one.rows.push_back(row);
+            Check(cyxwiz::ComputePathRecordLine(one) == "It moved. 1 of its 1 provider part is off the path expected on CUDA.",
+                  "one provider part off: " + cyxwiz::ComputePathRecordLine(one));
+            one.rows.front().deviation = false;
+            Check(cyxwiz::ComputePathRecordLine(one) == "It moved.",
+                  "no part off its path: the sentence alone: " + cyxwiz::ComputePathRecordLine(one));
+        }
+        // A fallback within one backend (another device of it) does not read as "from the CPU to the CPU"
+        {
+            auto same = DeviceContext("arrayfire_cpu", ExecutionPolicy::Compatibility);
+            same.selection_fallback_applied = true;
+            same.selection_fallback_cause = cyxwiz::SelectionFallbackCause::DeviceNotFound;
+            const std::string text = cyxwiz::SelectionFallbackWords(same);
+            Check(text.rfind("The run is not on the device that was picked: the device chosen in Preferences", 0) == 0 &&
+                      cyxwiz::SelectionFallbackPartWords(same) == "The run is not on the device that was picked.",
+                  "another device of the same backend: " + text);
+        }
         // A run on the device that was picked has no such sentence
         Check(cyxwiz::SelectionFallbackWords(DeviceContext("arrayfire_cuda", ExecutionPolicy::Compatibility)).empty(),
               "no fallback, no words");

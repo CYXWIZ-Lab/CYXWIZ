@@ -3058,6 +3058,9 @@ TEST_CASE("Run preflight preserves requested and effective selection truth",
     CHECK(context.activation_succeeded);
     CHECK(context.execution_validated);
     CHECK(context.selection_fallback_applied);
+    // A device index that is not on this machine: the cause is the device, with no stage or code in its reason
+    CHECK(context.selection_fallback_cause == cyxwiz::SelectionFallbackCause::DeviceNotFound);
+    CHECK(context.selection_fallback_reason.find("stage=") == std::string::npos);
     CHECK(context.preflight_stage == "complete");
     CHECK_FALSE(cyxwiz::GetPendingExecutionDeviceSelection().has_value());
 }
@@ -3078,6 +3081,8 @@ TEST_CASE("Run preflight never activates a stale saved hardware ordinal",
     CHECK(compatible.requested_backend == "arrayfire_cuda");
     CHECK(compatible.effective_backend == "arrayfire_cpu");
     CHECK(compatible.selection_fallback_applied);
+    CHECK(compatible.selection_fallback_cause == cyxwiz::SelectionFallbackCause::DeviceNotFound);
+    CHECK(compatible.selection_fallback_reason.find("is not among this machine's devices") != std::string::npos);
     CHECK(compatible.error.find(
               "is not among this machine's devices") !=
           std::string::npos);
@@ -3150,6 +3155,11 @@ TEST_CASE("Failed exact oneAPI evidence follows compatibility and strict policy"
     CHECK(compatible.effective_backend == "arrayfire_cpu");
     CHECK(compatible.execution_validated);
     CHECK(compatible.selection_fallback_applied);
+    // Evidence exists and rejects the route: not "not verified", and the reason is the plain message
+    CHECK(compatible.requested_qualification.evidence_available);
+    CHECK(compatible.selection_fallback_cause == cyxwiz::SelectionFallbackCause::VerificationNotValid);
+    CHECK(compatible.selection_fallback_reason.find("Route failed isolated verification") != std::string::npos);
+    CHECK(compatible.selection_fallback_reason.find("stage=") == std::string::npos);
     CHECK(compatible.error.find("Route failed isolated verification") !=
           std::string::npos);
     CHECK_FALSE(compatible.requested_qualification.qualified);

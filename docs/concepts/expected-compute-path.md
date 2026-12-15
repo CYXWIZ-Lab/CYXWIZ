@@ -66,7 +66,7 @@ CUDA's expected paths. Its record then says one thing: why the run is not
 on the device you chose, and what to do about it.
 
 ```text
-The run was set for CUDA and ran on the CPU: CUDA is not verified on this PC. Verify it in Preferences > Devices to train on it. Because of that, 2 of its 2 provider parts are off the path expected on CUDA.
+The run was set for CUDA and ran on the CPU: CUDA is not verified on this PC. Verify it in Preferences > Devices to train on it. 2 of its 2 provider parts are off the path expected on CUDA.
 ```
 
 The reason is the real one: the device is not verified, its verification

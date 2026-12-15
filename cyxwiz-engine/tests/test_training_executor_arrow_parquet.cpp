@@ -4812,6 +4812,9 @@ void TestRunPreflightRouteUnsupportedByModel() {
     Check(recovered.selection_fallback_applied && recovered.effective_backend == "arrayfire_cpu" &&
               recovered.error.find("Conv2D cannot run here in this test") != std::string::npos,
           "compatibility preflight recovers to ArrayFire CPU and says why: " + recovered.error);
+    Check(recovered.selection_fallback_cause == cyxwiz::SelectionFallbackCause::ModelUnsupported &&
+              recovered.selection_fallback_reason == "Conv2D cannot run here in this test",
+          "and records that the model is the cause, with the model's reason alone: " + recovered.selection_fallback_reason);
 
     cyxwiz::ClearPendingExecutionDeviceSelection();
     cyxwiz::SetPendingExecutionDeviceSelection(accelerator->type, accelerator->device_id);
@@ -4873,6 +4876,10 @@ void TestRunPreflightEnforcesRouteQualification() {
           "compatibility preflight should record ArrayFire CPU route recovery");
     Check(!recovered.requested_qualification.qualified,
           "recovered context should retain rejected requested qualification");
+    Check(recovered.selection_fallback_cause == (recovered.requested_qualification.evidence_available
+                                                     ? cyxwiz::SelectionFallbackCause::VerificationNotValid
+                                                     : cyxwiz::SelectionFallbackCause::NotVerified),
+          "the recorded cause is the verification: missing, or not valid");
     Check(recovered.effective_backend == "arrayfire_cpu",
           "compatibility preflight should recover to ArrayFire CPU");
     Check(recovered.effective_qualification.qualified,
