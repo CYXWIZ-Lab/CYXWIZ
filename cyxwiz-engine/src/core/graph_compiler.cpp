@@ -5975,9 +5975,22 @@ TrainingConfiguration GraphCompiler::Compile(
             } else if (const auto warning = RecurrentDropoutWarning(node->type, layer.parameters)) {
                 AddIssue(config, IssueLevel::Warning, *warning, node->id, node->name);
             }
-            if ((node->type == gui::NodeType::LSTM ||
-                 node->type == gui::NodeType::GRU ||
-                 node->type == gui::NodeType::RNN) &&
+            const bool recurrent = node->type == gui::NodeType::LSTM || node->type == gui::NodeType::GRU ||
+                                   node->type == gui::NodeType::RNN;
+            // A recurrent layer on a Time Series Window's rows in a graph that
+            // branches: the model builder turns the rows into time steps with
+            // two layout modules of its own, which the graph runtime does not
+            // expect (as a branched Conv1D above).
+            if (branched && recurrent && config.sequence_input_shape.size() == 2 &&
+                layer.input_shape == config.input_shape) {
+                AddIssue(config, IssueLevel::Error,
+                         "'" + node->name + "' reads a Time Series Window's rows in a graph that branches (an Add, "
+                         "Concatenate, Split or other graph operation, or a layer with several inputs), and this "
+                         "version cannot build such a model. Make the graph one chain: the window, the LSTM, GRU or "
+                         "RNN layers, then the Dense layers and the loss",
+                         node->id, node->name, errors::Compiler::UnsupportedTrainingNode);
+            }
+            if (recurrent &&
                 HasConnectedSelectedOutputPinNamed(
                     *node, links, training_path_ids, "Hidden")) {
                 AddIssue(

@@ -12,7 +12,7 @@
 // not. The table says for each what happens: refused at Compile, an error at
 // build or run, wrong numbers, or right.
 //
-// Before the refusal (probe at b6f69cb6a, HP, CPU) the linear sections gave the
+// Before the refusal (probe at b6f69cb6a, CPU) the linear sections gave the
 // hand-run numbers exactly, and every branching case stopped: at build with
 // "GraphExecutableModel module count does not match layer node ids" (the
 // builder adds a layout module before the section's first Conv1D, which the
@@ -21,9 +21,14 @@
 // gives the hand-run numbers, and Compile refuses every branching case by
 // name on its first Conv1D. The hand run stays for the branched sections of
 // a later version (TOFIX255 item 11).
+//
+// The same for a recurrent layer on a Time Series Window's rows, whose two
+// layout modules the graph runtime does not expect either: one chain builds,
+// a graph that branches is refused by name at every layer reading the rows.
 
 #include "audio_graph_test_util.h"
 
+#include "../src/core/data_registry.h"
 #include "../src/core/global_pool_statistics.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/sequence_conv_section.h"
@@ -33,6 +38,8 @@
 
 #include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/sequential.h>
+
+#include <arrow/api.h>
 
 #include <algorithm>
 #include <chrono>
@@ -510,6 +517,77 @@ Facts Probe(const Case& c) {
     return facts;
 }
 
+// Data Input (a series of one value) -> Time Series Window (6 steps) -> Data
+// Loader -> `ops` -> MSE -> Adam, compiled.
+cyxwiz::TrainingConfiguration CompileWindows(const std::vector<Op>& ops) {
+    Graph g;
+    const int data = g.Add(T::DataInput, "Series", {{"file_category", "timeseries"}, {"dataset_name", "branch_series"},
+                                                    {"label_column", ""}});
+    const int window = g.Add(T::TimeSeriesWindow, "Window", {{"value_col", "value"}, {"input_width", "6"},
+                                                             {"label_width", "1"}});
+    const int loader = g.Add(T::DataLoader, "Loader");
+    g.Link(data, window);
+    g.Link(window, loader);
+    const int scores = AddOps(g, {"windows", false, ops}, loader);
+    const int loss = g.Add(T::MSELoss, "Loss");
+    g.Link(scores, loss);
+    g.Link(loader, loss, 1, 1);
+    const int adam = g.Add(T::Adam, "Adam");
+    g.Link(loss, adam);
+    return cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true);
+}
+
+void CheckRecurrentOnWindows() {
+    arrow::FloatBuilder builder;
+    for (int row = 0; row < 48; ++row) (void)builder.Append(static_cast<float>(std::sin(0.3 * row)));
+    std::shared_ptr<arrow::Array> values;
+    Check(builder.Finish(&values).ok(), "the series is made");
+    cyxwiz::DataRegistry::Instance().RegisterArrowTable(
+        arrow::Table::Make(arrow::schema({arrow::field("value", arrow::float32())}), {values}), "branch_series");
+    const Params hidden = {{"hidden_size", "4"}}, one = {{"units", "1"}}, three = {{"units", "3"}};
+    const auto refused = [](const cyxwiz::TrainingConfiguration& config, const std::string& name) {
+        for (const auto& issue : config.issues)
+            if (issue.level == cyxwiz::IssueLevel::Error && issue.node_name == name &&
+                issue.message.rfind("'" + name + "' reads a Time Series Window's rows in a graph that branches", 0) == 0)
+                return true;
+        return false;
+    };
+    const auto errors = [](const cyxwiz::TrainingConfiguration& config) {
+        std::string text;
+        for (const auto& issue : config.issues)
+            if (issue.level == cyxwiz::IssueLevel::Error) text += " | " + issue.node_name + ": " + issue.message;
+        return text;
+    };
+
+    for (const T type : {T::LSTM, T::GRU, T::RNN}) {
+        const auto chain = CompileWindows({{"Reader", type, hidden, {"input"}}, {"Out", T::Dense, one, {"Reader"}}});
+        Check(chain.is_valid, "a recurrent layer on windows in one chain compiles" + errors(chain));
+        const auto built = chain.is_valid ? cyxwiz::BuildExecutableFromConfig(chain) : cyxwiz::BuiltExecutableModel{};
+        Check(built.ok(), "and its model builds: " + built.error_message);
+
+        const auto after = CompileWindows({{"Reader", type, hidden, {"input"}},
+                                           {"Dense x", T::Dense, three, {"Reader"}},
+                                           {"Dense y", T::Dense, three, {"Reader"}},
+                                           {"Sum", T::Add, {}, {"Dense x", "Dense y"}},
+                                           {"Out", T::Dense, one, {"Sum"}}});
+        Check(!after.is_valid && refused(after, "Reader"),
+              "branches after a recurrent layer on windows: refused by name" + errors(after));
+    }
+    const auto side = CompileWindows({{"Reader a", T::LSTM, hidden, {"input"}},
+                                      {"Reader b", T::GRU, hidden, {"input"}},
+                                      {"Sum", T::Add, {}, {"Reader a", "Reader b"}},
+                                      {"Out", T::Dense, one, {"Sum"}}});
+    Check(!side.is_valid && refused(side, "Reader a") && refused(side, "Reader b"),
+          "recurrent layers side by side on windows: both refused by name" + errors(side));
+    // A branched graph on windows with no recurrent layer still trains.
+    const auto dense = CompileWindows({{"Dense x", T::Dense, three, {"input"}},
+                                       {"Dense y", T::Dense, three, {"input"}},
+                                       {"Sum", T::Add, {}, {"Dense x", "Dense y"}},
+                                       {"Out", T::Dense, one, {"Sum"}}});
+    const auto built = dense.is_valid ? cyxwiz::BuildExecutableFromConfig(dense) : cyxwiz::BuiltExecutableModel{};
+    Check(dense.is_valid && built.ok(), "Dense branches on windows compile and build" + errors(dense) + built.error_message);
+}
+
 }  // namespace
 
 int main() {
@@ -551,6 +629,7 @@ int main() {
                 Check(facts.right, c.name + " gives the numbers of its layers run by hand (" + facts.outcome + ")");
         }
         cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("conv1d_branches");
+        CheckRecurrentOnWindows();
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
     }

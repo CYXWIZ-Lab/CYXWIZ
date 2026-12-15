@@ -2862,7 +2862,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "depthwise convolution, and a Conv1D with kernel 1 after it makes it depthwise-separable). When the "
         "batch carries each row's length (Whole clip audio, padded token rows) a row reads only its own steps "
         "(the padding is read as zeros, as torch pads the row alone) and its outputs after its own are 0. End "
-        "the sequence layers with Flatten or Global Avg / Max Pool before Dense. Runs on the run's device.",
+        "the sequence layers with Flatten or Global Avg / Max Pool before Dense. In a graph that branches (Add, "
+        "Concatenate, Split, Cross Attention) Compile refuses it. Runs on the run's device.",
         "MFCC -> Normalize -> Conv1D (dilation 2) -> ReLU -> Global Avg Pool (Mean + std) -> Dense",
         {{"Input", PinType::Tensor, true,
           "[L, C] sequence: the model's input rows, or an Embedding's [L, E] output"}},
