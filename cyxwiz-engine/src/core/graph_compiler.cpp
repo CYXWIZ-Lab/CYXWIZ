@@ -3213,6 +3213,47 @@ bool ContainsWhenFiltered(
     return node_ids.empty() || node_ids.count(node_id) > 0;
 }
 
+// A run's audio order is fixed (TOFIX251 251.10d, B1): the Audio
+// Augmentation's gain and noise on the waveforms, then the feature node, then
+// Normalize on its features, then the masks. The nodes' places on the canvas
+// were never checked against it: a Normalize before the feature node, or an
+// Audio Augmentation after it, compiled and ran in the run's order instead.
+// Both are refused by name, saying where the node goes.
+void CheckAudioNodeOrder(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
+                         const std::vector<gui::NodeLink>& links, const std::unordered_set<int>& training_path_ids) {
+    if (config.preprocessing_domain != PreprocessingDomain::Audio || !config.audio_preprocessing.has_feature_node) return;
+    const gui::MLNode* feature = FindNodeById(nodes, config.audio_preprocessing.feature_node_id);
+    if (!feature) return;
+    // Whether data flows from `from` to `to` along the links.
+    const auto reaches = [&](int from, int to) {
+        std::unordered_set<int> seen{from};
+        std::vector<int> frontier{from};
+        for (size_t i = 0; i < frontier.size(); ++i) {
+            for (const auto& link : links) {
+                if (link.from_node != frontier[i] || !seen.insert(link.to_node).second) continue;
+                if (link.to_node == to) return true;
+                frontier.push_back(link.to_node);
+            }
+        }
+        return false;
+    };
+    for (const auto& node : nodes) {
+        if (!ContainsWhenFiltered(training_path_ids, node.id)) continue;
+        if (node.type == gui::NodeType::Normalize && reaches(node.id, feature->id)) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + node.name + "' comes before '" + feature->name + "', and a run scales the features '" +
+                         feature->name + "' makes, after it: put the Normalize after '" + feature->name + "'",
+                     node.id, node.name, errors::Compiler::InvalidConnectivity);
+        } else if (node.type == gui::NodeType::AudioAugmentation && reaches(feature->id, node.id)) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + node.name + "' comes after '" + feature->name + "', and a run puts its gain and noise on the "
+                         "waveforms before the feature node (its masks on the features after Normalize): put it "
+                         "before '" + feature->name + "'",
+                     node.id, node.name, errors::Compiler::InvalidConnectivity);
+        }
+    }
+}
+
 std::vector<std::string> ParseOrderedColumnList(const std::string& value) {
     return ParseColumnList(value);
 }
@@ -6593,6 +6634,7 @@ TrainingConfiguration GraphCompiler::Compile(
                  dataset_node->id, dataset_node->name, errors::Compiler::AudioFeaturesMissing);
     }
     if (config.preprocessing_domain == PreprocessingDomain::Audio) CheckAudioInputLayers(config);
+    CheckAudioNodeOrder(config, nodes, links, training_path_ids);
 
     // The masks set features to 0 after Normalize: the mean when a per-clip or
     // per-bin Normalize centres them. Without one, 0 is a loud value for dB,

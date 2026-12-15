@@ -400,6 +400,67 @@ void TestRecordAndRefusals() {
           "per bin before the feature node is refused: " + issues(early));
 }
 
+// A node's place on the canvas means what it says (TOFIX251 251.10d, B1): a
+// run scales the features after the feature node and runs the Audio
+// Augmentation's gain and noise on the waveforms before it, wherever the nodes
+// stand. A Normalize before the feature node, or an Audio Augmentation after
+// it, compiled and ran in the run's order instead: both are refused by name.
+void TestNodeOrder() {
+    std::cout << "the nodes' order\n";
+    const auto issues = [](const cyxwiz::TrainingConfiguration& config) { return ErrorsOf(config); };
+    const auto ids = [](const Graph& g, int& loader, int& features, int& scaling) {
+        for (const auto& node : g.nodes) {
+            if (node.type == T::DataLoader) loader = node.id;
+            if (node.type == T::MelSpectrogram) features = node.id;
+            if (node.type == T::Normalize) scaling = node.id;
+        }
+    };
+    const auto unlink = [](Graph& g, int from, int to) {
+        g.links.erase(std::remove_if(g.links.begin(), g.links.end(),
+                                     [&](const ::gui::NodeLink& l) { return l.from_node == from && l.to_node == to; }),
+                      g.links.end());
+    };
+    {
+        // Same, typed before the feature node: the run scaled the features.
+        Graph g = AudioGraph("audio_normalize", {{T::Flatten, {}}, {T::Dense, kScores}}, {}, T::MelSpectrogram, "");
+        int loader = 0, features = 0, scaling = 0;
+        ids(g, loader, features, scaling);
+        unlink(g, loader, features);
+        const int early = g.Add(T::Normalize, "Early", {{"statistics", "same"}, {"mean", "0.5"}, {"std", "2"}});
+        g.Link(loader, early);
+        g.Link(early, features);
+        const auto config = Compile(g);
+        Check(!config.is_valid && Has(issues(config), "'Early'") && Has(issues(config), "after 'Features'"),
+              "a Normalize before the feature node is refused, naming where it goes: " + issues(config));
+    }
+    {
+        // An Audio Augmentation after the feature node: the run put its gain
+        // and noise on the waveforms before it.
+        Graph g = AudioGraph("audio_normalize", {{T::Flatten, {}}, {T::Dense, kScores}});
+        int loader = 0, features = 0, scaling = 0;
+        ids(g, loader, features, scaling);
+        unlink(g, features, scaling);
+        const int late = g.Add(T::AudioAugmentation, "Late", {});
+        g.Link(features, late);
+        g.Link(late, scaling);
+        const auto config = Compile(g);
+        Check(!config.is_valid && Has(issues(config), "'Late'") && Has(issues(config), "before 'Features'"),
+              "an Audio Augmentation after the feature node is refused, naming where it goes: " + issues(config));
+    }
+    {
+        // In the run's order: before the feature node, Normalize after it.
+        Graph g = AudioGraph("audio_normalize", {{T::Flatten, {}}, {T::Dense, kScores}});
+        int loader = 0, features = 0, scaling = 0;
+        ids(g, loader, features, scaling);
+        unlink(g, loader, features);
+        const int augment = g.Add(T::AudioAugmentation, "Augment", {});
+        g.Link(loader, augment);
+        g.Link(augment, features);
+        const auto config = Compile(g);
+        Check(config.is_valid, "the Audio Augmentation before the feature node compiles: " + issues(config));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -413,6 +474,7 @@ int main() {
         const Entry entry = WriteClips(root / "tones");
         cyxwiz::DataRegistry::Instance().RegisterAudioDataset("audio_normalize", entry);
         TestRecordAndRefusals();
+        TestNodeOrder();
         TestRunKeepsStatistics(entry, root);
         cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("audio_normalize");
     } catch (const std::exception& e) {

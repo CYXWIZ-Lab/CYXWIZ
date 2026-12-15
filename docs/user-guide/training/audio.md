@@ -429,6 +429,17 @@ See [Cut or keep the clips](#cut-or-keep-the-clips).
 MFCC"**: the Normalize is not after the feature node, or the data is not
 audio.
 
+**"... comes before 'Mel Spectrogram', and a run scales the features ...
+after it"**: a **Normalize** stands between the Data Loader and the feature
+node. A run always scales the features the feature node makes, so move the
+Normalize after the feature node.
+
+**"... comes after 'Mel Spectrogram', and a run puts its gain and noise on the
+waveforms before the feature node"**: an **Audio Augmentation** stands after
+the feature node. A run always changes the waveforms before the features (and
+masks the features after Normalize), so move it between the Data Loader and
+the feature node.
+
 **"the model's were not kept with it: train again"**: Run Test of a **Per
 bin** model whose checkpoint has no fitted statistics.
 
