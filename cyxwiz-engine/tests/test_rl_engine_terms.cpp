@@ -137,6 +137,20 @@ void CheckSplit() {
     Check(rl::ReadEngineTerms(split.engine_terms, terms, error) && terms.size() == 1 && terms[0].weight == 3.0 &&
               terms[0].settings.at("target") == "1.5" && terms[0].settings.at("angle") == "pole.angle",
           "a value that takes a task setting is the number it comes to: " + error);
+
+    // A task whose rewards are all the Engine's: the plugin is told how many it does not see
+    document.groups[1] = {Term(kUpright, "upright"), Term(kUpright, "again")};
+    const auto all = rl::SplitTaskDocument(document);
+    Check(all.plugin.groups[1].empty() && all.plugin.engine_terms[1] == 2, "both rewards are the Engine's own");
+    Check(Has(rl::WriteTaskDocument(all.plugin), "\"engine_terms\":{\"rewards\":2}"),
+          "the plugin's document says how many rewards the Engine adds: " + rl::WriteTaskDocument(all.plugin));
+    Check(rl::ReadEngineTerms(all.engine_terms, terms, error) && terms.size() == 2, "both are read back: " + error);
+    plugin::PluginEnvironmentInfo info;
+    info.task_setting = "task";
+    Check(rl::EngineTermRun::Describe(terms, info, error) && info.reward_terms.size() == 2 &&
+              info.reward_terms[0].name == "upright" && info.reward_terms[1].name == "again",
+          "a task of terms has no reward of its own to list beside them: " + error);
+
     document.groups[1] = {Term("travel", "forward")};
     Check(rl::SplitTaskDocument(document).engine_terms.empty(), "a task without them adds no setting");
     Check(rl::ReadEngineTerms("", terms, error) && terms.empty(), "no text is no terms");

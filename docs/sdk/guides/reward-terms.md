@@ -1,6 +1,6 @@
 ---
 title: Write a reward term in Python
-description: Reward a policy with your own Python: a class the Engine runs inside every step of the environment, with settings and quantities you pick on the Rewards node.
+description: Reward a policy with your own Python, in a class the Engine runs inside every step of the environment, with settings and quantities you pick on the Rewards node.
 type: how-to
 area: sdk
 audience: plugin-developer

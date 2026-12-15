@@ -1,6 +1,9 @@
 #include "../src/core/python_node_maker.h"
 
+#include <algorithm>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 
 namespace nm = cyxwiz::node_maker;
@@ -63,6 +66,14 @@ int main() {
         Check(issues.empty(), std::string("the ") + nm::KindLabel(kind) + " starter is valid" +
                                   (issues.empty() ? "" : ": " + issues.front()));
         CheckRoundTrip(form, std::string(nm::KindLabel(kind)) + " starter");
+
+        // The example folder holds what the window writes for each starter
+        const std::string stem = nm::FileStemFor(form.class_name);
+        std::ifstream file(CYXWIZ_SOURCE_ROOT "/examples/python_nodes/node_maker/nodes_src/" + stem + ".py",
+                           std::ios::binary);
+        std::string example((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        example.erase(std::remove(example.begin(), example.end(), '\r'), example.end());
+        Check(example == nm::Generate(form, "project.catdog." + stem), "the example " + stem + ".py is the starter's file");
     }
     const std::string act = nm::Generate(nm::Starter(nm::Kind::Activation), "project.catdog.soft_clip");
     Check(Contains(act, "@nodes.activation(\n    id=\"project.catdog.soft_clip\",\n    name=\"SoftClip\","),

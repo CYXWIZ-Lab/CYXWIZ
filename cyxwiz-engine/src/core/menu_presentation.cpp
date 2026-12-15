@@ -590,7 +590,8 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
                                     Opts{on_canvas})}));
         }
         i.push_back(Sep());
-        i.push_back(Action(f, "nodes.python_node_maker", "Make a Python node...", "Write a node in Python; it appears in the Nodes panel."));
+        i.push_back(Action(f, "nodes.python_node_maker", "Make a Python node...",
+                           "Write a node or a reward term in Python; it appears in the Nodes panel or on the Rewards node."));
         model.menus.push_back(std::move(m));
     }
 

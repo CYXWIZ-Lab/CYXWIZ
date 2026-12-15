@@ -167,7 +167,7 @@ void NodeEditor::DrawGraphMenu() {
     if (open_python_node_maker_callback_ && ImGui::MenuItem(ICON_FA_WAND_MAGIC_SPARKLES "  Make a Python node..."))
         open_python_node_maker_callback_();
     if (open_python_node_maker_callback_ && ImGui::IsItemHovered())
-        ImGui::SetTooltip("Write a node in Python; it appears in the Nodes panel");
+        ImGui::SetTooltip("Write a node or a reward term in Python; it appears in the Nodes panel or on the Rewards node");
     ImGui::Separator();
     ImGui::PushStyleColor(ImGuiCol_Text, menu.clear.enabled ? t.error : t.text_faint);
     const bool clear = ImGui::MenuItem(ICON_FA_ERASER "  Clear the canvas...", nullptr, false, menu.clear.enabled);

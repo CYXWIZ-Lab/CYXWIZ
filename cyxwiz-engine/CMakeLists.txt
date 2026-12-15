@@ -3490,6 +3490,7 @@ target_link_libraries(test_python_node_maker PRIVATE cyxwiz-engine-lib)
 target_include_directories(test_python_node_maker PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+target_compile_definitions(test_python_node_maker PRIVATE CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
 set_target_properties(test_python_node_maker PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
