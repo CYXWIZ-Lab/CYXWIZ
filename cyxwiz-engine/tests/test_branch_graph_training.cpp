@@ -875,8 +875,8 @@ void CheckPooledTokenRows() {
         Check(config.is_valid, std::string(v.name) + ": compiles");
         if (!config.is_valid) continue;
         config.token_padding = cyxwiz::TokenPadding{0};
-        const auto& pool = LayerNamed(config, "Pool");
-        const auto& head = LayerNamed(config, "Head");
+        const cyxwiz::CompiledLayer pool = LayerNamed(config, "Pool");
+        const cyxwiz::CompiledLayer head = LayerNamed(config, "Head");
         Check(pool.output_shape == std::vector<size_t>{v.width} && head.input_shape == std::vector<size_t>{v.width},
               std::string(v.name) + ": the pool gives " + ShapeText(pool.output_shape) + " and the Dense reads " +
                   ShapeText(head.input_shape) + ", expected [" + std::to_string(v.width) + "]");
