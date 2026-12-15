@@ -80,6 +80,15 @@ names must stay identical to the gateway's.
 | `PauseTraining`, `ResumeTraining`, `CancelTraining`, `StartNewJob` | The same controls as explicit calls |
 | `DownloadWeights` | Stream the trained weights back |
 
+For raw weights, start at byte zero. The current node reads from the beginning
+even when a different offset is requested, so the Engine rejects resume requests.
+The Engine treats the requested chunk size (1 MiB by default) as an upper bound.
+It checks contiguous offsets, a stable total size, a final marker at exactly that
+size, end of stream and successful RPC completion. Only after the staged file
+flushes and closes successfully does it replace the destination. An interruption
+leaves the previous file in place. The node's weight checksum is a placeholder,
+so these checks establish stream completeness only.
+
 Dataset files travel on the training stream: the node asks with
 `DatasetFileRequest` (dataset name, byte offset to resume from) and the
 Engine answers with ordered `DatasetFileChunk` messages carrying the whole

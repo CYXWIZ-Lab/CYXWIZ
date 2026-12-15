@@ -826,6 +826,7 @@ set(ENGINE_SOURCES
     src/network/grpc_client.cpp
     src/network/job_manager.cpp
     src/network/p2p_client.cpp
+    src/network/weight_download.cpp
     src/network/dataset_file_server.cpp
     src/network/cloud_job_datasets.cpp
     src/network/reservation_client.cpp
@@ -1102,6 +1103,7 @@ set(ENGINE_HEADERS
     src/network/grpc_client.h
     src/network/job_manager.h
     src/network/p2p_client.h
+    src/network/weight_download.h
     src/network/reservation_client.h
     src/network/datastream_client.h
     src/core/cloud_data_registry.h
@@ -4753,6 +4755,16 @@ endif()
 set_target_properties(test_job_manager_updates PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME job_manager_updates COMMAND test_job_manager_updates)
 set_tests_properties(job_manager_updates PROPERTIES TIMEOUT 30)
+
+add_executable(test_weight_download tests/test_weight_download.cpp)
+target_link_libraries(test_weight_download PRIVATE cyxwiz-engine-lib cyxwiz-protocol)
+target_include_directories(test_weight_download PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_weight_download PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+endif()
+set_target_properties(test_weight_download PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME weight_download COMMAND test_weight_download)
+set_tests_properties(weight_download PROPERTIES TIMEOUT 30)
 
 # ===== Test: jobs on the active model take turns (Explain, Feature Importance, generation) =====
 add_executable(test_active_model_use

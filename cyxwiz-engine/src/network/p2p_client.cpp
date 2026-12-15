@@ -1,13 +1,12 @@
 #include "p2p_client.h"
+#include "weight_download.h"
 #include "cloud_job_datasets.h"
 #include "../core/graph_training_job.h"
 #include "../core/project_manager.h"
 #include "../core/training_failure.h"
 #include <spdlog/spdlog.h>
-#include <fstream>
 #include <cctype>
 #include <filesystem>
-#include <limits>
 
 namespace network {
 
@@ -651,81 +650,20 @@ bool P2PClient::DownloadWeightsWithOffset(const std::string& job_id,
                                          const std::string& output_path,
                                          size_t offset,
                                          size_t chunk_size) {
-    if (!connected_) {
+    if (!connected_ || !stub_) {
         last_error_ = "Not connected to any node";
         spdlog::error("P2PClient: {}", last_error_);
         return false;
     }
-
-    if (offset > static_cast<size_t>(std::numeric_limits<int64_t>::max())) {
-        last_error_ = "Download offset exceeds the protocol limit";
-        spdlog::error("P2PClient: {}", last_error_);
-        return false;
-    }
-    if (chunk_size == 0 ||
-        chunk_size > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
-        last_error_ = "Download chunk size must be between 1 and INT32_MAX bytes";
-        spdlog::error("P2PClient: {}", last_error_);
-        return false;
-    }
-
-    spdlog::info("P2PClient: Downloading weights for job {} to {}", job_id, output_path);
-
-    // Prepare download request
-    cyxwiz::protocol::DownloadRequest request;
-    request.set_job_id(job_id);
-    request.set_offset(static_cast<int64_t>(offset));
-    request.set_chunk_size(static_cast<int32_t>(chunk_size));
-
     grpc::ClientContext context;
     AddAuthMetadata(context);
-    auto reader = stub_->DownloadWeights(&context, request);
-
-    // Open output file
-    std::ofstream output_file(output_path, std::ios::binary | std::ios::trunc);
-    if (!output_file.is_open()) {
-        last_error_ = "Failed to open output file: " + output_path;
+    std::string error;
+    if (!DownloadWeightsToFile(*stub_, context, job_id, output_path, offset, chunk_size, error)) {
+        last_error_ = std::move(error);
         spdlog::error("P2PClient: {}", last_error_);
         return false;
     }
-
-    // Read chunks and write to file
-    size_t total_bytes = 0;
-    int chunks_received = 0;
-    cyxwiz::protocol::WeightsChunk chunk;
-
-    while (reader->Read(&chunk)) {
-        chunks_received++;
-        total_bytes += chunk.data().size();
-
-        // Write chunk data to file
-        output_file.write(chunk.data().data(), chunk.data().size());
-
-        if (chunk.total_size() > 0) {
-            double progress = (double)(chunk.offset() + chunk.data().size()) / chunk.total_size() * 100.0;
-            spdlog::debug("P2PClient: Downloaded chunk {} ({:.1f}%)", chunks_received, progress);
-        }
-
-        if (chunk.is_last_chunk()) {
-            spdlog::info("P2PClient: Received final chunk");
-            break;
-        }
-    }
-
-    output_file.close();
-
-    // Check stream status
-    grpc::Status status = reader->Finish();
-    if (!status.ok()) {
-        last_error_ = "Download failed: " + status.error_message();
-        spdlog::error("P2PClient: {}", last_error_);
-        return false;
-    }
-
-    spdlog::info("P2PClient: Download complete - {} MB in {} chunks",
-                 total_bytes / (1024 * 1024),
-                 chunks_received);
-
+    spdlog::info("P2PClient: Downloaded weights for job {} to {}", job_id, output_path);
     return true;
 }
 

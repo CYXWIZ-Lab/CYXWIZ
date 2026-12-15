@@ -154,6 +154,7 @@ public:
                         const std::string& output_path,
                         size_t chunk_size = 1024 * 1024);  // Default 1MB chunks
 
+    // Only offset zero is supported until the node can resume at the correct byte.
     bool DownloadWeightsWithOffset(const std::string& job_id,
                                    const std::string& output_path,
                                    size_t offset,
