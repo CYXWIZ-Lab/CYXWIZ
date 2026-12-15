@@ -411,8 +411,8 @@ bool TextTokenizerOperator::Configure(
     if (const auto p = params.find("bpe_piece_policy"); p != params.end()) {
         bpe_piece_policy_ = p->second;
         if (tokenizer_type_ != 3 || (bpe_piece_policy_ != "whitespace_v1" &&
-                                    bpe_piece_policy_ != "leading_space_v2")) {
-            error = "TextTokenizer: bpe_piece_policy requires ByteBPE and whitespace_v1 or leading_space_v2";
+                                    bpe_piece_policy_ != "leading_space_v2" && bpe_piece_policy_ != "code_v3")) {
+            error = "TextTokenizer: bpe_piece_policy requires ByteBPE and whitespace_v1, leading_space_v2 or code_v3";
             return false;
         }
     }
@@ -493,6 +493,8 @@ Tokenizer TextTokenizerOperator::MakeTokenizer() const {
     Tokenizer tokenizer(tt);
     if (bpe_piece_policy_ == "leading_space_v2")
         tokenizer.SetBPEFitPiecePolicy(ByteBPEPiecePolicy::LeadingSpaceV2);
+    else if (bpe_piece_policy_ == "code_v3")
+        tokenizer.SetBPEFitPiecePolicy(ByteBPEPiecePolicy::CodeV3);
     if (bpe_initial_unit_ == "unicode_character")
         tokenizer.SetBPEFitInitialUnit(BPEInitialUnit::UnicodeCharacter);
     tokenizer.SetCancellationQuery(GetCancellationQuery());
@@ -511,8 +513,9 @@ void TextTokenizerOperator::CheckLoadedVocabulary(const Tokenizer& tokenizer) co
             throw std::invalid_argument("BPE initial unit differs from vocab_file; follow the saved vocabulary or select a new file for refitting");
     }
     if (!bpe_piece_policy_.empty()) {
-        const auto expected = bpe_piece_policy_ == "leading_space_v2"
-            ? ByteBPEPiecePolicy::LeadingSpaceV2 : ByteBPEPiecePolicy::WhitespaceV1;
+        const auto expected = bpe_piece_policy_ == "leading_space_v2" ? ByteBPEPiecePolicy::LeadingSpaceV2
+                            : bpe_piece_policy_ == "code_v3"          ? ByteBPEPiecePolicy::CodeV3
+                                                                      : ByteBPEPiecePolicy::WhitespaceV1;
         if (tokenizer.GetVocabulary().GetBPEPiecePolicy() != expected)
             throw std::invalid_argument("ByteBPE piece policy differs from vocab_file; select the artifact policy or a new vocabulary path for refitting");
     }

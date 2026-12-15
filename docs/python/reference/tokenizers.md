@@ -25,7 +25,7 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 ## Enumerations
 
 - `BPEInitialUnit`: `Byte`, `UnicodeCharacter`
-- `ByteBPEPiecePolicy`: `WhitespaceV1`, `LeadingSpaceV2`
+- `ByteBPEPiecePolicy`: `WhitespaceV1`, `LeadingSpaceV2`, `CodeV3`
 - `TokenizerType`: `Whitespace`, `Word`, `Character`, `ByteBPE`, `WordPiece`, `SentencePieceBPE`, `SentencePieceUnigram`
 
 ## Classes

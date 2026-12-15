@@ -187,7 +187,8 @@ bool LoadTextTokenizerPackage(
         const auto policy = effective["bpe_piece_policy"].get<std::string>();
         const auto actual = tokenizer->GetVocabulary().GetBPEPiecePolicy();
         if (!((policy == "whitespace_v1" && actual == ByteBPEPiecePolicy::WhitespaceV1) ||
-              (policy == "leading_space_v2" && actual == ByteBPEPiecePolicy::LeadingSpaceV2))) {
+              (policy == "leading_space_v2" && actual == ByteBPEPiecePolicy::LeadingSpaceV2) ||
+              (policy == "code_v3" && actual == ByteBPEPiecePolicy::CodeV3))) {
             error = "ByteBPE package piece policy differs from its vocabulary artifact";
             return false;
         }

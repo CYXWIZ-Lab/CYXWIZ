@@ -738,13 +738,14 @@ void TokenizerDialog::RenderBpeOptions() {
     }
     TokLabel("Space handling", "Where BPE may learn merges. A saved vocabulary owns its policy; an explicit choice "
                                "must match it. Changing token ids needs new windows and a compatible model.");
-    const char* values[] = {"", "whitespace_v1", "leading_space_v2"};
-    const char* labels[] = {"Follow saved vocabulary", "Separate spaces (v1)", "Merge leading space (v2)"};
+    const char* values[] = {"", "whitespace_v1", "leading_space_v2", "code_v3"};
+    const char* labels[] = {"Follow saved vocabulary", "Separate spaces (v1)", "Merge leading space (v2)",
+                            "Code-aware: whitespace runs, words and punctuation apart (v3)"};
     const char* selected = "Unsupported policy - select a valid option";
-    for (int i = 0; i < 3; ++i) if (bpe_piece_policy_ == values[i]) selected = labels[i];
+    for (int i = 0; i < 4; ++i) if (bpe_piece_policy_ == values[i]) selected = labels[i];
     ImGui::SetNextItemWidth(280.0f);
     if (ImGui::BeginCombo("##bpe_piece_policy", selected)) {
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             if (ImGui::Selectable(labels[i], bpe_piece_policy_ == values[i])) {
                 bpe_piece_policy_ = values[i];
                 has_changes_ = true;
@@ -955,7 +956,8 @@ void TokenizerDialog::RunTryIt() {
                 const auto actual = tokenizer.GetVocabulary().GetBPEPiecePolicy();
                 const bool matches =
                     (bpe_piece_policy_ == "whitespace_v1" && actual == cyxwiz::ByteBPEPiecePolicy::WhitespaceV1) ||
-                    (bpe_piece_policy_ == "leading_space_v2" && actual == cyxwiz::ByteBPEPiecePolicy::LeadingSpaceV2);
+                    (bpe_piece_policy_ == "leading_space_v2" && actual == cyxwiz::ByteBPEPiecePolicy::LeadingSpaceV2) ||
+                    (bpe_piece_policy_ == "code_v3" && actual == cyxwiz::ByteBPEPiecePolicy::CodeV3);
                 if (!matches)
                     throw std::runtime_error("Space handling differs from the saved vocabulary. Follow the saved "
                                              "vocabulary or select a new file and refit through Run Pipeline.");

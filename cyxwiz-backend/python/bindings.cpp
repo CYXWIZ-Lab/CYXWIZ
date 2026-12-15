@@ -3163,7 +3163,8 @@ Example queries:
 
     py::enum_<cyxwiz::ByteBPEPiecePolicy>(m, "ByteBPEPiecePolicy")
         .value("WhitespaceV1", cyxwiz::ByteBPEPiecePolicy::WhitespaceV1)
-        .value("LeadingSpaceV2", cyxwiz::ByteBPEPiecePolicy::LeadingSpaceV2);
+        .value("LeadingSpaceV2", cyxwiz::ByteBPEPiecePolicy::LeadingSpaceV2)
+        .value("CodeV3", cyxwiz::ByteBPEPiecePolicy::CodeV3);
 
     py::class_<cyxwiz::Vocabulary>(m, "Vocabulary")
         .def(py::init<>())
