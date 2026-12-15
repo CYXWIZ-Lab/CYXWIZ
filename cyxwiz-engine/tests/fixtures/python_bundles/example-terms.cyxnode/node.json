@@ -109,6 +109,32 @@
         "status": "not_checked",
         "error": "division by zero"
       }
+    },
+    {
+      "name": "Lean",
+      "version": "1.0.0",
+      "entry": "node.py:Lean",
+      "tier": "term",
+      "display_name": "Lean",
+      "role": "observation",
+      "size": 2,
+      "description": "The pole's angle in degrees, and the action the cart took",
+      "parameters": [
+        {
+          "name": "angle",
+          "type": "quantity",
+          "default": "",
+          "validation": "",
+          "description": "The pole's angle",
+          "choices": [],
+          "size": 1
+        }
+      ],
+      "verification": {
+        "checked_on": "2026-12-16",
+        "status": "passed",
+        "where": ""
+      }
     }
   ],
   "requires": {

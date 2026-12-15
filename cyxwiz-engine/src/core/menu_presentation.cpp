@@ -591,7 +591,7 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
         }
         i.push_back(Sep());
         i.push_back(Action(f, "nodes.python_node_maker", "Make a Python node...",
-                           "Write a node or a reward term in Python; it appears in the Nodes panel or on the Rewards node."));
+                           "Write a node or a task term in Python; it appears in the Nodes panel or in a task node's kinds."));
         model.menus.push_back(std::move(m));
     }
 

@@ -1,6 +1,7 @@
 #include "python_task_terms.h"
 
 #include "python_node_factory.h"
+#include "../../plugin/interfaces/i_task_provider.h"
 
 #include <exception>
 #include <filesystem>
@@ -31,6 +32,9 @@ rl::EngineTermParameter::Kind ParameterKind(const std::string& type) {
 rl::EngineTermKind PythonTermKind(const PythonBundle& bundle, const PythonBundleTerm& term, bool approved, bool changed) {
     const ExtensionNodeDescriptor& d = term.descriptor;
     rl::EngineTermKind kind;
+    kind.group = static_cast<int>(term.role == "observation" ? plugin::PluginTaskGroup::Observations
+                                                              : plugin::PluginTaskGroup::Rewards);
+    kind.size = term.size;
     kind.id = rl::kPythonTermPrefix + bundle.id + "/" + d.type_name;
     kind.label = d.metadata.name;
     kind.description = d.metadata.brief_description;
@@ -67,7 +71,7 @@ py::memoryview Floats(const float* values, size_t count) {
 
 // What went wrong in a term's code: where, in Python's words, then the whole traceback
 std::string Failed(const rl::EngineTerm& term, const std::exception& error) {
-    const std::string who = rl::TermFailedWords(term.name) + term.kind.label + " (Python bundle " + term.kind.provider + ")";
+    const std::string who = rl::TermFailedWords(term) + term.kind.label + " (Python bundle " + term.kind.provider + ")";
     const auto* python = dynamic_cast<const py::error_already_set*>(&error);
     if (!python) return who + ": " + error.what();
     try {
@@ -84,11 +88,11 @@ public:
         if (Py_IsInitialized()) {
             py::gil_scoped_acquire gil;
             objects_.clear();
-            make_step_ = reward_ = end_step_ = py::object();
+            make_step_ = answer_ = end_step_ = py::object();
         } else {  // the interpreter is gone
             for (auto& object : objects_) object.release();
             make_step_.release();
-            reward_.release();
+            answer_.release();
             end_step_.release();
         }
     }
@@ -97,7 +101,7 @@ public:
     bool Make(const std::vector<rl::EngineTerm>& terms, std::string& error) {
         const py::module_ nodes = py::module_::import("pycyxwiz.nodes");
         make_step_ = nodes.attr("_engine_step");
-        reward_ = nodes.attr("_engine_reward");
+        answer_ = nodes.attr("_engine_answer");
         end_step_ = nodes.attr("_engine_end_step");
         for (const auto& term : terms) {
             const std::u8string code(term.kind.code_path.begin(), term.kind.code_path.end());
@@ -115,7 +119,7 @@ public:
         return true;
     }
 
-    bool Rewards(const rl::EngineTermStep& step, float* rewards, std::string& error) override {
+    bool Answer(const rl::EngineTermStep& step, int group, float* answers, std::string& error) override {
         const auto copies = static_cast<size_t>(step.copies);
         const py::gil_scoped_acquire gil;
         const rl::EngineTerm* asked = nullptr;
@@ -130,10 +134,13 @@ public:
                                step.observation_size),
                 Floats(step.terminated, copies), Floats(step.truncated, copies));
             for (size_t t = 0; t < terms_.size(); ++t) {
+                if (terms_[t].kind.group != group) continue;
                 asked = &terms_[t];
-                reward_(objects_[t], shown,
-                        py::memoryview::from_buffer(rewards + t * copies, {static_cast<py::ssize_t>(copies)},
+                const size_t numbers = copies * static_cast<size_t>(terms_[t].kind.size);
+                answer_(objects_[t], shown,
+                        py::memoryview::from_buffer(answers, {static_cast<py::ssize_t>(numbers)},
                                                     {static_cast<py::ssize_t>(sizeof(float))}));
+                answers += numbers;
             }
             end_step_(shown);
             return true;
@@ -146,7 +153,7 @@ public:
 private:
     std::vector<rl::EngineTerm> terms_;
     std::vector<py::object> objects_;  // one per term
-    py::object make_step_, reward_, end_step_;
+    py::object make_step_, answer_, end_step_;
 };
 
 }  // namespace

@@ -75,6 +75,7 @@ public:
 private:
     friend class PluginEnvironmentRegistry;
     EnvironmentBatch();
+    bool ResetPlugin(uint64_t seed, float* observations, std::string& error);
     bool StepPlugin(const float* actions, const PluginEnvironmentStepBuffers& out, std::string& error);
 
     std::string key_;

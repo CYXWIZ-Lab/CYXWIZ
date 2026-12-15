@@ -25,12 +25,14 @@ struct PythonBundleNode {
     bool same_shape = true;              // shape_rule same_as_input: no Python needed for shapes
 };
 
-// A part of a reinforcement-learning task (@nodes.reward_term): no node, no
+// A part of a reinforcement-learning task (@nodes.reward_term,
+// @nodes.observation_term): no node, no
 // pins; it is picked as a kind of term in a task node.
 struct PythonBundleTerm {
     ExtensionNodeDescriptor descriptor;  // source PythonBundle; kind and role say nothing about a term
     std::string entry_class;
-    std::string role;                          // "reward"
+    std::string role;                          // "reward" or "observation"
+    int size = 1;                              // numbers it gives per copy
     std::map<std::string, int> quantity_sizes; // its settings of type "quantity": numbers per copy (0: any)
 };
 

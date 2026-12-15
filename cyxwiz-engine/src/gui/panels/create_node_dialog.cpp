@@ -33,12 +33,13 @@ std::vector<CreateNodeFound> ParseFound(const std::string& text) {
         f.category = node.value("category", "");
         const std::string tier = node.value("tier", "");
         f.term = tier == "term";
-        f.tier = tier == "activation" ? "f and df" : tier == "loss" ? "loss" : f.term ? "reward term" : "module";
+        f.tier = tier == "activation" ? "f and df" : tier == "loss" ? "loss" : f.term ? node.value("role", "") + " term" : "module";
         std::string in;
         std::string out;
         for (const auto& pin : node.value("inputs", nlohmann::json::array())) in += (in.empty() ? "" : ", ") + pin.value("name", "");
         for (const auto& pin : node.value("outputs", nlohmann::json::array())) out += (out.empty() ? "" : ", ") + pin.value("name", "");
-        f.pins = f.term ? std::string("one number per copy") : in + " -> " + out;
+        f.size = node.value("size", 1);
+        f.pins = f.term ? PythonTermNumbers(f.size) : in + " -> " + out;
         for (const auto& p : node.value("parameters", nlohmann::json::array())) {
             std::vector<std::string> choices;
             for (const auto& c : p.value("choices", nlohmann::json::array())) {
@@ -124,7 +125,7 @@ void CreateNodeDialog::Collect() {
                 for (auto& node : inputs_.nodes) {
                     if (node.name != name) continue;
                     node.checked = true;
-                    node.check = node.term ? PythonTermCheckLine(r.value("status", ""), r.value("where", ""),
+                    node.check = node.term ? PythonTermCheckLine(node.size, r.value("status", ""), r.value("where", ""),
                                                                  r.value("error", ""), node.kind)
                                            : PythonCheckLine(r.value("status", ""), r.value("max_relative_error", 0.0),
                                                              r.value("where", ""), r.value("error", ""), node.kind);

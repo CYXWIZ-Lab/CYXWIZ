@@ -85,15 +85,15 @@ int GraphTaskNode(const GraphTask& task, const gui::MLNode& environment, int gro
     return id < 0 ? environment.id : id;
 }
 
-int FindRewardTerm(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, const std::string& name,
-                   int& index, rl::TaskTerm& term) {
+int FindGraphTerm(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int group,
+                  const std::string& name, int& index, rl::TaskTerm& term) {
     for (const auto& node : nodes) {
-        if (node.type != gui::NodeType::TaskRewards) continue;
+        if (gui::TaskNodeGroup(node.type) != group) continue;
         const bool in_a_task = std::any_of(links.begin(), links.end(), [&](const gui::NodeLink& link) {
             const gui::MLNode* to = link.from_node == node.id ? FindNode(nodes, link.to_node) : nullptr;
             return to && to->type == gui::NodeType::RLEnvironment;
         });
-        if (!in_a_task) continue;  // another task's rewards, put aside
+        if (!in_a_task) continue;  // another task's node, put aside
         const auto text = node.parameters.find(kTaskTermsParam);
         std::vector<rl::TaskTerm> terms;
         std::string error;

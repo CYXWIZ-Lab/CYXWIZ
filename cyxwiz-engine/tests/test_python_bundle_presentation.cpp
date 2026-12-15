@@ -83,12 +83,14 @@ int main() {
         return EXIT_FAILURE;
     }
     const auto of_terms = cyxwiz::BuildPythonBundleCard(terms, false, nullptr, roots);
-    Check(of_terms.adds == "Adds: 6 task terms" && of_terms.nodes.size() == 6 && of_terms.nodes[0].name == "Upright 1.0.0 (reward term)" &&
+    Check(of_terms.adds == "Adds: 7 task terms" && of_terms.nodes.size() == 7 &&
+              of_terms.nodes[6].name == "Lean 1.0.0 (observation term)" &&
+              of_terms.nodes[6].check == "Check passed: 2 numbers per copy" && of_terms.nodes[0].name == "Upright 1.0.0 (reward term)" &&
               of_terms.nodes[0].check == "Check passed: one number per copy",
           "its card: " + of_terms.adds + " / " + (of_terms.nodes.empty() ? "" : of_terms.nodes[0].name + " / " + of_terms.nodes[0].check));
-    Check(of_terms.status_note.find("Its terms can be picked on a Rewards node") == 0, "its card before the approval");
+    Check(of_terms.status_note.find("Its terms can be picked on the task nodes") == 0, "its card before the approval");
     const auto ask = cyxwiz::BuildPythonBundleApproval(terms);
-    Check(ask.intro.find("The bundle example-terms adds 6 task terms. ") == 0, "the approval says what it adds: " + ask.intro);
+    Check(ask.intro.find("The bundle example-terms adds 7 task terms. ") == 0, "the approval says what it adds: " + ask.intro);
     Check(Find(ask.rows, "Nodes") == "(none)" && Find(ask.rows, "Gradient check") == "(none)" &&
               Find(ask.rows, "Task terms").find("Upright 1.0.0 (reward), ") == 0 &&
               Find(ask.rows, "Term check") == "Failed for at least one term when bundled",
@@ -138,7 +140,7 @@ int main() {
     Check(view.busy && !view.primary_enabled && view.title == "Create nodes from my_acts.py", "inspecting");
     in.stage = cyxwiz::CreateNodeStage::NoNodes;
     view = cyxwiz::BuildCreateNodeView(in);
-    Check(view.lead.find("mark a class with @nodes.node, @nodes.activation, @nodes.loss or @nodes.reward_term") != std::string::npos &&
+    Check(view.lead.find("mark a class with @nodes.node, @nodes.activation, @nodes.loss, @nodes.reward_term or @nodes.observation_term") != std::string::npos &&
               view.primary_label == "Close",
           "no nodes found");
     in.stage = cyxwiz::CreateNodeStage::Found;
@@ -180,11 +182,11 @@ int main() {
     Check(view.primary_label == "Check terms" && view.note.find("made-up step") != std::string::npos, "a script of terms");
     in.stage = cyxwiz::CreateNodeStage::Written;
     view = cyxwiz::BuildCreateNodeView(in);
-    Check(view.note.find("Nodes panel") == std::string::npos && view.note.find("Rewards node") != std::string::npos,
-          "written terms are on a Rewards node: " + view.note);
+    Check(view.note.find("Nodes panel") == std::string::npos && view.note.find("task node they are for") != std::string::npos,
+          "written terms are on their task node: " + view.note);
 
     cyxwiz::PythonCheckKind kind;
-    Check(cyxwiz::PythonTermCheckLine("failed", "value gave inf for copy 0", "", kind) == "Check failed: value gave inf for copy 0" &&
+    Check(cyxwiz::PythonTermCheckLine(1, "failed", "value gave inf for copy 0", "", kind) == "Check failed: value gave inf for copy 0" &&
               kind == cyxwiz::PythonCheckKind::Failed,
           "a term's failed check");
     Check(cyxwiz::PythonCheckLine("failed", 0.5, "input", "", kind) == "Gradient failed 5.0e-01 in input" &&

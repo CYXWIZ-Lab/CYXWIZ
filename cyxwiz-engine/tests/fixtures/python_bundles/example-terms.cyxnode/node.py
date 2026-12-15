@@ -1,4 +1,5 @@
-"""Reward terms for the tests of task terms: good ones, and one of each mistake."""
+"""Task terms for the tests: good ones, and one of each mistake."""
+import pycyxwiz as cyx
 from pycyxwiz import nodes
 
 ID = "com.example.terms"
@@ -49,3 +50,11 @@ class Infinite:
 class Fails:
     def value(self, step):
         return step.terminated * (1 / 0)
+
+
+@nodes.observation_term(ID, "Lean", "1.0.0", size=2, description="The pole's angle in degrees, and the action the cart took")
+class Lean:
+    angle = nodes.Quantity(size=1, description="The pole's angle")
+
+    def observe(self, step):
+        return cyx.Tensor.cat([step[self.angle] * 57.29578, step.action], 1)

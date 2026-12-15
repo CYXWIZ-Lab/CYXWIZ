@@ -46,10 +46,10 @@ bool ReadGraphTask(const std::vector<gui::MLNode>& nodes, const std::vector<gui:
 // The node of a task's group (the Environment node when the pin is not wired)
 int GraphTaskNode(const GraphTask& task, const gui::MLNode& environment, int group);
 
-// The reward term of this name on a Rewards node that feeds an Environment,
+// The term of this group and name on a task node that feeds an Environment,
 // and the node it is on (-1: none has it). `index`: its place in the node's list.
-int FindRewardTerm(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
-                   const std::string& name, int& index, rl::TaskTerm& term);
+int FindGraphTerm(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int group,
+                  const std::string& name, int& index, rl::TaskTerm& term);
 
 // The Environment node's settings as the graph makes them: its stored ones
 // and, for an environment that takes its task from the graph (`task_setting`

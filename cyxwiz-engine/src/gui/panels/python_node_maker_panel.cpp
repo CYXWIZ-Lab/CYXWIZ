@@ -117,7 +117,9 @@ void PythonNodeMakerPanel::Open(nm::Kind kind) {
     Open();
     if (form_.kind == kind || call_ != Call::None) return;
     ConfirmIfEdited(std::string("Your changes to this node are not created yet. Start a ") +
-                        (kind == nm::Kind::RewardTerm ? "reward term" : "new node") + " instead?",
+                        (kind == nm::Kind::RewardTerm        ? "reward term"
+                     : kind == nm::Kind::ObservationTerm ? "observation term"
+                                                         : "new node") + " instead?",
                     "Start new", [this, kind]() { Reset(nm::Starter(kind), {}); });
 }
 
@@ -249,10 +251,10 @@ void PythonNodeMakerPanel::StartCheck() {
     ran_source_ = saved_source_.empty() ? ReadText(written) : saved_source_;
     call_ = Call::Check;
     result_ = Result::Busy;
-    const bool term = form_.kind == nm::Kind::RewardTerm;
+    const bool term = nm::IsTerm(form_.kind);
     result_title_ = term ? "Checking the term..." : "Checking the gradients...";
-    result_detail_ = term ? "value on a made-up step of 3 copies"
-                          : "backward against small changes of the input and of every learned value";
+    result_detail_ = term ? nm::MethodNames(form_).front() + " on a made-up step of 3 copies"
+                          : std::string("backward against small changes of the input and of every learned value");
     pending_ = python_calls::CallNodes("_engine_check", written.string());
 }
 
@@ -302,11 +304,13 @@ void PythonNodeMakerPanel::Collect() {
                 if (entry.value("name", "") != form_.class_name) continue;
                 const std::string status = entry.value("status", "");
                 const double error = entry.value("max_relative_error", 0.0);
-                if (form_.kind == nm::Kind::RewardTerm && (status == "passed" || status == "failed")) {
+                if (nm::IsTerm(form_.kind) && (status == "passed" || status == "failed")) {
                     const bool passed = status == "passed";
                     result_ = passed ? Result::Passed : Result::Failed;
                     result_title_ = passed ? "The term's check passed" : "The term's check failed";
-                    result_detail_ = passed ? std::string("A made-up step of 3 copies gave 3 numbers, the same when asked twice.")
+                    result_detail_ = passed ? "A made-up step of 3 copies gave " +
+                                                  std::to_string(3 * (form_.kind == nm::Kind::ObservationTerm ? form_.term_size : 1)) +
+                                                  " numbers, the same when asked twice."
                                             : entry.value("where", std::string()) +
                                                   ". You can still create it; the result is kept with it.";
                 } else if (status == "passed") {
@@ -351,6 +355,8 @@ void PythonNodeMakerPanel::Collect() {
                      "), approved as yours. " +
                      (form_.kind == nm::Kind::RewardTerm
                           ? std::string("Pick it as the Kind of a term on a Rewards node.")
+                      : form_.kind == nm::Kind::ObservationTerm
+                          ? std::string("Pick it as the Kind of a term on an Observations node.")
                           : "It is in the Nodes panel under Plugins > " + created_group_ + ".");
     spdlog::info("Make a Python node: created {} in {}", form_.display_name, text);
 }
@@ -389,7 +395,7 @@ void PythonNodeMakerPanel::Render() {
         RenderDetails();
         RenderSettings();
         ImGui::TableNextColumn();
-        if (form_.kind != nm::Kind::RewardTerm) RenderPins();
+        if (!nm::IsTerm(form_.kind)) RenderPins();
         RenderCode();
         ImGui::EndTable();
     }
@@ -470,11 +476,11 @@ void PythonNodeMakerPanel::RenderConfirm() {
 void PythonNodeMakerPanel::RenderKind() {
     const ui::Tokens& t = ui::CurrentTokens();
     Section("Kind");
-    const char* kinds[] = {"Activation", "Layer", "Loss", "Reward term"};
+    const char* kinds[] = {"Activation", "Layer", "Loss", "Reward term", "Observation term"};
     int selected = static_cast<int>(form_.kind);
-    if (ui::SegmentedControl("##kind", kinds, 4, &selected)) {
+    if (ui::SegmentedControl("##kind", kinds, 5, &selected)) {
         const auto kind = static_cast<nm::Kind>(selected);
-        ConfirmIfEdited(std::string("A ") + nm::KindLabel(kind) + " starts its code over: the method bodies you wrote "
+        ConfirmIfEdited(std::string(kind == nm::Kind::Activation || kind == nm::Kind::ObservationTerm ? "An " : "A ") + nm::KindLabel(kind) + " starts its code over: the method bodies you wrote "
                                                                   "go. Switch?",
                         "Switch", [this, kind]() {
                             form_ = nm::WithKind(form_, kind);
@@ -486,7 +492,7 @@ void PythonNodeMakerPanel::RenderKind() {
 
 void PythonNodeMakerPanel::RenderDetails() {
     Section("Details");
-    const bool term = form_.kind == nm::Kind::RewardTerm;
+    const bool term = nm::IsTerm(form_.kind);
     ui::FieldLabel(term ? "Name in the list of kinds" : "Name in the Nodes panel");
     ImGui::SetNextItemWidth(-1.0f);
     if (ImGui::InputText("##display_name", &form_.display_name) && class_follows_name_)
@@ -552,6 +558,10 @@ void PythonNodeMakerPanel::RenderDetails() {
         const char* targets[] = {"Classes (one-hot)", "Values"};
         int target = form_.continuous_targets ? 1 : 0;
         if (ui::SegmentedControl("##targets", targets, 2, &target)) form_.continuous_targets = target == 1;
+    } else if (form_.kind == nm::Kind::ObservationTerm) {
+        ImGui::Spacing();
+        ui::FieldLabel("Numbers it gives per copy");
+        ui::NumberField("##term_size", &form_.term_size, 1, 1 << 20, 1, 56.0f);
     }
 }
 
@@ -799,7 +809,7 @@ void PythonNodeMakerPanel::RenderFooter(float height) {
 
     ImVec4 dot = t.pending;
     std::string title = "Not checked yet";
-    std::string detail = form_.kind == nm::Kind::RewardTerm
+    std::string detail = nm::IsTerm(form_.kind)
                              ? "Check runs the term on a made-up step of 3 copies before you create it."
                              : "Check compares backward with small changes of the input (and of every learned value) "
                                "before you create the node.";

@@ -18,6 +18,8 @@ using json = nlohmann::json;
 
 namespace {
 
+constexpr int64_t kMostNumbers = 1 << 20;  // per copy, of one observation term
+
 std::string Text(const json& object, const char* key) {
     const auto it = object.find(key);
     return it != object.end() && it->is_string() ? it->get<std::string>() : std::string();
@@ -226,7 +228,7 @@ bool ReadPythonBundle(const fs::path& folder, PythonBundle& out, std::string& er
         const std::string role = Text(node, "role");
         if (term) {
             PythonBundleTerm read;
-            if (role != "reward") {
+            if (role != "reward" && role != "observation") {
                 error = where + "this CyxWiz knows no term with the role '" + role + "'; update CyxWiz";
                 return false;
             }
@@ -234,13 +236,22 @@ bool ReadPythonBundle(const fs::path& folder, PythonBundle& out, std::string& er
                 error = where + "a task term has no pins";
                 return false;
             }
+            if (role == "observation") {
+                const auto size = node.find("size");
+                if (size == node.end() || !size->is_number_integer() || size->get<int64_t>() < 1 ||
+                    size->get<int64_t>() > kMostNumbers) {
+                    error = where + "size must be a whole number, 1 or more: the numbers it gives per copy";
+                    return false;
+                }
+                read.size = size->get<int>();
+            }
             std::string setting_error;
             if (!ReadParameters(node, d.metadata.parameters, &read.quantity_sizes, setting_error)) {
                 error = where + setting_error;
                 return false;
             }
             for (const auto& p : d.metadata.parameters) {
-                if (p.name != "weight") continue;
+                if (p.name != "weight" || role != "reward") continue;
                 error = where + "'weight' is every reward's own setting; give this one another name";
                 return false;
             }

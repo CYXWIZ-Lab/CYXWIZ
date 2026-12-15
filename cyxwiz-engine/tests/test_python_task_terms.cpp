@@ -65,20 +65,25 @@ TaskTerm Term(const std::string& entry, const std::string& name, rl::TaskValues 
     return term;
 }
 
-std::map<std::string, std::string> Settings(const std::vector<TaskTerm>& rewards) {
+std::map<std::string, std::string> Settings(const std::vector<TaskTerm>& rewards, const std::vector<TaskTerm>& observations = {}) {
     rl::TaskDocument document;
+    document.groups[0] = observations;
     document.groups[1] = rewards;
     return {{rl::kEngineTermsSetting, rl::SplitTaskDocument(document).engine_terms}};
 }
 
-// The same two rewards in C++
+// The same terms in C++
 class CppTerms final : public rl::IEngineTerms {
 public:
     explicit CppTerms(std::vector<rl::EngineTerm> terms) : terms_(std::move(terms)) {}
-    bool Rewards(const rl::EngineTermStep& step, float* rewards, std::string&) override {
+    bool Answer(const rl::EngineTermStep& step, int group, float* rewards, std::string&) override {
         for (const auto& term : terms_) {
+            if (term.kind.group != group) continue;
             for (int c = 0; c < step.copies; ++c) {
-                if (term.kind.entry == "Upright") {
+                if (term.kind.entry == "Lean") {
+                    *rewards++ = step.quantities.at(0).values[c] * 57.29578f;
+                    *rewards++ = step.actions[c];
+                } else if (term.kind.entry == "Upright") {
                     const float scale = std::strtof(term.settings.at("scale").c_str(), nullptr);
                     *rewards++ = 1.0f - std::fabs(step.quantities.at(0).values[c]) * scale;
                 } else {
@@ -95,18 +100,21 @@ private:
     std::vector<rl::EngineTerm> terms_;
 };
 
-// `steps` steps of Cart Pole with these terms: every reward, then every column. Empty with the error.
+// `steps` steps of Cart Pole with these terms: every reward, every column, then both observations.
+// Empty with the error.
 std::vector<float> Run(const std::map<std::string, std::string>& settings, int steps, std::string& error,
                        std::string* cost = nullptr) {
     std::vector<float> all;
     auto batch = plugin::PluginEnvironmentRegistry::Instance().Create(kCartPole, settings, kCopies, error);
     if (!batch) return all;
     const size_t columns = batch->Info().reward_terms.size();
-    std::vector<float> obs(kCopies * 4), finals(kCopies * 4), rewards(kCopies), terms(kCopies * columns), actions(kCopies);
+    const size_t seen = static_cast<size_t>(kCopies) * static_cast<size_t>(batch->ObservationSize());
+    std::vector<float> obs(seen), finals(seen), rewards(kCopies), terms(kCopies * columns), actions(kCopies);
     std::vector<uint8_t> terminated(kCopies), truncated(kCopies);
     plugin::PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(), finals.data()};
     out.reward_terms = terms.data();
     if (!batch->Reset(3, obs.data(), error)) return all;
+    const std::vector<float> first = obs;
     int ends = 0;
     for (int s = 0; s < steps; ++s) {
         for (int c = 0; c < kCopies; ++c) actions[static_cast<size_t>(c)] = static_cast<float>((s * (c + 1) / 3) % 2);
@@ -114,7 +122,10 @@ std::vector<float> Run(const std::map<std::string, std::string>& settings, int s
         for (const uint8_t t : terminated) ends += t;
         all.insert(all.end(), rewards.begin(), rewards.end());
         all.insert(all.end(), terms.begin(), terms.end());
+        all.insert(all.end(), obs.begin(), obs.end());
+        all.insert(all.end(), finals.begin(), finals.end());
     }
+    all.insert(all.end(), first.begin(), first.end());
     Check(steps < 50 || ends >= 3, "several episodes end in these steps (" + std::to_string(ends) + ")");
     if (cost)
         for (const auto& stat : batch->Stats()) *cost += stat.label + ": " + stat.value + ", " + stat.note;
@@ -122,15 +133,16 @@ std::vector<float> Run(const std::map<std::string, std::string>& settings, int s
 }
 
 void CheckSameAsCpp(PythonNodeProvider& provider) {
-    std::printf("the rewards of the Python terms are the same rewards written in C++\n");
+    std::printf("the Python terms give what the same terms written in C++ give\n");
     const auto settings = Settings({Term("Upright", "upright", {{"angle", TaskValue::Text("pole.angle")},
                                                                 {"scale", TaskValue::Number(2.0)},
                                                                 {"weight", TaskValue::Number(0.5)}}),
-                                    Term("Calm", "calm")});
+                                    Term("Calm", "calm")},
+                                   {Term("Lean", "lean", {{"angle", TaskValue::Text("pole.angle")}})});
     std::string error;
     std::string cost;
     const auto python = Run(settings, 120, error, &cost);
-    Check(!python.empty(), "Cart Pole steps with two Python terms: " + error);
+    Check(!python.empty(), "Cart Pole steps with three Python terms: " + error);
     Check(Has(cost, "Python terms: ") && Has(cost, "ms a step"), "their cost is measured: " + cost);
 
     auto kinds = rl::EngineTermRegistry::Instance().Kinds();
@@ -142,7 +154,7 @@ void CheckSameAsCpp(PythonNodeProvider& provider) {
     float worst = python.size() == cpp.size() ? 0.0f : 1.0f;
     for (size_t i = 0; i < std::min(python.size(), cpp.size()); ++i) worst = std::max(worst, std::fabs(python[i] - cpp[i]));
     Check(!cpp.empty() && worst < 1e-5f,
-          "every reward and every column, step by step (largest difference " + std::to_string(worst) + ")");
+          "every reward, every column and every observation, step by step (largest difference " + std::to_string(worst) + ")");
     Check(Run(settings, 120, error) == python, "the same seed gives the same numbers again");
 }
 
@@ -170,7 +182,7 @@ void CheckMistakes() {
 }
 
 void CheckTraining() {
-    std::printf("PPO trains on a Python term\n");
+    std::printf("PPO trains on a Python reward and a Python observation\n");
     rl_graph_test::Ids ids;
     const auto graph = rl_graph_test::Pattern(ids);
     GraphCompiler compiler;
@@ -179,13 +191,14 @@ void CheckTraining() {
     if (!compiled.rl) return;
     auto config = std::make_shared<RLTrainingConfiguration>(*compiled.rl);
     config->environment_settings = Settings(
-        {Term("Upright", "upright", {{"angle", TaskValue::Text("pole.angle")}, {"weight", TaskValue::Number(2.0)}})});
+        {Term("Upright", "upright", {{"angle", TaskValue::Text("pole.angle")}, {"weight", TaskValue::Number(2.0)}})},
+        {Term("Lean", "lean", {{"angle", TaskValue::Text("pole.angle")}})});
     plugin::PluginEnvironmentRegistry::Environment described;
     std::string error;
     Check(plugin::PluginEnvironmentRegistry::Instance().Describe(config->environment_key, config->environment_settings,
                                                                  described, error) &&
-              described.info.reward_terms.size() == 2,
-          "the environment with the term: " + error);
+              described.info.reward_terms.size() == 2 && described.info.observation_size == 6,
+          "the environment with a reward and an observation of the bundle's: " + error);
     config->environment = described.info;
     config->ppo.total_timesteps = 3 * static_cast<int64_t>(config->copies) * config->ppo.n_steps;
     config->ppo.target_return = std::numeric_limits<float>::quiet_NaN();
@@ -236,7 +249,7 @@ int main() {
     PythonNodeProvider provider(approvals);
     provider.Refresh({work / "nodes"});
     const auto kinds = rl::EngineTermRegistry::Instance().Kinds();
-    Check(provider.Issues().empty() && kinds.size() == 6, "the bundle's six terms are kinds of reward");
+    Check(provider.Issues().empty() && kinds.size() == 7, "the bundle's seven terms are kinds of task terms");
     const auto settings = Settings({Term("Upright", "upright", {{"angle", TaskValue::Text("pole.angle")}})});
     std::string error;
     Check(Run(settings, 1, error).empty() && Has(error, "com.example.terms is not approved yet"), "not approved: " + error);

@@ -253,12 +253,15 @@ bool StartsWith(const std::string& text, const std::string& prefix) {
 
 }  // namespace
 
+bool IsTerm(Kind kind) { return kind == Kind::RewardTerm || kind == Kind::ObservationTerm; }
+
 const char* KindLabel(Kind kind) {
     switch (kind) {
         case Kind::Activation: return "Activation";
         case Kind::Layer: return "Layer";
         case Kind::Loss: return "Loss";
         case Kind::RewardTerm: return "Reward term";
+        case Kind::ObservationTerm: return "Observation term";
     }
     return "Layer";
 }
@@ -274,6 +277,9 @@ const char* KindNote(Kind kind) {
         case Kind::RewardTerm:
             return "One number per copy each step, for a reinforcement-learning task. It is picked as a kind on a "
                    "Rewards node.";
+        case Kind::ObservationTerm:
+            return "Numbers the policy sees of each copy, after the environment's own. It is picked as a kind on an "
+                   "Observations node.";
     }
     return "";
 }
@@ -293,18 +299,18 @@ const char* SettingTypeLabel(SettingType type) {
 std::vector<SettingType> SettingTypes(Kind kind) {
     std::vector<SettingType> types = {SettingType::Number, SettingType::WholeNumber, SettingType::OnOff, SettingType::Text,
                                       SettingType::Choice};
-    if (kind == Kind::RewardTerm) types.insert(types.begin(), SettingType::Quantity);
+    if (IsTerm(kind)) types.insert(types.begin(), SettingType::Quantity);
     return types;
 }
 
 std::vector<Pin> InputPins(Kind kind) {
-    if (kind == Kind::RewardTerm) return {};
+    if (IsTerm(kind)) return {};
     if (kind == Kind::Loss) return {{"Predictions", "Tensor"}, {"Targets", "Labels"}};
     return {{"Input", "Tensor"}};
 }
 
 std::vector<Pin> OutputPins(Kind kind) {
-    if (kind == Kind::RewardTerm) return {};
+    if (IsTerm(kind)) return {};
     if (kind == Kind::Loss) return {{"Loss", "Loss"}};
     return {{"Output", "Tensor"}};
 }
@@ -317,12 +323,13 @@ std::vector<std::string> MethodNames(const NodeForm& form) {
             return {"forward", "backward"};
         case Kind::Loss: return {"forward", "backward"};
         case Kind::RewardTerm: return {"value"};
+        case Kind::ObservationTerm: return {"observe"};
     }
     return {};
 }
 
 std::string MethodSignature(const NodeForm& form, const std::string& method) {
-    if (form.kind == Kind::RewardTerm) return "def " + method + "(self, step):";
+    if (IsTerm(form.kind)) return "def " + method + "(self, step):";
     if (form.kind == Kind::Loss) return "def " + method + "(self, predictions, targets):";
     if (method == "output_shape") return "def output_shape(self, input_shape):";
     if (method == "backward") return "def backward(self, grad_output):";
@@ -392,6 +399,23 @@ NodeForm Starter(Kind kind) {
                 "return 1.0 - (height - self.target).abs()  # one number per copy";
             break;
         }
+        case Kind::ObservationTerm: {
+            form.display_name = "Way to target";
+            form.class_name = "WayToTarget";
+            form.description = "Where the target is from the body, so a policy can see which way to go";
+            form.term_size = 3;
+            Setting body;
+            body.name = "body";
+            body.type = SettingType::Quantity;
+            body.size = 3;
+            body.description = "Position of the body that goes there";
+            Setting target = body;
+            target.name = "target";
+            target.description = "Position to go to";
+            form.settings = {body, target};
+            form.bodies["observe"] = "return step[self.target] - step[self.body]  # x, y and z, one row per copy";
+            break;
+        }
     }
     return form;
 }
@@ -409,9 +433,9 @@ NodeForm WithKind(const NodeForm& form, Kind kind) {
         next.category = form.category;
         next.description = form.description;
         next.version = form.version;
-        if (kind == Kind::RewardTerm) next.category.clear();  // a term is in no group of the Nodes panel
+        if (IsTerm(kind)) next.category.clear();  // a term is in no group of the Nodes panel
         if (kind != Kind::Activation && form.kind != Kind::Activation) next.settings = form.settings;
-        if (kind != Kind::RewardTerm)
+        if (!IsTerm(kind))
             next.settings.erase(std::remove_if(next.settings.begin(), next.settings.end(),
                                                [](const Setting& s) { return s.type == SettingType::Quantity; }),
                                 next.settings.end());
@@ -468,8 +492,8 @@ std::string BundleIdFor(const std::string& project_name, const std::string& file
 std::vector<std::string> Validate(const NodeForm& form) {
     std::vector<std::string> issues;
     if (form.display_name.find_first_not_of(" \t") == std::string::npos)
-        issues.push_back(form.kind == Kind::RewardTerm ? "Give it a name for the list of kinds"
-                                                       : "Give it a name for the Nodes panel");
+        issues.push_back(IsTerm(form.kind) ? "Give it a name for the list of kinds"
+                                           : "Give it a name for the Nodes panel");
     if (form.class_name.empty()) {
         issues.push_back("Give it a class name");
     } else if (!IsIdentifier(form.class_name) || IsPythonWord(form.class_name)) {
@@ -494,6 +518,8 @@ std::vector<std::string> Validate(const NodeForm& form) {
     }
     if (form.kind == Kind::Activation && !form.settings.empty())
         issues.push_back("An activation has no settings: make it a Layer shown as Activation");
+    if (form.kind == Kind::ObservationTerm && form.term_size < 1)
+        issues.push_back("An observation gives 1 number per copy or more");
 
     const auto methods = MethodNames(form);
     std::set<std::string> names;
@@ -507,12 +533,12 @@ std::vector<std::string> Validate(const NodeForm& form) {
             issues.push_back(label + ": a name starts with a letter and holds only letters, digits and _");
         } else if (IsPythonWord(s.name)) {
             issues.push_back(label + ": " + s.name + " is a Python word; pick another name");
-        } else if (form.kind == Kind::RewardTerm ? s.name == "value" : IsModuleName(s.name)) {
+        } else if (IsTerm(form.kind) ? s.name == methods.front() : IsModuleName(s.name)) {
             issues.push_back(label + " has the name of a method; pick another name");
         } else if (form.kind == Kind::RewardTerm && s.name == "weight") {
             issues.push_back("Every reward has a weight already: give the setting weight another name");
         }
-        if (s.type == SettingType::Quantity && form.kind != Kind::RewardTerm)
+        if (s.type == SettingType::Quantity && !IsTerm(form.kind))
             issues.push_back(label + ": only a task term has a quantity");
         if (s.type == SettingType::Quantity && s.size < 0)
             issues.push_back(label + ": how many numbers is a whole number (0: any)");
@@ -564,14 +590,16 @@ std::string Generate(const NodeForm& form, const std::string& bundle_id) {
     out += std::string(kMarker) + "\n";
     out += "# The decorator and the settings follow the form; the method bodies are yours.\n";
     out += "import pycyxwiz as cyx\nfrom pycyxwiz import nodes\n\n\n";
-    const bool term = form.kind == Kind::RewardTerm;
+    const bool term = IsTerm(form.kind);
     const char* decorator = form.kind == Kind::Activation ? "activation" : form.kind == Kind::Loss ? "loss"
-                            : term                        ? "reward_term"
-                                                          : "node";
+                            : form.kind == Kind::RewardTerm      ? "reward_term"
+                            : form.kind == Kind::ObservationTerm ? "observation_term"
+                                                                 : "node";
     out += std::string("@nodes.") + decorator + "(\n";
     out += "    id=" + Quote(bundle_id) + ",\n";
     out += "    name=" + Quote(form.class_name) + ",\n";
     out += "    version=" + Quote(form.version) + ",\n";
+    if (form.kind == Kind::ObservationTerm) out += "    size=" + std::to_string(form.term_size) + ",\n";
     if (form.kind == Kind::Layer) out += std::string("    role=") + (form.shown_as_activation ? "\"activation\"" : "\"layer\"") + ",\n";
     if (form.kind == Kind::Loss) out += std::string("    target=") + (form.continuous_targets ? "\"continuous\"" : "\"categorical\"") + ",\n";
     if (!term) out += "    category=" + Quote(form.category.empty() ? std::string("Custom") : form.category) + ",\n";
@@ -624,6 +652,8 @@ bool Read(const std::string& source, NodeForm& form, std::string* error) {
         read.kind = Kind::Loss;
     } else if (StartsWith(head, "@nodes.reward_term(")) {
         read.kind = Kind::RewardTerm;
+    } else if (StartsWith(head, "@nodes.observation_term(")) {
+        read.kind = Kind::ObservationTerm;
     } else if (StartsWith(head, "@nodes.node(")) {
         read.kind = Kind::Layer;
     } else {
@@ -645,6 +675,7 @@ bool Read(const std::string& source, NodeForm& form, std::string* error) {
         else if (key == "display_name") read.display_name = value;
         else if (key == "description") read.description = value;
         else if (key == "role") read.shown_as_activation = value == "activation";
+        else if (key == "size") read.term_size = static_cast<int>(std::strtol(value.c_str(), nullptr, 10));
         else if (key == "target") read.continuous_targets = value == "continuous";
     }
     if (i == lines.size()) return fail("its decorator does not end");

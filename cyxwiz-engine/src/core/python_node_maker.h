@@ -14,9 +14,11 @@ namespace cyxwiz::node_maker {
 
 // The kind decides the pins and the methods: an Activation is f and its
 // derivative df (no settings); a Layer is forward and backward on one input;
-// a Loss takes predictions and targets; a RewardTerm is no node: it has no
-// pins and one method, and is picked as a kind on a Rewards node.
-enum class Kind { Activation, Layer, Loss, RewardTerm };
+// a Loss takes predictions and targets; a RewardTerm and an ObservationTerm
+// are no nodes: they have no pins and one method, and are picked as a kind on
+// a Rewards or an Observations node.
+enum class Kind { Activation, Layer, Loss, RewardTerm, ObservationTerm };
+bool IsTerm(Kind kind);  // a part of a reinforcement-learning task
 
 // Quantity (a task term's only): the name of something the environment
 // measures, picked where the term is used
@@ -43,6 +45,7 @@ struct NodeForm {
     bool shown_as_activation = false;  // Layer: listed with the activations
     bool computes_shape = false;       // Layer: output_shape(self, input_shape) is written
     bool continuous_targets = false;   // Loss: target values instead of one-hot classes
+    int term_size = 1;                 // ObservationTerm: numbers it gives per copy
     std::vector<Setting> settings;     // never for an Activation
     std::map<std::string, std::string> bodies;  // method name -> body, not indented
 };

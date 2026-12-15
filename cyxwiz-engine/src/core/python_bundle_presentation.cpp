@@ -100,11 +100,15 @@ std::string PythonCheckLine(const std::string& status, double max_relative_error
     return error.empty() ? std::string("Gradient not checked") : "Gradient not checked: " + error;
 }
 
-std::string PythonTermCheckLine(const std::string& status, const std::string& where, const std::string& error,
+std::string PythonTermNumbers(int size) {
+    return size == 1 ? std::string("one number per copy") : std::to_string(size) + " numbers per copy";
+}
+
+std::string PythonTermCheckLine(int size, const std::string& status, const std::string& where, const std::string& error,
                                 PythonCheckKind& kind) {
     if (status == "passed") {
         kind = PythonCheckKind::Passed;
-        return "Check passed: one number per copy";
+        return "Check passed: " + PythonTermNumbers(size);
     }
     if (status == "failed") {
         kind = PythonCheckKind::Failed;
@@ -141,8 +145,8 @@ PythonBundleCard BuildPythonBundleCard(const PythonBundle& bundle, bool approved
     for (const auto& term : bundle.terms) {
         const auto& v = term.descriptor.verification;
         PythonBundleNodeRow row;
-        row.name = WithVersion(term.descriptor) + " (reward term)";
-        row.check = PythonTermCheckLine(StatusText(v), v.note, v.note, row.kind);
+        row.name = WithVersion(term.descriptor) + " (" + term.role + " term)";
+        row.check = PythonTermCheckLine(term.size, StatusText(v), v.note, v.note, row.kind);
         card.nodes.push_back(std::move(row));
     }
     const bool nodes = !bundle.nodes.empty();
@@ -157,8 +161,8 @@ PythonBundleCard BuildPythonBundleCard(const PythonBundle& bundle, bool approved
     } else {
         card.status = "Not approved yet";
         card.status_note =
-            std::string(nodes && terms ? "Its nodes show in the palette and its terms on a Rewards node"
-                        : terms        ? "Its terms can be picked on a Rewards node"
+            std::string(nodes && terms ? "Its nodes show in the palette and its terms on the task nodes"
+                        : terms        ? "Its terms can be picked on the task nodes"
                                        : "Its nodes show in the palette and save in graphs") +
             ", but its Python code does not run until you approve it.";
     }
@@ -221,7 +225,7 @@ PythonBundleApprovalView BuildPythonBundleApproval(const PythonBundle& bundle) {
     if (!bundle.nodes.empty())
         view.rows.emplace_back("Gradient check", BundledCheck(bundle.nodes, "Passed when bundled", "node"));
     if (!bundle.terms.empty())
-        view.rows.emplace_back("Term check", BundledCheck(bundle.terms, "Passed when bundled: one number per copy", "term"));
+        view.rows.emplace_back("Term check", BundledCheck(bundle.terms, "Passed when bundled", "term"));
     view.details.emplace_back("Code sha256", HashDigits(bundle.content_hash));
     if (!bundle.requires_pycyxwiz.empty()) view.details.emplace_back("Requires", RequiresText(bundle.requires_pycyxwiz));
     view.note = "The approval is for this exact code. If node.py changes, CyxWiz asks again.";
@@ -310,7 +314,8 @@ CreateNodeView BuildCreateNodeView(const CreateNodeInputs& in) {
     view.title = "Create nodes from " + in.script_name;
     const size_t count = in.nodes.size();
     const std::string found = "Found " + std::to_string(count) + (count == 1 ? " node" : " nodes") +
-                              " (classes marked with @nodes.node, @nodes.activation, @nodes.loss or @nodes.reward_term).";
+                              " (classes marked with @nodes.node, @nodes.activation, @nodes.loss, @nodes.reward_term or "
+                              "@nodes.observation_term).";
     const auto terms = static_cast<size_t>(std::count_if(in.nodes.begin(), in.nodes.end(), [](const auto& n) { return n.term; }));
     const bool only_terms = count > 0 && terms == count;
     const std::string check = only_terms ? "Check terms" : "Check gradients";
@@ -328,7 +333,8 @@ CreateNodeView BuildCreateNodeView(const CreateNodeInputs& in) {
             break;
         case CreateNodeStage::NoNodes:
             view.lead = "No node in " + in.script_name +
-                        ": mark a class with @nodes.node, @nodes.activation, @nodes.loss or @nodes.reward_term (see "
+                        ": mark a class with @nodes.node, @nodes.activation, @nodes.loss, @nodes.reward_term or "
+                        "@nodes.observation_term (see "
                         "docs/sdk/guides/python-nodes.md).";
             view.primary_label = "Close";
             view.primary_enabled = true;
@@ -390,7 +396,7 @@ CreateNodeView BuildCreateNodeView(const CreateNodeInputs& in) {
             view.lead = "Created " + in.written_folder;
             view.note = "The bundle is approved for you (you wrote it).";
             if (!only_terms) view.note += " Its nodes appear in the Nodes panel within 2 seconds.";
-            if (terms > 0) view.note += " Its terms are in the list of kinds on a Rewards node.";
+            if (terms > 0) view.note += " Its terms are in the list of kinds on the task node they are for.";
             view.primary_label = "Close";
             view.primary_enabled = true;
             break;

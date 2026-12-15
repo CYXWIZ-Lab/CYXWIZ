@@ -129,6 +129,14 @@ EnvironmentBatch::~EnvironmentBatch() {
 }
 
 bool EnvironmentBatch::Reset(uint64_t seed, float* observations, std::string& error) {
+    if (!terms_) return ResetPlugin(seed, observations, error);
+    return terms_->RunReset(
+        observations, [this, seed](float* plugin_out, std::string& why) { return ResetPlugin(seed, plugin_out, why); },
+        [this](float* values, float* final_values, std::string& why) { return ReadQuantities(values, final_values, why); },
+        error);
+}
+
+bool EnvironmentBatch::ResetPlugin(uint64_t seed, float* observations, std::string& error) {
     bool ok = false;
     auto* batch = batch_;
     const auto result = security::SafeExecute(plugin_id_, "ResetEnvironments",
@@ -481,9 +489,9 @@ std::unique_ptr<EnvironmentBatch> PluginEnvironmentRegistry::Create(const std::s
     std::vector<rl::EngineTerm> terms;
     if (!rl::ReadEngineTerms(engine_terms, terms, error)) return nullptr;
     if (!terms.empty()) {
-        const int plugin_terms = static_cast<int>(batch->info_.reward_terms.size());
+        const PluginEnvironmentInfo plugins = batch->info_;
         if (!rl::EngineTermRun::Describe(terms, batch->info_, error)) return nullptr;
-        batch->terms_ = rl::EngineTermRun::Create(std::move(terms), batch->info_, plugin_terms, count, error);
+        batch->terms_ = rl::EngineTermRun::Create(std::move(terms), batch->info_, plugins, count, error);
         if (!batch->terms_) return nullptr;
         const auto& quantities = batch->terms_->Quantities();
         if (!quantities.empty() && !batch->SelectQuantities(quantities, error)) return nullptr;

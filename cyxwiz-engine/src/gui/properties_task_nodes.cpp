@@ -41,6 +41,7 @@ using cyxwiz::rl::TaskValue;
 
 constexpr float kGap = 6.0f;
 constexpr const char* kTimes = "\xC3\x97";  // the multiplication sign
+constexpr int kObservationGroup = static_cast<int>(cyxwiz::plugin::PluginTaskGroup::Observations);
 constexpr int kRewardGroup = static_cast<int>(cyxwiz::plugin::PluginTaskGroup::Rewards);
 
 std::string Param(const MLNode& node, const char* key) {
@@ -485,10 +486,10 @@ const cyxwiz::plugin::PluginTaskTermKind* KindList(
             ImGui::PopID();
         }
     }
-    if (group == kRewardGroup && editor.CanMakePythonTerm()) {
+    if ((group == kObservationGroup || group == kRewardGroup) && editor.CanMakePythonTerm()) {
         ImGui::Spacing();
         if (cyxwiz::ui::LinkButton("Make a Python term...")) {
-            editor.MakePythonTerm();
+            editor.MakePythonTerm(group);
             ImGui::CloseCurrentPopup();
         }
     }

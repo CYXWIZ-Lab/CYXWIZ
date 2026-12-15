@@ -39,6 +39,7 @@ constexpr const char* kCartPole = "cyxwiz.builtin:CartPole-v1";
 constexpr const char* kUpright = "py:com.example.terms/Upright";
 constexpr const char* kTravel = "py:com.example.terms/Travel";
 constexpr const char* kWatch = "py:com.example.terms/Watch";
+constexpr const char* kLean = "py:com.example.terms/Lean";
 
 // What the scripted code answers, by the term's entry class
 using Answer = std::function<bool(const EngineTerm& term, const EngineTermStep& step, float* out, std::string& error)>;
@@ -48,9 +49,12 @@ int g_made = 0;
 class ScriptedTerms final : public rl::IEngineTerms {
 public:
     explicit ScriptedTerms(std::vector<EngineTerm> terms) : terms_(std::move(terms)) {}
-    bool Rewards(const EngineTermStep& step, float* rewards, std::string& error) override {
-        for (size_t t = 0; t < terms_.size(); ++t)
-            if (!g_answer(terms_[t], step, rewards + t * static_cast<size_t>(step.copies), error)) return false;
+    bool Answer(const EngineTermStep& step, int group, float* answers, std::string& error) override {
+        for (const auto& term : terms_) {
+            if (term.kind.group != group) continue;
+            if (!g_answer(term, step, answers, error)) return false;
+            answers += static_cast<size_t>(step.copies) * static_cast<size_t>(term.kind.size);
+        }
         return true;
     }
 
@@ -93,6 +97,14 @@ EngineTermKind Kind(const std::string& id, const std::string& entry, const std::
     return kind;
 }
 
+// An observation of `size` numbers per copy
+EngineTermKind Seen(const std::string& id, const std::string& entry, int size) {
+    EngineTermKind kind = Kind(id, entry);
+    kind.group = 0;
+    kind.size = size;
+    return kind;
+}
+
 void Install(std::vector<EngineTermKind> kinds) {
     rl::EngineTermRegistry::Instance().Set(std::move(kinds),
                                            [](const std::vector<EngineTerm>& terms, std::string&) {
@@ -109,8 +121,9 @@ TaskTerm Term(const std::string& kind, const std::string& name, rl::TaskValues p
     return term;
 }
 
-std::string Terms(const std::vector<TaskTerm>& rewards) {
+std::string Terms(const std::vector<TaskTerm>& rewards, const std::vector<TaskTerm>& observations = {}) {
     rl::TaskDocument document;
+    document.groups[0] = observations;
     document.groups[1] = rewards;
     return rl::SplitTaskDocument(document).engine_terms;
 }
@@ -191,6 +204,17 @@ void CheckProblems() {
     document.groups[0] = {good};
     found = rl::FindEngineTermProblem(document);
     Check(Has(found.message, "Rewards") && found.group == 0, "a reward among the observations: " + found.message);
+    Install({Kind(kUpright, "Upright"), Seen(kLean, "Lean", 2)});
+    const TaskTerm lean = Term(kLean, "lean", {{"angle", TaskValue::Text("pole.angle")}});
+    document.groups[0] = {lean};
+    found = rl::FindEngineTermProblem(document);
+    Check(Has(found.message, "observes only Python terms") && found.group == 0,
+          "a task must observe something of the plugin's own: " + found.message);
+    document.groups[0] = {Term("joints", "joints"), lean};
+    found = rl::FindEngineTermProblem(document);
+    Check(found.message.empty(), "beside one of the plugin's it is fine: " + found.message);
+    found = problem({Term("travel", "forward"), lean});
+    Check(Has(found.message, "Observations") && found.group == 1, "an observation among the rewards: " + found.message);
     document.groups[0].clear();
     document.groups[1] = {Term("travel", "forward"), good};
     plugin::PluginEnvironmentInfo environment;
@@ -326,7 +350,6 @@ void CheckSteps() {
     Check(ok, "a caller that asks for neither columns nor final observations gets its steps: " + error);
 }
 
-// What a term is shown of one step
 // A task whose rewards are all the Engine's: its rows hold the terms and nothing before them
 void CheckOnlyEngineRewards() {
     Install({Kind(kUpright, "Upright"), Kind(kTravel, "Travel")});
@@ -339,6 +362,7 @@ void CheckOnlyEngineRewards() {
     info.action_size = 1;
     info.task_setting = "task";
     info.quantities = {{"pole.angle", "", "", "", 1, ""}};
+    const plugin::PluginEnvironmentInfo plugins = info;
     std::vector<EngineTerm> terms;
     std::string error;
     const std::string text = Terms({Term(kUpright, "upright", {{"angle", TaskValue::Text("pole.angle")}}),
@@ -346,7 +370,7 @@ void CheckOnlyEngineRewards() {
     if (!rl::ReadEngineTerms(text, terms, error) || !rl::EngineTermRun::Describe(terms, info, error))
         return Check(false, "a task of terms only: " + error);
     constexpr int copies = 3;
-    auto run = rl::EngineTermRun::Create(terms, info, 0, copies, error);
+    auto run = rl::EngineTermRun::Create(terms, info, plugins, copies, error);
     if (!run) return Check(false, "a task of terms only: " + error);
     const std::vector<float> actions(copies);
     std::vector<float> observations(copies), rewards(copies), columns(copies * 2 + copies, -7.0f);  // and some spare
@@ -369,6 +393,95 @@ void CheckOnlyEngineRewards() {
           "a copy's row holds the task's terms only, and nothing is written after the rows: " + error);
 }
 
+// Two observations of the Engine's after Cart Pole's four numbers: the pole's angle with the
+// action the copy took, and the two flags with the angle observed. The same copies without
+// them say what every number must be, at the start of each episode and at its end.
+void CheckObservations() {
+    Install({Kind(kUpright, "Upright"), Seen(kLean, "Lean", 2), Seen(kWatch, "Watch", 3)});
+    g_answer = [](const EngineTerm& term, const EngineTermStep& step, float* out, std::string& error) {
+        if (term.kind.group == 1) return Upright(term, step, out, error);
+        const float* angle = Quantity(step, "pole.angle");
+        for (int c = 0; c < step.copies; ++c) {
+            if (term.name == "lean") {
+                *out++ = angle[c];
+                *out++ = step.actions[c];
+            } else {
+                *out++ = step.terminated[c];
+                *out++ = step.truncated[c];
+                *out++ = step.observations[c * step.observation_size + 2];
+            }
+        }
+        return true;
+    };
+    auto& registry = plugin::PluginEnvironmentRegistry::Instance();
+    std::string error;
+    std::vector<Rows> plain;
+    {
+        auto batch = registry.Create(kCartPole, {}, kCopies, error);
+        if (!batch || !MakeSteps(*batch, kSteps, false, plain, error)) return Check(false, "Cart Pole: " + error);
+    }
+    const TaskTerm lean = Term(kLean, "lean", {{"angle", TaskValue::Text("pole.angle")}});
+    const TaskTerm watch = Term(kWatch, "watch", {{"angle", TaskValue::Text("pole.angle")}});
+    const TaskTerm upright = Term(kUpright, "upright", {{"angle", TaskValue::Text("pole.angle")}});
+    const std::map<std::string, std::string> settings = {{rl::kEngineTermsSetting, Terms({upright}, {lean, watch})}};
+    plugin::PluginEnvironmentRegistry::Environment described;
+    Check(registry.Describe(kCartPole, settings, described, error) && described.info.observation_size == 9 &&
+              described.info.reward_terms.size() == 2,
+          "the environment observes the terms' numbers too: " + error);
+    plugin::PluginEnvironmentRegistry::Environment seen_only;
+    Check(registry.Describe(kCartPole, {{rl::kEngineTermsSetting, Terms({}, {lean})}}, seen_only, error) &&
+              seen_only.info.observation_size == 6 && seen_only.info.reward_terms.empty(),
+          "an observation adds no reward to list: " + error);
+
+    auto batch = registry.Create(kCartPole, settings, kCopies, error);
+    if (!batch) return Check(false, "Cart Pole with two observations: " + error);
+    Check(batch->ObservationSize() == 9, "a batch's copies observe nine numbers");
+    const auto row_is = [](const float* row, const float* plain_row, float action, float terminated, float truncated) {
+        return std::equal(plain_row, plain_row + 4, row) && row[4] == plain_row[2] && row[5] == action &&
+               row[6] == terminated && row[7] == truncated && row[8] == plain_row[2];
+    };
+    std::vector<float> first(kCopies * 9), plain_first(kCopies * 4);
+    auto bare = registry.Create(kCartPole, {}, kCopies, error);
+    bool starts = bare && bare->Reset(7, plain_first.data(), error) && batch->Reset(7, first.data(), error);
+    for (size_t c = 0; starts && c < kCopies; ++c)
+        starts = row_is(first.data() + c * 9, plain_first.data() + c * 4, 0.0f, 0.0f, 0.0f);
+    Check(starts, "the first observation is of a copy that took no action yet: " + error);
+
+    std::vector<Rows> with;
+    if (!MakeSteps(*batch, kSteps, true, with, error)) return Check(false, "Cart Pole with two observations: " + error);
+    bool going = true, ended = true, next = true;
+    int ends = 0;
+    for (size_t s = 0; s < with.size(); ++s) {
+        for (size_t c = 0; c < kCopies; ++c) {
+            const float action = static_cast<float>((static_cast<int>(s) * (static_cast<int>(c) + 1) / 3) % 2);
+            const bool terminated = plain[s].terminated[c] != 0, truncated = plain[s].truncated[c] != 0;
+            const float* row = with[s].observations.data() + c * 9;
+            const float* plain_row = plain[s].observations.data() + c * 4;
+            if (!terminated && !truncated) {
+                going = going && row_is(row, plain_row, action, 0.0f, 0.0f);
+                continue;
+            }
+            ++ends;
+            ended = ended && row_is(with[s].finals.data() + c * 9, plain[s].finals.data() + c * 4, action,
+                                    terminated ? 1.0f : 0.0f, truncated ? 1.0f : 0.0f);
+            next = next && row_is(row, plain_row, 0.0f, 0.0f, 0.0f);
+        }
+    }
+    Check(going, "a step's observation is the plugin's, then each term's numbers, of the same state");
+    Check(ended && ends >= 3, "a copy that ended keeps the observation it ended on (" + std::to_string(ends) + " ends)");
+    Check(next, "and starts its next episode with a first observation");
+
+    // A caller that wants no final observations
+    auto quiet = registry.Create(kCartPole, settings, kCopies, error);
+    std::vector<float> reward(kCopies), actions(kCopies, 1.0f);
+    std::vector<uint8_t> terminated(kCopies), truncated(kCopies);
+    bool ok = quiet && quiet->Reset(7, first.data(), error);
+    const plugin::PluginEnvironmentStepBuffers few{first.data(), reward.data(), terminated.data(), truncated.data()};
+    for (int s = 0; ok && s < 30; ++s) ok = quiet->Step(actions.data(), few, error);
+    Check(ok, "a caller that asks for no final observations gets its steps: " + error);
+}
+
+// What a term is shown of one step
 void CheckShown() {
     Install({Kind(kWatch, "Watch")});
     int asked = 0, over = 0;
@@ -443,6 +556,19 @@ void CheckRefusals() {
         },
         good);
     Check(Has(error, "ZeroDivisionError"), "an error in the code stops the run: " + error);
+    Install({Kind(kUpright, "Upright"), Seen(kLean, "Lean", 2)});
+    const std::string seen = Terms({}, {Term(kLean, "lean", {{"angle", TaskValue::Text("pole.angle")}})});
+    error = StepError(
+        [](const EngineTerm&, const EngineTermStep& step, float* out, std::string&) {
+            for (int i = 0; i < 2 * step.copies; ++i) out[i] = i == 7 ? std::numeric_limits<float>::infinity() : 1.0f;
+            return true;
+        },
+        seen);
+    Check(error == "Observation 'lean' failed: it gave inf for copy 3 (Lean.observe in terms.cyxnode/node.py).",
+          "an observation that is not finite, by its copy: " + error);
+    const auto failed = rl::FindFailedTerm("SAC training failed: " + error);
+    Check(failed.group == 0 && failed.name == "lean", "the dashboard finds the term in the message");
+    Check(rl::FindFailedTerm("PPO training failed: out of memory").name.empty(), "and none in another message");
     error = StepError(Upright, Terms({Term(kUpright, "upright", {{"angle", TaskValue::Text("torso.position")}})}));
     Check(Has(error, "does not measure 'torso.position'"), "a quantity the environment does not have: " + error);
     auto wide = Kind(kUpright, "Upright");
@@ -487,6 +613,7 @@ int main() {
     CheckProblems();
     CheckSteps();
     CheckOnlyEngineRewards();
+    CheckObservations();
     CheckShown();
     CheckRefusals();
     CheckStamp();

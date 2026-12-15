@@ -462,7 +462,7 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
     Wrapped(ToneColour(header.where_tone), header.where_line);
     Wrapped(ToneColour(header.note_tone), header.note);
     Wrapped(ToneColour(header.result_tone), header.result);
-    if (!header.failed_term.empty()) {
+    if (!header.failed_term.name.empty()) {
         if (controls_.show_term) {
             if (ui::LinkButton("Show the term")) controls_.show_term(header.failed_term);
             if (controls_.view_code) ImGui::SameLine(0.0f, t.space_md);

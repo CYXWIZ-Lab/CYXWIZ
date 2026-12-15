@@ -60,7 +60,7 @@ void CheckRoundTrip(const nm::NodeForm& form, const std::string& label) {
 
 int main() {
     // Every starter is valid and writes the decorator pycyxwiz expects.
-    for (auto kind : {nm::Kind::Activation, nm::Kind::Layer, nm::Kind::Loss, nm::Kind::RewardTerm}) {
+    for (auto kind : {nm::Kind::Activation, nm::Kind::Layer, nm::Kind::Loss, nm::Kind::RewardTerm, nm::Kind::ObservationTerm}) {
         const nm::NodeForm form = nm::Starter(kind);
         const auto issues = nm::Validate(form);
         Check(issues.empty(), std::string("the ") + nm::KindLabel(kind) + " starter is valid" +
@@ -125,6 +125,21 @@ int main() {
     Check(as_term.category.empty() && nm::Validate(as_term).empty(), "and back into a term");
     Check(nm::SettingTypes(nm::Kind::RewardTerm).size() == 6 && nm::SettingTypes(nm::Kind::Layer).size() == 5,
           "only a term offers a quantity");
+
+    // An observation term says how many numbers it gives
+    nm::NodeForm seen = nm::Starter(nm::Kind::ObservationTerm);
+    const std::string observation = nm::Generate(seen, "project.catdog.way_to_target");
+    Check(Contains(observation, "@nodes.observation_term(") && Contains(observation, "    size=3,\n") &&
+              Contains(observation, "    def observe(self, step):\n"),
+          "an observation uses @nodes.observation_term with its size");
+    Check(!Contains(term, "size=3,\n"), "a reward has no size of its own");
+    seen.settings[0].name = "weight";
+    Check(nm::Validate(seen).empty(), "an observation has no weight, so a setting can be called that");
+    seen.settings[0].name = "observe";
+    Check(HasIssue(seen, "has the name of a method"), "but not as its method");
+    seen = nm::Starter(nm::Kind::ObservationTerm);
+    seen.term_size = 0;
+    Check(HasIssue(seen, "1 number per copy or more"), "an observation of no numbers is refused");
 
     // Every setting type, quotes and a computed shape survive the round trip.
     nm::NodeForm rich = nm::Starter(nm::Kind::Layer);

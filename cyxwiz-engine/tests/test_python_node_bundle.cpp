@@ -130,7 +130,7 @@ int main() {
         const fs::path terms = FixtureBundle().parent_path() / "example-terms.cyxnode";
         cyxwiz::PythonBundle read;
         Check(cyxwiz::ReadPythonBundle(terms, read, error), "a bundle of terms reads: " + error);
-        Check(read.nodes.empty() && read.terms.size() == 6 && read.id == "com.example.terms", "six terms and no node");
+        Check(read.nodes.empty() && read.terms.size() == 7 && read.id == "com.example.terms", "seven terms and no node");
         const auto& upright = read.terms[0];
         Check(upright.entry_class == "Upright" && upright.role == "reward" &&
                   upright.descriptor.content_hash == read.content_hash &&
@@ -141,6 +141,8 @@ int main() {
                   upright.quantity_sizes.at("angle") == 1 && settings[1].type == "float",
               "Upright: a quantity of one number and a number");
         Check(read.terms[1].descriptor.metadata.name == "Calm cart", "a term's own name to show");
+        Check(upright.size == 1 && read.terms[6].role == "observation" && read.terms[6].size == 2,
+              "an observation term says how many numbers it gives per copy");
 
         const auto broken = [&](const std::string& name, const std::function<void(json&)>& change) {
             const fs::path folder = fs::temp_directory_path() / "cyxwiz_test_python_node_bundle" / (name + ".cyxnode");
@@ -159,6 +161,9 @@ int main() {
         ExpectRefused(broken("term-size", [](json& t) { t["parameters"][0]["size"] = -1; }), "has a size below 0");
         ExpectRefused(broken("term-weight", [](json& t) { t["parameters"][1]["name"] = "weight"; }),
                       "'weight' is every reward's own setting");
+        for (const json& size : {json(), json(0), json("3"), json(1.5), json(5000000)})
+            ExpectRefused(broken("observation-size", [&size](json& t) { t["role"] = "observation"; t["size"] = size; }),
+                          "size must be a whole number, 1 or more");
         ExpectRefused(Variant(work, "node-quantity", [](json& m) { m["nodes"][1]["parameters"][0]["type"] = "quantity"; }),
                       "setting 'initial_a' has the unknown type 'quantity'");
     }

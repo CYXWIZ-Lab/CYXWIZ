@@ -465,6 +465,26 @@ void CheckEngineTerms() {
     Check(rl_task::SetValue(whole.groups[1][1], "reach", TaskValue{}) && !whole.groups[1][1].Find("reach"),
           "and can be removed");
 
+    // An observation: no weight, and its row says how many numbers it adds
+    rl::EngineTermKind way = height;
+    way.id = "py:project.hopper.terms/WayToTarget";
+    way.label = "Way to target";
+    way.group = 0;
+    way.size = 3;
+    way.parameters = {body};
+    rl_task::AddEngineKinds(description, {way});
+    const PluginTaskTermKind* seen = rl_task::FindKind(description, 0, way.id);
+    Check(seen && seen->parameters.size() == 1 && seen->parameters[0].key == "body", "an observation's kind has no weight");
+    if (seen) {
+        rl::TaskDocument observes = whole;
+        observes.groups[0] = {{"joints", "joints", {}}, rl_task::NewTerm(*seen, {})};
+        const PluginTaskCheck both =
+            rl_task::WholeTaskCheck(observes, rl::SplitTaskDocument(observes), of_plugin, {height, way}, nullptr);
+        Check(both.terms[0].size() == 2 && both.terms[0][1].note == "Way to target \xC2\xB7 Python" &&
+                  both.terms[0][1].value == "3" && both.message == "The task fits its model. With 2 Python terms.",
+              "its row says how many numbers the policy sees more: " + both.message);
+    }
+
     // The plugin's fault is at the term's place in the whole task
     of_plugin.fits = false;
     of_plugin.group = 1;

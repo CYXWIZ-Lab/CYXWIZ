@@ -23,7 +23,7 @@ import pycyxwiz  # noqa: E402,F401
 from pycyxwiz import nodes  # noqa: E402
 
 failures = 0
-for name in ("soft_clip.py", "swish.py", "log_cosh.py", "target_height.py"):
+for name in ("soft_clip.py", "swish.py", "log_cosh.py", "target_height.py", "way_to_target.py"):
     for result in json.loads(nodes._engine_check(os.path.join(HERE, "nodes_src", name))):
         ok = result["status"] == "passed"
         failures += 0 if ok else 1

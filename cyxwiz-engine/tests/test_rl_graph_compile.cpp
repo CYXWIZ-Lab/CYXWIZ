@@ -1409,9 +1409,10 @@ void CheckGraphTask() {
         gui::MLNode aside = bare.At(rewards);  // a copy of the node, wired to nothing
         aside.id = 100000;
         bare.nodes.insert(bare.nodes.begin(), aside);
-        Check(cyxwiz::rl_graph::FindRewardTerm(bare.nodes, bare.links, "ahead", place, found) == rewards && place == 0 &&
+        Check(cyxwiz::rl_graph::FindGraphTerm(bare.nodes, bare.links, 1, "ahead", place, found) == rewards && place == 0 &&
                   found.name == "ahead" &&
-                  cyxwiz::rl_graph::FindRewardTerm(bare.nodes, bare.links, "nowhere", place, found) == -1,
+                  cyxwiz::rl_graph::FindGraphTerm(bare.nodes, bare.links, 1, "nowhere", place, found) == -1 &&
+                  cyxwiz::rl_graph::FindGraphTerm(bare.nodes, bare.links, 0, "ahead", place, found) == -1,
               "a reward is found by its name on the node that feeds the environment");
         bare.nodes.erase(bare.nodes.begin());
         Check(!cyxwiz::rl_graph::WriteGraphTask(bare.nodes, bare.links, bare_id.p1, fewer, edit),

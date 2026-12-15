@@ -98,6 +98,7 @@ struct CreateNodeFound {
     PythonCheckKind kind = PythonCheckKind::NotChecked;
     std::string check{};  // "Gradient passed 4.5e-05"
     bool term = false;    // a task term: no pins, no gradient
+    int size = 1;         // and the numbers it gives per copy
 };
 
 struct CreateNodeInputs {
@@ -141,7 +142,8 @@ std::string PythonCheckLine(const std::string& status, double max_relative_error
                             const std::string& error, PythonCheckKind& kind);
 // A task term's: "Check passed: one number per copy", "Check failed: <what is wrong>",
 // "Not checked: <reason>".
-std::string PythonTermCheckLine(const std::string& status, const std::string& where, const std::string& error,
+std::string PythonTermNumbers(int size);  // "one number per copy", "3 numbers per copy"
+std::string PythonTermCheckLine(int size, const std::string& status, const std::string& where, const std::string& error,
                                 PythonCheckKind& kind);
 
 }  // namespace cyxwiz

@@ -1247,8 +1247,12 @@ MainWindow::MainWindow()
     node_editor_->SetOpenPythonNodeMakerCallback([this]() {
         if (python_node_maker_) python_node_maker_->Open();
     });
-    node_editor_->SetMakePythonTermCallback([this]() {
-        if (python_node_maker_) python_node_maker_->Open(cyxwiz::node_maker::Kind::RewardTerm);
+    node_editor_->SetMakePythonTermCallback([this](int group) {
+        using cyxwiz::node_maker::Kind;
+        if (python_node_maker_)
+            python_node_maker_->Open(group == static_cast<int>(cyxwiz::plugin::PluginTaskGroup::Observations)
+                                         ? Kind::ObservationTerm
+                                         : Kind::RewardTerm);
     });
 
     // Set up callbacks in the toolbar

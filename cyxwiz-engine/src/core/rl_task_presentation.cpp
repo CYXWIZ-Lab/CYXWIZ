@@ -183,6 +183,10 @@ void AddEngineKinds(PluginTaskDescription& description, const std::vector<rl::En
         shown.description += (shown.description.empty() ? "" : " ") + std::string("From the Python bundle ") + kind.provider + " " +
                              kind.version + ".";
         for (const auto& p : kind.parameters) shown.parameters.push_back(EngineParameter(p));
+        if (kind.group != static_cast<int>(plugin::PluginTaskGroup::Rewards)) {
+            description.kinds.push_back(std::move(shown));
+            continue;
+        }
         PluginTaskParameter weight;
         weight.key = rl::kTermWeight;
         weight.label = "Weight";
@@ -212,10 +216,15 @@ PluginTaskCheck WholeTaskCheck(const rl::TaskDocument& whole, const rl::SplitTas
             if (!rl::IsEngineTermKind(terms[t].kind)) continue;
             const rl::EngineTermKind* kind = FindEngineKind(kinds, terms[t].kind);
             const std::string label = kind ? kind->label : terms[t].kind.substr(terms[t].kind.rfind('/') + 1);
+            rows[t].note = label + " \xC2\xB7 Python";
+            if (g != static_cast<int>(plugin::PluginTaskGroup::Rewards)) {
+                if (kind) rows[t].value = std::to_string(kind->size);
+                if (kind) rows[t].detail = Count(static_cast<size_t>(kind->size), "number", "numbers") + " per copy, after the plugin's own observation";
+                continue;
+            }
             double weight = 1.0;
             const rl::TaskValue* given = terms[t].Find(rl::kTermWeight);
             if (given) rl::ResolveTaskNumber(*given, whole.settings, weight);
-            rows[t].note = label + " \xC2\xB7 Python";
             rows[t].value = "\xC3\x97 " + NumberText(weight);
             rows[t].detail = "A step gives " + NumberText(weight) + " \xC3\x97 what " + label + " gives for the copy";
         }
