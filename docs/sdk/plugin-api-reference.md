@@ -44,7 +44,7 @@ SDK installs, with the types it declares, is listed in
 | `plugin/interfaces/i_command_provider.h` | `ICommandProvider`, `PluginCommandInfo`, `PluginCommandState` (menu commands, API 1.4) |
 | `plugin/interfaces/i_preferences_provider.h` | `IPreferencesProvider`, `PluginPreferencesSection` (settings in Preferences, API 1.4) |
 | `plugin/interfaces/i_simulation_provider.h` | `ISimulationProvider`, `PluginSimulationNodeInfo`, `PluginSimulationGraphNode`, `PluginSimulationBeginResult` (graph simulation runs, API 1.4) |
-| `plugin/interfaces/i_environment_provider.h` | `IEnvironmentProvider`, `IEnvironmentBatch`, `PluginEnvironmentInfo`, `PluginEnvironmentSetting`, `PluginSettingKind`, `PluginSettingOption`, `PluginEnvironmentStat`, `PluginEnvironmentStepBuffers`, `PluginEnvironmentCreateResult` (environments for reinforcement learning, API 1.4) |
+| `plugin/interfaces/i_environment_provider.h` | `IEnvironmentProvider`, `IEnvironmentBatch`, `PluginEnvironmentInfo`, `PluginEnvironmentQuantity`, `PluginEnvironmentSetting`, `PluginSettingKind`, `PluginSettingOption`, `PluginEnvironmentStat`, `PluginEnvironmentStepBuffers`, `PluginEnvironmentCreateResult` (environments for reinforcement learning, API 1.4) |
 | `plugin/interfaces/i_task_provider.h` | `ITaskProvider`, `PluginTaskDescription`, `PluginTaskTermKind`, `PluginTaskParameter`, `PluginTaskParameterKind`, `PluginTaskGroup`, `PluginTaskModel`, `PluginTaskCheck`, `PluginTaskTermSummary`, `PluginTaskParts` (tasks built in the graph, API 1.7) |
 | `plugin/interfaces/i_training_hook.h` | `ITrainingHook`, `TrainingContext` |
 | `plugin/interfaces/arrow_c_stream.h` | `ArrowSchema`, `ArrowArray`, `ArrowArrayStream` (the Arrow C data and C stream interfaces) |
@@ -665,7 +665,7 @@ In this version the Engine's training does not read quantities;
 
 | Field or function | What you write |
 | --- | --- |
-| `PluginEnvironmentInfo::quantities` | One `PluginEnvironmentQuantity` per thing you can measure: `name` (stable, unique in the environment, such as `body/torso.position`), `label` and `description` for people, `group` (how a picker groups them, such as "Bodies"), `size` (numbers per copy, 1 or more) and `unit` (the unit the numbers are in, as SI text: `m`, `rad/s`; `1` for none). Fill it in `GetEnvironments` and `DescribeEnvironment` |
+| `PluginEnvironmentInfo::quantities` | One `PluginEnvironmentQuantity` per thing you can measure: `name` (stable, unique in the environment, such as `body/torso.position`), `label` and `description` for people, `group` (how a picker groups them, such as "Bodies"), `size` (numbers per copy, 1 or more) and `unit` (the unit the numbers are in, as SI text: `m`, `rad/s`; `1` for a number without one; empty when you do not know it). The Engine reads the list from `DescribeEnvironment`, which gives what `GetEnvironments` lists unless you override it |
 | `bool SelectQuantities(const std::vector<std::string>& names)` | Called once, before the first `Reset`. The quantities `ReadQuantities` gives, in this order, for as long as the batch lives. Resolve the names here, so that reading copies numbers only. Return false, with the reason in `LastError`, for a name you do not have. The Engine asks only for names the description lists, each once |
 | `int QuantityWidth() const` | The numbers per copy of the selection: the sizes of the selected quantities added up |
 | `bool ReadQuantities(float* values, float* final_values)` | Called after a `Reset` or a `Step` that returned true, by the thread that steps. `values` is `[count x QuantityWidth()]`: each copy's values now (for a copy whose episode ended in the last `Step`, its new episode's start). `final_values` has the same shape and may be null: for each copy whose episode ended in the last `Step`, write the values that episode ended on, and leave the other rows as they are (the rule of `final_observations`) |
@@ -673,14 +673,16 @@ In this version the Engine's training does not read quantities;
 The Engine refuses an environment whose list has an empty name, a name twice
 or a size below 1 when the plugin registers. It refuses a selection with a
 name the description does not list or a name given twice, a second selection
-for the same batch, and a batch whose `QuantityWidth()` is not the sum the
-description's sizes give (so `ReadQuantities` never writes past the Engine's
-buffers).
+for the same batch, one made after the first `Reset`, one of more than
+1,048,576 numbers per copy, and a batch whose `QuantityWidth()` is not the sum
+the description's sizes give (the Engine's buffers have that size).
 
 `cyxwiz-plugin-check` selects every quantity of each environment that lists
-some, and steps two batches of the same seed side by side. It fails when a
-value is not a number, when the two batches differ, when a copy whose episode
-ended gets no final values, or when a copy that goes on gets some.
+some, and steps two batches of the same seed side by side, 20 steps with the
+middle of each action's range. It fails when a value is not written or is not a
+number, when the two batches differ, when a copy whose episode ended does not
+get all its final values, or when a copy that goes on gets some. It prints how
+many episodes ended: with 0, the final values were not checked.
 
 <!-- not compiled: a sketch; a whole environment with quantities is CartPoleBatch in cyxwiz-engine/src/plugin/builtin/classic_control_environments.cpp -->
 ```cpp
