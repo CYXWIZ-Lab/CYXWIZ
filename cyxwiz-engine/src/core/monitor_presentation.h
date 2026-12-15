@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -113,6 +114,8 @@ std::string HistoryCsv(const std::vector<MonitorSample>& history);
 inline constexpr long long kPythonBusy = -1;
 inline constexpr long long kPythonNotStarted = -3;
 inline constexpr long long kPythonFailed = -4;  // the collection could not run
+// The Python output bridge delivers print(gc.collect()) as one complete line.
+long long PythonCollectionCount(std::string_view line);
 std::string ReleasedText(bool device_ran, std::uint64_t freed_bytes, long long python_objects);
 
 }  // namespace cyxwiz::monitor_view

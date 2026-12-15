@@ -1,11 +1,22 @@
 #include "monitor_presentation.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <sstream>
 
 namespace cyxwiz::monitor_view {
+
+long long PythonCollectionCount(std::string_view line) {
+    if (line.ends_with('\n')) line.remove_suffix(1);
+    if (line.ends_with('\r')) line.remove_suffix(1);
+    if (line.empty() || line.front() == '-') return kPythonFailed;
+    long long count = 0;
+    const auto end = line.data() + line.size();
+    const auto parsed = std::from_chars(line.data(), end, count);
+    return parsed.ec == std::errc{} && parsed.ptr == end ? count : kPythonFailed;
+}
 
 namespace {
 

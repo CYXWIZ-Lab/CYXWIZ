@@ -174,6 +174,7 @@
 #include <cyxwiz/word_embeddings.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <chrono>
 #include <filesystem>
@@ -1348,14 +1349,15 @@ MainWindow::MainWindow()
             return true;
         }
         scripting::ScriptingEngine::RunCallbacks callbacks;
-        callbacks.on_complete = [done](const scripting::ExecutionResult& result) {
-            long long objects = cyxwiz::monitor_view::kPythonFailed;
-            try {
-                if (result.success) objects = std::stoll(result.output);
-            } catch (...) {
-                objects = cyxwiz::monitor_view::kPythonFailed;
-            }
-            done(objects);
+        // Streamed scripts deliver stdout through on_output. Keep only the
+        // last line's count, scoped to this invocation of the collector.
+        auto count = std::make_shared<std::atomic<long long>>(cyxwiz::monitor_view::kPythonFailed);
+        callbacks.on_output = [count](const std::string& line) {
+            count->store(cyxwiz::monitor_view::PythonCollectionCount(line));
+        };
+        callbacks.on_stderr = [](const std::string&) {};  // Still queued to the console.
+        callbacks.on_complete = [done, count](const scripting::ExecutionResult& result) {
+            done(result.success && !result.was_cancelled ? count->load() : cyxwiz::monitor_view::kPythonFailed);
         };
         return scripting_engine_->ExecuteScriptAsync("import gc\nprint(gc.collect())", std::move(callbacks));
     });
