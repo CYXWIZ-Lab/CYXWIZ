@@ -612,7 +612,7 @@ void CheckConv1DSection() {
               Contains(plain, "nn.AvgPool1d(kernel_size=3, stride=1, padding=1)") &&
               Contains(plain, "x = x.transpose(1, 2)  # [batch, channels, steps], as torch's Conv1d reads them") &&
               Contains(plain, "x = x.transpose(1, 2)  # [batch, steps, channels]: pooled over the steps") &&
-              Contains(plain, "x = x.mean(dim=1)  # over time") && !Contains(plain, "masked_fill") &&
+              Contains(plain, "x = x.mean(dim=1)  # over time") && !Contains(plain, "conv_lengths") &&
               Contains(plain, "class GeneratedModel") && !Contains(plain, "export is blocked"),
           "an Embedding's Conv1D section: transposed in, LazyConv1d with dilation and groups, the 1-D pools, the "
           "mean over the steps");

@@ -164,6 +164,12 @@ void TestChanges() {
                                                               preparation({{"deltas", "delta"}, {"delta_win_length", "9"}}));
     Check(Has(window, "delta window is now 9 frames; the model trained with 5 frames"), "another delta window: " + window);
     Check(change({{"delta_win_length", "9"}}).empty(), "the window without deltas does not matter");
+    // As a checkpoint's file gives them back.
+    const auto with_deltas = preparation({{"deltas", "delta_delta"}, {"delta_win_length", "9"}});
+    const auto read_back = cyxwiz::AudioPreparationFromJson(cyxwiz::AudioPreparationToJson(with_deltas));
+    Check(read_back.deltas == cyxwiz::AudioDeltas::DeltaDelta && read_back.delta_win_length == 9 &&
+              cyxwiz::AudioPreparationChange(read_back, with_deltas).empty(),
+          "the saved record gives back the deltas and their window");
     auto other = base;
     other.spec.sample_rate = 16000;
     Check(Has(cyxwiz::AudioPreparationChange(base, other), "sample rate is now 16000 Hz; the model trained with 8000 Hz"),

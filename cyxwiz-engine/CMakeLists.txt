@@ -5845,7 +5845,7 @@ configure_training_executor_harness(test_audio_normalize)
 add_executable(test_audio_deltas
     tests/test_audio_deltas.cpp
 )
-target_link_libraries(test_audio_deltas PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_audio_deltas PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
 target_link_libraries(test_audio_deltas PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_deltas)
 

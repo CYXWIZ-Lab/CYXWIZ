@@ -778,8 +778,20 @@ int Run() {
             const int window = c.at("win_length").get<int>();
             const af::array input = features_of(deltas.at("inputs").at(c.at("input").get<std::string>()));
             const af::array delta = audio::ComputeDeltas(input, window);
-            Compare("compute_deltas " + name, delta, c.at("delta"), 1e-5);
-            Compare("delta-delta " + name, audio::ComputeDeltas(delta, window), c.at("delta_delta"), 1e-5);
+            const af::array delta2 = audio::ComputeDeltas(delta, window);
+            if (input.dims(1) == 1) {
+                // One frame has no change over time: 0 exactly. torchaudio's
+                // convolution leaves its rounding there, with nothing to
+                // divide an error by.
+                Expect(af::allTrue<bool>(delta == 0.0f) && af::allTrue<bool>(delta2 == 0.0f),
+                       "compute_deltas " + name + ": one frame gives 0");
+                double rounding = 0.0;
+                for (const float v : Floats(c.at("delta"))) rounding = std::max(rounding, std::fabs(double(v)));
+                Expect(rounding < 1e-6, name + ": torchaudio gives 0 but for its rounding");
+            } else {
+                Compare("compute_deltas " + name, delta, c.at("delta"), 1e-5);
+                Compare("delta-delta " + name, delta2, c.at("delta_delta"), 1e-5);
+            }
             // Lengths that are every frame give the same bits as no lengths.
             const af::array full = af::constant(static_cast<int>(input.dims(1)), input.dims(2), s32);
             Expect(af::allTrue<bool>(audio::ComputeDeltas(input, full, window) == delta),
