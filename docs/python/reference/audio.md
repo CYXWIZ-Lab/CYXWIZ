@@ -64,10 +64,8 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 | `compute_spectrogram(audio: AudioData, config: SpectrogramConfig = SpectrogramConfig()) -> AudioFeatures` |  |
 | `load_audio(filepath: os.PathLike \| str \| bytes, target_sr: int = 16000) -> AudioData` |  |
 | `normalize(audio: AudioData) -> AudioData` |  |
-| `pitch_shift(audio: AudioData, semitones: float = 0.0) -> AudioData` |  |
 | `read_audio(filepath: os.PathLike \| str \| bytes, first_frame: int = 0, samples: int = 0, sample_rate: int = 0) -> AudioData` |  |
 | `resample(audio: AudioData, target_sr: int) -> AudioData` |  |
-| `time_stretch(audio: AudioData, rate: float = 1.0) -> AudioData` |  |
 | `trim_silence(audio: AudioData, threshold_db: float = -40.0) -> AudioData` |  |
 
 ### `MFCCConfig`
