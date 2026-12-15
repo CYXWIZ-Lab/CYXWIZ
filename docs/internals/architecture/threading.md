@@ -145,6 +145,21 @@ and stop are flags the executor checks between steps.
   evaluation) switches to the model's back end first; `TrainingManager`
   records it with the model.
 
+## Remote job updates
+
+`JobManager` belongs to the main thread, including its returned job views and
+its destruction. P2P stream workers copy progress, completion and error payloads
+into `AsyncTaskManager::PostToMainThread`; the main loop applies them to the job
+list and progress panel. Callers must keep the panel alive or detach it on the
+main thread before destroying it.
+
+Each stream attempt has a fresh cancellation flag. Delivery checks both that
+flag and its identity against the current job. Cancelling, removing, retrying or
+disconnecting retires the old attempt; destroying the manager expires its queue
+owner before closing connections. This also rejects callbacks already drained
+into the current main-loop batch. These guards do not synchronize the separate
+P2P panel's callback setters or bound stream shutdown.
+
 ## Dataset analysis utility
 
 `DatasetAnalyzer` bounds its CPU workers to 1–12 for class labels and 1–8 for

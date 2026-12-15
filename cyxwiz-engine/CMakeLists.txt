@@ -4740,6 +4740,20 @@ set_target_properties(test_cloud_lifetimes PROPERTIES RUNTIME_OUTPUT_DIRECTORY "
 add_test(NAME cloud_lifetimes COMMAND test_cloud_lifetimes)
 set_tests_properties(cloud_lifetimes PROPERTIES TIMEOUT 30)
 
+# Real JobManager stream callbacks, driven without sockets or a GUI (TOFIX254 B19).
+add_executable(test_job_manager_updates
+    tests/test_job_manager_updates.cpp
+    tests/support/stb_image_impl.cpp
+)
+target_link_libraries(test_job_manager_updates PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_job_manager_updates PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_job_manager_updates PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_job_manager_updates PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME job_manager_updates COMMAND test_job_manager_updates)
+set_tests_properties(job_manager_updates PROPERTIES TIMEOUT 30)
+
 # ===== Test: jobs on the active model take turns (Explain, Feature Importance, generation) =====
 add_executable(test_active_model_use
     tests/test_active_model_use.cpp
