@@ -133,14 +133,16 @@ Series: Data Input -> Time Series Window -> Conv1D -> ReLU -> Flatten -> Dense -
 ```
 
 Only Conv1D, [Max Pool 1D](../pooling/max-pool-1d.md),
-[Avg Pool 1D](../pooling/avg-pool-1d.md), activations and Dropout run on the
-sequence.
+[Avg Pool 1D](../pooling/avg-pool-1d.md), Batch Norm, activations and Dropout
+run on the sequence, in one chain: a graph that branches (an Add,
+Concatenate, Split, or Conv1D layers side by side) cannot hold a Conv1D in
+this version, and Compile refuses it on the first Conv1D.
 End it before Dense with **Flatten** (`C x L` values per sample, in torch's
 `flatten` order), **Global Avg Pool** (each channel's mean over `L`, or mean
 + std) or **Global Max Pool** (its maximum: max-over-time pooling for text).
 The compiler reports on the node a Conv1D or 1-D pool anywhere else (before
 the first Conv1D, after Dense or after the Flatten), a Dense straight after
-Conv1D, a Batch Norm or Layer Norm inside the section, `groups` that do not
+Conv1D, a Layer Norm inside the section, `groups` that do not
 divide the channels or the filters, and a kernel (at its dilation) or pool
 longer than the sequence.
 

@@ -5586,6 +5586,27 @@ TrainingConfiguration GraphCompiler::Compile(
     // pin that feeds it, not of the node before it in sort order.
     const bool branched = !config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty();
     std::unordered_map<int, std::vector<size_t>> pin_shapes;
+    // A Conv1D in a graph that branches (TOFIX251 251.10d audit; the feature
+    // is TOFIX255 item 11): the Conv1D section is one chain of config.layers,
+    // and the model builder adds a layout module before its first Conv1D that
+    // the graph runtime does not expect, so every such graph stopped when its
+    // model was built ("module count does not match layer node ids"), however
+    // it branched (before, inside or after the section). Refused here, by
+    // name, on the first Conv1D; the Conv1D shape rules below stay quiet.
+    if (branched) {
+        for (int node_id : sorted_ids) {
+            const gui::MLNode* node = FindNodeById(node_id, nodes);
+            if (!node || node->type != gui::NodeType::Conv1D || !ContainsWhenFiltered(training_path_ids, node->id))
+                continue;
+            AddIssue(config, IssueLevel::Error,
+                     "'" + node->name + "' is a Conv1D in a graph that branches (an Add, Concatenate, Split or other "
+                     "graph operation, or a layer with several inputs), and this version cannot build such a model. "
+                     "Make the graph one chain: the input, the Conv1D layers and their pools, the Flatten or "
+                     "global pool that ends them, then the Dense layers and the loss",
+                     node->id, node->name, errors::Compiler::UnsupportedTrainingNode);
+            break;
+        }
+    }
     const auto source_shape = [&](const gui::MLNode& n, size_t input_index)
         -> const std::vector<size_t>* {
         if (n.inputs.size() <= input_index) return nullptr;
@@ -5985,7 +6006,7 @@ TrainingConfiguration GraphCompiler::Compile(
                                                                                current_shape);
                     } else if (current_shape.empty()) {
                         spatial::ResolveGeometry(node->type, layer.parameters, 0);
-                    } else {
+                    } else if (!branched) {  // a branched graph is refused above
                         AddIssue(config, IssueLevel::Error,
                                  node->name + " needs an [L, C] sequence and gets [" +
                                      ShapeListText(current_shape) + "]: " +

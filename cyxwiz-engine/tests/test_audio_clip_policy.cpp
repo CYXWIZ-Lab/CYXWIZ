@@ -470,8 +470,7 @@ void TestShortestClip(const fs::path& root) {
 // A Validation set wired to the Data Split has its own shortest recording
 // (TOFIX251 251.10d audit 1, the lead's follow-up): with the training set's
 // fine, Compile refuses the wired set's on the layer that leaves it no step,
-// naming the set and its part, in a plain graph and in a graph that branches
-// after the section; the recipe refuses it when it was loaded or replaced
+// naming the set and its part; the recipe refuses it when it was loaded or replaced
 // after the compile; with that recording long enough the run trains.
 // Fail-first: Compile and the recipe read only the training set's recordings.
 void TestWiredShortestClip(const fs::path& root) {
@@ -498,9 +497,9 @@ void TestWiredShortestClip(const fs::path& root) {
     const Entry short_set = wired_set("wired_short", 320), long_set = wired_set("wired_long", 1200);
 
     // Data Input -> Data Split (the wired set on its Validation Dataset) ->
-    // Data Loader -> Conv1D section -> Global Avg Pool -> Dense, or with
-    // `branched` two Dense after the pool added together.
-    const auto graph = [](bool branched) {
+    // Data Loader -> Conv1D section -> Global Avg Pool -> Dense. (A graph
+    // that branches cannot hold a Conv1D in this version: test_conv1d_branches.)
+    const auto graph = [] {
         Graph g;
         const Params loaded = {{"file_category", "audio"}, {"data_loaded", "true"}, {"configured", "true"}};
         Params train_params = loaded, wired_params = loaded;
@@ -526,16 +525,6 @@ void TestWiredShortestClip(const fs::path& root) {
             g.Link(last, layer);
             last = layer;
         }
-        if (branched) {
-            const int a = g.Add(T::Dense, "Branch A", {{"units", "8"}});
-            const int b = g.Add(T::Dense, "Branch B", {{"units", "8"}});
-            const int add = g.Add(T::Add, "Add");
-            g.Link(last, a);
-            g.Link(last, b);
-            g.Link(a, add, 0, 0);
-            g.Link(b, add, 0, 1);
-            last = add;
-        }
         const int scores = g.Add(T::Dense, "Scores", {{"units", "2"}});
         g.Link(last, scores);
         const int loss = g.Add(T::CrossEntropyLoss, "Loss");
@@ -559,17 +548,14 @@ void TestWiredShortestClip(const fs::path& root) {
 
     auto& registry = cyxwiz::DataRegistry::Instance();
     registry.RegisterAudioDataset("clip_wired_val", short_set);
-    for (const bool branched : {false, true}) {
-        const auto config = Compile(graph(branched));
-        const std::string kind = branched ? "a graph that branches after the section" : "a plain graph";
-        Check(config.dataset_roles.dev.dataset_name == "clip_wired_val" && !config.is_valid &&
-                  refused(error_on_layer_3(config)) && !Has(ErrorsOf(config), "(the training dataset)"),
-              kind + ": Compile refuses the wired set's shortest recording on the layer, naming the set: " +
-                  ErrorsOf(config));
-    }
+    const auto refused_config = Compile(graph());
+    Check(refused_config.dataset_roles.dev.dataset_name == "clip_wired_val" && !refused_config.is_valid &&
+              refused(error_on_layer_3(refused_config)) && !Has(ErrorsOf(refused_config), "(the training dataset)"),
+          "Compile refuses the wired set's shortest recording on the layer, naming the set: " +
+              ErrorsOf(refused_config));
 
     registry.RegisterAudioDataset("clip_wired_val", long_set);
-    auto config = Compile(graph(false));
+    auto config = Compile(graph());
     Check(config.is_valid, "the wired set with its recording long enough compiles (" + ErrorsOf(config) + ")");
     config.epochs = 2;
     // Replaced after the compile: the recipe refuses it as Compile would.

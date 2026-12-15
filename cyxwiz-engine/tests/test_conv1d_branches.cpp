@@ -10,8 +10,17 @@
 // Add(a, b) -> pool); two parallel branches (Conv a -> pool a, Conv b -> pool b,
 // concatenated), once with a's filters equal to the input's channels and once
 // not. The table says for each what happens: refused at Compile, an error at
-// build or run, wrong numbers, or right. Asserted, whatever else happens: a
-// linear section and a branch after the close give the hand-run numbers.
+// build or run, wrong numbers, or right.
+//
+// Before the refusal (probe at b6f69cb6a, HP, CPU) the linear sections gave the
+// hand-run numbers exactly, and every branching case stopped: at build with
+// "GraphExecutableModel module count does not match layer node ids" (the
+// builder adds a layout module before the section's first Conv1D, which the
+// graph runtime does not expect), or for the parallel rows at Compile on
+// Conv b's shape. None gave a wrong number. Asserted now: a linear section
+// gives the hand-run numbers, and Compile refuses every branching case by
+// name on its first Conv1D. The hand run stays for the branched sections of
+// a later version (TOFIX255 item 11).
 
 #include "audio_graph_test_util.h"
 
@@ -65,7 +74,7 @@ struct Case {
     std::string name;
     bool audio = false;
     std::vector<Op> ops;  // in an order where every input comes first; the last gives the scores
-    bool must_be_right = false;
+    bool branches = false;  // a graph that branches: refused at Compile
 };
 
 Params Conv(int filters, int kernel, const std::string& padding) {
@@ -83,7 +92,7 @@ std::vector<Case> Cases() {
                          {{"Conv a", T::Conv1D, Conv(4, 3, "valid"), {"input"}},
                           {"Pool a", T::GlobalAvgPool, {}, {"Conv a"}},
                           {"Scores", T::Dense, kScoresParams, {"Pool a"}}},
-                         true});
+                         false});
         cases.push_back({kind + ": branches after the close", audio,
                          {{"Conv a", T::Conv1D, Conv(4, 3, "valid"), {"input"}},
                           {"Pool a", T::GlobalAvgPool, {}, {"Conv a"}},
@@ -98,7 +107,7 @@ std::vector<Case> Cases() {
                           {"Sum", T::Add, {}, {"Conv a", "Conv b"}},
                           {"Pool", T::GlobalAvgPool, {}, {"Sum"}},
                           {"Scores", T::Dense, kScoresParams, {"Pool"}}},
-                         false});
+                         true});
         for (const int a_filters : {1, 4}) {
             cases.push_back({kind + ": parallel branches, a's filters " +
                                  (a_filters == 1 ? std::string("= the input's channels") : "!= the input's channels"),
@@ -109,7 +118,7 @@ std::vector<Case> Cases() {
                               {"Pool b", T::GlobalAvgPool, {}, {"Conv b"}},
                               {"Join", T::Concatenate, {{"dim", "1"}}, {"Pool a", "Pool b"}},
                               {"Scores", T::Dense, kScoresParams, {"Join"}}},
-                             false});
+                             true});
         }
     }
     return cases;
@@ -531,9 +540,16 @@ int main() {
             if (!facts.section.empty()) std::printf("%-62s |   windows before each layer: %s\n", "", facts.section.c_str());
         }
         std::printf("\n");
-        for (const auto& [c, facts] : table)
-            if (c.must_be_right)
+        for (const auto& [c, facts] : table) {
+            if (c.branches)
+                Check(facts.outcome.rfind("refused at Compile on 'Conv a': 'Conv a' is a Conv1D in a graph that "
+                                          "branches",
+                                          0) == 0 &&
+                          Has(facts.outcome, "Make the graph one chain"),
+                      c.name + ": Compile refuses it by name on the first Conv1D (" + facts.outcome + ")");
+            else
                 Check(facts.right, c.name + " gives the numbers of its layers run by hand (" + facts.outcome + ")");
+        }
         cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("conv1d_branches");
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());

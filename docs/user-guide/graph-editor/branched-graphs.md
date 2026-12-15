@@ -133,6 +133,11 @@ The compiler reports each problem on the node, with the shapes involved:
   `[H, W, C]` and Split cuts rows. Fan-out and **Add** do work on images:
   that is a residual block (see
   [Convolutional layers](../../reference/nodes/categories/ml-layers.md#residual-blocks)).
+- A graph that branches cannot hold a **Conv1D** in this version. Compile
+  refuses it on the first Conv1D, wherever the branch is: before the Conv1D
+  layers, between them (a residual Add, Conv1D layers side by side such as
+  kernels 3, 4 and 5 over the same text) or after the pool that ends them.
+  Keep a graph with a Conv1D one chain.
 
 ## Export a branched graph
 
