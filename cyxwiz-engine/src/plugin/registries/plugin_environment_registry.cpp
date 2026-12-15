@@ -47,6 +47,9 @@ PluginEnvironmentInfo CopyInfo(const PluginEnvironmentInfo& in) {
         out.reward_terms.push_back({std::string(term.name.c_str()), std::string(term.note.c_str())});
     for (const auto& ending : in.endings) out.endings.push_back(std::string(ending.c_str()));
     out.task_setting = std::string(in.task_setting.c_str());
+    for (const auto& q : in.quantities)
+        out.quantities.push_back({std::string(q.name.c_str()), std::string(q.label.c_str()), std::string(q.group.c_str()),
+                                  std::string(q.description.c_str()), q.size, std::string(q.unit.c_str())});
     return out;
 }
 
@@ -58,6 +61,13 @@ std::string InfoProblem(const PluginEnvironmentInfo& info, bool listed) {
         if (term.name.empty()) return "a reward term has no name";
     for (const auto& ending : info.endings)
         if (ending.empty()) return "an ending has no name";
+    for (size_t i = 0; i < info.quantities.size(); ++i) {
+        const auto& q = info.quantities[i];
+        if (q.name.empty()) return "a quantity has no name";
+        if (q.size < 1) return "the quantity '" + q.name + "' has no numbers (its size must be 1 or more)";
+        for (size_t j = 0; j < i; ++j)
+            if (info.quantities[j].name == q.name) return "two quantities are named '" + q.name + "'";
+    }
     if (listed && !info.task_setting.empty()) return {};
     if (info.observation_size <= 0) return "it observes nothing";
     if (info.discrete_actions) {
@@ -173,6 +183,81 @@ bool EnvironmentBatch::ShowCopyAsGhost(int copy, const std::string& name, std::s
         return false;
     }
     return shown;
+}
+
+bool EnvironmentBatch::SelectQuantities(const std::vector<std::string>& names, std::string& error) {
+    if (quantities_selected_) {
+        error = "The quantities of these " + info_.name + " copies are already selected.";
+        return false;
+    }
+    std::vector<int> sizes;
+    int width = 0;
+    for (size_t i = 0; i < names.size(); ++i) {
+        const PluginEnvironmentQuantity* listed = nullptr;
+        for (const auto& q : info_.quantities)
+            if (q.name == names[i]) listed = &q;
+        if (!listed) {
+            error = info_.name + " has no quantity named '" + names[i] + "'.";
+            return false;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (names[j] != names[i]) continue;
+            error = "The quantity '" + names[i] + "' is asked for twice.";
+            return false;
+        }
+        sizes.push_back(listed->size);
+        width += listed->size;
+    }
+    if (!names.empty()) {
+        bool ok = false;
+        int made = -1;
+        auto* batch = batch_;
+        const auto result = security::SafeExecute(plugin_id_, "SelectEnvironmentQuantities", [&ok, &made, batch, &names]() {
+            ok = batch->SelectQuantities(names);
+            if (ok) made = batch->QuantityWidth();
+        });
+        if (!result.success) {
+            error = "The plugin " + plugin_id_ + " failed to select the quantities of " + info_.name + ": " +
+                    result.error_message;
+            return false;
+        }
+        if (!ok) {
+            const std::string why(batch_->LastError().c_str());
+            error = why.empty() ? "The plugin " + plugin_id_ + " lists quantities for " + info_.name +
+                                      " but does not give them (it does not implement SelectQuantities)."
+                                : why;
+            return false;
+        }
+        // ReadQuantities writes this many numbers per copy into buffers sized from the description
+        if (made != width) {
+            error = "The plugin " + plugin_id_ + " made a selection of " + std::to_string(made) + " numbers per copy of " +
+                    info_.name + ", but the quantities it describes have " + std::to_string(width) +
+                    ". The plugin is at fault.";
+            return false;
+        }
+    }
+    quantity_sizes_ = std::move(sizes);
+    quantity_width_ = width;
+    quantities_selected_ = true;
+    return true;
+}
+
+bool EnvironmentBatch::ReadQuantities(float* values, float* final_values, std::string& error) {
+    if (quantity_width_ == 0) return true;
+    bool ok = false;
+    auto* batch = batch_;
+    const auto result = security::SafeExecute(plugin_id_, "ReadEnvironmentQuantities", [&ok, batch, values, final_values]() {
+        ok = batch->ReadQuantities(values, final_values);
+    });
+    if (!result.success) {
+        error = "The plugin " + plugin_id_ + " failed to read the quantities of " + info_.name + ": " + result.error_message;
+        return false;
+    }
+    if (!ok) {
+        const std::string why(batch_->LastError().c_str());
+        error = why.empty() ? "The plugin " + plugin_id_ + " did not give the quantities of " + info_.name + "." : why;
+    }
+    return ok;
 }
 
 PluginEnvironmentRegistry::PluginEnvironmentRegistry() {

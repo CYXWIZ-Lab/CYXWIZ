@@ -251,6 +251,98 @@ bool CheckTaskEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Envir
 
 // Two copies of the environment, reset and stepped 20 times with the middle
 // of each action's range (the first choice when discrete).
+// An environment that lists quantities gives them (plugin API 1.7): every one selected, two batches of
+// the same seed stepped side by side. The values are numbers, the two batches agree, and a final row is
+// written for a copy whose episode ended in the step and for no other.
+bool CheckEnvironmentQuantities(const cyxwiz::plugin::PluginEnvironmentRegistry::Environment& environment) {
+    const auto& info = environment.info;
+    const auto fail = [&](const std::string& why) {
+        std::cout << "  FAIL environment " << info.id << " quantities: " << why << "\n";
+        return false;
+    };
+    constexpr int kCopies = 2;
+    constexpr float kUntouched = -12345.5f;
+    std::string error;
+    std::vector<std::string> names;
+    size_t width = 0;
+    for (const auto& q : info.quantities) {
+        names.push_back(q.name);
+        width += static_cast<size_t>(q.size);
+    }
+    const size_t obs_size = static_cast<size_t>(info.observation_size);
+    const size_t act_size = static_cast<size_t>(info.action_size);
+    std::vector<float> actions(kCopies * act_size, 0.0f);
+    if (!info.discrete_actions) {
+        for (size_t i = 0; i < actions.size(); ++i)
+            actions[i] = 0.5f * (info.action_low[i % act_size] + info.action_high[i % act_size]);
+    }
+    struct Side {
+        std::unique_ptr<cyxwiz::plugin::EnvironmentBatch> batch;
+        std::vector<float> obs, final_obs, rewards, values, final_values;
+        std::vector<uint8_t> terminated, truncated;
+    };
+    Side sides[2];
+    for (auto& side : sides) {
+        side.batch = cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Create(environment.key, {}, kCopies, error);
+        if (!side.batch) return fail(error);
+        if (side.batch->Info().quantities.size() != info.quantities.size())
+            return fail("the batch's description lists " + std::to_string(side.batch->Info().quantities.size()) +
+                        " quantities, the environment " + std::to_string(info.quantities.size()));
+        for (size_t i = 0; i < info.quantities.size(); ++i)
+            if (side.batch->Info().quantities[i].name != info.quantities[i].name ||
+                side.batch->Info().quantities[i].size != info.quantities[i].size)
+                return fail("the batch's description and the environment's disagree about '" + info.quantities[i].name + "'");
+        if (!side.batch->SelectQuantities(names, error)) return fail("selecting every quantity: " + error);
+        side.obs.resize(kCopies * obs_size);
+        side.final_obs.resize(kCopies * obs_size);
+        side.rewards.resize(kCopies);
+        side.terminated.resize(kCopies);
+        side.truncated.resize(kCopies);
+        side.values.assign(kCopies * width, kUntouched);
+        side.final_values.assign(kCopies * width, kUntouched);
+        if (!side.batch->Reset(7, side.obs.data(), error)) return fail("reset: " + error);
+        if (!side.batch->ReadQuantities(side.values.data(), side.final_values.data(), error))
+            return fail("reading after the reset: " + error);
+        for (const float v : side.values)
+            if (!std::isfinite(v) || v == kUntouched) return fail("a value after the reset is not a number, or was not written");
+        for (const float v : side.final_values)
+            if (v != kUntouched) return fail("a reset wrote a final value (no episode has ended)");
+    }
+    if (sides[0].values != sides[1].values) return fail("two batches of the same seed start with different values");
+    int ended = 0;
+    for (int step = 0; step < 20; ++step) {
+        const std::string at = "step " + std::to_string(step);
+        for (auto& side : sides) {
+            const cyxwiz::plugin::PluginEnvironmentStepBuffers out{side.obs.data(), side.rewards.data(), side.terminated.data(),
+                                                                   side.truncated.data(), side.final_obs.data()};
+            if (!side.batch->Step(actions.data(), out, error)) return fail(at + ": " + error);
+            std::fill(side.final_values.begin(), side.final_values.end(), kUntouched);
+            if (!side.batch->ReadQuantities(side.values.data(), side.final_values.data(), error)) return fail(at + ": " + error);
+            for (const float v : side.values)
+                if (!std::isfinite(v)) return fail(at + " gave a value that is not a number");
+            for (int i = 0; i < kCopies; ++i) {
+                const bool copy_ended = side.terminated[i] || side.truncated[i];
+                bool written = false;
+                for (size_t k = 0; k < width; ++k) {
+                    const float v = side.final_values[static_cast<size_t>(i) * width + k];
+                    written = written || v != kUntouched;
+                    if (!std::isfinite(v)) return fail(at + " gave a final value that is not a number");
+                }
+                if (copy_ended && !written) return fail(at + ": copy " + std::to_string(i) + " ended and got no final values");
+                if (!copy_ended && written)
+                    return fail(at + ": copy " + std::to_string(i) + " goes on and its final values were written");
+            }
+        }
+        for (int i = 0; i < kCopies; ++i) ended += (sides[0].terminated[i] || sides[0].truncated[i]) ? 1 : 0;
+        if (sides[0].values != sides[1].values || sides[0].final_values != sides[1].final_values)
+            return fail(at + ": two batches of the same seed gave different values");
+    }
+    std::cout << "  ok   environment " << info.id << " quantities (" << info.quantities.size() << " by name, " << width
+              << " numbers a copy, 2 batches x 20 steps agree, " << ended << (ended == 1 ? " episode" : " episodes")
+              << " ended)\n";
+    return true;
+}
+
 bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environment& environment) {
     const auto& info = environment.info;
     if (!info.task_setting.empty()) return CheckTaskEnvironment(environment);
@@ -310,7 +402,7 @@ bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environme
         std::cout << ", " << count(static_cast<int>(term_count), "reward term", "reward terms") << " and "
                   << count(ending_count, "ending", "endings") << " by name";
     std::cout << ")\n";
-    return true;
+    return info.quantities.empty() || CheckEnvironmentQuantities(environment);
 }
 
 bool CheckFolder(const fs::path& folder, const std::vector<fs::path>& files) {
